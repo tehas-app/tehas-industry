@@ -2355,7 +2355,6 @@ dependencies = [
 name = "workshop-sync"
 version = "0.1.0"
 dependencies = [
- "base64",
  "chrono",
  "factory-api",
  "gate-client",
@@ -2368,6 +2367,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "sha2",
  "site",
  "tehas-ports",
  "testing",

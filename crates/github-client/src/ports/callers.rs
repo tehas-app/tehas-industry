@@ -21,6 +21,11 @@ pub const WORKSHOP_SYNC: Caller = Caller::new("workshop.sync");
 /// The workshop's read of a factory's closed tickets for the achievements
 /// panel (I4 slice 18).
 pub const WORKSHOP_ACHIEVEMENTS: Caller = Caller::new("workshop.achievements");
+/// The workshop's milestones: a factory's pass over its milestones, its
+/// tags and its version bump, and a person's press on the Milestones view
+/// or Obeya's releases. Public because the workshop names its passes and
+/// presses with it (I4 slice 19).
+pub const WORKSHOP_MILESTONES: Caller = Caller::new("workshop.milestones");
 /// A workshop page a person opened, and what they pressed on it. Public
 /// because the workshop's ticket pages name it (slice 17).
 pub const WORKSHOP_PAGE: Caller = Caller::new("workshop.page");
@@ -55,6 +60,7 @@ pub(crate) const ALL: &[Caller] = &[
     MILLWRIGHT_RELEASE,
     WORKSHOP_SYNC,
     WORKSHOP_ACHIEVEMENTS,
+    WORKSHOP_MILESTONES,
     WORKSHOP_PAGE,
     WORKSHOP_SIGN_IN,
     WORKSHOP_TOKENS,

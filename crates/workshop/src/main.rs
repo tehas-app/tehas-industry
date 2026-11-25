@@ -813,10 +813,11 @@ async fn serve(s: Serve) -> ExitCode {
     let sites_of = token_sites(&program, &r.app, r.github_api.clone());
     // The App's bot account by its numeric id, read once and given to
     // every site, so the factory's own account is told by GitHub's type
-    // and that id, never by a login. Not read, no account is ours (fail
-    // closed): each queue's site asks again at the start of each sync
-    // until it reads (`github::ask_me`); the ticket pages' sites keep none
-    // until a restart.
+    // and that id, never by a login. Every site of the program holds it in
+    // one cell of the App's (I4 slice 19). Not read, no account is ours
+    // (fail closed): the queues' sites ask again at the start of each sync
+    // until one reads it (`github::ask_me`), and every site of the
+    // workshop takes it from that read, the ticket pages' among them.
     let bot = match bot_id(&sites_of, r.factories.first().map(|f| f.c.repo.as_str())).await {
         Ok(id) => Some(id),
         Err(e) => {
@@ -825,6 +826,13 @@ async fn serve(s: Serve) -> ExitCode {
             );
             None
         }
+    };
+    // One flag for every queue: once one sync reads the App's account, no
+    // other queue asks again, since the program's sites share its id.
+    let me = if bot.is_some() {
+        workshop_sync::github::Me::known()
+    } else {
+        workshop_sync::github::Me::unread()
     };
     let mut queues = BTreeMap::new();
     for f in &r.factories {
@@ -842,12 +850,8 @@ async fn serve(s: Serve) -> ExitCode {
                         site,
                         kept: Some(kept),
                         // Not read at the start: each sync asks again
-                        // until it reads, quietly, and says it once read.
-                        me: if bot.is_some() {
-                            workshop_sync::github::Me::known()
-                        } else {
-                            workshop_sync::github::Me::unread()
-                        },
+                        // until one reads it, quietly, and says it once read.
+                        me: me.clone(),
                     },
                 );
             }
@@ -857,7 +861,7 @@ async fn serve(s: Serve) -> ExitCode {
             }
         }
     }
-    let gh = Arc::new(r.gh.with_queues(queues.clone()));
+    let gh = Arc::new(r.gh);
     // The workshop acts as the App, whose login is what GitHub says it is.
     let login = match app_login(&r.app, r.github_api.clone()).await {
         Ok(l) => l,
@@ -1088,6 +1092,20 @@ async fn serve(s: Serve) -> ExitCode {
             }
         }
     }
+    // The milestones of each managed factory: its pass through its queue's
+    // site, a person's press through its ticket pages' site (I4 slice 19).
+    let milestone_sites: BTreeMap<String, workshop_sync::milestones::Sites> = r
+        .milestones
+        .iter()
+        .filter_map(|m| {
+            let queue = queues.get(&m.repo)?.clone();
+            let person = ticket_sites.get(&m.factory).cloned();
+            Some((
+                m.factory.clone(),
+                workshop_sync::milestones::Sites { queue, person },
+            ))
+        })
+        .collect();
     app.keep_tickets(
         watched
             .iter()
@@ -1144,12 +1162,19 @@ async fn serve(s: Serve) -> ExitCode {
         );
     }
     app.set_known(r.known);
-    app.keep_milestones(r.milestones.clone(), Some(Arc::clone(&gh)));
+    app.keep_milestones(r.milestones.clone(), milestone_sites.clone());
     for setup in r.milestones {
+        let Some(sites) = milestone_sites.get(&setup.factory).cloned() else {
+            eprintln!(
+                "industry-workshop: {}: milestones: the factory has no queue's site",
+                setup.factory
+            );
+            continue;
+        };
         tokio::spawn(watch::keep_milestones(
             Arc::clone(&app),
             Arc::clone(&store),
-            Arc::clone(&gh),
+            sites,
             setup,
             s.state.clone(),
         ));

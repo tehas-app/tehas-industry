@@ -15,7 +15,7 @@ use workshop_sessions::pacer::Input;
 use workshop_sessions::scrub::Scrub;
 use workshop_sessions::session::Sink;
 use workshop_sync::achievements;
-use workshop_sync::github::{self, Gh, QueueSite};
+use workshop_sync::github::{self, QueueSite};
 use workshop_sync::store::Store;
 use workshop_sync::watch::{self, Gate, Hub as _, NO_WATCH, Watched};
 
@@ -1412,33 +1412,43 @@ async fn a_spent_budget_fails_the_sync_in_words_said_once() {
     assert_eq!(notice.worked(), None);
 }
 
-/// The milestones read the epics through the factory's queue site: the
-/// background pass and a person's press both get the epics of the open
-/// tickets, with their parts. Taking a recent read of the sync's in place
-/// of a read of their own is the GitHub site's `KeptReads` (github-client's
-/// board cache tests); tehas's fake site keeps nothing, so each reads.
+/// The milestones read the epics through the factory's queue site (I4
+/// slices 18 and 19): the pass's view holds the epics of the open tickets.
+/// Taking a recent read of the sync's in place of a read of their own is
+/// the GitHub site's `KeptReads` (github-client's board cache tests);
+/// tehas's fake site keeps nothing, so each reads.
 #[tokio::test]
 async fn the_milestones_read_the_epics_through_the_queue_site() {
-    use workshop_sync::ports::Forge;
     let (s, _) = setup_queue_of(Tickets::Labels, None, START_ORDER.to_vec());
-    let repo = "acme/acme-web";
-    let gh = Gh::new(github_client::app::App {
-        id: 1,
-        pem: FAKE_PEM.to_owned(),
-    })
-    .with_queues([(repo.to_owned(), s.watched.queue.clone())].into());
-    let fresh = gh.epics(repo).await.unwrap();
-    let recent = gh.recent_epics(repo).await.unwrap();
-    assert_eq!(fresh, recent);
+    s.world.clone().ticket(900, |t| {
+        t.title("An epic")
+            .mark(github_client::legacy::mark_of(queue::ticket::label::EPIC))
+    });
+    let sites = workshop_sync::milestones::Sites {
+        queue: s.watched.queue.clone(),
+        person: None,
+    };
+    let setup = workshop_sync::milestones::Setup {
+        factory: "acme-web".to_owned(),
+        repo: "acme/acme-web".to_owned(),
+        release: None,
+        mode: settings::Milestones::Hand,
+        control: None,
+    };
+    let got = workshop_sync::milestones::keep(&sites, &setup, &s.store, 1000)
+        .await
+        .unwrap();
     let (items, _) = github::split_work(&github::open_work(&s.watched.queue, 0).await.unwrap().0);
     let expected: Vec<u64> = items
         .iter()
         .filter(|i| github::is_epic(i))
         .map(number)
         .collect();
-    assert_eq!(fresh.iter().map(|e| e.number).collect::<Vec<_>>(), expected);
-    // A repository with no queue site has no epics to read.
-    assert!(gh.epics("acme/elsewhere").await.is_err());
+    assert!(!expected.is_empty());
+    assert_eq!(
+        got.epics.iter().map(|e| e.number).collect::<Vec<_>>(),
+        expected
+    );
 }
 
 /// #824: the refreshes the loop asked for and the factory took, as its last

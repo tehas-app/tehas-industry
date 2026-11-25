@@ -1604,7 +1604,8 @@ fn milestone_view(release: bool) -> workshop_sync::milestones::View {
 #[tokio::test]
 async fn the_milestones_view_is_served_for_a_managed_factory() {
     let s = server().await;
-    s.app.keep_milestones(vec![managed(true)], None);
+    s.app
+        .keep_milestones(vec![managed(true)], Default::default());
     let (status, body) = s
         .industry("GET", "/factory/acme-web/milestones.json", None)
         .await;
@@ -1648,7 +1649,8 @@ async fn the_milestones_view_is_served_for_a_managed_factory() {
 #[tokio::test]
 async fn a_factory_without_release_settings_shows_no_buttons() {
     let s = server().await;
-    s.app.keep_milestones(vec![managed(false)], None);
+    s.app
+        .keep_milestones(vec![managed(false)], Default::default());
     s.app.milestones_read(FACTORY, Ok(milestone_view(false)));
     let (_, body) = s
         .industry("GET", "/factory/acme-web/milestones.json", None)
@@ -1679,7 +1681,8 @@ fn pressed_view() -> workshop_sync::milestones::View {
 #[tokio::test]
 async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
     let (s, _, _) = signed_server().await;
-    s.app.keep_milestones(vec![managed(true)], None);
+    s.app
+        .keep_milestones(vec![managed(true)], Default::default());
     s.app.milestones_read(FACTORY, Ok(pressed_view()));
     // No cookie: the dashboard has no sign-in, and neither has this.
     let (status, headers, page) = raw(&s, "GET", "/factory/acme-web/releases", &[], None).await;
@@ -1724,7 +1727,8 @@ async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
 async fn without_a_sign_in_there_is_no_releases_view() {
     // No sign-in names the dashboard's site, so nothing may frame it.
     let s = server().await;
-    s.app.keep_milestones(vec![managed(true)], None);
+    s.app
+        .keep_milestones(vec![managed(true)], Default::default());
     s.app.milestones_read(FACTORY, Ok(milestone_view(true)));
     for path in [
         "/factory/acme-web/releases",
@@ -1751,10 +1755,161 @@ async fn a_labels_factory_has_no_milestones_view() {
     assert_eq!(status, 404);
 }
 
+/// A project's milestones in tehas's World as the Milestones view's press
+/// reaches them: current 0.9 (#1), next 0.10 (#2) and the backlog 0.11
+/// (#3), tagged 0.9.1, and epic #40 with its parts #41 and #42; janit
+/// signed in. The sites over `inner`, the World's site or a faulty one.
+fn milestones_world(
+    inner: impl FnOnce(&tehas_ports::fake::World) -> Arc<dyn tehas_ports::Site>,
+) -> (tehas_ports::fake::World, workshop_sync::milestones::Sites) {
+    use tehas_ports::{AccountKind, Standing, TicketKey};
+    let world = tehas_ports::fake::World::new()
+        .with_account("janit", AccountKind::Person, Standing::Write)
+        .person(workshop::web::person_key("janit").as_str(), "janit");
+    world.put_file("main", "Cargo.toml", b"version = \"0.9.1\"\n");
+    let head = world.head("main").unwrap();
+    world.clone().tag("v0.9.1", &head);
+    for (n, t) in [
+        (1, "0.9 Ripeä Ilves"),
+        (2, "0.10 Rohkea Karhu"),
+        (3, "0.11 Tyyni Kuikka"),
+    ] {
+        world.clone().target(&n.to_string(), t, None);
+    }
+    let key = |n: u64| TicketKey::Number(std::num::NonZeroU64::new(n).unwrap());
+    for p in [41, 42] {
+        world.clone().ticket(p, |t| t.title("a part"));
+    }
+    world.clone().ticket(40, |t| {
+        t.title("An epic")
+            .mark(github_client::legacy::mark_of(queue::ticket::label::EPIC))
+            .part(key(41))
+            .part(key(42))
+    });
+    let site = inner(&world);
+    let sites = workshop_sync::milestones::Sites {
+        queue: workshop_sync::github::QueueSite::new(Arc::clone(&site), None),
+        person: Some(site),
+    };
+    (world, sites)
+}
+
+/// A press on the Milestones view, from the site, as janit.
+async fn milestones_press(s: &Server, cookie: &str, press: Value) -> (u16, String) {
+    let origin = format!("http://{LANDING}");
+    let (status, _, body) = raw(
+        s,
+        "POST",
+        "/factory/acme-web/milestones",
+        &[("cookie", cookie), ("origin", &origin)],
+        Some(press),
+    )
+    .await;
+    (status, body)
+}
+
+/// The Milestones view's press is written through tehas's ports as the
+/// person who pressed (I4 slice 19): an epic and its parts pulled into the
+/// next release, each a target set as janit.
+#[tokio::test]
+async fn a_milestones_press_is_written_as_the_person_on_the_ports() {
+    let (s, _auth, cookie) = signed_server().await;
+    let (world, sites) = milestones_world(|w| Arc::new(tehas_ports::fake::FakeSite::new(w)) as _);
+    s.app.keep_milestones(
+        vec![managed(false)],
+        BTreeMap::from([(FACTORY.to_owned(), sites)]),
+    );
+    let (status, body) = milestones_press(
+        &s,
+        &cookie,
+        json!({"action": "pull", "epic": 40, "into": "next"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let placed: Vec<(String, u64, String)> = world
+        .wrote()
+        .into_iter()
+        .filter_map(|w| match w.what {
+            tehas_ports::Write::SetTarget {
+                ticket: tehas_ports::TicketKey::Number(n),
+                target: Some(t),
+            } => Some((
+                w.by.login.as_str().to_owned(),
+                n.get(),
+                t.as_str().to_owned(),
+            )),
+            _ => None,
+        })
+        .collect();
+    let by = |n| ("janit".to_owned(), n, "2".to_owned());
+    assert_eq!(placed, [by(40), by(41), by(42)]);
+}
+
+/// GitHub no longer taking janit's sign-in on a Milestones press is read
+/// from the outcome: 401 `sign in first`, and the session ends.
+#[tokio::test]
+async fn a_signed_out_milestones_press_ends_the_session() {
+    use tehas_ports::fake::{Fault, Faulty, Op, TicketsOp};
+    let (s, _auth, cookie) = signed_server().await;
+    let (world, sites) = milestones_world(|w| {
+        Arc::new(
+            Faulty::new(tehas_ports::fake::FakeSite::new(w))
+                .on(Op::Tickets(TicketsOp::SetTarget), Fault::SignedOut),
+        ) as _
+    });
+    s.app.keep_milestones(
+        vec![managed(false)],
+        BTreeMap::from([(FACTORY.to_owned(), sites)]),
+    );
+    let press = json!({"action": "pull", "epic": 40, "into": "next"});
+    let (status, body) = milestones_press(&s, &cookie, press.clone()).await;
+    assert_eq!(
+        (status, body.contains("sign in first")),
+        (401, true),
+        "{body}"
+    );
+    assert!(world.wrote().is_empty());
+    // The session ended: the next press is the sign-in page, and sends
+    // nothing.
+    let (_, body) = milestones_press(&s, &cookie, press).await;
+    assert!(!body.contains("\"ok\""), "{body}");
+    assert!(world.wrote().is_empty());
+}
+
+/// A pass that failed (a spent budget, an outage) leaves the last view it
+/// read standing (I4 slice 19): the page and Obeya keep it, the failure is
+/// the log's.
+#[tokio::test]
+async fn a_failed_milestones_pass_leaves_the_last_view_standing() {
+    let s = server().await;
+    s.app
+        .keep_milestones(vec![managed(true)], Default::default());
+    // With no view read yet, the failure is what there is.
+    s.app.milestones_read(
+        FACTORY,
+        Err("the tags' read: GitHub could not be reached".into()),
+    );
+    let (_, body) = s
+        .industry("GET", "/factory/acme-web/milestones.json", None)
+        .await;
+    assert!(body.contains("could not be reached"), "{body}");
+    s.app.milestones_read(FACTORY, Ok(milestone_view(true)));
+    s.app.milestones_read(
+        FACTORY,
+        Err("the tags' read: GitHub could not be reached".into()),
+    );
+    let (_, body) = s
+        .industry("GET", "/factory/acme-web/milestones.json", None)
+        .await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["view"]["current"]["title"], "0.9 Ripeä Ilves", "{body}");
+}
+
 #[tokio::test]
 async fn a_press_without_a_sign_in_is_401() {
     let s = server().await;
-    s.app.keep_milestones(vec![managed(true)], None);
+    s.app
+        .keep_milestones(vec![managed(true)], Default::default());
     let (status, _) = s
         .industry(
             "POST",
@@ -3190,7 +3345,8 @@ async fn a_landing_sign_out_ends_the_framed_stream() {
 #[tokio::test]
 async fn signed_in_the_chat_and_milestones_link_tickets_to_the_factory_site() {
     let (s, _, cookie) = signed_server().await;
-    s.app.keep_milestones(vec![managed(true)], None);
+    s.app
+        .keep_milestones(vec![managed(true)], Default::default());
     let (status, _, page) = raw(
         &s,
         "GET",

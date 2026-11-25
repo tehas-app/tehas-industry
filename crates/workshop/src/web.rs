@@ -280,11 +280,12 @@ impl Reads for PageReads<'_> {
     }
 }
 
-/// The managed factories' milestones: each one's setup, the last view its
+/// The managed factories' milestones: each one's setup, the sites a press
+/// reaches GitHub through (tehas's ports, I4 slice 19), the last view its
 /// pass read, and what wakes the pass after a press.
 struct Milestones {
-    /// None only in a test's server, which presses nothing.
-    gh: Option<Arc<Gh>>,
+    /// None for a factory of a test's server, which presses nothing.
+    sites: BTreeMap<String, milestones::Sites>,
     setups: BTreeMap<String, Setup>,
     wake: BTreeMap<String, Arc<Notify>>,
     read: Mutex<BTreeMap<String, Result<milestones::View, String>>>,
@@ -1208,15 +1209,15 @@ impl App {
         serde_json::to_value(progress::line(&facts)).unwrap_or(Value::Null)
     }
 
-    /// The managed factories whose Milestones view this serves, and GitHub
-    /// to write a press to.
-    pub fn keep_milestones(&self, setups: Vec<Setup>, gh: Option<Arc<Gh>>) {
+    /// The managed factories whose Milestones view this serves, and the
+    /// sites of each that a press is written through.
+    pub fn keep_milestones(&self, setups: Vec<Setup>, sites: BTreeMap<String, milestones::Sites>) {
         let wake = setups
             .iter()
             .map(|s| (s.factory.clone(), Arc::new(Notify::new())))
             .collect();
         let _ = self.milestones.set(Milestones {
-            gh,
+            sites,
             setups: setups.into_iter().map(|s| (s.factory.clone(), s)).collect(),
             wake,
             read: Mutex::new(BTreeMap::new()),
@@ -1228,15 +1229,37 @@ impl App {
         self.milestones.get()?.wake.get(factory).cloned()
     }
 
-    /// What `factory`'s milestones pass read last.
+    /// What `factory`'s milestones pass read last. A pass that failed (a
+    /// spent budget, an outage) leaves the last view it read standing: its
+    /// failure is said once in the log (I4 slice 19).
     pub fn milestones_read(&self, factory: &str, read: Result<milestones::View, String>) {
         if let Some(m) = self.milestones.get() {
-            lock(&m.read).insert(factory.to_owned(), read);
+            let mut kept = lock(&m.read);
+            if read.is_err() && matches!(kept.get(factory), Some(Ok(_))) {
+                return;
+            }
+            kept.insert(factory.to_owned(), read);
         }
     }
 
     fn milestone_setup(&self, factory: &str) -> Option<&Setup> {
         self.milestones.get()?.setups.get(factory)
+    }
+
+    /// The sites `factory`'s milestones are written through.
+    fn milestone_sites(&self, factory: &str) -> Option<&milestones::Sites> {
+        self.milestones.get()?.sites.get(factory)
+    }
+
+    /// The key `person`'s user token is held under for a press through
+    /// the ticket pages' sites, held there now, as a ticket's press holds
+    /// it (`send_press`).
+    fn hold_person(&self, person: &auth::Person) -> tehas_ports::PersonKey {
+        let key = ticket_port::person_key(&person.login);
+        if let Some(people) = self.tickets.get().and_then(|t| t.people.as_ref()) {
+            people.hold(&key, &person.login, person.token());
+        }
+        key
     }
 
     /// Where the factory's dashboard frames the Releases view, and that
@@ -4393,33 +4416,27 @@ impl App {
         let Ok(what) = serde_json::from_slice::<Press>(&body) else {
             return error(StatusCode::BAD_REQUEST, "not a press of this view");
         };
-        let Some(gh) = &m.gh else {
+        let Some(sites) = m.sites.get(name) else {
             return error(StatusCode::SERVICE_UNAVAILABLE, "GitHub is not set up here");
         };
-        let done = milestones::press(
-            &**gh,
-            setup,
-            &self.store,
-            &person.login,
-            person.token(),
-            &what,
-            now(),
-        )
-        .await;
+        let key = self.hold_person(&person);
+        let done =
+            milestones::press(sites, setup, &self.store, &person.login, key, &what, now()).await;
         if let Some(w) = m.wake.get(name) {
             w.notify_one();
         }
         match done {
             Ok(p) => json_answer(StatusCode::OK, &json!({ "ok": true, "said": p.said })),
             Err(Refused::Conflict(why)) => error(StatusCode::CONFLICT, &why),
+            // A token GitHub no longer takes ends the person's sessions,
+            // Obeya's with them, as the ticket page's presses do.
+            Err(Refused::SignedOut(why)) => {
+                eprintln!("industry-workshop: {name}: milestones: {why}");
+                auth.end_login(&person.login);
+                error(StatusCode::UNAUTHORIZED, "sign in first")
+            }
             Err(Refused::Failed(why)) => {
                 eprintln!("industry-workshop: {name}: milestones: {why}");
-                // A token GitHub no longer takes ends the person's sessions,
-                // Obeya's with them, as the ticket page's presses do.
-                if workshop_sync::obeya::sign_in_refused(&why) {
-                    auth.end_login(&person.login);
-                    return error(StatusCode::UNAUTHORIZED, "sign in first");
-                }
                 error(StatusCode::BAD_GATEWAY, &why)
             }
         }

@@ -1187,3 +1187,32 @@ workshop_auth::SignIn	v2/i4-slice-20a
 \bpi_scope\b	v2/i4-slice-20a
 \bpull_scope\b	v2/i4-slice-20a
 \bpatrol_scope\b	v2/i4-slice-20a
+
+# I4 slice 19: the workshop's milestones, their bump, its merge and its tag
+# go through tehas's ports (the tickets port's targets, the board's closed
+# and target work, the code host's change, checks and writes), so the
+# milestones' GitHub trait, `Gh`'s implementation of it with its GraphQL
+# document and its bump branch check, the milestones' pull request types,
+# their actor of a token, and Obeya's 401 text match go. `PullRef` is
+# `BumpRef`, its keys on Obeya's wire the same.
+ports::Forge	I4 slice 19
+impl crate::ports::Forge	I4 slice 19
+\bMEMBERS_QUERY\b	I4 slice 19
+\bMEMBERS_PAGES_MAX\b	I4 slice 19
+\bmember_of\b	I4 slice 19
+\bsign_in_refused\b	I4 slice 19
+\bPullRef\b	I4 slice 19
+struct Pull {	I4 slice 19
+As::App	I4 slice 19
+As::Person(	I4 slice 19
+\bwith_queues\b	I4 slice 19
+\bepics_read\b	I4 slice 19
+\bis_bump\b	I4 slice 19
+\bopen_bump\b	I4 slice 19
+\bclose_pull\b	I4 slice 19
+\bmake_milestone\b	I4 slice 19
+\bedit_milestone\b	I4 slice 19
+\bset_milestone\b	I4 slice 19
+\brecent_epics\b	I4 slice 19
+\bgraphql_page\b	I4 slice 19
+\bconnection_of\b	I4 slice 19

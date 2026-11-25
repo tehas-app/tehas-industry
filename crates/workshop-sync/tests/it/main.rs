@@ -7,6 +7,7 @@ mod achievements_kept;
 mod fields;
 mod github;
 mod milestones;
+mod milestones_site;
 mod news;
 mod obeya;
 mod progress;

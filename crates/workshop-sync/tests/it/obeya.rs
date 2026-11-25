@@ -870,21 +870,6 @@ fn obeyas_drafts_are_kept_apart_from_the_wizards() {
 }
 
 #[test]
-fn a_refused_token_is_told_from_any_other_failure() {
-    assert!(obeya::sign_in_refused(
-        "GitHub answered 401 to the comment on #431"
-    ));
-    assert!(obeya::sign_in_refused(
-        "the milestone of #431: GitHub answered 401 to the milestone of #431"
-    ));
-    assert!(!obeya::sign_in_refused(
-        "GitHub answered 403 to the comment on #431"
-    ));
-    assert!(!obeya::sign_in_refused("GitHub answered 4010 to it"));
-    assert!(!obeya::sign_in_refused("the connection was refused"));
-}
-
-#[test]
 fn a_release_tracker_is_named_by_a_version_and_lists_its_parts() {
     let tracker = json!({"title": "Release v0.10.0: exports",
                          "body": "## Parts\n\n1. [ ] #431 Export\n\n## Done when\n"});

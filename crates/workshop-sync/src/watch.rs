@@ -20,7 +20,7 @@ use crate::achievements;
 use crate::activity;
 use crate::board::{Board, read_live};
 use crate::fields;
-use crate::github::{self, Gh};
+use crate::github;
 use crate::news::News;
 use crate::ports::{AnswerFault, Answering, Floor, Orders};
 use crate::store::Store;
@@ -367,11 +367,12 @@ async fn next_sync(wanted: &tokio::sync::Notify, events: &tokio::sync::Notify, b
 }
 
 /// Keeps a managed factory's milestones, and its view on the page, once a
-/// [`MILESTONES_EVERY`] and after each press.
+/// [`MILESTONES_EVERY`] and after each press, through the factory's
+/// `sites` (tehas's ports, I4 slice 19).
 pub async fn keep_milestones(
     app: Arc<impl Hub>,
     store: Arc<Store>,
-    gh: Arc<Gh>,
+    sites: crate::milestones::Sites,
     setup: crate::milestones::Setup,
     state: std::path::PathBuf,
 ) {
@@ -384,7 +385,7 @@ pub async fn keep_milestones(
         let lineup = (setup.mode == settings::Milestones::Industry)
             .then(|| app.lineup(&setup.factory))
             .flatten();
-        let read = crate::milestones::keep_with(&*gh, &setup, &store, at, lineup.as_ref())
+        let read = crate::milestones::keep_with(&sites, &setup, &store, at, lineup.as_ref())
             .await
             .map(|(view, refilled)| {
                 if let Some(r) = refilled {

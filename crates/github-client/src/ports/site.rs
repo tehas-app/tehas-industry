@@ -51,6 +51,10 @@
 //!
 //! `Program` is what one program's sites share: the ledger, the notices
 //! and the factory's tokens; `Program::app_site` builds a site on them.
+//! Its sites of one App share one cell of that App's bot id (I4 slice 19):
+//! an id the program gives, or one `me` reads through any of them, is the
+//! id of every site of that App at once, and a site of another App never
+//! reads it.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -112,6 +116,9 @@ pub(crate) struct Options {
     /// The user id of the App's bot account, `<slug>[bot]`, as the program
     /// was given it. None: `Identity::me` reads it from GitHub.
     pub(crate) bot: Option<u64>,
+    /// The cell the site keeps that id in, shared with the program's other
+    /// sites of the same App. None: one of its own.
+    pub(crate) bot_cell: Option<BotCell>,
     /// The operator's own credential, as their command-line tool for
     /// GitHub is signed in, for `Actor::Operator`. None: that actor is
     /// `Refused(Unsupported)`.
@@ -180,6 +187,7 @@ impl Options {
             play: None,
             sign_in: None,
             bot: None,
+            bot_cell: None,
             operator: None,
             health: None,
             board_cache: None,
@@ -371,6 +379,9 @@ impl std::fmt::Debug for People {
 pub struct Program {
     health: Health,
     tokens: Arc<dyn TokenStore>,
+    /// The cell of each App's bot id, by the App's id: every site the
+    /// program builds for that App holds the same one.
+    bots: Mutex<HashMap<u64, BotCell>>,
     /// The board cache every site of the program shares, so a write
     /// through one (a person's press) drops what another (the sync) kept
     /// of the same project: its keys hold the project and the reader.
@@ -389,6 +400,7 @@ impl Program {
                 clock,
             },
             tokens: Arc::new(Tokens::new()),
+            bots: Mutex::default(),
             board_cache: Arc::new(BoardCache::new(Arc::new(Steady::new()))),
         }
     }
@@ -492,11 +504,16 @@ impl Program {
         self.site_of(options)
     }
 
-    /// The site of `options` on what the program's sites share.
-    fn site_of(&self, mut options: Options) -> Result<Arc<GitHub>, String> {
+    /// The site of `options` on what the program's sites share: with an
+    /// App, that App's one cell of its bot id.
+    pub(crate) fn site_of(&self, mut options: Options) -> Result<Arc<GitHub>, String> {
         options.tokens = Arc::clone(&self.tokens);
         options.health = Some(self.health.clone());
         options.board_cache = Some(Arc::clone(&self.board_cache));
+        if let Some(app) = &options.app {
+            let mut bots = lock(&self.bots);
+            options.bot_cell = Some(Arc::clone(bots.entry(app.id).or_default()));
+        }
         GitHub::new(options)
     }
 }
@@ -519,6 +536,9 @@ fn host_of(api: &str) -> HostId {
         other => HostId::new(other),
     }
 }
+
+/// The user id of the App's bot account, as one or more sites hold it.
+pub(crate) type BotCell = Arc<Mutex<Option<u64>>>;
 
 /// Calls and points by caller, port and pool.
 type Meter = HashMap<(Caller, PortName, Pool), (u32, u32)>;
@@ -548,8 +568,9 @@ pub(crate) struct Shared {
     /// What the board keeps between reads, which every write of the site
     /// tells (slice 9): one per site, shared by its views and handles.
     pub(crate) board_cache: Arc<BoardCache>,
-    /// The user id of the App's bot account: given, or read by `me`.
-    bot: Mutex<Option<u64>>,
+    /// The user id of the App's bot account: given, or read by `me`. The
+    /// program's sites of one App share it.
+    bot: BotCell,
     /// The operator's credential, for `Actor::Operator`.
     operator: Option<Secret>,
     meter: Mutex<Meter>,
@@ -561,6 +582,20 @@ pub(crate) struct Shared {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The cell a site keeps its bot id in: the program's, or one of its own,
+/// holding `given` unless it holds an id already. An id a cell holds is
+/// never replaced: not by a read, and not by a later site's setting.
+fn bot_cell(cell: Option<BotCell>, given: Option<u64>) -> BotCell {
+    let cell = cell.unwrap_or_default();
+    if let Some(id) = given.filter(|id| *id != 0) {
+        let mut held = lock(&cell);
+        if held.is_none_or(|known| known == 0) {
+            *held = Some(id);
+        }
+    }
+    cell
 }
 
 impl GitHub {
@@ -619,7 +654,7 @@ impl GitHub {
             board_cache: options
                 .board_cache
                 .unwrap_or_else(|| Arc::new(BoardCache::new(Arc::new(Steady::new())))),
-            bot: Mutex::new(options.bot),
+            bot: bot_cell(options.bot_cell, options.bot),
             operator: options.operator,
             meter: Mutex::default(),
             holds: Mutex::default(),

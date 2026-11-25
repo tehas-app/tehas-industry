@@ -1232,8 +1232,6 @@ fn what_is_not_built_is_unsupported_with_no_request() {
         h.assign(&key(7), &tehas_ports::AccountId::new("1")),
         unsupported
     );
-    let target = tehas_ports::TargetId::new("3");
-    assert_eq!(h.set_target(&key(7), Some(&target)), unsupported);
     let new = tehas_ports::NewBlueprint {
         title: "t".to_owned(),
         body: tehas_ports::Body::Text("b".to_owned()),
