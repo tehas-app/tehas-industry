@@ -1049,7 +1049,9 @@ const PATROL_SCAN: &str = "patrol-scan";
 /// `industry-patrol`, its folder, the patrol's token directory, and the scan
 /// user with its home and group. It runs after the workshop's restart:
 /// until then a 1.x workshop renews the patrol's token and writes the
-/// directory again. Each part is skipped when it is not there, so a
+/// directory again. So the sudoers rule and the 1.x program also stay until
+/// just after the restart, a few seconds that 1.x itself already had. Each
+/// part is skipped when it is not there, so a
 /// container that never ran 1.x passes. Delete this and
 /// [`patrol_left_on_host`] once no 1.x host remains.
 fn patrol_left_in_container() -> Step {
