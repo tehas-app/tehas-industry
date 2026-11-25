@@ -510,8 +510,8 @@ later 2.x release sends it as written here, and a reader accepts it now.
 - **`changes_unread` on a row of `tickets`.** A row of `GET
   /obeya/f/<f>/tickets` may carry a top-level boolean `changes_unread`
   beside its `pulls`, absent when false. True means the row's closing
-  changes did not read whole, so its `pulls` is what was read, possibly
-  empty: "not read", not "none". Only `tickets` rows carry `pulls`, so the
+  changes did not read whole: `pulls` lists those that were read, possibly
+  none, and is not the whole list. Only `tickets` rows carry `pulls`, so the
   rows of `queue` and `releases` carry no such flag. 2.0 sends
   `changes_unread` on the ticket view (`ticket/<n>`), where
   `ticket.changes-unread.json` records it.
