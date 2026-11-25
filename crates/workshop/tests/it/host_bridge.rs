@@ -22,7 +22,6 @@ use workshop::web::{
 use workshop_auth::{Auth, Sites};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
-use workshop_sync::github::Gh;
 use workshop_sync::store::Store;
 
 const FULL: &str = include_str!("../../../../vendor/tehas/api/host-bridge.full.json");
@@ -347,20 +346,13 @@ async fn server_full(
             .unwrap();
     }
     if signin {
-        let gh = Arc::new(Gh::new(github_client::app::App {
-            id: 1,
-            pem: String::new(),
-        }));
-        app.sign_in_with(
-            Arc::new(
-                Auth::new(Sites {
-                    origin: "http://industry.example.org".into(),
-                })
-                .with_factories([FACTORY.to_owned()])
-                .with_host_sites(true),
-            ),
-            gh,
-        );
+        app.sign_in_with(Arc::new(
+            Auth::new(Sites {
+                origin: "http://industry.example.org".into(),
+            })
+            .with_factories([FACTORY.to_owned()])
+            .with_host_sites(true),
+        ));
     }
     if let Some(on) = wizard {
         app.wizard_with(

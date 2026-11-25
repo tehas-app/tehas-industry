@@ -117,6 +117,11 @@ pub(crate) fn id_of(who: &AccountId) -> Result<u64, Outcome> {
 }
 
 impl Handle {
+    /// The login of GitHub's account `id` now, held to that id.
+    pub(crate) fn login_of_id(&mut self, id: u64) -> Result<String, Outcome> {
+        self.someone(id).map(|s| s.login)
+    }
+
     /// The account of GitHub's `id`, held to that id.
     fn someone(&mut self, id: u64) -> Result<Someone, Outcome> {
         let someone: Someone = self.rest_read(format!("/user/{id}"))?;

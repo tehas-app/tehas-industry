@@ -1,6 +1,8 @@
 //! The wizard's file, withdraw and change routes (spec
-//! `2026-11-06-ticket-wizard.md`), against a fake GitHub that records every
-//! call with the token it came with.
+//! `2026-11-06-ticket-wizard.md`), through tehas's ports on a fake World
+//! (I4 slice 20b): every call is the person's, as the World records who
+//! wrote. The read token's route mints through the real adapter against a
+//! fake GitHub, which records every mint.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -13,6 +15,8 @@ use hyper_util::rt::TokioIo;
 use net::now;
 use queue::ticket::Ticket;
 use serde_json::{Value, json};
+use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketSpec, TicketsOp, World, Wrote};
+use tehas_ports::{AccountKind, At, CloseReason, Site, Standing, Write};
 use testing::TestDir;
 use testing::fake_github::{self, Call, Fake};
 use tokio::net::{TcpListener, TcpStream};
@@ -24,6 +28,8 @@ use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 use workshop_sync::board::Known;
 use workshop_sync::store::{Filed, Store};
+
+use crate::ports_fake::PersonSite;
 
 const FACTORY: &str = "acme-web";
 const REPO: &str = "acme/acme-web";
@@ -37,42 +43,67 @@ const SCOPED: &str = fake_github::TOKEN;
 const SCOPED_EXPIRES: &str = "2099-01-01T00:00:00Z";
 /// A factory the workshop knows, whose dashboard does not show the wizard.
 const OFF: &str = "acme-api";
+/// The people the tests sign in.
+const PEOPLE: [&str; 3] = ["janit", "someone-else", "teammate"];
 
-// --- the fake GitHub ----------------------------------------------------------
+// --- the World ----------------------------------------------------------------
 
-fn public_repo(triage: bool) -> Value {
-    json!({"private": false, "has_issues": true, "archived": false,
-           "permissions": {"pull": true, "triage": triage, "push": triage}})
+/// The key the workshop holds a person's token under.
+fn key(login: &str) -> String {
+    workshop::web::person_key(login).as_str().to_owned()
 }
 
-fn issue(author: &str, labels: &[&str]) -> Value {
-    json!({"number": 7, "state": "open", "title": "Old title",
-           "body": format!("{SHAPED}\n\nOld text"),
-           "user": {"login": author},
-           "labels": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()})
+fn mark(label: &str) -> tehas_ports::Mark {
+    github_client::legacy::mark_of(label)
 }
 
-fn labeled(name: &str) -> Value {
-    json!({"event": "labeled", "label": {"name": name}})
+/// Issue #7 as `ticket` makes it from one filed by `author`, its title
+/// "Old title" and its text the wizard's.
+fn issue(
+    author: &str,
+    ticket: impl FnOnce(TicketSpec) -> TicketSpec,
+) -> impl FnOnce(TicketSpec) -> TicketSpec {
+    let author = author.to_owned();
+    move |t| {
+        ticket(
+            t.title("Old title")
+                .text(&format!("{SHAPED}\n\nOld text"))
+                .author(&author),
+        )
+    }
 }
 
-/// GitHub with a public repository the person cannot triage and issue #7 of
-/// theirs.
-fn fake() -> Fake {
-    let gh = fake_github::start(fake_github::Script::default());
-    gh.tracker(|g| {
-        g.repo = public_repo(false);
-        g.issue = issue("janit", &[]);
-    });
-    gh
+/// A public repository, each person signed in with `Write` standing (the
+/// World lets no account below it close or mark), and issue #7 as `ticket`
+/// makes it. Its clock is now, so a press's time and the World's agree.
+fn world_with(author: &str, ticket: impl FnOnce(TicketSpec) -> TicketSpec) -> World {
+    let mut w = World::new();
+    for p in PEOPLE {
+        w = w
+            .with_account(p, AccountKind::Person, Standing::Write)
+            .person(&key(p), p);
+    }
+    let w = w.ticket(7, issue(author, ticket));
+    w.set_now(At::new(now()));
+    w
 }
 
-/// The calls that write.
-fn writes(gh: &Fake) -> Vec<Call> {
-    gh.calls()
-        .into_iter()
-        .filter(|(m, ..)| m != "GET")
-        .collect()
+/// Issue #7 of janit's, with nothing on it.
+fn world() -> World {
+    world_with("janit", |t| t)
+}
+
+/// What the World wrote.
+fn writes(w: &World) -> Vec<Wrote> {
+    w.wrote()
+}
+
+/// The tickets the World filed.
+fn filed(w: &World) -> usize {
+    writes(w)
+        .iter()
+        .filter(|w| matches!(w.what, Write::FileTicket(_)))
+        .count()
 }
 
 // --- the workshop under test -----------------------------------------------------
@@ -87,18 +118,39 @@ impl Sink for Quiet {
 struct Rig {
     _dir: TestDir,
     addr: SocketAddr,
+    /// The fake GitHub the factory's read tokens are minted on.
     gh: Fake,
+    world: World,
+    /// The factory's site, as GitHub says a person's standing.
+    site: PersonSite,
     session: String,
     store: Arc<Store>,
     auth: Arc<Auth>,
 }
 
 async fn rig() -> Rig {
-    rig_on(fake()).await
+    rig_on(world()).await
 }
 
-/// The rig with GitHub as `gh` is.
-async fn rig_on(gh: Fake) -> Rig {
+async fn rig_on(world: World) -> Rig {
+    rig_faulty(world, |f| f).await
+}
+
+/// The rig over `world`, its calls failing as `faults` says.
+async fn rig_faulty(
+    world: World,
+    faults: impl FnOnce(Faulty<FakeSite>) -> Faulty<FakeSite>,
+) -> Rig {
+    rig_minting(world, faults, fake_github::Script::default()).await
+}
+
+/// The rig with GitHub's mints as `script` answers them.
+async fn rig_minting(
+    world: World,
+    faults: impl FnOnce(Faulty<FakeSite>) -> Faulty<FakeSite>,
+    script: fake_github::Script,
+) -> Rig {
+    let gh = fake_github::start(script);
     let dir = TestDir::new("wizard-api");
     let d = dir.to_path_buf();
     let store = Arc::new(Store::open(&d.join("chat.db")).unwrap());
@@ -109,20 +161,13 @@ async fn rig_on(gh: Fake) -> Rig {
         notify,
         vec![(FACTORY.to_string(), sink)],
     );
-    let ghc = Arc::new(
-        workshop_sync::github::Gh::new(github_client::app::App {
-            id: 1,
-            pem: APP_KEY.to_owned(),
-        })
-        .with_api(&gh.url),
-    );
     let auth = Arc::new(Auth::new(Sites {
         origin: format!("http://{LANDING}"),
     }));
-    app.sign_in_with(Arc::clone(&auth), ghc);
+    app.sign_in_with(Arc::clone(&auth));
     // The wizard's read token is minted through the factory's site on
-    // tehas's ports (I4 slice 20a).
-    let site = github_client::ports::app_site(
+    // tehas's ports (I4 slice 20a), here the adapter's against the fake.
+    let tokens = github_client::ports::app_site(
         "industry-test",
         REPO,
         github_client::app::App {
@@ -133,9 +178,11 @@ async fn rig_on(gh: Fake) -> Rig {
         None,
     )
     .unwrap();
+    let faulty: Arc<dyn Site> = Arc::new(faults(Faulty::new(FakeSite::new(&world))));
+    let site = PersonSite::new(faulty).with_tokens(tokens);
     app.keep_tickets(
         Vec::new(),
-        BTreeMap::from([(FACTORY.to_string(), site)]),
+        BTreeMap::from([(FACTORY.to_string(), site.site())]),
         None,
     );
     app.wizard_with(
@@ -168,6 +215,8 @@ async fn rig_on(gh: Fake) -> Rig {
         _dir: dir,
         addr,
         gh,
+        world,
+        site,
         session,
         store,
         auth,
@@ -270,6 +319,13 @@ impl Rig {
         assert_eq!(status, 200, "{v}");
         v
     }
+
+    /// Every write was the person's own.
+    fn all_by(&self, login: &str) {
+        for w in writes(&self.world) {
+            assert_eq!(w.by.login.as_str(), login, "{w:?}");
+        }
+    }
 }
 
 // --- the wizard's read token ---------------------------------------------------------
@@ -355,9 +411,8 @@ async fn the_token_route_needs_a_person_s_session() {
 
 #[tokio::test]
 async fn the_token_route_refuses_a_person_who_cannot_read_the_repository() {
-    let gh = fake();
-    gh.tracker(|g| g.repo_status = 404);
-    let r = rig_on(gh).await;
+    let r = rig().await;
+    r.site.hide(true);
     let (status, v) = r.token(Some(KEY), json!({"factory": FACTORY})).await;
     assert_eq!(status, 403, "{v}");
     assert!(v.get("token").is_none());
@@ -387,15 +442,15 @@ async fn the_token_is_minted_once_and_served_again() {
 /// naming the factory, and GitHub is not asked.
 #[tokio::test]
 async fn the_mint_has_a_ceiling_an_hour() {
-    let gh = fake_github::start(fake_github::Script {
-        expires_at: "2020-01-01T00:00:00Z".to_owned(),
-        ..fake_github::Script::default()
-    });
-    gh.tracker(|g| {
-        g.repo = public_repo(false);
-        g.issue = issue("janit", &[]);
-    });
-    let r = rig_on(gh).await;
+    let r = rig_minting(
+        world(),
+        |f| f,
+        fake_github::Script {
+            expires_at: "2020-01-01T00:00:00Z".to_owned(),
+            ..fake_github::Script::default()
+        },
+    )
+    .await;
     for _ in 0..MINTS_PER_HOUR {
         let (status, v) = r.token(Some(KEY), json!({"factory": FACTORY})).await;
         assert_eq!(status, 200, "{v}");
@@ -455,13 +510,14 @@ async fn the_token_is_asked_read_only_for_the_one_repository() {
             },
         })
     );
-    // Nothing else was asked of GitHub but whether the person may read the
-    // repository, with their own token, and the installation on the owner.
+    // Nothing else was asked of the App's GitHub but the installation on
+    // the owner: whether the person may read the repository went through
+    // the factory's site as them.
     let calls = r.gh.calls();
-    assert_eq!(calls.len(), 3, "{calls:?}");
-    assert_eq!(calls[0].1, "/repos/acme/acme-web");
-    assert_eq!(calls[0].2, format!("Bearer {PERSON_TOKEN}"));
-    assert_eq!(calls[1].1, "/repos/acme/acme-web/installation");
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0].1, "/repos/acme/acme-web/installation");
+    let me = tehas_ports::Actor::Person(workshop::web::person_key("janit"));
+    assert!(r.world.sent_by(&me) > 0);
 }
 
 // --- filing -----------------------------------------------------------------------
@@ -473,56 +529,41 @@ async fn filing_twice_makes_one_issue() {
     let (s2, second) = r.file("draft-1").await;
     assert_eq!((s1, s2), (200, 200), "{first} {second}");
     assert_eq!(first, second);
-    assert_eq!(first["number"], 42);
-    assert_eq!(
-        first["url"],
-        "https://github.example/acme/acme-web/issues/42"
-    );
-    let posts = writes(&r.gh)
-        .into_iter()
-        .filter(|(_, p, ..)| p.ends_with("/issues"))
-        .count();
-    assert_eq!(posts, 1);
+    assert_eq!(first["number"], 8);
+    assert!(first["url"].as_str().unwrap().ends_with("/8"), "{first}");
+    assert_eq!(filed(&r.world), 1);
     // Another draft is another issue.
     let (_, other) = r.file("draft-2").await;
-    assert_eq!(other["number"], 43);
+    assert_eq!(other["number"], 9);
 }
 
 #[tokio::test]
-async fn filing_writes_as_the_person() {
+async fn filing_writes_as_the_person_with_no_mark() {
     let r = rig().await;
     r.file("d").await;
-    let w = writes(&r.gh);
-    assert_eq!(w.len(), 1);
-    let (method, path, auth, body) = &w[0];
-    assert_eq!(
-        (method.as_str(), path.as_str()),
-        ("POST", "/repos/acme/acme-web/issues")
-    );
-    assert_eq!(auth, &format!("Bearer {PERSON_TOKEN}"));
-    assert!(
-        body["body"]
-            .as_str()
-            .unwrap()
-            .starts_with("Shaped with the ticket wizard.\n\nThe panel")
-    );
-    assert_eq!(body["title"], "Show tokens per panel");
-    // Every call, reads included, was the person's.
-    for (_, _, auth, _) in r.gh.calls() {
-        assert_eq!(auth, format!("Bearer {PERSON_TOKEN}"));
-    }
-}
-
-#[tokio::test]
-async fn filing_applies_no_label() {
-    let r = rig().await;
-    r.file("d").await;
-    let w = writes(&r.gh);
+    let w = writes(&r.world);
     assert_eq!(w.len(), 1, "{w:?}");
-    let mut keys: Vec<&String> = w[0].3.as_object().unwrap().keys().collect();
-    keys.sort();
-    assert_eq!(keys, ["body", "title"]);
-    assert!(r.gh.calls().iter().all(|(_, p, ..)| !p.contains("label")));
+    let Write::FileTicket(new) = &w[0].what else {
+        panic!("{w:?}");
+    };
+    assert_eq!(new.title, "Show tokens per panel");
+    let tehas_ports::Body::Text(text) = &new.text else {
+        panic!("{new:?}");
+    };
+    assert!(text.starts_with("Shaped with the ticket wizard.\n\nThe panel"));
+    // No label: how a ticket gets one is the ticket page's business.
+    assert!(new.marks.is_empty() && new.markers.is_empty(), "{new:?}");
+    r.all_by("janit");
+    // Every call, reads included, was the person's but their standing,
+    // which GitHub tells the App.
+    let me = tehas_ports::Actor::Person(workshop::web::person_key("janit"));
+    let app = tehas_ports::Actor::Ours(tehas_ports::Scope::Read);
+    assert_eq!(
+        r.world.sent(),
+        r.world.sent_by(&me) + r.world.sent_by(&app),
+        "no other account was asked"
+    );
+    assert_eq!(r.world.sent_by(&app), 1, "the standing alone, as the App");
 }
 
 #[tokio::test]
@@ -546,7 +587,7 @@ async fn a_bad_draft_or_title_files_nothing() {
         )
         .await;
     assert_eq!(s, 404);
-    assert!(writes(&r.gh).is_empty());
+    assert!(writes(&r.world).is_empty());
 }
 
 // --- who ----------------------------------------------------------------------------
@@ -559,19 +600,15 @@ async fn who_says_what_the_person_may_do_and_keeps_it_five_minutes() {
         v,
         json!({"login": "janit", "can_read": true, "can_file": true, "visibility": "public"})
     );
+    let asked = r.world.sent();
     r.who("").await;
-    let repo_reads =
-        r.gh.calls()
-            .iter()
-            .filter(|(_, p, ..)| p == "/repos/acme/acme-web")
-            .count();
-    assert_eq!(repo_reads, 1);
+    assert_eq!(r.world.sent(), asked, "kept: nothing asked again");
 }
 
 #[tokio::test]
 async fn who_on_a_private_repo_the_person_cannot_read_says_so() {
     let r = rig().await;
-    r.gh.tracker(|g| g.repo_status = 404);
+    r.site.hide(true);
     let v = r.who("").await;
     assert_eq!(
         v,
@@ -579,16 +616,24 @@ async fn who_on_a_private_repo_the_person_cannot_read_says_so() {
     );
     let (s, _) = r.file("d").await;
     assert_eq!(s, 403);
-    assert!(writes(&r.gh).is_empty());
+    assert!(writes(&r.world).is_empty());
+}
+
+#[tokio::test]
+async fn who_on_a_repository_with_issues_off_or_archived_may_not_file() {
+    for w in [world().tracker_off(), world().archived()] {
+        let r = rig_on(w).await;
+        let v = r.who("").await;
+        assert_eq!(v["can_file"], false, "{v}");
+        let (s, _) = r.file("d").await;
+        assert_eq!(s, 403);
+        assert!(writes(&r.world).is_empty());
+    }
 }
 
 #[tokio::test]
 async fn who_names_a_private_repo_and_what_may_be_done_to_a_number() {
-    let r = rig().await;
-    r.gh.tracker(|g| {
-        g.repo = json!({"private": true, "has_issues": true, "permissions": {"pull": true}});
-        g.issue = issue("janit", &["tehas:ready"]);
-    });
+    let r = rig_on(world_with("janit", |t| t.mark(mark("tehas:ready"))).private()).await;
     let v = r.who("&number=7").await;
     assert_eq!(v["visibility"], "private");
     assert_eq!(v["number"], 7);
@@ -596,7 +641,7 @@ async fn who_names_a_private_repo_and_what_may_be_done_to_a_number() {
         (v["may_withdraw"].clone(), v["may_change"].clone()),
         (json!(true), json!(true))
     );
-    r.gh.tracker(|g| g.issue = issue("janit", &["tehas:running"]));
+    let r = rig_on(world_with("janit", |t| t.mark(mark("tehas:running")))).await;
     let v = r.who("&number=7").await;
     assert_eq!(
         (v["may_withdraw"].clone(), v["may_change"].clone()),
@@ -608,54 +653,54 @@ async fn who_names_a_private_repo_and_what_may_be_done_to_a_number() {
 
 #[tokio::test]
 async fn withdraw_while_planning_runs_is_409() {
-    let r = rig().await;
-    r.gh.tracker(|g| g.issue = issue("janit", &["tehas:planning"]));
+    let r = rig_on(world_with("janit", |t| t.mark(mark("tehas:planning")))).await;
     let (s, _) = r.withdraw().await;
     assert_eq!(s, 409);
-    assert!(writes(&r.gh).is_empty());
+    assert!(writes(&r.world).is_empty());
 }
 
 #[tokio::test]
 async fn withdraw_between_planning_turns_is_allowed() {
-    let r = rig().await;
-    r.gh.tracker(|g| {
-        g.issue = issue("janit", &["tehas:question"]);
-        // Planning ran, and stopped on a question.
-        g.timeline = vec![labeled("tehas:planning")];
-    });
+    // Planning ran, and stopped on a question.
+    let r = rig_on(world_with("janit", |t| {
+        t.mark(mark("tehas:question")).event(
+            tehas_ports::Happened::Marked(mark("tehas:planning")),
+            Some("tehas"),
+            Some(At::new(now() - 60)),
+        )
+    }))
+    .await;
     let (s, v) = r.withdraw().await;
     assert_eq!(s, 200, "{v}");
 }
 
 #[tokio::test]
 async fn a_held_ticket_may_be_withdrawn() {
-    let r = rig().await;
-    r.gh.tracker(|g| {
-        g.timeline = vec![json!({"event": "commented", "user": {"login": "janit"},
-            "body": hold_comment("janit", "later", &[])})];
-    });
-    let (s, _) = r.withdraw().await;
-    assert_eq!(s, 200);
+    let (text, marker) = queue::ticket::hold("janit", "later", &[]);
+    let r = rig_on(world_with("janit", |t| {
+        t.comment_marked("janit", &text, vec![marker])
+    }))
+    .await;
+    let (s, v) = r.withdraw().await;
+    assert_eq!(s, 200, "{v}");
 }
 
 #[tokio::test]
 async fn withdraw_after_a_cycle_started_is_409() {
-    let r = rig().await;
     // The cycle ran and the label is gone.
-    r.gh.tracker(|g| g.timeline = vec![labeled("tehas:running")]);
+    let r = rig_on(world_with("janit", |t| {
+        t.event(
+            tehas_ports::Happened::Marked(mark("tehas:running")),
+            Some("tehas"),
+            Some(At::new(now() - 60)),
+        )
+    }))
+    .await;
     assert_eq!(r.withdraw().await.0, 409);
-    // A pull request links the issue.
-    r.gh.tracker(|g| {
-        g.timeline = vec![json!({"event": "cross-referenced",
-            "source": {"issue": {"number": 9, "pull_request": {"url": "x"}}}})];
-    });
+    // A pull request closes the issue.
+    let r = rig_on(world().change(9, "work", |c| c.closes(7))).await;
     assert_eq!(r.withdraw().await.0, 409);
-    // A mention by an issue is not a pull request.
-    r.gh.tracker(|g| {
-        g.timeline = vec![json!({"event": "cross-referenced",
-            "source": {"issue": {"number": 9}}})];
-    });
-    assert_eq!(r.withdraw().await.0, 200);
+    assert!(writes(&r.world).is_empty());
 }
 
 #[tokio::test]
@@ -663,30 +708,28 @@ async fn withdraw_comments_then_closes_not_planned() {
     let r = rig().await;
     let (s, v) = r.withdraw().await;
     assert_eq!(s, 200, "{v}");
-    let w = writes(&r.gh);
+    let w = writes(&r.world);
     assert_eq!(w.len(), 2, "{w:?}");
-    assert_eq!(
-        (w[0].0.as_str(), w[0].1.as_str()),
-        ("POST", "/repos/acme/acme-web/issues/7/comments")
-    );
-    assert_eq!(w[0].3, json!({"body": "Withdrawn by janit: filed twice"}));
-    assert_eq!(
-        (w[1].0.as_str(), w[1].1.as_str()),
-        ("PATCH", "/repos/acme/acme-web/issues/7")
-    );
-    assert_eq!(
-        w[1].3,
-        json!({"state": "closed", "state_reason": "not_planned"})
-    );
-    for (_, _, auth, _) in &w {
-        assert_eq!(auth, &format!("Bearer {PERSON_TOKEN}"));
+    match (&w[0].what, &w[1].what) {
+        (
+            Write::TicketNote {
+                body: tehas_ports::Body::Text(text),
+                ..
+            },
+            Write::Close { reason, .. },
+        ) => {
+            assert_eq!(text, "Withdrawn by janit: filed twice");
+            assert_eq!(*reason, CloseReason::NotPlanned);
+        }
+        _ => panic!("{w:?}"),
     }
+    r.all_by("janit");
 }
 
 #[tokio::test]
 async fn a_stranger_may_not_withdraw() {
-    let r = rig().await;
-    r.gh.tracker(|g| g.issue = issue("someone-else", &[]));
+    let r = rig_on(world_with("someone-else", |t| t)).await;
+    r.site.set_standing(Some(Standing::Read));
     assert_eq!(r.withdraw().await.0, 403);
     assert_eq!(r.change().await.0, 403);
     let v = r.who("&number=7").await;
@@ -694,23 +737,24 @@ async fn a_stranger_may_not_withdraw() {
         (v["may_withdraw"].clone(), v["may_change"].clone()),
         (json!(false), json!(false))
     );
-    assert!(writes(&r.gh).is_empty());
+    assert!(writes(&r.world).is_empty());
 }
 
+/// GitHub's triage standing may close what it did not file, as 1.x's
+/// `permissions.triage` did; below it, read alone, may not.
 #[tokio::test]
 async fn someone_github_lets_triage_may_withdraw_another_persons_ticket() {
-    let r = rig().await;
-    r.gh.tracker(|g| {
-        g.issue = issue("someone-else", &[]);
-        g.repo = public_repo(true);
-    });
+    let r = rig_on(world_with("someone-else", |t| t)).await;
+    r.site.set_standing(Some(Standing::Triage));
     assert_eq!(r.withdraw().await.0, 200);
+    let r = rig_on(world_with("someone-else", |t| t)).await;
+    r.site.set_standing(Some(Standing::Read));
+    assert_eq!(r.withdraw().await.0, 403);
 }
 
 #[tokio::test]
 async fn a_closed_issue_is_409() {
-    let r = rig().await;
-    r.gh.tracker(|g| g.issue["state"] = json!("closed"));
+    let r = rig_on(world_with("janit", |t| t.closed(CloseReason::Done))).await;
     assert_eq!(r.withdraw().await.0, 409);
     assert_eq!(r.change().await.0, 409);
 }
@@ -719,12 +763,11 @@ async fn a_closed_issue_is_409() {
 
 #[tokio::test]
 async fn change_while_a_cycle_runs_is_409() {
-    let r = rig().await;
     for label in ["tehas:running", "tehas:planning", "tehas:refreshing"] {
-        r.gh.tracker(|g| g.issue = issue("janit", &[label]));
+        let r = rig_on(world_with("janit", |t| t.mark(mark(label)))).await;
         assert_eq!(r.change().await.0, 409, "{label}");
+        assert!(writes(&r.world).is_empty());
     }
-    assert!(writes(&r.gh).is_empty());
 }
 
 #[tokio::test]
@@ -732,19 +775,49 @@ async fn change_edits_as_the_person_and_posts_no_comment() {
     let r = rig().await;
     let (s, v) = r.change().await;
     assert_eq!(s, 200, "{v}");
-    let w = writes(&r.gh);
+    let w = writes(&r.world);
     assert_eq!(w.len(), 1, "{w:?}");
-    assert_eq!(w[0].0, "PATCH");
-    assert_eq!(w[0].3["title"], "New title");
+    let Write::EditTicket { title, text, .. } = &w[0].what else {
+        panic!("{w:?}");
+    };
+    assert_eq!(title.as_deref(), Some("New title"));
     // The wizard's line stays on a body it shaped.
-    assert_eq!(w[0].3["body"], format!("{SHAPED}\n\nNew text"));
+    assert_eq!(
+        text.as_ref(),
+        Some(&tehas_ports::Body::Text(format!("{SHAPED}\n\nNew text")))
+    );
     let noted = r.store.changes(FACTORY, 7).unwrap();
     assert_eq!(noted.len(), 1);
     assert_eq!(noted[0].login, "janit");
     assert!(noted[0].at > 0);
-    for (_, _, auth, _) in &w {
-        assert_eq!(auth, &format!("Bearer {PERSON_TOKEN}"));
-    }
+    r.all_by("janit");
+}
+
+/// A change writes only if the issue is still as it was read: one edited on
+/// the tracker between the read and the write is refused, never lost
+/// (`edit` since the revision read, `Conflict(Changed)`).
+#[tokio::test]
+async fn an_edit_made_since_the_read_refuses_the_change_and_is_kept() {
+    let r = rig().await;
+    let world = r.world.clone();
+    r.site.after_read(move || {
+        world
+            .clone()
+            .ticket(7, |t| t.text("Edited on GitHub meanwhile"));
+    });
+    let (s, v) = r.change().await;
+    assert_eq!(s, 409, "{v}");
+    assert!(
+        v["error"].as_str().unwrap().contains("changed meanwhile"),
+        "{v}"
+    );
+    assert!(
+        !writes(&r.world)
+            .iter()
+            .any(|w| matches!(w.what, Write::EditTicket { .. })),
+        "nothing written over the edit"
+    );
+    assert!(r.store.changes(FACTORY, 7).unwrap().is_empty());
 }
 
 // --- the pure parts -------------------------------------------------------------------
@@ -873,48 +946,87 @@ async fn changing_to_the_same_text_writes_nothing() {
         .await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["changed"], false);
-    assert!(writes(&r.gh).is_empty());
+    assert!(writes(&r.world).is_empty());
     assert!(r.store.changes(FACTORY, 7).unwrap().is_empty());
 }
 
+/// The file's write timed out after GitHub made the issue: the press stays
+/// pending, and the next finds that issue among the person's.
 #[tokio::test]
 async fn a_press_whose_answer_was_lost_finds_its_issue_on_retry() {
-    let r = rig().await;
-    r.gh.tracker(|g| {
-        g.drop_post = true;
-        g.create_on_drop = true;
-    });
+    let r = rig_faulty(world(), |f| {
+        f.on(
+            Op::Tickets(TicketsOp::File),
+            Fault::TimeoutMaybe { applied: true },
+        )
+        .times(1)
+    })
+    .await;
     let (s, _) = r.file("d").await;
     assert_eq!(s, 502);
     let (s, v) = r.file("d").await;
     assert_eq!(s, 200, "{v}");
-    assert_eq!(v["number"], 42);
+    assert_eq!(v["number"], 8);
     // Once recorded, a third press is answered without asking GitHub again.
+    let asked = r.world.sent();
     let (_, again) = r.file("d").await;
     assert_eq!(again, v);
-    let posts = writes(&r.gh)
-        .iter()
-        .filter(|(m, p, ..)| m == "POST" && p.ends_with("/issues"))
-        .count();
-    assert_eq!(posts, 1);
-}
-
-fn posts(r: &Rig) -> usize {
-    writes(&r.gh)
-        .iter()
-        .filter(|(m, p, ..)| m == "POST" && p.ends_with("/issues"))
-        .count()
+    assert_eq!(filed(&r.world), 1);
+    assert_eq!(r.world.sent(), asked);
 }
 
 #[tokio::test]
 async fn a_young_lost_press_with_no_issue_found_is_409_and_files_nothing_more() {
-    let r = rig().await;
-    r.gh.tracker(|g| g.drop_post = true);
+    let r = rig_faulty(world(), |f| {
+        f.on(
+            Op::Tickets(TicketsOp::File),
+            Fault::TimeoutMaybe { applied: false },
+        )
+        .times(1)
+    })
+    .await;
     assert_eq!(r.file("d").await.0, 502);
     let (s, v) = r.file("d").await;
     assert_eq!(s, 409, "{v}");
     assert_eq!(v["error"], "Wait a few minutes, then press File again.");
-    assert_eq!(posts(&r), 1);
+    assert_eq!(filed(&r.world), 0);
+}
+
+/// A server's 5xx after the request went out may follow the issue's
+/// creation: the press stays pending and a retry looks first.
+#[tokio::test]
+async fn a_5xx_after_the_issue_was_made_keeps_the_press_pending() {
+    let r = rig_faulty(world(), |f| {
+        f.on(
+            Op::Tickets(TicketsOp::File),
+            Fault::Server { applied: true },
+        )
+        .times(1)
+    })
+    .await;
+    assert_eq!(r.file("d").await.0, 502);
+    assert!(matches!(
+        r.store.filed(FACTORY, "janit", "d").unwrap(),
+        Some(Filed::Pending { .. })
+    ));
+    let (s, v) = r.file("d").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["number"], 8);
+    assert_eq!(filed(&r.world), 1);
+}
+
+/// A refusal made nothing: the press is forgotten, and the next files anew.
+#[tokio::test]
+async fn a_file_github_refused_is_forgotten() {
+    let r = rig_faulty(world(), |f| {
+        f.on(Op::Tickets(TicketsOp::File), Fault::Forbidden)
+            .times(1)
+    })
+    .await;
+    assert_eq!(r.file("d").await.0, 403);
+    assert_eq!(r.store.filed(FACTORY, "janit", "d").unwrap(), None);
+    assert_eq!(r.file("d").await.0, 200);
+    assert_eq!(filed(&r.world), 1);
 }
 
 #[tokio::test]
@@ -932,11 +1044,11 @@ async fn an_old_lost_press_with_no_issue_files_again() {
         .unwrap();
     let (s, v) = r.file("d").await;
     assert_eq!(s, 200, "{v}");
-    assert_eq!(v["number"], 42);
-    assert_eq!(posts(&r), 1);
+    assert_eq!(v["number"], 8);
+    assert_eq!(filed(&r.world), 1);
     // Recorded: a second press asks GitHub for nothing more.
     assert_eq!(r.file("d").await.1, v);
-    assert_eq!(posts(&r), 1);
+    assert_eq!(filed(&r.world), 1);
 }
 
 #[tokio::test]
@@ -947,7 +1059,7 @@ async fn a_lost_press_with_no_time_counts_as_old() {
         .unwrap();
     let (s, v) = r.file("d").await;
     assert_eq!(s, 200, "{v}");
-    assert_eq!(posts(&r), 1);
+    assert_eq!(filed(&r.world), 1);
 }
 
 #[tokio::test]
@@ -971,38 +1083,59 @@ async fn a_title_with_a_control_character_files_nothing() {
             .await;
         assert_eq!(s, 400, "{title:?}");
     }
-    assert!(writes(&r.gh).is_empty());
+    assert!(writes(&r.world).is_empty());
 }
 
 #[tokio::test]
 async fn a_withdraw_retried_after_its_close_failed_comments_once() {
-    let r = rig().await;
     // The first try commented; its close did not reach GitHub.
-    r.gh.tracker(|g| {
-        g.timeline = vec![json!({"event": "commented", "user": {"login": "janit"},
-            "body": "Withdrawn by janit: filed twice"})];
-    });
+    let r = rig_on(world_with("janit", |t| {
+        t.comment("janit", "Withdrawn by janit: filed twice")
+    }))
+    .await;
     let (s, v) = r.withdraw().await;
     assert_eq!(s, 200, "{v}");
-    let w = writes(&r.gh);
+    let w = writes(&r.world);
     assert_eq!(w.len(), 1, "{w:?}");
-    assert_eq!(w[0].0, "PATCH");
+    assert!(matches!(w[0].what, Write::Close { .. }), "{w:?}");
     // Someone else's withdrawal comment does not count as this person's.
-    let r = rig().await;
-    r.gh.tracker(|g| {
-        g.timeline = vec![
-            json!({"event": "commented", "user": {"login": "someone-else"},
-            "body": "Withdrawn by janit: forged"}),
-        ];
-    });
+    let r = rig_on(world_with("janit", |t| {
+        t.comment("someone-else", "Withdrawn by janit: forged")
+    }))
+    .await;
     assert_eq!(r.withdraw().await.0, 200);
-    assert_eq!(writes(&r.gh).len(), 2);
+    assert_eq!(writes(&r.world).len(), 2);
+}
+
+/// A withdrawal GitHub could not be reached for is said in our words, and
+/// the next press makes it whole: one note, one close.
+#[tokio::test]
+async fn a_withdraw_github_could_not_be_reached_for_is_said_and_made_on_the_next_press() {
+    let r = rig_faulty(world(), |f| {
+        f.on(Op::Tickets(TicketsOp::Apply), Fault::Unreachable)
+            .times(1)
+    })
+    .await;
+    let (s, v) = r.withdraw().await;
+    assert_eq!(s, 502, "{v}");
+    assert_eq!(
+        v["error"],
+        "GitHub was asked to withdraw the issue: GitHub could not be reached"
+    );
+    assert!(writes(&r.world).is_empty());
+    assert_eq!(r.withdraw().await.0, 200);
+    let notes = writes(&r.world)
+        .iter()
+        .filter(|w| matches!(w.what, Write::TicketNote { .. }))
+        .count();
+    assert_eq!(notes, 1);
 }
 
 #[tokio::test]
-async fn a_401_from_github_ends_the_persons_sessions() {
+async fn a_sign_in_github_no_longer_takes_ends_the_persons_sessions() {
     let r = rig().await;
-    // A person whose token GitHub no longer takes.
+    // A person whose token GitHub no longer takes: the World holds none of
+    // theirs.
     let stale = Person::new("stale".into(), "gho_expired".into());
     let code = r
         .auth
@@ -1025,11 +1158,11 @@ async fn a_401_from_github_ends_the_persons_sessions() {
         "GitHub does not accept your sign-in. Sign in again."
     );
     // The frame session is gone, so the next call is refused before GitHub.
-    let before = r.gh.calls().len();
+    let before = r.world.sent();
     let (s, v) = r.call_as(&frame, "POST", "/wizard/file", body).await;
     assert_eq!(s, 401, "{v}");
     assert_eq!(v["error"], "sign in first");
-    assert_eq!(r.gh.calls().len(), before);
+    assert_eq!(r.world.sent(), before);
     assert!(r.auth.person(Some(&cookie), now()).is_none());
     // Another person's session lives on.
     assert_eq!(r.file("d").await.0, 200);
@@ -1047,41 +1180,47 @@ async fn the_same_draft_id_from_another_person_gets_their_own_issue() {
     assert_ne!(first["number"], second["number"]);
 }
 
-#[tokio::test]
-async fn a_502_after_the_issue_was_made_keeps_the_press_pending() {
-    let r = rig().await;
-    r.gh.tracker(|g| g.fail_after_create = true);
-    assert_eq!(r.file("d").await.0, 502);
-    let (s, v) = r.file("d").await;
-    assert_eq!(s, 200, "{v}");
-    assert_eq!(v["number"], 42);
-    let posts = writes(&r.gh)
-        .iter()
-        .filter(|(m, p, ..)| m == "POST" && p.ends_with("/issues"))
-        .count();
-    assert_eq!(posts, 1);
-}
-
+/// The person's issues filed before the press, less a minute, are not it.
 #[tokio::test]
 async fn an_older_issue_with_the_same_title_is_not_the_lost_press() {
-    let r = rig().await;
-    r.gh.tracker(|g| {
-        g.created = vec![
-            json!({"number": 5, "html_url": "https://github.example/old",
-            "title": "Show tokens per panel",
-            "body": format!("{SHAPED}\n\nThe panel should say."),
-            "created_at": "2020-01-01T00:00:00Z"}),
-        ];
-        g.drop_post = true;
+    let w = world();
+    w.set_now(At::new(now() - 3600));
+    let w = w.ticket(5, |t| {
+        t.title("Show tokens per panel")
+            .text(&format!("{SHAPED}\n\nThe panel should say."))
+            .author("janit")
     });
+    w.set_now(At::new(now()));
+    let r = rig_faulty(w, |f| {
+        f.on(
+            Op::Tickets(TicketsOp::File),
+            Fault::TimeoutMaybe { applied: false },
+        )
+        .times(1)
+    })
+    .await;
     assert_eq!(r.file("d").await.0, 502);
     let (s, v) = r.file("d").await;
     assert_eq!(s, 409, "{v}");
 }
 
-/// A hold comment as the workshop posts it: queue's hold, written in by
-/// the adapter's words, as a 1.0.x install wrote it too.
-fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
-    let (text, marker) = queue::ticket::hold(by, reason, waited_on);
-    github_client::legacy::write(&text, &[marker]).unwrap()
+/// Two of the person's issues alike, filed in one second: the lost press is
+/// the newest by number, as GitHub's newest-first list gave it in 1.x. No
+/// two filed in one second share a number, where they may share a time.
+#[tokio::test]
+async fn of_two_alike_in_one_second_the_lost_press_is_the_newest_by_number() {
+    let alike = |t: TicketSpec| {
+        t.title("Show tokens per panel")
+            .text(&format!("{SHAPED}\n\nThe panel should say."))
+            .author("janit")
+    };
+    let w = world().ticket(11, alike).ticket(10, alike);
+    let r = rig_on(w).await;
+    r.store
+        .set_filed(FACTORY, "janit", "d", &Filed::Pending { at: Some(now()) })
+        .unwrap();
+    let (s, v) = r.file("d").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["number"], 11);
+    assert_eq!(filed(&r.world), 0);
 }

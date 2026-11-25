@@ -28,12 +28,10 @@
 mod accounts;
 mod ask;
 
+pub(crate) use accounts::id_of;
 pub(crate) use ask::read;
 #[cfg(test)]
-pub(crate) use {
-    accounts::{id_of, standing_of},
-    ask::graphql_body,
-};
+pub(crate) use {accounts::standing_of, ask::graphql_body};
 
 use serde::Deserialize;
 use tehas_ports::{

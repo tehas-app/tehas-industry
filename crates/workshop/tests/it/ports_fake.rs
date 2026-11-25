@@ -652,3 +652,265 @@ fn put_parts(world: &World, issues: &[Value]) {
         }
     }
 }
+
+/// A site over another, for the wizard's calls as a person (I4 slice
+/// 20b): what GitHub says a person's standing is can be set apart from the
+/// World's account, since the World lets an account below `Write` close
+/// and mark nothing, where GitHub lets an author close their own issue and
+/// a triager close anyone's; a repository can be hidden from a person, as
+/// GitHub hides a private one; and the factory's tokens can come from
+/// another site, a real adapter's against a stand-in.
+#[derive(Clone)]
+pub struct PersonSite {
+    inner: Arc<dyn Site>,
+    tokens: Option<Arc<dyn Site>>,
+    standing: Arc<Mutex<Option<tehas_ports::Standing>>>,
+    standing_fails: Arc<Mutex<Option<tehas_ports::Outcome>>>,
+    facts: Arc<Mutex<Option<tehas_ports::Outcome>>>,
+    after: Arc<Mutex<Option<After>>>,
+    logins: Arc<std::sync::atomic::AtomicU32>,
+}
+
+/// What runs once after the next read of a ticket: a test's way to change
+/// the World between a press's read and its write.
+type After = Box<dyn FnOnce() + Send>;
+
+impl PersonSite {
+    pub fn new(inner: Arc<dyn Site>) -> PersonSite {
+        PersonSite {
+            inner,
+            tokens: None,
+            standing: Arc::default(),
+            standing_fails: Arc::default(),
+            facts: Arc::default(),
+            after: Arc::default(),
+            logins: Arc::default(),
+        }
+    }
+
+    /// Runs `f` once, right after the next read of a ticket.
+    pub fn after_read(&self, f: impl FnOnce() + Send + 'static) {
+        *self.after.lock().unwrap() = Some(Box::new(f));
+    }
+
+    /// The factory's tokens minted through `site`.
+    pub fn with_tokens(mut self, site: Arc<dyn Site>) -> PersonSite {
+        self.tokens = Some(site);
+        self
+    }
+
+    /// Every account's standing, as GitHub would say it; None: the World's.
+    pub fn set_standing(&self, s: Option<tehas_ports::Standing>) {
+        *self.standing.lock().unwrap() = s;
+    }
+
+    /// The repository hidden from every person, as GitHub hides a private
+    /// one from who may not read it.
+    pub fn hide(&self, hidden: bool) {
+        self.facts_fail(hidden.then_some(tehas_ports::Outcome::NotFound));
+    }
+
+    /// Every person's read of the repository answered with `o`.
+    pub fn facts_fail(&self, o: Option<tehas_ports::Outcome>) {
+        *self.facts.lock().unwrap() = o;
+    }
+
+    /// Every standing read answered with `o`.
+    pub fn standing_fails(&self, o: Option<tehas_ports::Outcome>) {
+        *self.standing_fails.lock().unwrap() = o;
+    }
+
+    /// How many accounts were asked for by login.
+    pub fn logins_asked(&self) -> u32 {
+        self.logins.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn site(&self) -> Arc<dyn Site> {
+        Arc::new(self.clone())
+    }
+}
+
+struct PersonIdentity {
+    inner: Box<dyn Identity + Send>,
+    tokens: Option<Box<dyn Identity + Send>>,
+    standing: Option<tehas_ports::Standing>,
+    fails: Option<tehas_ports::Outcome>,
+    logins: Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl Reports for PersonIdentity {
+    fn take_reports(&mut self) -> Vec<Report> {
+        self.inner.take_reports()
+    }
+}
+
+impl Identity for PersonIdentity {
+    fn me(&mut self) -> Got<tehas_ports::Account> {
+        self.inner.me()
+    }
+    fn standing(&mut self, who: &tehas_ports::AccountId) -> Got<tehas_ports::Standing> {
+        if let Some(o) = &self.fails {
+            return Err(o.clone());
+        }
+        let s = self.inner.standing(who)?;
+        Ok(self.standing.unwrap_or(s))
+    }
+    fn account(&mut self, who: &tehas_ports::AccountId) -> Got<tehas_ports::Account> {
+        self.inner.account(who)
+    }
+    fn account_by_login(&mut self, login: &tehas_ports::Login) -> Got<tehas_ports::Account> {
+        self.logins
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.account_by_login(login)
+    }
+    fn is_organisation(&mut self, name: &tehas_ports::Login) -> Got<bool> {
+        self.inner.is_organisation(name)
+    }
+    fn assignable(&mut self, who: &tehas_ports::AccountId) -> Got<bool> {
+        self.inner.assignable(who)
+    }
+    fn token(&mut self, scope: tehas_ports::Scope) -> Got<tehas_ports::Token> {
+        match &mut self.tokens {
+            Some(t) => t.token(scope),
+            None => self.inner.token(scope),
+        }
+    }
+    fn token_over(
+        &mut self,
+        scope: tehas_ports::Scope,
+        projects: &[tehas_ports::ProjectName],
+    ) -> Got<tehas_ports::Token> {
+        match &mut self.tokens {
+            Some(t) => t.token_over(scope, projects),
+            None => self.inner.token_over(scope, projects),
+        }
+    }
+    fn sign_in_link(&self, state: &tehas_ports::SignInState) -> Got<tehas_ports::WebLink> {
+        self.inner.sign_in_link(state)
+    }
+    fn signed_in(
+        &mut self,
+        code: &tehas_ports::SignInCode,
+    ) -> Got<(tehas_ports::Account, tehas_ports::Secret)> {
+        self.inner.signed_in(code)
+    }
+}
+
+impl Site for PersonSite {
+    fn realms(&self) -> &[Realm] {
+        self.inner.realms()
+    }
+    fn tickets(&self, by: &tehas_ports::Actor, c: Caller) -> Got<Box<dyn Tickets + Send>> {
+        self.inner.tickets(by, c)
+    }
+    fn ticket_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        c: Caller,
+    ) -> Got<Box<dyn TicketWrites + Send>> {
+        self.inner.ticket_writes(by, c)
+    }
+    fn blueprints(&self, by: &tehas_ports::Actor, c: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        self.inner.blueprints(by, c)
+    }
+    fn blueprint_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        c: Caller,
+    ) -> Got<Box<dyn BlueprintWrites + Send>> {
+        self.inner.blueprint_writes(by, c)
+    }
+    fn code_host(&self, by: &tehas_ports::Actor, c: Caller) -> Got<Box<dyn CodeHost + Send>> {
+        if let Some(o) = self.facts.lock().unwrap().clone()
+            && matches!(by, tehas_ports::Actor::Person(_))
+        {
+            return Err(o);
+        }
+        self.inner.code_host(by, c)
+    }
+    fn code_host_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        c: Caller,
+    ) -> Got<Box<dyn CodeHostWrites + Send>> {
+        self.inner.code_host_writes(by, c)
+    }
+    fn identity(&self, by: &tehas_ports::Actor, c: Caller) -> Got<Box<dyn Identity + Send>> {
+        let tokens = match &self.tokens {
+            Some(t) if matches!(by, tehas_ports::Actor::Ours(_)) => Some(t.identity(by, c)?),
+            _ => None,
+        };
+        Ok(Box::new(PersonIdentity {
+            inner: self.inner.identity(by, c)?,
+            tokens,
+            standing: *self.standing.lock().unwrap(),
+            fails: self.standing_fails.lock().unwrap().clone(),
+            logins: Arc::clone(&self.logins),
+        }))
+    }
+    fn board(&self, by: &tehas_ports::Actor, c: Caller) -> Got<Box<dyn Board + Send>> {
+        Ok(Box::new(AfterBoard {
+            inner: self.inner.board(by, c)?,
+            after: Arc::clone(&self.after),
+        }))
+    }
+    fn meter(&self) -> Vec<MeterRow> {
+        self.inner.meter()
+    }
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.inner.mark_name(mark)
+    }
+    fn marker_text(&self, marker: &Marker) -> String {
+        self.inner.marker_text(marker)
+    }
+    fn until(&self, _until: At) -> Arc<dyn Site> {
+        Arc::new(self.clone())
+    }
+}
+
+struct AfterBoard {
+    inner: Box<dyn Board + Send>,
+    after: Arc<Mutex<Option<After>>>,
+}
+
+impl Reports for AfterBoard {
+    fn take_reports(&mut self) -> Vec<Report> {
+        self.inner.take_reports()
+    }
+}
+
+impl Board for AfterBoard {
+    fn open_work(&mut self, ask: &BoardAsk, bound: Bound) -> Got<OpenWork> {
+        self.inner.open_work(ask, bound)
+    }
+    fn work_item(&mut self, key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem> {
+        let item = self.inner.work_item(key, ask);
+        let after = self.after.lock().unwrap().take();
+        if let Some(f) = after {
+            f();
+        }
+        item
+    }
+    fn closed_work(
+        &mut self,
+        ask: &BoardAsk,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
+        self.inner.closed_work(ask, since, bound)
+    }
+    fn target_work(
+        &mut self,
+        ask: &BoardAsk,
+        target: &TargetId,
+        bound: Bound,
+    ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
+        self.inner.target_work(ask, target, bound)
+    }
+    fn open_changes(&mut self, ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>> {
+        self.inner.open_changes(ask, bound)
+    }
+    fn as_blockers(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Blocker>)> {
+        self.inner.as_blockers(numbers)
+    }
+}

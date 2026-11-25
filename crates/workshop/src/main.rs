@@ -30,7 +30,6 @@ use workshop_sessions::session::{self, Passed, Reach, Session, Sink, Spec};
 use workshop_sessions::shell::{self as pi_shell, PiShell};
 use workshop_sessions::shift::{self, Shift};
 use workshop_sync::board::Known;
-use workshop_sync::github::Gh;
 use workshop_sync::store::Store;
 use workshop_sync::watch::{self, Gate, Watched};
 
@@ -430,7 +429,6 @@ struct Ready {
     known: Known,
     factories: Vec<ReadyFactory>,
     shift: Shift,
-    gh: Gh,
     /// The App, for the ticket pages' sites (tehas's ports), and the API
     /// root they reach when the command line names one.
     app: github_client::app::App,
@@ -725,10 +723,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         id: app_id,
         pem: pem.unwrap_or_default(),
     };
-    let mut gh = Gh::new(app.clone());
-    if let Some(api) = &s.github_api {
-        gh = gh.with_api(api);
-    }
     let shift = shift::millwright(workshop.shift_hours, workshop.shift_context_tokens);
     let web_flow = WebFlow {
         client_id: client_id.unwrap_or_default(),
@@ -749,7 +743,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         wizard,
         obeya,
         concierge,
-        gh,
         app,
         github_api: s.github_api.clone(),
         shift,
@@ -861,7 +854,6 @@ async fn serve(s: Serve) -> ExitCode {
             }
         }
     }
-    let gh = Arc::new(r.gh);
     // The workshop acts as the App, whose login is what GitHub says it is.
     let login = match app_login(&r.app, r.github_api.clone()).await {
         Ok(l) => l,
@@ -1050,14 +1042,11 @@ async fn serve(s: Serve) -> ExitCode {
             }
         }
     }
-    app.sign_in_with(
-        Arc::new(
-            auth::Auth::new(r.sites)
-                .with_factories(sites)
-                .with_host_sites(r.workshop.url.is_some()),
-        ),
-        Arc::clone(&gh),
-    );
+    app.sign_in_with(Arc::new(
+        auth::Auth::new(r.sites)
+            .with_factories(sites)
+            .with_host_sites(r.workshop.url.is_some()),
+    ));
     app.sign_in_sites(sign_in_sites, people.clone());
     app.senders_with(r.senders);
     if let Some(w) = r.wizard {
@@ -1106,6 +1095,23 @@ async fn serve(s: Serve) -> ExitCode {
             ))
         })
         .collect();
+    // Obeya's debug output is filed in its repository as the person, on a
+    // site of that repository with the same people (I4 slice 20b).
+    match program.person_site(
+        TICKETS_AGENT,
+        workshop::report::REPO,
+        r.app.clone(),
+        r.github_api.as_deref(),
+        bot,
+        &people,
+        None,
+    ) {
+        Ok(site) => app.keep_report_site(site),
+        Err(e) => {
+            eprintln!("industry-workshop: the debug report's site: {e}");
+            return ExitCode::from(78);
+        }
+    }
     app.keep_tickets(
         watched
             .iter()

@@ -12,6 +12,7 @@ mod browser;
 mod chat_callers;
 mod config;
 mod fragment;
+mod github_shaped;
 mod host_bridge;
 mod islands;
 mod issues_kept;

@@ -53,7 +53,6 @@ use workshop_sync::achievements;
 use workshop_sync::activity;
 use workshop_sync::assistant::{self, Ask, Runs};
 use workshop_sync::board::{Board, Book, Change, Known, Lines, Tab, Usage};
-use workshop_sync::github::Gh;
 use workshop_sync::milestones::{self, Press, Refused, Setup};
 use workshop_sync::ports::{Floor, Reads};
 use workshop_sync::progress;
@@ -64,7 +63,7 @@ mod debug_output;
 mod fragments;
 mod obeya;
 // The ticket pages' reads and presses through tehas's ports (I4 slice 17).
-mod ticket_port;
+pub(crate) mod ticket_port;
 use ticket_port::Pressed;
 /// What the ticket pages ask of the board, the key a person's token is
 /// held under, and what a page says of an outcome: the tests build their
@@ -133,21 +132,12 @@ struct Walk<'a> {
     auth: &'a SignedIn,
 }
 
-/// The sign-in as the App holds it: the sessions, and GitHub, which a
-/// signed-in person's calls are made through with their token. The sign-in
-/// holds no GitHub client of its own (GitHub's side of it goes through the
-/// sign-in sites, [`App::sign_in_sites`]), so the App keeps the one its
-/// routes write with beside it.
+/// The sign-in as the App holds it: the sessions. GitHub's side of a
+/// sign-in goes through the sign-in sites ([`App::sign_in_sites`]), and a
+/// signed-in person's calls through the factories' sites as them (I4
+/// slice 20b).
 pub(crate) struct SignedIn {
     auth: Arc<Auth>,
-    gh: Arc<Gh>,
-}
-
-impl SignedIn {
-    /// GitHub, for the calls made as a signed-in person.
-    pub(crate) fn gh(&self) -> &Gh {
-        &self.gh
-    }
 }
 
 impl std::ops::Deref for SignedIn {
@@ -318,6 +308,9 @@ pub struct App {
     /// whether it is private, as GitHub said with their own token and when,
     /// by login in lower case.
     reporters: Mutex<BTreeMap<String, (i64, Option<bool>)>>,
+    /// The site of `report::REPO`, which a person files a debug output
+    /// through as themselves; none, and no one may file one.
+    report_site: OnceLock<Arc<dyn tehas_ports::Site>>,
     /// What Obeya's calls keep between requests.
     obeya_kept: wizard_api::Kept,
     /// Each factory's last good bridge fragment from Obeya, which the poll
@@ -942,6 +935,7 @@ impl App {
             obeya_kept: wizard_api::Kept::default(),
             writers: Mutex::new(BTreeMap::new()),
             reporters: Mutex::new(BTreeMap::new()),
+            report_site: OnceLock::new(),
             fragments: Mutex::new(BTreeMap::new()),
             fragment_faults: Mutex::new(BTreeMap::new()),
             tickets: OnceLock::new(),
@@ -1251,6 +1245,11 @@ impl App {
         self.milestones.get()?.sites.get(factory)
     }
 
+    /// Where people's user tokens are held for the ticket pages' sites.
+    fn people(&self) -> Option<&github_client::ports::People> {
+        self.tickets.get().and_then(|t| t.people.as_ref())
+    }
+
     /// The key `person`'s user token is held under for a press through
     /// the ticket pages' sites, held there now, as a ticket's press holds
     /// it (`send_press`).
@@ -1314,10 +1313,16 @@ impl App {
         }
     }
 
-    /// From now on nothing is served without a GitHub sign-in, and a
-    /// signed-in person's calls go to GitHub through `gh`.
-    pub fn sign_in_with(&self, auth: Arc<Auth>, gh: Arc<Gh>) {
-        let _ = self.auth.set(SignedIn { auth, gh });
+    /// From now on a person files Obeya's debug output in `report::REPO`
+    /// through `site`, as themselves, with the people of the ticket pages'
+    /// sites (`keep_tickets`).
+    pub fn keep_report_site(&self, site: Arc<dyn tehas_ports::Site>) {
+        let _ = self.report_site.set(site);
+    }
+
+    /// From now on nothing is served without a GitHub sign-in.
+    pub fn sign_in_with(&self, auth: Arc<Auth>) {
+        let _ = self.auth.set(SignedIn { auth });
     }
 
     /// From now on a person signs in on each web origin of `sites` through
@@ -1543,7 +1548,7 @@ impl App {
         let repos = lock(&self.board.known).repos.clone();
         let env = wizard_api::Env {
             kept: &self.wizard_kept,
-            gh: auth.gh(),
+            people: self.people(),
             store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
@@ -1633,7 +1638,7 @@ impl App {
                 let repos = lock(&self.board.known).repos.clone();
                 let env = wizard_api::Env {
                     kept: &self.obeya_kept,
-                    gh: auth.gh(),
+                    people: self.people(),
                     store: &self.store,
                     repos: &repos,
                     sites: self.tickets.get().map(|t| &t.sites),
@@ -3007,13 +3012,13 @@ impl App {
     /// GitHub could not tell. Fail closed: None offers neither. A press
     /// reads again.
     async fn triage_of(&self, person: &auth::Person, f: &str) -> Option<bool> {
-        let (Some(auth), Some(w)) = (self.auth.get(), self.wizard.get()) else {
+        let (Some(_), Some(w)) = (self.auth.get(), self.wizard.get()) else {
             return None;
         };
         let repos = lock(&self.board.known).repos.clone();
         let env = wizard_api::Env {
             kept: &self.wizard_kept,
-            gh: auth.gh(),
+            people: self.people(),
             store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
@@ -3139,7 +3144,7 @@ impl App {
         let repos = lock(&self.board.known).repos.clone();
         let env = wizard_api::Env {
             kept: walk.kept,
-            gh: walk.auth.gh(),
+            people: self.people(),
             store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),

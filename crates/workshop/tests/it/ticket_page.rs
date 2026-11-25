@@ -30,7 +30,6 @@ use workshop_auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Person, Sites};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 use workshop_sync::assistant::{self, Answer, Ask, Call, Runs};
-use workshop_sync::github::Gh;
 use workshop_sync::ports::Floor;
 
 use crate::ports_fake;
@@ -453,10 +452,6 @@ async fn server_read(
     );
     app.synced(MANAGED, view(), Vec::new()).await.unwrap();
     app.synced(LABELS, view(), Vec::new()).await.unwrap();
-    let gh = Arc::new(Gh::new(github_client::app::App {
-        id: 1,
-        pem: String::new(),
-    }));
     let auth = Arc::new(
         Auth::new(Sites {
             origin: landing.into(),
@@ -477,7 +472,7 @@ async fn server_read(
     let ghost = auth
         .open_session(Person::new("ghost".into(), "tok-ghost".into()), at)
         .unwrap();
-    app.sign_in_with(auth, gh);
+    app.sign_in_with(auth);
     let fake = Arc::new(Fake::default());
     for n in [398, 399, 423, 424, 425] {
         fake.put(issue(n, &["tehas:ready"], Vec::new()));
