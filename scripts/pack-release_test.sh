@@ -73,4 +73,10 @@ fi
 if "$root/scripts/pack-release.sh" v0.0.1 "$tmp/y" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/g" 2>/dev/null; then
   fail "a pack without industry-fleet was made"
 fi
+# Eight programs and no more: 1.x's ninth, industry-patrol, is not packed.
+printf 'i\n' >"$tmp/i"
+st=0
+"$root/scripts/pack-release.sh" v0.0.1 "$tmp/nine" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/g" "$tmp/h" "$tmp/i" 2>/dev/null || st=$?
+[ "$st" = 64 ] || fail "a ninth program was not refused with 64: $st"
+[ ! -e "$tmp/nine" ] || fail "a ninth program left a pack"
 echo "pack-release: ok"
