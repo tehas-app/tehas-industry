@@ -5,10 +5,10 @@
 use std::time::Duration;
 
 use provision::{
-    BootStep, Call, Ended, FakeMachines, Fault, Force, GuestCommand, GuestFile, GuestPath, Image,
-    Kind, MachineName, MachineSpec, MachineState, Machines, Mode, Nic, Note, Op, Owner, Presence,
-    Ran, Refusal, Run, Said, Secret, Sent, Service, Size, Target, Times, UserName, Who, odd,
-    refuses, times_out,
+    BootStep, Call, Ended, FakeMachines, Fault, Force, GuestCommand, GuestPath, Image, Kind,
+    MachineName, MachineSpec, MachineState, Machines, Mode, Nic, Note, Op, Owner, Presence,
+    PutFile, Ran, Refusal, Run, Said, Secret, Sent, Service, Size, Target, Times, UserName, Who,
+    odd, refuses, times_out,
 };
 
 /// What a law needs the world to hold before it asks.
@@ -33,6 +33,16 @@ pub trait Arm: Machines + Sized {
     fn untouched(&self) -> bool;
     /// No record of the calls holds `needle`.
     fn never_holds(&self, needle: &[u8]) -> bool;
+    /// Fails the law when it asked anything its world could not answer, so
+    /// a law cannot pass on an answer that was never there.
+    fn settle(&self);
+}
+
+/// `law` on a world armed for `scene`, settled after.
+fn on<A: Arm>(scene: Scene, law: impl FnOnce(&A)) {
+    let m = A::arm(scene);
+    law(&m);
+    m.settle();
 }
 
 pub fn a() -> Target {
@@ -67,11 +77,11 @@ pub fn root(c: GuestCommand) -> Run {
 
 pub const BODY: &[u8] = b"a secret line\n";
 
-pub fn secret_file() -> GuestFile {
-    GuestFile {
+pub fn secret_file() -> PutFile {
+    PutFile {
         path: GuestPath::new("/home/tehas/.config/x").unwrap(),
-        owner: Some(Owner::User(UserName::new("tehas").unwrap())),
-        mode: Some(Mode::new(0o600).unwrap()),
+        owner: Owner::User(UserName::new("tehas").unwrap()),
+        mode: Mode::new(0o600).unwrap(),
     }
 }
 
@@ -82,6 +92,7 @@ pub fn keeps_the_laws<A: Arm>() {
     exec_needs_a_running_machine::<A>();
     put_then_read_gives_the_bytes_and_hides_them::<A>();
     a_note_round_trips::<A>();
+    a_note_of_a_missing_machine_is_not_found::<A>();
     resize_then_size_gives_the_new_size::<A>();
     a_running_machine_is_not_deleted_without_force::<A>();
     a_write_that_timed_out_may_have_happened::<A>();
@@ -90,92 +101,109 @@ pub fn keeps_the_laws<A: Arm>() {
 }
 
 fn an_unknown_machine_is_missing<A: Arm>() {
-    assert_eq!(A::arm(Scene::Unknown).state(&a()), Ok(Presence::Missing));
+    on(Scene::Unknown, |m: &A| {
+        assert_eq!(m.state(&a()), Ok(Presence::Missing));
+    });
 }
 
 fn a_second_launch_is_refused_and_changes_nothing<A: Arm>() {
-    let m = A::arm(Scene::Running);
-    assert!(matches!(
-        m.launch(&a(), &spec()),
-        Err(Fault::Refused(Refusal::Exists, _))
-    ));
-    assert_eq!(m.state(&a()), Ok(Presence::Running));
+    on(Scene::Running, |m: &A| {
+        assert!(matches!(
+            m.launch(&a(), &spec()),
+            Err(Fault::Refused(Refusal::Exists, _))
+        ));
+        assert_eq!(m.state(&a()), Ok(Presence::Running));
+    });
 }
 
 fn exec_needs_a_running_machine<A: Arm>() {
     let run = root(cmd("true", &[]));
-    assert!(matches!(
-        A::arm(Scene::Stopped).exec(&a(), &run),
-        Err(Fault::NotRunning(_))
-    ));
-    assert!(matches!(
-        A::arm(Scene::Unknown).exec(&a(), &run),
-        Err(Fault::NotFound(_))
-    ));
+    on(Scene::Stopped, |m: &A| {
+        assert!(matches!(m.exec(&a(), &run), Err(Fault::NotRunning(_))));
+    });
+    on(Scene::Unknown, |m: &A| {
+        assert!(matches!(m.exec(&a(), &run), Err(Fault::NotFound(_))));
+    });
 }
 
 fn put_then_read_gives_the_bytes_and_hides_them<A: Arm>() {
-    let m = A::arm(Scene::Running);
-    let file = secret_file();
-    m.put(&a(), &file, &Secret::new(BODY)).unwrap();
-    assert_eq!(m.read(&a(), &file.path), Ok(Some(BODY.to_vec())));
-    assert!(m.never_holds(b"a secret line"));
+    on(Scene::Running, |m: &A| {
+        let file = secret_file();
+        m.put(&a(), &file, &Secret::new(BODY)).unwrap();
+        assert_eq!(m.read(&a(), &file.path), Ok(Some(BODY.to_vec())));
+        assert!(m.never_holds(b"a secret line"));
+    });
 }
 
 fn a_note_round_trips<A: Arm>() {
-    let m = A::arm(Scene::Running);
-    assert_eq!(m.note(&name(), Note::Hold), Ok(None));
-    m.set_note(&name(), Note::Hold, "x").unwrap();
-    assert_eq!(m.note(&name(), Note::Hold), Ok(Some("x".to_owned())));
-    m.clear_note(&name(), Note::Hold).unwrap();
-    assert_eq!(m.note(&name(), Note::Hold), Ok(None));
+    on(Scene::Running, |m: &A| {
+        assert_eq!(m.note(&name(), Note::Hold), Ok(None));
+        m.set_note(&name(), Note::Hold, "x").unwrap();
+        assert_eq!(m.note(&name(), Note::Hold), Ok(Some("x".to_owned())));
+        m.clear_note(&name(), Note::Hold).unwrap();
+        assert_eq!(m.note(&name(), Note::Hold), Ok(None));
+    });
+}
+
+fn a_note_of_a_missing_machine_is_not_found<A: Arm>() {
+    on(Scene::Unknown, |m: &A| {
+        assert!(matches!(
+            m.note(&name(), Note::Hold),
+            Err(Fault::NotFound(_))
+        ));
+    });
 }
 
 fn resize_then_size_gives_the_new_size<A: Arm>() {
-    let m = A::arm(Scene::Running);
-    let to = Size::new(4, 8192).unwrap();
-    m.resize(&a(), to).unwrap();
-    assert_eq!(m.size(&a()), Ok(to));
+    on(Scene::Running, |m: &A| {
+        let to = Size::new(4, 8192).unwrap();
+        m.resize(&a(), to).unwrap();
+        assert_eq!(m.size(&a()), Ok(to));
+    });
 }
 
 fn a_running_machine_is_not_deleted_without_force<A: Arm>() {
-    let m = A::arm(Scene::Running);
-    assert!(matches!(
-        m.delete(&a(), Force::No),
-        Err(Fault::Refused(Refusal::Running, _))
-    ));
-    assert_eq!(m.state(&a()), Ok(Presence::Running));
+    on(Scene::Running, |m: &A| {
+        assert!(matches!(
+            m.delete(&a(), Force::No),
+            Err(Fault::Refused(Refusal::Running, _))
+        ));
+        assert_eq!(m.state(&a()), Ok(Presence::Running));
+    });
 }
 
 fn a_write_that_timed_out_may_have_happened<A: Arm>() {
-    let m = A::arm(Scene::NoteWriteTimesOut);
-    match m.set_note(&name(), Note::Hold, "x") {
-        Err(Fault::NoAnswer { op, sent, .. }) => {
-            assert_eq!(op, Op::SetNote);
-            assert_eq!(sent, Sent::Maybe);
+    on(Scene::NoteWriteTimesOut, |m: &A| {
+        match m.set_note(&name(), Note::Hold, "x") {
+            Err(Fault::NoAnswer { op, sent, .. }) => {
+                assert_eq!(op, Op::SetNote);
+                assert_eq!(sent, Sent::Maybe);
+            }
+            other => panic!("{other:?}"),
         }
-        other => panic!("{other:?}"),
-    }
+    });
 }
 
 fn nothing_changes_while_unreachable<A: Arm>() {
-    let m = A::arm(Scene::Unreachable);
-    assert!(matches!(m.state(&a()), Err(Fault::Unreachable(_))));
-    assert!(matches!(
-        m.launch(&a(), &spec()),
-        Err(Fault::Unreachable(_))
-    ));
-    assert!(matches!(m.state(&a()), Err(Fault::Unreachable(_))));
-    assert!(m.untouched());
+    on(Scene::Unreachable, |m: &A| {
+        assert!(matches!(m.state(&a()), Err(Fault::Unreachable(_))));
+        assert!(matches!(
+            m.launch(&a(), &spec()),
+            Err(Fault::Unreachable(_))
+        ));
+        assert!(matches!(m.state(&a()), Err(Fault::Unreachable(_))));
+        assert!(m.untouched());
+    });
 }
 
 fn a_guest_s_exit_is_an_answer<A: Arm>() {
-    let m = A::arm(Scene::Running);
-    let ran = m.exec(&a(), &root(cmd("sh", &["-c", "exit 3"]))).unwrap();
-    assert_eq!(ran.ended, Ended::Exit(3));
-    // A guest's own `Error:` line is the guest's, not Incus refusing.
-    let ran = m.exec(&a(), &root(cmd("false", &[]))).unwrap();
-    assert_eq!(ran.ended, Ended::Exit(1));
+    on(Scene::Running, |m: &A| {
+        let ran = m.exec(&a(), &root(cmd("sh", &["-c", "exit 3"]))).unwrap();
+        assert_eq!(ran.ended, Ended::Exit(3));
+        // A guest's own `Error:` line is the guest's, not Incus refusing.
+        let ran = m.exec(&a(), &root(cmd("false", &[]))).unwrap();
+        assert_eq!(ran.ended, Ended::Exit(1));
+    });
 }
 
 impl Arm for FakeMachines {
@@ -214,6 +242,8 @@ impl Arm for FakeMachines {
         self.presence(&a()) == Presence::Missing
     }
 
+    fn settle(&self) {}
+
     fn never_holds(&self, needle: &[u8]) -> bool {
         let needle = String::from_utf8_lossy(needle).into_owned();
         !format!("{:?}", self.calls()).contains(&needle)
@@ -233,7 +263,7 @@ fn the_fake_keeps_bodies_apart_from_its_calls() {
     assert!(
         f.calls()
             .iter()
-            .any(|c| matches!(c, Call::Put(_, _, d) if *d == body.digest()))
+            .any(|c| matches!(c, Call::Put(_, _, n) if *n == body.len()))
     );
     assert_eq!(f.bodies(), [(a(), secret_file().path, BODY.to_vec())]);
 }
@@ -281,6 +311,20 @@ fn a_launch_that_timed_out_may_have_happened() {
         })
     ));
     assert_eq!(f.presence(&a()), Presence::Missing);
+}
+
+#[test]
+fn a_write_can_happen_and_lose_its_answer() {
+    let f = FakeMachines::arm(Scene::Running);
+    f.lose_answer(Op::SetNote, Times::Once);
+    assert!(matches!(
+        f.set_note(&name(), Note::Hold, "x"),
+        Err(Fault::NoAnswer {
+            sent: Sent::Maybe,
+            ..
+        })
+    ));
+    assert_eq!(f.note(&name(), Note::Hold), Ok(Some("x".to_owned())));
 }
 
 #[test]

@@ -12,13 +12,27 @@
   "ms": 0
  },
  {
-  "from": "written to Incus's own words; slice 2 replaces it with a recording",
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
   "argv": [
    "incus",
    "exec",
    "a",
    "--",
    "true"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: Instance not found",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "config",
+   "get",
+   "a",
+   "user.industry.hold"
   ],
   "status": 1,
   "stdout": "",

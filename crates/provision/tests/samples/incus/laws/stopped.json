@@ -12,7 +12,7 @@
   "ms": 0
  },
  {
-  "from": "provision/tests/it/create.rs: boot_state of a stopped machine",
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
   "argv": [
    "incus",
    "exec",

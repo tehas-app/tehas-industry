@@ -126,18 +126,33 @@ impl GuestPath {
     }
 }
 
-/// A path on the host, not empty and with no NUL.
+/// An absolute path on the host, in UTF-8, with no NUL: never read as a
+/// flag on a command line.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HostPath(PathBuf);
 
 impl HostPath {
     pub fn new(path: &Path) -> Result<HostPath, Invalid> {
-        let shown = path.display().to_string();
-        no_nul("a host path", &shown)?;
-        if shown.is_empty() {
-            return Err(Invalid::new("a host path", &shown, "is empty"));
+        let Some(text) = path.to_str() else {
+            return Err(Invalid::new(
+                "a host path",
+                &path.display().to_string(),
+                "is not UTF-8",
+            ));
+        };
+        no_nul("a host path", text)?;
+        if !path.is_absolute() {
+            return Err(Invalid::new("a host path", text, "is not absolute"));
+        }
+        if text.contains('\n') {
+            return Err(Invalid::new("a host path", text, "holds a line break"));
         }
         Ok(HostPath(path.to_path_buf()))
+    }
+
+    /// The path as text: it is UTF-8.
+    pub fn as_str(&self) -> &str {
+        self.0.to_str().unwrap_or_default()
     }
 
     pub fn as_path(&self) -> &Path {
@@ -190,6 +205,33 @@ impl EnvName {
             ));
         }
         Ok(EnvName(name.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A program's name in `/usr/local/bin`: one plain word of
+/// `[A-Za-z0-9._-]`, not starting with `.` or `-`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProgramName(String);
+
+impl ProgramName {
+    pub fn new(name: &str) -> Result<ProgramName, Invalid> {
+        let ok = (1..=64).contains(&name.len())
+            && !name.starts_with(['.', '-'])
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        if !ok {
+            return Err(Invalid::new(
+                "a program name",
+                name,
+                "is not one plain word of [A-Za-z0-9._-]",
+            ));
+        }
+        Ok(ProgramName(name.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {

@@ -102,7 +102,6 @@ mod replay {
     use serde::Deserialize;
 
     use super::{How, Line, Output, Transport};
-    use crate::machines::Secret;
 
     /// One recorded call of Incus and its answer.
     #[derive(Clone, Debug, Deserialize)]
@@ -111,9 +110,10 @@ mod replay {
         /// recording.
         pub from: String,
         pub argv: Vec<String>,
-        /// The digest of its standard input ([`Secret::digest`]), if it had one.
+        /// The length of its standard input, if it had one: no record keeps
+        /// more of what a call was given.
         #[serde(default)]
-        pub stdin: Option<String>,
+        pub stdin_len: Option<usize>,
         #[serde(default)]
         pub status: Option<i32>,
         #[serde(default)]
@@ -138,7 +138,7 @@ mod replay {
     #[derive(Default)]
     pub struct Replay {
         samples: Mutex<BTreeMap<Vec<String>, VecDeque<Sample>>>,
-        asked: Mutex<Vec<(Vec<String>, Option<String>)>>,
+        asked: Mutex<Vec<(Vec<String>, Option<usize>)>>,
         missed: Mutex<Vec<Vec<String>>>,
     }
 
@@ -159,8 +159,8 @@ mod replay {
             serde_json::from_str(json).map_err(|e| e.to_string())
         }
 
-        /// Every line asked, with the digest of its input.
-        pub fn asked(&self) -> Vec<(Vec<String>, Option<String>)> {
+        /// Every line asked, with the length of its input.
+        pub fn asked(&self) -> Vec<(Vec<String>, Option<usize>)> {
             self.asked.lock().unwrap_or_else(|e| e.into_inner()).clone()
         }
 
@@ -172,11 +172,11 @@ mod replay {
                 .clone()
         }
 
-        fn next(&self, argv: &[String], digest: Option<&String>) -> Option<Sample> {
+        fn next(&self, argv: &[String], len: Option<usize>) -> Option<Sample> {
             let mut all = self.samples.lock().unwrap_or_else(|e| e.into_inner());
             let queue = all.get_mut(argv)?;
             let front = queue.front()?;
-            if front.stdin.as_ref() != digest {
+            if front.stdin_len != len {
                 return None;
             }
             if queue.len() > 1 {
@@ -190,12 +190,12 @@ mod replay {
     impl Transport for Replay {
         fn call(&self, line: &Line, stdin: Option<&[u8]>, how: How) -> io::Result<Output> {
             let argv = line.argv();
-            let digest = stdin.map(|s| Secret::new(s.to_vec()).digest());
+            let len = stdin.map(<[u8]>::len);
             self.asked
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .push((argv.clone(), digest.clone()));
-            let Some(s) = self.next(&argv, digest.as_ref()) else {
+                .push((argv.clone(), len));
+            let Some(s) = self.next(&argv, len) else {
                 self.missed
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())

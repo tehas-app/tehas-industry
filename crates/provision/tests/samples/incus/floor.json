@@ -1,6 +1,6 @@
 [
  {
-  "from": "provision/tests/it/disk.rs: a factory's machine state with its root disk",
+  "from": "provision/tests/it/disk.rs: a factory's machine state with its root disk; the usage figure is chosen here",
   "argv": [
    "incus",
    "query",
@@ -24,7 +24,7 @@
   "ms": 0
  },
  {
-  "from": "provision/tests/it/lifecycle.rs: an_unclear_machine_state_is_an_error_not_missing",
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
   "argv": [
    "incus",
    "query",
@@ -167,6 +167,121 @@
   "status": 1,
   "stdout": "degraded\n",
   "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "config",
+   "device",
+   "get",
+   "prof",
+   "eth0",
+   "security.port_isolation"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: Device from profile(s) cannot be retrieved for individual instance",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "config",
+   "device",
+   "get",
+   "own",
+   "eth0",
+   "security.port_isolation"
+  ],
+  "status": 0,
+  "stdout": "true\n",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "config",
+   "device",
+   "get",
+   "own",
+   "eth0",
+   "ipv4.address"
+  ],
+  "status": 0,
+  "stdout": "192.0.2.7\n",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "config",
+   "device",
+   "get",
+   "own",
+   "eth0",
+   "security.ipv4_filtering"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: something new",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "info",
+   "b"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: Instance not found",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "launch",
+   "images:debian/13",
+   "b",
+   "-c",
+   "security.nesting=true",
+   "-c",
+   "security.syscalls.intercept.mknod=true",
+   "-c",
+   "security.syscalls.intercept.setxattr=true",
+   "-c",
+   "limits.cpu=4",
+   "-c",
+   "limits.memory=8GiB",
+   "--device",
+   "eth0,security.port_isolation=true"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: Failed instance creation: something",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "exec",
+   "beta",
+   "--",
+   "true"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: Instance is not running",
   "ms": 0
  }
 ]

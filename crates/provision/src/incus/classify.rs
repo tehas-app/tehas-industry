@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::backend::Output;
-use crate::machines::{Fault, Op, Presence, Refusal, Said, Sent, Version};
+use crate::machines::{Fault, NameSuffix, Op, Presence, Refusal, Said, Sent, Version};
 
 /// The part of `query /1.0/instances/<n>/state` the adapter reads.
 #[derive(Debug, Default, Deserialize)]
@@ -54,31 +54,45 @@ impl State {
     }
 }
 
-/// A call that got no answer, or could not be made.
-pub(crate) fn io(op: Op, e: &io::Error, bound: Duration) -> Fault {
-    let said = Said::new(&e.to_string());
-    if e.kind() == io::ErrorKind::TimedOut {
-        return Fault::NoAnswer {
+/// A call that got no answer, or could not be made, about `what`. Only a
+/// program that could not be started is unreachable; an error after it
+/// started lost the answer, and a write may have happened.
+pub(crate) fn io(op: Op, e: &io::Error, bound: Duration, what: Option<&str>) -> Fault {
+    let said = Said::about(what, &e.to_string());
+    let sent = if op.writes() { Sent::Maybe } else { Sent::No };
+    match e.kind() {
+        io::ErrorKind::TimedOut => Fault::NoAnswer {
             op,
             bound,
-            sent: if op.writes() { Sent::Maybe } else { Sent::No },
+            sent,
             said,
-        };
+        },
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => Fault::Unreachable(said),
+        io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported => {
+            Fault::Refused(Refusal::Invalid, said)
+        }
+        _ => Fault::Lost { op, sent, said },
     }
-    Fault::Unreachable(said)
 }
 
-/// What the local daemon says when it cannot be reached.
+/// Incus's own lines for a daemon it cannot reach, exactly as it starts them.
+fn daemon_down(e: &str) -> bool {
+    e.starts_with("Error: Failed to connect to local daemon")
+        || e.starts_with("Error: Get \"http://unix.socket/")
+        || e.starts_with("Error: Unable to connect to the local daemon")
+}
+
+/// What the local daemon says when it cannot be reached, for a command
+/// whose standard error is Incus's alone.
 fn unreachable(stderr: &str) -> bool {
-    stderr.contains("connect to local daemon")
-        || stderr.contains("unix.socket")
-        || stderr.contains("permission denied")
+    daemon_down(stderr) || stderr.contains("unix.socket") || stderr.contains("permission denied")
 }
 
-/// An Incus command that exited non-zero, read by what it said. Anything
-/// unknown is a refusal of the request, never a missing machine.
-pub(crate) fn failed(out: &Output) -> Fault {
-    let said = Said::new(&out.failure());
+/// An Incus command that exited non-zero, read by what it said, about
+/// `what`. Anything unknown is a refusal of the request, never a missing
+/// machine.
+pub(crate) fn failed(out: &Output, what: Option<&str>) -> Fault {
+    let said = Said::about(what, &out.failure());
     let e = out.stderr.as_str();
     if unreachable(e) {
         Fault::Unreachable(said)
@@ -104,17 +118,39 @@ pub(crate) fn already(out: &Output) -> bool {
 }
 
 /// Incus's own refusal of an `exec`, told apart from a guest command that
-/// exits 1 and prints an `Error:` line of its own: exit 1, an `Error:` line,
-/// and one of the few things Incus refuses an exec for. Anything else is the
-/// guest's answer.
-pub(crate) fn exec_refused(out: &Output) -> Option<Fault> {
+/// exits 1 and prints an `Error:` line of its own: exit 1 and one of Incus's
+/// own lines, matched whole. A guest's `Error: ... permission denied` is
+/// the guest's answer.
+pub(crate) fn exec_refused(out: &Output, what: Option<&str>) -> Option<Fault> {
     let e = out.stderr.as_str();
-    if out.status != Some(1) || !e.starts_with("Error: ") {
+    if out.status != Some(1) {
         return None;
     }
     let incus =
-        e == "Error: Instance not found" || e == "Error: Instance is not running" || unreachable(e);
-    incus.then(|| failed(out))
+        e == "Error: Instance not found" || e == "Error: Instance is not running" || daemon_down(e);
+    incus.then(|| failed(out, what))
+}
+
+/// A device setting asked of a machine whose device is still its profile's,
+/// or that has no such device: Incus's own words for it. Any other failure
+/// is not "not set".
+pub(crate) fn no_device(out: &Output) -> bool {
+    out.status == Some(1)
+        && (out
+            .stderr
+            .contains("Device from profile(s) cannot be retrieved")
+            || out.stderr.contains("Device doesn't exist"))
+}
+
+/// The suffix the bridge's `raw.dnsmasq` answers for, when the rules are
+/// exactly the ones industry writes for `at`. Any other rules are none of
+/// industry's.
+pub(crate) fn names(text: &str, at: Ipv4Addr) -> Option<NameSuffix> {
+    let text = text.trim();
+    let rest = text.strip_prefix("address=/")?;
+    let (n, _) = rest.split_once('/')?;
+    let suffix = NameSuffix::new(n).ok()?;
+    (super::argv::dnsmasq(&suffix, at) == text).then_some(suffix)
 }
 
 /// `cat`'s own word for a file that is not there. `incus exec` failing for
@@ -183,32 +219,83 @@ mod tests {
 
     #[test]
     fn a_refusal_reads_by_its_words() {
-        let f = failed(&out(1, "Error: Instance not found"));
+        let f = failed(&out(1, "Error: Instance not found"), None);
         assert!(matches!(f, Fault::NotFound(_)));
         assert_eq!(f.to_string(), "exit 1: Error: Instance not found");
         assert!(matches!(
-            failed(&out(1, "Error: Failed to connect to local daemon")),
+            failed(&out(1, "Error: Failed to connect to local daemon"), None),
             Fault::Unreachable(_)
         ));
         assert!(matches!(
-            failed(&out(
-                1,
-                "Error: The instance is currently running, stop it first"
-            )),
+            failed(
+                &out(1, "Error: The instance is currently running, stop it first"),
+                None
+            ),
             Fault::Refused(Refusal::Running, _)
         ));
         assert!(matches!(
-            failed(&out(1, "Error: something new")),
+            failed(&out(1, "Error: something new"), None),
             Fault::Refused(Refusal::Invalid, _)
+        ));
+        let f = failed(&out(1, "Error: boom"), Some("incus start"));
+        assert_eq!(f.to_string(), "incus start: exit 1: Error: boom");
+    }
+
+    #[test]
+    fn only_a_spawn_that_failed_is_unreachable() {
+        let spawn = io::Error::new(io::ErrorKind::NotFound, "incus: No such file");
+        assert!(matches!(
+            io(Op::SetNote, &spawn, Duration::from_secs(25), None),
+            Fault::Unreachable(_)
+        ));
+        let pipe = io::Error::new(io::ErrorKind::BrokenPipe, "incus: Broken pipe");
+        assert!(matches!(
+            io(Op::SetNote, &pipe, Duration::from_secs(25), None),
+            Fault::Lost {
+                sent: Sent::Maybe,
+                ..
+            }
+        ));
+        assert!(matches!(
+            io(Op::State, &pipe, Duration::from_secs(25), None),
+            Fault::Lost { sent: Sent::No, .. }
         ));
     }
 
     #[test]
+    fn only_incus_s_own_words_say_no_device() {
+        assert!(no_device(&out(
+            1,
+            "Error: Device from profile(s) cannot be retrieved for individual instance"
+        )));
+        assert!(!no_device(&out(1, "Error: something new")));
+    }
+
+    #[test]
+    fn the_bridge_s_names_are_industry_s_rules_only() {
+        let at = Ipv4Addr::new(192, 0, 2, 1);
+        let ours = "address=/f.example/192.0.2.1\nlocal=/f.example/";
+        assert_eq!(
+            names(ours, at).map(|n| n.as_str().to_owned()),
+            Some("f.example".to_owned())
+        );
+        assert_eq!(names("", at), None);
+        assert_eq!(
+            names("address=/f.example/192.0.2.9\nlocal=/f.example/", at),
+            None
+        );
+        assert_eq!(names("server=/x/1.1.1.1", at), None);
+    }
+
+    #[test]
     fn a_guest_error_line_is_the_guest_s() {
-        assert!(exec_refused(&out(1, "Error: Instance is not running")).is_some());
-        assert!(exec_refused(&out(1, "Error: the guest's own words")).is_none());
-        assert!(exec_refused(&out(3, "Error: Instance not found")).is_none());
-        assert!(exec_refused(&out(1, "cat: /x: No such file or directory")).is_none());
+        let refused = |status, e| exec_refused(&out(status, e), None).is_some();
+        assert!(refused(1, "Error: Instance is not running"));
+        assert!(refused(1, "Error: Failed to connect to local daemon"));
+        assert!(!refused(1, "Error: the guest's own words"));
+        assert!(!refused(1, "Error: open /x: permission denied"));
+        assert!(!refused(3, "Error: Instance not found"));
+        assert!(!refused(1, "cat: /x: No such file or directory"));
     }
 
     #[test]

@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use super::{
     Boot, Bridge, BridgeSpec, Did, Force, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids,
-    MachineName, MachineSpec, NameSuffix, Nic, Note, Pool, Presence, Ran, Reach, Run, Secret, Size,
-    Target, UserName, Version,
+    MachineName, MachineSpec, NameSuffix, Nic, Note, Pool, Presence, ProgramName, PutFile, Ran,
+    Reach, Run, Secret, Size, Target, UserName, Version,
 };
 
 /// Reads only. Fleet, millwright's reports and the doctor take this.
@@ -35,7 +35,11 @@ pub trait Machines: MachineState {
     fn note(&self, m: &MachineName, n: Note) -> Got<Option<String>>;
     fn set_note(&self, m: &MachineName, n: Note, text: &str) -> Did;
     fn clear_note(&self, m: &MachineName, n: Note) -> Did;
-    /// A command that exits non-zero in the machine is `Ok(Ran)`.
+    /// A command that exits non-zero in the machine is `Ok(Ran)`. A run that
+    /// keeps its first line tells the machine's own refusal (missing,
+    /// stopped) from the command's exit. A run that streams keeps no
+    /// standard error, so there a refusal reads as the command's exit 1, as
+    /// a step of today reads it.
     fn exec(&self, t: &Target, run: &Run) -> Got<Ran>;
     /// `run` with the output of `feed`, run on the host, on its standard
     /// input. Either side failing fails it.
@@ -44,10 +48,10 @@ pub trait Machines: MachineState {
     fn push(&self, t: &Target, from: &HostPath, to: &GuestFile, tree: bool) -> Did;
     /// `body` written beside `to` and renamed over it, so a reader never
     /// sees half of it.
-    fn put(&self, t: &Target, to: &GuestFile, body: &Secret) -> Did;
+    fn put(&self, t: &Target, to: &PutFile, body: &Secret) -> Did;
     /// The program at `from` as `/usr/local/bin/<name>`, put in place in
     /// one rename.
-    fn install_program(&self, t: &Target, from: &HostPath, name: &str) -> Did;
+    fn install_program(&self, t: &Target, from: &HostPath, name: &ProgramName) -> Did;
     /// A file that is not there is `Ok(None)`.
     fn read(&self, t: &Target, p: &GuestPath) -> Got<Option<Vec<u8>>>;
     /// The machine's file, or with `tree` its directory, at `to` on the host.

@@ -72,33 +72,66 @@ impl Op {
 pub enum Sent {
     /// Nothing was changed: a read.
     No,
-    /// A write that timed out may have happened.
+    /// A write that timed out, or whose answer was lost, may have happened.
     Maybe,
 }
 
-/// One line of what was said about a failure, as it is shown: at most 256
-/// characters, the first line of standard error (200 at most) with what
-/// ended the command in front.
+/// What was said about a failure, as it is shown: the operation it was
+/// about (`what`, such as `the hold note: incus config set`), then one line
+/// of what ended it, at most 256 characters: the first line of standard
+/// error (200 at most) with the exit in front. Shown as `<what>: <text>`, or
+/// the text alone, the way each caller of today words it.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Said(String);
+pub struct Said {
+    what: Option<String>,
+    text: String,
+}
 
-/// The most of a [`Said`] kept.
+/// The most of a [`Said`]'s text kept.
 pub const SAID_MAX: usize = 256;
+
+fn one_line(text: &str) -> String {
+    let line = text.lines().next().unwrap_or("");
+    line.chars().take(SAID_MAX).collect()
+}
 
 impl Said {
     pub fn new(text: &str) -> Said {
-        let line = text.lines().next().unwrap_or("");
-        Said(line.chars().take(SAID_MAX).collect())
+        Said {
+            what: None,
+            text: one_line(text),
+        }
     }
 
-    pub fn as_str(&self) -> &str {
-        &self.0
+    /// `text`, about the operation `what`.
+    pub fn about(what: Option<&str>, text: &str) -> Said {
+        Said {
+            what: what.map(one_line),
+            text: one_line(text),
+        }
+    }
+
+    pub fn what(&self) -> Option<&str> {
+        self.what.as_deref()
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+impl fmt::Display for Said {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.what {
+            Some(w) => write!(f, "{w}: {}", self.text),
+            None => f.write_str(&self.text),
+        }
     }
 }
 
 impl fmt::Debug for Said {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&self.0, f)
+        fmt::Debug::fmt(&self.to_string(), f)
     }
 }
 
@@ -126,6 +159,13 @@ pub enum Fault {
         sent: Sent,
         said: Said,
     },
+    /// The call was made and its answer lost on the way back: a pipe or a
+    /// wait that failed. A write may have happened.
+    Lost {
+        op: Op,
+        sent: Sent,
+        said: Said,
+    },
     /// The host's machine tools could not be reached: not installed, the
     /// daemon down, no permission.
     Unreachable(Said),
@@ -146,6 +186,7 @@ impl Fault {
     pub fn said(&self) -> &Said {
         match self {
             Fault::NoAnswer { said, .. }
+            | Fault::Lost { said, .. }
             | Fault::Unreachable(said)
             | Fault::NotFound(said)
             | Fault::NotRunning(said)
@@ -157,7 +198,7 @@ impl Fault {
 
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.said().as_str())
+        fmt::Display::fmt(self.said(), f)
     }
 }
 

@@ -14,11 +14,12 @@ pub(crate) mod fake;
 
 pub use fault::{Boot, Did, Ended, Fault, Got, Op, Presence, Refusal, SAID_MAX, Said, Sent};
 pub use names::{
-    EnvName, GuestPath, HostPath, Image, Invalid, MachineName, NameSuffix, Service, Target,
-    UserName,
+    EnvName, GuestPath, HostPath, Image, Invalid, MachineName, NameSuffix, ProgramName, Service,
+    Target, UserName,
 };
 pub use traits::{BridgeProbe, MachineHost, MachineState, Machines};
 pub use values::{
     Bound, Bridge, BridgeSpec, Force, GuestCommand, GuestFile, HostCommand, Ids, Keep, Kind,
-    MachineSpec, Mode, Nic, Note, Owner, Pool, Ran, Reach, Run, Secret, Size, Version, Who,
+    MachineSpec, Mode, Nic, Note, Owner, Pool, PutFile, Ran, Reach, Run, Secret, Size, Version,
+    Who,
 };

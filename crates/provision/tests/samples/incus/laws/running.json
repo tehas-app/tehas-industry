@@ -12,7 +12,7 @@
   "ms": 0
  },
  {
-  "from": "provision/tests/it/create.rs: the launch's unless, `info <name>`",
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
   "argv": [
    "incus",
    "info",
@@ -95,7 +95,7 @@
   "ms": 0
  },
  {
-  "from": "provision/tests/it/create.rs: resize's step",
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
   "argv": [
    "incus",
    "config",
@@ -138,7 +138,7 @@
   "ms": 0
  },
  {
-  "from": "written to Incus's own words; slice 2 replaces it with a recording",
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
   "argv": [
    "incus",
    "delete",
@@ -150,7 +150,7 @@
   "ms": 0
  },
  {
-  "from": "written to Incus's own words; slice 2 replaces it with a recording",
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
   "argv": [
    "incus",
    "exec",
@@ -166,7 +166,7 @@
   "ms": 0
  },
  {
-  "from": "written to Incus's own words; slice 2 replaces it with a recording",
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
   "argv": [
    "incus",
    "exec",
@@ -180,7 +180,7 @@
   "ms": 0
  },
  {
-  "from": "service-containers/tests/it/workshop.rs: put_in's line",
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
   "argv": [
    "incus",
    "exec",
@@ -198,10 +198,10 @@
   "stdout": "",
   "stderr": "",
   "ms": 0,
-  "stdin": "fnv1a64:28302555570f0678"
+  "stdin_len": 14
  },
  {
-  "from": "service-containers/tests/it/workshop.rs: the applied read",
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
   "argv": [
    "incus",
    "exec",

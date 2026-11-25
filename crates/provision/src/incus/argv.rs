@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::create::{BOOT_ASK, BOOT_KILL};
 use crate::machines::{
     BridgeSpec, Force, GuestFile, GuestPath, HostCommand, HostPath, Kind, MachineSpec, NameSuffix,
-    Nic, Note, Owner, Reach, Run, Size, Who,
+    Nic, Note, Owner, ProgramName, PutFile, Reach, Run, Size, Who,
 };
 
 /// The one spelling of the program.
@@ -90,15 +90,23 @@ fn words(a: &[&str]) -> Vec<String> {
 }
 
 /// A duration as `timeout` takes it: whole hours, minutes or seconds.
-fn span(d: Duration) -> String {
-    let s = d.as_secs();
-    if s > 0 && s.is_multiple_of(3600) {
+fn span(s: u64) -> String {
+    if s.is_multiple_of(3600) {
         format!("{}h", s / 3600)
-    } else if s > 0 && s.is_multiple_of(60) {
+    } else if s.is_multiple_of(60) {
         format!("{}m", s / 60)
     } else {
         format!("{s}s")
     }
+}
+
+/// A limit for `timeout` in whole seconds, rounded up. None under one
+/// second: `timeout` reads 0 as no limit at all.
+pub(crate) fn whole_secs(d: Duration) -> Option<u64> {
+    if d < Duration::from_secs(1) {
+        return None;
+    }
+    Some(d.as_secs() + u64::from(d.subsec_nanos() > 0))
 }
 
 pub(crate) fn state(n: &str) -> Line {
@@ -247,7 +255,8 @@ pub(crate) fn device_set(n: &str, nic: &Nic) -> Line {
 
 /// `run` in `n`: as root, or as a user by `runuser`, which is no login, with
 /// the user's systemd manager reachable when the run asks for a session.
-pub(crate) fn exec(n: &str, run: &Run) -> Line {
+/// None for a limit in the machine under one second.
+pub(crate) fn exec(n: &str, run: &Run) -> Option<Line> {
     let mut out = words(&["exec", n]);
     if let Some(cwd) = &run.cwd {
         out.extend(["--cwd".to_owned(), cwd.as_str().to_owned()]);
@@ -275,12 +284,12 @@ pub(crate) fn exec(n: &str, run: &Run) -> Line {
         out.extend([
             "timeout".to_owned(),
             format!("--kill-after={}s", GUEST_KILL_AFTER.as_secs()),
-            limit.as_secs().to_string(),
+            whole_secs(limit)?.to_string(),
         ]);
     }
     out.push(run.cmd.program().to_owned());
     out.extend(run.cmd.args().iter().cloned());
-    Line::incus(out)
+    Some(Line::incus(out))
 }
 
 /// `args` as root in `n`, kept as a question is.
@@ -292,16 +301,16 @@ fn root(n: &str, args: &[&str]) -> Line {
 
 /// `feed`'s output into `run` in `n`, in one bash line whose pipe fails
 /// when either side does.
-pub(crate) fn run_fed(feed: &HostCommand, n: &str, run: &Run) -> Line {
+pub(crate) fn run_fed(feed: &HostCommand, n: &str, run: &Run) -> Option<Line> {
     let script = format!(
         "set -o pipefail; {} | {}",
         feed.as_str(),
-        shell_line(&exec(n, run))
+        shell_line(&exec(n, run)?)
     );
-    Line {
+    Some(Line {
         program: "bash",
         args: vec!["-c".to_owned(), script],
-    }
+    })
 }
 
 /// `line` for a shell: the program, then each word quoted.
@@ -314,51 +323,45 @@ pub(crate) fn shell_line(line: &Line) -> String {
     format!("{} {}", line.program, quoted.join(" "))
 }
 
-fn owner_ids(owner: Option<&Owner>) -> Option<(String, String)> {
-    match owner {
-        Some(Owner::Ids(ids)) => Some((ids.uid.to_string(), ids.gid.to_string())),
-        _ => None,
-    }
-}
-
-/// The host's `from` at `to` in `n`. Incus takes numeric ids only, so a
-/// file owned by a name is refused (None).
-pub(crate) fn push(n: &str, from: &HostPath, to: &GuestFile, tree: bool) -> Option<Line> {
-    if matches!(to.owner, Some(Owner::User(_))) {
-        return None;
-    }
+/// The host's `from` at `to` in `n`.
+pub(crate) fn push(n: &str, from: &HostPath, to: &GuestFile, tree: bool) -> Line {
     let mut out = words(&["file", "push"]);
     if tree {
         out.push("--recursive".to_owned());
     }
-    out.push(from.as_path().display().to_string());
+    out.push(from.as_str().to_owned());
     out.push(format!("{n}{}", to.path.as_str()));
-    if let Some((uid, gid)) = owner_ids(to.owner.as_ref()) {
-        out.extend(["--uid".to_owned(), uid, "--gid".to_owned(), gid]);
+    if let Some(ids) = to.owner {
+        out.extend([
+            "--uid".to_owned(),
+            ids.uid.to_string(),
+            "--gid".to_owned(),
+            ids.gid.to_string(),
+        ]);
     }
     if let Some(mode) = to.mode {
         out.extend(["--mode".to_owned(), format!("{:04o}", mode.bits())]);
     }
-    Some(Line::incus(out))
+    Line::incus(out)
 }
 
-/// [`PUT_SH`] in `n` for `to`, its body on standard input. None without a
-/// mode, which the script needs.
-pub(crate) fn put(n: &str, to: &GuestFile) -> Option<Line> {
-    let mode = format!("{:04o}", to.mode?.bits());
+/// [`PUT_SH`] in `n` for `to`, its body on standard input.
+pub(crate) fn put(n: &str, to: &PutFile) -> Line {
+    let mode = format!("{:04o}", to.mode.bits());
     let owner = match &to.owner {
-        None => "root:root".to_owned(),
-        Some(Owner::Ids(ids)) => format!("{}:{}", ids.uid, ids.gid),
-        Some(Owner::User(u)) => format!("{0}:{0}", u.as_str()),
+        Owner::Root => "root:root".to_owned(),
+        Owner::Ids(ids) => format!("{}:{}", ids.uid, ids.gid),
+        Owner::User(u) => format!("{0}:{0}", u.as_str()),
     };
-    Some(root(
+    root(
         n,
         &["sh", "-c", PUT_SH, "put", to.path.as_str(), &owner, &mode],
-    ))
+    )
 }
 
 /// Where a program is installed in a machine, and where it is pushed first.
-fn program_paths(name: &str) -> (String, String) {
+fn program_paths(name: &ProgramName) -> (String, String) {
+    let name = name.as_str();
     (
         format!("/usr/local/bin/{name}"),
         format!("/usr/local/bin/.{name}.new"),
@@ -366,12 +369,12 @@ fn program_paths(name: &str) -> (String, String) {
 }
 
 /// The program pushed beside its place, root's and executable.
-pub(crate) fn install_push(n: &str, from: &HostPath, name: &str) -> Line {
+pub(crate) fn install_push(n: &str, from: &HostPath, name: &ProgramName) -> Line {
     let (_, new) = program_paths(name);
     Line::incus(vec![
         "file".into(),
         "push".into(),
-        from.as_path().display().to_string(),
+        from.as_str().to_owned(),
         format!("{n}{new}"),
         "--uid".into(),
         "0".into(),
@@ -383,7 +386,7 @@ pub(crate) fn install_push(n: &str, from: &HostPath, name: &str) -> Line {
 }
 
 /// The pushed program renamed over the one in use.
-pub(crate) fn install_move(n: &str, name: &str) -> Line {
+pub(crate) fn install_move(n: &str, name: &ProgramName) -> Line {
     let (at, new) = program_paths(name);
     root(n, &["mv", "-f", &new, &at])
 }
@@ -394,11 +397,17 @@ pub(crate) fn cat(n: &str, p: &GuestPath) -> Line {
 
 /// `from` in `n` copied to the host's `to`, bounded by `timeout` on the
 /// host. Incus names a file of an instance as `<instance>/<path>`;
-/// `<name>:` would be a remote.
-pub(crate) fn pull(n: &str, from: &GuestPath, to: &HostPath, tree: bool, within: Duration) -> Line {
+/// `<name>:` would be a remote. None for a bound under one second.
+pub(crate) fn pull(
+    n: &str,
+    from: &GuestPath,
+    to: &HostPath,
+    tree: bool,
+    within: Duration,
+) -> Option<Line> {
     let mut args = vec![
         PULL_KILL.to_owned(),
-        span(within),
+        span(whole_secs(within)?),
         PROGRAM.to_owned(),
         "file".to_owned(),
         "pull".to_owned(),
@@ -407,11 +416,11 @@ pub(crate) fn pull(n: &str, from: &GuestPath, to: &HostPath, tree: bool, within:
         args.push("--recursive".to_owned());
     }
     args.push(format!("{n}{}", from.as_str()));
-    args.push(to.as_path().display().to_string());
-    Line {
+    args.push(to.as_str().to_owned());
+    Some(Line {
         program: "timeout",
         args,
-    }
+    })
 }
 
 /// `id -u <user>` or `id -g <user>` in `n`.
@@ -445,7 +454,7 @@ pub(crate) fn bridge_get(key: &str) -> Line {
 /// Every name under the suffix is the bridge's address. `address=` answers
 /// A only; `local=` makes dnsmasq answer every other type for the zone
 /// itself, so an AAAA query is not forwarded and left to hang.
-fn dnsmasq(suffix: &NameSuffix, at: Ipv4Addr) -> String {
+pub(crate) fn dnsmasq(suffix: &NameSuffix, at: Ipv4Addr) -> String {
     let n = suffix.as_str();
     format!("address=/{n}/{at}\nlocal=/{n}/")
 }

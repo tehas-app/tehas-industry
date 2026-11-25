@@ -14,10 +14,11 @@ pub struct Ids {
     pub gid: u32,
 }
 
-/// Who owns a file put in a machine: numeric ids, or a user and its group
-/// of the same name.
+/// Who owns a file put in a machine: root, numeric ids, or a user and its
+/// group of the same name.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Owner {
+    Root,
     Ids(Ids),
     User(UserName),
 }
@@ -43,12 +44,22 @@ impl Mode {
     }
 }
 
-/// Where a file goes in a machine, and whose it is there.
+/// Where a pushed file goes in a machine, and whose it is there. A push
+/// names its owner by numeric ids only, as Incus takes them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GuestFile {
     pub path: GuestPath,
-    pub owner: Option<Owner>,
+    pub owner: Option<Ids>,
     pub mode: Option<Mode>,
+}
+
+/// Where a file put from a body goes, whose it is and its mode, both of
+/// which the write needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PutFile {
+    pub path: GuestPath,
+    pub owner: Owner,
+    pub mode: Mode,
 }
 
 /// A machine's size: CPUs and memory, each at least 1.
@@ -90,7 +101,7 @@ pub struct Nic {
 }
 
 /// A secret on its way into a machine: never on a command line, and its
-/// Debug prints only its length.
+/// Debug prints only its length. No record keeps more of it than that.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret(Vec<u8>);
 
@@ -110,18 +121,6 @@ impl Secret {
     /// The bytes, for the adapter that writes them to a standard input.
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.0
-    }
-
-    /// A digest that names the bytes without holding them, for a record of
-    /// what was sent: FNV-1a, 64 bits, as `fnv1a64:<hex>`. Not a guard: it
-    /// only tells two bodies apart.
-    pub fn digest(&self) -> String {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for b in &self.0 {
-            h ^= u64::from(*b);
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        format!("fnv1a64:{h:016x}")
     }
 }
 
@@ -309,8 +308,10 @@ pub struct Pool {
 pub struct Bridge {
     pub at: Ipv4Addr,
     pub prefix: u8,
-    /// The name rules it answers with, as written; empty for none.
-    pub names: String,
+    /// The suffix whose names it answers with its own address, when its
+    /// rules are the ones industry writes for one; None for no rules or
+    /// any others.
+    pub names: Option<NameSuffix>,
 }
 
 /// The bridge to make.

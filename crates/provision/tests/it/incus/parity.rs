@@ -19,53 +19,75 @@ use provision::{
     over_runner,
 };
 
-/// One call of the runner: which method, and the line.
-type Asked = (&'static str, String);
+/// One call of the runner: which method, the line, and its input.
+type Asked = (&'static str, String, Option<Vec<u8>>);
+
+/// An answer: what the command gave back, or the error it ended in.
+#[derive(Clone)]
+enum Answer {
+    Out(Output),
+    Io(io::ErrorKind, &'static str),
+}
 
 /// Records every call, and answers each line by the longest start it was
 /// given, or exit 0 with nothing printed.
 #[derive(Default)]
 struct Rec {
     asked: RefCell<Vec<Asked>>,
-    answers: Vec<(String, Output)>,
+    answers: Vec<(String, Answer)>,
 }
 
 impl Rec {
     fn answering(answers: &[(&str, i32, &str)]) -> Rec {
-        Rec {
-            answers: answers
-                .iter()
-                .map(|(l, s, out)| {
-                    (
-                        (*l).to_owned(),
-                        Output {
-                            status: Some(*s),
-                            stdout: out.as_bytes().to_vec(),
-                            stderr: String::new(),
-                        },
-                    )
-                })
-                .collect(),
-            ..Rec::default()
+        let mut r = Rec::default();
+        for (l, s, out) in answers {
+            r = r.with(l, *s, out, "");
         }
+        r
     }
 
-    fn keep(&self, how: &'static str, program: &str, args: &[String]) -> io::Result<Output> {
+    fn with(mut self, line: &str, status: i32, stdout: &str, stderr: &str) -> Rec {
+        self.answers.push((
+            line.to_owned(),
+            Answer::Out(Output {
+                status: Some(status),
+                stdout: stdout.as_bytes().to_vec(),
+                stderr: stderr.to_owned(),
+            }),
+        ));
+        self
+    }
+
+    fn failing(mut self, line: &str, kind: io::ErrorKind, text: &'static str) -> Rec {
+        self.answers.push((line.to_owned(), Answer::Io(kind, text)));
+        self
+    }
+
+    fn keep(
+        &self,
+        how: &'static str,
+        program: &str,
+        args: &[String],
+        stdin: Option<&[u8]>,
+    ) -> io::Result<Output> {
         let line = format!("{program} {}", args.join(" "));
-        let out = self
+        let answer = self
             .answers
             .iter()
             .filter(|(l, _)| line.starts_with(l.as_str()))
             .max_by_key(|(l, _)| l.len())
-            .map_or_else(
-                || Output {
-                    status: Some(0),
-                    ..Output::default()
-                },
-                |(_, o)| o.clone(),
-            );
-        self.asked.borrow_mut().push((how, line));
-        Ok(out)
+            .map(|(_, a)| a.clone());
+        self.asked
+            .borrow_mut()
+            .push((how, line, stdin.map(<[u8]>::to_vec)));
+        match answer {
+            None => Ok(Output {
+                status: Some(0),
+                ..Output::default()
+            }),
+            Some(Answer::Out(o)) => Ok(o),
+            Some(Answer::Io(kind, text)) => Err(io::Error::new(kind, text)),
+        }
     }
 
     fn take(&self) -> Vec<Asked> {
@@ -75,10 +97,10 @@ impl Rec {
 
 impl Runner for Rec {
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        self.keep("ask", program, args)
+        self.keep("ask", program, args, None)
     }
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        self.keep("run", program, args)
+        self.keep("run", program, args, None)
     }
     fn run_env(
         &self,
@@ -86,7 +108,7 @@ impl Runner for Rec {
         args: &[String],
         _: &[(String, String)],
     ) -> io::Result<Output> {
-        self.keep("run_env", program, args)
+        self.keep("run_env", program, args, None)
     }
     fn run_last_error(
         &self,
@@ -94,13 +116,13 @@ impl Runner for Rec {
         args: &[String],
         _: &[(String, String)],
     ) -> io::Result<Output> {
-        self.keep("run_last_error", program, args)
+        self.keep("run_last_error", program, args, None)
     }
-    fn input(&self, program: &str, args: &[String], _: &[u8]) -> io::Result<Output> {
-        self.keep("input", program, args)
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        self.keep("input", program, args, Some(stdin))
     }
     fn ask_within(&self, program: &str, args: &[String], _: Duration) -> io::Result<Output> {
-        self.keep("ask_within", program, args)
+        self.keep("ask_within", program, args, None)
     }
 }
 
@@ -166,18 +188,31 @@ fn notes_ask_as_the_hold_does() {
     assert_eq!(r.take(), today);
 }
 
+/// The whole of what `lifecycle::start` asks: the state, the start and the
+/// hold note, as the port's three calls.
 #[test]
-fn start_and_delete_ask_as_lifecycle_does() {
+fn start_asks_as_lifecycle_does() {
     let r = stopped();
     lifecycle::start(&r, "a", &mut quiet()).unwrap();
-    let start = r.take().into_iter().find(|(_, l)| l == "incus start a");
-    over_runner(&r).start(&a()).unwrap();
-    assert_eq!(r.take().first().cloned(), start);
+    let today = r.take();
+    let port = over_runner(&r);
+    port.state(&a()).unwrap();
+    port.start(&a()).unwrap();
+    port.note(&MachineName::new("a").unwrap(), Note::Hold)
+        .unwrap();
+    assert_eq!(r.take(), today);
+}
 
+/// The whole of what `lifecycle::destroy` asks: the state, then the delete.
+#[test]
+fn delete_asks_as_lifecycle_does() {
+    let r = stopped();
     lifecycle::destroy(&r, "a", true, &mut quiet()).unwrap();
-    let delete = r.take().into_iter().find(|(_, l)| l == "incus delete a");
-    over_runner(&r).delete(&a(), Force::No).unwrap();
-    assert_eq!(r.take().first().cloned(), delete);
+    let today = r.take();
+    let port = over_runner(&r);
+    port.state(&a()).unwrap();
+    port.delete(&a(), Force::No).unwrap();
+    assert_eq!(r.take(), today);
 }
 
 #[test]
@@ -245,6 +280,9 @@ fn the_boot_asks_as_the_boot_step_does() {
     assert_eq!(r.take(), today);
 }
 
+/// `create::resize` reads the machine first in its own way (an `info`, and
+/// `limits.memory` twice), which stays the caller's until slice 5a; every
+/// write it makes is the port's resize, whole.
 #[test]
 fn a_resize_sets_as_create_does() {
     let r = Rec::answering(&[
@@ -252,14 +290,16 @@ fn a_resize_sets_as_create_does() {
         ("incus config get a limits.memory", 0, "8GiB\n"),
     ]);
     create::resize(&r, &m(), &mut quiet()).unwrap();
-    let set = r
+    let writes: Vec<Asked> = r
         .take()
         .into_iter()
-        .find(|(_, l)| l.starts_with("incus config set"));
+        .filter(|(how, ..)| *how != "ask")
+        .collect();
     over_runner(&r)
         .resize(&a(), Size::new(4, 8192).unwrap())
         .unwrap();
-    assert_eq!(r.take().first().cloned(), set);
+    assert_eq!(r.take(), writes);
+    assert_eq!(writes.len(), 1);
 }
 
 #[test]
@@ -345,4 +385,136 @@ fn a_push_of_a_tree_is_the_release_s() {
         .push(&a(), &HostPath::new(dir).unwrap(), &to, true)
         .unwrap();
     assert_eq!(r.take(), today);
+}
+
+// --- What a failure says --------------------------------------------------
+
+const BOOM: &str = "Error: boom";
+
+/// Today's error and the port's, for one failure of each kind: an answer
+/// that failed, and a call that ended in an error.
+fn both_say(
+    line: &str,
+    today: impl Fn(&Rec) -> String,
+    port: impl Fn(&Rec) -> String,
+    before: &[(&str, i32, &str)],
+) {
+    let failed = Rec::answering(before).with(line, 1, "", BOOM);
+    assert_eq!(port(&failed), today(&failed), "{line} failed");
+    let broken = Rec::answering(before).failing(line, io::ErrorKind::BrokenPipe, "incus: broken");
+    assert_eq!(port(&broken), today(&broken), "{line} broke");
+}
+
+#[test]
+fn the_hold_note_fails_in_the_hold_s_words() {
+    let name = MachineName::new("a").unwrap();
+    both_say(
+        "incus config get a user.industry.hold",
+        |r| hold::read(r, "a").unwrap_err(),
+        |r| {
+            over_runner(r)
+                .note(&name, Note::Hold)
+                .unwrap_err()
+                .to_string()
+        },
+        &[],
+    );
+    let h = Hold {
+        since: "2026-11-25T00:00:00Z".to_owned(),
+        by: "someone".to_owned(),
+        reason: None,
+        stopped: false,
+    };
+    let text = serde_json::to_string(&h).unwrap();
+    both_say(
+        "incus config set a user.industry.hold",
+        |r| hold::write(r, "a", &h).unwrap_err(),
+        |r| {
+            over_runner(r)
+                .set_note(&name, Note::Hold, &text)
+                .unwrap_err()
+                .to_string()
+        },
+        &[],
+    );
+    both_say(
+        "incus config unset a user.industry.hold",
+        |r| hold::clear(r, "a").unwrap_err(),
+        |r| {
+            over_runner(r)
+                .clear_note(&name, Note::Hold)
+                .unwrap_err()
+                .to_string()
+        },
+        &[],
+    );
+}
+
+#[test]
+fn the_state_and_the_verbs_fail_in_lifecycle_s_words() {
+    let stopped = [(
+        "incus query /1.0/instances/a/state",
+        0,
+        r#"{"status":"Stopped"}"#,
+    )];
+    both_say(
+        "incus query /1.0/instances/a/state",
+        |r| lifecycle::machine(r, "a").unwrap_err(),
+        |r| over_runner(r).state(&a()).unwrap_err().to_string(),
+        &[],
+    );
+    both_say(
+        "incus start a",
+        |r| lifecycle::start(r, "a", &mut quiet()).unwrap_err(),
+        |r| over_runner(r).start(&a()).unwrap_err().to_string(),
+        &stopped,
+    );
+    both_say(
+        "incus delete a",
+        |r| lifecycle::destroy(r, "a", true, &mut quiet()).unwrap_err(),
+        |r| {
+            over_runner(r)
+                .delete(&a(), Force::No)
+                .unwrap_err()
+                .to_string()
+        },
+        &stopped,
+    );
+}
+
+#[test]
+fn ids_and_the_size_fail_in_create_s_words() {
+    let tehas = UserName::new("tehas").unwrap();
+    both_say(
+        "incus exec a -- id -u tehas",
+        |r| create::ids(r, &m()).unwrap_err(),
+        |r| over_runner(r).ids(&a(), &tehas).unwrap_err().to_string(),
+        &[],
+    );
+    // Incus refusing the exec reads in the same words.
+    let refused = Rec::default().with(
+        "incus exec a -- id -u tehas",
+        1,
+        "",
+        "Error: Instance not found",
+    );
+    assert_eq!(
+        over_runner(&refused)
+            .ids(&a(), &tehas)
+            .unwrap_err()
+            .to_string(),
+        create::ids(&refused, &m()).unwrap_err()
+    );
+    for key in ["limits.cpu", "limits.memory"] {
+        let fine = [
+            ("incus config get a limits.cpu", 0, "4\n"),
+            ("incus config get a limits.memory", 0, "8GiB\n"),
+        ];
+        both_say(
+            &format!("incus config get a {key}"),
+            |r| create::limits_off(r, &m()).unwrap_err(),
+            |r| over_runner(r).size(&a()).unwrap_err().to_string(),
+            &fine,
+        );
+    }
 }

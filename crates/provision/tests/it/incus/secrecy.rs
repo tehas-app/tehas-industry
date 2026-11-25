@@ -1,6 +1,7 @@
 //! A secret never reaches a command line: not a body put in a machine, not
 //! a run's standard input. Both the typed calls and the lines they become
-//! are walked, and a secret's Debug shows only its length.
+//! are walked, no record keeps more of it than its length, and its Debug
+//! shows only that.
 
 use std::time::Duration;
 
@@ -16,7 +17,7 @@ fn answering(argv: Vec<String>, stdin: &Secret) -> Sample {
     Sample {
         from: "written for the secrecy test".to_owned(),
         argv,
-        stdin: Some(stdin.digest()),
+        stdin_len: Some(stdin.len()),
         status: Some(0),
         stdout: String::new(),
         stderr: String::new(),
@@ -29,7 +30,7 @@ fn answering(argv: Vec<String>, stdin: &Secret) -> Sample {
 fn fed() -> Run {
     let mut run = Run::new(
         Who::Root,
-        GuestCommand::new("tee", &["/etc/token"]).unwrap(),
+        GuestCommand::new("sh", &["-c", "umask 077; cat > /etc/token"]).unwrap(),
         Duration::from_secs(25),
     );
     run.stdin = Some(Secret::new(TOKEN));
@@ -54,17 +55,25 @@ fn a_secret_reaches_no_line() {
     ]
     .map(str::to_owned)
     .to_vec();
-    let tee = ["incus", "exec", "a", "--", "tee", "/etc/token"]
-        .map(str::to_owned)
-        .to_vec();
+    let tee = [
+        "incus",
+        "exec",
+        "a",
+        "--",
+        "sh",
+        "-c",
+        "umask 077; cat > /etc/token",
+    ]
+    .map(str::to_owned)
+    .to_vec();
     let m = IncusMachines::new(Replay::new(&[answering(put, &body), answering(tee, &body)]));
     m.put(&a(), &secret_file(), &body).unwrap();
     m.exec(&a(), &fed()).unwrap();
     let asked = m.transport().asked();
     assert_eq!(asked.len(), 2);
-    for (argv, digest) in &asked {
+    for (argv, len) in &asked {
         assert!(!argv.iter().any(|w| w.contains(TOKEN)), "{argv:?}");
-        assert_eq!(digest.as_deref(), Some(body.digest().as_str()));
+        assert_eq!(*len, Some(TOKEN.len()), "only its length is kept");
     }
     assert!(m.transport().missed().is_empty());
 }

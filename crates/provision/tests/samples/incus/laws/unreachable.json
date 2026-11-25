@@ -1,6 +1,6 @@
 [
  {
-  "from": "written to Incus's own words; slice 2 replaces it with a recording",
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
   "argv": [
    "incus",
    "query",
@@ -13,7 +13,7 @@
   "spawn": "No such file or directory (os error 2)"
  },
  {
-  "from": "written to Incus's own words; slice 2 replaces it with a recording",
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
   "argv": [
    "incus",
    "info",
