@@ -36,8 +36,18 @@ fn open_pulls(i: &Value) -> Vec<u64> {
     obeya::item_open_pulls(&w(i))
 }
 
+/// A ticket's row, its `labels` the fixture's label names as GitHub's
+/// adapter fills them from the site. tehas's World makes them from the
+/// marks, in its own words, so it cannot hold a name that is no mark.
 fn ticket_row(n: u64, i: &Value, r: &Rows) -> Value {
-    obeya::ticket_row(n, &w(i), r)
+    let mut item = w(i);
+    item.ticket.digest.labels = i["labels"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l["name"].as_str().map(str::to_owned))
+        .collect();
+    obeya::ticket_row(n, &item, r)
 }
 
 fn urgent_of(i: &Value, view: &View, n: u64, managed: bool) -> bool {
@@ -594,10 +604,11 @@ fn a_tickets_row_says_its_state_its_epic_and_what_is_urgent() {
     assert_eq!(row["preview"], Value::Null, "no pull request");
     assert_eq!(row["pulls"], json!([]));
 
-    // The labels departure for alpha.1 (#1736, ends at 2.1): a label whose
-    // name is outside tehas's MarkName rule is not read, so it is not shown.
+    // A label whose name is outside tehas's mark-name rule is shown by its
+    // name (Decided 130's `labels`), and still decides nothing.
     let row = ticket_row(432, &issue(432, &["bug", "won't fix"], vec![]), &rows);
-    assert_eq!(row["labels"], json!(["bug"]), "{row}");
+    assert_eq!(row["labels"], json!(["bug", "won't fix"]), "{row}");
+    assert_eq!(row["urgent"], true, "the urgency is the marks' alone");
 
     let row = ticket_row(
         407,

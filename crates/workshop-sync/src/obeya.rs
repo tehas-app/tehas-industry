@@ -165,6 +165,19 @@ pub fn shown_labels(labels: &BTreeSet<String>) -> Vec<String> {
         .collect()
 }
 
+/// The labels of `item` to show: those of its marks, and every site name
+/// no mark can have (`TicketDigest::labels`, tehas's Decided 130), such as
+/// `won't fix`. Display alone: nothing decides by the names.
+pub fn labels_shown_of(item: &WorkItem) -> BTreeSet<String> {
+    let mut labels = github::labels_of(item);
+    labels.extend(
+        (item.ticket.digest.labels.iter())
+            .filter(|l| tehas_ports::MarkName::new(l.as_str()).is_err())
+            .cloned(),
+    );
+    labels
+}
+
 /// The state of open ticket `n` as the ticket page reads it.
 pub fn state_of(item: &WorkItem, view: &View, n: u64, managed: bool) -> Ticket {
     let waits = ticket_chat::waits_of(view, n);
@@ -262,7 +275,7 @@ pub fn ticket_row(n: u64, item: &WorkItem, r: &Rows) -> Value {
             .map(ToString::to_string),
         "queue": view.state(n),
         "place": place(r.next, n),
-        "labels": shown_labels(&github::labels_of(item)),
+        "labels": shown_labels(&labels_shown_of(item)),
         "urgent": urgent_of(item, view, n, managed),
         "pinned": pinned(r.order, view, n),
         "asked": item_open_ask(item, n, r.machine, r.writers).is_some(),
