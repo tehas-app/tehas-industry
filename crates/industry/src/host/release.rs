@@ -162,9 +162,11 @@ pub const MAY_DROP: [&str; 2] = ["industry-concierge", "industry-patrol"];
 /// broken, and fails as before. A tag that does not read as a version may
 /// drop nothing.
 pub fn dropped(tag: &str, has: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    // Digits only: `parse` alone would read `+2` as 2.
     let major = tag
         .strip_prefix('v')
         .and_then(|v| v.split('.').next())
+        .filter(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|m| m.parse::<u64>().ok());
     if !major.is_some_and(|m| m >= 2) {
         return Vec::new();

@@ -61,14 +61,21 @@ pub fn put_on_host<R: Runner>(
         return Err(format!("tar -tzf {tarball}: {}", listing.failure()));
     }
     let listing = String::from_utf8_lossy(&listing.stdout);
-    // A name counts as there as a file or as a directory (`name/`), and a
-    // leading `./` is read past.
-    let gone = release::dropped(tag, |p| {
-        listing
-            .lines()
-            .map(|l| l.trim_start_matches("./"))
-            .any(|l| l == p || l.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
-    });
+    let names: Vec<&str> = listing
+        .lines()
+        .map(|l| l.trim_start_matches("./"))
+        .collect();
+    // A directory of a program's name would land over the host's binary
+    // and the host's tar would succeed, so it stops here.
+    for p in release::MAY_DROP {
+        if names
+            .iter()
+            .any(|l| l.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
+        {
+            return Err(format!("{tarball}: {p} is a directory; nothing was copied"));
+        }
+    }
+    let gone = release::dropped(tag, |p| names.contains(&p));
     for p in &gone {
         say(&format!(
             "{tag} has no {p}: the host's copy, if any, is left as it is"

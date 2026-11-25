@@ -324,13 +324,52 @@ fn a_1_x_release_may_drop_nothing() {
 }
 
 #[test]
-fn a_directory_or_a_dotted_name_counts_as_there() {
+fn a_dotted_name_counts_as_there() {
     let mut l = listing(&MAY_DROP);
-    l.push_str("industry-patrol/\n./industry-concierge\n");
+    l.push_str("./industry-concierge\n./industry-patrol\n");
     let (named, _) = put("v2.0.0", &l);
     for p in MAY_DROP {
         assert!(named.iter().any(|n| n == p), "{p}: {named:?}");
     }
+}
+
+#[test]
+fn a_directory_of_a_programs_name_stops_before_the_copy() {
+    for entry in ["industry-patrol/", "./industry-concierge/bin"] {
+        let mut l = listing(&MAY_DROP);
+        l.push_str(entry);
+        l.push('\n');
+        let (d, h) = downloaded("v2.0.0", &l);
+        let e = put_on_host(
+            &h,
+            "root@factory-host",
+            "v2.0.0",
+            "x86_64",
+            &d,
+            None,
+            signed,
+            &mut |_: &str| {},
+        )
+        .unwrap_err();
+        assert!(e.contains("is a directory"), "{entry}: {e}");
+        assert!(
+            !h.ran("scp") && !h.ran("ssh"),
+            "{entry}: {:#?}",
+            h.calls.borrow()
+        );
+    }
+}
+
+#[test]
+fn only_a_release_of_major_2_or_later_may_drop() {
+    let none = |_: &str| false;
+    for tag in ["v2.0.0", "v2.0.0-beta.1", "v10.0.0"] {
+        assert_eq!(release::dropped(tag, none), MAY_DROP, "{tag}");
+    }
+    for tag in ["v1.99.0", "v1.0.2", "2.0.0", "vX", "v+2.0.0", "v", ""] {
+        assert!(release::dropped(tag, none).is_empty(), "{tag}");
+    }
+    assert!(release::dropped("v2.0.0", |_| true).is_empty());
 }
 
 #[test]
