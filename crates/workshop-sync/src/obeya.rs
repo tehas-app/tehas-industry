@@ -147,10 +147,9 @@ pub fn state(now: &Ticket) -> Shown<'_> {
     }
 }
 
-/// The labels a person sees, from the site's names (`TicketDigest::labels`,
-/// display only): none of the tehas labels industry knows, nor industry's
-/// own. A tehas label it does not know, as a plugin's phase, and a person's
-/// label of any name are shown by their names.
+/// The labels a person sees: none of the tehas labels industry knows, nor
+/// industry's own. A tehas label it does not know, as a plugin's phase,
+/// is shown by its name.
 pub fn shown_labels(labels: &BTreeSet<String>) -> Vec<String> {
     labels
         .iter()
@@ -164,6 +163,19 @@ pub fn shown_labels(labels: &BTreeSet<String>) -> Vec<String> {
         })
         .cloned()
         .collect()
+}
+
+/// The labels of `item` to show: those of its marks, and every site name
+/// no mark can have (`TicketDigest::labels`, tehas's Decided 130), such as
+/// `won't fix`. Display alone: nothing decides by the names.
+pub fn labels_shown_of(item: &WorkItem) -> BTreeSet<String> {
+    let mut labels = github::labels_of(item);
+    labels.extend(
+        (item.ticket.digest.labels.iter())
+            .filter(|l| tehas_ports::MarkName::new(l.as_str()).is_err())
+            .cloned(),
+    );
+    labels
 }
 
 /// The state of open ticket `n` as the ticket page reads it.
@@ -263,7 +275,7 @@ pub fn ticket_row(n: u64, item: &WorkItem, r: &Rows) -> Value {
             .map(ToString::to_string),
         "queue": view.state(n),
         "place": place(r.next, n),
-        "labels": shown_labels(&item.ticket.digest.labels.iter().cloned().collect()),
+        "labels": shown_labels(&labels_shown_of(item)),
         "urgent": urgent_of(item, view, n, managed),
         "pinned": pinned(r.order, view, n),
         "asked": item_open_ask(item, n, r.machine, r.writers).is_some(),
