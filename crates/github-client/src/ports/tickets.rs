@@ -1590,8 +1590,11 @@ impl Tickets for Items {
         self.answer(|me| me.settled(|me| me.search_of(words, within, open, first)))
     }
 
-    fn filed_by(&mut self, _by: &AccountId, _since: At, _bound: Bound) -> Got<Whole<Filed>> {
-        self.not_yet()
+    /// The account's login read, then REST's list of the issues it
+    /// opened, newest first, page by page until one older than `since`
+    /// (`filed_by`).
+    fn filed_by(&mut self, by: &AccountId, since: At, bound: Bound) -> Got<Whole<Filed>> {
+        self.answer(|me| me.filed_by_of(by, since, bound))
     }
 
     fn find_marked(

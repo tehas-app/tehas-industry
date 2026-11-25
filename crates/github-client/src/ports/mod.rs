@@ -108,6 +108,8 @@
 mod blueprint_writes;
 mod blueprints;
 mod edit_writes;
+// `Tickets::filed_by`: a person's issues since a time (I4 slice 20b).
+mod filed_by;
 mod link_writes;
 // The board and the cache of its reads (slice 9).
 mod board;
@@ -164,7 +166,8 @@ pub use board::KeptReads;
 pub use bridge::{Handles, blocking_on as blocking, off_runtime, on_own_runtime};
 pub use callers::{
     ENGINEER, FILE_ISSUE, HOST, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM, WORKSHOP_ACHIEVEMENTS,
-    WORKSHOP_MILESTONES, WORKSHOP_PAGE, WORKSHOP_SIGN_IN, WORKSHOP_SYNC, WORKSHOP_TOKENS,
+    WORKSHOP_MILESTONES, WORKSHOP_PAGE, WORKSHOP_REPORT, WORKSHOP_SIGN_IN, WORKSHOP_SYNC,
+    WORKSHOP_TOKENS, WORKSHOP_WIZARD,
 };
 pub use deltas::{Of as DeltaOf, resume_cursor};
 pub use gh_login::{GH_BOUND, GhLogin, api_root};

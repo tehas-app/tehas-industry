@@ -35,6 +35,15 @@ pub const WORKSHOP_SIGN_IN: Caller = Caller::new("workshop.sign-in");
 /// The tokens the workshop keeps for pi, the settings pull, the patrol and
 /// the ticket wizard (slice 20a).
 pub const WORKSHOP_TOKENS: Caller = Caller::new("workshop.tokens");
+/// The ticket wizard's and Obeya's calls as a person: who they are to a
+/// factory's repository, a ticket filed, withdrawn or changed, a filing's
+/// parts and its problem mark, and who may answer the millwright. Public
+/// because the workshop's wizard routes name it (I4 slice 20b).
+pub const WORKSHOP_WIZARD: Caller = Caller::new("workshop.wizard");
+/// A debug output filed as an issue by a person, in Obeya's repository, and
+/// the ticket history read for it. Public because the workshop's report
+/// route names it (I4 slice 20b).
+pub const WORKSHOP_REPORT: Caller = Caller::new("workshop.report");
 /// The ticket wizard, as its given token.
 pub(crate) const WIZARD: Caller = Caller::new("wizard.ticket");
 /// The concierge's gate and its tools' reads, anonymous.
@@ -64,6 +73,8 @@ pub(crate) const ALL: &[Caller] = &[
     WORKSHOP_PAGE,
     WORKSHOP_SIGN_IN,
     WORKSHOP_TOKENS,
+    WORKSHOP_WIZARD,
+    WORKSHOP_REPORT,
     WIZARD,
     CONCIERGE,
     LOOP,

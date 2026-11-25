@@ -192,7 +192,7 @@ struct FiledKey {
 
 impl Items {
     /// An issue's link, which must be issue `n` of this project.
-    fn issue_link(&self, url: &str, n: u64) -> Got<WebLink> {
+    pub(crate) fn issue_link(&self, url: &str, n: u64) -> Got<WebLink> {
         let tail = format!("/{}/issues/{n}", self.project());
         if !ends_with_folded(url, &tail) {
             return Err(INCONSISTENT);

@@ -1216,3 +1216,13 @@ As::Person(	I4 slice 19
 \brecent_epics\b	I4 slice 19
 \bgraphql_page\b	I4 slice 19
 \bconnection_of\b	I4 slice 19
+
+# The workshop's last raw GitHub calls, the wizard's and Obeya's as a
+# person, the debug output's timeline and report, and the collaborator's
+# permission, went through tehas's ports in I4 slice 20b, so workshop-sync's
+# `Gh` went whole: `as_person`, `can_write`, `token_for` and the rest.
+struct Gh {	I4 slice 20b
+Gh::new(	I4 slice 20b
+\bcan_write\b	I4 slice 20b
+.as_person(	I4 slice 20b
+\bTIMELINE_PAGES\b	I4 slice 20b

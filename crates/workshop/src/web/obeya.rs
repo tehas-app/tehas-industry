@@ -16,6 +16,7 @@ use queue::release::{self, CAP, Moved, Plan, Slot, Write};
 use queue::{Order, Pin};
 
 use super::*;
+use tehas_ports::Outcome;
 use workshop_auth::Served as _;
 use workshop_sync::milestones::{Kind, Offer, Offers, Press, Pressed, Refused, Sites, Stage};
 use workshop_sync::obeya as rules;
@@ -49,6 +50,9 @@ const NO_CURRENT: &str =
 /// How long what GitHub said of a person's write access is used again, in
 /// seconds.
 const WRITERS_KEEP: i64 = 5 * 60;
+/// The project's own mark a filed problem carries: the label `bug`, which
+/// the queue's urgency reads (`queue::release`).
+const PROBLEM: &str = "bug";
 
 /// What a release route needs, as the workshop last read it.
 struct Plans {
@@ -227,7 +231,7 @@ impl App {
         let repos = lock(&self.board.known).repos.clone();
         let env = wizard_api::Env {
             kept: &self.obeya_kept,
-            gh: auth.gh(),
+            people: self.people(),
             store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
@@ -259,11 +263,8 @@ impl App {
         if unknown.is_empty() {
             return !writers.is_empty();
         }
-        let Some(auth) = self.auth.get() else {
-            return true;
-        };
         let l = login.to_ascii_lowercase();
-        match auth.gh().can_write(repo, &l).await {
+        match self.may_write(repo, &l).await {
             Ok(w) => {
                 lock(&self.writers).insert((repo.to_owned(), l), (now(), w));
                 w
@@ -273,6 +274,46 @@ impl App {
                 true
             }
         }
+    }
+
+    /// Whether `login` may write to `repo`: their standing on it, read as
+    /// the App through the factory's site, is Write or above, as 1.x's
+    /// collaborator permission said `write` or `admin` (Identity::standing,
+    /// I4 slice 20b). The millwright takes only such a person's comment as
+    /// the answer to its ask (millwright's `run.rs`). A login GitHub has no
+    /// account of, or no standing for, may not.
+    async fn may_write(&self, repo: &str, login: &str) -> Result<bool, String> {
+        if !queue::login::is_login(login) {
+            return Ok(false);
+        }
+        let t = self
+            .tickets
+            .get()
+            .ok_or("no factory's tickets are read here")?;
+        let site = t
+            .setups
+            .values()
+            .find(|s| s.repo == repo)
+            .and_then(|s| t.sites.get(&s.factory))
+            .cloned()
+            .ok_or_else(|| format!("no site reaches {repo}"))?;
+        let login = tehas_ports::Login::new(login);
+        github_client::ports::blocking(&site, github_client::ports::WORKSHOP_PAGE, move |h| {
+            let mut who = h.identity(&tehas_ports::Actor::Ours(tehas_ports::Scope::Read))?;
+            let id = match who.account_by_login(&login) {
+                Ok(a) => a.id,
+                Err(Outcome::NotFound) => None,
+                Err(o) => return Err(o),
+            };
+            let Some(id) = id else { return Ok(false) };
+            match who.standing(&id) {
+                Ok(s) => Ok(s >= tehas_ports::Standing::Write),
+                Err(Outcome::NotFound) => Ok(false),
+                Err(o) => Err(o),
+            }
+        })
+        .await
+        .map_err(|o| workshop_sync::github::outcome_clause(&o))
     }
 
     /// Of `logins`, those GitHub said recently may write to `repo`, and
@@ -306,11 +347,8 @@ impl App {
     /// writing, and is asked again next time.
     async fn writers(&self, repo: &str, logins: &BTreeSet<String>) -> BTreeSet<String> {
         let (mut writers, unknown) = self.kept_writers(repo, logins);
-        let Some(auth) = self.auth.get() else {
-            return writers;
-        };
         for l in unknown {
-            match auth.gh().can_write(repo, &l).await {
+            match self.may_write(repo, &l).await {
                 Ok(w) => {
                     lock(&self.writers).insert((repo.to_owned(), l.clone()), (now(), w));
                     if w {
@@ -1086,13 +1124,13 @@ impl App {
 
     /// The wizard's checks of the person, with Obeya's access.
     async fn obeya_triage(&self, person: &auth::Person, f: &str) -> Option<bool> {
-        let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
+        let (Some(_), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return None;
         };
         let repos = lock(&self.board.known).repos.clone();
         let env = wizard_api::Env {
             kept: &self.obeya_kept,
-            gh: auth.gh(),
+            people: self.people(),
             store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
@@ -1562,7 +1600,7 @@ impl App {
         let repos = lock(&self.board.known).repos.clone();
         let env = wizard_api::Env {
             kept: &self.obeya_kept,
-            gh: auth.gh(),
+            people: self.people(),
             store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
@@ -1667,90 +1705,87 @@ impl App {
         Ok((m.number, m.title.clone(), r.slots.slot_of(version)))
     }
 
-    /// A write to the tracker as the person that it answered `status`: a
-    /// sign-in it no longer takes ends that login's sessions and asks them
-    /// to sign in again; anything else is `lost`.
+    /// A write to the tracker as the person that came to `o`: a sign-in it
+    /// no longer takes ends that login's sessions and asks them to sign in
+    /// again; anything else is `lost`, said in our words in the log.
     fn refused_write(
         &self,
         auth: &auth::Auth,
         person: &auth::Person,
-        status: u16,
+        o: &Outcome,
         lost: &str,
     ) -> Box<Response<Out>> {
-        if status == 401 {
+        if *o == Outcome::SignedOut {
             auth.end_login(&person.login);
             return refuse(StatusCode::UNAUTHORIZED, "sign in first");
         }
+        eprintln!(
+            "industry-workshop: {lost} {}",
+            workshop_sync::github::outcome_clause(o)
+        );
         refuse(StatusCode::BAD_GATEWAY, lost)
     }
 
-    /// Links issue `child` under `parent` as a sub-issue, as the person.
-    /// One linked by an earlier press of the same filing is linked already.
+    /// One write to factory `f`'s tracker as the person, through its site.
+    async fn write_as(
+        &self,
+        f: &str,
+        person: &auth::Person,
+        write: impl FnOnce(&mut dyn tehas_ports::TicketWrites) -> tehas_ports::Did + Send + 'static,
+    ) -> tehas_ports::Did {
+        let site = self
+            .tickets
+            .get()
+            .and_then(|t| t.sites.get(f))
+            .cloned()
+            .ok_or(Outcome::NotFound)?;
+        let key = self.hold_person(person);
+        github_client::ports::blocking(&site, github_client::ports::WORKSHOP_WIZARD, move |h| {
+            let mut w = h.ticket_writes(&tehas_ports::Actor::Person(key))?;
+            write(w.as_mut())
+        })
+        .await
+    }
+
+    /// Makes issue `child` a part of `parent`, as the person. One made a
+    /// part by an earlier press of the same filing is done; one that is a
+    /// part of another parent is refused, never moved.
     async fn link_sub(
         &self,
         auth: &SignedIn,
-        repo: &str,
+        f: &str,
         person: &auth::Person,
         parent: u64,
         child: u64,
     ) -> Result<(), Box<Response<Out>>> {
         let lost = format!("#{child} was filed, but could not be made a part of #{parent}.");
-        let gh = auth.gh();
-        let (status, issue) = gh
-            .as_person(
-                Method::GET,
-                &format!("/repos/{repo}/issues/{child}"),
-                person.token(),
-                None,
-            )
-            .await
-            .map_err(|_| refuse(StatusCode::BAD_GATEWAY, &lost))?;
-        let Some(id) = issue["id"].as_u64().filter(|_| status == 200) else {
-            return Err(self.refused_write(auth, person, status, &lost));
+        let (Some(p), Some(c)) = (ticket_chat::key(parent), ticket_chat::key(child)) else {
+            return Err(refuse(StatusCode::BAD_GATEWAY, &lost));
         };
-        let (status, _) = gh
-            .as_person(
-                Method::POST,
-                &format!("/repos/{repo}/issues/{parent}/sub_issues"),
-                person.token(),
-                Some(json!({ "sub_issue_id": id })),
-            )
+        self.write_as(f, person, move |w| w.add_part(&p, &c))
             .await
-            .map_err(|_| refuse(StatusCode::BAD_GATEWAY, &lost))?;
-        // 422 is GitHub's answer to a link that is there already.
-        if status == 201 || status == 200 || status == 422 {
-            Ok(())
-        } else {
-            Err(self.refused_write(auth, person, status, &lost))
-        }
+            .map_err(|o| self.refused_write(auth, person, &o, &lost))
     }
 
-    /// Marks a ticket filed as a problem with the `bug` label, as the
-    /// person, so it counts as urgent as every problem does. A label that is
-    /// on it already is fine.
+    /// Marks a ticket filed as a problem with the project's `bug` mark, the
+    /// label 1.x put on, as the person, so it counts as urgent as every
+    /// problem does. A mark that is on it already is done.
     async fn mark_problem(
         &self,
         auth: &SignedIn,
-        repo: &str,
+        f: &str,
         person: &auth::Person,
         n: u64,
     ) -> Result<(), Box<Response<Out>>> {
         let lost = format!("#{n} was filed, but could not be marked as a problem.");
-        let (status, _) = auth
-            .gh()
-            .as_person(
-                Method::POST,
-                &format!("/repos/{repo}/issues/{n}/labels"),
-                person.token(),
-                Some(json!({ "labels": ["bug"] })),
-            )
+        let (Some(key), Ok(bug)) = (ticket_chat::key(n), tehas_ports::MarkName::new(PROBLEM))
+        else {
+            return Err(refuse(StatusCode::BAD_GATEWAY, &lost));
+        };
+        let mark = tehas_ports::Mark::Project(bug);
+        self.write_as(f, person, move |w| w.mark(&key, &mark))
             .await
-            .map_err(|_| refuse(StatusCode::BAD_GATEWAY, &lost))?;
-        if status == 200 {
-            Ok(())
-        } else {
-            Err(self.refused_write(auth, person, status, &lost))
-        }
+            .map_err(|o| self.refused_write(auth, person, &o, &lost))
     }
 
     /// `POST .../file`: a ticket as the person, with its sub-tickets linked
@@ -1790,12 +1825,12 @@ impl App {
             return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
         };
         let repos = lock(&self.board.known).repos.clone();
-        let Some(repo) = repos.get(f).cloned() else {
+        if !repos.contains_key(f) {
             return error(StatusCode::NOT_FOUND, o.not_on());
-        };
+        }
         let env = wizard_api::Env {
             kept: &self.obeya_kept,
-            gh: auth.gh(),
+            people: self.people(),
             store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
@@ -1840,13 +1875,13 @@ impl App {
             return error(StatusCode::BAD_GATEWAY, "The new ticket could not be read.");
         }
         for (up, down) in rules::sub_links(filing.epic, joins, &numbers) {
-            if let Err(r) = self.link_sub(auth, &repo, person, up, down).await {
+            if let Err(r) = self.link_sub(auth, f, person, up, down).await {
                 return *r;
             }
         }
         // A problem is one ticket, never split, so it is the first filed.
         if filing.problem
-            && let Err(r) = self.mark_problem(auth, &repo, person, numbers[0]).await
+            && let Err(r) = self.mark_problem(auth, f, person, numbers[0]).await
         {
             return *r;
         }

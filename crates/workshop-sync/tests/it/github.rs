@@ -6,13 +6,11 @@ use std::path::PathBuf;
 use queue::ticket::Ticket;
 use queue::{Order, Pin, State, Unnamed};
 use serde_json::{Value, json};
-use workshop_sync::github::{self, Gh};
+use workshop_sync::github;
 
 use crate::support::{self, item, items};
-use testing::fake_github;
 use testing::fake_mcp;
 
-const PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const REPO: &str = "acme/acme-web";
 
 fn pages() -> Vec<Value> {
@@ -82,14 +80,6 @@ fn markers() -> BTreeSet<String> {
 
 fn none() -> BTreeSet<u64> {
     BTreeSet::new()
-}
-
-fn gh(fake: &fake_github::Fake) -> Gh {
-    Gh::new(github_client::app::App {
-        id: 12345,
-        pem: PEM.to_owned(),
-    })
-    .with_api(&fake.url)
 }
 
 fn status_running_one() -> Value {
@@ -1157,46 +1147,6 @@ fn view_leaves_out_parts_that_are_not_open() {
     assert_eq!(v.epics[&1].parts[0].state, State::CanStart);
 }
 
-// --- the client ---
-
-#[tokio::test]
-async fn token_is_reused_until_near_expiry() {
-    let fake = fake_github::start(fake_github::Script::default());
-    let g = gh(&fake);
-    assert_eq!(g.token_for(REPO, None).await.unwrap(), fake_github::TOKEN);
-    assert_eq!(g.token_for(REPO, None).await.unwrap(), fake_github::TOKEN);
-    assert_eq!(fake.mints(), 1);
-    assert_eq!(
-        fake.requests(),
-        vec![
-            "GET /repos/acme/acme-web/installation",
-            "POST /app/installations/77/access_tokens"
-        ]
-    );
-}
-
-#[tokio::test]
-async fn token_near_expiry_is_minted_again() {
-    let fake = fake_github::start(fake_github::Script {
-        expires_at: "2000-01-01T00:00:00Z".into(),
-        ..Default::default()
-    });
-    let g = gh(&fake);
-    g.token_for(REPO, None).await.unwrap();
-    g.token_for(REPO, None).await.unwrap();
-    assert_eq!(fake.mints(), 2);
-}
-
-#[tokio::test]
-async fn debug_of_gh_holds_no_key_or_token() {
-    let fake = fake_github::start(fake_github::Script::default());
-    let g = gh(&fake);
-    g.token_for(REPO, None).await.unwrap();
-    let shown = format!("{g:?}");
-    assert!(!shown.contains(fake_github::TOKEN), "{shown}");
-    assert!(!shown.contains("PRIVATE KEY"), "{shown}");
-}
-
 // --- sync ---
 
 /// The fake's answers for the ticket state: label events with who and when,
@@ -1769,76 +1719,6 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert!(!sent[0].split([' ', ',']).any(|w| w == "2"), "{sent:?}");
     }
-}
-
-// --- one app, installations looked up ---
-
-fn one_app(fake: &fake_github::Fake) -> Gh {
-    Gh::new(github_client::app::App {
-        id: 12345,
-        pem: PEM.to_owned(),
-    })
-    .with_api(&fake.url)
-}
-
-#[tokio::test]
-async fn token_for_caches_per_owner_and_scope() {
-    let fake = fake_github::start(fake_github::Script::default());
-    let gh = one_app(&fake);
-    let wide = github_client::app::Scope::agents(&["acme-web".to_owned()]);
-    let narrow = github_client::app::Scope::agents(&["settings".to_owned()]);
-    for _ in 0..2 {
-        assert_eq!(
-            gh.token_for("acme/acme-web", Some(&wide)).await.unwrap(),
-            fake_github::TOKEN
-        );
-    }
-    assert_eq!(fake.mints(), 1, "same owner and scope: one mint");
-    gh.token_for("acme/settings", Some(&narrow)).await.unwrap();
-    gh.token_for("acme/acme-web", None).await.unwrap();
-    assert_eq!(fake.mints(), 3, "another scope: another mint");
-    gh.token_for("other-owner/x", Some(&wide)).await.unwrap();
-    assert_eq!(fake.mints(), 4, "another owner: another mint");
-    let installs = fake
-        .requests()
-        .into_iter()
-        .filter(|r| r.ends_with("/installation"))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        installs,
-        [
-            "GET /repos/acme/acme-web/installation",
-            "GET /repos/other-owner/x/installation"
-        ],
-        "one lookup per owner"
-    );
-    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
-    assert_eq!(bodies[0], (77, wide.json()));
-    assert_eq!(bodies[1], (77, narrow.json()));
-    assert_eq!(bodies[2], (77, serde_json::Value::Null));
-    assert_eq!(bodies[3], (88, wide.json()));
-}
-
-#[tokio::test]
-async fn token_for_names_repos_the_app_is_not_on_and_owners_it_is_not_on() {
-    let fake = fake_github::start(fake_github::Script::default());
-    let gh = one_app(&fake);
-    let scope = github_client::app::Scope::agents(&["uninstalled".to_owned()]);
-    let e = gh
-        .token_for("acme/uninstalled", Some(&scope))
-        .await
-        .unwrap_err();
-    assert!(e.contains("uninstalled") && !e.contains("no token"), "{e}");
-    let e = gh.token_for("nobody/x", None).await.unwrap_err();
-    assert!(e.contains("nobody") && e.contains("404"), "{e}");
-}
-
-#[tokio::test]
-async fn debug_shows_no_key() {
-    let fake = fake_github::start(fake_github::Script::default());
-    let gh = one_app(&fake);
-    let shown = format!("{gh:?}");
-    assert!(!shown.contains("PRIVATE"), "{shown}");
 }
 
 // --- epics ---

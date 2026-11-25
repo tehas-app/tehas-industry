@@ -3,9 +3,9 @@
 //! factory's account, each ticket a `WorkItem`, shaped here into the queue's
 //! view, and the queue rule's ranking handed to the factory by `tehas order
 //! set` (`Orders`). No label of order is written or read here. The
-//! milestones went to tehas's ports in I4 slice 19 (`crate::milestones`);
-//! `Gh` stays the App's own client for the wizard's and Obeya's person's
-//! reads and writes and a collaborator's permission until slice 20b. No
+//! milestones went to tehas's ports in I4 slice 19 (`crate::milestones`),
+//! and the wizard's and Obeya's reads and writes as a person in slice 20b
+//! (the workshop's `wizard_api`), so no GitHub client is held here. No
 //! token is put in a URL, a log line or an error.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,16 +19,14 @@ use std::sync::Arc;
 
 use factory_api::OrderShow;
 use factory_api::mcp::StatusAnswer;
-use github_client::app::{App, Scope, epoch_of};
+use github_client::app::epoch_of;
 use github_client::legacy;
 use github_client::ports::{self, KeptReads, WORKSHOP_SYNC};
-use github_client::{Client, Method};
 pub use github_client::{agent_scope, split_repo};
 use queue::blocked::{Held, Link, Linked, Note, Says, held_by, last_marker, links};
 use queue::pull::{self, Mark as PullMark};
 use queue::ticket::{self, Hold, Said};
 use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
-use serde_json::Value;
 use tehas_ports::{
     Account, Actor, BlockerState, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeNo, ChangeStates,
     Depth, Happened, HappenedKind, Item as PortItem, Mark, OpenWork, Outcome, Ref, Site, TicketKey,
@@ -39,8 +37,6 @@ use crate::ports::Orders;
 use crate::tickets::{LabelEvent, Read};
 
 use queue::ticket::label::{BLOCKED, EPIC, PLANNING, READY, REFRESHING, RUNNING};
-
-const AGENT: &str = "tehas-industry-workshop";
 
 /// How many of a ticket's newest notes the queue reads: the dispatcher
 /// reads the newest marker among an issue's last 100 comments, so the same
@@ -957,107 +953,6 @@ pub fn repo_of_remote(url: &str) -> Option<String> {
         .or_else(|| url.strip_prefix("git@github.com:"))?;
     let path = path.strip_suffix(".git").unwrap_or(path);
     split_repo(path).ok().map(|_| path.to_owned())
-}
-
-/// One page of a connection, as the answer gave it: its nodes, whether it
-/// says there is another, and the cursor of that page.
-/// GitHub as the one App of the industry, for what is not on tehas's ports
-/// yet: the wizard's and Obeya's person's REST calls and a collaborator's
-/// permission, which slice 20b moves.
-pub struct Gh {
-    client: Client,
-}
-
-// The client leaves out the key and the token, so a log line of a Gh holds
-// neither (rule 5).
-impl fmt::Debug for Gh {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Gh").field("client", &self.client).finish()
-    }
-}
-
-impl Gh {
-    pub fn new(app: App) -> Gh {
-        Gh::of(Client::new(AGENT, app))
-    }
-
-    fn of(client: Client) -> Gh {
-        Gh { client }
-    }
-
-    /// The same App for a host LLM agent over `repos` (`owner/name`): its own
-    /// reads and writes use the tokens of [`agent_scope`], never a wider one.
-    pub fn as_agent(self, repos: &[String]) -> Gh {
-        Gh::of(self.client.as_agent(repos))
-    }
-
-    /// The token of this `Gh`'s own work on `repo`: narrowed when it is an
-    /// agent's, else the installation's whole.
-    async fn act_token(&self, repo: &str) -> Result<String, String> {
-        self.client.act_token(repo).await
-    }
-
-    /// The same App against another API root, such as a test's fake.
-    pub fn with_api(self, api: &str) -> Gh {
-        Gh::of(self.client.with_api(api))
-    }
-
-    /// A token of the App's installation on `repo`'s owner (`owner/name`),
-    /// narrowed to `scope` when given. Kept per owner and scope until five
-    /// minutes before it expires.
-    pub async fn token_for(&self, repo: &str, scope: Option<&Scope>) -> Result<String, String> {
-        self.client.token_for(repo, scope).await
-    }
-
-    /// Whether `login` may write to `repo`, as its collaborator permission
-    /// says, read as the App: the millwright takes only such a person's
-    /// comment as the answer to its ask (millwright's `facts.rs`).
-    pub async fn can_write(&self, repo: &str, login: &str) -> Result<bool, String> {
-        split_repo(repo)?;
-        if !queue::login::is_login(login) {
-            return Ok(false);
-        }
-        let token = self.act_token(repo).await?;
-        let url = format!(
-            "{}/repos/{repo}/collaborators/{login}/permission",
-            self.client.api()
-        );
-        let (status, body) = self.client.ask(Method::GET, &url, &token, None).await?;
-        match status {
-            200 => {
-                let v: Value = serde_json::from_slice(&body)
-                    .map_err(|_| "GitHub's answer of a permission could not be read")?;
-                Ok(matches!(v["permission"].as_str(), Some("admin" | "write")))
-            }
-            // Not a collaborator, or an account GitHub does not know.
-            404 => Ok(false),
-            s => Err(format!(
-                "GitHub answered {s} to a collaborator's permission"
-            )),
-        }
-    }
-
-    /// One REST call as the person whose user token `token` is: the status
-    /// and the JSON of the answer, `null` when it has none. `path` starts at
-    /// `/repos/`, so the token is never in it. For the wizard's reads and
-    /// writes, which GitHub shows as the person's own.
-    pub async fn as_person(
-        &self,
-        method: Method,
-        path: &str,
-        token: &str,
-        body: Option<Value>,
-    ) -> Result<(u16, Value), String> {
-        if !path.starts_with("/repos/") {
-            return Err(format!("{path:?} is not a repository path"));
-        }
-        let url = format!("{}{path}", self.client.api());
-        let (status, bytes) = self.client.ask(method, &url, token, body).await?;
-        Ok((
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        ))
-    }
 }
 
 /// What one sync saw and changed.

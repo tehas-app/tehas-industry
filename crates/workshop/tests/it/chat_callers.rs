@@ -76,14 +76,10 @@ async fn rig() -> Rig {
     )
     .await
     .unwrap();
-    let gh = Arc::new(workshop_sync::github::Gh::new(github_client::app::App {
-        id: 1,
-        pem: String::new(),
-    }));
     let auth = Arc::new(Auth::new(Sites {
         origin: format!("http://{LANDING}"),
     }));
-    app.sign_in_with(Arc::clone(&auth), gh);
+    app.sign_in_with(Arc::clone(&auth));
     app.keep_tickets(
         vec![workshop_sync::ticket_chat::Setup {
             factory: FACTORY.into(),
