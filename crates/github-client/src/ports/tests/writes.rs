@@ -1706,6 +1706,64 @@ async fn a_persons_and_a_given_actors_writes_carry_their_own_credential() {
     assert_eq!(r.fake.mints(), 0, "the factory's token is never minted");
 }
 
+/// No credential is ever in a request's path or query, whoever acts: the
+/// factory's minted token and its JSON Web Token, a person's, a given
+/// one and the operator's each go in the authorization header alone.
+#[tokio::test]
+async fn no_credential_is_in_a_path_or_query() {
+    let r = super::rig(|o| o.operator = Some(Secret::new("gho_theoperators")));
+    r.keyring.person(
+        PersonKey::new("pressing"),
+        "a-person",
+        Secret::new("gho_thepersonsown"),
+    );
+    r.keyring.give(
+        PersonKey::new("handed"),
+        Token::new(Secret::new("ghs_handedin"), At::new(net::now() + 3600)),
+        Scope::Agent,
+    );
+    let site = Arc::clone(&r.site);
+    let sent = tokio::task::spawn_blocking(move || {
+        let _pass = super::super::wire::InPass::enter();
+        let path = format!("{}/comments", issue_path(7));
+        for by in [
+            Actor::Ours(Scope::Full),
+            Actor::Person(PersonKey::new("pressing")),
+            Actor::Given(PersonKey::new("handed")),
+            Actor::Operator,
+        ] {
+            let mut h = writer_as(&site, &by).expect("a write handle");
+            let body = json!({ "body": "x" });
+            let _ = h.send_write(crate::Method::POST, path.clone(), Some(&body));
+        }
+    })
+    .await;
+    assert!(sent.is_ok());
+    let calls = r.fake.calls();
+    assert_eq!(r.fake.mints(), 1, "the factory's token was minted");
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.1.ends_with("/issues/7/comments"))
+            .count(),
+        4,
+        "one write by each"
+    );
+    for (method, path, auth, _) in &calls {
+        assert!(auth.starts_with("Bearer "), "{method} {path}: {auth:?}");
+        for secret in [
+            crate::fake::TOKEN,
+            "gho_thepersonsown",
+            "ghs_handedin",
+            "gho_theoperators",
+            "eyJ",
+            "Bearer",
+        ] {
+            assert!(!path.contains(secret), "{secret} in {method} {path}");
+        }
+    }
+}
+
 /// A person's token GitHub no longer takes, met on any port, is dropped
 /// at once (slice 17): the handle that met it answers `SignedOut`, and the
 /// next handle made for that person answers it too, with no request.

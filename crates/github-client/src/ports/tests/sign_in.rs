@@ -136,3 +136,12 @@ async fn the_code_exchange_plays_back_from_a_recording_that_holds_no_credential(
     assert_eq!(fake.requests().len(), before, "nothing sent");
     assert!(player.misses().is_empty(), "{:?}", player.misses());
 }
+
+/// The App's client secret is never in a log line of the client.
+#[test]
+fn the_sign_in_client_shows_no_secret() {
+    let fake = fake::start(fake::Script::default());
+    let shown = format!("{:?}", client(&fake, "client-s3cret"));
+    assert!(shown.contains("client-id"), "{shown}");
+    assert!(!shown.contains("client-s3cret"), "{shown}");
+}
