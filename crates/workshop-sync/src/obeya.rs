@@ -147,9 +147,10 @@ pub fn state(now: &Ticket) -> Shown<'_> {
     }
 }
 
-/// The labels a person sees: none of the tehas labels industry knows, nor
-/// industry's own. A tehas label it does not know, as a plugin's phase,
-/// is shown by its name.
+/// The labels a person sees, from the site's names (`TicketDigest::labels`,
+/// display only): none of the tehas labels industry knows, nor industry's
+/// own. A tehas label it does not know, as a plugin's phase, and a person's
+/// label of any name are shown by their names.
 pub fn shown_labels(labels: &BTreeSet<String>) -> Vec<String> {
     labels
         .iter()
@@ -262,7 +263,7 @@ pub fn ticket_row(n: u64, item: &WorkItem, r: &Rows) -> Value {
             .map(ToString::to_string),
         "queue": view.state(n),
         "place": place(r.next, n),
-        "labels": shown_labels(&github::labels_of(item)),
+        "labels": shown_labels(&item.ticket.digest.labels.iter().cloned().collect()),
         "urgent": urgent_of(item, view, n, managed),
         "pinned": pinned(r.order, view, n),
         "asked": item_open_ask(item, n, r.machine, r.writers).is_some(),
