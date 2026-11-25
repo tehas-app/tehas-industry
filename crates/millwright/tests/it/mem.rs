@@ -1952,57 +1952,26 @@ fn an_audit_takes_one_lens_at_a_time_and_the_oldest_lens_next() {
     assert_eq!(m.code(&["audit", "next"]), 64);
 }
 
+/// 1.x's patrol lock is gone: `patrol` is no lens, and a repository is no
+/// target.
 #[test]
-fn a_patrol_is_a_lock_per_repository_in_the_industry() {
+fn a_patrol_is_no_lens_and_a_repository_no_target() {
     let m = Mem::new();
-    let p1 = m.ok(&[
-        "audit",
-        "start",
-        "o/tools",
-        "patrol",
-        "2026-11-08T12:00:00Z",
-    ]);
-    let o = m.run(&[
-        "audit",
-        "start",
-        "o/tools",
-        "patrol",
-        "2026-11-08T12:00:00Z",
-    ]);
+    let o = m.run(&["audit", "start", "o/tools", "patrol", "d"]);
     assert_eq!(
         (o.code, o.stderr.trim()),
-        (1, "millwright: a patrol of o/tools is running already")
+        (64, "millwright: not a target: o/tools")
     );
+    let o = m.run(&["audit", "start", "comp-a", "patrol", "d"]);
     assert_eq!(
-        m.run_as(&F2, &[], &["audit", "start", "o/tools", "patrol", "d"])
-            .code,
-        1
+        (o.code, o.stderr.trim()),
+        (
+            64,
+            "millwright: not a lens: patrol (security error-handling type-safety performance \
+             architecture simplicity)"
+        )
     );
-    m.ok_as(&F3, &[], &["audit", "start", "o/tools", "patrol", "d"]);
-    let p2 = m.ok(&["audit", "start", "o/other", "patrol", "d"]);
-    assert_eq!(m.code(&["audit", "start", "comp-a", "patrol", "d"]), 64);
-    assert_eq!(
-        m.code(&["audit", "start", "o/tools", "security", "abc"]),
-        64
-    );
-    assert_eq!(
-        m.ok(&["audit", "next", "comp-a"]),
-        "security",
-        "next never names the patrol"
-    );
-    assert_eq!(
-        m.ok(&["audit", "list", "o/tools"]),
-        "o/tools | patrol | never | - | 1 running"
-    );
-    m.ok(&["audit", "end", &p1, "done", "backlog#9"]);
-    m.ok(&["audit", "end", &p2, "abandoned"]);
-    m.ok(&[
-        "audit",
-        "start",
-        "o/tools",
-        "patrol",
-        "2026-11-09T12:00:00Z",
-    ]);
+    assert_eq!(m.code(&["audit", "list", "o/tools"]), 64);
 }
 
 #[test]
