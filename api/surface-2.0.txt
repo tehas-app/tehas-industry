@@ -212,9 +212,6 @@ factory-api field Running::step
 factory-api field Running::step_number
 factory-api field Running::step_since
 factory-api field Running::step_total
-factory-api field Shaping::labels
-factory-api field Shaping::section
-factory-api field Shaping::skills
 factory-api field Status::demand
 factory-api field Status::hold
 factory-api field Status::limit
@@ -470,7 +467,6 @@ factory-api struct Preview
 factory-api struct Room
 factory-api struct RukasVersion
 factory-api struct Running
-factory-api struct Shaping
 factory-api struct Start
 factory-api struct Status
 factory-api struct Versions

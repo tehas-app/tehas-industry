@@ -495,6 +495,10 @@ generator's `NOT_PUBLIC` as building.
   yet, so industry 2.0 promises none of it: no command, setting, field,
   schema or grant word, and `api/surface-2.0.txt` names none. Industry
   delivers no event to a plugin, and its own events reach none.
+- The shaping read, `factory_api::Shaping` and its fields (`section`,
+  `skills`, `labels`), what a chat host appends to its system message from
+  the plugin skills. `PluginSkills::shaping` builds it, so it is building
+  in 2.x with the skills it serves.
 - Machine setup: `[backend]` (`image`, `kind`, `platform`, `release_repo`,
   `user`) in industry.toml and `[machine]` (`packages`, `ssh_keys`) in
   factory.toml. Building in 2.x, so machine setup can move to tehas-infra
@@ -1212,6 +1216,7 @@ wrappers of it leave the list and stay building, as tehas's do.
 | --- | --- | --- |
 | `PluginSkills` (with `chat`, `skills`, `from_exit`, `none`, `shaping`), `Skill` and its fields, `ChatHost` and its words, `plugin_skills_args`, `Factory::plugin_skills` | `factory-api` items, now building | The gate's `factory plugin-skills` and the wizard and Obeya skill routes, which keep working. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
 | `GET /wizard/skills` | route, now building | Industry's own wizard (`crates/wizard/src/workshop.rs`), which ships with it and keeps working. Obeya reads `GET /obeya/f/<factory>/skills`, which stays public |
+| `Shaping` and its fields `section`, `skills`, `labels` | `factory-api` items, now building | The wizard's turns (`crates/wizard/src/turn.rs`, `tools.rs`) and the workshop assistant (`crates/workshop-sync/src/assistant.rs`), which shape a chat host's system message from them. They ship with it, so nothing to do |
 
 ### Machine setup is building
 

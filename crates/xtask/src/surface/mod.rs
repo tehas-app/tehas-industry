@@ -54,7 +54,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 20] = [
+pub const NOT_PUBLIC: [(&str, Why); 22] = [
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -73,6 +73,10 @@ pub const NOT_PUBLIC: [(&str, Why); 20] = [
     ("factory-api field Skill::*", Why::Building),
     ("factory-api enum ChatHost", Why::Building),
     ("factory-api * ChatHost::*", Why::Building),
+    // The shaping read is shaped from the skills, so it is building with
+    // them (docs/contract.md, "What is building").
+    ("factory-api struct Shaping", Why::Building),
+    ("factory-api * Shaping::*", Why::Building),
     ("factory-api fn plugin_skills_args", Why::Building),
     (
         "factory-api method factory::Factory::plugin_skills",
