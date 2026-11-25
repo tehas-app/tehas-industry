@@ -22,7 +22,8 @@
 //!   its title: the same press twice answers the same pull request, and a
 //!   branch that holds one commit of that title over the default branch's
 //!   history is taken over whoever wrote it, once no open pull request
-//!   uses it. Its state is `CodeHost::change`, its checks
+//!   uses it. Its state is `CodeHost::changes` of its number alone (the digest, never
+//!   its files, reviews or comments), its checks
 //!   `CodeHost::checks`; it is merged with `merge(head, MergeHow::Merge)`,
 //!   closed with `close_change`, and its merge commit tagged with `tag`.
 //!
@@ -39,7 +40,7 @@ use std::sync::Arc;
 use github_client::ports::{self, WORKSHOP_MILESTONES};
 use queue::milestone::Closed;
 use tehas_ports::{
-    Actor, Applied, At, Blobs, BoardAsk, Body, Bound, Branch, ChangeNo, ChangeState, ChangeStates,
+    Actor, Applied, At, Blobs, BoardAsk, Body, Bound, Branch, ChangeFilter, ChangeNo, ChangeState, ChangeStates,
     CloseReason, CommitId, Depth, Got, Lost, MergeHow, Mergeable, NewChange, Outcome, Overall,
     PersonKey, Proposal, ProposalPart, Refusal, RepoPath, Rev, Scope, Sha256, Site, Sum, TagName,
     Takeover, TargetEdit, TicketKey, TicketState, Window, WorkItem,
@@ -64,8 +65,10 @@ const CLOSERS: NonZeroU32 = NonZeroU32::new(5).unwrap();
 /// The most bytes of a release file read: a version file is small.
 const FILE_MAX: u64 = 1 << 20;
 
-/// What a change is read with: its files, reviews and comments up to this.
-const CHANGE_BOUND: u32 = 100;
+/// The one change a bump's read asks for. The read is its digest alone,
+/// never its files, reviews or comments, so a bump that has many of them
+/// reads as 1.x's `GET /pulls/{n}` did, and is never cut.
+const ONE_CHANGE: u32 = 1;
 
 /// A failed read or write of the milestones' GitHub: what to say, in our
 /// words, and the port's outcome when one gave it, so a press can tell a
@@ -485,12 +488,19 @@ impl Reach {
     pub(super) async fn change(&self, no: u64) -> Result<BumpState, Failed> {
         let what = format!("pull request #{no}");
         let n = ChangeNo::new(no).ok_or_else(|| Failed::of(&what, Outcome::NotFound))?;
-        let c = self
-            .read(&what, move |h| {
-                h.code_host(&READER)?.change(n, change_bound())
-            })
+        let filter = ChangeFilter {
+            states: ChangeStates::All,
+            numbers: vec![n],
+            ..ChangeFilter::default()
+        };
+        let got = self
+            .read(&what, move |h| h.code_host(&READER)?.changes(&filter, one_change()))
             .await?;
-        let d = c.digest;
+        let d = got
+            .into_items()
+            .into_iter()
+            .find(|d| d.no == n)
+            .ok_or_else(|| Failed::of(&what, Outcome::NotFound))?;
         let (open, merged, commit, by) = match d.state {
             ChangeState::Open => (true, false, None, None),
             ChangeState::Merged { by, commit, .. } => (
@@ -726,12 +736,12 @@ fn plain_ask() -> BoardAsk {
     BoardAsk::new(Depth::Cut { notes: 0 })
 }
 
-fn tickets_bound() -> Bound {
-    Bound::new(TICKETS_MAX).unwrap_or(tehas_ports::ALL_MAX)
+fn one_change() -> Bound {
+    Bound::new(ONE_CHANGE).unwrap_or(tehas_ports::ALL_MAX)
 }
 
-fn change_bound() -> Bound {
-    Bound::new(CHANGE_BOUND).unwrap_or(tehas_ports::ALL_MAX)
+fn tickets_bound() -> Bound {
+    Bound::new(TICKETS_MAX).unwrap_or(tehas_ports::ALL_MAX)
 }
 
 /// Every ticket of a read, each read whole: one that did not read fails

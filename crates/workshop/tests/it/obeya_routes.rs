@@ -435,7 +435,25 @@ impl<T: ?Sized + CodeHost> CodeHost for Host<T> {
         filter: &tehas_ports::ChangeFilter,
         bound: tehas_ports::Bound,
     ) -> Got<tehas_ports::Whole<tehas_ports::ChangeDigest>> {
-        self.inner.changes(filter, bound)
+        let mut asked = filter.clone();
+        asked.numbers = filter
+            .numbers
+            .iter()
+            .map(|n| self.bumps.to_world(*n))
+            .collect();
+        let got = self.inner.changes(&asked, bound)?;
+        Ok(tehas_ports::Whole::new(
+            got.into_items()
+                .into_iter()
+                .map(|mut d| {
+                    d.no = self.bumps.of_world(d.no);
+                    if d.no != self.bumps.to_world(d.no) {
+                        d.link = pull_link(d.no.get());
+                    }
+                    d
+                })
+                .collect(),
+        ))
     }
     fn change(
         &mut self,

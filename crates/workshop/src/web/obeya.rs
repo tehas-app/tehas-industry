@@ -1781,12 +1781,13 @@ impl App {
             Ok(x) => x,
             Err((status, why)) => return error(status, &why),
         };
-        // Known before anything is filed: the release is put through them.
-        let Some(sites) = self.milestone_sites(f) else {
-            return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
-        };
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        // Known before anything is filed, and after the sign-in as 1.x
+        // asked it: the release is put through them.
+        let Some(sites) = self.milestone_sites(f) else {
+            return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
         };
         let repos = lock(&self.board.known).repos.clone();
         let Some(repo) = repos.get(f).cloned() else {
