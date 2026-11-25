@@ -728,7 +728,6 @@ gateway-status 503
 header x-industry-obeya
 header x-industry-session
 header x-industry-wizard
-label cross-project
 label tehas:millwright-escalated
 marker <!-- industry:hold by=<login> -->
 marker <!-- industry:hold by=<login> waited_on=<n>,<n> -->

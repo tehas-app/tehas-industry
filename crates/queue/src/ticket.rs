@@ -248,14 +248,6 @@ pub mod label {
 pub mod industry {
     use tehas_ports::{Mark, MarkName};
 
-    /// A finding whose text names another repository of the stack.
-    pub const CROSS_PROJECT: &str = "cross-project";
-
-    /// Every public label industry owns and tehas does not list
-    /// (`docs/contract.md`). The labels below it are not in it: whether
-    /// they are public is the owner's, and om's are building.
-    pub const ALL: [&str; 1] = [CROSS_PROJECT];
-
     /// An issue the concierge filed for an anonymous visitor. It is the
     /// service's own name, `settings::CONCIERGE`; queue does not depend on
     /// settings, so a settings test holds the two equal.

@@ -1347,3 +1347,10 @@ industry::IMPROVEMENT	engineer removed
 industry::held	cross-project hold removed
 Skip::CrossProject	cross-project hold removed
 held-cross-project	cross-project hold removed
+
+# The cross-project label, which only the cycle findings and the hold read.
+# Written as a string literal, since the skills still name the label on
+# findings left in a backlog.
+"cross-project"	cross-project label removed
+\bCROSS_PROJECT\b	cross-project label removed
+industry::ALL	cross-project label removed

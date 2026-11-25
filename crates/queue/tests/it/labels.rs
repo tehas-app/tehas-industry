@@ -41,22 +41,19 @@ fn root() -> PathBuf {
 
 #[test]
 fn industry_labels_are_project_marks() {
-    for l in industry::ALL
-        .iter()
-        .chain(&[
-            industry::CONCIERGE,
-            industry::OM,
-            industry::FROM_MILLWRIGHT,
-            industry::UNTRIAGED,
-            industry::SECURITY,
-        ])
-        .copied()
-        .chain([
-            industry::om("p1").as_str(),
-            industry::component("web").as_str(),
-            industry::severity("high").as_str(),
-        ])
-    {
+    for l in [
+        industry::CONCIERGE,
+        industry::OM,
+        industry::FROM_MILLWRIGHT,
+        industry::UNTRIAGED,
+        industry::SECURITY,
+    ]
+    .into_iter()
+    .chain([
+        industry::om("p1").as_str(),
+        industry::component("web").as_str(),
+        industry::severity("high").as_str(),
+    ]) {
         assert_eq!(
             industry::mark(l),
             Mark::Project(MarkName::new(l).unwrap()),
@@ -134,11 +131,7 @@ fn no_source_spells_a_label_out() {
             continue;
         }
         let text = fs::read_to_string(&f).unwrap();
-        for l in ALL
-            .iter()
-            .chain(&industry::ALL)
-            .filter(|l| **l != label::EPIC)
-        {
+        for l in ALL.iter().filter(|l| **l != label::EPIC) {
             let quoted = format!("\"{l}\"");
             let escaped = format!("\\\"{l}\\\"");
             if text.contains(&quoted) || text.contains(&escaped) {

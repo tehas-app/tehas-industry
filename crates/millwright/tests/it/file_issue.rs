@@ -403,7 +403,6 @@ fn parse_takes_the_scripts_shapes() {
     for bad in [
         &["new", "c", "low", "t", "b.md", "security", "security"][..],
         &["new", "c", "low", "t", "b.md", "improvement"],
-        &["new", "c", "low", "t", "b.md", "cross-project"],
         &["new", "c", "low", "t", "b.md", "ready"],
         &["new", "c", "low", "t", "b.md", "tehas:ready"],
     ] {

@@ -52,7 +52,7 @@ or the wrong one.
 | Piece of knowledge | Owner | Also known in (counts) |
 | --- | --- | --- |
 | tehas's label words | queue/src/ticket.rs (`label`), held to `vendor/tehas/host/labels.tsv` by queue/tests/it/labels.rs | `labels-tsv` 0 (the file read only there), `label-words` 0 and `label-words-prompts` 0 since I2 (19 and 11 at the fork): a usage, a question or a prompt names a label as `{label::NAME}`, and `queue::fill!` fills it from `label` when it is built (a name that is no label stops the build); the pages' `tehas:blocked by=` lines are marker text, under `markers`; skills about 154 mentions |
-| Labels industry writes | queue::ticket::industry (`ALL` = cross-project) | `industry-labels` 0 since I2 (7 at the fork): `concierge`, `om` and `om:<priority>` (building), and the backlog's `component:`, `severity:`, `from:millwright`, `untriaged`, `security` are its consts and builders, outside `ALL` (whether they are public is the owner's); `bug` and `urgent` in queue/src/release.rs:482,484 and workshop-sync/src/milestones.rs:153 |
+| Labels industry writes | queue::ticket::industry (its `ALL`, `cross-project` alone, went in 2.0 with the engineer) | `industry-labels` 0 since I2 (7 at the fork): `concierge`, `om` and `om:<priority>` (building), and the backlog's `component:`, `severity:`, `from:millwright`, `untriaged`, `security` are its consts and builders (whether they are public is the owner's); `bug` and `urgent` in queue/src/release.rs:482,484 and workshop-sync/src/milestones.rs:153 |
 | HTML comment markers | queue (blocked, ticket), millwright/src/marker.rs, industry/src/om.rs, read and written by github-client's `marker_text` and `marker_write` | `markers` 2: queue/src/order.rs:188 and its JS copy, both floors (see Floors) |
 | The blocked-marker explanation sentences | queue/src/order.rs:181-232 | workshop/assets/industry-chat-queue.model.js:8-30 (held equal by a test) |
 | Issue type words (Feature, Bug, Task, Epic) | queue/src/fields.rs:152-174 | queue/src/milestone.rs:454, queue/src/release.rs:482, workshop-sync/src/milestones.rs:150 |
@@ -492,7 +492,7 @@ kinds). Public within 1.x, only added to:
 - The routes Obeya and the wizard call on the workshop (42 routes) and the 3 x-industry headers.
 - The senders' messages, `POST /api/<factory>/messages` and its answer.
 - The concierge's `/f/<project>` and `/health`.
-- Labels and markers industry writes: `cross-project`, `tehas:millwright-escalated`, 4 markers, 4 marker actions.
+- Labels and markers industry writes: `tehas:millwright-escalated`, 4 markers, 4 marker actions.
 - Milestones: the title, 200 adjectives and 200 animals, the three slots, the release tracker's title and `## Parts`.
 - The analytics copy, `POST /v1/analytics/<project>` (`sends`).
 - The update from 0.37.x of the state, store and usage database. Their shapes are internal. 2.0 updates from 1.0.x instead (`docs/upgrade-2.0.md`).

@@ -136,7 +136,7 @@ stops the generator with its path rather than dropping names.
 | What Obeya reads in the answers of `/obeya/*`: each pinned sample's status and field names, and the four sentences it matches | Public from industry 2.0.0. See "Obeya's answers" | `obeya-sentence`; the samples are the list of the shapes |
 | The senders' messages to the chat, `POST /api/<factory>/messages` and its answer | Public, with `[workshop.senders.<name>]` and `INDUSTRY_WORKSHOP_SENDER_<NAME>`. Decided, see "Borderline names" | `route`, `section`, `secret` |
 | The concierge's page `/f/<project>` and its `/health` | Public: the workshop's bridge menu links the page, as its `concierge` item | `concierge-route` |
-| Labels and markers industry writes on GitHub | Public: `cross-project`, `tehas:millwright-escalated`, the millwright's and the hold's markers, and the `tehas:blocked` marker as tehas defines it | `label`, `marker`, `marker-action` |
+| Labels and markers industry writes on GitHub | Public: `tehas:millwright-escalated`, the millwright's and the hold's markers, and the `tehas:blocked` marker as tehas defines it | `label`, `marker`, `marker-action` |
 | "Blocked by" links the App writes | Public: see "Blocked by links" | No |
 | Milestones industry writes | Public: see "Milestones" | `milestone-*`, `release-tracker` |
 | The analytics copy posted to the warehouse, `POST /v1/analytics/<project>` | Public for what industry sends and when it deletes a copy. The export's shape is tehas's | `sends` |
@@ -1256,8 +1256,8 @@ The owner decided on 2026-11-25 that industry 2.0 drops it. 1.0's
 `industry` binary and settings carried the engineer's command, flag and
 settings; the `industry-engineer` program itself was in no release, so no
 host runs it. 2.0 removes the frozen 1.0 surface with them, and the
-queue's cross-project hold, which only cycle findings needed. The
-`tehas:improvement` and `cross-project` labels stay names industry knows.
+queue's cross-project hold and the `cross-project` label, which only cycle
+findings needed.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
@@ -1268,6 +1268,7 @@ queue's cross-project hold, which only cycle findings needed. The
 | `engineer` in `features` | value of `industry status --json` (`api/status.schema.json`) | Readers of `features`. A 2.0 host never lists it; a 1.x snapshot that lists it still reads |
 | The reserved factory name `engineer` | behaviour | Operators. It was the engineer's caller name at the gateway. A factory may now be named `engineer` |
 | `improvement` and `cross-project` of `file-issue new` | flag of the millwright's script | Millwright agents. Industry files no cycle finding of its own, so `file-issue new` takes `security` alone and answers either word with its usage and 64 |
+| `cross-project` | `label` | Operators and the millwright's agent. Industry neither reads nor writes `cross-project`. A label already on a repository is left as it is and means nothing to industry 2.0 |
 | The queue's cross-project hold | behaviour | Operators and the millwright's agent. An issue with both `tehas:improvement` and `cross-project` was held, never marked to start, and the millwright skipped it as `held-cross-project`. Nothing files such an issue now: industry files no cycle finding, and tehas removed its improvement loop and asks for the label to come off open issues. So the queue and the millwright treat it as any other issue; take a label off one that should not start |
 | `industry-mcp failing-scores`, with `MW_ENGINEER_DB` | verb of the millwright's MCP tools (internal, no surface line) | Millwright agents. industry-mcp failing-scores is gone with the engineer: nothing scores a cycle, so there is nothing failing to list. industry keeps `industry-mcp` and its other verbs |
 

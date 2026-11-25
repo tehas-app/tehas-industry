@@ -185,8 +185,8 @@ fn labels_read_as_their_marks() {
     assert!(!ready.is_empty());
     assert_eq!(mark_of(&ready), Mark::Act(Act::Approve));
     assert_eq!(
-        mark_of("cross-project"),
-        Mark::Project(MarkName::new("cross-project").unwrap())
+        mark_of("concierge"),
+        Mark::Project(MarkName::new("concierge").unwrap())
     );
     assert_eq!(mark_of("ä"), Mark::Unknown);
     assert_eq!(label_of(&Mark::Epic), "epic");
@@ -240,13 +240,13 @@ fn the_queues_labels_are_the_adapters_words() {
 /// own mark, the one `queue::ticket::industry::mark` makes.
 #[test]
 fn industry_labels_are_apart_from_the_vendored_table() {
-    for l in industry::ALL.iter().chain(&[
+    for l in [
         industry::CONCIERGE,
         industry::OM,
         industry::FROM_MILLWRIGHT,
         industry::UNTRIAGED,
         industry::SECURITY,
-    ]) {
+    ] {
         assert_eq!(mark_of(l), industry::mark(l), "{l}");
         assert!(matches!(mark_of(l), Mark::Project(_)), "{l}");
     }
