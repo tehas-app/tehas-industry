@@ -205,7 +205,7 @@ pub async fn factory_history_issue(
     project: &str,
     n: u64,
 ) -> Result<factory_api::History, String> {
-    if factory_api::history_issue(n).is_none() {
+    if !(1..=factory_api::ISSUE_MAX).contains(&n) {
         return Err(format!("#{n} is not an issue number"));
     }
     let n = n.to_string();

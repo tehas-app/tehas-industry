@@ -2091,6 +2091,28 @@ with the millwright-audit skill's patrol step. No `factory-api` item
 changes, so the end-to-end tests are not affected. The distinctive names
 are in `retired.names`.
 
+### factory-api's old twins are internal
+
+Each of these free builders and readers of factory-api has a `Factory`
+method or a `StatusAnswer` view that does its job, and nothing outside
+factory-api reads them: the gate's issue-number check reads
+`factory_api::ISSUE_MAX` itself. In 2.0 their `pub` becomes `pub(crate)`:
+the code stays where it is, and the `Factory` methods and `StatusAnswer`
+views build on it, so no behaviour changes. Each name leaves
+`api/surface-2.0.txt` and joins `retired.names` as a fixed string, so a
+caller cannot reach for the old name again.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `factory::status_args`, `factory::status_text_args`, `order_clear`, `order_show`, `host_message_list`, `host_message_clear`, `history_issue` | `factory-api` fn | None outside factory-api: `Factory::status`, `status_text`, `order`, `host_message_list`, `host_message_clear` and `history_issue` build the same arguments, and gate-client's issue check reads `factory_api::ISSUE_MAX`. The end-to-end tests do not use them |
+| `mcp::cycle_issues`, `mcp::status_repo`, `mcp::overview` | `factory-api` fn | None: `StatusAnswer::cycle_issues`, `repo` and `overview` give each (plan I8). Not the end-to-end tests |
+
+`refresh_pr_args` stays public and frozen: its words are run outside a
+`Backend::run` by two readers, provision's Incus host step and the
+end-to-end tests' refresh seam, which runs industry's own words against a
+real tehas. Of the builders, the end-to-end tests use `LimitSet::args` and
+`refresh_pr_args`; the rest are industry's own.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes
