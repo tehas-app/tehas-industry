@@ -376,21 +376,6 @@ fn puts(config: String, secrets: Vec<(String, String)>) -> Vec<Put> {
     out
 }
 
-/// Whether `/proc/<pid>/status` shows a process that can gain nothing:
-/// `NoNewPrivs` set, and no capability held or to be had. A missing line is a
-/// no.
-pub fn sandbox_holds(status: &str) -> bool {
-    let field = |name: &str| {
-        status
-            .lines()
-            .find_map(|l| l.strip_prefix(name)?.strip_prefix(':'))
-            .map(str::trim)
-    };
-    let none =
-        |name: &str| field(name).is_some_and(|v| v.bytes().all(|b| b == b'0') && !v.is_empty());
-    field("NoNewPrivs") == Some("1") && none("CapEff") && none("CapBnd")
-}
-
 /// The digest of everything [`steps`] writes: the files and the program.
 pub fn digest(c: &ConciergeMachine<'_>) -> Result<String, String> {
     let mut h = Sha256::new();
@@ -513,7 +498,7 @@ fn check_address<R: Runner>(r: &R, address: Ipv4Addr) -> Result<(), Stop> {
 /// create to ask: rule 2, it is left off.
 fn check_sandbox<R: Runner>(r: &R, say: &mut impl FnMut(&str)) -> Result<(), String> {
     let status = asked(r, "incus", &exec_in(CONTAINER, &["sh", "-c", STATUS_SH]));
-    if status.as_deref().is_some_and(sandbox_holds) {
+    if status.as_deref().is_some_and(crate::wizard::sandbox_holds) {
         return Ok(());
     }
     let off = incus(

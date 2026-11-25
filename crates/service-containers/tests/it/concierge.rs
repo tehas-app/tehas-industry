@@ -16,7 +16,7 @@ use provision::backend::Output;
 use provision::create::Runner;
 use provision::github::Reach;
 use provision::layout::Layout;
-use service_containers::concierge::{self, CONFIG, CONTAINER, SECRETS, STATE, USER, sandbox_holds};
+use service_containers::concierge::{self, CONFIG, CONTAINER, SECRETS, STATE, USER};
 use service_containers::workshop::Stop;
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World as CodeWorld};
 use tehas_ports::{Actor, At, Caller, Colour, MarkName, MarkSpec, Pool, Scope, Site, Write};
@@ -797,22 +797,6 @@ fn a_status_that_cannot_be_read_does_not_hold() {
     assert!(f.input_of("/var/lib/industry-concierge.applied").is_none());
     let ran = f.ran();
     position(&ran, "systemctl disable --now industry-concierge.service");
-}
-
-#[test]
-fn sandbox_holds_only_on_all_that_it_reads() {
-    assert!(sandbox_holds(SANDBOXED));
-    assert!(!sandbox_holds(""));
-    assert!(!sandbox_holds("NoNewPrivs:\t1\n"));
-    assert!(!sandbox_holds(
-        "NoNewPrivs:\t0\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\n"
-    ));
-    assert!(!sandbox_holds(
-        "NoNewPrivs:\t1\nCapEff:\t0000000000000400\nCapBnd:\t0000000000000000\n"
-    ));
-    assert!(!sandbox_holds(
-        "NoNewPrivs:\t1\nCapEff:\t0000000000000000\nCapBnd:\t000001ffffffffff\n"
-    ));
 }
 
 #[test]

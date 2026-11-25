@@ -145,7 +145,7 @@ or the wrong one.
 | decision::Why texts | none | industry-loop/src/tick.rs:1170-1180, industry-loop/src/control/mod.rs:125-140 (control/src/lib.rs before I7 step 11) |
 | What the web servers share: the reply helpers, the one HTML escape (`Html`, every askama.toml's escaper), path segments, bearer parsing, the theme, gzip and the pages' modules | site (since I7 step 5; web-kit before) | asked by workshop, wizard, concierge, gateway, industry-host's github_setup.rs and xtask's web generator |
 | Markdown to HTML on the server, the one renderer | `site::markdown` (since I7 step 5; workshop/src/markdown.rs before) | workshop line.rs, ticket_chat.rs, ticket_parts.rs; no page script renders Markdown (workshop tests/it/markdown_shown.rs) |
-| Rubric files and trait vocabulary | rubrics | engineer/src/scoring.rs:40-51 (file list), skills/millwright/scripts/mw-env.sh:69-82 (traits in bash) |
+| Rubric files and trait vocabulary | rubrics; the trait vocabulary `trait_ok` and `SHAPES` in millwright::mem since 2.0 | rubrics/src/lib.rs:124 (its own copy of the vocabulary, for the engineer, until the engineer goes), engineer/src/scoring.rs:40-51 (file list), skills/millwright/scripts/mw-env.sh:69-82 (traits in bash) |
 
 ## Outside systems
 
@@ -330,7 +330,7 @@ fork, with the changes since named. Lines of `src/` in brackets.
 
 **Shell and features:**
 
-- millwright (15,796): factory-api, github-client, model-client, net, queue, rubrics, settings, wire (web-kit until I7 step 4)
+- millwright (15,796): factory-api, github-client, model-client, net, queue, settings, wire (web-kit until I7 step 4; rubrics until 2.0 took the trait vocabulary into its mem module)
 - engineer (4,438): factory-api, github-client, mcp, millwright, model-client, net, queue, rubrics, settings (web-kit until I7 step 4)
 - workshop (16,354; 36,685 at the fork, 36,658 before markdown.rs went to site at I7 step 5, 36,073 before the sessions went to workshop-sessions at I7 step 7, 31,408 before the sign-in went to workshop-auth at I7 step 8, 30,629 before the GitHub sync went to workshop-sync at I7 step 9): factory-api, github-client, mcp, model-client, net, queue, settings, site, wire, workshop-auth, workshop-sessions, workshop-sync (dev: millwright, rusqlite, serde, testing; gate-client until I7 step 9; web-kit until I7 step 5)
 - workshop-sessions (4,555, since I7 step 7, less the feed at the grant pull request; the workshop's session, rpc, pacer, shift, ask, scrub, scratch, shell, leftovers, relay and line, and `Sink` from web.rs): net, queue, settings (dev: testing). It names no site: `line::shown`, the one reader of the Markdown renderer, stayed in the workshop as `web::shown`
@@ -709,7 +709,7 @@ the departure is named.
 - Exit statuses as literals (`exit-literals` 84, 85 before the gate's exit 69 went): industry/src/main.rs (72), host/cli.rs (12).
 - Refresh outcome words as text: industry-loop/src/status.rs:111-157, wire/src/refreshes.rs:54-72; `ASKED_HOLDS` restates `RECHECK` (wire/src/refreshes.rs:32).
 - decision::Why rendered twice: industry-loop/src/tick.rs:1170-1180, industry-loop/src/control/mod.rs:125-140.
-- MW_* grammar in bash and Rust: skills/millwright/scripts/mw-env.sh:65-255 against settings/src/lib.rs:6911, rubrics/src/lib.rs:124.
+- MW_* grammar in bash and Rust: skills/millwright/scripts/mw-env.sh:65-255 against settings/src/lib.rs:6911, rubrics/src/lib.rs:124, millwright/src/mem/mod.rs:33.
 - Secret token shapes known three times, and the three disagree: workshop-sessions/src/scrub.rs `SHAPES` (since I7 step 7; workshop/src/scrub.rs since the workshop prep, console.rs before), 11 prefixes with a least length after them (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_` 16, `glpat-` 16, `xoxb-` and `xoxp-` 10, `sk-` 16, `AKIA` 16); millwright/src/audit_agent.rs:437 `TOKEN_PREFIXES`, GitHub's six prefixes with no length; millwright/src/file_issue.rs:252 `TOKEN_RE`, GitHub's prefixes with 20 or more after them, `sk-` with 20 or more, and private key blocks, which neither of the others knows. scrub is the workshop's one owner of its masking rules, not the workspace's. Home: step 7 of I7 (workshop-sessions, which takes scrub) puts the shapes in `settings::secrets`, which both workshop-sessions and millwright depend on, and millwright's two ask it there. Step 7 moved scrub with no change and left the shapes where they were: one table for the three changes what millwright's two refuse, a change of behaviour of its own, so it is a pull request of its own after the move.
 - The fake GitHub restates about 40 REST shapes and routes 11 documents by query text: github-client/src/fake.rs (`fake-github-shapes` 24), the adapter's own since I4 slice 23 (testing/src/fake_github.rs before), behind its `fake` feature, which only dev-dependencies turn on. The consumers' tests that mint its tokens still use it: the workshop's serve.rs and wizard_api.rs, workshop-sync's watch.rs and the engineer's program.rs.
 

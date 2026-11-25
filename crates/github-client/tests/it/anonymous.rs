@@ -114,3 +114,77 @@ fn the_reserve_is_six_for_each_factory_and_four() {
     assert_eq!(gate_reserve(1), 10);
     assert_eq!(gate_reserve(3), 22);
 }
+
+fn an_issue(n: u64) -> serde_json::Value {
+    json!({"number": n, "title": "A title", "state": "open", "labels": [], "body": "the body",
+           "comments": 0})
+}
+
+/// An issue at `n` whose answer says `left` calls remain, renewing at `reset`.
+fn set_low(github: &fake::Fake, n: u64, left: &str, reset: &str) {
+    github.set_raw(
+        &format!("{REPO_PATH}/issues/{n}"),
+        200,
+        &an_issue(n).to_string(),
+        &[
+            ("x-ratelimit-remaining", left),
+            ("x-ratelimit-reset", reset),
+        ],
+    );
+}
+
+fn reset_in(secs: i64) -> String {
+    (net::now() + secs).to_string()
+}
+
+#[tokio::test]
+async fn a_tokenless_read_stops_at_the_reserve() {
+    let github = fake::start();
+    let a = Anonymous::new_at(&github.url);
+    let reset = reset_in(600);
+    set_low(&github, 12, "11", &reset);
+    assert!(a.issue_as("acme/web", 12, None).await.is_ok());
+    set_low(&github, 13, "10", &reset);
+    assert!(
+        a.issue_as("acme/web", 13, None).await.is_ok(),
+        "11 left is above it"
+    );
+    let seen = github.seen().len();
+    github.set(&format!("{REPO_PATH}/issues/14"), 200, &an_issue(14));
+    assert!(a.issue_as("acme/web", 14, None).await.is_err());
+    assert_eq!(github.seen().len(), seen, "nothing was asked");
+}
+
+#[tokio::test]
+async fn a_reset_gone_by_lifts_the_reserve() {
+    let github = fake::start();
+    let a = Anonymous::new_at(&github.url);
+    set_low(&github, 12, "0", &reset_in(-10));
+    assert!(a.issue_as("acme/web", 12, None).await.is_ok());
+    github.set(&format!("{REPO_PATH}/issues/13"), 200, &an_issue(13));
+    assert!(a.issue_as("acme/web", 13, None).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_read_with_a_token_neither_honours_nor_sets_the_reserve() {
+    let github = fake::start();
+    let a = Anonymous::new_at(&github.url);
+    let reset = reset_in(600);
+    set_low(&github, 12, "0", &reset);
+    assert!(a.issue_as("acme/web", 12, Some("t")).await.is_ok());
+    assert!(
+        a.issue_as("acme/web", 12, None).await.is_ok(),
+        "the token's answer set no reserve"
+    );
+    assert!(
+        a.issue_as("acme/web", 12, None).await.is_err(),
+        "the tokenless answer did"
+    );
+    let seen = github.seen().len();
+    assert!(a.issue_as("acme/web", 12, Some("t")).await.is_ok());
+    assert_eq!(
+        github.seen().len(),
+        seen + 1,
+        "the token's read still asked"
+    );
+}
