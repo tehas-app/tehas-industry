@@ -907,17 +907,18 @@ release adds is put in place by the first upgrade to it. A release from before
 v0.19.2 has no such rule: an upgrade from it to a release that adds a program
 leaves that program out, and `sudo industry upgrade --force --version <the
 same tag>` puts it in place. A program or the
-skills the host did not have before are taken away again. Since 1.0.1, a
-release without `industry-concierge` or `industry-patrol` (2.0 drops both) is
-upgraded to, and bootstrapped, with the host's copy of either left as it is:
-neither runs from `/usr/local/bin`. Any other program a release lacks still
-stops the upgrade, so upgrade a 1.0.0 host to 1.0.1 before 2.0. A bootstrap
-to such a release needs the laptop's `industry` at 1.0.1 or later; bootstrap a
-host to 2.0 with 2.0's own `industry`, since 1.0.x's list lacks 2.0's new
-programs. It never touches a
+skills the host did not have before are taken away again. It never touches a
 factory. When the workshop's container is there, under its new name or its
 old one, it then runs `workshop create`, which gives the workshop the new
 programs and skills; when that fails, run `sudo industry workshop create` by hand.
+
+Since 1.0.1, a release without `industry-concierge` or `industry-patrol` (2.0
+drops both) is upgraded to, and bootstrapped, with the host's copy of either
+left as it is: neither runs from `/usr/local/bin`. Any other program a release
+lacks still stops the upgrade, so upgrade a 1.0.0 host to 1.0.1 before 2.0. A
+bootstrap to such a release needs the laptop's `industry` at 1.0.1 or later;
+bootstrap a host to 2.0 with 2.0's own `industry`, since 1.0.x's list lacks
+2.0's new programs.
 
 After a host upgrade `industry status` may refuse for about 30 seconds. It
 only reads the loop's snapshot in `/var/lib/industry/state/loop`, and this
