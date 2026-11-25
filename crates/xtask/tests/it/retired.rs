@@ -222,6 +222,37 @@ fn the_standards_shared_script_is_not_scanned() {
     assert!(!scanned("scripts/architecture.py"));
     assert!(!scanned("scripts/architecture_test.py"));
     assert!(scanned("scripts/architecture.sh"));
+    assert!(scanned("scripts/x/architecture.py"));
+}
+
+/// tehas-standard's v2 script, the same bytes in every repository. Its
+/// sha256s pin it, since the retired-names scan skips it: a new version
+/// changes these with the standard, in all repositories together.
+const STANDARD_SCRIPT: [(&str, &str); 2] = [
+    (
+        "scripts/architecture.py",
+        "8879c9001981e9aa6cd0009a5f6db6f239000b17765ca5cbb61a78868016c973",
+    ),
+    (
+        "scripts/architecture_test.py",
+        "799ce58d6cb9c358476066246911722f7b3b3459f541f86abb5c2dc4e71e2544",
+    ),
+];
+
+#[test]
+fn the_standards_shared_script_is_the_standards_bytes() {
+    use sha2::{Digest, Sha256};
+    for (path, want) in STANDARD_SCRIPT {
+        let bytes = std::fs::read(root().join(path)).expect("the standard's script is in the tree");
+        let got: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            got, want,
+            "{path} is not tehas-standard's bytes: take the standard's file, or change it there and in every repository together"
+        );
+    }
 }
 
 #[test]
