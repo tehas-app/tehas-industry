@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use queue::milestone::{Version, history, next_name, title};
-use tehas_ports::fake::{FakeSite, Fault, Faulty, Op};
+use tehas_ports::fake::{ChangeSpec, FakeSite, Fault, Faulty, Op};
 use tehas_ports::{
     At, CloseReason, Conclusion, Mergeable, NotMergeable, Overall, Pool, TargetEdit,
 };
@@ -2279,6 +2279,11 @@ async fn a_signed_out_press_is_read_from_the_outcome() {
 /// [`project`] on `r`'s World, with an open bump of 0.10.0 opened by the
 /// factory: its pull request's number.
 fn project_on(r: &Repo) -> u64 {
+    project_on_with(r, |c| c)
+}
+
+/// [`project_on`], its bump made more of by `more`.
+fn project_on_with(r: &Repo, more: impl FnOnce(ChangeSpec) -> ChangeSpec) -> u64 {
     r.world.set_now(At::new(900));
     let (current, next, backlog) = the_three();
     r.file("Cargo.toml", "[workspace.package]\nversion = \"0.9.2\"\n");
@@ -2292,8 +2297,85 @@ fn project_on(r: &Repo) -> u64 {
     r.epic(40, "An epic", None, &[41, 42]);
     r.world
         .clone()
-        .change(80, "release-v0.10.0", |c| c.title("release v0.10.0"));
+        .change(80, "release-v0.10.0", |c| more(c.title("release v0.10.0")));
     80
+}
+
+/// The minor bump `no` of `r`, prepared by alice at its head, pending in `s`.
+fn pending_bump(r: &Repo, s: &Store, no: u64) {
+    s.update_releases("acme-web", |k| {
+        k.pending = Some(Pending {
+            version: "0.10.0".into(),
+            kind: Kind::Minor,
+            pull: no,
+            pressed_by: "alice".into(),
+            pressed_at: 1000,
+            holds: vec![50],
+            head: Some(r.head_of(no)),
+            url: None,
+            changes: Vec::new(),
+            auto: false,
+        });
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// A bump with more files and comments than a change's read is bound to
+/// is read as its digest alone, as 1.x's `GET /pulls/{n}` read it: the
+/// pass shows it and Release merges it, never `Unread(Cut)`.
+#[tokio::test]
+async fn a_bump_with_many_files_and_comments_reads_and_releases() {
+    let d = dir("bump-big");
+    let s = store(&d);
+    let r = Repo::new();
+    let no = project_on_with(&r, |c| {
+        (0..150).fold(c, |c, i| {
+            c.file(&format!("src/f{i}.rs"), 1, 0)
+                .comment("bob", &format!("note {i}"))
+        })
+    });
+    pending_bump(&r, &s, no);
+    let v = keep(&r.sites(), &setup(true), &s, 1100).await.unwrap();
+    let bump = v.bump.as_ref().expect("the bump is read");
+    assert_eq!(bump.mergeable_state.as_deref(), Some("clean"), "{bump:?}");
+    let got = released(&r, &setup(true), &s, Kind::Minor).await;
+    assert!(got.is_ok(), "{got:?}");
+    let merges = r
+        .wrote()
+        .iter()
+        .filter(|w| matches!(w, Wrote::Merged { .. }))
+        .count();
+    assert_eq!(merges, 1);
+}
+
+/// A bump whose digest does not read whole (`Unread(Cut)`) fails closed,
+/// with the reason named: the pass fails (its last view stands on the
+/// pages) and Release merges nothing.
+#[tokio::test]
+async fn a_bump_read_cut_short_fails_closed_with_the_reason() {
+    use tehas_ports::fake::CodeHostOp;
+    let d = dir("bump-cut");
+    let s = store(&d);
+    let world = tehas_ports::fake::World::new();
+    let r = Repo::of(world, |w| {
+        Arc::new(Faulty::new(FakeSite::new(w)).on(Op::CodeHost(CodeHostOp::Changes), Fault::Cut))
+    });
+    let no = project_on(&r);
+    pending_bump(&r, &s, no);
+    let said = format!("pull request #{no}: more than the read takes");
+    let got = keep(&r.sites(), &setup(true), &s, 1100).await;
+    assert!(matches!(&got, Err(w) if w.contains(&said)), "{got:?}");
+    let got = released(&r, &setup(true), &s, Kind::Minor).await;
+    assert!(
+        matches!(&got, Err(Refused::Failed(w)) if w.contains(&said)),
+        "{got:?}"
+    );
+    assert!(
+        !r.wrote().iter().any(|w| matches!(w, Wrote::Merged { .. })),
+        "{:?}",
+        r.wrote()
+    );
 }
 
 /// A merge that may have landed (GitHub's error after it went out) is not

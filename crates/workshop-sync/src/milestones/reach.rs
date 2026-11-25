@@ -22,8 +22,8 @@
 //!   its title: the same press twice answers the same pull request, and a
 //!   branch that holds one commit of that title over the default branch's
 //!   history is taken over whoever wrote it, once no open pull request
-//!   uses it. Its state is `CodeHost::changes` of its number alone (the digest, never
-//!   its files, reviews or comments), its checks
+//!   uses it. Its state is `CodeHost::changes` of its number alone (the
+//!   digest, never its files, reviews or comments), its checks
 //!   `CodeHost::checks`; it is merged with `merge(head, MergeHow::Merge)`,
 //!   closed with `close_change`, and its merge commit tagged with `tag`.
 //!
@@ -40,10 +40,10 @@ use std::sync::Arc;
 use github_client::ports::{self, WORKSHOP_MILESTONES};
 use queue::milestone::Closed;
 use tehas_ports::{
-    Actor, Applied, At, Blobs, BoardAsk, Body, Bound, Branch, ChangeFilter, ChangeNo, ChangeState, ChangeStates,
-    CloseReason, CommitId, Depth, Got, Lost, MergeHow, Mergeable, NewChange, Outcome, Overall,
-    PersonKey, Proposal, ProposalPart, Refusal, RepoPath, Rev, Scope, Sha256, Site, Sum, TagName,
-    Takeover, TargetEdit, TicketKey, TicketState, Window, WorkItem,
+    Actor, Applied, At, Blobs, BoardAsk, Body, Bound, Branch, ChangeFilter, ChangeNo, ChangeState,
+    ChangeStates, CloseReason, CommitId, Depth, Got, Lost, MergeHow, Mergeable, NewChange, Outcome,
+    Overall, PersonKey, Proposal, ProposalPart, Refusal, RepoPath, Rev, Scope, Sha256, Site, Sum,
+    TagName, Takeover, TargetEdit, TicketKey, TicketState, Window, WorkItem,
 };
 
 use super::{Base, Bump, Epic, Held, InRelease, Merge, Milestone, Opened, sort_of};
@@ -67,7 +67,11 @@ const FILE_MAX: u64 = 1 << 20;
 
 /// The one change a bump's read asks for. The read is its digest alone,
 /// never its files, reviews or comments, so a bump that has many of them
-/// reads as 1.x's `GET /pulls/{n}` did, and is never cut.
+/// reads as 1.x's `GET /pulls/{n}` did. The digest is cut only past the
+/// adapter's page of its labels or of the tickets it closes (100 each, and
+/// a bump has neither); a cut read fails closed: the pass keeps the last
+/// view, and Release is refused, each said as `pull request #N: more than
+/// the read takes`.
 const ONE_CHANGE: u32 = 1;
 
 /// A failed read or write of the milestones' GitHub: what to say, in our
@@ -494,7 +498,9 @@ impl Reach {
             ..ChangeFilter::default()
         };
         let got = self
-            .read(&what, move |h| h.code_host(&READER)?.changes(&filter, one_change()))
+            .read(&what, move |h| {
+                h.code_host(&READER)?.changes(&filter, one_change())
+            })
             .await?;
         let d = got
             .into_items()

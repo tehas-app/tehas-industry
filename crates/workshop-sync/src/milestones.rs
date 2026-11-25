@@ -420,7 +420,11 @@ impl BumpRead {
 /// `unstable` while its checks have not passed; `dirty` (and not
 /// mergeable) for a conflict; `behind`, `draft` and `blocked` for those
 /// reasons; `unknown`, mergeable not known, for anything else, checks
-/// that did not read among it. Pure, so each word is pinned by a test.
+/// that did not read among it. GitHub's `has_hooks`, which the port's
+/// `Mergeable::Yes` holds with `clean` and `unstable`, is `clean` or
+/// `unstable` by its checks: the port carries no word for it (a written
+/// departure, coding-standard plan I4). Pure, so each word is pinned by a
+/// test.
 pub fn bump_words(merge: Mergeable, checks: Option<Overall>) -> (Option<bool>, &'static str) {
     match merge {
         Mergeable::Yes => match checks {

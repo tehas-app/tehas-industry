@@ -526,6 +526,16 @@ only as a `Mark`, and the adapter leaves such a name out of a ticket's
 marks. It ends at 2.1, or sooner once tehas's ports carry a label's raw
 name; contract.md's "Changed in 2.0" row says it to the readers.
 
+Written departure (slice 19, #1744, named to the lead against ruling 5):
+`view.bump`'s `mergeable_state` on `/factory/<f>/milestones.json` keeps its
+key and every value but one. GitHub's `has_hooks` is given as `clean` (its
+checks passed or none) or `unstable` (not passed). tehas's `Mergeable`
+folds GitHub's `HAS_HOOKS` into `Yes` with `CLEAN` and `UNSTABLE`, and the
+ports carry no other word for it, so the value cannot come back through
+them. No script reads it, and the gate passes such a bump as 1.x did. It
+ends once tehas's ports carry a hook state; contract.md's row for
+`view.bump` says it to the readers.
+
 ### I5. settings owns its files
 
 The settings crate writes what it reads: `industry/src/edit.rs` moves
