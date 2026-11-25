@@ -1766,6 +1766,11 @@ Then, once tehas 2.0.0 and tehas-obeya 1.0.0 are ready with it:
 ## Open, for the owner
 
 - Each contract change I9 lists, before it is made.
+- The upgrade's answer window, until the beta: a 1.0.x host moves its
+  factories to tehas v2.0.0-alpha.1 under industry 1.0.x before its own
+  upgrade (docs/upgrade-2.0.md, steps 3 to 5), and a box 1.0.x's workshop
+  or Obeya ticks in between is lost, since tehas 2.0 reads no tick. The
+  window ends in the beta, where 2.0's own upgrade moves the factories.
 
 ## Log
 

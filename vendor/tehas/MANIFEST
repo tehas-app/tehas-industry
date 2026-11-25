@@ -1,13 +1,10 @@
-# NOT A RELEASE, and unsigned. The factory's files at one commit
-# on tehas's refactor/coding-standard-v2, written by
-# `cargo xtask tehas pull --commit <sha>`, for industry's
-# refactor/coding-standard-v2 only. At the trio it moves to tehas's
-# signed v2.0.0 tag. Never edit this folder by hand.
-# `cargo xtask tehas check --branch --again` pulls the commit
-# again and compares.
-branch refactor/coding-standard-v2
-commit 491a632649ed195c82ee01e596a31c978971dc05
-unsigned
+# The factory's files at one tehas release, written by
+# `cargo xtask tehas pull <tag>`. Never edit this folder by hand:
+# run the step with the new tag. `cargo xtask tehas check` pulls
+# the tag again and compares.
+tag v2.0.0-alpha.1
+commit 9896b6a8df6100c5a9b1693ceaa861f3f18d8685
+release tehas-v2.0.0-alpha.1-linux-x86_64.tar.gz 7a795326b3ef213a26dbf9fc0736b6878c25351b85b3ca2b9f9ab5617103decf
 file a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499 api/LICENSE
 file ce8e4c1cf12fb10d93644d76ff6819d6fce28a871fa48ada8924d2728f5b6ca3 api/analytics-copy.empty.json
 file 78e955e8350f4dbaf6682c2c76e0130cf3166ce294b3ee5013f106f2d7ed14ce api/analytics-copy.sample.json
@@ -137,7 +134,7 @@ file 87552dc28a4ad723656a903d897e4e26c22216c21e5f319c46b73e0170563a2b api/start.
 file 71f4f4d2d191ee8388c3b649f057f1f920fe70dfe4de74e6329e2e2287a8fcfb api/start.none.json
 file 70b60f8140b9571e9cc461dcc62c4b50e3f5f46c8dbd1ea3a595b631cbef73f6 api/start.sample.json
 file 79c889a46cc84309e572deb93719354dda177f0bc4672721e2f39b5dc7460d24 api/start.schema.json
-file 345dbfe0262be4eb71d3f2c10450749698cf58a073386436d05556e49329f8da api/state-check.sample.json
+file f220f9c29c3e39cc022fbfffa26e0cbf96759efe9d194b418f9db67cee4031d5 api/state-check.sample.json
 file 4c223842da5481171ab21bca49b7cf1ebdbb538519b2b06b6518d2cb0f9f401a api/state-check.schema.json
 file 1f88a0085a55d4a89c8202c3d79993adc078d3b2d5a0be7aa9b9fdfcf8fd78d5 api/state-copy.empty.json
 file 65d9efba3bcf143084d96268dad23c9c8c0afbfe310f6cfedb5b8edb9c42fd97 api/state-copy.sample.json
@@ -166,11 +163,11 @@ file ce088fa743ee54aacb82c54d453eb1927cdabbcb7c0923bf4d20d1236b40565d console/po
 file 2514e554240167853dd894f76085d48c69dd540d68f56422f7aaa53fcdffe428 console/ports/samples/github/tickets-labels.json
 file 411ab643e24ca334d7fdab81d689b9c2bf33d59f987b940bbcc94dc36a912d6b console/ports/samples/github/tickets-marks.json
 file ca1114a6bf1430be6a4eb94157ba18790c530282a2839bbbfe4bac0a7ba62d09 console/ports/src/account.rs
-file 8ed18dd07bb228ed910484a49ce9c1ed8f527210bc7e81f9980b5fe51a63566d console/ports/src/blueprints.rs
+file 2cf5daf6a9da043d987cf4ac401ebb655cd919cf2e9809770c6349b53237f7af console/ports/src/blueprints.rs
 file fd003f20639a34f2e42f97e66e87f21d6b63f098e3b7bbede274bd0b969ee961 console/ports/src/board.rs
 file d486db91dffabf4f2ebfa81544895b512e893dce343db1781c9fd06fe8fdedf1 console/ports/src/body.rs
 file e2870ad95a04273adf404550f3912a88207e8632f0ca8963f70ee4259266b9ed console/ports/src/bound.rs
-file dff2a2704095e48bcc7116ffec554e9551d1e5ba15fdb3e2dfbeed67be78f7b9 console/ports/src/code_host.rs
+file edd2790397b1e151f0cc4c3efa23328d2f842dea8d155fe392c06f2d0547b30c console/ports/src/code_host.rs
 file 7e7a151c7247c8c8b4a953276592007424f146a78c684b48fd4016f94335d21c console/ports/src/events/dispatch.rs
 file 0a09a7285b7f8db3934d9eba6526912bfa84a73cc87b1ca5658d063a0ae127ac console/ports/src/events/gate.rs
 file 5d235f0070569ba35e0ec604cf2f1e30bd82c0e355bc431708faf5c38063812a console/ports/src/events/mod.rs
@@ -178,22 +175,22 @@ file 270da477015cf8a04d1ebf29766b8e924b9c1c57456c3af15c5f589e174dea4c console/po
 file 43f291bb075d0aa27fdc0538afe49651616c79e9bf359ab5d816f18590255c3f console/ports/src/events/rfc3339.rs
 file 25b3c5952007e179daccaab91e4ebd4007281a9f401832900ff84ae55ef1878c console/ports/src/events/samples.rs
 file 5b9d44ac5b90d65bfc5b28bb424926aa924ffa8e4c50d613eb9df632f0f47d49 console/ports/src/events/words.rs
-file 6e851d9893b8d5499990e19e6ddd3d68b74fd50595192f4ee1ad47652862e09a console/ports/src/fake/blueprints.rs
-file 234b0c537714736a07e23771e4bb9d670e656ff7626d97200dc302d0df1d768f console/ports/src/fake/code_host.rs
+file 27be83d631e34c11ecbc0d250c1427c6b4b414d7a2e87a32cd1123fa0f81d608 console/ports/src/fake/blueprints.rs
+file 3250b99b0b70b06e7d72d700618cfc7f477574438ef339b9833b828f0e5c4b68 console/ports/src/fake/code_host.rs
 file 4163b9fc3f6a95e7167f894260b34a11b013cd81073a920aad46e7938d719179 console/ports/src/fake/faulty.rs
 file 1d8ad113b6cfcfccb41b8190b49e682e3da42b60e976f265beae88e08dac9af0 console/ports/src/fake/ledger.rs
 file f6535e606a149c78b72532e1e8cd8abbc349d30a3898c997f3cd9b4546d00f03 console/ports/src/fake/mod.rs
 file 318365d121ab93d43539914dab7249b2d875825cae5ecf00bfa53c5354f5c9a8 console/ports/src/fake/notices.rs
-file 6f9294b5096fa27d2a5cc4887fab1bbb13415677f533970a8f6ed3afc866b9b4 console/ports/src/fake/site.rs
-file e7b58f00875384f65e1b26f6e225fefbd852ef00ab50e42128a12ceb9d196df1 console/ports/src/fake/spec.rs
-file bbb03bd3b2e4612360072bf4f67e67fe5654ab43a9b0346fc38147c5de707ee0 console/ports/src/fake/state.rs
+file f57e2bf429651174aee4851bd18884b97d0bcac36018ca9546a4d54b09506a89 console/ports/src/fake/site.rs
+file 603ac9d48b1faf7eb42f7b470874bf123e44a1ca5d615859a206ad62e16f674b console/ports/src/fake/spec.rs
+file e6172c66ecd83c2a9e802bd52caaebb96498fb57269207ebfa4e8a3cd3867b22 console/ports/src/fake/state.rs
 file 6f06e759fb4ee2cfddc63c4bae8b316d14042a4301c4196b3dc6f302c6174ed3 console/ports/src/fake/tickets.rs
 file a4e243620affb0728fcccf21f5d42d4216fff315b11b89186033716dd2e2f1e6 console/ports/src/fake/tokens.rs
-file 6ead8f1d45b01038f150bddc72bed48201e8b78e1c822691938f92240e891110 console/ports/src/fake/world.rs
+file 6529cf1b12286e1c71f05d1d402b6a4db2f97ef22ca5506a6356544f244728eb console/ports/src/fake/world.rs
 file f349c0b5671eaddc2e2197e6404866f26671a34d8f751442de2af43390f11585 console/ports/src/health.rs
 file df9e8d6042f9f0de9597452d3201d1fe3107779907ebdd0041e675708f7c1b39 console/ports/src/identity.rs
 file b29588e2c0ea8c3f04b141a37b26614b1989f1908401402b96c5b71d49599271 console/ports/src/ids.rs
-file 911a3a66689bb1ce836ed437d8a933c7cbeeb71439aa9bf92ef946c60ca0fa07 console/ports/src/laws.rs
+file e2e6c1dce3fa3db8aa7b236b46563919aeb1242f57f1fb1f057e2c0440360707 console/ports/src/laws.rs
 file 78d92ad73335e25cab89599c84af9201ee3456e71ba71c344cd81b03649fe548 console/ports/src/ledger.rs
 file 1e4ac6272df21b747c411f245805d66702743f1d1f32cade3b3acd1928dc4e48 console/ports/src/lib.rs
 file 107f3a282a801c8b0d437d789a2ed0c37a0c80276073a48ed7e350e030ca182a console/ports/src/links.rs
@@ -204,12 +201,12 @@ file 7c52093c374d2464e6bd2bb5842514909a0184dbc0eaae9ff6b5e84b5cc3d227 console/po
 file 9270205d562991f06222df1ce306277ee68df907ba71b2b938dc0e0742f07c60 console/ports/src/site.rs
 file d33910af849ff67c9d9a799e9235d664398f8e7c23c0f0f8d5d96048a48f1c31 console/ports/src/tickets.rs
 file b6950e75ad33371a219e3f3644f424442f32c2b2ed16cae7d38e38a4a4710491 console/ports/src/variant.rs
-file 202e25088f5bf364d460c2508d314a76b0c82f4f75edf2eaf323625eeedb533d console/ports/src/write.rs
+file ae1f60299a1c7657a22258fde7c1e1ade22c0fb093738473ae59e035bda41487 console/ports/src/write.rs
 file 880f05939c508c184ca5c5525e34d050fc1d2d813650430a408f98f6dd181f36 console/ports/tests/build.rs
 file afd3e7a7b679b4220bed446541cab3c5aee489ab14760fe5ceca2834c43c1061 console/ports/tests/events.rs
 file 8141c8e0f8b6b9b1c3b14a14cc692eeb22d3fbbfd783a4285985c6f63173736b console/ports/tests/health.rs
 file 7c47394ea3feb385de625d7d842a7299b6f2f06eec786a0e176bfdcc4eda8b73 console/ports/tests/join.rs
-file 3b6cede3f0325d443d7e688cc7409ba7efbccb332e1d559ce5e477a4500a3f88 console/ports/tests/laws.rs
+file 3dd7db4c4e992d6fd10e4e9905d16072eaa964dd630dbb116b91ed5c3f51281b console/ports/tests/laws.rs
 file 4bcdd94e32ce7001f0e96819d306ae42e9fb8fa4415c339d3bf1e9a7b5d9e73a console/ports/tests/serde.rs
 file cd24938b7ddb812e397d1e1211beb2fedfc6f3408d778e3a659014c7f97f384c console/ports/tests/tree/mod.rs
 file 6e7663b80db2921127dece1c417a5cf968b7067896eb366c97718c0688d1a494 host/docs/api.md
@@ -240,4 +237,4 @@ file d1998a726ac0895911408de97ec34a60a537642f6ce1e173c74e02da5fc364c8 host/fun/t
 file 9b9c45e05dda63539f67b9c7b0fab0d68beac2c97795e4e31bfc543cc18bda94 host/labels.tsv
 file e0d140686a77a75a98e555ffa7ef081c19089f97682bd1bc249b2af05b2d4cfb host/markers.tsv
 file 7276c02d9a7cd77f4bcaa573c7e9509a31b571f25d584ee91ec8c5c0f7890188 host/release/minisign.pub
-file 66f62d467d412ee567c5f1699c4565c080e3aba44debaa9e0b24a79e3ef95508 host/versions.env
+file d52d2a4a775a30ff134306b33ea3a7eb682ab4012d99b537e8e762d5538132f5 host/versions.env

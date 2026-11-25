@@ -1,7 +1,8 @@
 # Upgrading a host to industry 2.0
 
 Industry 2.0 upgrades from 1.0.x only. A host on an older release moves to
-the newest 1.0.x first. Industry 2.0 manages tehas 2.0 factories, and the
+the newest 1.0.x first, and to industry v1.0.1 when it is released (step
+0). Industry 2.0 manages tehas 2.0 factories, and the
 two upgrade together (plan `docs/plans/2026-11-22-clean-house.md`, "The
 owner's rule").
 
@@ -28,6 +29,15 @@ in the settings repository before the upgrade.
 
 ## The order
 
+0. **Put the host on industry v1.0.1, when it is released.** 1.0.1 lets a
+   1.0.x host's `industry upgrade` and `industry bootstrap` take a 2.0
+   release that no longer ships `industry-concierge` or `industry-patrol`:
+   the host's copies stay, where 1.0.0 stops and rolls back (#1750, on
+   `release/1.0.x`). v2.0.0-alpha.1 still ships both, so a 1.0.0 host can
+   take alpha.1. From the 2.0 release that drops them, 1.0.1 is required.
+   `industry factory upgrade --tag` is the same in 1.0.0 and 1.0.1, so the
+   steps below are the same on either.
+
 1. **Check the settings.** From a checkout of industry at the 2.0 tag, run
    the config check on a checkout of the settings repository:
 
@@ -40,7 +50,11 @@ in the settings repository before the upgrade.
    read. For each instance it prints a `changed <instance>: <what>` line
    for each change the rewrite makes. Then it prints `pass
    <instance>/<factory>` for each factory it loaded and `pass <instance>`,
-   or `fail <instance>: <reason>`. It exits 1 on any failure.
+   or `fail <instance>: <reason>`. It exits 1 on any failure. A factory
+   whose tehas tag is below v2.0.0-alpha.1, the lowest industry 2.0
+   manages, fails its instance with `factory <f>'s tehas <tag> is below
+   the lowest industry 2.0 manages, v2.0.0-alpha.1`. Steps 3 and 4 clear
+   it.
 
    To see what each factory will be given, add `--render <out>`, an
    empty or missing directory outside the checkout. For each instance
@@ -69,10 +83,47 @@ in the settings repository before the upgrade.
    `industry.toml` has no `[github]`. 1.0.x runs that check quietly, so it
    prints only `<tag> refuses the settings in <dir>; nothing was changed`.
    On a host whose `industry.toml` has no `[github]`, that line means the
-   `[github] app_id` pull request is still missing.
+   `[github] app_id` pull request is still missing. On a host with it, the
+   same line means a factory's tehas is still below v2.0.0-alpha.1 (steps
+   3 and 4); the config check names it. An upgrade run by 2.0 or later
+   says each line the new release's check refused for.
 
-3. **Upgrade the host.** Once the merge has reached the host (`sudo
-   systemctl start industry-pull`), run:
+3. **Move each factory to tehas 1.4.x, under industry 1.0.x.** tehas
+   updates to 2.0 from 1.4.x only. For each factory whose tag is below
+   v1.4.0, on the host that still runs industry 1.0.x:
+
+   ```
+   sudo industry factory upgrade <factory> --tag v1.4.1
+   ```
+
+   It bumps the factory's `factory.toml`. Commit the bump to the settings
+   repository, as for any factory upgrade.
+
+4. **Move each factory to tehas v2.0.0-alpha.1, still under industry
+   1.0.x.** Industry 2.0 refuses a factory below v2.0.0-alpha.1, so the
+   factories move first, while 1.0.x, which takes any tag from v1.0.0,
+   still runs the host. For each factory:
+
+   ```
+   sudo industry factory upgrade <factory> --tag v2.0.0-alpha.1
+   ```
+
+   tehas 1.4.x's `tehas update --to` takes a prerelease only when its tag
+   is named, as here; a plain `tehas update` never picks one. Commit each
+   bump to the settings repository, and run the config check again: no
+   factory's tehas is below the lowest.
+
+   **Answers are lost from the first factory upgraded here until step 5
+   is done.** Industry 1.0.x's workshop and Obeya answer a question by
+   ticking a box, and tehas 2.0 reads no tick: a box ticked in that window
+   is lost without a word. Before this step, tell the people who answer to
+   answer in words on GitHub, or with `tehas answer` on the factory, until
+   the host is upgraded, or drain each factory (`tehas drain`). Run step 5
+   straight after the last factory of this step. The window ends in the
+   beta, where 2.0's own upgrade moves the factories.
+
+5. **Upgrade the host.** Once the merge and the bumps have reached the
+   host (`sudo systemctl start industry-pull`), run:
 
    ```
    sudo industry upgrade
@@ -83,7 +134,7 @@ in the settings repository before the upgrade.
    v2.0.0-rc.1`. The upgrade runs the new release's settings check before
    it swaps anything, and stops with nothing changed when the check fails.
 
-4. **Check.** `sudo industry doctor` is clean, and `industry status` shows
+6. **Check.** `sudo industry doctor` is clean, and `industry status` shows
    every factory.
 
 A cycle that runs through the upgrade has its `cycle.started` raised a

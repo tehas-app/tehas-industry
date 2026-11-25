@@ -282,7 +282,8 @@ from it, or remove it, then run `create` again.
 
 `industry factory upgrade` is
 `tehas update --to <tag>` on the machine, then the same install again. A tag
-older than v1.0.0, the lowest tehas industry manages, is refused with 78
+older than v2.0.0-alpha.1, the lowest tehas industry manages (every v2.0.0
+prerelease and every later release is in range), is refused with 78
 before any machine is touched. From a release, the upgrade pushes the instance files and the
 factory's tokens, as `create` makes them, before `tehas update`, which
 reads both: tokens left by an older industry can hold a name the new tag
@@ -661,7 +662,7 @@ Workflows, Administration, organisation permissions and events are off, and so
 is "Request user authorization (OAuth) during installation". Sign-in uses the
 client ID and secret, with the callback URLs given under the workshop below.
 
-Every tehas industry manages (v1.0.0 or later) takes the app's ID and key in
+Every tehas industry manages (v2.0.0-alpha.1 or later) takes the app's ID and key in
 `tehas setup` and finds the rest itself. `factory create` hands them over, and
 `create` and `upgrade` stop with 78 on an older tag. The batch millwright skips
 a factory on an older tag with one line naming it and its tag. `install` and `deploy/install` download as the app with

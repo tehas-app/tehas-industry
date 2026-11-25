@@ -439,3 +439,31 @@ fn the_render_leaves_no_staging_directory() {
     names.sort();
     assert_eq!(names, ["acme-web", "web"]);
 }
+
+/// A factory still on a tehas below the lowest 2.0 manages fails its
+/// instance with a line naming it, as the host's upgrade would refuse it:
+/// it moves to that tehas under 1.0.x first (docs/upgrade-2.0.md).
+#[test]
+fn a_factory_below_the_lowest_tehas_fails_its_instance_by_name() {
+    let dir = checkout(&["example-org"]);
+    let toml = dir.join("example-org/factories/web/factory.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let old = text.replacen("tag = \"v2.0.0-alpha.1\"", "tag = \"v1.4.1\"", 1);
+    assert_ne!(old, text);
+    std::fs::write(&toml, old).unwrap();
+    let scratch = testing::TestDir::new("xtask-config-check-scratch");
+    let checked = xtask::config_check(&dir, &scratch.join("copies"), None);
+    assert!(checked.failed, "{:#?}", checked.lines);
+    let line = checked
+        .lines
+        .iter()
+        .find(|l| l.starts_with("fail example-org: "))
+        .expect("a fail line");
+    assert!(
+        line.contains(
+            "factory web's tehas v1.4.1 is below the lowest industry 2.0 manages, v2.0.0-alpha.1"
+        ),
+        "{line}"
+    );
+    assert!(!checked.lines.iter().any(|l| l == "pass example-org"));
+}

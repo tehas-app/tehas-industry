@@ -69,7 +69,6 @@ exit industry 0
 exit industry 1
 exit industry 3
 exit industry 64
-exit industry 69
 exit industry 75
 exit industry 77
 exit industry 78
@@ -97,7 +96,6 @@ factory-api const STATE_MOVE
 factory-api const factory::REFRESH_TIMEOUT
 factory-api const factory::TEXT_MAX
 factory-api const settings_rules::CONSOLE
-factory-api const settings_rules::NO_SUCH_VERB
 factory-api enum CycleKind
 factory-api enum Cycles
 factory-api enum Error

@@ -1269,3 +1269,10 @@ github_client::usage	I4 slice 23
 \bLOW_PERCENT\b	I4 slice 23
 \bSUMMARY_EVERY_SECS\b	I4 slice 23
 \brecord_as\b	I4 slice 23
+
+# I12 item 17, at the signed pull of tehas v2.0.0-alpha.1: every tehas 2.0
+# lists the features industry needs, so their fallbacks went.
+\bNO_SUCH_VERB\b	I12 item 17
+\bNO_VERB\b	I12 item 17
+AnswerRefused::NoVerb	I12 item 17
+\bDiskUnread\b	I12 item 17

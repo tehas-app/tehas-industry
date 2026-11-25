@@ -5219,7 +5219,10 @@ fn the_examples_commented_fleet_loads() {
     );
     let fleet = Fleet::of(&repo.load().unwrap()).unwrap();
     assert_eq!(fleet.industries["acme"].factories, ["acme-web"]);
-    assert_eq!(fleet.industries["acme"].tag.as_deref(), Some("v0.10.2"));
+    assert_eq!(
+        fleet.industries["acme"].tag.as_deref(),
+        Some("v2.0.0-alpha.1")
+    );
 }
 
 // --- The disk guard -----------------------------------------------------------

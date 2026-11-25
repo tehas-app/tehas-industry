@@ -478,7 +478,17 @@ fn the_limit_and_drain_features() {
             "host-message-health",
             "refresh-pr",
             "refresh-pr-starts",
-            "host-start"
+            "host-start",
+            "history",
+            "mcp-dashboard-keys",
+            "state-move",
+            "clean",
+            "disk",
+            "cycle-writes",
+            "settings-rules",
+            "status-previews",
+            "answer",
+            "question"
         ])
     }))
     .unwrap();
@@ -663,16 +673,15 @@ fn speaks_v1_reads_only_the_version() {
     }
 }
 
-/// `cycle-writes` is a feature industry uses when a factory has it.
+/// `cycle-writes` is a feature industry needs.
 #[test]
 fn the_cycle_writes_feature() {
-    assert!(crate::OPTIONAL.contains(&CYCLE_WRITES));
+    assert!(crate::NEEDED.contains(&CYCLE_WRITES));
     let api = Api::parse(&changed(API_JSON, |v| {
         v["features"] = json!(["status", "limit", "cycle-writes"])
     }))
     .unwrap();
     assert!(api.has(CYCLE_WRITES));
-    assert!(!Api::parse(API_JSON).unwrap().has(CYCLE_WRITES));
 }
 
 /// The read asks for the cycles as JSON and never publishes, which writes.
@@ -851,8 +860,8 @@ fn a_disk_cycles_answer_that_is_not_whole_is_refused() {
 fn a_tehas_without_previews_says_none() {
     let s = status_with(|_| {}).unwrap();
     assert_eq!(s.previews, None, "the field left out is not an empty list");
-    assert!(crate::OPTIONAL.contains(&crate::STATUS_PREVIEWS));
-    assert!(!crate::NEEDED.contains(&crate::STATUS_PREVIEWS));
+    assert!(crate::NEEDED.contains(&crate::STATUS_PREVIEWS));
+    assert!(!crate::OPTIONAL.contains(&crate::STATUS_PREVIEWS));
 }
 
 #[test]

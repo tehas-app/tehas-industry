@@ -47,7 +47,8 @@ impl BlueprintWrites for Items {
         })
     }
 
-    /// The comment's body, if still at `since`: `comment_edited`. No
+    /// The comment's body, if still at `since`: `comment_edited`, which
+    /// edits only the factory's own comment, through its own handle. No
     /// cycle edits a comment, as tehas-ports' fake allows none.
     fn edit_comment(
         &mut self,

@@ -31,9 +31,12 @@
 
 use serde::{Deserialize, Serialize};
 use tehas_ports::{
-    BlueprintNo, Body, CommentId, Got, Lost, Marker, MarkerEdit, NewTicket, Outcome, Posted,
-    Priority, Refusal, Revision, TicketKey, WebLink,
+    AccountKind, BlueprintNo, Body, CommentId, Got, Lost, Marker, MarkerEdit, NewTicket, Outcome,
+    Posted, Priority, Refusal, Revision, TicketKey, WebLink,
 };
+
+use super::identity::account_of;
+use super::site::Cred;
 
 use super::issue_reads::{INCONSISTENT, Items, MALFORMED, revision};
 use super::link_writes::{kind_name, same_text, target_number};
@@ -116,6 +119,18 @@ struct CommentHeld {
     html_url: String,
     #[serde(default)]
     body: Option<String>,
+    #[serde(default)]
+    user: Option<CommentAuthor>,
+}
+
+/// Who wrote a comment, as GitHub's REST answer names them.
+#[derive(Deserialize)]
+struct CommentAuthor {
+    login: String,
+    #[serde(default)]
+    id: Option<u64>,
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
 }
 
 /// The text GitHub is to keep for an edit of `held`, the text it keeps
@@ -352,6 +367,14 @@ impl Items {
     /// the blueprint it is on, then one `PATCH`, whose answer must hold
     /// the body. A comment GitHub does not find, deleted or never there,
     /// is `NotFound`: GitHub answers both alike.
+    ///
+    /// Only the factory's own comment is edited, and only through its own
+    /// handle (the ports' law `blueprints::only_its_own_comment_is_edited`,
+    /// tehas#3254): any other handle is `Forbidden` before any request, and
+    /// a comment whose author is not the App's bot, by its type and the
+    /// site's bot id (`identity::account_of`), is `Forbidden` after the
+    /// read, with nothing written. A missing author, or a site that knows
+    /// no bot id, is no bot's.
     pub(crate) fn comment_edited(
         &mut self,
         id: &CommentId,
@@ -365,10 +388,20 @@ impl Items {
             return Err(Outcome::NotFound);
         }
         let cid: u64 = digits.parse().map_err(|_| Outcome::NotFound)?;
+        if !matches!(self.h.cred, Cred::Ours(_)) {
+            return Err(Outcome::Forbidden);
+        }
         let path = self.comment_path(cid);
         let held: CommentHeld = self.h.rest_read(path.clone()).map_err(unsent)?;
         if held.id != cid {
             return Err(INCONSISTENT);
+        }
+        let bot = self.h.shared.bot();
+        let ours = held.user.as_ref().is_some_and(|u| {
+            account_of(&u.login, u.kind.as_deref(), u.id, bot).kind == AccountKind::Ours
+        });
+        if !ours {
+            return Err(Outcome::Forbidden);
         }
         let no = self.comment_on_issue(&held.html_url, cid)?;
         let was = held.body.unwrap_or_default();

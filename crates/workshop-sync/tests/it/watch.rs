@@ -83,7 +83,8 @@ fn ordering(features: Vec<&'static str>) -> (watch::Ordering, Arc<Mutex<Vec<Vec<
     (watch::Ordering::new(Arc::new(orders)), asked)
 }
 
-const START_ORDER: [&str; 3] = ["status", "limit", "start-order"];
+/// Every feature industry needs, as a tehas 2.0 factory lists them.
+const NEEDED_FEATURES: [&str; factory_api::NEEDED.len()] = factory_api::NEEDED;
 
 #[derive(Default)]
 struct Double(Mutex<Vec<Input>>);
@@ -246,7 +247,7 @@ fn setup_on(script: fake_mcp::Script, world: World, fault: Option<(Fault, u32)>)
         login: APP_LOGIN.into(),
         mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
         queue: site_of(&world, fault),
-        ordering: ordering(START_ORDER.to_vec()).0,
+        ordering: ordering(NEEDED_FEATURES.to_vec()).0,
         // One factory of one: the achievements spread is not what these tests
         // read, and the pass itself is called directly.
         index: 0,
@@ -733,7 +734,7 @@ async fn a_good_answer_of_one_pass_stays_when_the_next_fails() {
 /// `ticket-pages.json`, its tickets kept as `tickets` says, with the store
 /// at `db` so a test can open a second one.
 fn setup_queue(tickets: Tickets, db: Option<PathBuf>) -> Setup {
-    setup_queue_of(tickets, db, START_ORDER.to_vec()).0
+    setup_queue_of(tickets, db, NEEDED_FEATURES.to_vec()).0
 }
 
 /// [`setup_queue`] of a factory with `features`, and the start orders it was
@@ -817,7 +818,7 @@ async fn queue_pass(s: &Setup) {
 
 #[tokio::test]
 async fn a_labels_factory_gets_no_rows() {
-    let (s, asked) = setup_queue_of(Tickets::Labels, None, START_ORDER.to_vec());
+    let (s, asked) = setup_queue_of(Tickets::Labels, None, NEEDED_FEATURES.to_vec());
     queue_pass(&s).await;
     for n in [2, 5, 7, 8] {
         assert_eq!(s.store.ticket(FACTORY, n).unwrap(), None, "#{n}");
@@ -851,7 +852,7 @@ async fn a_sync_records_who_set_a_label() {
 /// order is written.
 #[tokio::test]
 async fn a_queue_pass_sends_the_start_order_and_writes_no_label() {
-    let (s, asked) = setup_queue_of(Tickets::Managed, None, START_ORDER.to_vec());
+    let (s, asked) = setup_queue_of(Tickets::Managed, None, NEEDED_FEATURES.to_vec());
     queue_pass(&s).await;
     let asked = asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 1, "{asked:?}");
@@ -860,11 +861,16 @@ async fn a_queue_pass_sends_the_start_order_and_writes_no_label() {
     assert!(writes.is_empty(), "{writes:?}");
 }
 
-/// A factory whose tehas has no `start-order` is older than industry
-/// manages: its queue waits and says why, and nothing is sent or written.
+/// A factory whose tehas lacks a feature industry needs, `start-order` or
+/// another, is older than industry manages: its queue waits and says why,
+/// and nothing is sent or written.
 #[tokio::test]
 async fn a_factory_without_start_order_is_not_synced() {
-    let (s, asked) = setup_queue_of(Tickets::Managed, None, vec!["status", "limit"]);
+    let features = NEEDED_FEATURES
+        .into_iter()
+        .filter(|f| *f != factory_api::START_ORDER)
+        .collect();
+    let (s, asked) = setup_queue_of(Tickets::Managed, None, features);
     let err = watch::queue_pass(&*s.app, &s.store, &s.watched)
         .await
         .unwrap_err();
@@ -1383,7 +1389,7 @@ async fn a_spent_budget_fails_the_sync_in_words_said_once() {
     let (s, _) = setup_queue_faulty(
         Tickets::Labels,
         None,
-        START_ORDER.to_vec(),
+        NEEDED_FEATURES.to_vec(),
         Some((
             Fault::Spent {
                 pool: Pool::Priced,
@@ -1422,7 +1428,7 @@ async fn a_code_host_that_times_out_is_said_once_and_the_queue_runs_on() {
     let (s, asked) = setup_queue_faulty(
         Tickets::Labels,
         None,
-        START_ORDER.to_vec(),
+        NEEDED_FEATURES.to_vec(),
         Some((Fault::Timeout, 3)),
     );
     let mut notice = Notice::default();
@@ -1453,7 +1459,7 @@ async fn a_code_host_that_times_out_is_said_once_and_the_queue_runs_on() {
 /// tehas's fake site keeps nothing, so each reads.
 #[tokio::test]
 async fn the_milestones_read_the_epics_through_the_queue_site() {
-    let (s, _) = setup_queue_of(Tickets::Labels, None, START_ORDER.to_vec());
+    let (s, _) = setup_queue_of(Tickets::Labels, None, NEEDED_FEATURES.to_vec());
     s.world.clone().ticket(900, |t| {
         t.title("An epic").mark(github_client::ports::text::mark_of(
             queue::ticket::label::EPIC,

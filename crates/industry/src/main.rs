@@ -1751,9 +1751,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             return pass_through(factory.api().await, &asked, record);
         }
         Gated::Disk { name, full } => {
-            use provision::backend::{DiskUnread, read_disk};
-            // 69 for a factory without the command, as the millwright's
-            // adapter says of a read the factory does not serve.
+            use provision::backend::read_disk;
             return match read_disk(&backend, name, *full).await {
                 Ok(lines) => {
                     for l in &lines {
@@ -1762,14 +1760,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
                     record(&format!("{asked}: done"));
                     ExitCode::SUCCESS
                 }
-                Err(DiskUnread::Lacks) => {
-                    record(&format!(
-                        "{asked}: refused: the factory lacks {:?}",
-                        factory_api::DISK
-                    ));
-                    ExitCode::from(69)
-                }
-                Err(DiskUnread::Failed(e)) => {
+                Err(e) => {
                     record(&format!("{asked}: failed: {e}"));
                     ExitCode::from(1)
                 }

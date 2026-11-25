@@ -3497,14 +3497,17 @@ async fn the_answers_are_the_choices_tehas_question_gives() {
     assert_eq!(r.floor.questions().len(), asked);
 }
 
-/// A factory whose features do not list `answer` is tehas 1.x, which
-/// industry 2.0 does not answer: the press is refused before anything runs.
+/// A factory whose features lack one industry needs, `answer` or another,
+/// is not tehas 2.0, which industry 2.0 answers alone: the sync refuses it,
+/// and the press is refused before anything runs.
 #[tokio::test]
 async fn an_answer_to_a_tehas_1_factory_is_refused_before_anything_runs() {
     use workshop_sync::ticket_chat as tc;
     let r = rig().await;
     r.plan_434();
-    r.app.board().answer_read(FACTORY, false);
+    r.app
+        .board()
+        .features_read(FACTORY, workshop_sync::watch::Features::Lacks("answer"));
     let session = r.session().await;
     for press in [
         json!({"issue": 434, "choice": "end", "by": "janit"}),
@@ -3513,8 +3516,8 @@ async fn an_answer_to_a_tehas_1_factory_is_refused_before_anything_runs() {
         let (status, v) = r
             .obeya(&session, "POST", "ticket/434/act", Some(press.clone()))
             .await;
-        assert_eq!(status, 409, "{press}: {v}");
-        assert_eq!(v["error"], tc::NO_VERB, "{press}");
+        assert_eq!(status, 503, "{press}: {v}");
+        assert_eq!(v["error"], tc::lacks("answer"), "{press}");
     }
     assert!(r.floor.answers().is_empty(), "no tehas answer runs");
     assert!(r.tracker.writes().is_empty());

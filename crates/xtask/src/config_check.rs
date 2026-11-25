@@ -12,6 +12,10 @@
 //! a factory by its instance and its directory under `factories/`: an
 //! instance that loads says `pass <instance>/<factory>` for each factory
 //! it loaded, then `pass <instance>`, so the lines show what was covered.
+//! A factory whose tehas tag is below the lowest 2.0 manages
+//! (`provision::lifecycle::unsupported`, which `industry settings check`
+//! and so the host's upgrade refuse) fails its instance with one line
+//! naming it: it moves to that tehas under 1.0.x first.
 //!
 //! `--render <out>` also writes, for each factory of each instance that
 //! loads, what provision pushes into its container into `<out>/<factory>/`:
@@ -191,6 +195,10 @@ fn check_one(
         Ok(s) => s,
         Err(p) => return Err((changes, one_line(&p.to_string()))),
     };
+    let below = provision::lifecycle::unsupported(&s);
+    if !below.is_empty() {
+        return Err((changes, below.join("; ")));
+    }
     if let Some((out, i)) = render {
         let made = s
             .factories

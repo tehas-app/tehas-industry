@@ -106,11 +106,20 @@ impl Board {
         }
     }
 
-    /// Whether `factory`'s features list `answer`, as the sync read them
-    /// (`watch::Ordering::features`).
+    /// What the sync read of `factory`'s features
+    /// (`watch::Ordering::features`): every one industry needs, `answer`
+    /// and `question` among them, or the first it lacks.
+    pub fn features_read(&self, factory: &str, features: crate::watch::Features) {
+        if let Some(tab) = self.tabs.get(factory) {
+            lock(&tab.synced).features = Some(features);
+        }
+    }
+
+    /// Whether `factory`'s features list every one industry needs, as
+    /// [`Board::features_read`] with `Manageable`; false forgets the read.
     pub fn answer_read(&self, factory: &str, has: bool) {
         if let Some(tab) = self.tabs.get(factory) {
-            lock(&tab.synced).answer = Some(has);
+            lock(&tab.synced).features = has.then_some(crate::watch::Features::Manageable);
         }
     }
 
@@ -361,9 +370,10 @@ pub struct Synced {
     /// (`queue::stall`), for the next sync. A restart forgets it, which
     /// stalls nothing.
     pub stalls: queue::stall::Stalls,
-    /// Whether the factory's features list `answer`, as the sync read them
-    /// last. None until read: an answer press then waits for the read.
-    pub answer: Option<bool>,
+    /// What the sync last read of the factory's features: every one
+    /// industry needs, `answer` and `question` among them, or the first it
+    /// lacks. None until read: an answer press then waits for the read.
+    pub features: Option<crate::watch::Features>,
 }
 
 pub struct Tab {

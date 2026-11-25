@@ -449,7 +449,7 @@ fn the_bounds_are_the_schema_s() {
 /// it in the vendored `api/features.txt` and in what `tehas api --json`
 /// printed. Every other word industry reads is in that list too.
 #[test]
-fn answer_is_an_optional_feature_word_of_the_vendored_list() {
+fn answer_is_a_needed_feature_word_of_the_vendored_list() {
     const FEATURES: &str = include_str!("../../../../vendor/tehas/api/features.txt");
     const API_SAMPLE: &str = include_str!("../../../../vendor/tehas/api/api.sample.json");
     let words: Vec<&str> = FEATURES
@@ -457,8 +457,8 @@ fn answer_is_an_optional_feature_word_of_the_vendored_list() {
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
         .collect();
     assert!(words.contains(&crate::ANSWER));
-    assert!(crate::OPTIONAL.contains(&crate::ANSWER));
-    assert!(!crate::NEEDED.contains(&crate::ANSWER));
+    assert!(crate::NEEDED.contains(&crate::ANSWER));
+    assert!(!crate::OPTIONAL.contains(&crate::ANSWER));
     for w in crate::NEEDED.iter().chain(&crate::OPTIONAL) {
         assert!(words.contains(w), "{w} is not in the vendored features.txt");
     }

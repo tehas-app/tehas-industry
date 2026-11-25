@@ -2640,10 +2640,9 @@ pub fn install<R: Runner>(
 /// trees ([`factory_trees`]) on its environment, as its load would be, so a
 /// path it refuses under one of them is refused here, before the push
 /// (#1035). `tehas api` exits 78 before the instance is set up, which this
-/// comes before, so the console is asked for the verb itself. A release
-/// without it (feature `settings-rules`, in every tehas from
-/// [`factory_api::LOWEST`]) is refused, as is
-/// any other failure (AGENTS.md rule 2).
+/// comes before, so the console is asked for the verb itself. Every tehas
+/// from [`factory_api::LOWEST`] has it (feature `settings-rules`), and any
+/// failure to answer is refused (AGENTS.md rule 2).
 pub fn factory_settings_check<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -2653,7 +2652,7 @@ pub fn factory_settings_check<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     use factory_api::settings_rules::{
-        CONSOLE, NO_SUCH_VERB, Rules, rules_args, valid_answers, valid_args, valid_input,
+        CONSOLE, Rules, rules_args, valid_answers, valid_args, valid_input,
     };
     let console = format!("{}/{CONSOLE}", m.current());
     let home = m.home();
@@ -2666,13 +2665,6 @@ pub fn factory_settings_check<R: Runner>(
     let out = runner
         .ask(ask.program, &ask.args)
         .map_err(|e| format!("{}: {e}", ask.what))?;
-    if out.status == Some(NO_SUCH_VERB) {
-        return Err(format!(
-            "tehas {tag} has no feature {:?}, so it cannot check instance.env; move the factory to tehas {} or later",
-            factory_api::SETTINGS_RULES,
-            factory_api::LOWEST
-        ));
-    }
     if !out.ok() {
         return Err(format!("{}: {}", ask.what, out.failure()));
     }

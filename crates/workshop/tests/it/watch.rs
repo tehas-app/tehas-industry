@@ -135,8 +135,12 @@ async fn keep_usage_keeps_what_the_gate_printed() {
 /// One queue pass of `acme-web` on `app` and `store`, a managed factory
 /// whose `tehas api --json` lists `features`, synced against the fake
 /// GitHub's `ticket-pages.json`: what the pass tells the App, for a test of
-/// another module to press on after it.
-pub(crate) async fn pass_on(app: &App, store: &Store, features: Vec<&'static str>) {
+/// another module to press on after it, and whether the pass went through.
+pub(crate) async fn pass_on(
+    app: &App,
+    store: &Store,
+    features: Vec<&'static str>,
+) -> Result<(), String> {
     let fake = fake_mcp::start(fake_mcp::Script::default().tool(
         FactoryTool::Status.name(),
         json!({"status": "pass", "repo": "acme/acme-web", "cycles": []}),
@@ -176,5 +180,5 @@ pub(crate) async fn pass_on(app: &App, store: &Store, features: Vec<&'static str
         index: 0,
         of: 1,
     };
-    watch::queue_pass(app, store, &watched).await.unwrap();
+    watch::queue_pass(app, store, &watched).await.map(|_| ())
 }

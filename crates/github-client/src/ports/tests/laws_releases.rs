@@ -62,6 +62,22 @@ fn an_anonymous_handle_reads_public_releases_and_writes_nothing() {
     p.all_asked();
 }
 
+/// The latest release is the one GitHub marks latest (`releases/latest`),
+/// though a newer one is published (tehas#3251's law). The adapter reads
+/// GitHub's own mark, so the replay is that one answer.
+#[test]
+fn law_the_marked_release_is_the_latest() {
+    let p = played(vec![
+        Q::Get(latest_path("acme", "web")).step(ok(&release())),
+    ]);
+    let mut h = p.code_host(&ours());
+    ok_law(laws::code_host::the_marked_release_is_the_latest(
+        h.as_mut(),
+        &tag_name(),
+    ));
+    p.all_asked();
+}
+
 /// A release made as the fixture's law makes it, and GitHub's answers.
 fn made(id: u64, tag: &str, notes: &str) -> Vec<Step> {
     let body = format!(

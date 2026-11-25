@@ -233,6 +233,19 @@ fn settings_the_new_release_refuses_stop_before_any_change() {
     );
 }
 
+/// The refusal says why: each line the new release's check printed, such as
+/// a factory whose tehas is below the lowest the new release manages.
+#[test]
+fn the_new_releases_refusal_says_each_reason() {
+    let (_r, l, h) = host();
+    let why = "factories/a/factory.toml: factory a's tehas v1.0.1 is below the lowest \
+               industry 2.0 manages, v2.0.0-alpha.1";
+    h.answer_containing("/new/industry settings check", 78, why);
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("nothing was changed"), "{e}");
+    assert!(e.contains(why), "{e}");
+}
+
 #[test]
 fn a_good_upgrade_keeps_prev_and_rewrites_the_units() {
     let (_r, l, h) = host();
