@@ -1883,6 +1883,23 @@ No public name of the surface changes. The deleted names are in
 mark_of}`, and `testing::fake_github` is `github_client::fake`, which
 needs the `fake` feature of their github-client dependency.
 
+### A failure the workshop's loops meet again is said once
+
+The workshop's loops that read GitHub over and over (the queue's sync,
+the issue fields, the milestones, the achievements) say a failure once
+while it stands (I4 slice 23b), as they said a spent budget: a code host
+that times out says `queue paused: the open tickets' read: GitHub could
+not be reached` once, not on every sync, and `queue: it works again` when
+a sync works. A failure whose words change is said again. What changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A repeated failure of a loop | log line | Operators. 1.x and 2.0's alphas logged a failure that was not a spent budget on every pass; now it is logged when it starts, again when its words change, and `<what>: it works again` when a pass works. The tab's paused line and the board's state are as before |
+
+No public name of the surface changes. github-client's `limit` gains
+`WORKS_AGAIN`. No `factory-api` item changes, and none of the items the
+end-to-end tests import.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

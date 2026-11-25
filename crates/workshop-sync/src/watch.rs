@@ -257,8 +257,8 @@ pub async fn watch(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>, sink:
 /// (#822, #1001, #1029). For a managed factory, a sync that worked is followed by a pass over GitHub's own
 /// fields, at most once in `queue::budget::FIELDS_EVERY_SECS`; one that fails is logged and leaves the queue as it is, since the
 /// order is what tehas reads. While GitHub's rate limit holds the App's
-/// requests, the log says so when the hold starts and when it ends, not on
-/// every sync.
+/// requests, or GitHub cannot be reached, the log says so when it starts
+/// and when it ends, not on every sync; the loop keeps syncing.
 pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>) {
     let (Some(wanted), Some(events)) = (
         app.board().sync_wanted(&f.name),

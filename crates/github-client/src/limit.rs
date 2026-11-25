@@ -135,32 +135,52 @@ pub fn is_spent(reason: &str) -> bool {
     reason.contains(SPENT)
 }
 
-/// What a loop that reads GitHub over and over logs of a hold: the hold once
-/// when it starts and once when it ends, not on every pass.
+/// What a loop that reads GitHub over and over logs of a hold or an
+/// outage: each once when it starts and once when it ends, not on every
+/// pass. A failure is said again only when its reason changes, so a code
+/// host that times out or holds the App's requests for an hour makes one
+/// line, and one more when it answers again.
 #[derive(Debug, Default)]
 pub struct Notice {
-    said: bool,
+    said: Option<Spoke>,
 }
 
+/// What a [`Notice`] last said.
+#[derive(Debug, PartialEq, Eq)]
+enum Spoke {
+    /// A hold of the App's requests (a spent budget), whatever its time.
+    Hold,
+    /// Any other failure, by its reason.
+    Failure(String),
+}
+
+/// What a [`Notice`] says when a pass works after a failure that was not
+/// a hold.
+pub const WORKS_AGAIN: &str = "it works again";
+
 impl Notice {
-    /// The line to log for a pass that failed with `why`, if any. A failure
-    /// that is not a hold is always logged.
+    /// The line to log for a pass that failed with `why`, if any: none when
+    /// the last line said the same failure, or a hold for any time.
     pub fn failed(&mut self, why: &str) -> Option<String> {
-        if is_spent(why) {
-            if self.said {
-                return None;
-            }
-            self.said = true;
+        let now = if is_spent(why) {
+            Spoke::Hold
         } else {
-            self.said = false;
+            Spoke::Failure(why.to_owned())
+        };
+        if self.said.as_ref() == Some(&now) {
+            return None;
         }
+        self.said = Some(now);
         Some(why.to_owned())
     }
 
     /// The line to log for a pass that worked: [`RENEWED`] after a hold
-    /// this notice said.
+    /// this notice said, [`WORKS_AGAIN`] after another failure.
     pub fn worked(&mut self) -> Option<&'static str> {
-        std::mem::take(&mut self.said).then_some(RENEWED)
+        match self.said.take()? {
+            Spoke::Hold => Some(RENEWED),
+            Spoke::Failure(_) => Some(WORKS_AGAIN),
+        }
     }
 }
 
@@ -328,9 +348,27 @@ mod tests {
         assert_eq!(n.failed(&why), None);
         assert_eq!(n.worked(), Some(RENEWED));
         assert_eq!(n.worked(), None);
-        // Another failure is always said.
+        assert_eq!(n.worked(), None);
+    }
+
+    /// An outage is said once while its reason stands, again when the
+    /// reason changes, and once when a pass works.
+    #[test]
+    fn an_outage_is_said_once_until_it_ends_or_changes() {
+        let mut n = Notice::default();
+        let down = "the open tickets' read: GitHub could not be reached";
+        assert_eq!(n.failed(down), Some(down.to_owned()));
+        assert_eq!(n.failed(down), None);
         assert_eq!(n.failed("boom"), Some("boom".to_owned()));
-        assert_eq!(n.failed("boom"), Some("boom".to_owned()));
+        assert_eq!(n.failed("boom"), None);
+        let held = format!("the issues query: {}", spent(NOW));
+        assert_eq!(n.failed(&held), Some(held.clone()));
+        assert_eq!(
+            n.failed(&format!("the issues query: {}", spent(NOW + 60))),
+            None
+        );
+        assert_eq!(n.failed(down), Some(down.to_owned()));
+        assert_eq!(n.worked(), Some(WORKS_AGAIN));
         assert_eq!(n.worked(), None);
     }
 }

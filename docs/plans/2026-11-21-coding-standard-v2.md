@@ -517,6 +517,19 @@ changes for them. `github-graphql` is 0. `pull-structs` is 0, under the 1
 named here: the last two went at slice 19 and none is left, which the aim
 allows.
 
+*Done (I4 slice 23b):* (a) as above; (b) a fake code host that times
+out or rate-limits leaves the queue and the workshop running with one
+report: workshop-sync/tests/it/watch.rs
+`a_code_host_that_times_out_is_said_once_and_the_queue_runs_on` (new; the
+loop's `limit::Notice` now says an outage once while it lasts, as it said
+a hold) and `a_spent_budget_fails_the_sync_in_words_said_once`, with
+queue_ports.rs `a_spent_budget_is_one_failed_sync`, and the workshop's
+queue route still serving and saying why it is paused, its last read kept
+(workshop/tests/it/web.rs `queue_route_says_paused_and_why`,
+`queue_route_says_when_github_was_read_and_a_failed_sync_keeps_it`); (c)
+queue_ports.rs `the_queue_runs_with_tickets_from_one_fake_and_changes_from_another`
+runs the queue over two fakes joined as a split setup. I4 is done.
+
 Written departure (the lead's ruling on slice 21, #1714): the concierge and
 the wizard keep github-client's `anonymous::Anonymous` until 2.1. GitHub's
 GraphQL has no anonymous reader, so the adapter's `work_item` and `search`
@@ -1256,6 +1269,10 @@ are typed (I4 to I6). What is left is moved or written down as a floor.
 
 Done when: `untyped-signatures` and `untyped-fields` are 0 or at written
 floors.
+
+*Done (I4 slice 23b):* every `Value` left in `untyped-signatures` (293),
+`untyped-fields` (47) and `untyped-defaults` (45) is written as a floor by
+group, with the reason it stays, in docs/architecture.md (Floors).
 
 ### I9. The contract for 2.0
 
