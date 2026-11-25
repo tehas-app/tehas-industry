@@ -5,7 +5,10 @@
 //! GraphQL nodes,
 //! the issues a person files and changes with their own token, a comment's
 //! edit history, and a person's reads and filings in another repository. It is the
-//! one fake GitHub of the workspace's tests.
+//! one fake GitHub of the workspace's tests, and the adapter's own: it speaks
+//! GitHub's wire, which only this crate writes. It is built for this crate's
+//! tests and, behind the `fake` feature, for the dev-dependencies that turn
+//! it on (the binaries' tests that mint its tokens); no program builds it.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};

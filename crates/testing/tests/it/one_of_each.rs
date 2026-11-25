@@ -128,10 +128,11 @@ fn no_test_serves_its_own_fake_github() {
     let copies: Vec<String> = test_sources()
         .iter()
         .filter(|(path, _)| !path.starts_with("crates/testing"))
+        .filter(|(path, _)| !path.starts_with("crates/github-client"))
         .filter(|(_, text)| serves_a_fake_github(text))
         .map(|(path, _)| path.display().to_string())
         .collect();
-    assert!(copies.is_empty(), "use testing::fake_github: {copies:?}");
+    assert!(copies.is_empty(), "use github_client::fake: {copies:?}");
 }
 
 /// A test source that keeps answers that hold until another command has run

@@ -20,7 +20,7 @@ use std::sync::Arc;
 use factory_api::OrderShow;
 use factory_api::mcp::StatusAnswer;
 use github_client::app::epoch_of;
-use github_client::legacy;
+use github_client::ports::text;
 use github_client::ports::{self, KeptReads, WORKSHOP_SYNC};
 pub use github_client::{agent_scope, split_repo};
 use queue::blocked::{Held, Link, Linked, Note, Says, held_by, last_marker, links};
@@ -270,7 +270,7 @@ fn is_open(item: &WorkItem) -> bool {
 fn labels_of_marks(marks: &[Mark]) -> BTreeSet<String> {
     marks
         .iter()
-        .map(legacy::label_of)
+        .map(text::label_of)
         .filter(|l| !l.is_empty())
         .collect()
 }
@@ -281,7 +281,7 @@ pub fn labels_of(item: &WorkItem) -> BTreeSet<String> {
 }
 
 fn carries(item: &WorkItem, label: &str) -> bool {
-    item.ticket.digest.marks.contains(&legacy::mark_of(label))
+    item.ticket.digest.marks.contains(&text::mark_of(label))
 }
 
 /// How many events of `kind` a ticket's history holds.
@@ -625,7 +625,7 @@ pub fn has_sub_issues(item: &WorkItem) -> bool {
 /// [`queue::epic::to_label`]. A history either of whose windows may be cut
 /// is not whole.
 pub fn epic_read(item: &WorkItem) -> queue::epic::Read<'_> {
-    let epic = legacy::mark_of(EPIC);
+    let epic = text::mark_of(EPIC);
     let events = item
         .ticket
         .history
@@ -735,7 +735,7 @@ pub fn view_live(
     let refreshing = by_number
         .iter()
         .filter_map(|(&n, i)| {
-            let refreshing = legacy::mark_of(REFRESHING);
+            let refreshing = text::mark_of(REFRESHING);
             let pr = i
                 .changes
                 .items
@@ -861,7 +861,7 @@ pub fn label_events(item: &WorkItem) -> Vec<LabelEvent> {
                 Happened::Unmarked(m) => (m, false),
                 _ => return None,
             };
-            let label = legacy::label_of(mark);
+            let label = text::label_of(mark);
             if label.is_empty() {
                 return None;
             }
@@ -1426,7 +1426,7 @@ async fn mark_epics(q: &QueueSite, numbers: Vec<u64>) -> Vec<(u64, Result<(), Ou
     let all = numbers.clone();
     let got = ports::blocking(&q.site, WORKSHOP_SYNC, move |h| {
         let mut w = h.ticket_writes(&QUEUE_ACTOR)?;
-        let epic = legacy::mark_of(EPIC);
+        let epic = text::mark_of(EPIC);
         // The one mark this pass writes is made sure of first (Decided
         // 127), never the project's whole set; a mark that cannot be made
         // sure of is still put on, and its own answer says what failed.

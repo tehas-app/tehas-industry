@@ -1,23 +1,22 @@
-//! What the adapter reads and writes of today's GitHub text, for the callers
-//! that still hold the raw reads (plan, I4, slice 6): a label as its mark, a
-//! mark as its label, the blocked markers and a project's own markers in a
-//! comment's text, and an issue's state word. The queue core takes the
-//! typed values; how GitHub writes them stays here, in the adapter.
+//! The adapter's reading and writing of its own wire text, GitHub's: a
+//! label as its mark, a mark as its label, the markers of an issue's or a
+//! comment's text, and a comment written with industry's project markers
+//! as 1.0 wrote a hold. The rules are 1.0's, so a hold comment, a label and
+//! a marker an install wrote before still read the same.
 //!
-//! It goes when its last caller reads through the ports: the workshop's
-//! queue read at slice 18 and its Obeya's reading of the millwright's
-//! comments (`markers`, slice 14) at slices 17 and 18, the millwright's
-//! chain at slice 16, the ticket wizard at slice 20b and the concierge
-//! at slice 21. The text rules are
-//! 1.0's, so a hold comment, a label and a marker an install wrote before
-//! still read the same.
+//! The ports carry marks and markers typed. These are for what still holds
+//! GitHub's text outside a port's read: the millwright's index of schema 1,
+//! brought over to schema 2 (`markers_of`), the workshop's labels as named
+//! on its pages and in its events (`mark_of`, `label_of`), and the tests
+//! that write 1.x's GitHub texts and labels into tehas's fake World
+//! (`write`, `read`, `blocked`), a written departure until 2.1
+//! (docs/architecture.md, R2).
 
 use std::num::NonZeroU64;
 
-use serde_json::Value;
 use tehas_ports::{Mark, MarkName, Marker, MarkerKind, Ref, TicketKey};
 
-use crate::ports::{marker_text, words};
+use super::{marker_text, words};
 
 /// The HTML comment a marker is written in.
 const WRAP: &str = "<!-- ";
@@ -27,43 +26,33 @@ const BY: &str = " by=";
 /// The most numbers a blocked marker names.
 const BLOCKED_MAX: usize = 20;
 
-/// The mark a label is: tehas's by the vendored table, else a project's own
-/// by its name. `Mark::Unknown`, which authorises nothing, for a name no
-/// mark can have.
+/// The adapter's reading of a label, its wire text: the mark it is,
+/// tehas's by the vendored table, else a project's own by its name.
+/// `Mark::Unknown`, which authorises nothing, for a name no mark can have.
 pub fn mark_of(label: &str) -> Mark {
     words::mark_of(label).unwrap_or(Mark::Unknown)
 }
 
-/// The marks of `labels`, in their order.
-pub fn marks<'a>(labels: impl IntoIterator<Item = &'a str>) -> Vec<Mark> {
-    labels.into_iter().map(mark_of).collect()
-}
-
-/// A mark's label on GitHub; `""` for a mark no label is.
+/// The adapter's writing of a mark as its wire text: its label on GitHub;
+/// `""` for a mark no label is.
 pub fn label_of(mark: &Mark) -> String {
     words::mark_name(mark)
 }
 
-/// Whether an issue's state word says it is open; None when it has none.
-pub fn is_open(state: &Value) -> Option<bool> {
-    state.as_str().map(|s| s == "OPEN")
-}
-
-/// Every marker of a text of item `item` (an issue's or a comment's on
-/// it), in the order they stand, and the text without them, by the
-/// adapter's reader of markers: what the ports' `Comment.markers` and
-/// `Comment.body` hold. For a caller that still reads the raw text; a
-/// marker of another item is none of this one's. I4 slice 23 makes it
-/// private or removes it, once Obeya reads `WorkItem` (slices 17 and 18)
-/// and no schema 1 index is left to bring over.
-pub fn markers(text: &str, item: u64) -> (Vec<Marker>, String) {
+/// The adapter's reading of the markers in a text of item `item` (an
+/// issue's or a comment's on it), its wire text: every marker, the hold
+/// among them, in the order they stand, and the text without them. What the
+/// ports' `Comment.markers` and `Comment.body` hold. A marker of another
+/// item is none of this one's.
+pub fn markers_of(text: &str, item: u64) -> (Vec<Marker>, String) {
     let read = marker_text::read(text, tehas_ports::BlueprintNo::new(item));
     (read.markers, read.text)
 }
 
-/// A comment's text as the queue reads it: its markers, in the order they
-/// stand, and its body without the project marker line. `projects` names
-/// the project markers to read; each is the comment's first line.
+/// The adapter's reading of a comment's wire text by 1.0's rules, as the
+/// queue read it: its markers, in the order they stand, and its body
+/// without the project marker line. `projects` names the project markers
+/// to read; each is the comment's first line.
 pub fn read(text: &str, projects: &[&MarkName]) -> (Vec<Marker>, String) {
     let mut markers = Vec::new();
     let mut body = text;
@@ -78,7 +67,8 @@ pub fn read(text: &str, projects: &[&MarkName]) -> (Vec<Marker>, String) {
     (markers, body.to_owned())
 }
 
-/// The blocked markers of `text`, in order, by 1.0's rules:
+/// The adapter's reading of the blocked markers in its wire text `text`,
+/// in order, by 1.0's rules:
 ///
 /// - The marker is `tehas:blocked by=` and a list of numbers and commas
 ///   right after it. A bare one followed by no number or comma is prose
@@ -162,8 +152,8 @@ fn project<'t>(text: &'t str, name: &MarkName) -> Option<(Marker, &'t str)> {
     marker_text::project_line(text, name)
 }
 
-/// A comment's text: each project marker on a line of its own, as 1.0
-/// wrote a hold, then `body`. None when a marker is not a project's own or
+/// The adapter's writing of a comment's wire text: each project marker on
+/// a line of its own, as 1.0 wrote a hold, then `body`. None when a marker is not a project's own or
 /// a field would not read back: a value with white space or `-->`, or a
 /// name with `=`.
 pub fn write(body: &str, markers: &[Marker]) -> Option<String> {

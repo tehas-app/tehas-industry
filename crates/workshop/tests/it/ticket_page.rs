@@ -197,7 +197,7 @@ impl Fake {
                 TicketKey::Number(n) => n.get(),
                 _ => 0,
             };
-            let label = github_client::legacy::label_of;
+            let label = github_client::ports::text::label_of;
             match w.what {
                 Write::TicketNote {
                     ticket,
@@ -4144,7 +4144,7 @@ fn a_pending_press_clears_when_someone_else_moves_the_ticket() {
 /// the adapter's words, as a 1.0.x install wrote it too.
 fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
     let (text, marker) = queue::ticket::hold(by, reason, waited_on);
-    github_client::legacy::write(&text, &[marker]).unwrap()
+    github_client::ports::text::write(&text, &[marker]).unwrap()
 }
 
 /// The marks ticket `n` carries now, as the board reads them.
@@ -4177,7 +4177,7 @@ async fn a_hold_cut_after_its_note_is_finished_by_the_next_press() {
     let writes = s.fake.writes();
     assert_eq!(writes.len(), 1, "one note: {writes:?}");
     assert_eq!(writes[0].1.remove, vec!["tehas:ready".to_owned()]);
-    let ready = github_client::legacy::mark_of("tehas:ready");
+    let ready = github_client::ports::text::mark_of("tehas:ready");
     assert!(!marks_of(&s, 398).contains(&ready));
     assert_eq!(s.store.cut(MANAGED, 398, "reader").unwrap(), None);
 }
@@ -4224,7 +4224,7 @@ async fn a_press_whose_note_may_have_posted_is_settled_by_a_read() {
         assert_eq!(status, 200, "{landed}: {why}");
         let notes = s.fake.writes().len();
         assert_eq!(notes, if landed { 1 } else { 2 }, "{landed}");
-        let ready = github_client::legacy::mark_of("tehas:ready");
+        let ready = github_client::ports::text::mark_of("tehas:ready");
         assert!(!marks_of(&s, 398).contains(&ready), "{landed}");
     }
 }

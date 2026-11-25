@@ -13,7 +13,7 @@ use std::fmt;
 use std::net::SocketAddr;
 
 use factory_api::Preview;
-use github_client::legacy;
+use github_client::ports::text;
 use queue::milestone::{self as ms, Version};
 use queue::release::{self, Board, CAP, Facts, Slot, Slots, Stage};
 use queue::ticket::Ticket;
@@ -155,7 +155,7 @@ pub fn shown_labels(labels: &BTreeSet<String>) -> Vec<String> {
         .iter()
         .filter(|l| {
             let tehas = !matches!(
-                legacy::mark_of(l),
+                text::mark_of(l),
                 tehas_ports::Mark::Project(_) | tehas_ports::Mark::Unknown
             );
             let known = l.starts_with("tehas:") && tehas;

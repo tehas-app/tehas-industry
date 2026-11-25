@@ -157,7 +157,7 @@ const WEB: &str = "crates/workshop/src/web.rs";
 const FRAGMENT: &str = "crates/workshop/src/fragment.rs";
 const OBEYA: &str = "crates/workshop-sync/src/obeya.rs";
 const TICKET: &str = "crates/queue/src/ticket.rs";
-const LEGACY: &str = "crates/github-client/src/legacy.rs";
+const TEXT: &str = "crates/github-client/src/ports/text.rs";
 const MILESTONE: &str = "crates/queue/src/milestone.rs";
 const MARKER: &str = "crates/millwright/src/marker.rs";
 /// The adapter's reader of markers, which names the field of the
@@ -258,7 +258,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         OBEYA,
         OBEYA_SAYS,
         TICKET,
-        LEGACY,
+        TEXT,
         MILESTONE,
         MARKER,
         MARKER_TEXT,
@@ -975,11 +975,11 @@ fn github(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(), St
         code.str_const(TICKET, "label::ESCALATED")?
     ));
     // The adapter writes a marker in an HTML comment, a project's own with
-    // its fields as `name=value` words (`legacy::write`); the hold's fields
+    // its fields as `name=value` words (`text::write`); the hold's fields
     // are queue's.
     let (open, close) = (
-        code.str_const(LEGACY, "WRAP")?,
-        code.str_const(LEGACY, "WRAP_END")?,
+        code.str_const(TEXT, "WRAP")?,
+        code.str_const(TEXT, "WRAP_END")?,
     );
     let hold = format!(
         "{open}{} {}=<login>",
@@ -994,7 +994,7 @@ fn github(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(), St
     let blocked = format!(
         "{open}{}{}<n>,<n>{close}",
         code.str_const(TICKET, "label::BLOCKED")?,
-        code.str_const(LEGACY, "BY")?,
+        code.str_const(TEXT, "BY")?,
     );
     all.insert(format!("marker {blocked}"));
     // The millwright's decision, as tehas's table writes it, and its

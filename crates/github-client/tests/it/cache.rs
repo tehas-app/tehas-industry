@@ -9,11 +9,11 @@ use github_client::limit::Budget;
 use github_client::{App, Client, Method};
 use serde_json::json;
 
-use testing::fake_github;
+use github_client::fake;
 
 const PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 
-fn client(fake: &fake_github::Fake) -> Client {
+fn client(fake: &fake::Fake) -> Client {
     Client::new(
         "industry-test",
         App {
@@ -80,7 +80,7 @@ fn types_query() -> serde_json::Value {
            "variables": {"owner": "acme", "name": "acme-web"}})
 }
 
-fn asked(fake: &fake_github::Fake) -> usize {
+fn asked(fake: &fake::Fake) -> usize {
     fake.requests()
         .iter()
         .filter(|r| r.contains("/graphql"))
@@ -89,7 +89,7 @@ fn asked(fake: &fake_github::Fake) -> usize {
 
 #[tokio::test]
 async fn a_kept_query_is_served_until_a_write_to_its_repository() {
-    let fake = fake_github::start(fake_github::Script {
+    let fake = fake::start(fake::Script {
         options: json!({"repository": {"issueTypes": {"nodes": [{"id": "T1", "name": "Bug"}]}}}),
         ..Default::default()
     });
@@ -158,7 +158,7 @@ async fn a_kept_query_is_served_until_a_write_to_its_repository() {
 
 #[tokio::test]
 async fn a_list_is_asked_again_with_its_etag_and_a_304_costs_nothing() {
-    let fake = fake_github::start(fake_github::Script {
+    let fake = fake::start(fake::Script {
         pulls: vec![json!({"number": 1, "updated_at": "2027-01-01T00:00:00Z"})],
         ..Default::default()
     });
@@ -207,8 +207,8 @@ fn past_the_most_kept_the_oldest_etag_goes() {
 
 #[tokio::test]
 async fn a_read_that_began_while_a_write_was_out_is_not_served_after_it() {
-    let gate = fake_github::Gate::shut();
-    let fake = fake_github::start(fake_github::Script {
+    let gate = fake::Gate::shut();
+    let fake = fake::start(fake::Script {
         options: json!({"repository": {"issueTypes": {"nodes": [{"id": "T1", "name": "Bug"}]}}}),
         write_gate: Some(gate.clone()),
         ..Default::default()

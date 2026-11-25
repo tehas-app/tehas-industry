@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
+use crate::fake;
 use tehas_ports::{Actor, Outcome, PersonKey, Scope, Secret, Unread};
-use testing::fake_github;
 
 use super::super::bridge::{Pass, blocking};
 use super::super::replay::{Hook, Player, Recorder, Recording, SCRUBBED, scrub};
@@ -34,8 +34,8 @@ async fn recorded() -> (Recording, Vec<String>) {
     let r = rig(|o| o.record = Some(Arc::clone(&recorder)));
     r.keyring.person(
         PersonKey::new("s1"),
-        fake_github::LOGIN,
-        Secret::new(fake_github::USER_TOKEN),
+        fake::LOGIN,
+        Secret::new(fake::USER_TOKEN),
     );
     let live = blocking(&r.site, C, questions)
         .await
@@ -48,7 +48,7 @@ fn player_site(recording: Recording) -> (Arc<GitHub>, Arc<Player>) {
     let (keyring, _) = keyring();
     keyring.person(
         PersonKey::new("s1"),
-        fake_github::LOGIN,
+        fake::LOGIN,
         Secret::new("gho_another"),
     );
     let mut options = Options::new("industry-test", REPO, keyring);
@@ -61,9 +61,9 @@ fn player_site(recording: Recording) -> (Arc<GitHub>, Arc<Player>) {
 #[tokio::test]
 async fn a_recording_holds_no_credential() {
     let (recording, live) = recorded().await;
-    assert_eq!(live[0], fake_github::TOKEN);
+    assert_eq!(live[0], fake::TOKEN);
     let text = serde_json::to_string_pretty(&recording).unwrap();
-    for secret in [fake_github::TOKEN, fake_github::USER_TOKEN, "Bearer", "eyJ"] {
+    for secret in [fake::TOKEN, fake::USER_TOKEN, "Bearer", "eyJ"] {
         assert!(!text.contains(secret), "{secret} in {text}");
     }
     assert!(text.contains(SCRUBBED), "{text}");
@@ -105,7 +105,7 @@ async fn a_request_past_a_hook_not_reached_is_not_in_the_recording() {
     assert_eq!(skipped.0, Err(Outcome::Unread(Unread::Inconsistent)));
     assert_eq!(
         skipped.1.expect("read after the push").as_str(),
-        fake_github::LOGIN
+        fake::LOGIN
     );
     assert_eq!(player.misses().len(), 1);
     assert_eq!(player.left(), 0);

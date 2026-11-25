@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use github_client::fake::{self, Call, Fake};
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper_util::rt::TokioIo;
@@ -18,7 +19,6 @@ use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketSpec, TicketsOp, World, Wrote};
 use tehas_ports::{AccountKind, At, CloseReason, Site, Standing, Write};
 use testing::TestDir;
-use testing::fake_github::{self, Call, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::App;
@@ -36,10 +36,10 @@ const REPO: &str = "acme/acme-web";
 const LANDING: &str = "industry.example.org";
 const KEY: &str = "wizard-key-not-real";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-const PERSON_TOKEN: &str = fake_github::USER_TOKEN;
+const PERSON_TOKEN: &str = fake::USER_TOKEN;
 /// The App's key, for the JWT the token route mints with.
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
-const SCOPED: &str = fake_github::TOKEN;
+const SCOPED: &str = fake::TOKEN;
 const SCOPED_EXPIRES: &str = "2099-01-01T00:00:00Z";
 /// A factory the workshop knows, whose dashboard does not show the wizard.
 const OFF: &str = "acme-api";
@@ -54,7 +54,7 @@ fn key(login: &str) -> String {
 }
 
 fn mark(label: &str) -> tehas_ports::Mark {
-    github_client::legacy::mark_of(label)
+    github_client::ports::text::mark_of(label)
 }
 
 /// Issue #7 as `ticket` makes it from one filed by `author`, its title
@@ -141,16 +141,16 @@ async fn rig_faulty(
     world: World,
     faults: impl FnOnce(Faulty<FakeSite>) -> Faulty<FakeSite>,
 ) -> Rig {
-    rig_minting(world, faults, fake_github::Script::default()).await
+    rig_minting(world, faults, fake::Script::default()).await
 }
 
 /// The rig with GitHub's mints as `script` answers them.
 async fn rig_minting(
     world: World,
     faults: impl FnOnce(Faulty<FakeSite>) -> Faulty<FakeSite>,
-    script: fake_github::Script,
+    script: fake::Script,
 ) -> Rig {
-    let gh = fake_github::start(script);
+    let gh = fake::start(script);
     let dir = TestDir::new("wizard-api");
     let d = dir.to_path_buf();
     let store = Arc::new(Store::open(&d.join("chat.db")).unwrap());
@@ -445,9 +445,9 @@ async fn the_mint_has_a_ceiling_an_hour() {
     let r = rig_minting(
         world(),
         |f| f,
-        fake_github::Script {
+        fake::Script {
             expires_at: "2020-01-01T00:00:00Z".to_owned(),
-            ..fake_github::Script::default()
+            ..fake::Script::default()
         },
     )
     .await;
@@ -910,7 +910,7 @@ fn a_pull_request_or_a_past_cycle_stops_withdraw_but_not_change() {
     // A pull request that names it, or is connected to it.
     let mut named = read_issue(&[], &[]);
     named.ticket.mentioned_by.push(Ref::Here(change(9)));
-    let running = github_client::legacy::mark_of("tehas:running");
+    let running = github_client::ports::text::mark_of("tehas:running");
     let ran = read_issue(&[], &[Happened::Marked(running)]);
     for issue in [linked, named, ran] {
         assert_eq!(

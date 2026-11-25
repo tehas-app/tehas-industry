@@ -1,5 +1,6 @@
-//! The ledger's twins of `tests/it/limit.rs`, which pins the legacy
-//! client's rate-limit hold: once GitHub says a pool is spent, the holder's
+//! The rate-limit hold, on the ledger: these were the twins of
+//! `tests/it/limit.rs`, the App's client's tests, which went at I4 slice 23
+//! with these covering them. Once GitHub says a pool is spent, the holder's
 //! calls on that pool are held with no request until the `until` GitHub
 //! gave, each other pool and each other holder still asks, and the notice
 //! says until when. Here the hold is the `Watch` over a file ledger, read

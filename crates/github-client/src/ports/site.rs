@@ -1030,6 +1030,10 @@ impl Handle {
     pub(crate) fn exchange(&mut self, asked: Asked, ask: Ask, holder: &Holder) -> Got<Answer> {
         // The deadline answers before a hold: a call past it is a timeout.
         self.within()?;
+        // The site's own holds are read against the wall clock in process,
+        // not an injected clock: each is a reset time GitHub gave, in wall
+        // clock seconds, kept for this site alone. The ledger's watch,
+        // which other programs share, takes its clock when it is made.
         let now = net::now();
         let pools = asked.pools();
         if let Some((pool, until)) = self.shared.held(holder, pools, now) {

@@ -2,7 +2,7 @@
 //! and nothing else in the crates' sources spells one out. Industry's own
 //! labels, `queue::ticket::industry`, are spelled out nowhere else either.
 //! The rules read marks; the adapter's tests hold each label here to the
-//! vendored table's word for its mark (github-client's `tests/it/legacy.rs`).
+//! vendored table's word for its mark (github-client's `tests/it/text.rs`).
 
 use std::fs;
 use std::path::{Path, PathBuf};

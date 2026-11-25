@@ -45,7 +45,7 @@ fn unsupported() -> Outcome {
 pub(crate) enum Place {
     /// Alone on the first line, the text on the next: the millwright's and
     /// a finish's (tehas's rule, its readers take them there), and
-    /// industry's hold (1.0's `legacy::write`, the hold's reader takes it
+    /// industry's hold (1.0's `text::write`, the hold's reader takes it
     /// from the first line alone).
     Lead,
     /// On the line right after the text: the millwright's own question, as
@@ -158,7 +158,7 @@ fn plain(s: &str, w: &Wrap) -> bool {
 
 /// The words of `marker`, alone on their line or lines: tehas's kinds by
 /// slice 1's table, industry's own by the forms 1.0 wrote (the hold as
-/// `legacy::write` writes it, om's marker as industry/src/om.rs line 80,
+/// `text::write` writes it, om's marker as industry/src/om.rs line 80,
 /// the millwright's own question as millwright/src/marker.rs line 104).
 /// `Refused(Invalid)` for a marker that is not writable, a block's note
 /// or a field that holds anything `foreign_text` refuses;

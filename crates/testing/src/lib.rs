@@ -3,10 +3,12 @@
 //! host that answers command lines and records them, and the runner of the
 //! `*.test.html` pages in a headless browser and of the page scripts' Node
 //! tests, and the reading of a directory's files for a pure crate. With
-//! the `fakes` feature, the fake servers too: GitHub, a factory's MCP server
-//! and a plain server that answers each path what the test gives it. One of
-//! each, so a test of any crate stands GitHub in the same way; the host's
-//! commands meet tehas's fake site over a `World` instead (I4 slice 22c).
+//! the `fakes` feature, the fake servers too: a factory's MCP server and a
+//! plain server that answers each path what the test gives it. One of each,
+//! so a test of any crate stands them in the same way. The fake GitHub is
+//! the adapter's own, `github_client::fake` behind its `fake` feature (I4
+//! slice 23); the host's commands meet tehas's fake site over a `World`
+//! instead (I4 slice 22c).
 //! With the `schema` feature, a check of JSON against the schemas in
 //! `api/`.
 //!
@@ -21,8 +23,6 @@
 //! no fork of the test process can hold it.
 
 pub mod browser;
-#[cfg(feature = "fakes")]
-pub mod fake_github;
 pub mod fake_host;
 #[cfg(feature = "fakes")]
 pub mod fake_http;

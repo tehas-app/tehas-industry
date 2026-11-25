@@ -4,12 +4,12 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use crate::fake;
 use tehas_ports::fake::{FakeSite, MemoryLedger, NoticeLog, World};
 use tehas_ports::{
     Actor, At, Health, HealthState, Holder, HolderId, Outcome, PersonKey, Pool, PortName, Realm,
     Refusal, SameItem, Scope, Secret, Setup, Site, Token, Whose,
 };
-use testing::fake_github;
 
 use super::super::bridge::blocking;
 use super::super::callers;
@@ -143,7 +143,7 @@ async fn a_spent_pool_is_held_with_no_request_until_its_reset() {
     let reset = net::now() + 600;
     let r = rig(|_| {});
     r.fake.with(|mut s| {
-        s.limited = Some(fake_github::Limited {
+        s.limited = Some(fake::Limited {
             graphql: false,
             reset,
         });
@@ -161,7 +161,7 @@ async fn a_spent_pool_is_held_with_no_request_until_its_reset() {
         let holder = tehas_ports::Holder::Ours(tehas_ports::HolderId::new("installation:77"));
         let ask = || {
             let mut a = Ask::new(Method::GET, READ);
-            a.token = Some(tehas_ports::Secret::new(fake_github::TOKEN));
+            a.token = Some(tehas_ports::Secret::new(fake::TOKEN));
             a
         };
         let first = h.exchange(Asked::Read, ask(), &holder)?;

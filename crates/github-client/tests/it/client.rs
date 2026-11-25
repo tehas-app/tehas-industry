@@ -5,11 +5,11 @@
 use github_client::{App, Client, Scope, split_repo};
 use serde_json::json;
 
-use testing::fake_github;
+use github_client::fake;
 
 const PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 
-fn client(fake: &fake_github::Fake) -> Client {
+fn client(fake: &fake::Fake) -> Client {
     Client::new(
         "industry-test",
         App {
@@ -22,17 +22,11 @@ fn client(fake: &fake_github::Fake) -> Client {
 
 #[tokio::test]
 async fn the_token_is_kept_until_near_expiry() {
-    let fake = fake_github::start(fake_github::Script::default());
+    let fake = fake::start(fake::Script::default());
     let c = client(&fake);
     assert_eq!(c.api(), fake.url);
-    assert_eq!(
-        c.token_for("acme/web", None).await.unwrap(),
-        fake_github::TOKEN
-    );
-    assert_eq!(
-        c.token_for("acme/other", None).await.unwrap(),
-        fake_github::TOKEN
-    );
+    assert_eq!(c.token_for("acme/web", None).await.unwrap(), fake::TOKEN);
+    assert_eq!(c.token_for("acme/other", None).await.unwrap(), fake::TOKEN);
     assert_eq!(fake.mints(), 1);
     assert_eq!(
         fake.requests(),
@@ -45,7 +39,7 @@ async fn the_token_is_kept_until_near_expiry() {
 
 #[tokio::test]
 async fn each_owner_has_its_installation_and_each_scope_its_token() {
-    let fake = fake_github::start(fake_github::Script::default());
+    let fake = fake::start(fake::Script::default());
     let c = client(&fake);
     c.token_for("acme/web", None).await.unwrap();
     c.token_for("other-owner/web", None).await.unwrap();
@@ -64,7 +58,7 @@ async fn each_owner_has_its_installation_and_each_scope_its_token() {
 
 #[tokio::test]
 async fn a_repository_the_app_is_not_on_is_said() {
-    let fake = fake_github::start(fake_github::Script::default());
+    let fake = fake::start(fake::Script::default());
     let c = client(&fake);
     let e = c
         .token_for("acme/web", Some(&Scope::read(&["uninstalled".to_owned()])))
@@ -77,13 +71,13 @@ async fn a_repository_the_app_is_not_on_is_said() {
 
 #[tokio::test]
 async fn the_login_is_the_apps_slug() {
-    let fake = fake_github::start(fake_github::Script::default());
+    let fake = fake::start(fake::Script::default());
     assert_eq!(client(&fake).login().await.unwrap(), "acme-industry[bot]");
 }
 
 #[tokio::test]
 async fn a_token_near_expiry_is_minted_again() {
-    let fake = fake_github::start(fake_github::Script {
+    let fake = fake::start(fake::Script {
         expires_at: "2000-01-01T00:00:00Z".into(),
         ..Default::default()
     });
@@ -95,7 +89,7 @@ async fn a_token_near_expiry_is_minted_again() {
 
 #[tokio::test]
 async fn a_token_with_no_expiry_is_refused() {
-    let fake = fake_github::start(fake_github::Script {
+    let fake = fake::start(fake::Script {
         expires_at: "soon".into(),
         ..Default::default()
     });
@@ -105,11 +99,11 @@ async fn a_token_with_no_expiry_is_refused() {
 
 #[tokio::test]
 async fn debug_holds_no_key_or_token() {
-    let fake = fake_github::start(fake_github::Script::default());
+    let fake = fake::start(fake::Script::default());
     let c = client(&fake);
     c.token_for("acme/web", None).await.unwrap();
     let shown = format!("{c:?}");
-    assert!(!shown.contains(fake_github::TOKEN), "{shown}");
+    assert!(!shown.contains(fake::TOKEN), "{shown}");
     assert!(!shown.contains("PRIVATE KEY"), "{shown}");
 }
 
@@ -131,7 +125,7 @@ fn a_repo_is_owner_and_name() {
 
 #[tokio::test]
 async fn an_agent_client_reads_with_the_scoped_token_and_a_plain_one_does_not() {
-    let fake = fake_github::start(fake_github::Script::default());
+    let fake = fake::start(fake::Script::default());
     let agent = client(&fake).as_agent(&["acme/acme-web".to_owned()]);
     agent.act_token("acme/acme-web").await.unwrap();
     let plain = client(&fake);
@@ -157,7 +151,7 @@ fn agent_scope_names_the_repositories_of_the_owner() {
 
 #[tokio::test]
 async fn forget_drops_only_the_owner_s_installation_and_tokens() {
-    let fake = fake_github::start(fake_github::Script::default());
+    let fake = fake::start(fake::Script::default());
     let c = client(&fake);
     c.token_for("acme/web", None).await.unwrap();
     c.token_for("other/web", None).await.unwrap();
@@ -221,7 +215,7 @@ fn a_validation_refusal_is_for_good_and_the_rest_is_not() {
 
 #[tokio::test]
 async fn a_query_goes_out_with_its_cost_asked_and_is_counted_by_name() {
-    let fake = fake_github::start(fake_github::Script::default());
+    let fake = fake::start(fake::Script::default());
     let c = client(&fake);
     let q = json!({"query": "query { viewer { login } }"});
     let _ = c.graphql("acme/web", q, "count test query").await;

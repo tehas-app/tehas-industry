@@ -39,7 +39,10 @@ pub mod anonymous;
 pub mod app;
 pub mod cache;
 pub mod download;
-pub mod legacy;
+// The fake GitHub of the workspace's tests, behind the `fake` feature that
+// only dev-dependencies turn on (I4 slice 23, moved from the testing crate).
+#[cfg(any(test, feature = "fake"))]
+pub mod fake;
 pub mod limit;
 pub mod meter;
 pub mod ports;

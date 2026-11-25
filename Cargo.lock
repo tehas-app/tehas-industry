@@ -741,6 +741,7 @@ dependencies = [
  "bytes",
  "comrak",
  "files",
+ "github-client",
  "http-body-util",
  "hyper",
  "hyper-util",
