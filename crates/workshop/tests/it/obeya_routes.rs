@@ -3505,7 +3505,9 @@ async fn an_answer_to_a_tehas_1_factory_is_refused_before_anything_runs() {
     use workshop_sync::ticket_chat as tc;
     let r = rig().await;
     r.plan_434();
-    r.app.board().answer_read(FACTORY, false);
+    r.app
+        .board()
+        .features_read(FACTORY, workshop_sync::watch::Features::Lacks("answer"));
     let session = r.session().await;
     for press in [
         json!({"issue": 434, "choice": "end", "by": "janit"}),
@@ -3515,7 +3517,7 @@ async fn an_answer_to_a_tehas_1_factory_is_refused_before_anything_runs() {
             .obeya(&session, "POST", "ticket/434/act", Some(press.clone()))
             .await;
         assert_eq!(status, 503, "{press}: {v}");
-        assert_eq!(v["error"], tc::ANSWERS_UNREAD, "{press}");
+        assert_eq!(v["error"], tc::lacks("answer"), "{press}");
     }
     assert!(r.floor.answers().is_empty(), "no tehas answer runs");
     assert!(r.tracker.writes().is_empty());

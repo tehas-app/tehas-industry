@@ -1708,15 +1708,14 @@ async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
             .await
             .unwrap_err();
         assert!(e.contains(&format!("lacks {lacks:?}")), "{e}");
+        // The features were read: the view and the press say which one it
+        // lacks, never that they were not read.
         let v = s.view(&s.janit, MANAGED, 398).await;
-        let why = json!(ticket_chat::ANSWERS_UNREAD);
-        assert_eq!(says(&v), (why.clone(), json!(false), why), "{v}");
+        let why = json!(ticket_chat::lacks(lacks));
+        assert_eq!(says(&v), (why.clone(), json!(false), why.clone()), "{v}");
         assert_eq!(v["question"]["answers"], json!([]));
         let (status, v) = s.act(&s.janit, MANAGED, 398, press.clone()).await;
-        assert_eq!(
-            (status, &v["error"]),
-            (503, &json!(ticket_chat::ANSWERS_UNREAD))
-        );
+        assert_eq!((status, &v["error"]), (503, &why));
     }
     assert!(s.fake.answers.lock().unwrap().is_empty());
     assert!(s.fake.questions.lock().unwrap().is_empty(), "asked nothing");
@@ -4082,9 +4081,18 @@ const ODD: &str = r#"{"api": 1, "issue": 12, "question": {"id": 1, "kind": "plan
 #[test]
 fn an_answer_goes_by_tehas_answer_or_nowhere() {
     use ticket_chat::{AnswerRefused, answer_route};
-    assert_eq!(answer_route(true), Ok(()));
-    assert_eq!(answer_route(false), Err(AnswerRefused::Unread));
+    use workshop_sync::watch::Features;
+    assert_eq!(answer_route(Some(Features::Manageable)), Ok(()));
+    assert_eq!(answer_route(None), Err(AnswerRefused::Unread));
+    assert_eq!(
+        answer_route(Some(Features::Lacks("question"))),
+        Err(AnswerRefused::Lacks("question"))
+    );
     assert_eq!(AnswerRefused::Unread.says(), ticket_chat::ANSWERS_UNREAD);
+    assert_eq!(
+        AnswerRefused::Lacks("question").says(),
+        "This factory's tehas lacks \"question\", so industry does not manage it."
+    );
 }
 
 #[test]

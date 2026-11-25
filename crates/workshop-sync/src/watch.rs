@@ -427,8 +427,7 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
     // manages (`factory_api::LOWEST`): its queue waits, it takes no answer,
     // and nothing is written.
     let features = f.ordering.features().await?;
-    app.board()
-        .answer_read(&f.name, features == Features::Manageable);
+    app.board().features_read(&f.name, features);
     if let Features::Lacks(feature) = features {
         return Err(format!(
             "the factory lacks {feature:?}: industry needs tehas {} or later",

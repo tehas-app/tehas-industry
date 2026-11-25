@@ -425,14 +425,31 @@ pub fn run<R: Runner>(
         "--repo".to_owned(),
         pending.copy.0.display().to_string(),
     ];
-    let accepted = r
-        .ask(&new.join("industry").display().to_string(), &check_settings)
-        .is_ok_and(|o| o.ok());
-    if !accepted {
-        return Err(format!(
-            "{tag} refuses the settings in {}; nothing was changed",
-            dir.display()
-        ));
+    let checked = r.ask(&new.join("industry").display().to_string(), &check_settings);
+    match checked {
+        Ok(o) if o.ok() => {}
+        // Each line the new release's check refused for is said, such as a
+        // factory whose tehas tag is below the lowest it manages.
+        Ok(o) => {
+            let stdout = String::from_utf8_lossy(&o.stdout);
+            let said: Vec<&str> = o
+                .stderr
+                .lines()
+                .chain(stdout.lines())
+                .filter(|l| !l.trim().is_empty())
+                .collect();
+            return Err(format!(
+                "{tag} refuses the settings in {}; nothing was changed{}",
+                dir.display(),
+                said.iter().map(|l| format!("\n  {l}")).collect::<String>()
+            ));
+        }
+        Err(e) => {
+            return Err(format!(
+                "{tag}'s settings check did not run on {}: {e}; nothing was changed",
+                dir.display()
+            ));
+        }
     }
     // The rest needs the settings read here: the workshop, the skills
     // repositories and the check after the swap. Settings only the new
