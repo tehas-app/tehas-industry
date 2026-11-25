@@ -1697,27 +1697,33 @@ async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
         (503, &json!(ticket_chat::ANSWERS_UNREAD))
     );
 
-    for features in [
-        vec!["status", "limit", "start-order"],
-        vec!["status", "limit", "start-order", "answer"],
-    ] {
-        crate::watch::pass_on(&s.app, &s.store, features).await;
+    // A factory that lacks a feature industry needs is not tehas 2.0: the
+    // sync refuses it, and it takes no answer.
+    for lacks in ["answer", "question"] {
+        let features: Vec<&str> = factory_api::NEEDED
+            .into_iter()
+            .filter(|f| *f != lacks)
+            .collect();
+        let e = crate::watch::pass_on(&s.app, &s.store, features)
+            .await
+            .unwrap_err();
+        assert!(e.contains(&format!("lacks {lacks:?}")), "{e}");
         let v = s.view(&s.janit, MANAGED, 398).await;
-        let why = json!(ticket_chat::NO_VERB);
+        let why = json!(ticket_chat::ANSWERS_UNREAD);
         assert_eq!(says(&v), (why.clone(), json!(false), why), "{v}");
         assert_eq!(v["question"]["answers"], json!([]));
         let (status, v) = s.act(&s.janit, MANAGED, 398, press.clone()).await;
-        assert_eq!((status, &v["error"]), (409, &json!(ticket_chat::NO_VERB)));
+        assert_eq!(
+            (status, &v["error"]),
+            (503, &json!(ticket_chat::ANSWERS_UNREAD))
+        );
     }
     assert!(s.fake.answers.lock().unwrap().is_empty());
     assert!(s.fake.questions.lock().unwrap().is_empty(), "asked nothing");
 
-    crate::watch::pass_on(
-        &s.app,
-        &s.store,
-        vec!["status", "limit", "start-order", "answer", "question"],
-    )
-    .await;
+    crate::watch::pass_on(&s.app, &s.store, factory_api::NEEDED.to_vec())
+        .await
+        .unwrap();
     let v = s.view(&s.janit, MANAGED, 398).await;
     assert_eq!(says(&v), (Value::Null, json!(true), Value::Null), "{v}");
     let row = v["chat"]
@@ -4071,15 +4077,13 @@ const ODD: &str = r#"{"api": 1, "issue": 12, "question": {"id": 1, "kind": "plan
 // --- the answer route and pending presses, pure -------------------------
 
 /// The one decision of an answer press: by `tehas answer` on a factory
-/// whose features list `answer` and `question`, and refused otherwise,
+/// whose features list every one industry needs, and refused otherwise,
 /// before anything runs.
 #[test]
 fn an_answer_goes_by_tehas_answer_or_nowhere() {
     use ticket_chat::{AnswerRefused, answer_route};
-    assert_eq!(answer_route(Some(true)), Ok(()));
-    assert_eq!(answer_route(Some(false)), Err(AnswerRefused::NoVerb));
-    assert_eq!(answer_route(None), Err(AnswerRefused::Unread));
-    assert_eq!(AnswerRefused::NoVerb.says(), ticket_chat::NO_VERB);
+    assert_eq!(answer_route(true), Ok(()));
+    assert_eq!(answer_route(false), Err(AnswerRefused::Unread));
     assert_eq!(AnswerRefused::Unread.says(), ticket_chat::ANSWERS_UNREAD);
 }
 
@@ -4300,7 +4304,7 @@ fn in_process(
     ));
     let log = s._dir.path().join("gate.log");
     let script = format!(
-        "echo \"$*\" >>'{log}'\ncase \"$*\" in\n*'factory api '*) echo '{{\"api\":1,\"repo\":\"acme/acme-web\",\"features\":[\"status\",\"limit\",\"start-order\"]}}' ;;\n*'factory order '*) i=$(printf '%s' \"$*\" | sed -n 's/.*--issues \\([0-9,]*\\).*/\\1/p'); echo \"{{\\\"api\\\":1,\\\"state\\\":\\\"ok\\\",\\\"issues\\\":[$i],\\\"only\\\":true,\\\"reason\\\":\\\"industry queue\\\"}}\" ;;\n*) echo '{{\"pools\":[]}}' ;;\nesac\n",
+        "echo \"$*\" >>'{log}'\ncase \"$*\" in\n*'factory api '*) echo '{{\"api\":1,\"repo\":\"acme/acme-web\",\"features\":[\"status\",\"limit\",\"start-order\",\"host-message\",\"refresh-pr\",\"host-start\",\"history\",\"mcp-dashboard-keys\",\"state-move\",\"clean\",\"disk\",\"cycle-writes\",\"settings-rules\",\"status-previews\",\"answer\",\"question\"]}}' ;;\n*'factory order '*) i=$(printf '%s' \"$*\" | sed -n 's/.*--issues \\([0-9,]*\\).*/\\1/p'); echo \"{{\\\"api\\\":1,\\\"state\\\":\\\"ok\\\",\\\"issues\\\":[$i],\\\"only\\\":true,\\\"reason\\\":\\\"industry queue\\\"}}\" ;;\n*) echo '{{\"pools\":[]}}' ;;\nesac\n",
         log = log.display(),
     );
     let gate = workshop_sync::watch::Gate {

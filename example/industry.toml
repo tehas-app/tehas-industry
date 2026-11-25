@@ -158,7 +158,7 @@ url = "http://192.0.2.1:8480"
 # [fleet]
 # [fleet.acme]
 # factories = ["acme-web"]
-# tag = "v0.10.2"
+# tag = "v2.0.0-alpha.1"
 
 # The night guard (docs/specs/2026-11-08-night-guard.md): the repositories
 # industry-patrol may scan for published vulnerabilities in their locked

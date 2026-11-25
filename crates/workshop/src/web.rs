@@ -1925,13 +1925,13 @@ impl App {
             .await
     }
 
-    /// Whether `factory`'s features list `answer`, as last read; None before
-    /// the first read.
-    fn answer_of(&self, factory: &str) -> Option<bool> {
+    /// Whether `factory`'s features list every one industry needs, `answer`
+    /// and `question` among them, as last read; false before the first read.
+    fn answer_of(&self, factory: &str) -> bool {
         self.board
             .tabs
             .get(factory)
-            .and_then(|tab| lock(&tab.synced).answer)
+            .is_some_and(|tab| lock(&tab.synced).answer)
     }
 
     /// The line's record of `factory` for a pass that settled at `at`, from
@@ -2764,12 +2764,12 @@ impl App {
 
     /// Whether the view of a ticket asks the factory's `tehas question`: on
     /// a managed ticket whose state `now_is` shows a question or a stop, of
-    /// a factory that has the verbs.
+    /// a factory the sync found has every feature industry needs.
     fn question_asks(&self, setup: &TicketSetup, now_is: &queue::ticket::Ticket) -> bool {
         use queue::ticket::Ticket;
         setup.managed()
             && matches!(now_is, Ticket::Question | Ticket::NeedsPerson)
-            && self.answer_of(&setup.factory) == Some(true)
+            && self.answer_of(&setup.factory)
     }
 
     /// What `f`'s `tehas question` says of ticket `n`, read afresh within
@@ -3668,8 +3668,8 @@ impl App {
 
     /// An answer press on ticket `n` as `person`, decided by
     /// `ticket_chat::answer_route` before anything runs: sent to the
-    /// factory's `tehas answer`, or refused. Industry 2.0 answers no factory
-    /// without `answer` and `question`.
+    /// factory's `tehas answer`, or refused before the sync has found the
+    /// factory has every feature industry needs.
     async fn answer_routed(
         &self,
         t: &Tickets,
@@ -3678,17 +3678,11 @@ impl App {
         person: &auth::Person,
         ask: &factory_api::factory::AnswerAsk,
     ) -> Result<(), Box<Response<Out>>> {
-        use ticket_chat::AnswerRefused;
         if !setup.managed() {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::LABELS_ONLY));
         }
-        ticket_chat::answer_route(self.answer_of(&setup.factory)).map_err(|why| {
-            let status = match why {
-                AnswerRefused::Unread => StatusCode::SERVICE_UNAVAILABLE,
-                AnswerRefused::NoVerb => StatusCode::CONFLICT,
-            };
-            refuse(status, why.says())
-        })?;
+        ticket_chat::answer_route(self.answer_of(&setup.factory))
+            .map_err(|why| refuse(StatusCode::SERVICE_UNAVAILABLE, why.says()))?;
         self.answer_on(t, setup, n, person, ask).await
     }
 

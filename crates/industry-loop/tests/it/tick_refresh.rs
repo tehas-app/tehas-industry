@@ -49,6 +49,16 @@ const V029: &[&str] = &[
     "refresh-pr",
     "refresh-pr-starts",
     "host-start",
+    "history",
+    "mcp-dashboard-keys",
+    "state-move",
+    "clean",
+    "disk",
+    "cycle-writes",
+    "settings-rules",
+    "status-previews",
+    "answer",
+    "question",
 ];
 
 /// One factory, `web`. Its refresh answers come from `answers` in turn,

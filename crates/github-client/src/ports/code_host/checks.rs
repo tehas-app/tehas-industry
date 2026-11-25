@@ -192,7 +192,10 @@ impl Handle {
         // The ports' law (Decided 129): the newest run of each App, check
         // suite and name. Two workflows of one App may each have a job of
         // one name (`test`), and a passing one must never hide a failing
-        // one; a rerun in one suite folds to its newest.
+        // one; a rerun in one suite folds to its newest. Decided 129's
+        // amendment (tehas#3251: a newer run of one workflow and event
+        // supersedes) is a written departure until the beta
+        // (docs/architecture.md, R2).
         let mut newest: Vec<Run> = Vec::new();
         for run in runs {
             let app = run.app.as_ref().map(|a| a.id);

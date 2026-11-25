@@ -359,12 +359,12 @@ fn an_outcome_reads_back_as_it_was_written() {
 /// lists it in the vendored `api/features.txt` and in what `tehas api
 /// --json` printed.
 #[test]
-fn question_is_an_optional_feature_word_of_the_vendored_list() {
+fn question_is_a_needed_feature_word_of_the_vendored_list() {
     const FEATURES: &str = include_str!("../../../../vendor/tehas/api/features.txt");
     const API_SAMPLE: &str = include_str!("../../../../vendor/tehas/api/api.sample.json");
     assert!(FEATURES.lines().any(|l| l == crate::QUESTION));
-    assert!(crate::OPTIONAL.contains(&crate::QUESTION));
-    assert!(!crate::NEEDED.contains(&crate::QUESTION));
+    assert!(crate::NEEDED.contains(&crate::QUESTION));
+    assert!(!crate::OPTIONAL.contains(&crate::QUESTION));
     let api = crate::Api::parse(API_SAMPLE).unwrap();
     assert!(api.has(crate::QUESTION));
 }

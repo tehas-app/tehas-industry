@@ -405,8 +405,8 @@ what = "industry's exit statuses are named constants, not literals"
 pattern = 'ExitCode::from\([0-9]+\)'
 files = ["crates/industry/src/**/*.rs"]
 comment = "//"
-max = 85
-why = "85 at I4 slice 23b, unchanged: open, for 2.1: named exit constants in the industry crate. Before: At e0c2fdae: industry/src/main.rs 73, industry/src/host/cli.rs 14. The aim then: 0. I7, the industry crate's carve. 85 at #1592: the `industry foreman` and `industry chat` refusals went from host/cli.rs."
+max = 84
+why = "84 at I12 item 17, the signed pull of tehas v2.0.0-alpha.1: the gate's `factory disk` reads the disk only of a factory that lists every feature industry needs, so its `ExitCode::from(69)` for a factory without `disk` went, for good. Still open, for 2.1: named exit constants in the industry crate. Before: 85 at I4 slice 23b, unchanged. Before: At e0c2fdae: industry/src/main.rs 73, industry/src/host/cli.rs 14. The aim then: 0. I7, the industry crate's carve. 85 at #1592: the `industry foreman` and `industry chat` refusals went from host/cli.rs."
 
 [[check]]
 id = "untyped-signatures"

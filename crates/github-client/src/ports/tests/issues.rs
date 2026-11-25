@@ -93,6 +93,24 @@ pub(super) fn body<S: AsRef<str>>(doc: &str, vars: &[(S, Var)]) -> String {
 /// A site of `REPO` that plays `steps` and sends nothing, with the
 /// factory's token kept, so no mint is asked.
 pub(super) fn played(steps: Vec<Step>) -> (Arc<GitHub>, Arc<Player>) {
+    played_with(steps, |_| {})
+}
+
+/// The user id of the App's bot account on [`played_bot`]'s site.
+pub(super) const BOT_ID: u64 = 4_200_001;
+
+/// As [`played`], on a site that knows the App's bot account by
+/// [`BOT_ID`], as a program gives it.
+pub(super) fn played_bot(steps: Vec<Step>) -> (Arc<GitHub>, Arc<Player>) {
+    played_with(steps, |o| o.bot = Some(BOT_ID))
+}
+
+/// As [`played`], with `options` changing the site's options last.
+pub(super) fn played_with(
+    steps: Vec<Step>,
+    options: impl FnOnce(&mut Options),
+) -> (Arc<GitHub>, Arc<Player>) {
+    let change = options;
     let player = Arc::new(Player::new(Recording {
         fixture: "acme/web: hand-made issues".to_owned(),
         steps,
@@ -110,6 +128,7 @@ pub(super) fn played(steps: Vec<Step>) -> (Arc<GitHub>, Arc<Player>) {
     let mut options = Options::new("industry-test", REPO, keyring);
     options.tokens = tokens;
     options.play = Some(Arc::clone(&player));
+    change(&mut options);
     (GitHub::new(options).expect("a playing site"), player)
 }
 

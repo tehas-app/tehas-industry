@@ -21,10 +21,6 @@ use std::collections::BTreeMap;
 /// factory's machine).
 pub const CONSOLE: &str = "libexec/console";
 
-/// What a console exits with for a verb it does not have: a release before
-/// tehas v0.29.0, asked for its rules.
-pub const NO_SUCH_VERB: i32 = 64;
-
 /// The console's arguments that print the rules.
 pub fn rules_args() -> Vec<String> {
     ["settings", "rules", "--json"].map(str::to_owned).to_vec()

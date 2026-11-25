@@ -474,13 +474,9 @@ pub const TEXT: &str = "text";
 /// answer may have been recorded, and the ticket shows it on its next look.
 pub const ANSWER_UNKNOWN: &str = "The factory did not say in time whether it has the answer. \
      The ticket shows it on its next look.";
-/// What an answer press to a factory without `tehas answer` and `tehas
-/// question` says: industry 2.0 answers through the verbs alone, which its
-/// features name.
-pub const NO_VERB: &str = "This factory has no `tehas answer` and `tehas question`; industry \
-     2.0 needs tehas 2.0, whose factories do.";
 /// What an answer press says before the sync has read the factory's
-/// features, which say whether it has `tehas answer`.
+/// features and found every one industry needs, `answer` and `question`
+/// among them.
 pub const ANSWERS_UNREAD: &str =
     "The factory's features have not been read yet. Try again in a minute.";
 /// What the answer press says when the factory did not keep the answer.
@@ -555,31 +551,30 @@ pub fn answer_asked(asked: &Asked) -> Result<(), &'static str> {
 /// Why an answer press goes nowhere, before anything runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnswerRefused {
-    /// The sync has not read the factory's features yet.
+    /// The sync has not read the factory's features yet, or found one
+    /// industry needs missing.
     Unread,
-    /// The factory's features do not list both `answer` and `question`.
-    NoVerb,
 }
 
 impl AnswerRefused {
     pub fn says(self) -> &'static str {
         match self {
             AnswerRefused::Unread => ANSWERS_UNREAD,
-            AnswerRefused::NoVerb => NO_VERB,
         }
     }
 }
 
-/// Whether an answer goes to `tehas answer`, given whether the factory's
-/// features list `answer` and `question` (None before the sync has read
-/// them), or why it goes nowhere. Industry 2.0 answers through the verbs
-/// alone: a factory without them is refused. Pure: the one decision of an
-/// answer press, whichever route took it, and of the view's answers.
-pub fn answer_route(has_answer: Option<bool>) -> Result<(), AnswerRefused> {
-    match has_answer {
-        None => Err(AnswerRefused::Unread),
-        Some(false) => Err(AnswerRefused::NoVerb),
-        Some(true) => Ok(()),
+/// Whether an answer goes to `tehas answer`, given whether the sync read
+/// the factory's features and found every one industry needs, or why it
+/// goes nowhere. Industry 2.0 answers through `tehas answer` and `tehas
+/// question` alone, which every factory it manages has. Pure: the one
+/// decision of an answer press, whichever route took it, and of the view's
+/// answers.
+pub fn answer_route(manageable: bool) -> Result<(), AnswerRefused> {
+    if manageable {
+        Ok(())
+    } else {
+        Err(AnswerRefused::Unread)
     }
 }
 
@@ -915,11 +910,11 @@ pub struct Page<'a> {
     /// this person about this ticket now.
     pub assistant: bool,
     pub thinking: bool,
-    /// Whether the factory's features list `answer` and `question`, as the
-    /// sync read them; None before the first read. The answers and proposals
-    /// are decided by [`answer_route`] from it, as the route decides the
-    /// press.
-    pub has_answer: Option<bool>,
+    /// Whether the sync read the factory's features and found every one
+    /// industry needs, `answer` and `question` among them; false before the
+    /// first read. The answers and proposals are decided by [`answer_route`]
+    /// from it, as the route decides the press.
+    pub has_answer: bool,
     /// Whether the factory's `tehas question` was asked of the ticket, and
     /// what it said. The answers offered are its choices, and no other.
     pub asked: &'a Asked,
@@ -929,8 +924,8 @@ pub struct Page<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asked {
     /// The factory was not asked: the first view, which asks no factory, a
-    /// ticket that shows no question or stop, or a factory without the
-    /// verbs.
+    /// ticket that shows no question or stop, or a factory whose features
+    /// the sync has not found whole.
     NotAsked,
     /// It was asked and did not answer in time, or what it said did not
     /// read.

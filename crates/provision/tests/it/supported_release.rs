@@ -1,5 +1,5 @@
-//! The lowest tehas release industry supports, v1.0.0: industry 1.x manages
-//! tehas 1.x only, and a factory whose tag is older is named with the
+//! The lowest tehas release industry supports, v2.0.0-alpha.1: industry 2.x
+//! manages tehas 2.x only, and a factory whose tag is older is named with the
 //! version.
 
 use std::path::Path;
@@ -28,13 +28,13 @@ fn the_example_is_in_the_supported_range() {
 
 #[test]
 fn the_lowest_release_and_newer_ones_are_supported() {
-    assert_eq!(factory_api::LOWEST, "v1.0.0");
+    assert_eq!(factory_api::LOWEST, "v2.0.0-alpha.1");
     for tag in [
         factory_api::LOWEST,
-        "v1.0.1",
-        "v1.1.0",
-        "v1.2.0-beta.2",
+        "v2.0.0-alpha.2",
+        "v2.0.0-beta.1",
         "v2.0.0",
+        "v2.1.0",
     ] {
         assert_eq!(
             provision::lifecycle::unsupported(&with_tag(tag)),
@@ -51,8 +51,8 @@ fn an_older_release_is_refused_with_the_lowest_version_named() {
         "v0.31.0",
         "v0.29.0",
         "v0.10.2",
-        "v1.0.0-rc.1",
-        "v1.0.0-beta.7",
+        "v1.0.0",
+        "v1.2.0-beta.2",
     ] {
         let said = provision::lifecycle::unsupported(&with_tag(tag));
         assert_eq!(said.len(), 1, "{tag}: {said:?}");

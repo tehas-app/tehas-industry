@@ -2923,10 +2923,11 @@ async fn a_cycle_that_ends_before_the_read_of_its_turn_is_not_lost() {
 }
 
 /// tehas 1.0 names `host-message` and `refresh-pr` alone, the two words
-/// before it folded in (`api/features.txt` at v1.0.0-beta.1). Such a factory
-/// is managed, with `host-start`, which every millwright start goes through.
+/// before it folded in (`api/features.txt` at v1.0.0-beta.1), and lists
+/// `host-start`. Industry 2.0 needs more of a factory, `history` first, so
+/// such a factory is not managed.
 #[tokio::test]
-async fn a_factory_with_the_folded_words_of_tehas_1_is_managed() {
+async fn a_factory_with_the_folded_words_of_tehas_1_is_not_managed() {
     let fake = Fake::default().with("a", machine());
     fake.set("a", |m| {
         m.api = api_with(&[
@@ -2941,7 +2942,11 @@ async fn a_factory_with_the_folded_words_of_tehas_1_is_managed() {
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
     let log = tick(&fake, &s, None, &mut m, T).await;
-    assert!(m.managed["a"], "{log:?}");
+    assert!(!m.managed["a"], "{log:?}");
+    assert_eq!(
+        log[0], "a: not managed: the factory lacks \"history\"",
+        "{log:?}"
+    );
 }
 
 #[tokio::test]

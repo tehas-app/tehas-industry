@@ -2288,42 +2288,33 @@ async fn an_order_the_factory_refuses_fails_the_sync() {
     assert!(writes.is_empty(), "{writes:?}");
 }
 
-/// One read of the features says both what the queue hands the factory and
-/// whether it takes an answer press: by `tehas answer`, with its choices
-/// from `tehas question`, where it lists both `answer` and `question`.
+/// One read of the features says whether the factory has every one
+/// industry needs: the start order the queue hands it, and an answer press
+/// by `tehas answer`, with its choices from `tehas question`, among them.
+/// One it lacks is named.
 #[tokio::test]
 async fn the_answer_backend_follows_the_factorys_features() {
     use std::sync::Arc;
     use workshop_sync::watch::{Features, Ordering};
     let two = Ordering::new(Arc::new(FakeOrders {
-        features: vec!["status", "limit", "start-order", "answer", "question"],
+        features: factory_api::NEEDED.to_vec(),
         ..Default::default()
     }));
-    let got = two.features().await.unwrap();
-    assert_eq!(
-        got,
-        Features {
-            start_order: true,
-            answer: true
-        }
-    );
-    let one = Ordering::new(Arc::new(FakeOrders {
-        features: vec!["status", "limit", "start-order"],
-        ..Default::default()
-    }));
-    let got = one.features().await.unwrap();
-    assert!(got.start_order && !got.answer);
-    // `answer` alone is not tehas 2.0: it tells no choice's word.
-    let half = Ordering::new(Arc::new(FakeOrders {
-        features: vec!["status", "limit", "start-order", "answer"],
-        ..Default::default()
-    }));
-    assert!(!half.features().await.unwrap().answer);
-    let old = Ordering::new(Arc::new(FakeOrders {
-        features: vec!["status", "limit"],
-        ..Default::default()
-    }));
-    assert!(!old.features().await.unwrap().start_order);
+    assert_eq!(two.features().await.unwrap(), Features::Manageable);
+    for lacks in [
+        factory_api::START_ORDER,
+        factory_api::ANSWER,
+        factory_api::QUESTION,
+    ] {
+        let without = Ordering::new(Arc::new(FakeOrders {
+            features: factory_api::NEEDED
+                .into_iter()
+                .filter(|f| *f != lacks)
+                .collect(),
+            ..Default::default()
+        }));
+        assert_eq!(without.features().await.unwrap(), Features::Lacks(lacks));
+    }
 }
 
 #[tokio::test]

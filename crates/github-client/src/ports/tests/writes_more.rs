@@ -1174,7 +1174,7 @@ fn an_edits_text_beside_markers_is_written_as_the_reader_keeps_it() {
     let now = marker_write::write("New.", std::slice::from_ref(&hold), Some(no(7))).unwrap();
     let c_was = marker_write::write("Old.", std::slice::from_ref(&hold), Some(no(4))).unwrap();
     let c_now = marker_write::write("New.", std::slice::from_ref(&hold), Some(no(4))).unwrap();
-    let (site, player) = played(vec![
+    let (site, player) = played_bot(vec![
         held_step(7, " T ", &was),
         rest(
             "PATCH",
@@ -1293,18 +1293,31 @@ fn comment_path(id: u64) -> String {
     format!("{REPO_PATH}/issues/comments/{id}")
 }
 
+/// The App's bot account, as GitHub's REST names it, as JSON text.
+fn our_bot() -> String {
+    json!({ "login": "industry-test[bot]", "id": BOT_ID, "type": "Bot" }).to_string()
+}
+
+/// Comment `id` on `on`, written by the App's bot.
 fn comment(id: u64, on: &str, text: &str) -> Heard {
-    status(
-        200,
-        &json!({ "id": id, "html_url": format!("{WEB}/{on}#issuecomment-{id}"), "body": text })
-            .to_string(),
-    )
+    comment_by(id, on, text, Some(&our_bot()))
+}
+
+/// Comment `id` on `on`, written by `user` (GitHub's REST user as JSON
+/// text), or with no author.
+fn comment_by(id: u64, on: &str, text: &str, user: Option<&str>) -> Heard {
+    let mut c =
+        json!({ "id": id, "html_url": format!("{WEB}/{on}#issuecomment-{id}"), "body": text });
+    if let Some(user) = user {
+        c["user"] = serde_json::from_str(user).expect("a user as JSON");
+    }
+    status(200, &c.to_string())
 }
 
 #[test]
 fn edit_comment_reads_the_comment_then_patches_its_body() {
     let since = revision(&["Before."]);
-    let (site, player) = played(vec![
+    let (site, player) = played_bot(vec![
         rest(
             "GET",
             comment_path(55),
@@ -1333,7 +1346,7 @@ fn edit_comment_reads_the_comment_then_patches_its_body() {
 
 #[test]
 fn edit_comment_refuses_a_stale_revision_a_pull_requests_comment_and_a_foreign_id() {
-    let (site, player) = played(vec![
+    let (site, player) = played_bot(vec![
         rest(
             "GET",
             comment_path(55),
@@ -1369,7 +1382,7 @@ fn edit_comment_refuses_a_stale_revision_a_pull_requests_comment_and_a_foreign_i
 #[test]
 fn an_edit_comment_github_keeps_otherwise_is_not_applied() {
     let since = revision(&["Before."]);
-    let (site, player) = played(vec![
+    let (site, player) = played_bot(vec![
         rest(
             "GET",
             comment_path(55),
@@ -1391,6 +1404,75 @@ fn an_edit_comment_github_keeps_otherwise_is_not_applied() {
     );
     all_played(&player);
     assert_eq!(got, Err(Outcome::Forbidden));
+}
+
+/// tehas#3254: a comment the App's bot did not write is `Forbidden` after
+/// its read, with nothing sent: a person's, another bot's, one of an account
+/// that holds the bot's login under another id, one typed a user under the
+/// bot's id, and one with no author. A site that knows no bot id edits no
+/// comment, its own as well.
+#[test]
+fn edit_comment_edits_only_the_bots_own_comment() {
+    let theirs = [
+        Some(json!({ "login": "janit", "id": 7, "type": "User" }).to_string()),
+        Some(json!({ "login": "other-app[bot]", "id": 9, "type": "Bot" }).to_string()),
+        Some(json!({ "login": "industry-test[bot]", "id": 8, "type": "Bot" }).to_string()),
+        Some(json!({ "login": "industry-test", "id": BOT_ID, "type": "User" }).to_string()),
+        None,
+    ];
+    let since = revision(&["Theirs."]);
+    for user in theirs {
+        let (site, player) = played_bot(vec![rest(
+            "GET",
+            comment_path(55),
+            None,
+            comment_by(55, "issues/4", "Theirs.", user.as_deref()),
+        )]);
+        let got = writer(&site).edit_comment(
+            &CommentId::new("55"),
+            "Ours now.",
+            &MarkerEdit::default(),
+            &since,
+        );
+        all_played(&player);
+        assert_eq!(got, Err(Outcome::Forbidden), "{user:?}");
+        assert_eq!(writes(&site), 0, "{user:?}");
+    }
+    let (site, player) = played(vec![rest(
+        "GET",
+        comment_path(55),
+        None,
+        comment(55, "issues/4", "Theirs."),
+    )]);
+    let got = writer(&site).edit_comment(
+        &CommentId::new("55"),
+        "Ours now.",
+        &MarkerEdit::default(),
+        &since,
+    );
+    all_played(&player);
+    assert_eq!(got, Err(Outcome::Forbidden), "no bot id is known");
+}
+
+/// Through a handle that is not the factory's own, the operator's, every
+/// comment's edit is `Forbidden` with no request, the bot's own as well.
+#[test]
+fn edit_comment_through_another_handle_sends_nothing() {
+    let (site, player) = played_with(Vec::new(), |o| {
+        o.bot = Some(BOT_ID);
+        o.operator = Some(tehas_ports::Secret::new("gho_theoperators"));
+    });
+    let mut h = super::writes::writer_as(&site, &tehas_ports::Actor::Operator)
+        .expect("the operator's handle");
+    let got = h.edit_comment(
+        &CommentId::new("55"),
+        "After.",
+        &MarkerEdit::default(),
+        &revision(&["Before."]),
+    );
+    all_played(&player);
+    assert_eq!(got, Err(Outcome::Forbidden));
+    assert_eq!(writes(&site), 0);
 }
 
 #[test]
@@ -1532,4 +1614,104 @@ fn edit_target_takes_a_due_day_github_shifts() {
         )
         .expect("due");
     all_played(&player);
+}
+
+/// The comments of issue 7, one page, as `Blueprints::comments` asks them
+/// at a bound of a hundred: `notes`, each `(id, body, author)` with the
+/// author as GraphQL names it, the issue last updated at `updated`.
+fn comments_step(notes: &[(u64, &str, String)], updated: &str) -> Step {
+    use super::super::blueprints::{Take, comments_first_question};
+    let page: Vec<Note> = notes
+        .iter()
+        .map(|(id, text, author)| {
+            let mut n = Note::new(*id, 7, text);
+            n.author = author.clone();
+            n
+        })
+        .collect();
+    let node = format!(
+        r#"{{"__typename":"Issue","number":7,"repository":{{"nameWithOwner":"{}"}},"updatedAt":"{updated}",{}}}"#,
+        super::REPO,
+        notes_page(page.len() as u64, &page, info(None, None))
+    );
+    step(
+        body(
+            &comments_first_question(Take::All { bound: 100 }),
+            &vars(Some(7), None),
+        ),
+        ok(one(node)),
+    )
+}
+
+/// tehas-ports' law `blueprints::only_its_own_comment_is_edited`
+/// (tehas#3254) over the adapter: through the operator's handle every
+/// comment is `Forbidden` with no request; through the factory's, another
+/// bot's comment and one of an account that holds the bot's login under
+/// another id are `Forbidden` after their read, and the bot's own is edited.
+#[test]
+fn law_only_its_own_comment_is_edited() {
+    let ours = bot("industry-test", BOT_ID);
+    let other_bot = bot("other-app", 9);
+    let same_login = user("industry-test", 8);
+    let before = [
+        (60, "Ours.", ours.clone()),
+        (61, "Another bot's.", other_bot),
+        (62, "Under our login.", same_login),
+    ];
+    let mut after = before.clone();
+    after[0].1 = "Ours, edited.";
+    let list = || comments_step(&before, T1);
+    let theirs_read = |id: u64| {
+        let user = match id {
+            61 => json!({ "login": "other-app[bot]", "id": 9, "type": "Bot" }).to_string(),
+            _ => json!({ "login": "industry-test", "id": 8, "type": "User" }).to_string(),
+        };
+        rest(
+            "GET",
+            comment_path(id),
+            None,
+            comment_by(id, "issues/7", "Theirs.", Some(&user)),
+        )
+    };
+    // Ours and each of theirs found, then ours through the operator's
+    // handle: read before and after.
+    let mut steps = vec![list(), list(), list(), list(), list()];
+    for id in [61, 62] {
+        steps.extend([list(), list(), list(), theirs_read(id), list()]);
+    }
+    steps.extend([
+        rest(
+            "GET",
+            comment_path(60),
+            None,
+            comment(60, "issues/7", "Ours."),
+        ),
+        rest(
+            "PATCH",
+            comment_path(60),
+            Some(json!({ "body": "Ours, edited." }).to_string()),
+            comment(60, "issues/7", "Ours, edited."),
+        ),
+        // The edit moved the issue's update time, as GitHub does.
+        comments_step(&after, T2),
+    ]);
+    let (site, player) = played_with(steps, |o| {
+        o.bot = Some(BOT_ID);
+        o.operator = Some(tehas_ports::Secret::new("gho_theoperators"));
+    });
+    let mut h = writer(&site);
+    let mut not_ours = super::writes::writer_as(&site, &tehas_ports::Actor::Operator)
+        .expect("the operator's handle");
+    let law = tehas_ports::laws::blueprints::only_its_own_comment_is_edited(
+        &mut h,
+        &mut not_ours,
+        no(7),
+        &CommentId::new("60"),
+        &[CommentId::new("61"), CommentId::new("62")],
+    );
+    if let Err(broken) = law {
+        panic!("{}: {}", broken.law, broken.what);
+    }
+    all_played(&player);
+    assert_eq!(writes(&site), 1, "the one PATCH of our own");
 }

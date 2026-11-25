@@ -106,11 +106,12 @@ impl Board {
         }
     }
 
-    /// Whether `factory`'s features list `answer`, as the sync read them
+    /// Whether `factory`'s features list every one industry needs, `answer`
+    /// and `question` among them, as the sync read them
     /// (`watch::Ordering::features`).
     pub fn answer_read(&self, factory: &str, has: bool) {
         if let Some(tab) = self.tabs.get(factory) {
-            lock(&tab.synced).answer = Some(has);
+            lock(&tab.synced).answer = has;
         }
     }
 
@@ -361,9 +362,10 @@ pub struct Synced {
     /// (`queue::stall`), for the next sync. A restart forgets it, which
     /// stalls nothing.
     pub stalls: queue::stall::Stalls,
-    /// Whether the factory's features list `answer`, as the sync read them
-    /// last. None until read: an answer press then waits for the read.
-    pub answer: Option<bool>,
+    /// Whether the factory's features list every one industry needs,
+    /// `answer` and `question` among them, as the sync read them last.
+    /// False until read: an answer press then waits for the read.
+    pub answer: bool,
 }
 
 pub struct Tab {

@@ -138,11 +138,11 @@ fn sh(dir: &Path, script: &str) {
 
 #[test]
 fn a_tag_that_is_not_a_release_tag_exits_78_and_writes_nothing() {
-    let d = Checkout::release("v1.30.0");
+    let d = Checkout::release("v2.30.0");
     let (code, err) = command(&d, "0.9");
     assert_eq!(code, 78, "{err}");
     assert!(err.contains("release tag"), "{err}");
-    assert_eq!(d.factory(), factory_toml("v1.30.0"), "nothing was written");
+    assert_eq!(d.factory(), factory_toml("v2.30.0"), "nothing was written");
     let journal = std::fs::read_to_string(d.journal_path()).unwrap_or_default();
     let lines: Vec<_> = journal.lines().collect();
     assert_eq!(lines.len(), 2, "{journal}");
@@ -159,7 +159,7 @@ fn a_tag_that_is_not_a_release_tag_exits_78_and_writes_nothing() {
 
 #[test]
 fn an_uncommitted_factory_toml_exits_78_and_writes_nothing() {
-    let d = Checkout::release("v1.30.0");
+    let d = Checkout::release("v2.30.0");
     sh(
         &d.repo,
         "git init -q -b main . && git add factories/a/factory.toml industry.toml \
@@ -168,15 +168,15 @@ fn an_uncommitted_factory_toml_exits_78_and_writes_nothing() {
     // A person's edit that is not committed yet.
     std::fs::write(
         d.repo.join("factories/a/factory.toml"),
-        factory_toml("v1.31.9"),
+        factory_toml("v2.31.9"),
     )
     .unwrap();
-    let (code, err) = command(&d, "v1.31.0");
+    let (code, err) = command(&d, "v2.31.0");
     assert_eq!(code, 78, "{err}");
     assert!(err.contains("not committed"), "{err}");
     assert_eq!(
         d.factory(),
-        factory_toml("v1.31.9"),
+        factory_toml("v2.31.9"),
         "the edit is left to its author"
     );
 }

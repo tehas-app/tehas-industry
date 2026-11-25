@@ -44,15 +44,15 @@ pub const API: u64 = 1;
 /// The lowest tehas release industry manages. `industry settings check`
 /// refuses a factory whose tag is older. Within the supported range a
 /// capability is decided by `"api"` and the features below, never by the tag.
-/// It stays v1.0.0 until the trio's signed pull, where it rises to tehas
-/// v2.0.0. Until then a factory is managed from v1.0.0, but the workshop
-/// answers a question only on a factory that has [`ANSWER`] and
-/// [`QUESTION`].
-pub const LOWEST: &str = "v1.0.0";
+/// Industry 2.0 manages tehas 2.0 factories only. It is the first 2.0
+/// prerelease, not v2.0.0: `provision::lifecycle` orders a prerelease before
+/// its release, so v2.0.0 would refuse every alpha and beta factory, while
+/// every v2.0.0 prerelease orders the same, so this takes them all.
+pub const LOWEST: &str = "v2.0.0-alpha.1";
 
 // Every feature of `tehas api --json` industry reads, in one table. A factory
-// that lacks one of [`NEEDED`] is not managed; each of [`OPTIONAL`] turns on
-// one thing where it is used, and a factory without it goes on without that.
+// that lacks one of [`NEEDED`] is not managed. [`OPTIONAL`] turns on one
+// thing where it is used, and a factory without it goes on without that.
 
 /// `tehas status --json`.
 pub(crate) const STATUS: &str = "status";
@@ -114,26 +114,22 @@ pub const ANSWER: &str = "answer";
 /// `tehas question`: the factory tells the question an issue waits on and
 /// the choices it offers, each in the word `tehas answer` takes
 /// (host/docs/api.md, "tehas question", tehas#2830).
-/// [`factory::Factory::question`] runs it. The workshop answers a question
-/// only on a factory that has it and [`ANSWER`]: both are tehas 2.0's.
+/// [`factory::Factory::question`] runs it. It and [`ANSWER`] are tehas
+/// 2.0's, and [`NEEDED`]: the workshop answers through them alone.
 pub const QUESTION: &str = "question";
 
-/// What industry needs a factory to have before it manages it.
-pub const NEEDED: [&str; 6] = [
+/// What industry needs a factory to have before it manages it. Every tehas
+/// from [`LOWEST`] lists each of them.
+pub const NEEDED: [&str; 16] = [
     STATUS,
     LIMIT,
     START_ORDER,
     HOST_MESSAGE,
     REFRESH_PR,
     HOST_START,
-];
-
-/// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 11] = [
     HISTORY,
     MCP_DASHBOARD_KEYS,
     STATE_MOVE,
-    ANALYTICS,
     CLEAN,
     DISK,
     CYCLE_WRITES,
@@ -142,6 +138,11 @@ pub const OPTIONAL: [&str; 11] = [
     ANSWER,
     QUESTION,
 ];
+
+/// What industry uses when a factory has it. [`ANALYTICS`] stays here: tehas
+/// 2.0's beta takes its cost and its views out, so industry does not hold
+/// a factory to it.
+pub const OPTIONAL: [&str; 1] = [ANALYTICS];
 
 #[derive(Debug)]
 pub enum Error {

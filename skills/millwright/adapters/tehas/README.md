@@ -90,7 +90,7 @@ nothing is held, and no reserved number carries a ready label, the workshop
 clears the order instead and tehas starts ready issues by its own rule: with
 `--only` naming no issue, a readied epic never reaches the factory's epic
 rule, so nothing of it is ever fed and the factory waits idle. `tehas order
---json` shows what it holds. Industry manages tehas 1.x only, which always
+--json` shows what it holds. Industry manages tehas 2.x only, which always
 has it, and has no other way to hand a factory its order.
 
 The queue also leaves out an issue the dispatcher keeps refusing. When an
@@ -233,7 +233,7 @@ comment for a start.
 
 The hold on an issue with both `tehas:improvement` and `cross-project` is
 industry's queue rule: the queue never marks such an issue to start,
-whoever readied it (`planning.md`, "Cycle findings"). tehas 1.0 has no
+whoever readied it (`planning.md`, "Cycle findings"). tehas has no
 improvement loop of its own, and no copy of the hold
 (tehas-app/tehas-factory#1927).
 
@@ -478,7 +478,7 @@ state,mergedAt` says that.
 
 A stopped cycle whose change is done, with its failure outside it, is the
 factory's to finish: the millwright never moves the work out of the
-factory's files. Every tehas industry supports (1.x) opens the pull
+factory's files. Every tehas industry supports (2.x) opens the pull
 request itself: an ask on the issue has the poll run
 `tehas-cycle finish`, which pushes the kept workspace's commits to
 `finish/issue-<n>` and opens a draft (tehas `host/docs/api.md`, "The finish

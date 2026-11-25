@@ -92,15 +92,14 @@ pub struct Ordering {
     known: std::sync::Mutex<Option<(Features, std::time::Instant)>>,
 }
 
-/// What the sync reads of a factory's `tehas api --json` features.
+/// What the sync reads of a factory's `tehas api --json` features: whether
+/// it has every one industry needs (`factory_api::NEEDED`), or the first it
+/// lacks. Among them are `start-order`, by which the queue hands it its
+/// start order, and `answer` and `question`, by which it takes an answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Features {
-    /// `start-order`: the queue hands it its start order.
-    pub start_order: bool,
-    /// `answer` and `question`: it takes an answer press by `tehas answer`
-    /// and tells the choices of a question by `tehas question`, as tehas 2.0
-    /// does.
-    pub answer: bool,
+pub enum Features {
+    Manageable,
+    Lacks(&'static str),
 }
 
 impl Ordering {
@@ -124,9 +123,10 @@ impl Ordering {
         }
         match self.orders.api().await {
             Ok(api) => {
-                let has = Features {
-                    start_order: api.has(factory_api::START_ORDER),
-                    answer: api.has(factory_api::ANSWER) && api.has(factory_api::QUESTION),
+                let has = match api.check_manageable() {
+                    Ok(()) => Features::Manageable,
+                    Err(factory_api::Error::Missing(feature)) => Features::Lacks(feature),
+                    Err(e) => return Err(format!("the factory's features could not be read: {e}")),
                 };
                 *self.known.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some((has, std::time::Instant::now()));
@@ -423,14 +423,15 @@ pub async fn keep_milestones(
 pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pass, String> {
     let order = store.order(&f.name)?;
     let managed = (f.tickets == settings::Tickets::Managed).then_some(f.login.as_str());
-    // A factory without `start-order` is older than industry manages
-    // (`factory_api::LOWEST`): its queue waits, and nothing is written.
+    // A factory that lacks a feature industry needs is older than industry
+    // manages (`factory_api::LOWEST`): its queue waits, it takes no answer,
+    // and nothing is written.
     let features = f.ordering.features().await?;
-    app.board().answer_read(&f.name, features.answer);
-    if !features.start_order {
+    app.board()
+        .answer_read(&f.name, features == Features::Manageable);
+    if let Features::Lacks(feature) = features {
         return Err(format!(
-            "the factory lacks {:?}: industry needs tehas {} or later",
-            factory_api::START_ORDER,
+            "the factory lacks {feature:?}: industry needs tehas {} or later",
             factory_api::LOWEST
         ));
     }

@@ -5,9 +5,10 @@
 use std::io;
 use std::sync::Mutex;
 
-use provision::backend::{Backend, DiskUnread, Output, read_disk};
+use provision::backend::{Backend, Output, read_disk};
 
-const API: &str = r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit", "disk"]}"#;
+/// tehas's own sample: a factory that lists every feature industry needs.
+const API: &str = include_str!("../../../../vendor/tehas/api/api.sample.json");
 const NO_DISK: &str = r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit"]}"#;
 const DISK: &str = r#"{"api": 1, "time": "2026-11-13T10:00:00Z", "dockerRoot": "/var/lib/docker",
   "filesystems": [{"paths": ["/home/tehas/tehas", "/var/lib/docker"], "mount": "/dev/sda1",
@@ -77,10 +78,8 @@ async fn the_disk_is_the_factorys_own_answer_as_lines() {
 #[tokio::test]
 async fn a_factory_without_the_feature_is_not_asked() {
     let f = Fake::new(out(0, NO_DISK, ""), out(0, DISK, ""));
-    assert_eq!(
-        read_disk(&f, "acme-web", false).await,
-        Err(DiskUnread::Lacks)
-    );
+    let e = read_disk(&f, "acme-web", false).await.unwrap_err();
+    assert!(e.contains("tehas api: the factory lacks"), "{e}");
     assert_eq!(f.calls(), ["acme-web api --json"]);
 }
 
@@ -111,7 +110,7 @@ async fn an_answer_that_does_not_read_is_a_failure_never_an_empty_disk() {
     ] {
         let f = Fake::new(api, disk);
         match read_disk(&f, "acme-web", false).await {
-            Err(DiskUnread::Failed(e)) => assert!(e.contains(said), "{said}: {e}"),
+            Err(e) => assert!(e.contains(said), "{said}: {e}"),
             other => panic!("{said}: {other:?}"),
         }
     }

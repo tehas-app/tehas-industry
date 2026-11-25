@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::disk::{Disk, disk_args};
-use crate::{DISK, OPTIONAL};
+use crate::{DISK, NEEDED};
 use serde_json::Value;
 
 fn api_dir() -> PathBuf {
@@ -33,8 +33,8 @@ fn samples() -> Vec<(String, String)> {
 }
 
 #[test]
-fn disk_is_a_feature_industry_uses_when_there() {
-    assert!(OPTIONAL.contains(&DISK));
+fn disk_is_a_feature_industry_needs() {
+    assert!(NEEDED.contains(&DISK));
     assert_eq!(DISK, "disk");
 }
 

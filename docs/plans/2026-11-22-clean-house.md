@@ -417,12 +417,27 @@ contract" marks one that also adds to the "Changed in 2.0" section of
     cannot be held off", and docs/upgrade-2.0.md lists the key.
 16. **Dead tick path,** in the `tehas question` pull request, as the owner
     said. Done in #1562.
-17. **At the trio's signed pull:** LOWEST v2.0.0, OPTIONAL folded into
-    NEEDED (ANSWER and the rest), NoVerb, the start-order copy,
+17. **At the trio's signed pull:** LOWEST v2.0.0-alpha.1, OPTIONAL folded
+    into NEEDED (ANSWER and the rest), NoVerb, the start-order copy,
     NO_SUCH_VERB, the example tags, and the tehas 1.x docs (deploy
     README, adapter README, the industry spec, mcp.md). 2.0
     contract: LOWEST's value, OPTIONAL, NO_SUCH_VERB, the 409 "features do
     not list answer" row, the adapter's exit 69.
+    LOWEST is v2.0.0-alpha.1, not v2.0.0 as first written:
+    `provision::lifecycle`'s `tag_key` orders a prerelease before its
+    release, so v2.0.0 would refuse every alpha and beta factory, while
+    every v2.0.0 prerelease orders the same, so v2.0.0-alpha.1 takes them
+    all. The example tags are v2.0.0-alpha.1 too: acme-web's tehas tag,
+    the lowest, and the commented `[fleet]`'s industry release.
+    Done (v2/vendor-tehas-alpha1, at the pull of the signed tehas
+    v2.0.0-alpha.1): NEEDED holds 16 words; OPTIONAL holds `analytics`
+    alone, since tehas 2.0's beta takes out its cost and views (TF-B50).
+    The sync, the answer routes and the gate's `factory disk` read
+    `check_manageable`; `NO_SUCH_VERB`, `NO_VERB`, `AnswerRefused::NoVerb`
+    and `DiskUnread` went, and the gate's exit 69 with it. The other
+    has() branches of the table's row (the disk guard's `Via::Feature`,
+    history's `Read::NoHistory`, adopt, archive and the concierge) stay
+    as they are, each still failing closed; they go in the beta.
     HOST_START into NEEDED and StartBy::Label go earlier, before tehas's
     grant step: every tehas industry manages has `host-start`, and every
     millwright start goes through `tehas start` (I9, "What tehas 2.0

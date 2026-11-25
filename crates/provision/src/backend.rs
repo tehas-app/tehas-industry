@@ -12,53 +12,39 @@ use tokio::process::Command;
 
 pub use factory_api::factory::{Backend, Factory, Output};
 
-/// Why `factory disk` printed no reading.
-#[derive(Debug, PartialEq, Eq)]
-pub enum DiskUnread {
-    /// The factory's `tehas api --json` does not name `disk`.
-    Lacks,
-    /// A command did not answer, failed, or printed what does not read.
-    Failed(String),
-}
-
 /// The factory's disk by its own `tehas disk [--full] --json`, as the lines
-/// of [`factory_api::disk`]. Asked only of a factory whose `tehas api`
-/// names [`factory_api::DISK`]; nothing else runs in the machine.
+/// of [`factory_api::disk`], or why it printed no reading: a command that
+/// did not answer, failed, or printed what does not read. Asked only of a
+/// factory whose `tehas api` names every feature industry needs,
+/// [`factory_api::DISK`] among them; nothing else runs in the machine.
 pub async fn read_disk<B: Backend + Sync>(
     backend: &B,
     factory: &str,
     full: bool,
-) -> Result<Vec<String>, DiskUnread> {
-    let failed = DiskUnread::Failed;
+) -> Result<Vec<String>, String> {
     let factory = Factory::new(backend, factory);
-    let api = factory
-        .api()
-        .await
-        .map_err(|e| failed(format!("tehas api: {e}")))?;
+    let api = factory.api().await.map_err(|e| format!("tehas api: {e}"))?;
     if !api.ok() {
-        return Err(failed(format!("tehas api: {}", api.failure())));
+        return Err(format!("tehas api: {}", api.failure()));
     }
     let api = std::str::from_utf8(&api.stdout)
-        .map_err(|_| failed("tehas api: its answer is not UTF-8".to_owned()))
-        .and_then(|t| {
-            factory_api::Api::parse(t.trim()).map_err(|e| failed(format!("tehas api: {e}")))
-        })?;
-    if !api.has(factory_api::DISK) {
-        return Err(DiskUnread::Lacks);
-    }
+        .map_err(|_| "tehas api: its answer is not UTF-8".to_owned())
+        .and_then(|t| factory_api::Api::parse(t.trim()).map_err(|e| format!("tehas api: {e}")))?;
+    api.check_manageable()
+        .map_err(|e| format!("tehas api: {e}"))?;
     let shown = format!("tehas {}", factory_api::disk::disk_args(full).join(" "));
     let out = factory
         .disk(full)
         .await
-        .map_err(|e| failed(format!("{shown}: {e}")))?;
+        .map_err(|e| format!("{shown}: {e}"))?;
     if !out.ok() {
-        return Err(failed(format!("{shown}: {}", out.failure())));
+        return Err(format!("{shown}: {}", out.failure()));
     }
     let text = std::str::from_utf8(&out.stdout)
-        .map_err(|_| failed(format!("{shown}: its answer is not UTF-8")))?;
+        .map_err(|_| format!("{shown}: its answer is not UTF-8"))?;
     factory_api::disk::Disk::parse(text.trim())
         .map(|d| d.lines())
-        .map_err(|e| failed(format!("{shown}: {e}")))
+        .map_err(|e| format!("{shown}: {e}"))
 }
 
 /// A shell line for a host step that runs `tehas <args>` as the factory's

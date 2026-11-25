@@ -83,7 +83,8 @@ fn ordering(features: Vec<&'static str>) -> (watch::Ordering, Arc<Mutex<Vec<Vec<
     (watch::Ordering::new(Arc::new(orders)), asked)
 }
 
-const START_ORDER: [&str; 3] = ["status", "limit", "start-order"];
+/// Every feature industry needs, as a tehas 2.0 factory lists them.
+const START_ORDER: [&str; factory_api::NEEDED.len()] = factory_api::NEEDED;
 
 #[derive(Default)]
 struct Double(Mutex<Vec<Input>>);
@@ -860,11 +861,16 @@ async fn a_queue_pass_sends_the_start_order_and_writes_no_label() {
     assert!(writes.is_empty(), "{writes:?}");
 }
 
-/// A factory whose tehas has no `start-order` is older than industry
-/// manages: its queue waits and says why, and nothing is sent or written.
+/// A factory whose tehas lacks a feature industry needs, `start-order` or
+/// another, is older than industry manages: its queue waits and says why,
+/// and nothing is sent or written.
 #[tokio::test]
 async fn a_factory_without_start_order_is_not_synced() {
-    let (s, asked) = setup_queue_of(Tickets::Managed, None, vec!["status", "limit"]);
+    let features = START_ORDER
+        .into_iter()
+        .filter(|f| *f != factory_api::START_ORDER)
+        .collect();
+    let (s, asked) = setup_queue_of(Tickets::Managed, None, features);
     let err = watch::queue_pass(&*s.app, &s.store, &s.watched)
         .await
         .unwrap_err();
