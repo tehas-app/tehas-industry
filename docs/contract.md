@@ -242,12 +242,14 @@ its `crates/obeya/tests/industry-samples/MANIFEST` lists, copied from
 industry at 9e2458b0 (50 `.json` files and `events.sse`), and the six it
 asked for, recorded with this rule (`report.can.json`,
 `report.can.false.json`, `report.json`, `report.refused.json`,
-`releases.unplanned.json`, `skills.missing.json`): 57 in all. Six more
+`releases.unplanned.json`, `skills.missing.json`): 57 in all. Seven more
 files in the directory are recorded only, since Obeya does not copy them:
 `debug.json`, `act.pending.refused.json`, `act.reply.json` and
-`ticket.stopped.json`, and two of a ticket in a plugin's phase,
-`ticket.phase.json` and `tickets.phase.json`. A recorded-only sample
-becomes public by the same rule, once Obeya pins it. `events.envelopes.sse`, the stream with industry's
+`ticket.stopped.json`, two of a ticket in a plugin's phase,
+`ticket.phase.json` and `tickets.phase.json`, and
+`ticket.changes-unread.json`, a ticket whose closing changes did not
+read. A recorded-only sample becomes public by the same rule, once Obeya
+pins it. `events.envelopes.sse`, the stream with industry's
 events, is public from 2.0.0, agreed in tehas-obeya#102. The five samples
 of the answer press below
 (`act.answer.*.json`) are public from 2.0.0, agreed in
@@ -312,6 +314,7 @@ lists the top-level fields; the nested ones are as the sample holds them.
 | `take.refused.json` | 401 | `error` | public, in the MANIFEST |
 | `text.frozen.json` | 409 | `error` | public, in the MANIFEST |
 | `text.json` | 200 | `ok`, `url` | public, in the MANIFEST |
+| `ticket.changes-unread.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: more open pull requests close the ticket than the view reads, none drawn, `changes_unread` true |
 | `ticket.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
 | `ticket.missing.json` | 404 | `error` | public, in the MANIFEST |
 | `ticket.ready.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
@@ -493,6 +496,66 @@ generator's `NOT_PUBLIC` as building.
   yet, so industry 2.0 promises none of it: no command, setting, field,
   schema or grant word, and `api/surface-2.0.txt` names none. Industry
   delivers no event to a plugin, and its own events reach none.
+
+## Reserved for a later 2.x release
+
+A reserved name is not sent yet, but its name and meaning are fixed: a
+later 2.x release sends it as written here, and a reader accepts it now.
+
+- **`unread` on a ticket row.** Every ticket row of `GET
+  /obeya/f/<f>/tickets`, `GET /obeya/f/<f>/queue` and `GET
+  /obeya/f/<f>/releases` may carry a top-level boolean `unread`, absent
+  when false. True means the row's other fields are last known, not
+  current. 2.0 never sends it. It is planned for 2.2.
+- **`changes_unread` on a row of `tickets`.** A row of `GET
+  /obeya/f/<f>/tickets` may carry a top-level boolean `changes_unread`
+  beside its `pulls`, absent when false. True means the row's closing
+  changes did not read whole, so its `pulls` is what was read, possibly
+  empty: "not read", not "none". Only `tickets` rows carry `pulls`, so the
+  rows of `queue` and `releases` carry no such flag. 2.0 sends
+  `changes_unread` on the ticket view (`ticket/<n>`), where
+  `ticket.changes-unread.json` records it.
+
+  A row of `tickets` with both, in the shape of `tickets.json`:
+
+  ```json
+  {
+    "issue": 433,
+    "title": "Issue 433",
+    "url": "https://github.com/acme/acme-web/issues/433",
+    "author": "janit",
+    "createdAt": 1793781600,
+    "state": {"kind": "in_review", "says": "Waiting for a merge", "tone": "wait"},
+    "hold": null,
+    "waits": [],
+    "epic": null,
+    "isEpic": false,
+    "parts": [],
+    "release": null,
+    "queue": null,
+    "place": null,
+    "labels": [],
+    "urgent": false,
+    "pinned": false,
+    "asked": false,
+    "pulls": [],
+    "preview": null,
+    "unread": true,
+    "changes_unread": true
+  }
+  ```
+
+  An implementation note, not contract: the three routes build their rows
+  apart today. `tickets` maps `workshop_sync::obeya::ticket_row`, `queue`
+  is the workshop's `queue_json` (its rows are the view's items), and
+  `releases` is `workshop_sync::obeya::board_json` (the tickets of each
+  unit). 2.2 needs the flags in all three, or one row builder first.
+- **`entry` on a comment.** `POST /obeya/f/<f>/ticket/<n>/comment` may take
+  an optional client id, `entry`, beside `text`. A repeat of an id is
+  answered with the first entry, and nothing new is posted, as a filing's
+  `draft` is. Planned for 2.2. 2.0 ignores `entry`; a client must not rely
+  on it to stop a repeat before 2.2. Under 2.0 a repeat with the same
+  `entry` posts a second comment.
 
 ## Exit statuses
 

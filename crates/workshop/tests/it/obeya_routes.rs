@@ -4311,6 +4311,18 @@ async fn the_samples_are_what_the_routes_answer() {
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "ticket/435", None).await;
     samples::check("ticket.stopped.json", answer(status, body));
+    // A ticket closed by more open pull requests than the view reads (a
+    // fork's can add them): none read, so none is drawn, and it says so.
+    let r = rig().await;
+    let mut many = issue(437, &[label::READY], vec![]);
+    many["closedByPullRequestsReferences"] = json!({"nodes": (520..526)
+        .map(|n| json!({"number": n, "state": "OPEN", "mergedAt": null}))
+        .collect::<Vec<_>>()});
+    r.tracker.insert(many);
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "ticket/437", None).await;
+    assert_eq!(body["changes_unread"], true, "{body}");
+    samples::check("ticket.changes-unread.json", answer(status, body));
     // A ticket in a plugin's phase, which Obeya reads by `state.phase`.
     let r = rig().await;
     r.tracker
