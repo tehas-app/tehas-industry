@@ -1,4 +1,0 @@
-# Another label end is refused by 1.0 already, so the loader says so.
-[workshop]
-listen = "0.0.0.0:8490"
-host_label = "-site"

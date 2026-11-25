@@ -258,3 +258,35 @@ fn a_factory_api_module_it_does_not_read_stops_it() {
         assert!(err.contains("not read"), "{unread}: {err}");
     }
 }
+
+/// A key 2.0 ignores is a field of settings' type `Gone`, which the
+/// generator leaves out as it leaves out a field serde skips: such a key is
+/// no setting of 2.x, as 1.0 kept its ignored keys off the surface.
+#[test]
+fn a_key_2_0_ignores_is_not_on_the_surface() {
+    let lib = std::fs::read_to_string(root().join("crates/settings/src/lib.rs")).unwrap();
+    for (field, line) in [
+        (
+            "gone_pause_above: Gone",
+            "setting industry.toml [disk] pause_above",
+        ),
+        (
+            "gone_host_label: Gone",
+            "setting industry.toml [workshop] host_label",
+        ),
+        ("gone_mcp: Gone", "section industry.toml [mcp]"),
+        ("gone_app: Gone", "setting industry.toml app"),
+        (
+            "gone_retract_links: Gone",
+            "setting factory.toml [workshop] retract_links",
+        ),
+    ] {
+        assert!(lib.contains(field), "{field} is gone from the settings");
+        assert!(!found().names.contains(line), "{line} is on the surface");
+    }
+    assert!(
+        found()
+            .names
+            .contains("setting industry.toml [disk] prune_above")
+    );
+}

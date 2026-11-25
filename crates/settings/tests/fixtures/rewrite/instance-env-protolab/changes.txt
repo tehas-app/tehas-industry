@@ -1,4 +1,0 @@
-TEHAS_PROTOLAB_URL dropped: the prototype lab left tehas core in 2.0, and tehas no longer reads it
-TEHAS_PROTOLAB_ZIP_URL dropped: the prototype lab left tehas core in 2.0, and tehas no longer reads it
-TEHAS_PROTOLAB_ZIP_HOSTS dropped: the prototype lab left tehas core in 2.0, and tehas no longer reads it
-TEHAS_PROTOTYPE_FILE dropped: the prototype lab left tehas core in 2.0, and tehas no longer reads it

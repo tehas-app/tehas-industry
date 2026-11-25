@@ -1,3 +1,0 @@
-TEHAS_ENERGY dropped: energy use left tehas core in 2.0, and tehas no longer reads it
-TEHAS_ENERGY_URL dropped: energy use left tehas core in 2.0, and tehas no longer reads it
-TEHAS_ENERGY_SOURCE_URL dropped: energy use left tehas core in 2.0, and tehas no longer reads it

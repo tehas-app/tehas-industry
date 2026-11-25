@@ -1,3 +1,0 @@
-[disk] pause_above dropped: the pause step is gone, and on a low disk the factory's own cycle stop acts
-[disk] pause_undo dropped: the pause step is gone, and on a low disk the factory's own cycle stop acts
-[disk] pause_free_bytes dropped: the pause step is gone, and on a low disk the factory's own cycle stop acts
