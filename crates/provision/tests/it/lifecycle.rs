@@ -1083,7 +1083,6 @@ impl Dirs {
                 repo: "acme/web".to_owned(),
                 domain: None,
                 remanufacture: settings::Remanufacture::default(),
-                patrol_product: false,
                 om_outbox: None,
                 app: None,
             },
@@ -1100,7 +1099,6 @@ impl Dirs {
         settings.disk = Default::default();
         settings.developers = Default::default();
         settings.skills = Default::default();
-        settings.patrol = None;
         Dirs {
             root,
             repo,

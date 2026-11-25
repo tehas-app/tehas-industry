@@ -1,6 +1,6 @@
 ---
 name: millwright-audit
-description: Use when a millwright pass finds nothing to queue and nothing to shape, or when the owner asks, to audit a component of the industry through one lens - security, error handling, type safety, performance, architecture or simplicity - and file what it finds in the private backlog. Also the patrol of a target's dependencies against published advisories (patrol.md), which comes before the audits. The fallback workload of an idle millwright; audits may loop and run side by side, one lens each. Needs the millwright skill's settings and scripts.
+description: Use when a millwright pass finds nothing to queue and nothing to shape, or when the owner asks, to audit a component of the industry through one lens - security, error handling, type safety, performance, architecture or simplicity - and file what it finds in the private backlog. The fallback workload of an idle millwright; audits may loop and run side by side, one lens each. Needs the millwright skill's settings and scripts.
 ---
 
 # Millwright: audit a component, one lens at a time
@@ -21,12 +21,7 @@ it has nothing to do:
 
 1. **The line.** A stop to unstick, work to queue or an issue to shape comes
    first, always (see "Stop for the line").
-2. **A patrol.** When `industry-patrol next` names a target, patrol it
-   before any audit: read `patrol.md`. It needs `industry-patrol` on `PATH`
-   and `[patrol]` in `industry.toml`; without either there is no patrol, the
-   report says which, and the audits go on.
-3. **An audit.** Otherwise, or when the patrol has ended, an audit through
-   one lens (below).
+2. **An audit.** Otherwise, an audit through one lens (below).
 
 ## The lenses
 
@@ -153,12 +148,12 @@ that started it does step 4 and 5.
 
 ## Stop for the line
 
-An audit or a patrol is the idle work. When a pass has a stop to unstick or
-work to queue, that comes first: end or pause the audit or patrol
-(`abandoned` when it will not resume) and do the pass.
+An audit is the idle work. When a pass has a stop to unstick or work to
+queue, that comes first: end or pause the audit (`abandoned` when it will
+not resume) and do the pass.
 
 ## Report
 
 One line per audit: the target, the lens, the commit, and the backlog items
-it filed, or "nothing found". A patrol reports as `patrol.md` says. Findings are triaged with the rest of the
+it filed, or "nothing found". Findings are triaged with the rest of the
 backlog (`../millwright-triage/SKILL.md`).

@@ -147,8 +147,8 @@ App. Industry's own vocabulary is not put on them.
 
 Every part that is built and deployed ships in 1.0 with its surface frozen
 (Decisions): the workshop, the wizard, Obeya's routes, the gateway and its
-token budgets, the concierge, the night guard, remanufacture, the engineer's
-scoring and achievements.
+token budgets, the concierge, the night guard (removed in 2.0: see "Changed
+in 2.0"), remanufacture, the engineer's scoring and achievements.
 
 The token budgets ship (Decisions): `[budget]` in `factory.toml`,
 `[pool.<name>.budget]`, and `--tokens-per-day`, `--tokens-per-month` and
@@ -430,9 +430,8 @@ whatever uses it.
 - `industry-millwright`, the `mw-*` scripts and `skills/millwright/scripts/`.
   They are versioned with the skill (Decisions). Their medium bugs are still
   required for 1.0.
-- `industry-fleet`, `industry-engineer`, `industry-patrol`,
-  `industry-concierge`, `industry-workshop`, `industry-wizard` and
-  `industry-mcp`. The `industry` verbs of each part are public.
+- `industry-fleet`, `industry-engineer`, `industry-concierge`,
+  `industry-workshop`, `industry-wizard` and `industry-mcp`. The `industry` verbs of each part are public.
 - The gate's own words, what `millwright-gate` runs from
   `SSH_ORIGINAL_COMMAND` (`status --json`, `live --json`, `usage --json`,
   `factory drain|undrain|hold|api|status|disk|clean|history|order|plugin-skills|answer|question`). The
@@ -733,12 +732,13 @@ plan's Decisions say so.
 5. **`industry-patrol`.** Recommended: internal, as the plan's table has it.
    Its units run it, from the same release; no person or other program
    does. The night guard's settings, `[patrol]`, are public. Applied: not on
-   the list.
+   the list. Removed in 2.0: see "Changed in 2.0".
 6. **`[fleet.<industry>]`, `[patrol]` and the `MW_*` keys.** Recommended:
    `[fleet.<industry>]` and `[patrol]` public, since a person writes them in
    `industry.toml` and a settings change that refuses them breaks a host;
    the `MW_*` keys of `millwright.env` internal, versioned with the skill as
-   its scripts are. Applied that way.
+   its scripts are. Applied that way. `[patrol]` removed in 2.0: see
+   "Changed in 2.0".
 7. **`[[app]]` and `INDUSTRY_DEPLOY_TOKEN`.** Recommended: building. The
    settings say nothing reads them yet. Applied: building. Removed in 2.0
    (#1668): see "Changed in 2.0".
@@ -1510,7 +1510,7 @@ that names it loads with a note.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `[backend] release_repo` defaults to `tehas-app/tehas-factory`. An explicit `tehas-app/tehas`, in any case, is refused with 78 by `industry settings check` and every command that loads the settings, and the line names the new name: `industry.toml: backend release_repo "tehas-app/tehas" is tehas's old name; it is "tehas-app/tehas-factory" now`. No rewrite turns it into the new name: the host's settings repository changes it in a pull request of its own | `setting` (its default, and a value refused) | Hosts' `industry.toml` |
-| A factory's `TEHAS_REPO`, `[backend] platform` (a clone of the old name), `[concierge.factory.*] repo`, `[patrol] targets` and `[[skills]] repo` that name `tehas-app/tehas`, in any case, still load, each with a note every command that loads the settings says: `factories/<name>/instance.env: TEHAS_REPO "tehas-app/tehas" names tehas's old repository; it is "tehas-app/tehas-factory" now, and GitHub redirects the old name only until it is used again`. The factory whose own project is tehas is the one most likely to name it | `setting` (a note) | Hosts' settings repositories |
+| A factory's `TEHAS_REPO`, `[backend] platform` (a clone of the old name), `[concierge.factory.*] repo` and `[[skills]] repo` that name `tehas-app/tehas`, in any case, still load, each with a note every command that loads the settings says: `factories/<name>/instance.env: TEHAS_REPO "tehas-app/tehas" names tehas's old repository; it is "tehas-app/tehas-factory" now, and GitHub redirects the old name only until it is used again`. The factory whose own project is tehas is the one most likely to name it | `setting` (a note) | Hosts' settings repositories |
 
 Not on the list, all internal: the host's front and `cargo xtask tehas`
 download from the same constant, `settings::RELEASE_REPO_DEFAULT`, in
@@ -1910,15 +1910,13 @@ sign-in (the landing site's and the chat's), each with its own callback.
 The person's token is held under their key for the ticket pages' presses
 from the sign-in on. The tokens the workshop keeps are the port's: pi's
 `token_over(Scope::Agent)` over the factories' repositories of the first
-one's owner, the settings pull's `token(Scope::Files)`, the patrol's
-`token_over(Scope::Files)` over its targets in the App's grant, and the
-ticket wizard's `token(Scope::Read)`. The App's login is read by
+one's owner, the settings pull's `token(Scope::Files)` and the ticket
+wizard's `token(Scope::Read)`. The App's login is read by
 github-client's App setup (`GET /app`), as the host's commands read it.
 What going through the ports changes:
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| A patrol target outside the App's grant | behaviour, log line | Operators. Before, one token was minted over every `[patrol] targets` repository of the first factory's owner, so one target the App is not installed on failed the patrol's token for all of them, and a target of another owner was cloned with no token whatever it was. Now the targets the grant covers get the token. A target outside it is read anonymously when GitHub says it is public, and cloned with no token, as before. A private one is `Forbidden`, never given a wider token, and the workshop says once, while it stays so: `the patrol cannot read <target>: it is private and the App's grant does not cover it (Forbidden); install the App on it, or leave it out of [patrol] targets`. The remedy is one of the two. A target GitHub has no installation for (404) is outside the grant as a refused one is, and the others keep their token. Whether a target outside the grant is public is asked again only with a new token (about hourly), not each minute, and a spent budget or a passing failure keeps the last answer |
 | The ticket wizard's read token | behaviour | The wizard. Its reach widens to pull requests on the same repository (`Scope::Read`: contents, issues, pull requests and metadata, read), where 1.x's left pull requests out: tehas's ports have no narrower scope, and narrowing it is for 2.1. It still covers the factory's one repository and writes nothing |
 | A sign-in with no factory of `[workshop]` | behaviour | Operators. The sign-in sites are built on the first watched factory's repository, since the port's site is a project's. A workshop with no factory still serves, and answers a sign-in with 503 (`no one signs in on <origin>`), where 1.x signed people in. The settings refuse an empty `[workshop] factories`, so a workshop that starts has one. The remedy is to add a factory to `[workshop] factories` |
 | A sign-in GitHub refuses | log line, page | People. The sign-in's error says `GitHub refused the sign-in`, without GitHub's error code. One GitHub could not finish says why in plain words (`GitHub's sign-in did not finish: GitHub could not be reached; try again in a minute`) |
@@ -2063,6 +2061,35 @@ are not affected. Gone with it, in `retired.names`: the rewrite's takes of
 these keys (`rewrite_industry`, `rewrite_factory` and their lists) and its
 drops of the instance.env lines tehas 2.0 tolerates (`ENERGY_SETTINGS`,
 `PLUGIN_SETTINGS`).
+
+### The night guard's patrol is gone
+
+The night guard's patrol (`industry-patrol`) scanned the locked
+dependencies of the repositories in `[patrol] targets` against published
+advisories, as the millwright's idle work before an audit. The owner
+decided to drop it, and 2.0 removes it. No patrol runs from industry 2.0
+until tehas-plugin-guard's dependency advisories in 2.1. The owner ruled
+its settings ignored, not refused ("Removed settings are ignored"). A 2.0
+release carries no `industry-patrol`, and a 1.0.0 host's `industry
+upgrade` installs every program its own release named, so it fails at the
+install and rolls back: upgrade the host to industry v1.0.1 first, which
+leaves a program the new release lacks as it is.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| The night guard's patrol: `[patrol]` (`targets`, `toolchain`) in `industry.toml`, `[patrol]` (`product`) in a factory's `factory.toml`, the program `industry-patrol` and the verb `mw-mem audit start <owner/name> patrol` | `section` and `setting` lines; an internal program and verb | Settings repository authors: a 1.0.x `[patrol]` in either file still loads, and every command that loads the settings says it is ignored, with the note `[patrol] is ignored, since 2.0 has no patrol`; take it out once no host that shares the repository runs industry 1.0.x. Operators: no patrol runs until tehas-plugin-guard's dependency advisories in 2.1. Upgrade the host to industry v1.0.1 before 2.0: a 1.0.0 host's upgrade to a release without `industry-patrol` fails at the install and rolls back. `workshop create` no longer pushes `industry-patrol` into the workshop's container or makes its scan user, folder and sudoers rule, and it removes what 1.x left, each part only where it is there: in the container, after the workshop's restart, the binary, its sudoers rule and the one a run left beside it, `/var/lib/industry-patrol`, the patrol's token directory and the `patrol-scan` user with its home and group; on the host `/usr/local/bin/industry-patrol` and its `.prev`. Millwright agents: `mw-mem audit start <owner/name> patrol` and `mw-mem audit list <owner/name>` answer 64; a memory's 1.x patrol rows are kept, the untargeted `mw-mem audit list` leaves them out, and `mw-mem audit end <id> abandoned` clears one 1.x left running |
+
+Not on the list, gone with it, all internal: the `patrol` crate,
+`settings::Patrol`, `Settings::patrol`, `Settings::patrolled`,
+`Factory::patrol_product`, the workshop's patrol token keeper
+(`watch::keep_patrol_token`, `patrol_grant`, `PatrolGrant`, `PatrolSeen`,
+`Want::Patrol`, `forbidden_line`, `token_seen` and `watch::Minted`, the
+token's wrapper, whose other field was `forbidden`),
+`Reach::patrol_gh` and `MW_PATROL_GH`, the workshop's patrol log line for a
+target outside the App's grant, and `skills/millwright-audit/patrol.md`
+with the millwright-audit skill's patrol step. No `factory-api` item
+changes, so the end-to-end tests are not affected. The distinctive names
+are in `retired.names`.
 
 ### Decided, and not made yet
 

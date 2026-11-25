@@ -1303,3 +1303,36 @@ terminal_chat = true dropped	ignored settings
 retract_links dropped: the workshop	ignored settings
 dropped: an empty list of apps	ignored settings
 left tehas core in 2.0, and tehas no longer reads it	ignored settings
+
+# The night guard's patrol, removed from 2.0 (owner, 2026-11-25): the patrol
+# crate and industry-patrol's code, its settings (ignored, not refused, so
+# bare patrol and [patrol] stay off this list), the workshop's patrol token
+# keeper, the scan user's setup and the patrol's lock in the millwright's
+# memory. industry-patrol and patrol-scan stay off: workshop create names
+# the 1.x binary and scan user to remove them. Its verbs are on, and so is
+# `[patrol] product`, the setting the factory's patrol read.
+patrol::	patrol, 2.0
+crates/patrol	patrol, 2.0
+"../patrol"	patrol, 2.0
+\bpatrolled\b	patrol, 2.0
+\bpatrol_product\b	patrol, 2.0
+\bpatrol_gh\b	patrol, 2.0
+MW_PATROL_GH	patrol, 2.0
+\bPATROL_GH\b	patrol, 2.0
+\bPATROL_USER\b	patrol, 2.0
+\bPATROL_SUDOERS\b	patrol, 2.0
+\bpatrol_sudoers_steps\b	patrol, 2.0
+\bkeep_patrol_token\b	patrol, 2.0
+\bpatrol_grant\b	patrol, 2.0
+\bPatrolGrant\b	patrol, 2.0
+\bPatrolSeen\b	patrol, 2.0
+\bpatrol_words\b	patrol, 2.0
+\bforbidden_line\b	patrol, 2.0
+\btoken_seen\b	patrol, 2.0
+\bPatrol\b	patrol, 2.0
+\bPatrolFile\b	patrol, 2.0
+\bFactoryPatrolFile\b	patrol, 2.0
+patrol.md	patrol, 2.0
+industry-patrol next	patrol, 2.0
+industry-patrol sandbox	patrol, 2.0
+[patrol] product	patrol, 2.0

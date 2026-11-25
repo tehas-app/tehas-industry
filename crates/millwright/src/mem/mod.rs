@@ -190,10 +190,6 @@ pub const USAGE: &str = queue::fill!(
                                           exits 1 when every lens runs
   audit start <target> <lens> <commit>    begin one; prints its id; exits 1
                                           when that lens already runs
-  audit start <owner/name> patrol <copy-date>
-                                          the lock of a patrol (night
-                                          guard); exits 1 when one of that
-                                          repository already runs
   audit end <id> <done|abandoned> [findings]
   audit list [target] [--all|--limit <n>]
                                           each lens: last run, running. The

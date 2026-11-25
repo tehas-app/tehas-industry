@@ -32,8 +32,8 @@ pub const WORKSHOP_PAGE: Caller = Caller::new("workshop.page");
 /// A person's sign-in to the workshop. Public because the workshop's
 /// sign-in names it (slice 20a).
 pub const WORKSHOP_SIGN_IN: Caller = Caller::new("workshop.sign-in");
-/// The tokens the workshop keeps for pi, the settings pull, the patrol and
-/// the ticket wizard (slice 20a).
+/// The tokens the workshop keeps for pi, the settings pull and the ticket
+/// wizard (slice 20a).
 pub const WORKSHOP_TOKENS: Caller = Caller::new("workshop.tokens");
 /// The ticket wizard's and Obeya's calls as a person: who they are to a
 /// factory's repository, a ticket filed, withdrawn or changed, a filing's
