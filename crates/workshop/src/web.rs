@@ -1925,13 +1925,14 @@ impl App {
             .await
     }
 
-    /// Whether `factory`'s features list every one industry needs, `answer`
-    /// and `question` among them, as last read; false before the first read.
-    fn answer_of(&self, factory: &str) -> bool {
+    /// What the sync last read of `factory`'s features: every one industry
+    /// needs, `answer` and `question` among them, or the first it lacks;
+    /// None before the first read.
+    fn answer_of(&self, factory: &str) -> Option<workshop_sync::watch::Features> {
         self.board
             .tabs
             .get(factory)
-            .is_some_and(|tab| lock(&tab.synced).answer)
+            .and_then(|tab| lock(&tab.synced).features)
     }
 
     /// The line's record of `factory` for a pass that settled at `at`, from
@@ -2769,7 +2770,7 @@ impl App {
         use queue::ticket::Ticket;
         setup.managed()
             && matches!(now_is, Ticket::Question | Ticket::NeedsPerson)
-            && self.answer_of(&setup.factory)
+            && self.answer_of(&setup.factory) == Some(workshop_sync::watch::Features::Manageable)
     }
 
     /// What `f`'s `tehas question` says of ticket `n`, read afresh within
@@ -3682,7 +3683,7 @@ impl App {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::LABELS_ONLY));
         }
         ticket_chat::answer_route(self.answer_of(&setup.factory))
-            .map_err(|why| refuse(StatusCode::SERVICE_UNAVAILABLE, why.says()))?;
+            .map_err(|why| refuse(StatusCode::SERVICE_UNAVAILABLE, &why.says()))?;
         self.answer_on(t, setup, n, person, ask).await
     }
 

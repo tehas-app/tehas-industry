@@ -582,10 +582,11 @@ pub fn unsupported(s: &settings::Settings) -> Vec<String> {
         .filter(|(_, f)| below_lowest(&f.tag))
         .map(|(name, f)| {
             format!(
-                "factories/{name}/factory.toml: tag {:?} is older than tehas {}, the lowest release industry supports; move it to {} or later",
+                "factories/{name}/factory.toml: factory {name}'s tehas {} is below the lowest \
+                 industry 2.0 manages, {lowest}; move it to {lowest} or later with industry \
+                 1.0.x's factory upgrade before the host's upgrade (docs/upgrade-2.0.md)",
                 f.tag,
-                factory_api::LOWEST,
-                factory_api::LOWEST
+                lowest = factory_api::LOWEST,
             )
         })
         .collect()

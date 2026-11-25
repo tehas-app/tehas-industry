@@ -15,6 +15,9 @@ serde_json.workspace = true
 sha2.workspace = true
 syn.workspace = true
 tar.workspace = true
+# `lifecycle::unsupported`, the tehas range the settings check and the
+# upgrade hold a factory's tag to, so config-check holds it to the same.
+provision = { path = "../provision" }
 settings = { path = "../settings" }
 site = { path = "../site" }
 

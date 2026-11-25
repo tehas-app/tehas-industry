@@ -2384,6 +2384,7 @@ dependencies = [
  "flate2",
  "minisign-verify",
  "proc-macro2",
+ "provision",
  "serde_json",
  "settings",
  "sha2",

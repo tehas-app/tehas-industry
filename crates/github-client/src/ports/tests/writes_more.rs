@@ -1452,6 +1452,7 @@ fn edit_comment_edits_only_the_bots_own_comment() {
     );
     all_played(&player);
     assert_eq!(got, Err(Outcome::Forbidden), "no bot id is known");
+    assert_eq!(writes(&site), 0, "no bot id is known");
 }
 
 /// Through a handle that is not the factory's own, the operator's, every

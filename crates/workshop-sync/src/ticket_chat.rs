@@ -551,30 +551,40 @@ pub fn answer_asked(asked: &Asked) -> Result<(), &'static str> {
 /// Why an answer press goes nowhere, before anything runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnswerRefused {
-    /// The sync has not read the factory's features yet, or found one
-    /// industry needs missing.
+    /// The sync has not read the factory's features yet.
     Unread,
+    /// The sync read them, and they lack this one industry needs, so
+    /// industry does not manage the factory.
+    Lacks(&'static str),
 }
 
 impl AnswerRefused {
-    pub fn says(self) -> &'static str {
+    pub fn says(self) -> String {
         match self {
-            AnswerRefused::Unread => ANSWERS_UNREAD,
+            AnswerRefused::Unread => ANSWERS_UNREAD.to_owned(),
+            AnswerRefused::Lacks(feature) => lacks(feature),
         }
     }
 }
 
-/// Whether an answer goes to `tehas answer`, given whether the sync read
-/// the factory's features and found every one industry needs, or why it
-/// goes nowhere. Industry 2.0 answers through `tehas answer` and `tehas
+/// What an answer press says of a factory whose features lack `feature`,
+/// one industry needs.
+pub fn lacks(feature: &str) -> String {
+    format!("This factory's tehas lacks \"{feature}\", so industry does not manage it.")
+}
+
+/// Whether an answer goes to `tehas answer`, given what the sync read of
+/// the factory's features (None before the first read), or why it goes
+/// nowhere. Industry 2.0 answers through `tehas answer` and `tehas
 /// question` alone, which every factory it manages has. Pure: the one
 /// decision of an answer press, whichever route took it, and of the view's
 /// answers.
-pub fn answer_route(manageable: bool) -> Result<(), AnswerRefused> {
-    if manageable {
-        Ok(())
-    } else {
-        Err(AnswerRefused::Unread)
+pub fn answer_route(features: Option<crate::watch::Features>) -> Result<(), AnswerRefused> {
+    use crate::watch::Features;
+    match features {
+        None => Err(AnswerRefused::Unread),
+        Some(Features::Lacks(feature)) => Err(AnswerRefused::Lacks(feature)),
+        Some(Features::Manageable) => Ok(()),
     }
 }
 
@@ -910,11 +920,11 @@ pub struct Page<'a> {
     /// this person about this ticket now.
     pub assistant: bool,
     pub thinking: bool,
-    /// Whether the sync read the factory's features and found every one
-    /// industry needs, `answer` and `question` among them; false before the
-    /// first read. The answers and proposals are decided by [`answer_route`]
-    /// from it, as the route decides the press.
-    pub has_answer: bool,
+    /// What the sync read of the factory's features: every one industry
+    /// needs, `answer` and `question` among them, or the first it lacks;
+    /// None before the first read. The answers and proposals are decided by
+    /// [`answer_route`] from it, as the route decides the press.
+    pub has_answer: Option<crate::watch::Features>,
     /// Whether the factory's `tehas question` was asked of the ticket, and
     /// what it said. The answers offered are its choices, and no other.
     pub asked: &'a Asked,
@@ -941,7 +951,7 @@ pub enum Asked {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Answers {
     pub answers: Vec<Offered>,
-    pub why: Option<&'static str>,
+    pub why: Option<String>,
 }
 
 /// The [`Answers`] of the question of `kind`. A question of another kind,
@@ -964,9 +974,9 @@ fn answers(p: &Page<'_>, kind: QuestionKind) -> Answers {
     let why = answer_route(p.has_answer)
         .err()
         .map(AnswerRefused::says)
-        .or(answer_asked(p.asked).err())
-        .or((!p.allowed).then_some(NOT_ALLOWED))
-        .or(offered.is_empty().then_some(unoffered));
+        .or(answer_asked(p.asked).err().map(str::to_owned))
+        .or((!p.allowed).then(|| NOT_ALLOWED.to_owned()))
+        .or(offered.is_empty().then(|| unoffered.to_owned()));
     Answers {
         answers: offered,
         why,
@@ -1084,17 +1094,16 @@ fn proposals(mut chat: Vec<Value>, p: &Page<'_>) -> Vec<Value> {
                     .answers
                     .iter()
                     .find(|o| typed.as_ref() == Some(o.choice()));
-                let why = match found {
+                match found {
                     Some(o) => {
                         row["text"] = json!(format!("Answer: {}", o.label()));
-                        block.why
+                        block.why.clone()
                     }
                     // Nothing offered: why, as the ticket's own block says
                     // it. Something else offered: not one of them.
-                    None if block.answers.is_empty() => block.why,
-                    None => Some(NOT_A_CHOICE),
-                };
-                why.map(str::to_owned)
+                    None if block.answers.is_empty() => block.why.clone(),
+                    None => Some(NOT_A_CHOICE.to_owned()),
+                }
             }
             Ok(a) => refused(p.now, &a, p.login, p.allowed),
             Err(_) => Some("This is not a press.".to_owned()),

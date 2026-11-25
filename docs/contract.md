@@ -381,9 +381,13 @@ verbs alone. Whether a factory has them is read from its feature words
 with the factory's start order, at most every ten minutes. Both are in
 `factory_api::NEEDED`, which every tehas from `factory_api::LOWEST`
 (v2.0.0-alpha.1) lists, so a factory that lacks one is not synced at all.
-Before anything runs, an answer press before the sync has read the
-features and found every one industry needs is refused with 503, "The
-factory's features have not been read yet. Try again in a minute."
+Before anything runs, an answer press is refused with 503:
+
+- before the sync has read the features, "The factory's features have not
+  been read yet. Try again in a minute.";
+- when they were read and lack a word industry needs, "This factory's
+  tehas lacks \"<word>\", so industry does not manage it.", naming the
+  first it lacks.
 
 No answer press writes on GitHub. The view runs the same decision, and
 greys its answers out with the same sentence in `why`.
@@ -400,7 +404,7 @@ Every status the press sends, each with `{"error"}` but 200:
 | 409 | The same answer waits already | |
 | 409 | No question of that kind waits, or it does not offer that option (tehas's 3) | `act.answer.nothing-waits.json` |
 | 502 | The factory did not keep it: its store failed (tehas's 1), it refused an argument (64), or the gate failed | |
-| 503 | The workshop has no way to the factory, or has not read its features yet, or found one industry needs missing | |
+| 503 | The workshop has no way to the factory, or has not read its features yet, or read them and found one industry needs missing (each with its own sentence, above) | |
 | 504 | The gate did not answer in time: the answer may be recorded, and the ticket shows it on its next look | |
 
 The press is public from industry 2.0.0. The ticket page's own press,
@@ -1914,17 +1918,18 @@ millwright skips it, and the workshop's sync refuses it whole. `analytics`
 alone stays optional: tehas 2.0's beta takes out its cost and its views
 (tehas TF-B50), so industry does not hold a factory to it. The end-to-end
 tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState` of
-`factory-api`, and drive a tehas release that lists every word, so they
-are not affected.
+`factory-api`, and call `Api::check_manageable` on a factory made from
+the tehas their manifest names, so they need that pin at v2.0.0-alpha.1
+or later.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `factory_api::LOWEST` is v2.0.0-alpha.1, not v1.0.0. v2.0.0 would refuse every v2.0.0 prerelease, since a prerelease orders before its release (`provision::lifecycle`), while all v2.0.0 prereleases order the same | `factory-api` const (its value) | `industry settings check`, `factory create` and `factory upgrade` (78 below it), the batch millwright (skips), the refusal sentences that name it. The end-to-end tests do not use it |
-| `factory_api::NEEDED` holds 16 words: `history`, `mcp-dashboard-keys`, `state-move`, `clean`, `disk`, `cycle-writes`, `settings-rules`, `status-previews`, `answer` and `question` join it, and `OPTIONAL` holds `analytics` alone, so its length is 1 | `factory-api` const (its value and array length); `feature-word` | The loop and every caller of `Api::check_manageable`; the batch millwright; the workshop's sync. Not the end-to-end tests |
+| `factory_api::NEEDED` holds 16 words: `history`, `mcp-dashboard-keys`, `state-move`, `clean`, `disk`, `cycle-writes`, `settings-rules`, `status-previews`, `answer` and `question` join it, and `OPTIONAL` holds `analytics` alone, so its length is 1 | `factory-api` const (its value and array length); `feature-word` | The loop and every caller of `Api::check_manageable`; the batch millwright; the workshop's sync; the end-to-end tests, which call `check_manageable` (api.rs, allowance.rs, update.rs) and so need their tehas pin at v2.0.0-alpha.1 or later |
 | `factory_api::settings_rules::NO_SUCH_VERB` (64) is gone: every tehas from `LOWEST` has the console's settings rules, so a console that answers 64 fails `factory create` and `factory upgrade` as any other failure does, "ask tehas for its settings rules: exit 64" | `factory-api` const | provision's settings check. Not the end-to-end tests |
-| The answer press's 409 "The factory's features do not list `answer` and `question`", with its sentence "This factory has no `tehas answer` and `tehas question`; industry 2.0 needs tehas 2.0, whose factories do.", is gone. A factory without them is not synced, so its press is the 503 of features not read | status and refusal of `POST /obeya/f/<f>/ticket/<n>/act` and `POST /api/<f>/ticket/<n>/act` | Obeya, which showed a 409's sentence to the person and shows its own words for a factory that is down on a 503 (crates/obeya/src/web/chat.rs); it matches no sentence. No factory industry 2.0 manages lacks the words, so the press it sends meets neither |
+| The answer press's 409 "The factory's features do not list `answer` and `question`", with its sentence "This factory has no `tehas answer` and `tehas question`; industry 2.0 needs tehas 2.0, whose factories do.", is gone. A factory without them is not synced, so its press is a 503 that names the word it lacks: "This factory's tehas lacks \"<word>\", so industry does not manage it." The ticket's view greys its answers out with the same sentence in `question.why` and `stop.why`, and a proposed answer's `why` | status and refusal of `POST /obeya/f/<f>/ticket/<n>/act` and `POST /api/<f>/ticket/<n>/act`; the view's `why` | Obeya, which showed a 409's sentence to the person and shows its own words for a factory that is down on a 503 (crates/obeya/src/web/chat.rs); it matches no sentence, and shows a view's `why` as given. No factory industry 2.0 manages lacks the words, so the press it sends meets neither |
 | The workshop's sync refuses a factory that lacks any word of `NEEDED`, naming the first: "the factory lacks \"<word>\": industry needs tehas <LOWEST> or later". It said so of `start-order` alone | log line and the tab's paused line | Operators |
-| `millwright-gate`'s exit 69, for a factory whose features lack `disk` on `factory disk`, is gone: the gate reads the disk only of a factory that lists every word of `NEEDED`, and one that does not fails with 1, "tehas api: the factory lacks \"<word>\"" | exit status | The millwright adapter's `disk` verb, which passes the gate's status on. Its own 69, for a verb with no `MW_GATE` or no tool on the server, stays |
+| `millwright-gate`'s exit 69, for a factory whose features lack `disk` on `factory disk`, is gone: the gate reads the disk only of a factory that lists every word of `NEEDED`, and one that does not fails: the line "tehas api: the factory lacks \"<word>\"" goes to the gate's journal, and the SSH caller sees exit 1 | exit status | The millwright adapter's `disk` verb, which passes the gate's status on. Its own 69, for a verb with no `MW_GATE` or no tool on the server, stays |
 
 Removed names, in `retired.names`: `NO_SUCH_VERB`, `NO_VERB`,
 `AnswerRefused::NoVerb` and `DiskUnread`.
