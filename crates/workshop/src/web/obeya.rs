@@ -1781,6 +1781,10 @@ impl App {
             Ok(x) => x,
             Err((status, why)) => return error(status, &why),
         };
+        // Known before anything is filed: the release is put through them.
+        let Some(sites) = self.milestone_sites(f) else {
+            return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
+        };
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
@@ -1845,9 +1849,6 @@ impl App {
         {
             return *r;
         }
-        let Some(sites) = self.milestone_sites(f) else {
-            return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
-        };
         let key = self.hold_person(person);
         for n in &numbers {
             match workshop_sync::milestones::place(sites, key.clone(), *n, number).await {
