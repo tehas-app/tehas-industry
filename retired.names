@@ -1263,3 +1263,9 @@ github_client::usage	I4 slice 23
 \brest_name\b	I4 slice 23
 \bwith_cost\b	I4 slice 23
 \bcost_of\b	I4 slice 23
+\btaggable\b	I4 slice 23
+\bas_agent\b	I4 slice 23
+\binto_reason\b	I4 slice 23
+\bLOW_PERCENT\b	I4 slice 23
+\bSUMMARY_EVERY_SECS\b	I4 slice 23
+\brecord_as\b	I4 slice 23
