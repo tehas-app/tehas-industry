@@ -13,8 +13,9 @@
 //! arguments to `industry-millwright file-issue`, which acts as the
 //! operator's own `gh` login.
 //!
-//! Never a duplicate: a filing whose answer was lost is settled by reading
-//! the backlog's newest open issues for its title, never sent again.
+//! Never a duplicate: a filing whose answer was lost may have been made,
+//! so it is never sent again, and the stop says to search the backlog
+//! first.
 
 use std::io::Write;
 use std::num::NonZeroU32;
@@ -25,8 +26,8 @@ use github_client::ports;
 use queue::ticket::industry;
 use regex::Regex;
 use tehas_ports::{
-    AccountKind, Actor, At, Body, Caller, Colour, Filter, Got, MarkName, MarkSpec, NewTicket,
-    Outcome, Priority, Report, Sent, Site, TicketKey, TicketState, Unread, Within,
+    Actor, Body, Caller, Colour, Got, MarkName, MarkSpec, NewTicket, Outcome, Priority, Report,
+    Sent, Site, TicketKey, TicketState, Unread, Within,
 };
 
 /// The verb's usage, as the script's header says it.
@@ -68,9 +69,6 @@ pub const COMPONENT_COLOUR: &str = "1d76db";
 pub const SEARCH_FIRST: NonZeroU32 = NonZeroU32::new(10).unwrap();
 /// The most open backlog issues of a title read before filing it.
 pub const SAME_TITLE_FIRST: NonZeroU32 = NonZeroU32::new(20).unwrap();
-/// The most of the backlog's newest open issues read to settle a filing
-/// whose answer was lost.
-pub const SETTLE_FIRST: NonZeroU32 = NonZeroU32::new(20).unwrap();
 
 /// Why `verb` is refused, when it writes and `var` says it runs in an
 /// audit's agent ([`crate::audit_agent`]). The agent returns its findings as
@@ -194,27 +192,16 @@ impl Settings {
 }
 
 /// Where `file-issue` reads and writes: the site of each repository, the
-/// backlog's and the components', who acts, and the caller the sites
-/// count it under.
+/// backlog's and the components', and the caller the sites count it
+/// under. The operator acts, always.
 pub trait Places {
     /// The site of `repo` (`owner/name`).
     fn site(&self, repo: &str) -> Result<Arc<dyn Site>, String>;
-    /// Who reads and writes.
-    fn actor(&self) -> Actor;
     /// The caller the sites count the reads and writes under.
     fn caller(&self) -> Caller;
     /// What a handle met, for a caller that says it once a pass. The
     /// verb says each failure itself, so by default nothing.
     fn said(&self, _reports: Vec<Report>) {}
-    /// The time now, as the sites read it: a filing's attempt starts
-    /// here, and an issue made before it is never that filing. By default
-    /// this machine's clock.
-    fn now(&self) -> At {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-        At::new(secs)
-    }
 }
 
 /// One issue a search found.
@@ -259,16 +246,6 @@ pub struct Finding {
     /// The finding's text, before the line that says who filed it.
     pub text: String,
     pub security: bool,
-}
-
-/// A finding filed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Filed {
-    /// Where a person opens the issue.
-    pub link: String,
-    /// GitHub's answer to the filing was lost and the issue was found in
-    /// the backlog by its title.
-    pub settled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -363,7 +340,7 @@ pub fn filed_body(body: &str, s: &Settings, component: &str) -> String {
 
 /// Whether `outcome` leaves a write that may have been made: it went out
 /// and no answer came, or GitHub's answer did not read. Such a write is
-/// settled by a read, never sent again.
+/// never sent again.
 pub fn uncertain(outcome: &Outcome) -> bool {
     match outcome {
         Outcome::Unavailable { sent, .. } => *sent != Sent::No,
@@ -372,14 +349,14 @@ pub fn uncertain(outcome: &Outcome) -> bool {
     }
 }
 
-/// One pass of `site`: `run` with the handles it asks for, as `at`'s
-/// actor, the reports it gathers given to `at`.
+/// One pass of `site`: `run` with the handles it asks for, as the
+/// operator, the reports it gathers given to `at`.
 async fn on<T: Send + 'static>(
     at: &impl Places,
     site: &Arc<dyn Site>,
     run: impl FnOnce(&ports::Handles, &Actor, &mut Vec<Report>) -> Got<T> + Send + 'static,
 ) -> Got<T> {
-    let by = at.actor();
+    let by = crate::site::OPERATOR;
     let (got, reports) = ports::blocking(site, at.caller(), move |h| {
         let mut reports = Vec::new();
         let got = run(h, &by, &mut reports);
@@ -484,10 +461,9 @@ pub async fn search(s: &Settings, at: &impl Places, words: &str) -> (Vec<Found>,
 /// a token. Then an open backlog issue of the same title stops it
 /// ([`ALREADY_OPEN`]); then the component's label is made or put back in
 /// its colour, and the issue is filed with its labels, which are asked
-/// for, not promised. A filing whose answer was lost is settled by
-/// reading the backlog's newest open issues for its title: found, it is
-/// filed; not found, it may have been, and it is never sent again.
-pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<Filed, Stop> {
+/// for, not promised. The issue's link, or why not. A filing whose answer
+/// was lost may have been made, and it is never sent again.
+pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<String, Stop> {
     if s.component(&f.component).is_none() {
         return Err(Stop {
             code: BAD_USAGE,
@@ -549,8 +525,6 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<Filed, 
         parent: None,
     };
     let site = reach(at, backlog)?;
-    // An issue made before this is never this filing.
-    let start = at.now();
     let filed = match on(at, &site, move |h, by, reports| {
         let mut w = h.ticket_writes(by)?;
         let made = w.ensure_mark(&spec).map_err(|o| (o, true));
@@ -562,91 +536,29 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<Filed, 
     {
         Ok(filed) => filed,
         // The pass itself lost its answer: the filing may have gone out.
-        Err(o) if uncertain(&o) => return settle(at, &site, backlog, &f.title, start, &o).await,
+        Err(o) if uncertain(&o) => return Err(may_have_filed(backlog, &o)),
         Err(o) => return Err(Stop::gh(format!("{backlog}: {}", o.line()))),
     };
     match filed {
-        Ok(posted) => Ok(Filed {
-            link: posted.link.as_str().to_owned(),
-            settled: false,
-        }),
+        Ok(posted) => Ok(posted.link.as_str().to_owned()),
         Err((o, true)) => Err(Stop::gh(format!(
             "{backlog}: the label {}: {}",
             labels[0],
             o.line()
         ))),
-        Err((o, false)) if uncertain(&o) => settle(at, &site, backlog, &f.title, start, &o).await,
+        Err((o, false)) if uncertain(&o) => Err(may_have_filed(backlog, &o)),
         Err((o, false)) => Err(Stop::gh(format!("{backlog}: the filing: {}", o.line()))),
     }
 }
 
-/// A filing whose answer `lost` was lost, settled by the backlog's newest
-/// open issues ([`SETTLE_FIRST`]): the filing is one of `title` (as the
-/// adapter compares titles), made at or after `start`, by the account that
-/// acts, when that account is ours (the App's bot, by its type and
-/// numeric id). Any other account, the operator's among them (the
-/// operator is never ours), cannot be told from another person's filing,
-/// so it is never settled as filed: it may have been.
-#[expect(
-    clippy::field_reassign_with_default,
-    reason = "P1's freeze rule: a ports struct is built from its default and its fields set by name, never a literal"
-)]
-async fn settle(
-    at: &impl Places,
-    site: &Arc<dyn Site>,
-    backlog: &str,
-    title: &str,
-    start: At,
-    lost: &Outcome,
-) -> Result<Filed, Stop> {
-    let may = |why: String| {
-        Stop::gh(format!(
-            "{backlog}: the filing: {}; it may have been filed ({why}): search the backlog before filing again",
-            lost.line()
-        ))
-    };
-    let mut open = Filter::default();
-    open.open = Some(true);
-    let read = on(at, site, move |h, by, reports| {
-        let mut i = h.identity(by)?;
-        let me = i.me();
-        reports.extend(i.take_reports());
-        let me = match me {
-            Ok(me) => me,
-            Err(o) => return Ok(Err(o)),
-        };
-        let mut t = h.tickets(by)?;
-        let got = t.recent(&open, SETTLE_FIRST);
-        reports.extend(t.take_reports());
-        Ok(Ok((me, got?)))
-    })
-    .await
-    .map_err(|o| may(format!("the backlog not read: {}", o.line())))?;
-    let (me, newest) = read.map_err(|o| may(format!("who files not read: {}", o.line())))?;
-    if me.kind != AccountKind::Ours || me.id.is_none() {
-        return Err(may(
-            "the filing account is not ours, so its issue cannot be told from another's".to_owned(),
-        ));
-    }
-    newest
-        .items
-        .iter()
-        .find(|d| {
-            ports::same_title(&d.title, title)
-                && d.created.secs() >= start.secs()
-                && d.author
-                    .as_ref()
-                    .is_some_and(|a| a.kind == AccountKind::Ours && a.id.is_some() && a.id == me.id)
-        })
-        .map(|d| Filed {
-            link: d.link.as_str().to_owned(),
-            settled: true,
-        })
-        .ok_or_else(|| {
-            may(format!(
-                "none of ours made since the attempt among the {SETTLE_FIRST} newest open issues"
-            ))
-        })
+/// A filing whose answer `lost` was lost: it may have been made. The
+/// operator files, and an operator's issue cannot be told from another
+/// person's, so no read settles it.
+fn may_have_filed(backlog: &str, lost: &Outcome) -> Stop {
+    Stop::gh(format!(
+        "{backlog}: the filing: {}; it may have been filed: search the backlog before filing again",
+        lost.line()
+    ))
 }
 
 /// Comments on backlog issue `issue` with `text`, never anywhere else; the
@@ -794,14 +706,8 @@ pub async fn run(
                 security: *security,
             };
             match file(s, at, &finding).await {
-                Ok(filed) => {
-                    if filed.settled {
-                        say(
-                            err,
-                            "GitHub's answer to the filing was lost; the issue was found filed",
-                        );
-                    }
-                    let _ = writeln!(out, "{}", filed.link);
+                Ok(link) => {
+                    let _ = writeln!(out, "{link}");
                     0
                 }
                 Err(why) => stop(err, why),
