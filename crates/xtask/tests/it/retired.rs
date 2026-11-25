@@ -231,11 +231,11 @@ fn the_standards_shared_script_is_not_scanned() {
 const STANDARD_SCRIPT: [(&str, &str); 2] = [
     (
         "scripts/architecture.py",
-        "2553e0edca2d62ef6a6cbb2104554d5056563a8899e245e4df0366080ece145c",
+        "485a7e639236c5236e542ff7fb2c9b9d815fcb7646745cbdb5c89f180cd0452b",
     ),
     (
         "scripts/architecture_test.py",
-        "010c725bf4ca70671f7b6b80d40cb72508677f237270217d98b455920fda087e",
+        "dc24197b1b772a5112229231af6d8cb21ebb4deae9ad58656dddd1f807e2698a",
     ),
 ];
 
