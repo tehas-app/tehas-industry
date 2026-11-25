@@ -8,8 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# The fake world of the machine port, for tests. Only dev-dependencies
-# turn it on.
+# The fake world of the machine port and the replay of recorded Incus
+# samples, for tests. Only dev-dependencies turn it on.
 fakes = []
 
 [dependencies]

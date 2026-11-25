@@ -11,6 +11,7 @@ mod disk;
 mod factory_disk;
 mod github;
 mod history;
+mod incus;
 mod journal;
 mod lifecycle;
 mod machine_laws;

@@ -10,7 +10,7 @@ pub use wire::hold::Hold;
 use crate::create::Runner;
 
 /// The key on the factory's Incus instance that holds the note, as JSON.
-pub const KEY: &str = "user.industry.hold";
+pub const KEY: &str = crate::incus::argv::HOLD_KEY;
 
 /// Who a drain through the gate names: the chat asked for it.
 pub const CHAT: &str = "the chat";

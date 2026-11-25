@@ -40,7 +40,7 @@ const DRAINING: &str = "draining";
 /// the upgrade that then succeeds keeps it: tehas-tehas stood drained for
 /// a night that way. The key is industry's own record of the machine, not a
 /// factory file (AGENTS.md rule 1).
-const DRAIN_KEY: &str = "user.industry.drain";
+const DRAIN_KEY: &str = crate::incus::argv::DRAIN_KEY;
 const BY_UPGRADE: &str = "upgrade";
 
 /// Whether the drain `name` holds was set by an upgrade. A read that fails

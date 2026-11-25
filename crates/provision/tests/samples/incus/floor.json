@@ -1,0 +1,172 @@
+[
+ {
+  "from": "provision/tests/it/disk.rs: a factory's machine state with its root disk",
+  "argv": [
+   "incus",
+   "query",
+   "/1.0/instances/acme-web/state"
+  ],
+  "status": 0,
+  "stdout": "{\"status\":\"Running\",\"disk\":{\"root\":{\"usage\":7340032,\"total\":0}}}",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "fleet/tests/it/report.rs: a stopped factory (its answer; fleet asks over ssh)",
+  "argv": [
+   "incus",
+   "query",
+   "/1.0/instances/beta/state"
+  ],
+  "status": 0,
+  "stdout": "{\"status\":\"Stopped\"}",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "provision/tests/it/lifecycle.rs: an_unclear_machine_state_is_an_error_not_missing",
+  "argv": [
+   "incus",
+   "query",
+   "/1.0/instances/odd/state"
+  ],
+  "status": 0,
+  "stdout": "{\"status\":\"Frozen\"}",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "provision/tests/it/archive.rs: Fake's ids",
+  "argv": [
+   "incus",
+   "exec",
+   "acme-web",
+   "--",
+   "id",
+   "-u",
+   "tehas"
+  ],
+  "status": 0,
+  "stdout": "1000",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "provision/tests/it/archive.rs: Fake's ids",
+  "argv": [
+   "incus",
+   "exec",
+   "acme-web",
+   "--",
+   "id",
+   "-g",
+   "tehas"
+  ],
+  "status": 0,
+  "stdout": "1000",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "provision/tests/it/archive.rs: no_machine",
+  "argv": [
+   "incus",
+   "exec",
+   "gone",
+   "--",
+   "id",
+   "-u",
+   "tehas"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "incus: Instance not found",
+  "ms": 0
+ },
+ {
+  "from": "industry-host/tests/it/host_init.rs: ready",
+  "argv": [
+   "incus",
+   "--version"
+  ],
+  "status": 0,
+  "stdout": "7.2\n",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "industry-host/tests/it/host_init.rs: ready (unanswered lines exit 0)",
+  "argv": [
+   "incus",
+   "network",
+   "show",
+   "incusbr0"
+  ],
+  "status": 0,
+  "stdout": "",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "industry-host/tests/it/host_init.rs: ready",
+  "argv": [
+   "incus",
+   "network",
+   "get",
+   "incusbr0",
+   "ipv4.address"
+  ],
+  "status": 0,
+  "stdout": "192.0.2.1/24\n",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "industry-host/tests/it/host_init.rs: ready (unanswered lines exit 0)",
+  "argv": [
+   "incus",
+   "network",
+   "get",
+   "incusbr0",
+   "raw.dnsmasq"
+  ],
+  "status": 0,
+  "stdout": "",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "industry-host/tests/it/host_settings.rs: no profile device yet",
+  "argv": [
+   "incus",
+   "profile",
+   "device",
+   "get",
+   "default",
+   "eth0",
+   "network"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "provision/tests/it/create.rs: boot_state's degraded machine",
+  "argv": [
+   "timeout",
+   "--kill-after=2s",
+   "20s",
+   "incus",
+   "exec",
+   "acme-web",
+   "--",
+   "systemctl",
+   "is-system-running"
+  ],
+  "status": 1,
+  "stdout": "degraded\n",
+  "stderr": "",
+  "ms": 0
+ }
+]

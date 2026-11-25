@@ -7,9 +7,11 @@
 //! own version where an install writes it, so nothing here reads one of its
 //! own (plan, I7 step 10).
 //!
-//! The machine port (IND-G1) is at the root: its values, outcomes and
-//! traits, and with the `fakes` feature its fake world. Its module stays
-//! private, so the port adds no module a test can reach.
+//! The machine port (IND-G1) and its Incus adapter are at the root: the
+//! port's values, outcomes and traits, the adapter `IncusMachines` and its
+//! transports, and with the `fakes` feature the fake world and the replay
+//! of recorded samples. Their modules stay private, so the port adds no
+//! module a test can reach.
 
 pub mod adopt;
 pub mod analytics;
@@ -24,8 +26,14 @@ pub mod journal;
 pub mod layout;
 pub mod lifecycle;
 
+mod incus;
 mod machines;
 
+pub use incus::argv::{BRIDGE, Line, PRESEED, PUT_SH};
+pub use incus::transport::{How, Local, OverRunner, Transport};
+#[cfg(feature = "fakes")]
+pub use incus::transport::{Replay, Sample};
+pub use incus::{IncusMachines, over_runner};
 #[cfg(feature = "fakes")]
 pub use machines::fake::{BootStep, Call, FakeMachines, Times, odd, refuses, times_out};
 pub use machines::{
