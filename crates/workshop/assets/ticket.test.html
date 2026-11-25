@@ -10,11 +10,11 @@
      parts the server's renderer wrote (ticket.parts.test.js, written by
      tests/it/ticket_parts.rs); the title ends as PASS or FAIL and the body
      lists every check. Not served by industry-workshop. It loads the whole
-     of the dashboard's business.css, of which the server serves only the
-     rules the pages share (web_kit::theme::SHARED).
+     of the dashboard's pages.css, of which the server serves only the
+     rules the pages share (site::theme::SHARED).
      tests/it/browser.rs runs it in the gate, at both widths. -->
 <link rel="stylesheet" href="../../../vendor/tehas/host/fun/theme-beesknees26.css">
-<link rel="stylesheet" href="../../../vendor/tehas/host/fun/business.css">
+<link rel="stylesheet" href="../../../vendor/tehas/host/fun/pages.css">
 <link rel="stylesheet" href="theme-industry.css">
 <link rel="stylesheet" href="chat.css">
 <link rel="stylesheet" href="ticket.css">
@@ -218,7 +218,8 @@ check("the_logbook_has_no_box_and_no_buttons", async () => {
 });
 
 // The server renders the logbook, its Markdown by the one renderer
-// (src/markdown.rs, tested in tests/it/markdown.rs); the page puts it in place.
+// (crates/site/src/markdown.rs, tested in its tests/it/markdown.rs); the page
+// puts it in place.
 check("the_logbook_shows_the_markdown_the_server_rendered", async () => {
   const { root } = await page("markdown");
   const entry = root.querySelector(".tk-logbook .tk-md");
@@ -409,17 +410,21 @@ check("files_are_chosen_listed_taken_off_and_sent", async () => {
   root.querySelector('.tk-files [data-unattach="1"]').click();
   assert(root.querySelectorAll(".tk-files li").length === 1, "a file was not taken off");
   root.querySelector(".tk-row button[data-send]").click();
-  await settle();
-  await new Promise((r) => setTimeout(r, 20));
+  // The files are read before the message goes, on the runner's own time:
+  // wait for the post, never a fixed while. A post still to come would
+  // land in the next check's fetch.
+  assert(await eventually(() => server.posts(BASE + "/say").length > 0), "nothing was sent");
   assert(root.querySelector(".tk-file-input").disabled, "files can be chosen while a message goes");
   assert(root.querySelector(".tk-files button").disabled, "a file can be taken off while it goes");
   const posts = server.posts(BASE + "/say");
-  assert(posts.length === 1, "nothing was sent");
+  assert(posts.length === 1, "sent more than once");
   const body = JSON.parse(posts[0].body);
   assert(body.text === "" && body.files.length === 1 && body.files[0].name === "notes.md" && atob(body.files[0].data) === "hello", posts[0].body);
   release();
-  await settle();
-  assert(root.querySelector(".tk-files").hidden && !root.querySelector(".tk-file-input").disabled, "the sent files stayed");
+  assert(
+    await eventually(() => root.querySelector(".tk-files").hidden && !root.querySelector(".tk-file-input").disabled),
+    "the sent files stayed"
+  );
 });
 
 check("a_file_the_chat_does_not_take_is_refused_before_sending", async () => {
@@ -435,10 +440,9 @@ check("files_that_fail_stay_to_send_again", async () => {
   const { root } = await page("attached", { ["POST " + BASE + "/say"]: [400, { error: "shot.png: could not be read: OCR found no text in the image" }] });
   choose(root, [new File(["\x89PNG"], "shot.png")]);
   root.querySelector(".tk-row button[data-send]").click();
-  await settle();
-  await new Promise((r) => setTimeout(r, 20));
+  // As above: the refusal comes after the file is read and sent.
+  assert(await eventually(() => root.querySelector(".tk-said").textContent.includes("OCR found no text")), "no word why");
   assert(root.querySelectorAll(".tk-files li").length === 1, "the file is gone");
-  assert(root.querySelector(".tk-said").textContent.includes("OCR found no text"), "no word why");
 });
 
 check("without_the_assistant_the_box_takes_no_files", async () => {
@@ -498,7 +502,7 @@ check("a_question_is_answered_by_its_buttons", async () => {
   buttons[0].click();
   await settle();
   const posts = server.posts(BASE + "/act");
-  assert(posts.length === 1 && posts[0].body === JSON.stringify({ kind: "answer", choice: "Update this issue" }), JSON.stringify(posts));
+  assert(posts.length === 1 && posts[0].body === JSON.stringify({ issue: 398, choice: "update", by: "janit" }), JSON.stringify(posts));
   const barred = await page("question_barred");
   assert(barred.root.querySelector(".tk-question .tk-choice").disabled, "a barred answer can be pressed");
 });
@@ -958,14 +962,14 @@ check("the_progress_line_sits_above_chat_and_logbook", async () => {
   const kids = [...root.children];
   assert(kids.indexOf(line) < kids.indexOf(root.querySelector(".tk-grid")), "the line is not above the chat and the logbook");
   const names = [...line.querySelectorAll(".tk-sn b")].map((b) => b.textContent);
-  assert(JSON.stringify(names) === JSON.stringify(["Prototype", "In line", "Blueprint", "Production", "Review", "Shipped"]), names.join(","));
+  assert(JSON.stringify(names) === JSON.stringify(["Idea", "In line", "Blueprint", "Production", "Review", "Shipped"]), names.join(","));
   noScroll();
 });
 
 check("production_draws_the_step_its_rounds_its_time_and_its_ticks", async () => {
   const { root } = await page("production", {}, shownStorage());
   const sns = [...root.querySelectorAll(".tk-sn")];
-  assert(sns[0].classList.contains("tk-m-skip") && sns[1].classList.contains("tk-m-done") && sns[3].classList.contains("tk-m-now"), "the marks are not drawn");
+  assert(sns[0].classList.contains("tk-m-done") && sns[1].classList.contains("tk-m-done") && sns[3].classList.contains("tk-m-now"), "the marks are not drawn");
   assert(sns[3].getAttribute("aria-current") === "step", "the current stage is not said");
   assert(sns[1].querySelector(".tk-dot").textContent === "✓", "a done stage has no tick");
   assert(sns[3].querySelector("small").textContent === "step 9 of 11", "the fact is not under the stage");

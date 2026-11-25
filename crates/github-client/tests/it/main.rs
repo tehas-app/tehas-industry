@@ -3,10 +3,9 @@
 //! dependency in it again.
 
 mod anonymous;
-mod cache;
-mod client;
-mod http;
-mod limit;
-mod meter;
-mod releases;
-mod repo;
+mod app;
+mod fake;
+mod gh_login;
+mod repo_names;
+mod setup;
+mod text;

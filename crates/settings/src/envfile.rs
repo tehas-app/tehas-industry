@@ -33,7 +33,7 @@ pub const SPECIAL: &str = " \t'\"\\$`;&|<>(){}~";
 
 /// A line of a secrets file that is not refused.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Line<'a> {
+pub(crate) enum Line<'a> {
     /// Blank, or a comment.
     Nothing,
     /// An assignment: the name, and the value without its quotes.
@@ -53,7 +53,7 @@ fn is_name(s: &str) -> bool {
 
 /// What one line is, or why it is refused. The reason names the variable
 /// when the line has one, and never says the value.
-pub fn line(l: &str) -> Result<Line<'_>, String> {
+pub(crate) fn line(l: &str) -> Result<Line<'_>, String> {
     if l.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
         return Err(if l.ends_with('\r') {
             "ends with a carriage return; save the file with Unix line ends".to_owned()

@@ -15,7 +15,7 @@ use hyper_util::rt::TokioExecutor;
 
 use super::*;
 
-type Asker = Client<web_kit::Https, Full<Bytes>>;
+type Asker = Client<net::Https, Full<Bytes>>;
 
 impl App {
     /// Asks Obeya for each factory's fragment now, and every
@@ -25,7 +25,7 @@ impl App {
         if self.obeya.get().is_none() {
             return;
         }
-        let client: Asker = Client::builder(TokioExecutor::new()).build(web_kit::https());
+        let client: Asker = Client::builder(TokioExecutor::new()).build(net::https());
         loop {
             self.fragments_round(&client).await;
             tokio::time::sleep(fragment::POLL).await;
@@ -35,7 +35,7 @@ impl App {
     /// One round of [`App::keep_fragments`], for a test that will not wait
     /// for the poll.
     pub async fn read_fragments(&self) {
-        let client: Asker = Client::builder(TokioExecutor::new()).build(web_kit::https());
+        let client: Asker = Client::builder(TokioExecutor::new()).build(net::https());
         self.fragments_round(&client).await;
     }
 
@@ -89,7 +89,7 @@ enum Ask {
     Failed(String),
 }
 
-async fn ask_fragment(client: &Asker, o: &auth::ObeyaAccess, f: &str) -> Ask {
+async fn ask_fragment(client: &Asker, o: &workshop_sync::obeya::ObeyaAccess, f: &str) -> Ask {
     let failed = |kind: &str| Ask::Failed(kind.to_owned());
     // Told no door, nothing is asked: no key goes where it was not meant to.
     let Some(door) = o.door() else {

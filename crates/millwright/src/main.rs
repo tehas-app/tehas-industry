@@ -1,7 +1,12 @@
 //! `industry-millwright`: the millwright skill's verbs that hold logic, for
-//! its scripts. The verbs reach GitHub's API over HTTPS as `gh` is logged
-//! in: `gh auth token` gives the token, and `MW_GITHUB_API` may point them at
-//! a test's fake. `overlap` reads an issue's line.
+//! its scripts. The verbs reach GitHub through tehas's ports as the
+//! operator, the login `gh` has (`millwright::OPERATOR`, on
+//! `millwright::Operator`'s sites): `gh auth token` gives the token, asked
+//! once, and `MW_GITHUB_API` may point them at a test's stand-in. `held`
+//! moved in I4 slice 14, `file-issue` in 12, `release` and `mem`'s
+//! subjects in 15, `overlap`, `stuck`, `titles`, `stale` and `approvals`
+//! in 16.
+//! `overlap` reads an issue's line.
 //! `stuck` and `titles` read a factory's pull requests, and `titles` writes
 //! their titles. `stale` reads the stopped
 //! issues and the factory's pull requests nobody has touched for some hours.
@@ -22,19 +27,18 @@ use std::process::ExitCode;
 use millwright::approvals;
 use millwright::factory;
 use millwright::file_issue;
-use millwright::github::{Gh, GitHub, TrackerGh};
 use millwright::hold;
 use millwright::mem;
 use millwright::overlap;
 use millwright::pseudonym;
-use millwright::pulls::{self, Titles};
+use millwright::pulls;
 use millwright::release;
 use millwright::reserved;
 use millwright::stale;
 use millwright::sweep;
-use web_kit::now;
+use net::now;
 
-const USAGE: &str = "usage: industry-millwright factory <verb> [args]
+const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [args]
        industry-millwright overlap --repo OWNER/NAME <issue>
        industry-millwright stuck --repo OWNER/NAME --login FACTORY-LOGIN
        industry-millwright titles --repo OWNER/NAME --login FACTORY-LOGIN --api-stdin
@@ -64,14 +68,16 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
              stuck #<pr> issue=<n> cap=<cap> draft=<yes|no> checks=<checks> since=<ISO> for=<age> <title>
              left #<pr> <why its state was not read>
            cap, since and for are - when GitHub does not say. since is when
-           needs-human-attention last went on the issue. checks is ok,
-           failing, pending, none (no check on the head) or unreadable (the
-           read failed or was cut short), never a pass it did not read.
+           {label::NEEDS_PERSON} last went on the issue. checks is ok,
+           failing (a check failed or was cancelled), pending, none (no
+           check on the head) or unreadable (the read failed, or a check
+           ended in a word industry does not know), never a pass it did not
+           read.
   titles   with the output of `tehas api --json` on standard input, gives
            each of the factory's pull requests the state label of its issue
-           (tehas:running, needs-human-attention or tehas:awaiting-merge),
+           ({label::RUNNING}, {label::NEEDS_PERSON} or {label::AWAITING_MERGE}),
            takes the other two off, and takes an old WIP:/HALT:/STUCK: prefix
-           off its title, through REST, one a line:
+           off its title, as the operator, one a line:
              labelled #<pr> <label>   put on
              unlabelled #<pr> <label> taken off
              titled #<pr> <title>     an old prefix taken off
@@ -93,8 +99,8 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
            asked FACTORY to refresh, and the factory took or declined that
            ask H hours ago or more; no refresh is queued, no other pull
            request closes the issue and the issue is open. Industry asks
-           only while the issue carries tehas:awaiting-merge or
-           needs-human-attention, so one with neither is never
+           only while the issue carries {label::AWAITING_MERGE} or
+           {label::NEEDS_PERSON}, so one with neither is never
            takeover=yes. --industry-stdin reads the asks from `industry
            status --json` on standard input. Without it, or when it does
            not read, every pull request is takeover=no and standard error
@@ -104,15 +110,15 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
         field asked for, so no line is printed, 64 bad argument, 78 a login
         or the hours are not one
   held     whether a person holds the issue on GitHub: a hold comment with
-           no tehas:ready added after it. When it is held, one line:
+           no {label::READY} added after it. When it is held, one line:
              held #<n> by=<login> <reason>
   exit: 0 held, 1 not held, 2 GitHub could not be read, the issue is not
         there or a hold's time does not read, 64 bad argument
   approvals  with the output of `industry-workshop queue <factory>` on
            standard input, the digest of the issues that wait for the
            owner's approval: the first 5 in the order the queue would start
-           them, leaving out one closed or already labelled tehas:ready or
-           tehas:refine, one a line, then the count:
+           them, leaving out one closed or already labelled {label::READY} or
+           {label::REFINE}, one a line, then the count:
              approve #<n> <url> <title>
              changed #<n> <url> <title>
              waiting <n> shown <k>
@@ -163,7 +169,7 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
            MW_AUDIT=1 (`audit-agent` alone prints the details).
   exit: the agent's own; 64 bad usage, clone or brief, 78 MW_AUDIT_AGENT not
         set, MW_AUDIT_AGENT_KEEP or MW_AUDIT_AGENT_ENV refused, a descriptor
-        left open or no sandbox, 127 the agent did not start";
+        left open or no sandbox, 127 the agent did not start");
 
 /// A verb on one issue of one repository.
 struct OneIssue {
@@ -415,8 +421,12 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
 /// memory is opened (rule 2); then the verb, whose arguments are all checked
 /// before it writes.
 fn mem_verb(args: &[String]) -> ExitCode {
+    let operator = millwright::Operator::default();
+    let subjects = mem::subject::SiteSubjects::new(tehas_ports::Actor::Operator, move |repo| {
+        operator.site(repo)
+    });
     let done = mem::Settings::read(|k| std::env::var(k).ok())
-        .and_then(|s| mem::run(args, &s, &Gh::ambient()));
+        .and_then(|s| mem::run(args, &s, &subjects, &mut std::io::stderr()));
     match done {
         Ok(out) => {
             print!("{out}");
@@ -450,13 +460,26 @@ fn file_issue_verb(args: &[String]) -> ExitCode {
         eprintln!("{why}");
         return ExitCode::from(file_issue::IN_AUDIT);
     }
-    let code = file_issue::run(
+    if let Some(notice) = settings.left_out_notice() {
+        eprintln!("millwright: {notice}");
+    }
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("millwright: {e}");
+            return ExitCode::from(file_issue::GH_FAILED);
+        }
+    };
+    let code = rt.block_on(file_issue::run(
         &verb,
         &settings,
-        &Gh::ambient(),
+        &millwright::Operator::default(),
         &mut std::io::stdout(),
         &mut std::io::stderr(),
-    );
+    ));
     ExitCode::from(code)
 }
 
@@ -484,16 +507,39 @@ fn stuck_verb(f: &Factory) -> ExitCode {
     if let Err(code) = login_ok(f) {
         return code;
     }
-    let gh = Gh::ambient();
-    let found = match gh.pulls(&f.repo) {
-        Ok(p) => p,
-        Err(why) => return not_read(&f.repo, "stuck", &why),
+    on_operator(&f.repo, "stuck", |site, said| async move {
+        let found = pulls::factorys(&site, &said, &f.login).await?;
+        Ok(pulls::stuck(&site, &said, &found, now()).await)
+    })
+}
+
+/// One verb's passes over the operator's site of `repo`, on a runtime of
+/// its own: its lines printed, or why it read nothing and exit 2. What its
+/// handles met is said once on stderr either way.
+fn on_operator<F, Fut>(repo: &str, verb: &str, run: F) -> ExitCode
+where
+    F: FnOnce(std::sync::Arc<dyn tehas_ports::Site>, std::rc::Rc<millwright::Said>) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<String>, String>>,
+{
+    let rt = match millwright::site_runtime() {
+        Ok(rt) => rt,
+        Err(why) => return not_read(repo, verb, &why),
     };
-    let now = now();
-    for line in pulls::stuck(&found, &f.login, now, |p| gh.checks(&f.repo, &p.head_sha)) {
-        println!("{line}");
+    let said = std::rc::Rc::new(millwright::Said::default());
+    let done = rt.block_on(async {
+        let site = millwright::Operator::default().site(repo)?;
+        run(site, std::rc::Rc::clone(&said)).await
+    });
+    millwright::say_once(repo, &said);
+    match done {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(why) => not_read(repo, verb, &why),
     }
-    ExitCode::SUCCESS
 }
 
 /// The memory script, run as `mw-mem act <n> <kind> <note>`. What it prints
@@ -522,8 +568,13 @@ impl release::Memory for MwMem {
     }
 }
 
+/// The release tracker reads and writes as the operator's own `gh` login,
+/// on the repository's site (I4 slice 15), made when the verb first reaches
+/// GitHub.
 fn release_verb(r: &Release) -> ExitCode {
-    let gh = TrackerGh::new(Gh::ambient(), &r.repo);
+    let operator = millwright::Operator::default();
+    let repo = r.repo.clone();
+    let gh = release::Tracker::new(tehas_ports::Actor::Operator, move || operator.site(&repo));
     let now = now();
     let today = chrono::DateTime::from_timestamp(now, 0)
         .map(|d| d.format("%Y-%m-%d").to_string())
@@ -572,18 +623,10 @@ fn stale_verb(s: &Stale, stdin: Option<String>) -> ExitCode {
         );
         Vec::new()
     });
-    let found = Gh::ambient()
-        .stale_answer(&s.repo)
-        .and_then(|a| stale::items(&a, &s.login));
-    match found {
-        Ok(items) => {
-            for line in stale::stale(&items, &asks, &s.ignore, hours, now()) {
-                println!("{line}");
-            }
-            ExitCode::SUCCESS
-        }
-        Err(why) => not_read(&s.repo, "stale", &why),
-    }
+    on_operator(&s.repo, "stale", |site, said| async move {
+        let (items, ignore) = stale::read(&site, &said, &s.login, &s.ignore).await?;
+        Ok(stale::stale(&items, &asks, &ignore, hours, now()))
+    })
 }
 
 /// The queue's order and view out of `industry-workshop queue`'s answer.
@@ -626,12 +669,11 @@ fn approvals_verb(a: &Approvals) -> ExitCode {
     };
     let awaiting = queue::awaiting(&order, &view);
     let (read, unread) = approvals::split(&awaiting);
-    let waiting = if read.is_empty() {
+    let numbers = read.to_vec();
+    let waiting = if numbers.is_empty() {
         Ok(Vec::new())
     } else {
-        Gh::ambient()
-            .approvals_answer(&a.repo, read)
-            .and_then(|answer| approvals::waiting(&answer, read))
+        read_waiting(&a.repo, &numbers)
     };
     let waiting = match waiting {
         Ok(w) => w,
@@ -648,6 +690,19 @@ fn approvals_verb(a: &Approvals) -> ExitCode {
         println!("{line}");
     }
     ExitCode::SUCCESS
+}
+
+/// The waiting issues `numbers` of `repo`, read as the operator; what the
+/// read met is said once.
+fn read_waiting(repo: &str, numbers: &[u64]) -> Result<Vec<approvals::Waiting>, String> {
+    let rt = millwright::site_runtime()?;
+    let said = millwright::Said::default();
+    let got = rt.block_on(async {
+        let site = millwright::Operator::default().site(repo)?;
+        approvals::read(&site, &said, numbers).await
+    });
+    millwright::say_once(repo, &said);
+    got
 }
 
 /// Replaces `path` whole, through a file beside it, so a reader never sees
@@ -678,29 +733,20 @@ fn titles_verb(f: &Factory, stdin: Option<String>) -> ExitCode {
         eprintln!("industry-millwright: no title written: {why}");
         return ExitCode::from(3);
     }
-    match pulls::keep(&Gh::ambient(), &f.repo, &f.login) {
-        Ok(lines) => {
-            for line in lines {
-                println!("{line}");
-            }
-            ExitCode::SUCCESS
-        }
-        Err(why) => not_read(&f.repo, "titles", &why),
-    }
+    on_operator(&f.repo, "titles", |site, said| async move {
+        let found = pulls::factorys(&site, &said, &f.login).await?;
+        Ok(pulls::keep(&site, &said, &found).await)
+    })
 }
 
 /// The hold `held` prints, for `reserved`.
 fn held_line(repo: &str, issue: u64) -> Result<Option<String>, String> {
-    let hold = Gh::ambient()
-        .issue(repo, issue)
-        .and_then(|i| hold::live(&i))?;
+    let hold = millwright::read_hold(repo, issue)?;
     Ok(hold.map(|h| hold::line(issue, &h)))
 }
 
 fn held_verb(o: &OneIssue) -> ExitCode {
-    let found = Gh::ambient()
-        .issue(&o.repo, o.issue)
-        .and_then(|i| hold::live(&i));
+    let found = millwright::read_hold(&o.repo, o.issue);
     match found {
         Ok(Some(h)) => {
             println!("{}", hold::line(o.issue, &h));
@@ -714,8 +760,21 @@ fn held_verb(o: &OneIssue) -> ExitCode {
     }
 }
 
+/// The line of issue `issue` of `repo`, read as the operator; what the
+/// read met is said once.
+fn read_line(repo: &str, issue: u64) -> Result<overlap::Line, String> {
+    let rt = millwright::site_runtime()?;
+    let said = millwright::Said::default();
+    let got = rt.block_on(async {
+        let site = millwright::Operator::default().site(repo)?;
+        overlap::line(&site, &said, issue).await
+    });
+    millwright::say_once(repo, &said);
+    got
+}
+
 fn overlap_verb(o: &OneIssue) -> ExitCode {
-    let line = match Gh::ambient().line(&o.repo, o.issue) {
+    let line = match read_line(&o.repo, o.issue) {
         Ok(l) => l,
         Err(why) => return not_read(&o.repo, "overlap", &why),
     };

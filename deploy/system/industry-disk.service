@@ -6,7 +6,7 @@
 # stopped a cycle at the cap `disk`, it runs that factory's own cleaner,
 # `tehasbot clean`, each run bounded inside the guard; a oneshot has no
 # start timeout of its own, so none is set here to cut a run short. The
-# guard thaws what an earlier guard froze and freezes nothing. Industry
+# guard freezes nothing. Industry
 # makes no Docker call inside a factory. The loop reads the hold from the
 # finding; the guard sets no limit. It reaches the pool and the
 # factories' machines through Incus, so it runs with the incus-admin group.

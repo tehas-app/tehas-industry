@@ -105,9 +105,15 @@ fn index(dir: &Path) -> Connection {
            created_at TEXT NOT NULL, updated_at TEXT NOT NULL, closed_at TEXT,
            PRIMARY KEY (project, number));
          CREATE TABLE IF NOT EXISTS comments (
-           project TEXT NOT NULL, number INTEGER NOT NULL, id INTEGER NOT NULL PRIMARY KEY,
+           project TEXT NOT NULL, number INTEGER NOT NULL, id TEXT NOT NULL,
            author TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-           body TEXT NOT NULL, park_sig TEXT, decision TEXT);",
+           body TEXT NOT NULL, park_sig TEXT, decision TEXT,
+           author_kind TEXT NOT NULL DEFAULT 'unknown', author_id TEXT,
+           PRIMARY KEY (project, id));
+         CREATE TABLE IF NOT EXISTS cursors (
+           project TEXT NOT NULL, what TEXT NOT NULL, since TEXT NOT NULL,
+           PRIMARY KEY (project, what));
+         PRAGMA user_version = 2;",
     )
     .unwrap();
     db
@@ -137,19 +143,33 @@ fn ticket(
 fn comment(db: &Connection, at: Comment) {
     db.execute(
         "INSERT INTO comments (project, number, id, author, created_at, updated_at,
-           body, park_sig, decision) VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8)",
+           body, park_sig, decision, author_kind) VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8, ?9)",
         rusqlite::params![
             at.project,
             at.number as i64,
-            at.id as i64,
+            at.id.to_string(),
             at.author,
             at.at,
             at.body,
             at.park_sig,
-            at.decision
+            at.decision,
+            kind_of(at.author)
         ],
     )
     .unwrap();
+}
+
+/// The kind the site gives an author of these tests, as millwright's
+/// sync keeps it: millwright's App is ours whatever its spelling, another
+/// App a bot, anyone else a person.
+fn kind_of(author: &str) -> &'static str {
+    if queue::login::same_login(author, MILLWRIGHT) {
+        "ours"
+    } else if author.ends_with("[bot]") || author.ends_with("-bot") {
+        "bot"
+    } else {
+        "person"
+    }
 }
 
 /// One comment as a test puts it into the index.
@@ -167,24 +187,23 @@ struct Comment<'a> {
 /// millwright's login, as the settings name it and as its index stores it.
 const MILLWRIGHT: &str = "acme-millwright";
 
-/// The first line of every comment millwright writes, as its marker reader
-/// writes it.
-fn decided(number: u64, action: &str, rest: &str) -> String {
-    format!("<!-- tehas:millwright issue={number} action={action} -->\n{rest}")
+/// The words of a comment millwright wrote on `number`, as the index keeps
+/// them: its decision marker went to the `decision` column when the
+/// adapter read it out of the text.
+fn decided(_number: u64, _action: &str, rest: &str) -> String {
+    rest.to_owned()
 }
 
-/// The bot's park: the words of the stop with tehas's marker beside them and
-/// the sig the index keeps.
-fn park(number: u64) -> String {
-    format!(
-        "Parked at the gate.\n<!-- tehas:park issue={number} step=gate kind=test provider=0 sig={SIG} -->"
-    )
+/// The bot's park, as the index keeps it: the words of the stop, its
+/// marker's sig in the `park_sig` column.
+fn park(_number: u64) -> String {
+    "Parked at the gate.".to_owned()
 }
 
 /// The comment millwright wrote on `number` of `project` at `at`, deciding
-/// `action` with `rest` as its words. The index's `decision` column holds the
-/// model's own answer to the same question; the record prints the marker in
-/// the body, which is what millwright did.
+/// `action` with `rest` as its words. The index's `decision` column holds
+/// the word of millwright's marker, which the record prints: what
+/// millwright did.
 fn decided_by<'a>(
     project: &'a str,
     number: u64,
@@ -476,9 +495,10 @@ fn millwright_decisions_print_the_records_newest_first() {
         json!([{"project": "acme-web", "issue": 3, "found_by": "text"}])
     );
     assert_eq!(out[0]["sig"], SIG);
-    assert_eq!(out[0]["comment"], 70);
-    // The words of the ticket, each with its marker line taken off: the
-    // decision's own words, then the park's.
+    // The site's id of the comment, as the index keeps it: opaque text.
+    assert_eq!(out[0]["comment"], "70");
+    // The words of the ticket as the index keeps them, without markers:
+    // the decision's own words, then the park's.
     assert_eq!(
         out[0]["comments"][0]["text"],
         "The gate was flaky, as #3 shows."
@@ -599,15 +619,17 @@ fn a_number_below_zero_in_the_index_refuses_its_row_not_wraps() {
         why.contains("number -9 of ticket acme-web#-9 is below zero"),
         "{why}"
     );
+}
 
-    let out = records("belowzeroid", &["millwright-decisions"], |db| {
+#[test]
+fn an_index_of_the_older_schema_is_refused_until_millwright_reads_it_again() {
+    let out = records("oldschema", &["millwright-decisions"], |db| {
         rows(db);
-        db.execute("UPDATE comments SET id = -id", []).unwrap();
+        db.execute_batch("PRAGMA user_version = 1").unwrap();
     });
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let why = String::from_utf8(out.stderr.clone()).unwrap();
-    assert!(why.contains("is below zero"), "{why}");
-    assert!(why.contains("id -"), "{why}");
+    assert!(why.contains("older schema"), "{why}");
 }
 
 #[test]
@@ -1021,4 +1043,134 @@ fn millwright_verbs_need_the_apps_login_from_the_environment() {
         String::from_utf8_lossy(&out.stderr).contains("MW_MILLWRIGHT_LOGIN"),
         "{out:?}"
     );
+}
+
+/// A factory whose history millwright is still reading answers in part,
+/// and says so on stderr; never a silent partial answer.
+#[test]
+fn a_factory_still_being_read_says_its_records_may_be_partial() {
+    let out = records("catching-up", &["millwright-inbox"], |db| {
+        rows(db);
+        db.execute(
+            "INSERT INTO cursors (project, what, since) VALUES ('acme-web', 'more', '1')",
+            [],
+        )
+        .unwrap();
+    });
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let said = String::from_utf8(out.stderr.clone()).unwrap();
+    assert!(
+        said.contains("acme-web: millwright's tickets index is still reading"),
+        "{said}"
+    );
+    let quiet = records("caught-up", &["millwright-inbox"], rows);
+    assert!(String::from_utf8(quiet.stderr).unwrap().is_empty());
+}
+
+/// A comment a 1.x index brought over is told by its login for one
+/// release: millwright's is a decision, another's of the same words not.
+#[test]
+fn a_decision_brought_over_from_a_one_x_index_is_told_by_its_login() {
+    let out = ok(&records("legacy", &["millwright-decisions"], |db| {
+        rows(db);
+        db.execute("UPDATE comments SET author_kind = 'legacy'", [])
+            .unwrap();
+    }));
+    assert!(!out.is_empty());
+    let alone = ok(&records("legacy-other", &["millwright-decisions"], |db| {
+        rows(db);
+        db.execute(
+            "UPDATE comments SET author_kind = 'legacy', author = 'mallory'",
+            [],
+        )
+        .unwrap();
+    }));
+    assert!(alone.is_empty(), "{alone:?}");
+}
+
+/// A factory with an App of its own: its parks are a Bot account's of the
+/// id millwright's run read for it, never of its login. A Bot of the right
+/// login and another id is not its bot, and with no id known no park is.
+#[test]
+fn the_factorys_own_app_is_known_by_its_bot_id_never_its_login() {
+    let run = |name: &str, park_id: &str, known: Option<&str>| {
+        let dir = settings_dir_as(name, "acme-own[bot]");
+        std::fs::write(
+            dir.join("factories/acme-web/factory.toml"),
+            "tag = \"v0.5.0\"\npool = \"main\"\nsize = \"small\"\n\n[github]\napp_id = 9\nslug = \"acme-own\"\n",
+        )
+        .unwrap();
+        let db = index(&dir);
+        ticket(
+            &db,
+            "acme-web",
+            3,
+            "Export the report",
+            "closed",
+            "[]",
+            "2026-10-03T00:00:00Z",
+        );
+        ticket(
+            &db,
+            "acme-web",
+            7,
+            "Add the button",
+            "open",
+            "[]",
+            "2026-10-07T00:00:00Z",
+        );
+        comment(
+            &db,
+            decided_by(
+                "acme-web",
+                7,
+                70,
+                "2026-10-07T00:00:00Z",
+                "retry",
+                "Flaky, as #3 shows.",
+            ),
+        );
+        let mut park = park_by(
+            "acme-web",
+            7,
+            71,
+            "acme-own",
+            "2026-10-07T02:00:00Z",
+            Some(SIG),
+        );
+        park.author = "acme-own[bot]";
+        comment(&db, park);
+        db.execute(
+            "UPDATE comments SET author_kind = 'bot', author_id = ?1 WHERE id = '71'",
+            [park_id],
+        )
+        .unwrap();
+        if let Some(id) = known {
+            db.execute(
+                "INSERT INTO cursors (project, what, since) VALUES ('acme-web', 'bot-id', ?1)",
+                [id],
+            )
+            .unwrap();
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
+            .args(["millwright-decisions"])
+            .env_remove("MW_MCP_URL")
+            .env_remove("MW_MCP_KEY_FILE")
+            .env("MW_SETTINGS_DIR", &dir)
+            .env("MW_MILLWRIGHT_LOGIN", MILLWRIGHT)
+            .env_remove("MW_TICKETS_DB")
+            .output()
+            .unwrap();
+        ok(&out)
+    };
+    let found = run("ownapp", "id-own", Some("id-own"));
+    assert_eq!(found[0]["then"], "parked again");
+    assert_eq!(found[0]["sig"], SIG);
+    // The right login, another id: not the factory's bot.
+    let spoof = run("ownapp-spoof", "id-other", Some("id-own"));
+    assert_ne!(spoof[0]["then"], "parked again");
+    assert!(spoof[0].get("sig").is_none());
+    // No id known: no park is the bot's.
+    let unknown = run("ownapp-unknown", "id-own", None);
+    assert!(unknown[0].get("sig").is_none());
 }

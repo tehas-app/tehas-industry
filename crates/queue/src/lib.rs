@@ -38,8 +38,50 @@
 //! issue whose paths meet running work or an issue ranked ahead of it: the
 //! overlap hold lives here, in industry, and not in the factory.
 //!
+//! `login` says whether two GitHub logins are one account.
+//!
 //! `stall` learns which issues the dispatcher keeps refusing, so `rank`
 //! leaves them out until tehas says why it does not start one.
+
+/// A const text with each `{label::NAME}` replaced, when it is built, by
+/// the label of that const of [`ticket::label`]: a usage, a question or a
+/// model's prompt names a label and the word stays in `ticket.rs`.
+///
+/// ```
+/// assert_eq!(queue::fill!("apply `{label::READY}`"), "apply `tehas:ready`");
+/// ```
+///
+/// A placeholder that names no label stops the build:
+///
+/// ```compile_fail
+/// const TEXT: &str = queue::fill!("{label::NOT_A_LABEL}");
+/// ```
+///
+/// So does one written another way, in any case:
+///
+/// ```compile_fail
+/// const TEXT: &str = queue::fill!("{label:READY}");
+/// ```
+///
+/// ```compile_fail
+/// const TEXT: &str = queue::fill!("{Label::READY}");
+/// ```
+///
+/// ```compile_fail
+/// const TEXT: &str = queue::fill!("{label::READY");
+/// ```
+#[macro_export]
+macro_rules! fill {
+    ($text:expr) => {{
+        const TEXT: &str = $text;
+        const LEN: usize = $crate::ticket::label::filled_len(TEXT);
+        const BYTES: [u8; LEN] = $crate::ticket::label::filled::<LEN>(TEXT);
+        match ::core::str::from_utf8(&BYTES) {
+            Ok(s) => s,
+            Err(_) => panic!("a filled text is not UTF-8"),
+        }
+    }};
+}
 
 mod awaiting;
 pub mod blocked;
@@ -48,12 +90,12 @@ pub mod epic;
 pub mod fields;
 pub mod graph;
 pub mod line;
+pub mod login;
 pub mod milestone;
 mod order;
 pub mod paths;
 mod pick;
 pub mod pull;
-pub mod question;
 pub mod release;
 pub mod stall;
 pub mod ticket;

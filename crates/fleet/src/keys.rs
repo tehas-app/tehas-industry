@@ -33,18 +33,18 @@ impl Key {
 
 /// The keys directory under the laptop's config directory
 /// (`$XDG_CONFIG_HOME`, or `~/.config`).
-pub fn dir(config: &Path) -> PathBuf {
+pub fn key_dir(config: &Path) -> PathBuf {
     config.join("industry-fleet/keys")
 }
 
 /// The key file of `industry` in `dir`.
-pub fn path(dir: &Path, industry: &str) -> PathBuf {
+pub fn key_file(dir: &Path, industry: &str) -> PathBuf {
     dir.join(format!("{industry}.key"))
 }
 
 /// The repository `start` is in: the nearest directory, `start` or above
 /// it, that holds a `.git`.
-pub fn repository(start: &Path) -> Option<PathBuf> {
+pub fn key_repository(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
         .find(|d| d.join(".git").exists())
@@ -64,13 +64,13 @@ pub enum Made {
 /// random source, at mode 0600. A key that is there is checked as `load`
 /// checks it and left alone. `repo` is a repository the key must be
 /// outside of.
-pub fn init(dir: &Path, industry: &str, repo: Option<&Path>) -> Result<Made, String> {
+pub fn init_key(dir: &Path, industry: &str, repo: Option<&Path>) -> Result<Made, String> {
     if !settings::is_name(industry) {
         return Err(format!("{industry:?} is not an industry name"));
     }
-    let file = path(dir, industry);
+    let file = key_file(dir, industry);
     if std::fs::symlink_metadata(&file).is_ok() {
-        load(dir, industry, repo)?;
+        load_key(dir, industry, repo)?;
         return Ok(Made::Kept(file));
     }
     std::fs::DirBuilder::new()
@@ -79,7 +79,7 @@ pub fn init(dir: &Path, industry: &str, repo: Option<&Path>) -> Result<Made, Str
         .create(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?;
     outside(&file, dir, repo)?;
-    let bytes = web_kit::random::<KEY_LEN>()?;
+    let bytes = settings::secrets::random::<KEY_LEN>()?;
     let mut out = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -95,11 +95,11 @@ pub fn init(dir: &Path, industry: &str, repo: Option<&Path>) -> Result<Made, Str
 /// `industry`'s key from `dir`: a file only its owner can read, outside
 /// `repo`, exactly `KEY_LEN` bytes. Every refusal names the path and no
 /// message repeats a byte of the key.
-pub fn load(dir: &Path, industry: &str, repo: Option<&Path>) -> Result<Key, String> {
+pub fn load_key(dir: &Path, industry: &str, repo: Option<&Path>) -> Result<Key, String> {
     if !settings::is_name(industry) {
         return Err(format!("{industry:?} is not an industry name"));
     }
-    let file = path(dir, industry);
+    let file = key_file(dir, industry);
     let at = file.display();
     let meta = std::fs::symlink_metadata(&file)
         .map_err(|e| format!("{at}: {e}; make it with `industry-fleet init-keys {industry}`"))?;

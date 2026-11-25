@@ -1,8 +1,8 @@
 //! The answers of a factory's read-only MCP server (tehas
 //! `host/docs/mcp-server.md`, "Tools"), as industry reads them:
-//! `factory_status`, `factory_sessions`, `factory_events` and
-//! `factory_decisions`, and the health page the server serves beside them
-//! (`GET /health`).
+//! `factory_status`, `factory_sessions`, `factory_session`, `factory_log`,
+//! `factory_events` and `factory_decisions`, and the health page the
+//! server serves beside them (`GET /health`).
 //!
 //! These answers carry no `"api"`. A field shown to a person or used as a
 //! hint reads as none when it does not read. A count a decision rests on,
@@ -346,18 +346,35 @@ pub struct Session {
     pub(crate) outcome: Option<String>,
     #[serde(default, deserialize_with = "readable")]
     pub(crate) failed_step: Option<String>,
+    /// The kind of failure, in tehas's words.
+    #[serde(default, deserialize_with = "readable")]
+    pub failure_kind: Option<String>,
+    /// What the factory found to be the failure's cause.
+    #[serde(default, deserialize_with = "readable")]
+    pub failure_cause: Option<String>,
+    #[serde(default, deserialize_with = "readable")]
+    pub park_reason: Option<String>,
     /// The pull request it opened or worked on.
     #[serde(default, deserialize_with = "readable")]
     pub pr_url: Option<String>,
     /// When it ended, RFC 3339; none or empty while it runs.
     #[serde(default, deserialize_with = "readable")]
     pub ended: Option<String>,
+    /// Its logs, when the page lists them; none when it does not.
+    #[serde(default, deserialize_with = "items_or_none")]
+    pub logs: Option<Vec<SessionLog>>,
 }
 
 impl Session {
     /// Whether the run has ended: `tehas history` lists only those.
     pub(crate) fn has_ended(&self) -> bool {
         self.ended.as_deref().is_some_and(|s| !s.is_empty())
+    }
+
+    /// How it ended, as a word: `pr`, `parked`, `failed`, `refused` and so
+    /// on. None while it runs.
+    pub fn outcome(&self) -> Option<&str> {
+        self.outcome.as_deref()
     }
 
     /// Whether this is a work run: one that says no other kind.
@@ -625,4 +642,230 @@ pub fn overview(answer: &Value) -> Map<String, Value> {
         .into_iter()
         .filter_map(|k| answer.get(k).map(|v| (k.to_owned(), v.clone())))
         .collect()
+}
+
+/// A `factory_status` answer, read once for every reader of it: each typed
+/// view as strict as its reader needs, taken when the answer is read, and the
+/// parts a reader passes on as the server gave them (the overview's keys, the
+/// lines of an issue's cycles and planning sessions, the answer whole). An
+/// answer that is not an object does not read: it says nothing of the
+/// factory to any reader.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusAnswer {
+    status: Result<Status, String>,
+    lines: Result<StatusLines, String>,
+    repo: Option<String>,
+    cycle_issues: Option<BTreeSet<u64>>,
+    time: Option<String>,
+    overview: Map<String, Value>,
+    issue_lines: Vec<(u64, Value)>,
+    whole: String,
+}
+
+impl StatusAnswer {
+    /// The answer as a decision reads it, as [`Status`].
+    pub fn status(&self) -> Result<Status, String> {
+        self.status.clone()
+    }
+
+    /// The answer as a reader that prints it reads it, as [`StatusLines`].
+    pub fn lines(&self) -> Result<StatusLines, String> {
+        self.lines.clone()
+    }
+
+    /// The repository it names, read alone, so a damaged count elsewhere in
+    /// the answer does not hide it.
+    pub fn repo(&self) -> Option<String> {
+        self.repo.clone()
+    }
+
+    /// The keys a stranger may be shown, each as given.
+    pub fn overview(&self) -> Map<String, Value> {
+        self.overview.clone()
+    }
+
+    /// The issues its cycles name, or none when it cannot say for every
+    /// cycle, as [`cycle_issues`].
+    pub fn cycle_issues(&self) -> Option<BTreeSet<u64>> {
+        self.cycle_issues.clone()
+    }
+
+    /// When the health file it comes from was written, RFC 3339.
+    pub fn time(&self) -> Option<&str> {
+        self.time.as_deref()
+    }
+
+    /// The cycles, then the planning sessions, that name issue `n`, each as
+    /// the server gave it, for a reader that shows the factory's own line.
+    pub fn issue_lines(&self, n: u64) -> impl Iterator<Item = &Value> {
+        self.issue_lines
+            .iter()
+            .filter(move |(i, _)| *i == n)
+            .map(|(_, line)| line)
+    }
+}
+
+impl<'de> Deserialize<'de> for StatusAnswer {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let answer = &Value::deserialize(d)?;
+        if !answer.is_object() {
+            return Err(serde::de::Error::custom("the answer is not an object"));
+        }
+        let of_issue = |s: &Value| Some((s.as_object()?.get("issue")?.as_u64()?, s.clone()));
+        let issue_lines = ["cycles", "planning"]
+            .into_iter()
+            .flat_map(|k| answer[k].as_array().into_iter().flatten())
+            .filter_map(of_issue)
+            .collect();
+        Ok(StatusAnswer {
+            status: Status::read(answer),
+            lines: StatusLines::read(answer),
+            repo: status_repo(answer),
+            cycle_issues: cycle_issues(answer),
+            time: answer["time"].as_str().map(str::to_owned),
+            overview: overview(answer),
+            issue_lines,
+            whole: answer.to_string(),
+        })
+    }
+}
+
+/// The answer whole, as JSON on one line.
+impl std::fmt::Display for StatusAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.whole)
+    }
+}
+
+/// `factory_session`: one run in full.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SessionAnswer {
+    /// An answer without a session object does not read.
+    pub session: SessionDetail,
+}
+
+/// The `session` of `factory_session`, as far as industry reads it. Each
+/// field is none, and each list empty, when it is left out or does not read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDetail {
+    #[serde(default, deserialize_with = "readable")]
+    pub attempt: Option<u64>,
+    /// Who or what started it.
+    #[serde(default, deserialize_with = "readable")]
+    pub how: Option<String>,
+    #[serde(default, deserialize_with = "readable")]
+    pub outcome: Option<String>,
+    /// How long it ran.
+    #[serde(default, deserialize_with = "readable")]
+    pub seconds: Option<u64>,
+    #[serde(default, deserialize_with = "readable")]
+    pub failed_step: Option<String>,
+    #[serde(default, deserialize_with = "readable")]
+    pub failure_kind: Option<String>,
+    #[serde(default, deserialize_with = "readable")]
+    pub park_reason: Option<String>,
+    /// The tehas release that ran it.
+    #[serde(default, deserialize_with = "readable")]
+    pub tehas_version: Option<String>,
+    /// The run's own tool calls, when tehas counts them for the run.
+    #[serde(default, deserialize_with = "readable")]
+    pub tool_calls: Option<u64>,
+    #[serde(default, deserialize_with = "readable")]
+    pub tool_errors: Option<u64>,
+    /// An item that is not an object reads with none of its fields.
+    #[serde(default, deserialize_with = "items_or_default")]
+    pub steps: Vec<SessionStep>,
+    #[serde(default, deserialize_with = "items_or_default")]
+    pub roles: Vec<SessionRole>,
+    #[serde(default, deserialize_with = "items_or_default")]
+    pub logs: Vec<SessionLog>,
+}
+
+impl SessionDetail {
+    /// Whether the run still has the log `file`.
+    pub fn has_log(&self, file: &str) -> bool {
+        self.logs.iter().any(|l| l.file.as_deref() == Some(file))
+    }
+}
+
+/// One of `factory_session` `steps`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct SessionStep {
+    #[serde(default, deserialize_with = "readable")]
+    pub step: Option<String>,
+    #[serde(default, deserialize_with = "readable")]
+    pub round: Option<u64>,
+    #[serde(default, deserialize_with = "readable")]
+    pub seconds: Option<u64>,
+}
+
+/// One of `factory_session` `roles`: an agent's share of the run.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRole {
+    #[serde(default, deserialize_with = "readable")]
+    pub role: Option<String>,
+    #[serde(default, deserialize_with = "readable")]
+    pub model: Option<String>,
+    #[serde(default, deserialize_with = "readable")]
+    pub turns: Option<u64>,
+    /// Input tokens.
+    #[serde(default, deserialize_with = "readable")]
+    pub input: Option<u64>,
+    /// Output tokens.
+    #[serde(default, deserialize_with = "readable")]
+    pub output: Option<u64>,
+    /// Model time, in milliseconds.
+    #[serde(default, deserialize_with = "readable")]
+    pub ms: Option<u64>,
+    #[serde(default, deserialize_with = "readable")]
+    pub tool_calls: Option<u64>,
+    #[serde(default, deserialize_with = "readable")]
+    pub tool_errors: Option<u64>,
+}
+
+/// One of `factory_session` `logs`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct SessionLog {
+    /// The log's word, as `console`.
+    #[serde(default, deserialize_with = "readable")]
+    pub file: Option<String>,
+}
+
+/// The items of a list, each read as `T` or as `T`'s default when it does
+/// not read; a list that is not one is empty.
+fn items_or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
+    d: D,
+) -> Result<Vec<T>, D::Error> {
+    items_or_none(d).map(Option::unwrap_or_default)
+}
+
+/// The same, or none when the field is left out or is not a list.
+fn items_or_none<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
+    d: D,
+) -> Result<Option<Vec<T>>, D::Error> {
+    Ok(match Option::<Value>::deserialize(d)? {
+        Some(Value::Array(items)) => Some(
+            items
+                .into_iter()
+                .map(|v| serde_json::from_value(v).unwrap_or_default())
+                .collect(),
+        ),
+        _ => None,
+    })
+}
+
+/// A chunk of `factory_log`: masked text of a run's log. Each field is none
+/// when it is left out or does not read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct LogChunk {
+    /// The size of the whole masked log, in bytes.
+    #[serde(default, deserialize_with = "readable")]
+    pub size: Option<u64>,
+    /// Where the chunk starts.
+    #[serde(default, deserialize_with = "readable")]
+    pub offset: Option<u64>,
+    #[serde(default, deserialize_with = "readable")]
+    pub text: Option<String>,
 }

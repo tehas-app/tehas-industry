@@ -44,7 +44,6 @@ fn config() -> Config {
             "limits": {
                 "tokens_per_day": 500_000,
                 "conversations_per_day": 100,
-                "filed_per_day": 5,
                 "messages_per_conversation": 12,
             },
             "factories": {
@@ -173,7 +172,11 @@ impl Default for Build {
 
 impl Build {
     async fn start(self) -> Site {
-        let dir = testing::TestDir::new("concierge-web");
+        self.start_in(testing::TestDir::new("concierge-web")).await
+    }
+
+    /// As `start`, on the store `dir` already holds, if it holds one.
+    async fn start_in(self, dir: testing::TestDir) -> Site {
         let store = Arc::new(Store::open(&dir.join("concierge.db")).unwrap());
         let model = Arc::new(self.model);
         let facts = Arc::new(FakeFacts::default());
@@ -1276,63 +1279,41 @@ async fn store_full_refuses_new_conversations_only() {
     assert_eq!(s.say(Some("kept"), "hi").await.status, 202);
 }
 
-// --- drafts and the wizard's card ----------------------------------------------
+// --- a draft of 1.0.x and the wizard's card -----------------------------------
 
-/// A draft from before the wizard took filing over, as the store keeps it.
-async fn card(body: &str) -> Value {
-    let s = Build {
-        config: config(),
-        ..Build::default()
-    }
-    .start()
-    .await;
-    let secret = s.open().await;
-    let id = s.conversation(&secret);
-    let body = ticket_text::neutral(body, "acme/web");
-    s.store.add_draft(id, "A title", &body, NOW).unwrap();
-    let lines = s.lines(&secret).await;
-    lines.into_iter().find(|l| l["kind"] == "draft").unwrap()
-}
-
+/// A chat 1.0.x kept, with a draft and one that was filed, read from the
+/// service that opens its store.
 #[tokio::test]
-async fn an_old_draft_line_is_still_a_card() {
-    let line = card("A body.\n@alice").await;
-    assert_eq!(line["id"], 1);
-    assert_eq!(line["title"], "A title");
-    assert_eq!(line["body"], "A body.\n`@alice`");
-    assert_eq!(line["file"], false);
-    assert_eq!(
-        line["link"],
-        "https://github.com/acme/web/issues/new?title=A%20title&body=A%20body.%0A%60%40alice%60"
+async fn a_draft_of_1_0_is_read_as_a_line_the_concierge_said() {
+    let dir = testing::TestDir::new("concierge-web");
+    let db = dir.join("concierge.db");
+    crate::old_draft::store(&db);
+    let id = crate::old_draft::conversation(&db, F, &Secret::hash("kept"), NOW);
+    crate::old_draft::line(&db, id, "visitor", "please file this", NOW);
+    crate::old_draft::keep(&db, id, "A title", "A body.\n`@alice`", NOW);
+    crate::old_draft::keep_filed(
+        &db,
+        id,
+        "A title",
+        "A shorter body.",
+        NOW,
+        Some("https://github.com/acme/web/issues/44"),
     );
-    assert!(line.get("draft").is_none());
-    assert!(line.get("filed").is_none());
-}
-
-#[tokio::test]
-async fn a_long_draft_links_without_its_body() {
-    let line = card(&"é".repeat(2000)).await;
-    assert_eq!(line["body"].as_str().unwrap().chars().count(), 2000);
-    assert!(!line["link"].as_str().unwrap().contains("body="));
-}
-
-#[tokio::test]
-async fn no_card_offers_to_file() {
-    assert_eq!(card("A body.").await["file"], false);
-
-    let s = Build {
-        config: config(),
-        ..Build::default()
-    }
-    .start()
-    .await;
-    let secret = s.open().await;
-    let id = s.conversation(&secret);
-    s.store.add_draft(id, "A title", "A body.", NOW).unwrap();
-    s.store.mark_filed(id, 1, "https://example.org/1").unwrap();
-    let lines = s.lines(&secret).await;
-    let line = lines.iter().find(|l| l["kind"] == "draft").unwrap();
-    assert_eq!(line["file"], false);
+    let s = Build::default().start_in(dir).await;
+    let lines = s.lines("kept").await;
+    assert_eq!(
+        json!(lines),
+        json!([
+            {"seq": 1, "at": NOW, "kind": "visitor", "text": "please file this"},
+            {"seq": 2, "at": NOW, "kind": "concierge",
+             "text": "I drafted this issue:\n\nA title\n\nA body.\n`@alice`"},
+            {"seq": 3, "at": NOW, "kind": "concierge",
+             "text": "I drafted this issue:\n\nA title\n\nA shorter body.\n\n\
+                      It was filed as https://github.com/acme/web/issues/44"},
+        ])
+    );
+    // The chat goes on from there.
+    assert_eq!(s.say(Some("kept"), "thanks").await.status, 202);
 }
 
 const WIZARD_LINK: &str = "http://wizard.example.org/f/acme-web";
@@ -1908,7 +1889,7 @@ async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
         js.header("cache-control"),
         Some("public, max-age=31536000, immutable")
     );
-    let packed = web_kit::gzip::gzip(plain).unwrap();
+    let packed = site::gzip::gzip(plain).unwrap();
     assert_eq!(
         js.header("content-length"),
         Some(packed.len().to_string().as_str())
@@ -1981,12 +1962,12 @@ async fn page_script_keeps_the_secret_out_of_urls() {
 async fn page_look_comes_from_the_factory_release() {
     let s = site().await;
     let theme = s.get(assets::THEME_BEESKNEES26_CSS, None).await.body;
-    assert_eq!(theme, web_kit::theme::theme_at("/assets/"));
+    assert_eq!(theme, site::theme::theme_at("/assets/"));
     let page = s.get(&format!("/f/{F}"), None).await.body;
     let first = page.find(assets::THEME_BEESKNEES26_CSS).unwrap();
     let added = page.find(assets::THEME_INDUSTRY_CSS).unwrap();
     assert!(first < added, "industry's additions follow the theme");
-    for (name, bytes) in web_kit::theme::FONTS {
+    for (name, bytes) in site::theme::FONTS {
         let got = s.get(&format!("/assets/{name}"), None).await;
         assert_eq!(got.status, 200, "{name}");
         assert_eq!(got.header("content-type"), Some("font/woff2"), "{name}");

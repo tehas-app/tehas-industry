@@ -3,11 +3,20 @@
 
 use std::path::{Path, PathBuf};
 
-use rubrics::{SHAPES, load_dir, parse_traits};
-use testing::TestDir;
+use rubrics::{RubricSet, SHAPES, is_rubric_file, parse_traits};
+use testing::{TestDir, read_files};
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// A rubric directory read as a caller reads it, then handed to the set.
+fn load_dir(dir: &Path) -> Result<RubricSet, rubrics::Error> {
+    let files = read_files(dir, is_rubric_file).map_err(|e| rubrics::Error {
+        file: e.file,
+        reason: e.reason,
+    })?;
+    RubricSet::from_files(files)
 }
 
 fn rubric_dir() -> PathBuf {
@@ -75,6 +84,20 @@ fn a_malformed_rubric_refuses_the_set() {
         e.to_string(),
         "verbosity.md: pass 0.5 is not the score of any label"
     );
+}
+
+#[test]
+fn a_rubric_that_cannot_be_read_is_named() {
+    let dir = TestDir::new("rubrics-unreadable");
+    for e in std::fs::read_dir(rubric_dir()).unwrap() {
+        let e = e.unwrap();
+        std::fs::copy(e.path(), dir.join(e.file_name())).unwrap();
+    }
+    // Not UTF-8, so the read fails the same way on any host and as any user.
+    std::fs::write(dir.join("broken.md"), [0xff, 0xfe, 0x00]).unwrap();
+    let e = load_dir(&dir).unwrap_err();
+    assert_eq!(e.file.as_deref(), Some("broken.md"), "{e}");
+    assert!(e.to_string().starts_with("broken.md: cannot read: "), "{e}");
 }
 
 #[test]

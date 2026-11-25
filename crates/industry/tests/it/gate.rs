@@ -9,10 +9,10 @@ use std::process;
 use chrono::{DateTime, Utc};
 use gateway::records::{Record, Tokens};
 use gateway::usage::Usage;
-use industry::backend::Incus;
 use industry::gate::{Gated, parse};
-use industry::host::layout::Layout;
-use industry::host::units::units;
+use provision::backend::Incus;
+use provision::layout::Layout;
+use provision::layout::units::units;
 use testing::TestDir;
 
 fn chat() -> settings::Workshop {
@@ -29,7 +29,6 @@ fn chat() -> settings::Workshop {
         tickets: settings::Tickets::Labels,
         wizard: false,
         obeya: false,
-        terminal_chat: false,
         senders: Default::default(),
     }
 }
@@ -242,6 +241,63 @@ fn gate_allows_the_plugin_skills_of_each_chat_host_only() {
     }
 }
 
+/// The answer to a ticket's question: an issue, a choice word of
+/// `factory_api::factory::Choice` and the account it is for, or `--text -`
+/// for words on standard input, never beside a choice and never a file.
+/// Nothing else.
+#[test]
+fn gate_allows_an_answer_to_a_question_of_a_factory_of_workshop_only() {
+    use factory_api::factory::{AnswerAsk, Choice};
+    let c = chat();
+    for (word, choice) in [
+        ("retry", Choice::Retry),
+        ("retry-text", Choice::RetryText),
+        ("park", Choice::Park),
+        ("option:3", Choice::Option(3)),
+        ("update", Choice::Update),
+        ("end", Choice::End),
+    ] {
+        assert_eq!(
+            parse(&format!("factory answer acme-web 12 {word} --by janit"), &c),
+            Ok(Gated::Answer {
+                name: "acme-web".to_owned(),
+                ask: AnswerAsk::new(12, choice, "janit").unwrap(),
+            })
+        );
+    }
+    assert_eq!(
+        parse("factory answer acme-web 12 --text - --by janit", &c),
+        Ok(Gated::AnswerWords {
+            name: "acme-web".to_owned(),
+            issue: 12,
+            by: "janit".to_owned(),
+        })
+    );
+    for command in [
+        "factory answer other 12 retry --by janit",
+        "factory answer acme-web 0 retry --by janit",
+        "factory answer acme-web 012 retry --by janit",
+        "factory answer acme-web 12 Retry --by janit",
+        "factory answer acme-web 12 option:0 --by janit",
+        "factory answer acme-web 12 option:21 --by janit",
+        "factory answer acme-web 12 text --by janit",
+        "factory answer acme-web 12 --text /tmp/a --by janit",
+        "factory answer acme-web 12 --text - --by -janit",
+        "factory answer acme-web 12 --text - --by janit --json",
+        "factory answer acme-web 12 update --text - --by janit",
+        "factory answer acme-web 0 --text - --by janit",
+        "factory answer acme-web 12 retry --by -janit",
+        "factory answer acme-web 12 retry --by jan;it",
+        "factory answer acme-web 12 retry --by",
+        "factory answer acme-web 12 retry --by janit --json",
+        "factory answer acme-web 12 retry",
+        "factory answer acme-web 12 retry --by  janit",
+        "factory answer acme-web retry --by janit",
+    ] {
+        assert!(parse(command, &c).is_err(), "{command:?} was taken");
+    }
+}
+
 #[test]
 fn gate_refuses_an_issue_that_is_not_a_number() {
     for n in [
@@ -446,6 +502,14 @@ fn gate(command: Option<&str>, args: &[&Path]) -> (i32, String, String) {
 /// writes its arguments to `journal` rather than to the host's journal, and
 /// `incus` refuses everything, so a drain stops before any machine.
 fn fake_bin(d: &TestDir) -> (PathBuf, PathBuf) {
+    fake_bin_with(
+        d,
+        "#!/bin/sh\necho 'Error: not allowed in this test' >&2\nexit 1\n",
+    )
+}
+
+/// [`fake_bin`] with `machine` as the script of the machine's command.
+fn fake_bin_with(d: &TestDir, machine: &str) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt as _;
     let bin = d.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -458,10 +522,7 @@ fn fake_bin(d: &TestDir) -> (PathBuf, PathBuf) {
                 journal.display()
             ),
         ),
-        (
-            "incus",
-            "#!/bin/sh\necho 'Error: not allowed in this test' >&2\nexit 1\n".to_owned(),
-        ),
+        ("incus", machine.to_owned()),
     ];
     for (name, text) in scripts {
         let path = bin.join(name);
@@ -700,7 +761,7 @@ fn gate_status_prints_the_view() {
     let v: serde_json::Value = serde_json::from_str(&out).expect(&out);
     assert_eq!(
         v["api"],
-        industry::status::API,
+        industry_loop::status::API,
         "the view, not the loop's file"
     );
     assert_eq!(v["at"], 1763000000);
@@ -802,8 +863,8 @@ fn gate_usage_finds_the_records_of_a_host_from_the_loops_state() {
         .iter()
         .find(|(name, _)| name == "industry-gateway.service")
         .unwrap();
-    let records =
-        industry::usage::records_path(None, Some(&l.state("loop"))).expect("beside the loop's");
+    let records = industry_loop::usage::records_path(None, Some(&l.state("loop")))
+        .expect("beside the loop's");
     assert!(
         unit.contains(&format!("--records {}\n", records.display())),
         "the path the gateway's unit names: {} in {unit}",
@@ -1118,7 +1179,7 @@ fn one_history_of_a_project_holds_its_lock() {
     // run does: the cursor of the lines is moved by one reader alone.
     let d = dir();
     let (repo, dir) = archive_repo(&d);
-    let held = industry::history::lock(&dir, "acme-web").unwrap();
+    let held = provision::history::lock(&dir, "acme-web").unwrap();
     let (code, out, err) = history_of(&repo);
     assert_eq!(code, 75, "{err}");
     assert!(out.is_empty(), "nothing printed: {out}");
@@ -1203,13 +1264,15 @@ fn gate_refuses_the_fleet_commands() {
 
 #[test]
 fn gate_allows_the_start_order_of_a_factory() {
+    use factory_api::OrderSet;
+    use factory_api::factory::OrderAsk;
     let c = chat();
     let read = parse("factory order acme-web", &c).unwrap();
     assert_eq!(read, Gated::Order("acme-web".into()));
-    assert_eq!(read.order_args().unwrap(), ["order", "--json"]);
+    assert_eq!(read.order_ask().unwrap(), OrderAsk::Show);
     let clear = parse("factory order acme-web clear", &c).unwrap();
     assert_eq!(clear, Gated::OrderClear("acme-web".into()));
-    assert_eq!(clear.order_args().unwrap(), ["order", "clear", "--json"]);
+    assert_eq!(clear.order_ask().unwrap(), OrderAsk::Clear);
     let set = parse("factory order acme-web --issues 12,8 --only", &c).unwrap();
     assert_eq!(
         set,
@@ -1219,20 +1282,17 @@ fn gate_allows_the_start_order_of_a_factory() {
         }
     );
     // The gate adds --only and its reason itself, and no expiry: the order
-    // lasts until it is replaced or cleared.
-    assert_eq!(
-        set.order_args().unwrap(),
-        [
-            "order",
-            "set",
-            "--issues",
-            "12,8",
-            "--only",
-            "--reason",
-            "industry queue",
-            "--json"
-        ]
-    );
+    // lasts until it is replaced or cleared. factory-api's tests hold the
+    // arguments this becomes.
+    let ordered = |issues: Vec<u64>| {
+        OrderAsk::Set(OrderSet {
+            issues,
+            only: true,
+            for_seconds: None,
+            reason: Some("industry queue".to_owned()),
+        })
+    };
+    assert_eq!(set.order_ask().unwrap(), ordered(vec![12, 8]));
     // An empty list: with --only the factory starts nothing.
     let empty = parse("factory order acme-web --issues  --only", &c).unwrap();
     assert_eq!(
@@ -1242,20 +1302,8 @@ fn gate_allows_the_start_order_of_a_factory() {
             issues: vec![],
         }
     );
-    assert_eq!(
-        empty.order_args().unwrap(),
-        [
-            "order",
-            "set",
-            "--issues",
-            "",
-            "--only",
-            "--reason",
-            "industry queue",
-            "--json"
-        ]
-    );
-    assert_eq!(Gated::Api("acme-web".into()).order_args(), None);
+    assert_eq!(empty.order_ask().unwrap(), ordered(vec![]));
+    assert_eq!(Gated::Api("acme-web".into()).order_ask(), None);
 }
 
 #[test]
@@ -1273,5 +1321,232 @@ fn gate_refuses_an_order_it_does_not_build() {
         "factory order acme-web set",
     ] {
         assert!(parse(command, &c).is_err(), "{command}");
+    }
+}
+
+/// The gate with `command`, and an `incus` of the test's that records its
+/// arguments in `ran`, one per line, prints `stdout` and exits `status`.
+fn gate_on_incus(command: &str, stdout: &str, status: i32) -> ((i32, String, String), Vec<String>) {
+    let (out, ran, _) = gate_on_incus_with(command, stdout, status, b"");
+    (out, ran)
+}
+
+/// [`gate_on_incus`] with `words` on the gate's standard input, and what
+/// the machine's command read on its own.
+fn gate_on_incus_with(
+    command: &str,
+    stdout: &str,
+    status: i32,
+    words: &[u8],
+) -> ((i32, String, String), Vec<String>, Vec<u8>) {
+    use std::io::Write as _;
+    let d = dir();
+    let repo = settings_repo(&d, true);
+    let ran = d.path().join("ran");
+    let printed = d.path().join("printed");
+    std::fs::write(&printed, stdout).unwrap();
+    let input = d.path().join("input");
+    let machine = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat > '{}'\ncat '{}'\nexit {status}\n",
+        ran.display(),
+        input.display(),
+        printed.display()
+    );
+    let (bin, _) = fake_bin_with(&d, &machine);
+    let mut child = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+        .arg("millwright-gate")
+        .args([Path::new("--repo"), &repo])
+        .env("SSH_ORIGINAL_COMMAND", command)
+        .env("PATH", on_path(&bin))
+        .stdin(process::Stdio::piped())
+        .stdout(process::Stdio::piped())
+        .stderr(process::Stdio::piped())
+        .spawn()
+        .expect("the command runs");
+    child.stdin.take().unwrap().write_all(words).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let ran = std::fs::read_to_string(&ran).unwrap_or_default();
+    (
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        ),
+        ran.lines().map(str::to_owned).collect(),
+        std::fs::read(&input).unwrap_or_default(),
+    )
+}
+
+/// The question an issue waits on: an issue number of a factory of
+/// `[workshop]`, and nothing else.
+#[test]
+fn gate_allows_a_question_of_a_factory_of_workshop_only() {
+    let c = chat();
+    assert_eq!(
+        parse("factory question acme-web 12", &c),
+        Ok(Gated::Question {
+            name: "acme-web".to_owned(),
+            issue: 12,
+        })
+    );
+    for command in [
+        "factory question other 12",
+        "factory question acme-web 0",
+        "factory question acme-web 012",
+        "factory question acme-web 1234567890",
+        "factory question acme-web",
+        "factory question acme-web 12 --json",
+        "factory question acme-web 12;reboot",
+        "factory question acme-web  12",
+    ] {
+        assert!(parse(command, &c).is_err(), "{command:?} was taken");
+    }
+}
+
+/// `tehas question` runs as the factory's user, and the gate prints what it
+/// said as an outcome, exit 0: the question with its choices, or nothing
+/// waiting for tehas's 3. Any other exit, or a question that does not read
+/// or is another issue's, exits 1 and prints nothing.
+#[test]
+fn gate_question_runs_tehas_question_as_the_factorys_user_and_settles_its_exit() {
+    use factory_api::factory::{Choice, QuestionOutcome};
+    const PLAN: &str = include_str!("../../../../vendor/tehas/api/question.plan.json");
+    let asked = "factory question acme-web 12";
+    let ((code, out, err), ran) = gate_on_incus(asked, PLAN, 0);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(ran[0], "exec");
+    assert_eq!(ran[1], "acme-web");
+    assert!(ran.iter().any(|a| a == "runuser"), "{ran:?}");
+    let tehas = ran
+        .iter()
+        .position(|a| a.ends_with("/tehas/bin/tehas"))
+        .unwrap();
+    assert_eq!(ran[tehas + 1..], ["question", "12", "--json"]);
+    let Ok(QuestionOutcome::Waits { question }) = serde_json::from_str(out.trim()) else {
+        panic!("not a waiting question: {out}");
+    };
+    let words: Vec<Choice> = question
+        .choices()
+        .iter()
+        .map(|c| c.choice().clone())
+        .collect();
+    assert_eq!(words, [Choice::Option(1), Choice::Update, Choice::End]);
+    assert!(err.contains(&format!("{asked:?}: 3 choices")), "{err}");
+    let ((code, out, err), _) = gate_on_incus(asked, "", 3);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        serde_json::from_str::<QuestionOutcome>(out.trim()).unwrap(),
+        QuestionOutcome::NothingWaits
+    );
+    let other = PLAN.replace(r#""issue": 12"#, r#""issue": 13"#);
+    for (stdout, status) in [
+        (PLAN, 1),
+        (PLAN, 64),
+        (PLAN, 78),
+        ("", 0),
+        ("{}", 0),
+        (other.as_str(), 0),
+    ] {
+        let ((code, out, err), _) = gate_on_incus(asked, stdout, status);
+        assert_eq!(code, 1, "{status} {stdout}: {err}");
+        assert!(out.is_empty(), "{out}");
+        assert!(err.contains("failed"), "{err}");
+    }
+}
+
+/// An answer in words comes on the gate's standard input and goes on to
+/// `tehas answer --text -` on the machine's, never in an argument. Words
+/// tehas would refuse stop at the gate, with nothing run.
+#[test]
+fn gate_answer_in_words_passes_them_on_standard_input() {
+    use factory_api::factory::{AnswerOutcome, TEXT_MAX};
+    const OPTION: &str = include_str!("../../../../vendor/tehas/api/answer.option.json");
+    let printed = OPTION
+        .replace(r#""choice": "option""#, r#""choice": "text""#)
+        .replace(r#""option": 2"#, r#""option": null"#);
+    let asked = "factory answer acme-web 12 --text - --by alice";
+    let words = "Yes, both, and the ball stays round.";
+    let ((code, out, err), ran, read) = gate_on_incus_with(asked, &printed, 0, words.as_bytes());
+    assert_eq!(code, 0, "{err}");
+    let tehas = ran
+        .iter()
+        .position(|a| a.ends_with("/tehas/bin/tehas"))
+        .unwrap();
+    assert_eq!(
+        ran[tehas + 1..],
+        ["answer", "12", "--text", "-", "--by", "alice", "--json"]
+    );
+    assert_eq!(read, words.as_bytes());
+    assert!(!ran.iter().any(|a| a.contains("ball")), "{ran:?}");
+    assert_eq!(
+        serde_json::from_str::<AnswerOutcome>(out.trim()).unwrap(),
+        AnswerOutcome::Recorded { replaced: true }
+    );
+    assert!(
+        !err.contains("ball"),
+        "the words stay out of the log: {err}"
+    );
+    let over = vec![b'a'; TEXT_MAX + 1];
+    for refused in [&b""[..], &[0xff, 0xfe][..], &over[..]] {
+        let ((code, out, err), ran, _) = gate_on_incus_with(asked, &printed, 0, refused);
+        assert_eq!(code, 77, "{err}");
+        assert!(out.is_empty() && ran.is_empty(), "{out} {ran:?}");
+    }
+    let at_most = vec![b'a'; TEXT_MAX];
+    let ((code, _, err), _, read) = gate_on_incus_with(asked, &printed, 0, &at_most);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(read.len(), TEXT_MAX);
+}
+
+/// `tehas answer` runs as the factory's user, and the gate prints what it
+/// said as an outcome, exit 0, since tehas's 78, 3, 64 and 1 mean something
+/// else from the gate. An exit tehas does not name, or an answer that is not
+/// the one asked, exits 1 and prints nothing.
+#[test]
+fn gate_answer_runs_tehas_answer_as_the_factorys_user_and_settles_its_exit() {
+    use factory_api::factory::AnswerOutcome;
+    const SAMPLE: &str = include_str!("../../../../vendor/tehas/api/answer.sample.json");
+    let asked = "factory answer acme-web 12 retry --by alice";
+    let ((code, out, err), ran) = gate_on_incus(asked, SAMPLE, 0);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(ran[0], "exec");
+    assert_eq!(ran[1], "acme-web");
+    assert!(ran.iter().any(|a| a == "runuser"), "{ran:?}");
+    let tehas = ran
+        .iter()
+        .position(|a| a.ends_with("/tehas/bin/tehas"))
+        .unwrap();
+    assert_eq!(
+        ran[tehas + 1..],
+        ["answer", "12", "retry", "--by", "alice", "--json"]
+    );
+    let o: AnswerOutcome = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(o, AnswerOutcome::Recorded { replaced: false });
+    assert!(err.contains(&format!("{asked:?}: recorded")), "{err}");
+    for (status, want) in [
+        (78, AnswerOutcome::NotAllowed),
+        (3, AnswerOutcome::NothingWaits),
+        (64, AnswerOutcome::BadArgument),
+        (1, AnswerOutcome::StoreFailed),
+    ] {
+        let ((code, out, err), _) = gate_on_incus(asked, "", status);
+        assert_eq!(code, 0, "{status}: {err}");
+        assert_eq!(
+            serde_json::from_str::<AnswerOutcome>(out.trim()).unwrap(),
+            want
+        );
+    }
+    let other = SAMPLE.replace(r#""issue": 12"#, r#""issue": 13"#);
+    for (stdout, status) in [
+        (SAMPLE, 2),
+        (SAMPLE, 77),
+        ("", 0),
+        ("{}", 0),
+        (other.as_str(), 0),
+    ] {
+        let ((code, out, err), _) = gate_on_incus(asked, stdout, status);
+        assert_eq!(code, 1, "{status} {stdout}: {err}");
+        assert!(out.is_empty(), "{out}");
+        assert!(err.contains("failed"), "{err}");
     }
 }

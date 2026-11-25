@@ -20,7 +20,7 @@ pub const INDUSTRY_ASK_RENDER_JS: &str = "/assets/industry-ask.render.85860221.j
 /// `industry-wizard.js` as the pages name it.
 pub const INDUSTRY_WIZARD_JS: &str = "/assets/industry-wizard.bf4dd630.js";
 /// `industry-wizard.model.js` as the pages name it.
-pub const INDUSTRY_WIZARD_MODEL_JS: &str = "/assets/industry-wizard.model.7a785551.js";
+pub const INDUSTRY_WIZARD_MODEL_JS: &str = "/assets/industry-wizard.model.181b7194.js";
 /// `industry-wizard.render.js` as the pages name it.
 pub const INDUSTRY_WIZARD_RENDER_JS: &str = "/assets/industry-wizard.render.483deab5.js";
 /// `industry-wizard.state.js` as the pages name it.
@@ -46,7 +46,7 @@ pub const STATE_JS: &str = "/assets/state.b369a912.js";
 /// `stream.js` as the pages name it.
 pub const STREAM_JS: &str = "/assets/stream.832ae2f5.js";
 /// `theme-beesknees26.css` as the pages name it.
-pub const THEME_BEESKNEES26_CSS: &str = "/assets/theme-beesknees26.89b39a07.css";
+pub const THEME_BEESKNEES26_CSS: &str = "/assets/theme-beesknees26.d1998a72.css";
 /// `theme-industry.css` as the pages name it.
 pub const THEME_INDUSTRY_CSS: &str = "/assets/theme-industry.e350442f.css";
 /// `wizard.css` as the pages name it.

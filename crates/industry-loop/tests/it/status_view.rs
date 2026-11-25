@@ -1,0 +1,103 @@
+//! The view `industry status --json` prints, held to its schema and sample in
+//! `api/`: the samples are valid, the view of a snapshot made from the sample
+//! is the sample, and a reader refuses a version it does not know. That the
+//! command prints it is status_view_command.rs, in industry.
+
+use industry_loop::status::{API, SkillRepo, Snapshot, View};
+use serde_json::Value;
+use testing::schema::check;
+
+const SCHEMA: &str = include_str!("../../../../api/status.schema.json");
+const SAMPLE: &str = include_str!("../../../../api/status.sample.json");
+const RECORDS: &str = include_str!("../../../../api/status.records.json");
+
+fn json(text: &str) -> Value {
+    serde_json::from_str(text).expect("JSON")
+}
+
+fn valid(v: &Value) {
+    let errors = check(&json(SCHEMA), v);
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+/// The sample less what the loop does not keep: the version, which the view
+/// adds, and the skills repositories, which come from the host's record.
+fn snapshot_of_sample() -> (Snapshot, Vec<SkillRepo>) {
+    let mut v = json(SAMPLE);
+    let o = v.as_object_mut().unwrap();
+    o.remove("api");
+    let repos = serde_json::from_value(o.remove("skill_repos").unwrap()).unwrap();
+    (serde_json::from_value(v).expect("a snapshot"), repos)
+}
+
+#[test]
+fn the_samples_are_valid() {
+    valid(&json(SAMPLE));
+    valid(&json(RECORDS));
+    assert_eq!(json(SAMPLE)["api"], API);
+}
+
+/// The check is not one that passes everything: a field the schema does
+/// not name, another version and a missing field each fail it.
+#[test]
+fn the_schema_refuses_what_is_not_the_view() {
+    let schema = json(SCHEMA);
+    let mut extra = json(SAMPLE);
+    extra["pools"][0]["factories"][0]["new"] = Value::Bool(true);
+    let mut one = json(SAMPLE);
+    one["api"] = 1.into();
+    let mut lacks = json(SAMPLE);
+    lacks["pools"][0]["factories"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("why");
+    for (what, v) in [("extra", extra), ("one", one), ("lacks", lacks)] {
+        assert!(!check(&schema, &v).is_empty(), "{what} passed");
+    }
+}
+
+/// Every field of the sample goes through the loop's snapshot and comes out
+/// of the view as it went in, and the view prints nothing the sample lacks.
+#[test]
+fn the_view_of_the_sample_s_snapshot_is_the_sample() {
+    let (snapshot, repos) = snapshot_of_sample();
+    let view = View::new(snapshot, repos);
+    assert_eq!(serde_json::to_value(&view).unwrap(), json(SAMPLE));
+}
+
+/// A reader of the view, the workshop's or the millwright's, reads the
+/// sample, and refuses another version or none rather than guess.
+#[test]
+fn a_reader_takes_only_its_version() {
+    let read = |v: Value| serde_json::from_value::<View>(v);
+    assert!(read(json(SAMPLE)).is_ok());
+    // Version 1 was industry 1.x's, with the disk guard's frozen cycles.
+    for other in [1, 3] {
+        let mut v = json(SAMPLE);
+        v["api"] = other.into();
+        let e = read(v).unwrap_err().to_string();
+        assert!(e.contains(&format!("status api {other}")), "{e}");
+    }
+    let mut none = json(SAMPLE);
+    none.as_object_mut().unwrap().remove("api");
+    assert!(read(none).is_err(), "no api, no view");
+}
+
+/// The schema's list of event names is a copy of `Name::ALL`: the two
+/// cannot part unseen.
+#[test]
+fn the_schema_names_every_event_and_no_other() {
+    let names: Vec<&str> = wire::events::Name::ALL
+        .iter()
+        .copied()
+        .map(wire::events::Name::as_str)
+        .collect();
+    let schema = json(SCHEMA);
+    let listed: Vec<&str> = schema["$defs"]["event"]["properties"]["event"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(listed, names);
+}

@@ -6,29 +6,33 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
+use engineer::Said;
 use engineer::config::{self, Setup};
-use engineer::decide::{self, Pull, Run};
-use engineer::finder::{self, FactoryApi, Github, Target};
+use engineer::decide::{self, Run};
+use engineer::finder::{self, FactoryApi, Target};
 use engineer::findings::{self, FactoryReads, Stopped};
-use engineer::record::Pr;
 use engineer::score;
-use engineer::scoring::{self, CycleApi, Factory, Models, PullApi};
+use engineer::scoring::{self, CycleApi, Factory, Models};
 use engineer::store::Store;
-use factory_api::mcp::Sessions;
-use github_client::Method;
+use factory_api::mcp::SessionDetail;
+use mcp::{FactoryTool, McpError, SessionsAsk};
 use model_client::Gateway;
+use net::now;
 use rubrics::RubricSet;
-use serde_json::{Value, json};
-use web_kit::now;
+use settings::view::engineer::Engineer;
+use tehas_ports::{PortName, Site};
 
-const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DIR]
+const USAGE: &str = queue::fill!(
+    "usage: industry-engineer check --settings DIR [--secrets DIR] [--github-api URL]
        industry-engineer once  --settings DIR [--state DIR] [--secrets DIR] [--github-api URL]
        industry-engineer run   --settings DIR [--state DIR] [--secrets DIR] [--github-api URL]
 
   check  load [engineer] and what it needs of each factory, and the
-         secrets; print what it would read
+         secrets; print what it would read, and each component's
+         repository the App cannot read, whose findings are not searched
   once   one pass: per factory, the pull requests merged since its
          cursor, matched to the cycles that opened them, into the store;
          then the queued cycles, each scored against the rubrics of its
@@ -36,14 +40,13 @@ const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DI
          findings: per factory, the
          cycles that parked or failed since its cursor, put to the score
          model, and what is not already tracked filed in the factory's
-         MW_BACKLOG labelled tehas:improvement
+         MW_BACKLOG labelled {label::IMPROVEMENT}
   run    a pass every five minutes, until stopped
 
   --settings    the folder that holds industry.toml
   --state       where the store is (default /var/lib/industry-engineer)
   --secrets     the secrets as files of mode 600, each named by its
                 variable: INDUSTRY_GITHUB_APP_KEY (the app's key),
-                INDUSTRY_GITHUB_APP_ID while industry.toml has no [github],
                 INDUSTRY_ENGINEER_GATEWAY_KEY, and each factory's MCP key
                 (default <state>/secrets)
   --github-api  GitHub's API root, for a stand-in in tests
@@ -51,7 +54,8 @@ const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DI
 A model that does not answer leaves the cycles queued; nothing is scored
 with another model.
 
-Exit: 0 done, 1 stopped, 64 a bad argument.";
+Exit: 0 done, 1 stopped, 64 a bad argument."
+);
 
 /// How often `run` makes a pass.
 const EVERY: Duration = Duration::from_secs(300);
@@ -95,93 +99,129 @@ fn args() -> Result<Args, String> {
     })
 }
 
-/// GitHub as the workshop's App, and the API root when a test stands in.
-struct AppGithub(github_client::Client, Option<String>);
-
-impl Github for AppGithub {
-    async fn merged_since(&self, repo: &str, since: i64) -> Result<Vec<Pull>, String> {
-        let pulls = self.0.merged_pulls(repo, since).await?;
-        Ok(pulls.iter().filter_map(Pull::from_rest).collect())
-    }
+/// The site of `repo` the engineer reads through: the adapter's GitHub
+/// site, as the App, its tokens minted with the App's key and narrowed to
+/// an agent's over `repo` alone. The settings hold no id of the App's bot
+/// account, and the engineer decides nothing by `Ours` (a cycle's change
+/// is kept by its branch and its author's login), so none is given.
+fn site(app: &(u64, String), api: Option<&str>, repo: &str) -> Result<Arc<dyn Site>, String> {
+    let (id, pem) = app.clone();
+    github_client::ports::app_site(
+        "industry-engineer",
+        repo,
+        github_client::app::App { id, pem },
+        api,
+        None,
+    )
 }
 
-impl AppGithub {
-    /// The first page of the REST list at `path`, up to 100 items.
-    async fn first_page(&self, token: &str, path: &str, what: &str) -> Result<Vec<Value>, String> {
-        let body = self
-            .0
-            .call(
-                token,
-                Method::GET,
-                &format!("{path}?per_page=100&page=1"),
-                None,
-                &[200],
-                what,
-            )
-            .await?;
-        serde_json::from_slice(&body).map_err(|_| format!("the {what} could not be read"))
+/// Each component's repository of a factory's cycle findings that the
+/// App cannot read, one line each: its findings are not searched there.
+/// One read of its newest issue on the site a pass would search it on.
+fn components_unread(a: &Args, r: &Ready) -> Vec<String> {
+    let Some(app) = r.app.clone() else {
+        return Vec::new();
+    };
+    let wanted: Vec<(String, String, String)> = r
+        .setups
+        .iter()
+        .filter_map(|(s, _)| s.filing.as_ref().ok().map(|f| (s, f)))
+        .flat_map(|(s, f)| {
+            f.components.iter().filter_map(move |(name, repo)| {
+                repo.clone()
+                    .map(|repo| (s.target.name.clone(), name.clone(), repo))
+            })
+        })
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
     }
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => return vec![format!("components not checked: {e}")],
+    };
+    let api = a.github_api.as_deref();
+    rt.block_on(async {
+        let mut out = Vec::new();
+        for (factory, name, repo) in wanted {
+            let why = match site(&app, api, &repo) {
+                Err(e) => Some(e),
+                Ok(site) => {
+                    let read = github_client::ports::blocking(
+                        &site,
+                        github_client::ports::ENGINEER,
+                        |h| {
+                            let mut t = h.tickets(&engineer::ACTOR)?;
+                            t.recent(
+                                &tehas_ports::Filter::default(),
+                                std::num::NonZeroU32::MIN,
+                            )
+                        },
+                    )
+                    .await;
+                    read.err().map(|o| o.line().to_owned())
+                }
+            };
+            if let Some(why) = why {
+                out.push(format!(
+                    "factory {factory} component {name} ({repo}) cannot be read by the App ({why}): its findings are not searched there"
+                ));
+            }
+        }
+        out
+    })
 }
 
-impl PullApi for AppGithub {
-    async fn pull(&self, repo: &str, number: u64) -> Result<Pr, String> {
-        github_client::split_repo(repo)?;
-        let token = self.0.act_token(repo).await?;
-        let what = format!("pull request {number}");
-        let body = self
-            .0
-            .call(
-                &token,
-                Method::GET,
-                &format!("/repos/{repo}/pulls/{number}"),
-                None,
-                &[200],
-                &what,
-            )
-            .await?;
-        let pull: Value =
-            serde_json::from_slice(&body).map_err(|_| format!("{what} could not be read"))?;
-        // One page of each: the record keeps fewer than a page, and a list
-        // past the client's page bound would fail the cycle on every pass.
-        let files = self
-            .first_page(
-                &token,
-                &format!("/repos/{repo}/pulls/{number}/files"),
-                &format!("files of {what}"),
-            )
-            .await?;
-        let comments = self
-            .first_page(
-                &token,
-                &format!("/repos/{repo}/pulls/{number}/comments"),
-                &format!("review comments of {what}"),
-            )
-            .await?;
-        Pr::from_rest(&pull, &files, &comments).ok_or(format!("{what} has no title"))
+/// What a pass's reads met, said once each.
+fn say(said: &Said) {
+    for r in said.take() {
+        let port = match r.port {
+            PortName::CodeHost => "the code host",
+            PortName::Tickets => "the tickets",
+            _ => "a port",
+        };
+        eprintln!(
+            "industry-engineer: {port}: {} ({} calls this pass)",
+            r.outcome.line(),
+            r.calls
+        );
     }
 }
 
 /// A factory's read-only MCP server.
 struct Mcp(mcp::Client);
 
+const SESSIONS: &str = FactoryTool::Sessions.name();
+const LOG: &str = FactoryTool::Log.name();
+
+/// A read's failure, named by its tool as the reads always were. An answer
+/// that does not read names its tool already.
+fn said(tool: FactoryTool, e: McpError) -> String {
+    match e {
+        McpError::Unreadable(why) => why,
+        e => format!("{}: {e}", tool.name()),
+    }
+}
+
 impl FactoryApi for Mcp {
     async fn work_runs(&self, issue: u64) -> Result<Vec<Run>, String> {
         let mut runs = Vec::new();
         let mut before: Option<String> = None;
         for _ in 0..SESSION_PAGES_MAX {
-            let mut args = json!({"issue": issue, "kind": "work", "limit": 200});
-            if let Some(b) = &before {
-                args["before"] = json!(b);
-            }
-            let page = self
-                .0
-                .call("factory_sessions", args)
-                .await
-                .map_err(|e| e.to_string())?;
-            let page = Sessions::read(&page)?;
+            let ask = SessionsAsk {
+                issue: Some(issue),
+                work_only: true,
+                limit: Some(200),
+                before: before.clone(),
+                ..SessionsAsk::default()
+            };
+            let page = self.0.sessions(&ask).await.map_err(|e| e.to_string())?;
             let sessions = page
                 .sessions
-                .ok_or("factory_sessions: the answer has no sessions")?;
+                .ok_or(format!("{SESSIONS}: the answer has no sessions"))?;
             runs.extend(sessions.iter().filter_map(Run::from_session));
             match page.next {
                 Some(n) if before.as_deref() != Some(n.as_str()) => before = Some(n),
@@ -189,22 +229,17 @@ impl FactoryApi for Mcp {
             }
         }
         Err(format!(
-            "factory_sessions: issue {issue} runs past {SESSION_PAGES_MAX} pages"
+            "{SESSIONS}: issue {issue} runs past {SESSION_PAGES_MAX} pages"
         ))
     }
 }
 
 impl CycleApi for Mcp {
-    async fn session(&self, id: &str) -> Result<Value, String> {
-        let mut answer = self
-            .0
-            .call("factory_session", json!({"id": id}))
+    async fn session(&self, id: &str) -> Result<SessionDetail, String> {
+        self.0
+            .session(id)
             .await
-            .map_err(|e| format!("factory_session: {e}"))?;
-        match answer.get_mut("session").map(Value::take) {
-            Some(s) if s.is_object() => Ok(s),
-            _ => Err(format!("factory_session {id}: the answer has no session")),
-        }
+            .map_err(|e| said(FactoryTool::Session, e))
     }
 
     async fn log_tail(&self, id: &str, word: &str, bytes: usize) -> Result<String, String> {
@@ -212,60 +247,20 @@ impl CycleApi for Mcp {
         // for one byte to learn it, then for the end.
         let first = self
             .0
-            .call("factory_log", json!({"id": id, "file": word, "bytes": 1}))
+            .log(id, word, None, 1)
             .await
-            .map_err(|e| format!("factory_log: {e}"))?;
-        let size = first["size"]
-            .as_u64()
-            .ok_or(format!("factory_log {id} {word}: the answer has no size"))?;
+            .map_err(|e| said(FactoryTool::Log, e))?;
+        let size = first
+            .size
+            .ok_or(format!("{LOG} {id} {word}: the answer has no size"))?;
         let offset = size.saturating_sub(bytes as u64);
         let tail = self
             .0
-            .call(
-                "factory_log",
-                json!({"id": id, "file": word, "offset": offset, "bytes": bytes}),
-            )
+            .log(id, word, Some(offset), bytes)
             .await
-            .map_err(|e| format!("factory_log: {e}"))?;
-        tail["text"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or(format!("factory_log {id} {word}: the answer has no text"))
-    }
-}
-
-/// The filing route's GitHub, as the App's token on the backlog, minted on
-/// the engineer's own runtime only once a pass has cycles to put to the
-/// model.
-struct Backlog<'a> {
-    gh: &'a AppGithub,
-    backlog: Option<String>,
-    got: std::cell::OnceCell<Result<millwright::github::Gh, String>>,
-}
-
-impl findings::Tracks for Backlog<'_> {
-    type Tracker = millwright::github::Gh;
-
-    async fn tracker(&self) -> Result<&millwright::github::Gh, String> {
-        if self.got.get().is_none() {
-            let made = match self.backlog.as_deref() {
-                None => Err("no backlog".to_owned()),
-                Some(backlog) => self.gh.0.act_token(backlog).await.map(|token| {
-                    let t = millwright::github::Gh::new(token);
-                    match &self.gh.1 {
-                        Some(api) => t.with_api(api),
-                        None => t,
-                    }
-                }),
-            };
-            // A pass is one task, so nothing else set it while this waited.
-            let _ = self.got.set(made);
-        }
-        match self.got.get() {
-            Some(Ok(gh)) => Ok(gh),
-            Some(Err(e)) => Err(e.clone()),
-            None => Err("no token".to_owned()),
-        }
+            .map_err(|e| said(FactoryTool::Log, e))?;
+        tail.text
+            .ok_or(format!("{LOG} {id} {word}: the answer has no text"))
     }
 }
 
@@ -275,7 +270,7 @@ struct Reads<'a> {
 }
 
 impl CycleApi for Reads<'_> {
-    async fn session(&self, id: &str) -> Result<Value, String> {
+    async fn session(&self, id: &str) -> Result<SessionDetail, String> {
         self.mcp.session(id).await
     }
 
@@ -290,27 +285,30 @@ impl FactoryReads for Reads<'_> {
         for outcome in findings::STOPPED {
             let mut before: Option<String> = None;
             for _ in 0..SESSION_PAGES_MAX {
-                let mut args = json!({"outcome": outcome, "kind": "work", "limit": 50});
-                if let Some(b) = &before {
-                    args["before"] = json!(b);
-                }
+                let ask = SessionsAsk {
+                    work_only: true,
+                    outcome: Some(outcome.to_owned()),
+                    limit: Some(50),
+                    before: before.clone(),
+                    ..SessionsAsk::default()
+                };
                 let page = self
                     .mcp
                     .0
-                    .call("factory_sessions", args)
+                    .sessions(&ask)
                     .await
-                    .map_err(|e| format!("factory_sessions: {e}"))?;
-                let sessions = page["sessions"]
-                    .as_array()
-                    .ok_or("factory_sessions: the answer has no sessions")?;
+                    .map_err(|e| said(FactoryTool::Sessions, e))?;
+                let sessions = page
+                    .sessions
+                    .ok_or(format!("{SESSIONS}: the answer has no sessions"))?;
                 let read: Vec<Stopped> =
                     sessions.iter().filter_map(Stopped::from_session).collect();
                 // Newest first: a page that reaches back to the cursor is the last.
                 let reached = read.iter().any(|s| s.ended <= since) || read.is_empty();
                 out.extend(read.into_iter().filter(|s| s.ended > since));
-                match page["next"].as_str() {
-                    Some(n) if !reached && before.as_deref() != Some(n) => {
-                        before = Some(n.to_owned());
+                match page.next {
+                    Some(n) if !reached && before.as_deref() != Some(n.as_str()) => {
+                        before = Some(n);
                     }
                     _ => break,
                 }
@@ -321,7 +319,7 @@ impl FactoryReads for Reads<'_> {
 }
 
 struct Ready {
-    engineer: settings::Engineer,
+    engineer: Engineer,
     setups: Vec<(Setup, String)>,
     app: Option<(u64, String)>,
     /// Industry's gateway and the engineer's key at it.
@@ -336,41 +334,24 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
     for note in &s.notes {
         eprintln!("industry-engineer: {note}");
     }
-    let Some(engineer) = s.engineer.clone() else {
-        return Err(vec![
-            "industry.toml: no [engineer]; nothing is scored".to_owned(),
-        ]);
-    };
-    // load refuses [engineer] without [workshop].
-    if s.workshop.is_none() {
-        return Err(vec![
-            "industry.toml: [engineer] needs a [workshop]".to_owned(),
-        ]);
-    }
-    // load refuses [engineer] without [gateway].
-    let Some(gateway) = s.gateway.clone() else {
-        return Err(vec![
-            "industry.toml: [engineer] needs a [gateway]".to_owned(),
-        ]);
-    };
+    let engineer = Engineer::of(&s).map_err(|e| vec![e])?;
     let mut problems = Vec::new();
     let secrets = a.secrets.clone().unwrap_or_else(|| a.state.join("secrets"));
     let rubrics = scoring::shipped()
         .map_err(|e| problems.push(format!("rubrics: {e}")))
         .ok();
-    let gateway_key = web_kit::secret(&secrets.join(settings::ENGINEER_GATEWAY_KEY))
+    let gateway_key = settings::secrets::secret(&secrets.join(settings::ENGINEER_GATEWAY_KEY))
         .map_err(|e| problems.push(e))
         .ok();
-    // [github], else the old ID beside the key, as the workshop finds it.
-    let app_id = settings::app_id_in(&s, &secrets, web_kit::secret).unwrap_or_else(|e| {
+    let app_id = engineer.app_id().unwrap_or_else(|e| {
         problems.push(e);
         0
     });
-    let setups = config::setups(&s, &engineer).unwrap_or_else(|p| {
+    let setups = config::setups(&engineer).unwrap_or_else(|p| {
         problems.extend(p);
         Vec::new()
     });
-    let pem = web_kit::secret(&secrets.join(settings::GITHUB_APP_KEY))
+    let pem = settings::secrets::secret(&secrets.join(settings::GITHUB_APP_KEY))
         .map_err(|e| problems.push(e))
         .ok();
     if let Some(pem) = &pem
@@ -386,7 +367,7 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
             problems.push(format!("factories/{}: rubrics: {e}", setup.target.name));
         }
         let name = settings::mcp_key_env(&setup.target.name);
-        match web_kit::secret(&secrets.join(&name)) {
+        match settings::secrets::secret(&secrets.join(&name)) {
             Ok(key) => with_keys.push((setup, key)),
             Err(e) => problems.push(e),
         }
@@ -398,16 +379,16 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
         return Err(problems);
     }
     Ok(Ready {
+        gateway: (engineer.gateway.clone(), gateway_key),
         engineer,
         setups: with_keys,
         app: pem.map(|p| (app_id, p)),
-        gateway: (gateway.url, gateway_key),
         rubrics,
     })
 }
 
 fn github_app_check(app_id: u64, pem: &str) -> Result<(), String> {
-    github_app::jwt(app_id, pem, u64::try_from(now()).unwrap_or(0)).map(|_| ())
+    github_client::app::jwt(app_id, pem, u64::try_from(now()).unwrap_or(0)).map(|_| ())
 }
 
 /// The two models through industry's gateway, under the engineer's key.
@@ -416,25 +397,45 @@ struct Pair {
     checker: Gateway,
 }
 
+/// The sites a pass reads: each factory's project, and its backlog's when
+/// it has one.
+struct Sites {
+    factories: Vec<Arc<dyn Site>>,
+    backlogs: Vec<Option<Arc<dyn Site>>>,
+    /// Each factory's components' sites, by repository: where its cycle
+    /// findings are searched for beside the backlog.
+    components: Vec<Vec<(String, Arc<dyn Site>)>>,
+}
+
 /// One pass over every factory, then the scoring of what is queued. A
 /// factory that fails is said and the others go on; the pass fails when any
-/// did, or a model did not answer.
-#[allow(clippy::too_many_arguments)]
+/// did, or a model did not answer. What the sites met is said once, at the
+/// end.
 async fn pass(
     store: &mut Store,
     r: &Ready,
-    gh: &AppGithub,
+    sites: &Sites,
     targets: &[Target],
     clients: &[Mcp],
     models: &Pair,
 ) -> bool {
+    let said = Said::default();
     let mut ok = true;
-    for (target, api) in targets.iter().zip(clients) {
-        match finder::pass(store, gh, api, target, now()).await {
-            Ok(rep) => println!(
-                "{}: merged {} found {} queued {} unscored {} waiting {}",
-                target.name, rep.merged, rep.found, rep.queued, rep.unscored, rep.waiting
-            ),
+    for ((target, api), site) in targets.iter().zip(clients).zip(&sites.factories) {
+        match finder::pass(store, site, api, target, now(), &said).await {
+            Ok(rep) => {
+                println!(
+                    "{}: merged {} found {} queued {} unscored {} waiting {}",
+                    target.name, rep.merged, rep.found, rep.queued, rep.unscored, rep.waiting
+                );
+                if rep.cut {
+                    println!(
+                        "{}: more than {} merged since the cursor: it moves to now, and those are not scored",
+                        target.name,
+                        finder::MERGED_MAX
+                    );
+                }
+            }
             Err(e) => {
                 eprintln!("industry-engineer: {e}");
                 ok = false;
@@ -455,8 +456,10 @@ async fn pass(
         .iter()
         .zip(&r.setups)
         .zip(clients)
-        .map(|((target, (setup, _)), api)| Factory {
+        .zip(&sites.factories)
+        .map(|(((target, (setup, _)), api), site)| Factory {
             target,
+            site,
             traits: &setup.traits,
             api,
         })
@@ -467,12 +470,12 @@ async fn pass(
     };
     match scoring::pass(
         store,
-        gh,
         &factories,
         &pair,
         &r.rubrics,
         r.engineer.limits.tokens_per_day,
         now(),
+        &said,
     )
     .await
     {
@@ -498,45 +501,65 @@ async fn pass(
             ok = false;
         }
     }
-    for ((target, (setup, _)), api) in targets.iter().zip(&r.setups).zip(clients) {
-        if !findings_pass(store, r, gh, target, setup, api, &models.scorer).await {
+    for ((((target, (setup, _)), api), backlog), components) in targets
+        .iter()
+        .zip(&r.setups)
+        .zip(clients)
+        .zip(&sites.backlogs)
+        .zip(&sites.components)
+    {
+        let to = Findings {
+            target,
+            setup,
+            api,
+            backlog: backlog.clone(),
+            components: components.clone(),
+        };
+        if !findings_pass(store, r, &to, &models.scorer, &said).await {
             ok = false;
         }
     }
+    say(&said);
     ok
+}
+
+/// One factory as its cycle findings read it and file from it.
+struct Findings<'a> {
+    target: &'a Target,
+    setup: &'a Setup,
+    api: &'a Mcp,
+    backlog: Option<Arc<dyn Site>>,
+    components: Vec<(String, Arc<dyn Site>)>,
 }
 
 /// One factory's cycle findings: what it did, or why it held, is said and
 /// kept in the store. False when it failed.
-#[allow(clippy::too_many_arguments)]
 async fn findings_pass(
     store: &mut Store,
     r: &Ready,
-    gh: &AppGithub,
-    target: &Target,
-    setup: &Setup,
-    api: &Mcp,
+    to: &Findings<'_>,
     model: &Gateway,
+    said: &Said,
 ) -> bool {
+    let Findings {
+        target, setup, api, ..
+    } = *to;
     let reads = Reads { mcp: api };
-    let tracker = Backlog {
-        gh,
-        backlog: setup.filing.as_ref().map(|f| f.backlog.clone()).ok(),
-        got: std::cell::OnceCell::new(),
-    };
     let t = findings::Target {
         name: &target.name,
         repo: &target.repo,
         filing: setup.filing.clone(),
+        backlog: to.backlog.clone(),
+        components: to.components.clone(),
         api: &reads,
     };
     match findings::pass(
         store,
         &t,
-        &tracker,
         model,
         r.engineer.limits.tokens_per_day,
         now(),
+        said,
     )
     .await
     {
@@ -568,31 +591,26 @@ fn store_at(state: &Path) -> Result<Store, String> {
 async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
     let mut store = store_at(&a.state)?;
     let (id, pem) = r.app.clone().ok_or("no App key")?;
-    // The engineer is an agent of the host: its token is narrowed to what an
-    // agent may do over the factories it scores.
-    let mut repos: Vec<String> = r
-        .setups
-        .iter()
-        .map(|(s, _)| s.target.repo.clone())
-        .collect();
-    // Cycle findings file in each factory's backlog and search its
-    // components.
-    for (s, _) in &r.setups {
-        if let Ok(f) = &s.filing {
-            repos.push(f.backlog.clone());
-            repos.extend(f.components.iter().filter_map(|(_, r)| r.clone()));
-        }
-    }
-    repos.sort();
-    repos.dedup();
-    let mut gh = github_client::Client::new("industry-engineer", github_app::App { id, pem })
-        .as_agent(&repos);
-    if let Some(api) = &a.github_api {
-        gh = gh.with_api(api);
-    }
     // The factories' cycles open pull requests as the App itself, unless a
     // factory has an app of its own, whose login its target already holds.
-    let login = gh.login().await?;
+    // The App's login is read by github-client's App setup (`GET /app` as
+    // the App), off the runtime. The engineer's own reads and writes go
+    // through its sites below, each narrowed to what it may do.
+    let login = {
+        let app = github_client::app::App {
+            id,
+            pem: pem.clone(),
+        };
+        let api = a
+            .github_api
+            .clone()
+            .unwrap_or_else(|| github_client::API.to_owned());
+        tokio::task::spawn_blocking(move || {
+            github_client::app::login(&api, "industry-engineer", &app)
+        })
+        .await
+        .map_err(|e| format!("who the App is: {e}"))??
+    };
     let targets: Vec<Target> = r
         .setups
         .iter()
@@ -601,7 +619,35 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
             ..s.target.clone()
         })
         .collect();
-    let gh = AppGithub(gh, a.github_api.clone());
+    let app = (id, pem);
+    let api = a.github_api.as_deref();
+    let sites = Sites {
+        factories: targets
+            .iter()
+            .map(|t| site(&app, api, &t.repo))
+            .collect::<Result<_, _>>()?,
+        backlogs: r
+            .setups
+            .iter()
+            .map(|(s, _)| match &s.filing {
+                Ok(f) => site(&app, api, &f.backlog).map(Some),
+                Err(_) => Ok(None),
+            })
+            .collect::<Result<_, String>>()?,
+        components: r
+            .setups
+            .iter()
+            .map(|(s, _)| match &s.filing {
+                Ok(f) => f
+                    .components
+                    .iter()
+                    .filter_map(|(_, repo)| repo.clone())
+                    .map(|repo| site(&app, api, &repo).map(|site| (repo, site)))
+                    .collect::<Result<Vec<_>, String>>(),
+                Err(_) => Ok(Vec::new()),
+            })
+            .collect::<Result<_, String>>()?,
+    };
     let clients = r
         .setups
         .iter()
@@ -618,7 +664,7 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
         checker: score::gateway(url, &e.pool, key.clone(), &e.check_model),
     };
     loop {
-        let ok = pass(&mut store, r, &gh, &targets, &clients, &models).await;
+        let ok = pass(&mut store, r, &sites, &targets, &clients, &models).await;
         if a.verb == "once" {
             for (state, n) in store.counts()? {
                 println!("{state}: {n}");
@@ -674,9 +720,17 @@ fn main() -> ExitCode {
                 names.join(", ")
             );
             match &s.filing {
-                Ok(f) => println!("factory {} findings to {}", s.target.name, f.backlog),
+                Ok(f) => {
+                    println!("factory {} findings to {}", s.target.name, f.backlog);
+                    if let Some(notice) = f.left_out_notice() {
+                        println!("factory {} {notice}", s.target.name);
+                    }
+                }
                 Err(e) => println!("factory {} no cycle findings: {e}", s.target.name),
             }
+        }
+        for line in components_unread(&a, &r) {
+            println!("{line}");
         }
         return ExitCode::SUCCESS;
     }

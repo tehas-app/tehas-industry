@@ -3,7 +3,7 @@
 //! laptops, or a laptop and a run on the host, cannot move the same
 //! industry at once.
 //!
-//! A copy of `industry::lock_as`, which this crate does not depend on: an
+//! The shape of `settings::lock_as`, with a record of who holds it: an
 //! `flock` on an open file, refused rather than queued. The kernel drops it
 //! when the process ends, however it ends, so a dead unit holds no lock and
 //! nothing here ever clears one. The file also records who took it, so a
@@ -14,7 +14,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
 
 use crate::Seconds;
-use crate::layout::Layout;
+use provision::layout::Layout;
 
 /// The lock's file in the fleet state directory. Beside `loop.lock`,
 /// `archive.lock`, `millwright.lock` and `history.lock`, and named apart
@@ -26,16 +26,9 @@ pub const LOCK: &str = "fleet.lock";
 /// its held lock.
 pub const HELD: u8 = 75;
 
-/// The systemd transient unit one rollout of `industry` runs as. A function
-/// of the name alone, so every laptop computes the same one. This crate
-/// names the unit; it does not start or stop it.
-pub fn unit(industry: &str) -> String {
-    format!("industry-fleet-{industry}.service")
-}
-
 /// The command that shows a unit holding the lock.
 pub fn inspect(industry: &str) -> String {
-    format!("systemctl status {}", unit(industry))
+    format!("systemctl status {}", crate::unit::unit_name(industry))
 }
 
 /// Who took the lock, as written into the lock file.

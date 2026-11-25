@@ -1,4 +1,5 @@
-//! What the tehas adapter makes of the answers it reads.
+//! What the tehas adapter makes of the answers it reads. What it makes of
+//! GitHub's is tested on tehas's fake site, in `factory_board.rs`.
 
 use millwright::factory::read;
 use serde_json::{Value, json};
@@ -18,7 +19,7 @@ fn status(change: impl FnOnce(&mut Value)) -> String {
 
 /// Cycles of `tehas history --json` from its lines.
 fn cycles(lines: Value) -> Vec<factory_api::Cycle> {
-    read::cycles(&json!({"api": 1, "cycles": lines}).to_string())
+    read::cycles(&json!({"api": 1, "runs": lines}).to_string())
 }
 
 /// The factory's repository in these tests.
@@ -79,18 +80,6 @@ fn held_is_the_last_poll_only() {
 }
 
 #[test]
-fn queued_leaves_out_running_stopped_and_held() {
-    let issues = json!([
-        {"number": 1, "labels": [{"name": "tehas:ready"}]},
-        {"number": 2, "labels": [{"name": "tehas:running"}]},
-        {"number": 3, "labels": [{"name": "needs-human-attention"}]},
-        {"number": 4, "labels": []},
-    ]);
-    assert_eq!(read::queued(&issues, &["4".into()]), Ok(1));
-    assert!(read::queued(&json!({}), &[]).is_err());
-}
-
-#[test]
 fn a_disk_both_paths_share_is_one_line() {
     let disk = "fs /h/tehas 10 90 /\nfs /var/lib/docker 10 90 /\nplace 5 /h\nfs /srv 20 90 /srv\n\
                 fs-other /tmp 1 2 tmpfs\ncut fs /scratch: df gave no second line\n";
@@ -103,67 +92,6 @@ fn a_disk_both_paths_share_is_one_line() {
         read::disk_lines("fs /h 10 90 overlay\nfs /d 30 90 overlay\n", "7"),
         ["disk overlay 10 90 7", "disk overlay 30 90 7"]
     );
-}
-
-#[test]
-fn only_the_last_change_of_ready_counts_as_a_hold() {
-    let ev = |t: &str, e: &str, l: &str, who: &str| json!({"event": e, "created_at": t, "label": {"name": l}, "actor": {"login": who}});
-    let pages = json!([[
-        ev("T2", "unlabeled", "tehas:ready", "alice"),
-        ev("T3", "labeled", "tehas:ready", "alice"),
-        ev("T4", "unlabeled", "tehas:ready", "f[bot]"),
-        ev("T0", "unlabeled", "tehas:ready", "alice"),
-    ]]);
-    assert_eq!(
-        read::label_changes(&pages, "T1"),
-        [
-            "T2 unlabeled tehas:ready by alice",
-            "T3 labeled tehas:ready by alice"
-        ],
-        "off and on again is a re-approval; a bot's and an older change do not count"
-    );
-    assert_eq!(read::label_changes(&json!(null), "0"), ["none"]);
-}
-
-#[test]
-fn the_park_comment_is_the_newest_cut_to_900_characters() {
-    let long = format!("cycle stopped {}", "é".repeat(1000));
-    let c = json!({"comments": [{"body": "pi-rukas:handoff old"}, {"body": long}]});
-    assert_eq!(read::park_comment(&c).chars().count(), 900);
-    assert_eq!(read::park_comment(&json!({"comments": []})), "none");
-}
-
-#[test]
-fn an_epics_parts_are_its_sub_issues_then_its_marker_then_its_list() {
-    let epic = |sub: Value, comments: Value, body: &str| {
-        json!({"data": {"repository": {"issue": {"title": "E", "body": body,
-            "subIssues": {"nodes": sub}, "comments": {"nodes": comments}}}}})
-    };
-    let own = |ns: &[u64]| ns.iter().map(|n| read::Part::own(*n)).collect::<Vec<_>>();
-    let parts = |e: Value| read::epic(&e, REPO).unwrap().parts;
-    let list = "1. first #4\n  * second #5 and #6\n- #4 again\nnot a list #9\n2) no #8";
-    assert_eq!(parts(epic(json!([]), json!([]), list)), own(&[4, 5, 6]));
-    let marked = json!([{"body": "<!-- tehas:blocked by=7,8 -->"}, {"body": "no marker"}]);
-    assert_eq!(parts(epic(json!([]), marked.clone(), list)), own(&[7, 8]));
-    assert_eq!(parts(epic(json!([{"number": 3}]), marked, list)), own(&[3]));
-    assert!(read::epic(&v(r#"{"data":{"repository":{"issue":null}}}"#), REPO).is_none());
-}
-
-/// A sub-issue of another repository is that repository's, not this one's
-/// number (issue #1248).
-#[test]
-fn a_sub_issue_elsewhere_keeps_its_repository() {
-    let e = json!({"data": {"repository": {"issue": {"title": "E", "body": "",
-        "subIssues": {"nodes": [
-            {"number": 3, "repository": {"nameWithOwner": "Acme/Acme-Web"}},
-            {"number": 1896, "repository": {"nameWithOwner": "trail/pi"}}]},
-        "comments": {"nodes": []}}}}});
-    let epic = read::epic(&e, REPO).unwrap();
-    assert_eq!(
-        epic.parts.iter().map(read::Part::name).collect::<Vec<_>>(),
-        ["#3", "trail/pi#1896"]
-    );
-    assert_eq!(epic.source_line(), "parts: its sub-issues");
 }
 
 /// The references GitHub would link, and nothing else that has a `#` and
@@ -206,263 +134,6 @@ fn a_list_item_names_only_what_github_would_link() {
         "- notgithub.com/acme/x/issues/3 and github.com/acme/x/wiki/3",
     ] {
         assert_eq!(names(none), Vec::<String>::new(), "{none}");
-    }
-}
-
-/// An epic whose list names no issue says so, so it reads neither as one
-/// with parts nor as one with nothing written (issue #1249), and a fenced
-/// block's lines are not the body's list (issue #1250).
-#[test]
-fn an_epic_says_where_its_parts_came_from() {
-    let epic = |body: &str, comments: Value| {
-        let e = json!({"data": {"repository": {"issue": {"title": "E", "body": body,
-            "subIssues": {"nodes": []}, "comments": {"nodes": comments}}}}});
-        read::epic(&e, REPO).unwrap()
-    };
-    let unwritten = epic(
-        "## Sub-issues (to cut)\n1. the check\n2. use it\n- upstream half",
-        json!([]),
-    );
-    assert!(unwritten.parts.is_empty());
-    assert_eq!(
-        unwritten.source_line(),
-        "no parts found: no sub-issues, no blocked marker, and none of the body's 3 list items names an issue"
-    );
-    assert_eq!(
-        epic("prose only #4", json!([])).source_line(),
-        "no parts found: no sub-issues, no blocked marker, and no list in the body"
-    );
-    let fenced = epic("```css\n- a: #123\n```\n- part #5", json!([]));
-    assert_eq!(fenced.parts, [read::Part::own(5)]);
-    assert_eq!(
-        fenced.source_line(),
-        "parts: the issues its body's list names; it has no sub-issues"
-    );
-    let marked = epic("", json!([{"body": "<!-- tehas:blocked by=7 -->"}]));
-    assert_eq!(
-        marked.source_line(),
-        "parts: its own blocked marker; it has no sub-issues"
-    );
-}
-
-/// Each number is asked as an issue or a pull request, in the repository
-/// its reference names (issues #1248, #1250).
-#[test]
-fn the_parts_read_asks_each_repository_for_its_own_numbers() {
-    let parts = [
-        read::Part::own(4),
-        read::Part {
-            repo: Some("trail/pi".into()),
-            number: 12,
-        },
-        read::Part {
-            repo: Some("trail/pi".into()),
-            number: 13,
-        },
-    ];
-    let (q, vars) = read::parts_query(&parts);
-    let alias = "x747261696c2f7069";
-    assert!(q.starts_with(&format!(
-        "query($o: String!, $r: String!, $o{alias}: String!, $r{alias}: String!) {{ repository(owner: $o, name: $r) {{ p4: issueOrPullRequest(number: 4)"
-    )), "{q}");
-    assert!(q.contains(&format!(
-        "{alias}: repository(owner: $o{alias}, name: $r{alias}) {{ p12: issueOrPullRequest(number: 12)"
-    )));
-    assert_eq!(
-        q.matches(": repository(").count(),
-        1,
-        "one read per repository"
-    );
-    assert!(q.contains(" p13: issueOrPullRequest(number: 13)"));
-    assert_eq!(
-        vars,
-        json!({format!("o{alias}"): "trail", format!("r{alias}"): "pi"})
-    );
-}
-
-/// A part that does not read is named on its line; any other error still
-/// fails the read.
-#[test]
-fn only_a_part_that_does_not_read_is_forgiven() {
-    let errors = |e: Value| read::parts_errors(&json!({"data": {}, "errors": e}));
-    assert_eq!(
-        errors(json!([{"type": "NOT_FOUND", "path": ["repository", "p2457"]}])),
-        Ok(())
-    );
-    assert_eq!(
-        errors(json!([{"type": "NOT_FOUND", "path": ["xab"]},
-            {"type": "FORBIDDEN", "path": ["xab", "p3"]}])),
-        Ok(())
-    );
-    assert_eq!(read::parts_errors(&json!({"data": {}})), Ok(()));
-    for bad in [
-        json!([{"type": "FORBIDDEN", "path": ["repository", "p3"], "message": "m"}]),
-        json!([{"type": "NOT_FOUND", "path": ["repository"], "message": "m"}]),
-        json!([{"type": "NOT_FOUND", "message": "m"}]),
-        json!([{"type": "RATE_LIMITED", "path": ["repository", "p3"], "message": "m"}]),
-        json!([{"type": "NOT_FOUND", "path": ["repository", "p3", "labels"], "message": "m"}]),
-    ] {
-        assert_eq!(errors(bad.clone()), Err("GraphQL: m".into()), "{bad}");
-    }
-}
-
-/// A cited pull request, another repository's issue and a number that does
-/// not read each have a line of their own, and none is the chain's head.
-#[test]
-fn a_part_the_factory_cannot_start_says_why() {
-    let none = Default::default();
-    let elsewhere = read::Part {
-        repo: Some("trail/pi".into()),
-        number: 12,
-    };
-    let info = json!({"data": {
-        "repository": {
-            "p791": {"__typename": "PullRequest", "number": 791, "state": "MERGED", "title": "braces"},
-            "p2457": null},
-        "x747261696c2f7069": {"p12": {"__typename": "Issue", "number": 12, "state": "OPEN", "title": "ask"}},
-        "x6e6f2f6e6f": null}});
-    let line = |p: &read::Part| read::part_line(&info, p, REPO, &none);
-    let lines = [
-        line(&read::Part::own(791)),
-        line(&read::Part::own(2457)),
-        line(&elsewhere),
-        line(&read::Part {
-            repo: Some("no/no".into()),
-            number: 1,
-        }),
-    ];
-    assert_eq!(
-        lines,
-        [
-            "#791 cited: a pull request (merged), not a part  braces",
-            "#2457 not found: no issue or pull request has this number",
-            "trail/pi#12 elsewhere: open in another repository, not this factory's to start  ask",
-            "no/no#1 not found: GitHub shows no such repository to this token",
-        ]
-    );
-    assert_eq!(
-        read::head_line(&lines),
-        "head: none: every open part waits, is parked or is not queued"
-    );
-    let mut done = info.clone();
-    done["data"]["x747261696c2f7069"]["p12"]["state"] = json!("CLOSED");
-    assert_eq!(
-        read::part_line(&done, &elsewhere, REPO, &none),
-        "trail/pi#12 done  ask"
-    );
-}
-
-#[test]
-fn a_part_in_review_running_parked_or_unqueued_says_so() {
-    let part = |state: &str, labels: &[&str], closing: Value| {
-        let labels: Vec<Value> = labels.iter().map(|l| json!({"name": l})).collect();
-        json!({"data": {"repository": {"p1": {"number": 1, "state": state, "title": "t",
-            "labels": {"nodes": labels}, "comments": {"nodes": []},
-            "blockedBy": {"totalCount": 0, "nodes": []},
-            "closedByPullRequestsReferences": {"nodes": closing}}}}})
-    };
-    let none = Default::default();
-    let line = |info: Value| read::part_line(&info, &read::Part::own(1), REPO, &none);
-    assert_eq!(
-        line(part("OPEN", &["tehas:ready"], json!([{"number": 9}]))),
-        "#1 review #9  t"
-    );
-    assert_eq!(
-        line(part("OPEN", &["tehas:running"], json!([]))),
-        "#1 running  t"
-    );
-    assert_eq!(
-        line(part("OPEN", &["needs-human-attention"], json!([]))),
-        "#1 parked  t"
-    );
-    assert_eq!(line(part("OPEN", &[], json!([]))), "#1 not queued  t");
-    assert_eq!(
-        line(part("CLOSED", &["tehas:ready"], json!([]))),
-        "#1 done  t"
-    );
-    assert_eq!(
-        read::part_line(
-            &json!({"data": {"repository": {}}}),
-            &read::Part::own(2),
-            REPO,
-            &none
-        ),
-        "#2 not found: no issue or pull request has this number"
-    );
-    assert_eq!(
-        read::head_line(&["#1 parked  t".into()]),
-        "head: none: every open part waits, is parked or is not queued"
-    );
-    assert_eq!(
-        read::head_line(&["#1 running  t".into(), "#2 can start  u".into()]),
-        "head: #1 #2 "
-    );
-}
-
-/// The chain holds a part on its "blocked by" links as the queue does
-/// (issue #823): an open link of the factory's repository is named, and a
-/// link to another repository or a list that does not read holds it.
-#[test]
-fn a_parts_links_hold_as_the_queue_reads_them() {
-    let part = |links: Value| {
-        json!({"data": {"repository": {"p1": {"number": 1, "state": "OPEN", "title": "t",
-            "labels": {"nodes": [{"name": "tehas:ready"}]}, "comments": {"nodes": []},
-            "blockedBy": links, "closedByPullRequestsReferences": {"nodes": []}}}}})
-    };
-    let link = |n: u64, state: &str, repo: &str| json!({"number": n, "state": state, "repository": {"nameWithOwner": repo}});
-    let none = Default::default();
-    let line = |info: Value| read::part_line(&info, &read::Part::own(1), REPO, &none);
-    assert_eq!(
-        line(part(
-            json!({"totalCount": 1, "nodes": [link(5, "OPEN", REPO)]})
-        )),
-        "#1 waits #5 (open)  t"
-    );
-    assert_eq!(
-        line(part(
-            json!({"totalCount": 1, "nodes": [link(5, "CLOSED", REPO)]})
-        )),
-        "#1 can start  t"
-    );
-    let held = "#1 held: a blocked-by link names an issue elsewhere or does not read  t";
-    let elsewhere = json!({"totalCount": 1, "nodes": [link(5, "OPEN", "acme/acme-api")]});
-    assert_eq!(line(part(elsewhere)), held);
-    assert_eq!(line(part(json!({"totalCount": 51, "nodes": []}))), held);
-    assert_eq!(line(part(Value::Null)), held);
-    assert_eq!(
-        read::head_line(&[held.into()]),
-        "head: none: every open part waits, is parked or is not queued"
-    );
-}
-
-/// The chain reads a part's marker by the one reading industry's queue uses
-/// (issue #823): a marker that reads names its blockers, and one that does
-/// not names none and says so, where the old reading cut it to what read.
-#[test]
-fn a_parts_marker_reads_as_the_queue_reads_it() {
-    let part = |body: &str| {
-        json!({"data": {"repository": {"p1": {"number": 1, "state": "OPEN", "title": "t",
-            "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
-            "comments": {"nodes": [{"body": body}]},
-            "blockedBy": {"totalCount": 0, "nodes": []},
-            "closedByPullRequestsReferences": {"nodes": []}}}}})
-    };
-    let open: std::collections::HashMap<String, String> =
-        [("7".to_owned(), "OPEN".to_owned())].into();
-    let reads = part("<!-- tehas:blocked by=7 -->");
-    assert_eq!(read::blockers(&reads), [7]);
-    assert_eq!(
-        read::part_line(&reads, &read::Part::own(1), REPO, &open),
-        "#1 waits #7 (open)  t"
-    );
-    for bad in ["<!-- tehas:blocked by=7abc -->", "tehas:blocked by=07"] {
-        let info = part(bad);
-        assert!(read::blockers(&info).is_empty(), "{bad}");
-        assert_eq!(
-            read::part_line(&info, &read::Part::own(1), REPO, &open),
-            "#1 held: its blocked marker does not read  t",
-            "{bad}"
-        );
     }
 }
 
@@ -537,14 +208,25 @@ fn eras_count_runs_prs_minutes_and_caps() {
 fn a_refused_stop_is_one_whose_newest_work_run_was_refused_before_a_step() {
     let c = cycles(json!([
         {"kind": "work", "issue": 6, "outcome": "refused"},
-        {"kind": "work", "issue": 6, "outcome": "parked", "step": "develop"},
-        {"kind": "work", "issue": 7, "outcome": "parked", "step": "develop"},
-        {"kind": "work", "issue": 7, "outcome": "refused", "step": ""},
+        {"kind": "work", "issue": 6, "outcome": "parked", "progress": {"step": "develop"}},
+        {"kind": "work", "issue": 7, "outcome": "parked", "progress": {"step": "develop"}},
+        {"kind": "work", "issue": 7, "outcome": "refused", "progress": {"step": ""}},
         {"kind": "plan", "issue": 7, "outcome": "finished"},
-        {"kind": "work", "issue": 8, "outcome": "refused", "step": "gate"}
+        {"kind": "work", "issue": 8, "outcome": "refused", "progress": {"step": "gate"}}
     ]));
     let refused = read::refused(&c);
     assert_eq!(refused, ["7".to_owned()].into_iter().collect());
+    // The sweep's stop of 7 says so; a refusal before a later run is not
+    // the stop, and with no history nothing is refused.
+    let stops = ["stopped 6 U6".to_owned(), "stopped 7 U7".to_owned()];
+    assert_eq!(
+        read::mark_refused(&stops, &refused),
+        ["stopped 6 U6", "stopped 7 U7 refused"]
+    );
+    assert_eq!(
+        read::mark_refused(&stops, &read::refused(&read::cycles("no history"))),
+        stops
+    );
 }
 
 #[test]
@@ -552,7 +234,7 @@ fn the_last_runs_are_written_as_jq_wrote_them() {
     let c = cycles(json!([
         {"kind": "work", "issue": 6, "ended": "2026-01-01T00:00:00Z", "outcome": "a"},
         {"kind": "work", "issue": 6, "ended": "2026-01-02T00:00:00Z", "outcome": "done",
-         "step": "develop", "cap": "gate", "failureKind": "review", "provider": false},
+         "progress": {"step": "develop"}, "cap": "gate", "failureKind": "review", "provider": false},
         {"kind": "work", "issue": 6, "ended": "2026-01-03T00:00:00+02:00"},
         {"kind": "work", "issue": 6}
     ]));
@@ -574,15 +256,15 @@ fn the_last_runs_are_written_as_jq_wrote_them() {
 
 #[test]
 fn history_lines_pass_through_as_tehas_printed_them() {
-    let history = r#"{"api": 1, "cycles": [{"kind": "refresh", "issue": 3, "x": [1]}]}"#;
+    let history = r#"{"api": 1, "runs": [{"kind": "refresh", "issue": 3, "x": [1]}]}"#;
     assert_eq!(
         read::cycle_lines(history).unwrap(),
         [r#"{"kind":"refresh","issue":3,"x":[1]}"#]
     );
     assert_eq!(read::cycle_lines(r#"{"api": 1}"#), Ok(Vec::new()));
     for bad in [
-        r#"{"api": 2, "cycles": []}"#,
-        r#"{"api": 1, "cycles": 3}"#,
+        r#"{"api": 2, "runs": []}"#,
+        r#"{"api": 1, "runs": 3}"#,
         "no",
     ] {
         assert!(read::cycle_lines(bad).is_err(), "{bad}");

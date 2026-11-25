@@ -13,18 +13,26 @@
 
 use std::sync::Arc;
 
-pub mod assets;
-pub mod checkout;
+// Generated whole by `cargo xtask web`, with a preload list for every
+// script; the pages use only some of them.
+#[allow(dead_code)]
+mod assets;
+mod checkout;
 pub mod config;
 pub mod decide;
-pub mod issues;
-pub mod memory;
-pub mod read;
-pub mod store;
+mod issues;
+mod memory;
+mod read;
+mod store;
 pub mod tools;
 pub mod turn;
 pub mod web;
-pub mod workshop;
+mod workshop;
+
+// What the wizard keeps, and the workshop as it asks it: the two things
+// the service is built from that are not the model's to reach.
+pub use store::{Line, Offer, Stale, Store, TicketVersion, Walked, Who};
+pub use workshop::{Answer, Workshop};
 
 /// The variables that hold the wizard's secrets, which no child process it
 /// runs (git, vipune) is given: the app's key under the workshop's old name
@@ -144,8 +152,7 @@ impl Token {
 
     /// The token to use now.
     pub async fn get(&self) -> Option<Arc<Secret>> {
-        self.get_at(u64::try_from(web_kit::now()).unwrap_or(0))
-            .await
+        self.get_at(u64::try_from(net::now()).unwrap_or(0)).await
     }
 
     /// The token to use at `now`, in seconds: the one held while it has more

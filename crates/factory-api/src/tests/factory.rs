@@ -1,0 +1,483 @@
+//! The factory handle: what each of its methods runs through the backend.
+//! The arguments are the ones industry's callers built themselves before
+//! the handle, word for word.
+
+use std::future::Future;
+use std::io;
+use std::pin::pin;
+use std::sync::Mutex;
+use std::task::{Context, Poll, Waker};
+
+use crate::factory::{
+    AnswerAsk, Backend, Choice, Factory, OrderAsk, Output, api_args, drain_args, drain_wait_args,
+    limit_args, limit_clear_args, order_args, quote, state_pack_args, state_unpack_args,
+    status_args, status_text_args, update_args,
+};
+use crate::{
+    ChatHost, HostMessageLevel, HostMessageSet, LimitSet, OrderSet, history_all, refresh_pr_args,
+    start_args,
+};
+
+const COMMANDS: &str = include_str!("../../../../vendor/tehas/api/commands.txt");
+
+/// Records each command and answers exit 0 with nothing printed.
+#[derive(Default)]
+struct Fake {
+    ran: Mutex<Vec<(String, Vec<String>)>>,
+}
+
+impl Backend for Fake {
+    fn run(
+        &self,
+        factory: &str,
+        args: &[String],
+    ) -> impl Future<Output = io::Result<Output>> + Send {
+        self.ran
+            .lock()
+            .unwrap()
+            .push((factory.to_owned(), args.to_vec()));
+        async {
+            Ok(Output {
+                status: Some(0),
+                ..Output::default()
+            })
+        }
+    }
+
+    fn run_input(
+        &self,
+        factory: &str,
+        args: &[String],
+        _: &[u8],
+    ) -> impl Future<Output = io::Result<Output>> + Send {
+        let out = self.input_too(factory, args);
+        async { out }
+    }
+}
+
+impl Fake {
+    fn input_too(&self, factory: &str, args: &[String]) -> io::Result<Output> {
+        self.ran
+            .lock()
+            .unwrap()
+            .push((factory.to_owned(), args.to_vec()));
+        Ok(Output {
+            status: Some(0),
+            ..Output::default()
+        })
+    }
+
+    fn last(&self) -> Vec<String> {
+        let ran = self.ran.lock().unwrap();
+        let (factory, args) = ran.last().expect("a command ran");
+        assert_eq!(factory, "acme-web");
+        args.clone()
+    }
+
+    fn count(&self) -> usize {
+        self.ran.lock().unwrap().len()
+    }
+}
+
+/// Every future here is ready at once, so one poll settles it.
+fn now<F: Future>(f: F) -> F::Output {
+    match pin!(f).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("the fake answers at once"),
+    }
+}
+
+#[test]
+fn each_read_runs_the_arguments_its_callers_built() {
+    let fake = Fake::default();
+    let f = Factory::new(&fake, "acme-web");
+    let ran = |out: io::Result<Output>| {
+        assert!(out.unwrap().ok());
+        fake.last()
+    };
+    assert_eq!(ran(now(f.api())), ["api", "--json"]);
+    assert_eq!(ran(now(f.status())), ["status", "--json"]);
+    assert_eq!(ran(now(f.status_text())), ["status"]);
+    assert_eq!(ran(now(f.history())), ["history", "--json"]);
+    assert_eq!(ran(now(f.limit())), ["limit", "--json"]);
+    assert_eq!(ran(now(f.limit_clear())), ["limit", "clear"]);
+    assert_eq!(ran(now(f.drain())), ["drain", "--json"]);
+    assert_eq!(
+        ran(now(f.drain_wait(30))),
+        ["drain", "--wait", "30", "--json"]
+    );
+    assert_eq!(ran(now(f.disk(true))), ["disk", "--full", "--json"]);
+    assert_eq!(
+        ran(now(f.plugin_skills(ChatHost::Wizard))),
+        ["plugin", "skills", "--chat", "wizard", "--json"]
+    );
+    assert_eq!(
+        ran(now(f.host_message_list())),
+        ["host-message", "list", "--json"]
+    );
+    assert_eq!(api_args(), ["api", "--json"]);
+}
+
+#[test]
+fn an_input_tehas_would_refuse_runs_nothing() {
+    let fake = Fake::default();
+    let f = Factory::new(&fake, "acme-web");
+    let no_expiry = LimitSet {
+        cycles: 1,
+        plan: true,
+        for_seconds: 0,
+        reason: None,
+    };
+    assert!(f.limit_set(&no_expiry).is_none());
+    assert!(f.history_after("not-a-cursor").is_none());
+    assert!(f.history_issue(0).is_none());
+    assert!(f.host_message_clear("").is_none());
+    assert_eq!(fake.count(), 0);
+
+    let limit = LimitSet {
+        for_seconds: 60,
+        ..no_expiry
+    };
+    now(f.limit_set(&limit).unwrap().run()).unwrap();
+    assert_eq!(fake.last(), limit.args().unwrap());
+    now(f.history_after("1-2-3").unwrap().run()).unwrap();
+    assert_eq!(fake.last(), ["history", "--json", "--after", "1-2-3"]);
+    now(f.history_issue(12).unwrap().run()).unwrap();
+    assert_eq!(fake.last(), ["history", "--json", "--issue", "12"]);
+    let message = HostMessageSet {
+        id: "industry-1".to_owned(),
+        level: HostMessageLevel::Warn,
+        text: "a word".to_owned(),
+        link: None,
+    };
+    now(f.host_message_set(&message).unwrap().run()).unwrap();
+    assert_eq!(fake.last(), message.args().unwrap());
+    now(f.host_message_clear("industry-1").unwrap().run()).unwrap();
+    assert_eq!(fake.last(), ["host-message", "clear", "industry-1"]);
+}
+
+#[test]
+fn an_order_ask_carries_json() {
+    let fake = Fake::default();
+    let f = Factory::new(&fake, "acme-web");
+    now(f.order(&OrderAsk::Show).unwrap().run()).unwrap();
+    assert_eq!(fake.last(), ["order", "--json"]);
+    now(f.order(&OrderAsk::Clear).unwrap().run()).unwrap();
+    assert_eq!(fake.last(), ["order", "clear", "--json"]);
+    let set = OrderSet {
+        issues: vec![3, 1],
+        only: true,
+        for_seconds: None,
+        reason: None,
+    };
+    let mut want = set.args().unwrap();
+    want.push("--json".to_owned());
+    assert_eq!(order_args(&OrderAsk::Set(set.clone())).unwrap(), want);
+    now(f.order(&OrderAsk::Set(set)).unwrap().run()).unwrap();
+    assert_eq!(fake.last(), want);
+}
+
+/// The order the gate sends: `--only`, industry's reason and no expiry.
+/// These are the arguments its tests asserted before the gate named an
+/// [`OrderAsk`].
+#[test]
+fn the_gate_s_order_is_these_arguments() {
+    let gate = |issues: Vec<u64>| {
+        OrderAsk::Set(OrderSet {
+            issues,
+            only: true,
+            for_seconds: None,
+            reason: Some("industry queue".to_owned()),
+        })
+    };
+    fn words(issues: &str) -> [&str; 8] {
+        [
+            "order",
+            "set",
+            "--issues",
+            issues,
+            "--only",
+            "--reason",
+            "industry queue",
+            "--json",
+        ]
+    }
+    assert_eq!(order_args(&gate(vec![12, 8])).unwrap(), words("12,8"));
+    assert_eq!(order_args(&gate(vec![])).unwrap(), words(""));
+}
+
+#[test]
+fn a_state_move_goes_through_standard_input_and_output() {
+    assert_eq!(state_unpack_args(false), ["state", "unpack", "-"]);
+    assert_eq!(
+        state_unpack_args(true),
+        ["state", "unpack", "--rehearse", "-"]
+    );
+    assert_eq!(state_pack_args(false), ["state", "pack", "-"]);
+    assert_eq!(state_pack_args(true), ["state", "pack", "--rehearse", "-"]);
+}
+
+/// Each row of `commands.txt`: the command words, and the flags it takes.
+fn rows() -> Vec<(Vec<&'static str>, Vec<&'static str>)> {
+    COMMANDS
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|l| {
+            let words: Vec<&str> = l.split_whitespace().filter(|w| !w.contains('=')).collect();
+            let (flags, names): (Vec<&str>, Vec<&str>) =
+                words.into_iter().partition(|w| w.starts_with("--"));
+            (names, flags)
+        })
+        .collect()
+}
+
+/// Whether `args` is a command tehas lists, with only flags it lists for it.
+/// The longest listed command the words begin with is the one asked.
+fn listed(rows: &[(Vec<&str>, Vec<&str>)], args: &[String]) -> Result<(), String> {
+    let row = rows
+        .iter()
+        .filter(|(names, _)| {
+            names.len() <= args.len() && names.iter().zip(args).all(|(n, a)| n == a)
+        })
+        .max_by_key(|(names, _)| names.len())
+        .ok_or_else(|| format!("{args:?}: no such command"))?;
+    match args
+        .iter()
+        .find(|a| a.starts_with("--") && !row.1.contains(&a.as_str()))
+    {
+        Some(flag) => Err(format!("{args:?}: {} takes no {flag}", row.0.join(" "))),
+        None => Ok(()),
+    }
+}
+
+/// Every command the handle and the builders give is one tehas lists in its
+/// vendored `commands.txt`, with flags it lists for that command, so a
+/// rename in tehas fails here before it reaches a factory.
+#[test]
+fn every_command_built_is_one_tehas_lists() {
+    let fake = Fake::default();
+    let f = Factory::new(&fake, "acme-web");
+    now(f.api()).unwrap();
+    now(f.status()).unwrap();
+    now(f.status_text()).unwrap();
+    now(f.history()).unwrap();
+    now(f.limit()).unwrap();
+    now(f.limit_clear()).unwrap();
+    now(f.drain()).unwrap();
+    now(f.drain_wait(5)).unwrap();
+    now(f.disk(false)).unwrap();
+    now(f.disk(true)).unwrap();
+    now(f.plugin_skills(ChatHost::Obeya)).unwrap();
+    now(f.host_message_list()).unwrap();
+    let limit = LimitSet {
+        cycles: 2,
+        plan: false,
+        for_seconds: 60,
+        reason: Some("a reason".to_owned()),
+    };
+    let message = HostMessageSet {
+        id: "industry-1".to_owned(),
+        level: HostMessageLevel::Info,
+        text: "a word".to_owned(),
+        link: Some("https://example.com/".to_owned()),
+    };
+    let set = OrderSet {
+        issues: vec![1],
+        only: true,
+        for_seconds: Some(60),
+        reason: Some("a reason".to_owned()),
+    };
+    for asked in [
+        f.limit_set(&limit),
+        f.history_after("1-2-3"),
+        f.history_issue(12),
+        f.host_message_clear("industry-1"),
+        f.host_message_set(&message),
+        f.order(&OrderAsk::Show),
+        f.order(&OrderAsk::Clear),
+        f.order(&OrderAsk::Set(set)),
+    ] {
+        now(asked.expect("accepted").run()).unwrap();
+    }
+    for choice in [
+        Choice::Retry,
+        Choice::RetryText,
+        Choice::Park,
+        Choice::Option(1),
+        Choice::Update,
+        Choice::End,
+        Choice::Text("Yes, both.".to_owned()),
+    ] {
+        let ask = AnswerAsk::new(12, choice, "alice").expect("accepted");
+        now(f.answer(&ask).run()).unwrap();
+    }
+    now(f.question(12).expect("accepted").run()).unwrap();
+    let mut built: Vec<Vec<String>> = fake
+        .ran
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, a)| a.clone())
+        .collect();
+    built.extend([
+        api_args(),
+        status_args(),
+        status_text_args(),
+        update_args("v1.0.0"),
+        limit_args(),
+        limit_clear_args(),
+        drain_args(),
+        drain_wait_args(5),
+        state_pack_args(true),
+        state_unpack_args(true),
+        history_all(),
+        start_args(12).unwrap(),
+        refresh_pr_args(3).unwrap(),
+    ]);
+    let rows = rows();
+    let wrong: Vec<String> = built
+        .iter()
+        .filter_map(|a| listed(&rows, a).err())
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // The check itself refuses a command or a flag tehas does not list.
+    assert!(listed(&rows, &["drain".to_owned(), "--force".to_owned()]).is_err());
+    assert!(listed(&rows, &["undrain".to_owned()]).is_err());
+}
+
+#[test]
+fn a_backend_without_refresh_or_start_says_so() {
+    let fake = Fake::default();
+    let f = Factory::new(&fake, "acme-web");
+    let refresh = now(f.refresh(7)).unwrap_err();
+    assert_eq!(refresh.kind(), io::ErrorKind::Unsupported);
+    let start = now(f.start(7)).unwrap_err();
+    assert_eq!(start.kind(), io::ErrorKind::Unsupported);
+    assert_eq!(fake.count(), 0);
+}
+
+/// Answers every command with `0` as given, and records the arguments.
+struct Answers(Output, Mutex<Vec<Vec<String>>>);
+
+impl Backend for Answers {
+    fn run(&self, _: &str, args: &[String]) -> impl Future<Output = io::Result<Output>> + Send {
+        self.1.lock().unwrap().push(args.to_vec());
+        let out = self.0.clone();
+        async { Ok(out) }
+    }
+}
+
+fn answers(status: i32, stdout: &str) -> Answers {
+    Answers(
+        Output {
+            status: Some(status),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: "store busy".to_owned(),
+        },
+        Mutex::default(),
+    )
+}
+
+#[test]
+fn the_history_read_names_each_way_it_has_no_history() {
+    use crate::factory::HistoryFailure;
+    let read =
+        |a: &Answers, cursor: Option<&str>| now(Factory::new(a, "acme-web").history_read(cursor));
+
+    let a = answers(0, r#"{"api": 1, "runs": [], "next": null}"#);
+    assert_eq!(read(&a, None).unwrap().cycles.len(), 0);
+    assert_eq!(read(&a, Some("1-2-3")).unwrap().cycles.len(), 0);
+    assert_eq!(
+        *a.1.lock().unwrap(),
+        [history_all(), crate::history_after("1-2-3").unwrap()]
+    );
+
+    let a = answers(0, "{}");
+    assert!(matches!(
+        read(&a, Some("not-a-cursor")),
+        Err(HistoryFailure::Cursor(_))
+    ));
+    assert!(
+        a.1.lock().unwrap().is_empty(),
+        "a refused cursor runs nothing"
+    );
+    assert!(matches!(read(&a, None), Err(HistoryFailure::Unreadable(_))));
+    let a = answers(1, "");
+    assert!(matches!(read(&a, None), Err(HistoryFailure::Failed(_))));
+}
+
+#[test]
+fn a_cursor_s_place_is_its_last_part() {
+    assert_eq!(crate::cursor_seq("1760700000-12-41"), Some(41));
+    assert_eq!(crate::cursor_seq("1760700000-12"), None);
+    assert_eq!(crate::cursor_seq("a-b-c"), None);
+}
+
+#[test]
+fn the_known_limit_states_refuse_one_industry_does_not_know() {
+    use crate::{KnownLimitState, LimitState};
+    assert_eq!(
+        KnownLimitState::try_from(LimitState::Expired),
+        Ok(KnownLimitState::Expired)
+    );
+    assert_eq!(
+        KnownLimitState::try_from(LimitState::Unknown),
+        Err(LimitState::Unknown)
+    );
+}
+
+/// The one shell escaper of the workspace: provision's host steps and the
+/// ssh backends of fleet and millwright quote with it, and a quote that
+/// missed a case would only show on the machine.
+#[test]
+fn a_word_is_quoted_as_one_word() {
+    assert_eq!(quote("a"), "'a'");
+    assert_eq!(quote(""), "''");
+    assert_eq!(quote(r"a'b"), r"'a'\''b'");
+    // Nothing a shell would read as more than one word: no substitution, no
+    // split, no redirection survives the quoting.
+    for word in [
+        "$(x)",
+        "a b",
+        "a\nb",
+        "; rm -rf /",
+        "`id`",
+        "|cat",
+        "*",
+        "'']",
+    ] {
+        let q = quote(word);
+        assert!(q.starts_with('\'') && q.ends_with('\''), "{word}: {q}");
+        assert!(q.len() > word.len(), "{word}: {q}");
+        // Every quote inside is closed, escaped and reopened, so the word is
+        // never left outside a quoting.
+        assert!(
+            !q[1..q.len() - 1]
+                .split(r"'\''")
+                .any(|part| part.contains('\'')),
+            "{word}: {q}"
+        );
+    }
+}
+
+/// What a far side's shell makes of a quoted line: each word comes through
+/// as one argument, unchanged, whatever it holds.
+#[test]
+fn a_shell_reads_each_quoted_word_back_whole() {
+    let words = ["limit", "a'b ; $(id) `id` \"c\"\nnext line", "", "*"];
+    let line: Vec<String> = words.iter().map(|w| quote(w)).collect();
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!("printf '%s\\0' {}", line.join(" ")))
+        .current_dir(std::env::temp_dir())
+        .output()
+        .expect("sh runs");
+    assert!(out.status.success());
+    let back: Vec<&str> = std::str::from_utf8(&out.stdout)
+        .unwrap()
+        .strip_suffix('\0')
+        .unwrap()
+        .split('\0')
+        .collect();
+    assert_eq!(back, words);
+}

@@ -454,7 +454,7 @@ fn every_page_wears_the_vendored_theme() {
 /// and their declarations.
 fn rules(css: &str) -> Vec<(String, Vec<String>)> {
     let squeeze = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    web_kit::theme::top_level_rules(css)
+    site::theme::top_level_rules(css)
         .unwrap()
         .into_iter()
         .map(|rule| {
@@ -475,8 +475,8 @@ fn rules(css: &str) -> Vec<(String, Vec<String>)> {
 /// shared rule already sets for the same selector.
 #[test]
 fn no_page_style_repeats_a_dashboard_rule() {
-    let shared = rules(&web_kit::theme::business().unwrap());
-    assert_eq!(shared.len(), web_kit::theme::SHARED.len());
+    let shared = rules(&site::theme::pages().unwrap());
+    assert_eq!(shared.len(), site::theme::SHARED.len());
     let assets = xtask::read_folder(&root().join("crates/workshop/assets")).unwrap();
     for (path, bytes) in &assets {
         if !path.ends_with(".css") {
@@ -502,23 +502,18 @@ fn the_workshop_serves_only_the_dashboard_rules_it_shares() {
         .find(|t| t.generated == "crates/workshop/src/assets.rs")
         .unwrap();
     let files = target_files(&root(), workshop).unwrap();
-    let business = files.iter().find(|f| f.name == "business.css").unwrap();
+    let pages = files.iter().find(|f| f.name == "pages.css").unwrap();
     assert!(
-        business
-            .include
-            .ends_with("vendor/tehas/host/fun/business.css"),
+        pages.include.ends_with("vendor/tehas/host/fun/pages.css"),
         "{}",
-        business.include
+        pages.include
     );
     // The name holds the hash of what is served, not of the whole file.
-    assert_eq!(
-        business.bytes,
-        web_kit::theme::business().unwrap().into_bytes()
-    );
+    assert_eq!(pages.bytes, site::theme::pages().unwrap().into_bytes());
     for other in TARGETS.iter().filter(|t| t.generated != workshop.generated) {
         let files = target_files(&root(), other).unwrap();
         assert!(
-            !files.iter().any(|f| f.name == "business.css"),
+            !files.iter().any(|f| f.name == "pages.css"),
             "{}",
             other.generated
         );

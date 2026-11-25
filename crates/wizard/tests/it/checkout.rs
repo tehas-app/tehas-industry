@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use testing::TestDir;
 use wizard::Secret;
-use wizard::checkout::Checkout;
+use wizard::tools::Checkout;
 
 fn dir(name: &str) -> TestDir {
     TestDir::new(&format!("wizard-checkout-{name}"))
@@ -114,29 +114,72 @@ async fn a_dropped_refresh_leaves_no_token_behind() {
     );
     let c = Checkout::at(&d.join("checkout"), "acme/app").with_git(git.to_str().unwrap());
     let token = Secret::new("t");
-    let r = tokio::time::timeout(Duration::from_millis(500), c.refresh(&token)).await;
-    assert!(r.is_err());
-    let logged = fs::read_to_string(&log).unwrap();
+    let mut refresh = Box::pin(c.refresh(&token));
+    // The refresh runs until git has logged its askpass, then is dropped.
+    let end = std::time::Instant::now() + Duration::from_secs(30);
+    let logged = loop {
+        tokio::select! {
+            r = &mut refresh => panic!("the refresh ended: {r:?}"),
+            () = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
+        if let Some(l) = fs::read_to_string(&log).ok().filter(|l| l.ends_with('\n')) {
+            break l;
+        }
+        assert!(std::time::Instant::now() < end, "git never ran");
+    };
+    drop(refresh);
     let askpass = logged.lines().next().unwrap();
     assert!(!Path::new(askpass).parent().unwrap().exists());
+}
+
+/// A `git` that says it started, in `<d>/started`, then waits for
+/// `<d>/go` before it writes `f.txt` into the tree. While it waits the
+/// refresh holds the tree, so a test sees the middle of a refresh by what
+/// happened, not by how long it waited.
+fn held_git(d: &Path) -> String {
+    let p = d.join("git");
+    common::write_script(
+        &p,
+        &format!(
+            "#!/bin/sh\n\
+             touch '{started}'\n\
+             while [ ! -e '{go}' ]; do sleep 0.02; done\n\
+             for a; do last=$a; done\n\
+             mkdir -p \"$last\"; echo done > \"$last/f.txt\"\n",
+            started = d.join("started").display(),
+            go = d.join("go").display(),
+        ),
+    );
+    p.to_string_lossy().into_owned()
+}
+
+/// Waits until `held_git` has started, which is inside the refresh.
+async fn git_started(d: &Path) {
+    let end = std::time::Instant::now() + Duration::from_secs(30);
+    while !d.join("started").exists() {
+        assert!(std::time::Instant::now() < end, "git never ran");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 #[tokio::test]
 async fn reads_wait_for_a_refresh_to_end() {
     let d = dir("lock");
-    let git = d.join("git");
-    common::write_script(
-        &git,
-        "#!/bin/sh\nsleep 1\nfor a; do last=$a; done\nmkdir -p \"$last\"; echo done > \"$last/f.txt\"\n",
-    );
-    let c = std::sync::Arc::new(
-        Checkout::at(&d.join("checkout"), "acme/app").with_git(git.to_str().unwrap()),
-    );
+    let c =
+        std::sync::Arc::new(Checkout::at(&d.join("checkout"), "acme/app").with_git(&held_git(&d)));
     let c2 = c.clone();
     let refresh = tokio::spawn(async move { c2.refresh(&Secret::new("t")).await });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    // The read starts mid-refresh and gets the tree after it.
-    assert_eq!(c.file("f.txt", 1, 5).await.unwrap(), "done");
+    git_started(&d).await;
+    // The read starts mid-refresh: polled once, it waits for the tree.
+    let mut read = Box::pin(c.file("f.txt", 1, 5));
+    tokio::select! {
+        biased;
+        r = &mut read => panic!("the read did not wait: {r:?}"),
+        () = std::future::ready(()) => {}
+    }
+    fs::write(d.join("go"), "").unwrap();
+    // And it gets the tree after the refresh.
+    assert_eq!(read.await.unwrap(), "done");
     refresh.await.unwrap().unwrap();
 }
 
@@ -239,19 +282,14 @@ fn git_and_vipune_are_not_given_the_wizards_secrets() {
 #[tokio::test]
 async fn a_try_read_during_a_refresh_is_busy_and_does_not_wait() {
     let d = dir("busy");
-    let git = d.join("git");
-    common::write_script(
-        &git,
-        "#!/bin/sh\nsleep 1\nfor a; do last=$a; done\nmkdir -p \"$last\"; echo done > \"$last/f.txt\"\n",
-    );
-    let c = std::sync::Arc::new(
-        Checkout::at(&d.join("checkout"), "acme/app").with_git(git.to_str().unwrap()),
-    );
+    let c =
+        std::sync::Arc::new(Checkout::at(&d.join("checkout"), "acme/app").with_git(&held_git(&d)));
     let c2 = c.clone();
     let refresh = tokio::spawn(async move { c2.refresh(&Secret::new("t")).await });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(c.try_file("f.txt", 1, 5), Err(wizard::checkout::Busy));
-    assert_eq!(c.try_search("done", false), Err(wizard::checkout::Busy));
+    git_started(&d).await;
+    assert_eq!(c.try_file("f.txt", 1, 5), Err(wizard::tools::Busy));
+    assert_eq!(c.try_search("done", false), Err(wizard::tools::Busy));
+    fs::write(d.join("go"), "").unwrap();
     refresh.await.unwrap().unwrap();
     assert_eq!(c.try_file("f.txt", 1, 5), Ok(Ok("done".to_owned())));
 }

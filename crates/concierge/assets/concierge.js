@@ -16,15 +16,6 @@ if (typeof document !== "undefined" && document.body.dataset.project) {
     repo,
     open: open === "true",
     storage: () => window.localStorage,
-    clipboard: navigator.clipboard,
     later: (fn, ms) => window.setTimeout(fn, ms),
-    select: (node) => window.getSelection().selectAllChildren(node),
-    copySelected: () => {
-      try {
-        return document.execCommand("copy");
-      } catch {
-        return false;
-      }
-    },
   });
 }

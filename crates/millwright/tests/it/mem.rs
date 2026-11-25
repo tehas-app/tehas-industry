@@ -1,22 +1,22 @@
 //! The millwright's memory: every verb of `mw-mem`, run as
 //! `industry-millwright mem` the way `mw-mem` runs it, against a file in a
 //! scratch directory. These are the script's cases from
-//! `skills/millwright/scripts/test.sh`.
-//!
-//! Set `MW_MEM_SCRIPT` to a `mw-mem` from before the move, in its skill's
-//! folder and with `industry-millwright` on PATH, to run the same cases
-//! against the script, with the settings in a file as it reads them: the
-//! cases that are the binary's alone say so and are left out then. The shim
-//! `mw-mem` runs them the same way.
+//! `skills/millwright/scripts/test.sh`. The `ask` verbs read each ask's
+//! issue and pull request through tehas's ports (I4 slice 15), so they run
+//! here as the binary runs them, `mem::run` with the settings it would
+//! read, over a `World` of the repository made for each read from what the
+//! test says of each number.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use millwright::mem::{self, subject};
 use rusqlite::Connection;
-use serde_json::Value;
+use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::{Act, Actor, At, ChangeState, CloseReason, Mark, Site, State};
 use testing::TestDir;
 use testing::fake_http::{Answer, Fake};
 
@@ -50,19 +50,117 @@ struct Out {
     stderr: String,
 }
 
+/// What GitHub has of a number of `o/r`.
+#[derive(Clone, Debug)]
+enum Node {
+    Issue {
+        open: bool,
+        updated: &'static str,
+        marks: Vec<Mark>,
+    },
+    Pull {
+        state: &'static str,
+        updated: &'static str,
+    },
+    /// Neither an issue nor a pull request.
+    Gone,
+}
+
+/// The default of a number the test says nothing of: an open issue.
+const OPEN: Node = Node::Issue {
+    open: true,
+    updated: "2099-01-01T00:00:00Z",
+    marks: Vec::new(),
+};
+
+fn at(text: &str) -> At {
+    At::new(
+        chrono::DateTime::parse_from_rfc3339(text)
+            .unwrap()
+            .timestamp(),
+    )
+}
+
+/// A world of `o/r` holding each of `numbers` as `says` has it.
+fn world_of(says: &HashMap<u64, Node>, numbers: &[u64]) -> World {
+    let mut w = World::new().named("o/r");
+    let all: BTreeSet<u64> = numbers.iter().chain(says.keys()).copied().collect();
+    for n in all {
+        match says.get(&n).cloned().unwrap_or(OPEN) {
+            Node::Issue {
+                open,
+                updated,
+                marks,
+            } => {
+                w.set_now(at(updated));
+                w = w.ticket(n, |mut t| {
+                    for m in marks {
+                        t = t.mark(m);
+                    }
+                    if open { t } else { t.closed(CloseReason::Done) }
+                });
+            }
+            Node::Pull { state, updated } => {
+                let when = at(updated);
+                w.set_now(when);
+                let state = match state {
+                    "MERGED" => ChangeState::Merged {
+                        at: when,
+                        by: None,
+                        commit: None,
+                    },
+                    "CLOSED" => ChangeState::Closed { at: when },
+                    _ => ChangeState::Open,
+                };
+                w = w.change(n, &format!("b{n}"), |c| c.state(state));
+            }
+            Node::Gone => {}
+        }
+    }
+    w
+}
+
+/// Each read's repository and numbers.
+type Asked = Arc<Mutex<Vec<(String, Vec<u64>)>>>;
+
+/// The subjects as the binary reads them, on a world made for each read
+/// from what the test says; each read's repository and numbers are kept.
+struct Github {
+    says: Arc<Mutex<HashMap<u64, Node>>>,
+    down: Arc<AtomicBool>,
+    asked: Asked,
+}
+
+impl subject::Subjects for Github {
+    fn subjects(&self, repo: &str, numbers: &[u64]) -> subject::Read {
+        self.asked
+            .lock()
+            .unwrap()
+            .push((repo.to_owned(), numbers.to_vec()));
+        let down = self.down.load(Ordering::SeqCst);
+        let w = world_of(&self.says.lock().unwrap(), numbers);
+        subject::SiteSubjects::new(Actor::Operator, move |r| {
+            if down {
+                return Err("GitHub could not be reached".to_owned());
+            }
+            assert_eq!(r, "o/r");
+            Ok(Arc::new(FakeSite::new(&w)) as Arc<dyn Site>)
+        })
+        .subjects(repo, numbers)
+    }
+}
+
 struct Mem {
     dir: TestDir,
     db: PathBuf,
-    /// The GitHub `ask` reads an ask's issue on, as `o/r`.
+    /// A GitHub that answers no request: no verb but `ask` reads it.
     fake: Fake,
-    /// What it says of a number: missing is an open issue, `Null` none.
-    github: Arc<Mutex<HashMap<u64, Value>>>,
+    /// What it says of a number: missing is an open issue.
+    github: Arc<Mutex<HashMap<u64, Node>>>,
     /// While set, it answers nothing it can read.
     down: Arc<AtomicBool>,
-}
-
-fn script() -> Option<PathBuf> {
-    std::env::var_os("MW_MEM_SCRIPT").map(PathBuf::from)
+    /// Each read's repository and numbers.
+    asked: Asked,
 }
 
 impl Mem {
@@ -82,78 +180,110 @@ impl Mem {
         }
         let db = dir.join("m.db");
         github_reach::gh_on_path(&dir.join("bin"));
-        let github: Arc<Mutex<HashMap<u64, Value>>> = Arc::default();
-        let down = Arc::new(AtomicBool::new(false));
-        let (says, off) = (github.clone(), down.clone());
-        let fake = testing::fake_http::start_with(move |a| {
-            if off.load(Ordering::SeqCst) {
-                return Answer::new(502, "{}");
-            }
-            let v: Value = serde_json::from_str(&a.body).unwrap_or_default();
-            let Some(numbers) =
-                github_reach::subject_numbers(v["query"].as_str().unwrap_or_default())
-            else {
-                return Answer::new(404, r#"{"message":"Not Found"}"#);
-            };
-            let says = says.lock().unwrap();
-            github_reach::subjects(&numbers, |n| {
-                Some(says.get(&n).cloned().unwrap_or_else(|| {
-                    github_reach::subject("Issue", "OPEN", "2099-01-01T00:00:00Z", &[])
-                }))
-                .filter(|v| !v.is_null())
-            })
-        });
+        let fake = testing::fake_http::start_with(|_| Answer::new(502, "{}"));
         Mem {
             dir,
             db,
             fake,
-            github,
-            down,
+            github: Arc::default(),
+            down: Arc::new(AtomicBool::new(false)),
+            asked: Arc::default(),
         }
     }
 
     /// GitHub says `n` is `node` from now on.
-    fn says(&self, n: u64, node: Value) {
+    fn says(&self, n: u64, node: Node) {
         self.github.lock().unwrap().insert(n, node);
     }
 
-    /// The GraphQL requests GitHub was sent.
+    /// How many reads of GitHub the `ask` verbs made.
     fn reads(&self) -> usize {
-        self.fake.asked("/graphql")
+        self.asked.lock().unwrap().len()
     }
 
-    /// One verb as factory `f`, with `env` added.
-    fn run_as(&self, f: &Factory, env: &[(&str, &str)], args: &[&str]) -> Out {
-        let mut c = match script() {
-            Some(s) => Command::new(s),
-            None => {
-                let mut c = Command::new(env!("CARGO_BIN_EXE_industry-millwright"));
-                c.arg("mem");
-                c
-            }
-        };
-        c.args(args)
-            .env_clear()
-            .env(
+    /// The last read's repository and numbers.
+    fn last_read(&self) -> (String, Vec<u64>) {
+        self.asked.lock().unwrap().last().cloned().unwrap()
+    }
+
+    /// The settings the binary is given, as factory `f` with `env` added.
+    fn env(&self, f: &Factory, env: &[(&str, &str)]) -> Vec<(String, String)> {
+        let mut all: Vec<(String, String)> = [
+            (
                 "PATH",
                 format!(
                     "{}:{}",
                     self.dir.join("bin").display(),
                     std::env::var("PATH").unwrap_or_default()
                 ),
-            )
-            .env("MW_GITHUB_API", &self.fake.url)
-            .env("MW_REPO", "o/r")
-            .env("HOME", &self.dir)
-            .env("MW_FACTORY", f.name)
-            .env("MW_MEMORY", &self.db)
-            .env("GIT_CEILING_DIRECTORIES", &self.dir);
-        if script().is_none() {
-            c.env("MW_INDUSTRY", f.industry).env("MW_TRAITS", f.traits);
-        }
+            ),
+            ("MW_GITHUB_API", self.fake.url.clone()),
+            ("MW_REPO", "o/r".to_owned()),
+            ("HOME", self.dir.display().to_string()),
+            ("MW_FACTORY", f.name.to_owned()),
+            ("MW_MEMORY", self.db.display().to_string()),
+            ("GIT_CEILING_DIRECTORIES", self.dir.display().to_string()),
+            ("MW_INDUSTRY", f.industry.to_owned()),
+            ("MW_TRAITS", f.traits.to_owned()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect();
         for (k, v) in env {
-            c.env(k, v);
+            all.retain(|(key, _)| key != k);
+            all.push(((*k).to_owned(), (*v).to_owned()));
         }
+        all
+    }
+
+    /// An `ask` verb as the binary runs it: the settings read from `env`,
+    /// then `mem::run` with the subjects of the world the test says.
+    fn ask_as(&self, f: &Factory, env: &[(&str, &str)], args: &[&str]) -> Out {
+        let vars = self.env(f, env);
+        let get = |k: &str| {
+            vars.iter()
+                .find(|(key, _)| key == k)
+                .map(|(_, v)| v.clone())
+        };
+        let github = Github {
+            says: Arc::clone(&self.github),
+            down: Arc::clone(&self.down),
+            asked: Arc::clone(&self.asked),
+        };
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        let mut err = Vec::new();
+        let done = mem::Settings::read(get).and_then(|s| mem::run(&args, &s, &github, &mut err));
+        let mut stderr = String::from_utf8(err).unwrap();
+        match done {
+            Ok(out) => Out {
+                code: 0,
+                stdout: out,
+                stderr,
+            },
+            Err(stop) => {
+                if !stop.why.is_empty() {
+                    stderr.push_str(&stop.why);
+                    stderr.push('\n');
+                }
+                Out {
+                    code: i32::from(stop.code),
+                    stdout: stop.out,
+                    stderr,
+                }
+            }
+        }
+    }
+
+    /// One verb as factory `f`, with `env` added.
+    /// The `ask` verbs run in this process (`ask_as`), every other through
+    /// the binary.
+    fn run_as(&self, f: &Factory, env: &[(&str, &str)], args: &[&str]) -> Out {
+        if args.first() == Some(&"ask") {
+            return self.ask_as(f, env, args);
+        }
+        let mut c = Command::new(env!("CARGO_BIN_EXE_industry-millwright"));
+        c.arg("mem");
+        c.args(args).env_clear().envs(self.env(f, env));
         let o = c.output().expect("the memory runs");
         Out {
             code: o.status.code().unwrap_or(-1),
@@ -300,9 +430,6 @@ fn a_case_carries_the_traits_and_the_skills_commit() {
 
 #[test]
 fn a_hand_run_session_writes_its_checkouts_commit() {
-    if script().is_some() {
-        return; // The script reads its own folder; the shim names it here.
-    }
     let m = Mem::new();
     let checkout = m.dir.join("checkout");
     std::fs::create_dir_all(&checkout).unwrap();
@@ -539,53 +666,55 @@ fn stale_lists_this_factorys_old_lessons_oldest_first() {
 #[test]
 fn a_lesson_under_a_setting_records_the_value_and_rests_on_a_source() {
     let m = Mem::new();
-    let feed = |v: &'static str| [("MW_FEED", v)];
+    let reach = |v: &'static str| [("MW_REACH", v)];
     let off = m.ok_with(
-        &feed("0"),
+        &reach("ssh"),
         &[
             "lesson",
             "add",
             "--under",
-            "MW_FEED",
+            "MW_REACH",
             "--source",
-            "instance.env:TEHAS_MILLWRIGHT_FEED",
+            "local.env:MW_REACH",
             "factory",
-            "feed-first",
-            "give no first ready",
-            "the feed is off",
+            "reach-first",
+            "read the decisions over SSH",
+            "the reach is ssh",
         ],
     );
     assert_eq!(
         m.one(&format!(
             "SELECT setting || '|' || source FROM lessons WHERE id = {off}"
         )),
-        "MW_FEED=0|instance.env:TEHAS_MILLWRIGHT_FEED"
+        "MW_REACH=ssh|local.env:MW_REACH"
     );
-    let stale = m.ok_with(&feed("1"), &["lesson", "stale", "14"]);
+    let stale = m.ok_with(&reach("mcp"), &["lesson", "stale", "14"]);
     assert_eq!(
         stale
             .lines()
             .filter(|l| l.starts_with(&format!("#{off} | "))
-                && l.ends_with(" | the feed is off | written under MW_FEED=0, now MW_FEED=1"))
+                && l.ends_with(
+                    " | the reach is ssh | written under MW_REACH=ssh, now MW_REACH=mcp"
+                ))
             .count(),
         1,
-        "stale lists it once the feed is 1, young as it is: {stale}"
+        "stale lists it once the reach is mcp, young as it is: {stale}"
     );
     assert!(
-        !m.ok_with(&feed("0"), &["lesson", "stale", "14"])
-            .contains("feed-first")
+        !m.ok_with(&reach("ssh"), &["lesson", "stale", "14"])
+            .contains("reach-first")
     );
     // Unset reads as the default.
-    assert!(!m.ok(&["lesson", "stale", "14"]).contains("feed-first"));
+    assert!(!m.ok(&["lesson", "stale", "14"]).contains("reach-first"));
 
-    let refused = |args: &[&str]| m.run_as(&F1, &feed("1"), args).code;
+    let refused = |args: &[&str]| m.run_as(&F1, &reach("mcp"), args).code;
     assert_eq!(
         refused(&[
             "lesson",
             "add",
             "factory",
-            "feed-rule",
-            "treat MW_FEED as 0 regardless",
+            "reach-rule",
+            "treat MW_REACH as ssh regardless",
             "the bot labels"
         ]),
         64
@@ -595,9 +724,9 @@ fn a_lesson_under_a_setting_records_the_value_and_rests_on_a_source() {
             "lesson",
             "add",
             "factory",
-            "feed-rule",
+            "reach-rule",
             "read it",
-            "TEHAS_MILLWRIGHT_FEED was set"
+            "TEHAS_MILLWRIGHT_EPICS was set"
         ]),
         64
     );
@@ -608,8 +737,8 @@ fn a_lesson_under_a_setting_records_the_value_and_rests_on_a_source() {
             "--source",
             "observed",
             "factory",
-            "feed-rule",
-            "treat MW_FEED as 0",
+            "reach-rule",
+            "treat MW_REACH as ssh",
             "w"
         ]),
         64,
@@ -620,9 +749,9 @@ fn a_lesson_under_a_setting_records_the_value_and_rests_on_a_source() {
             "lesson",
             "add",
             "--under",
-            "MW_FEED",
+            "MW_REACH",
             "factory",
-            "feed-rule",
+            "reach-rule",
             "r",
             "on"
         ]),
@@ -656,15 +785,15 @@ fn a_lesson_under_a_setting_records_the_value_and_rests_on_a_source() {
     );
 
     let read = m.ok_with(
-        &feed("1"),
+        &reach("mcp"),
         &[
             "lesson",
             "add",
             "--source",
-            "instance.env:TEHAS_MILLWRIGHT_FEED",
+            "local.env:MW_REACH",
             "factory",
-            "feed-read",
-            "read the feed from MW_FEED",
+            "reach-read",
+            "read the reach from MW_REACH",
             "the chat sets it",
         ],
     );
@@ -675,36 +804,35 @@ fn a_lesson_under_a_setting_records_the_value_and_rests_on_a_source() {
         m.one(&format!("SELECT source FROM lessons WHERE id = {obs}")),
         "observed"
     );
-    let grant = m.ok_with(
-        &[("MW_GRANT", "millwright")],
-        &[
-            "lesson",
-            "add",
-            "--under",
-            "MW_GRANT",
-            "--source",
-            "a.env:MW_GRANT",
-            "industry",
-            "g",
-            "r",
-            "w",
-        ],
+    // A lesson written under a setting that is gone no longer holds: stale
+    // lists it for retirement.
+    m.sql()
+        .execute(
+            "INSERT INTO lessons (at, scope, industry, factory, topic, rule, why, setting, source, last_seen)
+             VALUES ('t', 'factory', 'i1', 'f1', 'gone-setting', 'r', 'w', 'MW_FEED=0', 'a.env:K', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
+            [],
+        )
+        .unwrap();
+    let out = m.ok(&["lesson", "stale", "14"]);
+    assert!(
+        out.lines().any(|l| l.contains("| gone-setting |")
+            && l.ends_with("| w | written under MW_FEED=0, now gone")),
+        "{out}"
     );
-    assert_eq!(
-        m.one(&format!("SELECT setting FROM lessons WHERE id = {grant}")),
-        "MW_GRANT=millwright"
-    );
+    m.sql()
+        .execute("DELETE FROM lessons WHERE topic = 'gone-setting'", [])
+        .unwrap();
 
     // An older lesson that names the setting with no source, in a scope one
     // factory does not own.
     m.sql()
         .execute(
             "INSERT INTO lessons (at, scope, industry, topic, rule, why, last_seen)
-             VALUES ('t', 'industry', 'i1', 'feed-old', 'treat MW_FEED as 0 regardless', 'the bot labels', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
+             VALUES ('t', 'industry', 'i1', 'feed-old', 'treat MW_REACH as ssh regardless', 'the bot labels', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
             [],
         )
         .unwrap();
-    let out = m.ok_with(&feed("1"), &["lesson", "stale", "14"]);
+    let out = m.ok_with(&reach("mcp"), &["lesson", "stale", "14"]);
     assert_eq!(
         out.lines()
             .filter(
@@ -890,9 +1018,6 @@ fn init_makes_the_folder_and_is_safe_to_repeat() {
 /// touched. The script's own loader is tested in test.sh.
 #[test]
 fn a_bad_setting_stops_before_the_memory_is_made() {
-    if script().is_some() {
-        return;
-    }
     let m = Mem::new();
     let bin = env!("CARGO_BIN_EXE_industry-millwright");
     let run = |env: &[(&str, &str)]| {
@@ -918,11 +1043,6 @@ fn a_bad_setting_stops_before_the_memory_is_made() {
         (
             &[("MW_TRAITS", "lang=bash color=red")][..],
             "outside traits/README.md: color=red",
-        ),
-        (&[("MW_FEED", "2")][..], "MW_FEED is 0 or 1, not 2"),
-        (
-            &[("MW_GRANT", "anyone")][..],
-            "MW_GRANT is owner or millwright",
         ),
         (&[("MW_REACH", "http")][..], "MW_REACH is ssh or mcp"),
         (
@@ -954,9 +1074,12 @@ impl Mem {
     }
 }
 
-/// The lessons and cases a recall prints, `#` rows only.
+/// The lessons and cases a recall prints, `#` rows only: not the headings,
+/// nor the settings it read.
 fn recalled(out: &str) -> Vec<&str> {
-    out.lines().filter(|l| !l.starts_with("==")).collect()
+    out.lines()
+        .filter(|l| !l.starts_with("==") && !l.starts_with("MW_"))
+        .collect()
 }
 
 #[test]
@@ -981,8 +1104,6 @@ fn recall_finds_lessons_through_words_and_cases_and_says_how_actions_ended() {
     assert_eq!(
         out,
         "== settings read (a lesson written under another value is left out)
-MW_FEED=0 (unset, so 0)
-MW_GRANT=owner (unset, so owner)
 MW_REACH=ssh (unset, so ssh)
 == lessons (factory, then trait, then industry, then global)
 #1 | factory | candidate | seen 1 | topic-f | rule f
@@ -1004,7 +1125,7 @@ blocked by=9 | shipped | 1"
     // Words match the topic, the rule or the why.
     let out = m.ok_as(&F2, &[], &["recall", "", "why rule"]);
     assert_eq!(
-        recalled(&out)[3..],
+        recalled(&out),
         [
             "#2 | industry | candidate | seen 2 | topic-i | rule i",
             "#3 | global | candidate | seen 1 | topic-g | rule g"
@@ -1012,12 +1133,12 @@ blocked by=9 | shipped | 1"
     );
     let out = m.ok_as(&F3, &[], &["recall", "", "rule"]);
     assert_eq!(
-        recalled(&out)[3..],
+        recalled(&out),
         ["#3 | global | candidate | seen 1 | topic-g | rule g"]
     );
     // No signal and no words: every lesson in scope, and no cases.
     let out = m.ok(&["recall"]);
-    assert_eq!(recalled(&out).len(), 6, "{out}");
+    assert_eq!(recalled(&out).len(), 3, "{out}");
     assert!(!out.contains("past cases"));
     m.ok(&["lesson", "set", "1", "retired", "tester", "the fix merged"]);
     assert!(
@@ -1040,7 +1161,7 @@ fn recall_orders_factory_trait_industry_global_and_adopted_first() {
     m.ok(&["lesson", "add", "industry", "topic-a", "rule a", "w"]);
     m.ok(&["lesson", "set", "5", "adopted"]);
     let out = m.ok_as(&F2, &[], &["recall", "", "rule"]);
-    let topics: Vec<&str> = recalled(&out)[3..]
+    let topics: Vec<&str> = recalled(&out)
         .iter()
         .map(|l| l.split(" | ").nth(4).unwrap())
         .collect();
@@ -1085,16 +1206,14 @@ fn recall_of_an_issue_lists_its_cases_on_this_factory_newest_first() {
 #[test]
 fn recall_says_each_setting_and_where_it_was_read() {
     let m = Mem::new();
-    let env = [("MW_FEED", "1"), ("MW_FROM_ENV", " MW_FEED=1")];
+    let env = [("MW_REACH", "mcp"), ("MW_FROM_ENV", " MW_REACH=mcp")];
     let out = m.ok_with(&env, &["recall"]);
-    assert!(out.contains("\nMW_FEED=1 (the environment)\n"), "{out}");
-    if script().is_none() {
-        let out = m.ok_with(&[("MW_FEED", "1")], &["recall"]);
-        assert!(
-            out.contains("\nMW_FEED=1 (the factory's settings files)\n"),
-            "{out}"
-        );
-    }
+    assert!(out.contains("\nMW_REACH=mcp (the environment)\n"), "{out}");
+    let out = m.ok_with(&[("MW_REACH", "mcp")], &["recall"]);
+    assert!(
+        out.contains("\nMW_REACH=mcp (the factory's settings files)\n"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -1223,9 +1342,92 @@ fn an_ask_is_open_until_answered_and_stale_after_the_hours() {
     assert_eq!(m.code(&["ask", "answer", "1"]), 64);
 }
 
-/// An issue or a pull request in `state`, last changed at `updated`.
-fn node(kind: &str, state: &str, updated: &str, labels: &[&str]) -> Value {
-    github_reach::subject(kind, state, updated, labels)
+/// An issue or a pull request in `state`, last changed at `updated`,
+/// carrying `marks`.
+fn node(kind: &str, state: &'static str, updated: &'static str, marks: &[Mark]) -> Node {
+    match kind {
+        "Issue" => Node::Issue {
+            open: state == "OPEN",
+            updated,
+            marks: marks.to_vec(),
+        },
+        _ => Node::Pull { state, updated },
+    }
+}
+
+/// What each number of an ask reads as through the ports: `what_are`,
+/// then the issues by `several` and the pull requests by `changes`, each
+/// number with its own answer, so one that failed fails alone.
+#[test]
+fn the_subjects_keep_each_numbers_own_answer() {
+    use subject::{Is, SiteSubjects, Subject, Subjects};
+    use tehas_ports::fake::{CodeHostOp, Fault, Faulty, Op, TicketsOp};
+    let w = World::new().named("o/r");
+    w.set_now(at("2026-11-05T10:00:00Z"));
+    let w = w
+        .ticket(1, |t| t.mark(Mark::State(State::NeedsPerson)))
+        .change(2, "b2", |c| {
+            c.state(ChangeState::Merged {
+                at: at("2026-11-05T10:00:00Z"),
+                by: None,
+                commit: None,
+            })
+        });
+    let read = |site: Arc<dyn Site>| {
+        SiteSubjects::new(Actor::Operator, move |_| Ok(Arc::clone(&site)))
+            .subjects("o/r", &[1, 2, 3])
+    };
+    let whole = read(Arc::new(FakeSite::new(&w)));
+    assert_eq!(
+        whole[0],
+        (
+            1,
+            Ok(Subject {
+                pull: false,
+                is: Is::Open,
+                updated: at("2026-11-05T10:00:00Z"),
+                marks: vec![(
+                    Mark::State(State::NeedsPerson),
+                    "state:needsperson".to_owned()
+                )],
+            })
+        )
+    );
+    assert!(matches!(&whole[1], (2, Ok(s)) if s.pull && s.is == Is::Merged));
+    assert_eq!(
+        whole[2],
+        (3, Err("not found, or not visible to this actor".to_owned()))
+    );
+
+    let faulty = |op: Op| -> Arc<dyn Site> {
+        Arc::new(Faulty::new(FakeSite::new(&w)).on(op, Fault::Timeout))
+    };
+    let partial = read(faulty(Op::Tickets(TicketsOp::Several)));
+    assert_eq!(partial[0], (1, Err("timed out before sending".to_owned())));
+    assert!(
+        matches!(&partial[1], (2, Ok(s)) if s.is == Is::Merged),
+        "the pull request reads on its own: {partial:?}"
+    );
+    let partial = read(faulty(Op::CodeHost(CodeHostOp::Changes)));
+    assert!(
+        matches!(&partial[0], (1, Ok(s)) if s.is == Is::Open),
+        "{partial:?}"
+    );
+    assert_eq!(partial[1], (2, Err("timed out before sending".to_owned())));
+    let none = read(faulty(Op::Tickets(TicketsOp::WhatAre)));
+    assert!(
+        none.iter().all(|(_, got)| got.is_err()),
+        "what_are failed whole: {none:?}"
+    );
+    let unreached =
+        SiteSubjects::new(Actor::Operator, |_| Err("no site".to_owned())).subjects("o/r", &[1, 2]);
+    assert_eq!(
+        unreached,
+        vec![
+            (1, Err("no site".to_owned())),
+            (2, Err("no site".to_owned()))
+        ]
+    );
 }
 
 #[test]
@@ -1276,20 +1478,14 @@ fn ask_open_shows_only_asks_whose_work_is_not_done() {
     assert_eq!(
         lines[2..],
         [
-            "(not shown: ask 1 on #12 is retired, issue #12 is CLOSED; settle it with `mw-mem ask answer 1 \"retired: issue #12 is CLOSED\"`)",
-            "(not shown: ask 2 on #13 is retired, pull request #40 is MERGED; settle it with `mw-mem ask answer 2 \"retired: pull request #40 is MERGED\"`)",
+            "(not shown: ask 1 on #12 is retired, issue #12 is closed; settle it with `mw-mem ask answer 1 \"retired: issue #12 is closed\"`)",
+            "(not shown: ask 2 on #13 is retired, pull request #40 is merged; settle it with `mw-mem ask answer 2 \"retired: pull request #40 is merged\"`)",
         ]
     );
     assert_eq!(m.ok(&["ask", "open", "--all"]), open);
-    let q = github_reach::queries(&m.fake);
-    let (vars, query) = q.last().unwrap();
-    assert_eq!(
-        (vars["owner"].as_str(), vars["name"].as_str()),
-        (Some("o"), Some("r"))
-    );
-    for n in ["n12:", "n13:", "n14:", "n15:", "n40:", "n41:"] {
-        assert!(query.contains(n), "{n}: {query}");
-    }
+    let (repo, numbers) = m.last_read();
+    assert_eq!(repo, "o/r");
+    assert_eq!(numbers, [12, 13, 14, 15, 40, 41]);
 
     m.exec("UPDATE asks SET at = '2026-01-01T00:00:00Z'");
     let stale = m.ok(&["ask", "stale"]);
@@ -1304,16 +1500,10 @@ fn ask_open_shows_only_asks_whose_work_is_not_done() {
     );
 
     // Settled as the line says, the row is gone and the issue no longer read.
-    m.ok(&["ask", "answer", "1", "retired: issue #12 is CLOSED"]);
-    m.ok(&["ask", "answer", "2", "retired: pull request #40 is MERGED"]);
+    m.ok(&["ask", "answer", "1", "retired: issue #12 is closed"]);
+    m.ok(&["ask", "answer", "2", "retired: pull request #40 is merged"]);
     assert_eq!(m.ok(&["ask", "open"]).lines().count(), 2);
-    assert!(
-        !github_reach::queries(&m.fake)
-            .last()
-            .unwrap()
-            .1
-            .contains("n12:")
-    );
+    assert!(!m.last_read().1.contains(&12));
 }
 
 #[test]
@@ -1321,12 +1511,12 @@ fn ask_open_names_an_ask_it_could_not_read_and_never_shows_it_live() {
     let m = Mem::new();
     m.ok(&["ask", "add", "12", "Read it?"]);
     m.ok(&["ask", "add", "13", "Merge it?"]);
-    m.says(13, Value::Null);
+    m.says(13, Node::Gone);
     let o = m.run(&["ask", "open"]);
     assert_eq!(o.code, 1, "{}", o.stderr);
     assert_eq!(
         o.stdout.lines().collect::<Vec<_>>()[1],
-        "(not shown: ask 2 on #13 was not read, so it is not known to be live, and it still holds #13: #13 was not read: Could not resolve to an issue or pull request with the number of 13.)"
+        "(not shown: ask 2 on #13 was not read, so it is not known to be live, and it still holds #13: #13 was not read: not found, or not visible to this actor)"
     );
     assert!(o.stdout.starts_with("1\t"), "the issue that read is shown");
     assert_eq!(
@@ -1375,7 +1565,7 @@ fn ask_add_refuses_a_closed_issue_and_says_when_the_pull_merged() {
         (o.code, o.stderr.trim()),
         (
             1,
-            "millwright: ask add: issue #12 is CLOSED; an ask on it waits on work that is done; nothing recorded"
+            "millwright: ask add: issue #12 is closed; an ask on it waits on work that is done; nothing recorded"
         )
     );
     assert_eq!(
@@ -1387,7 +1577,7 @@ fn ask_add_refuses_a_closed_issue_and_says_when_the_pull_merged() {
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert_eq!(
         o.stderr.trim(),
-        "millwright: ask add: pull request #40 is MERGED; the ask is recorded, so say in it what is left to decide"
+        "millwright: ask add: pull request #40 is merged; the ask is recorded, so say in it what is left to decide"
     );
     assert_eq!(
         m.run(&["ask", "add", "13", "Merge it?", "--pr", "41"]).code,
@@ -1485,13 +1675,21 @@ fn ask_stale_names_a_settled_issue_that_still_waits_on_a_person() {
             "Issue",
             "OPEN",
             "2026-11-05T00:00:00Z",
-            &["needs-human-attention", "tehas:question"],
+            &[
+                Mark::State(State::NeedsPerson),
+                Mark::State(State::Question),
+            ],
         ),
     );
     m.says(671, node("Issue", "OPEN", "2026-10-24T21:42:06Z", &[]));
     m.says(
         672,
-        node("Issue", "OPEN", "2026-11-03T00:00:00Z", &["tehas:ready"]),
+        node(
+            "Issue",
+            "OPEN",
+            "2026-11-03T00:00:00Z",
+            &[Mark::Act(Act::Approve)],
+        ),
     );
     m.says(
         673,
@@ -1499,7 +1697,7 @@ fn ask_stale_names_a_settled_issue_that_still_waits_on_a_person() {
             "Issue",
             "CLOSED",
             "2026-10-01T00:00:00Z",
-            &["needs-human-attention"],
+            &[Mark::State(State::NeedsPerson)],
         ),
     );
     m.says(
@@ -1508,13 +1706,13 @@ fn ask_stale_names_a_settled_issue_that_still_waits_on_a_person() {
             "Issue",
             "OPEN",
             "2026-10-01T00:00:00Z",
-            &["needs-human-attention"],
+            &[Mark::State(State::NeedsPerson)],
         ),
     );
     let before = m.reads();
     assert_eq!(
         m.ok(&["ask", "stale"]),
-        "(#670 carries needs-human-attention and no open ask: ask 1 was answered 2026-11-01T09:45 (\"superseded by a wording correction\"). Ask again, or report it held by that answer)\n\
+        "(#670 carries state:needsperson and no open ask: ask 1 was answered 2026-11-01T09:45 (\"superseded by a wording correction\"). Ask again, or report it held by that answer)\n\
          (#671 is untouched since ask 2 was answered 2026-11-01T09:45 (\"Leave it\"). Report it held by that answer, or ask again)"
     );
     assert_eq!(
@@ -1522,11 +1720,10 @@ fn ask_stale_names_a_settled_issue_that_still_waits_on_a_person() {
         1,
         "the settled issues in one read; no stale ask to read"
     );
-    let q = github_reach::queries(&m.fake);
-    let query = &q.last().unwrap().1;
+    let (_, numbers) = m.last_read();
     assert!(
-        !query.contains("n674:") && !query.contains("n675:"),
-        "{query}"
+        !numbers.contains(&674) && !numbers.contains(&675),
+        "{numbers:?}"
     );
 }
 
@@ -2066,10 +2263,8 @@ fn a_bad_command_prints_the_usage_of_every_command() {
     for args in [&["nosuch"][..], &[], &["ask", "nosuch"], &["stats", "x"]] {
         let o = m.run(args);
         assert_eq!(o.code, 64, "{args:?}");
-        if script().is_none() {
-            assert!(o.stderr.contains("\n  lesson keep <id>"), "{}", o.stderr);
-            assert!(o.stderr.contains("\n  export [min-seen]"), "{}", o.stderr);
-        }
+        assert!(o.stderr.contains("\n  lesson keep <id>"), "{}", o.stderr);
+        assert!(o.stderr.contains("\n  export [min-seen]"), "{}", o.stderr);
     }
 }
 
@@ -2083,9 +2278,6 @@ fn trailer(left: usize, command: &str, about: &str) -> String {
 
 #[test]
 fn case_open_prints_the_newest_twenty_cut_and_says_how_many_more() {
-    if script().is_some() {
-        return; // The bound is the binary's alone (#875).
-    }
     let m = Mem::new();
     let long = format!("{}\nsecond line", "a".repeat(200));
     m.ok(&["init"]);
@@ -2128,9 +2320,6 @@ fn case_open_prints_the_newest_twenty_cut_and_says_how_many_more() {
 
 #[test]
 fn ask_open_prints_the_newest_twenty_and_names_the_issues_of_the_rest() {
-    if script().is_some() {
-        return; // The bound is the binary's alone (#875).
-    }
     let m = Mem::new();
     for i in 1..=23 {
         m.ok(&["ask", "add", &(100 + i).to_string(), "Which?", "A | B"]);
@@ -2170,9 +2359,6 @@ fn ask_open_prints_the_newest_twenty_and_names_the_issues_of_the_rest() {
 
 #[test]
 fn audit_list_keeps_the_rows_run_most_lately() {
-    if script().is_some() {
-        return; // The bound is the binary's alone (#875).
-    }
     let m = Mem::new();
     let lenses = [
         "security",
@@ -2243,9 +2429,6 @@ fn audit_list_keeps_the_rows_run_most_lately() {
 /// say how many they could not, and exit 1.
 #[test]
 fn rows_under_another_industry_name_are_unread_not_empty() {
-    if script().is_some() {
-        return; // The script before the move had no such check.
-    }
     let m = Mem::new();
     let mine = m.ok(&["case", "add", "12", "cap", "c", "a"]);
     let stray = m.ok(&["case", "add", "13", "cap", "c", "a"]);
@@ -2329,5 +2512,89 @@ fn rows_under_another_industry_name_are_unread_not_empty() {
         m.one("SELECT count(*) FROM cases WHERE industry = 'other'"),
         "1",
         "another factory's row is not moved"
+    );
+}
+
+// --- What industry 1.0.0 left on disk ----------------------------------------
+
+/// The tables, indexes and row counts of a memory, to show that `init` on
+/// one 1.0.0 left changes nothing in it.
+fn shape(m: &Mem) -> String {
+    let tables = m.one(
+        "SELECT group_concat(name || '=' || coalesce(sql, ''), ';')
+         FROM (SELECT name, sql FROM sqlite_master ORDER BY name)",
+    );
+    let rows = m.one(
+        "SELECT (SELECT count(*) FROM cases) || '|' || (SELECT count(*) FROM lessons)
+        || '|' || (SELECT count(*) FROM lesson_cases) || '|' || (SELECT count(*) FROM actions)
+        || '|' || (SELECT count(*) FROM observations) || '|' || (SELECT count(*) FROM audits)
+        || '|' || (SELECT count(*) FROM asks) || '|' || (SELECT count(*) FROM holds)
+        || '|' || (SELECT count(*) FROM triage)",
+    );
+    format!("{tables} {rows}")
+}
+
+/// A memory made from `sql`, a dump of what industry v1.0.0 left on disk,
+/// made by running that code in a checkout of the tag.
+fn left_by_1_0_0(sql: &str) -> Mem {
+    let m = Mem::new();
+    m.sql().execute_batch(sql).unwrap();
+    m
+}
+
+/// What a memory takes that only one of 1.0 can: a lesson by trait, a
+/// patrol's lock, and the skills commit on a case and an action.
+fn takes_what_1_0_added(m: &Mem) {
+    m.ok(&["lesson", "add", "trait:lang=bash", "topic-n", "r", "w"]);
+    m.sql()
+        .execute("INSERT INTO audits (at, industry, factory, target, lens, rev) VALUES ('t', 'i1', 'f1', 'o/r', 'patrol', 'd')", [])
+        .expect("the audits table takes a patrol");
+    m.ok_with(
+        &[("MW_SKILLS_COMMIT", "c1")],
+        &["case", "add", "9", "cap-s", "cause", "action"],
+    );
+    assert_eq!(m.one("SELECT skills FROM cases WHERE issue = 9"), "c1");
+    m.ok_with(&[("MW_SKILLS_COMMIT", "c1")], &["act", "9", "label", "x"]);
+    assert_eq!(m.one("SELECT skills FROM actions WHERE issue = 9"), "c1");
+    m.ok(&["lesson", "stale", "1"]);
+    m.ok(&["ask", "stale"]);
+}
+
+/// Industry 2.0 updates from 1.0.x: a memory v1.0.0 made opens under 2.0
+/// as it is, keeps its rows and takes what 1.0 added.
+#[test]
+fn a_memory_as_1_0_0_made_it_opens_and_keeps_its_rows() {
+    let m = left_by_1_0_0(include_str!("../fixtures/mem-1.0.0-new.sql"));
+    let before = shape(&m);
+    m.ok(&["init"]);
+    assert_eq!(shape(&m), before, "nothing to add and nothing changed");
+    assert_eq!(
+        m.one("SELECT topic || '|' || rule || '|' || why FROM lessons"),
+        "t|r|w"
+    );
+    assert_eq!(m.one("SELECT issue || '|' || signal FROM cases"), "8|cap-s");
+    takes_what_1_0_added(&m);
+}
+
+/// And the oldest memory, which v1.0.0 brought up to date when it opened
+/// it: every row is there, the lesson with its id, count and case.
+#[test]
+fn a_memory_1_0_0_brought_up_to_date_opens_and_keeps_every_row() {
+    let m = left_by_1_0_0(include_str!("../fixtures/mem-1.0.0-grown.sql"));
+    let before = shape(&m);
+    m.ok(&["init"]);
+    assert_eq!(shape(&m), before, "nothing to add and nothing changed");
+    assert!(before.ends_with(" 1|1|1|1|1|1|1|0|0"), "{before}");
+    assert_eq!(
+        m.one("SELECT l.id || '|' || l.seen || '|' || lc.case_id FROM lessons l JOIN lesson_cases lc ON lc.lesson = l.id"),
+        "1|3|1",
+        "the lesson keeps its id, count and case"
+    );
+    assert!(m.ok(&["recall", "cap-o"]).contains("topic-o"));
+    takes_what_1_0_added(&m);
+    assert_eq!(
+        m.one("SELECT skills FROM cases WHERE issue = 7"),
+        "",
+        "a row from before has no commit"
     );
 }

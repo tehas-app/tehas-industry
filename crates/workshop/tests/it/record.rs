@@ -6,14 +6,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use queue::line::{Feed, Holds, Pass, Record, Shift, Slots};
+use queue::line::{Holds, Pass, Record, Shift, Slots};
 use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::sync::broadcast;
 use wire::status::View;
-use workshop::pacer::Input;
-use workshop::store::Store;
-use workshop::web::{App, Sink};
+use workshop::web::App;
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::Sink;
+use workshop_sync::store::Store;
 
 const FACTORY: &str = "tehas";
 /// 2026-11-04T18:00:00Z.
@@ -46,23 +47,20 @@ fn created(issues: &[Value]) -> BTreeMap<u64, i64> {
         .map(|i| {
             (
                 i["number"].as_u64().unwrap(),
-                workshop::github::created(i).unwrap(),
+                chrono::DateTime::parse_from_rfc3339(i["createdAt"].as_str().unwrap())
+                    .unwrap()
+                    .timestamp(),
             )
         })
         .collect()
 }
 
-fn feed() -> Feed {
-    Feed {
-        on: false,
-        from: "TEHAS_MILLWRIGHT_FEED unset in factories/tehas/instance.env".to_owned(),
-    }
-}
-
 #[test]
 fn one_pass_over_a_fixed_queue_writes_the_expected_record() {
     let issues = issues();
-    let view = workshop::github::view(&issues, "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
+    let items = crate::ports_fake::queue_items(&issues);
+    let view =
+        workshop_sync::github::view(&items, "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
     let created = created(&issues);
     let slots = Slots {
         lanes: 3,
@@ -82,7 +80,6 @@ fn one_pass_over_a_fixed_queue_writes_the_expected_record() {
             peak: 120_000,
             last_end: Some("context".to_owned()),
         }),
-        feed: feed(),
         holds: Some(Holds {
             day: "2026-11-04".to_owned(),
             count: 350,
@@ -119,12 +116,11 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
     let sink: Arc<dyn Sink> = Arc::new(Nothing);
     let app = App::new(store, notify, vec![(FACTORY.to_owned(), sink)]);
 
-    let before = app.line_record(FACTORY, NOW, 1800, 3, None, feed());
+    let before = app.line_record(FACTORY, NOW, 1800, 3, None);
     assert_eq!(before.queue, None, "no sync read the queue yet");
-    assert_eq!(before.feed, feed());
 
     app.set_status(snapshot(json!({
-        "api": 1,
+        "api": 2,
         "at": NOW,
         "pools": [{ "name": "main", "ceiling": 4, "max_wait": 3600, "factories": [
             { "name": "other", "priority": "normal", "tag": "v1", "running": 0, "held": 0,
@@ -134,10 +130,12 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
         ] }],
     })));
     let issues = issues();
-    let view = workshop::github::view(&issues, "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
+    let items = crate::ports_fake::queue_items(&issues);
+    let view =
+        workshop_sync::github::view(&items, "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
     app.synced(FACTORY, view, Vec::new()).await.unwrap();
-    app.line_read(FACTORY, created(&issues), 1);
-    let r = app.line_record(FACTORY, NOW, 1800, 3, None, feed());
+    app.board().line_read(FACTORY, created(&issues), 1);
+    let r = app.line_record(FACTORY, NOW, 1800, 3, None);
     let q = r.queue.expect("the sync read the queue");
     assert_eq!(
         q.slots,
@@ -158,7 +156,7 @@ fn snapshot(v: Value) -> View {
 
 fn status_with(record: &Value) -> View {
     snapshot(json!({
-        "api": 1,
+        "api": 2,
         "at": NOW,
         "pools": [],
         "lines": [
@@ -192,7 +190,7 @@ fn a_status_without_records_draws_no_panel() {
     assert_eq!(workshop::record::panel(None, NOW), "");
     assert_eq!(
         workshop::record::panel(
-            Some(&snapshot(json!({ "api": 1, "at": NOW, "pools": [] }))),
+            Some(&snapshot(json!({ "api": 2, "at": NOW, "pools": [] }))),
             NOW
         ),
         ""

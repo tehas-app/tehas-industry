@@ -23,12 +23,19 @@ export function stateOf(state) {
   if (state === "InReview") return { text: "in review", kind: "quiet" };
   if (state === "Unreadable") return { text: "waits, marker does not read", kind: "wait", hint: HELD.Unreadable };
   if (state && state.Stuck) return stuckPill(state.Stuck);
-  if (state && state.Unnamed && HELD[state.Unnamed]) {
+  // A plugin's phase of the ticket flow, shown by its label's name.
+  if (state && typeof state.Phase === "string") return { text: state.Phase, kind: "run" };
+  if (state && state.Unnamed) {
     return { text: "held, no blocker named", kind: "wait", hint: HELD[state.Unnamed] };
   }
   if (state && Array.isArray(state.Waits)) {
     const on = state.Waits.map((n) => "#" + n).join(", ");
     return { text: on ? "waits on " + on : "waits", kind: "wait" };
+  }
+  // A state this page does not know is shown by its name, never hidden.
+  if (typeof state === "string" && state) return { text: state, kind: "quiet" };
+  if (state && typeof state === "object" && Object.keys(state).length) {
+    return { text: Object.keys(state)[0], kind: "quiet" };
   }
   return { text: "unknown", kind: "quiet" };
 }
@@ -52,6 +59,8 @@ export function epicState(epic) {
   if (planning) return { text: "blueprint #" + planning.issue, kind: "run" };
   const stuck = parts.find((p) => p.state && p.state.Stuck);
   if (stuck) return stuckPill(stuck.state.Stuck);
+  const phase = parts.find((p) => p.state && typeof p.state.Phase === "string");
+  if (phase) return { text: phase.state.Phase + " #" + phase.issue, kind: "run" };
   if (parts.some((p) => p.state === "CanStart")) return { text: "can start", kind: "go" };
   if (parts.some((p) => p.state === "NeedsApproval")) return { text: "needs approval", kind: "ask" };
   if (parts.some((p) => p.state === "Unreadable" || (p.state && (p.state.Waits || p.state.Unnamed)))) {

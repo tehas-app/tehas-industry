@@ -11,13 +11,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use model_client::Gateway;
-use wizard::checkout::Checkout;
+use wizard::Store;
+use wizard::Workshop;
 use wizard::config::{self, Config};
-use wizard::issues::Issues;
-use wizard::store::Store;
+use wizard::tools::Checkout;
+use wizard::tools::Issues;
 use wizard::tools::Tools;
 use wizard::web::App;
-use wizard::workshop::Workshop;
 use wizard::{Secret, Token};
 
 const USAGE: &str = "usage: industry-wizard serve --config FILE --state DIR --secrets DIR
@@ -120,7 +120,7 @@ async fn keep_up(app: Arc<App<Gateway>>) {
                 eprintln!("industry-wizard: {name}: {e}");
             }
         }
-        let now = web_kit::now();
+        let now = net::now();
         match app.store().sweep(now) {
             Ok(0) => {}
             Ok(n) => eprintln!("industry-wizard: {n} drafts untouched for 30 days were discarded"),

@@ -2,11 +2,12 @@
 
 **Goal:** a factory polls GitHub in full only when its repository changed.
 Industry watches every factory's repository with one cheap request each and
-wakes the factory that changed. In v1.1.0 GitHub webhooks feed the same wake.
+wakes the factory that changed. In a release after 2.0 GitHub webhooks feed the same wake.
 The factory's own timer stays as the fallback, and its interval is a setting.
 
 **Status:** phase 1 is in progress in tehas. Phases 2 and 3 are planned for
-v1.1.0.
+a release after industry 2.0 (retargeted from v1.1.0 at 2.0's clean house,
+2026-11-24); the owner picks which.
 
 ## Why
 
@@ -43,7 +44,7 @@ changed removes most of the load and spreads out what is left.
 
 Nothing in industry changes in this phase. The factories keep the default.
 
-## Phase 2: the change watcher (industry, v1.1.0, #1402)
+## Phase 2: the change watcher (industry, after 2.0, #1402)
 
 **The request.** For each factory's repository, one REST request:
 `GET /repos/{owner}/{repo}/issues?state=all&sort=updated&direction=desc&per_page=1`
@@ -96,7 +97,7 @@ own tests (rule 4).
 API document. tehas-e2e drives `factory-api` at a release tag, so its
 manifest is updated in its own pull request once both releases are out.
 
-## Phase 3: webhooks (industry, v1.1.0, #1403)
+## Phase 3: webhooks (industry, after 2.0, #1403)
 
 **The receiver.** An HTTPS route in industry takes the GitHub App's webhook.
 Each delivery is checked against the app's webhook secret
@@ -126,10 +127,10 @@ hosted relay. Phase 3 does not start until this is decided.
 ## Order and releases
 
 1. tehas: phase 1, in a tehas release. Factories keep the default.
-2. industry v1.1.0: phase 2, and the factory API's `wake`. Turned on for
+2. industry after 2.0: phase 2, and the factory API's `wake`. Turned on for
    the host in its settings repository, with the factories' `TEHAS_POLL_SECS` set to the
    fallback in the same pull request.
-3. industry v1.1.0: phase 3 once the address is decided.
+3. industry after 2.0: phase 3 once the address is decided.
 
 Each phase is reversible by its setting: `source = "timer"` and the
 factories' default interval bring back today's polling.

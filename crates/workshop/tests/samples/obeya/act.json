@@ -8,19 +8,20 @@
     "you": "janit",
     "managed": true,
     "state": {
-      "says": "Not assigned",
-      "tone": "idle",
-      "kind": "not_ready"
+      "says": "Assigned to be worked on",
+      "tone": "go",
+      "kind": "queued"
     },
     "lock": null,
     "waits": null,
     "question": null,
+    "stop": null,
     "actions": [
       {
         "kind": "start",
         "text": "Start",
-        "enabled": true,
-        "why": null
+        "enabled": false,
+        "why": "It is assigned already."
       },
       {
         "kind": "hold",
@@ -65,7 +66,7 @@
         "kind": "press",
         "who": "janit",
         "text": "janit assigned this to be worked on",
-        "logged": "https://github.com/acme/acme-web/issues/432#issuecomment-1"
+        "logged": "https://fake.test/fake/project/n/comment-2"
       }
     ],
     "assistant": {
@@ -75,15 +76,26 @@
     "logbook": [
       {
         "id": "opened",
-        "at": 1793781600,
+        "at": 1000000,
         "who": "janit",
         "kind": "opened",
         "text": "Shaped with the ticket wizard.\n\nWhat issue 432 asks for.",
         "url": "https://github.com/acme/acme-web/issues/432",
         "more": 0,
         "html": "<p>Shaped with the ticket wizard.</p><p>What issue 432 asks for.</p>"
+      },
+      {
+        "id": "2",
+        "at": 1000000,
+        "who": "janit",
+        "kind": "",
+        "text": "janit assigned this to be worked on.",
+        "url": "https://github.com/acme/acme-web/issues/432#issuecomment-2",
+        "more": 0,
+        "html": "<p>janit assigned this to be worked on.</p>"
       }
     ],
+    "changes_unread": false,
     "pending": {
       "kind": "start",
       "choice": null,
@@ -94,17 +106,17 @@
     "progress": {
       "stages": [
         {
-          "key": "proto",
-          "name": "Prototype",
-          "mark": "skip",
+          "key": "idea",
+          "name": "Idea",
+          "mark": "done",
           "fact": {
-            "text": "none"
+            "text": ""
           }
         },
         {
           "key": "line",
           "name": "In line",
-          "mark": "todo",
+          "mark": "now",
           "fact": {
             "text": ""
           }
@@ -143,14 +155,14 @@
         }
       ],
       "detail": {
-        "at": null,
-        "tone": "idle",
+        "at": 1,
+        "tone": "line",
         "ask": false,
         "rows": [
           [
             {
               "kind": "what",
-              "text": "Not assigned to be worked on yet"
+              "text": "In line"
             }
           ]
         ],

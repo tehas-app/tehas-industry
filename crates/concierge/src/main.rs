@@ -96,7 +96,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
             let flags = flags(rest, &allowed)?;
             let github_api = flags.get("--github-api").map(|a| (*a).to_owned());
             if let Some(api) = &github_api
-                && !settings::is_server_url(api)
+                && !net::safe_hosts::is_server_url(api)
             {
                 return Err(format!("--github-api {api:?} is not an http(s) URL"));
             }

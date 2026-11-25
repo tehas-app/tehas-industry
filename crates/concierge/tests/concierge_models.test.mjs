@@ -1,5 +1,5 @@
 // The concierge page's model, checked in Node with no document: which links
-// it makes, what a card offers, and what each answer of the service means.
+// it makes, and what each answer of the service means.
 // Run by crates/workshop/tests/it/islands.rs, or with:
 // node --test crates/concierge/tests/concierge_models.test.mjs
 import { test } from "node:test";
@@ -14,9 +14,6 @@ import {
   SLOW_RETRIES,
   afterRead,
   bodyOf,
-  cardOf,
-  copyText,
-  filedNumber,
   isRepo,
   shapeOf,
   shownText,
@@ -25,31 +22,14 @@ import {
 } from "../assets/industry-concierge.model.js";
 
 const REPO = "acme/web";
-const FORM = "https://github.com/acme/web/issues/new?title=A%20title&body=A%20body.";
 
 test("each kind of line has its shape, and any other is a note", () => {
   assert.equal(shapeOf({ kind: "visitor" }), "me");
   assert.equal(shapeOf({ kind: "concierge" }), "bot");
-  assert.equal(shapeOf({ kind: "draft" }), "draft");
   assert.equal(shapeOf({ kind: "wizard" }), "wizard");
-  for (const kind of ["note", "script", undefined]) assert.equal(shapeOf({ kind }), "note");
+  for (const kind of ["note", "draft", "script", undefined]) assert.equal(shapeOf({ kind }), "note");
   assert.ok(isRepo(REPO));
   for (const bad of ["", "acme", "evil.example.org/../x", "a/b/c"]) assert.ok(!isRepo(bad), bad);
-});
-
-test("a card links this project's form alone, and says to paste a body too long", () => {
-  const card = { id: 3, title: "A title", body: "A body.", link: FORM, file: true };
-  assert.deepEqual(cardOf(card, REPO), { id: "3", title: "A title", body: "A body.", form: FORM, paste: false, file: true });
-  const short = cardOf({ ...card, link: "https://github.com/acme/web/issues/new?title=A" }, REPO);
-  assert.equal(short.paste, true);
-  for (const link of ["https://evil.example.org/", "javascript:alert(1)", "https://github.com/other/repo/issues/new?title=x", ""]) {
-    const c = cardOf({ ...card, link }, REPO);
-    assert.equal(c.form, null, link);
-    assert.equal(c.paste, false, link);
-  }
-  assert.equal(cardOf(card, "").form, null);
-  assert.equal(cardOf({ ...card, file: "true" }, REPO).file, false);
-  assert.equal(copyText(cardOf(card, REPO)), "A title\n\nA body.");
 });
 
 test("the wizard's card links the wizard's pages and nothing else", () => {
@@ -97,11 +77,7 @@ test("a closed page stays closed while a read says so or none comes", () => {
   assert.ok(!stillClosed({ status: 200, v: {} }));
 });
 
-test("a filing names the issue it made, or nothing", () => {
-  assert.equal(filedNumber({ status: 201, v: { url: "https://github.com/acme/web/issues/44" } }), "44");
-  assert.equal(filedNumber({ status: 200, v: { url: "https://github.com/acme/web/issues/44" } }), null);
-  assert.equal(filedNumber({ status: 201, v: { url: "https://github.com/acme/web/issues/044" } }), null);
-  assert.equal(filedNumber(null), null);
+test("an answer's body is an object, whatever came", () => {
   assert.deepEqual(bodyOf('{"a":1}'), { a: 1 });
   for (const t of ["", "x", "null", "7"]) assert.deepEqual(bodyOf(t), {});
 });
@@ -110,6 +86,5 @@ test("a note is not said twice in a row, and a card is never the same note", () 
   assert.equal(shownText({ note: "Trying again." }), "Trying again.");
   assert.equal(shownText({ line: { kind: "concierge", text: "hi" } }), "hi");
   assert.equal(shownText({ line: { kind: "note", text: 3 } }), "3");
-  assert.equal(shownText({ line: { kind: "draft", text: "t" } }), null);
   assert.equal(shownText({ line: { kind: "wizard", text: "t" } }), null);
 });

@@ -1,0 +1,1768 @@
+//! `industry upgrade`: manual, signed, refused before any change when it
+//! cannot hold, and rolled back when the check fails.
+
+use crate::common;
+
+use std::path::Path;
+
+use common::Host;
+use industry_host::upgrade::{newer, run};
+use provision::layout::Layout;
+use provision::layout::answers::{Answers, save};
+use provision::layout::release;
+use tehas_ports::Actor;
+use tehas_ports::fake::{CodeHostOp, Fault, Op};
+
+/// The version the upgrade is told this program has: no crate's, so an
+/// upgrade that read its own crate's version (0.1.0) or the binary's would
+/// fail these tests. industry's host::cli gives it `industry::version()`.
+const CURRENT: &str = "1.2.3";
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let t = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), t).unwrap();
+        }
+    }
+}
+
+fn host() -> (testing::TestDir, Layout, Host) {
+    host_of(true)
+}
+
+/// `host`, its release repository private or public to a stranger.
+fn host_of(private: bool) -> (testing::TestDir, Layout, Host) {
+    let r = testing::TestDir::new("industry-upgrade");
+    let l = Layout::under(&r);
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &l.settings(),
+    );
+    save(
+        &l,
+        &Answers {
+            settings_url: "git@github.com:acme/settings.git".into(),
+            settings_dir: None,
+            names: None,
+        },
+    )
+    .unwrap();
+    let h = Host::default();
+    h.answer("uname -m", 0, "x86_64\n");
+    h.answer("systemd-creds decrypt", 0, &app_secrets());
+    // Private, as industry's release repository is to a stranger: read as
+    // the App, with a token that reads code over it alone.
+    if private {
+        let _ = h.1.world(release::REPO).private();
+    }
+    let same = format!("v{CURRENT}");
+    for tag in ["v9.0.0", "v0.0.1", "v0.37.0", "v1.0.0", &same] {
+        released(&h, tag);
+    }
+    (r, l, h)
+}
+
+/// The release `tag` on the fake code host, carrying the files for x86_64.
+fn released(h: &Host, tag: &str) {
+    let files = release::files(tag, "x86_64");
+    let bodies: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), "a file")).collect();
+    h.1.release(release::REPO, tag, &bodies);
+}
+
+/// The files of `tag`'s release for x86_64 the upgrade downloaded.
+fn downloads(l: &Layout, tag: &str) -> Vec<String> {
+    let work = l.home().join("upgrade");
+    release::files(tag, "x86_64")
+        .into_iter()
+        .filter(|f| work.join(f).is_file())
+        .collect()
+}
+
+fn signed(_: &Path, _: &str, _: &str) -> Result<(), String> {
+    Ok(())
+}
+
+fn quiet() -> impl FnMut(&str) {
+    |_: &str| {}
+}
+
+#[test]
+fn versions_compare_as_numbers() {
+    assert!(newer("0.1.0", "v0.2.0").unwrap());
+    assert!(newer("0.9.0", "v0.10.0").unwrap());
+    assert!(!newer("0.2.0", "v0.1.0").unwrap());
+    assert!(!newer("0.2.0", "v0.2.0").unwrap());
+    assert!(newer("0.2.0", "latest").is_err());
+    assert!(newer("0.2.0", "v0.2.0-rc1").is_err());
+}
+
+#[test]
+fn a_release_candidate_comes_before_its_version() {
+    assert!(newer("0.21.0", "v0.22.0-rc.1").unwrap());
+    assert!(newer("0.22.0-rc.1", "v0.22.0-rc.2").unwrap());
+    assert!(newer("0.22.0-rc.9", "v0.22.0-rc.10").unwrap());
+    assert!(newer("0.22.0-rc.2", "v0.22.0").unwrap());
+    assert!(!newer("0.22.0", "v0.22.0-rc.2").unwrap());
+    assert!(!newer("0.22.0-rc.1", "v0.22.0-rc.1").unwrap());
+}
+
+#[test]
+fn a_beta_comes_before_a_release_candidate() {
+    assert!(newer("0.37.6", "v1.0.0-beta.1").unwrap());
+    assert!(!newer("1.0.0-beta.1", "v0.37.6").unwrap());
+    assert!(newer("1.0.0-beta.1", "v1.0.0-beta.2").unwrap());
+    assert!(newer("1.0.0-beta.9", "v1.0.0-beta.10").unwrap());
+    assert!(newer("1.0.0-beta.10", "v1.0.0-rc.1").unwrap());
+    assert!(!newer("1.0.0-rc.1", "v1.0.0-beta.10").unwrap());
+    assert!(newer("1.0.0-beta.3", "v1.0.0").unwrap());
+    assert!(!newer("1.0.0-beta.1", "v1.0.0-beta.1").unwrap());
+    assert!(!newer("1.0.0", "v1.0.0-beta.1").unwrap());
+}
+
+#[test]
+fn a_prerelease_of_another_shape_is_refused() {
+    for tag in [
+        "v1.0.0-beta",
+        "v1.0.0-beta.",
+        "v1.0.0-beta.x",
+        "v1.0.0-beta1",
+        "v1.0.0-dev.1",
+        "v1.0.0-rc.1.1",
+        "v1.0.0+build",
+        "v1.0",
+    ] {
+        let e = newer("0.37.6", tag).unwrap_err();
+        assert!(e.contains("vX.Y.Z-beta.N"), "{tag}: {e}");
+    }
+}
+
+#[test]
+fn an_upgrade_reads_a_beta_tag() {
+    let (_r, l, h) = host();
+    let e = run(
+        &h,
+        &l,
+        CURRENT,
+        Some("v0.0.1-beta.1"),
+        false,
+        signed,
+        &mut quiet(),
+    )
+    .unwrap_err();
+    assert!(e.contains("not newer"), "{e}");
+}
+
+#[test]
+fn downgrade_needs_force() {
+    let (_r, l, h) = host();
+    let e = run(&h, &l, CURRENT, Some("v0.0.1"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("--force"), "{e}");
+    assert!(downloads(&l, "v0.0.1").is_empty());
+}
+
+/// The release is compared with the version the caller gives, not one the
+/// host's code reads itself.
+#[test]
+fn the_release_is_compared_with_the_given_version() {
+    let (_r, l, h) = host();
+    let e = run(&h, &l, "9.8.7", Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("v9.0.0 is not newer than this program's v9.8.7"),
+        "{e}"
+    );
+    assert!(downloads(&l, "v9.0.0").is_empty());
+}
+
+#[test]
+fn the_same_release_needs_force_and_no_rollback_note() {
+    let (_r, l, h) = host();
+    let same = format!("v{CURRENT}");
+    let e = run(&h, &l, CURRENT, Some(&same), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("--force"), "{e}");
+    assert!(!e.contains("roll back"), "{e}");
+}
+
+#[test]
+fn a_forced_downgrade_below_the_oldest_release_is_refused_before_any_download() {
+    // Industry 2.0 upgrades from 1.0.x only, and goes back no further.
+    for tag in ["v0.0.1", "v0.37.0"] {
+        let (_r, l, h) = host();
+        let e = run(&h, &l, CURRENT, Some(tag), true, signed, &mut quiet()).unwrap_err();
+        assert!(e.contains("older than v1.0.0"), "{tag}: {e}");
+        assert!(e.contains("nothing was changed"), "{tag}: {e}");
+        assert!(downloads(&l, tag).is_empty(), "{tag}");
+    }
+}
+
+#[test]
+fn a_forced_downgrade_to_the_oldest_release_goes_ahead() {
+    let (_r, l, h) = host();
+    run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut quiet()).unwrap();
+    assert!(!downloads(&l, "v1.0.0").is_empty());
+}
+
+#[test]
+fn the_newest_release_is_asked_for_when_none_is_given() {
+    let (_r, l, h) = host();
+    // Published last, so the code host's latest.
+    h.1.world(release::REPO).advance(60);
+    released(&h, "v0.0.1");
+    let e = run(&h, &l, CURRENT, None, false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("v0.0.1"), "{e}");
+    assert!(
+        h.1.read_as_files(release::REPO) > 0,
+        "the latest release is read as the App, with a token that reads code alone"
+    );
+}
+
+#[test]
+fn settings_the_new_release_refuses_stop_before_any_change() {
+    let (_r, l, h) = host();
+    h.answer_containing("/new/industry settings check", 78, "");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("settings"), "{e}");
+    assert!(
+        !h.calls.borrow().iter().any(|c| c.contains(".prev")),
+        "{:#?}",
+        h.calls.borrow()
+    );
+}
+
+/// The refusal says why: each line the new release's check printed, such as
+/// a factory whose tehas is below the lowest the new release manages.
+#[test]
+fn the_new_releases_refusal_says_each_reason() {
+    let (_r, l, h) = host();
+    let why = "factories/a/factory.toml: factory a's tehas v1.0.1 is below the lowest \
+               industry 2.0 manages, v2.0.0-alpha.1";
+    h.answer_containing("/new/industry settings check", 78, why);
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("nothing was changed"), "{e}");
+    assert!(e.contains(why), "{e}");
+}
+
+#[test]
+fn a_good_upgrade_keeps_prev_and_rewrites_the_units() {
+    let (_r, l, h) = host();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let bin = l.bin().display().to_string();
+    assert!(h.ran(&format!("cp -p {bin}/industry {bin}/industry.prev")));
+    assert!(h.ran(&format!("{bin}/industry init --units-only")));
+    assert!(h.ran("systemctl try-restart industry-gateway.service"));
+    assert!(
+        !h.ran(&format!("install -m 0755 {bin}/industry.prev")),
+        "no rollback"
+    );
+}
+
+/// A host from a release before the disk guard's timer: `init --units-only`
+/// writes its unit, and nothing has enabled or started it.
+fn without_disk_timer(h: &Host) {
+    let on = "systemctl enable --now industry-disk.timer";
+    h.until(
+        on,
+        "systemctl is-enabled --quiet industry-disk.timer",
+        1,
+        "",
+    );
+    h.until(on, "systemctl is-active --quiet industry-disk.timer", 3, "");
+}
+
+#[test]
+fn an_upgrade_enables_a_unit_the_release_adds() {
+    let (_r, l, h) = host();
+    without_disk_timer(&h);
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let bin = l.bin().display().to_string();
+    let calls = h.calls.borrow();
+    let at = |line: &str| calls.iter().position(|c| c == line).expect(line);
+    assert!(
+        at(&format!("{bin}/industry init --units-only"))
+            < at("systemctl enable --now industry-disk.timer")
+    );
+    assert!(!calls.contains(&"systemctl try-restart industry-disk.timer".to_owned()));
+    assert!(calls.contains(&"systemctl try-restart industry-loop.service".to_owned()));
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("systemctl enable --now industry-loop")),
+        "an enabled unit is only restarted"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with(&format!("install -m 0755 {bin}/industry.prev"))),
+        "no rollback"
+    );
+    drop(calls);
+}
+
+#[test]
+fn a_rollback_turns_off_the_unit_the_release_turned_on() {
+    let (_r, l, h) = host();
+    without_disk_timer(&h);
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("industry-loop.service"), "{e}");
+    let bin = l.bin().display().to_string();
+    let calls = h.calls.borrow();
+    let at = |line: &str| calls.iter().position(|c| c == line).expect(line);
+    let back = at(&format!(
+        "install -m 0755 {bin}/industry.prev {bin}/industry"
+    ));
+    let off = at("systemctl disable --now industry-disk.timer");
+    assert!(at("systemctl enable --now industry-disk.timer") < back);
+    assert!(back < off, "{calls:#?}");
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.starts_with("systemctl enable --now"))
+            .count(),
+        1,
+        "the rollback turns nothing on"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("systemctl disable --now industry-loop")),
+        "a unit that was enabled stays so"
+    );
+    drop(calls);
+}
+
+#[test]
+fn failed_check_rolls_back() {
+    let (_r, l, h) = host();
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("industry-loop.service"), "{e}");
+    let bin = l.bin().display().to_string();
+    let calls = h.calls.borrow();
+    let back = calls
+        .iter()
+        .position(|c| c == &format!("install -m 0755 {bin}/industry.prev {bin}/industry"))
+        .expect("the program put back");
+    let units = calls
+        .iter()
+        .rposition(|c| c == &format!("{bin}/industry init --units-only"))
+        .unwrap();
+    assert!(back < units, "the old program writes its own units back");
+    drop(calls);
+}
+
+#[test]
+fn a_rollback_whose_units_do_not_come_back_says_so() {
+    let (_r, l, h) = host();
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let (first, rest) = e.split_once('\n').expect(&e);
+    assert!(first.contains("industry-loop.service"), "{e}");
+    assert!(
+        rest.contains("is back in place, but its units did not come back"),
+        "{e}"
+    );
+    assert!(
+        rest.contains("industry-loop.service"),
+        "the second check's lines: {e}"
+    );
+    assert!(e.ends_with("run industry doctor"), "{e}");
+}
+
+#[test]
+fn a_clean_rollback_gives_only_the_first_failure() {
+    let (_r, l, h) = host();
+    let bin = l.bin().display().to_string();
+    h.until(
+        &format!("install -m 0755 {bin}/industry.prev"),
+        "systemctl is-active --quiet industry-loop.service",
+        3,
+        "",
+    );
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert_eq!(
+        e,
+        "industry-loop.service is not running (journalctl -u industry-loop.service)"
+    );
+}
+
+/// A private release is read as the App with a token that reads code over
+/// that repository alone, never with no credential and never as a person;
+/// the token is the adapter's and is in no command line.
+#[test]
+fn a_private_release_is_read_with_a_token_over_it_alone() {
+    let (_r, l, h) = host();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    assert!(h.1.read_as_files(release::REPO) > 0);
+    assert!(
+        h.1.reaches()
+            .iter()
+            .all(|(repo, kind)| repo == release::REPO && *kind == "app"),
+        "{:?}",
+        h.1.reaches()
+    );
+    assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
+    assert_eq!(downloads(&l, "v9.0.0").len(), 3);
+    let work = l.home().join("upgrade");
+    for f in release::files("v9.0.0", "x86_64") {
+        assert_eq!(std::fs::read_to_string(work.join(&f)).unwrap(), "a file");
+    }
+}
+
+/// A public release is read with no credential: no token is made for it.
+#[test]
+fn a_public_release_is_read_with_no_credential() {
+    let (_r, l, h) = host_of(false);
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    assert_eq!(h.1.read_as_files(release::REPO), 0);
+    assert!(h.1.sent_by(release::REPO, &Actor::Anonymous) > 0);
+    assert_eq!(downloads(&l, "v9.0.0").len(), 3);
+}
+
+#[test]
+fn a_release_missing_a_file_stops_before_any_change() {
+    let (_r, l, h) = host();
+    let files = release::files("v9.1.0", "x86_64");
+    h.1.release(release::REPO, "v9.1.0", &[(files[0].as_str(), "a file")]);
+    let e = run(&h, &l, CURRENT, Some("v9.1.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains(&format!("the release v9.1.0 has no {}", files[1])),
+        "{e}"
+    );
+    assert!(downloads(&l, "v9.1.0").is_empty());
+    assert!(!h.ran("tar -xzf"));
+}
+
+#[test]
+fn a_swap_that_fails_halfway_puts_the_first_program_back() {
+    let (_r, l, h) = host();
+    let bin = l.bin().display().to_string();
+    h.answer_containing("/new/industry-gateway ", 1, "");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("industry-gateway"), "{e}");
+    assert!(
+        h.ran(&format!(
+            "install -m 0755 {bin}/industry.prev {bin}/industry"
+        )),
+        "{:#?}",
+        h.calls.borrow()
+    );
+}
+
+/// The shared secrets, naming industry's own app.
+fn app_secrets() -> String {
+    use base64::Engine;
+    let key = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
+    format!(
+        "INDUSTRY_GITHUB_APP_KEY={}\n",
+        base64::engine::general_purpose::STANDARD.encode(key)
+    )
+}
+
+#[test]
+fn no_app_key_stops_the_upgrade() {
+    let (_r, l, h) = host();
+    h.answer("systemd-creds decrypt", 0, "INDUSTRY_MODEL_TOKEN_MAIN=m\n");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
+        "{e}"
+    );
+    assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
+}
+
+#[test]
+fn a_user_token_stops_the_upgrade_before_any_command() {
+    let (_r, l, h) = host();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("{}GH_TOKEN=ghp_x\n", app_secrets()),
+    );
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("GH_TOKEN is refused"), "{e}");
+    assert!(h.1.sent() == 0 && !h.ran("gh "), "{:?}", h.1.reaches());
+}
+
+/// The layers the upgrade reads the app's ID from on this host, as 1.0 did:
+/// the shared one, industry's own and the factory's.
+const ID_LAYERS: [&str; 4] = [
+    "industry.env",
+    "millwright.env",
+    "concierge.env",
+    "acme-web.env",
+];
+
+/// 1.0.x with `[github] app_id` and the old secret holding another value:
+/// 1.0 acted as the setting, so it stays, and each layer says what it held
+/// as the secret is unset.
+#[test]
+fn both_set_and_different_keep_the_setting_and_each_layer_says_so() {
+    let (_r, l, h) = host();
+    let toml = l.settings().join("industry.toml");
+    let before = std::fs::read_to_string(&toml).unwrap();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=1\n{}", app_secrets()),
+    );
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    for layer in ID_LAYERS {
+        let line = format!(
+            "INDUSTRY_GITHUB_APP_ID unset: {layer} held 1, and 1.0 acted as [github] app_id = \
+             123456 instead, as 2.0 does"
+        );
+        assert_eq!(said.iter().filter(|s| **s == line).count(), 1, "{said:#?}");
+        assert!(
+            said.iter()
+                .any(|s| *s == format!("INDUSTRY_GITHUB_APP_ID removed from {layer}")),
+            "{layer}: {said:#?}"
+        );
+    }
+    assert!(
+        !said.iter().any(|s| s.contains("is no longer used")),
+        "not told to a person to unset: {said:#?}"
+    );
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), before);
+}
+
+/// 1.0.x with `[github] app_id` and the old secret holding the same value:
+/// the secret is unset from every layer, and industry.toml stays.
+#[test]
+fn both_set_and_equal_unset_the_secret_and_keep_the_setting() {
+    let (_r, l, h) = host();
+    let toml = l.settings().join("industry.toml");
+    let before = std::fs::read_to_string(&toml).unwrap();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
+    );
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    let line = "INDUSTRY_GITHUB_APP_ID unset: the app's ID is [github] app_id in industry.toml, \
+                and 2.0 reads it only there";
+    assert_eq!(
+        said.iter().filter(|s| *s == line).count(),
+        ID_LAYERS.len(),
+        "{said:#?}"
+    );
+    for layer in ID_LAYERS {
+        assert!(
+            said.iter()
+                .any(|s| *s == format!("INDUSTRY_GITHUB_APP_ID removed from {layer}")),
+            "{layer}: {said:#?}"
+        );
+    }
+    assert!(
+        !said.iter().any(|s| s.starts_with("settings rewritten")),
+        "{said:#?}"
+    );
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), before);
+}
+
+/// The settings as they are before the settings pull adds `[github]`.
+fn without_github(l: &Layout) {
+    let toml = l.settings().join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let text = text.replace("[github]\napp_id = 123456\n", "");
+    assert!(!text.contains("[github]"));
+    std::fs::write(&toml, text).unwrap();
+}
+
+/// 1.0.x with only the old secret, as `industry github setup` left it: the
+/// ID moves into `[github] app_id`, the release is read as that app, the new
+/// release judges the moved settings, and the secret is unset everywhere.
+#[test]
+fn only_the_secret_moves_into_github_and_is_unset() {
+    let (_r, l, h) = host();
+    without_github(&l);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
+    );
+    // 1.0's load took settings without `[github]`, and so does 2.0's.
+    let checked = settings::load(&l.settings());
+    assert!(checked.is_ok(), "{:?}", checked.err());
+    h.answer_containing("/new/industry settings check", 0, "");
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    assert!(
+        h.1.read_as_files(release::REPO) > 0,
+        "read as the App, with a token: {:?}",
+        h.1.reaches()
+    );
+    assert!(
+        said.iter().any(|s| s
+            == "settings rewritten: industry.toml: [github] app_id = 123456 added: the app's ID, \
+                from INDUSTRY_GITHUB_APP_ID in industry.env, which 1.0 read while industry.toml \
+                had no [github]; 2.0 reads it only here, and the workshop, which reads its own \
+                clone of the settings repository, waits until a pull request adds it there"),
+        "{said:#?}"
+    );
+    for layer in ID_LAYERS {
+        assert!(
+            said.iter()
+                .any(|s| *s == format!("INDUSTRY_GITHUB_APP_ID removed from {layer}")),
+            "{layer}: {said:#?}"
+        );
+    }
+    let s = settings::load(&l.settings()).unwrap();
+    assert_eq!(settings::app_id(&s), Ok(123_456));
+    assert!(
+        !said.iter().any(|s| s.contains("stands in until")),
+        "{said:#?}"
+    );
+}
+
+/// Without `[github]`, a factory's layer whose secret held another value
+/// than the shared one: 1.0 acted as two apps, and 2.0 acts as one, so the
+/// upgrade stops before anything changes and names both.
+#[test]
+fn only_the_secret_with_a_factory_layer_that_differs_is_refused() {
+    let (_r, l, h) = host();
+    without_github(&l);
+    let toml = l.settings().join("industry.toml");
+    let before = std::fs::read_to_string(&toml).unwrap();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
+    );
+    h.answer_containing("acme-web.env", 0, "INDUSTRY_GITHUB_APP_ID=77\n");
+    let (done, _) = said_by(&h, &l, "v9.0.0");
+    let e = done.unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_GITHUB_APP_ID is 123456 in industry.env but 77 in acme-web.env"),
+        "{e}"
+    );
+    assert!(
+        e.contains("industry secrets unset INDUSTRY_GITHUB_APP_ID --factory acme-web"),
+        "{e}"
+    );
+    assert!(e.contains("nothing was changed"), "{e}");
+    assert!(
+        !h.ran("gh ") && !h.ran("systemd-creds encrypt"),
+        "{:#?}",
+        h.calls.borrow()
+    );
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), before);
+}
+
+#[test]
+fn without_github_and_without_the_old_id_the_upgrade_is_refused() {
+    let (_r, l, h) = host();
+    without_github(&l);
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("industry github setup"), "{e}");
+    assert!(!h.ran("gh "), "{:#?}", h.calls.borrow());
+}
+
+#[test]
+fn the_app_key_under_the_workshops_old_name_alone_stops_the_upgrade_before_any_change() {
+    let (_r, l, h) = host();
+    let key = app_secrets().replace("INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_WORKSHOP_APP_KEY");
+    h.answer("systemd-creds decrypt", 0, &key);
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
+        "{e}"
+    );
+    assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
+}
+
+const CHAT: [&str; 4] = [
+    "industry-workshop",
+    "industry-mcp",
+    "industry-millwright",
+    "industry-concierge",
+];
+
+/// A host where an earlier release put the chat's programs and skills.
+fn with_the_chat(l: &Layout) {
+    std::fs::create_dir_all(l.bin()).unwrap();
+    for p in CHAT {
+        std::fs::write(l.bin().join(p), "old").unwrap();
+    }
+    std::fs::create_dir_all(l.skills().join("millwright")).unwrap();
+    std::fs::write(l.skills().join("millwright/SKILL.md"), "old").unwrap();
+}
+
+fn paths(l: &Layout) -> (String, String, String) {
+    (
+        l.bin().display().to_string(),
+        l.skills().display().to_string(),
+        l.home().join("upgrade/new").display().to_string(),
+    )
+}
+
+#[test]
+fn an_upgrade_puts_the_chats_programs_and_skills_in_place() {
+    let (_r, l, h) = host();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let (bin, skills, new) = paths(&l);
+    for p in [
+        "industry",
+        "industry-gateway",
+        "industry-workshop",
+        "industry-mcp",
+        "industry-millwright",
+        "industry-concierge",
+    ] {
+        assert!(
+            h.ran(&format!("install -m 0755 {new}/{p} {bin}/{p}")),
+            "{p}: {:#?}",
+            h.calls.borrow()
+        );
+    }
+    let calls = h.calls.borrow();
+    let at = |line: &str| {
+        calls
+            .iter()
+            .position(|c| c == line)
+            .unwrap_or_else(|| panic!("{line}: {calls:#?}"))
+    };
+    let cleared = at(&format!("rm -rf {skills}"));
+    let copied = at(&format!("cp -a {new}/skills {skills}"));
+    assert!(
+        cleared < copied,
+        "replaced, so a dropped file does not stay"
+    );
+    assert!(copied < at(&format!("{bin}/industry init --units-only")));
+    // Nothing of the chat was there to keep.
+    assert!(!calls.iter().any(|c| c.contains("industry-workshop.prev")));
+    assert!(!calls.iter().any(|c| c.contains("skills.prev")));
+    drop(calls);
+}
+
+#[test]
+fn an_upgrade_keeps_the_chats_programs_and_skills_as_prev() {
+    let (_r, l, h) = host();
+    with_the_chat(&l);
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let (bin, skills, _) = paths(&l);
+    for p in CHAT {
+        assert!(h.ran(&format!("cp -p {bin}/{p} {bin}/{p}.prev")), "{p}");
+    }
+    let calls = h.calls.borrow();
+    let at = |line: &str| calls.iter().position(|c| c == line).unwrap();
+    let kept = at(&format!("cp -a {skills} {skills}.prev"));
+    assert!(at(&format!("rm -rf {skills}.prev")) < kept);
+    assert!(kept < at(&format!("rm -rf {skills}")));
+    drop(calls);
+}
+
+#[test]
+fn a_failed_check_puts_the_chats_programs_and_skills_back() {
+    let (_r, l, h) = host();
+    with_the_chat(&l);
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let (bin, skills, new) = paths(&l);
+    let calls = h.calls.borrow();
+    let after = calls
+        .iter()
+        .position(|c| c == &format!("cp -a {new}/skills {skills}"))
+        .unwrap();
+    let back = &calls[after + 1..];
+    for p in CHAT {
+        assert!(
+            back.contains(&format!("install -m 0755 {bin}/{p}.prev {bin}/{p}")),
+            "{p}: {back:#?}"
+        );
+    }
+    let cleared = back
+        .iter()
+        .position(|c| c == &format!("rm -rf {skills}"))
+        .expect("the new skills cleared");
+    let restored = back
+        .iter()
+        .position(|c| c == &format!("cp -a {skills}.prev {skills}"))
+        .expect("the old skills back");
+    assert!(cleared < restored);
+    drop(calls);
+}
+
+#[test]
+fn a_failed_check_takes_away_what_the_host_did_not_have() {
+    let (_r, l, h) = host();
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let (bin, skills, new) = paths(&l);
+    let calls = h.calls.borrow();
+    let after = calls
+        .iter()
+        .position(|c| c == &format!("cp -a {new}/skills {skills}"))
+        .unwrap();
+    let back = &calls[after + 1..];
+    for p in CHAT {
+        assert!(back.contains(&format!("rm -f {bin}/{p}")), "{p}: {back:#?}");
+    }
+    assert!(back.contains(&format!("rm -rf {skills}")), "{back:#?}");
+    assert!(!back.iter().any(|c| c.contains("skills.prev")), "{back:#?}");
+    drop(calls);
+}
+
+#[test]
+fn a_release_without_the_skills_puts_the_old_one_back() {
+    let (_r, l, h) = host();
+    with_the_chat(&l);
+    let (bin, skills, new) = paths(&l);
+    h.answer(&format!("cp -a {new}/skills"), 1, "");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("is back in place"), "{e}");
+    for p in [
+        "industry",
+        "industry-gateway",
+        "industry-workshop",
+        "industry-mcp",
+        "industry-millwright",
+        "industry-concierge",
+    ] {
+        assert!(
+            h.ran(&format!("install -m 0755 {bin}/{p}.prev {bin}/{p}")),
+            "{p}"
+        );
+    }
+    assert!(h.ran(&format!("cp -a {skills}.prev {skills}")));
+}
+
+#[test]
+fn skills_that_cannot_be_kept_are_left_as_they_are() {
+    let (_r, l, h) = host();
+    with_the_chat(&l);
+    let (bin, skills, _) = paths(&l);
+    h.answer(&format!("cp -a {skills} {skills}.prev"), 1, "");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("nothing was changed"), "{e}");
+    let calls = h.calls.borrow();
+    assert!(
+        !calls.iter().any(|c| c == &format!("rm -rf {skills}")),
+        "the skills in use stay: {calls:#?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("install -m 0755") && c.ends_with(&format!("{bin}/industry")))
+    );
+    drop(calls);
+}
+
+#[test]
+fn what_an_earlier_upgrade_left_is_cleared_before_the_unpack() {
+    let (_r, l, h) = host();
+    // An earlier upgrade that stopped after its unpack leaves its release
+    // here; a skill file it had must not reach the new skills.
+    let (_, _, new) = paths(&l);
+    std::fs::create_dir_all(format!("{new}/skills/gone")).unwrap();
+    std::fs::write(format!("{new}/skills/gone/SKILL.md"), "stale").unwrap();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let work = l.home().join("upgrade").display().to_string();
+    let calls = h.calls.borrow();
+    let at = |line: &str| {
+        calls
+            .iter()
+            .position(|c| c.starts_with(line))
+            .unwrap_or_else(|| panic!("{line}: {calls:#?}"))
+    };
+    let cleared = at(&format!("rm -rf {work}"));
+    assert!(cleared < at(&format!("install -d -m 0700 {new}")));
+    assert!(cleared < at("tar -xzf"));
+    drop(calls);
+}
+
+/// The settings with a `[workshop]` for acme-web.
+fn with_workshop_settings(l: &Layout) {
+    let dir = l.settings();
+    let toml = dir.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    // `[workshop]` needs its pool to have a model server; the example's has none.
+    assert!(text.contains("\nservers = []\n"));
+    let mut text = text.replace(
+        "\nservers = []\n",
+        "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+    );
+    text.push_str(
+        "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
+         model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+    );
+    std::fs::write(&toml, text).unwrap();
+    let factory = dir.join("factories/acme-web");
+    std::fs::write(factory.join("millwright.env"), "").unwrap();
+}
+
+/// The workshop's container is here when `there` names it.
+fn containers(h: &Host, there: &[&str]) {
+    let status = if there.contains(&"workshop") { 0 } else { 1 };
+    h.answer("incus info workshop", status, "");
+}
+
+/// The `workshop create` an upgrade runs, as `systemd-run` is called for it.
+fn workshop_create_line(h: &Host) -> Option<String> {
+    h.calls
+        .borrow()
+        .iter()
+        .find(|c| c.starts_with("systemd-run") && c.contains(" workshop create --repo "))
+        .cloned()
+}
+
+#[test]
+fn an_upgrade_brings_the_workshops_container_up_to_date_after_the_check() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    let mut said = Vec::new();
+    run(
+        &h,
+        &l,
+        CURRENT,
+        Some("v9.0.0"),
+        false,
+        signed,
+        &mut |s: &str| {
+            said.push(s.to_owned());
+        },
+    )
+    .unwrap();
+    let bin = l.bin().display().to_string();
+    let line = workshop_create_line(&h).unwrap_or_else(|| panic!("{:#?}", h.calls.borrow()));
+    // The new program, as root, with the settings the host uses.
+    assert!(line.contains("--uid=root"), "{line}");
+    assert!(
+        line.contains(&format!("-- {bin}/industry workshop create --repo ")),
+        "{line}"
+    );
+    let calls = h.calls.borrow();
+    let at = |line: &str| calls.iter().position(|c| c.starts_with(line)).unwrap();
+    assert!(
+        at("systemctl is-active") < at("systemd-run"),
+        "the host's check passes first: {calls:#?}"
+    );
+    assert!(at("incus info workshop") < at("systemd-run"));
+    drop(calls);
+    assert!(said.iter().any(|s| s == "upgraded to v9.0.0"), "{said:#?}");
+}
+
+#[test]
+fn without_a_workshop_in_the_settings_the_upgrade_leaves_incus_alone() {
+    let (_r, l, h) = host();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    assert!(!h.ran("incus info workshop"), "{:#?}", h.calls.borrow());
+    assert!(workshop_create_line(&h).is_none());
+}
+
+#[test]
+fn a_workshop_whose_container_is_not_there_is_not_made_by_an_upgrade() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    containers(&h, &[]);
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    assert!(
+        workshop_create_line(&h).is_none(),
+        "{:#?}",
+        h.calls.borrow()
+    );
+}
+
+#[test]
+fn a_failed_check_leaves_the_workshops_container_alone() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        workshop_create_line(&h).is_none(),
+        "{:#?}",
+        h.calls.borrow()
+    );
+}
+
+#[test]
+fn a_workshop_that_does_not_take_the_release_says_so_and_keeps_the_host_upgraded() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    h.answer("systemd-run", 1, "");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("upgraded to v9.0.0"), "{e}");
+    assert!(e.contains("sudo industry workshop create"), "{e}");
+    let bin = l.bin().display().to_string();
+    assert!(
+        !h.ran(&format!("install -m 0755 {bin}/industry.prev")),
+        "the host's upgrade passed its check and stays: {:#?}",
+        h.calls.borrow()
+    );
+}
+
+/// The example's settings with `[millwright]` over acme-web, and its unit
+/// written as `init --units-only` would.
+fn with_millwright(l: &Layout) {
+    let toml = l.settings().join("industry.toml");
+    let text = std::fs::read_to_string(&toml)
+        .unwrap()
+        .replace(
+            "servers = []",
+            "servers = [{ url = \"https://models.example.org/v1\", token_env = \"INDUSTRY_MODEL_TOKEN_MAIN\" }]",
+        );
+    std::fs::write(
+        &toml,
+        format!(
+            "{text}\n[millwright]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\ntickets = \"/srv/industry/archive/tickets.db\"\nfactories = [\"acme-web\"]\n"
+        ),
+    )
+    .unwrap();
+    let env = l.settings().join("factories/acme-web/instance.env");
+    let text = std::fs::read_to_string(&env).unwrap();
+    std::fs::write(&env, text).unwrap();
+    let factories = vec!["acme-web".to_owned()];
+    industry_host::machine::write_units(l, &l.settings(), Some(&factories)).unwrap();
+}
+
+#[test]
+fn a_failed_millwright_run_before_the_upgrade_does_not_roll_it_back() {
+    let (_r, l, h) = host();
+    with_millwright(&l);
+    h.answer(
+        "systemctl show --property=Result --value industry-millwright.service",
+        0,
+        "exit-code\n",
+    );
+    let mut said = Vec::new();
+    run(
+        &h,
+        &l,
+        CURRENT,
+        Some("v9.0.0"),
+        false,
+        signed,
+        &mut |x: &str| said.push(x.to_owned()),
+    )
+    .unwrap();
+    assert!(h.ran("systemctl try-restart industry-millwright.timer"));
+    assert!(
+        said.iter()
+            .any(|x| x.contains("last run failed: exit-code")),
+        "{said:#?}"
+    );
+    let bin = l.bin().display().to_string();
+    assert!(
+        !h.ran(&format!("install -m 0755 {bin}/industry.prev")),
+        "no rollback"
+    );
+}
+
+// --- Skills from other repositories ---------------------------------------------
+
+/// The commit a fresh world's first push makes: the one the skills
+/// repositories' tags name here, each in its own world.
+fn skills_commit() -> String {
+    tehas_ports::fake::World::new()
+        .push("main", "skills", "someone")
+        .as_str()
+        .to_owned()
+}
+
+/// The settings with one `[[skills]]` at a tag, the code host holding it,
+/// the release's skills and the repository's as the unpacks leave them.
+fn with_skills_repo(l: &Layout, h: &Host) {
+    with_skills_repo_tagged(l, h, true);
+}
+
+/// `with_skills_repo`, the tag there on the code host or not.
+fn with_skills_repo_tagged(l: &Layout, h: &Host, tagged: bool) {
+    let toml = l.settings().join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str("\n[[skills]]\nrepo = \"acme/skills\"\nref = \"v1.0.0\"\npath = \"skills\"\n");
+    std::fs::write(&toml, text).unwrap();
+    // Private: read as the App, with a token over it alone.
+    let world = h.1.world("acme/skills").private();
+    let commit = world.push("main", "skills", "someone");
+    assert_eq!(commit.as_str(), skills_commit());
+    if tagged {
+        let _ = world.tag("v1.0.0", &commit);
+    }
+    let (_, _, new) = paths(l);
+    std::fs::create_dir_all(format!("{new}/skills/millwright")).unwrap();
+    std::fs::write(format!("{new}/skills/millwright/SKILL.md"), "release").unwrap();
+    let repo = l.home().join("upgrade/repos/0/skills");
+    for s in ["deploy", "review"] {
+        std::fs::create_dir_all(repo.join(s)).unwrap();
+        std::fs::write(repo.join(s).join("SKILL.md"), format!("# {s}\n")).unwrap();
+    }
+    // Not a skill: no SKILL.md.
+    std::fs::create_dir_all(repo.join("notes")).unwrap();
+}
+
+#[test]
+fn an_upgrade_puts_a_repositorys_skills_beside_the_releases() {
+    let (_r, l, h) = host();
+    with_skills_repo(&l, &h);
+    let mut said = Vec::new();
+    run(
+        &h,
+        &l,
+        CURRENT,
+        Some("v9.0.0"),
+        false,
+        signed,
+        &mut |s: &str| {
+            said.push(s.to_owned());
+        },
+    )
+    .unwrap();
+    let (bin, skills, new) = paths(&l);
+    let repo = l
+        .home()
+        .join("upgrade/repos/0/skills")
+        .display()
+        .to_string();
+    let calls = h.calls.borrow();
+    let at = |line: &str| {
+        calls
+            .iter()
+            .position(|c| c == line)
+            .unwrap_or_else(|| panic!("{line}: {calls:#?}"))
+    };
+    let release = at(&format!("cp -a {new}/skills {skills}"));
+    let deploy = at(&format!("cp -a {repo}/deploy {skills}/deploy"));
+    let review = at(&format!("cp -a {repo}/review {skills}/review"));
+    let record = at(&format!(
+        "install -m 0644 {} {skills}/REPOS",
+        l.home().join("upgrade/REPOS").display()
+    ));
+    assert!(release < deploy && deploy < review && review < record);
+    assert!(record < at(&format!("{bin}/industry init --units-only")));
+    assert!(!calls.iter().any(|c| c.contains("/notes")), "{calls:#?}");
+    drop(calls);
+    let text = std::fs::read_to_string(l.home().join("upgrade/REPOS")).unwrap();
+    assert_eq!(
+        settings::installed_skill_repos(&text),
+        vec![settings::InstalledSkillRepo {
+            repo: "acme/skills".to_owned(),
+            commit: skills_commit(),
+            git_ref: "v1.0.0".to_owned(),
+            skills: vec!["deploy".to_owned(), "review".to_owned()],
+        }]
+    );
+    assert!(
+        said.iter().any(|s| s.contains("skills of acme/skills at")
+            && s.contains(&skills_commit())
+            && s.contains("deploy, review")),
+        "{said:#?}"
+    );
+}
+
+/// A private skills repository is read as the App, with a token that
+/// reads code over it alone; no token is in a command line and `gh` is not
+/// asked.
+#[test]
+fn a_repositorys_skills_are_read_as_the_app_over_it_alone() {
+    let (_r, l, h) = host();
+    with_skills_repo(&l, &h);
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
+    assert!(
+        h.1.read_as_files("acme/skills") >= 2,
+        "the tag and the tarball"
+    );
+    assert!(
+        h.1.reaches()
+            .iter()
+            .any(|(repo, kind)| repo == "acme/skills" && *kind == "app")
+    );
+    assert!(l.home().join("upgrade/repos/0.tar.gz").is_file());
+}
+
+fn nothing_changed(h: &Host, l: &Layout) {
+    let (_, skills, _) = paths(l);
+    let calls = h.calls.borrow();
+    assert!(
+        !calls.iter().any(|c| c.contains(".prev")
+            || c == &format!("rm -rf {skills}")
+            || c.starts_with("install -m 0755")),
+        "{calls:#?}"
+    );
+}
+
+#[test]
+fn a_repository_this_machine_cannot_read_stops_before_any_change() {
+    let (_r, l, h) = host();
+    with_skills_repo_tagged(&l, &h, false);
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("skills acme/skills"), "{e}");
+    assert!(e.contains("closed repository"), "{e}");
+    assert!(e.contains("nothing was changed"), "{e}");
+    nothing_changed(&h, &l);
+}
+
+#[test]
+fn a_tarball_that_does_not_come_stops_before_any_change() {
+    let (_r, l, h) = host();
+    with_skills_repo(&l, &h);
+    h.1.fail(
+        "acme/skills",
+        Op::CodeHost(CodeHostOp::Archive),
+        Fault::Forbidden,
+    );
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("skills acme/skills"), "{e}");
+    nothing_changed(&h, &l);
+}
+
+#[test]
+fn a_repository_skill_named_as_a_release_skill_stops_before_any_change() {
+    let (_r, l, h) = host();
+    with_skills_repo(&l, &h);
+    let repo = l.home().join("upgrade/repos/0/skills/millwright");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("SKILL.md"), "mine").unwrap();
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("skills acme/skills: skill millwright is one of the release's skills"),
+        "{e}"
+    );
+    assert!(e.contains("nothing was changed"), "{e}");
+    nothing_changed(&h, &l);
+}
+
+#[test]
+fn a_skill_in_two_repositories_stops_before_any_change() {
+    let (_r, l, h) = host();
+    with_skills_repo(&l, &h);
+    let toml = l.settings().join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str(&format!(
+        "\n[[skills]]\nrepo = \"other/more\"\nref = \"{}\"\n",
+        skills_commit()
+    ));
+    std::fs::write(&toml, text).unwrap();
+    let commit = h.1.world("other/more").push("main", "theirs", "someone");
+    assert_eq!(commit.as_str(), skills_commit());
+    let other = l.home().join("upgrade/repos/1/deploy");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("SKILL.md"), "theirs").unwrap();
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("skills other/more: skill deploy is a skill of acme/skills too"),
+        "{e}"
+    );
+    // Pinned by commit: no tag is asked for, only the tarball, read with
+    // no credential, the repository being public.
+    assert_eq!(
+        h.1.sent_by("other/more", &Actor::Anonymous),
+        2,
+        "its facts and its tarball"
+    );
+    nothing_changed(&h, &l);
+}
+
+#[test]
+fn a_changed_skills_repository_upgrades_the_release_in_place_without_force() {
+    let (_r, l, h) = host();
+    with_skills_repo(&l, &h);
+    let same = format!("v{CURRENT}");
+    run(&h, &l, CURRENT, Some(&same), false, signed, &mut quiet()).unwrap();
+    assert!(
+        l.home().join("upgrade/repos/0.tar.gz").is_file(),
+        "the tarball came"
+    );
+}
+
+#[test]
+fn skills_in_place_as_the_settings_name_them_need_force_for_the_same_release() {
+    let (_r, l, h) = host();
+    with_skills_repo(&l, &h);
+    std::fs::create_dir_all(l.skills()).unwrap();
+    std::fs::write(
+        l.skills().join("REPOS"),
+        format!("acme/skills {} v1.0.0 deploy review\n", skills_commit()),
+    )
+    .unwrap();
+    let same = format!("v{CURRENT}");
+    let e = run(&h, &l, CURRENT, Some(&same), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("--force"), "{e}");
+}
+
+#[test]
+fn a_failed_check_puts_the_repositories_skills_of_before_back() {
+    let (_r, l, h) = host();
+    with_the_chat(&l);
+    with_skills_repo(&l, &h);
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let (_, skills, _) = paths(&l);
+    let calls = h.calls.borrow();
+    let at = |line: &str| {
+        calls
+            .iter()
+            .position(|c| c == line)
+            .unwrap_or_else(|| panic!("{line}: {calls:#?}"))
+    };
+    // skills.prev holds the whole directory, the repositories' skills and
+    // their record among it.
+    assert!(at(&format!("cp -a {skills} {skills}.prev")) < at(&format!("rm -rf {skills}")));
+    let record = calls
+        .iter()
+        .position(|c| c.ends_with(&format!("{skills}/REPOS")))
+        .unwrap();
+    let back = calls
+        .iter()
+        .rposition(|c| c == &format!("cp -a {skills}.prev {skills}"))
+        .unwrap();
+    assert!(record < back);
+    drop(calls);
+}
+
+/// A release that carries a program this upgrade's lists do not name, as
+/// v0.19.0 carried industry-patrol for a host on v0.18.1 (#753), beside the
+/// laptop's, which a host never puts in place.
+fn with_a_later_program(l: &Layout) {
+    let (_, _, new) = paths(l);
+    std::fs::create_dir_all(&new).unwrap();
+    for p in ["industry-later", "industry-fleet", "industry-workshop"] {
+        std::fs::write(format!("{new}/{p}"), "new").unwrap();
+    }
+    // Not a program of the release.
+    std::fs::write(format!("{new}/install"), "new").unwrap();
+    std::fs::create_dir_all(format!("{new}/industry-dir")).unwrap();
+}
+
+#[test]
+fn a_program_this_upgrade_does_not_name_is_put_in_place_from_the_release() {
+    let (_r, l, h) = host();
+    with_a_later_program(&l);
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let (bin, _, new) = paths(&l);
+    assert!(
+        h.ran(&format!(
+            "install -m 0755 {new}/industry-later {bin}/industry-later"
+        )),
+        "{:#?}",
+        h.calls.borrow()
+    );
+    for p in ["industry-fleet", "install", "industry-dir"] {
+        assert!(
+            !h.ran(&format!("install -m 0755 {new}/{p} {bin}/{p}")),
+            "{p}: {:#?}",
+            h.calls.borrow()
+        );
+    }
+    // Nothing of it was there to keep.
+    assert!(!h.ran(&format!(
+        "cp -p {bin}/industry-later {bin}/industry-later.prev"
+    )));
+}
+
+#[test]
+fn a_failed_check_takes_away_a_later_program_the_host_did_not_have() {
+    let (_r, l, h) = host();
+    with_a_later_program(&l);
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let (bin, _, _) = paths(&l);
+    assert!(
+        h.ran(&format!("rm -f {bin}/industry-later")),
+        "{:#?}",
+        h.calls.borrow()
+    );
+}
+
+#[test]
+fn a_later_program_the_host_has_is_kept_and_put_back() {
+    let (_r, l, h) = host();
+    with_a_later_program(&l);
+    std::fs::create_dir_all(l.bin()).unwrap();
+    std::fs::write(l.bin().join("industry-later"), "old").unwrap();
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let (bin, _, _) = paths(&l);
+    assert!(h.ran(&format!(
+        "cp -p {bin}/industry-later {bin}/industry-later.prev"
+    )));
+    assert!(
+        h.ran(&format!(
+            "install -m 0755 {bin}/industry-later.prev {bin}/industry-later"
+        )),
+        "{:#?}",
+        h.calls.borrow()
+    );
+}
+
+/// The settings with a table this release does not know, as a newer
+/// release's settings are when they are merged before the upgrade.
+fn with_an_unknown_table(l: &Layout) {
+    let toml = l.settings().join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str("\n[from_a_newer_release]\nsetting = 1\n");
+    std::fs::write(&toml, text).unwrap();
+    assert!(settings::load(&l.settings()).is_err());
+}
+
+#[test]
+fn settings_this_release_cannot_read_are_judged_by_the_new_release() {
+    let (_r, l, h) = host();
+    with_an_unknown_table(&l);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
+    );
+    h.answer_containing("/new/industry settings check", 1, "");
+    let mut said = Vec::new();
+    let e = run(
+        &h,
+        &l,
+        CURRENT,
+        Some("v9.0.0"),
+        false,
+        signed,
+        &mut |s: &str| {
+            said.push(s.to_owned());
+        },
+    )
+    .unwrap_err();
+    // The release was read with the ID industry.toml writes and the key, and
+    // the new release's check was asked: its answer is what stops the
+    // upgrade.
+    assert!(
+        h.1.read_as_files(release::REPO) > 0,
+        "read as the App, with a token: {:?}",
+        h.1.reaches()
+    );
+    assert_eq!(downloads(&l, "v9.0.0").len(), 3);
+    assert!(e.contains("v9.0.0 refuses the settings"), "{e}");
+    assert!(
+        said.iter()
+            .any(|l| l.starts_with("this release cannot read the settings")),
+        "{said:#?}"
+    );
+    // What is no longer used is said only of settings this release read.
+    assert!(
+        !said
+            .iter()
+            .any(|l| l.contains("is no longer used") || l.contains("stands in until")),
+        "{said:#?}"
+    );
+}
+
+#[test]
+fn settings_the_new_release_accepts_but_this_one_cannot_read_change_nothing() {
+    let (_r, l, h) = host();
+    with_an_unknown_table(&l);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
+    );
+    h.answer_containing("/new/industry settings check", 0, "");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("v9.0.0 accepts the settings") && e.contains("nothing was changed"),
+        "{e}"
+    );
+}
+
+#[test]
+fn unreadable_settings_without_github_cannot_read_the_release() {
+    let (_r, l, h) = host();
+    without_github(&l);
+    with_an_unknown_table(&l);
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("has no [github] app_id to read the release with"),
+        "{e}"
+    );
+    assert!(!h.ran("gh "), "{:#?}", h.calls.borrow());
+}
+
+/// What an upgrade to `tag` said, to the error or the end.
+fn said_by(h: &Host, l: &Layout, tag: &str) -> (Result<(), String>, Vec<String>) {
+    let mut said = Vec::new();
+    let done = run(h, l, CURRENT, Some(tag), false, signed, &mut |s: &str| {
+        said.push(s.to_owned());
+    });
+    (done, said)
+}
+
+/// industry.toml with the pause step's key 1.0 still loads; its text before.
+fn with_a_pause_key(l: &Layout) -> String {
+    let toml = l.settings().join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("{text}\n[disk]\npause_above = 92\n")).unwrap();
+    text
+}
+
+#[test]
+fn an_upgrade_rewrites_a_1_0_configuration_once_its_gates_pass() {
+    let (_r, l, h) = host();
+    let text = with_a_pause_key(&l);
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    let at = said
+        .iter()
+        .position(|s| {
+            s.starts_with("settings rewritten: industry.toml: [disk] pause_above dropped")
+        })
+        .unwrap_or_else(|| panic!("{said:#?}"));
+    assert!(
+        said[at + 1].contains("now differs from its repository"),
+        "{said:#?}"
+    );
+    assert!(
+        said[..at].iter().any(|s| s.starts_with("download v9.0.0")),
+        "the rewrite comes after the download: {said:#?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(l.settings().join("industry.toml")).unwrap(),
+        format!("{text}\n[disk]\n")
+    );
+    // The new release judged the rewritten copy, not the checkout.
+    let checked = h
+        .calls
+        .borrow()
+        .iter()
+        .find(|c| c.contains("/new/industry settings check"))
+        .cloned()
+        .unwrap();
+    assert!(checked.contains("upgrade-settings"), "{checked}");
+}
+
+#[test]
+fn a_refused_upgrade_leaves_the_settings_and_the_secrets_as_they_were() {
+    let (_r, l, h) = host();
+    with_a_pause_key(&l);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("GH_CYCLE_TOKEN=old\n{}", app_secrets()),
+    );
+    let toml = l.settings().join("industry.toml");
+    let before = std::fs::read_to_string(&toml).unwrap();
+    let (done, said) = said_by(&h, &l, "v0.0.1");
+    assert!(done.unwrap_err().contains("not newer"));
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), before);
+    assert!(
+        !said
+            .iter()
+            .any(|s| s.contains("rewritten") || s.contains("unset")),
+        "{said:#?}"
+    );
+    assert!(!l.home().join("upgrade-settings").exists(), "the copy goes");
+
+    h.answer_containing("/new/industry settings check", 78, "");
+    let (done, _) = said_by(&h, &l, "v9.0.0");
+    assert!(done.unwrap_err().contains("refuses the settings"));
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), before);
+}
+
+#[test]
+fn an_upgrade_says_when_there_is_nothing_to_rewrite() {
+    let (_r, l, h) = host();
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    assert!(
+        said.iter().any(
+            |s| s == "the settings and secrets are in the 2.0 form already: nothing to rewrite"
+        ),
+        "{said:#?}"
+    );
+    assert!(
+        !said.iter().any(|s| s.starts_with("settings rewritten")),
+        "{said:#?}"
+    );
+}
+
+#[test]
+fn an_upgrade_unsets_the_cycle_token() {
+    let (_r, l, h) = host();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("GH_CYCLE_TOKEN=old\n{}", app_secrets()),
+    );
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    assert!(
+        said.iter().any(|s| s.starts_with("GH_CYCLE_TOKEN unset: ")),
+        "{said:#?}"
+    );
+    assert!(
+        said.iter()
+            .any(|s| s == "GH_CYCLE_TOKEN removed from industry.env"),
+        "{said:#?}"
+    );
+    // Not told to a person to unset as well.
+    assert!(
+        !said
+            .iter()
+            .any(|s| s.starts_with("GH_CYCLE_TOKEN is no longer used")),
+        "{said:#?}"
+    );
+}
+
+/// A secret under the workshop's names before the renames is unset from the
+/// shared layer and each factory's, after the gates, as the cycle token is.
+#[test]
+fn an_upgrade_unsets_the_workshops_old_secret_names() {
+    let (_r, l, h) = host();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!(
+            "INDUSTRY_FOREMAN_APP_KEY=old\nINDUSTRY_CHAT_APP_KEY=older\n{}",
+            app_secrets()
+        ),
+    );
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    for old in ["INDUSTRY_FOREMAN_APP_KEY", "INDUSTRY_CHAT_APP_KEY"] {
+        assert!(
+            said.iter()
+                .any(|s| s.starts_with(&format!("{old} unset: "))),
+            "{old}: {said:#?}"
+        );
+        for layer in ["industry.env", "acme-web.env"] {
+            assert!(
+                said.iter()
+                    .any(|s| *s == format!("{old} removed from {layer}")),
+                "{old} in {layer}: {said:#?}"
+            );
+        }
+    }
+}
+
+/// The per-role apps' secrets and millwright's token are unset from the
+/// shared layer and each factory's, after the gates, as the cycle token is.
+#[test]
+fn an_upgrade_unsets_the_per_role_apps_secrets() {
+    let old = [
+        "INDUSTRY_GITHUB_APP_INSTALLATION",
+        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+        "INDUSTRY_OAUTH_CLIENT_SECRET",
+        "INDUSTRY_MILLWRIGHT_TOKEN",
+    ];
+    let (_r, l, h) = host();
+    let layer: String = old.iter().map(|n| format!("{n}=old\n")).collect();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("{layer}{}", app_secrets()),
+    );
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    for name in old {
+        assert!(
+            said.iter()
+                .any(|s| s.starts_with(&format!("{name} unset: "))),
+            "{name}: {said:#?}"
+        );
+        for layer in ["industry.env", "acme-web.env"] {
+            assert!(
+                said.iter()
+                    .any(|s| *s == format!("{name} removed from {layer}")),
+                "{name} in {layer}: {said:#?}"
+            );
+        }
+    }
+}
+
+/// 1.0's `[[app]]` goes from industry.toml, each app named, and its deploy
+/// token is unset from every layer: the shared one, industry's own, each
+/// factory's and the app's own, where 1.0 told an operator to set it.
+#[test]
+fn an_upgrade_drops_the_apps_and_unsets_their_deploy_token() {
+    let (_r, l, h) = host();
+    let toml = l.settings().join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(
+        &toml,
+        format!(
+            "{text}\n[[app]]\nname = \"billing\"\nrepo = \"acme/billing\"\n\
+             factory = \"acme-web\"\nschema_floor = 3\n"
+        ),
+    )
+    .unwrap();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_DEPLOY_TOKEN=old\n{}", app_secrets()),
+    );
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    assert!(
+        said.iter().any(|s| s.starts_with(
+            "settings rewritten: industry.toml: [[app]] app \"billing\" dropped, with its \
+             schema_floor"
+        )),
+        "{said:#?}"
+    );
+    assert!(
+        said.iter()
+            .any(|s| s.starts_with("INDUSTRY_DEPLOY_TOKEN unset: ")),
+        "{said:#?}"
+    );
+    for layer in [
+        "industry.env",
+        "millwright.env",
+        "concierge.env",
+        "acme-web.env",
+        "billing.env",
+    ] {
+        assert!(
+            said.iter()
+                .any(|s| *s == format!("INDUSTRY_DEPLOY_TOKEN removed from {layer}")),
+            "{layer}: {said:#?}"
+        );
+    }
+    let after = std::fs::read_to_string(&toml).unwrap();
+    assert!(
+        !after.contains("[[app]]") && !after.contains("schema_floor"),
+        "{after}"
+    );
+    assert!(after.contains("[gateway]"), "the rest stays: {after}");
+}
+
+#[test]
+fn a_rewrite_that_stops_part_way_says_what_it_did() {
+    let (_r, l, h) = host();
+    with_a_pause_key(&l);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("GH_CYCLE_TOKEN=old\n{}", app_secrets()),
+    );
+    h.answer("systemd-creds encrypt", 1, "");
+    let (done, _) = said_by(&h, &l, "v9.0.0");
+    let e = done.unwrap_err();
+    assert!(e.contains("the rewrite stopped part way"), "{e}");
+    assert!(e.contains("done industry.toml"), "{e}");
+    assert!(e.contains("not done industry.env"), "{e}");
+    assert!(!e.contains("nothing was changed"), "{e}");
+    assert!(
+        !std::fs::read_to_string(l.settings().join("industry.toml"))
+            .unwrap()
+            .contains("pause_above")
+    );
+}
+
+#[test]
+fn settings_the_rewrite_cannot_read_stop_the_upgrade_before_anything() {
+    let (_r, l, h) = host();
+    std::fs::write(l.settings().join("industry.toml"), "[disk\n").unwrap();
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    let e = done.unwrap_err();
+    assert!(
+        e.contains("industry.toml: ") && e.contains("nothing was changed"),
+        "{e}"
+    );
+    assert!(said.is_empty(), "{said:#?}");
+    assert!(h.calls.borrow().is_empty(), "{:#?}", h.calls.borrow());
+    assert_eq!(h.1.sent(), 0);
+}

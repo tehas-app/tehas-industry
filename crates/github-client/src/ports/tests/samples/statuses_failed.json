@@ -1,0 +1,9 @@
+{
+  "state": "failure",
+  "sha": "2222222222222222222222222222222222222222",
+  "total_count": 2,
+  "statuses": [
+    { "id": 501, "context": "ci/external", "state": "failure", "description": "2 tests failed", "target_url": "https://ci.example.test/1" },
+    { "id": 502, "context": "deploy/preview", "state": "success", "description": "ready", "target_url": null }
+  ]
+}

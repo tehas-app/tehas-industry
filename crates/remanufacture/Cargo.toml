@@ -9,10 +9,12 @@ publish.workspace = true
 
 [dependencies]
 chrono.workspace = true
+queue = { path = "../queue" }
 serde.workspace = true
+serde_json.workspace = true
+settings = { path = "../settings" }
 
 [dev-dependencies]
-serde_json.workspace = true
 testing = { path = "../testing" }
 
 [lints]

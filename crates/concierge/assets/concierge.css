@@ -35,17 +35,11 @@ h1, p { margin: 0; }
 .note { align-self: center; max-width: 92%; text-align: center; font-size: max(var(--type-small), 12px); color: var(--text-quiet); padding: 2px 11px; border: var(--edge) dashed var(--line); border-radius: calc(var(--radius) * 3); overflow-wrap: anywhere; }
 
 .card { display: flex; flex-direction: column; gap: 8px; min-width: 0; background: var(--surface); border: var(--frame); border-radius: calc(var(--radius) * 1.33); box-shadow: var(--shadow-card); padding: 11px 12px; }
-.warning { font-size: max(var(--type-small), 12px); color: var(--text); background: var(--stage-review-soft); border-radius: var(--radius); padding: 6px 9px; }
-.card-text { min-width: 0; }
 .title { font-weight: 600; overflow-wrap: anywhere; }
-.body { margin: 4px 0 0; max-height: 40vh; overflow-y: auto; font: max(var(--type-small), 12px)/1.5 var(--font-code); white-space: pre-wrap; overflow-wrap: anywhere; }
-.paste { font-size: max(var(--type-small), 12px); color: var(--text-quiet); }
-.filed { font-weight: 500; color: var(--text-cool); align-self: center; }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .act { display: inline-flex; align-items: center; min-height: 32px; font: inherit; font-size: max(var(--type-small), 13px); font-weight: 500; padding: 3px 10px; border: var(--edge) solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--text); text-decoration: none; cursor: pointer; }
 .act:hover { border-color: var(--good); color: var(--text-cool); }
 .act.main { background: var(--good); border-color: var(--good); color: var(--text-on-good); }
-.act:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .thinking { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 14px 8px; font-size: max(var(--type-small), 12px); color: var(--text-quiet); }
 

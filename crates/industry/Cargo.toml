@@ -1,6 +1,6 @@
 [package]
 name = "industry"
-version = "1.0.0"
+version = "2.0.0-alpha.1"
 description = "The industry command: the loop that shares a pool's model time between factories"
 edition.workspace = true
 rust-version.workspace = true
@@ -9,51 +9,52 @@ publish.workspace = true
 
 [dependencies]
 millwright = { path = "../millwright" }
-control = { path = "../control" }
-decision = { path = "../decision" }
+# The loop: one turn, its files, the status, the alerts, the liveness
+# check, the line, the reviews read and the usage totals.
+industry-loop = { path = "../industry-loop" }
 # `industry engineer scores` and the scoring counts of `industry status`
 # read the engineer's store through its library.
 engineer = { path = "../engineer" }
 factory-api = { path = "../factory-api" }
-wire = { path = "../wire" }
+net = { path = "../net" }
 # `industry fleet`: the host side of industry-fleet's unlock and status.
 # fleet does not depend back on this crate.
 fleet = { path = "../fleet" }
-gateway = { path = "../gateway" }
-# The patrol's scan user and sudoers rule, which `workshop create` makes.
-patrol = { path = "../patrol" }
+# A factory's machine: create, adopt, the lifecycle, the disk guard, the
+# archive, and the host's layout.
+provision = { path = "../provision" }
+# The services' containers, the toolchain and the host's names.
+service-containers = { path = "../service-containers" }
+# The host's parts: init, the check, the upgrade, the secrets, the GitHub
+# setup, bootstrap and the factory commands' list, which host::cli runs.
+industry-host = { path = "../industry-host" }
 chrono.workspace = true
 futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
+# The events the loop raises: the dispatcher is built here, at the wiring.
+wire = { path = "../wire" }
 # `industry om intake`: the neutral pass on a field report's text.
 ticket-text = { path = "../ticket-text" }
 queue = { path = "../queue" }
 remanufacture = { path = "../remanufacture" }
 tokio.workspace = true
-toml_edit.workspace = true
-toml.workspace = true
-rpassword.workspace = true
-minisign-verify.workspace = true
-github-app = { path = "../github-app" }
 github-client = { path = "../github-client" }
-rusqlite.workspace = true
+tehas-ports.workspace = true
 sha2.workspace = true
-web-kit = { path = "../web-kit" }
-# `industry github setup` keeps the app's key as the base64 of its .pem.
-base64.workspace = true
 
 [dev-dependencies]
+# A test app's key, as the base64 of its .pem, in a factory's layer.
+base64.workspace = true
+# tehas's fake site over a World, which mints the batch millwright's token
+# (I4 slice 22c).
+tehas-ports.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }
-# The clock a drain test pauses and moves on.
-tokio = { workspace = true, features = ["test-util"] }
-concierge_service = { package = "concierge", path = "../concierge" }
-# The config `wizard create` writes is checked against the one the wizard reads.
-wizard_service = { package = "wizard", path = "../wizard" }
-# The MCP server, started with the readers of `industry::mcp`, so a test
-# reads what its tools answer and holds it to their schemas in `api/mcp/`.
-mcp = { path = "../mcp" }
+# The gateway's records, which the gate's tests write.
+gateway = { path = "../gateway" }
+# The engineer's store, which a status test writes.
+rusqlite.workspace = true
 
 [lints]
 workspace = true

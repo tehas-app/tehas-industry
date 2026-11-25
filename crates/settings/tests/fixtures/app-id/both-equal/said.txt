@@ -1,0 +1,1 @@
+industry.env: INDUSTRY_GITHUB_APP_ID unset: the app's ID is [github] app_id in industry.toml, and 2.0 reads it only there

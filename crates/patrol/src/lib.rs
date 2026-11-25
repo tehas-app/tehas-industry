@@ -13,26 +13,38 @@
 //! Every command fails closed: it stops before it reports anything when it
 //! could not look, and never says "nothing found" then.
 
-pub mod binaries;
-pub mod clone;
+//! Five modules are public, one for each thing the patrol knows: `copy`
+//! (what a sync brings: the advisory copy, its downloads and the scanner's
+//! provenance), `scan` (a target's scan: its lockfiles, and the crates and
+//! binaries of a Rust one), `severity` (the scanner's output
+//! read into candidates, and their grade), `record` (what a patrol keeps,
+//! and which target is due) and `sandbox`. The files beside them are
+//! private, and the module that owns their knowledge names their items.
+//! Which targets the settings allow (`check`, `patrolled`) is asked here at
+//! the root, by every command.
+
+mod binaries;
+mod clone;
 pub mod copy;
-pub mod crates;
-pub mod fetch;
-pub mod next;
-pub mod parse;
-pub mod provenance;
+mod crates;
+mod fetch;
+mod next;
+mod parse;
+mod provenance;
 pub mod record;
 pub mod sandbox;
 pub mod scan;
 pub mod severity;
-pub mod targets;
+mod targets;
+
+pub use targets::{NO_PATROL, check, patrol, patrolled, toolchain};
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use settings::secrets::hex;
 use sha2::{Digest, Sha256};
-use web_kit::hex;
 
 /// The patrol's folder in the workshop's container: the copy, the pinned
 /// binaries and the record. One per industry host. It is the
@@ -126,8 +138,6 @@ authors, licensed under the Apache License, Version 2.0 \
 /// The OSV ecosystems of the targets' lockfiles: Cargo, and npm and bun.
 pub const ECOSYSTEMS: [&str; 2] = ["crates.io", "npm"];
 
-/// A patrol syncs first when the copy is older than this.
-pub const SYNC_AFTER: i64 = 24 * 3600;
 /// A scan refuses a copy older than this.
 pub const MAX_AGE: i64 = 7 * 24 * 3600;
 

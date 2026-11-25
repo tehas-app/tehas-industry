@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::decide::{Pull, Queued};
+use crate::decide::Queued;
 use crate::tally::Outcome;
 
 /// The schema this build writes, in SQLite's `user_version`. A store of a
@@ -108,6 +108,18 @@ pub struct FindingsPass {
     pub held: Option<String>,
     /// What failed in the filing, joined on one line.
     pub failed: Option<String>,
+}
+
+/// A merged change a read kept as one of the factory's cycles, as the store
+/// records it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merged {
+    pub pr: u64,
+    /// The issue its branch names.
+    pub issue: u64,
+    /// Its page, where a person opens it.
+    pub url: String,
+    pub merged_at: i64,
 }
 
 /// A cycle the store holds as `found`.
@@ -237,27 +249,27 @@ impl Store {
     }
 
     /// One read's result, in one transaction: each kept pull request as
-    /// `found` for `issue` (one the store already holds is left as it is),
+    /// `found` for its issue (one the store already holds is left as it is),
     /// and the cursor moved to `cursor`. A failure leaves both as they were,
     /// so the next read asks for the same pull requests again.
     pub fn record_read(
         &mut self,
         factory: &str,
-        kept: &[(Pull, u64)],
+        kept: &[Merged],
         cursor: i64,
         now: i64,
     ) -> Result<usize, String> {
         let tx = self.db.transaction().map_err(sqlerr)?;
         let mut added = 0;
-        for (p, issue) in kept {
+        for p in kept {
             added += tx
                 .execute(
                     "INSERT OR IGNORE INTO cycles (factory, pr, issue, url, merged_at, found_at, state)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'found')",
                     params![
                         factory,
-                        int(p.number, "pr", format_args!("cycle {factory} #{}", p.number))?,
-                        int(*issue, "issue", format_args!("cycle {factory} #{}", p.number))?,
+                        int(p.pr, "pr", format_args!("cycle {factory} #{}", p.pr))?,
+                        int(p.issue, "issue", format_args!("cycle {factory} #{}", p.pr))?,
                         p.url,
                         p.merged_at,
                         now
@@ -679,18 +691,5 @@ impl Store {
             )
             .map_err(sqlerr)?;
         Ok(())
-    }
-
-    /// A whole copy of the store at `to`, consistent while the service
-    /// writes: what the archive keeps. `to` must not exist yet.
-    pub fn copy_to(&self, to: &Path) -> Result<(), String> {
-        let to_text = to
-            .to_str()
-            .ok_or_else(|| format!("{}: not a path SQLite can take", to.display()))?;
-        self.db
-            .execute("VACUUM INTO ?1", [to_text])
-            .map_err(|e| format!("{}: {e}", to.display()))?;
-        std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("{}: {e}", to.display()))
     }
 }

@@ -8,9 +8,10 @@ use syn::{Fields, ImplItem, Item, Type, Visibility};
 use super::code::{Code, is_test};
 
 /// The crate's modules: the file, and the path its items are named under.
-pub const MODULES: [(&str, &str); 4] = [
+pub const MODULES: [(&str, &str); 5] = [
     ("crates/factory-api/src/lib.rs", ""),
     ("crates/factory-api/src/disk.rs", "disk::"),
+    ("crates/factory-api/src/factory.rs", "factory::"),
     ("crates/factory-api/src/mcp.rs", "mcp::"),
     (
         "crates/factory-api/src/settings_rules.rs",

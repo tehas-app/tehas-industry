@@ -21,6 +21,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 mcp = { path = "../mcp" }
 model-client = { path = "../model-client" }
+net = { path = "../net" }
 queue = { path = "../queue" }
 ring.workspace = true
 rusqlite.workspace = true
@@ -28,12 +29,10 @@ serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
 tokio.workspace = true
-web-kit = { path = "../web-kit" }
+site = { path = "../site" }
 
 [dev-dependencies]
 testing = { path = "../testing", features = ["fakes"] }
-# Old drafts in the store were made neutral this way.
-ticket-text = { path = "../ticket-text" }
 
 [lints]
 workspace = true

@@ -8,18 +8,25 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::Seconds;
+use crate::events::Envelope;
 use crate::hold::Hold;
 use crate::line;
 use crate::liveness;
 
+/// What the loop writes each turn. A field marked `#[serde(default)]` here
+/// or in a [`Pool`]'s factory is one added after the first snapshot. Two
+/// reasons keep the defaults. `Pool` and its factories are part of `View`,
+/// the `industry status --json` other programs parse, and its API version
+/// only adds fields. And `events` is new in 2.0: right after an upgrade,
+/// status reads the snapshot the 1.0.x loop left, which has none, until the
+/// new loop's first turn writes its own.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     /// The turn's clock.
     pub at: Seconds,
     pub pools: Vec<Pool>,
     /// The workshop's parts as the liveness check found them this turn; empty
-    /// without `[workshop]`. Default, so a snapshot written before this
-    /// existed still reads.
+    /// without `[workshop]`. Default: see [`Snapshot`].
     #[serde(default)]
     pub liveness: Vec<liveness::Part>,
     /// The check's latest changes, oldest first, which the workshop puts in the
@@ -27,25 +34,29 @@ pub struct Snapshot {
     #[serde(default)]
     pub alerts: Vec<liveness::Alert>,
     /// The optional parts the settings switch on, as
-    /// `settings::Settings::features` names them. Default, so a snapshot written
-    /// before this existed still reads; empty then says nothing, not that
-    /// everything is off.
+    /// `settings::Settings::features` names them. Default: see [`Snapshot`];
+    /// empty then says nothing, not that everything is off.
     #[serde(default)]
     pub features: Vec<String>,
     /// Each factory of `[workshop]` with the line's record its last pass
-    /// left. Default, so a snapshot written before this existed still reads.
+    /// left. Default: see [`Snapshot`].
     #[serde(default)]
     pub lines: Vec<line::Line>,
     /// Whether the disk guard holds every factory, as the loop read its
-    /// finding this turn. None from a loop without `--state`. Default, so a
-    /// snapshot written before this existed still reads.
+    /// finding this turn. None from a loop without `--state`. Default: see
+    /// [`Snapshot`].
     #[serde(default)]
     pub disk: Option<Disk>,
+    /// The newest events the loop raised, oldest first, each with its
+    /// factory as `source`: what the workshop's `/obeya` stream relays.
+    /// Default: see [`Snapshot`].
+    #[serde(default, with = "events_read")]
+    pub events: Vec<Envelope>,
 }
 
 /// The version of [`View`] that `industry status --json` prints in `api`. A
 /// field is only added within it; a change of meaning is a new version.
-pub const API: u32 = 1;
+pub const API: u32 = 2;
 
 /// What `industry status --json` prints and the gate passes to the
 /// workshop: the snapshot of the loop's last turn, with the skills the host
@@ -84,7 +95,60 @@ pub struct View {
     /// command reads the host's record when it prints the view.
     #[serde(default)]
     pub skill_repos: Vec<SkillRepo>,
+    /// The newest events the loop raised, oldest first, at most
+    /// [`EVENTS_KEPT`], each with its factory as `source`. The workshop sends
+    /// the ones it has not seen on the `/obeya` stream of their factory.
+    #[serde(default, with = "events_read")]
+    pub events: Vec<Envelope>,
 }
+
+/// The events list, read and written one envelope at a time: an envelope
+/// that does not read, or names an event this copy does not know, is
+/// dropped, so one bad item never refuses the whole view, and an unknown one
+/// is never written.
+mod events_read {
+    use serde::de::IgnoredAny;
+    use serde::ser::SerializeSeq;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::events::{Envelope, Event};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Item {
+        Read(Box<Envelope>),
+        Not(IgnoredAny),
+    }
+
+    fn known(e: &Envelope) -> bool {
+        !matches!(e.event, Event::Unknown)
+    }
+
+    // serde's `with` hands the field to this by reference.
+    #[allow(clippy::ptr_arg)]
+    pub fn serialize<S: Serializer>(events: &Vec<Envelope>, s: S) -> Result<S::Ok, S::Error> {
+        let mut seq = s.serialize_seq(None)?;
+        for e in events.iter().filter(|e| known(e)) {
+            seq.serialize_element(e)?;
+        }
+        seq.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Envelope>, D::Error> {
+        Ok(Vec::<Item>::deserialize(d)?
+            .into_iter()
+            .filter_map(|i| match i {
+                Item::Read(e) if known(&e) => Some(*e),
+                _ => None,
+            })
+            .collect())
+    }
+}
+
+/// The most events a view carries. The workshop reads the view every 30
+/// seconds, and the loop raises a few events a turn, so this covers several
+/// turns of every factory.
+pub const EVENTS_KEPT: usize = 64;
 
 /// `api` as a reader takes it: [`API`], or an error that names the version.
 fn api<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
@@ -110,6 +174,7 @@ impl View {
             features,
             lines,
             disk,
+            events,
         } = snapshot;
         View {
             api: API,
@@ -121,7 +186,25 @@ impl View {
             lines,
             disk,
             skill_repos,
+            events,
         }
+    }
+
+    /// The events of this view that `before`, the view read last, did not
+    /// hold, oldest first. With no view read before, none: what was raised
+    /// before the reader watched is not news. An envelope without a source
+    /// is never news, since no stream could say whose it is.
+    pub fn news(&self, before: Option<&View>) -> Vec<Envelope> {
+        let Some(before) = before else {
+            return Vec::new();
+        };
+        let seen: std::collections::BTreeSet<String> =
+            before.events.iter().filter_map(crate::events::id).collect();
+        self.events
+            .iter()
+            .filter(|e| crate::events::id(e).is_some_and(|id| !seen.contains(&id)))
+            .cloned()
+            .collect()
     }
 }
 
@@ -175,20 +258,17 @@ pub struct Factory {
     pub held: Seconds,
     /// A slot it could have used went to another factory since its last
     /// start, which is how two factories of one priority take turns.
-    /// Default, so a snapshot written before this existed still reads.
+    /// Default: see [`Snapshot`].
     #[serde(default)]
     pub passed_over: bool,
     /// Issues in line, as its last fresh answer said. None while it did not
     /// answer or answered stale.
     #[serde(default)]
     pub waiting: Option<u32>,
-    /// Whether it said it is all-hands, from the same answer.
-    #[serde(default)]
-    pub all_hands: Option<bool>,
     /// Reported stuck: room, issues in line and every slot it could use,
     /// and no start for longer than the pool's `stuck_after`. Not held:
-    /// nothing industry decides keeps it from starting. Default, so a
-    /// snapshot written before this existed still reads.
+    /// nothing industry decides keeps it from starting. Default: see
+    /// [`Snapshot`].
     #[serde(default)]
     pub stuck: bool,
     /// Seconds with room and issues in line and no start.
@@ -203,29 +283,27 @@ pub struct Factory {
     /// When its limit was last set.
     pub limit_at: Option<Seconds>,
     /// The note of a person's drain or stop, as the loop read it this
-    /// turn: the factory is held on purpose. Default, so a snapshot
-    /// written before this existed still reads.
+    /// turn: the factory is held on purpose. Default: see [`Snapshot`].
     #[serde(default)]
     pub hold: Option<Hold>,
     /// What the analytics copy needs said: a copy older than seven days,
     /// copies that wait, the warehouse's refusal. None while all is well
-    /// or without `[archive]`. Default, so a snapshot written before this
-    /// existed still reads.
+    /// or without `[archive]`. Default: see [`Snapshot`].
     #[serde(default)]
     pub analytics: Option<String>,
     /// tehas's release and the pi-rukas version its cycles run, each with
     /// the newest one and whether it is behind, from this turn's fresh
     /// status read. None when the factory did not answer, answered stale or
     /// runs a tehas that does not say; a value it does not know stays
-    /// none. Default, so a snapshot written before this existed still reads.
+    /// none. Default: see [`Snapshot`].
     #[serde(default)]
     pub versions: Option<factory_api::Versions>,
-    /// The alerts that hold, newest first (tehas-industry#470). Default, so
-    /// a snapshot of an older loop still reads.
+    /// The alerts that hold, newest first (tehas-industry#470). Default: see
+    /// [`Snapshot`].
     #[serde(default)]
     pub alerts: Vec<crate::alerts::Alert>,
     /// Its refresh asks and what holds a refresh (tehas-industry#1042).
-    /// Default, so a snapshot of an older loop still reads.
+    /// Default: see [`Snapshot`].
     #[serde(default)]
     pub refreshes: crate::refreshes::Refreshes,
 }

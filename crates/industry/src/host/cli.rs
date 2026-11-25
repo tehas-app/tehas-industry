@@ -6,20 +6,22 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use super::answers;
-use super::bootstrap;
-use super::check;
-use super::creds;
-use super::github_setup::{self, RealClock};
-use super::init::{self, Outcome, Stop};
-use super::layout::{Layout, USER};
-use super::preflight;
-use super::prompt::{Never, Terminal};
-use super::release;
-use super::settings_phase::{self, Needs};
-use super::skill_repos;
-use super::upgrade;
-use crate::create::{Runner, System, run_steps};
+use industry_host::bootstrap;
+use industry_host::check;
+use industry_host::creds::{
+    self, elevate, elevate_concierge, elevate_obeya, elevate_wizard, elevate_workshop,
+};
+use industry_host::github_setup::{self, RealClock};
+use industry_host::init::{self, Outcome, Stop};
+use industry_host::preflight;
+use industry_host::prompt::{Never, Terminal};
+use industry_host::release;
+use industry_host::settings_phase::{self, Needs};
+use industry_host::skill_repos;
+use industry_host::upgrade;
+use provision::create::{Runner, System, run_steps};
+use provision::layout::Layout;
+use provision::layout::answers;
 
 pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --units-only
        industry bootstrap USER@HOST [--preseed FILE] [--version vX.Y.Z]
@@ -123,120 +125,6 @@ fn root() -> Result<(), ExitCode> {
     }
 }
 
-/// `systemd-run`'s arguments for a factory command as the industry user,
-/// with the shared layer and the factory's own. `rest` is the command after
-/// `factory`, its project second.
-pub fn elevate(l: &Layout, settings: &Path, rest: &[String]) -> Vec<String> {
-    let mut a: Vec<String> = [
-        "--pipe",
-        "--wait",
-        "--collect",
-        "--quiet",
-        &format!("--uid={USER}"),
-        "-p",
-        "SupplementaryGroups=incus-admin",
-        "-p",
-        &format!("LoadCredentialEncrypted={}", creds::layer(None)),
-    ]
-    .iter()
-    .map(|s| (*s).to_owned())
-    .collect();
-    if let Some(project) = rest.get(1) {
-        a.push("-p".to_owned());
-        a.push(format!(
-            "LoadCredentialEncrypted={}",
-            creds::layer(Some(project))
-        ));
-    }
-    a.push("--".to_owned());
-    a.push(l.bin().join("industry").display().to_string());
-    a.push("factory".to_owned());
-    a.extend_from_slice(rest);
-    a.push("--repo".to_owned());
-    a.push(settings.display().to_string());
-    a
-}
-
-/// `systemd-run`'s arguments for `workshop create` as root, with the shared
-/// layer and, when the host has one, millwright's: the workshop shares
-/// millwright's gateway key. Root, not industry: it writes the gate's
-/// sudoers rule and the gate user's key, which only root may change.
-/// industry is in incus-admin, root on the host, so this gives nothing
-/// away.
-pub fn elevate_workshop(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
-    elevate_root(l, settings, millwright_layer, "workshop")
-}
-
-/// `systemd-run`'s arguments for `wizard create`, as `workshop create`'s: the
-/// wizard's keys are millwright's and the workshop's, and it writes Caddy's names,
-/// which are root's.
-pub fn elevate_wizard(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
-    elevate_root(l, settings, millwright_layer, "wizard")
-}
-
-/// `systemd-run`'s arguments for `obeya create`, as `wizard create`'s: Obeya
-/// shares millwright's gateway key, and it writes Caddy's names, which are
-/// root's.
-pub fn elevate_obeya(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
-    elevate_root(l, settings, millwright_layer, "obeya")
-}
-
-fn elevate_root(l: &Layout, settings: &Path, millwright_layer: bool, command: &str) -> Vec<String> {
-    let mut a: Vec<String> = [
-        "--pipe",
-        "--wait",
-        "--collect",
-        "--quiet",
-        "--uid=root",
-        "-p",
-        &format!("LoadCredentialEncrypted={}", creds::layer(None)),
-    ]
-    .iter()
-    .map(|s| (*s).to_owned())
-    .collect();
-    if millwright_layer {
-        a.push("-p".to_owned());
-        a.push(format!(
-            "LoadCredentialEncrypted={}",
-            creds::layer(Some(settings::MILLWRIGHT))
-        ));
-    }
-    a.push("--".to_owned());
-    a.push(l.bin().join("industry").display().to_string());
-    a.extend([command.to_owned(), "create".to_owned(), "--repo".to_owned()]);
-    a.push(settings.display().to_string());
-    a
-}
-
-/// `systemd-run`'s arguments for `concierge create` as the industry user,
-/// with the shared layer, where init puts the concierge's keys. Unlike `workshop
-/// create` it changes nothing that is root's on the host.
-pub fn elevate_concierge(l: &Layout, settings: &Path) -> Vec<String> {
-    let mut a: Vec<String> = [
-        "--pipe",
-        "--wait",
-        "--collect",
-        "--quiet",
-        &format!("--uid={USER}"),
-        "-p",
-        "SupplementaryGroups=incus-admin",
-        "-p",
-        &format!("LoadCredentialEncrypted={}", creds::layer(None)),
-        "--",
-    ]
-    .iter()
-    .map(|s| (*s).to_owned())
-    .collect();
-    a.push(l.bin().join("industry").display().to_string());
-    a.extend([
-        "concierge".to_owned(),
-        "create".to_owned(),
-        "--repo".to_owned(),
-    ]);
-    a.push(settings.display().to_string());
-    a
-}
-
 /// `workshop create` on a host init set up: run as root, without `--repo`.
 fn workshop(rest: &[String]) -> Option<ExitCode> {
     as_root(rest, elevate_workshop)
@@ -304,12 +192,12 @@ fn concierge(rest: &[String]) -> Option<ExitCode> {
 }
 
 /// The factory commands a host's `industry factory …` may run: the names
-/// `main.rs` parses, taken from the one list in [`industry::ops`](crate::ops)
+/// `main.rs` parses, taken from the one list in `industry_host::ops`
 /// so the two cannot drift apart. A name added to `Op` is the host's name
 /// too; a hand-kept array here would be a command the host refused and no
 /// test noticed.
 pub fn factory_ops() -> [&'static str; 9] {
-    crate::ops::Op::NAMES
+    industry_host::ops::Op::NAMES
 }
 
 fn code(c: u8) -> Option<ExitCode> {
@@ -326,8 +214,18 @@ fn waiting(needs: &Needs) {
             "waiting for {name}: printf '%s' \"$VALUE\" | sudo industry secrets set {name}"
         ));
     }
-    if needs.github {
-        say("waiting for the industry's GitHub App: sudo industry github setup");
+    if needs.github && needs.app_key {
+        say(
+            "waiting for [github] app_id in industry.toml: merge the [github] lines industry \
+             github setup printed in the settings repository and let the merge reach this host \
+             (sudo systemctl start industry-pull)",
+        );
+    } else if needs.github {
+        say(
+            "waiting for [github] app_id in industry.toml: sudo industry github setup makes or \
+             takes the app and prints the lines; merge them in the settings repository and let \
+             the merge reach this host (sudo systemctl start industry-pull)",
+        );
     }
     if !needs.nothing() {
         say("then run sudo industry init again");
@@ -452,7 +350,7 @@ fn doctor() -> ExitCode {
     match answers::load(&l) {
         Ok(Some(a)) => match settings_phase::load(&settings_phase::settings_dir(&l, &a)) {
             Ok(s) => {
-                if let Ok(b) = settings_phase::bridge(&s) {
+                if let Ok(b) = settings::bridge::bridge(&s) {
                     bad.extend(preflight::clashes(&facts, b));
                 }
                 if let Err(lines) = check::doctor(&r, &l, &s, &mut say) {
@@ -591,7 +489,7 @@ fn github(args: &[String]) -> Option<ExitCode> {
             return code(1);
         }
     };
-    settings::obsolete(&s, &secrets).iter().for_each(|w| say(w));
+    settings::obsolete(&secrets).iter().for_each(|w| say(w));
     let refused = settings::refused_secrets(&secrets);
     if !refused.is_empty() {
         refused.iter().for_each(|e| say(e));
@@ -693,6 +591,10 @@ fn developer(args: &[String]) -> Option<ExitCode> {
     }
 }
 
+/// `industry settings check --repo <dir> [--secrets <dir>]`: the settings
+/// after `industry upgrade`'s rewrite, judged on a copy. A 1.0.x release
+/// upgrading to this one asks it, so a tree that still holds a key the
+/// rewrite takes out passes.
 fn check_settings(args: &[String]) -> Option<ExitCode> {
     let (mut dir, mut secrets) = (None, None);
     let mut it = args.iter();
@@ -703,15 +605,35 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
             _ => return None,
         }
     }
-    let dir = dir?;
-    match settings::load(&dir) {
+    let given = dir?;
+    // A 1.0.x tree is judged as the upgrade leaves it: rewritten, on a copy,
+    // so the check never writes the settings it is given.
+    let scratch =
+        std::env::temp_dir().join(format!("industry-settings-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let checked = check_rewritten(&given, &scratch, secrets.as_deref());
+    let _ = std::fs::remove_dir_all(&scratch);
+    checked
+}
+
+fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<ExitCode> {
+    match settings::rewritten_copy(given, dir) {
+        Ok(changes) => changes
+            .iter()
+            .for_each(|c| say(&format!("industry upgrade rewrites {c}"))),
+        Err(e) => {
+            say(&e);
+            return code(78);
+        }
+    }
+    match settings::load(dir) {
         Ok(s) => {
             s.notes.iter().for_each(|n| say(n));
-            let mut refused = crate::lifecycle::unsupported(&s);
-            refused.extend(crate::lifecycle::unset_required(&s));
-            refused.extend(match &secrets {
-                Some(secrets) => secrets_refused_in(&s, &dir, secrets),
-                None => host_secrets_refused(&s),
+            let mut refused = provision::lifecycle::unsupported(&s);
+            refused.extend(provision::lifecycle::unset_required(&s));
+            refused.extend(match secrets {
+                Some(secrets) => secrets_refused_in(&s, dir, secrets),
+                None => host_secrets_refused(&s, dir),
             });
             if !refused.is_empty() {
                 refused.iter().for_each(|p| say(p));
@@ -745,14 +667,18 @@ fn secrets_refused_in(s: &settings::Settings, repo: &Path, secrets: &Path) -> Ve
     }
     checked_layers(s)
         .iter()
-        .flat_map(|file| crate::create::refused_in(secrets, repo, file))
+        .flat_map(|file| provision::create::refused_in(secrets, repo, file))
         .collect()
 }
 
 /// The same of the host's encrypted secrets, when this runs as root on a
 /// host init set up; nothing anywhere else, where there are none to read.
-/// A layer that cannot be read is said: the check cannot vouch for it.
-fn host_secrets_refused(s: &settings::Settings) -> Vec<String> {
+/// A layer that cannot be read is said: the check cannot vouch for it. So
+/// is an app ID the upgrade would still move from the shared layer into the
+/// settings in `dir`: a 1.0.x program's upgrade runs no rewrite, so 2.0
+/// would read no ID, and 2.0's own upgrade gives this check the settings
+/// with the ID moved.
+fn host_secrets_refused(s: &settings::Settings, dir: &Path) -> Vec<String> {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let l = Layout::system();
     if !is_root(&status) || !matches!(answers::load(&l), Ok(Some(_))) {
@@ -761,16 +687,32 @@ fn host_secrets_refused(s: &settings::Settings) -> Vec<String> {
     let mut out = Vec::new();
     for layer in checked_layers(s) {
         match creds::read(&System, &l, &layer) {
-            Ok(text) => out.extend(
-                settings::envfile::problems(&text)
-                    .into_iter()
-                    .chain(settings::refused_names(&text))
-                    .map(|e| format!("{layer}: {e}")),
-            ),
+            Ok(text) => {
+                out.extend(
+                    settings::envfile::problems(&text)
+                        .into_iter()
+                        .chain(settings::refused_names(&text))
+                        .map(|e| format!("{layer}: {e}")),
+                );
+                if layer == creds::layer(None) {
+                    out.extend(unmoved_app_id(dir, &text));
+                }
+            }
             Err(e) => out.push(e),
         }
     }
     out
+}
+
+/// Why the settings in `dir` are refused while the shared layer, whose
+/// text is `shared`, still holds an app ID the upgrade would move into
+/// them, or cannot move. `settings::Rewrite::unmoved_app_id` decides, and
+/// its tests are in the settings crate.
+fn unmoved_app_id(dir: &Path, shared: &str) -> Option<String> {
+    match settings::rewrite(dir) {
+        Ok(rewrite) => rewrite.unmoved_app_id(shared),
+        Err(e) => Some(e),
+    }
 }
 
 /// A factory command on a host init set up: run as root, without `--repo`.
@@ -792,7 +734,7 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
         .ok();
     let mut args = vec![format!(
         "--setenv=INDUSTRY_BY={}",
-        crate::hold::who(by.as_deref())
+        provision::hold::who(by.as_deref())
     )];
     args.extend(elevate(&l, &dir, rest));
     let ran = std::process::Command::new("systemd-run")
@@ -809,7 +751,7 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
 
 fn bootstrap(args: &[String]) -> Option<ExitCode> {
     let (target, rest) = args.split_first()?;
-    let (mut preseed, mut tag) = (None, format!("v{}", release::version()));
+    let (mut preseed, mut tag) = (None, crate::tag());
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -838,13 +780,13 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
     if !uname.ok() {
         return Err(format!("ssh {target}: {}", uname.failure()));
     }
-    let arch = release::arch(&String::from_utf8_lossy(&uname.stdout))?;
+    let arch = provision::layout::release::arch(&String::from_utf8_lossy(&uname.stdout))?;
     let dir = std::env::temp_dir().join(format!("industry-bootstrap-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let done = (|| {
         say(&format!("download {tag} for {arch}"));
         bootstrap::download(&r, tag, arch, &dir)?;
-        let [tarball, _, sig] = release::files(tag, arch);
+        let [tarball, _, sig] = provision::layout::release::files(tag, arch);
         let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
         let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
         release::verify(&data, &signature, tag, &tarball)?;
@@ -883,7 +825,7 @@ fn upgrade(args: &[String]) -> Option<ExitCode> {
         return Some(c);
     }
     let verify = |dir: &Path, tag: &str, arch: &str| {
-        let [tarball, _, sig] = release::files(tag, arch);
+        let [tarball, _, sig] = provision::layout::release::files(tag, arch);
         let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
         let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
         release::verify(&data, &signature, tag, &tarball)
@@ -892,6 +834,7 @@ fn upgrade(args: &[String]) -> Option<ExitCode> {
         match upgrade::run(
             &System,
             &Layout::system(),
+            crate::version(),
             wanted.as_deref(),
             force,
             verify,
@@ -917,8 +860,8 @@ fn fleet_command(rest: &[String]) -> ExitCode {
             return ExitCode::from(fleet::unlock::USAGE);
         }
     };
-    let now = web_kit::now();
-    match fleet::unlock::host(&fleet::layout::Layout::system(), &form, now) {
+    let now = net::now();
+    match fleet::unlock::host(&provision::layout::Layout::system(), &form, now) {
         Ok((lines, code)) => {
             lines.iter().for_each(|l| println!("{l}"));
             ExitCode::from(code)
@@ -951,29 +894,11 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         }
         "factory" => return factory(rest),
         "workshop" => return workshop(rest),
-        // The workshop's name before the rename. Every release it is upgraded
-        // from knows the new name.
-        "foreman" => {
-            say(
-                "foreman is the workshop's old name and is no longer known: run sudo industry workshop create",
-            );
-            return Some(ExitCode::from(78));
-        }
-        // The chat era's name. A host's upgrade from it runs this, and is
-        // told the way on.
-        "chat" => {
-            say(&format!(
-                "chat create is the chat era's name for workshop create, which this release \
-                 no longer knows; {}",
-                settings::CHAT_ERA_UPGRADE
-            ));
-            return Some(ExitCode::from(78));
-        }
         "concierge" => return concierge(rest),
         "wizard" => return wizard(rest),
         "obeya" => return obeya(rest),
         "version" if rest.is_empty() => {
-            println!("{}", release::tag());
+            println!("{}", crate::tag());
             Some(ExitCode::SUCCESS)
         }
         "fleet" => return Some(fleet_command(rest)),

@@ -1,0 +1,36 @@
+[package]
+name = "industry-loop"
+version = "0.1.0"
+description = "The industry's loop: one turn, what it keeps between turns, the status, the alerts, the liveness check, the line, the reviews read and the usage totals; its control module holds the pure parts"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono.workspace = true
+decision = { path = "../decision" }
+factory-api = { path = "../factory-api" }
+futures-util.workspace = true
+# The gateway's records and its usage answer, which the budgets and
+# `usage --json` read.
+gateway = { path = "../gateway" }
+queue = { path = "../queue" }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+settings = { path = "../settings" }
+# The reviews read: the open pull requests through the code host's port
+# (`Board::open_changes`), on sites the program's adapter builds (I4 slice
+# 13); its fakes are the tests' sites.
+tehas-ports.workspace = true
+tokio.workspace = true
+wire = { path = "../wire" }
+
+[dev-dependencies]
+testing = { path = "../testing", features = ["fakes", "schema"] }
+# The clock a drain test pauses and moves on.
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

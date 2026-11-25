@@ -1,0 +1,37 @@
+[package]
+name = "workshop-sync"
+version = "0.1.0"
+description = "The workshop's GitHub sync: each factory's queue, tickets and milestones kept in step with GitHub, Obeya's answers, the store, and the board the passes write"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono.workspace = true
+factory-api = { path = "../factory-api" }
+gate-client = { path = "../gate-client" }
+github-client = { path = "../github-client" }
+mcp = { path = "../mcp" }
+model-client = { path = "../model-client" }
+net = { path = "../net" }
+queue = { path = "../queue" }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+settings = { path = "../settings" }
+sha2.workspace = true
+site = { path = "../site" }
+tehas-ports.workspace = true
+tokio.workspace = true
+wire = { path = "../wire" }
+workshop-auth = { path = "../workshop-auth" }
+workshop-sessions = { path = "../workshop-sessions" }
+
+[dev-dependencies]
+# The adapter's fake GitHub, for the tests that mint its tokens.
+github-client = { path = "../github-client", features = ["fake"] }
+testing = { path = "../testing", features = ["fakes"] }
+
+[lints]
+workspace = true

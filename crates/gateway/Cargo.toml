@@ -18,13 +18,14 @@ http-body.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+net = { path = "../net" }
 serde.workspace = true
 settings = { path = "../settings" }
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 toml.workspace = true
-web-kit = { path = "../web-kit" }
+site = { path = "../site" }
 
 [dev-dependencies]
 decision = { path = "../decision" }

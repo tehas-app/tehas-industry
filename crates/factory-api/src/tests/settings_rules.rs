@@ -5,7 +5,7 @@
 //! field a later release adds.
 
 use crate::settings_rules::{
-    CONSOLE, NO_SUCH_VERB, Rules, When, rules_args, valid_answers, valid_args, valid_input,
+    CONSOLE, Rules, When, rules_args, valid_answers, valid_args, valid_input,
 };
 use crate::{NEEDED, OPTIONAL, SETTINGS_RULES};
 use std::collections::BTreeMap;
@@ -33,10 +33,10 @@ fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 }
 
 #[test]
-fn the_feature_is_optional() {
+fn the_feature_is_needed() {
     assert_eq!(SETTINGS_RULES, "settings-rules");
-    assert!(OPTIONAL.contains(&SETTINGS_RULES));
-    assert!(!NEEDED.contains(&SETTINGS_RULES));
+    assert!(NEEDED.contains(&SETTINGS_RULES));
+    assert!(!OPTIONAL.contains(&SETTINGS_RULES));
 }
 
 #[test]
@@ -44,7 +44,6 @@ fn the_console_is_asked_in_the_words_tehas_documents() {
     assert_eq!(CONSOLE, "libexec/console");
     assert_eq!(rules_args(), ["settings", "rules", "--json"]);
     assert_eq!(valid_args(), ["settings", "valid"]);
-    assert_eq!(NO_SUCH_VERB, 64);
 }
 
 #[test]

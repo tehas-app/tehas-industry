@@ -1,14 +1,18 @@
 //! `scripts/factory` end to end: the script loads the settings and hands
 //! over to `industry-millwright factory`, against stub `ssh`, `gh` and
-//! `industry-mcp`, and a fake GitHub for what the binary itself reads. The ssh stub runs the factory's command in a scratch home
-//! with a fake `tehas`, so the commands the adapter sends are the ones that
-//! run. What each read means has its own tests in `factory_read.rs`.
+//! `industry-mcp`, and no GitHub at all (`unreached`): a verb that reads
+//! GitHub shows here that it fails closed, after what it read of the host.
+//! The ssh stub runs the factory's command in a scratch home with a fake
+//! `tehas`, so the commands the adapter sends are the ones that run. What
+//! each read means has its own tests: the host's in `factory_read.rs`,
+//! GitHub's on tehas's fake site in `factory_board.rs`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use testing::fake_http::{Answer, Fake, Seen};
 use testing::{TestDir, write_exe};
+
+use crate::unreached::NOWHERE;
 
 const SSH: &str = r#"#!/usr/bin/env bash
 printf '%s\n' "$*" >>"$STUB/ssh.log"
@@ -33,8 +37,8 @@ cd "$STUB/home" && HOME=$STUB/home exec bash -c "$cmd"
 const TEHAS: &str = r#"#!/usr/bin/env bash
 echo "$*" >>"$STUB/tehas.log"
 case "$1 $2" in
-  "status --json") cat "$STUB/status.json" 2>/dev/null; exit "${STATUS_RC:-0}" ;;
-  "status ") echo "the factory, in short" ;;
+  "status --json") cat "$STUB/status.json" 2>/dev/null; exit "${STATUS_RC:-$(cat "$STUB/status.rc" 2>/dev/null || echo 0)}" ;;
+  "status ") echo "the factory, in short"; exit "$(cat "$STUB/status.rc" 2>/dev/null || echo 0)" ;;
   "history --json") cat "$STUB/history.json" 2>/dev/null || exit 1 ;;
   "api --json") cat "$STUB/api.json" 2>/dev/null || exit 1 ;;
   # One file system with 1 KiB free of 9 KiB, unless the case says it cannot
@@ -43,7 +47,7 @@ case "$1 $2" in
     [ ! -e "$STUB/df-down" ] || exit 1
     full=
     [ "$2" != --full ] || full=', "full": {"places": [{"path": "'$HOME'/tehas/work", "bytes": 4096}], "docker": {"state": "unreadable"}, "stoppedContainers": 0}'
-    printf '{"api": 1, "generatedAt": "2026-11-13T10:00:00Z", "filesystems": [{"paths": ["%s/tehas"], "mount": "/", "freeBytes": 1024, "totalBytes": 9216}]%s}\n' "$HOME" "$full" ;;
+    printf '{"api": 1, "time": "2026-11-13T10:00:00Z", "filesystems": [{"paths": ["%s/tehas"], "mount": "/", "freeBytes": 1024, "totalBytes": 9216}]%s}\n' "$HOME" "$full" ;;
 esac
 "#;
 
@@ -53,7 +57,7 @@ exit "${CLEAN_RC:-0}"
 "#;
 
 // `gh` gives the ambient token and nothing else: the binary reads GitHub
-// itself, from the fake. A call that still went through `gh` is logged.
+// itself. A call that still went through `gh` is logged.
 const GH: &str = r#"#!/usr/bin/env bash
 [ "$*" = "auth token" ] && { echo gho_not_a_real_token; exit 0; }
 printf 'gh %s\n' "$*" >>"$STUB/gh.log"
@@ -66,7 +70,7 @@ echo "$*" >>"$STUB/mcp.log"
 echo "${MW_MCP_URL:-} ${MW_MCP_KEY_FILE:-}" >>"$STUB/mcp-env.log"
 case "$1" in
   events) exit "${MCP_EVENTS_RC:-69}" ;;
-  call) [ "${MCP_CALL_RC:-0}" -eq 0 ] || exit "$MCP_CALL_RC"; echo "mcp $*" ;;
+  decisions|park-evidence) [ "${MCP_CALL_RC:-0}" -eq 0 ] || exit "$MCP_CALL_RC"; echo "mcp $*" ;;
   status-sweep)
     [ "${MCP_SWEEP_RC:-0}" -eq 0 ] || exit "$MCP_SWEEP_RC"
     echo "mcp $*" ;;
@@ -84,94 +88,11 @@ case "$1" in
 esac
 "#;
 
-/// What the binary reads of GitHub: each read answered from
-/// `gh.<name>.json`, or refused with `gh.<name>.err` (`HTTP <status>`, then
-/// GitHub's message after `: `). Each request is logged to `gh.log`: a
-/// GraphQL query as `graphql` and its variables, any other as its line.
-/// A `gh.events.json` is a list of pages, each served with a next link to
-/// the one after.
-fn github(stub: &Path, a: &Seen) -> Answer {
-    let v: serde_json::Value = serde_json::from_str(&a.body).unwrap_or_default();
-    let graphql = a.path == "/graphql";
-    {
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(stub.join("gh.log"))
-            .unwrap();
-        if graphql {
-            writeln!(f, "graphql {}", v["variables"]).unwrap();
-        } else {
-            writeln!(f, "{}", a.line()).unwrap();
-        }
-    }
-    let name = if graphql {
-        let q = v["query"].as_str().unwrap_or_default();
-        if q.contains("search(") {
-            "stops"
-        } else if q.contains("subIssues") {
-            "epic"
-        } else if q.contains("closedByPullRequestsReferences") {
-            "parts"
-        } else if q.contains("issueOrPullRequest") {
-            "blockers"
-        } else {
-            "other"
-        }
-    } else if a.path.ends_with("/events") {
-        "events"
-    } else if a.path.ends_with("/comments") {
-        "comments"
-    } else if a.path.ends_with("/issues") {
-        "ready"
-    } else {
-        "other"
-    };
-    if let Ok(err) = std::fs::read_to_string(stub.join(format!("gh.{name}.err"))) {
-        let line = err.lines().next().unwrap_or_default();
-        let rest = line.strip_prefix("HTTP ").unwrap_or(line);
-        let (status, message) = rest.split_once(": ").unwrap_or((rest, ""));
-        return Answer::new(
-            status.parse().unwrap_or(500),
-            serde_json::json!({"message": message}).to_string(),
-        );
-    }
-    let Ok(text) = std::fs::read_to_string(stub.join(format!("gh.{name}.json"))) else {
-        return if graphql {
-            Answer::new(200, r#"{"errors":[{"message":"no answer"}]}"#)
-        } else {
-            Answer::new(404, r#"{"message":"Not Found"}"#)
-        };
-    };
-    if name != "events" {
-        return Answer::new(200, text);
-    }
-    let pages: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
-    let page: usize = a
-        .query
-        .split('&')
-        .find_map(|p| p.strip_prefix("page="))
-        .map_or(1, |p| p.parse().unwrap());
-    let answer = Answer::new(200, pages[page - 1].to_string());
-    if page == pages.len() {
-        return answer;
-    }
-    let next = format!(
-        "<http://{}{}?per_page=100&page={}>; rel=\"next\"",
-        a.header("host").unwrap(),
-        a.path,
-        page + 1
-    );
-    answer.with_header("link", &next)
-}
-
 /// The disk line the stub tehas's disk gives, at the default floor of 30g.
 const DISK: &str = "disk / 1024 9216 32212254720";
 
 struct F {
     dir: TestDir,
-    fake: Fake,
 }
 
 struct Out {
@@ -201,11 +122,8 @@ fn script() -> PathBuf {
 
 impl F {
     fn new() -> F {
-        let dir = TestDir::new("industry-millwright-factory");
-        let stub = dir.to_path_buf();
         let f = F {
-            fake: testing::fake_http::start_with(move |a| github(&stub, a)),
-            dir,
+            dir: TestDir::new("industry-millwright-factory"),
         };
         for d in ["home/tehas/logs", "local", "other"] {
             std::fs::create_dir_all(f.dir.join(d)).unwrap();
@@ -272,7 +190,7 @@ impl F {
             .env("HOME", self.dir.join("local"))
             .env("PATH", self.path())
             .env("STUB", &*self.dir)
-            .env("MW_GITHUB_API", &self.fake.url)
+            .env("MW_GITHUB_API", NOWHERE)
             .env("MW_FACTORY", "")
             .env("MW_FACTORY_FILE", self.dir.join("other/t1.env"))
             .current_dir(&*self.dir);
@@ -298,23 +216,16 @@ impl F {
     fn mcp(&self, extra: &[&str]) {
         self.put("mcp.key", "key\n");
         let key = format!("MW_MCP_KEY_FILE={}", self.dir.join("mcp.key").display());
-        let mut lines = vec!["MW_REACH=mcp", "MW_GRANT=millwright", "MW_MCP_URL=http://f"];
+        let mut lines = vec!["MW_REACH=mcp", "MW_MCP_URL=http://f"];
         lines.push(&key);
         lines.extend_from_slice(extra);
         self.settings(&lines);
     }
 
-    /// A sweep's inputs: the status, the ready issues and the stops.
-    /// `status` is the fields of `tehas status --json` that differ from a
-    /// quiet factory's; empty is no answer at all.
-    fn sweep_inputs(&self, status: &str, ready: &[u64], stops: &str) {
+    /// A sweep's status: the fields of `tehas status --json` that differ
+    /// from a quiet factory's; empty is no answer at all.
+    fn sweep_inputs(&self, status: &str) {
         self.put("status.json", &tehas_status(status));
-        let ready: Vec<String> = ready
-            .iter()
-            .map(|n| format!(r#"{{"number":{n},"labels":[{{"name":"tehas:ready"}}]}}"#))
-            .collect();
-        self.put("gh.ready.json", &format!("[{}]", ready.join(",")));
-        self.put("gh.stops.json", stops);
     }
 }
 
@@ -342,90 +253,57 @@ const LOG: &str = "2026-01-01T09:00:00Z skip #9: a planning session is open on i
 2026-01-01T10:00:02Z wait #8: tehas:blocked holds it: #3 is open
 ";
 
-const STOPS: &str = r#"{"data":{"search":{"nodes":[{"number":5,"updatedAt":"U","timelineItems":{"nodes":[
-  {"createdAt":"T1","label":{"name":"needs-human-attention"}},{"createdAt":"T2","label":{"name":"other"}}]}},
-  {"number":6,"updatedAt":"U6","timelineItems":{"nodes":[]}}]}}}"#;
-
-const NO_STOPS: &str = r#"{"data":{"search":{"nodes":[]}}}"#;
-
 fn sweep_fixture() -> F {
     let f = F::new();
     f.put("home/tehas/logs/dispatch.log", LOG);
     f
 }
 
+/// The sweep's lines from the factory's status come first; the queue and
+/// the stops are GitHub's, and with GitHub not read the sweep fails there,
+/// with no count, no stop and no disk line that would read as none.
 #[test]
-fn the_sweep_says_health_the_tightest_room_demand_queue_stops_and_disk() {
+fn the_sweep_says_health_the_tightest_room_and_demand_and_fails_closed_on_github() {
     let f = sweep_fixture();
     f.sweep_inputs(
         r#"{"api":1,"stale":false,"state":"warn","reasons":["a","b"],"demand":{"waiting":1},"room":{"cycles":3,"slice":2}}"#,
-        &[7, 8, 9],
-        STOPS,
     );
     let o = f.run(&["status", "--sweep"]);
-    assert_eq!(o.code, 0, "{}", o.err);
-    assert_eq!(
-        o.lines(),
-        format!("health warn a; b|free 2|waiting 1|queued 1|stopped 5 T1|stopped 6 U6|{DISK}")
-    );
-}
-
-#[test]
-fn the_sweep_reads_the_ready_issues_and_the_stops_from_github() {
-    let f = sweep_fixture();
-    f.sweep_inputs(
-        r#"{"api":1,"stale":false,"state":"pass","reasons":[],"demand":{"waiting":0},"room":{"cycles":3,"slice":2}}"#,
-        &[],
-        STOPS,
-    );
-    // Issue 10 and a pull request with the ready label: only the issue counts.
-    f.put(
-        "gh.ready.json",
-        r#"[{"number":10,"labels":[{"name":"tehas:ready"}]},
-  {"number":11,"labels":[{"name":"tehas:ready"}],"pull_request":{"url":"u"}}]"#,
-    );
-    let o = f.run(&["status", "--sweep"]);
-    assert_eq!(o.grep("queued"), "queued 1", "{}", o.err);
-    let log = f.read("gh.log");
-    assert!(
-        log.contains("GET /repos/o/r/issues?state=open&labels=tehas%3Aready&per_page=100\n"),
-        "{log}"
-    );
-    assert!(
-        log.contains(r#"graphql {"q":"repo:o/r is:issue is:open label:needs-human-attention"}"#),
-        "{log}"
-    );
-    assert!(!log.contains("gh "), "nothing through gh: {log}");
-    f.put("gh.stops.err", "HTTP 502\n");
-    let o = f.run(&["status", "--sweep"]);
-    assert_eq!(o.code, 1);
+    assert_eq!(o.code, 1, "{}", o.err);
+    assert_eq!(o.lines(), "health warn a; b|free 2|waiting 1");
     assert!(
         o.err
-            .contains("t1: the stops not read: GitHub answered 502 to POST /graphql"),
+            .contains("millwright: t1: the ready issues not read: "),
         "{}",
         o.err
+    );
+    assert_eq!(f.read("gh.log"), "", "nothing through gh");
+    // The held issues are read with grep's -a: one non-text byte in the log
+    // would make grep report "binary file matches" and print no lines.
+    assert!(
+        f.read("ssh.log")
+            .contains("grep -aE ' (wait|skip) #' ~/tehas/logs/dispatch.log | tail -n 200"),
+        "{}",
+        f.read("ssh.log")
     );
 }
 
 #[test]
 fn a_stale_factory_with_no_room_has_no_free_slot() {
     let f = sweep_fixture();
-    f.put("df-down", "");
     f.sweep_inputs(
         r#"{"api":1,"stale":true,"state":"pass","reasons":[],"demand":null,"room":null}"#,
-        &[],
-        NO_STOPS,
     );
     assert_eq!(
         f.run(&["status", "--sweep"]).lines(),
-        "health stale|free 0|waiting 0|queued 0|disk unknown"
+        "health stale|free 0|waiting 0"
     );
 }
 
 #[test]
 fn a_sweep_with_no_status_fails() {
     let f = sweep_fixture();
-    f.sweep_inputs("", &[], NO_STOPS);
+    f.sweep_inputs("");
     let o = f.run(&["status", "--sweep"]);
     assert_eq!(o.code, 1);
     assert!(
@@ -433,96 +311,24 @@ fn a_sweep_with_no_status_fails() {
         "{}",
         o.err
     );
-    // tehas exits 1 on fail or stale and still prints the object.
-    f.sweep_inputs(
-        r#"{"api":1,"state":"fail","reasons":["down"]}"#,
-        &[],
-        NO_STOPS,
+    assert!(
+        !o.err.contains("not read"),
+        "GitHub is not asked: {}",
+        o.err
     );
+    // tehas exits 1 on fail or stale and still prints the object.
+    f.sweep_inputs(r#"{"api":1,"state":"fail","reasons":["down"]}"#);
     let o = f.run_with(&["status", "--sweep"], &[("STATUS_RC", "1")]);
-    assert_eq!((o.code, o.grep("health")), (0, "health fail down".into()));
+    assert_eq!(o.grep("health"), "health fail down");
 }
 
 #[test]
-fn the_refresh_slot_is_not_free_and_an_issue_in_review_is_not_stopped() {
+fn the_refresh_slot_is_not_free() {
     let f = sweep_fixture();
     f.sweep_inputs(
         r#"{"api":1,"stale":false,"state":"pass","reasons":[],"demand":{"waiting":1},"room":{"cycles":3,"slice":1,"refreshes":1}}"#,
-        &[],
-        r#"{"data":{"search":{"nodes":[{"number":5,"updatedAt":"U","closedByPullRequestsReferences":{"totalCount":1},"timelineItems":{"nodes":[]}},
-  {"number":6,"updatedAt":"U6","closedByPullRequestsReferences":{"totalCount":0},"timelineItems":{"nodes":[]}}]}}}"#,
     );
-    let o = f.run(&["status", "--sweep"]);
-    assert_eq!(o.grep("free"), "free 0");
-    assert_eq!(o.grep("stopped"), "stopped 6 U6");
-}
-
-#[test]
-fn a_start_refused_before_any_step_says_refused() {
-    let f = sweep_fixture();
-    let stops = r#"{"data":{"search":{"nodes":[{"number":5,"updatedAt":"U5","timelineItems":{"nodes":[]}},
-  {"number":6,"updatedAt":"U6","timelineItems":{"nodes":[]}}]}}}"#;
-    f.sweep_inputs(r#"{"api":1,"state":"pass","reasons":[]}"#, &[], stops);
-    // Issue 5's newest run reached a step, and a refused planning turn is
-    // not a work run, so neither says refused.
-    f.put(
-        "history.json",
-        r#"{"api":1,"cycles":[{"kind":"work","issue":6,"outcome":"parked","step":"develop"},
-  {"kind":"work","issue":6,"status":78,"outcome":"refused"},{"kind":"plan","issue":5,"outcome":"refused"},
-  {"kind":"work","issue":5,"outcome":"refused","step":"review"}]}"#,
-    );
-    assert_eq!(
-        f.run(&["status", "--sweep"]).grep("stopped"),
-        "stopped 5 U5|stopped 6 U6 refused"
-    );
-    f.put(
-        "history.json",
-        r#"{"api":1,"cycles":[{"kind":"work","issue":6,"outcome":"refused"},{"kind":"work","issue":6,"outcome":"parked","step":"develop"}]}"#,
-    );
-    assert_eq!(
-        f.run(&["status", "--sweep"]).grep("stopped"),
-        "stopped 5 U5|stopped 6 U6",
-        "a refusal before a later run is not the stop"
-    );
-    f.rm("history.json");
-    assert_eq!(
-        f.run(&["status", "--sweep"]).grep("stopped"),
-        "stopped 5 U5|stopped 6 U6",
-        "an unreadable history leaves the stops plain"
-    );
-}
-
-/// A log with a non-text byte, as a factory's dispatcher left on
-/// 2026-11-01: bytes in a line, and a line with no timestamp. Without grep's
-/// -a the poll is missed and the issues it holds count as queued.
-#[test]
-fn the_sweep_counts_held_from_a_log_with_a_byte_in_it() {
-    let f = F::new();
-    f.put(
-        "home/tehas/logs/dispatch.log",
-        "2026-01-01T09:58:00Z skip #9: a planning session is open on it\n\
-         a non-text line\0the dispatcher wrote\n\
-         2026-01-01T10:00:00Z skip #7: a planning session is open on it\n\
-         2026-01-01T10:00:02Z wait #8: tehas:blocked holds it: #3 is open\n",
-    );
-    f.sweep_inputs(
-        r#"{"api":1,"stale":false,"state":"pass","reasons":[],"demand":{"waiting":1},"room":{"cycles":3,"slice":2}}"#,
-        &[7, 8, 11],
-        NO_STOPS,
-    );
-    let o = f.run(&["status", "--sweep"]);
-    assert_eq!(o.grep("queued"), "queued 1");
-}
-
-#[test]
-fn a_ready_list_that_is_not_read_is_no_count() {
-    let f = sweep_fixture();
-    f.sweep_inputs(r#"{"api":1,"state":"pass","reasons":[]}"#, &[], NO_STOPS);
-    f.put("gh.ready.err", "HTTP 502\n");
-    let o = f.run(&["status", "--sweep"]);
-    assert_eq!(o.code, 1);
-    assert_eq!(o.grep("queued"), "");
-    assert!(o.err.contains("t1: the ready issues not read"), "{}", o.err);
+    assert_eq!(f.run(&["status", "--sweep"]).grep("free"), "free 0");
 }
 
 #[test]
@@ -557,8 +363,27 @@ fn status_is_the_factorys_own_words() {
     f.put("status.json", r#"{"api":1}"#);
     assert_eq!(f.run(&["status", "--json"]).lines(), r#"{"api":1}"#);
     assert_eq!(f.run(&["status", "--full"]).code, 64);
+    // tehas's 3 (fail or stale) is an answer: the object and the 3, and for
+    // the text its words and 1, as 1.x gave.
+    f.put("status.rc", "3");
+    let o = f.run(&["status", "--json"]);
+    assert_eq!((o.code, o.lines()), (3, r#"{"api":1}"#.to_owned()));
+    let o = f.run(&["status"]);
+    assert_eq!((o.code, o.lines()), (1, "the factory, in short".to_owned()));
+    // A command that failed gave no answer: nothing on stdout, a cut object
+    // being no status, and 1.
+    f.put("status.rc", "1");
+    let o = f.run(&["status", "--json"]);
+    assert_eq!((o.code, o.out.as_str()), (1, ""), "--json");
+    let o = f.run(&["status"]);
+    assert_eq!((o.code, o.out.as_str()), (1, ""), "the text");
+    f.rm("status.rc");
     f.put("host-down", "");
-    assert_eq!(f.run(&["status"]).code, 1);
+    let o = f.run(&["status", "--json"]);
+    assert_eq!((o.code, o.out.as_str()), (1, ""), "--json");
+    assert!(o.err.contains("no route to host"), "{}", o.err);
+    let o = f.run(&["status"]);
+    assert_eq!((o.code, o.out.as_str()), (1, ""), "the text");
 }
 
 #[test]
@@ -583,12 +408,36 @@ fn bare_status_names_the_traits_with_no_file() {
     );
 }
 
+/// The factory's commands go through factory-api's handle, which refuses an
+/// issue number past `ISSUE_MAX` before anything runs; 1.x sent it on.
+#[test]
+fn an_issue_number_tehas_does_not_take_runs_nothing() {
+    let f = F::new();
+    for verb in ["history", "park-evidence"] {
+        let o = f.run(&[verb, "1000000000"]);
+        assert_eq!(o.code, 64, "{verb}");
+        assert!(
+            o.err
+                .contains("not an issue number tehas takes: 1000000000"),
+            "{verb}: {}",
+            o.err
+        );
+        assert_eq!(o.out, "", "{verb}: nothing printed");
+    }
+    assert_eq!(f.read("ssh.log"), "", "nothing reached the host");
+    f.run(&["history", "999999999"]);
+    assert!(
+        f.read("tehas.log")
+            .contains("history --json --issue 999999999")
+    );
+}
+
 #[test]
 fn history_is_one_compact_object_a_line_in_the_factorys_order() {
     let f = F::new();
     f.put(
         "history.json",
-        "{\"api\": 1, \"cycles\": [\n  {\"kind\": \"work\", \"issue\": 6, \"outcome\": \"parked\"},\n  {\"issue\": 7, \"kind\": \"plan\"}\n]}\n",
+        "{\"api\": 1, \"runs\": [\n  {\"kind\": \"work\", \"issue\": 6, \"outcome\": \"parked\"},\n  {\"issue\": 7, \"kind\": \"plan\"}\n]}\n",
     );
     let o = f.run(&["history"]);
     assert_eq!(
@@ -603,26 +452,19 @@ fn history_is_one_compact_object_a_line_in_the_factorys_order() {
     assert_eq!(f.run(&["history"]).code, 1);
 }
 
+/// The host's sections are printed whatever GitHub says; the label changes
+/// and the park comment, which are GitHub's, are never printed as none
+/// when they were not read, and the verb exits 2.
 #[test]
-fn park_evidence_reads_the_disk_the_runs_the_labels_and_the_comment() {
+fn park_evidence_reads_the_disk_and_the_runs_and_fails_closed_on_github() {
     let f = F::new();
     f.put(
         "history.json",
-        r#"{"api":1,"cycles":[{"kind":"work","issue":12,"ended":"2026-01-01T00:00:00Z","outcome":"done","step":"develop","provider":false},
-  {"kind":"work","issue":12,"ended":"2026-01-02T00:00:00Z","outcome":"parked","step":"review","cap":"verify-failed","failureKind":"test","provider":true}]}"#,
-    );
-    f.put(
-        "gh.events.json",
-        r#"[[{"event":"labeled","created_at":"2026-01-01T12:00:00Z","label":{"name":"tehas:ready"},"actor":{"login":"alice"}},
-  {"event":"unlabeled","created_at":"2026-01-03T00:00:00Z","label":{"name":"tehas:ready"},"actor":{"login":"alice"}}],
- [{"event":"unlabeled","created_at":"2026-01-03T01:00:00Z","label":{"name":"x"},"actor":{"login":"f-bot[bot]"}},
-  {"event":"commented","created_at":"2026-01-03T02:00:00Z"}]]"#,
-    );
-    f.put(
-        "gh.comments.json",
-        r#"[{"body":"cycle stopped: first"},{"body":"a person"},{"body":"cycle stopped: newest"}]"#,
+        r#"{"api":1,"runs":[{"kind":"work","issue":12,"ended":"2026-01-01T00:00:00Z","outcome":"done","progress": {"step":"develop"},"provider":false},
+  {"kind":"work","issue":12,"ended":"2026-01-02T00:00:00Z","outcome":"parked","progress": {"step":"review"},"cap":"verify-failed","failureKind":"test","provider":true}]}"#,
     );
     let o = f.run(&["park-evidence", "12"]);
+    assert_eq!(o.code, 2, "{}", o.err);
     assert_eq!(
         o.lines(),
         format!(
@@ -630,23 +472,23 @@ fn park_evidence_reads_the_disk_the_runs_the_labels_and_the_comment() {
              2026-01-01T00:00:00Z done step=develop cap=- kind=- provider=false|\
              2026-01-02T00:00:00Z parked step=review cap=verify-failed kind=test provider=true|\
              == label changes by a person since the last end|\
-             2026-01-03T00:00:00Z unlabeled tehas:ready by alice|\
-             tehas:ready was taken off by a person: leave the issue out of the queue|\
-             == park comment|cycle stopped: newest|\
+             == park comment|\
              == failing checks (gate lines from the newest run)|run none|\
              == the run's branch against main|\
              == uncommitted work in the kept worktree|none"
         )
     );
-    let log = f.read("gh.log");
     assert!(
-        log.contains("GET /repos/o/r/issues/12/events?per_page=100\n")
-            && log.contains("GET /repos/o/r/issues/12/events?per_page=100&page=2\n")
-            && log.contains("GET /repos/o/r/issues/12/comments?per_page=100\n"),
-        "both pages of events and the comments: {log}"
+        o.err.contains("millwright: t1: #12 not read: "),
+        "{}",
+        o.err
     );
-    assert!(!log.contains("gh "), "nothing through gh: {log}");
+    assert_eq!(f.read("gh.log"), "", "nothing through gh");
     assert_eq!(f.run(&["park-evidence"]).code, 64);
+    // A disk that cannot be read is said, never left out.
+    f.put("df-down", "");
+    let o = f.run(&["park-evidence", "12"]);
+    assert_eq!(o.out.lines().nth(1), Some("disk unknown"));
 }
 
 #[test]
@@ -679,7 +521,7 @@ fn eras_groups_the_runs_by_the_image_in_use_and_keeps_the_images() {
     );
     f.put(
         "history.json",
-        r#"{"api":1,"cycles":[
+        r#"{"api":1,"runs":[
   {"kind":"work","issue":1,"started":"2025-12-30T00:00:00Z","ended":"2025-12-30T00:10:00Z","cap":"x"},
   {"kind":"work","issue":2,"started":"2026-01-01T01:00:00Z","ended":"2026-01-01T01:30:00Z","pr":"u"},
   {"kind":"work","issue":3,"started":"2026-01-01T02:00:00Z","ended":"2026-01-01T02:10:00Z","cap":"verify-failed"},
@@ -854,7 +696,6 @@ fn an_unknown_verb_prints_the_usage() {
 fn over_mcp_the_reads_go_through_industry_mcp() {
     let f = F::new();
     f.mcp(&[]);
-    f.put("gh.stops.json", NO_STOPS);
     assert_eq!(f.run(&["status"]).lines(), "mcp status");
     assert_eq!(f.run(&["status", "--json"]).lines(), "mcp status --json");
     assert_eq!(f.run(&["status", "--full"]).code, 64);
@@ -870,49 +711,38 @@ fn over_mcp_the_reads_go_through_industry_mcp() {
 }
 
 #[test]
-fn over_mcp_decisions_and_park_evidence_ask_their_tools() {
+fn over_mcp_decisions_and_park_evidence_ask_their_verbs() {
     let f = F::new();
     f.mcp(&[]);
-    assert_eq!(
-        f.run(&["decisions"]).lines(),
-        r#"mcp call factory_decisions {"limit":15}"#
-    );
-    assert_eq!(
-        f.run(&["decisions", "40"]).lines(),
-        r#"mcp call factory_decisions {"limit":40}"#
-    );
+    // industry-mcp owns the limit: its default when none is given, and
+    // whatever is given, passed on for it to check.
+    assert_eq!(f.run(&["decisions"]).lines(), "mcp decisions");
+    assert_eq!(f.run(&["decisions", "40"]).lines(), "mcp decisions 40");
+    assert_eq!(f.run(&["decisions", "201"]).lines(), "mcp decisions 201");
     assert_eq!(
         f.run(&["park-evidence", "12"]).lines(),
-        r#"mcp call factory_park {"issue":12}"#
+        "mcp park-evidence 12"
     );
-    for args in [
-        &["decisions", "201"][..],
-        &["decisions", "x"],
-        &["park-evidence"],
-        &["park-evidence", "0"],
-    ] {
+    for args in [&["park-evidence"][..], &["park-evidence", "0"]] {
         assert_eq!(f.run(args).code, 64, "{args:?}");
     }
     assert_eq!(
         f.read("mcp.log").lines().count(),
-        3,
+        4,
         "nothing else was asked"
     );
+    // A number industry-mcp refuses is its 64, passed on.
+    let o = f.run_with(&["decisions", "x"], &[("MCP_CALL_RC", "64")]);
+    assert_eq!(o.code, 64);
     for args in [&["decisions"][..], &["park-evidence", "12"]] {
         let o = f.run_with(args, &[("MCP_CALL_RC", "69")]);
         assert_eq!(o.code, 69);
-        assert!(
-            o.err
-                .contains("not available over MCP until tehas has factory_")
-        );
+        assert!(o.err.contains("not available over MCP until tehas has"));
     }
     assert_eq!(f.run_with(&["decisions"], &[("MCP_CALL_RC", "1")]).code, 1);
     let o = f.run(&["eras"]);
     assert_eq!(o.code, 69);
-    assert!(
-        o.err
-            .contains("not available over MCP until tehas has factory_")
-    );
+    assert!(o.err.contains("not available over MCP until tehas has"));
 }
 
 #[test]
@@ -922,7 +752,7 @@ fn over_mcp_follow_polls_events_and_tells_a_setting_from_an_outage() {
     assert_eq!(
         f.run(&["follow"]).code,
         69,
-        "until tehas has factory_events"
+        "until tehas has a tool of events"
     );
     assert!(f.read("mcp.log").trim_end().ends_with("t1.follow-mcp"));
     assert!(f.read("mcp.log").starts_with("events --mark "));
@@ -945,7 +775,6 @@ fn over_mcp_follow_polls_events_and_tells_a_setting_from_an_outage() {
 fn over_mcp_the_disk_and_the_hold_come_from_the_gate() {
     let f = F::new();
     f.mcp(&[]);
-    f.put("gh.stops.json", NO_STOPS);
     for args in [&["disk"][..], &["clean", "--dry-run"]] {
         assert_eq!(f.run(args).code, 69, "{args:?} without a gate");
     }
@@ -968,20 +797,23 @@ fn over_mcp_the_disk_and_the_hold_come_from_the_gate() {
     assert_eq!(f.read("ssh.log"), "gate factory clean t1\n");
     assert_eq!(f.run_with(&["clean"], &[("GATE_RC", "3")]).code, 3);
     assert_eq!(f.run(&["clean", "--force"]).code, 64);
-    assert_eq!(
-        f.run(&["status", "--sweep"]).lines(),
-        "mcp status-sweep|disk / 1000 9000 32212254720|disk /srv 2000 9000 32212254720"
-    );
     f.put(
         "gate.hold",
         "held stopped since 2026-11-01T10:00:00Z by tehas: down for the move\n",
     );
-    f.put("gate.disk", "fs /srv 2000 9000 /srv\n");
     f.rm("ssh.log");
+    // The hold is asked first and printed after the factory's own lines;
+    // the stops are GitHub's, and not read they fail the sweep.
+    let o = f.run(&["status", "--sweep"]);
     assert_eq!(
-        f.run(&["status", "--sweep"]).lines(),
-        "mcp status-sweep|held stopped since 2026-11-01T10:00:00Z by tehas: down for the move|disk /srv 2000 9000 32212254720"
+        (o.code, o.lines()),
+        (
+            1,
+            "mcp status-sweep|held stopped since 2026-11-01T10:00:00Z by tehas: down for the move"
+                .into()
+        )
     );
+    assert!(o.err.contains("t1: the stops not read"), "{}", o.err);
     assert_eq!(
         f.read("ssh.log").lines().next(),
         Some("gate factory hold t1")
@@ -1003,196 +835,45 @@ fn over_mcp_the_disk_and_the_hold_come_from_the_gate() {
     );
     assert_eq!(f.run(&["status", "--sweep"]).grep("held"), "");
     f.put("gate-down", "");
-    let o = f.run(&["status", "--sweep"]);
-    assert_eq!(o.out.lines().last(), Some("disk unknown"));
-    assert_eq!(o.grep("held"), "");
+    assert_eq!(f.run(&["status", "--sweep"]).grep("held"), "");
 }
 
+/// Over MCP the stops are read from GitHub as over SSH, and stops that
+/// cannot be read are not no stops: the factory is not asked which were
+/// refused, and the sweep fails.
 #[test]
-fn over_mcp_the_stops_come_from_github_and_the_factory_adds_refused() {
+fn over_mcp_stops_not_read_fail_the_sweep() {
     let f = F::new();
     f.mcp(&[]);
-    let stops = r#"{"data":{"search":{"nodes":[{"number":5,"updatedAt":"U5","timelineItems":{"nodes":[]}},
-  {"number":6,"updatedAt":"U6","timelineItems":{"nodes":[]}}]}}}"#;
-    f.put("gh.stops.json", stops);
     f.put("mcp.refused", "refused 6\n");
     let o = f.run(&["status", "--sweep"]);
-    assert_eq!(o.code, 0, "{}", o.err);
-    assert_eq!(
-        o.lines(),
-        "mcp status-sweep|stopped 5 U5|stopped 6 U6 refused"
-    );
-    assert_eq!(f.read("mcp.log"), "status-sweep\nrefused 5 6\n");
+    assert_eq!((o.code, o.lines()), (1, "mcp status-sweep".into()));
     assert!(
-        f.read("gh.log")
-            .contains(r#"graphql {"q":"repo:o/r is:issue is:open label:needs-human-attention"}"#),
-        "the same search as over SSH"
+        o.err.contains("millwright: t1: the stops not read: "),
+        "{}",
+        o.err
     );
-    // An industry-mcp without the verb, or a factory that does not answer
-    // it, leaves the stops plain.
-    let o = f.run_with(&["status", "--sweep"], &[("MCP_REFUSED_RC", "64")]);
-    assert_eq!(o.code, 0, "{}", o.err);
-    assert_eq!(o.grep("stopped"), "stopped 5 U5|stopped 6 U6");
-    f.rm("mcp.refused");
-    assert_eq!(
-        f.run(&["status", "--sweep"]).grep("stopped"),
-        "stopped 5 U5|stopped 6 U6"
-    );
-    // No stops: the factory is not asked.
-    f.put("gh.stops.json", NO_STOPS);
-    f.rm("mcp.log");
-    assert_eq!(f.run(&["status", "--sweep"]).lines(), "mcp status-sweep");
     assert_eq!(f.read("mcp.log"), "status-sweep\n");
-    // Stops that cannot be read are not no stops.
-    f.put("gh.stops.err", "HTTP 502\n");
-    let o = f.run(&["status", "--sweep"]);
-    assert_eq!(o.code, 1);
-    assert!(o.err.contains("t1: the stops not read"), "{}", o.err);
 }
 
-const EPIC: &str = r#"{"data":{"repository":{"issue":{"title":"E","body":"- one #11\n- two #12\ntext #99","subIssues":{"nodes":[]},"comments":{"nodes":[]}}}}}"#;
-
-const PARTS: &str = r#"{"data":{"repository":{
-  "p11":{"number":11,"state":"CLOSED","title":"a","labels":{"nodes":[]},"comments":{"nodes":[]},"blockedBy":{"totalCount":0,"nodes":[]},"closedByPullRequestsReferences":{"nodes":[]}},
-  "p12":{"number":12,"state":"OPEN","title":"b","labels":{"nodes":[{"name":"tehas:ready"},{"name":"tehas:blocked"}]},
-    "comments":{"nodes":[{"body":"x <!-- tehas:blocked by=11,30 -->"}]},"blockedBy":{"totalCount":0,"nodes":[]},"closedByPullRequestsReferences":{"nodes":[]}}}}}"#;
-
-#[test]
-fn chain_lists_the_parts_where_they_are_and_the_head() {
-    let f = F::new();
-    f.put("gh.epic.json", EPIC);
-    f.put("gh.parts.json", PARTS);
-    f.put(
-        "gh.blockers.json",
-        r#"{"data":{"repository":{"b11":{"number":11,"state":"CLOSED"},"b30":{"number":30,"state":"MERGED"}}}}"#,
-    );
-    let o = f.run(&["chain", "10"]);
-    assert_eq!(o.code, 0, "{}", o.err);
-    // The head line ends with a blank, as the adapter always printed it.
-    assert_eq!(
-        o.out,
-        "#10 epic: E\nparts: the issues its body's list names; it has no sub-issues\n#11 done  a\n#12 can start  b\nhead: #12 \n"
-    );
-    let log = f.read("gh.log");
-    assert!(
-        log.contains(r#"graphql {"o":"o","r":"r","n":10}"#)
-            && log.contains(r#"graphql {"o":"o","r":"r"}"#),
-        "the epic by number, then the parts: {log}"
-    );
-    f.put(
-        "gh.blockers.json",
-        r#"{"data":{"repository":{"b11":{"number":11,"state":"CLOSED"},"b30":{"number":30,"state":"OPEN"}}}}"#,
-    );
-    assert_eq!(
-        f.run(&["chain", "10"]).grep("#12"),
-        "#12 waits #30 (open)  b"
-    );
-    f.put(
-        "gh.epic.json",
-        r#"{"data":{"repository":{"issue":{"title":"E","body":"","subIssues":{"nodes":[{"number":12}]},"comments":{"nodes":[]}}}}}"#,
-    );
-    assert_eq!(
-        f.run(&["chain", "10"]).grep("#1"),
-        "#10 epic: E|#12 waits #30 (open)  b",
-        "sub-issues come before the body's list"
-    );
-    assert_eq!(f.run(&["chain", "x"]).code, 64);
-    f.put(
-        "gh.epic.json",
-        r#"{"data":{"repository":{"issue":{"title":"E","body":"","subIssues":{"nodes":[]},"comments":{"nodes":[]}}}}}"#,
-    );
-    let o = f.run(&["chain", "10"]);
-    assert_eq!(
-        (o.code, o.out.lines().last()),
-        (
-            0,
-            Some("no parts found: no sub-issues, no blocked marker, and no list in the body")
-        )
-    );
-}
-
-/// An epic whose list cites a pull request, another repository's issue, a
-/// number that is gone and a colour still lists its parts and its head
-/// (issues #1248, #1250): GitHub's "could not resolve" on one number is
-/// that number's line, not the chain's end.
-#[test]
-fn chain_reads_past_a_reference_that_is_not_a_part() {
-    let f = F::new();
-    f.put(
-        "gh.epic.json",
-        r#"{"data":{"repository":{"issue":{"title":"E","body":"- part #11\n- landed in #791\n- upstream trail/pi#1896\n- gone #2457\n- `--accent: #2457c5` and --b: #3a3a3a","subIssues":{"nodes":[]},"comments":{"nodes":[]}}}}}"#,
-    );
-    f.put(
-        "gh.parts.json",
-        r#"{"data":{"repository":{
-  "p11":{"__typename":"Issue","number":11,"state":"OPEN","title":"a","labels":{"nodes":[{"name":"tehas:ready"}]},"comments":{"nodes":[]},"blockedBy":{"totalCount":0,"nodes":[]},"closedByPullRequestsReferences":{"nodes":[]}},
-  "p791":{"__typename":"PullRequest","number":791,"state":"MERGED","title":"braces"},
-  "p2457":null},
-  "x747261696c2f7069":{"p1896":{"__typename":"Issue","number":1896,"state":"OPEN","title":"ask"}}},
-  "errors":[{"type":"NOT_FOUND","path":["repository","p2457"],"message":"Could not resolve to an issue or pull request with the number of 2457."}]}"#,
-    );
-    let o = f.run(&["chain", "10"]);
-    assert_eq!(o.code, 0, "{}", o.err);
-    assert_eq!(
-        o.out,
-        "#10 epic: E\nparts: the issues its body's list names; it has no sub-issues\n\
-         #11 can start  a\n\
-         #791 cited: a pull request (merged), not a part  braces\n\
-         trail/pi#1896 elsewhere: open in another repository, not this factory's to start  ask\n\
-         #2457 not found: no issue or pull request has this number\n\
-         head: #11 \n"
-    );
-    assert!(
-        f.read("gh.log").contains(
-            r#"graphql {"o":"o","r":"r","ox747261696c2f7069":"trail","rx747261696c2f7069":"pi"}"#
-        ),
-        "{}",
-        f.read("gh.log")
-    );
-    // Any other error still fails the read, as before.
-    f.put(
-        "gh.parts.json",
-        r#"{"data":{"repository":{"p11":null}},"errors":[{"type":"RATE_LIMITED","message":"slow down"}]}"#,
-    );
-    let o = f.run(&["chain", "10"]);
-    assert_eq!((o.code, o.out.lines().count()), (2, 2));
-    assert!(
-        o.err
-            .contains("GitHub not read (parts): GraphQL: slow down"),
-        "{}",
-        o.err
-    );
-}
-
+/// The chain is all GitHub's: not read, it prints nothing and exits 2,
+/// naming the read.
 #[test]
 fn chain_says_which_read_github_refused() {
     let f = F::new();
-    f.put("gh.epic.err", "HTTP 401: Bad credentials\nsecond line\n");
     let o = f.run(&["chain", "10"]);
     assert_eq!((o.code, o.out.as_str()), (2, ""));
-    assert_eq!(
-        o.err,
-        "millwright: t1: chain #10: GitHub not read (epic): GitHub answered 401 to POST /graphql: Bad credentials\n"
-    );
-    f.rm("gh.epic.err");
-    f.put("gh.epic.json", EPIC);
-    f.put("gh.parts.err", "HTTP 502\n");
-    let o = f.run(&["chain", "10"]);
-    assert_eq!(o.code, 2);
     assert!(
         o.err
-            .contains("GitHub not read (parts): GitHub answered 502 to POST /graphql"),
+            .contains("millwright: t1: chain #10: GitHub not read (epic): #10: "),
         "{}",
         o.err
     );
-    f.put("gh.epic.json", r#"{"data":{"repository":{"issue":null}}}"#);
-    let o = f.run(&["chain", "10"]);
-    assert_eq!(o.code, 2);
-    assert!(
-        o.err.contains("(epic): the answer has no issue"),
-        "{}",
-        o.err
-    );
+    assert_eq!(f.run(&["chain", "x"]).code, 64);
+    assert_eq!(f.run(&["chain"]).code, 64);
+    // Over MCP it reads GitHub the same way.
+    f.mcp(&[]);
+    assert_eq!(f.run(&["chain", "10"]).code, 2);
 }
 
 #[test]
@@ -1262,7 +943,7 @@ fn stale_reads_the_refresh_asks_through_the_gate() {
 
     f.put(
         "gate.status",
-        r#"{"api": 1, "at": 1, "pools": [{"name": "main", "ceiling": 1, "max_wait": 0, "factories": [{
+        r#"{"api": 2, "at": 1, "pools": [{"name": "main", "ceiling": 1, "max_wait": 0, "factories": [{
             "name": "t1", "priority": "normal", "tag": "v0.29.0", "installed": null,
             "running": 0, "cycles": null, "plan": null, "why": null, "held": 0,
             "problem": null, "limit_at": null}]}]}"#,

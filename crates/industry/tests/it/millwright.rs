@@ -1,44 +1,20 @@
 //! The batch millwright acts as the industry's app.
 
-use crate::common;
-
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::Arc;
 
-use industry::backend::Output;
-use industry::create::Runner;
-use industry::github::{App, Scope};
 use industry::millwright::{act_as, factories};
+use provision::backend::Output;
 use settings::{Decides, Millwright};
-
-const KEY: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
-
-/// Runs nothing; GitHub is a fake that gives the app's login, its
-/// installation and a token.
-#[derive(Default)]
-struct Fake {
-    github: common::GitHub,
-}
-
-impl Runner for Fake {
-    fn ask(&self, _: &str, _: &[String]) -> io::Result<Output> {
-        Err(io::Error::other("nothing runs here"))
-    }
-    fn run(&self, p: &str, a: &[String]) -> io::Result<Output> {
-        self.ask(p, a)
-    }
-    fn github_api(&self) -> String {
-        self.github.url()
-    }
-}
+use tehas_ports::Site;
+use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
 
 fn decides(repo: &str) -> Decides {
     Decides {
         repo: repo.to_owned(),
         control: 1,
         allowed: vec!["alice".to_owned()],
-        max_starts: 2,
-        gives_files: false,
     }
 }
 
@@ -54,48 +30,52 @@ fn millwright() -> Millwright {
     }
 }
 
-fn app() -> App {
-    App {
-        id: 5452597,
-        pem: KEY.to_owned(),
-    }
+/// A factory's site on tehas's fake: its own account is `factory`.
+fn site(w: &World) -> Arc<dyn Site> {
+    Arc::new(FakeSite::new(w))
 }
 
-fn fake() -> Fake {
-    Fake::default()
-}
-
-#[test]
-fn millwright_runs_when_bot_is_me() {
-    let r = fake();
-    let a = act_as(&r, &millwright(), &app()).unwrap();
-    assert_eq!(a.me, "acme-industry[bot]");
+/// The App's login is the bot account `Identity::me` answers, read through
+/// the adapter as the batch run's actor (I4 slice 21), and every factory
+/// without an App of its own posts as it.
+#[tokio::test(flavor = "current_thread")]
+async fn millwright_runs_when_bot_is_me() {
+    let w = World::new().named("acme/api");
+    let a = act_as(&site(&w), &millwright()).await.unwrap();
+    assert_eq!(a.me, "factory[bot]");
     let fs = factories(&millwright(), &a.me);
     assert_eq!(fs.len(), 2);
     for f in &fs {
         assert_eq!(f.bot, a.me);
         assert_eq!(f.me, a.me);
     }
+    // One read, no write: no token of the run's own.
+    assert!(w.wrote().is_empty());
 }
 
-#[test]
-fn millwright_token_is_scoped() {
-    let r = fake();
-    let a = act_as(&r, &millwright(), &app()).unwrap();
-    assert_eq!(a.token, common::MINTED);
-    let seen = r.github.seen();
-    let lines: Vec<String> = seen.iter().map(|s| s.line()).collect();
-    assert_eq!(
-        lines,
-        [
-            "GET /app",
-            "GET /repos/acme/api/installation",
-            "POST /app/installations/174742089/access_tokens"
-        ]
-    );
-    let want = Scope::agents(&["api".to_owned(), "web".to_owned()]).json();
-    let sent: serde_json::Value = serde_json::from_str(&seen[2].body).unwrap();
-    assert_eq!(sent, want);
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_read_of_the_apps_account_stops_the_run() {
+    let w = World::new().named("acme/api");
+    let faulty: Arc<dyn Site> =
+        Arc::new(Faulty::new(FakeSite::new(&w)).on(Op::Identity(IdentityOp::Me), Fault::Timeout));
+    assert!(matches!(
+        act_as(&faulty, &millwright()).await,
+        Err(industry::millwright::Stop::Failed(_))
+    ));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn millwright_with_no_factory_is_a_setting_missing() {
+    let w = World::new().named("acme/api");
+    let none = Millwright {
+        factories: BTreeMap::new(),
+        ..millwright()
+    };
+    assert!(matches!(
+        act_as(&site(&w), &none).await,
+        Err(industry::millwright::Stop::Settings(_))
+    ));
+    assert_eq!(w.sent(), 0);
 }
 
 /// The example settings with acme-web at `tag`.
@@ -113,15 +93,29 @@ fn a_factory_on_a_tehas_older_than_lowest_is_skipped_with_one_line() {
     let line = industry::millwright::skipped(&at_tag("v0.37.0"), "acme-web").unwrap();
     assert_eq!(
         line,
-        "acme-web: skipped: tehas v0.37.0 is older than v1.0.0, the lowest release industry \
-         manages; set the factory's tag to v1.0.0 or later; upgrade the factory"
+        "acme-web: skipped: tehas v0.37.0 is older than v2.0.0-alpha.1, the lowest release \
+         industry manages; set the factory's tag to v2.0.0-alpha.1 or later; upgrade the factory"
     );
-    assert!(industry::millwright::skipped(&at_tag("v1.0.0-rc.1"), "acme-web").is_some());
+    for tag in ["v1.0.0", "v1.2.0-beta.2", "v1.99.0"] {
+        assert!(
+            industry::millwright::skipped(&at_tag(tag), "acme-web").is_some(),
+            "{tag}"
+        );
+    }
 }
 
 #[test]
 fn a_factory_at_lowest_or_on_a_branch_is_trusted() {
-    for tag in ["v1.0.0", "v1.2.0-beta.2", "main", "one-github-app"] {
+    // Every 2.0.0 prerelease orders the same, so the lowest takes them all.
+    for tag in [
+        "v2.0.0-alpha.1",
+        "v2.0.0-alpha.2",
+        "v2.0.0-beta.1",
+        "v2.0.0",
+        "v2.1.0",
+        "main",
+        "one-github-app",
+    ] {
         assert_eq!(
             industry::millwright::skipped(&at_tag(tag), "acme-web"),
             None,
@@ -143,42 +137,44 @@ fn api_with(features: &[&str]) -> String {
         .to_string()
 }
 
-/// The three states of #819: the feature listed, the feature absent, and
-/// an answer that does not read, which starts nothing.
+/// Every start is the factory's `tehas start` (#819): millwright starts work
+/// only where the factory's api lists `host-start` with the rest of
+/// `NEEDED`. A factory without it, or an answer that does not read, starts
+/// nothing, and no label stands in.
 #[test]
-fn a_start_goes_by_what_the_factory_s_api_lists() {
-    use industry::millwright::start_by;
-    use millwright::facts::StartBy;
+fn a_start_needs_host_start_in_the_factory_s_api() {
+    use industry::millwright::can_start;
 
-    let mut with: Vec<&str> = factory_api::NEEDED.to_vec();
-    with.push(factory_api::HOST_START);
     assert_eq!(
-        start_by(answered(0, &api_with(&with), "")),
-        Ok(StartBy::Host)
+        can_start(answered(0, &api_with(&factory_api::NEEDED), "")),
+        Ok(())
     );
+    let without: Vec<&str> = factory_api::NEEDED
+        .into_iter()
+        .filter(|f| *f != factory_api::HOST_START)
+        .collect();
     assert_eq!(
-        start_by(answered(0, &api_with(&factory_api::NEEDED), "")),
-        Ok(StartBy::Label)
+        can_start(answered(0, &api_with(&without), "")),
+        Err("tehas api: the factory lacks \"host-start\"".to_owned())
     );
     // A feature of a similar name is not the feature.
-    assert_eq!(
-        start_by(answered(0, &api_with(&["host-start-later"]), "")),
-        Ok(StartBy::Label)
-    );
+    let mut similar = without.clone();
+    similar.push("host-start-later");
+    assert!(can_start(answered(0, &api_with(&similar), "")).is_err());
 
     let unread = [
-        start_by(Err(io::Error::new(
+        can_start(Err(io::Error::new(
             io::ErrorKind::TimedOut,
             "no answer in time",
         ))),
-        start_by(answered(1, "", "boom")),
-        start_by(answered(0, "not json", "")),
-        start_by(answered(
+        can_start(answered(1, "", "boom")),
+        can_start(answered(0, "not json", "")),
+        can_start(answered(
             0,
-            &api_with(&with).replace(r#""api":1"#, r#""api":2"#),
+            &api_with(&factory_api::NEEDED).replace(r#""api":1"#, r#""api":2"#),
             "",
         )),
-        start_by(Ok(Output {
+        can_start(Ok(Output {
             status: None,
             stdout: Vec::new(),
             stderr: String::new(),
@@ -216,7 +212,7 @@ fn a_host_start_is_taken_only_from_an_answer_that_records_it() {
 /// `HOME`, as the refresh ask does.
 #[test]
 fn incus_runs_tehas_start_as_the_factory_s_user() {
-    let i = industry::backend::Incus {
+    let i = provision::backend::Incus {
         user: "tehas".to_owned(),
     };
     assert_eq!(
@@ -242,13 +238,4 @@ fn incus_runs_tehas_start_as_the_factory_s_user() {
     );
     assert_eq!(i.start_args("acme-web", 0), None);
     assert_eq!(i.start_args("acme-web", factory_api::ISSUE_MAX + 1), None);
-}
-
-/// A factory millwright decides for starts on a label until its `tehas api`
-/// is read.
-#[test]
-fn a_factory_starts_on_a_label_until_its_api_is_read() {
-    for f in factories(&millwright(), "acme-industry[bot]") {
-        assert_eq!(f.start_by, millwright::facts::StartBy::Label);
-    }
 }

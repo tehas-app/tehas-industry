@@ -3,9 +3,8 @@
 //! dependency in it again.
 
 mod atomic;
+mod edit;
 mod envfile;
-mod login;
-mod release_gate;
-mod release_parse;
-mod safe_hosts;
+mod rewrite;
+mod secrets;
 mod settings;

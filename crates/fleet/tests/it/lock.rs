@@ -5,8 +5,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use fleet::layout::Layout;
-use fleet::lock::{self, HELD, Holder, LOCK, Locked};
+use fleet::rollout::{self, HELD, Holder, LOCK, Locked};
+use provision::layout::Layout;
 use testing::TestDir;
 
 /// A host under `dir` with the fleet state directory made, as
@@ -29,7 +29,7 @@ fn holder(pid: u32, since: i64) -> Holder {
 fn the_lock_lives_in_the_fleet_state_directory_under_the_root() {
     let dir = TestDir::new("fleet-lock");
     let l = host(&dir);
-    let _held = lock::take(&l, &holder(7, 100)).unwrap();
+    let _held = rollout::take(&l, &holder(7, 100)).unwrap();
     assert!(
         dir.join("var/lib/industry/state/fleet/fleet.lock")
             .is_file()
@@ -61,8 +61,8 @@ fn its_name_is_apart_from_the_other_locks() {
 fn a_second_take_is_refused_naming_the_holder_and_the_unit() {
     let dir = TestDir::new("fleet-lock");
     let l = host(&dir);
-    let _held = lock::take(&l, &holder(4242, 1_800_000_000)).unwrap();
-    let e = lock::take(&l, &holder(1, 2)).unwrap_err();
+    let _held = rollout::take(&l, &holder(4242, 1_800_000_000)).unwrap();
+    let e = rollout::take(&l, &holder(1, 2)).unwrap_err();
     let Locked::Held {
         path, holder: who, ..
     } = &e
@@ -88,10 +88,10 @@ fn a_second_take_is_refused_naming_the_holder_and_the_unit() {
 fn a_record_that_cannot_be_read_still_refuses() {
     let dir = TestDir::new("fleet-lock");
     let l = host(&dir);
-    let _held = lock::take(&l, &holder(9, 9)).unwrap();
+    let _held = rollout::take(&l, &holder(9, 9)).unwrap();
     // As a holder that died halfway through its record would leave it.
     std::fs::write(l.fleet().join(LOCK), "industry=teh").unwrap();
-    let e = lock::take(&l, &holder(1, 2)).unwrap_err();
+    let e = rollout::take(&l, &holder(1, 2)).unwrap_err();
     assert!(matches!(e, Locked::Held { holder: None, .. }), "{e:?}");
     let m = e.message();
     assert!(m.contains("its record cannot be read"), "{m}");
@@ -106,8 +106,8 @@ fn a_record_that_cannot_be_read_still_refuses() {
 fn a_dropped_lock_is_free_and_the_next_take_rewrites_the_record() {
     let dir = TestDir::new("fleet-lock");
     let l = host(&dir);
-    drop(lock::take(&l, &holder(1, 1)).unwrap());
-    let _held = lock::take(&l, &holder(2, 2)).unwrap();
+    drop(rollout::take(&l, &holder(1, 1)).unwrap());
+    let _held = rollout::take(&l, &holder(2, 2)).unwrap();
     assert_eq!(
         std::fs::read_to_string(l.fleet().join(LOCK)).unwrap(),
         "industry=tehas\npid=2\nsince=2\n"
@@ -118,7 +118,7 @@ fn a_dropped_lock_is_free_and_the_next_take_rewrites_the_record() {
 fn a_missing_state_directory_fails_and_is_not_made() {
     let dir = TestDir::new("fleet-lock");
     let l = Layout::under(&dir);
-    let e = lock::take(&l, &holder(1, 1)).unwrap_err();
+    let e = rollout::take(&l, &holder(1, 1)).unwrap_err();
     assert!(
         matches!(&e, Locked::Failed(m) if m.contains("state/fleet/fleet.lock")),
         "{e:?}"
@@ -136,15 +136,15 @@ fn a_bad_industry_name_takes_nothing() {
         pid: 1,
         since: 1,
     };
-    assert!(matches!(lock::take(&l, &bad), Err(Locked::Failed(_))));
+    assert!(matches!(rollout::take(&l, &bad), Err(Locked::Failed(_))));
     assert!(!l.fleet().join(LOCK).exists());
 }
 
 #[test]
 fn the_unit_is_named_from_the_industry_alone() {
-    assert_eq!(lock::unit("tehas"), "industry-fleet-tehas.service");
+    assert_eq!(rollout::unit_name("tehas"), "industry-fleet-tehas.service");
     assert_eq!(
-        lock::inspect("tehas"),
+        rollout::inspect("tehas"),
         "systemctl status industry-fleet-tehas.service"
     );
 }
@@ -201,7 +201,7 @@ fn helper_holds_the_lock_until_it_ends() {
         return;
     };
     let l = Layout::under(Path::new(&root));
-    let _held = lock::take(&l, &Holder::this("tehas", 5)).unwrap();
+    let _held = rollout::take(&l, &Holder::this("tehas", 5)).unwrap();
     // Straight to the pipe: the test harness captures `println!`.
     let mut out = std::io::stdout().lock();
     out.write_all(b"held\n").unwrap();
@@ -235,7 +235,7 @@ fn a_process_that_dies_holding_the_lock_strands_nothing() {
         lines.by_ref().any(|l| l.unwrap().ends_with(" held")),
         "the helper never took the lock"
     );
-    let e = lock::take(&l, &holder(1, 1)).unwrap_err();
+    let e = rollout::take(&l, &holder(1, 1)).unwrap_err();
     assert!(
         matches!(&e, Locked::Held { holder: Some(h), .. } if h.pid == child.id() && h.since == 5),
         "{e:?}"
@@ -243,5 +243,5 @@ fn a_process_that_dies_holding_the_lock_strands_nothing() {
     // A crash: no unlock, no clean exit. The kernel lets the lock go.
     child.kill().unwrap();
     child.wait().unwrap();
-    let _held = lock::take(&l, &holder(2, 2)).unwrap();
+    let _held = rollout::take(&l, &holder(2, 2)).unwrap();
 }

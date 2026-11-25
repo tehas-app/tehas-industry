@@ -1,0 +1,131 @@
+//! Where industry keeps its programs, settings, state and secrets on a host
+//! `init` set up. Rooted, so the tests can put the host in a directory.
+//! With it, what else names the host's layout: the answers `init` keeps,
+//! the system units, and the names of a release's files. The units inside
+//! the containers are each container's, so this names no container. One module, which the
+//! provision crate took whole (docs/plans/2026-11-21-coding-standard-v2.md,
+//! I7). industry-fleet asks it too, for the fleet's directory and the
+//! release names, and keeps no copy. The services' addresses on the bridge
+//! are `settings::bridge`'s, since the workshop reads them too.
+
+pub mod answers;
+pub mod release;
+pub mod units;
+
+use std::path::{Path, PathBuf};
+
+/// The account the units run as. `init` makes it.
+pub const USER: &str = "industry";
+/// Its login shell. It is in incus-admin, which is root on the host, so it
+/// has none.
+pub const SHELL: &str = "/usr/sbin/nologin";
+/// The account the workshop's gate key logs in as. sshd runs a forced command
+/// through the user's login shell, so this one has a shell, and nothing
+/// else: no password, no group but its own, a home that is root's, one key
+/// whose forced command is the gate, which sudo lets it run as `USER`.
+pub const GATE_USER: &str = "industry-gate";
+pub const GATE_SHELL: &str = "/bin/sh";
+/// The file under the fleet state directory that holds the plan a person
+/// is asked about.
+pub const PLAN_FILE: &str = "plan.json";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub root: PathBuf,
+}
+
+impl Layout {
+    /// The host itself.
+    pub fn system() -> Layout {
+        Layout {
+            root: PathBuf::from("/"),
+        }
+    }
+
+    /// A host under `root`, for the tests.
+    pub fn under(root: &Path) -> Layout {
+        Layout {
+            root: root.to_owned(),
+        }
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.root.join(path)
+    }
+
+    /// The programs.
+    pub fn bin(&self) -> PathBuf {
+        self.at("usr/local/bin")
+    }
+
+    /// The millwright skills the workshop's container gets, one directory each.
+    pub fn skills(&self) -> PathBuf {
+        self.at("usr/local/share/industry/skills")
+    }
+
+    /// The industry user's home, which holds the deploy key.
+    pub fn home(&self) -> PathBuf {
+        self.at("var/lib/industry")
+    }
+
+    /// The gate user's home, which holds only its `authorized_keys`.
+    pub fn gate_home(&self) -> PathBuf {
+        self.at("var/lib/industry-gate")
+    }
+
+    /// The sudoers drop-in that lets the gate user run the gate as industry.
+    pub fn sudoers_gate(&self) -> PathBuf {
+        self.at("etc/sudoers.d/industry-gate")
+    }
+
+    /// The checkout of the settings repository.
+    pub fn settings(&self) -> PathBuf {
+        self.at("var/lib/industry/settings")
+    }
+
+    /// The state of one part: `loop`, `millwright` or `gateway`.
+    pub fn state(&self, part: &str) -> PathBuf {
+        self.at("var/lib/industry/state").join(part)
+    }
+
+    /// industry-fleet's state directory on the host.
+    pub fn fleet(&self) -> PathBuf {
+        self.state("fleet")
+    }
+
+    /// industry-fleet's plan file, written before the ask.
+    pub fn plan_file(&self) -> PathBuf {
+        self.fleet().join(PLAN_FILE)
+    }
+
+    /// The encrypted credentials, where systemd looks for them by name.
+    pub fn credstore(&self) -> PathBuf {
+        self.at("etc/credstore.encrypted")
+    }
+
+    /// The system units.
+    pub fn units(&self) -> PathBuf {
+        self.at("etc/systemd/system")
+    }
+
+    /// The host's SSH key, which the workshop's container pins for the gate.
+    pub fn host_key(&self) -> PathBuf {
+        self.at("etc/ssh/ssh_host_ed25519_key.pub")
+    }
+
+    /// The answers `init` was given. No secret is in it.
+    pub fn answers(&self) -> PathBuf {
+        self.at("etc/industry/init.toml")
+    }
+
+    /// There while the secrets hold what the running gateway has not read.
+    pub fn gateway_stale(&self) -> PathBuf {
+        self.at("etc/industry/gateway-stale")
+    }
+
+    /// There while the shared secrets changed since the running loop read
+    /// them: it reads the App's key and ID there.
+    pub fn loop_stale(&self) -> PathBuf {
+        self.at("etc/industry/loop-stale")
+    }
+}

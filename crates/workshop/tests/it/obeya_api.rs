@@ -8,20 +8,22 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use github_client::fake;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper_util::rt::TokioIo;
+use net::now;
 use serde_json::{Value, json};
 use testing::TestDir;
-use testing::fake_github::{self, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use web_kit::now;
-use workshop::auth::{Auth, Oauth, ObeyaAccess, Person, Seat, WizardAccess, challenge, form};
-use workshop::pacer::Input;
-use workshop::pages::Known;
-use workshop::store::Store;
-use workshop::web::{App, Sink};
+use workshop::web::App;
+use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge, form};
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::Sink;
+use workshop_sync::board::Known;
+use workshop_sync::obeya::ObeyaAccess;
+use workshop_sync::store::Store;
 
 const FACTORY: &str = "acme-web";
 const REPO: &str = "acme/acme-web";
@@ -33,7 +35,7 @@ const OBEYA_KEY: &str = "obeya-key-not-real";
 const WIZARD: &str = "http://wizard.tehas";
 const WIZARD_KEY: &str = "wizard-key-not-real";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-const PERSON_TOKEN: &str = fake_github::USER_TOKEN;
+const PERSON_TOKEN: &str = fake::USER_TOKEN;
 
 #[derive(Default)]
 struct Quiet;
@@ -42,32 +44,8 @@ impl Sink for Quiet {
     fn input(&self, _: Input) {}
 }
 
-/// Tickets no test here reads: only their setups count, for `allowed`.
-struct NoIssues;
-
-impl workshop::ticket_chat::Issues for NoIssues {
-    fn issue<'a>(
-        &'a self,
-        _repo: &'a str,
-        _n: u64,
-    ) -> workshop::ticket_chat::Fut<'a, Option<Value>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn write<'a>(
-        &'a self,
-        _repo: &'a str,
-        _n: u64,
-        _step: &'a queue::ticket::Step,
-        _token: &'a str,
-    ) -> workshop::ticket_chat::Fut<'a, String> {
-        Box::pin(async { Err("no writes here".to_owned()) })
-    }
-}
-
 struct Rig {
     _dir: TestDir,
-    _gh: Fake,
     addr: SocketAddr,
     auth: Arc<Auth>,
     cookie: String,
@@ -78,31 +56,13 @@ struct Rig {
 /// and janit's landing cookie.
 async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
     let dir = TestDir::new("obeya-api");
-    let gh = fake_github::start(fake_github::Script::default());
-    gh.tracker(|g| {
-        g.repo = json!({"private": true, "has_issues": true, "archived": false,
-                        "permissions": {"pull": true, "triage": false, "push": false}});
-    });
     let store = Arc::new(Store::open(&dir.to_path_buf().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(8);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_string(), sink)]);
-    let ghc = Arc::new(
-        workshop::github::Gh::new(github_app::App {
-            id: 1,
-            pem: String::new(),
-        })
-        .with_api(&gh.url),
-    );
-    let auth = Arc::new(Auth::new(
-        Oauth {
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            web: "https://github.com".into(),
-            origin: format!("http://{LANDING}"),
-        },
-        ghc,
-    ));
+    let auth = Arc::new(Auth::new(Sites {
+        origin: format!("http://{LANDING}"),
+    }));
     app.sign_in_with(Arc::clone(&auth));
     if wizard {
         app.wizard_with(
@@ -124,14 +84,24 @@ async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
         endpoints: Vec::new(),
     });
     app.keep_tickets(
-        vec![workshop::ticket_chat::Setup {
+        vec![workshop_sync::ticket_chat::Setup {
             factory: FACTORY.into(),
             repo: REPO.into(),
             tickets: settings::Tickets::Labels,
             markers: markers.iter().map(|m| (*m).to_owned()).collect(),
             machine: Default::default(),
         }],
-        Arc::new(NoIssues),
+        // A private repository with no tickets, janit signed in to it and
+        // able to read it.
+        BTreeMap::from([(
+            FACTORY.to_owned(),
+            Arc::new(tehas_ports::fake::FakeSite::new(
+                &tehas_ports::fake::World::new()
+                    .private()
+                    .person(workshop::web::person_key("janit").as_str(), "janit"),
+            )) as Arc<dyn tehas_ports::Site>,
+        )]),
+        None,
     );
     let id = auth
         .session_for(Person::new("janit".into(), PERSON_TOKEN.into()), now())
@@ -141,7 +111,6 @@ async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
     tokio::spawn(app.serve(listener));
     Rig {
         _dir: dir,
-        _gh: gh,
         addr,
         auth,
         cookie: format!("industry_session={id}"),

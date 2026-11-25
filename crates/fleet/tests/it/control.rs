@@ -4,7 +4,7 @@
 use crate::common;
 
 use common::Host;
-use fleet::control::{self, Answer};
+use fleet::rollout::{self, Answer};
 
 fn argv(h: &Host) -> Vec<Vec<String>> {
     h.argvs
@@ -45,7 +45,7 @@ fn unlock_is_one_command_on_the_host_as_the_industry_user() {
         0,
         "voided\nfree\n",
     );
-    let a = control::unlock_on_host(&h, "tehas", false).unwrap();
+    let a = rollout::unlock_on_host(&h, "tehas", false).unwrap();
     assert_eq!(
         a,
         Answer {
@@ -70,7 +70,7 @@ fn force_is_the_same_command_with_its_flag_and_keeps_a_held_code() {
         75,
         "voided\nheld by process 7\n",
     );
-    let a = control::unlock_on_host(&h, "tehas", true).unwrap();
+    let a = rollout::unlock_on_host(&h, "tehas", true).unwrap();
     assert_eq!(a.code, 75);
     assert_eq!(a.lines, line(&["voided", "held by process 7"]));
     assert_eq!(
@@ -87,7 +87,7 @@ fn force_is_the_same_command_with_its_flag_and_keeps_a_held_code() {
 fn a_failed_unlock_names_the_industry() {
     let h = Host::default();
     h.answer("ssh tehas", 255, "");
-    let e = control::unlock_on_host(&h, "tehas", false).unwrap_err();
+    let e = rollout::unlock_on_host(&h, "tehas", false).unwrap_err();
     assert!(e.starts_with("industry tehas:"), "{e}");
     assert!(e.contains("exit 255"), "{e}");
 }
@@ -96,8 +96,8 @@ fn a_failed_unlock_names_the_industry() {
 fn a_bad_industry_name_runs_nothing() {
     for name in ["", "-oProxyCommand=x", "Tehas", "te has", "../tehas"] {
         let h = Host::default();
-        assert!(control::unlock_on_host(&h, name, true).is_err(), "{name:?}");
-        assert!(control::status(&h, name).is_err(), "{name:?}");
+        assert!(rollout::unlock_on_host(&h, name, true).is_err(), "{name:?}");
+        assert!(rollout::status(&h, name).is_err(), "{name:?}");
         assert!(h.calls.borrow().is_empty(), "{name:?}");
     }
 }
@@ -111,7 +111,7 @@ fn status_names_the_unit_and_how_to_follow_it_then_the_host_report() {
         "ticket: x\nlock: y\n",
     );
     h.answer("ssh tehas systemctl is-active", 0, "active\n");
-    let a = control::status(&h, "tehas").unwrap();
+    let a = rollout::status(&h, "tehas").unwrap();
     assert_eq!(a.code, 0);
     assert_eq!(a.lines.len(), 3);
     assert!(
@@ -148,7 +148,7 @@ fn status_names_the_unit_and_how_to_follow_it_then_the_host_report() {
 fn status_of_a_unit_not_running_says_a_rollout_can_start() {
     let h = Host::default();
     h.answer("ssh tehas systemctl is-active", 3, "inactive\n");
-    let a = control::status(&h, "tehas").unwrap();
+    let a = rollout::status(&h, "tehas").unwrap();
     assert_eq!(
         a.lines[0],
         "unit: industry-fleet-tehas.service is not running (inactive); a new rollout can start it"
@@ -159,6 +159,6 @@ fn status_of_a_unit_not_running_says_a_rollout_can_start() {
 fn status_with_no_answer_from_systemctl_fails() {
     let h = Host::default();
     h.answer("ssh tehas systemctl is-active", 255, "");
-    let e = control::status(&h, "tehas").unwrap_err();
+    let e = rollout::status(&h, "tehas").unwrap_err();
     assert!(e.contains("systemctl is-active"), "{e}");
 }

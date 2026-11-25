@@ -13,7 +13,14 @@
 //! settings checkout, and the host's is `[fleet.<industry>] tag`. Whether a
 //! tag has a release is the GitHub check's, which is not made here.
 
+use std::future::Future;
+use std::io;
 use std::path::Path;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+use factory_api::factory::{Backend, Factory as FactoryApi, quote};
+use settings::view::fleet::Fleet;
 
 use crate::Seconds;
 use crate::approval::checked;
@@ -127,18 +134,16 @@ pub fn report(r: &dyn Runner, settings_dir: &Path, now: Seconds) -> Report {
         Ok(s) => s,
         Err(p) => return Report::Settings(p.0),
     };
-    let Some(fleet) = &s.fleet else {
-        return Report::Settings(vec![
-            "industry.toml: no [fleet]; name the industries industry-fleet drives".to_owned(),
-        ]);
+    let fleet = match Fleet::of(&s) {
+        Ok(f) => f,
+        Err(e) => return Report::Settings(vec![e]),
     };
-    let settings::Backend::Incus { user, .. } = &s.backend;
     let industries = fleet
         .industries
         .iter()
         .map(|(name, i)| {
-            let planned = |f: &String| s.factories.get(f).map(|f| f.tag.clone());
-            industry(r, user, name, i, &planned)
+            let planned = |f: &String| fleet.planned.get(f).cloned();
+            industry(r, &fleet.user, name, i, &planned)
         })
         .collect();
     Report::Read {
@@ -151,7 +156,7 @@ fn industry(
     r: &dyn Runner,
     user: &str,
     name: &str,
-    fleet: &settings::FleetIndustry,
+    fleet: &settings::view::fleet::Industry,
     planned: &dyn Fn(&String) -> Option<String>,
 ) -> Industry {
     let target = name.to_owned();
@@ -211,7 +216,7 @@ fn host(r: &dyn Runner, target: &str, planned: Option<String>) -> Host {
     } else {
         match String::from_utf8(out.stdout) {
             Ok(t) if t.trim().is_empty() => Reported::None,
-            Ok(t) if usable(t.trim()) && settings::is_tag(t.trim()) => {
+            Ok(t) if usable(t.trim()) && queue::milestone::is_tag(t.trim()) => {
                 Reported::Tag(t.trim().to_owned())
             }
             _ => Reported::Unusable,
@@ -239,19 +244,64 @@ fn machine(r: &dyn Runner, target: &str, name: &str) -> Result<Machine, String> 
     }
 }
 
+/// A factory's machine on an industry's host, reached over `ssh` and
+/// `sudo incus`: fleet's [`Backend`], so the factory's command is named by
+/// factory-api's [`factory_api::factory::Factory`] and never spelled here.
+struct Ssh<'a> {
+    r: &'a dyn Runner,
+    target: &'a str,
+    user: &'a str,
+}
+
+impl Backend for Ssh<'_> {
+    /// The runner is not async: the command runs here, and the future is
+    /// ready when it is returned. ssh joins its words into one line for the
+    /// far side's shell, so each argument of `tehas` is quoted: some carry
+    /// free text (a limit's reason, a host message).
+    fn run(
+        &self,
+        factory: &str,
+        args: &[String],
+    ) -> impl Future<Output = io::Result<factory_api::factory::Output>> + Send {
+        let home = format!("/home/{}", self.user);
+        let tehas = format!("{home}/tehas/bin/tehas");
+        let mut all = vec![
+            "sudo", "incus", "exec", factory, "--cwd", &home, "--", "runuser", "-u", self.user,
+            "--", &tehas,
+        ];
+        let quoted: Vec<String> = args.iter().map(|a| quote(a)).collect();
+        all.extend(quoted.iter().map(String::as_str));
+        let out = ssh(self.r, self.target, &all)
+            .map(|o| factory_api::factory::Output {
+                status: o.status,
+                stdout: o.stdout,
+                stderr: o.stderr,
+            })
+            .map_err(io::Error::other);
+        std::future::ready(out)
+    }
+}
+
+/// The answer of a future that is ready at once, as [`Ssh`]'s are.
+fn now<F: Future<Output = io::Result<factory_api::factory::Output>>>(
+    f: F,
+) -> io::Result<factory_api::factory::Output> {
+    match pin!(f).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(out) => out,
+        Poll::Pending => Err(io::Error::other("the factory did not answer at once")),
+    }
+}
+
 fn api(r: &dyn Runner, target: &str, user: &str, name: &str) -> Reported {
-    let home = format!("/home/{user}");
-    let tehas = format!("{home}/tehas/bin/tehas");
-    let args = [
-        "sudo", "incus", "exec", name, "--cwd", &home, "--", "runuser", "-u", user, "--", &tehas,
-        "api", "--json",
-    ];
-    let out = match ssh(r, target, &args) {
+    let ssh = Ssh { r, target, user };
+    let out = match now(FactoryApi::new(&ssh, name).api()) {
         Ok(o) => o,
-        Err(e) => return Reported::Unread(e),
+        Err(e) => return Reported::Unread(e.to_string()),
     };
     if !out.ok() {
-        return Reported::Unread(format!("tehas api: {}", out.failure()));
+        // Fleet's own reading of a failure, as for every program it runs.
+        let why = crate::run::failure(out.status, &out.stderr);
+        return Reported::Unread(format!("tehas api: {why}"));
     }
     let Ok(text) = String::from_utf8(out.stdout) else {
         return Reported::Unread("tehas api: not UTF-8".to_owned());

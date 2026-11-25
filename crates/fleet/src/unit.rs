@@ -16,8 +16,8 @@ use std::fmt;
 use std::path::Path;
 
 use crate::approval::{checked, on_root};
-use crate::layout::{Layout, USER};
 use crate::run::Runner;
+use provision::layout::{Layout, USER};
 
 /// The program the unit runs, under the layout's program directory.
 pub const PROGRAM: &str = "industry-fleet";
@@ -38,7 +38,8 @@ impl fmt::Display for UnitError {
 
 impl std::error::Error for UnitError {}
 
-/// The unit name for one industry: the pure half, reachable on its own.
+/// The systemd transient unit one rollout of `industry` runs as. A function
+/// of the name alone, so every laptop computes the same one.
 pub fn unit_name(industry: &str) -> String {
     format!("industry-fleet-{industry}.service")
 }

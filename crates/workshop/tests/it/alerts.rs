@@ -9,16 +9,18 @@ use testing::TestDir;
 use tokio::sync::broadcast;
 use wire::status::View;
 use workshop::alerts;
-use workshop::pacer::Input;
-use workshop::pages::{self, Known};
-use workshop::store::Store;
-use workshop::web::{App, Sink};
+use workshop::pages;
+use workshop::web::App;
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::{Keep, Sink};
+use workshop_sync::board::Known;
+use workshop_sync::store::Store;
 
 const NOW: i64 = 1_793_280_000;
 
 fn status(web: Value, api: Value) -> View {
     snapshot(json!({
-        "api": 1,
+        "api": 2,
         "at": NOW,
         "pools": [{"name": "main", "ceiling": 4, "max_wait": 86400, "factories": [
             {"name": "acme-web", "priority": "high", "tag": "v0.10.2", "running": 0,
@@ -83,7 +85,7 @@ fn no_alerts_no_banner() {
         status(json!([]), json!([])),
         // A loop before alerts says nothing of them.
         snapshot(
-            json!({"api": 1, "at": NOW, "pools": [{"name": "main", "ceiling": 4, "max_wait": 3600,
+            json!({"api": 2, "at": NOW, "pools": [{"name": "main", "ceiling": 4, "max_wait": 3600,
             "factories": [{"name": "acme-web", "priority": "high", "tag": "v0.10.2",
                            "running": 0, "held": 0}]}]}),
         ),

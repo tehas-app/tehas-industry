@@ -80,7 +80,6 @@ impl Factory {
 pub struct Report {
     /// Paused by a person, locally or by label.
     pub paused: bool,
-    pub all_hands: bool,
     /// Issues in line: accepted for work, whether or not they can start.
     pub waiting: u32,
     /// Of those, the issues the factory could start now if there were room.
@@ -155,8 +154,6 @@ pub enum Why {
     /// Its cycles running and pull requests waiting for review fill its
     /// `wip`, or the pull requests could not be read.
     WipFull,
-    /// Another factory in the pool is all-hands.
-    AllHands,
     /// Got every slot it could use.
     Given,
     /// Got the slot because it was held longer than the pool's `max_wait`.
@@ -204,10 +201,6 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
         })
         .collect();
 
-    let all_hands = factories
-        .iter()
-        .any(|f| f.report.as_ref().is_some_and(|r| r.all_hands));
-
     // How many slots each factory could use now, whoever gets them. None at
     // its budget: what runs still counts against the ceiling, and no new
     // cycle may start, so it asks for nothing and no slot is wasted on it.
@@ -222,15 +215,6 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
             _ => 0,
         })
         .collect();
-    // Under all-hands only the all-hands factories may take them.
-    let want: Vec<u32> = factories
-        .iter()
-        .zip(&could_use)
-        .map(|(f, &n)| {
-            let in_all_hands = f.report.as_ref().is_some_and(|r| r.all_hands);
-            if all_hands && !in_all_hands { 0 } else { n }
-        })
-        .collect();
 
     let running: u64 = factories.iter().map(|f| u64::from(f.running)).sum();
     let mut free = u64::from(pool.ceiling).saturating_sub(running);
@@ -241,13 +225,10 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
     // among slots given at the same time fewer goes first, so equals take
     // turns within one call too.
     let mut tie_start: Vec<Option<Seconds>> = states.iter().map(|s| s.last_start).collect();
-    let mut over_limit: Vec<bool> = states
-        .iter()
-        .map(|s| !all_hands && s.held > pool.max_wait)
-        .collect();
+    let mut over_limit: Vec<bool> = states.iter().map(|s| s.held > pool.max_wait).collect();
 
     while free > 0 {
-        let open = (0..factories.len()).filter(|&i| want[i] > given[i]);
+        let open = (0..factories.len()).filter(|&i| could_use[i] > given[i]);
         let longest_held = open.clone().filter(|&i| over_limit[i]).max_by_key(|&i| {
             (
                 states[i].held,
@@ -283,7 +264,7 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
         let others_got = total_given > given[i];
         let wanted_more = could_use[i] > given[i];
         let s = &mut states[i];
-        if wanted_more && others_got && !all_hands {
+        if wanted_more && others_got {
             s.passed_over = true;
         }
         let why = match &f.report {
@@ -292,23 +273,18 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
             // every factory alike, and is what a person must fix first.
             _ if f.disk_held => Why::DiskHeld,
             Some(r) if r.paused => Why::Paused,
-            // All-hands already took the slots, and an escalation nobody asked
-            // for is the fact to show. Otherwise the budget, which is the
-            // reason the owner set.
-            Some(r) if f.budget_spent && all_hands && !r.all_hands => Why::AllHands,
             _ if f.budget_spent => Why::BudgetSpent,
             // In line and waiting on a person is nothing to start.
             Some(r) if r.waiting == 0 || r.startable == 0 => Why::NothingWaiting,
             Some(r) if r.room == Some(0) => Why::AtOwnLimit,
             Some(_) if f.wip_room() == Some(0) => Why::WipFull,
-            Some(r) if all_hands && !r.all_hands => Why::AllHands,
             Some(_) if by_waiting_limit[i] => Why::WaitingLimit,
             Some(_) if !wanted_more => Why::Given,
             Some(_) if others_got => Why::Priority,
             Some(_) => Why::PoolFull,
         };
         // The clock stops while the factory is down, paused, at its own
-        // limits, has nothing waiting, or anyone is all-hands.
+        // limits, or has nothing waiting.
         let can_wait = matches!(
             why,
             Why::Given | Why::WaitingLimit | Why::Priority | Why::PoolFull
@@ -328,16 +304,12 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
         if s.stuck_clock && s.stuck_for > pool.stuck_after {
             stuck.insert(f.name.clone());
         }
-        let in_all_hands = f.report.as_ref().is_some_and(|r| r.all_hands);
         // A disk hold is a limit of 0, not of what runs: a cycle that ends
         // under it is not replaced, and the hold stops planning too.
         let (cycles, plan) = if f.disk_held {
             (0, false)
         } else {
-            (
-                f.running.saturating_add(given[i]),
-                in_all_hands || !all_hands,
-            )
+            (f.running.saturating_add(given[i]), true)
         };
         allowances.insert(
             f.name.clone(),

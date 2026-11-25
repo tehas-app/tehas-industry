@@ -15,7 +15,6 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::bounded::{self, Kill};
-use crate::github;
 use crate::mem;
 use crate::reserved::{self, HoldRead};
 
@@ -356,7 +355,7 @@ fn as_factory(env: &HashMap<String, String>, file: &Path) -> HashMap<String, Str
             !k.starts_with("MW_")
                 || matches!(
                     k.as_str(),
-                    "MW_MEMORY" | "MW_CONFIG_DIR" | "MW_FACTORY_CMD" | github::API_SETTING
+                    "MW_MEMORY" | "MW_CONFIG_DIR" | "MW_FACTORY_CMD" | crate::API_SETTING
                 )
         })
         .map(|(k, v)| (k.clone(), v.clone()))
@@ -439,7 +438,7 @@ fn read_factory(cmd: &Path, env: &HashMap<String, String>, args: &[&str]) -> Ran
 
 /// The time now, as the memory writes it.
 fn now_iso() -> String {
-    chrono::DateTime::from_timestamp(web_kit::now(), 0)
+    chrono::DateTime::from_timestamp(net::now(), 0)
         .map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string())
         .unwrap_or_default()
 }
@@ -475,7 +474,10 @@ fn is_reserved(settings: &HashMap<String, String>, held: &HoldRead, n: &str) -> 
     if s.list.contains(&n) {
         return true;
     }
-    match settings.get("MW_REPO").filter(|r| ::settings::is_repo(r)) {
+    match settings
+        .get("MW_REPO")
+        .filter(|r| ::queue::login::is_repo(r))
+    {
         Some(repo) => matches!(held(repo, n), Ok(Some(_))),
         None => false,
     }

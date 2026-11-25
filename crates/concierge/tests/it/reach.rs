@@ -1,12 +1,13 @@
 use testing::fake_mcp;
 
+use mcp::FactoryTool;
 use testing::fake_http as fake;
 
+use net::now;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use web_kit::now;
 
 use concierge::config::Config;
 use concierge::gate::{Rounds, Seen, State};
@@ -58,8 +59,8 @@ fn issues() -> Value {
 
 fn dashboard_script() -> Script {
     Script::default()
-        .tool("factory_status", status())
-        .tool("factory_issues", issues())
+        .tool(FactoryTool::Status.name(), status())
+        .tool(FactoryTool::Issues.name(), issues())
 }
 
 fn config(mcp_url: &str) -> Config {
@@ -74,7 +75,6 @@ fn config(mcp_url: &str) -> Config {
             "limits": {
                 "tokens_per_day": 500000,
                 "conversations_per_day": 100,
-                "filed_per_day": 5,
                 "messages_per_conversation": 12
             },
             "factories": {
@@ -147,7 +147,7 @@ async fn check_opens_a_public_factory_with_a_dashboard_key() {
 #[tokio::test]
 async fn a_full_key_closes_the_factory() {
     let s = setup_with(
-        dashboard_script().tool("factory_log", json!({})),
+        dashboard_script().tool(FactoryTool::Log.name(), json!({})),
         fake_mcp::KEY,
     );
     s.live.check(now()).await;
@@ -172,7 +172,7 @@ async fn a_key_the_server_refuses_stays_closed() {
 #[tokio::test]
 async fn another_factory_s_repo_closes_it() {
     let s = setup_with(
-        dashboard_script().tool("factory_status", json!({"repo": "acme/other"})),
+        dashboard_script().tool(FactoryTool::Status.name(), json!({"repo": "acme/other"})),
         fake_mcp::KEY,
     );
     s.live.check(now()).await;
@@ -182,7 +182,8 @@ async fn another_factory_s_repo_closes_it() {
 #[tokio::test]
 async fn the_gate_sees_a_new_scope_on_the_next_round() {
     let s = open().await;
-    s.mcp.set(dashboard_script().tool("factory_log", json!({})));
+    s.mcp
+        .set(dashboard_script().tool(FactoryTool::Log.name(), json!({})));
     s.live.check(now()).await;
     assert!(matches!(s.live.state(F), State::Closed { .. }));
 }
@@ -236,17 +237,6 @@ async fn an_open_gate_no_one_checks_closes_by_itself() {
     s.live.check(now() - 1801).await;
     assert!(matches!(s.live.state(F), State::Closed { .. }));
     assert!(s.live.overview(F).await.is_err());
-}
-
-#[tokio::test]
-async fn recheck_private_closes() {
-    let s = open().await;
-    s.github.set(REPO_PATH, 200, &json!({"private": true}));
-    assert!(matches!(
-        s.live.recheck(F, now()).await,
-        State::Closed { .. }
-    ));
-    assert!(matches!(s.live.state(F), State::Closed { .. }));
 }
 
 type Logs = Arc<Mutex<Vec<String>>>;
@@ -308,27 +298,6 @@ async fn noted(store: &Store, open: bool) -> Value {
     let gates = store.gates().unwrap();
     assert!(seen, "the gate was not noted as {open}: {gates}");
     gates[F].clone()
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_gate_a_recheck_closed_is_noted_and_logged_at_once() {
-    let (live, github, store, logs, _dir) = kept_gate(setup(), FAR);
-    noted(&store, true).await;
-    github.set(REPO_PATH, 200, &json!({"private": true}));
-    live.recheck(F, now()).await;
-    assert_eq!(noted(&store, false).await["why"], "private");
-    let logged = logs.lock().unwrap().join("|");
-    assert!(logged.contains(&format!("{F} gate private")), "{logged}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_doubt_on_a_recheck_is_not_noted_as_a_close() {
-    let (live, github, store, _logs, _dir) = kept_gate(setup(), FAR);
-    noted(&store, true).await;
-    github.set(REPO_PATH, 500, &json!({}));
-    live.recheck(F, now()).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(store.gates().unwrap()[F]["open"], true);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -406,37 +375,6 @@ async fn a_tool_read_s_refusal_says_nothing_of_the_gate() {
 }
 
 #[tokio::test]
-async fn recheck_public_keeps_open_and_does_not_renew() {
-    let s = open().await;
-    let before = s.live.state(F);
-    let asked = s.mcp.seen().len();
-    assert_eq!(s.live.recheck(F, now() + 5).await, before);
-    // Condition 1 only.
-    assert_eq!(s.mcp.seen().len(), asked);
-}
-
-#[tokio::test]
-async fn recheck_unknown_refuses_the_filing_and_leaves_the_reads() {
-    let s = open().await;
-    s.github.set(REPO_PATH, 500, &json!({}));
-    assert!(matches!(
-        s.live.recheck(F, now()).await,
-        State::Closed { .. }
-    ));
-    assert!(matches!(s.live.state(F), State::Open { .. }));
-}
-
-#[tokio::test]
-async fn recheck_does_not_open() {
-    let s = setup();
-    assert!(matches!(
-        s.live.recheck(F, now()).await,
-        State::Closed { .. }
-    ));
-    assert!(matches!(s.live.state(F), State::Closed { .. }));
-}
-
-#[tokio::test]
 async fn overview_copies_by_name() {
     let s = open().await;
     let v = s.live.overview(F).await.unwrap();
@@ -463,7 +401,7 @@ async fn overview_gives_hold_when_tehas_does() {
     let mut with_hold = status();
     with_hold["hold"] = json!({"why": "slots", "text": "5 cycles are running"});
     let s = setup_with(
-        Script::default().tool("factory_status", with_hold),
+        Script::default().tool(FactoryTool::Status.name(), with_hold),
         fake_mcp::KEY,
     );
     s.live.check(now()).await;
@@ -525,7 +463,7 @@ async fn issue_gives_its_stage_from_github_alone() {
         .mcp
         .seen()
         .iter()
-        .filter(|c| c.body["params"]["name"] == "factory_issues")
+        .filter(|c| c.body["params"]["name"] == FactoryTool::Issues.name())
         .count();
     assert_eq!(asked, 0);
 }
@@ -612,7 +550,7 @@ async fn results_are_kept_a_minute() {
         .mcp
         .seen()
         .iter()
-        .filter(|c| c.body["params"]["name"] == "factory_status")
+        .filter(|c| c.body["params"]["name"] == FactoryTool::Status.name())
         .count();
     // One for the gate, one for the overview.
     assert_eq!(status_calls, 2);
@@ -686,7 +624,8 @@ async fn the_gate_asks_through_a_wait() {
         .set_raw(ISSUE, 403, "{}", &[("x-ratelimit-reset", &reset)]);
     assert!(s.live.issue(F, 12).await.is_err());
     let asked = s.github.asked(REPO_PATH);
-    assert!(matches!(s.live.recheck(F, now()).await, State::Open { .. }));
+    s.live.check(now()).await;
+    assert!(matches!(s.live.state(F), State::Open { .. }));
     assert_eq!(s.github.asked(REPO_PATH), asked + 1);
 }
 
@@ -698,11 +637,6 @@ async fn a_real_refusal_of_the_gate_stays_unknown() {
         .set_raw(REPO_PATH, 403, "{}", &[("x-ratelimit-reset", &reset)]);
     let a = Anonymous::new_at(&s.github.url);
     assert_eq!(a.visibility("acme/web").await, Seen::Unknown);
-    // A wait is doubt, not a yes: a filing is told closed.
-    assert!(matches!(
-        s.live.recheck(F, now()).await,
-        State::Closed { .. }
-    ));
     // The reads have 30 minutes, as for any answer that cannot be read.
     s.live.check(now()).await;
     assert!(matches!(s.live.state(F), State::Open { .. }));
@@ -943,7 +877,7 @@ async fn no_authorization_header_reaches_github() {
     s.github.set("/search/issues", 200, &json!({"items": []}));
     s.live.issue(F, 12).await.unwrap();
     s.live.search(F, "some words").await.unwrap();
-    s.live.recheck(F, now()).await;
+    s.live.check(now()).await;
     let seen = s.github.seen();
     assert!(seen.len() >= 5, "{seen:?}");
     for c in seen {

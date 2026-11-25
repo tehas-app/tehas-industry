@@ -9,7 +9,7 @@
 //! `UPDATE_TICKET_PARTS=1 cargo test -p workshop --test it ticket_parts::`.
 
 use serde_json::{Value, json};
-use workshop::markdown::{self, Refs};
+use site::markdown::{self, Refs};
 use workshop::pages;
 use workshop::ticket_parts::{self, Sent};
 
@@ -79,9 +79,9 @@ fn with(over: Value) -> Value {
 }
 
 fn stages(marks: [&str; 6], facts: Vec<Value>, names: [Option<&str>; 6]) -> Value {
-    let keys = ["proto", "line", "plan", "prod", "review", "ship"];
+    let keys = ["idea", "line", "plan", "prod", "review", "ship"];
     let base = [
-        "Prototype",
+        "Idea",
         "In line",
         "Blueprint",
         "Production",
@@ -104,7 +104,7 @@ const NO_NAMES: [Option<&str>; 6] = [None; 6];
 
 fn production() -> Value {
     json!({
-        "stages": stages(["skip", "done", "done", "now", "todo", "todo"], vec![json!({"text": "none"}), json!({"text": ""}), json!({"text": "3 turns"}), json!({"text": "step 9 of 11"})], NO_NAMES),
+        "stages": stages(["done", "done", "done", "now", "todo", "todo"], vec![json!({"text": ""}), json!({"text": ""}), json!({"text": "3 turns"}), json!({"text": "step 9 of 11"})], NO_NAMES),
         "detail": {
             "at": 3, "tone": "prod", "ask": false,
             "rows": [[
@@ -119,7 +119,7 @@ fn production() -> Value {
 
 fn stopped() -> Value {
     json!({
-        "stages": stages(["skip", "done", "done", "stop", "todo", "todo"], vec![json!({"text": "none"}), json!({"text": ""}), json!({"text": "3 turns"}), json!({"text": "at step 10 of 11", "ago": NOW - 3600})], [None, None, None, Some("Production · stopped"), None, None]),
+        "stages": stages(["done", "done", "done", "stop", "todo", "todo"], vec![json!({"text": ""}), json!({"text": ""}), json!({"text": "3 turns"}), json!({"text": "at step 10 of 11", "ago": NOW - 3600})], [None, None, None, Some("Production · stopped"), None, None]),
         "detail": {
             "at": 3, "tone": "stop", "ask": false,
             "rows": [
@@ -133,7 +133,7 @@ fn stopped() -> Value {
 
 fn shipped() -> Value {
     json!({
-        "stages": stages(["skip", "done", "done", "done", "done", "done"], vec![json!({"text": "none"}), json!({"text": ""}), json!({"text": "3 turns"}), json!({"text": "11 steps"}), json!({"text": "merged"}), json!({"text": "", "at": NOW - 600})], NO_NAMES),
+        "stages": stages(["done", "done", "done", "done", "done", "done"], vec![json!({"text": ""}), json!({"text": ""}), json!({"text": "3 turns"}), json!({"text": "11 steps"}), json!({"text": "merged"}), json!({"text": "", "at": NOW - 600})], NO_NAMES),
         "detail": {
             "at": 5, "tone": "ship", "ask": false,
             "rows": [
@@ -147,14 +147,14 @@ fn shipped() -> Value {
 
 fn in_line() -> Value {
     json!({
-        "stages": stages(["skip", "now", "todo", "todo", "todo", "todo"], vec![json!({"text": "none"}), json!({"text": "3rd"})], NO_NAMES),
+        "stages": stages(["done", "now", "todo", "todo", "todo", "todo"], vec![json!({"text": ""}), json!({"text": "3rd"})], NO_NAMES),
         "detail": {"at": 1, "tone": "line", "ask": false, "rows": [[{"kind": "what", "text": "3rd in line"}, {"kind": "issues", "pre": "ahead: ", "issues": [401, 402], "more": 4}]], "ticks": null},
     })
 }
 
 fn review() -> Value {
     json!({
-        "stages": stages(["skip", "done", "done", "done", "wait", "todo"], vec![json!({"text": "none"}), json!({"text": ""}), json!({"text": "skipped"}), json!({"text": "11 steps"}), json!({"text": "waits on a person"})], NO_NAMES),
+        "stages": stages(["done", "done", "done", "done", "wait", "todo"], vec![json!({"text": ""}), json!({"text": ""}), json!({"text": "skipped"}), json!({"text": "11 steps"}), json!({"text": "waits on a person"})], NO_NAMES),
         "detail": {"at": 4, "tone": "review", "ask": true, "rows": [[{"kind": "what", "text": "Waiting for a person to merge"}, {"kind": "link", "pre": "", "text": "#461", "href": "https://github.com/acme/acme-web/pull/461", "post": " is ready for review"}]], "ticks": null},
     })
 }
@@ -179,7 +179,7 @@ fn progress_of(p: Value) -> String {
 fn production_draws_the_step_its_rounds_its_time_and_its_ticks() {
     let html = progress_of(production());
     for want in [
-        "<li class=\"tk-sn tk-m-skip tk-c-proto\">",
+        "<li class=\"tk-sn tk-m-done tk-c-idea\">",
         "<li class=\"tk-sn tk-m-done tk-c-line\"><span class=\"tk-dot\" aria-hidden=\"true\">✓</span><b>In line</b><small>&nbsp;</small></li>",
         "<li class=\"tk-sn tk-m-now tk-c-prod\" aria-current=\"step\">",
         "<b>Production</b><small>step 9 of 11</small>",
@@ -601,7 +601,7 @@ fn the_chat_is_text_and_its_buttons_say_what_they_do() {
             {"id": 7, "at": 1, "kind": "say", "who": "<b>who</b>", "text": hostile, "logged": null},
             {"at": 2, "kind": "line", "text": hostile, "logged": "javascript:x"},
             {"id": 8, "at": 3, "kind": "press", "who": "janit", "text": "held", "logged": "javascript:alert(1)"},
-            {"id": 9, "at": 4, "kind": "propose", "press": {"kind": "answer", "choice": "a \"b\" <c>"}, "text": "<i>x</i>", "enabled": true, "why": null},
+            {"id": 9, "at": 4, "kind": "propose", "press": {"issue": 7, "choice": "a \"b\" <c>", "by": "janit"}, "text": "<i>x</i>", "enabled": true, "why": null},
         ],
         "lock": "<script>",
     }));
@@ -627,7 +627,7 @@ fn the_chat_is_text_and_its_buttons_say_what_they_do() {
     );
     // A press is its JSON, escaped into the attribute.
     assert!(
-        html.contains("data-press=\"{&quot;kind&quot;:&quot;answer&quot;,&quot;choice&quot;:&quot;a \\&quot;b\\&quot; &lt;c&gt;&quot;}\""),
+        html.contains("data-press=\"{&quot;issue&quot;:7,&quot;choice&quot;:&quot;a \\&quot;b\\&quot; &lt;c&gt;&quot;,&quot;by&quot;:&quot;janit&quot;}\""),
         "{html}"
     );
     // A logged row with no address of GitHub says so, unlinked.
@@ -776,16 +776,34 @@ fn a_lock_shuts_logging_but_not_talking() {
 
 #[test]
 fn a_question_is_answered_by_its_buttons_unless_barred() {
-    let v = with(json!({"question": {"choices": ["Yes", "No"], "why": null}, "chat": []}));
+    let v = with(json!({"question": {"answers": [
+        {"label": "Yes", "choice": "option:1"},
+        {"label": "No", "choice": "end"},
+    ], "why": null}, "chat": []}));
     let html = chat_of(&v);
-    assert!(html.contains("<button class=\"tk-choice\" type=\"button\" data-press=\"{&quot;kind&quot;:&quot;answer&quot;,&quot;choice&quot;:&quot;Yes&quot;}\">Yes</button>"), "{html}");
+    let press = json!({"issue": v["issue"], "choice": "option:1", "by": v["you"]})
+        .to_string()
+        .replace('"', "&quot;");
+    assert!(
+        html.contains(&format!(
+            "<button class=\"tk-choice\" type=\"button\" data-press=\"{press}\">Yes</button>"
+        )),
+        "{html}"
+    );
     assert!(!html.contains("tk-empty"), "{html}");
-    let barred = chat_of(&with(
-        json!({"question": {"choices": ["Yes"], "why": "Not yours."}}),
-    ));
+    let barred = chat_of(&with(json!({"question": {
+        "answers": [{"label": "Yes", "choice": "option:1"}], "why": "Not yours."}})));
     assert!(
         barred.contains("&quot;}\" disabled>Yes</button>") && barred.contains(">Not yours.</div>"),
         "{barred}"
+    );
+    let stop = chat_of(&with(json!({"stop": {
+        "answers": [{"label": "Leave it parked", "choice": "park"}], "why": null}})));
+    assert!(
+        stop.contains("The factory stopped and asks what to do.")
+            && stop.contains("&quot;choice&quot;:&quot;park&quot;")
+            && stop.contains(">Leave it parked</button>"),
+        "{stop}"
     );
 }
 
@@ -882,14 +900,15 @@ fn page_views() -> Vec<(&'static str, Value)> {
         ),
         (
             "question",
-            with(
-                json!({"question": {"choices": ["Update this issue", "End this planning session"], "why": null}}),
-            ),
+            with(json!({"question": {"answers": [
+                    {"label": "Update this issue", "choice": "update"},
+                    {"label": "End this planning session", "choice": "end"},
+                ], "why": null}})),
         ),
         (
             "question_barred",
             with(
-                json!({"question": {"choices": ["Yes"], "why": "Your account is not one this factory takes work from."}}),
+                json!({"question": {"answers": [{"label": "Yes", "choice": "option:1"}], "why": "Your account is not one this factory takes work from."}}),
             ),
         ),
         ("assistant", assistant()),
@@ -980,4 +999,26 @@ fn the_browser_test_page_draws_what_the_renderer_writes() {
         "assets/ticket.parts.test.js is not what the renderer writes; run \
          UPDATE_TICKET_PARTS=1 cargo test -p workshop --test it ticket_parts::"
     );
+}
+
+/// A chat item of a kind the page does not know, with typed `blocks` a
+/// later plugin draws, is drawn by its `text` (docs/contract.md, "Chat
+/// items"): nothing of it is dropped, and its blocks are not read.
+#[test]
+fn a_chat_item_of_an_unknown_kind_is_drawn_by_its_text() {
+    let item = json!({
+        "id": 9, "at": 0, "kind": "chart", "who": "janit",
+        "text": "Builds per day: 3, 5, 2",
+        "blocks": [{"type": "bars", "values": [3, 5, 2]}],
+    });
+    let v = with(json!({"chat": [item.clone()]}));
+    let chat = ticket_parts::parts(&v)
+        .into_iter()
+        .find(|(name, _)| *name == "chat")
+        .unwrap()
+        .1;
+    assert!(chat.contains("Builds per day: 3, 5, 2"), "{chat}");
+    assert!(!chat.contains("bars"), "{chat}");
+    // The page's JSON carries the item as it came.
+    assert_eq!(v["chat"][0], item);
 }

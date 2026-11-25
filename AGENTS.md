@@ -83,8 +83,16 @@ never name it or quote its runs in a public repository.
 - Adopt a new tehas release (`industry factory upgrade`, a settings change)
   only once tehas-e2e is green with that release in its manifest.
 - The factory's files come into this repository one way only: `cargo xtask
-  tehas pull <tag>` writes them to `vendor/tehas/` with a manifest naming
-  the tag. Never edit that folder by hand. The tests read the samples there,
+  tehas pull` writes them to `vendor/tehas/` with a manifest naming where
+  they are from. `pull <tag>` takes a signed tehas release. `pull --commit
+  <sha>` takes one commit on tehas's `refactor/coding-standard-v2`,
+  unsigned, by its full sha, and is for industry's
+  `refactor/coding-standard-v2` only, while nothing is tagged from the v2
+  branches: the vendored job (`check --base`) takes it only on a pull
+  request into that branch, and is red on a pull request into main or a
+  push to main while the folder is a commit pin. At the trio the pin moves
+  to tehas's signed v2.0.0 tag before the merge into main. Never edit that
+  folder by hand. The tests read the samples there,
   so they stay the check of the same seam on every pull request here, and
   the gate fails when a vendored file differs from its manifest.
 
@@ -100,6 +108,41 @@ Rust.
 
 Keep jq to a minimum too. Do not add a jq program where the logic can live in
 Rust, and when you touch one that holds logic, consider moving it into Rust.
+
+## Coding standard
+
+`.tehas/coding-standard` says which standard this repository follows. It
+says `v1` until the refactoring on `refactor/coding-standard-v2` is done
+(`docs/plans/2026-11-21-coding-standard-v2.md`); then `v2`, the
+architecture method (tehas-docs, `wiki/decisions/architecture-method.md`).
+v2 is about where knowledge lives, not the code style, which stays as
+"Style" says. The rules in short:
+
+- R1 one owner for each piece of knowledge: a supplier's paths, fields and
+  documents, a file's layout, a set of state words;
+- R2 outside systems behind ports in industry's terms, the adapter alone
+  knowing the supplier;
+- R3 a pure core, effects at the edge;
+- R4 typed seams, no `serde_json::Value` across one;
+- R5 deep modules, no pass-throughs or god crates;
+- R6 failures, retries, time limits and the GitHub budget in the adapter;
+- R7 tests at the interface, on the ports' fakes;
+- R8 dependencies point inward;
+- R9 expand, then contract;
+- R10 small steps that keep behaviour.
+
+The architecture test, `python3 -I scripts/architecture.py`, holds the
+counts in `architecture.toml`, with its own tests in
+`scripts/architecture_test.py`. The script is the same file in every
+tehas repository: a change to it is made in all of them together, never in
+this copy alone. A count may not rise, the pull request that lowers one
+lowers its `max`, and a `max` above 0 says `why`. At `v1` it is skipped;
+on a pull request into the branch run it with
+`--force --base origin/refactor/coding-standard-v2`. The map of who knows
+what, the contract and the grades are in `docs/architecture.md`. Review
+every pull request into the branch, and every one from `v2` on, against
+the questions in `docs/architecture-review.md`, and answer them in the
+pull request.
 
 ## The gate
 
@@ -146,7 +189,7 @@ served by names that hold a hash of their bytes, from the generated
 `assets/` folders, run `cargo xtask web`; the gate fails while a generated
 file is stale. Pages name a script or style by its constant
 there, never by a fixed path. The servers send those files gzip,
-compressed once, through `web_kit::gzip`.
+compressed once, through `site::gzip`.
 
 Those scripts carry JSDoc types, and TypeScript's native `tsc` 7.0.2 checks
 them (`--checkJs --noEmit`, not strict yet). `cargo xtask web` runs the check
@@ -159,6 +202,6 @@ path in the repository (`import { Kit } from "../../workshop/assets/kit.js"`),
 never through a global, so `tsc`, Node and the test pages read the files as
 they are. `cargo xtask web` reads those imports and writes the import map
 (`IMPORTS`) and, for each script, what its page preloads (`CHAT_JS_IMPORTS`
-and so on). A page holds the map in its head, from `web_kit::modules`, and
+and so on). A page holds the map in its head, from `site::modules`, and
 its policy allows that one inline script by its hash. A script that imports
 a file its site does not serve stops the step.

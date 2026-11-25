@@ -4,7 +4,7 @@
 //!
 //! Each page is an askama template under `assets/`, checked when the crate
 //! compiles. The template escapes every value it writes with
-//! `web_kit::Html` (`askama.toml`), and a panel built here in code escapes
+//! `site::Html` (`askama.toml`), and a panel built here in code escapes
 //! with `escape`, the same function: a factory's problem is text from a log,
 //! and must not become markup. Only a field marked `safe` in a template is
 //! written as it is, and each such field is markup drawn here.
@@ -13,20 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use askama::Template;
-use wire::status::{Factory, Pool, View};
 
-/// What the settings say of the factories, for the pages: which names are
-/// factories, the repository of each factory with a chat, for its GitHub
-/// links. A factory's tag is not here: it comes from
-/// `industry status --json`, which the loop refreshes every 30 seconds and
-/// which holds what factory.toml says.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Known {
-    pub factories: BTreeSet<String>,
-    pub repos: BTreeMap<String, String>,
-    /// The gateway's pools as a person on the tailnet calls them.
-    pub endpoints: Vec<settings::Endpoint>,
-}
+use wire::status::{Factory, Pool, View};
+use workshop_sync::board::Known;
 
 /// The release this binary belongs to: the industry crate's version, which
 /// is what the release is tagged with. `build.rs` reads it.
@@ -136,20 +125,20 @@ pub fn signin(href: &str) -> String {
 /// path the import asks for, under its plain name
 /// ([`crate::assets::PLAIN`]); the fonts,
 /// the favicon and the wordmark keep their names. The theme, its fonts, the
-/// favicon and the wordmark are the pinned tehas release's ([`web_kit::theme`]), and the theme names its
+/// favicon and the wordmark are the pinned tehas release's ([`site::theme`]), and the theme names its
 /// fonts under `/fonts/`, where this server keeps them. The dashboard's
 /// stylesheet is served as only the rules the pages share with it, the bytes
 /// its name holds the hash of.
 pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     static THEME: std::sync::LazyLock<String> =
-        std::sync::LazyLock::new(|| web_kit::theme::theme_at("/fonts/"));
-    static BUSINESS: std::sync::LazyLock<Option<String>> =
-        std::sync::LazyLock::new(|| web_kit::theme::business().ok());
+        std::sync::LazyLock::new(|| site::theme::theme_at("/fonts/"));
+    static PAGES: std::sync::LazyLock<Option<String>> =
+        std::sync::LazyLock::new(|| site::theme::pages().ok());
     if path == crate::assets::THEME_BEESKNEES26_CSS {
         return Some(("text/css; charset=utf-8", THEME.as_bytes()));
     }
-    if path == crate::assets::BUSINESS_CSS {
-        let css = BUSINESS.as_deref()?;
+    if path == crate::assets::PAGES_CSS {
+        let css = PAGES.as_deref()?;
         return Some(("text/css; charset=utf-8", css.as_bytes()));
     }
     if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
@@ -159,12 +148,12 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         return asset(to);
     }
     if path == "/favicon.svg" {
-        return Some(("image/svg+xml", web_kit::theme::FAVICON));
+        return Some(("image/svg+xml", site::theme::FAVICON));
     }
     if path == "/tehas-logotype.svg" {
-        return Some(("image/svg+xml", web_kit::theme::LOGOTYPE));
+        return Some(("image/svg+xml", site::theme::LOGOTYPE));
     }
-    web_kit::theme::font_file(path.strip_prefix("/fonts/")?)
+    site::theme::font_file(path.strip_prefix("/fonts/")?)
 }
 
 /// `path` names a file by the hash of its bytes, on any site: its bytes
@@ -177,7 +166,7 @@ pub fn hashed(path: &str) -> bool {
 /// chat site's, at the same paths. Its scripts are the ones `ticket.js`
 /// imports ([`crate::assets::TICKET_JS_IMPORTS`]).
 const TICKET_ASSETS: [&str; 7] = [
-    crate::assets::BUSINESS_CSS,
+    crate::assets::PAGES_CSS,
     crate::assets::THEME_INDUSTRY_CSS,
     crate::assets::CHAT_CSS,
     crate::assets::TICKET_CSS,
@@ -201,7 +190,7 @@ pub fn ticket_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
 }
 
 /// `s` as HTML text, safe in an element and in a quoted attribute.
-pub use web_kit::escape;
+pub use site::escape;
 
 /// A moment as a `<time>`, with how long ago it was: the one rendering the
 /// activity rows and the achievements cards share, so a page cannot hold two
@@ -232,7 +221,7 @@ pub(crate) fn when(at: i64, now: i64) -> String {
 /// pages; any other has no link.
 #[derive(Clone, Copy, Debug)]
 pub struct TicketLinks<'a> {
-    /// The landing site's origin, as `auth::Oauth::site(false)` gives it.
+    /// The landing site's origin, as `auth::Sites::site(false)` gives it.
     pub landing: Option<&'a str>,
     /// Each factory's `owner/name`.
     pub repos: &'a BTreeMap<String, String>,
@@ -255,11 +244,11 @@ impl TicketLinks<'_> {
 }
 
 /// Whether `repo` may stand in a GitHub URL: `owner/name` as the settings check
-/// it, and neither segment carrying a dot. `settings::is_repo` lets a dot into
+/// it, and neither segment carrying a dot. `queue::login::is_repo` lets a dot into
 /// a segment, so it accepts a host-shaped owner such as `evil.com/x` and a `..`
 /// segment; both would walk a link off a GitHub repository.
 pub(crate) fn linkable(repo: &str) -> bool {
-    settings::is_repo(repo) && repo.split('/').all(|part| !part.contains('.'))
+    queue::login::is_repo(repo) && repo.split('/').all(|part| !part.contains('.'))
 }
 
 /// An issue number, linked to `href` when there is one. `class` is the class
@@ -498,7 +487,7 @@ pub fn releases(name: &str, origin: Option<&str>) -> String {
 /// The endpoints a person points a tool at: each pool's base URL and its
 /// models. No key and no person: the page has no login. Nothing at all when
 /// there are none, so the page never shows a URL that does not answer.
-pub fn endpoints(list: &[settings::Endpoint]) -> String {
+pub fn endpoints(list: &[settings::view::workshop::Endpoint]) -> String {
     if list.is_empty() {
         return String::new();
     }
@@ -598,9 +587,7 @@ fn human_bytes(b: u64) -> String {
     }
 }
 
-/// The disk guard's panel: whether a hold is in force on the host, and why,
-/// and the cycles an earlier guard froze and what this one's last turn
-/// thawed.
+/// The disk guard's panel: whether a hold is in force on the host, and why.
 /// Nothing when the status says nothing of the disk, as from a loop older
 /// than the hold. Every value from the status is escaped, the host's name
 /// among them.
@@ -632,35 +619,12 @@ fn disk_panel(status: &View) -> String {
     } else {
         ""
     };
-    let mut frozen = String::new();
-    for f in &h.frozen {
-        let _ = writeln!(
-            frozen,
-            "<li><span class=\"problem\">Frozen by an earlier guard:</span> <b>{}</b> #{} \
-             (<code>{}</code>). It holds its slot; the guard thaws it on its next turn.</li>",
-            escape(&f.factory),
-            f.issue,
-            escape(&f.container)
-        );
-    }
-    for line in &h.freezes {
-        let _ = writeln!(frozen, "<li>{}</li>", escape(line));
-    }
-    if !frozen.is_empty() {
-        frozen = format!("<ul class=\"lede pad\">\n{frozen}</ul>\n");
-    }
     let body = format!(
         "<p class=\"lede pad\">{host}:{fs} {state}</p>\n\
-         <p class=\"lede pad\">{}.{stale}</p>\n{frozen}",
+         <p class=\"lede pad\">{}.{stale}</p>\n",
         escape(&h.why)
     );
-    let head = if !h.frozen.is_empty() {
-        "frozen"
-    } else if h.holding {
-        "holding"
-    } else {
-        "no hold"
-    };
+    let head = if h.holding { "holding" } else { "no hold" };
     format!(
         "<section class=\"panel\" id=\"disk\">\n<div class=\"panel-head\"><h2>Disk</h2>\
          <span>{head}</span></div>\n{body}</section>\n"
@@ -672,9 +636,8 @@ fn disk_panel(status: &View) -> String {
 /// `industry status --json`, read at `now`. With `domain`, each factory
 /// links to its dashboard and, when it is one of `chat`, to its tab there.
 /// The page opens with how long ago industry last turned, then the banners
-/// (`alerts::banners`): the disk guard's when a hold is on or not known, or
-/// a cycle an earlier guard froze waits for its thaw, and one per factory
-/// with alerts. Then the pools with their
+/// (`alerts::banners`): the disk guard's when a hold is on or not known,
+/// and one per factory with alerts. Then the pools with their
 /// factories and the token panel, then the line's record and the workshop's
 /// liveness side by side, then millwright's activity and the achievements.
 /// The panels of `opts` come drawn already. The endpoints, the features
@@ -733,7 +696,7 @@ pub fn landing(status: Option<&View>, known: &Known, chat: &[String], opts: &Lan
     }
     body.push_str(&opts.usage);
     let line = crate::record::panel(status, opts.now);
-    let liveness = crate::liveness::panel(status, opts.now);
+    let liveness = crate::liveness_panel::panel(status, opts.now);
     if line.is_empty() || liveness.is_empty() {
         body.push_str(&line);
         body.push_str(&liveness);
@@ -744,8 +707,7 @@ pub fn landing(status: Option<&View>, known: &Known, chat: &[String], opts: &Lan
     body.push_str(&opts.achievements);
     body.push_str(&endpoints(&known.endpoints));
     body.push_str(&features(status));
-    // Last: the banner at the top says when a hold is on or a frozen cycle
-    // waits for its thaw.
+    // Last: the banner at the top says when a hold is on.
     if let Some(s) = status {
         body.push_str(&disk_panel(s));
     }

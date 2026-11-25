@@ -1,18 +1,20 @@
 //! `industry-concierge` as a program: what stops it, what it prints, and one
 //! message through the whole of it against fakes.
 
+use mcp::FactoryTool;
 use testing::fake_mcp;
 
 use testing::fake_http as fake;
 
+use net::now;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
-use web_kit::now;
 
 use concierge::store::{self, Kind, Secret, Store};
 use serde_json::{Value, json};
@@ -42,7 +44,6 @@ fn config(port: u16, gateway: &str, mcp: &str) -> Value {
             "limits": {
                 "tokens_per_day": 500_000,
                 "conversations_per_day": 100,
-                "filed_per_day": 5,
                 "messages_per_conversation": 12,
             },
             "factories": {
@@ -189,12 +190,129 @@ fn stats_with_no_store_exits_78() {
     assert!(!d.path().join("state").join("concierge.db").exists());
 }
 
-struct Server(Child);
+/// How long the service has to say it listens. Starting under load is slow.
+const START: Duration = Duration::from_secs(60);
+/// How long the service has to say what a test waits for once it listens.
+/// A line that comes ends the wait at once, so this is only ever waited out
+/// by a service that went wrong.
+const SAY: Duration = Duration::from_secs(20);
+
+struct Server {
+    child: Child,
+    /// Each line the service writes to stderr, as it comes.
+    lines: Receiver<String>,
+    /// Every stderr line read so far, each with whether a wait has
+    /// already taken it.
+    seen: Vec<(String, bool)>,
+}
+
+impl Server {
+    /// Starts the service on a free port and waits for it to say it listens.
+    /// A free port can be taken by another test between the pick and the
+    /// bind, so a start that cannot listen tries again on another port.
+    fn start(d: &Path, config: impl Fn(u16) -> Value, extra: &[String]) -> (Server, u16) {
+        let mut args = serve_args(d);
+        args.extend_from_slice(extra);
+        let mut last = String::new();
+        for _ in 0..5 {
+            let port = free_port();
+            fs::write(d.join("config.json"), config(port).to_string()).unwrap();
+            let mut child = Command::new(PROGRAM)
+                .args(&args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let stderr = child.stderr.take().unwrap();
+            let (tx, lines) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    if tx.send(line).is_err() {
+                        return;
+                    }
+                }
+            });
+            let mut server = Server {
+                child,
+                lines,
+                seen: Vec::new(),
+            };
+            if server.saw("listening", START) {
+                return (server, port);
+            }
+            last = server.said();
+            if !last.contains("listen:") {
+                break;
+            }
+        }
+        panic!("the service did not start: {last}");
+    }
+
+    /// True once a line holds `what`, for at most `bound`. Each line is
+    /// kept as it is read, so a line that came while an earlier wait read
+    /// on is still found here; each line ends one wait only. False when
+    /// the service stopped or the bound went first.
+    fn saw(&mut self, what: &str, bound: Duration) -> bool {
+        if let Some(line) = self
+            .seen
+            .iter_mut()
+            .find(|(line, taken)| !*taken && line.contains(what))
+        {
+            line.1 = true;
+            return true;
+        }
+        let end = Instant::now() + bound;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) => {
+                    let found = line.contains(what);
+                    self.seen.push((line, found));
+                    if found {
+                        return true;
+                    }
+                }
+                Err(_) => return false,
+            }
+        }
+    }
+
+    /// All of stderr read so far, one line each.
+    fn text(&self) -> String {
+        self.seen
+            .iter()
+            .map(|(line, _)| format!("{line}\n"))
+            .collect()
+    }
+
+    /// Waits for the service to say `what`: the readiness signal of a step
+    /// that happens inside it, in place of asking until it seems done.
+    fn wait_for(&mut self, what: &str) {
+        assert!(
+            self.saw(what, SAY),
+            "the service never said {what:?}: {}",
+            self.text()
+        );
+    }
+
+    /// Stops the service and returns all it wrote to stderr.
+    fn said(&mut self) -> String {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        // The pipe closes with the process, which ends the reader.
+        while let Ok(line) = self.lines.recv() {
+            self.seen.push((line, false));
+        }
+        let text = self.text();
+        self.seen.clear();
+        text
+    }
+}
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -214,17 +332,6 @@ fn ask(port: u16, head: &str, body: &str) -> Option<(u16, String)> {
     Some((status, body.to_owned()))
 }
 
-fn until<T>(what: &str, mut got: impl FnMut() -> Option<T>) -> T {
-    let end = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < end {
-        if let Some(v) = got() {
-            return v;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("{what}");
-}
-
 fn answers(config: &Path, wait: &str) -> Output {
     run(&[
         "answers".to_owned(),
@@ -238,13 +345,13 @@ fn answers(config: &Path, wait: &str) -> Output {
 #[test]
 fn answers_is_0_once_the_service_answers() {
     let d = good_dir();
-    let child = Command::new(PROGRAM)
-        .args(serve_args(d.path()))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _server = Server(child);
+    let (_server, _) = Server::start(
+        d.path(),
+        |port| config(port, "http://127.0.0.1:1", "http://127.0.0.1:1/mcp"),
+        &["--github-api".to_owned(), "http://127.0.0.1:1".to_owned()],
+    );
+    // It said it listens, so the first question is answered: the wait is
+    // only a bound.
     let out = answers(&d.path().join("config.json"), "20");
     assert_eq!(out.status.code(), Some(0), "{out:?}");
 }
@@ -300,8 +407,8 @@ fn a_start_ends_a_turn_the_last_stop_cut() {
     let github = fake::start();
     github.set("/repos/acme/web", 200, &json!({"private": false}));
     let script = fake_mcp::Script::default()
-        .tool("factory_status", json!({"repo": "acme/web"}))
-        .tool("factory_issues", json!({}));
+        .tool(FactoryTool::Status.name(), json!({"repo": "acme/web"}))
+        .tool(FactoryTool::Issues.name(), json!({}));
     let mcp = fake_mcp::start(script);
     let gateway = fake::start();
 
@@ -317,25 +424,20 @@ fn a_start_ends_a_turn_the_last_stop_cut() {
         s.append(id, Kind::Visitor, "a question", today).unwrap();
         (secret_text, id)
     };
-    let port = free_port();
-    let c = config(port, &gateway.url, &mcp.url);
-    fs::write(d.path().join("config.json"), c.to_string()).unwrap();
     secret(d.path(), GATEWAY_FILE, "a-gateway-key", 0o600);
     secret(d.path(), MCP_FILE, fake_mcp::KEY, 0o600);
-    let mut args = serve_args(d.path());
-    args.extend(["--github-api".to_owned(), github.url.clone()]);
-    let child = Command::new(PROGRAM)
-        .args(&args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _server = Server(child);
+    let github_api = ["--github-api".to_owned(), github.url.clone()];
+    let (mut server, port) = Server::start(
+        d.path(),
+        |port| config(port, &gateway.url, &mcp.url),
+        &github_api,
+    );
+    // Every factory starts closed, and the first round of the gate opens it.
+    server.wait_for(&format!("{F} gate open"));
 
     let lines = format!("GET /f/{F}/lines HTTP/1.1\r\nAuthorization: Bearer {secret_text}");
-    let (_, answer) = until("the gate never opened", || {
-        ask(port, &lines, "").filter(|(s, _)| *s == 200)
-    });
+    let (status, answer) = ask(port, &lines, "").unwrap();
+    assert_eq!(status, 200, "{answer}");
     let v: Value = serde_json::from_str(&answer).unwrap();
     assert_eq!(v["lines"][1]["kind"], "note", "chat {id}: {v}");
     assert_eq!(v["thinking"], false);
@@ -347,10 +449,10 @@ fn a_message_goes_through_the_program() {
     github.set("/repos/acme/web", 200, &json!({"private": false}));
     let script = fake_mcp::Script::default()
         .tool(
-            "factory_status",
+            FactoryTool::Status.name(),
             json!({"repo": "acme/web", "paused": false}),
         )
-        .tool("factory_issues", json!({}));
+        .tool(FactoryTool::Issues.name(), json!({}));
     let mcp = fake_mcp::start(script);
     let gateway = fake::start();
     gateway.set(
@@ -363,33 +465,29 @@ fn a_message_goes_through_the_program() {
     );
 
     let d = dir();
-    let port = free_port();
-    let c = config(port, &gateway.url, &mcp.url);
-    fs::write(d.path().join("config.json"), c.to_string()).unwrap();
     secret(d.path(), GATEWAY_FILE, "a-gateway-key", 0o600);
     secret(d.path(), MCP_FILE, fake_mcp::KEY, 0o600);
-    let mut args = serve_args(d.path());
-    args.extend(["--github-api".to_owned(), github.url.clone()]);
-    let child = Command::new(PROGRAM)
-        .args(&args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut server = Server(child);
+    let github_api = ["--github-api".to_owned(), github.url.clone()];
+    let (mut server, port) = Server::start(
+        d.path(),
+        |port| config(port, &gateway.url, &mcp.url),
+        &github_api,
+    );
 
-    until("the service never answered", || {
-        ask(port, "GET /health HTTP/1.1", "").filter(|(s, _)| *s == 200)
-    });
+    let (status, _) = ask(port, "GET /health HTTP/1.1", "").unwrap();
+    assert_eq!(status, 200);
+    // Every factory starts closed, and the first round of the gate opens it.
+    server.wait_for(&format!("{F} gate open"));
     let marker = "a-marker-from-the-visitor";
     let body = json!({"text": marker}).to_string();
     let message = format!(
         "POST /f/{F}/messages HTTP/1.1\r\nContent-Type: application/json\r\nx-visitor: 203.0.113.7"
     );
-    // Every factory starts closed, and the first round of the gate opens it.
-    let (_, opened) = until("the gate never opened", || {
-        ask(port, &message, &body).filter(|(s, _)| *s == 202)
-    });
+    let (status, opened) = ask(port, &message, &body).unwrap();
+    assert_eq!(status, 202, "{opened}");
+    // The reply is stored before the turn says so, so the read that follows
+    // has it at once and the log has the line when the service is stopped.
+    server.wait_for(&format!("{F} replied"));
     let secret_text = serde_json::from_str::<Value>(&opened).unwrap()["secret"]
         .as_str()
         .unwrap()
@@ -409,15 +507,7 @@ fn a_message_goes_through_the_program() {
     assert_eq!(printed["gates"][F]["open"], true);
     assert_eq!(printed["today"]["factories"][F]["tokens"], 42);
 
-    server.0.kill().unwrap();
-    let mut said = String::new();
-    server
-        .0
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut said)
-        .unwrap();
+    let said = server.said();
     assert!(said.contains(&format!("{F} replied")), "{said}");
     for held in [marker, "203.0.113.7", secret_text.as_str(), "a-gateway-key"] {
         assert!(!said.contains(held), "{held} in {said}");

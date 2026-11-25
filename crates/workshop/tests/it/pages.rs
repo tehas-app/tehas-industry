@@ -13,15 +13,17 @@ use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::achievements;
 use workshop::assets::{
-    BUSINESS_CSS, CHAT_CSS, CHAT_JS, CHAT_JS_IMPORTS, INDUSTRY_CHAT_TALK_RENDER_JS, KIT_CSS,
-    LANDING_JS, SOLID_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS,
+    CHAT_CSS, CHAT_JS, CHAT_JS_IMPORTS, INDUSTRY_CHAT_TALK_RENDER_JS, KIT_CSS, LANDING_JS,
+    PAGES_CSS, SOLID_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS,
 };
-use workshop::pacer::Input;
-use workshop::pages::{self, Known};
-use workshop::store::Store;
-use workshop::web::{App, Sink};
+use workshop::pages;
+use workshop::web::App;
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::Sink;
+use workshop_sync::achievements;
+use workshop_sync::board::Known;
+use workshop_sync::store::Store;
 
 const FACTORY: &str = "acme-web";
 const HOST: &str = "industry.example.org";
@@ -60,7 +62,9 @@ impl Feed for App {
     }
 
     fn feed_live(&self, v: &Value, at: i64) -> Result<(), String> {
-        self.set_live(&v.to_string(), at)
+        let live = workshop_sync::board::read_live(&v.to_string())?;
+        self.board().set_live(live, at);
+        Ok(())
     }
 }
 
@@ -101,7 +105,7 @@ fn usage() -> Value {
 }
 
 fn seconds_now() -> i64 {
-    web_kit::now()
+    net::now()
 }
 
 struct Server {
@@ -212,7 +216,7 @@ async fn chat_page_is_served() {
         "<link rel=\"modulepreload\" href=\"/swap.js\">".to_owned(),
         // The kit's rules lay the islands out before they draw.
         format!(
-            "href=\"{THEME_BEESKNEES26_CSS}\">\n<link rel=\"stylesheet\" href=\"{BUSINESS_CSS}\">\n\
+            "href=\"{THEME_BEESKNEES26_CSS}\">\n<link rel=\"stylesheet\" href=\"{PAGES_CSS}\">\n\
              <link rel=\"stylesheet\" href=\"{KIT_CSS}\">\n\
              <link rel=\"stylesheet\" href=\"{THEME_INDUSTRY_CSS}\">\n<link rel=\"stylesheet\" href=\"{CHAT_CSS}\">"
         ),
@@ -294,19 +298,19 @@ async fn chat_page_is_served() {
     }
     // Of the factory dashboard's stylesheet, only the rules the pages share
     // with it, which is what its name holds the hash of.
-    let business = s.get(BUSINESS_CSS, "chat.example.org").await;
-    assert_eq!(business.cache, "public, max-age=31536000, immutable");
-    assert_eq!(business.text(), web_kit::theme::business().unwrap());
-    assert!(business.text().starts_with("* { box-sizing: border-box; }"));
-    assert!(!business.text().contains(".topbar nav"));
+    let pages = s.get(PAGES_CSS, "chat.example.org").await;
+    assert_eq!(pages.cache, "public, max-age=31536000, immutable");
+    assert_eq!(pages.text(), site::theme::pages().unwrap());
+    assert!(pages.text().starts_with("* { box-sizing: border-box; }"));
+    assert!(!pages.text().contains(".topbar nav"));
     // The theme is the pinned tehas release's, naming its fonts where this
     // server keeps them, and every font it names is served.
     let theme = s
         .get(THEME_BEESKNEES26_CSS, "chat.example.org")
         .await
         .text();
-    assert_eq!(theme, web_kit::theme::theme_at("/fonts/"));
-    for (font, bytes) in web_kit::theme::FONTS {
+    assert_eq!(theme, site::theme::theme_at("/fonts/"));
+    for (font, bytes) in site::theme::FONTS {
         assert!(theme.contains(&format!("url(\"/fonts/{font}\")")), "{font}");
         let a = s.get(&format!("/fonts/{font}"), "chat.example.org").await;
         assert_eq!(a.status, 200, "{font}");
@@ -326,7 +330,7 @@ async fn chat_page_is_served() {
         let word = s.get("/tehas-logotype.svg", host).await;
         assert_eq!(word.status, 200, "{host}");
         assert_eq!(word.kind, "image/svg+xml", "{host}");
-        assert_eq!(word.body, web_kit::theme::LOGOTYPE, "{host}");
+        assert_eq!(word.body, site::theme::LOGOTYPE, "{host}");
     }
 
     // The landing page uses the same theme and fonts.
@@ -352,7 +356,7 @@ async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
     assert_eq!(js.encoding, "gzip");
     assert_eq!(js.vary, "accept-encoding");
     assert_eq!(js.cache, "public, max-age=31536000, immutable");
-    assert_eq!(js.body, web_kit::gzip::gzip(plain).unwrap());
+    assert_eq!(js.body, site::gzip::gzip(plain).unwrap());
     // Asked again, the same bytes: compressed once.
     let again = s.get_with(CHAT_JS, "chat.example.org", &gzip).await;
     assert_eq!(again.body, js.body);
@@ -370,11 +374,8 @@ async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
         .get_with(THEME_BEESKNEES26_CSS, "chat.example.org", &gzip)
         .await;
     assert_eq!(theme.encoding, "gzip");
-    let rewritten = web_kit::theme::theme_at("/fonts/");
-    assert_eq!(
-        theme.body,
-        web_kit::gzip::gzip(rewritten.as_bytes()).unwrap()
-    );
+    let rewritten = site::theme::theme_at("/fonts/");
+    assert_eq!(theme.body, site::gzip::gzip(rewritten.as_bytes()).unwrap());
 
     // A page, a font and the favicon are not packed here.
     for path in [
@@ -392,14 +393,16 @@ async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
 async fn landing_opens_with_the_last_turn_and_the_pools() {
     let s = server().await;
     s.app.feed_status(status());
-    s.app.set_activity(vec![workshop::activity::Act {
-        seq: 1,
-        at: seconds_now() - 60,
-        factory: "acme-web".to_owned(),
-        issue: 42,
-        verb: "label".to_owned(),
-        detail: "owner priority: queued with tehas:ready".to_owned(),
-    }]);
+    s.app
+        .board()
+        .set_activity(vec![workshop_sync::activity::Act {
+            seq: 1,
+            at: seconds_now() - 60,
+            factory: "acme-web".to_owned(),
+            issue: 42,
+            verb: "label".to_owned(),
+            detail: "owner priority: queued with tehas:ready".to_owned(),
+        }]);
     s.app.feed_usage(usage(), seconds_now()).unwrap();
     let html = s.get("/", "industry.example.org").await.text();
     let turn = html
@@ -663,7 +666,7 @@ async fn usage_json_is_the_answer_with_its_age_by_the_servers_clock() {
 async fn a_failed_read_keeps_the_last_answer_and_its_age() {
     let s = server().await;
     s.app.feed_usage(usage(), seconds_now() - 300).unwrap();
-    s.app.usage_failed();
+    s.app.board().usage_failed();
     let v = s.app.usage_json();
     assert!(v["age_seconds"].as_i64().unwrap() >= 300);
     assert_eq!(v["at"], usage()["at"]);
@@ -682,7 +685,7 @@ async fn a_failed_read_keeps_the_last_answer_and_its_age() {
 #[tokio::test]
 async fn a_gate_that_never_answered_is_not_available_on_page_and_json() {
     let s = server().await;
-    s.app.usage_failed();
+    s.app.board().usage_failed();
     s.app.feed_status(status());
     let html = s.get("/", "industry.example.org").await.text();
     assert!(html.contains("Token use is not available."), "{html}");
@@ -697,13 +700,23 @@ async fn a_gate_that_never_answered_is_not_available_on_page_and_json() {
 async fn an_answer_that_does_not_read_is_refused_and_keeps_the_last() {
     let s = server().await;
     s.app.feed_usage(usage(), seconds_now()).unwrap();
-    let before = s.app.usage_json()["panel"].clone();
+    let before = unaged(&s.app.usage_json());
     let mut bad = usage();
     bad["hours"] = serde_json::json!("many");
     bad["at"] = serde_json::json!("2026-11-01T12:30:00Z");
     assert!(s.app.feed_usage(bad, seconds_now()).is_err());
     assert_eq!(s.app.usage_json()["at"], usage()["at"]);
-    assert_eq!(s.app.usage_json()["panel"], before);
+    assert_eq!(unaged(&s.app.usage_json()), before);
+}
+
+/// The panel without its "Read N s ago", which a second can tick between
+/// two reads of the same answer.
+fn unaged(v: &Value) -> String {
+    let panel = v["panel"].as_str().unwrap();
+    match (panel.find("Read "), panel.find(" s ago.")) {
+        (Some(a), Some(b)) if a < b => format!("{}{}", &panel[..a], &panel[b..]),
+        _ => panel.to_owned(),
+    }
 }
 
 /// `/usage.json` carries the panel and when it was read, never the gate's
@@ -930,7 +943,7 @@ async fn a_factorys_panel_says_when_nothing_has_been_read() {
     )
     .unwrap();
     assert!(v["panel"].as_str().unwrap().contains("not been read yet"));
-    s.app.usage_failed();
+    s.app.board().usage_failed();
     let html = s
         .get("/factory/acme-web", "industry.example.org")
         .await
@@ -1088,7 +1101,7 @@ async fn every_page_names_the_release_in_its_foot() {
 
 #[test]
 fn the_endpoints_show_each_pools_url_and_models_and_no_key() {
-    let html = pages::endpoints(&[settings::Endpoint {
+    let html = pages::endpoints(&[settings::view::workshop::Endpoint {
         pool: "main".to_owned(),
         url: "http://gateway.tehas/main/v1".to_owned(),
         models: vec!["qwen3.8-flash-next".to_owned(), "<x>".to_owned()],
@@ -1122,7 +1135,7 @@ fn with_liveness_and_line() -> Value {
 #[test]
 fn the_landing_page_shows_pools_tokens_line_and_liveness_activity_endpoints_features_disk() {
     let mut k = known();
-    k.endpoints = vec![settings::Endpoint {
+    k.endpoints = vec![settings::view::workshop::Endpoint {
         pool: "main".to_owned(),
         url: "http://gateway.tehas/main/v1".to_owned(),
         models: vec!["m".to_owned()],
@@ -1233,7 +1246,7 @@ fn one_of_line_and_liveness_is_no_row() {
 #[test]
 fn each_section_with_an_id_is_a_menu_item_in_page_order() {
     let mut k = known();
-    k.endpoints = vec![settings::Endpoint {
+    k.endpoints = vec![settings::view::workshop::Endpoint {
         pool: "main".to_owned(),
         url: "http://gateway.tehas/main/v1".to_owned(),
         models: vec!["m".to_owned()],
@@ -1451,7 +1464,7 @@ async fn the_panel_holds_its_last_cards_while_a_read_is_broken() {
     assert!(!html.contains("did not read"), "nothing has failed: {html}");
     // The next pass of GitHub fails. The card stays, and the panel says the
     // read failed and when, rather than drawing no card at all.
-    s.app.closed_failed(
+    s.app.board().closed_failed(
         FACTORY,
         "GitHub answered 502 to the closed issues query".to_owned(),
         seconds_now() - 600,
@@ -1508,14 +1521,17 @@ fn head_of(html: &str) -> Option<&str> {
 /// that its history shows the factory worked on an hour ago.
 fn read_one(app: &App) {
     let now = seconds_now();
-    app.closed_read(
+    app.board().closed_read(
         FACTORY,
-        achievements::Closed::read(vec![closed_issue(31, "Rework the footer")], now),
+        achievements::Closed::read(
+            crate::ports_fake::closed_items(&[closed_issue(31, "Rework the footer")]),
+            now,
+        ),
         now,
     );
-    app.history_read(
+    app.board().history_read(
         FACTORY,
-        achievements::Lines::read(
+        crate::achievements_panel::history_lines(
             // Work time: only an issue with a cycle of seconds above 0 is a
             // card.
             vec![json!({"kind": "work", "issue": 31, "outcome": "closed",
@@ -1901,9 +1917,6 @@ fn a_partial_disk_hold_is_no_status() {
     let mut d = hold(false);
     d["holding"] = serde_json::json!("no");
     assert!(!reads(d), "a holding that is no bool");
-    let mut d = hold(true);
-    d["frozen"] = serde_json::json!([{"factory": "acme-web"}]);
-    assert!(!reads(d), "a frozen cycle that lacks its fields");
     // A status from a loop that still carried the pause step reads.
     let mut d = hold(false);
     d["pause"] = serde_json::json!("on");
@@ -1954,30 +1967,13 @@ fn no_disk_in_the_status_is_no_panel() {
     assert!(!html.contains("id=\"disk\""), "{html}");
 }
 
-/// The cycles an earlier guard froze, and what the guard's last turn
-/// thawed, are shown in the Disk panel, escaped, and its head says one is
-/// frozen.
+/// The Disk panel's head says whether the guard holds.
 #[test]
-fn the_disk_panel_shows_what_the_guard_froze() {
-    let mut d = hold(true);
-    d["frozen"] = serde_json::json!([
-        {"factory": "acme-web", "issue": 12, "container": "tehas-work-12", "at": 1793280000}
-    ]);
-    d["freezes"] = serde_json::json!(["acme-web: thaw #12 (tehas-work-12): failed: <exit 1>"]);
-    let html = landing_with_disk(d);
-    assert!(html.contains("<span>frozen</span>"), "{html}");
-    assert!(html.contains("Frozen by an earlier guard:"), "{html}");
-    assert!(html.contains("<b>acme-web</b> #12"), "{html}");
-    assert!(html.contains("<code>tehas-work-12</code>"), "{html}");
-    assert!(
-        html.contains("acme-web: thaw #12 (tehas-work-12): failed: &lt;exit 1&gt;"),
-        "{html}"
-    );
-
-    // A status with nothing frozen shows none.
+fn the_disk_panel_head_says_the_hold() {
     let html = landing_with_disk(hold(true));
-    assert!(!html.contains("Frozen by an earlier guard"), "{html}");
     assert!(html.contains("<span>holding</span>"), "{html}");
+    let html = landing_with_disk(hold(false));
+    assert!(html.contains("<span>no hold</span>"), "{html}");
 }
 
 /// The disk guard's banner at the top of the landing page, or None when
@@ -2000,25 +1996,6 @@ fn a_hold_is_a_banner_that_links_to_the_disk_panel() {
         b.contains("Hold</b>: every factory has a limit of 0"),
         "{b}"
     );
-    assert!(!b.contains("Frozen"), "{b}");
-}
-
-/// A cycle an earlier guard froze and this one has yet to thaw is a
-/// banner, so its held slot is not a mystery.
-#[test]
-fn a_frozen_cycle_is_a_banner_that_links_to_the_disk_panel() {
-    let mut d = hold(false);
-    d["frozen"] = serde_json::json!([
-        {"factory": "acme-web", "issue": 12, "container": "tehas-work-12", "at": 1793280000},
-        {"factory": "acme-api", "issue": 13, "container": "tehas-work-13", "at": 1793280000}
-    ]);
-    let b = disk_banner(d).expect("a banner");
-    assert!(b.contains("href=\"#disk\""), "{b}");
-    assert!(
-        b.contains("Frozen</b>: an earlier guard froze 2 cycles"),
-        "{b}"
-    );
-    assert!(!b.contains("Hold</b>"), "{b}");
 }
 
 /// The gone pause step makes no banner, whatever an older loop wrote.

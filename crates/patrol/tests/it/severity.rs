@@ -3,8 +3,7 @@
 
 use patrol::Reach::{NotReached, Reached, Unknown};
 use patrol::SeverityInputs;
-use patrol::parse;
-use patrol::severity::{Severity, cvss3_base, plain_bump, score, severity};
+use patrol::severity::{self, Severity, cvss3_base, plain_bump, score, severity};
 
 const OUTPUT: &str = include_str!("../fixtures/osv-scanner-output.json");
 
@@ -123,7 +122,7 @@ fn a_vector_is_scored_when_the_scanner_gives_no_score() {
 
 #[test]
 fn the_parse_gives_each_candidate_its_level() {
-    let c = parse::candidates(OUTPUT.as_bytes()).unwrap();
+    let c = severity::candidates(OUTPUT.as_bytes()).unwrap();
     // 6.3, reach unknown: medium. 9.8: critical.
     assert_eq!(c[0].severity, Severity::Medium);
     assert_eq!(c[1].severity, Severity::Critical);

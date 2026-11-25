@@ -1,0 +1,2 @@
+industry.env: INDUSTRY_GITHUB_APP_ID unset: industry.env held 77, and 1.0 acted as [github] app_id = 5452597 instead, as 2.0 does
+acme-web.env: INDUSTRY_GITHUB_APP_ID unset: acme-web.env held no app ID, and 1.0 acted as [github] app_id = 5452597 instead, as 2.0 does

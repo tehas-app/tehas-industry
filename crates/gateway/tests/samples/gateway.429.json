@@ -1,0 +1,9 @@
+{
+  "status": 429,
+  "body": {
+    "error": {
+      "message": "no free slot for \"chat\" within 20s",
+      "type": "rate_limit"
+    }
+  }
+}

@@ -1,26 +1,32 @@
 //! One run of millwright: bring the tickets index up to date, read each
 //! factory's parked issues, ask the model about those it may decide, check
-//! the answer and carry it out on GitHub.
+//! the answer and carry it out on the factory's site, as the App's agent
+//! through tehas's ports (I4 slice 14).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::Arc;
 use std::time::Duration;
 
 use model_client::{Gateway, Prompt};
 use serde_json::{Value, json};
+use tehas_ports::{
+    Bound, Cursor, Filter, Got, Login, Mark, Outcome, Site, Standing, TicketKey, WorkItem,
+};
 
 use crate::check::{self, Decision, Plan};
 use crate::comment;
-use crate::facts::{self, ESCALATED, Factory, Facts, Issue, READY, Read, StartBy};
-use crate::github::GitHub;
+use crate::facts::{self, ESCALATED, Factory, Facts, Read};
 use crate::marker::Action;
-use crate::tickets::Index;
+use crate::site::{self, BATCH, Said};
+use crate::tickets::{BLUEPRINTS, CHANGES, Index, MORE, TICKETS, Ticket, TicketComment};
 
 /// The most issues the model reads in one run, per factory.
 pub const READ_MAX: usize = 10;
 const PRECEDENT_PER_ISSUE: usize = 8;
 const PAST_MAX: usize = 30;
-const PROMPT: &str = include_str!("prompt.md");
+const PROMPT: &str = queue::fill!(include_str!("prompt.md"));
 /// The model's bound. A run decides at most a handful of issues.
 pub const MODEL_TIMEOUT: Duration = Duration::from_secs(1800);
 /// The longest answer from the model read whole.
@@ -43,71 +49,222 @@ pub fn object(text: &str) -> Option<&str> {
     (start < end).then(|| &text[start..=end])
 }
 
-/// Bring the index up to date with `repo` of `project`, from where the last
-/// sync got to. A cursor is moved only once its rows are written.
-pub fn sync(
-    gh: &impl GitHub,
+/// The most changes one delta of the index reads in a pass. Past it the
+/// delta says `more`, and the next pass reads on from its cursor: a lost
+/// index is read again over passes, never in one.
+pub const DELTA_MAX: NonZeroU32 = NonZeroU32::new(500).unwrap();
+
+/// What one sync wrote, and whether a delta holds more for the next pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Synced {
+    pub tickets: usize,
+    pub comments: usize,
+    pub more: bool,
+}
+
+/// Bring the index up to date with `project`'s site, from where the last
+/// sync got to: the tickets', the blueprints' and the changes' deltas,
+/// each from its stored cursor, each at most `max` changes a pass
+/// ([`DELTA_MAX`]). A cursor is moved only once its rows are written.
+pub async fn sync(
+    site: &Arc<dyn Site>,
+    said: &Said,
     index: &mut Index,
     project: &str,
-    repo: &str,
-) -> Result<(usize, usize), String> {
-    let since = index.cursor(project, "tickets")?;
-    let tickets = gh.tickets(repo, since.as_deref())?;
-    index.put_tickets(project, &tickets)?;
-    if let Some(last) = tickets.iter().map(|t| t.updated_at.as_str()).max() {
-        index.set_cursor(project, "tickets", last)?;
-    }
-    let since = index.cursor(project, "comments")?;
-    let comments = gh.comments(repo, since.as_deref())?;
-    index.put_comments(project, &comments)?;
-    if let Some(last) = comments.iter().map(|c| c.updated_at.as_str()).max() {
-        index.set_cursor(project, "comments", last)?;
-    }
-    Ok((tickets.len(), comments.len()))
+    max: NonZeroU32,
+) -> Result<Synced, String> {
+    let mut synced = Synced::default();
+    let marks = |marks: &[Mark]| -> Vec<String> {
+        marks
+            .iter()
+            .map(|m| site.mark_name(m))
+            .filter(|w| !w.is_empty())
+            .collect()
+    };
+
+    let from = index.cursor(project, TICKETS)?.map(Cursor::new);
+    let delta = site::pass(site, said, move |h| {
+        let mut t = match h.tickets(&BATCH) {
+            Ok(t) => t,
+            Err(o) => return (Err(o), Vec::new()),
+        };
+        let got = t.delta(from.as_ref(), Bound::from(max));
+        (got, t.take_reports())
+    })
+    .await
+    .map_err(|o| site::failed("the tickets' changes", &o))?;
+    let rows: Vec<Ticket> = delta
+        .tickets
+        .iter()
+        .filter_map(|t| Ticket::of_ticket(t, marks(&t.digest.marks)))
+        .collect();
+    index.put_tickets(project, &rows)?;
+    index.set_cursor(project, TICKETS, delta.next.as_str())?;
+    synced.tickets += rows.len();
+    synced.more |= delta.more;
+
+    // On GitHub a ticket and its blueprint are one item: the ticket's
+    // change above holds the same title and text, so the blueprints'
+    // delta gives the index its comments.
+    let from = index.cursor(project, BLUEPRINTS)?.map(Cursor::new);
+    let delta = site::pass(site, said, move |h| {
+        let mut b = match h.blueprints(&BATCH) {
+            Ok(b) => b,
+            Err(o) => return (Err(o), Vec::new()),
+        };
+        let got = b.delta(from.as_ref(), Bound::from(max));
+        (got, b.take_reports())
+    })
+    .await
+    .map_err(|o| site::failed("the blueprints' changes", &o))?;
+    let rows: Vec<TicketComment> = delta
+        .comments
+        .iter()
+        .map(|(no, c)| TicketComment::of(no.get(), c))
+        .collect();
+    index.put_comments(project, &rows)?;
+    index.set_cursor(project, BLUEPRINTS, delta.next.as_str())?;
+    synced.comments += rows.len();
+    synced.more |= delta.more;
+
+    let from = index.cursor(project, CHANGES)?.map(Cursor::new);
+    let delta = site::pass(site, said, move |h| {
+        let mut c = match h.code_host(&BATCH) {
+            Ok(c) => c,
+            Err(o) => return (Err(o), Vec::new()),
+        };
+        let got = c.delta(from.as_ref(), Bound::from(max));
+        (got, c.take_reports())
+    })
+    .await
+    .map_err(|o| site::failed("the changes' changes", &o))?;
+    let rows: Vec<Ticket> = delta
+        .changes
+        .iter()
+        .map(|c| Ticket::of_change(c, marks(&c.marks)))
+        .collect();
+    index.put_tickets(project, &rows)?;
+    let notes: Vec<TicketComment> = delta
+        .comments
+        .iter()
+        .map(|(no, c)| TicketComment::of(no.get(), c))
+        .collect();
+    index.put_comments(project, &notes)?;
+    index.set_cursor(project, CHANGES, delta.next.as_str())?;
+    synced.tickets += rows.len();
+    synced.comments += notes.len();
+    synced.more |= delta.more;
+    // Said to the index's readers, so a record read meanwhile is known to
+    // be partial.
+    index.set_cursor(project, MORE, if synced.more { "1" } else { "0" })?;
+    Ok(synced)
 }
 
 fn cut(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
-/// The candidates GitHub says may write. A permission read that fails fails
-/// the run: read as a no, it would turn a person's answer into no answer, and
-/// millwright would post and label on that (tehas-industry#1219).
-fn writers(gh: &impl GitHub, f: &Factory, issue: &Issue) -> Result<BTreeSet<String>, String> {
-    let mut out = BTreeSet::new();
-    for l in facts::answer_candidates(issue, f) {
-        if gh
-            .can_write(&f.repo, &l)
-            .map_err(|e| format!("{}#{}: {e}", f.repo, issue.number))?
-        {
-            out.insert(l);
-        }
-    }
-    Ok(out)
+/// One parked issue as the run reads it: the item, whole, and which of its
+/// answer's candidates may write (`facts::answer_candidates`): an account
+/// whose standing is `Write` or above. A standing that does not read fails
+/// the read: read as a no, it would turn a person's answer into no answer,
+/// and millwright would post and mark on that (tehas-industry#1219).
+async fn read_issue(
+    site: &Arc<dyn Site>,
+    said: &Said,
+    f: &Factory,
+    n: u64,
+) -> Result<(WorkItem, BTreeSet<String>), String> {
+    let key = key(n)?;
+    let factory = f.clone();
+    site::pass(site, said, move |h| {
+        let mut reports = Vec::new();
+        let got = (|| {
+            let mut board = h.board(&BATCH)?;
+            let item = board.work_item(&key, &site::whole());
+            reports.extend(board.take_reports());
+            let item = item?;
+            let mut who = h.identity(&BATCH)?;
+            let mut writers = BTreeSet::new();
+            let mut each = || -> Got<()> {
+                for login in facts::answer_candidates(&item, &factory) {
+                    let account = match who.account_by_login(&Login::new(login.as_str())) {
+                        Ok(a) => a,
+                        // No account of that login: it writes nothing.
+                        Err(Outcome::NotFound) => continue,
+                        Err(o) => return Err(o),
+                    };
+                    let Some(id) = account.id else { continue };
+                    if who.standing(&id)? >= Standing::Write {
+                        writers.insert(login);
+                    }
+                }
+                Ok(())
+            };
+            let done = each();
+            reports.extend(who.take_reports());
+            done?;
+            Ok((item, writers))
+        })();
+        (got, reports)
+    })
+    .await
+    .map_err(|o| site::failed(&format!("{}#{n}", f.repo), &o))
+}
+
+/// The ticket key of issue `n`.
+fn key(n: u64) -> Result<TicketKey, String> {
+    NonZeroU64::new(n)
+        .map(TicketKey::Number)
+        .ok_or_else(|| format!("#{n} is no issue number"))
 }
 
 /// What one issue gives the model.
-fn input(f: &Factory, issue: &Issue, x: &Facts, index: &Index) -> Result<Value, String> {
+fn input(
+    site: &Arc<dyn Site>,
+    f: &Factory,
+    item: &WorkItem,
+    x: &Facts,
+    index: &Index,
+) -> Result<Value, String> {
     let sig = x.parks.last().map(|p| p.park.sig.as_str());
-    let text = format!("{} {}", issue.title, cut(&issue.body, 1000));
+    let title = &item.ticket.digest.title;
+    let body = facts::text(item);
+    let text = format!("{title} {}", cut(body, 1000));
     let precedent = index.precedent(
         &f.project,
-        issue.number,
+        x.number,
         sig,
         &text,
-        &f.bot,
+        &f.machine(),
         PRECEDENT_PER_ISSUE,
     )?;
-    let start = issue.comments.len().saturating_sub(30);
-    let comments: Vec<Value> = issue.comments[start..]
+    let all = facts::comments(item);
+    let start = all.len().saturating_sub(30);
+    let comments: Vec<Value> = all[start..]
         .iter()
-        .map(|c| json!({"id": c.id, "by": c.author, "at": c.at, "text": cut(&c.body, 3000)}))
+        .map(|c| {
+            json!({
+                "id": c.id.as_str(),
+                "by": facts::login(c.author.as_ref()),
+                "at": facts::iso(c.created),
+                "text": cut(&c.body, 3000),
+            })
+        })
+        .collect();
+    let labels: Vec<String> = item
+        .ticket
+        .digest
+        .marks
+        .iter()
+        .map(|m| site.mark_name(m))
+        .filter(|w| !w.is_empty())
         .collect();
     Ok(json!({
-        "number": issue.number,
-        "title": issue.title,
-        "labels": issue.labels,
-        "body": cut(&issue.body, 8000),
+        "number": x.number,
+        "title": title,
+        "labels": labels,
+        "body": cut(body, 8000),
         "comments": comments,
         "parks": x.parks,
         "allowed": {"actions": x.actions, "starts": x.starts, "max": x.max, "outage": x.outage},
@@ -119,24 +276,13 @@ fn input(f: &Factory, issue: &Issue, x: &Facts, index: &Index) -> Result<Value, 
     }))
 }
 
-/// The factory's own `tehas start <n>`, run as its user. Asked only for a
-/// factory whose [`Factory::start_by`] is [`StartBy::Host`].
+/// The factory's own `tehas start <n>`, run as its user: the only way
+/// millwright starts work. It carries out the approval of the person named
+/// in [`Facts::approved_by`], never millwright's own.
 pub trait HostStart {
     /// Approve `issue` of factory `project` from the host. An error is
     /// anything but a recorded approval.
     fn start(&self, project: &str, issue: u64) -> impl Future<Output = Result<(), String>>;
-}
-
-/// For a run that asks no factory to start from the host: every factory
-/// starts on a label.
-pub struct NoHostStart;
-
-impl HostStart for NoHostStart {
-    async fn start(&self, project: &str, issue: u64) -> Result<(), String> {
-        Err(format!(
-            "{project}: #{issue}: this run starts nothing from the host"
-        ))
-    }
 }
 
 /// What a run did for one factory, for the log.
@@ -154,7 +300,7 @@ impl Report {
     pub fn line(&self, project: &str) -> String {
         let count = |a: Action| self.done.iter().filter(|(_, b)| *b == a).count();
         let mut line = format!(
-            "{project}: waiting={} read={} given={} invalid={} demoted={} over={} retry={} change={} person={} ask={}",
+            "{project}: waiting={} read={} given={} invalid={} demoted={} over={} retry={} person={} ask={}",
             self.waiting,
             self.plan.read,
             self.plan.given,
@@ -162,7 +308,6 @@ impl Report {
             self.plan.demoted,
             self.plan.over,
             count(Action::Retry),
-            count(Action::Change),
             count(Action::Person),
             count(Action::Ask),
         );
@@ -180,23 +325,100 @@ impl Report {
     }
 }
 
-/// One run for factory `f`. A start goes as `f.start_by` says: a label, or
-/// `host`'s `tehas start`.
+/// The most parked issues one run lists. Past it the list is
+/// `Unread(Cut)` and the run fails: a part of it would leave the rest
+/// unseen with nothing said.
+const PARKED_MAX: NonZeroU32 = NonZeroU32::new(1000).unwrap();
+
+/// The open tickets that carry `needs-human-attention`.
+#[expect(
+    clippy::field_reassign_with_default,
+    reason = "P1's freeze rule: tehas-ports' answer and ask types are built from default with fields set, so a field added later breaks no caller"
+)]
+fn parked_filter() -> Filter {
+    let mut filter = Filter::default();
+    filter.open = Some(true);
+    filter.carrying = vec![facts::NEEDS_PERSON];
+    filter
+}
+
+/// One run for factory `f`, on its `site` as [`BATCH`]. Every start is
+/// `host`'s `tehas start`, on the approval of the person the facts name;
+/// millwright applies no `tehas:ready`.
 pub async fn run(
-    gh: &impl GitHub,
+    site: &Arc<dyn Site>,
+    said: &Said,
     model: &impl Prompt,
     index: &Index,
     f: &Factory,
     host: &impl HostStart,
 ) -> Result<Report, String> {
+    // Who millwright is, read first: its own comments read as `Ours` only
+    // once the site knows the App's bot account.
+    site::pass(site, said, |h| {
+        let mut who = match h.identity(&BATCH) {
+            Ok(w) => w,
+            Err(o) => return (Err(o), Vec::new()),
+        };
+        let got = who.me().map(|_| ());
+        (got, who.take_reports())
+    })
+    .await
+    .map_err(|o| site::failed("who millwright is", &o))?;
+    // A factory with an App of its own: its bot account, read by its login
+    // once a run, so its parks are told by id. One that is not a bot is no
+    // factory's: the run stops rather than read its comments as anyone's.
+    let mut resolved = f.clone();
+    if !f.bot_is_me() {
+        // By its full login, `<slug>[bot]`: the bare slug may name an
+        // organisation or a person of the same name (the App `tehas-app`
+        // and the organisation `tehas-app`), which is no bot.
+        let login = Login::new(queue::login::bot_login(queue::login::login_slug(&f.bot)));
+        let account = site::pass(site, said, move |h| {
+            let mut who = match h.identity(&BATCH) {
+                Ok(w) => w,
+                Err(o) => return (Err(o), Vec::new()),
+            };
+            let got = who.account_by_login(&login);
+            (got, who.take_reports())
+        })
+        .await
+        .map_err(|o| site::failed(&format!("the factory's bot {}", f.bot), &o))?;
+        if account.kind != tehas_ports::AccountKind::Bot || account.id.is_none() {
+            return Err(format!(
+                "the factory's bot {} is not a bot account with an id",
+                f.bot
+            ));
+        }
+        resolved.bot_id = account.id;
+    }
+    // For the index's readers, which read no GitHub: the bot by its id.
+    index.set_bot_id(
+        &f.project,
+        resolved.bot_id.as_ref().map(tehas_ports::AccountId::as_str),
+    )?;
+    let f = &resolved;
+    let parked = site::pass(site, said, |h| {
+        let mut t = match h.tickets(&BATCH) {
+            Ok(t) => t,
+            Err(o) => return (Err(o), Vec::new()),
+        };
+        let got = t.list(&parked_filter(), Bound::from(PARKED_MAX));
+        (got, t.take_reports())
+    })
+    .await
+    .map_err(|o| site::failed("the parked issues", &o))?;
+
     let mut report = Report::default();
-    let mut read: Vec<(Issue, Facts)> = Vec::new();
-    for n in gh.parked(&f.repo)? {
-        let issue = gh.issue(&f.repo, n)?;
-        let w = writers(gh, f, &issue)?;
-        match facts::read(&issue, f, &w) {
+    let mut read: Vec<(WorkItem, Facts)> = Vec::new();
+    for d in parked.items() {
+        let TicketKey::Number(n) = &d.key else {
+            continue;
+        };
+        let (item, w) = read_issue(site, said, f, n.get()).await?;
+        match facts::read(&item, f, &w) {
             Read::Skip(s) => *report.skipped.entry(s.word()).or_default() += 1,
-            Read::Decide(x) => read.push((issue, *x)),
+            Read::Decide(x) => read.push((item, *x)),
         }
     }
     report.waiting = read.len();
@@ -207,7 +429,7 @@ pub async fn run(
         .iter()
         .filter_map(|(_, x)| check::script_ask(x))
         .collect();
-    let for_model: Vec<&(Issue, Facts)> = read
+    let for_model: Vec<&(WorkItem, Facts)> = read
         .iter()
         .filter(|(_, x)| x.script_question.is_none())
         .take(READ_MAX)
@@ -215,9 +437,9 @@ pub async fn run(
     if !for_model.is_empty() {
         let issues = for_model
             .iter()
-            .map(|(i, x)| input(f, i, x, index))
+            .map(|(i, x)| input(site, f, i, x, index))
             .collect::<Result<Vec<_>, _>>()?;
-        let past = index.past(&f.project, &f.me, &f.bot, PAST_MAX)?;
+        let past = index.past(&f.project, &f.machine(), PAST_MAX)?;
         let given = json!({"project": f.project, "issues": issues, "decisions": past});
         let ask = format!(
             "{}\n\n## The input\n\n```json\n{}\n```\n",
@@ -234,7 +456,7 @@ pub async fn run(
         let unread: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
         let plan = check::check(object, &facts, |p| {
             index
-                .holds(&f.project, p.issue, p.comment)
+                .holds(&f.project, p.issue, p.comment.as_deref())
                 .unwrap_or_else(|e| {
                     unread.borrow_mut().get_or_insert(e);
                     false
@@ -252,29 +474,24 @@ pub async fn run(
     }
     decided.truncate(check::APPLY_MAX);
 
-    if decided
-        .iter()
-        .any(|d| matches!(d.action, Action::Person | Action::Ask))
-    {
-        // Before any comment: a comment without its label reads as not
-        // waiting, and the next run would ask again (tehas-industry#1129).
-        gh.make_label(
-            &f.repo,
-            ESCALATED,
-            "c5def5",
-            "Millwright left this issue to a person",
-        )?;
-    }
+    // The escalation's mark goes on by `mark` alone: one of tehas's marks
+    // that does not read as the table has it never blocks an escalation or
+    // a question. GitHub makes a missing label as it is asked for, with no
+    // colour; the factory's labels are set up where it is made or adopted.
     for d in decided {
-        let Some((_, before)) = read.iter().find(|(i, _)| i.number == d.issue) else {
+        let Some((_, before)) = read.iter().find(|(_, x)| x.number == d.issue) else {
             continue;
         };
         // The model may have taken half an hour, and a person may have acted since.
-        let now = gh.issue(&f.repo, d.issue)?;
-        let w = writers(gh, f, &now)?;
+        let (now, w) = read_issue(site, said, f, d.issue).await?;
         let same = match facts::read(&now, f, &w) {
+            // A start carries out one person's approval: another's since is
+            // theirs to see first.
             Read::Decide(x) => {
-                x.since == before.since && x.starts == before.starts && x.answer == before.answer
+                x.since == before.since
+                    && x.starts == before.starts
+                    && x.answer == before.answer
+                    && x.approved_by == before.approved_by
             }
             Read::Skip(_) => false,
         };
@@ -282,30 +499,68 @@ pub async fn run(
             report.changed.push(d.issue);
             continue;
         }
-        gh.comment(
-            &f.repo,
-            d.issue,
-            &comment::render_by(&d, &f.repo, model.name(), f.start_by),
-        )?;
-        match (d.action, f.start_by) {
-            (Action::Retry | Action::Change, StartBy::Host) => {
-                host.start(&f.project, d.issue).await?
+        let what = format!("{}#{}", f.repo, d.issue);
+        let body = comment::render(&d, &f.repo, model.name(), &before.approved_by);
+        let markers = comment::markers(&d)
+            .ok_or_else(|| format!("{what}: no marker can hold the decision"))?;
+        let key = key(d.issue)?;
+        let on = key.clone();
+        site::pass(site, said, move |h| {
+            let mut w = match h.ticket_writes(&BATCH) {
+                Ok(w) => w,
+                Err(o) => return (Err(o), Vec::new()),
+            };
+            let got = w.note(&on, &body, &markers).map(|_| ());
+            (got, w.take_reports())
+        })
+        .await
+        .map_err(|o| site::failed(&format!("{what}: the decision"), &o))?;
+        let escalated = now.ticket.digest.marks.contains(&facts::LEFT_TO_PERSON);
+        match d.action {
+            Action::Retry => host.start(&f.project, d.issue).await?,
+            Action::Person | Action::Ask => {
+                let on = key.clone();
+                // The mark's label is made, or brought to tehas's colour and
+                // text, first (`prepare_one`, Decided 127); a refusal there
+                // never blocks the escalation: the mark goes on anyway, and
+                // the refusal is said once.
+                let prepared = site::pass(site, said, move |h| {
+                    let mut w = match h.ticket_writes(&BATCH) {
+                        Ok(w) => w,
+                        Err(o) => return (Err(o), Vec::new()),
+                    };
+                    let prepared = w.prepare_one(&facts::LEFT_TO_PERSON);
+                    let got = w.mark(&on, &facts::LEFT_TO_PERSON).map(|()| prepared);
+                    (got, w.take_reports())
+                })
+                .await
+                .map_err(|o| site::failed(&format!("{what}: {ESCALATED}"), &o))?;
+                if let Err(o) = prepared {
+                    eprintln!(
+                        "industry-millwright: {what}: {ESCALATED} not set up ({}); marked all the same",
+                        o.line()
+                    );
+                }
             }
-            (Action::Retry | Action::Change, StartBy::Label) => {
-                gh.add_label(&f.repo, d.issue, READY)?
-            }
-            (Action::Person | Action::Ask, _) => gh.add_label(&f.repo, d.issue, ESCALATED)?,
         }
         // A person's answer ends the hold the question put on, as the
         // question's comment says (tehas-industry#1267). A decision that
-        // leaves the issue to a person keeps the label it just applied.
-        let answered =
-            before.answer.is_some() && matches!(d.action, Action::Retry | Action::Change);
-        if answered && now.labels.iter().any(|l| l == ESCALATED) {
-            gh.remove_label(&f.repo, d.issue, ESCALATED).map_err(|e| {
+        // leaves the issue to a person keeps the mark it just applied.
+        let answered = before.answer.is_some() && d.action == Action::Retry;
+        if answered && escalated {
+            site::pass(site, said, move |h| {
+                let mut w = match h.ticket_writes(&BATCH) {
+                    Ok(w) => w,
+                    Err(o) => return (Err(o), Vec::new()),
+                };
+                let got = w.unmark(&key, &facts::LEFT_TO_PERSON);
+                (got, w.take_reports())
+            })
+            .await
+            .map_err(|o| {
                 format!(
-                    "{}#{}: the decision is posted, but {ESCALATED} could not be taken off, so the issue reads as waiting for a person until it is: {e}",
-                    f.repo, d.issue
+                    "{what}: the decision is posted, but {ESCALATED} could not be taken off, so the issue reads as waiting for a person until it is: {}",
+                    o.line()
                 )
             })?;
         }

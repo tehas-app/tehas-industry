@@ -55,21 +55,15 @@ A factory's settings come from two places. Run every script with
    how to reach the host (the SSH host, user and key path) and anything else
    that belongs to this machine. It is read after `millwright.env`, so a
    value here wins. Without `MW_SETTINGS_DIR` everything is in this file.
-   Two more settings belong here, both optional:
-   - `MW_REACH`, `ssh` or `mcp`: how the adapter reaches the factory, over
-     SSH as its user, or through its read-only MCP server. `ssh` when
-     unset. Over MCP a verb the server has no tool for exits 69 and says
-     which tool it waits for; the adapter's README lists them.
-   - `MW_GRANT`, `owner` or `millwright`: whose rights the millwright acts
-     with (see "Grant mode"). `owner` when unset.
+   One more setting belongs here, optional: `MW_REACH`, `ssh` or `mcp`,
+   how the adapter reaches the factory, over SSH as its user, or through
+   its read-only MCP server. `ssh` when unset, and any other value stops
+   every script with 78. Over MCP a verb the server has no tool for exits
+   69 and says which tool it waits for; the adapter's README lists them.
+   Whose rights a ready carries is its login's, never a setting's
+   (`references/feed.md`, "Who starts work").
 
-   Any other value of either stops every script with 78.
-
-   `MW_FEED`, `0` or `1`, goes in neither: the chat passes it, from the
-   factory's settings (see "Grant mode"). `0` when unset, and any other value
-   stops every script with 78.
-
-   `MW_WATCHED` goes in neither too: the chat sets it to say it keeps the watch.
+   `MW_WATCHED` goes in neither file: the chat sets it to say it keeps the watch.
 
    No secrets in either: a key is named by its path, never pasted.
 3. For filing findings: `MW_BACKLOG`, the private repository new issues go

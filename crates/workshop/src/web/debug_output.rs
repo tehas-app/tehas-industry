@@ -3,40 +3,58 @@
 //! own experimental setting; industry answers them for any signed-in
 //! reader of the factory, and keeps nothing more for them.
 //!
-//! - `GET .../ticket/<n>/debug`: the flow, verbatim (`crate::flow`), as
+//! - `GET .../ticket/<n>/debug`: the flow, verbatim (`workshop_sync::flow`), as
 //!   `{"api": 1, "issue", "events", "capped", "unread"}`. Each event is
 //!   `{"at", "who", "kind", ...}`, `at` in RFC 3339 to the second, oldest
 //!   first:
-//!   - `label` `{action: "added"|"removed", label}`, from the forge's
-//!     timeline;
-//!   - `comment` `{id, url, body, by_bot}`, every comment whole;
-//!   - `edit` `{comment_id, editor, ticked, from: "history"|"last_edit"}`,
-//!     each edit of a comment with boxes;
+//!   - `label` `{action: "added"|"removed", label}`, from the ticket's
+//!     history as the board reads it;
+//!   - `comment` `{id, url, body, by_bot}`, every comment whole, its
+//!     markers after its text;
 //!   - `state` `{from, to, says, read_from: "factory"|"app"|"person"}`, each
 //!     state industry kept, or one `state_now` `{state}` when it kept none;
 //!   - `press` `{press_kind: null, choice: null, words, wrote: {what:
 //!     "comment", url}, refused: null}`, each press that reached the forge;
-//!   - `factory` `{from: "factory_sessions"|"factory_status", plan_line,
-//!     turn, started, ended, input}`, `plan_line` the factory's line whole.
+//!   - `factory` `{from, plan_line,
+//!     turn, started, ended, input}`, `plan_line` the factory's line whole,
+//!     `from` the tool it came from (`mcp::FactoryTool::Sessions` or
+//!     `Status`, by its name).
 //!
-//!   Every text is masked (`console::mask_secrets`) and cut at 64 KiB; past
+//!   Every text is masked (`scrub::mask_secrets`) and cut at 64 KiB; past
 //!   2 MiB the oldest events are left out. `capped` says either happened.
-//!   `unread` names the reads that failed: `edits`, `states`, `presses`,
-//!   `factory_sessions`, `factory_status`.
+//!   `unread` names the reads that failed: `states`, `presses`, and the
+//!   factory's sessions and status by their tools' names.
 //! - `GET .../report`: `{"can", "repo", "private"}`, whether the person may
 //!   file in `report::REPO`.
 //! - `POST .../report` `{"title", "expected", "instead", "body"}`: the output
 //!   filed there with their own token, `{"url", "number", "repo",
 //!   "private"}`.
+//!
+//! Every call goes through tehas's ports as the person (I4 slice 20b): the
+//! ticket's history on its factory's site, and the report on a site of
+//! `report::REPO` of its own, never as the App.
+
+use std::num::NonZeroU32;
+
+use github_client::ports::WORKSHOP_REPORT;
+use tehas_ports::{
+    Actor, BoardAsk, Body, Depth, HappenedKind, NewTicket, Outcome, PersonKey, Priority, Site,
+    Unread, Window, WorkItem,
+};
 
 use super::*;
-use crate::flow::{self, Event};
-use crate::obeya as rules;
 use crate::report;
+use mcp::FactoryTool;
+use workshop_sync::flow::{self, Event};
+use workshop_sync::obeya as rules;
 
-/// How many pages of 100 of the forge's timeline are read. Past them the
-/// newest events are not read, and the answer says `capped`.
-const TIMELINE_PAGES: u32 = 20;
+/// How many of the newest comments, and of the newest marks put on and of
+/// those taken off, are read. Past them the oldest are left out, and the
+/// answer says `capped`.
+const TIMELINE: NonZeroU32 = NonZeroU32::new(1000).unwrap();
+/// How many comments a ticket with one too large to give whole is read
+/// with, each cut.
+const NOTES_CUT: u8 = 100;
 /// How long the factory API is waited on for the flow.
 const FACTORY_WAIT: Duration = Duration::from_secs(10);
 /// How long what GitHub said of a person's filing in `report::REPO` is
@@ -48,15 +66,6 @@ const NO_TICKET: &str = "There is no such ticket here.";
 const UNREAD_TIMELINE: &str = "The ticket's history could not be read.";
 const UNASKED: &str = "GitHub could not say whether your account can open issues there.";
 const NOT_FILED: &str = "The issue could not be filed. Try again in a minute.";
-
-/// The forge's timeline of issue `n`, as the person reads it: its events,
-/// whether more remain past [`TIMELINE_PAGES`], or the status GitHub
-/// refused it with.
-enum Timeline {
-    Read(Vec<Value>, bool),
-    Refused(u16),
-    Failed(String),
-}
 
 impl App {
     /// `GET .../ticket/<n>/debug`: what the forge, industry's store and the
@@ -83,7 +92,10 @@ impl App {
                 return error(StatusCode::BAD_GATEWAY, UNREAD_TIMELINE);
             }
         };
-        let gh = auth.gh();
+        let Some(site) = self.tickets.get().and_then(|t| t.sites.get(f)).cloned() else {
+            return error(StatusCode::BAD_GATEWAY, UNREAD_TIMELINE);
+        };
+        let key = self.hold_person(person);
         let consoles = self.consoles.get().and_then(|c| c.get(f)).cloned();
         let factory = async {
             let Some(c) = consoles else {
@@ -92,51 +104,36 @@ impl App {
                     Err("no factory API".to_owned()),
                 );
             };
-            let wait = |r| async move {
-                tokio::time::timeout(FACTORY_WAIT, r)
-                    .await
-                    .unwrap_or_else(|_| Err("no answer in time".to_owned()))
-            };
-            tokio::join!(wait(c.sessions(n)), wait(c.status()))
+            tokio::join!(waited(c.session_lines(n)), waited(c.status()))
         };
-        let (timeline, edits, (sessions, status)) = tokio::join!(
-            timeline(gh, &setup.repo, n, person.token()),
-            gh.comment_edits(&setup.repo, n),
-            factory,
-        );
-        let (timeline, more) = match timeline {
-            Timeline::Read(t, more) => (t, more),
-            Timeline::Refused(401) => {
+        let (timeline, (sessions, status)) = tokio::join!(timeline(&site, key, n), factory);
+        let timeline = match timeline {
+            Ok(Some(t)) => t,
+            Ok(None) | Err(Outcome::NotFound) => return error(StatusCode::NOT_FOUND, NO_TICKET),
+            Err(Outcome::SignedOut) => {
                 auth.end_login(&person.login);
                 return error(StatusCode::UNAUTHORIZED, "sign in first");
             }
-            Timeline::Refused(404) => return error(StatusCode::NOT_FOUND, NO_TICKET),
-            Timeline::Refused(s) => {
-                eprintln!("industry-workshop: {f} #{n}: the timeline: GitHub answered {s}");
-                return error(StatusCode::BAD_GATEWAY, UNREAD_TIMELINE);
-            }
-            Timeline::Failed(e) => {
-                eprintln!("industry-workshop: {f} #{n}: the timeline: {e}");
+            Err(o) => {
+                eprintln!(
+                    "industry-workshop: {f} #{n}: the timeline: {}",
+                    workshop_sync::github::outcome_clause(&o)
+                );
                 return error(StatusCode::BAD_GATEWAY, UNREAD_TIMELINE);
             }
         };
+        let more = timeline.ticket.history.more || timeline.ticket_comments().more;
         let mut unread: Vec<&str> = Vec::new();
         let mut note = |what: &'static str, e: &str| {
             eprintln!("industry-workshop: {f} #{n}: the debug output's {what}: {e}");
             unread.push(what);
         };
-        let edits = edits.unwrap_or_else(|e| {
-            note("edits", &e);
-            Vec::new()
-        });
-        let sessions = sessions.unwrap_or_else(|e| {
-            note("factory_sessions", &e);
-            Value::Null
-        });
-        let status = status.unwrap_or_else(|e| {
-            note("factory_status", &e);
-            Value::Null
-        });
+        let sessions = sessions
+            .inspect_err(|e| note(FactoryTool::Sessions.name(), e))
+            .ok();
+        let status = status
+            .inspect_err(|e| note(FactoryTool::Status.name(), e))
+            .ok();
         let history = match self.store.ticket(f, n) {
             Ok(h) => h.map(|(_, h)| h).unwrap_or_default(),
             Err(e) => {
@@ -151,17 +148,18 @@ impl App {
         let at = now();
         let states = if history.is_empty() {
             let (waits, unnamed, _) = self.waits_of(f, n);
-            let now_is = ticket_chat::state(&issue, setup.managed(), &waits, unnamed);
+            let now_is = ticket_chat::item_state(&issue, setup.managed(), &waits, unnamed);
             vec![flow::state_now(at, rules::kind(&now_is))]
         } else {
             flow::state_events(&history)
         };
         let events: Vec<Event> = flow::merge(vec![
-            flow::timeline_events(&timeline, &setup.machine),
-            flow::edit_events(&edits),
+            flow::timeline_events(&timeline, &setup.machine, &|m| site.mark_name(m), &|m| {
+                site.marker_text(m)
+            }),
             states,
             flow::press_events(&presses),
-            flow::factory_events(&sessions, &status, n, at),
+            flow::factory_events(sessions.as_ref(), status.as_ref(), n, at),
         ]);
         let mut v = flow::answer(n, &events, flow::ANSWER_MAX);
         if more {
@@ -172,9 +170,10 @@ impl App {
     }
 
     /// Whether `person` may open issues in [`report::REPO`], asked of GitHub
-    /// with their own token, and whether it is private: `Some(private)`
-    /// when they may. Kept [`REPORTERS_KEEP`] unless `fresh`. A person with
-    /// no token may not.
+    /// as them through the report's site, and whether it is private:
+    /// `Some(private)` when they may. Kept [`REPORTERS_KEEP`] unless
+    /// `fresh`. A person with no token, or a workshop with no report site,
+    /// may not.
     async fn reporter(
         &self,
         person: &auth::Person,
@@ -183,7 +182,7 @@ impl App {
         if person.token().is_empty() {
             return Ok(None);
         }
-        let Some(auth) = self.auth.get() else {
+        let (Some(auth), Some(site)) = (self.auth.get(), self.report_site.get().cloned()) else {
             return Ok(None);
         };
         let key = person.login.to_ascii_lowercase();
@@ -194,30 +193,24 @@ impl App {
         {
             return Ok(*got);
         }
-        let asked = auth
-            .gh()
-            .as_person(
-                Method::GET,
-                &format!("/repos/{}", report::REPO),
-                person.token(),
-                None,
-            )
-            .await;
+        let me = Actor::Person(self.hold_person(person));
+        let asked = github_client::ports::blocking(&site, WORKSHOP_REPORT, move |h| {
+            h.code_host(&me)?.facts()
+        })
+        .await;
         let got = match asked {
-            Ok((200, v)) => (v["has_issues"].as_bool() != Some(false)
-                && v["archived"].as_bool() != Some(true))
-            .then(|| v["private"].as_bool() != Some(false)),
-            Ok((403 | 404, _)) => None,
-            Ok((401, _)) => {
+            Ok(facts) => (facts.tracker_on && !facts.archived).then_some(!facts.public),
+            Err(Outcome::Forbidden | Outcome::NotFound) => None,
+            Err(Outcome::SignedOut) => {
                 auth.end_login(&person.login);
                 return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
             }
-            Ok((s, _)) => {
-                eprintln!("industry-workshop: {}: GitHub answered {s}", report::REPO);
-                return Err(refuse(StatusCode::BAD_GATEWAY, UNASKED));
-            }
-            Err(e) => {
-                eprintln!("industry-workshop: {}: {e}", report::REPO);
+            Err(o) => {
+                eprintln!(
+                    "industry-workshop: {}: {}",
+                    report::REPO,
+                    workshop_sync::github::outcome_clause(&o)
+                );
                 return Err(refuse(StatusCode::BAD_GATEWAY, UNASKED));
             }
         };
@@ -270,71 +263,94 @@ impl App {
             Ok(None) => return error(StatusCode::FORBIDDEN, &report::cannot_file()),
             Err(r) => return *r,
         };
-        let Some(auth) = self.auth.get() else {
+        let (Some(auth), Some(site)) = (self.auth.get(), self.report_site.get().cloned()) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
-        let filed = auth
-            .gh()
-            .as_person(
-                Method::POST,
-                &format!("/repos/{}/issues", report::REPO),
-                person.token(),
-                Some(json!({"title": report::title(&r), "body": report::body(&r)})),
-            )
-            .await;
+        let me = Actor::Person(self.hold_person(person));
+        let new = NewTicket {
+            title: report::title(&r),
+            text: Body::Text(report::body(&r)),
+            markers: Vec::new(),
+            marks: Vec::new(),
+            kind: None,
+            priority: Priority::Normal,
+            target: None,
+            parent: None,
+        };
+        let filed = github_client::ports::blocking(&site, WORKSHOP_REPORT, move |h| {
+            h.ticket_writes(&me)?.file(&new)
+        })
+        .await;
         match filed {
-            Ok((201, v)) => match (v["html_url"].as_str(), v["number"].as_u64()) {
-                (Some(url), Some(number)) => json_answer(
+            Ok(posted) => match workshop_sync::github::number_of(&posted.id) {
+                Some(number) => json_answer(
                     StatusCode::OK,
-                    &json!({"url": url, "number": number, "repo": report::REPO,
-                            "private": private}),
+                    &json!({"url": posted.link.as_str(), "number": number,
+                            "repo": report::REPO, "private": private}),
                 ),
-                _ => error(StatusCode::BAD_GATEWAY, NOT_FILED),
+                None => error(StatusCode::BAD_GATEWAY, NOT_FILED),
             },
-            Ok((401, _)) => {
+            Err(Outcome::SignedOut) => {
                 auth.end_login(&person.login);
                 error(StatusCode::UNAUTHORIZED, "sign in first")
             }
-            Ok((403 | 404, _)) => {
+            Err(Outcome::Forbidden | Outcome::NotFound) => {
                 lock(&self.reporters).remove(&person.login.to_ascii_lowercase());
                 error(StatusCode::FORBIDDEN, &report::cannot_file())
             }
-            Ok((s, _)) => {
+            Err(o) => {
                 eprintln!(
-                    "industry-workshop: filing in {}: GitHub answered {s}",
-                    report::REPO
+                    "industry-workshop: filing in {}: {}",
+                    report::REPO,
+                    workshop_sync::github::outcome_clause(&o)
                 );
-                error(StatusCode::BAD_GATEWAY, NOT_FILED)
-            }
-            Err(e) => {
-                eprintln!("industry-workshop: filing in {}: {e}", report::REPO);
                 error(StatusCode::BAD_GATEWAY, NOT_FILED)
             }
         }
     }
 }
 
-/// The forge's REST timeline of issue `n` of `repo`, read with `token`,
-/// oldest first.
-async fn timeline(gh: &Gh, repo: &str, n: u64, token: &str) -> Timeline {
-    let mut events = Vec::new();
-    for page in 1..=TIMELINE_PAGES {
-        let path = format!("/repos/{repo}/issues/{n}/timeline?per_page=100&page={page}");
-        let (status, v) = match gh.as_person(Method::GET, &path, token, None).await {
-            Ok(x) => x,
-            Err(e) => return Timeline::Failed(e),
-        };
-        if status != 200 {
-            return Timeline::Refused(status);
+/// A factory read, given [`FACTORY_WAIT`] to answer.
+async fn waited<T>(read: workshop_sync::ticket_chat::Fut<'_, T>) -> Result<T, String> {
+    tokio::time::timeout(FACTORY_WAIT, read)
+        .await
+        .unwrap_or_else(|_| Err("no answer in time".to_owned()))
+}
+
+/// Ticket `n`'s comments and the marks put on and taken off it, the
+/// newest [`TIMELINE`] of each, read as the person through the factory's
+/// site; None when there is no such ticket.
+async fn timeline(
+    site: &Arc<dyn Site>,
+    person: PersonKey,
+    n: u64,
+) -> Result<Option<WorkItem>, Outcome> {
+    let Some(key) = ticket_chat::key(n) else {
+        return Ok(None);
+    };
+    let mut ask = BoardAsk::new(Depth::Last { notes: TIMELINE });
+    ask.history_by_kind = vec![
+        (HappenedKind::Marked, Window::Last(TIMELINE)),
+        (HappenedKind::Unmarked, Window::Last(TIMELINE)),
+    ];
+    let got = github_client::ports::blocking(site, WORKSHOP_REPORT, move |h| {
+        let mut board = h.board(&Actor::Person(person))?;
+        match board.work_item(&key, &ask) {
+            // A comment too large to give whole: every comment cut to the
+            // adapter's bound, and the answer says `capped`.
+            Err(Outcome::Unread(Unread::TooLarge)) => {
+                ask.depth = Depth::Cut { notes: NOTES_CUT };
+                let mut item = board.work_item(&key, &ask)?;
+                item.ticket.history.more = true;
+                Ok(item)
+            }
+            got => got,
         }
-        let Some(items) = v.as_array() else {
-            return Timeline::Failed("the timeline is not a list".to_owned());
-        };
-        let last = items.len() < 100;
-        events.extend(items.iter().cloned());
-        if last {
-            return Timeline::Read(events, false);
-        }
+    })
+    .await;
+    match got {
+        Ok(item) => Ok(Some(item)),
+        Err(Outcome::NotFound) => Ok(None),
+        Err(o) => Err(o),
     }
-    Timeline::Read(events, true)
 }

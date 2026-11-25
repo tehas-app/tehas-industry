@@ -1,29 +1,34 @@
 //! `industry millwright`: one run of millwright over the factories it decides
 //! for (spec, "Millwright"). Millwright acts as the industry's GitHub App,
-//! the account the factories post as too: its login is `GET /app`, its token
-//! an installation token narrowed to the factories' repositories. Comments
-//! are told apart by marker, not by author. Its gateway key comes from
+//! the account the factories post as too: its login is the App's bot
+//! account, read through the adapter's `Identity::me` (I4 slice 21). It reads
+//! and writes each factory through the adapter's site of that repository,
+//! as the App's agent (`millwright::BATCH`, I4 slice 14), whose
+//! token the adapter mints narrowed to that one repository. Comments are
+//! told apart by marker, not by author. Its gateway key comes from
 //! industry's secrets.
 //!
-//! A start goes by the factory's `tehas api` (tehas-industry#819): where it
-//! lists `host-start`, millwright runs the factory's `tehas start <n>` as
-//! its user and its own limits are the only check; where it does not,
-//! millwright applies `tehas:ready` under the factory's grant, as before;
-//! where the answer does not read, the factory is skipped and nothing
-//! starts there this run.
+//! Every start is the factory's own `tehas start <n>`, run as its user
+//! (tehas-industry#819), on the approval of the person whose act it is:
+//! authority stays with a person. Millwright applies no `tehas:ready`. A
+//! factory whose `tehas api` lacks `host-start`, or whose answer does not
+//! read, is skipped and nothing starts there this run.
 
 use std::io;
 use std::path::Path;
 
-use millwright::facts::{Factory, StartBy};
-use millwright::github::Gh;
+use std::sync::Arc;
+
+use millwright::Said;
+use millwright::facts::Factory;
 use millwright::run::{self, HostStart};
 use millwright::tickets::Index;
 use settings::Settings;
+use tehas_ports::Site;
 
-use crate::backend::{Backend, Incus, Output};
-use crate::create::{self, Runner};
-use crate::github::{self, App, Scope};
+use provision::backend::{Backend, Incus, Output};
+use provision::create;
+use provision::github::App;
 
 /// The lock that lets only one run go at a time.
 pub const LOCK: &str = "millwright.lock";
@@ -50,34 +55,47 @@ pub enum Stop {
     Failed(String),
 }
 
-/// Who the batch millwright acts as and the token it acts with.
+/// Who the batch millwright acts as.
 pub struct Acts {
     /// The app's login, `<slug>[bot]`: millwright's, and the factories' that
     /// have no app of their own.
     pub me: String,
-    pub token: String,
 }
 
-/// The app's login, and an installation token of it over the repositories of
-/// `b`'s factories, nothing wider. The `MW_MILLWRIGHT_LOGIN` that mcp verbs
-/// need is `me`; the batch run asks no mcp verb itself.
-pub fn act_as<R: Runner>(r: &R, b: &settings::Millwright, app: &App) -> Result<Acts, Stop> {
-    let me = github::login(r, app).map_err(Stop::Failed)?;
-    let repos: Vec<&str> = b.factories.values().map(|d| d.repo.as_str()).collect();
-    let anchor = repos
-        .first()
-        .ok_or_else(|| Stop::Settings("[millwright] names no factory".into()))?;
-    let owner = anchor.split_once('/').map(|(o, _)| o).unwrap_or_default();
-    let mut names: Vec<String> = repos
-        .iter()
-        .filter_map(|r| r.split_once('/'))
-        .filter(|(o, _)| *o == owner)
-        .map(|(_, n)| n.to_owned())
-        .collect();
-    names.sort();
-    names.dedup();
-    let token = github::mint(r, app, anchor, Some(&Scope::agents(&names))).map_err(Stop::Failed)?;
-    Ok(Acts { me, token })
+/// The App's login, `<slug>[bot]`, read through the adapter as the batch
+/// run's actor (`millwright::BATCH`) on `site`, a factory's site: the App's
+/// bot account `Identity::me` answers (I4 slice 21). The
+/// `MW_MILLWRIGHT_LOGIN` that mcp verbs need is `me`; the batch run asks no
+/// mcp verb itself. No token is minted here: each factory's site mints its
+/// own, an agent's over that repository alone.
+pub async fn act_as(site: &Arc<dyn Site>, b: &settings::Millwright) -> Result<Acts, Stop> {
+    if b.factories.is_empty() {
+        return Err(Stop::Settings("[millwright] names no factory".into()));
+    }
+    let me = github_client::ports::blocking(site, github_client::ports::MILLWRIGHT, |h| {
+        h.identity(&millwright::BATCH)?.me()
+    })
+    .await
+    .map_err(|o| Stop::Failed(format!("the App's account: {}", o.line())))?;
+    Ok(Acts {
+        me: queue::login::bot_login(me.login.as_str()),
+    })
+}
+
+/// The adapter's site of `repo`, as the App: the batch run's one site per
+/// factory, its tokens minted with the App's key.
+fn site_of(app: &App, repo: &str) -> Result<Arc<dyn Site>, Stop> {
+    github_client::ports::app_site(
+        "industry-millwright",
+        repo,
+        github_client::app::App {
+            id: app.id,
+            pem: app.pem.clone(),
+        },
+        None,
+        None,
+    )
+    .map_err(Stop::Settings)
 }
 
 /// The factories millwright decides for. Every comment of theirs and of
@@ -92,9 +110,7 @@ pub fn factories(b: &settings::Millwright, me: &str) -> Vec<Factory> {
             me: me.to_owned(),
             allowed: d.allowed.clone(),
             control: d.control,
-            max_starts: d.max_starts,
-            gives_files: d.gives_files,
-            start_by: StartBy::Label,
+            bot_id: None,
         })
         .collect()
 }
@@ -105,33 +121,36 @@ pub fn factories(b: &settings::Millwright, me: &str) -> Vec<Factory> {
 /// rule 2). A tag that is no release, a branch of a checkout, counts as new.
 pub fn skipped(s: &Settings, name: &str) -> Option<String> {
     let tag = &s.factories.get(name)?.tag;
-    crate::lifecycle::check_supported(tag)
+    provision::lifecycle::check_supported(tag)
         .err()
         .map(|e| format!("{name}: skipped: {e}; upgrade the factory"))
 }
 
-/// How millwright starts work at a factory, from what its `tehas api
-/// --json` gave: `host-start` listed is [`StartBy::Host`], not listed is
-/// [`StartBy::Label`]. A command that failed, or an answer that does not
-/// read, is an error, and nothing starts at that factory (rule 2).
-pub fn start_by(answer: io::Result<Output>) -> Result<StartBy, String> {
+/// Whether millwright may start work at a factory, from what its `tehas api
+/// --json` gave: only where it lists every feature in
+/// [`factory_api::NEEDED`], `host-start` among them, since every start is
+/// the factory's `tehas start`. A command that failed, an answer that does
+/// not read or a factory that lacks a feature is an error, and nothing
+/// starts there: no label stands in (rule 2).
+pub fn can_start(answer: io::Result<Output>) -> Result<(), String> {
     let out = answer.map_err(|e| format!("tehas api: {e}"))?;
     if !out.ok() {
         return Err(format!("tehas api: {}", out.failure()));
     }
     let text = std::str::from_utf8(&out.stdout).map_err(|_| "tehas api: not UTF-8".to_owned())?;
     let api = factory_api::Api::parse(text.trim()).map_err(|e| format!("tehas api: {e}"))?;
-    Ok(if api.has(factory_api::HOST_START) {
-        StartBy::Host
-    } else {
-        StartBy::Label
-    })
+    api.check_manageable()
+        .map_err(|e| format!("tehas api: {e}"))
 }
 
-/// Ask factory `project` how it starts work, by its `tehas api --json`.
-pub async fn ask_start_by<B: Backend>(backend: &B, project: &str) -> Result<StartBy, String> {
-    let args = ["api", "--json"].map(str::to_owned);
-    start_by(backend.run(project, &args).await)
+/// Ask factory `project` whether millwright may start work there, by its
+/// `tehas api --json`.
+pub async fn ask_can_start<B: Backend>(backend: &B, project: &str) -> Result<(), String> {
+    can_start(
+        provision::backend::Factory::new(backend, project)
+            .api()
+            .await,
+    )
 }
 
 /// Whether what `tehas start <n> --json` gave records the host's approval
@@ -168,7 +187,8 @@ pub struct ByBackend<'a, B>(pub &'a B);
 
 impl<B: Backend + Sync> HostStart for ByBackend<'_, B> {
     async fn start(&self, project: &str, issue: u64) -> Result<(), String> {
-        started(self.0.start(project, issue).await, issue)
+        let factory = provision::backend::Factory::new(self.0, project);
+        started(factory.start(issue).await, issue)
     }
 }
 
@@ -192,11 +212,15 @@ pub async fn once(
     let key_env = settings::gateway_key_env(settings::MILLWRIGHT);
     let key = token(&own, &key_env)
         .ok_or_else(|| Stop::Settings(format!("{key_env} is not in industry's secrets")))?;
-    let app = settings::app_id(s, &own)
+    let app = settings::app_id(s)
         .and_then(|id| App::from(id, &settings::app_key(&own)?))
         .map_err(Stop::Settings)?;
-    let acts = act_as(&create::System, b, &app)?;
-    let gh = Gh::new(acts.token);
+    let first = b
+        .factories
+        .values()
+        .next()
+        .ok_or_else(|| Stop::Settings("[millwright] names no factory".into()))?;
+    let acts = act_as(&site_of(&app, &first.repo)?, b).await?;
     let mut factories = factories(b, &acts.me);
     // A factory with an app of its own posts as that app, not as millwright.
     for f in &mut factories {
@@ -215,34 +239,43 @@ pub async fn once(
             say(&line);
             continue;
         }
-        match ask_start_by(&backend, &f.project).await {
-            Ok(by) => f.start_by = by,
-            Err(e) => {
-                say(&format!(
-                    "{}: skipped: {e}, so nothing starts there this run",
-                    f.project
-                ));
-                all = false;
-                continue;
-            }
-        }
-        match run::sync(&gh, &mut index, &f.project, &f.repo) {
-            Ok((t, c)) => say(&format!(
-                "{}: index: {t} tickets, {c} comments new or changed",
+        if let Err(e) = ask_can_start(&backend, &f.project).await {
+            say(&format!(
+                "{}: skipped: {e}, so nothing starts there this run",
                 f.project
-            )),
+            ));
+            all = false;
+            continue;
+        }
+        let site = site_of(&app, &f.repo)?;
+        let said = Said::default();
+        let synced = run::sync(&site, &said, &mut index, &f.project, run::DELTA_MAX).await;
+        let ran = match synced {
+            Ok(n) => {
+                let more = if n.more { "; more next run" } else { "" };
+                say(&format!(
+                    "{}: index: {} tickets, {} comments new or changed{more}",
+                    f.project, n.tickets, n.comments
+                ));
+                Some(run::run(&site, &said, &model, &index, f, &host).await)
+            }
             Err(e) => {
                 say(&format!("{}: failed: the index: {e}", f.project));
                 all = false;
-                continue;
+                None
             }
-        }
-        match run::run(&gh, &model, &index, f, &host).await {
-            Ok(report) => say(&report.line(&f.project)),
-            Err(e) => {
+        };
+        match ran {
+            Some(Ok(report)) => say(&report.line(&f.project)),
+            Some(Err(e)) => {
                 say(&format!("{}: failed: {e}", f.project));
                 all = false;
             }
+            None => {}
+        }
+        // What the factory's site met, once each.
+        for line in said.lines() {
+            say(&format!("{}: {line}", f.project));
         }
     }
     Ok(all)

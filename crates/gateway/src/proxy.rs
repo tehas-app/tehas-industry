@@ -61,10 +61,10 @@ type Out = BoxBody<Bytes, hyper::Error>;
 pub struct Gateway {
     config: Config,
     /// For a server with a token: plain http only to a local address.
-    client: Client<web_kit::Https, Full<Bytes>>,
+    client: Client<net::Https, Full<Bytes>>,
     /// For a server with no token, which is sent no key: plain http to any
     /// host, as the pool file allows.
-    keyless: Client<web_kit::Https, Full<Bytes>>,
+    keyless: Client<net::Https, Full<Bytes>>,
     records: mpsc::UnboundedSender<Record>,
     live: InFlight,
 }
@@ -75,17 +75,15 @@ impl Gateway {
         records: mpsc::UnboundedSender<Record>,
         live: InFlight,
     ) -> Arc<Self> {
-        let tuning = web_kit::Tuning {
+        let tuning = net::Tuning {
             connect_timeout: Some(CONNECT),
-            ..web_kit::Tuning::default()
+            ..net::Tuning::default()
         };
         // A server's token goes over plain http only to a local address:
         // the connector holds that rule, whatever the pool file says.
-        let client = Client::builder(TokioExecutor::new()).build(web_kit::https_tuned(&tuning));
-        let keyless = Client::builder(TokioExecutor::new()).build(web_kit::Https::keyless(
-            web_kit::Resolver::system(),
-            &tuning,
-        ));
+        let client = Client::builder(TokioExecutor::new()).build(net::https_tuned(&tuning));
+        let keyless = Client::builder(TokioExecutor::new())
+            .build(net::Https::keyless(net::Resolver::system(), &tuning));
         Arc::new(Gateway {
             config,
             client,
@@ -97,7 +95,7 @@ impl Gateway {
 
     /// The client for `server`: the one that holds plain http to a local
     /// address when the server is sent a token.
-    fn client_of(&self, server: &crate::config::Server) -> &Client<web_kit::Https, Full<Bytes>> {
+    fn client_of(&self, server: &crate::config::Server) -> &Client<net::Https, Full<Bytes>> {
         if server.token.is_some() {
             &self.client
         } else {
@@ -134,7 +132,7 @@ impl Gateway {
         let Some(pool) = self.config.pools.get(pool_name) else {
             return Ok(refuse(StatusCode::NOT_FOUND, "no such pool"));
         };
-        let caller = match web_kit::bearer(req.headers()).and_then(|k| self.config.caller(k)) {
+        let caller = match site::bearer(req.headers()).and_then(|k| self.config.caller(k)) {
             Some(c) if c.pool == pool.name => c.clone(),
             _ => {
                 return Ok(refuse(
@@ -153,15 +151,6 @@ impl Gateway {
             .then(|| issue_of(req.headers()))
             .flatten();
 
-        // The energy panel's read of the mesh: passed through, not counted.
-        let cluster = rest == "cluster";
-        if cluster && req.method() != Method::GET {
-            return Ok(refuse(
-                StatusCode::METHOD_NOT_ALLOWED,
-                "cluster is read-only",
-            ));
-        }
-
         let (parts, body) = req.into_parts();
         let body = match Limited::new(body, BODY_MAX).collect().await {
             Ok(b) => b.to_bytes(),
@@ -172,18 +161,9 @@ impl Gateway {
                 ));
             }
         };
-        let prepared = if cluster {
-            usage::Prepared {
-                model: None,
-                stream: false,
-                body: None,
-                strip_usage: false,
-            }
-        } else {
-            usage::prepare(&body)
-        };
+        let prepared = usage::prepare(&body);
         if pool.servers.is_empty() {
-            self.record(&caller, &prepared, issue, 503, Tokens::None, cluster);
+            self.record(&caller, &prepared, issue, 503, Tokens::None);
             return Ok(refuse(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "the pool has no model server configured",
@@ -195,13 +175,13 @@ impl Gateway {
             .filter(|s| s.serves(prepared.model.as_deref()))
             .collect();
         if servers.is_empty() {
-            self.record(&caller, &prepared, issue, 404, Tokens::None, cluster);
+            self.record(&caller, &prepared, issue, 404, Tokens::None);
             return Ok(refuse(
                 StatusCode::NOT_FOUND,
                 "no model server of the pool takes this model",
             ));
         }
-        if !cluster && rest == "models" && parts.method == Method::GET && pool.routes_by_model() {
+        if rest == "models" && parts.method == Method::GET && pool.routes_by_model() {
             let resp = self.models_of(&servers, &parts.headers).await;
             self.record(
                 &caller,
@@ -209,21 +189,18 @@ impl Gateway {
                 issue,
                 resp.status().as_u16(),
                 Tokens::None,
-                cluster,
             );
             return Ok(resp);
         }
         let body = prepared.body.clone().map(Bytes::from).unwrap_or(body);
         // From here, once the model is known. A body that never arrives is
         // not recorded either: it reached no model.
-        let open = (!cluster).then(|| {
-            self.live.open(
-                &caller.name,
-                caller.project.as_deref(),
-                &caller.pool,
-                prepared.model.as_deref(),
-            )
-        });
+        let open = self.live.open(
+            &caller.name,
+            caller.project.as_deref(),
+            &caller.pool,
+            prepared.model.as_deref(),
+        );
 
         let query = parts
             .uri
@@ -263,7 +240,6 @@ impl Gateway {
                 caller: &caller,
                 prepared: &prepared,
                 issue,
-                cluster,
             };
             let result = match tokio::time::timeout(HEAD, self.client_of(server).request(out)).await
             {
@@ -278,7 +254,7 @@ impl Gateway {
                 // as long as it likes.
                 Err(_) => {
                     waiting.answered();
-                    self.record(&caller, &prepared, issue, 502, Tokens::None, cluster);
+                    self.record(&caller, &prepared, issue, 502, Tokens::None);
                     return Ok(refuse(
                         StatusCode::BAD_GATEWAY,
                         "the model server did not answer in time",
@@ -300,7 +276,7 @@ impl Gateway {
                 Err(e) if e.is_connect() => continue,
                 // It may have been served. Trying again would run it twice.
                 Err(_) => {
-                    self.record(&caller, &prepared, issue, 502, Tokens::None, cluster);
+                    self.record(&caller, &prepared, issue, 502, Tokens::None);
                     return Ok(refuse(
                         StatusCode::BAD_GATEWAY,
                         "the model server's answer broke off",
@@ -309,7 +285,7 @@ impl Gateway {
             }
         }
         let Some(resp) = answer else {
-            self.record(&caller, &prepared, issue, 502, Tokens::None, cluster);
+            self.record(&caller, &prepared, issue, 502, Tokens::None);
             return Ok(refuse(
                 StatusCode::BAD_GATEWAY,
                 "no model server of the pool could be reached",
@@ -327,34 +303,31 @@ impl Gateway {
             .get(header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|t| t.starts_with("text/event-stream"));
-        let body: Out = match open {
-            None => rbody.boxed(),
-            Some(open) => Metered {
-                inner: rbody,
-                events: events.then(Events::default),
-                strip_usage: prepared.strip_usage,
-                answer: Vec::new(),
-                too_big: false,
-                broke: false,
-                usage: None,
-                finished: false,
-                record: Some(Record {
-                    time: chrono::Utc::now(),
-                    caller: caller.name.clone(),
-                    project: caller.project.clone(),
-                    issue,
-                    pool: caller.pool.clone(),
-                    model: prepared.model.clone(),
-                    status: rparts.status.as_u16(),
-                    stream: prepared.stream,
-                    tokens: Tokens::None,
-                    ended: None,
-                }),
-                records: self.records.clone(),
-                open,
-            }
-            .boxed(),
-        };
+        let body: Out = Metered {
+            inner: rbody,
+            events: events.then(Events::default),
+            strip_usage: prepared.strip_usage,
+            answer: Vec::new(),
+            too_big: false,
+            broke: false,
+            usage: None,
+            finished: false,
+            record: Some(Record {
+                time: chrono::Utc::now(),
+                caller: caller.name.clone(),
+                project: caller.project.clone(),
+                issue,
+                pool: caller.pool.clone(),
+                model: prepared.model.clone(),
+                status: rparts.status.as_u16(),
+                stream: prepared.stream,
+                tokens: Tokens::None,
+                ended: None,
+            }),
+            records: self.records.clone(),
+            open,
+        }
+        .boxed();
         Ok(builder.body(body).expect("parts from a response"))
     }
 
@@ -448,11 +421,7 @@ impl Gateway {
         issue: Option<u64>,
         status: u16,
         tokens: Tokens,
-        cluster: bool,
     ) {
-        if cluster {
-            return;
-        }
         let _ = self.records.send(Record {
             time: chrono::Utc::now(),
             caller: caller.name.clone(),
@@ -476,7 +445,6 @@ struct Waiting<'a> {
     caller: &'a Caller,
     prepared: &'a usage::Prepared,
     issue: Option<u64>,
-    cluster: bool,
 }
 
 impl Waiting<'_> {
@@ -495,7 +463,6 @@ impl Drop for Waiting<'_> {
             self.issue,
             CALLER_GONE,
             Tokens::unknown(Unread::Gone),
-            self.cluster,
         );
     }
 }

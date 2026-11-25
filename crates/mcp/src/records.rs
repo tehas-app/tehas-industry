@@ -29,11 +29,10 @@ pub const RECORDS_MAX: u64 = 50;
 /// checks put on an issue it cannot decide (`millwright::pulls::STOP_LABEL`).
 pub use queue::ticket::label::NEEDS_PERSON as STOP_LABEL;
 
-/// The kinds a decision may be filtered by: the words of
-/// `millwright::marker::Action`, the only action vocabulary the index holds.
-/// What every marker of tehas's and millwright's starts with.
-const MARKET: &str = "<!-- tehas:";
-
+/// The kinds a decision may be filtered by: the words the index's
+/// `decision` column holds, read from millwright's marker on the comment
+/// (`millwright::marker::Action`, and 1.x's `change`), the only action
+/// vocabulary the index holds.
 pub const KINDS: [&str; 4] = ["retry", "change", "person", "ask"];
 
 /// Whether `kind` names one of millwright's actions.
@@ -77,7 +76,8 @@ impl Citation {
 /// One comment, as a record prints it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Said {
-    pub id: u64,
+    /// The site's id of the comment, opaque.
+    pub id: String,
     pub by: String,
     pub at: String,
     pub text: String,
@@ -94,8 +94,8 @@ impl Said {
 pub struct Decision {
     pub project: String,
     pub issue: u64,
-    /// The comment that carries the marker.
-    pub comment: u64,
+    /// The comment that carries the marker, by the site's id.
+    pub comment: String,
     /// One of [`KINDS`].
     pub action: String,
     pub at: String,
@@ -246,37 +246,21 @@ pub fn cut(text: &str) -> String {
     out
 }
 
-/// A comment's text as the record shows it. millwright writes its decision's
-/// marker as the first line; tehas writes a park's marker above or below the
-/// words of the stop. Either marker is bookkeeping, so the words a person
-/// reads are what is left of the body, and the cut is marked.
+/// A comment's text as the record shows it: the body the index holds,
+/// whose markers the adapter took out when it read it (millwright's tickets
+/// index, schema 2), cut, and the cut marked.
 pub fn said_text(body: &str) -> String {
-    let mut said = body;
-    if let Some(line) = said.lines().next().filter(|l| is_marker(l)) {
-        // The line and its newline.
-        said = said.get(line.len() + 1..).unwrap_or("");
-    }
-    // A marker further down is not what a person reads either.
-    if let Some(at) = said.find(MARKET) {
-        said = &said[..at];
-    }
-    cut(said.trim())
+    cut(body.trim())
 }
 
 /// Whether `s` is a park `sig`: 64 lower-case hex characters, the only form
-/// millwright's own park reader (`millwright::marker::park`) takes. A `sig` is
+/// tehas's park marker carries (`ParkMarker`'s `Sha256`). A `sig` is
 /// printed only when it is one, so a record never says parked beside a sig no
 /// park could have written.
 pub fn is_sig(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// Whether `line` is one of tehas's or millwright's own markers, written for
-/// the index and not for the person reading the ticket.
-fn is_marker(line: &str) -> bool {
-    line.trim_start().starts_with(MARKET)
 }
 
 /// Whether `body` carries `label` in the index's JSON list of labels.
@@ -319,7 +303,7 @@ pub fn cited(
     let citation = |head: &str, number: &str| -> Option<(String, u64)> {
         let project = match head {
             "" => here.to_owned(),
-            p if settings::is_repo(p) || settings::is_name(p) => p.to_owned(),
+            p if queue::login::is_repo(p) || settings::is_name(p) => p.to_owned(),
             _ => return None,
         };
         // Digits only, and no leading zero: the same check the verbs make of

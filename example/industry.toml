@@ -12,7 +12,7 @@ app_id = 123456
 kind = "incus"
 user = "tehas"
 # Factories are installed from tehas's signed releases, from the repository
-# release_repo names (tehas-app/tehas unless set): the release's installer,
+# release_repo names (tehas-app/tehas-factory unless set): the release's installer,
 # then `tehas setup`, and `tehas update --to` for an upgrade. A factory made
 # from a checkout of tehas instead, for developing tehas, names the checkout
 # as `platform` in place of release_repo (deploy/README.md).
@@ -118,20 +118,6 @@ url = "http://192.0.2.1:8480"
 # ref = "v1.0.0"
 # path = "skills"
 
-# An app industry deploys, one [[app]] each. Optional, and read by nothing
-# until the deploy and rollback commands exist. name is the app's, and names
-# its credential layer, so it is no factory's and none of industry's own. repo
-# is the app's own repository, owner/name, not the factory's TEHAS_REPO.
-# factory is the one factory of factories/ whose machine it deploys to; a
-# factory takes one app. schema_floor is required, with no default: the oldest
-# store schema a release of the app may run against, checked only by a deploy
-# or a rollback.
-# [[app]]
-# name = "billing"
-# repo = "example-org/billing"
-# factory = "acme-web"
-# schema_floor = 3
-
 # The concierge, a customer service bot for anonymous visitors. Optional, and
 # off until this section is here (docs/specs/2026-10-30-concierge.md). A
 # factory of factories/ takes its MCP URL from TEHAS_DOMAIN, in plain http,
@@ -152,7 +138,6 @@ url = "http://192.0.2.1:8480"
 # [concierge.limits]
 # tokens_per_day = 500000
 # conversations_per_day = 100
-# filed_per_day = 5
 # messages_per_conversation = 12
 #
 # [concierge.factory.acme-web]
@@ -173,7 +158,7 @@ url = "http://192.0.2.1:8480"
 # [fleet]
 # [fleet.acme]
 # factories = ["acme-web"]
-# tag = "v0.10.2"
+# tag = "v2.0.0-alpha.1"
 
 # The night guard (docs/specs/2026-11-08-night-guard.md): the repositories
 # industry-patrol may scan for published vulnerabilities in their locked

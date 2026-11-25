@@ -1,5 +1,6 @@
-//! The issues the ticket pages read lately, kept so a page is served the
-//! last read at once while a newer one is read behind it.
+//! The tickets the ticket pages read lately, as the board read them
+//! (`tehas_ports::WorkItem`), kept so a page is served the last read at
+//! once while a newer one is read behind it.
 //!
 //! Each read takes a number when it starts. A read that lands after a newer
 //! one started and landed is dropped, so a slow read behind a page never
@@ -8,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
 
-use serde_json::Value;
+use tehas_ports::WorkItem;
 
 /// A factory and an issue number.
 pub type Key = (String, u64);
@@ -18,7 +19,7 @@ struct One {
     at: i64,
     /// None once a press made the kept read wrong: the next page reads it
     /// before it is served.
-    issue: Option<Value>,
+    issue: Option<WorkItem>,
 }
 
 #[derive(Default)]
@@ -57,7 +58,7 @@ impl IssuesKept {
 
     /// The issue as last read and when that read started, unless a press
     /// made it wrong.
-    pub fn get(&self, key: &Key) -> Option<(i64, Value)> {
+    pub fn get(&self, key: &Key) -> Option<(i64, WorkItem)> {
         let i = self.lock();
         let one = i.kept.get(key)?;
         Some((one.at, one.issue.clone()?))
@@ -66,7 +67,7 @@ impl IssuesKept {
     /// Keeps what read `started` at `at` got, None for no such issue, unless
     /// a read that started later was kept first. True when what a page shows
     /// may differ for it.
-    pub fn keep(&self, started: u64, at: i64, key: Key, got: Option<Value>) -> bool {
+    pub fn keep(&self, started: u64, at: i64, key: Key, got: Option<WorkItem>) -> bool {
         let mut i = self.lock();
         if i.kept.get(&key).is_some_and(|o| o.started > started) {
             return false;

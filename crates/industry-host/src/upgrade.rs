@@ -1,0 +1,786 @@
+//! `industry upgrade` (spec, "upgrade"): when a person runs it. The release
+//! is checked before anything changes, the programs and the workshop's skills
+//! before it are kept as `.prev`, and a failed check puts them back. Then,
+//! when the workshop's container is there, `workshop create` gives it the new
+//! programs and skills and restarts the workshop. It never touches a factory.
+
+use std::path::Path;
+
+use super::check;
+use super::creds::{self, elevate_workshop};
+use super::release;
+use super::settings_phase;
+use super::skill_repos;
+use provision::create::{Runner, Step, run_steps};
+use provision::layout::Layout;
+use provision::layout::answers;
+
+/// The programs every release has had, there on any host `init` set up.
+const PROGRAMS: [&str; 2] = ["industry", "industry-gateway"];
+/// The programs a host from an earlier release may not have: every program
+/// of the release a host runs but [`PROGRAMS`], from the list the release is
+/// packed by (`release-programs`).
+fn added_known() -> Result<Vec<&'static str>, String> {
+    Ok(release::host_programs()?
+        .into_iter()
+        .filter(|p| !PROGRAMS.contains(p))
+        .collect())
+}
+
+/// Every program of this release an upgrade puts in place on a host after
+/// the rename: what the tests hold to the release's list.
+pub fn programs() -> Result<Vec<&'static str>, String> {
+    Ok(PROGRAMS.into_iter().chain(added_known()?).collect())
+}
+
+/// The oldest release a host moves to, back or forward: industry 2.0
+/// upgrades from 1.0.x only. A release before 1.0.0 was never checked
+/// against this release's settings and state, so going back to one is
+/// refused too.
+const OLDEST: &str = "v1.0.0";
+
+/// What was in place before the swap, so a rollback puts back only that and
+/// takes away what the host did not have.
+struct Kept {
+    added: Vec<String>,
+    skills: bool,
+}
+
+/// The programs a release puts in place beside [`PROGRAMS`]: those this
+/// release names, then every other program the unpacked release in `new`
+/// carries. This program's lists are only as new as this release: a program
+/// a later release adds is put in place from the release itself, so an
+/// upgrade to it needs no second, forced run (#753).
+fn added_programs(new: &Path) -> Result<Vec<String>, String> {
+    let mut added: Vec<String> = added_known()?.into_iter().map(str::to_owned).collect();
+    let aside = not_a_hosts()?;
+    let mut more: Vec<String> = std::fs::read_dir(new)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| a_later_program(n, &aside))
+        .filter(|n| !PROGRAMS.contains(&n.as_str()) && !added.contains(n))
+        .collect();
+    more.sort();
+    added.extend(more);
+    Ok(added)
+}
+
+/// The programs of a release a host does not run: the laptop's.
+fn not_a_hosts() -> Result<Vec<&'static str>, String> {
+    Ok(release::programs()?
+        .into_iter()
+        .filter(|(_, g)| *g != release::Goes::Host)
+        .map(|(p, _)| p)
+        .collect())
+}
+
+/// Whether a file of an unpacked release is a program a host runs that this
+/// program does not name: `industry-` and a lowercase word or words, and
+/// none of `aside`.
+fn a_later_program(name: &str, aside: &[&str]) -> bool {
+    name.strip_prefix("industry-").is_some_and(|w| {
+        !w.is_empty()
+            && w.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !w.starts_with('-')
+            && !w.ends_with('-')
+    }) && !aside.contains(&name)
+}
+
+/// The version as it sorts: a prerelease (`-alpha.N`, `-beta.N`, `-rc.N`)
+/// comes before its version, beta before rc, and rc.10 after rc.9.
+fn version(v: &str) -> Result<queue::milestone::Tag, String> {
+    queue::milestone::Tag::parse(v).ok_or_else(|| {
+        format!("{v:?} is not a version (vX.Y.Z, vX.Y.Z-alpha.N, vX.Y.Z-beta.N or vX.Y.Z-rc.N)")
+    })
+}
+
+/// Whether `wanted` is newer than `current`.
+pub fn newer(current: &str, wanted: &str) -> Result<bool, String> {
+    Ok(version(wanted)? > version(current)?)
+}
+
+fn strs(a: &[&str]) -> Vec<String> {
+    a.iter().map(|x| (*x).to_owned()).collect()
+}
+
+fn output<R: Runner>(
+    r: &R,
+    what: &str,
+    program: &str,
+    args: &[String],
+    env: &[(String, String)],
+) -> Result<String, String> {
+    let out = r
+        .ask_env(program, args, env)
+        .map_err(|e| format!("{what}: {e}"))?;
+    if !out.ok() {
+        return Err(format!("{what}: {}", out.failure()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// What industry reads its own releases and its skills repositories as:
+/// its App, whose key is in the shared secrets (`INDUSTRY_GITHUB_APP_KEY`),
+/// `app_id` being `[github] app_id`. Each read is by the reader's rule
+/// (`provision::github`): with no credential for a public repository,
+/// else a token that reads code over that one repository alone.
+pub fn github_reach(tokens: &str, app_id: u64) -> Result<provision::github::Reach, String> {
+    let app = github_client::app::App::from(app_id, &settings::app_key(tokens)?)?;
+    Ok(provision::github::Reach::App(app))
+}
+
+/// A folder removed when the upgrade returns, whichever way.
+struct Scratch(std::path::PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A layer's names to unset, each with what is said of it.
+type Unset = Vec<(String, String)>;
+
+/// The rewrite of a 1.0.x configuration to the 2.0 form: worked out before
+/// any gate, and applied only once every gate has passed, so a refused
+/// upgrade leaves the settings and the secrets as they were.
+struct Pending {
+    rewrite: settings::Rewrite,
+    /// Each layer's names to unset: `None` is the shared layer, else
+    /// millwright's or the concierge's, a factory's, under the name the
+    /// settings checked, or the own layer of an app of 1.0's `[[app]]`.
+    unset: Vec<(Option<String>, Unset)>,
+    /// The settings rewritten, on a copy: what this release loads and the
+    /// new release's check judges.
+    copy: Scratch,
+    /// `[github] app_id` as the rewritten industry.toml writes it: the ID
+    /// the release is read with when this release cannot load the settings.
+    app_id: Option<u64>,
+}
+
+/// Work out the rewrite of the settings in `dir` and of the secrets'
+/// layers, writing neither. A file or a layer that cannot be read stops it.
+fn plan_rewrite<R: Runner>(r: &R, l: &Layout, dir: &Path) -> Result<Pending, String> {
+    let stop = |e: String| {
+        format!(
+            "the settings in {}: {e}; nothing was changed",
+            dir.display()
+        )
+    };
+    let mut rewrite = settings::rewrite(dir).map_err(stop)?;
+    // Every layer 1.0's `industry secrets set` wrote that a name could be
+    // found from: the shared one, industry's own, each factory's, and each
+    // app's, where 1.0 kept its deploy token. 1.0 read the app's ID from
+    // all of them but the apps'.
+    let read_id = 1 + creds::OWN_LAYERS.len() + rewrite.factories().len();
+    let named = creds::OWN_LAYERS
+        .iter()
+        .map(|n| (*n).to_owned())
+        .chain(rewrite.factories().iter().cloned())
+        .chain(rewrite.app_layers().iter().cloned());
+    let mut layers = Vec::new();
+    for layer_of in std::iter::once(None).chain(named.map(Some)) {
+        let layer = creds::layer(layer_of.as_deref());
+        let text = creds::read(r, l, &layer).map_err(|e| format!("{e}; nothing was changed"))?;
+        layers.push((layer_of, layer, text));
+    }
+    let by_name: Vec<(String, String)> = layers[..read_id]
+        .iter()
+        .map(|(_, layer, text)| (layer.clone(), text.clone()))
+        .collect();
+    let (app_id, said) = rewrite.move_app_id(&by_name).map_err(stop)?;
+    let mut unset = Vec::new();
+    for (i, (layer_of, _, text)) in layers.into_iter().enumerate() {
+        let mut names = settings::unused_secrets(&text);
+        // A layer whose app ID 1.0 did not act as says so as it is unset.
+        if let Some(Some((name, why))) = said.get(i) {
+            for (_, w) in names.iter_mut().filter(|(n, _)| n == name) {
+                w.clone_from(why);
+            }
+        }
+        if !names.is_empty() {
+            unset.push((layer_of, names));
+        }
+    }
+    let copy = Scratch(l.home().join("upgrade-settings"));
+    let _ = std::fs::remove_dir_all(&copy.0);
+    rewrite.copy_to(dir, &copy.0).map_err(stop)?;
+    Ok(Pending {
+        rewrite,
+        unset,
+        copy,
+        app_id,
+    })
+}
+
+/// Apply the rewrite: the files, then each layer's names. Every change is
+/// said. A failure on the way says what was done and what was not.
+fn apply_rewrite<R: Runner>(
+    r: &R,
+    l: &Layout,
+    dir: &Path,
+    p: &Pending,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    p.rewrite
+        .write()
+        .map_err(|e| format!("rewriting the settings in {}: {e}", dir.display()))?;
+    for change in &p.rewrite.changes {
+        say(&format!("settings rewritten: {change}"));
+    }
+    if !p.rewrite.changes.is_empty() {
+        // industry-pull fast-forwards only, and a changed file stops it.
+        say(&format!(
+            "the settings checkout {} now differs from its repository: make the same change \
+             there in a pull request, and put these files back with git checkout once it is \
+             merged, or industry-pull cannot move the checkout",
+            dir.display()
+        ));
+    }
+    let mut done: Vec<String> = p.rewrite.files().iter().map(|f| (*f).to_owned()).collect();
+    for (i, (factory, names)) in p.unset.iter().enumerate() {
+        for (_, why) in names {
+            say(why);
+        }
+        let only: Vec<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
+        if let Err(e) = creds::unset(r, l, factory.as_deref(), &only, say) {
+            let left: Vec<String> = p.unset[i..]
+                .iter()
+                .map(|(f, _)| creds::layer(f.as_deref()))
+                .collect();
+            let done = if done.is_empty() {
+                "nothing".to_owned()
+            } else {
+                done.join(", ")
+            };
+            return Err(format!(
+                "{e}; the rewrite stopped part way: done {done}; not done {}",
+                left.join(", ")
+            ));
+        }
+        done.push(creds::layer(factory.as_deref()));
+    }
+    if p.rewrite.changes.is_empty() && p.unset.is_empty() {
+        say("the settings and secrets are in the 2.0 form already: nothing to rewrite");
+    }
+    Ok(())
+}
+
+/// Upgrade to `wanted`, or the newest release. `current` is this
+/// program's version, the binary's (`industry::version`), which a release
+/// is compared with. `verify` checks the downloaded files of a tag and an
+/// architecture in a directory: the release key in use, a stub in the tests.
+pub fn run<R: Runner>(
+    r: &R,
+    l: &Layout,
+    current: &str,
+    wanted: Option<&str>,
+    force: bool,
+    verify: impl Fn(&Path, &str, &str) -> Result<(), String>,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let a = answers::load(l)?.ok_or("init has not run on this host")?;
+    let dir = settings_phase::settings_dir(l, &a);
+    let pending = plan_rewrite(r, l, &dir)?;
+    let tokens = creds::read(r, l, &creds::layer(None))?;
+    // Settings this program cannot read (a table a newer release added,
+    // merged before the upgrade) do not stop it before the new release's
+    // `settings check` has judged them: the release is read with the ID
+    // written in `[github] app_id` meanwhile. What is no longer used is said
+    // only of settings this program read.
+    // This release reads the settings as the rewrite leaves them, the app's
+    // ID moved into `[github]`.
+    let loaded = settings_phase::load(&pending.copy.0);
+    let app_id = match &loaded {
+        Ok(s) => {
+            // A name the rewrite unsets is not told to a person to unset.
+            let unsets = |line: &String| {
+                pending
+                    .unset
+                    .iter()
+                    .filter(|(f, _)| f.is_none())
+                    .flat_map(|(_, names)| names)
+                    .any(|(n, _)| line.starts_with(n))
+            };
+            for line in settings::obsolete(&tokens).iter().filter(|l| !unsets(l)) {
+                say(line);
+            }
+            settings::app_id(s)?
+        }
+        Err(e) => {
+            say(&format!(
+                "this release cannot read the settings; the new release's check judges them: {}",
+                e.lines().next().unwrap_or_default()
+            ));
+            pending.app_id.ok_or(
+                "this release cannot read the settings, and industry.toml has no [github] \
+                 app_id to read the release with",
+            )?
+        }
+    };
+    let refused = settings::refused_secrets(&tokens);
+    if !refused.is_empty() {
+        return Err(refused.join("\n"));
+    }
+    let reach = github_reach(&tokens, app_id)?;
+    // Unreadable settings only mean no skills to compare, as before.
+    let skills_changed = loaded
+        .as_ref()
+        .is_ok_and(|s| skill_repos::pending(&s.skills, &skill_repos::installed(&l.skills())));
+
+    let tag = match wanted {
+        Some(t) => t.to_owned(),
+        None => provision::github::latest_release(r, provision::layout::release::REPO, &reach)
+            .map_err(|e| format!("the newest release: {e}"))?,
+    };
+    let older = newer(&tag, current)?;
+    // A change of `[[skills]]` takes effect on the next upgrade, which may
+    // be to the release in place.
+    let again = !older && skills_changed;
+    if again && !newer(current, &tag)? {
+        say(&format!(
+            "{tag} is in place, and the skills repositories of the settings are not: \
+             putting it in place again with them"
+        ));
+    }
+    if !newer(current, &tag)? && !force && !again {
+        return Err(format!(
+            "{tag} is not newer than this program's v{current}; --force to move to it anyway"
+        ));
+    }
+    if newer(&tag, OLDEST)? {
+        return Err(format!(
+            "{tag} is older than {OLDEST}, the oldest release this one moves to; nothing was changed"
+        ));
+    }
+    let arch = provision::layout::release::arch(&output(
+        r,
+        "the architecture",
+        "uname",
+        &strs(&["-m"]),
+        &[],
+    )?)?;
+
+    let work = l.home().join("upgrade");
+    let new = work.join("new");
+    let bin = l.bin();
+    let tarball = work.join(provision::layout::release::tarball(&tag, arch));
+    run_steps(
+        r,
+        &[
+            // An upgrade that stopped after its unpack leaves its release
+            // here, and the skills are copied as a whole directory: a file
+            // left from that release would be installed with this one.
+            Step::new(
+                "clear what an earlier upgrade left",
+                "rm",
+                vec!["-rf".into(), path(&work)],
+            ),
+            Step::new(
+                "a directory for the release",
+                "install",
+                vec![
+                    "-d".into(),
+                    "-m".into(),
+                    "0700".into(),
+                    new.display().to_string(),
+                ],
+            ),
+        ],
+        say,
+    )?;
+    say(&format!("download {tag} for {arch}"));
+    provision::github::download_release(
+        r,
+        provision::layout::release::REPO,
+        &tag,
+        &provision::layout::release::files(&tag, arch),
+        &work,
+        &reach,
+    )
+    .map_err(|e| format!("download {tag} for {arch}: {e}"))?;
+    verify(&work, &tag, arch)?;
+    run_steps(
+        r,
+        &[Step::new(
+            "unpack it",
+            "tar",
+            vec![
+                "-xzf".into(),
+                tarball.display().to_string(),
+                "-C".into(),
+                new.display().to_string(),
+            ],
+        )],
+        say,
+    )?;
+    // The new release judges the settings as the rewrite leaves them.
+    let check_settings = vec![
+        "settings".to_owned(),
+        "check".to_owned(),
+        "--repo".to_owned(),
+        pending.copy.0.display().to_string(),
+    ];
+    let checked = r.ask(&new.join("industry").display().to_string(), &check_settings);
+    match checked {
+        Ok(o) if o.ok() => {}
+        // Each line the new release's check refused for is said, such as a
+        // factory whose tehas tag is below the lowest it manages.
+        Ok(o) => {
+            let stdout = String::from_utf8_lossy(&o.stdout);
+            let said: Vec<&str> = o
+                .stderr
+                .lines()
+                .chain(stdout.lines())
+                .filter(|l| !l.trim().is_empty())
+                .collect();
+            return Err(format!(
+                "{tag} refuses the settings in {}; nothing was changed{}",
+                dir.display(),
+                said.iter().map(|l| format!("\n  {l}")).collect::<String>()
+            ));
+        }
+        Err(e) => {
+            return Err(format!(
+                "{tag}'s settings check did not run on {}: {e}; nothing was changed",
+                dir.display()
+            ));
+        }
+    }
+    // The rest needs the settings read here: the workshop, the skills
+    // repositories and the check after the swap. Settings only the new
+    // release reads stop here, as before `[github]`, with nothing changed.
+    let s = loaded.map_err(|e| {
+        format!(
+            "{tag} accepts the settings in {}, but this release cannot read them to finish \
+             the upgrade; nothing was changed: {e}",
+            dir.display()
+        )
+    })?;
+
+    let fetched = if s.skills.is_empty() {
+        Vec::new()
+    } else {
+        // Each repository is read as the App, by the reader's rule.
+        let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), &reach, say)
+            .map_err(|e| format!("{e}\nnothing was changed"))?;
+        let release = skill_repos::release_skills(&new.join("skills"))
+            .map_err(|e| format!("{tag}'s skills: {e}\nnothing was changed"))?;
+        let clashes = skill_repos::clashes(&release, &fetched);
+        if !clashes.is_empty() {
+            return Err(format!("{}\nnothing was changed", clashes.join("\n")));
+        }
+        let installed: Vec<_> = fetched.iter().map(|f| f.installed.clone()).collect();
+        let record = work.join(settings::SKILL_REPOS_FILE);
+        std::fs::write(&record, settings::skill_repos_text(&installed))
+            .map_err(|e| format!("{}: {e}\nnothing was changed", record.display()))?;
+        fetched
+    };
+
+    let added = added_programs(&new).map_err(|e| format!("{e}; nothing was changed"))?;
+    let kept = Kept {
+        added: added_known()
+            .map_err(|e| format!("{e}; nothing was changed"))?
+            .into_iter()
+            .map(str::to_owned)
+            .chain(added.iter().cloned())
+            .fold(Vec::new(), |mut v, p| {
+                if !v.contains(&p) && bin.join(&p).is_file() {
+                    v.push(p);
+                }
+                v
+            }),
+        skills: l.skills().is_dir(),
+    };
+    // Every gate that refuses has passed: only now are the settings and the
+    // secrets rewritten.
+    apply_rewrite(r, l, &dir, &pending, say)?;
+    let (keep, mut put) = swap(l, &new, &tag, &kept, &added);
+    // In the same list as the release's skills, after them: the release's
+    // copy clears the directory, and a failure here puts the old skills,
+    // these among them, back from skills.prev.
+    put.extend(skill_repos::install_steps(
+        &fetched,
+        &l.skills(),
+        &work.join(settings::SKILL_REPOS_FILE),
+    ));
+    // A copy that fails here has changed nothing in use, so nothing goes
+    // back: a rollback would put a partial copy over what works.
+    run_steps(r, &keep, say).map_err(|e| format!("{e}; nothing was changed"))?;
+    if let Err(e) = run_steps(r, &put, say) {
+        // Halfway is worse than either release: the old ones go back.
+        restore(r, l, &kept, &added, say)?;
+        return Err(format!("{e}; v{current} is back in place"));
+    }
+    let mut enabled = Vec::new();
+    match settle(r, l, &s, Some(&mut enabled), say) {
+        Ok(()) => {
+            let _ = r.ask("rm", &["-rf".to_owned(), path(&work)]);
+            say(&format!("upgraded to {tag}"));
+            if fetched.is_empty() {
+                if !skill_repos::installed(&l.skills()).is_empty() {
+                    say(
+                        "no skills repositories in the settings: only the release's skills are in place",
+                    );
+                }
+            } else {
+                skill_repos::put_lines(&fetched).iter().for_each(|l| say(l));
+            }
+            workshop(r, l, &s, &dir, say).map_err(|e| {
+                format!(
+                    "upgraded to {tag}, but the workshop's container did not take it: {e}\n\
+                     the workshop still runs the old release: sudo industry workshop create"
+                )
+            })
+        }
+        Err(failed) => {
+            say(&format!("{tag} failed its check; putting v{current} back"));
+            restore(r, l, &kept, &added, say)
+                .map_err(|e| format!("{failed}\nand putting it back: {e}"))?;
+            // What the new release turned on goes off again: the old program
+            // may not have what those units run.
+            let off: Vec<Step> = enabled
+                .iter()
+                .map(|u| {
+                    Step::new(
+                        &format!("turn off {u}, which was off before"),
+                        "systemctl",
+                        vec!["disable".into(), "--now".into(), (*u).to_owned()],
+                    )
+                })
+                .collect();
+            let _ = run_steps(r, &off, say);
+            // Whether the host came back on the old release decides what a
+            // person does next, so a second failure is said with the first.
+            match settle(r, l, &s, None, say) {
+                Ok(()) => Err(failed),
+                Err(again) => Err(format!(
+                    "{failed}\nv{current} is back in place, but its units did not come back:\n\
+                     {again}\nrun industry doctor"
+                )),
+            }
+        }
+    }
+}
+
+fn path(p: &Path) -> String {
+    p.display().to_string()
+}
+
+fn prev(p: &Path) -> std::path::PathBuf {
+    let mut name = p.file_name().unwrap_or_default().to_owned();
+    name.push(".prev");
+    p.with_file_name(name)
+}
+
+/// The steps that keep what is there as `.prev`, and those that put the
+/// release's programs, [`PROGRAMS`] and `added`, and its skills in place. The
+/// skills are replaced, not merged, so a skill or file the release dropped
+/// does not stay.
+fn swap(
+    l: &Layout,
+    new: &Path,
+    tag: &str,
+    kept: &Kept,
+    added: &[String],
+) -> (Vec<Step>, Vec<Step>) {
+    let bin = l.bin();
+    let skills = l.skills();
+    let mut keep = Vec::new();
+    for p in PROGRAMS
+        .iter()
+        .copied()
+        .chain(kept.added.iter().map(String::as_str))
+    {
+        keep.push(Step::new(
+            &format!("keep {p} as {p}.prev"),
+            "cp",
+            vec!["-p".into(), path(&bin.join(p)), path(&prev(&bin.join(p)))],
+        ));
+    }
+    if kept.skills {
+        keep.extend([
+            Step::new(
+                "clear the skills kept before",
+                "rm",
+                vec!["-rf".into(), path(&prev(&skills))],
+            ),
+            Step::new(
+                "keep the skills as skills.prev",
+                "cp",
+                vec!["-a".into(), path(&skills), path(&prev(&skills))],
+            ),
+        ]);
+    }
+    let mut put = Vec::new();
+    for p in PROGRAMS
+        .iter()
+        .copied()
+        .chain(added.iter().map(String::as_str))
+    {
+        put.push(Step::new(
+            &format!("put {tag}'s {p} in place"),
+            "install",
+            vec![
+                "-m".into(),
+                "0755".into(),
+                path(&new.join(p)),
+                path(&bin.join(p)),
+            ],
+        ));
+    }
+    let parent = skills.parent().unwrap_or(&skills).to_owned();
+    put.extend([
+        Step::new(
+            "a directory for the skills",
+            "install",
+            vec!["-d".into(), "-m".into(), "0755".into(), path(&parent)],
+        ),
+        Step::new("clear the skills", "rm", vec!["-rf".into(), path(&skills)]),
+        Step::new(
+            &format!("put {tag}'s skills in place"),
+            "cp",
+            vec!["-a".into(), path(&new.join("skills")), path(&skills)],
+        ),
+    ]);
+    (keep, put)
+}
+
+/// What was kept as `.prev` put back in place, and what the host did not
+/// have before taken away.
+fn restore<R: Runner>(
+    r: &R,
+    l: &Layout,
+    kept: &Kept,
+    added: &[String],
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let bin = l.bin();
+    let skills = l.skills();
+    let mut back = Vec::new();
+    for p in PROGRAMS
+        .iter()
+        .copied()
+        .chain(added.iter().map(String::as_str))
+    {
+        let at = bin.join(p);
+        back.push(
+            if PROGRAMS.contains(&p) || kept.added.iter().any(|k| k == p) {
+                Step::new(
+                    &format!("put {p}.prev back"),
+                    "install",
+                    vec!["-m".into(), "0755".into(), path(&prev(&at)), path(&at)],
+                )
+            } else {
+                Step::new(
+                    &format!("take away {p}, which was not here"),
+                    "rm",
+                    vec!["-f".into(), path(&at)],
+                )
+            },
+        );
+    }
+    back.push(Step::new(
+        "clear the new skills",
+        "rm",
+        vec!["-rf".into(), path(&skills)],
+    ));
+    if kept.skills {
+        back.push(Step::new(
+            "put the skills back",
+            "cp",
+            vec!["-a".into(), path(&prev(&skills)), path(&skills)],
+        ));
+    }
+    run_steps(r, &back, say)
+}
+
+/// The workshop's container brought up to date by the program now in place,
+/// when the settings have the workshop and its container is there: the host's
+/// copies of its programs and skills are new, but the workshop runs the copies
+/// in the container until `workshop create` puts them there. That step is
+/// safe to repeat and restarts the workshop only when what it installs changed.
+/// A container that is not there is left to a person's `workshop create`: an
+/// upgrade makes nothing new.
+fn workshop<R: Runner>(
+    r: &R,
+    l: &Layout,
+    current: &settings::Settings,
+    dir: &Path,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    if current.workshop.is_none() {
+        return Ok(());
+    }
+    if !service_containers::workshop::has_container(r) {
+        say("no workshop container here; workshop create makes it");
+        return Ok(());
+    }
+    let layer = l
+        .credstore()
+        .join(creds::layer(Some(settings::MILLWRIGHT)))
+        .is_file();
+    run_steps(
+        r,
+        &[Step::new(
+            "bring the workshop's container up to date",
+            "systemd-run",
+            elevate_workshop(l, dir, layer),
+        )],
+        say,
+    )
+}
+
+/// The units from the program in place, restarted, then the check. With
+/// `enabled`, a unit the host runs that is not enabled yet, such as one the
+/// release adds, is enabled and started as `init` does, and named there so
+/// a rollback can turn it off again. Without it, as in a rollback, nothing
+/// is turned on.
+fn settle<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &settings::Settings,
+    mut enabled: Option<&mut Vec<&'static str>>,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let industry = l.bin().join("industry").display().to_string();
+    let out = r
+        .run(&industry, &["init".to_owned(), "--units-only".to_owned()])
+        .map_err(|e| format!("the units: {e}"))?;
+    if !out.ok() {
+        return Err(format!("the units: {}", out.failure()));
+    }
+    for u in check::running(s) {
+        let on = enabled.is_some()
+            && !r
+                .ask(
+                    "systemctl",
+                    &["is-enabled".to_owned(), "--quiet".to_owned(), u.to_owned()],
+                )
+                .is_ok_and(|o| o.ok());
+        let step = if on {
+            // Named before the step, so a step that fails halfway is
+            // still turned off by the rollback.
+            if let Some(e) = enabled.as_deref_mut() {
+                e.push(u);
+            }
+            Step::new(
+                &format!("enable and start {u}"),
+                "systemctl",
+                vec!["enable".into(), "--now".into(), u.to_owned()],
+            )
+        } else {
+            Step::new(
+                &format!("restart {u}"),
+                "systemctl",
+                vec!["try-restart".into(), u.to_owned()],
+            )
+        };
+        run_steps(r, &[step], say)?;
+    }
+    check::run(r, l, s, say).map_err(|lines| lines.join("\n"))
+}

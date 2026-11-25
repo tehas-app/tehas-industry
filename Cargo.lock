@@ -302,16 +302,16 @@ dependencies = [
  "hyper-util",
  "mcp",
  "model-client",
+ "net",
  "queue",
  "ring",
  "rusqlite",
  "serde",
  "serde_json",
  "settings",
+ "site",
  "testing",
- "ticket-text",
  "tokio",
- "web-kit",
 ]
 
 [[package]]
@@ -321,18 +321,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9eb6feb175df65d0a3ccd3e73484e940d0ac664e8034f0519fd49a93db3071d9"
 dependencies = [
  "rustversion",
-]
-
-[[package]]
-name = "control"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "decision",
- "factory-api",
- "queue",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -509,20 +497,20 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "factory-api",
- "github-app",
  "github-client",
  "mcp",
  "millwright",
  "model-client",
+ "net",
  "queue",
  "rubrics",
  "rusqlite",
  "serde",
  "serde_json",
  "settings",
+ "tehas-ports",
  "testing",
  "tokio",
- "web-kit",
 ]
 
 [[package]]
@@ -558,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "factory-api"
-version = "1.0.0"
+version = "2.0.0-alpha.1"
 dependencies = [
  "chrono",
  "serde",
@@ -582,6 +570,13 @@ name = "fast-float2"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6e8948ce679d00a02a94739ea185595dca7118ed04feb991127e443bd3d761f"
+
+[[package]]
+name = "files"
+version = "0.1.0"
+dependencies = [
+ "testing",
+]
 
 [[package]]
 name = "filetime"
@@ -615,15 +610,13 @@ name = "fleet"
 version = "0.1.0"
 dependencies = [
  "factory-api",
- "github-client",
- "industry",
+ "provision",
  "queue",
  "regex",
  "ring",
  "serde_json",
  "settings",
  "testing",
- "web-kit",
 ]
 
 [[package]]
@@ -676,9 +669,11 @@ name = "gate-client"
 version = "0.1.0"
 dependencies = [
  "factory-api",
+ "serde",
  "serde_json",
  "testing",
  "tokio",
+ "wire",
 ]
 
 [[package]]
@@ -692,14 +687,15 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "net",
  "serde",
  "serde_json",
  "settings",
  "sha2",
+ "site",
  "testing",
  "tokio",
  "toml",
- "web-kit",
 ]
 
 [[package]]
@@ -738,27 +734,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "github-app"
-version = "0.1.0"
-dependencies = [
- "base64",
- "ring",
- "serde_json",
-]
-
-[[package]]
 name = "github-client"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "bytes",
- "github-app",
+ "comrak",
+ "files",
+ "github-client",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "net",
+ "queue",
+ "ring",
+ "serde",
  "serde_json",
+ "sha2",
+ "tehas-ports",
  "testing",
  "tokio",
- "web-kit",
 ]
 
 [[package]]
@@ -923,40 +918,74 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "1.0.0"
+version = "2.0.0-alpha.1"
 dependencies = [
  "base64",
  "chrono",
- "concierge",
- "control",
- "decision",
  "engineer",
  "factory-api",
  "fleet",
  "futures-util",
  "gateway",
- "github-app",
  "github-client",
- "mcp",
+ "industry-host",
+ "industry-loop",
  "millwright",
- "minisign-verify",
- "patrol",
+ "net",
+ "provision",
  "queue",
  "remanufacture",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "service-containers",
+ "settings",
+ "sha2",
+ "tehas-ports",
+ "testing",
+ "ticket-text",
+ "tokio",
+ "wire",
+]
+
+[[package]]
+name = "industry-host"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "github-client",
+ "net",
+ "provision",
+ "queue",
  "rpassword",
+ "serde_json",
+ "service-containers",
+ "settings",
+ "sha2",
+ "site",
+ "tehas-ports",
+ "testing",
+ "toml",
+]
+
+[[package]]
+name = "industry-loop"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "decision",
+ "factory-api",
+ "futures-util",
+ "gateway",
+ "queue",
  "rusqlite",
  "serde",
  "serde_json",
  "settings",
- "sha2",
+ "tehas-ports",
  "testing",
- "ticket-text",
  "tokio",
- "toml",
- "toml_edit",
- "web-kit",
  "wire",
- "wizard",
 ]
 
 [[package]]
@@ -1047,15 +1076,15 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "net",
  "queue",
  "rusqlite",
+ "serde",
  "serde_json",
  "settings",
- "sha2",
  "testing",
  "tokio",
  "tower-service",
- "web-kit",
 ]
 
 [[package]]
@@ -1082,6 +1111,7 @@ dependencies = [
  "factory-api",
  "github-client",
  "model-client",
+ "net",
  "queue",
  "regex",
  "rubrics",
@@ -1090,9 +1120,9 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2",
+ "tehas-ports",
  "testing",
  "tokio",
- "web-kit",
  "wire",
 ]
 
@@ -1131,10 +1161,10 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "net",
  "serde_json",
  "testing",
  "tokio",
- "web-kit",
 ]
 
 [[package]]
@@ -1142,6 +1172,19 @@ name = "multiversion_no_op"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
+
+[[package]]
+name = "net"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "tokio",
+ "tower-service",
+]
 
 [[package]]
 name = "nix"
@@ -1188,6 +1231,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "net",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1196,7 +1240,6 @@ dependencies = [
  "testing",
  "tokio",
  "toml",
- "web-kit",
  "zip",
 ]
 
@@ -1257,12 +1300,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "provision"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "decision",
+ "factory-api",
+ "github-client",
+ "industry-loop",
+ "minisign-verify",
+ "net",
+ "queue",
+ "serde",
+ "serde_json",
+ "settings",
+ "tehas-ports",
+ "testing",
+ "tokio",
+ "toml",
+ "wire",
+]
+
+[[package]]
 name = "queue"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "settings",
+ "tehas-ports",
 ]
 
 [[package]]
@@ -1347,8 +1413,10 @@ name = "remanufacture"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "queue",
  "serde",
  "serde_json",
+ "settings",
  "testing",
 ]
 
@@ -1525,14 +1593,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "service-containers"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "concierge",
+ "factory-api",
+ "github-client",
+ "patrol",
+ "provision",
+ "queue",
+ "serde_json",
+ "settings",
+ "sha2",
+ "tehas-ports",
+ "testing",
+ "wizard",
+]
+
+[[package]]
 name = "settings"
 version = "0.1.0"
 dependencies = [
  "decision",
+ "files",
+ "net",
+ "queue",
+ "ring",
  "serde",
  "serde_json",
  "testing",
  "toml",
+ "toml_edit",
 ]
 
 [[package]]
@@ -1573,6 +1665,20 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
+name = "site"
+version = "0.1.0"
+dependencies = [
+ "askama",
+ "base64",
+ "bytes",
+ "flate2",
+ "http-body-util",
+ "hyper",
+ "ring",
+ "serde_json",
+]
 
 [[package]]
 name = "slab"
@@ -1672,10 +1778,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tehas-ports"
+version = "0.0.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "testing"
 version = "0.1.0"
 dependencies = [
- "base64",
  "bytes",
  "http-body-util",
  "hyper",
@@ -1971,26 +2083,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "web-kit"
-version = "0.1.0"
-dependencies = [
- "askama",
- "base64",
- "bytes",
- "flate2",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
- "ring",
- "serde_json",
- "settings",
- "testing",
- "tokio",
- "tower-service",
-]
-
-[[package]]
 name = "webpki-roots"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2159,9 +2251,14 @@ dependencies = [
 name = "wire"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "factory-api",
  "queue",
+ "regex",
  "serde",
+ "serde_json",
+ "tehas-ports",
+ "toml",
 ]
 
 [[package]]
@@ -2171,20 +2268,21 @@ dependencies = [
  "askama",
  "bytes",
  "factory-api",
- "github-app",
  "github-client",
  "http-body-util",
  "hyper",
  "hyper-util",
  "model-client",
+ "net",
+ "queue",
  "rusqlite",
  "serde",
  "serde_json",
  "settings",
+ "site",
  "testing",
  "ticket-text",
  "tokio",
- "web-kit",
 ]
 
 [[package]]
@@ -2198,7 +2296,6 @@ dependencies = [
  "chrono",
  "factory-api",
  "gate-client",
- "github-app",
  "github-client",
  "http-body-util",
  "hyper",
@@ -2206,6 +2303,7 @@ dependencies = [
  "mcp",
  "millwright",
  "model-client",
+ "net",
  "pdf-extract",
  "queue",
  "quick-xml",
@@ -2214,11 +2312,69 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2",
+ "site",
+ "tehas-ports",
  "testing",
  "tokio",
- "web-kit",
  "wire",
+ "workshop-auth",
+ "workshop-sessions",
+ "workshop-sync",
  "zip",
+]
+
+[[package]]
+name = "workshop-auth"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "settings",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
+name = "workshop-sessions"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "chrono",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "net",
+ "queue",
+ "serde",
+ "serde_json",
+ "settings",
+ "testing",
+ "tokio",
+]
+
+[[package]]
+name = "workshop-sync"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "factory-api",
+ "gate-client",
+ "github-client",
+ "mcp",
+ "model-client",
+ "net",
+ "queue",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "settings",
+ "sha2",
+ "site",
+ "tehas-ports",
+ "testing",
+ "tokio",
+ "wire",
+ "workshop-auth",
+ "workshop-sessions",
 ]
 
 [[package]]
@@ -2228,12 +2384,14 @@ dependencies = [
  "flate2",
  "minisign-verify",
  "proc-macro2",
+ "provision",
  "serde_json",
+ "settings",
  "sha2",
+ "site",
  "syn 2.0.119",
  "tar",
  "testing",
- "web-kit",
 ]
 
 [[package]]

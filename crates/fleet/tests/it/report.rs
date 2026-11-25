@@ -88,7 +88,7 @@ fn state(target: &str, name: &str) -> String {
 fn api_line(target: &str, name: &str) -> String {
     format!(
         "ssh {target} sudo incus exec {name} --cwd /home/tehas -- runuser -u tehas -- \
-         /home/tehas/tehas/bin/tehas api --json"
+         /home/tehas/tehas/bin/tehas 'api' '--json'"
     )
 }
 
@@ -179,7 +179,7 @@ fn only_reads(h: &Host) {
         }
         let read = c.ends_with(" industry version")
             || (c.contains(" sudo incus query /1.0/instances/") && c.ends_with("/state"))
-            || c.ends_with("/tehas/bin/tehas api --json");
+            || c.ends_with("/tehas/bin/tehas 'api' '--json'");
         assert!(read, "not one of the reads: {c}");
         assert!(c.starts_with("ssh "), "{c}");
     }
@@ -204,8 +204,8 @@ fn industries_in_the_settings_order_and_factories_as_fleet_lists_them() {
         names,
         [("acme", vec!["acme-web"]), ("tehas", vec!["tehas", "beta"])]
     );
-    let s = settings::load(&dir).unwrap();
-    let order: Vec<&String> = s.fleet.as_ref().unwrap().industries.keys().collect();
+    let fleet = settings::view::fleet::Fleet::of(&settings::load(&dir).unwrap()).unwrap();
+    let order: Vec<&String> = fleet.industries.keys().collect();
     assert_eq!(order, ["acme", "tehas"]);
     only_reads(&h);
 }
@@ -299,6 +299,17 @@ fn a_factory_toml_with_no_tag_or_a_malformed_one_is_a_settings_problem() {
     }
 }
 
+/// The version industry-fleet ships with, industry's, as
+/// crates/industry/Cargo.toml names it: read from the file, since fleet does
+/// not depend on industry.
+fn industry_version() -> String {
+    include_str!("../../../industry/Cargo.toml")
+        .lines()
+        .find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"'))
+        .expect("industry's Cargo.toml names its version")
+        .to_owned()
+}
+
 #[test]
 fn the_hosts_release_is_what_the_host_says_never_this_programs_version() {
     let dir = settings(FLEET);
@@ -323,7 +334,7 @@ fn the_hosts_release_is_what_the_host_says_never_this_programs_version() {
     );
     // The host answering this program's own version is shown as that, and
     // a host that answers something else is never shown as this version.
-    let own = format!("v{}", industry::host::release::version());
+    let own = format!("v{}", industry_version());
     assert_ne!(own, "v0.10.1");
     // Only the host lines: a factory's tehas tag may be the same number.
     let lines = r.lines();

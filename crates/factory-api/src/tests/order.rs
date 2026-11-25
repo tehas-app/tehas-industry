@@ -235,10 +235,9 @@ fn status_reads_its_order_object() {
 fn start_order_is_a_needed_feature() {
     assert!(crate::NEEDED.contains(&START_ORDER));
     assert!(!crate::OPTIONAL.contains(&START_ORDER));
-    let api = Api::parse(
-        r#"{"api":1,"repo":"acme/web","features":["status","limit","start-order","host-message","host-message-health","refresh-pr","refresh-pr-starts"]}"#,
-    )
-    .unwrap();
+    let api =
+        Api::parse(&json!({"api": 1, "repo": "acme/web", "features": crate::NEEDED}).to_string())
+            .unwrap();
     assert!(api.has(START_ORDER));
     assert!(api.check_manageable().is_ok());
     // A factory without `tehas order` is not managed.

@@ -1,0 +1,13 @@
+# A 1.0.x industry.toml from before [github]: industry github setup kept
+# the app's ID as a secret.
+[backend]
+kind = "incus"
+user = "tehas"
+
+[pool.main]
+ceiling = 1
+
+[size.small]
+cpus = 2
+memory_gib = 4
+concurrency = 1

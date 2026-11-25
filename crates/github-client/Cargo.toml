@@ -7,17 +7,37 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The fake GitHub of the workspace's tests (`fake`), the adapter's own: a
+# server on 127.0.0.1 that answers GitHub's wire as the adapter asks it.
+# Only dev-dependencies turn it on; no program builds it.
+fake = []
+
 [dependencies]
+base64.workspace = true
 bytes.workspace = true
-github-app = { path = "../github-app" }
+files = { path = "../files" }
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+net = { path = "../net" }
+# The owner of the names of industry's own markers (slice 5b).
+queue = { path = "../queue" }
+ring.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+# The sums of the files a proposal and an upload send (slice 10).
+sha2.workspace = true
+tehas-ports.workspace = true
 tokio.workspace = true
-web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
+# The oracle of the marker reader's tests (src/ports/tests/markers_oracle.rs):
+# a CommonMark and GFM parser, as tehas's reader is held to. The workspace
+# pins its version; no code of this crate outside its tests uses it.
+comrak.workspace = true
+# This crate's own fake, for its integration tests (tests/it).
+github-client = { path = ".", features = ["fake"] }
 testing = { path = "../testing", features = ["fakes"] }
 tokio.workspace = true
 

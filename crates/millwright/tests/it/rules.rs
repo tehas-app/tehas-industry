@@ -6,10 +6,10 @@ use std::collections::BTreeSet;
 
 use millwright::check::{self, Decision, Precedent};
 use millwright::comment;
-use millwright::facts::{
-    self, Comment, Event, EventKind, Factory, Facts, Issue, Read, Skip, StartBy,
-};
-use millwright::marker::{self, Action};
+use millwright::facts::{self, Factory, Facts, Read, Skip};
+use millwright::marker::Action;
+
+use super::item::{self, Comment, Event, EventKind, Issue};
 
 const SIG_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SIG_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -22,9 +22,7 @@ fn factory() -> Factory {
         me: "acme-millwright".into(),
         allowed: vec!["alice".into(), "carol".into()],
         control: 1,
-        max_starts: 2,
-        gives_files: true,
-        start_by: StartBy::Label,
+        bot_id: Some(tehas_ports::AccountId::new("id-acme-bot")),
     }
 }
 
@@ -77,14 +75,14 @@ fn decide(issue: &Issue) -> Facts {
 }
 
 fn decide_with(issue: &Issue, writers: &BTreeSet<String>) -> Facts {
-    match facts::read(issue, &factory(), writers) {
+    match facts::read(&item::item(issue, &factory()), &factory(), writers) {
         Read::Decide(f) => *f,
         Read::Skip(s) => panic!("skipped: {s:?}"),
     }
 }
 
 fn skip(issue: &Issue) -> Skip {
-    match facts::read(issue, &factory(), &BTreeSet::new()) {
+    match facts::read(&item::item(issue, &factory()), &factory(), &BTreeSet::new()) {
         Read::Skip(s) => s,
         Read::Decide(f) => panic!("decided: {f:?}"),
     }
@@ -98,7 +96,7 @@ fn mine(issue: u64, action: Action, minute: u32, id: u64, extra: &Decision) -> C
         id,
         "acme-millwright",
         minute,
-        &comment::render(&d, "acme/web", "m"),
+        &item::written(&d, "acme/web", "m", "alice"),
     )
 }
 
@@ -107,7 +105,6 @@ fn decision(action: Action) -> Decision {
         issue: 7,
         action,
         why: "Because.".into(),
-        change: Some("Run the migration first.".into()),
         note: Some("Decide the scope.".into()),
         question: "Should the export include hidden columns?".into(),
         options: vec!["Yes, all columns.".into(), "No, visible ones only.".into()],
@@ -116,6 +113,7 @@ fn decision(action: Action) -> Decision {
             comment: None,
         }],
         demoted: None,
+        asked: None,
     }
 }
 
@@ -123,92 +121,113 @@ fn decision(action: Action) -> Decision {
 
 #[test]
 fn a_park_marker_is_read_only_for_its_issue_and_in_its_exact_form() {
-    let p = marker::park(&park(7, SIG_A, true), 7).unwrap();
+    let p = item::park_of(&park(7, SIG_A, true), 7).unwrap();
     assert_eq!(
         (p.step.as_str(), p.kind.as_str(), p.provider),
         ("gate", "test", true)
     );
     assert_eq!(p.sig, SIG_A);
-    assert_eq!(marker::park(&park(7, SIG_A, false), 8), None);
+    assert_eq!(item::park_of(&park(7, SIG_A, false), 8), None);
     for bad in [
         "<!-- tehas:park issue=7 step=gate kind=test provider=2 sig=aaaa -->".to_owned(),
         format!("<!-- tehas:park issue=7 step=Gate kind=test provider=0 sig={SIG_A} -->"),
         format!("<!-- tehas:park issue=7 step=gate kind=test provider=2 sig={SIG_A} -->"),
         format!("<!-- tehas:park issue=7 step=gate kind=test provider=0 sig={SIG_A} extra -->"),
-        format!("text <!-- tehas:park issue=7 step=gate kind=test provider=0 sig={SIG_A} -->"),
     ] {
-        assert_eq!(marker::park(&bad, 7), None, "{bad}");
+        assert_eq!(item::park_of(&bad, 7), None, "{bad}");
     }
+    // The adapter's reader takes a wrapped marker wherever it stands
+    // outside a quote and code, where 1.0 took one on a line of its own.
+    let inline =
+        format!("text <!-- tehas:park issue=7 step=gate kind=test provider=0 sig={SIG_A} -->");
+    assert!(item::park_of(&inline, 7).is_some());
+    let quoted =
+        format!("> <!-- tehas:park issue=7 step=gate kind=test provider=0 sig={SIG_A} -->");
+    assert_eq!(item::park_of(&quoted, 7), None);
     let empty = format!("<!-- tehas:park issue=7 step= kind= provider=0 sig={SIG_A} -->");
-    assert_eq!(marker::park(&empty, 7).unwrap().step, "");
+    assert_eq!(item::park_of(&empty, 7).unwrap().step, "");
 }
 
 #[test]
-fn millwright_s_marker_is_its_comment_s_first_line() {
+fn millwright_s_marker_reads_as_its_decision_on_its_issue() {
+    // As 1.0 wrote it, read by the adapter's reader of markers.
     assert_eq!(
-        marker::line(7, Action::Ask),
+        item::line(7, Action::Ask),
         "<!-- tehas:millwright issue=7 action=ask -->"
     );
     assert_eq!(
-        marker::decision("<!-- tehas:millwright issue=7 action=ask -->\ntext", 7),
+        item::decision_of("<!-- tehas:millwright issue=7 action=ask -->\ntext", 7),
         Some(Action::Ask)
     );
+    // A marker of another issue is none of this one's.
     assert_eq!(
-        marker::decision("<!-- tehas:millwright issue=7 action=ask -->", 8),
+        item::decision_of("<!-- tehas:millwright issue=7 action=ask -->", 8),
+        None
+    );
+    // The reader takes no line to be the decision's: one further down
+    // reads too, and only millwright's own comments are read for it.
+    assert_eq!(
+        item::decision_of("hi\n<!-- tehas:millwright issue=7 action=retry -->", 7),
+        Some(Action::Retry)
+    );
+    // A word not of the row does not read; another kind is not millwright's.
+    assert_eq!(
+        item::decision_of("<!-- tehas:millwright issue=7 action=merge -->", 7),
         None
     );
     assert_eq!(
-        marker::decision("hi\n<!-- tehas:millwright issue=7 action=retry -->", 7),
+        item::decision_of("<!-- tehas:other issue=7 action=ask -->", 7),
         None
     );
+    // An older comment's `change` was a start.
     assert_eq!(
-        marker::decision("<!-- tehas:millwright issue=7 action=merge -->", 7),
-        None
-    );
-    assert_eq!(
-        marker::decision("<!-- tehas:other issue=7 action=ask -->", 7),
-        None
+        item::decision_of("<!-- tehas:millwright issue=7 action=change -->", 7),
+        Some(Action::Retry)
     );
 }
 
 #[test]
 fn millwright_s_marker_from_before_the_rename_no_longer_counts() {
     assert_eq!(
-        marker::decision("<!-- tehas:fixer issue=7 action=retry -->\ntext", 7),
+        item::decision_of("<!-- tehas:fixer issue=7 action=retry -->\ntext", 7),
         None
     );
 }
 
 #[test]
-fn a_comment_starts_with_the_marker_tehas_reads() {
-    for a in [Action::Retry, Action::Change, Action::Person, Action::Ask] {
-        let body = comment::render(&decision(a), "acme/web", "m");
-        assert_eq!(marker::decision(&body, 7), Some(a));
+fn a_comment_carries_the_marker_tehas_reads_beside_its_words() {
+    for a in [Action::Retry, Action::Person, Action::Ask] {
+        let d = decision(a);
+        let markers = comment::markers(&d).expect("markers");
+        assert_eq!(millwright::marker::decision(&markers, 7), Some(a));
+        assert_eq!(
+            item::decision_of(&item::written(&d, "acme/web", "m", "alice"), 7),
+            Some(a)
+        );
+        let body = comment::render(&d, "acme/web", "m", "alice");
         assert!(body.contains("**Precedent:** #3"));
+        assert!(!body.contains("<!--"), "the words hold no marker: {body}");
     }
 }
 
 #[test]
 fn the_model_s_text_pings_nobody_and_hides_nothing() {
-    let mut d = decision(Action::Change);
+    let mut d = decision(Action::Person);
     d.why = "Ask @alice <!-- hidden -->".into();
-    d.change = Some("Tell @bob.".into());
-    let body = comment::render(&d, "acme/web", "m");
+    d.note = Some("Tell @bob.".into());
+    let body = comment::render(&d, "acme/web", "m", "alice");
     assert!(!body.contains("@alice") && !body.contains("@bob"));
     assert!(body.contains("@\u{200b}alice"));
-    assert_eq!(body.matches("<!--").count(), 1, "only the marker: {body}");
+    assert_eq!(
+        body.matches("<!--").count(),
+        0,
+        "no marker in the words: {body}"
+    );
 }
 
 #[test]
-fn a_change_and_a_question_are_read_back_from_the_comment() {
-    let mut d = decision(Action::Change);
-    d.change = Some("First line.\n\nThird line.".into());
-    let body = comment::render(&d, "acme/web", "m");
-    assert_eq!(
-        comment::change_of(&body).as_deref(),
-        Some("First line.\n\nThird line.")
-    );
-    let body = comment::render(&decision(Action::Ask), "acme/web", "m");
+fn a_question_is_read_back_from_the_comment() {
+    let body = comment::render(&decision(Action::Ask), "acme/web", "m", "alice");
     assert_eq!(
         comment::question_of(&body).as_deref(),
         Some("Should the export include hidden columns?")
@@ -221,21 +240,18 @@ fn a_precedent_comment_links_to_it() {
     let mut d = decision(Action::Retry);
     d.precedent = vec![Precedent {
         issue: 3,
-        comment: Some(55),
+        comment: Some("55".into()),
     }];
-    let body = comment::render(&d, "acme/web", "m");
+    let body = comment::render(&d, "acme/web", "m", "alice");
     assert!(body.contains("https://github.com/acme/web/issues/3#issuecomment-55"));
 }
 
 // --- Facts -------------------------------------------------------------------
 
 #[test]
-fn a_fresh_park_may_be_retried_changed_left_or_asked_about() {
+fn a_fresh_park_may_be_retried_left_or_asked_about() {
     let f = decide(&parked());
-    assert_eq!(
-        f.actions,
-        [Action::Retry, Action::Change, Action::Person, Action::Ask]
-    );
+    assert_eq!(f.actions, [Action::Retry, Action::Person, Action::Ask]);
     assert_eq!((f.starts, f.max, f.outage), (0, 2, false));
     assert_eq!(f.parks.len(), 1);
     assert_eq!(f.since, t(10));
@@ -255,8 +271,8 @@ fn the_control_issue_and_issues_not_parked_or_busy_are_not_millwright_s() {
     assert_eq!(skip(&i), Skip::NotParked);
     for busy in facts::BUSY {
         let mut i = parked();
-        i.labels.push(busy.into());
-        assert_eq!(skip(&i), Skip::Busy(busy.into()));
+        i.labels.push(github_client::ports::text::label_of(&busy));
+        assert_eq!(skip(&i), Skip::Busy(busy));
     }
 }
 
@@ -269,7 +285,7 @@ fn a_cross_project_finding_gets_no_grant_and_either_label_alone_does() {
     for one in ["tehas:improvement", "cross-project"] {
         let mut i = parked();
         i.labels.push(one.into());
-        let got = facts::read(&i, &factory(), &BTreeSet::new());
+        let got = facts::read(&item::item(&i, &factory()), &factory(), &BTreeSet::new());
         assert!(matches!(got, Read::Decide(_)), "{one}");
     }
 }
@@ -332,7 +348,7 @@ fn a_body_edited_since_the_refine_breaks_the_grant() {
 fn a_pending_refine_is_busy() {
     let mut i = refined();
     i.labels.push(facts::REFINE.into());
-    assert_eq!(skip(&i), Skip::Busy(facts::REFINE.into()));
+    assert_eq!(skip(&i), Skip::Busy(facts::ASK_REFINE));
 }
 
 #[test]
@@ -399,7 +415,7 @@ fn after_one_start_a_plain_retry_is_no_longer_allowed() {
         .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
     let f = decide(&i);
     assert_eq!(f.starts, 1);
-    assert_eq!(f.actions, [Action::Change, Action::Person, Action::Ask]);
+    assert_eq!(f.actions, [Action::Person, Action::Ask]);
 }
 
 #[test]
@@ -462,33 +478,17 @@ fn only_the_bot_s_park_markers_count() {
     assert_eq!(f.script_question.as_deref(), Some(facts::NO_PARK_QUESTION));
 }
 
+/// The start is the approving person's act: the facts name who applied
+/// the `tehas:ready` it rests on, and a label from outside the allowed list
+/// since does not take that over.
 #[test]
-fn a_factory_that_gives_no_files_gets_no_change() {
-    let mut fac = factory();
-    fac.gives_files = false;
-    let Read::Decide(f) = facts::read(&parked(), &fac, &BTreeSet::new()) else {
-        panic!()
-    };
-    assert_eq!(f.actions, [Action::Retry, Action::Person, Action::Ask]);
-}
-
-fn decide_by_host(issue: &Issue) -> Facts {
-    let fac = Factory {
-        start_by: StartBy::Host,
-        ..factory()
-    };
-    match facts::read(issue, &fac, &BTreeSet::new()) {
-        Read::Decide(f) => *f,
-        Read::Skip(s) => panic!("skipped: {s:?}"),
-    }
-}
-
-/// A start from the host carries no comment to the cycle, so a change
-/// would reach it as a plain retry: it is not offered there.
-#[test]
-fn a_factory_that_starts_from_the_host_gets_no_change() {
-    let f = decide_by_host(&parked());
-    assert_eq!(f.actions, [Action::Retry, Action::Person, Action::Ask]);
+fn the_facts_name_the_person_whose_approval_a_start_carries_out() {
+    let mut i = parked();
+    assert_eq!(decide(&i).approved_by, "alice");
+    i.events.push(labeled(facts::READY, "dave", 5));
+    assert_eq!(decide(&i).approved_by, "alice");
+    i.events.push(labeled(facts::READY, "carol", 6));
+    assert_eq!(decide(&i).approved_by, "carol");
 }
 
 /// A host start leaves no label event, so millwright's decisions to start
@@ -500,7 +500,7 @@ fn a_host_start_counts_by_millwright_s_decision() {
         .push(mine(7, Action::Retry, 12, 101, &decision(Action::Retry)));
     i.comments
         .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
-    let f = decide_by_host(&i);
+    let f = decide(&i);
     assert_eq!(f.starts, 1);
     assert_eq!(f.actions, [Action::Person, Action::Ask]);
 
@@ -508,7 +508,7 @@ fn a_host_start_counts_by_millwright_s_decision() {
         .push(mine(7, Action::Retry, 32, 103, &decision(Action::Retry)));
     i.comments
         .push(said(104, "acme-bot", 50, &park(7, SIG_A, false)));
-    let f = decide_by_host(&i);
+    let f = decide(&i);
     assert_eq!(f.starts, 2);
     assert_eq!(f.actions, [Action::Person]);
     assert!(f.only_person.unwrap().contains("the limit"));
@@ -525,30 +525,33 @@ fn a_decision_and_its_label_are_one_start() {
     i.comments
         .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
     assert_eq!(decide(&i).starts, 1);
-    assert_eq!(decide_by_host(&i).starts, 1);
+    assert_eq!(decide(&i).starts, 1);
 
     i.events.push(labeled(facts::READY, "alice", 40));
     i.comments
         .push(said(103, "acme-bot", 50, &park(7, SIG_A, false)));
-    assert_eq!(decide_by_host(&i).starts, 0);
+    assert_eq!(decide(&i).starts, 0);
 }
 
-/// The comment says how the start is asked for.
+/// The comment says the start is the factory's `tehas start`, for the
+/// person whose approval it carries out, and names no label or grant.
 #[test]
-fn the_comment_names_the_host_start_where_there_is_one() {
+fn the_comment_names_the_host_start_and_the_approving_person() {
     let d = decision(Action::Retry);
-    let label = comment::render_by(&d, "acme/web", "m", StartBy::Label);
-    assert_eq!(label, comment::render(&d, "acme/web", "m"));
-    assert!(label.contains("`tehas:ready`"));
-    let host = comment::render_by(&d, "acme/web", "m", StartBy::Host);
-    assert!(host.contains("`tehas start`"), "{host}");
-    assert!(!host.contains("grant"), "{host}");
-    assert!(host.starts_with("<!-- tehas:millwright issue=7 action=retry -->\n"));
-    let person = decision(Action::Person);
-    assert_eq!(
-        comment::render_by(&person, "acme/web", "m", StartBy::Host),
-        comment::render(&person, "acme/web", "m")
+    let host = comment::render(&d, "acme/web", "m", "alice");
+    assert!(
+        host.contains("`tehas start`, for `alice`'s approval"),
+        "{host}"
     );
+    assert!(!host.contains("grant"), "{host}");
+    assert!(!host.contains("applies `tehas:ready`"), "{host}");
+    assert_eq!(
+        millwright::marker::decision(&comment::markers(&d).unwrap(), 7),
+        Some(Action::Retry)
+    );
+    // A login is shown as text: it pings nobody and closes no code span.
+    let odd = comment::render(&d, "acme/web", "m", "@al`ice");
+    assert!(odd.contains("for `@\u{200b}alice`'s approval"), "{odd}");
 }
 
 #[test]
@@ -601,13 +604,13 @@ fn the_bot_and_millwright_are_known_by_either_spelling() {
     i.comments
         .push(said(102, "Acme-Bot", 13, "Visible ones only."));
     assert_eq!(
-        facts::answer_candidates(&i, &f),
+        facts::answer_candidates(&item::item(&i, &f), &f),
         BTreeSet::new(),
         "the bot is no candidate"
     );
     i.comments.push(said(103, "carol", 14, "All of them."));
     let both = BTreeSet::from(["carol".to_owned(), "Acme-Bot".to_owned()]);
-    let Read::Decide(x) = facts::read(&i, &f, &both) else {
+    let Read::Decide(x) = facts::read(&item::item(&i, &f), &f, &both) else {
         panic!("decided")
     };
     assert_eq!(x.parks.len(), 1, "the park is the bot's");
@@ -648,11 +651,11 @@ fn a_question_waits_for_an_answer_from_a_writer() {
     i.comments
         .push(said(102, "acme-bot", 13, "Visible ones only."));
     i.comments.push(said(103, "mallory", 14, "All of them."));
-    let candidates = facts::answer_candidates(&i, &factory());
+    let candidates = facts::answer_candidates(&item::item(&i, &factory()), &factory());
     assert!(candidates.is_empty(), "{candidates:?}");
     assert_eq!(skip(&i), Skip::Waiting);
     let mallory = BTreeSet::from(["mallory".to_owned()]);
-    let Read::Skip(s) = facts::read(&i, &factory(), &mallory) else {
+    let Read::Skip(s) = facts::read(&item::item(&i, &factory()), &factory(), &mallory) else {
         panic!("mallory answered")
     };
     assert_eq!(s, Skip::Waiting);
@@ -664,7 +667,7 @@ fn a_question_waits_for_an_answer_from_a_writer() {
     let a = f.answer.unwrap();
     assert_eq!(
         (a.by.as_str(), a.comment, a.text.as_str()),
-        ("carol", 104, "Visible ones only.")
+        ("carol", "104".to_owned(), "Visible ones only.")
     );
     assert_eq!(a.question, "Should the export include hidden columns?");
     assert!(
@@ -674,18 +677,97 @@ fn a_question_waits_for_an_answer_from_a_writer() {
     assert_eq!(f.asked, ["Should the export include hidden columns?"]);
 }
 
+/// Millwright no longer decides `change`, but an older comment's `change`
+/// was a start, and it still counts as one: fewer starts would let more
+/// through.
 #[test]
-fn the_last_change_is_read_back_for_the_sameness_check() {
+fn an_older_change_still_counts_as_a_start() {
     let mut i = parked();
-    i.events.push(labeled(facts::READY, "acme-millwright", 12));
-    i.comments
-        .push(mine(7, Action::Change, 12, 101, &decision(Action::Change)));
+    i.comments.push(said(
+        101,
+        "acme-millwright",
+        12,
+        "<!-- tehas:millwright issue=7 action=change -->\nWork differently.",
+    ));
+    assert_eq!(skip(&i), Skip::Decided);
     i.comments
         .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
+    let f = decide(&i);
+    assert_eq!(f.starts, 1);
+    assert_eq!(f.actions, [Action::Person, Action::Ask]);
     assert_eq!(
-        decide(&i).last_change.as_deref(),
-        Some("Run the migration first.")
+        item::decision_of(&i.comments[1].body, 7),
+        Some(Action::Retry)
     );
+}
+
+/// Neither question the script asks promises that millwright applies
+/// `tehas:ready`: a start is `tehas start`, and a refine is a person's.
+#[test]
+fn the_script_s_options_never_promise_a_label_from_millwright() {
+    for o in facts::NO_PARK_OPTIONS
+        .iter()
+        .chain(&facts::NO_PARK_REFINE_OPTIONS)
+    {
+        assert!(!o.contains(facts::READY), "{o}");
+        assert!(!o.contains("millwright applies"), "{o}");
+    }
+    assert!(facts::NO_PARK_OPTIONS[0].contains("`tehas start`"));
+    assert!(!facts::NO_PARK_REFINE_QUESTION.contains("grant"));
+}
+
+/// The script's question is known by the asked line its comment carries,
+/// not by its words, so a reword asks no live issue again. A comment from
+/// before the line is still known by the words it was asked in.
+#[test]
+fn the_script_s_question_is_known_by_its_asked_line() {
+    let mut i = parked();
+    i.comments.clear();
+    let d = check::script_ask(&decide(&i)).unwrap();
+    assert_eq!(d.asked, Some(facts::NO_PARK_KEY));
+    let markers = comment::markers(&d).expect("markers");
+    assert_eq!(
+        millwright::marker::asked(&markers).as_deref(),
+        Some(facts::NO_PARK_KEY)
+    );
+    // Written as 1.0 wrote it, on the comment's last line, and read back.
+    let body = item::written(&d, "acme/web", "m", "alice");
+    assert!(
+        body.ends_with("\n<!-- tehas:millwright asked=no-park -->"),
+        "{body}"
+    );
+    assert_eq!(
+        item::asked_of(&body, 7).as_deref(),
+        Some(facts::NO_PARK_KEY)
+    );
+
+    // Other words, the same line: asked already.
+    let reworded = body.replace("Should it start the issue again", "Should it go again");
+    i.comments.push(said(101, "acme-millwright", 12, &reworded));
+    assert_eq!(decide(&i).script_question, None);
+
+    // The refine question in its words of before, with no line: asked too.
+    let mut r = refined();
+    r.comments.clear();
+    let old = "A person's `tehas:refine` asked for a refining session on this issue, and the factory's last comment carries no park marker, so millwright cannot tell how the session stopped. Millwright's grant starts no planning session. Should a person apply `tehas:refine` again as it is, or change the request first?";
+    let mut before = check::script_ask(&decide(&r)).unwrap();
+    before.question = old.into();
+    before.asked = None;
+    r.comments.push(said(
+        101,
+        "acme-millwright",
+        12,
+        &item::written(&before, "acme/web", "m", "alice"),
+    ));
+    assert_eq!(decide(&r).script_question, None);
+
+    // A model's own question carries no line, and is not the script's.
+    let mut j = parked();
+    j.comments.clear();
+    j.comments
+        .push(mine(7, Action::Ask, 12, 101, &decision(Action::Ask)));
+    assert!(item::asked_of(&j.comments[0].body, 7).is_none());
+    assert!(decide(&j).script_question.is_some());
 }
 
 #[test]
@@ -705,7 +787,7 @@ fn a_missing_park_marker_is_asked_about_once() {
 // --- Check -------------------------------------------------------------------
 
 fn found(p: &Precedent) -> bool {
-    p.issue == 3 || (p.issue == 4 && p.comment == Some(40))
+    p.issue == 3 || (p.issue == 4 && p.comment.as_deref() == Some("40"))
 }
 
 fn checked(answer: &str, f: &Facts) -> Vec<Decision> {
@@ -794,26 +876,7 @@ fn a_choice_outside_the_allowed_actions_goes_to_a_person_with_the_reason() {
         d[0].demoted
             .as_deref()
             .unwrap()
-            .contains("a second must change something")
-    );
-}
-
-#[test]
-fn a_change_that_repeats_the_last_goes_to_a_person() {
-    let mut i = parked();
-    i.events.push(labeled(facts::READY, "acme-millwright", 12));
-    i.comments
-        .push(mine(7, Action::Change, 12, 101, &decision(Action::Change)));
-    i.comments
-        .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
-    let f = decide(&i);
-    let d = checked(
-        r#"{"decisions": [{"issue": 7, "action": "change", "why": "x", "change": "run the MIGRATION first", "precedent": [{"issue": 3}]}]}"#,
-        &f,
-    );
-    assert_eq!(
-        d[0].demoted.as_deref(),
-        Some("its change repeats the last one, which did not work")
+            .contains("a second is a person's to start")
     );
 }
 
@@ -858,12 +921,12 @@ fn an_answer_is_precedent_for_its_own_issue() {
         .push(said(104, "carol", 15, "Visible ones only."));
     let f = decide_with(&i, &BTreeSet::from(["carol".to_owned()]));
     let d = checked(
-        r#"{"decisions": [{"issue": 7, "action": "change", "why": "Answered.", "change": "Export visible columns only.", "precedent": [{"issue": 7, "comment": 104}]}]}"#,
+        r#"{"decisions": [{"issue": 7, "action": "retry", "why": "Answered.", "precedent": [{"issue": 7, "comment": 104}]}]}"#,
         &f,
     );
     assert_eq!(
         (d[0].action, d[0].demoted.as_deref()),
-        (Action::Change, None)
+        (Action::Retry, None)
     );
     let d = checked(
         r#"{"decisions": [{"issue": 7, "action": "ask", "why": "x", "question": "Another?", "options": ["a", "b"]}]}"#,
@@ -932,21 +995,29 @@ fn one_login() -> Factory {
 }
 
 fn decide_as_one(issue: &Issue) -> Read {
-    facts::read(issue, &one_login(), &BTreeSet::new())
+    facts::read(
+        &item::item(issue, &one_login()),
+        &one_login(),
+        &BTreeSet::new(),
+    )
 }
 
 #[test]
-fn is_millwrights_is_any_marker_line() {
-    let d = comment::render(&decision(Action::Retry), "acme/web", "m");
-    assert!(marker::is_millwrights(&d));
-    assert!(marker::is_millwrights(&format!(
-        "note\n{}",
-        marker::line(7, Action::Ask)
-    )));
-    assert!(!marker::is_millwrights(&park(7, SIG_A, false)));
-    assert!(!marker::is_millwrights(
-        "text <!-- tehas:millwright issue=7 -->"
+fn is_millwrights_is_any_marker_of_millwright_s() {
+    let d = item::written(&decision(Action::Retry), "acme/web", "m", "alice");
+    assert!(item::is_millwrights(&d, 7));
+    assert!(item::is_millwrights(
+        &format!("note\n{}", item::line(7, Action::Ask)),
+        7
     ));
+    assert!(!item::is_millwrights(&park(7, SIG_A, false), 7));
+    // One of millwright's that does not read is still millwright's.
+    assert!(item::is_millwrights(
+        "text <!-- tehas:millwright issue=7 -->",
+        7
+    ));
+    // Its words with no wrapper are no marker of anyone's.
+    assert!(!item::is_millwrights("text tehas:millwright issue=7", 7));
 }
 
 #[test]
@@ -961,7 +1032,7 @@ fn one_login_split_by_marker() {
             11,
             &format!(
                 "{}\n{}",
-                marker::line(7, Action::Retry),
+                item::line(7, Action::Retry),
                 park(7, SIG_B, false)
             ),
         ),
@@ -976,7 +1047,7 @@ fn one_login_split_by_marker() {
     assert_eq!(x.parks.len(), 1);
     assert_eq!(x.parks[0].park.sig, SIG_A);
     // A marker-less comment of the app is never a decision.
-    assert!(x.asked.is_empty() && x.last_change.is_none());
+    assert!(x.asked.is_empty());
 }
 
 #[test]
@@ -988,7 +1059,7 @@ fn one_login_millwright_comment_is_not_a_park() {
         11,
         &format!(
             "{}\n{}",
-            marker::line(7, Action::Person),
+            item::line(7, Action::Person),
             park(7, SIG_B, false)
         ),
     )];
@@ -1009,7 +1080,7 @@ fn others_are_others() {
             11,
             &format!(
                 "{}\n{}",
-                marker::line(7, Action::Retry),
+                item::line(7, Action::Retry),
                 park(7, SIG_B, false)
             ),
         ),
@@ -1021,7 +1092,7 @@ fn others_are_others() {
     assert_eq!(x.parks[0].park.sig, SIG_A);
     assert!(x.asked.is_empty());
     // Nor is a stranger's answer candidate the app itself.
-    let c = facts::answer_candidates(&i, &one_login());
+    let c = facts::answer_candidates(&item::item(&i, &one_login()), &one_login());
     assert!(c.is_empty());
 }
 
@@ -1040,4 +1111,44 @@ fn ready_by_the_app_counts() {
         panic!("decided")
     };
     assert_eq!(y.starts, 0);
+}
+
+/// The factory's own App is told by its account's id, never by login: a
+/// person whose login spells the bot's parks nothing, and neither does
+/// millwright's App where the factory posts as an App of its own.
+#[test]
+fn a_park_counts_only_from_the_factory_s_bot_by_its_id() {
+    let f = factory();
+    // A User with the bot's login.
+    let mut by_user = item::item(&parked(), &f);
+    let c = &mut by_user.blueprints[0].comments.items[0];
+    if let Some(a) = c.author.as_mut() {
+        a.kind = tehas_ports::AccountKind::Person;
+        a.id = Some(tehas_ports::AccountId::new("id-someone"));
+    }
+    match facts::read(&by_user, &f, &BTreeSet::new()) {
+        Read::Decide(x) => assert!(x.parks.is_empty(), "{:?}", x.parks),
+        Read::Skip(s) => panic!("skipped: {s:?}"),
+    }
+    // Ours carrying a park while the bot is another App.
+    let mut by_us = item::item(&parked(), &f);
+    let c = &mut by_us.blueprints[0].comments.items[0];
+    if let Some(a) = c.author.as_mut() {
+        a.kind = tehas_ports::AccountKind::Ours;
+    }
+    match facts::read(&by_us, &f, &BTreeSet::new()) {
+        Read::Decide(x) => assert!(x.parks.is_empty(), "{:?}", x.parks),
+        Read::Skip(s) => panic!("skipped: {s:?}"),
+    }
+    // The bot, by its id: its park.
+    assert_eq!(decide(&parked()).parks.len(), 1);
+    // With no id read, nothing is the bot's.
+    let none = Factory {
+        bot_id: None,
+        ..factory()
+    };
+    match facts::read(&item::item(&parked(), &none), &none, &BTreeSet::new()) {
+        Read::Decide(x) => assert!(x.parks.is_empty()),
+        Read::Skip(s) => panic!("skipped: {s:?}"),
+    }
 }

@@ -1,16 +1,17 @@
-use concierge::gate::{ALLOWED, Look, Rounds, Seen, State, next};
+use concierge::gate::{Look, Rounds, Seen, State, next};
+use mcp::FactoryTool::{self, Issues, Log, Status};
 
 const REPO: &str = "acme/web";
 const NOW: i64 = 100_000;
 
-fn tools(names: &[&str]) -> Option<Vec<String>> {
-    Some(names.iter().map(|n| (*n).to_owned()).collect())
+fn tools(listed: &[FactoryTool]) -> Option<Vec<String>> {
+    Some(listed.iter().map(|t| t.name().to_owned()).collect())
 }
 
 fn good() -> Look {
     Look {
         repo: Seen::Public,
-        tools: tools(&ALLOWED),
+        tools: tools(&FactoryTool::DASHBOARD),
         repo_said: Some(REPO.to_owned()),
     }
 }
@@ -32,19 +33,6 @@ fn is_open(s: &State) -> bool {
 }
 
 #[test]
-fn allowed_is_the_dashboard_key_s_four() {
-    assert_eq!(
-        ALLOWED,
-        [
-            "factory_status",
-            "factory_issues",
-            "factory_endings",
-            "factory_stats"
-        ]
-    );
-}
-
-#[test]
 fn starts_closed() {
     assert!(!is_open(&State::default()));
 }
@@ -60,7 +48,7 @@ fn public_with_dashboard_tools_opens() {
 #[test]
 fn fewer_tools_than_allowed_open_too() {
     let look = Look {
-        tools: tools(&["factory_status", "factory_issues"]),
+        tools: tools(&[Status, Issues]),
         ..good()
     };
     assert!(is_open(&next(&State::default(), &look, REPO, NOW)));
@@ -97,7 +85,7 @@ fn private_closes_whatever_else_is_unknown() {
 #[test]
 fn full_key_closes() {
     let look = Look {
-        tools: tools(&["factory_status", "factory_issues", "factory_log"]),
+        tools: tools(&[Status, Issues, Log]),
         ..good()
     };
     assert!(!is_open(&next(&open_at(NOW), &look, REPO, NOW)));
@@ -106,7 +94,7 @@ fn full_key_closes() {
 #[test]
 fn full_key_closes_with_the_repository_unknown() {
     let look = Look {
-        tools: tools(&["factory_log"]),
+        tools: tools(&[Log]),
         ..unknown()
     };
     assert!(!is_open(&next(&open_at(NOW), &look, REPO, NOW)));
@@ -240,7 +228,7 @@ fn why_is_a_word_of_the_service() {
         ..good()
     };
     let full = Look {
-        tools: tools(&["factory_log"]),
+        tools: tools(&[Log]),
         ..good()
     };
     let wrong = Look {

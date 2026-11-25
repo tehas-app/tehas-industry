@@ -80,7 +80,7 @@ test("a pill says the state, and asks link to where someone is needed", () => {
   assert.deepEqual(stateOf("Running"), { text: "running", kind: "run" });
   assert.equal(stateOf({ Waits: [9, 12] }).text, "waits on #9, #12");
   assert.equal(stateOf({ Unnamed: "Edited" }).kind, "wait");
-  assert.equal(stateOf({ Unnamed: "Nonsense" }).text, "unknown");
+  assert.equal(stateOf({ Unnamed: "Nonsense" }).text, "held, no blocker named");
   assert.equal(epicState({ epic: 1, parts: [item(4, "x", "Planning")] }).text, "blueprint #4");
   assert.equal(epicState({ epic: 1, parts: [] }).text, "no open parts");
   assert.deepEqual(stateOf("Held"), { text: "held", kind: "quiet" });
@@ -187,4 +187,11 @@ test("a link names a tab and a line", () => {
   assert.deepEqual(target("#acme-web"), { name: "acme-web", seq: null });
   assert.deepEqual(target("#%E0%A4%A"), { name: "", seq: null });
   assert.equal(hashOf("a b", 3), "#a%20b/3");
+});
+
+test("a plugin's phase and a state the page does not know show by their names", () => {
+  assert.deepEqual(stateOf({ Phase: "tehas:p-audit-review" }), { text: "tehas:p-audit-review", kind: "run" });
+  assert.equal(epicState({ epic: 1, parts: [item(4, "x", { Phase: "tehas:p-audit-review" })] }).text, "tehas:p-audit-review #4");
+  assert.deepEqual(stateOf("SomethingNew"), { text: "SomethingNew", kind: "quiet" });
+  assert.equal(stateOf({ AnotherNew: 3 }).text, "AnotherNew");
 });

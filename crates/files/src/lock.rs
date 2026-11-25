@@ -1,0 +1,265 @@
+//! The one way this workspace takes a lock on a file: an `flock`. By
+//! default it is refused rather than queued, as the loop, the archive, the
+//! history, the millwright, om and the remanufacture send take theirs
+//! ([`lock_as`]); a [`Lock`] says otherwise where a caller needs it to.
+
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// Why a lock was not taken.
+#[derive(Debug)]
+pub enum Locked {
+    /// Another process holds it, at this path.
+    Held(String),
+    Failed(String),
+}
+
+/// A held `flock`, let go when this drops. It is unlocked before the file
+/// closes: a child another thread forks in that moment holds a copy of the
+/// open file until it execs, and the lock with it, but an unlock through
+/// any copy frees it for all. A process that dies still lets go, as the
+/// kernel closes its files.
+#[derive(Debug)]
+pub struct Held(File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Take the lock `name` in `dir`. It lasts as long as the returned value
+/// lives.
+pub fn lock_as(dir: &Path, name: &str) -> Result<Held, Locked> {
+    Lock::new().take(&dir.join(name))
+}
+
+/// How a lock is taken. [`Lock::new`] is what [`lock_as`] does: the lock
+/// file made at the default mode (0666, less the umask), a link at its path
+/// followed, and a held lock refused at once.
+#[derive(Debug, Clone, Copy)]
+pub struct Lock {
+    mode: u32,
+    refuse_links: bool,
+    wait: Option<Wait>,
+}
+
+/// How long a held lock is waited for, and the pause between two tries.
+#[derive(Debug, Clone, Copy)]
+struct Wait {
+    bound: Duration,
+    step: Duration,
+}
+
+impl Default for Lock {
+    fn default() -> Lock {
+        Lock::new()
+    }
+}
+
+impl Lock {
+    /// The lock [`lock_as`] takes.
+    pub const fn new() -> Lock {
+        Lock {
+            mode: 0o666,
+            refuse_links: false,
+            wait: None,
+        }
+    }
+
+    /// The lock file, when this makes it, at `mode` (less the umask). A
+    /// lock file that is there keeps its mode.
+    pub const fn mode(self, mode: u32) -> Lock {
+        Lock { mode, ..self }
+    }
+
+    /// Refuse a lock path that is a symbolic link, a folder or anything but
+    /// a file, as `Locked::Failed`, rather than follow or open it.
+    pub const fn refuse_links(self) -> Lock {
+        Lock {
+            refuse_links: true,
+            ..self
+        }
+    }
+
+    /// Wait for a held lock: try again every `step` until `bound` has
+    /// passed since the first try, then answer `Locked::Held`. A bound of
+    /// zero tries once.
+    pub const fn wait(self, bound: Duration, step: Duration) -> Lock {
+        Lock {
+            wait: Some(Wait { bound, step }),
+            ..self
+        }
+    }
+
+    /// Take the lock on the file at `path`. It lasts as long as the
+    /// returned value lives.
+    pub fn take(&self, path: &Path) -> Result<Held, Locked> {
+        let failed = |e: std::io::Error| Locked::Failed(format!("{}: {e}", path.display()));
+        if self.refuse_links {
+            match fs::symlink_metadata(path) {
+                Ok(m) if m.is_file() => {}
+                Ok(_) => {
+                    return Err(Locked::Failed(format!("{}: not a file", path.display())));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(failed(e)),
+            }
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(self.mode)
+            .open(path)
+            .map_err(failed)?;
+        let started = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Held(file)),
+                Err(TryLockError::WouldBlock) => match self.wait {
+                    Some(w) if started.elapsed() < w.bound => std::thread::sleep(w.step),
+                    _ => return Err(Locked::Held(path.display().to_string())),
+                },
+                Err(TryLockError::Error(e)) => return Err(failed(e)),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    /// The moment a fork has not yet exec'd, made to last: a child holds a
+    /// copy of the lock's open file, as its standard input, and keeps it for
+    /// three seconds.
+    #[test]
+    fn a_dropped_lock_is_free_while_a_child_still_holds_its_file() {
+        let dir = testing::TestDir::new("industry-held");
+        let held = lock_as(&dir, "x.lock").unwrap();
+        let mut child = Command::new("sleep")
+            .arg("3")
+            .stdin(Stdio::from(held.0.try_clone().unwrap()))
+            .spawn()
+            .unwrap();
+        assert!(matches!(lock_as(&dir, "x.lock"), Err(Locked::Held(_))));
+        drop(held);
+        let again = lock_as(&dir, "x.lock");
+        assert!(again.is_ok(), "{again:?}");
+        // Still running, so the copy was held the whole time.
+        assert!(child.try_wait().unwrap().is_none());
+        child.wait().unwrap();
+    }
+}
+
+/// The options of [`Lock`], each against what [`lock_as`] does. None waits
+/// out a real time: a wait that is meant to give up has a bound of zero, and
+/// one that is meant to end in the lock has a bound no test reaches.
+#[cfg(test)]
+mod options_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::mpsc;
+
+    /// A step no test may wait out: a test that slept it would hang.
+    const NEVER: Duration = Duration::from_secs(3600);
+
+    fn mode_of(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn lock_as_makes_its_file_at_the_default_mode() {
+        let dir = testing::TestDir::new("files-lock-mode");
+        let _held = lock_as(&dir, "x.lock").unwrap();
+        // A file made with no mode asked for, under the same umask.
+        drop(File::create(dir.join("plain")).unwrap());
+        assert_eq!(mode_of(&dir.join("x.lock")), mode_of(&dir.join("plain")));
+    }
+
+    #[test]
+    fn a_lock_with_a_mode_makes_its_file_at_that_mode() {
+        let dir = testing::TestDir::new("files-lock-0600");
+        let _held = Lock::new().mode(0o600).take(&dir.join("x.lock")).unwrap();
+        assert_eq!(mode_of(&dir.join("x.lock")), 0o600);
+    }
+
+    #[test]
+    fn a_held_lock_is_refused_at_once_with_no_wait() {
+        let dir = testing::TestDir::new("files-lock-refused");
+        let path = dir.join("x.lock");
+        let _held = Lock::new().take(&path).unwrap();
+        assert!(
+            matches!(Lock::new().take(&path), Err(Locked::Held(p)) if p == path.display().to_string())
+        );
+    }
+
+    #[test]
+    fn a_wait_of_zero_tries_once_and_answers_held() {
+        let dir = testing::TestDir::new("files-lock-zero");
+        let path = dir.join("x.lock");
+        let _held = lock_as(&dir, "x.lock").unwrap();
+        let lock = Lock::new().wait(Duration::ZERO, NEVER);
+        assert!(matches!(lock.take(&path), Err(Locked::Held(_))));
+    }
+
+    #[test]
+    fn a_free_lock_is_taken_at_once_by_a_waiting_lock() {
+        let dir = testing::TestDir::new("files-lock-free");
+        let lock = Lock::new().wait(NEVER, NEVER);
+        assert!(lock.take(&dir.join("x.lock")).is_ok());
+    }
+
+    /// The holder lets go on another thread while this one may already be
+    /// waiting; whichever comes first, the wait ends in the lock, well
+    /// inside its bound.
+    #[test]
+    fn a_waiting_lock_is_taken_once_the_holder_lets_go() {
+        let dir = testing::TestDir::new("files-lock-wait");
+        let path = dir.join("x.lock");
+        let held = lock_as(&dir, "x.lock").unwrap();
+        let (go, gone) = mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            gone.recv().unwrap();
+            drop(held);
+        });
+        go.send(()).unwrap();
+        let taken = Lock::new()
+            .wait(NEVER, Duration::from_millis(1))
+            .take(&path);
+        assert!(taken.is_ok(), "{taken:?}");
+        holder.join().unwrap();
+    }
+
+    #[test]
+    fn lock_as_follows_a_link_at_its_path() {
+        let dir = testing::TestDir::new("files-lock-follows");
+        std::os::unix::fs::symlink(dir.join("target"), dir.join("x.lock")).unwrap();
+        let _held = lock_as(&dir, "x.lock").unwrap();
+        assert!(dir.join("target").is_file(), "the link was followed");
+    }
+
+    #[test]
+    fn a_lock_that_refuses_links_refuses_a_link_or_a_folder_and_makes_nothing() {
+        let dir = testing::TestDir::new("files-lock-links");
+        let lock = Lock::new().refuse_links();
+        std::os::unix::fs::symlink(dir.join("target"), dir.join("x.lock")).unwrap();
+        assert!(matches!(
+            lock.take(&dir.join("x.lock")),
+            Err(Locked::Failed(_))
+        ));
+        assert!(!dir.join("target").exists(), "the link was not followed");
+        fs::create_dir(dir.join("d.lock")).unwrap();
+        assert!(matches!(
+            lock.take(&dir.join("d.lock")),
+            Err(Locked::Failed(_))
+        ));
+        // A plain file, or none, is a lock as before.
+        assert!(lock.take(&dir.join("y.lock")).is_ok());
+        assert!(lock.take(&dir.join("y.lock")).is_ok(), "let go on drop");
+    }
+}

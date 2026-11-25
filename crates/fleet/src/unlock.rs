@@ -20,9 +20,9 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use crate::Seconds;
-use crate::layout::Layout;
 use crate::lock::{self, HELD, Holder, LOCK};
 use crate::ticket::TICKET_LIFE;
+use provision::layout::Layout;
 
 /// Where an unlock moves the plan file: beside it, so what was voided can
 /// still be read, and out of the name every ticket is checked against.
@@ -209,7 +209,7 @@ impl Status {
 
 /// The command that follows the rollout unit's log on the host.
 pub fn follow(industry: &str) -> String {
-    format!("journalctl -fu {}", lock::unit(industry))
+    format!("journalctl -fu {}", crate::unit::unit_name(industry))
 }
 
 fn inspect(industry: &str) -> String {

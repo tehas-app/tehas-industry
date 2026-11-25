@@ -163,6 +163,18 @@ host_label = "	#1401
 host_label = \"	#1401
 host_label is needed	#1401
 
+# I12 item 12 (v2/i12-annex-12): 2.0's loader no longer parses `[disk]
+# pause_*` or `[workshop] host_label`. `industry upgrade`'s rewrite takes them
+# out of a 1.0.x tree and names them, so the keys themselves stay off this
+# list; the loader's fields and notes for them, and xtask's `Why::Old`, go.
+\bold_host_label\b	v2/i12-annex-12
+host_label is no longer a setting	v2/i12-annex-12
+is no longer used: the pause step is gone	v2/i12-annex-12
+pause_above: Option	v2/i12-annex-12
+pause_undo: Option	v2/i12-annex-12
+pause_free_bytes: Option	v2/i12-annex-12
+Why::Old	v2/i12-annex-12
+
 # The per-role apps' names, read and ignored with a warning before 1.0 and
 # refused from it (plan 2026-11-19-v1.0.0.md, "Old names still read").
 # The names themselves stay in the code that refuses them.
@@ -228,10 +240,1039 @@ Loading::Map	#1491
 TEHAS_INDUSTRY_VERSION	#1533
 
 # The cycle findings' check of the factory's own improvement loop, which no
-# tehas 1.x has (tehas-app/tehas#1927).
+# tehas 1.x has (tehas-app/tehas-factory#1927).
 \bfactory_loop_held\b	#1016
 \bPlanUnsaid\b	#1016
 
 # tehas 0.x's exit 69 for analytics off; tehas 1.x says it with 78.
 analytics::OFF	#1534
 pub const OFF: i32	#1534
+
+# rubrics read its directory itself; its caller reads the files since I3.
+\bload_dir\b	#1545
+
+# industry::edit moved into settings::edit, and the workshop's file list into
+# settings::workshop_files, in I5.
+industry::edit	#1549
+\bSTART_FILES\b	#1549
+
+# github-app folded into github-client as github_client::app in I7: its path,
+# its manifest forms, and token_answer, which had no caller.
+\bgithub_app\b	#1556
+crates/github-app	#1556
+github-app = 	#1556
+\btoken_answer\b	#1556
+
+# web-kit's connector and clock, and settings' safe hosts with is_server_url,
+# moved into net in I7 step 3.
+settings::safe_hosts	#1557
+settings::is_server_url	#1557
+web_kit::connect	#1557
+web_kit::https	#1557
+web_kit::Https	#1557
+web_kit::Resolver	#1557
+web_kit::Addrs	#1557
+web_kit::Tuning	#1557
+web_kit::now	#1557
+web_kit::util::now	#1557
+
+# web-kit's secret readers and util, moved into settings::secrets, and
+# settings' is_login, is_repo and is_tag, moved to queue, in I7 step 4.
+web_kit::util	#1559
+\bweb_kit::secret\b	#1559
+web_kit::group_secret	#1559
+web_kit::group_mode_ok	#1559
+\bweb_kit::hex\b	#1559
+\bweb_kit::same\b	#1559
+web_kit::random	#1559
+\bsettings::is_login\b	#1559
+\bsettings::is_repo\b	#1559
+\bsettings::is_tag\b	#1559
+
+# web-kit's replies, gzip, modules and theme, and the workshop's markdown.rs,
+# moved into site in I7 step 5; web-kit is gone.
+\bweb_kit\b	#1564
+crates/web-kit	#1564
+web-kit = 	#1564
+\bworkshop::markdown\b	#1564
+
+# reviews' Reader built its App from the secrets itself; main.rs builds it
+# since I7 step 10, so the loop's module reads no secrets.
+\bReader::from_secrets\b	#1565
+
+# industry's dead MCP readers, its remanufacture glue (now
+# remanufacture::factory) and the host's layout, answers and units (now
+# industry::layout), I7 step 10.
+industry::mcp	#1567
+industry::remanufacture	#1567
+\bhost::layout\b	#1567
+\bhost::answers\b	#1567
+\bhost::units\b	#1567
+
+# The release names moved from host::release to layout::release, and
+# settings_phase no longer re-exports the bridge's addresses: callers ask
+# settings::bridge.
+\bhost::release::REPO\b	#1567
+\bhost::release::arch\b	#1567
+\bhost::release::tarball\b	#1567
+\bhost::release::files\b	#1567
+\bhost::release::OBEYA_REPO\b	#1567
+\bhost::release::OBEYA_PROGRAM\b	#1567
+\bhost::release::obeya_tarball\b	#1567
+\bhost::release::obeya_files\b	#1567
+\bsettings_phase::bridge\b	#1567
+\bsettings_phase::PREFIX\b	#1567
+\bsettings_phase::concierge_address\b	#1567
+\bsettings_phase::wizard_address\b	#1567
+\bsettings_phase::obeya_address\b	#1567
+
+# crates/control became the industry-loop package in I7 step 11. Its code
+# lives on as the module industry_loop::control, so only the Cargo path
+# forms are retired, not the name control.
+crates/control	#1569
+control = { path	#1569
+
+# The workshop's session modules, moved to workshop-sessions in #1566:
+# callers name them workshop_sessions::<module>.
+\bworkshop::session\b	#1566
+\bworkshop::rpc\b	#1566
+\bworkshop::pacer\b	#1566
+\bworkshop::shift\b	#1566
+\bworkshop::ask\b	#1566
+\bworkshop::scrub\b	#1566
+\bworkshop::scratch\b	#1566
+\bworkshop::shell\b	#1566
+\bworkshop::leftovers\b	#1566
+\bworkshop::feed\b	#1566
+\bworkshop::relay\b	#1566
+\bworkshop::line\b	#1566
+# Sink went to session.rs and record::day to session::day in #1566.
+\bweb::Sink\b	#1566
+\brecord::day\b	#1566
+
+# The workshop's sign-in, moved to workshop-auth in #1571: callers name
+# workshop_auth::<item> and workshop_auth::presence. Auth hands out no
+# GitHub client, GitHub's authorize URL is Gh's SignIn, and ObeyaAccess is
+# workshop::obeya's.
+\bworkshop::auth\b	#1571
+\bworkshop::presence\b	#1571
+Auth::gh	#1571
+\bauth::authorize_url\b	#1571
+\bauth::ObeyaAccess\b	#1571
+workshop_auth::ObeyaAccess	#1571
+workshop_auth::authorize_url	#1571
+# Oauth became workshop_auth::Sites (the origin alone), and its forge
+# settings went to the workshop's github::GitHubSignIn.
+\bOauth\b	#1571
+
+# I7 step 12 moved a factory's machine and the host's layout out of the
+# industry crate into provision: callers name provision::<module>. The
+# file lock went to settings (settings::lock_as), the time stamp to wire
+# (wire::stamp), and fleet's copies of the layout and the release names
+# went, so fleet asks provision::layout.
+\bindustry::adopt\b	#1572
+\bindustry::analytics\b	#1572
+\bindustry::archive\b	#1572
+\bindustry::backend\b	#1572
+\bindustry::create\b	#1572
+\bindustry::disk\b	#1572
+\bindustry::github\b	#1572
+\bindustry::history\b	#1572
+\bindustry::hold\b	#1572
+\bindustry::journal\b	#1572
+\bindustry::lifecycle\b	#1572
+\bindustry::layout\b	#1572
+\bindustry::lock_as\b	#1572
+\bindustry::Locked\b	#1572
+\bindustry::Held\b	#1572
+\balerts::stamp\b	#1572
+\bfleet::layout\b	#1572
+\breleases::REPO\b	#1572
+\breleases::arch\b	#1572
+\breleases::tarball\b	#1572
+\breleases::files\b	#1572
+# The probe's raw incus argv went back into the adapter: Incus::exec_in
+# builds `exec <container> --`, so industry passes no incus argv (#1572).
+\brun_incus\b	#1572
+\bliveness::exec_args\b	#1572
+# Ordering::start_order, a pass-through to Ordering::features, deleted in #1576.
+fn start_order(	#1576
+.start_order()	#1576
+
+# tehas 2.0 removes the Protolab (tehas step T14, tehas#2826): the
+# prototypes of `tehas status --json`, the tehas:prototype label and the
+# Protolab timer. Industry goes first. factory-api's Prototype and
+# Status::prototypes go, and the ticket page's Prototype stage with them.
+# Parked, not abandoned: docs/specs/parked-protolab.md records what was
+# here. To bring the Protolab back, delete these entries first and start
+# from that record.
+# T14 (vendored at 6625b5f2) kept the tehas:prototype label; tehas#2899
+# dropped it, with the prototype kind, and it is listed with the grant's
+# names below.
+\bPrototype\b	#1577
+.prototypes	#1577
+label::PROTOTYPE	#1577
+progress::Lab	#1577
+\blab_url\b	#1577
+\bproto_mark\b	#1577
+Mark::Skip	#1577
+Part::Ago	#1577
+tk-m-skip	#1577
+tk-c-proto	#1577
+Protolab	#1577
+protolab	#1577
+
+# tehas 2.0 drops all-hands (the plan's I9). Industry goes first: the
+# decision's pool rule and its reason, factory-api's Status::all_hands and
+# the all_hands field of a status row go. tehas:all-hands and allHands
+# followed once tehas's All hands step (tehas#2881) was vendored at
+# bf6a70d3: the label left label::DROPPED_UPSTREAM, the field the fixtures.
+\ball_hands\b	#1584
+\bAllHands\b	#1584
+\bALL_HANDS\b	#1584
+another project is all-hands	#1584
+another factory is all-hands	#1584
+tehas:all-hands	#1610
+\ballHands\b	#1610
+
+# The workshop's GitHub sync, store, board and ports, moved to workshop-sync
+# in #1578: callers name workshop_sync::<module>. The stand-in traits and
+# GitHubSignIn went to workshop_sync::ports, Known from pages and the
+# usage answer's Book and SLOTS from usage to workshop_sync::board.
+\bworkshop::achievements\b	#1578
+\bworkshop::activity\b	#1578
+\bworkshop::assistant\b	#1578
+\bworkshop::board\b	#1578
+\bworkshop::fields\b	#1578
+\bworkshop::flow\b	#1578
+\bworkshop::github\b	#1578
+\bworkshop::liveness\b	#1578
+\bworkshop::milestones\b	#1578
+\bworkshop::news\b	#1578
+\bworkshop::obeya\b	#1578
+\bworkshop::ports\b	#1578
+\bworkshop::progress\b	#1578
+\bworkshop::store\b	#1578
+\bworkshop::ticket_chat\b	#1578
+\bworkshop::tickets\b	#1578
+\bworkshop::watch\b	#1578
+github::GitHubSignIn	#1578
+milestones::Forge	#1578
+ticket_chat::Issues	#1578
+github::Orders	#1578
+watch::Floor	#1578
+watch::Answering	#1578
+assistant::Reads	#1578
+pages::Known	#1578
+usage::Book	#1578
+usage::SLOTS	#1578
+crates/workshop/src/obeya	#1578
+workshop::usage::Usage	#1578
+watch::AnswerFault	#1578
+\bworkshop::usage::read_live\b	#1578
+
+# The tick path and the old answer press, removed at #1562's contract
+# step: answers go by tehas answer, their choices by tehas question.
+queue::question	#1562
+\bTickbox\b	#1562
+\bplan_turn\b	#1562
+Issues::tick	#1562
+Step::tick	#1562
+\bticket::Tick\b	#1562
+\bsave_tick\b	#1562
+\banswer_tick\b	#1562
+\bplan_question\b	#1562
+\bPlanQuestion\b	#1562
+ticket_chat::choices	#1562
+ticket_chat::CHANGED	#1562
+ticket_chat::trusted	#1562
+\bAnswerPress\b	#1562
+\bOldPress\b	#1562
+\bOLD_PRESS\b	#1562
+This factory reads no ticked box	#1562
+act.answer.json	#1562
+
+# The millwright's label start, removed when every millwright start went
+# through tehas start (plan I9, the grant row's first part).
+\bStartBy\b	#1585
+\bstart_by\b	#1585
+\bask_start_by\b	#1585
+\brender_by\b	#1585
+\bAction::Change\b	#1585
+\bchange_of\b	#1585
+\blast_change\b	#1585
+\bCHANGE_HEAD\b	#1585
+
+# I7 step 13 moved the services' containers, the toolchain and the host's
+# names out of the industry crate into service-containers: callers name
+# service_containers::<module>. The signature checks Obeya's container asks
+# went to provision::layout::release, beside the release names.
+\bindustry::workshop\b	#1583
+\bindustry::wizard\b	#1583
+\bindustry::obeya\b	#1583
+\bindustry::concierge\b	#1583
+\bindustry::toolchain\b	#1583
+\bhost::names\b	#1583
+\bhost::release::is_key\b	#1583
+\bhost::release::verify_obeya\b	#1583
+# verify_with folded into host::release::verify, which asks
+# provision::layout::release::verify_industry with industry's key.
+\bverify_with\b	#1583
+
+# tehas 0.x's name for TEHAS_MAX_CYCLES: 1.0 refuses it in a factory's
+# instance.env, so no host holds it and its check went at I12's seventh
+# pull request.
+TEHAS_TICKET_CONCURRENCY	#1587
+\bRENAMED_MAX_CYCLES\b	#1587
+# Test-only helpers and the mw-mem script lever, removed at I12's second
+# pull request: nothing but a test read them.
+\bset_releases\b	#1586
+\bSYNC_AFTER\b	#1586
+\bis_client_id\b	#1586
+\bCARDS_DAYS\b	#1586
+\bissue_days\b	#1586
+\bMW_MEM_SCRIPT\b	#1586
+# The state check, whose only readers were tests, removed at I12's third
+# pull request: factory-api's method and provision's adopt readers.
+\bstate_check\b	#1591
+\bstate_check_args\b	#1591
+\bSTATE_CHECK\b	#1591
+\bstore_schema\b	#1591
+\bread_store_schema\b	#1591
+
+# I7 step 14 moved the loop's modules, its lock and its files out of the
+# industry crate into industry-loop: callers name industry_loop::<item>.
+# frozen_line became wire::disk::Frozen::line and REFRESH_TIMEOUT
+# factory_api::factory::REFRESH_TIMEOUT, so the loop names no provision
+# module.
+\bindustry::alerts\b	#1590
+\bindustry::line\b	#1590
+\bindustry::liveness\b	#1590
+\bindustry::refused\b	#1590
+\bindustry::reviews\b	#1590
+\bindustry::status\b	#1590
+\bindustry::tick\b	#1590
+\bindustry::usage\b	#1590
+\bindustry::usage_db\b	#1590
+\bindustry::lock\b	#1590
+\bindustry::load\b	#1590
+\bindustry::save\b	#1590
+\bindustry::save_status\b	#1590
+\bindustry::save_liveness\b	#1590
+\bindustry::load_status\b	#1590
+\bindustry::LOCK\b	#1590
+\bindustry::SAVED\b	#1590
+\bfrozen_line\b	#1590
+backend::REFRESH_TIMEOUT	#1590
+# The workshop's names before the renames, foreman's and the chat era's,
+# and their refusals, removed at I12's fourth pull request: 1.0 refuses the
+# tables at load, and industry upgrade unsets any secret under the old names
+# (settings::unused_secrets, which spells them INDUSTRY_<old>_ so that these
+# lines do not match it).
+INDUSTRY_FOREMAN_	#1592
+INDUSTRY_CHAT_APP_KEY	#1592
+\bforeman_secret\b	#1592
+\bchat_era_secret\b	#1592
+\bchat_era_secrets\b	#1592
+\bforeman_table\b	#1592
+\bold_workshop_tables\b	#1592
+\bCHAT_ERA_UPGRADE\b	#1592
+\bFOREMAN_SECRET_PREFIX\b	#1592
+\bCHAT_ERA_SECRET_PREFIX\b	#1592
+\bOLD_CONTAINERS\b	#1592
+\bWORKSHOP_CONTAINERS\b	#1592
+is the workshop's old name and is no longer	#1592
+is the chat era's name for workshop create	#1592
+is a chat-era name	#1592
+
+# The box parser, gone with tehas 2.0's boxes (tehas#2843, I12 step 21).
+\bhas_boxes\b	#1596
+\bedit_events\b	#1596
+# The workshop's old Gh::comment_edits; github-client's ports implement
+# tehas's synchronous Blueprints::comment_edits, which these do not match.
+async fn comment_edits(	#1596
+gh.comment_edits(	#1596
+\bCOMMENT_EDITS_QUERY\b	#1596
+# I7 step 15 moved industry's host modules, all but cli, and ops.rs into
+# industry-host: callers name industry_host::<module>. The binary's version
+# and tag are industry::version() and industry::tag(); a crate's own
+# release::version() would read 0.1.0, so the old names stay retired. The
+# elevate lines went from host::cli to industry_host::creds.
+\bindustry::host::bootstrap\b	#1595
+\bindustry::host::check\b	#1595
+\bindustry::host::creds\b	#1595
+\bindustry::host::front\b	#1595
+\bindustry::host::github_setup\b	#1595
+\bindustry::host::init\b	#1595
+\bindustry::host::machine\b	#1595
+\bindustry::host::preflight\b	#1595
+\bindustry::host::prompt\b	#1595
+\bindustry::host::release\b	#1595
+\bindustry::host::settings_phase\b	#1595
+\bindustry::host::skill_repos\b	#1595
+\bindustry::host::upgrade\b	#1595
+\bindustry::ops\b	#1595
+cli::elevate	#1595
+\brelease::version\b	#1595
+\brelease::tag\b	#1595
+
+# The gateway's cluster route, passed through read-only and uncounted for
+# tehas's energy view, and the energy unit adopt stopped and create
+# started: energy use left tehas core in 2.0 (tehas#2864).
+/v1/cluster	#1597
+cluster is read-only	#1597
+tehas-energy.service	#1597
+
+# The host panel's unit, which create started: the host panel left tehas
+# core in 2.0 (tehas#2898), and tehas update removes the unit.
+tehas-top.service	#1630
+
+# I8, first part: the factory's MCP reads are named and typed in the mcp
+# crate; the concierge gate's tool list is mcp's FactoryTool::DASHBOARD, and a
+# session's logs are read by factory-api's SessionDetail::has_log.
+gate::ALLOWED	#1599
+record::has_log	#1599
+
+# settings' Decides::gives_files, read from TEHAS_WORK_IMAGES and
+# TEHAS_WORK_FILES: unread since millwright stopped deciding change (#1585),
+# and tehas 2.0 gives a cycle images only (tehas#2875).
+\bgives_files\b	#1601
+# The per-role apps' refusals, removed at I12's fifth pull request: their
+# settings in industry.toml are unknown keys (1.0 refused each at load),
+# industry upgrade unsets their secrets and millwright's token
+# (settings::unused_secrets), and drops millwright's old setting names from
+# a factory's instance.env (settings::rewrite_instance_env, which spells the
+# prefix TEHAS_<old>_ so that the line below does not match it). The secret
+# names themselves stay out of this list: the unset and the wizard's scrub
+# name them.
+\bRETIRED_SECRETS\b	#1598
+\bretired_secret\b	#1598
+\bretired_setting\b	#1598
+\bOBSOLETE_INSTANCE\b	#1598
+\bMILLWRIGHT_TOKEN\b	#1598
+TEHAS_FIXER_	#1598
+is no longer read: industry acts as the app in [github]	#1598
+is no longer read; rename it TEHAS_MILLWRIGHT_	#1598
+
+# I8, second part: gate-client reads industry's own status, usage and the
+# gate's history by name and type (industry_status, industry_usage,
+# factory_history), so its Answer and the asks that gave one are private, and
+# the workshop's reading of the history answer moved into gate-client.
+\bgate_client::Answer\b	#1602
+\bgate_client::ask\b	#1602
+gate_client::ask_ok	#1602
+\bGateAnswer\b	#1602
+\bGATE_HISTORY_API\b	#1602
+achievements::gate_history	#1602
+# workshop-sync's status, usage and history reads, pass-throughs to
+# gate-client's named reads, and Lines::read, a second reader of the gate's
+# lines beside gate-client's: the passes call gate-client and Lines::of.
+\bstatus_once\b	#1602
+\busage_once\b	#1602
+\bhistory_once\b	#1602
+\bLines::read\b	#1602
+# The upgrade floor from 0.37.x, removed at I12's sixth pull request:
+# industry 2.0 upgrades from 1.0.x only, and no release from 1.0.0 carries
+# the workshop's program under its old names.
+\bOLD_WORKSHOP_COPY\b	#1600
+industry-foreman	#1600
+# Industry's own MCP server, removed in I12 by the owner's decision: it was
+# building and no release started it. industry upgrade drops [mcp] from
+# industry.toml (settings::rewrite_industry) and unsets the caller key
+# (settings::unused_secrets), so the table and the secret's name stay out of
+# this list. The industry-mcp command, mcp::Client and mcp::records stay.
+mcp::server	#1605
+\bFactorySecrets\b	#1605
+\bMcpOptions\b	#1605
+\bMcpFile\b	#1605
+\bmcp_caller_key_env\b	#1605
+\bother_key_of\b	#1605
+\bis_mcp_key_env\b	#1605
+\bMCP_KEY_MIN\b	#1605
+\bindustry_schedule\b	#1605
+\bindustry_spend\b	#1605
+\bSchedulePool\b	#1605
+status::schedule	#1605
+no such factory for this key	#1605
+
+# Provision's halves of the pushed instance.env and models.json, now
+# settings::view::push::instance_env and settings::view::push::models.
+\bwith_app_id\b	#1607
+\bmodels_for\b	#1607
+create::gateway_models	#1607
+create::relay_models	#1607
+create::MILLWRIGHT_APP	#1607
+create::MAX_CYCLES	#1607
+create::instance_env	#1607
+
+# I7 step 16, first settings views: the engineer's and industry-fleet's
+# sections moved into settings::view, as view::engineer::Limits and
+# view::fleet::Industry.
+\bEngineerLimits\b	#1606
+\bFleetIndustry\b	#1606
+
+# I7 step 16, private items: two settings consts nothing used.
+\bsettings::WORKSHOP\b	#1611
+\bWORKSHOP_SECRET_PREFIX\b	#1611
+# I7 step 16, service-containers' Obeya view: [obeya]'s types moved into
+# settings::view::obeya as Limits, Memory and Release, OBEYA_NAME became
+# view::obeya::NAME, and service-containers' obeya::on became the view's
+# factories. settings::Obeya is settings::view::obeya::Obeya now.
+\bsettings::Obeya\b	#1620
+\bObeyaLimits\b	#1620
+\bObeyaMemory\b	#1620
+\bObeyaRelease\b	#1620
+\bOBEYA_NAME\b	#1620
+obeya::on(	#1620
+
+# The concierge's filing remnants: the concierge files no issues, the
+# ticket wizard does. `[concierge.limits] filed_per_day` stays off this list,
+# since industry upgrade's rewrite names it to drop it from a 1.0.x
+# industry.toml. may_file, mark_filed, note_filed and filed_body stay off it
+# too: the wizard and millwright have their own.
+\bADDRESS_FILED\b	#1619
+\baddress_filed\b	#1619
+\bfactory_filed\b	#1619
+\badd_draft\b	#1619
+\bclosed_outside_a_round\b	#1619
+
+# tehas 2.0 drops the millwright's grant (tehas#2894) and the prototype
+# label and kind (tehas#2899), vendored at 40ee4124. The feed and the chat's
+# grant setting go from industry, and the skill's grant mode with them;
+# millwright's start limit is its own constant (millwright::facts::MAX_STARTS).
+# The label held apart until tehas dropped it was the last, so the hold goes
+# too. TEHAS_MILLWRIGHT_FEED and the other grant settings are not here: the
+# config rewrite names them to drop them. Nor are the sessions' Spec and
+# Reach instance_env fields: the word is live in settings' rewrite and the
+# workshop's config, and a field is never written by its type's path.
+\bMW_FEED\b	#1627
+\bMW_GRANT\b	#1627
+line::Feed	#1627
+\bmw_feed\b	#1627
+workshop_sessions::feed	#1627
+feed::pass_prompt	#1627
+\bmax_starts\b	#1627
+millwright-grant	#1627
+fixer-grant	#1627
+action=change	#1627
+references/grant.md	#1627
+Grant mode	#1627
+tehas:prototype	#1627
+\bDROPPED_UPSTREAM\b	#1627
+
+# The disk guard's thaw of what a guard before #828 froze, and the Earlier
+# variants that read back a finding from before #1010 or #828: no 1.0.x
+# finding holds either. factory-api's Freeze, thaw_args and FREEZE went with
+# it, and the status view's hold.frozen and hold.freezes (api 2).
+\bFREEZE\b	#1629
+Freeze::parse	#1629
+\bthaw_args\b	#1629
+\bthaw_call\b	#1629
+\bfreeze_line\b	#1629
+\bFreezing\b	#1629
+Hand::Freeze	#1629
+Hand::Thaw	#1629
+disk::thaw(	#1629
+disk::Frozen	#1629
+Via::Earlier	#1629
+Act::Earlier	#1629
+hold.frozen	#1629
+hold.freezes	#1629
+is frozen by an earlier disk guard	#1629
+# The concierge's panel line, gone with tehas's panels (tehas#2900): the
+# workshop's bridge menu names the concierge instead.
+\bpanel_lines\b	#1635
+tehas panel set	#1635
+# I7 step 16, provision's views: [disk]'s types moved into
+# settings::view::disk as Section and Line, and [archive] and [warehouse]'s
+# into settings::view::archive as Section and Warehouse, with the
+# warehouse's key.
+\bsettings::Disk\b	#1640
+\bsettings::DiskLine\b	#1640
+\bsettings::Archive\b	#1640
+\bsettings::Warehouse\b	#1640
+\bsettings::WAREHOUSE_ARCHIVE_KEY\b	#1640
+# I4's tehas pull at T11.6 (#1643): tehas's business.css is pages.css, so the
+# workshop's PAGES_CSS and site::theme::pages name it; wire's own CycleId
+# is tehas-ports' (CycleId::read, not parse).
+\bBUSINESS_CSS\b	#1643
+\bBUSINESS_NAME\b	#1643
+theme::business\(	#1643
+CycleId::parse	#1643
+# tehas 2.0 writes reply where 1.x wrote retry-tick (store step 27).
+\bRetryTick\b	#1643
+# I4's events pull request (#1646): wire's copies of tehas's event types gave
+# way to tehas_ports::events; an envelope is made with wire::events::envelope,
+# read with rfc3339::read, and the limit's name is FactoryLimitChanged.
+Envelope::of\(	#1646
+rfc3339::parse\(	#1646
+Name::LimitChanged\b	#1646
+Event::LimitChanged\b	#1646
+# The raise_envelope pull request (#1648): wire's own dispatcher went; the
+# log is registered with Builder::log("log", ...) and writes events::line.
+\bb\.log\(log\)	#1648
+# I7 step 17, fleet (#1649): these modules are private; their items are named
+# through fleet::approval, fleet::rollout, fleet::github and the root.
+fleet::keys::	#1649
+fleet::plan::	#1649
+fleet::ticket::	#1649
+fleet::hex::	#1649
+fleet::lock::	#1649
+fleet::unit::	#1649
+fleet::control::	#1649
+fleet::releases::	#1649
+fleet::push::	#1649
+fleet::pull_request::	#1649
+fleet::run::	#1649
+
+# I7 step 17: patrol's tests reach 5 modules. These 8 are private modules
+# now; their items are named through patrol::copy, scan, severity and record.
+patrol::binaries::	#1650
+patrol::clone::	#1650
+patrol::crates::	#1650
+patrol::fetch::	#1650
+patrol::next::	#1650
+patrol::parse::	#1650
+patrol::provenance::	#1650
+patrol::targets::	#1650
+
+# The concierge's draft cards and the press to a filing route never built.
+# A 1.0.x store's draft lines become the concierge's lines when 2.0 opens it.
+Kind::Draft	#1656
+draft::link	#1656
+\bLINK_BYTES\b	#1656
+\bdraftCard\b	#1656
+\bcardOf\b	#1656
+\bfiledNumber\b	#1656
+\bcopyText\b	#1656
+\bcopySelected\b	#1656
+"/drafts/" + id + "/file"	#1656
+
+# I7 step 17's wizard pull request (#1651): seven of the wizard's modules
+# are private. `tools` re-exports checkout, issues, memory and read, `web`
+# the assets, and the root store and workshop.
+wizard::assets::	#1651
+wizard::checkout::	#1651
+wizard::issues::	#1651
+wizard::memory::	#1651
+wizard::read::	#1651
+wizard::store::	#1651
+wizard::workshop::	#1651
+# The same pull request deleted memory::search, a pass-through to
+# search_with that nothing called.
+memory::search(	#1651
+
+# Fleet's key file functions say they are the key's (key_dir, key_file,
+# init_key, load_key, key_repository); approval no longer passes settings'
+# hex on; the unit's name has one function, unit::unit_name.
+approval::dir(	#1660
+approval::path(	#1660
+approval::init(	#1660
+approval::load(	#1660
+approval::repository(	#1660
+approval::hex	#1660
+rollout::unit(	#1660
+lock::unit(	#1660
+
+# I7 step 16, provision's instance items: with_lines and the model key's
+# name moved into settings::view::push, the pushed form's one owner, and
+# the test of an industry secret's name into settings::secrets.
+\bsettings::with_lines\b	#1661
+\bsettings::model_key_env\b	#1661
+\bsettings::is_industry_env\b	#1661
+
+# I7 step 16's sixth pull request: the sites Caddy serves moved from
+# service-containers' names module into settings::view::names. A bare
+# names::Sites cannot be listed: it would match view::names::Sites.
+\bcrate::names::Sites\b	#1663
+\bcrate::names::WorkshopNames\b	#1663
+\bcrate::names::ConciergeNames\b	#1663
+\bcrate::names::WizardNames\b	#1663
+\bcrate::names::ObeyaNames\b	#1663
+\bservice_containers::names::Sites\b	#1663
+\bservice_containers::names::WorkshopNames\b	#1663
+\bservice_containers::names::ConciergeNames\b	#1663
+\bservice_containers::names::WizardNames\b	#1663
+\bservice_containers::names::ObeyaNames\b	#1663
+\bservice_containers::names::gateway_site\b	#1663
+\bsettings::release_parse\b	#1663
+
+# I7 step 16's eighth pull request: the endpoint list the workshop's
+# landing page shows moved from settings' root into settings::view::workshop.
+\bsettings::Endpoint\b	#1665
+\bsettings::endpoints\b	#1665
+
+# Epic #415's deploy code, removed in I12 by the owner's decision of
+# 2026-11-22: no deploy or rollback command was built, and nothing read the
+# settings. industry upgrade drops [[app]] with its schema_floor from
+# industry.toml (settings::rewrite_industry) and unsets INDUSTRY_DEPLOY_TOKEN
+# from every layer (settings::unused_secrets), so the table, the key and the
+# secret's name stay out of this list. GitHub's tag list stays for the
+# workshop's milestones (workshop_sync's Forge::tags), so Gh's tags is not
+# listed either.
+\bdeploy_gate\b	#1668
+deploy_gate.rs	#1668
+release_gate.rs	#1668
+\bBelowAppFloor\b	#1668
+\bForwardStepTooLarge\b	#1668
+\bDiskDisagrees\b	#1668
+\bAboveMinRollbackCeiling\b	#1668
+\bsettings::App\b	#1668
+\bAppFile\b	#1668
+\bsettings::DEPLOY_TOKEN\b	#1668
+\bcreds::DEPLOY_TOKEN\b	#1668
+\bdeploy_token\b	#1668
+\bdeploy_reader\b	#1668
+\bown_token\b	#1668
+\bfile_at\b	#1668
+
+# The workshop's terminal chat experiment, removed in I12 by the owner's
+# decision of 2026-11-22: a terminal's sign-in and chat routes on a factory
+# site, the host site's approve page, workshop-auth's terminal sessions and
+# the workshop's terminal view. industry upgrade drops [workshop]
+# terminal_chat from industry.toml (settings::rewrite_industry), so the key
+# stays out of this list.
+/host/cli/sign-in	#1671
+/host/cli/ticket	#1671
+/cli/approve	#1671
+\bTERMINAL_SIGN_IN\b	#1671
+\bTERMINAL_TICKET\b	#1671
+\bTERMINAL_POLL\b	#1671
+\bTERMINAL_TTL\b	#1671
+\bTERMINAL_ASKS_MAX\b	#1671
+\bTerminalPoll\b	#1671
+\bTerminalAsk\b	#1671
+\bterminal_start\b	#1671
+\bterminal_approve\b	#1671
+\bterminal_poll\b	#1671
+\bterminal_person\b	#1671
+\bterminal_code\b	#1671
+\bwith_terminals\b	#1671
+\bterminal_route\b	#1671
+\bterminal_view\b	#1671
+\bterminal_choose\b	#1671
+\bapprove_terminal\b	#1671
+\bterminal_page\b	#1671
+\bworkshop::terminal\b	#1671
+\bterminal::pick\b	#1671
+\bapprove_page\b	#1671
+\bapprove_url\b	#1671
+\bnormal_code\b	#1671
+\bCODE_LETTERS\b	#1671
+
+# The app's ID from the INDUSTRY_GITHUB_APP_ID secret, 1.0's stand-in while
+# industry.toml had no [github]: every reader asks settings::app_id, which
+# reads [github] app_id alone. industry upgrade moves the secret into
+# [github] app_id and unsets it (settings::Rewrite::move_app_id), so the
+# secret's name stays out of this list.
+\bGITHUB_APP_ID\b	#1675
+\bapp_id_in\b	#1675
+\bapp_id_of\b	#1675
+\bapp_id_with\b	#1675
+\bold_app_id\b	#1675
+\bconfig::app_id\b	#1675
+
+# I4 slice 6: the queue core reads tehas-ports' Mark and Marker. tehas's
+# label list goes (the ports' factory marks and the adapter's words hold
+# it), the factory's labels are marks, a hold is the project marker
+# industry:hold, and blocked.rs's reading of a text is the adapter's
+# (github_client::legacy), its answer renamed Says.
+label::ALL	#1685
+\bFACTORY_LABELS\b	#1685
+\bHOLD_MARKER\b	#1685
+\bhold_comment\b	#1685
+\bis_hold_comment\b	#1685
+blocked::Marker	#1685
+
+# I4 slice 7: the engineer reads through tehas's ports. Its own GitHub
+# shapes go: decide.rs's Pull and record.rs's Pr read ChangeDigest and
+# Change, and its GitHub traits give way to the code host and tickets ports
+# over a Site its caller gives.
+\bdecide::Pull\b	#1690
+\bPull::from_rest\b	#1690
+\brecord::Pr\b	#1690
+\bPr::from_rest\b	#1690
+\bPrFile\b	#1690
+\brecord::Comment\b	#1690
+\bfinder::Github\b	#1690
+\bPullApi\b	#1690
+
+# I4 slice 4b: the adapter's code host reads a change whole and a filter of
+# bodies, so the engineer reads through the adapter's own site and the
+# interim path behind the ports goes, with the REST read only it called.
+\bInterim\b	#1697
+\bmerged_pulls\b	#1697
+\bMERGED_PAGES_MAX\b	#1697
+
+# I4 slice 13: the loop reads the pull requests awaiting review through
+# tehas's ports. Its GraphQL documents and their readers go, and the
+# refresh scheduler's Pull and its reading of GitHub's mergeable words
+# give way to refresh::Open with the port's Mergeable and marks.
+refresh::Pull	I4 slice 13
+Mergeable::from_github	I4 slice 13
+reviews::query	I4 slice 13
+reviews::next_page	I4 slice 13
+reviews::joined	I4 slice 13
+reviews::bodies	I4 slice 13
+reviews::pulls	I4 slice 13
+reviews::refused	I4 slice 13
+reviews::PAGE_MAX	I4 slice 13
+\bbodies_query\b	I4 slice 13
+\bquery_after\b	I4 slice 13
+
+# I4 slice 12: the millwright's file-issue and the engineer's cycle findings
+# file through tehas's ports, so file-issue's GitHub trait, its parse of a
+# repository's privacy and the engineer's source of that trait go.
+file_issue::Tracker	I4 slice 12
+file_issue::is_private	I4 slice 12
+\bTracks\b	I4 slice 12
+
+# I10: tehas's repository was renamed, and the host's front and xtask read
+# its name from settings::RELEASE_REPO_DEFAULT in place of copies of their own.
+front::REPO	I10
+xtask::REPO	I10
+
+# I4 slice 14: the millwright's batch run, its index and `held` read and
+# write through tehas's ports, so the batch run's GitHub trait over Gh, the
+# issue read and its GitHub shapes, and the text readers of markers in the
+# millwright, the mcp verbs and Obeya go.
+impl GitHub for Gh	I4 slice 14
+facts::Issue	I4 slice 14
+facts::EventKind	I4 slice 14
+\bEventKind\b	I4 slice 14
+\bissue_query\b	I4 slice 14
+\bolder_query\b	I4 slice 14
+\bwhole_list\b	I4 slice 14
+\bISSUE_LISTS\b	I4 slice 14
+\bsince_query\b	I4 slice 14
+\bmake_label\b	I4 slice 14
+\basked_line\b	I4 slice 14
+marker::line	I4 slice 14
+\bpark_line\b	I4 slice 14
+\bmarker_action\b	I4 slice 14
+records::is_marker	I4 slice 14
+
+# I4 slice 16: the millwright's overlap, stuck, titles, stale and approvals read
+# and write through tehas's ports as the operator, so their GitHub questions,
+# their answers' readers and the pull request shapes of their own go.
+\bapprovals_answer\b	I4 slice 16
+\bline_query\b	I4 slice 16
+impl Titles for	I4 slice 16
+pulls::Titles	I4 slice 16
+pulls::Linked	I4 slice 16
+pulls::Note	I4 slice 16
+overlap::Pull	I4 slice 16
+stale::query	I4 slice 16
+stale::items	I4 slice 16
+approvals::query	I4 slice 16
+approvals::waiting	I4 slice 16
+\bSTOPS_QUERY\b	I4 slice 16
+\bEPIC_QUERY\b	I4 slice 16
+\bparts_query\b	I4 slice 16
+\bparts_errors\b	I4 slice 16
+\bblockers_query\b	I4 slice 16
+# I4 slice 21: industry om files its field reports through tehas's ports,
+# so its GitHub tracker over github-client's raw calls goes.
+om::Github	I4 slice 21
+
+# I4 slice 15: the millwright's release tracker and an ask's subjects read
+# and write through tehas's ports, so the tracker's GitHub trait over Gh,
+# its queries and the subjects' query and its answer's parse go.
+\bTrackerGh\b	I4 slice 15
+impl Subjects for Gh	I4 slice 15
+\bsubjects_query\b	I4 slice 15
+\bSUBJECTS_PER_QUERY\b	I4 slice 15
+\bsubjects_of\b	I4 slice 15
+\bsubject_of\b	I4 slice 15
+\bPART_QUERY\b	I4 slice 15
+\bnewest_tag_query\b	I4 slice 15
+\bTAG_TARGET\b	I4 slice 15
+\bSEARCH_QUERY\b	I4 slice 15
+\btag_query\b	I4 slice 15
+
+# I4 slice 17: the workshop's ticket page reads a ticket as the board's
+# WorkItem and presses through the tickets port as the person, so the
+# page's GitHub trait, its issue question, the press's REST writes and the
+# progress line's own pull request type go.
+ports::Issues	I4 slice 17
+\bISSUE_QUERY\b	I4 slice 17
+\bwrite_step\b	I4 slice 17
+\bprogress::Pr\b	I4 slice 17
+
+# I4 slice 18: the workshop reads its queue, its tickets' fields and its
+# closed tickets through tehas's ports (Board::open_work and closed_work,
+# set_kind, wait_on, stop_waiting), so the queue's GraphQL documents, the
+# fields' documents and slice 6's Value-to-typed stand-in go.
+\bISSUES_QUERY\b	I4 slice 18
+\bPULL_LABELS_QUERY\b	I4 slice 18
+\bNODE_LABELS_QUERY\b	I4 slice 18
+\bnested_issues_query\b	I4 slice 18
+\banswered_nodes\b	I4 slice 18
+\bCLOSED_QUERY\b	I4 slice 18
+\bISSUES_NAME\b	I4 slice 18
+\bNODE_IDS_MAX\b	I4 slice 18
+\blabels_by_id\b	I4 slice 18
+\bput_pull_labels\b	I4 slice 18
+\bfiles_query\b	I4 slice 18
+\bOPTIONS_QUERY\b	I4 slice 18
+\bFIELDS_QUERY\b	I4 slice 18
+\bTYPE_MUTATION\b	I4 slice 18
+\bBLOCKED_BY_MUTATION\b	I4 slice 18
+\bUNBLOCKED_BY_MUTATION\b	I4 slice 18
+\bNAMED_PART\b	I4 slice 18
+\bnamed_of\b	I4 slice 18
+\bwith_pull_labels\b	I4 slice 18
+\bCLOSED_PAGES_MAX\b	I4 slice 18
+\bISSUES_PAGES_MAX\b	I4 slice 18
+\bFIELDS_NAME\b	I4 slice 18
+\bcomment_markers\b	I4 slice 18
+\bbody_markers\b	I4 slice 18
+\bhold_text\b	I4 slice 18
+crate::typed	I4 slice 18
+# I4 slice 16, merged on slice 15: the millwright's own GitHub transport,
+# `Gh`, went with its last verbs.
+millwright::github	I4 slice 16
+Gh::ambient	I4 slice 16
+# I4 slice 22b: the host's and provision's release, tag and tarball reads go
+# through github-client's code host port by the reader's rule, the App's
+# tokens through its identity port, and the App's setup is github-client's
+# App setup, so provision's token for a release, its raw requests as the App
+# and as a stranger, its raw repository read and the upgrade's release token
+# go.
+\brelease_token\b	I4 slice 22b
+\bget_as_app\b	I4 slice 22b
+\bpost_anonymous\b	I4 slice 22b
+\brepo_get\b	I4 slice 22b
+\bgithub_token\b	I4 slice 22b
+
+# I4 slice 22c: the concierge's setup reads a repository's facts as a
+# stranger and makes its label through tehas's ports, and the fleet reads
+# its releases and opens its pull request through them, so provision's 1.x
+# App client, its bridge and its raw anonymous read go, with the fleet's
+# bridge and the concierge's parse of GitHub's repository answer.
+\bget_anonymous\b	I4 slice 22c
+github::app(	I4 slice 22c
+github::blocking(	I4 slice 22c
+concierge::public(	I4 slice 22c
+
+# I4 slice 23's preparation: industry-fleet's release check and rollout pull
+# request, which no command called since d45bf22f and 1.0 shipped without,
+# go with the fleet's code host site and github-client's caller for it; a
+# rollout's pull request is a 2.1 feature on the ports.
+fleet::github::check	I4 slice 23 prep
+\bmay_roll_out\b	I4 slice 23 prep
+\bNotLatest\b	I4 slice 23 prep
+\bBadLatest\b	I4 slice 23 prep
+\bNoAsset\b	I4 slice 23 prep
+\bopen_pull_request\b	I4 slice 23 prep
+\bPullOutcome\b	I4 slice 23 prep
+\bPullError\b	I4 slice 23 prep
+ports::FLEET	I4 slice 23 prep
+\btehas_on_host\b	I6 millwright
+\bhistory_issue_line\b	I6 millwright
+
+# I4 slice 20a: the workshop's sign-in and its tokens on tehas's identity
+# port. GitHub's web flow behind workshop-auth's own trait went into the
+# GitHub adapter (`Identity::sign_in_link`, `signed_in`), and the tokens
+# pi, the settings pull, the patrol and the ticket wizard hold are the
+# port's `token` and `token_over`.
+\bGitHubSignIn\b	v2/i4-slice-20a
+workshop_auth::SignIn	v2/i4-slice-20a
+\bauthorize_url\b	v2/i4-slice-20a
+\bwizard_permissions\b	v2/i4-slice-20a
+\bnarrowed_token\b	v2/i4-slice-20a
+\buser_token\b	v2/i4-slice-20a
+\buser_login\b	v2/i4-slice-20a
+\bsign_in_client\b	v2/i4-slice-20a
+\bpi_scope\b	v2/i4-slice-20a
+\bpull_scope\b	v2/i4-slice-20a
+\bpatrol_scope\b	v2/i4-slice-20a
+
+# I4 slice 19: the workshop's milestones, their bump, its merge and its tag
+# go through tehas's ports (the tickets port's targets, the board's closed
+# and target work, the code host's change, checks and writes), so the
+# milestones' GitHub trait, `Gh`'s implementation of it with its GraphQL
+# document and its bump branch check, the milestones' pull request types,
+# their actor of a token, and Obeya's 401 text match go. `PullRef` is
+# `BumpRef`, its keys on Obeya's wire the same.
+ports::Forge	I4 slice 19
+impl crate::ports::Forge	I4 slice 19
+\bMEMBERS_QUERY\b	I4 slice 19
+\bMEMBERS_PAGES_MAX\b	I4 slice 19
+\bmember_of\b	I4 slice 19
+\bsign_in_refused\b	I4 slice 19
+\bPullRef\b	I4 slice 19
+struct Pull {	I4 slice 19
+As::App	I4 slice 19
+As::Person(	I4 slice 19
+\bwith_queues\b	I4 slice 19
+\bepics_read\b	I4 slice 19
+\bis_bump\b	I4 slice 19
+\bopen_bump\b	I4 slice 19
+\bclose_pull\b	I4 slice 19
+\bmake_milestone\b	I4 slice 19
+\bedit_milestone\b	I4 slice 19
+\bset_milestone\b	I4 slice 19
+\brecent_epics\b	I4 slice 19
+\bgraphql_page\b	I4 slice 19
+\bconnection_of\b	I4 slice 19
+
+# The workshop's last raw GitHub calls, the wizard's and Obeya's as a
+# person, the debug output's timeline and report, and the collaborator's
+# permission, went through tehas's ports in I4 slice 20b, so workshop-sync's
+# `Gh` went whole: `as_person`, `can_write`, `token_for` and the rest.
+struct Gh {	I4 slice 20b
+Gh::new(	I4 slice 20b
+\bcan_write\b	I4 slice 20b
+.as_person(	I4 slice 20b
+\bTIMELINE_PAGES\b	I4 slice 20b
+
+# The adapter's `legacy` module went in I4 slice 23. Its readers and
+# writers of GitHub's text are `github_client::ports::text` (`mark_of`,
+# `label_of`, `markers_of`, `read`, `blocked`, `write`); `marks` and
+# `is_open` went. The fake GitHub moved into the adapter as
+# `github_client::fake`, behind its `fake` feature.
+github_client::legacy	I4 slice 23
+legacy::markers(	I4 slice 23
+legacy::marks(	I4 slice 23
+legacy::is_open(	I4 slice 23
+testing::fake_github	I4 slice 23
+
+# The App's 1.x client of github-client went in I4 slice 23, with nothing
+# calling it: every caller goes through tehas's ports, and the engineer
+# reads the App's login through the App's setup (`app::login`). Its cache,
+# its releases' and one repository's reads, its count of requests and the
+# helpers only it used went with it.
+github_client::Client	I4 slice 23
+github_client::cache	I4 slice 23
+github_client::download	I4 slice 23
+github_client::releases	I4 slice 23
+github_client::repo	I4 slice 23
+github_client::meter	I4 slice 23
+github_client::usage	I4 slice 23
+\bWriteFailure\b	I4 slice 23
+\bREST_PAGES_MAX\b	I4 slice 23
+\btoken_request\b	I4 slice 23
+\bgraphql_kept\b	I4 slice 23
+\bask_named\b	I4 slice 23
+\bscoped_token\b	I4 slice 23
+\bact_token\b	I4 slice 23
+\binstallation_of\b	I4 slice 23
+\bfiles_if_any\b	I4 slice 23
+\bcounted_name\b	I4 slice 23
+\brest_name\b	I4 slice 23
+\bwith_cost\b	I4 slice 23
+\bcost_of\b	I4 slice 23
+\btaggable\b	I4 slice 23
+\bas_agent\b	I4 slice 23
+\binto_reason\b	I4 slice 23
+\bLOW_PERCENT\b	I4 slice 23
+\bSUMMARY_EVERY_SECS\b	I4 slice 23
+\brecord_as\b	I4 slice 23
+
+# I12 item 17, at the signed pull of tehas v2.0.0-alpha.1: every tehas 2.0
+# lists the features industry needs, so their fallbacks went.
+\bNO_SUCH_VERB\b	I12 item 17
+\bNO_VERB\b	I12 item 17
+AnswerRefused::NoVerb	I12 item 17
+\bDiskUnread\b	I12 item 17

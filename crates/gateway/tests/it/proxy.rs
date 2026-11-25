@@ -51,7 +51,7 @@ struct Upstream {
     addr: SocketAddr,
     seen: Arc<Mutex<Vec<Seen>>>,
     /// The `slow` stream waits on this between its first and second chunk,
-    /// `stall` before its headers, and `cluster?stall` before answering.
+    /// and `stall` before its headers.
     gate: Arc<Notify>,
     /// A front proxy whose model server is down: 502 to everything.
     down: Arc<std::sync::atomic::AtomicBool>,
@@ -140,9 +140,6 @@ async fn answer(
         return full(200, MODELS, &[]);
     }
     if parts.uri.path().ends_with("/cluster") {
-        if parts.uri.query() == Some("stall") {
-            up.gate.notified().await;
-        }
         return full(200, CLUSTER, &[]);
     }
     let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
@@ -787,24 +784,6 @@ async fn a_caller_that_leaves_before_the_headers_records_the_issue_too() {
 }
 
 #[tokio::test]
-async fn a_read_of_the_cluster_records_nothing_whatever_the_header() {
-    let up = upstream().await;
-    let mut gw = gateway(&[up.addr]).await;
-    let resp = send_with(
-        &gw,
-        "GET",
-        "/main/v1/cluster",
-        Some(KEY),
-        &[("x-tehas-issue", "378")],
-        "",
-    )
-    .await;
-    assert_eq!(resp.status(), 200);
-    text(resp).await;
-    gw.no_record().await;
-}
-
-#[tokio::test]
 async fn a_busy_answer_does_not_move_to_the_next_server() {
     let first = upstream().await;
     let second = upstream().await;
@@ -1122,6 +1101,14 @@ async fn paths_that_are_not_a_pools() {
 
 // --- Failover -------------------------------------------------------------------
 
+/// How long after its bound a wait may be seen to end. It is read off the
+/// wall clock, and a machine with more work than cores wakes a test late: a
+/// 250 ms allowance was missed by up to half a second under such load
+/// (#1657). So this is no measure of the bound, only a check that the wait
+/// ended near it and not at the next bound up. What shows that the bound
+/// fired is asserted beside its use, in a way load cannot change.
+const LATE: Duration = Duration::from_secs(10);
+
 #[tokio::test]
 async fn a_server_that_cannot_be_reached_moves_to_the_next() {
     let up = upstream().await;
@@ -1167,26 +1154,38 @@ async fn a_server_that_never_answers_is_a_502_within_the_head_bound() {
 #[tokio::test]
 async fn a_server_that_will_not_connect_is_passed_over_within_the_connect_bound() {
     let connect = gateway::proxy::CONNECT;
+    let head = gateway::proxy::HEAD;
     let up = upstream().await;
-    // Measured from the first byte of the request, so the seconds the gateway
-    // spends waiting for a request that cannot be refused are in the figure,
-    // and a hair over the bound is the pool loop's own work, not a miss.
-    let slack = Duration::from_millis(250);
-    let began = std::time::Instant::now();
     let mut gw = gateway(&[blackhole(), up.addr]).await;
+    // From before the request is sent, so the whole connect wait is in the
+    // figure.
+    let began = std::time::Instant::now();
     let resp = chat(&gw, r#"{"model":"chat"}"#).await;
     let waited = began.elapsed();
+    // The clock aside, this answer is the connect bound's doing. The only
+    // other bound on the wait is the head one, and it answers 502 and asks
+    // no next server, as the test above shows. So a connect that was not
+    // given up cannot end in the second server's answer.
     assert_eq!(resp.status(), 200, "the second server serves it");
     assert_eq!(text(resp).await, ANSWER);
     assert_eq!(up.seen().len(), 1);
+    // And it was the bound that gave it up, not a refusal: a timer never
+    // fires early, however busy the machine, so the wait is never under the
+    // bound, and a connect that failed at once would be.
     assert!(
-        waited < connect + slack,
-        "the connect bound of {connect:?} did not fire: {waited:?}"
-    );
-    assert!(
-        waited > connect - slack,
+        waited >= connect,
         "the pool moved on before the connect bound, so the bound was not what \
          ended the wait: {waited:?}"
+    );
+    assert!(
+        waited < connect + LATE,
+        "the connect bound of {connect:?} did not fire: {waited:?}"
+    );
+    // Were the two as far apart as the head bound, the check above could
+    // pass on a wait the head bound ended.
+    assert!(
+        connect + LATE < head,
+        "the late allowance reaches the head bound"
     );
     assert_eq!(gw.record().await.tokens, counted());
 }
@@ -1243,30 +1242,29 @@ async fn a_pool_with_no_server_still_wants_a_key() {
     assert_eq!(resp.status(), 401);
 }
 
-// --- The energy panel -----------------------------------------------------------
+// --- The retired cluster route ---------------------------------------------------
 
+/// `/v1/cluster` was passed through read-only and not counted, for tehas's
+/// energy view. Energy use left tehas core in 2.0 and the route was retired:
+/// it is now a request like any other, forwarded and recorded.
 #[tokio::test]
-async fn cluster_is_passed_through_read_only_and_not_counted() {
+async fn cluster_is_a_request_like_any_other() {
     let up = upstream().await;
     let mut gw = gateway(&[up.addr]).await;
-    let resp = send(&gw, "GET", "/main/v1/cluster", Some(KEY), "").await;
+    let resp = send_with(
+        &gw,
+        "POST",
+        "/main/v1/cluster",
+        Some(KEY),
+        &[("x-tehas-issue", "378")],
+        "{}",
+    )
+    .await;
     assert_eq!(resp.status(), 200);
     assert_eq!(text(resp).await, CLUSTER);
-    assert_eq!(up.seen()[0].method, "GET");
-    gw.no_record().await;
-
-    let resp = send(&gw, "POST", "/main/v1/cluster", Some(KEY), "{}").await;
-    assert_eq!(resp.status(), 405);
-    let resp = send(&gw, "GET", "/main/v1/cluster", None, "").await;
-    assert_eq!(resp.status(), 401);
-    assert_eq!(up.seen().len(), 1);
-}
-
-#[tokio::test]
-async fn cluster_on_a_pool_with_no_server_is_503_and_not_counted() {
-    let mut gw = gateway(&[]).await;
-    let resp = send(&gw, "GET", "/main/v1/cluster", Some(KEY), "").await;
-    assert_eq!(resp.status(), 503);
+    assert_eq!(up.seen()[0].method, "POST");
+    let r = gw.record().await;
+    assert_eq!((r.status, r.issue), (200, Some(378)));
     gw.no_record().await;
 }
 
@@ -1397,22 +1395,6 @@ async fn a_caller_that_hangs_up_before_the_headers_is_unknown() {
 }
 
 #[tokio::test]
-async fn a_caller_that_hangs_up_on_a_read_of_the_cluster_leaves_no_record() {
-    let up = upstream().await;
-    let mut gw = gateway(&[up.addr]).await;
-    let mut socket = TcpStream::connect(gw.addr).await.unwrap();
-    let head = format!(
-        "GET /main/v1/cluster?stall HTTP/1.1\r\nhost: gw\r\nauthorization: Bearer {KEY}\r\n\r\n"
-    );
-    socket.write_all(head.as_bytes()).await.unwrap();
-    while up.seen().is_empty() {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    drop(socket);
-    gw.no_record().await;
-}
-
-#[tokio::test]
 async fn a_request_whose_body_never_arrives_is_not_counted() {
     let up = upstream().await;
     let gw = gateway(&[up.addr]).await;
@@ -1468,29 +1450,11 @@ async fn refused_requests_are_not_counted() {
     for (method, path, key, status) in [
         ("POST", "/main/v1/chat/completions", None, 401),
         ("POST", "/nowhere/v1/chat/completions", Some(KEY), 404),
-        ("POST", "/main/v1/cluster", Some(KEY), 405),
     ] {
         let resp = send(&gw, method, path, key, "{}").await;
         assert_eq!(resp.status(), status);
         assert_eq!(gw.live.rows(), NOTHING);
     }
-}
-
-#[tokio::test]
-async fn a_read_of_the_cluster_is_not_counted_even_while_it_is_open() {
-    let up = upstream().await;
-    let mut gw = gateway(&[up.addr]).await;
-    let path = "/main/v1/cluster?stall";
-    let (resp, ()) = tokio::join!(send(&gw, "GET", path, Some(KEY), ""), async {
-        while up.seen().is_empty() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        assert_eq!(gw.live.rows(), NOTHING);
-        up.gate.notify_one();
-    });
-    assert_eq!(text(resp).await, CLUSTER);
-    assert_eq!(gw.live.rows(), NOTHING);
-    gw.no_record().await;
 }
 
 /// Run a gateway's traffic beside a writer of `live.json` at `path`, and check
@@ -2029,7 +1993,7 @@ async fn without_model_lists_models_is_the_first_servers_answer() {
 
 /// A server with no token is sent no key, so the gateway takes it over plain
 /// http to any host, as its pool file does (#1179). `0.0.0.0` is not a local
-/// address to `settings::safe_hosts`, and Linux connects it to this machine,
+/// address to `net::safe_hosts`, and Linux connects it to this machine,
 /// so it stands in for a host off the network here.
 #[tokio::test]
 async fn a_server_with_no_token_is_dialled_in_plain_http_off_the_network() {

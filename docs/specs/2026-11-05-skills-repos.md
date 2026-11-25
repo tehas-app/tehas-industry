@@ -1,5 +1,7 @@
 # Skills from other repositories
 
+> **Names as of the spec's date.** The chat (`industry-chat`, `[chat]`, `crates/chat`) became foreman (`industry-foreman`, `[foreman]`, `crates/foreman`) on 2026-11-03, and foreman is the workshop now (`industry-workshop`, `[workshop]`, `crates/workshop`). Read the old names as the workshop's.
+
 Date: 2026-11-05. Status: approved, built (issue #436). "As built" at the end
 says how the parts left to the builder were settled.
 
@@ -10,7 +12,7 @@ own choosing, beside the skills its release ships.
 
 Today an industry's agents (the millwright in foreman, the concierge) run only
 the skills in the release, under `/usr/local/share/industry/skills`
-(`crates/industry/src/host/layout.rs`), copied in by `industry host bootstrap`
+(`crates/industry/src/layout/mod.rs`, `host/layout.rs` when this was written), copied in by `industry host bootstrap`
 and `industry host upgrade`. A team that has its own skills, for its stack or
 its ways of working, has no place to put them short of a fork.
 

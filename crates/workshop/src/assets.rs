@@ -13,10 +13,8 @@ pub struct Asset {
 const JS: &str = "text/javascript; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 
-/// `business.css` as the pages name it.
-pub const BUSINESS_CSS: &str = "/business.f1aa6cca.css";
 /// `chat.css` as the pages name it.
-pub const CHAT_CSS: &str = "/chat.4bdb0987.css";
+pub const CHAT_CSS: &str = "/chat.c4943ef1.css";
 /// `chat.js` as the pages name it.
 pub const CHAT_JS: &str = "/chat.832e52da.js";
 /// `feed.js` as the pages name it.
@@ -32,7 +30,7 @@ pub const INDUSTRY_CHAT_BAR_RENDER_JS: &str = "/industry-chat-bar.render.4e4d661
 /// `industry-chat-queue.js` as the pages name it.
 pub const INDUSTRY_CHAT_QUEUE_JS: &str = "/industry-chat-queue.caa3b6fe.js";
 /// `industry-chat-queue.model.js` as the pages name it.
-pub const INDUSTRY_CHAT_QUEUE_MODEL_JS: &str = "/industry-chat-queue.model.f76f6731.js";
+pub const INDUSTRY_CHAT_QUEUE_MODEL_JS: &str = "/industry-chat-queue.model.e76f1f4b.js";
 /// `industry-chat-queue.render.js` as the pages name it.
 pub const INDUSTRY_CHAT_QUEUE_RENDER_JS: &str = "/industry-chat-queue.render.853a73a2.js";
 /// `industry-chat-talk.js` as the pages name it.
@@ -63,6 +61,8 @@ pub const KIT_JS: &str = "/kit.f86f0e8b.js";
 pub const LANDING_JS: &str = "/landing.b9ac809d.js";
 /// `milestones.js` as the pages name it.
 pub const MILESTONES_JS: &str = "/milestones.900b1e75.js";
+/// `pages.css` as the pages name it.
+pub const PAGES_CSS: &str = "/pages.f1aa6cca.css";
 /// `parts.js` as the pages name it.
 pub const PARTS_JS: &str = "/parts.b3737527.js";
 /// `press.js` as the pages name it.
@@ -76,23 +76,18 @@ pub const STATE_JS: &str = "/state.b369a912.js";
 /// `stream.js` as the pages name it.
 pub const STREAM_JS: &str = "/stream.832ae2f5.js";
 /// `swap.js` as the pages name it.
-pub const SWAP_JS: &str = "/swap.b1820c81.js";
+pub const SWAP_JS: &str = "/swap.c1575474.js";
 /// `theme-beesknees26.css` as the pages name it.
-pub const THEME_BEESKNEES26_CSS: &str = "/theme-beesknees26.89b39a07.css";
+pub const THEME_BEESKNEES26_CSS: &str = "/theme-beesknees26.d1998a72.css";
 /// `theme-industry.css` as the pages name it.
 pub const THEME_INDUSTRY_CSS: &str = "/theme-industry.e350442f.css";
 /// `ticket.css` as the pages name it.
-pub const TICKET_CSS: &str = "/ticket.7cda66e0.css";
+pub const TICKET_CSS: &str = "/ticket.5ee00acc.css";
 /// `ticket.js` as the pages name it.
 pub const TICKET_JS: &str = "/ticket.06b6d93f.js";
 
 /// Every file above, for the server.
 pub const FILES: [Asset; 36] = [
-    Asset {
-        path: BUSINESS_CSS,
-        kind: CSS,
-        bytes: include_bytes!("../../../vendor/tehas/host/fun/business.css"),
-    },
     Asset {
         path: CHAT_CSS,
         kind: CSS,
@@ -212,6 +207,11 @@ pub const FILES: [Asset; 36] = [
         path: MILESTONES_JS,
         kind: JS,
         bytes: include_bytes!("../assets/milestones.js"),
+    },
+    Asset {
+        path: PAGES_CSS,
+        kind: CSS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/pages.css"),
     },
     Asset {
         path: PARTS_JS,

@@ -1,0 +1,11 @@
+{
+  "id": 4242,
+  "name": "web-app",
+  "full_name": "acme/web-app",
+  "private": false,
+  "visibility": "public",
+  "owner": { "login": "acme", "id": 303, "type": "Organization" },
+  "has_issues": false,
+  "archived": true,
+  "default_branch": "trunk"
+}

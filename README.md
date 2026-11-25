@@ -12,8 +12,7 @@ What industry does:
 - Creates, upgrades and drains factories. Each factory is a plain tehas
   install on a machine of its own.
 - Shares the model servers between projects by priority, with a waiting
-  limit so low-priority projects still get work done, and all-hands for the
-  one project that needs everything.
+  limit so low-priority projects still get work done.
 - Puts each project's dashboard at a name of its own, behind a GitHub login.
 - Gives the factories one model gateway: it holds the real model tokens,
   counts token spend per project and holds each project to its daily and
@@ -40,8 +39,8 @@ home standing alone as in an industry. tehas still runs on its own with
 The workshop is a place, not a boss. It directs nothing; the millwrights do
 the work (`docs/plans/2026-11-07-workshop-rename.md`).
 
-`docs/upgrade-1.0.md` is the checklist for moving a host from 0.37.x to
-1.0, run while it still runs 0.37.x.
+`docs/upgrade-2.0.md` is the guide for moving a host from 1.0.x to 2.0:
+the config check, the settings change, then the upgrade.
 
 `deploy/README.md` says how to run industry on one machine. Its "Concierge"
 section covers the optional customer service bot for visitors: its settings,
@@ -50,15 +49,16 @@ its secrets, the order to run it in and how to stop it.
 ## Building
 
 These are designed and not built, or built and not yet deployed. They are
-outside the 1.0 contract and may change or go before the release that ships
-them (`docs/plans/2026-11-19-v1.0.0.md`, "Building features"):
+outside the contract and may change or go before the release that ships
+them. `docs/contract.md`, "What is building", lists them all, among them:
 
 - the Kubernetes backend, for more machines when there is more work: in the
   spec only (`docs/specs/2026-10-17-industry.md`, "Backends");
 - spend limits beyond the token budgets;
-- the industry MCP server (`docs/mcp.md`): built, and nothing deploys it yet;
 - messages between factories;
 - the merge queue (`docs/specs/2026-11-05-merge-queue.md`, a draft).
+
+A host moves to 2.0 from 1.0.x only, as `docs/upgrade-2.0.md` says.
 
 The design as a whole is `docs/specs/2026-10-17-industry.md`.
 

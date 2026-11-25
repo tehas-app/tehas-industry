@@ -5,10 +5,7 @@ use crate::common;
 
 use common::{Host, TARGET, host, key_in};
 use fleet::Seconds;
-use fleet::approval::{self, Approval};
-use fleet::keys::{self, Key};
-use fleet::plan::{Factory, Move, Plan, canonical};
-use fleet::ticket::TICKET_LIFE;
+use fleet::approval::{self, Approval, Factory, Key, Move, Plan, TICKET_LIFE, canonical};
 use testing::TestDir;
 
 const SHOWN: Seconds = 1_800_000_000;
@@ -94,7 +91,7 @@ fn after_the_ask_no_plan_bytes_are_sent_and_the_check_reads_the_host() {
     let h = Host::default();
     let a = commit(&h, &dir).unwrap();
     let asked = h.calls.borrow().len();
-    let key = keys::load(&key_in(&dir, "tehas", &KEY), "tehas", None).unwrap();
+    let key = approval::load_key(&key_in(&dir, "tehas", &KEY), "tehas", None).unwrap();
     for now in [SHOWN + 1, SHOWN + 3600, SHOWN + TICKET_LIFE - 1] {
         approval::confirm(&h, TARGET, &host(), &key, &a, now).unwrap();
     }
@@ -122,7 +119,7 @@ fn after_the_ask_a_changed_plan_file_or_an_expired_ticket_is_refused() {
     let dir = TestDir::new("fleet-plan-file-later");
     let h = Host::default();
     let a = commit(&h, &dir).unwrap();
-    let key = keys::load(&key_in(&dir, "tehas", &KEY), "tehas", None).unwrap();
+    let key = approval::load_key(&key_in(&dir, "tehas", &KEY), "tehas", None).unwrap();
     let e = approval::confirm(&h, TARGET, &host(), &key, &a, SHOWN + TICKET_LIFE).unwrap_err();
     assert!(e.contains("industry tehas") && e.contains("expired"), "{e}");
 

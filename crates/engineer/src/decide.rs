@@ -6,7 +6,7 @@
 //! the epoch, given by the caller.
 
 use factory_api::mcp::Session;
-use serde_json::Value;
+use tehas_ports::{ChangeDigest, ChangeState};
 
 /// How long after its merge a cycle may still be scored. Sessions are kept
 /// 30 days, so one that waits longer than this is recorded as too old
@@ -18,30 +18,12 @@ pub const TOO_OLD_REASON: &str = "too old";
 /// The reason of a pull request no cycle of the factory opened.
 pub const NO_CYCLE: &str = "no cycle opened it: merged by hand, or its sessions are gone";
 
-/// A merged pull request, as the finder reads it from GitHub.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pull {
-    pub number: u64,
-    /// Its page, `https://github.com/<owner>/<name>/pull/<n>`.
-    pub url: String,
-    /// The head branch.
-    pub head: String,
-    /// Who opened it, as REST names the account.
-    pub author: String,
-    pub merged_at: i64,
-}
-
-impl Pull {
-    /// A pull request of GitHub's REST list, or None when it is not merged
-    /// or a field is missing.
-    pub fn from_rest(v: &Value) -> Option<Pull> {
-        Some(Pull {
-            number: v["number"].as_u64()?,
-            url: v["html_url"].as_str()?.to_owned(),
-            head: v["head"]["ref"].as_str()?.to_owned(),
-            author: v["user"]["login"].as_str()?.to_owned(),
-            merged_at: epoch(v["merged_at"].as_str()?)?,
-        })
+/// When a change merged, in seconds since the epoch; None for one that
+/// did not merge.
+pub fn merged_at(change: &ChangeDigest) -> Option<i64> {
+    match &change.state {
+        ChangeState::Merged { at, .. } => Some(at.secs()),
+        _ => None,
     }
 }
 
@@ -90,16 +72,19 @@ pub enum Keep {
     Skip(&'static str),
 }
 
-/// Whether `pull` is a cycle of the factory whose own account is `login`
+/// Whether `change` is a cycle of the factory whose own account is `login`
 /// (`TEHAS_BOT_LOGIN`, when the factory acts as an App). A cycle's branch
 /// names its issue. A factory that acts with a token has no login in the
-/// settings, so its pull requests are kept on the branch alone, and one a
-/// person opened on such a branch finds no cycle and is recorded unscored.
-pub fn keep(pull: &Pull, login: Option<&str>) -> Keep {
-    let Some(issue) = queue::pull::issue_of(&pull.head) else {
+/// settings, so its changes are kept on the branch alone, and one a person
+/// opened on such a branch finds no cycle and is recorded unscored. When
+/// the factory's login is known, a change whose author the site does not
+/// name is not the factory's.
+pub fn keep(change: &ChangeDigest, login: Option<&str>) -> Keep {
+    let Some(issue) = queue::pull::issue_of(change.head.as_str()) else {
         return Keep::Skip("not a cycle's branch");
     };
-    if login.is_some_and(|l| !settings::same_login(l, &pull.author)) {
+    let author = change.author.as_ref().map(|a| a.login.as_str());
+    if login.is_some_and(|l| !author.is_some_and(|a| queue::login::same_login(l, a))) {
         return Keep::Skip("not opened by the factory's account");
     }
     Keep::Cycle { issue }
@@ -160,8 +145,8 @@ pub fn first_since(now: i64) -> i64 {
 /// merge seen, never earlier than `since`. The next read starts at it, the
 /// second included, so two merges in one second are both seen and the
 /// store keeps each pull request once.
-pub fn cursor_after(since: i64, merged: &[Pull]) -> i64 {
-    merged.iter().map(|p| p.merged_at).fold(since, i64::max)
+pub fn cursor_after(since: i64, merged: &[ChangeDigest]) -> i64 {
+    merged.iter().filter_map(merged_at).fold(since, i64::max)
 }
 
 /// The UTC day of `now`, as days since the epoch: what the token limit

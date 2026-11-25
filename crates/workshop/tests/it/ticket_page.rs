@@ -13,7 +13,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
-use queue::ticket::{Source, Step};
+use queue::ticket::Source;
 use queue::{Epic, Item, Pin, State, View};
 use serde_json::{Value, json};
 use testing::TestDir;
@@ -23,16 +23,18 @@ use workshop::assets::{
     KIT_JS, LANDING_JS, STREAM_JS, SWAP_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS, TICKET_CSS,
     TICKET_JS,
 };
-use workshop::assistant::{self, Answer, Ask, Call, Runs};
-use workshop::auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Oauth, Person};
-use workshop::github::Gh;
-use workshop::pacer::Input;
 use workshop::pages;
-use workshop::store::{ChatKind, ChatRow, HistoryRow, Store};
-use workshop::ticket_chat::{self, Fut, Issues, Setup};
 use workshop::ticket_parts;
-use workshop::watch::Floor;
-use workshop::web::{self, App, Sink};
+use workshop::web::{self, App};
+use workshop_auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Person, Sites};
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::Sink;
+use workshop_sync::assistant::{self, Answer, Ask, Call, Runs};
+use workshop_sync::ports::Floor;
+
+use crate::ports_fake;
+use workshop_sync::store::{ChatKind, ChatRow, HistoryRow, Store};
+use workshop_sync::ticket_chat::{self, Fut, Setup};
 
 const MANAGED: &str = "acme-web";
 const LABELS: &str = "acme-api";
@@ -67,7 +69,6 @@ fn stamp() -> String {
 fn comment(who: &str, body: &str) -> Value {
     json!({
         "createdAt": "2026-11-04T09:00:00Z",
-        "url": "https://github.com/acme/acme-web/issues/1#issuecomment-1",
         "author": {"login": who},
         "editor": null,
         "body": body,
@@ -90,53 +91,158 @@ fn issue(n: u64, labels: &[&str], comments: Vec<Value>) -> Value {
     })
 }
 
-/// GitHub, as the ticket page reaches it: the issues it has, and every
-/// write made, with the token it was made with. It counts the reads of each
-/// issue, and while `held` is set a read waits until it is cleared.
-#[derive(Default)]
+/// GitHub, as the ticket page reaches it: tehas's fake World behind a
+/// site that counts each ticket's reads, and while `held` is set holds a
+/// read until it is cleared. `issues` keeps each issue as the test wrote
+/// it, the 1.x read's shape, for the sync's copy of the queue.
 struct Fake {
+    site: ports_fake::Counted,
     issues: Mutex<BTreeMap<u64, Value>>,
-    writes: Mutex<Vec<(u64, Step, String)>>,
-    /// Every tick saved on a question, with its token.
-    ticks: Mutex<Vec<(queue::ticket::Tick, String)>>,
-    /// How long each issue read takes.
-    slow: Mutex<Duration>,
-    reads: Mutex<BTreeMap<u64, u32>>,
-    held: tokio::sync::watch::Sender<bool>,
     /// The plugin skills the factory's floor answers; none read: an error.
     skills: Mutex<Option<factory_api::PluginSkills>>,
+    /// Every answer asked of the factory's `tehas answer`.
+    answers: Mutex<Vec<factory_api::factory::AnswerAsk>>,
+    /// Every ticket asked of the factory's `tehas question`.
+    questions: Mutex<Vec<u64>>,
+    /// What its `tehas question` prints in place of tehas's sample of a
+    /// planning question.
+    asks: Mutex<Option<&'static str>>,
+}
+
+/// One press as GitHub got it: the note and its markers, the labels taken
+/// off and put on, and the close, from the World's writes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Pressed {
+    comment: String,
+    markers: Vec<tehas_ports::Marker>,
+    remove: Vec<String>,
+    add: Vec<String>,
+    close: Option<tehas_ports::CloseReason>,
+}
+
+/// tehas's samples of `tehas question --json`: a planning question and a
+/// stop.
+const QUESTION_PLAN: &str = include_str!("../../../../vendor/tehas/api/question.plan.json");
+const QUESTION_PARK: &str = include_str!("../../../../vendor/tehas/api/question.sample.json");
+
+impl Default for Fake {
+    fn default() -> Self {
+        let world = tehas_ports::fake::World::new();
+        // GitHub's clock is ours, as a press's time is read against it.
+        world.set_now(tehas_ports::At::new(seconds()));
+        // The people signed in: janit may set marks, the teammate too, and
+        // a reader may only comment. `ghost` is signed in to the workshop,
+        // and GitHub no longer takes their token: the World holds no key.
+        for (login, standing) in [
+            ("janit", tehas_ports::Standing::Write),
+            ("teammate", tehas_ports::Standing::Write),
+            ("reader", tehas_ports::Standing::Read),
+        ] {
+            let world =
+                world
+                    .clone()
+                    .with_account(login, tehas_ports::AccountKind::Person, standing);
+            world.person(workshop::web::person_key(login).as_str(), login);
+        }
+        Fake {
+            site: ports_fake::Counted::new(&world),
+            issues: Mutex::default(),
+            skills: Mutex::default(),
+            answers: Mutex::default(),
+            questions: Mutex::default(),
+            asks: Mutex::default(),
+        }
+    }
 }
 
 impl Fake {
+    fn world(&self) -> &tehas_ports::fake::World {
+        self.site.world()
+    }
+
     fn reads(&self, n: u64) -> u32 {
-        self.reads.lock().unwrap().get(&n).copied().unwrap_or(0)
+        self.site.reads(n)
     }
 
     /// Waits until issue `n` was read `count` times.
     async fn read_times(&self, n: u64, count: u32) {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while self.reads(n) < count {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("#{n} read {} times, not {count}", self.reads(n)));
+        self.site.read_times(n, count).await;
     }
 
+    /// While set, a read waits until it is cleared.
+    fn hold(&self, held: bool) {
+        self.site.hold(held);
+    }
+
+    /// Issue `v` as GitHub holds it now: its comments and labels are those
+    /// of `v` alone.
     fn put(&self, v: Value) {
         let n = v["number"].as_u64().unwrap();
+        let named = ports_fake::replace(self.world(), &v);
+        self.site.name(&named);
         self.issues.lock().unwrap().insert(n, v);
     }
 
-    fn writes(&self) -> Vec<(u64, Step, String)> {
-        self.writes.lock().unwrap().clone()
+    /// Each press a person made, in order: the ticket, what it wrote, and
+    /// the token of the person who pressed.
+    fn writes(&self) -> Vec<(u64, Pressed, String)> {
+        use tehas_ports::{AccountKind, TicketKey, Write};
+        let mut out: Vec<(u64, Pressed, String)> = Vec::new();
+        for w in self.world().wrote() {
+            if w.by.kind == AccountKind::Ours {
+                continue;
+            }
+            let token = format!("tok-{}", w.by.login.as_str().replace("teammate", "mate"));
+            let n = |k: &TicketKey| match k {
+                TicketKey::Number(n) => n.get(),
+                _ => 0,
+            };
+            let label = github_client::ports::text::label_of;
+            match w.what {
+                Write::TicketNote {
+                    ticket,
+                    body,
+                    markers,
+                } => out.push((
+                    n(&ticket),
+                    Pressed {
+                        comment: match body {
+                            tehas_ports::Body::Text(t) => t,
+                            _ => String::new(),
+                        },
+                        markers,
+                        ..Pressed::default()
+                    },
+                    token,
+                )),
+                Write::Mark { ticket, mark } => {
+                    last(&mut out, n(&ticket), token).add.push(label(&mark))
+                }
+                Write::Unmark { ticket, mark } => {
+                    last(&mut out, n(&ticket), token).remove.push(label(&mark));
+                }
+                Write::Close { ticket, reason } => {
+                    last(&mut out, n(&ticket), token).close = Some(reason)
+                }
+                _ => {}
+            }
+        }
+        out
     }
 
     fn set_labels(&self, n: u64, labels: &[&str]) {
-        let mut issues = self.issues.lock().unwrap();
-        let i = issues.get_mut(&n).unwrap();
-        i["labels"]["nodes"] = labels.iter().map(|l| json!({"name": l})).collect();
+        let labels: Vec<String> = labels.iter().map(|l| (*l).to_owned()).collect();
+        ports_fake::set_labels(self.world(), n, &labels);
     }
+}
+
+/// The press `n`'s write belongs to: the last one, or a new one when the
+/// last is of another ticket or person.
+fn last(out: &mut Vec<(u64, Pressed, String)>, n: u64, token: String) -> &mut Pressed {
+    if !out.last().is_some_and(|(m, _, t)| *m == n && *t == token) {
+        out.push((n, Pressed::default(), token));
+    }
+    &mut out.last_mut().unwrap().1
 }
 
 /// The factory as the gate reads it for the progress line: a cycle on #400
@@ -159,10 +265,10 @@ impl Floor for Floors {
                     "api": 1, "time": since, "age": 1, "stale": false, "state": "pass",
                     "reasons": [], "paused": {"local": false, "label": false},
                     "limit": {"state": "none"},
-                    "running": [{"issue": 400, "since": since, "step": "lens-review",
-                        "stepNumber": 9, "stepTotal": 11, "round": 2, "roundLimit": 3,
-                        "stepSince": since}],
-                    "planning": [], "prototypes": [{"issue": 398}],
+                    "running": [{"issue": 400, "since": since, "progress": {
+                        "step": "lens-review", "stepNumber": 9, "stepTotal": 11, "round": 2,
+                        "roundLimit": 3, "stepSince": since}}],
+                    "planning": [],
                 })
                 .to_string(),
             )
@@ -173,7 +279,7 @@ impl Floor for Floors {
     fn history<'a>(&'a self, _: &'a str, n: u64) -> Fut<'a, factory_api::History> {
         Box::pin(async move {
             factory_api::History::parse(
-                &json!({"api": 1, "cycles": [
+                &json!({"api": 1, "runs": [
                     {"kind": "plan", "issue": n, "turn": 1,
                      "started": "2026-11-04T09:00:00Z", "ended": "2026-11-04T09:10:00Z"},
                     {"kind": "plan", "issue": n + 1, "turn": 1}
@@ -191,87 +297,64 @@ impl Floor for Floors {
         let got = self.0.skills.lock().unwrap().clone();
         Box::pin(async move { got.ok_or_else(|| "not read here".to_owned()) })
     }
-}
 
-fn login_of(token: &str) -> &str {
-    match token {
-        "tok-janit" => "janit",
-        "tok-mate" => "teammate",
-        _ => "someone",
-    }
-}
-
-impl Issues for Fake {
-    fn issue<'a>(&'a self, _repo: &'a str, n: u64) -> Fut<'a, Option<Value>> {
-        *self.reads.lock().unwrap().entry(n).or_default() += 1;
-        let slow = *self.slow.lock().unwrap();
-        let mut held = self.held.subscribe();
+    /// tehas's sample of a planning question, or what the test set, as that
+    /// ticket's, read as the gate reads what tehas printed.
+    fn question<'a>(
+        &'a self,
+        _: &'a str,
+        n: u64,
+    ) -> Fut<'a, factory_api::factory::QuestionOutcome> {
+        self.0.questions.lock().unwrap().push(n);
+        let printed = self.0.asks.lock().unwrap().unwrap_or(QUESTION_PLAN);
         Box::pin(async move {
-            tokio::time::sleep(slow).await;
-            let _ = held.wait_for(|h| !*h).await;
-            Ok(self.issues.lock().unwrap().get(&n).cloned())
+            let out = factory_api::factory::Output {
+                status: Some(0),
+                stdout: printed
+                    .replace(r#""issue": 12"#, &format!(r#""issue": {n}"#))
+                    .into_bytes(),
+                stderr: String::new(),
+            };
+            factory_api::factory::QuestionOutcome::read(n, &out)
         })
     }
 
-    fn write<'a>(
+    /// Recorded, as tehas's sample records a stop's retry, read as the gate
+    /// reads what tehas printed.
+    fn answer<'a>(
         &'a self,
-        _repo: &'a str,
-        n: u64,
-        step: &'a Step,
-        token: &'a str,
-    ) -> Fut<'a, String> {
-        let mut issues = self.issues.lock().unwrap();
-        let count = self.writes.lock().unwrap().len();
-        let url = format!("https://github.com/acme/acme-web/issues/{n}#issuecomment-{count}");
-        if let Some(i) = issues.get_mut(&n) {
-            let mut labels: BTreeSet<String> = i["labels"]["nodes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|l| l["name"].as_str().unwrap().to_owned())
-                .collect();
-            for l in &step.remove {
-                labels.remove(*l);
-            }
-            labels.extend(step.add.iter().map(|l| (*l).to_owned()));
-            i["labels"]["nodes"] = labels.iter().map(|l| json!({"name": l})).collect();
-            let mut c = comment(login_of(token), &step.comment);
-            c["createdAt"] = json!(stamp());
-            c["url"] = json!(url);
-            i["comments"]["nodes"].as_array_mut().unwrap().push(c);
-        }
-        self.writes
-            .lock()
-            .unwrap()
-            .push((n, step.clone(), token.to_owned()));
-        Box::pin(async move { Ok(url) })
-    }
-
-    fn tick<'a>(
-        &'a self,
-        _repo: &'a str,
-        tick: &'a queue::ticket::Tick,
-        token: &'a str,
-    ) -> Fut<'a, Option<String>> {
-        let mut issues = self.issues.lock().unwrap();
-        let mut url = None;
-        for i in issues.values_mut() {
-            for c in i["comments"]["nodes"].as_array_mut().unwrap() {
-                let at = format!("#issuecomment-{}", tick.comment);
-                if c["url"].as_str().is_some_and(|u| u.ends_with(&at))
-                    && c["body"] == json!(tick.before)
-                {
-                    c["body"] = json!(tick.after);
-                    c["editor"] = json!({"login": login_of(token)});
-                    url = c["url"].as_str().map(str::to_owned);
+        _: &'a str,
+        ask: &'a factory_api::factory::AnswerAsk,
+    ) -> workshop_sync::ports::Answering<'a> {
+        self.0.answers.lock().unwrap().push(ask.clone());
+        Box::pin(async move {
+            use factory_api::factory::Choice;
+            const SAMPLE: &str = include_str!("../../../../vendor/tehas/api/answer.sample.json");
+            const OPTION: &str = include_str!("../../../../vendor/tehas/api/answer.option.json");
+            // tehas's sample of the kind of question answered, recording
+            // the choice asked.
+            let word = ask.choice().word().unwrap_or_else(|| "text".to_owned());
+            let sample = match ask.choice() {
+                Choice::Retry | Choice::RetryText | Choice::Park => {
+                    SAMPLE.replace(r#""choice": "retry""#, &format!(r#""choice": "{word}""#))
                 }
-            }
-        }
-        self.ticks
-            .lock()
-            .unwrap()
-            .push((tick.clone(), token.to_owned()));
-        Box::pin(async move { Ok(url) })
+                Choice::Option(k) => OPTION.replace(r#""option": 2"#, &format!(r#""option": {k}"#)),
+                Choice::Update => OPTION.replace(r#""choice": "option""#, r#""choice": "update""#),
+                _ => OPTION
+                    .replace(r#""choice": "option""#, &format!(r#""choice": "{word}""#))
+                    .replace(r#""option": 2"#, r#""option": null"#),
+            };
+            let printed = sample
+                .replace(r#""issue": 12"#, &format!(r#""issue": {}"#, ask.issue()))
+                .replace(r#""by": "alice""#, &format!(r#""by": "{}""#, ask.by()));
+            let out = factory_api::factory::Output {
+                status: Some(0),
+                stdout: printed.into_bytes(),
+                stderr: String::new(),
+            };
+            ask.outcome(&out)
+                .map_err(workshop_sync::ports::AnswerFault::Failed)
+        })
     }
 }
 
@@ -319,6 +402,10 @@ struct Server {
     fake: Arc<Fake>,
     janit: String,
     mate: String,
+    /// Signed in, and may only comment on GitHub.
+    reader: String,
+    /// Signed in, with a token GitHub no longer takes.
+    ghost: String,
 }
 
 async fn server() -> Server {
@@ -338,15 +425,18 @@ async fn server_on(
     landing: &str,
     host_sites: bool,
 ) -> Server {
-    server_full(assistant, landing, host_sites, false).await
+    server_read(assistant, landing, host_sites, Some(true), "janit").await
 }
 
-/// [`server_on`], with terminals allowed to sign in when `terminals`.
-async fn server_full(
+/// [`server_on`], with the factory's features read as `answer` says:
+/// whether they list `answer`, or None for a sync that has not read them;
+/// and janit written in `TEHAS_ALLOWED_LABELERS` as `labeller`.
+async fn server_read(
     assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>,
     landing: &str,
     host_sites: bool,
-    terminals: bool,
+    answer: Option<bool>,
+    labeller: &str,
 ) -> Server {
     let d = dir();
     let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
@@ -363,21 +453,11 @@ async fn server_full(
     app.synced(MANAGED, view(), Vec::new()).await.unwrap();
     app.synced(LABELS, view(), Vec::new()).await.unwrap();
     let auth = Arc::new(
-        Auth::new(
-            Oauth {
-                client_id: "client".into(),
-                client_secret: "secret".into(),
-                web: "https://github.com".into(),
-                origin: landing.into(),
-            },
-            Arc::new(Gh::new(github_app::App {
-                id: 1,
-                pem: String::new(),
-            })),
-        )
+        Auth::new(Sites {
+            origin: landing.into(),
+        })
         .with_factories([MANAGED.to_owned(), LABELS.to_owned()])
-        .with_host_sites(host_sites)
-        .with_terminals(terminals),
+        .with_host_sites(host_sites),
     );
     let at = seconds();
     let janit = auth
@@ -386,13 +466,19 @@ async fn server_full(
     let mate = auth
         .open_session(Person::new("teammate".into(), "tok-mate".into()), at)
         .unwrap();
+    let reader = auth
+        .open_session(Person::new("reader".into(), "tok-reader".into()), at)
+        .unwrap();
+    let ghost = auth
+        .open_session(Person::new("ghost".into(), "tok-ghost".into()), at)
+        .unwrap();
     app.sign_in_with(auth);
     let fake = Arc::new(Fake::default());
     for n in [398, 399, 423, 424, 425] {
         fake.put(issue(n, &["tehas:ready"], Vec::new()));
     }
     fake.put(issue(400, &["tehas:ready", "tehas:running"], Vec::new()));
-    let markers: BTreeSet<String> = ["janit".to_owned()].into();
+    let markers: BTreeSet<String> = [labeller.to_owned()].into();
     app.keep_tickets(
         vec![
             Setup {
@@ -400,7 +486,7 @@ async fn server_full(
                 repo: "acme/acme-web".into(),
                 tickets: settings::Tickets::Managed,
                 markers: markers.clone(),
-                machine: workshop::obeya::Machine {
+                machine: workshop_sync::obeya::Machine {
                     millwright: "tehas-app[bot]".into(),
                     factory: "tehas-app[bot]".into(),
                 },
@@ -413,12 +499,20 @@ async fn server_full(
                 machine: Default::default(),
             },
         ],
-        fake.clone(),
+        BTreeMap::from([
+            (MANAGED.to_owned(), fake.site.site()),
+            (LABELS.to_owned(), fake.site.site()),
+        ]),
+        None,
     );
     if let Some((ask, runs)) = assistant {
         app.keep_assistant(ask, [(MANAGED.to_owned(), runs)].into());
     }
     app.keep_floor(Arc::new(Floors(fake.clone())));
+    // A tehas 2.0 factory, as the sync reads its features.
+    if let Some(has) = answer {
+        app.board().answer_read(MANAGED, has);
+    }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(app.clone().serve(listener));
@@ -430,6 +524,8 @@ async fn server_full(
         fake,
         janit,
         mate,
+        reader,
+        ghost,
     }
 }
 
@@ -594,6 +690,98 @@ impl Stream {
     }
 }
 
+/// A press GitHub stopped after its note (the reader may comment, not
+/// take a label off): the note is in the logbook, so the chat keeps the
+/// press as cut short, logged at the note; nothing waits as pending, and
+/// the answer says what stopped it.
+#[tokio::test]
+async fn a_press_cut_after_its_note_is_kept_as_cut_and_waits_for_nothing() {
+    let s = server().await;
+    let (status, why) = s
+        .act(
+            &s.reader,
+            MANAGED,
+            398,
+            json!({"kind": "hold", "reason": "not yet"}),
+        )
+        .await;
+    assert_eq!(status, 502, "{why}");
+    let error = why["error"].as_str().unwrap_or("");
+    let says = workshop::web::says(&tehas_ports::Outcome::Forbidden);
+    assert!(error.contains(&says), "{why}");
+    assert!(error.contains("Press it again"), "{why}");
+    let writes = s.fake.writes();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert!(writes[0].1.remove.is_empty(), "{writes:?}");
+    let rows = s.store.chat(MANAGED, 398, "reader").unwrap();
+    let press = rows.iter().find(|r| r.kind == ChatKind::Press).unwrap();
+    assert!(press.text.ends_with("(cut short)"), "{}", press.text);
+    assert!(press.logged.as_deref().is_some_and(|l| !l.is_empty()));
+    assert_eq!(s.store.pending(MANAGED, 398).unwrap(), None);
+}
+
+/// A token GitHub no longer takes ends the person's sessions once: the
+/// press answers 401, the session is gone, and the next press reaches no
+/// site at all.
+#[tokio::test]
+async fn a_signed_out_press_ends_the_sessions_once() {
+    let s = server().await;
+    let ghost = tehas_ports::Actor::Person(workshop::web::person_key("ghost"));
+    let row = s.say(&s.ghost, 398, "Noted.").await["chat"][0]["id"].clone();
+    let (status, why) = s
+        .act(&s.ghost, MANAGED, 398, json!({"kind": "log", "row": row}))
+        .await;
+    assert_eq!(status, 401, "{why}");
+    assert_eq!(why["error"], "sign in first");
+    let sent = s.fake.world().sent_by(&ghost);
+    let (status, _) = s
+        .ask(
+            "GET",
+            &format!("/api/{MANAGED}/ticket/398"),
+            Some(&s.ghost),
+            None,
+        )
+        .await;
+    assert_eq!(status, 401, "the session ended");
+    let (status, _) = s
+        .act(&s.ghost, MANAGED, 398, json!({"kind": "log", "row": row}))
+        .await;
+    assert_eq!(status, 401);
+    assert_eq!(s.fake.world().sent_by(&ghost), sent, "nothing sent again");
+    assert!(s.fake.writes().is_empty());
+}
+
+/// A number the site holds no ticket for is no ticket: the view is 404,
+/// and a change's number is no ticket a duplicate may name.
+#[tokio::test]
+async fn not_found_means_no_ticket() {
+    let s = server().await;
+    let (status, _) = s
+        .ask(
+            "GET",
+            &format!("/api/{MANAGED}/ticket/9999"),
+            Some(&s.janit),
+            None,
+        )
+        .await;
+    assert_eq!(status, 404);
+    s.fake
+        .world()
+        .clone()
+        .change(500, "work-500", |c| c.state(tehas_ports::ChangeState::Open));
+    let (status, why) = s
+        .act(
+            &s.janit,
+            MANAGED,
+            398,
+            json!({"kind": "close", "reason": "duplicate", "of": 500}),
+        )
+        .await;
+    assert_eq!(status, 409, "{why}");
+    assert_eq!(why["error"], "There is no ticket #500 here.", "{why}");
+    assert!(s.fake.writes().is_empty());
+}
+
 #[tokio::test]
 async fn a_cold_open_reads_the_issue_once() {
     let s = server().await;
@@ -605,13 +793,13 @@ async fn a_cold_open_reads_the_issue_once() {
 #[tokio::test]
 async fn two_streams_opened_together_read_the_issue_once() {
     let s = server().await;
-    s.fake.held.send_replace(true);
+    s.fake.hold(true);
     let mut first = s.stream(&s.janit, 398).await;
     let mut second = s.stream(&s.mate, 398).await;
     s.fake.read_times(398, 1).await;
     // Room for the second stream to reach the read the first holds.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    s.fake.held.send_replace(false);
+    s.fake.hold(false);
     assert!(first.part("head").await.contains("#398</a>"));
     assert!(second.part("head").await.contains("#398</a>"));
     assert_eq!(s.fake.reads(398), 1);
@@ -643,6 +831,51 @@ fn action<'a>(view: &'a Value, kind: &str) -> &'a Value {
         .iter()
         .find(|a| a["kind"] == kind)
         .unwrap_or_else(|| panic!("no {kind} in {view}"))
+}
+
+/// `TEHAS_ALLOWED_LABELERS` keeps the spelling it was written in, GitHub's,
+/// while a person's login is the identity port's, folded to lower case:
+/// janit, listed as `JaniT`, still presses, and their chat from before 2.0,
+/// kept under `JaniT`, is still theirs.
+#[tokio::test]
+async fn a_labeller_listed_in_another_case_presses_and_keeps_their_chat() {
+    let s = server_read(
+        None,
+        "http://industry.example.org",
+        false,
+        Some(true),
+        "JaniT",
+    )
+    .await;
+    s.store
+        .chat_answer(MANAGED, 398, "JaniT", seconds(), "Kept before 2.0.", false)
+        .unwrap();
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    assert_eq!(texts(&v), ["Kept before 2.0."], "{v}");
+    // Held by someone else, Release assigns work, so it is janit's alone.
+    let (status, v) = s
+        .act(
+            &s.mate,
+            MANAGED,
+            398,
+            json!({"kind": "hold", "reason": "waits for the spec"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(action(&v, "release")["enabled"], false, "{v}");
+    let (status, v) = s
+        .act(&s.mate, MANAGED, 398, json!({"kind": "release"}))
+        .await;
+    assert_eq!(status, 409, "{v}");
+    assert_eq!(v["error"], ticket_chat::NOT_ALLOWED);
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    assert_eq!(action(&v, "release")["enabled"], true, "{v}");
+    let (status, v) = s
+        .act(&s.janit, MANAGED, 398, json!({"kind": "release"}))
+        .await;
+    assert_eq!(status, 200, "{v}");
+    let (_, _, token) = s.fake.writes().last().cloned().unwrap();
+    assert_eq!(token, "tok-janit");
 }
 
 #[tokio::test]
@@ -706,20 +939,25 @@ fn synced_as_github(s: &Server, numbers: &[u64]) {
         .iter()
         .map(|&n| (n, s.fake.issues.lock().unwrap()[&n].clone()))
         .collect();
-    s.app.open_read(MANAGED, open);
+    s.app
+        .board()
+        .open_read(MANAGED, crate::ports_fake::open_items(open));
 }
 
 #[tokio::test]
 async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
     let s = server().await;
-    s.say(&s.janit, 398, "Kept in the workshop").await;
     s.fake.put(issue(
         398,
         &["tehas:ready"],
         vec![comment("teammate", "A comment from GitHub.")],
     ));
     synced_as_github(&s, &[398]);
-    s.fake.held.send_replace(true);
+    // The first view paints from the ticket as a page last read it, else
+    // as the sync read it (the board's WorkItem since slice 18): this say
+    // reads it.
+    s.say(&s.janit, 398, "Kept in the workshop").await;
+    s.fake.hold(true);
     let mut stream = s.stream(&s.janit, 398).await;
     let parts = stream.view().await;
     let head = &parts["head"];
@@ -750,13 +988,22 @@ async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
     assert!(!chat.contains("data-open=\"withdraw\""), "{chat}");
 }
 
+/// `chat` with the question's answers and its note left out.
+fn without_answers(chat: &str) -> String {
+    let Some(at) = chat.find("<div class=\"tk-question\">") else {
+        return chat.to_owned();
+    };
+    let end = chat[at..].find("<div class=\"tk-compose\">").unwrap() + at;
+    format!("{}{}", &chat[..at], &chat[end..])
+}
+
 #[tokio::test]
 async fn the_first_and_the_full_view_agree_on_state() {
     let s = server().await;
-    let hold = queue::ticket::hold_comment("janit", "not now", &[]);
+    let hold = hold_comment("janit", "not now", &[]);
     s.fake
         .put(issue(399, &["tehas:ready"], vec![comment("janit", &hold)]));
-    let ask = "Which one?\n\n- [ ] the first\n- [ ] the second";
+    let ask = "Which one, the first or the second?";
     s.fake.put(issue(
         423,
         &["tehas:ready", "tehas:question"],
@@ -766,17 +1013,37 @@ async fn the_first_and_the_full_view_agree_on_state() {
     synced_as_github(&s, &numbers);
     let mut states = BTreeSet::new();
     for n in numbers {
+        // A page read first: the first view paints from what a page last
+        // read, not from the sync's copy (no board read until slice 18).
+        s.view(&s.janit, MANAGED, n).await;
         let mut stream = s.stream(&s.janit, n).await;
         let first_parts = stream.view().await;
         let full_parts = stream.view().await;
         // The head, the chat and the logbook are the same but for the first
         // view's mark, so the full view sends them again unmarked: the
         // state, the lock, what waits, the question, the actions and the
-        // chat agree.
+        // chat agree. A question's answers need the factory's `tehas
+        // question`, so only the full view offers them.
         for part in ["head", "chat", "logbook"] {
             assert!(first_parts[part].contains(" data-partial"), "#{n}: {part}");
             let unmarked = first_parts[part].replacen(" data-partial", "", 1);
-            assert_eq!(unmarked, full_parts[part], "#{n}: {part}");
+            let (first, full) = (
+                without_answers(&unmarked),
+                without_answers(&full_parts[part]),
+            );
+            assert_eq!(first, full, "#{n}: {part}");
+        }
+        if n == 423 {
+            assert!(!first_parts["chat"].contains("&quot;choice&quot;"), "#{n}");
+            // Not asked is not a failed read.
+            assert!(
+                first_parts["chat"].contains("has not been asked yet"),
+                "#{n}"
+            );
+            assert!(
+                full_parts["chat"].contains("&quot;choice&quot;:&quot;end&quot;"),
+                "#{n}"
+            );
         }
         assert!(full_parts["progress"].contains("class=\"tk-sn "), "#{n}");
         let says = full_parts["head"]
@@ -848,10 +1115,12 @@ async fn add_to_logbook_posts_one_comment_as_the_person() {
     assert!(step.add.is_empty() && step.remove.is_empty());
     let row = &after["chat"][0];
     assert_eq!(row["id"], id);
-    assert!(row["logged"].as_str().unwrap().contains("/issues/398#"));
+    assert!(row["logged"].as_str().unwrap().contains("/n/comment-"));
     // The answer brings the page's parts too, which the page puts in place.
     let chat = after["parts"]["chat"].as_str().unwrap();
-    assert!(chat.contains(">In the logbook as janit</a>"), "{chat}");
+    // The World's link to the note is not GitHub's, so the page links no
+    // way out to it; the words are there.
+    assert!(chat.contains("In the logbook as janit"), "{chat}");
     for part in ticket_parts::PARTS {
         assert!(after["parts"][part].is_string(), "{part}");
     }
@@ -932,7 +1201,7 @@ async fn an_answer_goes_to_the_logbook_as_the_person_left_it_in_the_dialog() {
         .unwrap()
         .clone();
     assert!(
-        row["logged"].as_str().unwrap().contains("/issues/398#"),
+        row["logged"].as_str().unwrap().contains("/n/comment-"),
         "{row}"
     );
     // Once posted it is not posted again, edited or not.
@@ -1127,57 +1396,401 @@ async fn a_decision_by_anyone_shows_in_every_chat() {
     );
 }
 
+/// The logbook marks as the question the one comment `tehas question` names
+/// by its id, and no other: a comment that looks like a question is not one.
 #[tokio::test]
-async fn an_answer_counts_only_from_an_account_the_factory_takes_work_from() {
+async fn the_logbook_marks_the_comment_tehas_question_names() {
     let s = server().await;
-    let body = "The plan has one open point.\n\n- [ ] Update this issue\n- [ ] End this planning session\n\n<!-- tehas:question kind=plan issue=398 turn=1 -->";
-    let question = comment("tehas-app[bot]", body);
-    s.fake.put(issue(398, &["tehas:question"], vec![question]));
-    let theirs = s.view(&s.mate, MANAGED, 398).await;
+    let at = |id: u64, body: &str| {
+        let mut c = comment("tehas-app[bot]", body);
+        c["url"] = json!(format!(
+            "https://github.com/acme/acme-web/issues/398#issuecomment-{id}"
+        ));
+        c
+    };
+    s.fake.put(issue(
+        398,
+        &["tehas:question"],
+        vec![
+            at(4001, "An earlier question, answered?"),
+            at(4002, "The plan has one open point."),
+        ],
+    ));
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    let kinds: Vec<(&str, &str)> = v["logbook"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["id"].as_str().unwrap(), e["kind"].as_str().unwrap()))
+        .collect();
     assert_eq!(
-        theirs["question"]["choices"],
-        json!(["Update this issue", "End this planning session"])
+        kinds,
+        [("opened", "opened"), ("4001", ""), ("4002", "question")]
     );
-    assert_eq!(theirs["question"]["why"], json!(ticket_chat::NOT_ALLOWED));
-    let (status, _) = s
-        .act(
-            &s.mate,
+}
+
+/// What a factory's `tehas question` might print for a kind industry does
+/// not know (tehas may add one in 2.x): tehas's planning sample with a
+/// made-up kind and a choice in a word of its own.
+fn question_made_up() -> &'static str {
+    QUESTION_PLAN
+        .replace(r#""kind": "plan""#, r#""kind": "survey""#)
+        .replace(r#""choice": "option:1""#, r#""choice": "rate:5""#)
+        .leak()
+}
+
+/// A question of a kind industry does not know is drawn by its text, the
+/// comment `tehas question` names marked as the question in the logbook,
+/// with no press: no button, whichever block the labels show, the block's
+/// note saying why, and a proposed answer greyed out with the same words.
+#[tokio::test]
+async fn a_question_of_an_unknown_kind_is_drawn_by_its_text_with_no_press() {
+    let s = server().await;
+    *s.fake.asks.lock().unwrap() = Some(question_made_up());
+    let mut asked = comment("tehas-app[bot]", "How was this cycle?");
+    asked["url"] = json!("https://github.com/acme/acme-web/issues/398#issuecomment-4002");
+    s.fake
+        .put(issue(398, &["tehas:question"], vec![asked.clone()]));
+    s.fake.put(issue(
+        399,
+        &[queue::ticket::label::NEEDS_PERSON],
+        vec![asked],
+    ));
+    let proposed = json!({"kind": "answer", "choice": "end"});
+    s.store
+        .chat_turn(
             MANAGED,
             398,
-            json!({"kind": "answer", "choice": "Update this issue"}),
+            "janit",
+            seconds(),
+            ChatKind::Propose,
+            &proposed.to_string(),
+            false,
         )
-        .await;
-    assert_eq!(status, 409);
+        .unwrap();
+    let none = json!({"answers": [], "why": ticket_chat::UNKNOWN_KIND});
+    for (n, block) in [(398, "question"), (399, "stop")] {
+        let v = s.view(&s.janit, MANAGED, n).await;
+        assert_eq!(v[block], none, "#{n}");
+        let question = v["logbook"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["kind"] == "question")
+            .cloned()
+            .unwrap_or_else(|| panic!("#{n}: the question's comment is marked"));
+        assert_eq!(question["id"], "4002", "#{n}");
+        assert_eq!(question["html"], "<p>How was this cycle?</p>", "#{n}");
+        let chat = ticket_parts::chat(&v);
+        // The block holds no button, and its note says why.
+        let drawn = format!(
+            "<div class=\"tk-choices\"></div><div class=\"tk-note\">{}</div>",
+            ticket_chat::UNKNOWN_KIND
+        );
+        assert!(chat.contains(&drawn), "#{n}: {chat}");
+    }
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    let row = v["chat"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "propose")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        (&row["enabled"], &row["why"]),
+        (&json!(false), &json!(ticket_chat::UNKNOWN_KIND))
+    );
+    // The press route asks the factory again and refuses before any
+    // answer is sent, whatever page or proposal the press came from: a
+    // word of either kind, and words.
+    for press in [
+        json!({"issue": 398, "choice": "end", "by": "janit"}),
+        json!({"issue": 399, "choice": "retry", "by": "janit"}),
+        json!({"issue": 398, "choice": "text", "text": "Five stars.", "by": "janit"}),
+    ] {
+        let n = press["issue"].as_u64().unwrap();
+        let asked = s.fake.questions.lock().unwrap().len();
+        let (status, v) = s.act(&s.janit, MANAGED, n, press.clone()).await;
+        assert_eq!(status, 409, "{press}: {v}");
+        assert_eq!(v["error"], ticket_chat::UNKNOWN_KIND, "{press}");
+        assert!(s.fake.questions.lock().unwrap().len() > asked, "{press}");
+    }
+    assert!(s.fake.answers.lock().unwrap().is_empty());
+    assert!(s.fake.writes().is_empty());
+}
+
+/// The page offers the choices the factory's `tehas question` gives, each
+/// a button that sends the answer press of its word as the person; only an
+/// account the factory takes work from may press them. The old press, a
+/// box's label, is no press.
+#[tokio::test]
+async fn the_choices_are_tehas_question_s_and_press_their_words() {
+    use factory_api::factory::{AnswerAsk, Choice};
+    let s = server().await;
+    let body = "The plan has one open point.\n\n1. Update this issue\n2. End this planning session\n\n<!-- tehas:question kind=plan issue=398 turn=1 -->";
+    let question = comment("tehas-app[bot]", body);
+    s.fake.put(issue(398, &["tehas:question"], vec![question]));
+    let offered = json!([
+        {"label": "Adopt all", "choice": "option:1"},
+        {"label": "Update this issue", "choice": "update"},
+        {"label": "End this planning session", "choice": "end"},
+    ]);
+    let theirs = s.view(&s.mate, MANAGED, 398).await;
+    assert_eq!(theirs["question"]["answers"], offered);
+    assert_eq!(
+        theirs["question"]["why"],
+        json!(ticket_chat::NOT_ALLOWED),
+        "an account the factory takes no work from"
+    );
+    let mine = s.view(&s.janit, MANAGED, 398).await;
+    assert_eq!(mine["question"], json!({"answers": offered, "why": null}));
+    assert!(s.fake.questions.lock().unwrap().iter().all(|n| *n == 398));
+    // The button's press is the new press of its word.
+    let chat = ticket_parts::chat(&mine);
+    let press = json!({"issue": 398, "choice": "update", "by": "janit"}).to_string();
+    let escaped = press.replace('"', "&quot;");
+    assert!(chat.contains(&escaped), "{chat}");
     let (status, v) = s
         .act(
             &s.janit,
             MANAGED,
             398,
-            json!({"kind": "answer", "choice": "Something else"}),
+            serde_json::from_str(&press).unwrap(),
         )
         .await;
-    assert_eq!(status, 409);
-    assert_eq!(v["error"], ticket_chat::NOT_A_CHOICE);
-    assert!(s.fake.ticks.lock().unwrap().is_empty());
-    let (status, _) = s
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(
+        *s.fake.answers.lock().unwrap(),
+        [AnswerAsk::new(398, Choice::Update, "janit").unwrap()]
+    );
+    // The old press, a box's label, is no press for anyone.
+    for who in [&s.mate, &s.janit] {
+        let (status, v) = s
+            .act(
+                who,
+                MANAGED,
+                398,
+                json!({"kind": "answer", "choice": "Update this issue"}),
+            )
+            .await;
+        assert_eq!(status, 400, "{v}");
+    }
+    assert!(s.fake.writes().is_empty());
+    assert_eq!(s.fake.answers.lock().unwrap().len(), 1);
+}
+
+/// A proposed answer on a ticket where no question or stop waits says so,
+/// and asks the factory nothing.
+#[tokio::test]
+async fn a_proposed_answer_with_no_question_says_none_waits() {
+    let s = server().await;
+    s.fake.put(issue(398, &["tehas:ready"], vec![]));
+    s.store
+        .chat_turn(
+            MANAGED,
+            398,
+            "janit",
+            seconds(),
+            ChatKind::Propose,
+            &json!({"kind": "answer", "choice": "end"}).to_string(),
+            false,
+        )
+        .unwrap();
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    let row = v["chat"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "propose")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        (&row["enabled"], &row["why"]),
+        (&json!(false), &json!(ticket_chat::NO_QUESTION))
+    );
+    assert!(s.fake.questions.lock().unwrap().is_empty());
+}
+
+/// A stopped ticket offers the stop's choices as `stop.answers`, from the
+/// same read, and a button presses the stop's word.
+#[tokio::test]
+async fn a_stop_offers_its_choices_from_tehas_question() {
+    let s = server().await;
+    *s.fake.asks.lock().unwrap() = Some(QUESTION_PARK);
+    s.fake
+        .put(issue(398, &[queue::ticket::label::NEEDS_PERSON], vec![]));
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    assert_eq!(v["question"], Value::Null);
+    assert_eq!(
+        v["stop"],
+        json!({"answers": [
+            {"label": "Retry with the issue and all its comments", "choice": "retry"},
+            {"label": "Retry with the issue text only", "choice": "retry-text"},
+            {"label": "Leave it parked", "choice": "park"},
+        ], "why": null})
+    );
+    let chat = ticket_parts::chat(&v);
+    let press = json!({"issue": 398, "choice": "park", "by": "janit"})
+        .to_string()
+        .replace('"', "&quot;");
+    assert!(chat.contains(&press), "{chat}");
+    // A planning question's choices are no stop's.
+    *s.fake.asks.lock().unwrap() = Some(QUESTION_PLAN);
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    assert_eq!(
+        v["stop"],
+        json!({"answers": [], "why": ticket_chat::ANSWERED})
+    );
+}
+
+/// From the sync's read of the features to the press and the page: a pass
+/// of a factory that lists `answer` and `question` lets the press through
+/// to `tehas answer`, and one of a factory without them refuses it with
+/// 409. The page's answers and a proposed answer are greyed out with the
+/// route's own reason without them, and before any read, and offered with
+/// them.
+#[tokio::test]
+async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
+    let s = server_read(None, "http://industry.example.org", false, None, "janit").await;
+    let body = "The plan has one open point.\n\n1. Update this issue\n2. End this planning session\n\n<!-- tehas:question kind=plan issue=398 turn=1 -->";
+    s.fake.put(issue(
+        398,
+        &["tehas:question"],
+        vec![comment("tehas-app[bot]", body)],
+    ));
+    let proposed = json!({"kind": "answer", "choice": "update"});
+    s.store
+        .chat_turn(
+            MANAGED,
+            398,
+            "janit",
+            seconds(),
+            ChatKind::Propose,
+            &proposed.to_string(),
+            false,
+        )
+        .unwrap();
+    let press = json!({"issue": 398, "choice": "update", "by": "janit"});
+    let says = |v: &Value| {
+        let row = v["chat"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["kind"] == "propose")
+            .cloned()
+            .unwrap();
+        assert_eq!(row["press"], press, "a proposed answer is the new press");
+        (
+            v["question"]["why"].clone(),
+            row["enabled"].clone(),
+            row["why"].clone(),
+        )
+    };
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    let why = json!(ticket_chat::ANSWERS_UNREAD);
+    assert_eq!(says(&v), (why.clone(), json!(false), why), "{v}");
+    assert!(s.fake.questions.lock().unwrap().is_empty(), "asked nothing");
+    let (status, v) = s.act(&s.janit, MANAGED, 398, press.clone()).await;
+    assert_eq!(
+        (status, &v["error"]),
+        (503, &json!(ticket_chat::ANSWERS_UNREAD))
+    );
+
+    // A factory that lacks a feature industry needs is not tehas 2.0: the
+    // sync refuses it, and it takes no answer.
+    for lacks in ["answer", "question"] {
+        let features: Vec<&str> = factory_api::NEEDED
+            .into_iter()
+            .filter(|f| *f != lacks)
+            .collect();
+        let e = crate::watch::pass_on(&s.app, &s.store, features)
+            .await
+            .unwrap_err();
+        assert!(e.contains(&format!("lacks {lacks:?}")), "{e}");
+        // The features were read: the view and the press say which one it
+        // lacks, never that they were not read.
+        let v = s.view(&s.janit, MANAGED, 398).await;
+        let why = json!(ticket_chat::lacks(lacks));
+        assert_eq!(says(&v), (why.clone(), json!(false), why.clone()), "{v}");
+        assert_eq!(v["question"]["answers"], json!([]));
+        let (status, v) = s.act(&s.janit, MANAGED, 398, press.clone()).await;
+        assert_eq!((status, &v["error"]), (503, &why));
+    }
+    assert!(s.fake.answers.lock().unwrap().is_empty());
+    assert!(s.fake.questions.lock().unwrap().is_empty(), "asked nothing");
+
+    crate::watch::pass_on(&s.app, &s.store, factory_api::NEEDED.to_vec())
+        .await
+        .unwrap();
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    assert_eq!(says(&v), (Value::Null, json!(true), Value::Null), "{v}");
+    let row = v["chat"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "propose")
+        .unwrap();
+    assert_eq!(row["text"], "Answer: Update this issue");
+    let (status, v) = s.act(&s.janit, MANAGED, 398, press).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(s.fake.answers.lock().unwrap().len(), 1);
+    assert!(s.fake.writes().is_empty());
+}
+
+/// The ticket page's answer press of industry 2.0 goes to the factory's
+/// `tehas answer` as the person, and only from an account the factory
+/// takes work from.
+#[tokio::test]
+async fn the_answer_press_goes_to_tehas_answer_from_the_ticket_page() {
+    use factory_api::factory::{AnswerAsk, Choice};
+    let s = server().await;
+    let (status, v) = s
+        .act(
+            &s.mate,
+            MANAGED,
+            398,
+            json!({"issue": 398, "choice": "retry", "by": "teammate"}),
+        )
+        .await;
+    assert_eq!(status, 409, "{v}");
+    assert_eq!(v["error"], ticket_chat::NOT_ALLOWED);
+    let (status, v) = s
         .act(
             &s.janit,
             MANAGED,
             398,
-            json!({"kind": "answer", "choice": "Update this issue"}),
+            json!({"issue": 398, "choice": "retry", "by": "teammate"}),
         )
         .await;
-    assert_eq!(status, 200);
-    // The answer is the person's tick on the factory's question, and no
-    // comment, which tehas would read as a reply.
-    assert!(s.fake.writes().is_empty());
-    let ticks = s.fake.ticks.lock().unwrap().clone();
-    assert_eq!(ticks.len(), 1);
+    assert_eq!(status, 403, "{v}");
+    assert!(s.fake.answers.lock().unwrap().is_empty());
+    let (status, v) = s
+        .act(
+            &s.janit,
+            MANAGED,
+            398,
+            json!({"issue": 398, "choice": "retry", "by": "janit"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
     assert_eq!(
-        ticks[0].0.after,
-        body.replace("- [ ] Update this issue", "- [x] Update this issue")
+        *s.fake.answers.lock().unwrap(),
+        [AnswerAsk::new(398, Choice::Retry, "janit").unwrap()]
     );
-    assert_eq!(ticks[0].1, "tok-janit");
+    assert!(s.fake.writes().is_empty());
+    assert_eq!(v["pending"]["kind"], "answer");
+    assert_eq!(v["pending"]["choice"], "retry");
+    // A factory kept by labels has no answer press.
+    let (status, v) = s
+        .act(
+            &s.janit,
+            LABELS,
+            398,
+            json!({"issue": 398, "choice": "retry", "by": "janit"}),
+        )
+        .await;
+    assert_eq!(status, 409, "{v}");
 }
 
 #[tokio::test]
@@ -1355,7 +1968,7 @@ fn a_store_from_before_shaped_answers_gains_the_column() {
         )
         .unwrap();
     }
-    let store = workshop::store::Store::open(&path).unwrap();
+    let store = workshop_sync::store::Store::open(&path).unwrap();
     store
         .chat_answer("acme", 398, "janit", 2, "New.", true)
         .unwrap();
@@ -1375,7 +1988,7 @@ async fn the_page_has_its_progress_line_from_the_factory() {
         .iter()
         .map(|s| s["mark"].as_str().unwrap())
         .collect();
-    assert_eq!(marks, ["skip", "done", "done", "now", "todo", "todo"]);
+    assert_eq!(marks, ["done", "done", "done", "now", "todo", "todo"]);
     assert_eq!(
         p["stages"][2]["fact"]["text"], "1 turn",
         "only #400's lines"
@@ -1393,7 +2006,10 @@ async fn the_page_has_its_progress_line_from_the_factory() {
     let queued = s.view(&s.janit, MANAGED, 398).await;
     let p = &queued["progress"];
     assert_eq!(p["detail"]["at"], 1);
-    assert_eq!(p["stages"][0]["mark"], "done", "it has a prototype");
+    assert_eq!(
+        p["stages"][0]["mark"], "done",
+        "it is in line, so the idea is done"
+    );
     assert_eq!(
         p["detail"]["rows"],
         json!([[{"kind": "what", "text": "1st in line"}]])
@@ -1413,12 +2029,15 @@ async fn the_page_has_its_progress_line_from_the_factory() {
 #[tokio::test]
 async fn the_page_names_no_label() {
     let s = server().await;
-    let hold = queue::ticket::hold_comment("janit", "waits for #423", &[]);
+    let hold = hold_comment("janit", "waits for #423", &[]);
     s.fake.put(issue(398, &[], vec![comment("janit", &hold)]));
     s.fake.put(issue(
         399,
         &["tehas:question", "needs-human-attention", "tehas:blocked"],
-        vec![comment("tehas-app[bot]", "- [ ] Retry\n- [ ] Leave it")],
+        vec![comment(
+            "tehas-app[bot]",
+            "- retry: Retry\n- park: Leave it parked",
+        )],
     ));
     s.store
         .set_ticket(
@@ -1531,7 +2150,7 @@ async fn an_issue_number_out_of_range_is_400_and_unknown_is_404() {
 #[tokio::test]
 async fn a_labels_factory_shows_the_page_without_actions() {
     let s = server().await;
-    let hold = queue::ticket::hold_comment("janit", "not now", &[]);
+    let hold = hold_comment("janit", "not now", &[]);
     s.fake.put(issue(398, &[], vec![comment("janit", &hold)]));
     let v = s.view(&s.janit, LABELS, 398).await;
     assert_eq!(v["managed"], false);
@@ -1563,11 +2182,16 @@ async fn a_kept_issue_is_served_at_once_and_its_stream_gets_the_newer_read() {
             rest.split("</span>").next().unwrap().to_owned(),
         )
     };
-    assert_eq!(says(&stream.part("head").await).1, ready.as_str().unwrap());
+    // The first view, from the page's read just kept, then the full one.
+    let mut head = stream.part("head").await;
+    if head.contains("data-partial") {
+        head = stream.part("head").await;
+    }
+    assert_eq!(says(&head).1, ready.as_str().unwrap());
     // GitHub moves on and answers slowly; the kept read is now old.
     const SLOW: Duration = Duration::from_secs(2);
     s.fake.set_labels(398, &["tehas:ready", "tehas:planning"]);
-    *s.fake.slow.lock().unwrap() = SLOW;
+    s.fake.site.set_slow(SLOW);
     s.app.issues_fresh_for(0);
     let start = tokio::time::Instant::now();
     let kept = s.view(&s.janit, MANAGED, 398).await;
@@ -1648,46 +2272,6 @@ fn an_issue_number_is_digits_from_1_to_999999999() {
     for bad in ["", "0", "007", "1e3", "+5", " 5", "1000000000"] {
         assert_eq!(ticket_chat::issue_number(bad), None, "{bad:?}");
     }
-}
-
-#[test]
-fn the_choices_are_the_unticked_boxes_of_the_factorys_newest_plan_question() {
-    let bot = workshop::obeya::Machine {
-        millwright: "bot".into(),
-        factory: "bot".into(),
-    };
-    let i = issue(
-        1,
-        &[],
-        vec![
-            comment(
-                "bot",
-                "- [ ] Old choice\n<!-- tehas:question kind=plan issue=1 turn=1 -->",
-            ),
-            comment(
-                "bot",
-                "Pick one:\n- [ ] Yes\n* [ ] Star\n- [x] No\n- [ ] End this planning session\nnot a box\n<!-- tehas:question kind=plan issue=1 turn=2 -->",
-            ),
-            // Boxes with no marker, or a marker in a person's comment, are no question.
-            comment("bot", "- [ ] Not asked"),
-            comment(
-                "janit",
-                "- [ ] Pasted\n<!-- tehas:question kind=plan issue=1 turn=3 -->",
-            ),
-        ],
-    );
-    // The tick on No was saved by someone tehas does not take it from.
-    let mut i = i;
-    i["comments"]["nodes"][1]["editor"] = json!({"login": "mallory"});
-    let markers: BTreeSet<String> = ["janit".to_owned()].into();
-    assert_eq!(
-        ticket_chat::choices(&i, 1, &bot, &markers),
-        ["Yes", "End this planning session"]
-    );
-    assert!(ticket_chat::choices(&i, 2, &bot, &markers).is_empty());
-    // Saved by an account whose tick counts: answered, nothing offered.
-    i["comments"]["nodes"][1]["editor"] = json!({"login": "janit"});
-    assert!(ticket_chat::choices(&i, 1, &bot, &markers).is_empty());
 }
 
 #[test]
@@ -1976,9 +2560,9 @@ fn says(text: &str) -> Answer {
 struct Status(Value);
 
 impl Runs for Status {
-    fn status(&self) -> Fut<'_, Value> {
+    fn status(&self) -> Fut<'_, factory_api::mcp::StatusAnswer> {
         let v = self.0.clone();
-        Box::pin(async move { Ok(v) })
+        Box::pin(async move { serde_json::from_value(v).map_err(|e| e.to_string()) })
     }
 }
 
@@ -2156,21 +2740,29 @@ async fn a_clipped_logbook_entry_says_so_and_reads_whole() {
 #[test]
 fn a_very_long_entry_is_cut_and_says_where_the_rest_is() {
     let long = "x".repeat(25_000);
-    let issue = issue(398, &[], vec![long_comment("teammate", 5, &long)]);
-    let e = assistant::entry_whole(&issue, "5").unwrap();
+    let world = tehas_ports::fake::World::new();
+    let site = ports_fake::Counted::new(&world);
+    site.name(&ports_fake::put(
+        &world,
+        &issue(398, &[], vec![long_comment("teammate", 5, &long)]),
+    ));
+    let issue = ports_fake::item(&site, 398);
+    let c = &issue.ticket_comments().items[0];
+    let id = c.id.as_str().to_owned();
+    let e = assistant::entry_whole(&issue, &id).unwrap();
     assert_eq!(e["clipped"], json!({"shown": 20_000, "of": 25_000}));
     let text = e["text"].as_str().unwrap();
     assert!(
-        text.ends_with(
-            "[clipped: 20000 of 25000 characters shown; the rest is at \
-             https://github.com/acme/acme-web/issues/398#issuecomment-5]"
-        ),
+        text.ends_with(&format!(
+            "[clipped: 20000 of 25000 characters shown; the rest is at {}]",
+            c.link.as_str()
+        )),
         "{}",
         &text[text.len() - 200..]
     );
     let opened = assistant::entry_whole(&issue, "opened").unwrap();
     assert_eq!(opened["text"], "What issue 398 asks for.");
-    assert!(assistant::entry_whole(&issue, "6").is_none());
+    assert!(assistant::entry_whole(&issue, "no-such-entry").is_none());
 }
 
 #[tokio::test]
@@ -2485,6 +3077,7 @@ fn progress_says_what_runs_and_when_it_cannot_tell() {
         {"issue": 8, "running": true, "startedAt": at(now - 7200), "time": at(now - 3000)},
         {"issue": 9, "running": true},
     ]});
+    let status: factory_api::mcp::StatusAnswer = serde_json::from_value(status).unwrap();
     let p = assistant::progress(7, Ok(&status), Some((1200, 300)), now);
     assert_eq!(p["step"], "review");
     assert_eq!(p["minutes_running"], 60);
@@ -2660,9 +3253,6 @@ fn a_failed_turn_is_not_sent_back_as_the_assistants_words() {
 }
 
 // --- on the factory's own site (spec 2026-11-08-host-bridge.md) --------------
-
-/// The managed factory's own site, as a browser reaches it.
-const SITE: &str = "acme-web.example.org";
 
 impl Server {
     /// A request to `host` with `headers`: the status, the headers and the
@@ -2961,6 +3551,21 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
         let (status, _, body) = s.on(HOST, "GET", path, &[("cookie", &mine)], None).await;
         assert_eq!(status, 404, "{path}: {body}");
     }
+    // The terminal chat's approve page went with it, even for a signed-in
+    // person on the site itself.
+    for method in ["GET", "POST"] {
+        let (status, h, body) = s
+            .on(
+                HOST,
+                method,
+                "/cli/approve",
+                &[("cookie", &mine), ("origin", HOST_ORIGIN)],
+                None,
+            )
+            .await;
+        assert_eq!(status, 404, "{method}: {body}");
+        assert!(cookies(&h).is_empty(), "{method}: {h:?}");
+    }
 
     // Sign out from anywhere else is refused; from the site itself it ends
     // the session and goes to the factory's own front page.
@@ -3170,14 +3775,16 @@ async fn with_host_sites_a_factory_site_holds_no_session_and_links_on() {
         assert!(cookies(&h).is_empty(), "{path}");
     }
     assert!(s.fake.writes().is_empty());
-    // No route on a factory site sets a cookie, with terminals on too, and
-    // what #816 retired is not found, with a session cookie or without.
-    let s = server_full(None, "https://industry.example.org", true, true).await;
+    // No route on a factory site sets a cookie, and what #816 retired and
+    // the terminal chat's routes are not found, with a session cookie or
+    // without.
+    let s = server_on(None, "https://industry.example.org", true).await;
     let cookie = format!("{COOKIE}={}", s.janit);
     for (method, path, want) in [
         ("GET", "/host/bridge.json", 200),
         ("GET", "/host/ticket/1", 303),
-        ("POST", "/host/cli/sign-in", 200),
+        ("POST", "/host/cli/sign-in", 404),
+        ("GET", "/host/cli/ticket/1", 404),
         ("GET", "/host/cli/approve", 404),
         ("POST", "/host/cli/approve", 404),
         ("GET", "/host/auth/take?code=x", 404),
@@ -3285,280 +3892,6 @@ async fn a_host_site_is_only_for_a_factory_with_ticket_pages_here() {
         )
         .await;
     assert_eq!(status, 404);
-}
-
-// --- from a terminal on the factory (spec 2026-11-11-terminal-chat.md) -------
-
-impl Server {
-    /// A form posted to `host` from `origin` with `cookie`, as the approve
-    /// page's browser posts it.
-    async fn form(
-        &self,
-        host: &str,
-        path: &str,
-        cookie: &str,
-        origin: &str,
-        body: &str,
-    ) -> (u16, String) {
-        let stream = TcpStream::connect(self.addr).await.unwrap();
-        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .unwrap();
-        tokio::spawn(conn);
-        let req = Request::builder()
-            .method("POST")
-            .uri(path)
-            .header("host", host)
-            .header("cookie", cookie)
-            .header("origin", origin)
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(Full::new(Bytes::from(body.to_owned())))
-            .unwrap();
-        let resp = tx.send_request(req).await.unwrap();
-        let status = resp.status().as_u16();
-        let body = resp.into_body().collect().await.unwrap().to_bytes();
-        (status, String::from_utf8_lossy(&body).into_owned())
-    }
-
-    /// A terminal's request to the managed factory's site with `token`.
-    async fn term(
-        &self,
-        method: &str,
-        path: &str,
-        token: Option<&str>,
-        body: Option<Value>,
-    ) -> (u16, Value) {
-        let bearer = token.map(|t| format!("Bearer {t}"));
-        let headers: Vec<(&str, &str)> = bearer
-            .iter()
-            .map(|b| ("authorization", b.as_str()))
-            .collect();
-        let (status, _, body) = self.on(SITE, method, path, &headers, body).await;
-        (status, serde_json::from_str(&body).unwrap_or(Value::Null))
-    }
-
-    /// A terminal signed in as janit through the approve page: its token.
-    async fn terminal_token(&self) -> String {
-        let (status, start) = self.term("POST", "/host/cli/sign-in", None, None).await;
-        assert_eq!(status, 200, "{start}");
-        assert_eq!(start["url"], format!("{TERM_HOST_ORIGIN}/cli/approve"));
-        let code = start["code"].as_str().unwrap().to_owned();
-        let poll = start["poll"].as_str().unwrap().to_owned();
-        assert!(poll.starts_with("/host/cli/sign-in/"), "{poll}");
-        let (status, _) = self.term("GET", &poll, None, None).await;
-        assert_eq!(status, 202, "waits for approval");
-        let cookie = format!("{COOKIE}={}", self.janit);
-        // Typed in lower case without the dash, as a person may.
-        let typed = code.replace('-', "").to_lowercase();
-        let (status, page) = self
-            .form(
-                TERM_HOST,
-                "/cli/approve",
-                &cookie,
-                TERM_HOST_ORIGIN,
-                &format!("code={typed}"),
-            )
-            .await;
-        assert_eq!(status, 200);
-        assert!(page.contains("now chats as janit"), "{page}");
-        let (status, took) = self.term("GET", &poll, None, None).await;
-        assert_eq!(status, 200, "{took}");
-        let (status, _) = self.term("GET", &poll, None, None).await;
-        assert_eq!(status, 410, "handed out once");
-        took["token"].as_str().unwrap().to_owned()
-    }
-}
-
-/// The managed factory's host site over http, where a person approves a
-/// terminal. Over http its cookie is the landing site's name.
-const TERM_HOST: &str = "acme-web-host.example.org";
-const TERM_HOST_ORIGIN: &str = "http://acme-web-host.example.org";
-
-async fn terminal_server() -> Server {
-    server_full(None, "http://industry.example.org", true, true).await
-}
-
-#[tokio::test]
-async fn terminals_are_off_unless_turned_on() {
-    let s = server().await;
-    let (status, _, bridge) = s.on(SITE, "GET", "/host/bridge.json", &[], None).await;
-    assert_eq!(status, 200);
-    assert!(!bridge.contains("\"chat\""), "{bridge}");
-    let (status, _) = s.term("POST", "/host/cli/sign-in", None, None).await;
-    assert_eq!(status, 404);
-    let s = server_on(None, "http://industry.example.org", true).await;
-    let cookie = format!("{COOKIE}={}", s.janit);
-    let (status, _, _) = s
-        .on(
-            TERM_HOST,
-            "GET",
-            "/cli/approve",
-            &[("cookie", &cookie)],
-            None,
-        )
-        .await;
-    assert_eq!(status, 404);
-}
-
-#[tokio::test]
-async fn the_bridge_names_where_a_terminal_chats() {
-    let s = terminal_server().await;
-    let (_, _, bridge) = s.on(SITE, "GET", "/host/bridge.json", &[], None).await;
-    let v: Value = serde_json::from_str(&bridge).unwrap();
-    assert_eq!(
-        v["chat"],
-        json!({"signIn": "/host/cli/sign-in", "ticket": "/host/cli/ticket/{n}"})
-    );
-}
-
-#[tokio::test]
-async fn a_terminal_signs_in_and_chats_as_the_person_who_approved_it() {
-    let s = terminal_server().await;
-    let token = s.terminal_token().await;
-    let (status, v) = s
-        .term("GET", "/host/cli/ticket/398", Some(&token), None)
-        .await;
-    assert_eq!(status, 200, "{v}");
-    assert_eq!(v["terminal"], 1);
-    assert_eq!(v["issue"], 398);
-    assert_eq!(v["rows"], json!([]));
-
-    let (status, v) = s
-        .term(
-            "POST",
-            "/host/cli/ticket/398/say",
-            Some(&token),
-            Some(json!({"text": "From the terminal."})),
-        )
-        .await;
-    assert_eq!(status, 200, "{v}");
-    assert_eq!(v["rows"][0]["who"], "you");
-    assert_eq!(v["rows"][0]["text"], "From the terminal.");
-    // The same chat the page shows.
-    let rows = s.store.chat(MANAGED, 398, "janit").unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].text, "From the terminal.");
-}
-
-#[tokio::test]
-async fn a_terminal_picks_what_the_assistant_proposed() {
-    let s = terminal_server().await;
-    let token = s.terminal_token().await;
-    let at = seconds();
-    s.store
-        .chat_add(MANAGED, 398, "janit", at, ChatKind::Say, "Hold it?")
-        .unwrap();
-    let id = s
-        .store
-        .chat_add(
-            MANAGED,
-            398,
-            "janit",
-            at,
-            ChatKind::Propose,
-            r#"{"kind":"hold","reason":"Waits on design."}"#,
-        )
-        .unwrap();
-    let (status, v) = s
-        .term("GET", "/host/cli/ticket/398", Some(&token), None)
-        .await;
-    assert_eq!(status, 200, "{v}");
-    let pick = format!("p{id}");
-    assert_eq!(v["choices"][0]["id"], pick.as_str(), "{v}");
-    assert_eq!(v["choices"][0]["enabled"], true, "{v}");
-
-    // A press the terminal makes up is no choice.
-    let (status, v) = s
-        .term(
-            "POST",
-            "/host/cli/ticket/398/choose",
-            Some(&token),
-            Some(json!({"choice": "p999999"})),
-        )
-        .await;
-    assert_eq!(status, 409, "{v}");
-    assert!(s.fake.writes().is_empty());
-
-    let (status, v) = s
-        .term(
-            "POST",
-            "/host/cli/ticket/398/choose",
-            Some(&token),
-            Some(json!({"choice": pick})),
-        )
-        .await;
-    assert_eq!(status, 200, "{v}");
-    let writes = s.fake.writes();
-    assert_eq!(writes.len(), 1, "{writes:?}");
-    assert_eq!(writes[0].0, 398);
-    assert_eq!(
-        writes[0].2, "tok-janit",
-        "written as the person who approved"
-    );
-}
-
-#[tokio::test]
-async fn a_terminal_without_a_live_sign_in_is_refused() {
-    let s = terminal_server().await;
-    let (status, _) = s.term("GET", "/host/cli/ticket/398", None, None).await;
-    assert_eq!(status, 401);
-    // A browser's session id is no bearer token.
-    let janit = s.janit.clone();
-    let (status, _) = s
-        .term("GET", "/host/cli/ticket/398", Some(&janit), None)
-        .await;
-    assert_eq!(status, 401);
-    // Signing out in the browser signs the terminal out too.
-    let token = s.terminal_token().await;
-    let cookie = format!("{COOKIE}={}", s.janit);
-    let _ = s
-        .on(
-            TERM_HOST,
-            "POST",
-            "/auth/signout",
-            &[("cookie", &cookie), ("origin", TERM_HOST_ORIGIN)],
-            None,
-        )
-        .await;
-    let (status, _) = s
-        .term("GET", "/host/cli/ticket/398", Some(&token), None)
-        .await;
-    assert_eq!(status, 401);
-}
-
-#[tokio::test]
-async fn a_wrong_code_or_another_site_approves_nothing() {
-    let s = terminal_server().await;
-    let (_, start) = s.term("POST", "/host/cli/sign-in", None, None).await;
-    let code = start["code"].as_str().unwrap().to_owned();
-    let poll = start["poll"].as_str().unwrap().to_owned();
-    let cookie = format!("{COOKIE}={}", s.janit);
-    let (status, page) = s
-        .form(
-            TERM_HOST,
-            "/cli/approve",
-            &cookie,
-            TERM_HOST_ORIGIN,
-            "code=AAAA-AAAA",
-        )
-        .await;
-    assert_eq!(status, 200);
-    assert!(
-        page.contains("not one a terminal is waiting with"),
-        "{page}"
-    );
-    let (status, _) = s
-        .form(
-            TERM_HOST,
-            "/cli/approve",
-            &cookie,
-            "http://evil.example.org",
-            &format!("code={code}"),
-        )
-        .await;
-    assert_eq!(status, 403);
-    let (status, _) = s.term("GET", &poll, None, None).await;
-    assert_eq!(status, 202, "still waits");
 }
 
 // --- files attached to a message (#970) ---------------------------------------
@@ -3721,119 +4054,44 @@ fn routes(page: &str) -> String {
     page.replace(KIT_PATH, "/kit/")
 }
 
+/// A label is offered as `tehas question` gives it, its spaces whole.
 #[tokio::test]
-async fn a_label_with_odd_spacing_is_offered_as_tehas_reads_it_and_ticks() {
+async fn a_label_with_odd_spacing_is_offered_as_tehas_gives_it() {
     let s = server().await;
-    let body = "Which?\n\n- [ ]  Draw  it by hand \n- [ ] End this planning session\n\n<!-- tehas:question kind=plan issue=398 turn=1 -->";
-    s.fake.put(issue(
-        398,
-        &["tehas:question"],
-        vec![comment("tehas-app[bot]", body)],
-    ));
+    *s.fake.asks.lock().unwrap() = Some(ODD);
+    s.fake.put(issue(398, &["tehas:question"], vec![]));
     let v = s.view(&s.janit, MANAGED, 398).await;
-    let label = " Draw  it by hand ";
     assert_eq!(
-        v["question"]["choices"],
-        json!([label, "End this planning session"])
+        v["question"]["answers"][0],
+        json!({"label": " Draw  it by hand ", "choice": "option:1"})
     );
-    // The trimmed words are not the box.
-    let (status, e) = s
-        .act(
-            &s.janit,
-            MANAGED,
-            398,
-            json!({"kind": "answer", "choice": "Draw it by hand"}),
-        )
-        .await;
-    assert_eq!(status, 409);
-    assert_eq!(e["error"], ticket_chat::NOT_A_CHOICE);
-    let (status, _) = s
-        .act(
-            &s.janit,
-            MANAGED,
-            398,
-            json!({"kind": "answer", "choice": label}),
-        )
-        .await;
-    assert_eq!(status, 200);
-    let ticks = s.fake.ticks.lock().unwrap().clone();
-    assert_eq!(ticks.len(), 1);
-    assert_eq!(ticks[0].0.after, body.replace("- [ ]  Draw", "- [x]  Draw"));
 }
 
-// --- the planning question and pending presses, pure --------------------
+/// tehas's planning sample with its first option's label spaced oddly.
+const ODD: &str = r#"{"api": 1, "issue": 12, "question": {"id": 1, "kind": "plan",
+    "comment": 4002, "askedAt": "2026-10-17T14:00:20Z", "choices": [
+    {"label": " Draw  it by hand ", "choice": "option:1"},
+    {"label": "End this planning session", "choice": "end"}]}}"#;
 
-fn plan_comment(who: &str, id: u64, body: &str, editor: Option<&str>) -> Value {
-    json!({
-        "url": format!("https://github.com/acme/acme-web/issues/7#issuecomment-{id}"),
-        "author": {"login": who},
-        "editor": editor.map(|e| json!({"login": e})),
-        "body": body,
-    })
-}
+// --- the answer route and pending presses, pure -------------------------
 
-const Q1: &str = "- [ ] Adopt\n- [ ] End this planning session\n<!-- tehas:question kind=plan issue=7 turn=1 -->";
-const Q2: &str = "- [ ] Update this issue\n- [ ] End this planning session\n<!-- tehas:question kind=plan issue=7 turn=2 -->";
-
-fn machine() -> workshop::obeya::Machine {
-    workshop::obeya::Machine {
-        millwright: "acme-bot[bot]".into(),
-        factory: "acme-bot".into(),
-    }
-}
-
+/// The one decision of an answer press: by `tehas answer` on a factory
+/// whose features list every one industry needs, and refused otherwise,
+/// before anything runs.
 #[test]
-fn the_question_ticked_is_the_factorys_newest_of_this_ticket() {
-    let i = json!({"comments": {"nodes": [
-        plan_comment("acme-bot[bot]", 3, Q1, None),
-        plan_comment("acme-bot", 5, Q2, None),
-        // A copy someone pasted, and a question of another ticket.
-        plan_comment("mallory", 6, Q2, None),
-        plan_comment("acme-bot", 8, &Q2.replace("issue=7", "issue=8"), None),
-    ]}});
-    let q = ticket_chat::plan_question(&i, 7, &machine()).unwrap();
-    assert_eq!(q.id, 5);
-    assert_eq!(q.body, Q2);
-    assert_eq!(ticket_chat::plan_question(&i, 9, &machine()), None);
-}
-
-#[test]
-fn an_answer_tick_leaves_one_box_and_takes_a_strangers_off() {
-    let trusted = |e: &str| e == "janit";
-    let q = |body: &str, editor: Option<&str>| ticket_chat::PlanQuestion {
-        id: 5,
-        body: body.to_owned(),
-        editor: editor.map(str::to_owned),
-    };
-    let stray = Q2.replace("- [ ] Update", "- [x] Update");
-    let t = ticket_chat::answer_tick(
-        Some(&q(&stray, Some("mallory"))),
-        "End this planning session",
-        trusted,
-    )
-    .unwrap();
-    assert_eq!(t.comment, 5);
-    assert_eq!(t.before, stray);
+fn an_answer_goes_by_tehas_answer_or_nowhere() {
+    use ticket_chat::{AnswerRefused, answer_route};
+    use workshop_sync::watch::Features;
+    assert_eq!(answer_route(Some(Features::Manageable)), Ok(()));
+    assert_eq!(answer_route(None), Err(AnswerRefused::Unread));
     assert_eq!(
-        t.after,
-        Q2.replace(
-            "- [ ] End this planning session",
-            "- [x] End this planning session"
-        )
+        answer_route(Some(Features::Lacks("question"))),
+        Err(AnswerRefused::Lacks("question"))
     );
-    for editor in [Some("janit"), None] {
-        assert_eq!(
-            ticket_chat::answer_tick(Some(&q(&stray, editor)), "Update this issue", trusted),
-            Err(ticket_chat::ANSWERED)
-        );
-    }
+    assert_eq!(AnswerRefused::Unread.says(), ticket_chat::ANSWERS_UNREAD);
     assert_eq!(
-        ticket_chat::answer_tick(None, "Update this issue", trusted),
-        Err(ticket_chat::ANSWERED)
-    );
-    assert_eq!(
-        ticket_chat::answer_tick(Some(&q(Q2, None)), "Adopt", trusted),
-        Err(ticket_chat::NOT_A_CHOICE)
+        AnswerRefused::Lacks("question").says(),
+        "This factory's tehas lacks \"question\", so industry does not manage it."
     );
 }
 
@@ -3841,14 +4099,14 @@ fn an_answer_tick_leaves_one_box_and_takes_a_strangers_off() {
 fn a_pending_press_holds_back_its_repeat_until_it_is_stale() {
     use queue::ticket::Action;
     let end = Action::Answer {
-        choice: "End this planning session".into(),
+        choice: "end".into(),
     };
     let p = ticket_chat::pending_of(&end, "janit", 1000).unwrap();
     assert_eq!(p.kind, "answer");
-    assert_eq!(p.choice.as_deref(), Some("End this planning session"));
+    assert_eq!(p.choice.as_deref(), Some("end"));
     assert!(ticket_chat::repeats(&p, &end, 1000 + 60));
     let other = Action::Answer {
-        choice: "Update this issue".into(),
+        choice: "update".into(),
     };
     assert!(!ticket_chat::repeats(&p, &other, 1060));
     assert!(!ticket_chat::repeats(&p, &Action::Start, 1060));
@@ -3892,4 +4150,329 @@ fn a_pending_press_clears_when_someone_else_moves_the_ticket() {
         &p,
         &[row(1000, Source::Person("mate".into()))]
     ));
+}
+
+/// A hold comment as the workshop posts it: queue's hold, written in by
+/// the adapter's words, as a 1.0.x install wrote it too.
+fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
+    let (text, marker) = queue::ticket::hold(by, reason, waited_on);
+    github_client::ports::text::write(&text, &[marker]).unwrap()
+}
+
+/// The marks ticket `n` carries now, as the board reads them.
+fn marks_of(s: &Server, n: u64) -> Vec<tehas_ports::Mark> {
+    ports_fake::item(&s.fake.site, n).ticket.digest.marks
+}
+
+/// The reader may set marks from now on, as a sign-in with more standing.
+fn reader_may_write(s: &Server) {
+    s.fake.world().clone().with_account(
+        "reader",
+        tehas_ports::AccountKind::Person,
+        tehas_ports::Standing::Write,
+    );
+}
+
+/// A hold cut after its note is finished by the next hold press, settled
+/// by a read: the note is there, so only the label left is taken off. No
+/// second note is posted, and the cut is gone.
+#[tokio::test]
+async fn a_hold_cut_after_its_note_is_finished_by_the_next_press() {
+    let s = server().await;
+    let hold = json!({"kind": "hold", "reason": "not yet"});
+    let (status, why) = s.act(&s.reader, MANAGED, 398, hold.clone()).await;
+    assert_eq!(status, 502, "{why}");
+    assert!(s.store.cut(MANAGED, 398, "reader").unwrap().is_some());
+    reader_may_write(&s);
+    let (status, why) = s.act(&s.reader, MANAGED, 398, hold).await;
+    assert_eq!(status, 200, "{why}");
+    let writes = s.fake.writes();
+    assert_eq!(writes.len(), 1, "one note: {writes:?}");
+    assert_eq!(writes[0].1.remove, vec!["tehas:ready".to_owned()]);
+    let ready = github_client::ports::text::mark_of("tehas:ready");
+    assert!(!marks_of(&s, 398).contains(&ready));
+    assert_eq!(s.store.cut(MANAGED, 398, "reader").unwrap(), None);
+}
+
+/// A close cut after its note is finished the same way: no second note,
+/// and the ticket closes.
+#[tokio::test]
+async fn a_close_cut_after_its_note_is_finished_by_the_next_close() {
+    let s = server().await;
+    let close = json!({"kind": "close", "reason": "completed"});
+    let (status, why) = s.act(&s.reader, MANAGED, 398, close.clone()).await;
+    assert_eq!(status, 502, "{why}");
+    reader_may_write(&s);
+    let (status, why) = s.act(&s.reader, MANAGED, 398, close).await;
+    assert_eq!(status, 200, "{why}");
+    let writes = s.fake.writes();
+    assert_eq!(writes.len(), 1, "one note: {writes:?}");
+    assert!(writes[0].1.close.is_some(), "{writes:?}");
+    assert!(!ticket_chat::is_open(&ports_fake::item(&s.fake.site, 398)));
+}
+
+/// A press GitHub did not say had posted its note is settled by a read: a
+/// note of the person's with the same text and markers since the press is
+/// the press's, and is not posted again; none found, the press is posted
+/// again whole, once.
+#[tokio::test]
+async fn a_press_whose_note_may_have_posted_is_settled_by_a_read() {
+    for landed in [true, false] {
+        let s = server().await;
+        let hold = json!({"kind": "hold", "reason": "not yet"});
+        let (status, _) = s.act(&s.reader, MANAGED, 398, hold.clone()).await;
+        assert_eq!(status, 502);
+        // As GitHub's answer to the note had been lost: no id is known.
+        let mut cut = s.store.cut(MANAGED, 398, "reader").unwrap().unwrap();
+        let posted = cut.posted.take().unwrap();
+        s.store.set_cut(MANAGED, 398, "reader", &cut).unwrap();
+        if !landed {
+            s.fake
+                .world()
+                .delete_comment(&tehas_ports::CommentId::new(posted));
+        }
+        reader_may_write(&s);
+        let (status, why) = s.act(&s.reader, MANAGED, 398, hold).await;
+        assert_eq!(status, 200, "{landed}: {why}");
+        let notes = s.fake.writes().len();
+        assert_eq!(notes, if landed { 1 } else { 2 }, "{landed}");
+        let ready = github_client::ports::text::mark_of("tehas:ready");
+        assert!(!marks_of(&s, 398).contains(&ready), "{landed}");
+    }
+}
+
+/// A ticket closed by more open pull requests than the page reads (a
+/// fork's can add them) is still drawn and pressed: no pull request is
+/// shown, and the view says so.
+#[tokio::test]
+async fn too_many_open_pull_requests_leave_the_ticket_drawn_and_pressable() {
+    let s = server().await;
+    let mut many = issue(398, &["tehas:ready"], Vec::new());
+    many["closedByPullRequestsReferences"] = json!({"nodes": (500..506)
+        .map(|n| json!({"number": n, "state": "OPEN", "mergedAt": null}))
+        .collect::<Vec<_>>()});
+    s.fake.put(many);
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    assert_eq!(v["changes_unread"], true, "{v}");
+    let (status, why) = s
+        .act(
+            &s.janit,
+            MANAGED,
+            398,
+            json!({"kind": "hold", "reason": "wait"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{why}");
+}
+
+/// A person's reply is a note on the ticket, never an answer: while a
+/// question of a kind industry does not know waits, a reply posts one note
+/// and sends nothing to the factory's `tehas answer`.
+#[tokio::test]
+async fn a_reply_to_a_question_of_an_unknown_kind_is_one_note_and_no_answer() {
+    let s = server().await;
+    *s.fake.asks.lock().unwrap() = Some(question_made_up());
+    s.fake.put(issue(
+        398,
+        &["tehas:question"],
+        vec![comment("tehas-app[bot]", "How was this cycle?")],
+    ));
+    let (status, why) = s
+        .act(
+            &s.janit,
+            MANAGED,
+            398,
+            json!({"kind": "reply", "text": "Draw it round."}),
+        )
+        .await;
+    assert_eq!(status, 200, "{why}");
+    assert!(s.fake.answers.lock().unwrap().is_empty());
+    let writes = s.fake.writes();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert!(writes[0].1.comment.contains("Draw it round."), "{writes:?}");
+}
+
+/// The in-process sync's setup on `s`: a factory status the fake MCP
+/// answers, a gate that is a script logging each call to the answer's path,
+/// and the managed factory watched through `queue`.
+fn in_process(
+    s: &Server,
+    queue: workshop_sync::github::QueueSite,
+) -> (
+    workshop_sync::watch::Watched,
+    std::path::PathBuf,
+    testing::fake_mcp::Fake,
+) {
+    use mcp::FactoryTool;
+    use testing::fake_mcp;
+    let mcp_fake = fake_mcp::start(fake_mcp::Script::default().tool(
+        FactoryTool::Status.name(),
+        json!({"status": "pass", "stale": false, "repo": "acme/acme-web", "paused": false,
+               "queue": {"inLine": 5, "building": 0}, "cycles": []}),
+    ));
+    let log = s._dir.path().join("gate.log");
+    let script = format!(
+        "echo \"$*\" >>'{log}'\ncase \"$*\" in\n*'factory api '*) echo '{{\"api\":1,\"repo\":\"acme/acme-web\",\"features\":[\"status\",\"limit\",\"start-order\",\"host-message\",\"refresh-pr\",\"host-start\",\"history\",\"mcp-dashboard-keys\",\"state-move\",\"clean\",\"disk\",\"cycle-writes\",\"settings-rules\",\"status-previews\",\"answer\",\"question\"]}}' ;;\n*'factory order '*) i=$(printf '%s' \"$*\" | sed -n 's/.*--issues \\([0-9,]*\\).*/\\1/p'); echo \"{{\\\"api\\\":1,\\\"state\\\":\\\"ok\\\",\\\"issues\\\":[$i],\\\"only\\\":true,\\\"reason\\\":\\\"industry queue\\\"}}\" ;;\n*) echo '{{\"pools\":[]}}' ;;\nesac\n",
+        log = log.display(),
+    );
+    let gate = workshop_sync::watch::Gate {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), script, "sh".into()],
+    };
+    let watched = workshop_sync::watch::Watched {
+        name: MANAGED.into(),
+        repo: "acme/acme-web".into(),
+        project: MANAGED.into(),
+        lanes: 2,
+        reserved: Default::default(),
+        markers: ["janit".to_owned()].into(),
+        tickets: settings::Tickets::Managed,
+        milestones: settings::Milestones::Industry,
+        login: "tehas-app[bot]".into(),
+        mcp: Arc::new(mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap()),
+        queue,
+        ordering: workshop_sync::watch::Ordering::new(Arc::new(workshop_sync::watch::GateOrders {
+            gate,
+            project: MANAGED.into(),
+        })),
+        index: 0,
+        of: 1,
+    };
+    (watched, log, mcp_fake)
+}
+
+/// The sync, in process, on the real App (the lead's ruling (b) on #1736):
+/// a queue site over tehas's World holding the page's tickets, one
+/// `watch::queue_pass` with the start order going to a gate that is a
+/// script, then the App's own routes. Three things are read back: a synced
+/// view on `GET /api/<f>/queue`, the order reaching the gate, and a
+/// ticket's first view drawn from the sync's `WorkItem` while the page's
+/// own read of GitHub is held. The subprocess's end-to-end test
+/// (`serve::serves_a_factory_end_to_end`) keeps what only a process shows.
+#[tokio::test]
+async fn a_sync_through_the_queue_site_reaches_the_view_the_gate_and_the_first_view() {
+    let s = server().await;
+    let queue = workshop_sync::github::QueueSite::new(
+        Arc::new(tehas_ports::fake::FakeSite::new(s.fake.world())),
+        None,
+    );
+    let (watched, log, _mcp) = in_process(&s, queue);
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        workshop_sync::watch::queue_pass(&*s.app, &s.store, &watched),
+    )
+    .await
+    .expect("the queue pass ends")
+    .unwrap();
+
+    // A synced view.
+    let (status, body) = s
+        .ask(
+            "GET",
+            &format!("/api/{MANAGED}/queue"),
+            Some(&s.janit),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let q: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(q["view"]["loose"]["398"]["title"], "Issue 398", "{q}");
+    assert!(q["paused"].is_null(), "{q}");
+    assert!(q["next"].as_array().is_some_and(|n| !n.is_empty()), "{q}");
+
+    // The order reached the gate.
+    let asked = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        asked.contains(&format!("factory order {MANAGED} --issues ")) && asked.contains("--only"),
+        "{asked}"
+    );
+
+    // A ticket's first view, from the sync's WorkItem: no page has read
+    // #398, and the page's read of GitHub is held.
+    s.fake.hold(true);
+    let mut stream = s.stream(&s.janit, 398).await;
+    let parts = tokio::time::timeout(Duration::from_secs(20), stream.view()).await;
+    s.fake.hold(false);
+    let parts = parts.expect("a first view, from the sync's WorkItem");
+    let head = &parts["head"];
+    assert!(
+        head.contains("data-partial") && head.contains("Issue 398</h1>"),
+        "{head}"
+    );
+}
+
+/// The lead's ruling on #1736: the App's bot account not read at the start
+/// is asked again at the start of each sync until it reads (the first
+/// failure was said at the start, a further one is quiet; on GitHub the
+/// site tells no account as the App's until then). The App is told by its account,
+/// never its login: a label another App put on under the App's own login is
+/// that program's (`Source::Bot`), one the factory's account put on is the
+/// App's.
+#[tokio::test]
+async fn a_sync_asks_for_the_apps_account_until_it_reads_and_tells_the_app_by_its_account() {
+    use tehas_ports::fake::{Fault, Faulty, IdentityOp, Op};
+    use tehas_ports::{AccountKind, Standing};
+    let s = server().await;
+    let world = s.fake.world().clone();
+    world
+        .clone()
+        .with_account("tehas-app[bot]", AccountKind::Bot, Standing::Write);
+    ports_fake::put(
+        &world,
+        &json!({
+            "number": 398, "title": "Issue 398", "body": "",
+            "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "bug"}]},
+            "timelineItems": {"nodes": [
+                {"__typename": "LabeledEvent", "label": {"name": "tehas:ready"},
+                 "actor": {"login": tehas_ports::fake::FACTORY},
+                 "createdAt": "2026-11-20T10:00:00Z"},
+                {"__typename": "LabeledEvent", "label": {"name": "bug"},
+                 "actor": {"login": "tehas-app[bot]"},
+                 "createdAt": "2026-11-20T10:01:00Z"},
+            ]},
+        }),
+    );
+    let faulty = Faulty::new(tehas_ports::fake::FakeSite::new(&world))
+        .on(Op::Identity(IdentityOp::Me), Fault::Unreachable)
+        .times(1);
+    let queue = workshop_sync::github::QueueSite {
+        site: Arc::new(faulty),
+        kept: None,
+        me: workshop_sync::github::Me::unread(),
+    };
+    let me = queue.me.clone();
+    let (watched, _log, _mcp) = in_process(&s, queue);
+    let pass = || async {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            workshop_sync::watch::queue_pass(&*s.app, &s.store, &watched),
+        )
+        .await
+        .expect("the queue pass ends")
+        .unwrap()
+    };
+    pass().await;
+    assert!(
+        !me.is_known(),
+        "the first ask failed, quietly, and the sync went on"
+    );
+    pass().await;
+    assert!(me.is_known(), "a later sync read it");
+
+    let (_, rows) = s.store.ticket(MANAGED, 398).unwrap().unwrap();
+    let source = |when: &str| {
+        let at = chrono::DateTime::parse_from_rfc3339(when)
+            .unwrap()
+            .timestamp();
+        rows.iter()
+            .find(|r| r.at == at)
+            .map(|r| r.source.clone())
+            .unwrap_or_else(|| panic!("no row at {when}: {rows:?}"))
+    };
+    assert_eq!(source("2026-11-20T10:00:00Z"), Source::App, "{rows:?}");
+    assert_eq!(
+        source("2026-11-20T10:01:00Z"),
+        Source::Bot("tehas-app[bot]".into()),
+        "{rows:?}"
+    );
 }

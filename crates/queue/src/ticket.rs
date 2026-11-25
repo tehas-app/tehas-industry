@@ -1,26 +1,30 @@
 //! A ticket's one state, and what each action on it changes (spec
 //! `docs/specs/2026-11-05-ticket-state.md`, "How state changes").
 //!
-//! Pure (AGENTS.md rule 4): the caller reads the labels, the hold comments
-//! and the blockers from GitHub, and applies the labels and the comment a
-//! [`Step`] names, as the person who acted. tehas reads the same labels, so
-//! nothing here may give one of its labels a meaning tehas does not. The
-//! labels industry owns are in [`industry`].
-
-use std::collections::BTreeSet;
+//! Pure (AGENTS.md rule 4): the caller reads the marks, the hold markers
+//! and the blockers from GitHub, and applies the labels, the comment and
+//! the markers a [`Step`] names, as the person who acted. The rules read
+//! tehas-ports' `Mark` and `Marker`; how GitHub spells each is the
+//! adapter's words table. tehas reads the same marks, so nothing here may
+//! give one of its marks a meaning tehas does not. The labels industry owns
+//! are in [`industry`].
 
 use serde::{Deserialize, Serialize};
+use tehas_ports::{Account, AccountKind, Act, Mark, MarkName, Marker, MarkerKind, State};
 
 pub use label::{
     AWAITING_MERGE, BLOCKED, NEEDS_PERSON, PLAN, PLANNING, QUESTION, READY, REFINE, REFRESHING,
     RUNNING, SHIPPED,
 };
 
-/// tehas's labels, each named once. tehas owns them and lists them in
-/// `host/labels.tsv`, which the pull step vendors to `vendor/tehas/`; a test
-/// holds [`ALL`](label::ALL) to that file, so a label tehas adds or drops
-/// fails it until it is named or dropped here.
+/// tehas's labels as GitHub spells them, each named once: the words
+/// [`crate::fill`] puts in a text, and what the writers not yet on the
+/// ports send by name. What each means is its `Mark`, which the rules below
+/// read. The adapter's words table, built from tehas's vendored table, maps
+/// a label to its mark, and its tests hold each const here to that table.
 pub mod label {
+    use tehas_ports::{Act, Mark, State};
+
     pub const READY: &str = "tehas:ready";
     pub const RUNNING: &str = "tehas:running";
     pub const AWAITING_MERGE: &str = "tehas:awaiting-merge";
@@ -42,17 +46,24 @@ pub mod label {
     pub const CLASSIC: &str = "tehas:classic";
     pub const BLOCKED: &str = "tehas:blocked";
     pub const REFRESHING: &str = "tehas:refreshing";
-    pub const ALL_HANDS: &str = "tehas:all-hands";
     pub const EPIC: &str = "epic";
     pub const FINISH: &str = "tehas:finish";
-    /// At the prototype stage, published in the Protolab. A person applies it.
-    pub const PROTOTYPE: &str = "tehas:prototype";
     /// A finding of industry's cycle findings, filed in the backlog. tehas
     /// lists it since v1.0.0-beta.7.
     pub const IMPROVEMENT: &str = "tehas:improvement";
 
-    /// Every label above, in the order of `labels.tsv`.
-    pub const ALL: [&str; 22] = [
+    // NAMED comes from one list of the consts, so a name cannot be paired
+    // with another const's label. It stays words, not marks: `fill` builds a
+    // text when it is compiled, which no table lookup can. The consts above
+    // stay plain items: the surface generator reads ESCALATED and BLOCKED
+    // from the source.
+    macro_rules! listed {
+        ($($name:ident),+ $(,)?) => {
+            /// Each label above by the name of its const, for [`crate::fill`].
+            const NAMED: [(&str, &str); 20] = [$((stringify!($name), $name)),+];
+        };
+    }
+    listed!(
         READY,
         RUNNING,
         AWAITING_MERGE,
@@ -70,62 +81,272 @@ pub mod label {
         CLASSIC,
         BLOCKED,
         REFRESHING,
-        ALL_HANDS,
         EPIC,
         FINISH,
-        PROTOTYPE,
         IMPROVEMENT,
+    );
+
+    /// The flows the dispatcher keeps a blocked issue (`Act::Block`) out of
+    /// its ready list for. A lone block starts once its blockers close, as
+    /// if it were approved.
+    pub const FLOWS: [Mark; 7] = [
+        Mark::State(State::Running),
+        Mark::State(State::AwaitingMerge),
+        Mark::State(State::Question),
+        Mark::State(State::Planning),
+        Mark::State(State::Refreshing),
+        Mark::Act(Act::Plan),
+        Mark::Act(Act::Refine),
     ];
 
-    /// The flows the dispatcher keeps a `tehas:blocked` issue out of its
-    /// ready list for. A lone `tehas:blocked` starts once its blockers
-    /// close, as if it carried `tehas:ready`.
-    pub const FLOWS: [&str; 7] = [
-        RUNNING,
-        AWAITING_MERGE,
-        QUESTION,
-        PLANNING,
-        REFRESHING,
-        PLAN,
-        REFINE,
+    /// The marks that say a cycle has run on an issue. Planning is not one:
+    /// a ticket may be withdrawn between planning turns.
+    pub const CYCLE: [Mark; 4] = [
+        Mark::State(State::Running),
+        Mark::State(State::Refreshing),
+        Mark::State(State::AwaitingMerge),
+        Mark::State(State::Shipped),
     ];
 
-    /// The labels that say a cycle has run on an issue. `tehas:planning` is
-    /// not one: a ticket may be withdrawn between planning turns.
-    pub const CYCLE: [&str; 4] = [RUNNING, REFRESHING, AWAITING_MERGE, SHIPPED];
+    /// How the label of a plugin's phase of the ticket flow begins:
+    /// `tehas:p-<plugin>-<phase>`. Plugins add phases industry does not
+    /// know, so such a label is a project's own mark to the ports, and is
+    /// shown by its name, never dropped.
+    pub const PHASE: &str = "tehas:p-";
 
-    /// Whether the dispatcher starts an issue with `labels` once nothing it
-    /// waits on is open: it carries `tehas:ready`, or `tehas:blocked` in no
-    /// other flow.
-    pub fn starts(mut has: impl FnMut(&str) -> bool) -> bool {
-        has(READY) || (has(BLOCKED) && !FLOWS.iter().any(|f| has(f)))
+    /// The first mark of a plugin's phase among `marks`, in their order, by
+    /// its name.
+    pub fn phase(marks: &[Mark]) -> Option<&str> {
+        marks.iter().find_map(|m| match m {
+            Mark::Project(name) if name.as_str().starts_with(PHASE) => Some(name.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Whether the dispatcher starts an issue with the marks `has` answers
+    /// for once nothing it waits on is open: it is approved, or blocked in
+    /// no other flow.
+    pub fn starts(mut has: impl FnMut(&Mark) -> bool) -> bool {
+        has(&Mark::Act(Act::Approve))
+            || (has(&Mark::Act(Act::Block)) && !FLOWS.iter().any(&mut has))
+    }
+
+    /// How a placeholder for a label begins, in a text [`crate::fill`] fills.
+    const OPEN: &[u8] = b"{label::";
+    /// What a near miss begins with, in any case: `{label`, `{Label`.
+    const NEAR: &[u8] = b"{label";
+
+    const fn starts_at(text: &[u8], at: usize, part: &[u8]) -> bool {
+        if at + part.len() > text.len() {
+            return false;
+        }
+        let mut i = 0;
+        while i < part.len() {
+            if text[at + i] != part[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    const fn near_at(text: &[u8], at: usize) -> bool {
+        if at + NEAR.len() > text.len() {
+            return false;
+        }
+        let mut i = 0;
+        while i < NEAR.len() {
+            if text[at + i].to_ascii_lowercase() != NEAR[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    /// The placeholder at `at` in `text`: its length and its label. One
+    /// that names no label, and anything else that begins like one
+    /// (`{label:X}`, `{Label::X}`, `{label}`), stops the build.
+    const fn placeholder(text: &[u8], at: usize) -> Option<(usize, &'static str)> {
+        if !near_at(text, at) {
+            return None;
+        }
+        if !starts_at(text, at, OPEN) {
+            panic!("a label placeholder is not written {{label::NAME}}");
+        }
+        let start = at + OPEN.len();
+        let mut end = start;
+        while end < text.len() && text[end] != b'}' {
+            end += 1;
+        }
+        let mut i = 0;
+        while i < NAMED.len() {
+            let name = NAMED[i].0.as_bytes();
+            if end < text.len() && name.len() == end - start && starts_at(text, start, name) {
+                return Some((end + 1 - at, NAMED[i].1));
+            }
+            i += 1;
+        }
+        panic!("a label placeholder names no const of queue::ticket::label");
+    }
+
+    /// The length of `text` filled, for [`crate::fill`].
+    #[doc(hidden)]
+    pub const fn filled_len(text: &str) -> usize {
+        let text = text.as_bytes();
+        let (mut at, mut n) = (0, 0);
+        while at < text.len() {
+            match placeholder(text, at) {
+                Some((len, label)) => {
+                    at += len;
+                    n += label.len();
+                }
+                None => {
+                    at += 1;
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// `text` filled, for [`crate::fill`].
+    #[doc(hidden)]
+    pub const fn filled<const N: usize>(text: &str) -> [u8; N] {
+        let text = text.as_bytes();
+        let mut out = [0u8; N];
+        let (mut at, mut n) = (0, 0);
+        while at < text.len() {
+            match placeholder(text, at) {
+                Some((len, label)) => {
+                    let label = label.as_bytes();
+                    let mut i = 0;
+                    while i < label.len() {
+                        out[n + i] = label[i];
+                        i += 1;
+                    }
+                    at += len;
+                    n += label.len();
+                }
+                None => {
+                    out[n] = text[at];
+                    at += 1;
+                    n += 1;
+                }
+            }
+        }
+        out
     }
 }
 
-/// Labels industry owns, apart from tehas's: [`label::ALL`] is pinned to the
-/// vendored `labels.tsv`, and these are not in it (plan
-/// `docs/plans/2026-11-09-refactoring.md`, part 7). Each is named once here.
+/// Labels industry owns, apart from tehas's: each is a project's own mark
+/// to the ports ([`industry::mark`]), never one of tehas's, which the
+/// adapter's tests hold (plan `docs/plans/2026-11-09-refactoring.md`, part
+/// 7). Each is named once here. The writers that file with them move onto
+/// `ensure_mark` and `mark` with their own slices of I4 (12 for the
+/// millwright's findings, 21 for om).
 pub mod industry {
+    use tehas_ports::{Mark, MarkName, State};
+
     /// A finding of industry's cycle findings, filed in the backlog. tehas
     /// lists the label itself now, so it is named once, in [`label`].
     pub use super::label::IMPROVEMENT;
     /// A finding whose text names another repository of the stack.
     pub const CROSS_PROJECT: &str = "cross-project";
 
-    /// Every label industry owns and tehas does not list.
+    /// Every public label industry owns and tehas does not list
+    /// (`docs/contract.md`). The labels below it are not in it: whether
+    /// they are public is the owner's, and om's are building.
     pub const ALL: [&str; 1] = [CROSS_PROJECT];
+
+    /// An issue the concierge filed for an anonymous visitor. It is the
+    /// service's own name, `settings::CONCIERGE`; queue does not depend on
+    /// settings, so a settings test holds the two equal.
+    pub const CONCIERGE: &str = "concierge";
+
+    /// A field report of tehas-om. Its priority goes beside it, as [`om`].
+    pub const OM: &str = "om";
+
+    /// A field report's priority label, `om:<priority>`.
+    pub fn om(priority: &str) -> String {
+        format!("{OM}:{priority}")
+    }
+
+    /// A finding millwright filed in the backlog, for triage to read.
+    pub const FROM_MILLWRIGHT: &str = "from:millwright";
+    /// A finding nobody has triaged yet.
+    pub const UNTRIAGED: &str = "untriaged";
+    /// A finding about security.
+    pub const SECURITY: &str = "security";
+
+    /// The component a finding is about, `component:<component>`.
+    pub fn component(component: &str) -> String {
+        format!("component:{component}")
+    }
+
+    /// How bad a finding is, `severity:<severity>`.
+    pub fn severity(severity: &str) -> String {
+        format!("severity:{severity}")
+    }
+
+    /// One of industry's labels as a mark: a project's own, by its name.
+    /// `Mark::Unknown`, which authorises nothing, for a name no mark can
+    /// have; a test holds every label here to the rule.
+    pub fn mark(label: &str) -> Mark {
+        MarkName::new(label).map_or(Mark::Unknown, Mark::Project)
+    }
 
     /// The cross-project hold: a finding about another repository of the
     /// stack never starts on its own, whoever readied it. A person moves it
     /// to the repository it is about, or takes one of the two labels off.
-    pub fn held(mut has: impl FnMut(&str) -> bool) -> bool {
-        has(IMPROVEMENT) && has(CROSS_PROJECT)
+    /// tehas's improvement label is its proposal state.
+    pub fn held(mut has: impl FnMut(&Mark) -> bool) -> bool {
+        has(&Mark::State(State::Proposal)) && has(&mark(CROSS_PROJECT))
     }
 }
 
-/// How a hold comment begins. What follows on the line is `by=<login>` and,
-/// when it waited on tickets, `waited_on=<n>,<n>`.
-pub const HOLD_MARKER: &str = "<!-- industry:hold";
+/// The plugin's phase an issue stands in, by its marks: the one answer
+/// [`read`] and the queue's reading of an issue both ask, so the ticket
+/// page, Obeya and the queue agree on it. A state of tehas's own flow says
+/// more (a run, a planning turn, a refresh, shipped, a person needed, a
+/// question, a pull request that waits for a merge), so with any of them
+/// on there is none. A phase says more than what only the queue sees, its
+/// cross-project hold and an open pull request that closes the issue,
+/// which the ticket page does not read; neither starts a phase.
+pub fn phase_of(marks: &[Mark]) -> Option<&str> {
+    let flow = [
+        State::Running,
+        State::Planning,
+        State::Refreshing,
+        State::Shipped,
+        State::NeedsPerson,
+        State::Question,
+        State::AwaitingMerge,
+    ];
+    if flow.iter().any(|f| marks.contains(&Mark::State(*f))) {
+        return None;
+    }
+    label::phase(marks)
+}
+
+/// The name of industry's hold marker, a project marker on a comment: its
+/// fields are [`HOLD_BY`], the login that held it, and, when it waited on
+/// tickets, [`HOLD_WAITED_ON`], their numbers with commas between.
+pub const HOLD: &str = "industry:hold";
+/// The hold marker's field naming who held it.
+pub const HOLD_BY: &str = "by";
+/// The hold marker's field naming what it waited on.
+pub const HOLD_WAITED_ON: &str = "waited_on";
+/// The name of the millwright's own question, a project marker: 1.0 wrote
+/// it as the millwright's marker with `asked=` alone, which the adapter
+/// reads as this name, its key `asked=` and the question's key.
+pub const ASKED: &str = "industry:asked";
+/// The name of om's marker on an issue it filed, a project marker: 1.0
+/// wrote it as `tehas-om` with [`OM_FINGERPRINT`], which the adapter reads
+/// as this name, found by that field.
+pub const OM: &str = "industry:om";
+/// The field of om's marker, and of its key, that holds the fingerprint.
+pub const OM_FINGERPRINT: &str = "fingerprint";
 /// The longest reason a hold takes, in characters.
 pub const REASON_MAX: usize = 300;
 
@@ -146,6 +367,8 @@ pub enum Ticket {
     Blocked,
     /// A question waits for an answer.
     Question,
+    /// In a plugin's phase of the ticket flow, by its label's name.
+    Phase(String),
     /// The factory stopped and needs a person.
     NeedsPerson,
     /// The pull request waits for a merge.
@@ -178,9 +401,10 @@ pub enum Action {
     Retry,
     Plan,
     Refine,
-    /// Answers the planning question that waits with one of its choices:
-    /// a tick on that box of the factory's question, as the person, and no
-    /// comment (see [`crate::question`]).
+    /// Answers the question that waits with the word of one of its
+    /// choices (`factory_api::factory::Choice`), by the factory's `tehas
+    /// answer`. It is the press as the chats and the pending record keep it;
+    /// nothing of it is written on the tracker, so [`act`] refuses it.
     Answer {
         choice: String,
     },
@@ -234,43 +458,31 @@ pub const NOTE_MAX: usize = 2000;
 /// The longest reply to the planner, in characters.
 pub const REPLY_MAX: usize = 4000;
 
-/// The tick an answer saves: the question comment by its id, its body as
-/// read, and the body with the chosen box ticked. The caller saves it only
-/// while the comment still reads `before`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tick {
-    pub comment: u64,
-    pub before: String,
-    pub after: String,
-}
-
 /// What one action does: the labels to add and remove, and the one comment
-/// to post, all as the person who acted. An answer posts no comment: it
-/// saves its [`Tick`] instead, which the caller adds from the question it
-/// read.
+/// to post with its markers, all as the person who acted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Step {
     pub add: Vec<&'static str>,
     pub remove: Vec<&'static str>,
     pub comment: String,
+    /// The markers the comment carries, written by the adapter.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
     /// Close the issue with this reason, after the comment and the labels.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub close: Option<Reason>,
-    /// Save this tick in place of the comment.
-    #[serde(skip)]
-    pub tick: Option<Tick>,
 }
 
-/// The labels only the factory writes. One of them read on sync moves the
+/// The marks only the factory writes. One of them read on sync moves the
 /// state and is never written back by industry.
-pub const FACTORY_LABELS: [&str; 7] = [
-    RUNNING,
-    PLANNING,
-    REFRESHING,
-    AWAITING_MERGE,
-    SHIPPED,
-    QUESTION,
-    NEEDS_PERSON,
+pub const FACTORY_MARKS: [Mark; 7] = [
+    Mark::State(State::Running),
+    Mark::State(State::Planning),
+    Mark::State(State::Refreshing),
+    Mark::State(State::AwaitingMerge),
+    Mark::State(State::Shipped),
+    Mark::State(State::Question),
+    Mark::State(State::NeedsPerson),
 ];
 
 /// Who or what made a change.
@@ -282,53 +494,71 @@ pub enum Source {
     Person(String),
     /// The workshop's own App: what the queue writes.
     App,
+    /// Another program's account (an App that is not the factory's own),
+    /// by its login: never a person, and not the factory (I4 slice 18).
+    Bot(String),
 }
 
-/// Who changed `label`: the workshop's App when `actor` is `app` (either form of
-/// its login, `<slug>` or `<slug>[bot]`), the factory for a label only it
-/// writes, else the person `actor` names. An event with no actor (a deleted
-/// account) is the factory's: nobody can be named for it.
-pub fn source_of(label: &str, actor: Option<&str>, app: &str) -> Source {
-    match actor {
-        Some(a) if settings::same_login(a, app) => Source::App,
-        _ if FACTORY_LABELS.contains(&label) => Source::Factory,
-        Some(a) if !a.is_empty() => Source::Person(a.to_owned()),
+/// Who changed `mark`, by the account the site names (`by`): the workshop's
+/// App when it is the factory's own account (`AccountKind::Ours`, which the
+/// site tells by the account's type and id, never its login), the factory
+/// for a mark only it writes, another program for any other bot, else the
+/// person it names. A program is never a person: what it does is not an
+/// allowed person's act. An event with no account (a deleted one), or one
+/// with no login, is the factory's: nobody can be named for it.
+///
+/// It compares marks, not a label's id: the label-pin rule of tehas-ports
+/// (a consumer refuses a pinned mark that `Tickets::marks` does not list or
+/// cannot read, refuses an event whose mark is refused before comparing
+/// ids, and otherwise compares the id with its pin) applies where a label
+/// event is read with its `mark_id`, the Board read of slice 9.
+pub fn source_of(mark: &Mark, by: Option<&Account>) -> Source {
+    let login = by.map(|a| a.login.as_str()).filter(|l| !l.is_empty());
+    match (by.map(|a| &a.kind), login) {
+        (Some(AccountKind::Ours), _) => Source::App,
+        _ if FACTORY_MARKS.contains(mark) => Source::Factory,
+        (Some(AccountKind::Bot), Some(l)) => Source::Bot(l.to_owned()),
+        (Some(_), Some(l)) => Source::Person(l.to_owned()),
         _ => Source::Factory,
     }
 }
 
-/// The state, from the issue's labels, what it waits on that is still open,
+/// The state, from the issue's marks, what it waits on that is still open,
 /// whether the factory holds it on a blocker nobody can name (`unnamed`, from
-/// `queue::blocked`), and its live hold. A hold counts only while
-/// `tehas:ready` is off, since tehas starts a ready ticket whatever a comment
-/// says.
-pub fn read(labels: &BTreeSet<&str>, waits: &[u64], unnamed: bool, hold: Option<&Hold>) -> Ticket {
-    let has = |l: &str| labels.contains(l);
-    if has(SHIPPED) {
+/// `queue::blocked`), and its live hold. A hold counts only while the
+/// ticket is not approved, since tehas starts an approved ticket whatever a
+/// comment says.
+pub fn read(marks: &[Mark], waits: &[u64], unnamed: bool, hold: Option<&Hold>) -> Ticket {
+    let has = |m: &Mark| marks.contains(m);
+    let is = |s: State| has(&Mark::State(s));
+    if is(State::Shipped) {
         return Ticket::Done;
     }
-    if has(REFRESHING) {
+    if is(State::Refreshing) {
         return Ticket::Refreshing;
     }
-    if has(RUNNING) {
+    if is(State::Running) {
         return Ticket::Running;
     }
-    if has(PLANNING) {
+    if is(State::Planning) {
         return Ticket::Planning;
     }
     if let Some(h) = hold
-        && !has(READY)
+        && !has(&Mark::Act(Act::Approve))
     {
         return Ticket::Held(h.clone());
     }
-    if has(NEEDS_PERSON) {
+    if is(State::NeedsPerson) {
         return Ticket::NeedsPerson;
     }
-    if has(QUESTION) {
+    if is(State::Question) {
         return Ticket::Question;
     }
-    if has(AWAITING_MERGE) {
+    if is(State::AwaitingMerge) {
         return Ticket::InReview;
+    }
+    if let Some(p) = phase_of(marks) {
+        return Ticket::Phase(p.to_owned());
     }
     if !waits.is_empty() {
         return Ticket::Waits(waits.to_vec());
@@ -368,8 +598,8 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
             add,
             remove,
             comment,
+            markers: Vec::new(),
             close: None,
-            tick: None,
         })
     };
     match action {
@@ -389,13 +619,7 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
                 format!("{by} moved this to the top of the queue."),
             ),
         },
-        // tehas takes `tehas:question` off itself once it reads the tick,
-        // so the answer changes no label.
-        Action::Answer { choice } => match now {
-            Ticket::Question if !choice.trim().is_empty() => step(vec![], vec![], String::new()),
-            Ticket::Question => Err("Pick one of the answers.".into()),
-            _ => Err("No question waits for an answer.".into()),
-        },
+        Action::Answer { .. } => Err(ANSWER_UNWRITTEN.into()),
         Action::Reply { text } => {
             let text = text.trim();
             match now {
@@ -428,6 +652,7 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
                 Ticket::InReview => {
                     return Err("Its pull request waits for a merge; it cannot be held.".into());
                 }
+                Ticket::Phase(p) => return Err(in_phase(p)),
                 _ => return Err("This ticket is done.".into()),
             };
             let remove = if waited_on.is_empty() {
@@ -435,7 +660,11 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
             } else {
                 vec![READY, BLOCKED]
             };
-            step(vec![], remove, hold_comment(by, reason, &waited_on))
+            let (comment, marker) = hold(by, reason, &waited_on);
+            Ok(Step {
+                markers: vec![marker],
+                ..step(vec![], remove, comment)?
+            })
         }
         Action::Release => match now {
             Ticket::Held(h) => {
@@ -481,6 +710,7 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
                 (_, Ticket::Question) => Err("A question waits for an answer first.".into()),
                 (_, Ticket::NeedsPerson) => Err("It stopped. Try it again first.".into()),
                 (_, Ticket::InReview) => Err("Its pull request waits for a merge.".into()),
+                (_, Ticket::Phase(p)) => Err(in_phase(p)),
                 _ => Err("This ticket is done.".into()),
             }
         }
@@ -583,17 +813,28 @@ pub fn close(
             add: vec![],
             remove: CLOSE_REMOVES.to_vec(),
             comment: lines.join("\n\n"),
+            markers: Vec::new(),
             close: Some(reason),
-            tick: None,
         },
         said,
     })
 }
 
+/// Why an answer is not written on the tracker: it goes to the factory's
+/// `tehas answer`, by the word of its choice.
+pub const ANSWER_UNWRITTEN: &str =
+    "An answer goes to the factory by its choice's word, not to the tracker.";
+
 /// Why a ticket the factory holds on an unnamed blocker cannot be started.
 pub const BLOCKED_WHY: &str = "It is blocked on a ticket that cannot be named here: a link to \
 another repository, or a blocked marker or link list that does not read. It can be assigned \
 to be worked on once that is mended or closes.";
+
+/// Why a ticket in a plugin's phase cannot be started, held or planned:
+/// the factory moves it on, by the plugin's own steps.
+fn in_phase(phase: &str) -> String {
+    format!("It is in {phase}, which the factory moves on.")
+}
 
 /// Why nothing may be logged now, or `None`: work runs on the ticket.
 pub fn locked(now: &Ticket) -> Option<String> {
@@ -642,6 +883,7 @@ pub fn says(now: &Ticket) -> String {
         Ticket::Waits(on) => format!("Waits on {}", tickets(on)),
         Ticket::Blocked => "Blocked on a ticket not named here".into(),
         Ticket::Question => "Waiting on an answer".into(),
+        Ticket::Phase(l) => format!("In {l}"),
         Ticket::NeedsPerson => "Stopped, needs a person".into(),
         Ticket::InReview => "Waiting for a merge".into(),
         Ticket::Done => "Done".into(),
@@ -673,54 +915,87 @@ pub fn words(label: &str, added: bool, by: Option<&str>) -> String {
         (NEEDS_PERSON, false) => format!("{who} picked this up again"),
         (AWAITING_MERGE, true) => "the pull request waits for a merge".into(),
         (SHIPPED, true) => "shipped".into(),
+        (l, true) if l.starts_with(label::PHASE) => format!("the factory moved this to {l}"),
+        (l, false) if l.starts_with(label::PHASE) => format!("this left {l}"),
         (_, true) => format!("{who} added a mark"),
         (_, false) => format!("{who} took a mark off"),
     }
 }
 
-/// The comment a hold posts. The marker line lets [`hold_live`] find it
-/// again when the store is lost; the rest stands on its own for someone
-/// reading GitHub without industry, so it names `tehas:ready`.
-pub fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
-    let on: Vec<String> = waited_on.iter().map(u64::to_string).collect();
-    let marker = if on.is_empty() {
-        format!("{HOLD_MARKER} by={by} -->")
-    } else {
-        format!("{HOLD_MARKER} by={by} waited_on={} -->", on.join(","))
-    };
-    let waited = if on.is_empty() {
+/// The comment a hold posts and its marker. The marker lets [`hold_live`]
+/// find it again when the store is lost; the text stands on its own for
+/// someone reading GitHub without industry, so it names `tehas:ready`.
+pub fn hold(by: &str, reason: &str, waited_on: &[u64]) -> (String, Marker) {
+    let waited = if waited_on.is_empty() {
         String::new()
     } else {
         format!(" It waited on {}.", tickets(waited_on))
     };
-    format!("{marker}\nHeld by {by}: {reason}{waited}\n\nAdd `{READY}` again to release it.")
+    let text = format!("Held by {by}: {reason}{waited}\n\nAdd `{READY}` again to release it.");
+    (text, hold_marker(by, waited_on))
 }
 
-/// Whether a comment is a hold comment: its first line that is not blank,
-/// with any quote marks (`>`) and spaces before it taken off, begins with
-/// [`HOLD_MARKER`]. Such a comment holds, whether or not the rest of it
-/// reads (see [`hold_live`]).
-pub fn is_hold_comment(body: &str) -> bool {
-    body.lines()
-        .map(|l| l.trim_start_matches(|c: char| c == '>' || c.is_whitespace()))
-        .find(|l| !l.is_empty())
-        .is_some_and(|l| l.starts_with(HOLD_MARKER))
+/// The hold marker for a hold by `by` that waited on `waited_on`.
+pub fn hold_marker(by: &str, waited_on: &[u64]) -> Marker {
+    let mut fields = vec![(HOLD_BY.to_owned(), by.to_owned())];
+    if !waited_on.is_empty() {
+        let on: Vec<String> = waited_on.iter().map(u64::to_string).collect();
+        fields.push((HOLD_WAITED_ON.to_owned(), on.join(",")));
+    }
+    Marker::Project {
+        name: hold_name(),
+        key: None,
+        fields,
+    }
 }
 
-/// The live hold among an issue's comments, as `(at, author, body)` in any
-/// order: the latest hold comment ([`is_hold_comment`]), unless
-/// `tehas:ready` was added after it (`ready_at`, the latest such time).
+fn hold_name() -> MarkName {
+    // HOLD keeps the rule of a mark's name; a test holds it.
+    MarkName::new(HOLD).unwrap_or_else(|_| unreachable!("{HOLD} is a mark name"))
+}
+
+/// The hold marker among a comment's markers: one of [`HOLD`], read or
+/// unreadable. A comment with one holds, whether or not it reads (see
+/// [`hold_live`]).
+fn hold_in(markers: &[Marker]) -> Option<&Marker> {
+    markers.iter().find(|m| match m {
+        Marker::Project { name, .. } => name.as_str() == HOLD,
+        Marker::Unreadable {
+            kind: MarkerKind::Project(name),
+            ..
+        } => name.as_str() == HOLD,
+        _ => false,
+    })
+}
+
+/// Whether a comment's markers make it a hold comment.
+pub fn is_hold(markers: &[Marker]) -> bool {
+    hold_in(markers).is_some()
+}
+
+/// One comment as a hold reads it: when it was posted, its author, its
+/// markers and its text without them, as the adapter read it.
+#[derive(Clone, Copy, Debug)]
+pub struct Said<'a> {
+    pub at: u64,
+    pub author: &'a str,
+    pub markers: &'a [Marker],
+    pub body: &'a str,
+}
+
+/// The live hold among an issue's comments, in any order: the latest hold
+/// comment ([`is_hold`]), unless `tehas:ready` was added after it
+/// (`ready_at`, the latest such time).
 ///
-/// A hold comment that does not read as [`hold_comment`] writes it, or that
-/// names another account than its author, still holds (#1269): a person who
-/// meant to hold the ticket is obeyed, never ignored. Its hold is its
-/// author's, and its reason says what did not read, so the page and the
-/// millwright's report show it. It is released as any hold is.
-pub fn hold_live(comments: &[(u64, &str, &str)], ready_at: Option<u64>) -> Option<Hold> {
+/// A hold comment whose marker or text does not read as [`hold`] writes
+/// it, or that names another account than its author, still holds (#1269):
+/// a person who meant to hold the ticket is obeyed, never ignored. Its hold
+/// is its author's, and its reason says what did not read, so the page and
+/// the millwright's report show it. It is released as any hold is.
+pub fn hold_live(comments: &[Said<'_>], ready_at: Option<u64>) -> Option<Hold> {
     let (at, hold) = comments
         .iter()
-        .filter(|(_, _, body)| is_hold_comment(body))
-        .map(|&(at, author, body)| (at, hold_of(author, body)))
+        .filter_map(|c| Some((c.at, hold_of(c.author, hold_in(c.markers)?, c.body))))
         .max_by_key(|(at, _)| *at)?;
     match ready_at {
         Some(r) if r > at => None,
@@ -729,9 +1004,9 @@ pub fn hold_live(comments: &[(u64, &str, &str)], ready_at: Option<u64>) -> Optio
 }
 
 /// The hold a hold comment by `author` makes.
-fn hold_of(author: &str, body: &str) -> Hold {
-    let why = match parse_hold(body) {
-        Ok(h) if h.by == author => return h,
+fn hold_of(author: &str, marker: &Marker, body: &str) -> Hold {
+    let why = match parse_hold(marker, body) {
+        Ok(h) if crate::login::same_login(&h.by, author) => return h,
         Ok(h) => format!("it names {}, but {author} wrote it", h.by),
         Err(why) => why.to_owned(),
     };
@@ -744,36 +1019,32 @@ fn hold_of(author: &str, body: &str) -> Hold {
     }
 }
 
-/// A hold comment as [`hold_comment`] writes it, or what in it does not
-/// read.
-fn parse_hold(body: &str) -> Result<Hold, &'static str> {
-    let mut lines = body.lines();
-    let marker = lines
-        .next()
-        .and_then(|l| l.strip_prefix(HOLD_MARKER))
-        .ok_or("its first line is not the marker")?
-        .strip_suffix("-->")
-        .ok_or("the marker does not end in `-->`")?;
+/// A hold as [`hold`] writes it, from its marker and the comment's text, or
+/// what in them does not read.
+fn parse_hold(marker: &Marker, body: &str) -> Result<Hold, &'static str> {
+    let Marker::Project { fields, .. } = marker else {
+        return Err("its marker line does not read");
+    };
     let mut by = None;
     let mut waited_on = Vec::new();
-    for part in marker.split_whitespace() {
-        if let Some(b) = part.strip_prefix("by=") {
-            by = Some(b.to_owned());
-            continue;
+    for (name, value) in fields {
+        match name.as_str() {
+            HOLD_BY => by = Some(value.clone()),
+            HOLD_WAITED_ON => {
+                waited_on = value
+                    .split(',')
+                    .map(|n| n.parse::<u64>().ok())
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or("`waited_on=` is not a list of numbers")?;
+            }
+            _ => return Err("the marker holds a word other than `by=` and `waited_on=`"),
         }
-        let w = part
-            .strip_prefix("waited_on=")
-            .ok_or("the marker holds a word other than `by=` and `waited_on=`")?;
-        waited_on = w
-            .split(',')
-            .map(|n| n.parse::<u64>().ok())
-            .collect::<Option<Vec<_>>>()
-            .ok_or("`waited_on=` is not a list of numbers")?;
     }
     let by = by
         .filter(|b| !b.is_empty())
         .ok_or("the marker names nobody in `by=`")?;
-    let said = lines
+    let said = body
+        .lines()
         .next()
         .and_then(|l| l.strip_prefix(&format!("Held by {by}: ")))
         .ok_or("its second line does not begin `Held by <login>: `")?;

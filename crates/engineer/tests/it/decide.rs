@@ -2,22 +2,46 @@
 //! and read what it decides.
 
 use engineer::decide::{
-    Keep, Match, Pick, Pull, Queued, Run, TOO_OLD, cursor_after, epoch, keep, match_cycle, pick,
-    same_pull, too_old, utc_day,
+    Keep, Match, Pick, Queued, Run, TOO_OLD, cursor_after, epoch, keep, match_cycle, merged_at,
+    pick, same_pull, too_old, utc_day,
 };
 use factory_api::mcp::Session;
 use serde_json::json;
+use tehas_ports::{
+    Account, AccountKind, At, Branch, ChangeDigest, ChangeNo, ChangeState, CommitId, Login, Realm,
+    WebLink,
+};
 
 const URL: &str = "https://github.com/acme/web/pull/9";
 
-fn pull(head: &str, author: &str) -> Pull {
-    Pull {
-        number: 9,
-        url: URL.to_owned(),
-        head: head.to_owned(),
-        author: author.to_owned(),
-        merged_at: 1_000,
-    }
+/// Change 9 from `head`, opened by `author`, merged at `at`.
+fn change(head: &str, author: &str, at: i64) -> ChangeDigest {
+    let commit = CommitId::new("abc1234").unwrap();
+    let mut c = ChangeDigest::new(
+        ChangeNo::new(9).unwrap(),
+        ChangeState::Merged {
+            at: At::new(at),
+            by: None,
+            commit: Some(commit.clone()),
+        },
+        Branch::new(head).unwrap(),
+        commit.clone(),
+        Branch::new("main").unwrap(),
+        commit,
+        At::new(0),
+        At::new(at),
+        WebLink::new(URL).unwrap(),
+    );
+    c.author = Some(Account::new(
+        Realm::CodeHost,
+        Login::new(author),
+        AccountKind::Bot,
+    ));
+    c
+}
+
+fn pull(head: &str, author: &str) -> ChangeDigest {
+    change(head, author, 1_000)
 }
 
 fn run(id: &str, pr: Option<&str>, ended: Option<i64>) -> Run {
@@ -67,6 +91,11 @@ fn the_factorys_account_must_open_it_when_known() {
         keep(&pull("feature/issue-5", "a-person"), login),
         Keep::Skip(_)
     ));
+    // A change whose author the site does not name is not the factory's.
+    let mut nobody = pull("feature/issue-5", "x");
+    nobody.author = None;
+    assert!(matches!(keep(&nobody, login), Keep::Skip(_)));
+    assert_eq!(keep(&nobody, None), Keep::Cycle { issue: 5 });
 }
 
 #[test]
@@ -123,10 +152,8 @@ fn too_old_is_past_twenty_five_days() {
 
 #[test]
 fn the_cursor_moves_to_the_newest_merge_and_never_back() {
-    let mut a = pull("feature/issue-5", "x");
-    a.merged_at = 500;
-    let mut b = a.clone();
-    b.merged_at = 700;
+    let a = change("feature/issue-5", "x", 500);
+    let b = change("feature/issue-5", "x", 700);
     assert_eq!(cursor_after(600, &[a.clone(), b]), 700);
     assert_eq!(cursor_after(600, &[a]), 600);
     assert_eq!(cursor_after(600, &[]), 600);
@@ -183,15 +210,14 @@ fn an_empty_queue_holds_nothing() {
 }
 
 #[test]
-fn a_rest_pull_request_reads_and_an_unmerged_one_does_not() {
-    let v = json!({"number": 9, "html_url": URL, "head": {"ref": "feature/issue-5"},
-        "user": {"login": "tehas-bot[bot]"}, "merged_at": "2026-11-09T08:00:00Z"});
-    let p = Pull::from_rest(&v).unwrap();
-    assert_eq!(p.number, 9);
-    assert_eq!(p.merged_at, epoch("2026-11-09T08:00:00Z").unwrap());
-    let mut open = v.clone();
-    open["merged_at"] = json!(null);
-    assert_eq!(Pull::from_rest(&open), None);
+fn a_merged_change_says_when_and_an_open_one_does_not() {
+    let c = change("feature/issue-5", "x", 1_234);
+    assert_eq!(merged_at(&c), Some(1_234));
+    let mut open = c.clone();
+    open.state = ChangeState::Open;
+    assert_eq!(merged_at(&open), None);
+    // An open change moves no cursor.
+    assert_eq!(cursor_after(600, &[open]), 600);
 }
 
 fn session(v: serde_json::Value) -> Session {

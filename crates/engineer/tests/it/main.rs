@@ -11,4 +11,5 @@ mod record;
 mod report;
 mod score;
 mod scoring;
+mod sites;
 mod store;

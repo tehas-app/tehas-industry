@@ -1,7 +1,7 @@
 use factory_api::Shaping;
 use testing::TestDir;
 use wizard::decide::Kind;
-use wizard::store::{Offer, Stale, Store, Who};
+use wizard::{Offer, Stale, Store, Who};
 
 const DAY: i64 = 86_400;
 
@@ -412,4 +412,94 @@ fn walking_back_past_the_card_clears_the_ticket() {
     s.mark_filed(filed, 3, "u").unwrap();
     assert!(!s.supersede(filed, 1).unwrap().card_cleared);
     assert_eq!(s.draft(filed).unwrap().unwrap().title.as_deref(), Some("T"));
+}
+
+// --- What industry 1.0.0 left on disk ----------------------------------------
+
+/// A store made from `sql`, a dump of what industry v1.0.0 left on disk,
+/// opened as 2.0 opens it.
+fn left_by_1_0_0(sql: &str) -> (TestDir, Store) {
+    let dir = TestDir::new("wizard-store");
+    let path = dir.join("wizard.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+    let s = Store::open(&path).unwrap();
+    (dir, s)
+}
+
+/// What a store takes that only one of 1.0 can: an offer under a line, a
+/// ticket version that says what shaped it, and a draft that does.
+fn takes_what_1_0_added(s: &Store, id: i64) {
+    let offer = Offer {
+        choices: vec!["Go there".to_owned()],
+        issue: Some(31),
+    };
+    s.append_with(id, Who::Wizard, "Issue 31 is close.", Some(&offer), 200)
+        .unwrap();
+    let line = s.lines(id, 0).unwrap().pop().unwrap();
+    assert_eq!((line.choices, line.issue), (Some(offer.choices), Some(31)));
+    s.set_ticket(id, Kind::Bug, "P", "Newer", "B", &shaped(), 201)
+        .unwrap();
+    let last = s.ticket_versions(id).unwrap().pop().unwrap();
+    assert_eq!(last.shaped, ["specs@0123:grill", "specs@0123:spec"]);
+    assert_eq!(last.shaped_with, ["Spec interview"]);
+    s.shape_draft(id, &["Docs".to_owned()]).unwrap();
+    assert_eq!(s.draft_shaped_with(id).unwrap(), ["Docs"]);
+}
+
+/// Industry 2.0 updates from 1.0.x: a store v1.0.0 made
+/// opens under 2.0 as it is and keeps what it held.
+#[test]
+fn a_store_as_1_0_0_made_it_opens_and_keeps_its_drafts() {
+    let (_d, s) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-new.sql"));
+    assert!(s.owned(1, "acme", "ann").unwrap().is_some());
+    assert_eq!(
+        s.filing_key(1).unwrap(),
+        "w1-e3e943272f5730045daa739d89fc76c5",
+        "the token v1.0.0 gave it"
+    );
+    let lines = s.lines(1, 0).unwrap();
+    assert_eq!(lines[0].text, "the chat jumps");
+    assert_eq!(
+        (lines[1].choices.clone(), lines[1].issue),
+        (Some(vec!["Yes, that chat".to_owned()]), Some(12))
+    );
+    let v = s.ticket_versions(1).unwrap();
+    assert_eq!(v[0].shaped, ["specs@0123:grill", "specs@0123:spec"]);
+    assert_eq!(s.shaped_with(1).unwrap(), ["Spec interview"]);
+    takes_what_1_0_added(&s, 1);
+}
+
+/// And the oldest store, which v1.0.0 added the columns to when it opened
+/// it: its draft has the token v1.0.0 gave it, so its filing key is there
+/// with no backfill, and its rows read as ones nothing shaped.
+#[test]
+fn a_store_1_0_0_brought_up_to_date_opens_and_keeps_its_drafts() {
+    let (_d, s) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-grown.sql"));
+    assert!(s.owned(1, "acme", "ann").unwrap().is_some());
+    let key = s.filing_key(1).unwrap();
+    assert_eq!(
+        key, "w1-60f0ce410771ba71f6024742788c502d",
+        "the token v1.0.0's backfill gave it, left alone"
+    );
+    let lines = s.lines(1, 0).unwrap();
+    assert_eq!(
+        (
+            lines[0].text.as_str(),
+            lines[0].choices.clone(),
+            lines[0].issue
+        ),
+        ("the chat jumps", None, None)
+    );
+    let v = s.ticket_versions(1).unwrap();
+    assert_eq!((v[0].title.as_str(), v[0].shaped.len()), ("Old", 0));
+    assert_eq!(s.draft_shaped_with(1).unwrap(), Vec::<String>::new());
+    takes_what_1_0_added(&s, 1);
+    assert_eq!(
+        s.filing_key(1).unwrap(),
+        key,
+        "the key stays the draft's own"
+    );
 }

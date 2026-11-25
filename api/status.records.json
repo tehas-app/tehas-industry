@@ -1,5 +1,5 @@
 {
-  "api": 1,
+  "api": 2,
   "at": 1793280000,
   "pools": [
     {
@@ -19,7 +19,6 @@
           "held": 0,
           "passed_over": false,
           "waiting": 3,
-          "all_hands": false,
           "stuck": false,
           "stuck_for": 0,
           "blockers": [],
@@ -83,7 +82,6 @@
           "held": 600,
           "passed_over": true,
           "waiting": 2,
-          "all_hands": false,
           "stuck": true,
           "stuck_for": 1830,
           "blockers": [
@@ -168,10 +166,6 @@
           "peak": 64000,
           "last_end": "hours"
         },
-        "feed": {
-          "on": true,
-          "from": "settings"
-        },
         "holds": {
           "day": "2026-11-19",
           "count": 2
@@ -196,18 +190,7 @@
       "mount": "/srv",
       "total": 1000000000000,
       "free": 520000000000
-    },
-    "frozen": [
-      {
-        "factory": "acme-api",
-        "issue": 12,
-        "container": "tehas-cycle-12",
-        "at": 1793270000
-      }
-    ],
-    "freezes": [
-      "thawed acme-api #11: its cycle ended"
-    ]
+    }
   },
   "skill_repos": [
     {
@@ -220,6 +203,7 @@
       ]
     }
   ],
+  "events": [],
   "usage": {
     "day": "2026-11-19",
     "hour": "2026-11-19T08",

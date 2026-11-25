@@ -62,10 +62,10 @@ fact it lacked>. <what to do differently>. Start from the default branch.
 - After two rounds of notes, replace the body with one short spec; the edit
   history keeps the old text. Contradicting notes run explore out of time.
 - Then the adapter's requeue. A note in the body is for a change of scope,
-  a fact or a deliverable; guidance alone goes where the adapter says a
-  comment reaches the run and the factory will start it. Under a grant
-  where a body change ends the approval, hand the issue to the person
-  instead of applying the approval.
+  a fact or a deliverable; guidance alone goes where the adapter says it
+  reaches the run. Where a body change ends the approval and your label
+  is not a person's, hand the issue to the person instead of applying the
+  approval.
 
 ## A scope note, for a release part
 
@@ -89,7 +89,7 @@ issues: Rust first). Split it.
    person's `tehas:refine` runs the same planner: a refine turn that failed
    is handled as `planning.md` says ("A refine turn that failed"), and is
    asked of the owner, not planned again by the millwright.
-3. Read the draft. If it is the half asked for, tick **File this plan**; if
+3. Read the draft. If it is the half asked for, reply with the number of **File this plan**; if
    not, rewrite the body, not a reply. A turn that fails inside the planner
    is rerun with a reply.
 4. End the session (an open session holds its issue), queue the issue the

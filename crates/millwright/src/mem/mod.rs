@@ -8,18 +8,18 @@
 //! a failed query or no such row, 2 held (`hold free`), 64 a bad command, 78
 //! a setting missing or malformed, said before anything is read or written.
 
-pub mod ask;
-pub mod audit;
-pub mod case;
-pub mod db;
+pub(crate) mod ask;
+pub(crate) mod audit;
+pub(crate) mod case;
+pub(crate) mod db;
 pub mod hold;
-pub mod lesson;
-pub mod log;
-pub mod recall;
-pub mod stats;
-pub mod strays;
+pub(crate) mod lesson;
+pub(crate) mod log;
+pub(crate) mod recall;
+pub(crate) mod stats;
+pub(crate) mod strays;
 pub mod subject;
-pub mod triage;
+pub(crate) mod triage;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -28,7 +28,8 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 
 /// The verbs here, as `mw-mem`'s usage says them.
-pub const USAGE: &str = "Usage: MW_FACTORY=<name> mw-mem <command> [args]
+pub const USAGE: &str = queue::fill!(
+    "Usage: MW_FACTORY=<name> mw-mem <command> [args]
   init                                    create the tables (safe to repeat)
   case add <issue> <signal> <cause> <action> [evidence]
                                           a run that needed you; prints its id
@@ -45,13 +46,13 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> mw-mem <command> [args]
                                           scope: global, industry, factory
                                           or trait:<key>=<value>; prints
                                           its id. --under records the
-                                          setting's value now (MW_FEED,
-                                          MW_GRANT or MW_REACH): recall
-                                          leaves the lesson out once it
-                                          changes. A lesson that names a
-                                          setting (MW_*, TEHAS_*) or is
-                                          --under one needs --source, the
-                                          settings file and key it read;
+                                          setting's value now (MW_REACH):
+                                          recall leaves the lesson out
+                                          once it changes. A lesson that
+                                          names a setting (MW_*, TEHAS_*)
+                                          or is --under one needs
+                                          --source, the settings file and
+                                          key it read;
                                           'observed' is refused for it
   lesson seen <id|topic> [case-id]        the lesson held again; prints it
   lesson set <id> <candidate|adopted>
@@ -88,16 +89,16 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> mw-mem <command> [args]
                                           so the workshop offers them as buttons.
                                           --pr names the pull request it is
                                           about. The issue and the pull request
-                                          are read on GitHub first: a CLOSED
+                                          are read on GitHub first: a closed
                                           issue, or one not read, is refused
-                                          (1); a MERGED pull request is said
+                                          (1); a merged pull request is said
   ask open [--all|--limit <n>]            this factory's unanswered asks whose
                                           work is not done, one a line: id,
                                           time, issue, question and options,
                                           separated by a tab. Each ask's issue
                                           and pull request are read on GitHub:
-                                          one whose issue is CLOSED or whose
-                                          pull request is MERGED is not shown
+                                          one whose issue is closed or whose
+                                          pull request is merged is not shown
                                           but named on a line in brackets, and
                                           so is one not read, which exits 1.
                                           The newest 20, text cut, and a last
@@ -109,8 +110,8 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> mw-mem <command> [args]
                                           brackets, each open issue whose last
                                           ask was answered that long ago and
                                           which still carries
-                                          needs-human-attention or
-                                          tehas:question, or has not changed
+                                          {label::NEEDS_PERSON} or
+                                          {label::QUESTION}, or has not changed
                                           since the answer
   ask answer <id> <answer>                record the owner's answer. An answer
                                           that ends in '?', lists choices
@@ -179,7 +180,8 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> mw-mem <command> [args]
                                           are this factory's
 case open, ask open, ask stale, hold list and hold free exit 1, after what
 they read and a line `unread <n> rows under another industry name`, when
-this factory has such rows under another industry name: adopt moves them.";
+this factory has such rows under another industry name: adopt moves them."
+);
 
 /// Why a verb stopped: its exit code, the line it says on stderr, and what
 /// it still prints on standard output (`hold free`'s holds).
@@ -235,11 +237,7 @@ impl Stop {
 
 /// The settings a lesson can be written under, each with its value when
 /// unset and the values it may take.
-pub const LESSON_SETTINGS: &[(&str, &str, &[&str])] = &[
-    ("MW_FEED", "0", &["0", "1"]),
-    ("MW_GRANT", "owner", &["owner", "millwright"]),
-    ("MW_REACH", "ssh", &["ssh", "mcp"]),
-];
+pub const LESSON_SETTINGS: &[(&str, &str, &[&str])] = &[("MW_REACH", "ssh", &["ssh", "mcp"])];
 
 /// What the memory verbs read of the factory's settings, as `mw_load` left
 /// them in the environment.
@@ -326,7 +324,7 @@ impl Settings {
             (None, None) => return Err(Stop::setting("neither MW_MEMORY nor HOME is set")),
         };
         let repo = set("MW_REPO");
-        if let Some(r) = repo.as_deref().filter(|r| !settings::is_repo(r)) {
+        if let Some(r) = repo.as_deref().filter(|r| !queue::login::is_repo(r)) {
             return Err(Stop::setting(format!("MW_REPO is owner/name, not {r}")));
         }
         let config_dir = set("MW_CONFIG_DIR")
@@ -593,11 +591,12 @@ fn table(header: &[&str], rows: &[Vec<String>], show: bool) -> String {
 
 /// Runs one verb: `args` are what follows `mem`, and `github` what `ask`
 /// reads an ask's issue and pull request through. Returns what it prints on
-/// standard output.
+/// standard output; a warning of a verb that goes on goes to `err`.
 pub fn run(
     args: &[String],
     settings: &Settings,
     github: &dyn subject::Subjects,
+    err: &mut dyn std::io::Write,
 ) -> Result<String, Stop> {
     let Some((verb, rest)) = args.split_first() else {
         return Err(Stop::usage());
@@ -638,7 +637,7 @@ pub fn run(
         }
         _ => None,
     };
-    let out = run_verb(&db, settings, github, verb)?;
+    let out = run_verb(&db, settings, github, verb, err)?;
     match strays {
         Some(read) => strays::checked(&db, settings, &read, out),
         None => Ok(out),
@@ -660,6 +659,7 @@ fn run_verb(
     settings: &Settings,
     github: &dyn subject::Subjects,
     verb: Verb,
+    err: &mut dyn std::io::Write,
 ) -> Result<String, Stop> {
     match verb {
         Verb::Init => Ok(String::new()),
@@ -667,7 +667,7 @@ fn run_verb(
         Verb::Lesson(l) => lesson::run(db, settings, l),
         Verb::Recall(r) => recall::run(db, settings, &r),
         Verb::Export(min) => recall::export(db, settings, min),
-        Verb::Ask(a) => ask::run(db, settings, github, a),
+        Verb::Ask(a) => ask::run(db, settings, github, a, err),
         Verb::Hold(h) => hold::run(db, settings, h),
         Verb::Triage(t) => triage::run(db, settings, t),
         Verb::Audit(a) => audit::run(db, settings, a),

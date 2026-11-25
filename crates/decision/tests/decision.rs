@@ -245,34 +245,7 @@ fn a_down_factory_at_its_budget_says_it_did_not_answer() {
 }
 
 #[test]
-fn a_factory_with_no_budget_keeps_its_reason_under_all_hands() {
-    let fs = [
-        with(up("crisis", Low, 0, 1), |r| r.all_hands = true),
-        up("idle", High, 0, 0),
-    ];
-    let d = decide(&pool(4), &fs, &State::default(), T0);
-    assert_eq!(get(&d, "idle").why, Why::NothingWaiting);
-}
-
-#[test]
-fn an_all_hands_factory_at_its_budget_says_another_is_all_hands() {
-    // The all-hands gate took the slots before the budget was asked, so the
-    // budget says nothing the operator would act on and the escalation is
-    // what the reason has to carry.
-    let fs = [
-        with(up("crisis", Low, 0, 1), |r| r.all_hands = true),
-        at_budget(up("spent", High, 0, 5)),
-    ];
-    let d = decide(&pool(4), &fs, &State::default(), T0);
-    assert_eq!(get(&d, "spent").why, Why::AllHands);
-    assert_eq!(get(&d, "spent").cycles, 0);
-    assert_eq!(get(&d, "crisis").slots, 1, "and the pool is still its");
-}
-
-#[test]
-fn a_factory_at_its_budget_says_so_when_no_one_is_all_hands() {
-    // The same factory, with no escalation in the pool: the budget is the
-    // reason, which is what the test above gives up to name it.
+fn a_factory_at_its_budget_says_so() {
     let fs = [at_budget(up("spent", High, 0, 5))];
     let d = decide(&pool(4), &fs, &State::default(), T0);
     assert_eq!(get(&d, "spent").why, Why::BudgetSpent);
@@ -280,57 +253,11 @@ fn a_factory_at_its_budget_says_so_when_no_one_is_all_hands() {
 
 #[test]
 fn the_held_clock_stops_while_a_factory_is_at_its_budget() {
-    assert_eq!(
-        stopped_by(at_budget(up("low", Low, 0, 5)), false),
-        30 + HOUR
-    );
+    assert_eq!(stopped_by(at_budget(up("low", Low, 0, 5))), 30 + HOUR);
 }
 
 #[test]
-fn all_hands_only_all_hands_factories_get_slots_and_unused_room_stays_empty() {
-    let fs = [
-        with(up("crisis", Low, 0, 1), |r| r.all_hands = true),
-        up("high", High, 0, 5),
-    ];
-    let d = decide(&pool(4), &fs, &State::default(), T0);
-    assert_eq!(get(&d, "crisis").slots, 1);
-    assert_eq!(get(&d, "high").slots, 0);
-    assert_eq!(get(&d, "high").cycles, 0);
-    assert_eq!(get(&d, "high").why, Why::AllHands);
-}
-
-#[test]
-fn all_hands_beats_the_waiting_limit() {
-    let fs = [
-        with(up("crisis", Normal, 0, 5), |r| r.all_hands = true),
-        up("starved", Low, 0, 5),
-    ];
-    let mut state = State::default();
-    state.factories.insert(
-        "starved".into(),
-        decision::FactoryState {
-            held: 2 * DAY,
-            passed_over: true,
-            ..Default::default()
-        },
-    );
-    let d = decide(&pool(2), &fs, &state, T0);
-    assert_eq!(get(&d, "crisis").slots, 2);
-    assert_eq!(get(&d, "starved").slots, 0);
-}
-
-#[test]
-fn an_all_hands_factory_with_nothing_waiting_still_holds_the_pool() {
-    let fs = [
-        with(up("crisis", Normal, 1, 0), |r| r.all_hands = true),
-        up("other", High, 0, 5),
-    ];
-    let d = decide(&pool(4), &fs, &State::default(), T0);
-    assert_eq!(get(&d, "other").cycles, 0);
-}
-
-#[test]
-fn a_stale_factory_saying_all_hands_does_not_hold_the_pool() {
+fn a_stale_factory_does_not_hold_the_pool() {
     // A stale report counts as down, and the loop gives it no report.
     let fs = [
         Factory {
@@ -351,20 +278,20 @@ fn a_stale_factory_saying_all_hands_does_not_hold_the_pool() {
 }
 
 #[test]
-fn plan_is_on_unless_another_factory_is_all_hands() {
-    let fs = [up("a", Normal, 0, 0), up("b", Normal, 0, 0)];
-    let d = decide(&pool(2), &fs, &State::default(), T0);
-    assert!(get(&d, "a").plan && get(&d, "b").plan);
-
+fn plan_is_on_unless_the_disk_holds() {
+    // Only the disk guard turns planning off; see
+    // a_disk_hold_gives_every_factory_a_limit_of_0.
     let fs = [
-        with(up("a", Normal, 0, 0), |r| r.all_hands = true),
-        up("b", Normal, 0, 0),
-        with(up("c", Normal, 0, 0), |r| r.all_hands = true),
+        up("idle", Normal, 0, 0),
+        up("busy", High, 2, 5),
+        with(up("paused", Low, 0, 3), |r| r.paused = true),
+        at_budget(up("spent", Normal, 0, 3)),
+        down("gone", Normal, 1),
     ];
     let d = decide(&pool(2), &fs, &State::default(), T0);
-    assert!(get(&d, "a").plan, "an all-hands factory keeps planning");
-    assert!(get(&d, "c").plan, "and so does a second one");
-    assert!(!get(&d, "b").plan);
+    for name in ["idle", "busy", "paused", "spent", "gone"] {
+        assert!(get(&d, name).plan, "{name}");
+    }
 }
 
 #[test]
@@ -469,15 +396,11 @@ fn the_clock_keeps_running_while_the_pool_stays_full_after_a_pass_over() {
 
 /// Low is passed over at T0, then `then` holds for an hour, then the old
 /// conditions return for another hour.
-fn stopped_by(then: Factory, all_hands_elsewhere: bool) -> Seconds {
+fn stopped_by(then: Factory) -> Seconds {
     let p = pool(1);
     let busy = [up("high", High, 0, 5), up("low", Low, 0, 5)];
     let d = decide(&p, &busy, &State::default(), T0);
-    let mut high = up("high", High, 1, 5);
-    if all_hands_elsewhere {
-        high = with(high, |r| r.all_hands = true);
-    }
-    let d = decide(&p, &[high, then], &d.state, T0 + 30);
+    let d = decide(&p, &[up("high", High, 1, 5), then], &d.state, T0 + 30);
     let full = [up("high", High, 1, 5), up("low", Low, 0, 5)];
     let d = decide(&p, &full, &d.state, T0 + 30 + HOUR);
     let d = decide(&p, &full, &d.state, T0 + 30 + 2 * HOUR);
@@ -487,18 +410,18 @@ fn stopped_by(then: Factory, all_hands_elsewhere: bool) -> Seconds {
 #[test]
 fn the_clock_stops_while_paused() {
     let paused = with(up("low", Low, 0, 5), |r| r.paused = true);
-    assert_eq!(stopped_by(paused, false), 30 + HOUR);
+    assert_eq!(stopped_by(paused), 30 + HOUR);
 }
 
 #[test]
 fn the_clock_stops_at_the_factorys_own_limits() {
     let full = with(up("low", Low, 0, 5), |r| r.room = Some(0));
-    assert_eq!(stopped_by(full, false), 30 + HOUR);
+    assert_eq!(stopped_by(full), 30 + HOUR);
 }
 
 #[test]
 fn the_clock_stops_with_nothing_waiting() {
-    assert_eq!(stopped_by(up("low", Low, 0, 0), false), 30 + HOUR);
+    assert_eq!(stopped_by(up("low", Low, 0, 0)), 30 + HOUR);
 }
 
 #[test]
@@ -513,12 +436,7 @@ fn the_clock_stops_while_down() {
         wip: None,
         waiting_review: None,
     };
-    assert_eq!(stopped_by(down, false), 30 + HOUR);
-}
-
-#[test]
-fn the_clock_stops_while_any_factory_is_all_hands() {
-    assert_eq!(stopped_by(up("low", Low, 0, 5), true), 30 + HOUR);
+    assert_eq!(stopped_by(down), 30 + HOUR);
 }
 
 #[test]
@@ -750,10 +668,9 @@ fn a_disk_hold_gives_every_factory_a_limit_of_0() {
         disk_held(up("busy", High, 2, 5)),
         disk_held(up("idle", Low, 0, 0)),
         disk_held(at_budget(up("spent", Normal, 1, 3))),
-        disk_held(with(up("crisis", Low, 0, 1), |r| r.all_hands = true)),
     ];
     let d = decide(&pool(8), &fs, &State::default(), T0);
-    for name in ["busy", "idle", "spent", "crisis"] {
+    for name in ["busy", "idle", "spent"] {
         let a = get(&d, name);
         assert_eq!(a.why, Why::DiskHeld, "{name}");
         assert_eq!((a.cycles, a.plan, a.slots), (0, false, 0), "{name}");

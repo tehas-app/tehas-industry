@@ -2,7 +2,7 @@
 //! issue's text, laid out and masked here, and what a filing may hold. The
 //! write is the route's (`POST /obeya/f/<factory>/report`).
 
-use crate::console::mask_secrets;
+use workshop_sessions::scrub::mask_secrets;
 
 /// The one repository a debug output is filed in. A fork changes it here.
 pub const REPO: &str = "tehas-app/tehas-obeya";

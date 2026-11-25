@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use testing::TestDir;
-use wizard::memory::{Memory, search_with};
+use wizard::tools::{Memory, search_with};
 
 fn dir(name: &str) -> TestDir {
     TestDir::new(&format!("wizard-memory-{name}"))

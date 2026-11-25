@@ -18,31 +18,37 @@ bytes.workspace = true
 chrono.workspace = true
 model-client = { path = "../model-client" }
 factory-api = { path = "../factory-api" }
-gate-client = { path = "../gate-client" }
+net = { path = "../net" }
 wire = { path = "../wire" }
-github-app = { path = "../github-app" }
+workshop-auth = { path = "../workshop-auth" }
+workshop-sessions = { path = "../workshop-sessions" }
+workshop-sync = { path = "../workshop-sync" }
 github-client = { path = "../github-client" }
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 mcp = { path = "../mcp" }
 queue = { path = "../queue" }
-rusqlite.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
 sha2.workspace = true
+tehas-ports.workspace = true
 tokio.workspace = true
-web-kit = { path = "../web-kit" }
+site = { path = "../site" }
 zip.workspace = true
 quick-xml.workspace = true
 calamine.workspace = true
 pdf-extract.workspace = true
 
 [dev-dependencies]
+# The adapter's fake GitHub, for the tests that mint its tokens.
+github-client = { path = "../github-client", features = ["fake"] }
 # The tests read the clock (chrono::Utc::now), which the library does not.
 chrono.workspace = true
+gate-client = { path = "../gate-client" }
 millwright = { path = "../millwright" }
+rusqlite.workspace = true
+serde.workspace = true
 testing = { path = "../testing", features = ["fakes"] }
 
 [lints]

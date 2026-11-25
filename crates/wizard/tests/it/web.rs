@@ -12,9 +12,9 @@ use hyper::{HeaderMap, Request};
 use serde_json::{Value, json};
 use settings::WizardLimits;
 use wizard::Secret;
+use wizard::Workshop;
 use wizard::decide::Kind;
 use wizard::web::{self, App};
-use wizard::workshop::Workshop;
 
 const NOW: i64 = 1_800_000_000;
 const DAY: i64 = 86_400;
@@ -797,9 +797,36 @@ async fn the_stream_ends_when_the_draft_is_gone() {
     assert!(body.frame().await.is_none());
 }
 
-/// workshop that takes its time to file: `who` answers at once, `file` after
-/// half a second.
-fn slow_workshop(files: Arc<std::sync::atomic::AtomicUsize>) -> String {
+/// What a held workshop's filings tell the test: each one says it arrived
+/// and then waits for the test to let it go, so a test acts mid-filing by
+/// what happened, not by how long it waited.
+struct Filings {
+    filed: std::sync::atomic::AtomicUsize,
+    arrived: tokio::sync::Notify,
+    go: tokio::sync::Semaphore,
+}
+
+impl Filings {
+    /// Waits until a filing reached the workshop.
+    async fn arrived(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(30), self.arrived.notified())
+            .await
+            .expect("no filing reached the workshop");
+    }
+
+    /// Lets one filing answer.
+    fn go(&self) {
+        self.go.add_permits(1);
+    }
+
+    fn filed(&self) -> usize {
+        self.filed.load(Ordering::Relaxed)
+    }
+}
+
+/// workshop that holds each filing: `who` answers at once, `file` once the
+/// test lets it go.
+fn held_workshop(filings: Arc<Filings>) -> String {
     use hyper::service::service_fn;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -808,14 +835,15 @@ fn slow_workshop(files: Arc<std::sync::atomic::AtomicUsize>) -> String {
         let listener = tokio::net::TcpListener::from_std(listener).unwrap();
         loop {
             let (stream, _) = listener.accept().await.unwrap();
-            let files = Arc::clone(&files);
+            let filings = Arc::clone(&filings);
             tokio::spawn(async move {
                 let service = service_fn(move |req: Request<hyper::body::Incoming>| {
-                    let files = Arc::clone(&files);
+                    let filings = Arc::clone(&filings);
                     async move {
                         let body = if req.uri().path() == "/wizard/file" {
-                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                            files.fetch_add(1, Ordering::Relaxed);
+                            filings.arrived.notify_one();
+                            filings.go.acquire().await.unwrap().forget();
+                            filings.filed.fetch_add(1, Ordering::Relaxed);
                             json!({"number": 21, "url": "https://github.com/acme/app/issues/21"})
                         } else {
                             who("ann", true, true, "public")
@@ -834,13 +862,17 @@ fn slow_workshop(files: Arc<std::sync::atomic::AtomicUsize>) -> String {
     url
 }
 
-/// A world whose workshop takes half a second to file, and how many it filed.
-fn slow_world(name: &str) -> (World, Arc<std::sync::atomic::AtomicUsize>) {
+/// A world whose workshop holds each filing until the test lets it go.
+fn held_world(name: &str) -> (World, Arc<Filings>) {
     let dir = testing::TestDir::new(&format!("wizard-{name}"));
     let github = fake::start();
     github.set("/search/issues", 200, &json!({"items": []}));
-    let files = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let url = slow_workshop(Arc::clone(&files));
+    let filings = Arc::new(Filings {
+        filed: std::sync::atomic::AtomicUsize::new(0),
+        arrived: tokio::sync::Notify::new(),
+        go: tokio::sync::Semaphore::new(0),
+    });
+    let url = held_workshop(Arc::clone(&filings));
     let (tools, _) = common::tools(&dir, &github.url);
     let model = Arc::new(Script::new(talk()));
     let f = Workshop::new(&url, "http://industry.example.org", Secret::new("k")).unwrap();
@@ -860,12 +892,12 @@ fn slow_world(name: &str) -> (World, Arc<std::sync::atomic::AtomicUsize>) {
         clock: Arc::new(AtomicI64::new(NOW)),
         _dir: dir,
     };
-    (w, files)
+    (w, filings)
 }
 
 #[tokio::test]
 async fn a_press_whose_page_goes_away_still_files_and_frees_the_draft() {
-    let (w, files) = slow_world("web-gone");
+    let (w, filings) = held_world("web-gone");
     let (id, v) = w.start("feature").await;
     let v = w.say(id, v, "I want tokens per day").await;
     let v = w.say(id, v, "yes, the token panel").await;
@@ -874,9 +906,10 @@ async fn a_press_whose_page_goes_away_still_files_and_frees_the_draft() {
         .body(Full::new(Bytes::from(json!({"version": v}).to_string())))
         .unwrap();
     let press = tokio::spawn(Arc::clone(&w.app).handle(req));
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    filings.arrived().await;
     // The page goes away while workshop files.
     press.abort();
+    filings.go();
     let mut filed = None;
     for _ in 0..100 {
         filed = w.app.store().draft(id).unwrap().unwrap().filed_number;
@@ -886,7 +919,7 @@ async fn a_press_whose_page_goes_away_still_files_and_frees_the_draft() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert_eq!(filed, Some(21));
-    assert_eq!(files.load(Ordering::Relaxed), 1);
+    assert_eq!(filings.filed(), 1);
     assert!(!w.app.filing_kept(id));
     let (_, a) = w.say_only(id, v, "one more thing").await;
     assert_ne!(a["error"], web::BUSY, "{a}");
@@ -894,7 +927,7 @@ async fn a_press_whose_page_goes_away_still_files_and_frees_the_draft() {
 
 #[tokio::test]
 async fn a_draft_being_filed_is_not_discarded() {
-    let (w, files) = slow_world("web-held");
+    let (w, filings) = held_world("web-held");
     let (id, v) = w.start("feature").await;
     let v = w.say(id, v, "I want tokens per day").await;
     let v = w.say(id, v, "yes, the token panel").await;
@@ -904,7 +937,7 @@ async fn a_draft_being_filed_is_not_discarded() {
         .body(Full::new(Bytes::from(json!({"version": v}).to_string())))
         .unwrap();
     let press = tokio::spawn(Arc::clone(&w.app).handle(req));
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    filings.arrived().await;
     let (s, a) = w
         .ask("DELETE", &format!("/api/acme/drafts/{id}"), None)
         .await;
@@ -923,9 +956,10 @@ async fn a_draft_being_filed_is_not_discarded() {
         (Some(1), Some(1))
     );
     assert!(w.app.store().draft(other).unwrap().is_none());
+    filings.go();
     let res = press.await.unwrap();
     assert_eq!(res.status().as_u16(), 200);
-    assert_eq!(files.load(Ordering::Relaxed), 1);
+    assert_eq!(filings.filed(), 1);
     assert_eq!(
         w.app.store().draft(id).unwrap().unwrap().filed_number,
         Some(21)
@@ -958,9 +992,8 @@ async fn a_call_s_session_is_what_the_read_token_is_asked_with() {
     };
     let (mut tools, _) = common::tools(&dir, &github.url);
     // No git: the checkout's refresh fails at once and reaches no network.
-    tools.checkout = Arc::new(
-        wizard::checkout::Checkout::at(&dir.join("checkout"), "acme/app").with_git("false"),
-    );
+    tools.checkout =
+        Arc::new(wizard::tools::Checkout::at(&dir.join("checkout"), "acme/app").with_git("false"));
     tools.token = Arc::new(wizard::Token::from_workshop(
         Arc::new(reach("wizard-key")),
         "acme",

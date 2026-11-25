@@ -14,6 +14,7 @@ path = "src/main.rs"
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
 model-client = { path = "../model-client" }
+net = { path = "../net" }
 queue = { path = "../queue" }
 regex.workspace = true
 rubrics = { path = "../rubrics" }
@@ -22,9 +23,9 @@ serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
 sha2.workspace = true
+tehas-ports.workspace = true
 tokio.workspace = true
 github-client = { path = "../github-client" }
-web-kit = { path = "../web-kit" }
 wire = { path = "../wire" }
 
 [dev-dependencies]

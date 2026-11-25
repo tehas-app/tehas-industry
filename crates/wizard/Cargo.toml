@@ -16,18 +16,19 @@ askama.workspace = true
 bytes.workspace = true
 model-client = { path = "../model-client" }
 factory-api = { path = "../factory-api" }
-github-app = { path = "../github-app" }
 github-client = { path = "../github-client" }
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+net = { path = "../net" }
+queue = { path = "../queue" }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
 ticket-text = { path = "../ticket-text" }
 tokio.workspace = true
-web-kit = { path = "../web-kit" }
+site = { path = "../site" }
 
 [dev-dependencies]
 testing = { path = "../testing", features = ["fakes"] }

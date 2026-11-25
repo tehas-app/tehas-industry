@@ -1,0 +1,4 @@
+tag = "v1.0.0"
+pool = "main"
+size = "small"
+workshop = { wizard = true, retract_links = false }

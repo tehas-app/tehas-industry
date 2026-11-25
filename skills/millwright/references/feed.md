@@ -26,7 +26,7 @@ Queue only what one run can finish in one pull request:
 
 Run `factory overlap <issue>` before every ready, the requeue of a
 stopped issue too, and before naming an issue to the owner as waiting on
-their tick: a ready they give on an overlapping issue parks as surely as
+their answer: a ready they give on an overlapping issue parks as surely as
 one you give. It compares against running cycles, issues already
 ready and open pull requests. An issue's paths are the items of its
 body's `[paths: ...]` lists, or the backticked paths in its body when it
@@ -84,3 +84,33 @@ ready. Two lanes missing, a security lane missing, lanes that failed on
 what its factory calls lanes and caps.
 
 Do not flood the queue. A long queue of doubtful issues only produces stops.
+
+## Who starts work
+
+A start rests on a person's approval. The millwright's own approval
+starts nothing, save where the adapter says the factory takes it. So
+whatever starts work (a new or reshaped issue's first approval, a retry
+with guidance or a changed body, a planning session, a refine again after
+one that failed) is prepared by the millwright, then asked of the person
+in the chat with the issue's link. A first approval is asked in the pass's
+approval digest, never on its own. How the factory takes a start, and
+who retries a stopped run, is the adapter's README ("Who starts a cycle"
+in the tehas adapter). In a session of a person's own whose login the
+factory takes as theirs, a ready is that person's approval, given after the
+checks of "Before any ready".
+
+The queue's order is `scripts/queue`'s alone: `industry-workshop` sends its
+ranking to the factory on every sync, so an order set any other way does not
+last. A state `scripts/queue` prints (`Running`, `Held`, `InReview`,
+`NeedsApproval`) is the queue's own reading, not evidence of who holds a
+ticket: before you say a person or a session holds one, or that it waits on
+an approval, confirm it from the issue's labels and its label events (who
+added or removed which, and when). `tehas:blocked` is still set by hand,
+with its `by=` marker, when an issue must wait for another; the queue reads
+it and does not start the issue before its blockers close.
+
+Keep the line full. When nothing shaped is left, shape the next work in the
+same pass: the open epics' parts, true backlog items, industry's cycle
+findings, bug tickets. When there is nothing left to shape either, the idle
+time goes to an audit (`../millwright-audit/SKILL.md`), which files work for
+later.

@@ -4,8 +4,8 @@
 //! session building tehas #299 to #301.
 
 use crate::{
-    Api, CYCLE_WRITES, CycleWrites, Cycles, DiskCycles, Drain, Error, FREEZE, Freeze, History,
-    LimitSet, LimitShow, LimitState, Status, history_after, history_issue, thaw_args,
+    Api, CYCLE_WRITES, CycleWrites, Cycles, DiskCycles, Drain, Error, History, LimitSet, LimitShow,
+    LimitState, Status, history_after, history_issue,
 };
 use serde_json::{Value, json};
 
@@ -38,7 +38,7 @@ fn api_parses_the_spec_example() {
     assert_eq!(api.commit.as_deref(), Some("cb6912a"));
     assert_eq!(api.repo, "janit/tehas");
     assert_eq!(api.millwright.as_deref(), Some("tehas-millwright"));
-    assert!(api.has("millwright-grant"));
+    assert!(api.has("host-start"));
     api.check_manageable().unwrap();
 }
 
@@ -164,7 +164,6 @@ fn status_parses_the_spec_example() {
     assert_eq!(s.state, "pass");
     assert!(s.reasons.is_empty());
     assert!(!s.is_paused());
-    assert_eq!(s.all_hands, Some(false));
     assert_eq!(s.limit.state, LimitState::Ok);
     assert_eq!(s.limit.cycles, Some(1));
     assert_eq!(s.limit.plan, Some(true));
@@ -207,39 +206,8 @@ fn either_pause_pauses() {
 }
 
 #[test]
-fn stale_and_all_hands_are_read() {
-    let s = status_with(|v| {
-        v["stale"] = json!(true);
-        v["allHands"] = json!(true);
-    })
-    .unwrap();
-    assert!(s.stale);
-    assert_eq!(s.all_hands, Some(true));
-}
-
-#[test]
-fn all_hands_left_out_or_null_is_unknown() {
-    let out = status_with(|v| {
-        v.as_object_mut().unwrap().remove("allHands");
-    })
-    .unwrap();
-    assert_eq!(out.all_hands, None);
-    assert_eq!(
-        status_with(|v| v["allHands"] = Value::Null)
-            .unwrap()
-            .all_hands,
-        None
-    );
-    assert!(status_with(|v| v["allHands"] = json!("yes")).is_err());
-}
-
-#[test]
-fn the_all_hands_feature() {
-    let api = Api::parse(&changed(API_JSON, |v| {
-        v["features"] = json!(["status", "all-hands"])
-    }))
-    .unwrap();
-    assert!(api.has("all-hands"));
+fn stale_is_read() {
+    assert!(status_with(|v| v["stale"] = json!(true)).unwrap().stale);
 }
 
 #[test]
@@ -274,7 +242,7 @@ fn an_unknown_limit_state_reads_as_unknown() {
 #[test]
 fn fields_left_out_when_unknown() {
     let s = status_with(|v| {
-        v["running"][0].as_object_mut().unwrap().remove("step");
+        v["running"][0].as_object_mut().unwrap().remove("progress");
         v["demand"] = json!({"waiting": 0});
         v["hold"] = Value::Null;
         v["room"] = json!({"cycles": 3});
@@ -503,15 +471,24 @@ fn the_limit_and_drain_features() {
     let api = Api::parse(&changed(API_JSON, |v| {
         v["features"] = json!([
             "status",
-            "millwright-grant",
-            "all-hands",
             "limit",
             "drain",
             "start-order",
             "host-message",
             "host-message-health",
             "refresh-pr",
-            "refresh-pr-starts"
+            "refresh-pr-starts",
+            "host-start",
+            "history",
+            "mcp-dashboard-keys",
+            "state-move",
+            "clean",
+            "disk",
+            "cycle-writes",
+            "settings-rules",
+            "status-previews",
+            "answer",
+            "question"
         ])
     }))
     .unwrap();
@@ -554,40 +531,55 @@ fn history_after_refuses_what_is_not_a_cursor() {
     }
 }
 
-// --- tehas#1579 (tehas v0.25.0): where a run is, for the ticket page -------
+// --- Where a run is, for the ticket page: under `progress` only ----------
 
+/// The step fields come only from `progress`. The same fields at the top, as
+/// tehas before 1.0 gave them, are not read, and what `progress` gives wins.
 #[test]
-fn a_tehas_before_the_progress_fields_gives_none() {
+fn the_step_comes_only_from_progress() {
     let s = status_with(|v| {
-        v["running"] = json!([{"issue": 12, "since": "2026-10-17T11:20:00Z", "step": "ci"}]);
+        v["running"] = json!([
+            {"issue": 12, "since": "2026-10-17T11:20:00Z", "step": "ci", "stepNumber": 3},
+            {"issue": 13, "since": "2026-10-17T11:20:00Z", "step": "ci", "round": 4,
+             "progress": {"step": "review", "stepNumber": 7, "stepTotal": 9}}
+        ]);
         v.as_object_mut().unwrap().remove("planning");
-        v.as_object_mut().unwrap().remove("prototypes");
     })
     .unwrap();
     let r = &s.running[0];
+    assert_eq!((r.step.as_deref(), r.step_number), (None, None));
+    let r = &s.running[1];
     assert_eq!(
-        (
-            r.step_number,
-            r.step_total,
-            r.round,
-            r.round_limit,
-            r.step_since
-        ),
-        (None, None, None, None, None)
+        (r.step.as_deref(), r.step_number, r.step_total, r.round),
+        (Some("review"), Some(7), Some(9), None)
     );
     assert!(s.planning.is_empty());
-    assert!(s.prototypes.is_empty());
+
+    let h = History::parse(
+        r#"{"api": 1, "runs": [
+            {"kind": "work", "issue": 4, "step": "ci", "cap": "disk",
+             "progress": {"step": "develop", "cap": "other", "turn": 2}}
+        ]}"#,
+    )
+    .unwrap();
+    let c = &h.cycles[0];
+    assert_eq!(c.step.as_deref(), Some("develop"));
+    assert_eq!(
+        c.cap.as_deref(),
+        Some("disk"),
+        "a field outside progress stays"
+    );
+    assert_eq!(c.turn, None, "progress gives only its own fields");
 }
 
 #[test]
 fn a_damaged_progress_field_is_none_and_the_status_still_reads() {
     let s = status_with(|v| {
         v["running"] = json!([{"issue": 12, "since": "2026-10-17T11:20:00Z",
-            "stepNumber": "7", "stepTotal": 0, "round": -1, "roundLimit": 1.5,
-            "stepSince": "soon"}]);
+            "progress": {"stepNumber": "7", "stepTotal": 0, "round": -1, "roundLimit": 1.5,
+            "stepSince": "soon"}}]);
         v["planning"] = json!([{"issue": 7, "turn": 0}, {"issue": 8, "turn": 2, "since": 5},
             "junk", {"turn": 1}]);
-        v["prototypes"] = json!({"issue": 21});
     })
     .unwrap();
     let r = &s.running[0];
@@ -604,7 +596,6 @@ fn a_damaged_progress_field_is_none_and_the_status_still_reads() {
     let turns: Vec<(u64, u32)> = s.planning.iter().map(|p| (p.issue, p.turn)).collect();
     assert_eq!(turns, [(8, 2)], "a turn of 0 or no issue is not a turn");
     assert_eq!(s.planning[0].since, None);
-    assert!(s.prototypes.is_empty(), "a list that is not one is empty");
 }
 
 #[test]
@@ -624,10 +615,10 @@ fn history_issue_is_the_shape_of_tehas_history() {
 #[test]
 fn a_history_line_that_does_not_read_is_left_out() {
     let h = History::parse(
-        r#"{"api": 1, "cycles": [
+        r#"{"api": 1, "runs": [
             {"kind": 7, "issue": 4},
             {"kind": "work"},
-            {"kind": "work", "issue": 4, "stepNumber": "x", "ended": "never"}
+            {"kind": "work", "issue": 4, "progress": {"stepNumber": "x"}, "ended": "never"}
         ]}"#,
     )
     .unwrap();
@@ -638,27 +629,27 @@ fn a_history_line_that_does_not_read_is_left_out() {
 
 #[test]
 fn history_must_say_api_1() {
-    assert!(History::parse(r#"{"api": 2, "cycles": []}"#).is_err());
-    assert!(History::parse(r#"{"cycles": []}"#).is_err());
+    assert!(History::parse(r#"{"api": 2, "runs": []}"#).is_err());
+    assert!(History::parse(r#"{"runs": []}"#).is_err());
 }
 
 #[test]
 fn history_lines_keep_each_line_as_it_came() {
     let h = crate::HistoryLines::parse(
-        r#"{"api": 1, "cycles": [{"kind": "refresh", "x": 1}, 3], "next": "1-2-3"}"#,
+        r#"{"api": 1, "runs": [{"kind": "refresh", "x": 1}, 3], "next": "1-2-3"}"#,
     )
     .unwrap();
     assert_eq!(h.cycles, [json!({"kind": "refresh", "x": 1}), json!(3)]);
     assert_eq!(h.next.as_deref(), Some("1-2-3"));
-    for none in [r#"{"api": 1}"#, r#"{"api": 1, "cycles": null}"#] {
+    for none in [r#"{"api": 1}"#, r#"{"api": 1, "runs": null}"#] {
         assert!(crate::HistoryLines::parse(none).unwrap().cycles.is_empty());
     }
     for bad in [
-        r#"{"api": 1, "cycles": "x"}"#,
-        r#"{"api": 1, "cycles": {"issue": 1}}"#,
-        r#"{"api": 1, "cycles": [], "next": 3}"#,
-        r#"{"api": 2, "cycles": []}"#,
-        r#"{"cycles": []}"#,
+        r#"{"api": 1, "runs": "x"}"#,
+        r#"{"api": 1, "runs": {"issue": 1}}"#,
+        r#"{"api": 1, "runs": [], "next": 3}"#,
+        r#"{"api": 2, "runs": []}"#,
+        r#"{"runs": []}"#,
     ] {
         assert!(crate::HistoryLines::parse(bad).is_err(), "{bad}");
     }
@@ -682,49 +673,15 @@ fn speaks_v1_reads_only_the_version() {
     }
 }
 
-#[test]
-fn the_freeze_feature() {
-    let api = Api::parse(&changed(API_JSON, |v| {
-        v["features"] = json!(["status", "limit", "freeze"])
-    }))
-    .unwrap();
-    assert!(api.has(FREEZE));
-    assert!(!Api::parse(API_JSON).unwrap().has(FREEZE));
-}
-
-/// `tehas thaw` takes an issue and `--json`, nothing else.
-#[test]
-fn thaw_takes_an_issue() {
-    assert_eq!(thaw_args(12).unwrap(), ["thaw", "12", "--json"]);
-    assert_eq!(thaw_args(0), None);
-}
-
-/// Every field of the answer is needed: one left out is not read as false,
-/// and another API version is refused.
-#[test]
-fn a_freeze_answer_needs_every_field() {
-    let whole = r#"{"api": 1, "issue": 12, "running": false, "asked": false, "frozen": false}"#;
-    let f = Freeze::parse(whole).unwrap();
-    assert!(!f.running && !f.asked && !f.frozen);
-    for field in ["issue", "running", "asked", "frozen"] {
-        let text = changed(whole, |v| {
-            v.as_object_mut().unwrap().remove(field);
-        });
-        assert!(Freeze::parse(&text).is_err(), "{field}");
-    }
-    assert!(Freeze::parse(&changed(whole, |v| v["api"] = json!(2))).is_err());
-}
-
-/// `cycle-writes` is a feature industry uses when a factory has it.
+/// `cycle-writes` is a feature industry needs.
 #[test]
 fn the_cycle_writes_feature() {
-    assert!(crate::OPTIONAL.contains(&CYCLE_WRITES));
+    assert!(crate::NEEDED.contains(&CYCLE_WRITES));
     let api = Api::parse(&changed(API_JSON, |v| {
         v["features"] = json!(["status", "limit", "cycle-writes"])
     }))
     .unwrap();
     assert!(api.has(CYCLE_WRITES));
-    assert!(!Api::parse(API_JSON).unwrap().has(CYCLE_WRITES));
 }
 
 /// The read asks for the cycles as JSON and never publishes, which writes.
@@ -735,7 +692,7 @@ fn the_disk_cycles_arguments() {
     assert!(!args.iter().any(|a| a == "--publish"));
 }
 
-const CYCLES: &str = r#"{"api": 1, "generatedAt": "2026-11-12T09:14:07Z", "filesystems": [],
+const CYCLES: &str = r#"{"api": 1, "time": "2026-11-12T09:14:07Z", "filesystems": [],
  "cycles": {"state": "read", "list": [
    {"issue": 12, "container": "tehas-work-12", "writableBytes": 2100000000,
     "blockWrittenBytes": 900000000}]}}"#;
@@ -903,8 +860,8 @@ fn a_disk_cycles_answer_that_is_not_whole_is_refused() {
 fn a_tehas_without_previews_says_none() {
     let s = status_with(|_| {}).unwrap();
     assert_eq!(s.previews, None, "the field left out is not an empty list");
-    assert!(crate::OPTIONAL.contains(&crate::STATUS_PREVIEWS));
-    assert!(!crate::NEEDED.contains(&crate::STATUS_PREVIEWS));
+    assert!(crate::NEEDED.contains(&crate::STATUS_PREVIEWS));
+    assert!(!crate::OPTIONAL.contains(&crate::STATUS_PREVIEWS));
 }
 
 #[test]

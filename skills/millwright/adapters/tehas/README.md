@@ -49,7 +49,9 @@ its logs where the API has no answer yet (marked GAP in the adapter's code,
 `queued` is what the dispatcher could start: ready issues not running or
 stopped, less those its last poll held with `skip` or `wait` (an open
 planning session, an open blocker). `waiting` is tehas's own demand figure,
-which counts those too.
+which counts those too. Both lists are read whole, up to 200 stopped and
+1000 ready issues: past that, or when one issue does not read, the sweep
+fails rather than count short.
 A stop whose newest work run was a start the factory refused before any
 step (`tehas history --json`) carries the word `refused`; a history it cannot
 read leaves the stop without it. See parks.md's "refused start" row.
@@ -88,7 +90,7 @@ nothing is held, and no reserved number carries a ready label, the workshop
 clears the order instead and tehas starts ready issues by its own rule: with
 `--only` naming no issue, a readied epic never reaches the factory's epic
 rule, so nothing of it is ever fed and the factory waits idle. `tehas order
---json` shows what it holds. Industry manages tehas 1.x only, which always
+--json` shows what it holds. Industry manages tehas 2.x only, which always
 has it, and has no other way to hand a factory its order.
 
 The queue also leaves out an issue the dispatcher keeps refusing. When an
@@ -132,11 +134,11 @@ when the server refuses a request.
 | --- | --- |
 | `status` | `factory_status` as short lines (health, its text, pause, limit, queue, a line a cycle and a planning session, demand, platform), at most 10 lines a list and 200 characters a line; when `/mcp` refuses, the health page after a `source` line, as below |
 | `status --json` | `factory_status` whole, as JSON, for a field the lines leave out; over SSH, `tehas status --json` |
-| `status --sweep` | `factory_status` for health, free, waiting and queued; the stops from GitHub, the same search as over SSH, not the factory's ticket lists; and `factory_sessions` for each stop's newest work run, for the word `refused` (`industry-mcp refused`). When `/mcp` refuses, the health page, as below, and the stops still from GitHub. With `MW_GATE`, the factory's hold note from `ssh $MW_GATE factory hold <project>` as a `held` line, asked first, so a factory a person stopped is held, not down |
+| `status --sweep` | `factory_status` for health, free, waiting and queued; the stops from GitHub, the same read as over SSH, not the factory's ticket lists; and `factory_sessions` for each stop's newest work run, for the word `refused` (`industry-mcp refused`). When `/mcp` refuses, the health page, as below, and the stops still from GitHub. With `MW_GATE`, the factory's hold note from `ssh $MW_GATE factory hold <project>` as a `held` line, asked first, so a factory a person stopped is held, not down |
 | `history [issue]` | `factory_sessions`, filtered by `issue` for one issue, with the keys of `tehas history --json` where they differ (`pr`, `step`) |
 | `follow` | `factory_events`, polled; exits 69 until tehas has the tool |
-| `decisions [n]` | `factory_decisions` with `limit` n (15 unset, at most 200), as JSON; exits 69 on a tehas that does not serve it yet |
-| `park-evidence` | `factory_park` for the issue, as JSON: the last stopped run's step, cap, cause and failing check lines. The disk, the run's branch and the kept worktree are not served: say so in the report. Exits 69 on a tehas that does not serve it yet |
+| `decisions [n]` | `industry-mcp decisions <n>`: `factory_decisions` with `limit` n (15 unset, at most 200), as JSON; exits 69 on a tehas that does not serve it yet |
+| `park-evidence` | `industry-mcp park-evidence <n>`: `factory_park` for the issue, as JSON: the last stopped run's step, cap, cause and failing check lines. The disk, the run's branch and the kept worktree are not served: say so in the report. Exits 69 on a tehas that does not serve it yet |
 | `eras` | exits 69 until `factory_sessions` carries the agent image |
 | `chain` | unchanged: it reads only GitHub |
 | `disk`, `clean` | through industry's gate, `ssh $MW_GATE factory disk\|clean <project>`, with no tool on the server; exit 69 without `MW_GATE` |
@@ -206,101 +208,50 @@ the factory's server. A session of a person's own places
 `<factory>.mcp-key` by hand. A missing URL, a missing or unreadable key file,
 or one named for another factory stops the verb with 78 before any call.
 
-### Grant mode
+### Who starts a cycle
 
-With `MW_GRANT=millwright` the millwright is its own login under tehas's
-millwright grant (tehas `host/docs/operating.md`, "The millwright's grant").
-Its `tehas:ready` starts a cycle only on an issue a person approved before,
-title and body unchanged since, fewer than `TEHAS_MILLWRIGHT_MAX_RETRIES`
-times since that approval; otherwise the label comes off and the issue says
-why. Only a title or text an outsider changed after the label goes unsaid: the
-factory skips the issue as it does a feed's, below. Before the label, comment
-once, the comment starting with
-`<!-- tehas:millwright issue=<n> action=retry -->` (or `action=change` with
-guidance, below), within ten minutes of the label and not edited after:
-that comment reaches the cycle, as `retry-context.md`, where the instance
-gives cycles images or files (`TEHAS_WORK_IMAGES=1` or `TEHAS_WORK_FILES=1`);
-elsewhere it reaches none. `tehas:millwright-escalated` says a person
-decides. The order of the queue is `scripts/queue`'s, never a `tehas order
-set` of your own: the workshop replaces the order on its next sync.
+tehas 2.0 dropped the millwright's grant (tehas#2894). A `tehas:ready`
+starts a cycle only when an account in `TEHAS_ALLOWED_LABELERS` applied it.
+The factory takes the millwright's own off as an outsider's, save on an
+epic's part under `TEHAS_MILLWRIGHT_EPICS` (see "Epics made ready"). tehas
+reads `TEHAS_MILLWRIGHT_FEED`, `TEHAS_MILLWRIGHT_MAX_FEEDS` and
+`TEHAS_MILLWRIGHT_MAX_RETRIES` no more, and industry's config rewrite drops
+them from `instance.env`. `tehas:millwright-escalated` says a person
+decides. A `tehas order set` of your own does not last: the workshop
+replaces the order on its next sync (`../../references/feed.md`, "Who
+starts work").
 
-A factory whose `tehas api` lists `host-start` (every tehas 1.x) also takes
-a start from the host, `tehas start <n>`, which industry's hourly millwright
-run uses there in place of its `tehas:ready`. Such a retry has the same
-`action=retry` comment and no label; the issue's history says the cycle was
-started from the host. Count it as a millwright start toward
-`TEHAS_MILLWRIGHT_MAX_RETRIES` before a ready of yours: the factory does not.
-Your own ready stays the label under the grant on every factory.
-
-`MW_FEED=1` says the factory's `instance.env` sets `TEHAS_MILLWRIGHT_FEED=1`
-(tehas v0.18.0 on, Rust dispatcher only). Then the millwright's `tehas:ready`
-also starts the first cycle of an issue no person approved a cycle of, when:
-
-- an account in `TEHAS_ALLOWED_LABELERS` wrote it, so never a ticket of the
-  millwright's or the bot's;
-- nobody outside that list changed its title or text since. The millwright
-  is outside the list, so a reshaped issue goes to the owner with its link;
-- it carries none of `tehas:improvement`, `needs-human-attention` and
-  `tehas:millwright-escalated`;
-- no allowed labeller took `tehas:ready` off it before.
+A retry goes from the host. Industry's hourly millwright run (`industry
+millwright`) starts a stopped issue with `tehas start <n>`, on the approval
+of the allowed person whose `tehas:ready` the start rests on, at most twice
+after that approval. Before the start it comments
+`<!-- tehas:millwright issue=<n> action=retry -->`, and the issue's history
+says the cycle was started from the host. The factory reads nothing of
+that comment: it is industry's record of the start, and reaches no cycle.
+So the chat applies no `tehas:ready` to retry an issue and writes no marker
+comment for a start.
 
 The hold on an issue with both `tehas:improvement` and `cross-project` is
-industry's queue rule now: the queue never marks such an issue to start,
-whoever readied it, and the millwright's grant skips it (`planning.md`,
-"Cycle findings"). tehas 1.0 has no improvement loop of its own, and no
-copy of the hold (tehas-app/tehas#1927).
-
-When the first, third or fourth fails, the label comes off and the issue says
-why: do not apply it again, hand the issue to the owner.
-
-When the second fails, nothing says so. The label stays, the issue gets no
-comment, and the factory skips it on every poll. Its log line (`skip #<n>: its
-text was changed by ...`) is out of reach over MCP, where `decisions` exits
-69, and the queue still counts the issue as ready, so it can take a place in
-the start order. So before a feed's ready, read the issue's last edit
-(`lastEditedAt` and `editor` in GraphQL) and its `renamed` events (`gh api
-"repos/$MW_REPO/issues/<n>/events" --paginate`). If an account outside the
-list did either after the issue was written, do not ready it: hand it to the
-owner with its link. A ready of yours can still sit: the same silence falls on
-a change made after the label, and an edit can go unnoticed. If an issue with
-your `tehas:ready` does not start with a slot free, the fed cycles under their
-cap and no other limit of the dispatcher's in the way, take the label off and
-hand the issue to the owner with its link.
-
-Take the issues `scripts/queue` shows as `NeedsApproval`, in its order. `factory overlap` still runs before each
-ready. Exit 1 is answered as ever, and the blocked marker is a comment, so it
-leaves the body alone. On exit 3 compare by hand: a feed's body takes no
-added paths. A feed's ready needs no marker comment. The other checks of any
-start still apply: epics, the size limit, the slots.
-
-At most `TEHAS_MILLWRIGHT_MAX_FEEDS` fed cycles run at once (2 unless
-`instance.env` says otherwise; with `MW_SETTINGS_DIR` the file is there). Past
-that the label stays and the issue waits, and so it does when tehas cannot
-count them. A waiting issue is not startable work: leave its label, do not
-count it, and ready no more of them until a fed cycle ends.
+industry's queue rule: the queue never marks such an issue to start,
+whoever readied it (`planning.md`, "Cycle findings"). tehas has no
+improvement loop of its own, and no copy of the hold
+(tehas-app/tehas-factory#1927).
 
 After a park the dispatcher holds a new `tehas:ready` while the issue
-still has the body that cycle ran on, the millwright's too (`hold #<n>: its
-last cycle parked on ...`, tehas `host/docs/operating.md`). Only a park by a
-provider outage is exempt, and it has its own retry rule. So a requeue after
-a stop takes one of three paths:
+still has the body that cycle ran on (`hold #<n>: its last cycle parked on
+...`, tehas `host/docs/operating.md`). Only a park by a provider outage is
+exempt, and it has its own retry rule. So what follows a stop is:
 
-- **After a fed cycle**, however it ended: do not comment or label. It rests
-  on no person's approval, so the grant cannot retry it. Hand the issue to
-  the owner in the chat with its link, with the guidance or the body change
-  you propose. A cycle was fed when no allowed labeller's `tehas:ready` is in
-  the issue's timeline.
-- **After a park**, any park but a provider outage: do not comment or label.
-  Hand the issue to the owner in the chat with its link, with the guidance
-  or the body change you propose, so they can edit the body or tick the
-  park's `Retry from a clean start`, which is never held.
-- **After any other stop**, guidance only, the same work run differently:
-  write it as the `action=change` comment, which keeps the person's
-  approval, then apply `tehas:ready`. The comment's first line is the
-  marker alone, and the guidance follows on the next lines. A change to the
-  body (scope, a fact, a deliverable, a rewrite or a split) ends the
-  approval, so the grant cannot start it: make the change, then hand the
-  issue to the owner the same way.
+- **After a park**, any park but a provider outage: hand the issue to the
+  owner in the chat with its link, with the guidance or the body change
+  you propose, so they can edit the body, or reply to the park comment
+  with the word of one of its retries (`retry` or `retry-text`), or answer
+  through `tehas answer <issue> retry --by <login>`. A retry answered lifts
+  the park's hold.
+- **After any other stop**, the hourly millwright run may retry it as it
+  is. Guidance, or a change to the body (scope, a fact, a deliverable, a
+  rewrite or a split), is the owner's: a change to the body ends the
+  approval. Propose it to the owner the same way.
 
 ## A person's refine
 
@@ -315,9 +266,8 @@ session is asked for or running: the issue is busy, leave it alone.
 A refine that failed or parked (a planning turn with exit 2, a handoff
 with `needs-human-attention`) is the millwright's to pick up. The
 millwright binary reads it as approved and offers only `person` and `ask`:
-its `tehas:ready` would build the unrefined request, and under
-`MW_GRANT=millwright` its `tehas:refine` starts nothing outside an epic
-made ready. So what it may do on a refine is:
+its `tehas:ready` would build the unrefined request, and its own
+`tehas:refine` starts nothing outside an epic made ready. So what it may do on a refine is:
 
 - read why the session stopped (the bot's last comments, `planning.md`);
 - ask the owner one named question when a choice holds it (the request
@@ -326,8 +276,8 @@ made ready. So what it may do on a refine is:
   apply `tehas:refine` again (a planner failure, exit 40), change the
   request first (`draft-invalid`, a body the planner cannot ground), or
   change a people-only file (`triage.md`, "Where each verdict goes");
-- once the session filed, read the filed issue and apply `tehas:ready` as
-  for any filed part, within the grant.
+- once the session filed, read the filed issue and ask the owner's
+  `tehas:ready` for it, as for any issue a person has not approved.
 
 Never leave a failed refine parked with no word: every pick-up ends in a
 filed issue or a named ask.
@@ -354,18 +304,22 @@ The parts are the sub-issues, in `factory chain` order. A part is planned
 when its body is a cycle's issue (`writing-issues.md`: Deliverables with
 paths, Acceptance criteria). One that is not is planned as `planning.md`
 says: its body made the brief, then `tehas:plan`, and **Update this issue**
-ticked when the draft is right, so the plan becomes the part's text and no
+answered when the draft is right (a reply with its number, or `update`), so the plan becomes the part's text and no
 second issue is filed. Then `tehas:ready`, with a blocked marker only when
 the part needs an earlier part's merged code: it names those parts and says
 why (`references/epics.md`, step 2).
 
-Under `MW_GRANT=millwright` the epic's ready reaches no part yet (tehas#1461
-proposes it). Until then the feed may ready a part an allowed account wrote
-and nobody outside the list changed, as for any feed. A part the planner
-filed or rewrote is the bot's text, so the feed will not take it, and a
-`tehas:plan` from the millwright makes each turn ask a person. Those go to
-the owner: one ask per epic, a row per part with its link and the label to
-apply (`tehas:plan` or `tehas:ready`).
+Where the factory sets `TEHAS_MILLWRIGHT_EPICS=on`, an allowed labeller's
+`tehas:ready` on an epic approves its open sub-issues for the millwright.
+The millwright's own `tehas:ready` on such a part starts its first cycle,
+and its `tehas:plan` a planning session, when an allowed account or tehas
+itself wrote the part and last changed its title and text, and nobody else
+changed them since. The start is recorded as the person's label on the
+epic. While the factory's store is busy the part waits with the label on.
+Without the setting the millwright's ready starts no part, and its
+`tehas:plan` makes each turn ask a person. What the millwright may not
+start goes to the owner: one ask per epic, a row per part with its link and
+the label to apply (`tehas:plan` or `tehas:ready`).
 
 ## Words
 
@@ -383,7 +337,7 @@ apply (`tehas:plan` or `tehas:ready`).
 ## Facts that drive everything
 
 - **A cycle sees only the issue title and body.** Comments never reach it,
-  save the millwright grant's marked comment (see "Grant mode").
+  a millwright marker comment included.
 - **The label approves the body as it is at labelling time.** Edit the body,
   then label. A person's `tehas:refine` approves the same way (see "A
   person's refine"). The dispatcher reads label events and checks who applied the
@@ -411,11 +365,11 @@ apply (`tehas:plan` or `tehas:ready`).
   the marker moves on: remove it on GitHub when it no longer applies.
 - **A requeue after a park needs a changed body.** The dispatcher holds it
   ("hold #n: its last cycle parked on <cap> and the body has not changed
-  since"), even when the cause is gone. For a millwright whose label counts
-  as an allowed labeller's, add a one-line resume note that names what
-  changed (the fix that merged), then remove and add `tehas:ready`. Under
-  `MW_GRANT=millwright` the edit ends the approval: make it, then hand the
-  issue to the owner in the chat with its link (see "Grant mode").
+  since"), even when the cause is gone. The edit ends the approval, so the
+  requeue is the owner's: propose a one-line resume note that names what
+  changed (the fix that merged), then hand the issue to the owner in the
+  chat with its link (see "Who starts a cycle"). In a session whose `gh` is
+  an allowed labeller's, add the note, then remove and add `tehas:ready`.
 - The blocked marker's numbers may be pull requests: the dispatcher reads
   each with `issueOrPullRequest`, and a merged one counts as closed. Block
   parked issues on the fix's pull request itself, and they start the poll
@@ -448,7 +402,7 @@ apply (`tehas:plan` or `tehas:ready`).
   then drops it for reasons GitHub mostly does not show: a refresh of it
   that parked (never retried on its own), its cap, a changed body. Industry
   asks again when the head or the labels change, and every 10 minutes while
-  they do not: `tehasbot refresh --pr N` declines one it does not take with
+  they do not: `tehas refresh --pr N` declines one it does not take with
   its reason, and industry logs that reason. A failed ask is made at each
   read, and after three failures hourly, with one warning. `industry status`
   shows each factory's asks, and warns when the factory's own refresh hold
@@ -504,17 +458,16 @@ The `WIP: ` / `HALT: ` / `STUCK: ` title prefixes these replace are only taken
 off, never written. A title that is nothing but a prefix is a `left` line.
 
 It holds only for the factory's own pull requests: head `feature/issue-<n>-*`,
-author `MW_FACTORY_LOGIN`, closing issue `<n>`. A person's is never touched.
+author the account `MW_FACTORY_LOGIN` names (told by its id, never by the
+login's text), closing issue `<n>`. A person's is never touched.
 A cycle's pull request that does not close the issue its branch names is a
 `left` line: its state is not known, so nothing is written. When `tehas api`
 cannot be read, or is of another repository, the verb writes nothing.
 
-The verb writes through REST (`POST` and `DELETE repos/<repo>/issues/<n>/labels`,
-and `PATCH repos/<repo>/pulls/<n>` for a title), not `gh pr edit`, which asks a
-GraphQL question a bot's token may not answer (#120). It writes as `gh` is
-logged in. In the chat that is the chat's App; in a session of your own it is
-your account. The millwright's grant in tehas is about starts and does not
-come into it.
+The verb writes through tehas's ports (a mark on or off the pull request,
+and its title), not `gh pr edit`, which asks a question a bot's token may
+not answer (#120). It writes as `gh` is logged in. In the chat that is the chat's App; in a session of your own it is
+your account. Who may start a cycle does not come into it.
 
 The labels follow the issue only as often as the verb runs, once a pass. Read
 the state from `factory stuck`, which goes by the issue's labels. A pull
@@ -525,7 +478,7 @@ state,mergedAt` says that.
 
 A stopped cycle whose change is done, with its failure outside it, is the
 factory's to finish: the millwright never moves the work out of the
-factory's files. Every tehas industry supports (1.x) opens the pull
+factory's files. Every tehas industry supports (2.x) opens the pull
 request itself: an ask on the issue has the poll run
 `tehas-cycle finish`, which pushes the kept workspace's commits to
 `finish/issue-<n>` and opens a draft (tehas `host/docs/api.md`, "The finish
@@ -548,12 +501,9 @@ Ask only when all of these hold:
   own files is never outside.
 - The issue has no open pull request, the draft `review-incomplete` leaves
   included, and no cycle of it is running (`status`).
-- Under `MW_GRANT=millwright`, the grant holds as it does for a retry: a
-  person approved a cycle of the issue, the body is the one they approved,
-  nobody outside `TEHAS_ALLOWED_LABELERS` changed the title or text since,
-  and the millwright started no more than `TEHAS_MILLWRIGHT_MAX_RETRIES`
-  cycles on it since. A fed cycle rests on no approval: hand it to the
-  owner. `reserved is <issue>` exiting 0 or 2 stops the ask too.
+- A person approved a cycle of the issue, the body is the one they
+  approved, and nobody outside `TEHAS_ALLOWED_LABELERS` changed the title
+  or text since. `reserved is <issue>` exiting 0 or 2 stops the ask too.
 
 The ask is a comment, then the label, from the same login:
 
@@ -580,8 +530,8 @@ The next poll takes the label off and answers with one comment of the bot's:
   "Feed the line" and "Stuck pull requests" decide, as for any draft.
 - `<!-- tehas:finish issue=<n> result=refused -->` and one line of why: no
   kept workspace or branch, no commit of its own, an open pull request, a
-  rebase that conflicts, a cycle running, no marked comment, or a rule of
-  the grant not met. Do not ask again until that has changed; a new ask is
+  rebase that conflicts, a cycle running, no marked comment, or no
+  person's approval of the text as it is. Do not ask again until that has changed; a new ask is
   a new comment and the label again. Hand the issue to the owner otherwise.
 - No answer and the label still on: the poll could not read the ask and
   waits. Leave it; `decisions` shows `wait #<n>: tehas:finish waits: ...`.

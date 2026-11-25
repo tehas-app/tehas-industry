@@ -1,28 +1,37 @@
 //! The merged-cycle finder (spec, "The trigger"). Per factory, each pass
-//! reads the pull requests merged since the factory's cursor, keeps the
-//! factory's cycles as `found`, and then asks the factory which cycle opened
-//! each. GitHub and the factory API are traits, so the tests use fakes; the
-//! program gives the workshop's App and the factory's MCP server.
+//! reads the changes merged since the factory's cursor, keeps the factory's
+//! cycles as `found`, and then asks the factory which cycle opened each.
+//! The code host is read through tehas's ports, over the site the program
+//! gives (`CodeHost::changes`, as [`crate::ACTOR`]); the factory API is a
+//! trait. The tests use tehas's fake site and a fake factory.
 //!
 //! A read is recorded with its cursor in one transaction, so a pull request
 //! is found once and a restart asks for what merged while it was down. A
 //! factory that does not answer leaves its cycles `found`, with since when,
 //! and the other factories go on.
+//!
+//! More than [`MERGED_MAX`] changes merged since the cursor is `Unread(Cut)`:
+//! no part of such a list is read, so the cursor moves to now and those
+//! changes are not scored, as a factory's first read leaves what merged
+//! before it. Asking for the same list again would be cut on every pass.
+//! A site may cut a list it cannot read to its end for its own reasons, as
+//! the adapter's GitHub site does past ten pages; that is read the same
+//! way.
 
 use std::future::Future;
+use std::num::NonZeroU32;
+use std::sync::Arc;
 
-use crate::decide::{self, Keep, Match, Pull, Run};
-use crate::store::Store;
+use tehas_ports::{At, Bound, ChangeDigest, ChangeFilter, ChangeStates, Outcome, Site, Unread};
 
-/// GitHub, read only.
-pub trait Github {
-    /// The pull requests of `repo` merged at or after `since`.
-    fn merged_since(
-        &self,
-        repo: &str,
-        since: i64,
-    ) -> impl Future<Output = Result<Vec<Pull>, String>>;
-}
+use crate::decide::{self, Keep, Match, Run};
+use crate::store::{Merged, Store};
+use crate::{Said, on_code_host};
+
+/// The most changes one read of what merged since the cursor takes: ten
+/// pages of GitHub's hundred. A factory merges far fewer between passes;
+/// more is cut.
+pub const MERGED_MAX: NonZeroU32 = NonZeroU32::new(1000).unwrap();
 
 /// One factory's API.
 pub trait FactoryApi {
@@ -34,7 +43,7 @@ pub trait FactoryApi {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub name: String,
-    /// `TEHAS_REPO`, `owner/name`.
+    /// `TEHAS_REPO`, `owner/name`: the project its site serves.
     pub repo: String,
     /// The account its cycles open pull requests as, when the settings know
     /// it (`TEHAS_BOT_LOGIN`).
@@ -52,30 +61,61 @@ pub struct Report {
     pub unscored: usize,
     /// Cycles still waiting on the factory.
     pub waiting: usize,
+    /// More than [`MERGED_MAX`] merged since the cursor: it moved to now,
+    /// and those changes are not scored.
+    pub cut: bool,
 }
 
-/// Reads what merged into the factory's repository since its cursor and
-/// records the factory's cycles as found. The first read starts now.
+/// Reads what merged into the factory's project since its cursor, through
+/// `site`, and records the factory's cycles as found. The first read starts
+/// now.
+#[expect(
+    clippy::field_reassign_with_default,
+    reason = "P1's freeze rule: a ports struct is built from its default and its fields set by name, never a literal"
+)]
 pub async fn read_merged(
     store: &mut Store,
-    github: &impl Github,
+    site: &Arc<dyn Site>,
     target: &Target,
     now: i64,
+    said: &Said,
 ) -> Result<Report, String> {
     let since = store
         .cursor(&target.name)?
         .unwrap_or_else(|| decide::first_since(now));
-    let merged = github.merged_since(&target.repo, since).await?;
+    let mut filter = ChangeFilter::default();
+    filter.states = ChangeStates::Merged;
+    filter.merged_since = Some(At::new(since));
+    let read = on_code_host(site, said, move |c| {
+        c.changes(&filter, Bound::from(MERGED_MAX))
+    })
+    .await;
+    let merged = match read {
+        Ok(merged) => merged.into_items(),
+        Err(Outcome::Unread(Unread::Cut)) => {
+            store.record_read(&target.name, &[], now.max(since), now)?;
+            return Ok(Report {
+                cut: true,
+                ..Report::default()
+            });
+        }
+        Err(e) => return Err(format!("the code host: {}", e.line())),
+    };
     // A list that gives something merged before `since` is not trusted for
     // the cursor; the store keeps each pull request once either way.
-    let merged: Vec<Pull> = merged
+    let merged: Vec<ChangeDigest> = merged
         .into_iter()
-        .filter(|p| p.merged_at >= since)
+        .filter(|c| decide::merged_at(c).is_some_and(|at| at >= since))
         .collect();
-    let kept: Vec<(Pull, u64)> = merged
+    let kept: Vec<Merged> = merged
         .iter()
-        .filter_map(|p| match decide::keep(p, target.login.as_deref()) {
-            Keep::Cycle { issue } => Some((p.clone(), issue)),
+        .filter_map(|c| match decide::keep(c, target.login.as_deref()) {
+            Keep::Cycle { issue } => Some(Merged {
+                pr: c.no.get(),
+                issue,
+                url: c.link.as_str().to_owned(),
+                merged_at: decide::merged_at(c)?,
+            }),
             Keep::Skip(_) => None,
         })
         .collect();
@@ -158,23 +198,25 @@ pub fn expire(store: &Store, now: i64, spent: u64, limit: u64) -> Result<usize, 
     Ok(pick.too_old.len())
 }
 
-/// One pass for one factory: the read, then the match. A read that fails
-/// still matches what earlier reads found.
+/// One pass for one factory: the read through `site`, then the match. A
+/// read that fails still matches what earlier reads found.
 pub async fn pass(
     store: &mut Store,
-    github: &impl Github,
+    site: &Arc<dyn Site>,
     api: &impl FactoryApi,
     target: &Target,
     now: i64,
+    said: &Said,
 ) -> Result<Report, String> {
-    let read = read_merged(store, github, target, now)
+    let read = read_merged(store, site, target, now, said)
         .await
-        .map_err(|e| format!("{}: GitHub: {e}", target.name));
+        .map_err(|e| format!("{}: {e}", target.name));
     let matched = match_found(store, api, target, now).await?;
     let read = read?;
     Ok(Report {
         merged: read.merged,
         found: read.found,
+        cut: read.cut,
         ..matched
     })
 }

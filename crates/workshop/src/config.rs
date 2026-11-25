@@ -27,9 +27,9 @@ pub use settings::reserved;
 /// `millwright.env`, with every problem listed. The MCP URL is
 /// [`settings::factory_mcp_url`]: `MW_MCP_URL` from `millwright.env` when it
 /// sets one, else the factory's dashboard name, where tehas serves `/mcp`.
-/// That name is plain http: the host's Caddy file (`host/names.rs`) has
-/// `auto_https off` and nothing on 443. It is a local name, on the bridge
-/// (`settings::safe_hosts`).
+/// That name is plain http: the host's Caddy file
+/// (`service_containers::names`) has `auto_https off` and nothing on 443. It
+/// is a local name, on the bridge (`net::safe_hosts`).
 pub fn factory_config(
     name: &str,
     instance_env: &str,
@@ -38,7 +38,7 @@ pub fn factory_config(
 ) -> Result<FactoryConfig, Vec<String>> {
     let mut problems = Vec::new();
     let repo = env_value(instance_env, "TEHAS_REPO").unwrap_or_default();
-    if !settings::is_repo(&repo) {
+    if !queue::login::is_repo(&repo) {
         problems.push(format!(
             "instance.env: TEHAS_REPO {repo:?} is not owner/name"
         ));
@@ -57,11 +57,9 @@ pub fn factory_config(
     let mcp_url = match settings::factory_mcp_url(millwright_env, domain.as_deref()) {
         Some(u) => {
             // The factory's MCP key goes there. A name is judged where the
-            // connection is made: `web_kit` sends plain http only to a local
+            // connection is made: `net` sends plain http only to a local
             // address.
-            if let Some(p) =
-                settings::safe_hosts::problem(&u, settings::safe_hosts::Names::AtConnect)
-            {
+            if let Some(p) = net::safe_hosts::problem(&u, net::safe_hosts::Names::AtConnect) {
                 problems.push(format!("the MCP URL: {p}"));
             }
             u
@@ -107,13 +105,7 @@ pub fn loopback(listen: SocketAddr) -> SocketAddr {
 }
 
 /// A secret from its file: readable by its owner only, and not empty.
-pub use web_kit::secret;
-
-/// The app's ID, found as every command finds it: [`settings::app_id_in`]
-/// with the secrets read by [`secret`].
-pub fn app_id(s: &settings::Settings, secrets: &Path) -> Result<u64, String> {
-    settings::app_id_in(s, secrets, secret)
-}
+pub use settings::secrets::secret;
 
 /// Each sender's key from `secrets`, by the sender's name. A sender with
 /// no file, or with a file anyone but its owner can read, stops the start

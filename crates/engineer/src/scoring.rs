@@ -1,11 +1,13 @@
 //! The scoring pass (spec, "Two models"): the queued cycles, oldest merge
-//! first, each read through the factory API and GitHub, scored against the
-//! rubrics that apply to its factory, under the day's token limit.
+//! first, each read through the factory API and the code host, scored
+//! against the rubrics that apply to its factory, under the day's token
+//! limit.
 //!
 //! The rubrics are the shipped ones, built into the binary, so the rubric
 //! commit kept with each score is the release's and a malformed file fails
-//! the gate, not a host. The factory API and GitHub are traits, so the tests
-//! use fakes.
+//! the gate, not a host. The factory API is a trait and the code host is
+//! read through tehas's ports (`CodeHost::change`, as [`crate::ACTOR`]), so
+//! the tests use a fake factory and tehas's fake site.
 //!
 //! A factory whose session read fails leaves its cycles queued for the next
 //! pass, and the other factories go on. A session that fails to read because
@@ -13,22 +15,32 @@
 //! is recorded unscored and the factory's other cycles go on. A cycle whose pull request cannot be
 //! read is left queued and the pass goes on to the next one, so one cycle
 //! that never reads does not hold back the newer cycles of its factory. A
-//! console that cannot be read is left out of the record. A model that does
+//! code host that is spent or does not answer in time leaves the factory's
+//! other cycles queued too, said once: asking again in the same pass would
+//! meet the same. A pull request past [`record::CHANGE_MAX`] files, reviews
+//! or comments is read as its digest and scored on that, so a big one is
+//! not cut on every pass. A console that cannot be read is left out of the
+//! record. A model that does
 //! not answer ends the pass with the cycle still queued: the gateway is the
 //! same for every factory.
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::num::NonZeroU32;
+use std::sync::Arc;
 
+use factory_api::mcp::SessionDetail;
 use model_client::Prompt;
 use rubrics::{Rubric, RubricSet};
-use serde_json::Value;
+use tehas_ports::{
+    Bound, Change, ChangeFilter, ChangeNo, ChangeStates, Outcome, Site, Unread as Fault,
+};
 
-use crate::decide;
 use crate::finder::Target;
-use crate::record::{self, Cycle, Pr};
+use crate::record::{self, Cycle};
 use crate::score::{self, Keep};
 use crate::store::Store;
+use crate::{Said, decide, on_code_host, stops};
 
 /// The industry release this binary belongs to.
 pub const RELEASE: &str = env!("INDUSTRY_VERSION");
@@ -52,15 +64,12 @@ pub const SHIPPED: &[(&str, &str)] = &[
 
 /// The shipped rubrics, checked as a set.
 pub fn shipped() -> Result<RubricSet, rubrics::Error> {
-    let mut set = Vec::new();
-    for (file, text) in SHIPPED {
-        let r = rubrics::parse(text).map_err(|e| rubrics::Error {
-            file: Some((*file).to_owned()),
-            reason: e.reason,
-        })?;
-        set.push(((*file).to_owned(), r));
-    }
-    RubricSet::new(set)
+    RubricSet::from_files(
+        SHIPPED
+            .iter()
+            .map(|(file, text)| ((*file).to_owned(), (*text).to_owned()))
+            .collect(),
+    )
 }
 
 /// The rubric commit kept with each score: the release's tag, since the
@@ -78,8 +87,8 @@ pub const NO_RUBRIC: &str = "no rubric applies to the factory's traits";
 
 /// One factory's API, for what a cycle's record needs.
 pub trait CycleApi {
-    /// The `session` object of `factory_session` for the session `id`.
-    fn session(&self, id: &str) -> impl Future<Output = Result<Value, String>>;
+    /// The `session` of `factory_session` for the session `id`.
+    fn session(&self, id: &str) -> impl Future<Output = Result<SessionDetail, String>>;
     /// The last `bytes` of the session's log `word`, masked.
     fn log_tail(
         &self,
@@ -89,15 +98,11 @@ pub trait CycleApi {
     ) -> impl Future<Output = Result<String, String>>;
 }
 
-/// GitHub, read only, for a cycle's pull request.
-pub trait PullApi {
-    /// Pull request `number` of `repo`, its files and review comments.
-    fn pull(&self, repo: &str, number: u64) -> impl Future<Output = Result<Pr, String>>;
-}
-
 /// One factory the pass scores.
 pub struct Factory<'a, A> {
     pub target: &'a Target,
+    /// The site of its project, which its pull requests are read from.
+    pub site: &'a Arc<dyn Site>,
     /// Its `MW_TRAITS`, which pick its rubrics.
     pub traits: &'a [String],
     pub api: &'a A,
@@ -114,7 +119,8 @@ pub struct Report {
     pub held: Option<String>,
     /// A model that did not answer, which ended the pass.
     pub stopped: Option<String>,
-    /// Factories, or pull requests, that could not be read, with why.
+    /// Factories, or pull requests, that could not be read, with why: one
+    /// line for a factory whose code host is spent or does not answer.
     pub failed: Vec<String>,
     /// Cycles scored without their console, which could not be read.
     pub no_log: Vec<String>,
@@ -128,15 +134,15 @@ pub struct Models<'a, S, C> {
 
 /// Scores queued cycles of `factories`, oldest merge first, until the queue
 /// is empty, the day's `limit` of tokens is spent, a model does not answer,
-/// or [`PASS_MAX`] cycles are done.
+/// or [`PASS_MAX`] cycles are done. What the code host met goes to `said`.
 pub async fn pass<A: CycleApi>(
     store: &mut Store,
-    github: &impl PullApi,
     factories: &[Factory<'_, A>],
     models: &Models<'_, impl Prompt, impl Prompt>,
     set: &RubricSet,
     limit: u64,
     now: i64,
+    said: &Said,
 ) -> Result<Report, String> {
     let mut report = Report::default();
     let mut down: BTreeSet<String> = BTreeSet::new();
@@ -165,7 +171,7 @@ pub async fn pass<A: CycleApi>(
             report.unscored += 1;
             continue;
         }
-        let cycle = match read(store, github, f, pr, now).await {
+        let cycle = match read(store, f, pr, now, said).await {
             Ok((c, log_error)) => {
                 if let Some(e) = log_error {
                     report.no_log.push(format!("{name} #{pr}: {e}"));
@@ -236,10 +242,10 @@ enum Unread {
 /// read is left out, with why.
 async fn read<A: CycleApi>(
     store: &Store,
-    github: &impl PullApi,
     f: &Factory<'_, A>,
     pr: u64,
     now: i64,
+    said: &Said,
 ) -> Result<(Cycle, Option<String>), Unread> {
     let c = store
         .cycle(&f.target.name, pr)
@@ -261,12 +267,7 @@ async fn read<A: CycleApi>(
         }
         Err(e) => return Err(Unread::Down(e)),
     };
-    if !session.is_object() {
-        return Err(Unread::Cycle(format!(
-            "factory_session {id}: no session in the answer"
-        )));
-    }
-    let (log, log_error) = if record::has_log(&session, record::LOG) {
+    let (log, log_error) = if session.has_log(record::LOG) {
         match f.api.log_tail(&id, record::LOG, record::LOG_BYTES).await {
             Ok(t) => (Some(t), None),
             Err(e) => (None, Some(e)),
@@ -274,17 +275,52 @@ async fn read<A: CycleApi>(
     } else {
         (None, None)
     };
-    let pr = github
-        .pull(&f.target.repo, pr)
+    let no = ChangeNo::new(pr).ok_or(Unread::Never("pull request 0 names none".to_owned()))?;
+    let (change, cut) = on_code_host(f.site, said, move |c| change(c, no))
         .await
-        .map_err(|e| Unread::Cycle(format!("GitHub: {e}")))?;
+        .map_err(|e| {
+            let why = format!("the code host: {}", e.line());
+            if stops(&e) {
+                Unread::Down(why)
+            } else {
+                Unread::Cycle(why)
+            }
+        })?;
     Ok((
         Cycle {
             issue: c.issue,
             session,
             log,
-            pr,
+            change,
+            cut,
         },
         log_error,
     ))
+}
+
+/// Pull request `no` read whole up to [`record::CHANGE_MAX`], and false;
+/// past it, its digest with its body, and true.
+#[expect(
+    clippy::field_reassign_with_default,
+    reason = "P1's freeze rule: a ports struct is built from its default and its fields set by name, never a literal"
+)]
+fn change(code: &mut dyn tehas_ports::CodeHost, no: ChangeNo) -> tehas_ports::Got<(Change, bool)> {
+    match code.change(no, Bound::from(record::CHANGE_MAX)) {
+        Err(Outcome::Unread(Fault::Cut)) => {}
+        read => return read.map(|c| (c, false)),
+    }
+    let mut one = ChangeFilter::default();
+    one.states = ChangeStates::All;
+    one.numbers = vec![no];
+    one.bodies = true;
+    let digest = code
+        .changes(&one, Bound::from(NonZeroU32::MIN))?
+        .into_items()
+        .into_iter()
+        .find(|d| d.no == no)
+        .ok_or(Outcome::NotFound)?;
+    let body = digest.body.clone().unwrap_or_default();
+    let mut change = Change::new(digest);
+    change.body = body;
+    Ok((change, true))
 }

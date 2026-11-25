@@ -22,7 +22,8 @@ use industry makes of a user's token: it keeps none.
 or, from a laptop with `gh` signed in, `industry bootstrap root@<host>`, which
 brings the programs over ssh and runs `init` there. `init` asks for the
 settings repository, makes a deploy key for it, sets up the industry's GitHub
-App (see "The industry's GitHub App"), asks for each token the settings name,
+App (see "The industry's GitHub App") and waits for the pull request that adds
+its `[github] app_id`, asks for each token the settings name,
 generates each factory's gateway key, starts the units and checks them. A
 second run changes nothing that is right. `init --preseed FILE` takes the
 answers from a file (`init --dump` prints one) and asks nothing: it finishes
@@ -50,7 +51,7 @@ pool has no servers.
 
 With the answer `names` (a suffix such as `tehas`), each factory has a name
 on the tailnet: `<project>.tehas` is its dashboard and any name under it its
-edge router (previews, prototypes). The bridge's dnsmasq answers the suffix
+edge router (previews). The bridge's dnsmasq answers the suffix
 with the bridge's address and Caddy there picks the factory by name. The
 tailnet needs a split-DNS rule sending the suffix to the bridge's address,
 and the host must advertise the bridge's subnet route; both are the
@@ -131,7 +132,7 @@ write them.
 | `industry-gateway.service` | The model gateway, from the settings' `[gateway]` |
 | `industry-loop.service` | The loop: every factory's limit, every 30 seconds |
 | `industry-pull.timer` | `git pull --ff-only` in the settings checkout, every five minutes, then `industry init --units-only` |
-| `industry-disk.timer` | `industry disk guard --once`, every minute: reads the disk that holds the Incus pool and what each running cycle writes (`tehas disk --cycles --json` as the factory's user when its `tehas api` lists `cycle-writes`; industry makes no Docker call inside a factory), and writes the finding to `/var/lib/industry/state/disk/disk.json`. When the prune step is on, at most once an hour, it runs each factory's own cleaner, `tehasbot clean`, as the factory's user when its `tehas api` lists `clean`: the factory prunes its build cache and keeps its two newest sandbox images by its own rules. While its hold step is on, the disk cannot be read, or the finding is more than five minutes old (the guard may have stopped), the loop reads the finding and gives every factory a limit of 0: running cycles go on and no new one starts, until the guard reads the disk back under the hold's undo line and reports again. On a low disk the factory's own stop acts: tehas ends the cycle whose scratch is the largest at the cap `disk` (`TEHAS_CYCLE_STOP_FREE`, `TEHAS_SCRATCH_MAX`) and starts none under `TEHAS_CYCLE_MIN_FREE`. Each turn the guard reads what ended since the last one (`tehas history --json --after <cursor>`), and a factory that stopped a cycle at the cap `disk` runs its cleaner on that turn, whatever the prune step says; a run that fails is tried again an hour later. The guard freezes nothing (#828). A cycle an earlier guard froze is thawed with `tehas thaw` on the first turn, and `industry status` and the workshop's Disk panel show it until then |
+| `industry-disk.timer` | `industry disk guard --once`, every minute: reads the disk that holds the Incus pool and what each running cycle writes (`tehas disk --cycles --json` as the factory's user when its `tehas api` lists `cycle-writes`; industry makes no Docker call inside a factory), and writes the finding to `/var/lib/industry/state/disk/disk.json`. When the prune step is on, at most once an hour, it runs each factory's own cleaner, `tehasbot clean`, as the factory's user when its `tehas api` lists `clean`: the factory prunes its build cache and keeps its two newest sandbox images by its own rules. While its hold step is on, the disk cannot be read, or the finding is more than five minutes old (the guard may have stopped), the loop reads the finding and gives every factory a limit of 0: running cycles go on and no new one starts, until the guard reads the disk back under the hold's undo line and reports again. On a low disk the factory's own stop acts: tehas ends the cycle whose scratch is the largest at the cap `disk` (`TEHAS_CYCLE_STOP_FREE`, `TEHAS_SCRATCH_MAX`) and starts none under `TEHAS_CYCLE_MIN_FREE`. Each turn the guard reads what ended since the last one (`tehas history --json --after <cursor>`), and a factory that stopped a cycle at the cap `disk` runs its cleaner on that turn, whatever the prune step says; a run that fails is tried again an hour later. The guard freezes nothing (#828) |
 | `industry-millwright.timer` | One run of millwright, every hour, when the settings have `[millwright]` |
 | `industry-archive@<project>.timer` | `industry factory archive <project>`, once a day at a random time in the first four hours after midnight. A template: every host has it and `init` enables no instance. See "Archiving a factory's history" |
 | `industry-om.timer` | `industry om intake` every five minutes: files tehas-om's field reports for each factory with `[om]`. Every host has it and `init` does not enable it. See "Field reports from tehas-om" |
@@ -198,7 +199,7 @@ nothing else on the host reads them in plain text.
 ```
 sudo industry secrets set INDUSTRY_GITHUB_CLIENT_SECRET < secret-file
 sudo industry secrets set ANOTHER_NAME --factory acme-web < value-file
-sudo industry secrets unset GH_CYCLE_TOKEN INDUSTRY_GITHUB_APP_INSTALLATION
+sudo industry secrets unset GH_CYCLE_TOKEN
 sudo industry secrets list
 ```
 
@@ -269,8 +270,7 @@ every hour and makes the state store's daily backup in `state/backup/`.
 Before the push, `create` copies the factory's current instance directory,
 tokens and app key aside, as the factory's user, into
 `~/.config/tehas/industry-kept` on the machine. tehas reads the instance on
-every command, so a file it refuses would stop the factory's dispatcher and
-Protolab. When anything from the push through `tehas setup` fails, `create`
+every command, so a file it refuses would stop the factory's dispatcher. When anything from the push through `tehas setup` fails, `create`
 removes what it pushed, puts the copies back and says so; its error quotes
 the line tehas printed, such as `TEHAS_REPO is not valid`. On a
 first create there is nothing to put back: the files pushed are removed, so
@@ -282,7 +282,8 @@ from it, or remove it, then run `create` again.
 
 `industry factory upgrade` is
 `tehas update --to <tag>` on the machine, then the same install again. A tag
-older than v1.0.0, the lowest tehas industry manages, is refused with 78
+older than v2.0.0-alpha.1, the lowest tehas industry manages (every v2.0.0
+prerelease and every later release is in range), is refused with 78
 before any machine is touched. From a release, the upgrade pushes the instance files and the
 factory's tokens, as `create` makes them, before `tehas update`, which
 reads both: tokens left by an older industry can hold a name the new tag
@@ -340,9 +341,9 @@ The machine should have no work. Create it on a repository nobody is
 labelling, and run `industry factory drain <project>` straight after `create`.
 Run `create` at the same tag the source runs. `adopt` reads the units the
 source has enabled, and stops there if it cannot. It stops the machine's
-`tehas-*.timer` and `tehas-*.path` units, `tehas-energy.service` and
-`tehas-mcp.service`. It does not stop a cycle, so a running cycle stays active
-and `unpack` refuses with its name. Then it runs one pipe: `tehas state pack -`
+`tehas-*.timer` and `tehas-*.path` units and `tehas-mcp.service`. It does
+not stop a cycle, so a running cycle stays active and `unpack` refuses with
+its name. Then it runs one pipe: `tehas state pack -`
 on the source over `ssh -o BatchMode=yes` into `tehas state unpack -` on the
 machine as the factory's user. The remote command first sources
 `~/tehas/env.sh`, as a non-interactive ssh must. The source must be stopped,
@@ -363,9 +364,8 @@ Once the state has arrived, `adopt`:
    `[workshop]` decides it and holds its key.
 
 The timers and paths stay stopped. `sudo industry factory create <project>`
-again starts every enabled timer and path, the energy and top services, and
-the edge router where `tehas-protolab.timer` or `tehas-preview.timer` is
-enabled. The limit travels in `state/`: a source drained before it stopped
+again starts every enabled timer and path, and
+the edge router where `tehas-preview.timer` is enabled. The limit travels in `state/`: a source drained before it stopped
 brings its drain, so the factory arrives held until `industry factory undrain
 <project>`, and a drain set on the machine is lost at the swap. Both are safe.
 `industry status --state /var/lib/industry/state/loop` then shows it among the
@@ -425,7 +425,7 @@ What it does, in order:
    75 and is worth running again later;
 2. reads the cursor from `<dir>/history/<project>/cursor`, or tehas's own
    start when there is no file (the value is `FIRST_CURSOR` in
-   `crates/industry/src/archive.rs`, and the command refuses a line that is
+   `crates/provision/src/archive.rs`, and the command refuses a line that is
    not a cursor); then asks the machine for its ids, so a factory that is not
    up is said before anything is written here;
 3. makes a directory under `/tmp` on the machine with `mktemp -d`, as the
@@ -620,16 +620,25 @@ A new app is made with GitHub's manifest flow: the wizard prints one link, you
 open it in a browser, click Create, and paste the code GitHub shows. The
 wizard stores the key, the client ID and the client secret, prints the install
 link, waits for the installation and checks that it reaches every repository
-the settings name. Until `[github] app_id` is merged, it also stores the ID as
-`INDUSTRY_GITHUB_APP_ID`; add the setting by pull request. Run again on a
-configured host, it checks reach and offers repairs; it never makes a second
-app.
+the settings name. Then it prints the `[github]` lines with the app's ID. The
+ID is kept nowhere else, so on a first run:
+
+1. Add the lines to `industry.toml` in a pull request on the settings
+   repository, and merge it.
+2. Once the merge has reached the host (`sudo systemctl start
+   industry-pull`), run `sudo industry init` again. Until then `init` says
+   `waiting for [github] app_id in industry.toml`, and nothing acts as the
+   app.
+
+Run again before that merge, the wizard stops and says it waits for the
+pull request; it never makes a second app over the stored key. Run again on
+a configured host, it checks reach and offers repairs.
 
 With `--existing` it takes the app's ID and key file. GitHub gives the client
 ID and secret only on the app's page, so when the settings have `[workshop]`
-the wizard asks for each of the two that the secrets hold under neither its
-`INDUSTRY_GITHUB_*` name nor its old `INDUSTRY_WORKSHOP_*` name. When it cannot
-ask, it prints the `industry secrets set` line to run. Without `[workshop]` it
+the wizard asks for `INDUSTRY_GITHUB_CLIENT_ID` and
+`INDUSTRY_GITHUB_CLIENT_SECRET` when the secrets do not hold it. When it
+cannot ask, it prints the `industry secrets set` line to run. Without `[workshop]` it
 asks for neither.
 
 `industry github check` mints one token and reports the login, the permissions
@@ -653,7 +662,7 @@ Workflows, Administration, organisation permissions and events are off, and so
 is "Request user authorization (OAuth) during installation". Sign-in uses the
 client ID and secret, with the callback URLs given under the workshop below.
 
-Every tehas industry manages (v1.0.0 or later) takes the app's ID and key in
+Every tehas industry manages (v2.0.0-alpha.1 or later) takes the app's ID and key in
 `tehas setup` and finds the rest itself. `factory create` hands them over, and
 `create` and `upgrade` stop with 78 on an older tag. The batch millwright skips
 a factory on an older tag with one line naming it and its tag. `install` and `deploy/install` download as the app with
@@ -772,70 +781,30 @@ with an app of its own on that factory's repositories alone;
 
 #### Names that are no longer used
 
-Industry acts as the one app of `[github]`. The names of the per-role apps
-before it are refused with 78, each with what to do, so a host stops before
-it touches a machine:
+Industry acts as the one app of `[github]`, never as a user: `GH_TOKEN` in
+`industry.env` or a factory's layer is refused with 78, so a host stops
+before it touches a machine.
 
-- in the settings, `[workshop] app_id`, `installation` and `login`,
-  `[concierge] app_id`, `installation` and `login`, `[millwright] login`,
-  `[front] client_id`, and `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN`
-  and `TEHAS_MILLWRIGHT_LOGIN` in a factory's `instance.env`: take each out in
-  a pull request. `industry settings check` finds them;
-- in industry's secrets, `INDUSTRY_GITHUB_APP_INSTALLATION`,
-  `INDUSTRY_CONCIERGE_APP_KEY` and `INDUSTRY_OAUTH_CLIENT_SECRET`: take each
-  out with `sudo industry secrets unset`;
-- `INDUSTRY_WORKSHOP_APP_KEY`, `INDUSTRY_WORKSHOP_CLIENT_ID` and
-  `INDUSTRY_WORKSHOP_CLIENT_SECRET`, which up to 0.37.x stood in for
-  `INDUSTRY_GITHUB_APP_KEY`, `INDUSTRY_GITHUB_CLIENT_ID` and
-  `INDUSTRY_GITHUB_CLIENT_SECRET`: set the new name with `sudo industry
-  secrets set` if it is not set, then take the old one out;
-- `[foreman]` and every `INDUSTRY_FOREMAN_*` secret (see "From foreman to the
-  workshop");
-- `INDUSTRY_MILLWRIGHT_TOKEN`, and `GH_TOKEN` in `industry.env` or a factory's
-  layer.
-
-Two are still warned of, with `; remove it with industry secrets unset
-<name>`: `INDUSTRY_GITHUB_APP_ID` once `[github] app_id` is set (without
-`[github]` it stands in until the setting is merged), and `GH_CYCLE_TOKEN`,
-which an older industry put in a factory's layer and `factory create` leaves
-out of a factory's tokens (tehas v0.27.0 refuses it there). A factory's
+One is still warned of, with `; remove it with industry secrets unset
+<name>`: `GH_CYCLE_TOKEN`, which an older industry put in a factory's layer
+and `factory create` leaves out of a factory's tokens (tehas v0.27.0 refuses
+it there). `INDUSTRY_GITHUB_APP_ID`, where 1.0's wizard kept the app's ID
+until `[github] app_id` was merged, is not read. The move into `[github]
+app_id` and the unset run only when 2.0 or later runs `industry upgrade`.
+The jump from 1.0.x is run by the 1.0.x program: merge `[github] app_id`
+first, and the secret stays until the next upgrade or `industry secrets
+unset INDUSTRY_GITHUB_APP_ID [--factory <name>]` (docs/upgrade-2.0.md). A factory's
 `instance.env` must not set `TEHAS_CYCLE_LOGIN`: tehas v0.27.0 refuses it.
 
-Before the upgrade to 1.0, take these out while the host still runs 0.37.x,
-which warns of each and reads the new names.
+2.0's `industry upgrade` unsets the secrets of the per-role apps
+before the one app, and `INDUSTRY_MILLWRIGHT_TOKEN`, from every layer that
+still holds one, and drops millwright's settings under its name before the
+rename from a factory's `instance.env`. The per-role apps' settings in
+`industry.toml` are unknown keys, refused with 78.
 
-`factory create` and `factory upgrade` never write
-`TEHAS_GITHUB_APP_INSTALLATION` or `TEHAS_BOT_LOGIN`, whatever the tag, and
-the copy of `instance.env` they push drops a line of either that the
-factory's copy still has: tehas 1.x refuses both. Millwright's
-unit also still loads each of its factories' layers, which the previous
-release's upgrade check expects; that is dropped in the next release.
-
-#### Moving an existing industry
-
-1. Run `sudo industry upgrade` to this release. It reads the release as the
-   app named by the old `INDUSTRY_GITHUB_APP_ID`, and the `workshop create`
-   it runs hands the workshop that ID beside the key, so the workshop starts
-   and keeps its settings clone pulled before the settings change. Until step
-   4, factories keep running on their tehas, and the batch millwright skips
-   each factory still on a tehas older than v1.0.0 with one line.
-2. Run `sudo industry github setup --existing --app-id <id> --app-key-file
-   <pem>` with the app the factories use today. It stores the key. If the
-   workshop signs users in, open the app's settings page on GitHub, generate a
-   client secret, and give it and the client ID to the wizard when it asks
-   (values under the old `INDUSTRY_WORKSHOP_*` names are accepted as they are).
-3. In a pull request to the settings, add `[github] app_id = <id>` and remove
-   the names listed above from `industry.toml` and from each
-   `factories/*/instance.env`.
-4. After the merge reaches the host (`sudo systemctl start industry-pull`),
-   move each factory to tehas v1.0.0 or later with `sudo industry factory
-   upgrade <project>`, which drains it and waits for running cycles to end,
-   or recreate it with `sudo industry factory create <project>` once
-   `industry status` shows none running. Then run `sudo industry workshop
-   create`.
-5. `sudo industry github check` reports `ok` for each line. Uninstall and
-   delete the separate millwright or workshop apps that the industry no longer
-   uses.
+Millwright's unit also still loads each of its factories' layers, which the
+previous release's upgrade check expects; that is dropped in the next
+release.
 
 Every factory's `instance.env` sets what tehas requires of an instance:
 `TEHAS_REPO`, `TEHAS_CONTROL_ISSUE`, `TEHAS_ALLOWED_LABELERS`,
@@ -896,6 +865,10 @@ repository.
 
 ## Upgrading industry
 
+An upgrade starts from 1.0.x: `docs/upgrade-2.0.md` is the guide from 1.0.x
+to 2.0, with the order to run it in. A host on an older release moves to the
+newest 1.0.x first.
+
 `sudo industry upgrade [--version vX.Y.Z]`, when a person runs it. It checks
 the release's signature, refuses a downgrade without `--force` and a release
 that refuses the current settings, keeps the programs and the workshop's skills
@@ -903,22 +876,11 @@ as `.prev`, puts the release's in place, writes the units, restarts them and
 checks them, and puts `.prev` back when the check fails. The release's
 programs are the ones this program knows and every other `industry-*` program
 the release carries (not `industry-fleet`, the laptop's), so a program a
-release adds is put in place by the first upgrade to it. A release from before
-v0.19.2 has no such rule: an upgrade from it to a release that adds a program
-leaves that program out, and `sudo industry upgrade --force --version <the
-same tag>` puts it in place. A program or the
-skills the host did not have before are taken away again. It never touches a
-factory. When the workshop's container is there, under its new name or its
-old one, it then runs `workshop create`, which gives the workshop the new
+release adds is put in place by the first upgrade to it. A program or the
+skills the host did not have before are taken away again. It moves to no
+release older than v1.0.0, back or forward. It never touches a factory. When
+the workshop's container is there, it then runs `workshop create`, which gives the workshop the new
 programs and skills; when that fails, run `sudo industry workshop create` by hand.
-
-After a host upgrade `industry status` may refuse for about 30 seconds. It
-only reads the loop's snapshot in `/var/lib/industry/state/loop`, and this
-version needs a field the snapshot on disk does not have: `tag`, what
-`factory.toml` held when the loop last read the settings. The loop writes a
-new snapshot on its next turn and the command works again; nothing is to fix.
-`industry-workshop` is unaffected: it reads the status as untyped JSON, keeps its
-last read while a poll fails, and shows nothing for a field it cannot find.
 
 ### Skills from other repositories
 
@@ -1031,10 +993,7 @@ Off until the settings' `industry.toml` has `[millwright]` (see
    "The industry's GitHub App"), which needs write access to the product
    repository so its labels and comments go through.
 2. In a pull request: `[millwright]` in `industry.toml`. Millwright acts as the
-   industry's app, so no login is set. A `change`
-   reaches a cycle only where the instance sets `TEHAS_WORK_IMAGES=1` or
-   `TEHAS_WORK_FILES=1`; without them millwright can retry, ask or leave to a
-   person, not change.
+   industry's app, so no login is set.
 3. After the merge: `sudo industry init` generates millwright's gateway key, writes and enables
    its timer and restarts the gateway. Then `sudo industry factory create
    <project>` puts the new `instance.env` on the factory.
@@ -1059,16 +1018,11 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    container clones the settings with a token scoped to that repository.
 2. In a pull request to the settings: `[workshop]`, and for each of its
    factories `millwright.env` and `millwright.md`. Not `TEHAS_MCP` or `TEHAS_MCP_KEYS`: industry sets them, and the check
-   refuses them there. Optional, on tehas v0.18.0 or later:
-   `TEHAS_MILLWRIGHT_FEED=1` lets millwright give the first `tehas:ready` to
-   an issue a person wrote. The workshop reads it from its clone of the settings
-   when `industry-workshop` starts and tells the session as `MW_FEED`. So a
-   change takes a restart once the container's clone has pulled it, up to
-   five minutes after the merge: `incus exec workshop -- systemctl restart
-   industry-workshop`, after the `factory create` that puts it on the factory.
-   The workshop reads every factory's settings this way, only when it
-   starts, so `MW_MCP_URL` in `millwright.env` takes the same restart once the
-   clone has pulled it. Or run `sudo industry workshop create` after the host's
+   refuses them there. The workshop reads every factory's settings from its
+   clone of the settings only when `industry-workshop` starts, so a change to
+   `MW_MCP_URL` in `millwright.env` takes a restart once the container's
+   clone has pulled it, up to five minutes after the merge: `incus exec
+   workshop -- systemctl restart industry-workshop`. Or run `sudo industry workshop create` after the host's
    checkout has pulled the merge: it pulls the container's clone and restarts
    the workshop when the settings it starts with changed. The tag on the landing page needs no restart: it comes
    from `industry status --json`.
@@ -1163,7 +1117,7 @@ container gets a new industry release or a changed secret:
   `2026-10-29-millwright-chat.md`, "Models");
 - for each factory the skill's local settings,
   `~/.config/millwright/<project>.env`: the factory's folder in the clone,
-  `MW_REACH=mcp`, `MW_GRANT=millwright` and its own MCP key file,
+  `MW_REACH=mcp` and its own MCP key file,
   `MW_MCP_KEY_FILE`, so the sweep and a session started for another factory
   read it with its own key;
 - the gate: a key pair made in the container; its public key as the only
@@ -1288,52 +1242,6 @@ incus exec workshop -- systemctl restart industry-workshop
 The old value stays in industry's secrets but goes nowhere while no sender of
 that name is listed. Set a new key there before listing the name again.
 
-### From foreman to the workshop
-
-Up to industry 0.13.x, the workshop was called foreman: the program
-`industry-foreman`, the command `industry foreman create`, the section
-`[foreman]`, the container `foreman`, the state in `/var/lib/industry-foreman`
-and `/var/lib/industry-foreman-relay`, the relay's user `foreman-relay`, the
-units `industry-foreman*.service` and `industry-foreman-pull.timer`, and the
-secrets `INDUSTRY_FOREMAN_*` (plan `docs/plans/2026-11-07-workshop-rename.md`).
-
-Industry 1.0 upgrades from 0.37.x only, which knows the workshop's names, and
-no longer reads the old ones:
-
-- `[foreman]` in industry.toml or a factory's `factory.toml` is refused with
-  78: rename it `[workshop]`, and `[foreman.senders.<name>]` to
-  `[workshop.senders.<name>]`, in a pull request. `industry settings check`
-  finds it.
-- A secret named `INDUSTRY_FOREMAN_<rest>` is refused with 78: set it as
-  `INDUSTRY_WORKSHOP_<rest>` with `sudo industry secrets set`, then take the
-  old one out with `sudo industry secrets unset`.
-- `industry foreman create` is refused with 78: run `sudo industry workshop
-  create`.
-- The release no longer carries `industry-foreman`, and `industry upgrade`
-  moves to no release older than v0.37.0.
-
-`workshop create` and `industry upgrade` refuse a host with a container
-under a name from before 0.37.x, `foreman` or `millwright`, alone or beside
-`workshop`, before any step: industry 1.0 upgrades from 0.37.x only, which
-already moved every container to its new name (`docs/upgrade-1.0.md`). A
-factory may not be called `workshop` or `foreman` while the settings have the
-workshop: a factory's machine is the Incus container of its name.
-
-This release no longer reads the chat names either. A secret named
-`INDUSTRY_CHAT_*` in industry's secrets is refused, as is a container
-`millwright`.
-
-### From the chat to foreman
-
-Up to industry 0.7.x, foreman was called the chat: the program `industry-chat`, the
-command `industry chat create`, the section `[chat]`, the container
-`millwright` and the secret `INDUSTRY_CHAT_APP_KEY`. v0.13.1 moves a host
-from those names to foreman's, in `sudo industry upgrade` (twice: the second
-run is its own program), `sudo industry init` and a pull request that
-renames `[chat]` to `[foreman]`; its own `deploy/README.md` gives the steps.
-This release refuses a host still under the chat names, as "From foreman to
-the workshop" lists.
-
 ### A factory's token use
 
 The landing site has a page for each factory of the settings,
@@ -1380,40 +1288,18 @@ The settings refuse a host site that would take a factory's name, and `url`
 when it is `http` under a suffix of more than one label: there a preview
 could set a cookie the host site is sent. Use https there.
 
-The factory's own name keeps `/host/bridge.json` and the terminal's
-`/host/cli/*`, and sends `/host/ticket/<n>` on to the host site; nothing else
-of the workshop's is there, and no session. The dashboard's ticket links keep
-working through that. A person signs in on the host site once, through the
+The factory's own name keeps `/host/bridge.json`, and sends
+`/host/ticket/<n>` on to the host site; nothing else of the workshop's is
+there, and no session. The dashboard's ticket links keep working through
+that. A person signs in on the host site once, through the
 same hand-off from the landing site.
 
 The name was a setting, `[workshop] host_label`, up to 0.37.x, which needs
 it whenever `url` is set (tehas-industry#1401). Industry 1.0 takes the key
 only as `"-host"`, with a note to take it out, so that one settings tree
 serves both releases during the upgrade. Any other value is refused with
-78. Once no host runs 0.37.x, take the key out in a pull request.
-
-### Ticket chat from a terminal (experimental)
-
-`[workshop] terminal_chat = true` lets a person ssh'd into a factory chat
-about one of its tickets with `tehas chat <n>`: the same chat as the
-ticket page, with the choices that come up in it offered as a list (spec
-`docs/specs/2026-11-11-terminal-chat.md`). It is off by default and may be
-removed in a later release if it is not useful.
-
-```toml
-[workshop]
-terminal_chat = true
-```
-
-The factory's tehas needs a release with `tehas chat`; without one nothing
-changes. On the first `tehas chat`, the terminal prints a link and a code.
-The person opens the link in a browser where they are signed in, types the
-code, and the terminal chats as them from then on. The terminal's sign-in
-is kept in memory like a browser's: it ends when that browser signs out,
-after 12 hours without use, or when the workshop restarts. Only approve a
-code from your own terminal: whoever holds it presses as you.
-
-To set it: add it to the settings, then `sudo industry workshop create`.
+78. Industry 2.0 does not know the key: `industry upgrade` takes a
+`"-host"` out of the tree, and any other value is refused.
 
 ### Milestones
 
@@ -1500,13 +1386,8 @@ link, and one whose author the workshop cannot see, is never touched. A link
 that would close a cycle is not written; the workshop log names the cycle
 once, and a person cuts one of its links.
 
-To hold the retraction off for one factory, such as until a person has
-looked at its links, set in its `factory.toml`:
-
-```toml
-[workshop]
-retract_links = false
-```
+The retraction cannot be held off. To keep a link the app wrote, add it
+again as a person: then it is the person's, and it stands.
 
 ### Local work through the gateway
 
@@ -1762,9 +1643,7 @@ missing:
 
 `concierge create` checks them and hands them to the container on standard
 input, as files of mode 640 the service cannot write. The concierge has no GitHub App of its own. The
-industry's app in `[github]` is the only one; `app_id`, `installation` and
-`login` under `[concierge]`, and `INDUSTRY_CONCIERGE_APP_KEY`, are ignored with
-a warning.
+industry's app in `[github]` is the only one.
 
 For a factory that is not managed, the dashboard key must be the same on both
 sides. Make one, keep it in industry's secrets, and put the same value in that
@@ -1798,21 +1677,14 @@ printf '%s' "$key" | sudo industry secrets set INDUSTRY_CONCIERGE_MCP_KEY_ACME_S
    settings landed and before `init` starts without the concierge and says
    so in its log; `init` brings it in.
 5. Try it on the tailnet: `http://concierge.<suffix>/f/<project>`.
-6. For each factory, managed or not, as its user on its host, the line
-   `concierge create` prints for it:
-
-   ```
-   tehas panel set concierge --label 'Ask the concierge' --url <url>/f/<project>
-   ```
-
-   A factory that already has the panel needs nothing. One made again or
-   adopted has lost it: run the line there again.
+6. Nothing to run on the factories: each factory's dashboard shows the
+   concierge in its menu, under `[concierge] label`, from the workshop's
+   bridge answer, and opens it in its dock.
 
 `concierge create` does, for each factory: the feature and public repository
 checks, the container at its fixed address on the bridge, the secrets and
 `config.json`, the program and the unit, and a restart and the service's
-answer on `/health`. It runs nothing on a factory for its panel, and prints
-each factory's `tehas panel set concierge` line last. A run that fails on the
+answer on `/health`. It runs nothing on a factory's dashboard. A run that fails on the
 way leaves the old secrets in place, and the next run does it all again. Run
 it again after `industry upgrade`, which does not touch the concierge's
 container. For the wizard's card, see "The ticket wizard" above.
@@ -1859,5 +1731,5 @@ No pull request does these:
    public that ends TLS at `url`'s name, forwards to the container's port, and
    sets `address_header` itself on every request, overwriting what the client
    sent. A Cloudflare tunnel or a proxy on a public machine both do.
-7. `tehas panel set` as each factory's user, as `concierge create` printed
-   it. Watch `concierge status`.
+7. Nothing on the factories: their menus show the concierge. Watch
+   `concierge status`.

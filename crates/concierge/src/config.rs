@@ -55,7 +55,7 @@ fn problems(c: &Config) -> Vec<String> {
          run `industry concierge create` again, which writes it",
     );
     // The concierge's gateway key goes there: https, or plain http to a
-    // local address only (`settings::safe_hosts`), and never in the URL.
+    // local address only (`net::safe_hosts`), and never in the URL.
     let gateway = key_url_problem(&c.gateway_url).map(|p| format!("gateway_url: {p}"));
     check(gateway.is_none(), gateway.as_deref().unwrap_or_default());
     check(s.listen.port() != 0, "listen has no port");
@@ -70,14 +70,10 @@ fn problems(c: &Config) -> Vec<String> {
     let Limits {
         tokens_per_day,
         conversations_per_day,
-        filed_per_day,
         messages_per_conversation,
     } = s.limits;
     check(
-        tokens_per_day != 0
-            && conversations_per_day != 0
-            && filed_per_day != 0
-            && messages_per_conversation != 0,
+        tokens_per_day != 0 && conversations_per_day != 0 && messages_per_conversation != 0,
         "a limit of 0 lets no one in",
     );
     factory_problems(s, &s.factories, &mut check);
@@ -95,10 +91,10 @@ fn problems(c: &Config) -> Vec<String> {
     out
 }
 
-/// What is wrong with sending a key to `url` (`settings::safe_hosts`): a
+/// What is wrong with sending a key to `url` (`net::safe_hosts`): a
 /// name is judged where the connection is made.
 fn key_url_problem(url: &str) -> Option<String> {
-    settings::safe_hosts::problem(url, settings::safe_hosts::Names::AtConnect)
+    net::safe_hosts::problem(url, net::safe_hosts::Names::AtConnect)
 }
 
 fn factory_problems(
@@ -114,7 +110,7 @@ fn factory_problems(
             &problem("not a factory's name"),
         );
         check(
-            settings::is_repo(&f.repo),
+            queue::login::is_repo(&f.repo),
             &problem("repo is not owner/name"),
         );
         check(
@@ -169,10 +165,10 @@ fn host(origin: &str) -> &str {
 /// Whether a secret's file of mode `mode` and owner `uid` is one to use: nobody
 /// but its owner reads it, or it is root's and only its group reads it, which
 /// is how a service reads a key it cannot write.
-pub use web_kit::group_mode_ok as secret_mode_ok;
+pub use settings::secrets::group_mode_ok as secret_mode_ok;
 
 /// A secret from its file, which `secret_mode_ok` lets it use, and not empty:
 /// `concierge create` writes them root's and of mode 640, and the service
 /// reads them through its group. The error names the file, never what is in
 /// it.
-pub use web_kit::group_secret as secret;
+pub use settings::secrets::group_secret as secret;

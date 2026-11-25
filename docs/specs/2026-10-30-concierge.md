@@ -1,8 +1,10 @@
 # Spec: the concierge
 
-> **Note, 2026-11-10.** Superseded where it gives the concierge a GitHub App of its own (`app_id`, `installation`, `login`, `INDUSTRY_CONCIERGE_APP_KEY`). The industry has one app, set by `[github] app_id` (`docs/specs/2026-11-10-one-github-app.md`). The old settings are read, warned about and ignored.
+> **Note, 2026-11-10.** Superseded where it gives the concierge a GitHub App of its own (`app_id`, `installation`, `login`, `INDUSTRY_CONCIERGE_APP_KEY`). The industry has one app, set by `[github] app_id` (`docs/specs/2026-11-10-one-github-app.md`). The old TOML keys are refused at load as unknown keys. `INDUSTRY_CONCIERGE_APP_KEY` is not a load error: `industry upgrade` unsets it (#1598, "the per-role app refusals go").
 
-**Status**: Draft 2026-10-30, for the owner's review. Plan:
+**Status**: Drafted 2026-10-30, and built, with the ticket wizard taking over
+its drafting and filing (below). Names as of 2026-10-30: `foreman` is the
+workshop now (`industry-workshop`, `[workshop]`). Plan:
 `docs/plans/2026-10-30-concierge.md`. What this asks of tehas is drafted, not
 filed, in `docs/specs/2026-10-30-concierge/tehas-proposal.md`.
 
@@ -26,11 +28,13 @@ concierge's request shaping and its filing (`docs/specs/2026-11-06-ticket-wizard
   visitor to sign in, and they start there in their own words.
 - A line of kind `wizard` is the card. The page shows its link only when it
   has the shape `http(s)://<host>/f/<factory>`.
-- Drafts already in a store still show as cards with the GitHub link, and
-  their lines are left out of the model's context. The filing route,
-  `POST /f/<project>/drafts/<id>/file`, was never built and still answers 404.
-  Taking the old draft cards and the filing gate out of `web.rs` and the page
-  is a follow-up of its own.
+- The draft cards are gone since 2.0 (#1656), and the filing route,
+  `POST /f/<project>/drafts/<id>/file`, was never built. A draft a 1.0.x
+  store holds becomes a line the concierge said, the first time 2.0 opens
+  the store: "I drafted this issue:", its title and body, and the issue it
+  was filed as. It keeps its place in the chat, and a later turn reads it as
+  the concierge's own words. The store's `user_version` says which release
+  shaped it, 0 for 1.0.x and 1 for 2.0, and one of any other is refused.
 
 What follows about drafts, the neutral pass and filing is the design as it
 was. Where it speaks of `propose_issue`, read `offer_wizard`, which makes a
@@ -106,7 +110,7 @@ that works on tehas itself.
 | `factory_status` and `factory_issues` copy only from `live/`. `factory_issue` also reads the private sessions snapshot (attempts, failure causes), so it is more than the dashboard shows | `console/mcp/src/tools.rs`, `sessions.rs` | The concierge uses `factory_status`, never `factory_issue`; its stages come from GitHub (#826) |
 | Why a ticket is stuck is mostly public already: its labels, and the bot's park and question comments on GitHub. `status.json` lists stages, no reasons | `/live/status.json` as served, `operating.md` | GitHub plus the stage lists are enough |
 | A preview runs an unreviewed pull request on a sibling name of the dashboard, and "a preview's script can set a cookie for the domain" | tehas `host/docs/edge.md`, "Limits" | No cookie, and no wildcard on what may frame the chat |
-| A `tehas:ready`, `tehas:plan` or `tehas:prototype` from an account outside `TEHAS_ALLOWED_LABELERS` counts for nothing. The millwright's feed starts only an issue an allowed account wrote | tehas `operating.md` | The factory refuses a concierge issue on its own. The concierge's login must stay out of those lists |
+| A `tehas:ready`, `tehas:plan` or `tehas:prototype` (removed in 2.0 with the Protolab, tehas#2826) from an account outside `TEHAS_ALLOWED_LABELERS` counts for nothing. The millwright's feed starts only an issue an allowed account wrote | tehas `operating.md` | The factory refuses a concierge issue on its own. The concierge's login must stay out of those lists |
 | pi 1.3.0 with every resource off, `--no-tools --no-extensions --no-skills --no-context-files --no-mcp --no-prompt-templates --no-themes --no-approve --offline`, took 1.05 s to answer and held 138 MB doing nothing | measured here, RPC mode | See "Why not pi" |
 
 ## Goals
@@ -756,20 +760,21 @@ spend also shows on `industry status`.
 
 ## Limits
 
-Defaults *(all my call; the first four can be set)*. A hit stops the answer and
+Defaults *(all my call; those named under `[concierge.limits]` can be set:
+three in 2.0, four in 1.x with the filing limit)*. A hit stops the answer and
 says so, in the words below.
 
 | Limit | Default | `[concierge.limits]` |
 | --- | --- | --- |
 | Tokens per factory per UTC day | 500,000 | `tokens_per_day` |
 | Conversations per factory per UTC day | 100 | `conversations_per_day` |
-| Filed issues per factory per UTC day | 5 | `filed_per_day` |
+| Filed issues per factory per UTC day | 5 | `filed_per_day`; removed in 2.0 with filing (#1619) |
 | Messages per conversation | 12 | `messages_per_conversation` |
 | Tokens per conversation | 30,000 | constant |
 | Characters per message | 1,000 | constant |
 | Messages per address per 10 minutes | 10 | constant |
 | Conversations per address per UTC day | 5 | constant |
-| Filed per address per UTC day | 2 | constant |
+| Filed per address per UTC day | 2 | constant; removed in 2.0 with filing (#1619) |
 | Model calls at once, whole service | 2 | constant |
 | Turns waiting | 8 | constant |
 | Tool rounds per turn, tools per round | 3, 3 | constant |

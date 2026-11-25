@@ -1,20 +1,26 @@
-//! The scoring pass with the factory API, GitHub and both models as fakes:
-//! what it reads of a queued cycle, which rubrics it scores, and what it
-//! leaves queued.
+//! The scoring pass with the factory API and both models as fakes and the
+//! code host as tehas's fake site: what it reads of a queued cycle, which
+//! rubrics it scores, and what it leaves queued.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
-use engineer::decide::Pull;
+use engineer::Said;
 use engineer::finder::Target;
-use engineer::record::{Pr, PrFile};
-use engineer::scoring::{self, CycleApi, Factory, Models, PullApi};
-use engineer::store::Store;
+use engineer::record::CHANGE_MAX;
+use engineer::scoring::{self, CycleApi, Factory, Models};
+use engineer::store::{Merged, Store};
+use factory_api::mcp::SessionDetail;
 use model_client::{Prompt, Reply};
 use rubrics::RubricSet;
 use serde_json::{Value, json};
+use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
+use tehas_ports::{At, Pool, Site};
 use testing::TestDir;
+
+use crate::sites;
 
 const NOW: i64 = 1_800_000_000;
 
@@ -69,14 +75,14 @@ impl Prompt for AutoModel {
 /// `no_log` refuses every log.
 #[derive(Default)]
 struct FakeFactory {
-    sessions: HashMap<String, Value>,
+    sessions: HashMap<String, SessionDetail>,
     down: bool,
     no_log: bool,
     logs: RefCell<Vec<(String, String, usize)>>,
 }
 
 impl CycleApi for FakeFactory {
-    async fn session(&self, id: &str) -> Result<Value, String> {
+    async fn session(&self, id: &str) -> Result<SessionDetail, String> {
         if self.down {
             return Err("connection refused".to_owned());
         }
@@ -97,38 +103,24 @@ impl CycleApi for FakeFactory {
     }
 }
 
-struct FakeGithub;
-
-impl PullApi for FakeGithub {
-    async fn pull(&self, repo: &str, number: u64) -> Result<Pr, String> {
-        Ok(Pr {
-            title: format!("{repo} #{number}"),
-            body: "Adds the export button.".to_owned(),
-            files: vec![PrFile {
-                path: "src/export.rs".to_owned(),
-                additions: 10,
-                deletions: 1,
-            }],
-            changed_files: 1,
-            comments: Vec::new(),
-        })
+/// The world of `acme/<name>`: changes 3, 9 and 10, each titled with its
+/// project and number and changing one file.
+fn world(name: &str) -> World {
+    let mut w = sites::world(NOW).named(&format!("acme/{name}"));
+    for n in [3, 9, 10] {
+        let title = format!("acme/{name} #{n}");
+        w = sites::merged(w, n, "tehas/issue-5", sites::BOT, NOW - 900, |c| {
+            c.title(&title)
+                .body("Adds the export button.")
+                .file("src/export.rs", 10, 1)
+        });
     }
+    w
 }
 
-/// GitHub where one pull request never reads, and counts the asks for it.
-struct OneBroken {
-    pr: u64,
-    asked: RefCell<usize>,
-}
-
-impl PullApi for OneBroken {
-    async fn pull(&self, repo: &str, number: u64) -> Result<Pr, String> {
-        if number == self.pr {
-            *self.asked.borrow_mut() += 1;
-            return Err("GitHub answered 422 to the files of pull request".to_owned());
-        }
-        FakeGithub.pull(repo, number).await
-    }
+/// The site of `acme/<name>`, as [`world`] builds it.
+fn github(name: &str) -> Arc<dyn Site> {
+    sites::site(&world(name))
 }
 
 fn target(name: &str) -> Target {
@@ -139,25 +131,27 @@ fn target(name: &str) -> Target {
     }
 }
 
-fn session(id: &str, logs: bool) -> Value {
-    json!({"id": id, "issue": 5, "outcome": "pr", "seconds": 600,
+fn session(id: &str, logs: bool) -> SessionDetail {
+    serde_json::from_value(
+        json!({"id": id, "issue": 5, "outcome": "pr", "seconds": 600,
            "tehasVersion": "v0.25.6",
            "roles": [{"role": "developer", "input": 900, "output": 100}],
-           "logs": if logs { json!([{"file": "console", "bytes": 30}]) } else { json!([]) }})
+           "logs": if logs { json!([{"file": "console", "bytes": 30}]) } else { json!([]) }}),
+    )
+    .unwrap()
 }
 
 /// A store with a cycle of `factory` queued as pull request `pr`, merged
 /// `ago` seconds before [`NOW`].
 fn queue(s: &mut Store, factory: &str, pr: u64, ago: i64, session: &str) {
-    let pull = Pull {
-        number: pr,
+    let merged = Merged {
+        pr,
+        issue: 5,
         url: format!("https://github.com/acme/{factory}/pull/{pr}"),
-        head: "tehas/issue-5".to_owned(),
-        author: "tehas-bot[bot]".to_owned(),
         merged_at: NOW - ago,
     };
     let cursor = s.cursor(factory).unwrap().unwrap_or(0).max(NOW - ago);
-    s.record_read(factory, &[(pull, 5)], cursor, NOW - ago)
+    s.record_read(factory, &[merged], cursor, NOW - ago)
         .unwrap();
     s.queue(factory, pr, session).unwrap();
 }
@@ -170,7 +164,8 @@ fn shipped() -> RubricSet {
 fn the_shipped_rubrics_are_the_folder() {
     let dir =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/industrial-engineer/rubrics");
-    let folder = rubrics::load_dir(&dir).unwrap();
+    let folder =
+        RubricSet::from_files(testing::read_files(&dir, rubrics::is_rubric_file).unwrap()).unwrap();
     assert_eq!(&shipped(), &folder);
     assert_eq!(scoring::rubric_commit(), format!("v{}", scoring::RELEASE));
 }
@@ -185,9 +180,11 @@ async fn a_queued_cycle_is_read_and_scored_against_every_rubric() {
         ..FakeFactory::default()
     };
     let t = target("web");
+    let site_t = github("web");
     let traits = vec!["lang=rust".to_owned()];
     let factories = [Factory {
         target: &t,
+        site: &site_t,
         traits: &traits,
         api: &api,
     }];
@@ -199,12 +196,12 @@ async fn a_queued_cycle_is_read_and_scored_against_every_rubric() {
     let set = shipped();
     let rep = scoring::pass(
         &mut s,
-        &FakeGithub,
         &factories,
         &models,
         &set,
         1_000_000,
         NOW,
+        &Said::default(),
     )
     .await
     .unwrap();
@@ -253,15 +250,18 @@ async fn a_factory_down_waits_and_the_others_go_on() {
         ..FakeFactory::default()
     };
     let (td, tw) = (target("down"), target("web"));
+    let (site_td, site_tw) = (github("down"), github("web"));
     let traits = Vec::new();
     let factories = [
         Factory {
             target: &td,
+            site: &site_td,
             traits: &traits,
             api: &gone,
         },
         Factory {
             target: &tw,
+            site: &site_tw,
             traits: &traits,
             api: &up,
         },
@@ -274,12 +274,12 @@ async fn a_factory_down_waits_and_the_others_go_on() {
     let set = shipped();
     let rep = scoring::pass(
         &mut s,
-        &FakeGithub,
         &factories,
         &models,
         &set,
         1_000_000,
         NOW,
+        &Said::default(),
     )
     .await
     .unwrap();
@@ -304,9 +304,11 @@ async fn a_model_down_stops_the_pass_and_writes_nothing() {
         ..FakeFactory::default()
     };
     let t = target("web");
+    let site_t = github("web");
     let traits = Vec::new();
     let factories = [Factory {
         target: &t,
+        site: &site_t,
         traits: &traits,
         api: &api,
     }];
@@ -320,12 +322,12 @@ async fn a_model_down_stops_the_pass_and_writes_nothing() {
     let set = shipped();
     let rep = scoring::pass(
         &mut s,
-        &FakeGithub,
         &factories,
         &models,
         &set,
         1_000_000,
         NOW,
+        &Said::default(),
     )
     .await
     .unwrap();
@@ -357,9 +359,11 @@ async fn at_the_day_limit_the_rest_stay_queued() {
         ..FakeFactory::default()
     };
     let t = target("web");
+    let site_t = github("web");
     let traits = Vec::new();
     let factories = [Factory {
         target: &t,
+        site: &site_t,
         traits: &traits,
         api: &api,
     }];
@@ -370,9 +374,17 @@ async fn at_the_day_limit_the_rest_stay_queued() {
     };
     let set = shipped();
     // One cycle costs 600 tokens; the limit is spent after it.
-    let rep = scoring::pass(&mut s, &FakeGithub, &factories, &models, &set, 500, NOW)
-        .await
-        .unwrap();
+    let rep = scoring::pass(
+        &mut s,
+        &factories,
+        &models,
+        &set,
+        500,
+        NOW,
+        &Said::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(rep.scored, 1);
     assert_eq!(rep.held.as_deref(), Some("the day's token limit is spent"));
     assert_eq!(s.cycle("web", 9).unwrap().unwrap().state, "scored");
@@ -394,9 +406,11 @@ async fn a_cycle_no_rubric_applies_to_is_unscored() {
     let set = RubricSet::new(vec![("screens.md".to_owned(), only_ui)]).unwrap();
     let api = FakeFactory::default();
     let t = target("web");
+    let site_t = github("web");
     let traits = vec!["lang=rust".to_owned()];
     let factories = [Factory {
         target: &t,
+        site: &site_t,
         traits: &traits,
         api: &api,
     }];
@@ -407,12 +421,12 @@ async fn a_cycle_no_rubric_applies_to_is_unscored() {
     };
     let rep = scoring::pass(
         &mut s,
-        &FakeGithub,
         &factories,
         &models,
         &set,
         1_000_000,
         NOW,
+        &Said::default(),
     )
     .await
     .unwrap();
@@ -435,9 +449,19 @@ async fn a_cycle_that_never_reads_does_not_hold_back_newer_ones() {
         ..FakeFactory::default()
     };
     let t = target("web");
+    // Change 3 is not there: it never reads.
+    let mut w = sites::world(NOW).named("acme/web");
+    for n in [9, 10] {
+        w = sites::merged(w, n, "tehas/issue-5", sites::BOT, NOW - 900, |c| {
+            c.title("T")
+        });
+    }
+    let asked = Arc::new(Faulty::new(FakeSite::new(&w)));
+    let site_t: Arc<dyn Site> = asked.clone();
     let traits = Vec::new();
     let factories = [Factory {
         target: &t,
+        site: &site_t,
         traits: &traits,
         api: &api,
     }];
@@ -446,31 +470,43 @@ async fn a_cycle_that_never_reads_does_not_hold_back_newer_ones() {
         scorer: &scorer,
         checker: &checker,
     };
-    let github = OneBroken {
-        pr: 3,
-        asked: RefCell::new(0),
-    };
     let set = shipped();
-    let rep = scoring::pass(&mut s, &github, &factories, &models, &set, 1_000_000, NOW)
-        .await
-        .unwrap();
+    let rep = scoring::pass(
+        &mut s,
+        &factories,
+        &models,
+        &set,
+        1_000_000,
+        NOW,
+        &Said::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(rep.scored, 1);
     assert_eq!(rep.failed.len(), 1);
     assert!(
-        rep.failed[0].starts_with("web #3: GitHub: "),
+        rep.failed[0].starts_with("web #3: the code host: not found"),
         "{:?}",
         rep.failed
     );
     assert_eq!(s.cycle("web", 3).unwrap().unwrap().state, "queued");
     assert_eq!(s.cycle("web", 9).unwrap().unwrap().state, "scored");
     // Asked once in the pass, and once again in the next.
-    assert_eq!(*github.asked.borrow(), 1);
+    assert_eq!(asked.requests(), 2);
     queue(&mut s, "web", 10, 300, "work-5-1");
-    let rep = scoring::pass(&mut s, &github, &factories, &models, &set, 1_000_000, NOW)
-        .await
-        .unwrap();
+    let rep = scoring::pass(
+        &mut s,
+        &factories,
+        &models,
+        &set,
+        1_000_000,
+        NOW,
+        &Said::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!((rep.scored, rep.failed.len()), (1, 1));
-    assert_eq!(*github.asked.borrow(), 2);
+    assert_eq!(asked.requests(), 4);
     assert_eq!(s.cycle("web", 10).unwrap().unwrap().state, "scored");
 }
 
@@ -485,9 +521,11 @@ async fn a_console_that_cannot_be_read_is_left_out() {
         ..FakeFactory::default()
     };
     let t = target("web");
+    let site_t = github("web");
     let traits = Vec::new();
     let factories = [Factory {
         target: &t,
+        site: &site_t,
         traits: &traits,
         api: &api,
     }];
@@ -499,12 +537,12 @@ async fn a_console_that_cannot_be_read_is_left_out() {
     let set = shipped();
     let rep = scoring::pass(
         &mut s,
-        &FakeGithub,
         &factories,
         &models,
         &set,
         1_000_000,
         NOW,
+        &Said::default(),
     )
     .await
     .unwrap();
@@ -535,9 +573,11 @@ async fn a_session_past_the_window_is_unscored_and_the_factory_goes_on() {
         ..FakeFactory::default()
     };
     let t = target("web");
+    let site_t = github("web");
     let traits = Vec::new();
     let factories = [Factory {
         target: &t,
+        site: &site_t,
         traits: &traits,
         api: &api,
     }];
@@ -549,12 +589,12 @@ async fn a_session_past_the_window_is_unscored_and_the_factory_goes_on() {
     let set = shipped();
     let rep = scoring::pass(
         &mut s,
-        &FakeGithub,
         &factories,
         &models,
         &set,
         1_000_000,
         NOW,
+        &Said::default(),
     )
     .await
     .unwrap();
@@ -570,4 +610,129 @@ async fn a_session_past_the_window_is_unscored_and_the_factory_goes_on() {
         gone.reason
     );
     assert_eq!(s.cycle("web", 9).unwrap().unwrap().state, "scored");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_pull_request_past_the_bound_is_scored_on_its_digest() {
+    let dir = TestDir::new("engineer-scoring-big");
+    let mut s = Store::open(&dir.join("engineer.db")).unwrap();
+    queue(&mut s, "web", 9, 600, "work-5-1");
+    let w = sites::merged(
+        sites::world(NOW).named("acme/web"),
+        9,
+        "tehas/issue-5",
+        sites::BOT,
+        NOW - 600,
+        |mut c| {
+            c = c.title("A big one").body("Moves every file.");
+            for n in 0..=CHANGE_MAX.get() {
+                c = c.file(&format!("src/f{n}.rs"), 1, 1);
+            }
+            c
+        },
+    );
+    let api = FakeFactory {
+        sessions: HashMap::from([("work-5-1".to_owned(), session("work-5-1", false))]),
+        ..FakeFactory::default()
+    };
+    let t = target("web");
+    let site_t = sites::site(&w);
+    let traits = Vec::new();
+    let factories = [Factory {
+        target: &t,
+        site: &site_t,
+        traits: &traits,
+        api: &api,
+    }];
+    let (scorer, checker) = (AutoModel::new("arex-2"), AutoModel::new("checker-1"));
+    let models = Models {
+        scorer: &scorer,
+        checker: &checker,
+    };
+    let set = shipped();
+    let rep = scoring::pass(
+        &mut s,
+        &factories,
+        &models,
+        &set,
+        1_000_000,
+        NOW,
+        &Said::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rep.scored, 1, "{rep:?}");
+    assert!(rep.failed.is_empty(), "{:?}", rep.failed);
+    let ask = &scorer.asked.borrow()[0];
+    assert!(ask.contains("[pr.title]\nA big one"), "{ask}");
+    assert!(ask.contains("[pr.body]\nMoves every file."), "{ask}");
+    assert!(
+        ask.contains(&format!("[pr.cut]\n{} files;", CHANGE_MAX.get() + 1)),
+        "{ask}"
+    );
+    assert!(!ask.contains("[pr.files]"), "{ask}");
+}
+
+/// Three queued cycles of `web`, its code host answering every read of a
+/// change with `fault`: the pass reads it once and says it once.
+async fn one_report_of(fault: Fault, dir: &str) {
+    let dir = TestDir::new(dir);
+    let mut s = Store::open(&dir.join("engineer.db")).unwrap();
+    for (pr, ago) in [(3, 900), (9, 600), (10, 300)] {
+        queue(&mut s, "web", pr, ago, "work-5-1");
+    }
+    let api = FakeFactory {
+        sessions: HashMap::from([("work-5-1".to_owned(), session("work-5-1", false))]),
+        ..FakeFactory::default()
+    };
+    let t = target("web");
+    let faulty = Arc::new(
+        Faulty::new(FakeSite::new(&world("web"))).on(Op::CodeHost(CodeHostOp::Change), fault),
+    );
+    let site_t: Arc<dyn Site> = faulty.clone();
+    let traits = Vec::new();
+    let factories = [Factory {
+        target: &t,
+        site: &site_t,
+        traits: &traits,
+        api: &api,
+    }];
+    let (scorer, checker) = (AutoModel::new("arex-2"), AutoModel::new("checker-1"));
+    let models = Models {
+        scorer: &scorer,
+        checker: &checker,
+    };
+    let set = shipped();
+    let said = Said::default();
+    let rep = scoring::pass(&mut s, &factories, &models, &set, 1_000_000, NOW, &said)
+        .await
+        .unwrap();
+    assert_eq!(rep.scored, 0);
+    assert_eq!(rep.failed.len(), 1, "{:?}", rep.failed);
+    assert!(
+        rep.failed[0].starts_with("web #3: the code host: "),
+        "{:?}",
+        rep.failed
+    );
+    let reports = said.take();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(reports[0].calls, 1);
+    assert_eq!(faulty.requests(), 1);
+    for pr in [3, 9, 10] {
+        assert_eq!(s.cycle("web", pr).unwrap().unwrap().state, "queued");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_spent_code_host_gives_one_report_and_leaves_the_factorys_cycles_queued() {
+    let spent = Fault::Spent {
+        pool: Pool::Calls,
+        until: At::new(NOW + 600),
+    };
+    one_report_of(spent, "engineer-scoring-spent").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_code_host_that_times_out_gives_one_report() {
+    one_report_of(Fault::Timeout, "engineer-scoring-timeout").await;
 }

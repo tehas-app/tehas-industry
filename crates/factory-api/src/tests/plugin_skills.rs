@@ -35,6 +35,18 @@ fn the_sample_reads_and_writes_back_the_same() {
     assert_eq!(back, sample);
 }
 
+/// Within 2.x tehas may add optional fields to the answer and to each
+/// skill (2.1's tools, `entry`). Industry passes them on as tehas printed
+/// them, so the skills routes' readers get them too.
+#[test]
+fn fields_tehas_adds_are_passed_on() {
+    let mut sample: serde_json::Value = serde_json::from_str(SAMPLE).unwrap();
+    sample["tools"] = serde_json::json!([{"name": "lint"}]);
+    sample["skills"][0]["entry"] = serde_json::json!("SKILL.md");
+    let s = PluginSkills::from_exit(0, &sample.to_string(), ChatHost::Wizard).unwrap();
+    assert_eq!(serde_json::to_value(&s).unwrap(), sample);
+}
+
 #[test]
 fn a_factory_without_the_feature_or_the_command_has_no_skills() {
     for code in [78, 64] {

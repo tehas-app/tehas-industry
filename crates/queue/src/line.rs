@@ -22,7 +22,7 @@ pub struct Counts {
     pub waits: u32,
     /// In review with a stopped cycle.
     pub stuck: u32,
-    /// A run or a planning turn is going on.
+    /// A run, a planning turn or a plugin's phase is going on.
     pub running: u32,
     /// Held for someone: the millwright's reservation or industry's hold.
     #[serde(default)]
@@ -69,13 +69,6 @@ pub struct Shift {
     pub last_end: Option<String>,
 }
 
-/// The feed flag the session reads (`MW_FEED`), and where it came from.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Feed {
-    pub on: bool,
-    pub from: String,
-}
-
 /// The commands the millwright's merge guard held on one day: commands it
 /// could not read as a merge and refused without running. A held read gave
 /// the session no answer, so a day with many is a day the pass read little.
@@ -99,9 +92,9 @@ pub struct Record {
     pub queue: Option<Queue>,
     /// None when no shift is up.
     pub shift: Option<Shift>,
-    pub feed: Feed,
     /// The guard's holds on the pass's day; none when they were not counted.
-    /// Records from before the count have none.
+    /// Records from before the count have none, and kept records are read
+    /// again, so it stays optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holds: Option<Holds>,
 }
@@ -118,7 +111,6 @@ pub struct Pass<'a> {
     /// Each open issue's creation time, in seconds since the epoch.
     pub created: &'a BTreeMap<u64, i64>,
     pub shift: Option<Shift>,
-    pub feed: Feed,
     pub holds: Option<Holds>,
 }
 
@@ -136,7 +128,6 @@ pub fn record(pass: Pass<'_>) -> Record {
         fresh_for: pass.fresh_for,
         queue,
         shift: pass.shift,
-        feed: pass.feed,
         holds: pass.holds,
     }
 }
@@ -158,7 +149,7 @@ pub fn counts(view: &View) -> Counts {
             State::NeedsApproval => &mut c.needs_approval,
             State::Waits(_) | State::Unnamed(_) | State::Unreadable => &mut c.waits,
             State::Stuck(_) => &mut c.stuck,
-            State::Running | State::Planning => &mut c.running,
+            State::Running | State::Planning | State::Phase(_) => &mut c.running,
             State::Held => &mut c.held,
             State::InReview => &mut c.in_review,
         };
@@ -211,7 +202,7 @@ fn queued(r: &Record, f: impl Fn(&Queue) -> String) -> String {
 /// One row's cell of a record at a time.
 type Cell = fn(&Record, i64) -> String;
 
-const CELLS: [(&str, Cell); 14] = [
+const CELLS: [(&str, Cell); 13] = [
     ("Recorded", |r, now| {
         let age = format!("{} ago", span(now - r.at));
         if stale(r, now) {
@@ -263,9 +254,6 @@ const CELLS: [(&str, Cell); 14] = [
             .as_ref()
             .and_then(|s| s.last_end.clone())
             .unwrap_or_else(|| "not seen".to_owned())
-    }),
-    ("Feed", |r, _| {
-        format!("{} ({})", if r.feed.on { "on" } else { "off" }, r.feed.from)
     }),
     ("Guard holds", |r, _| {
         r.holds.as_ref().map_or_else(

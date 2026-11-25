@@ -48,6 +48,42 @@ pub fn wanted(issue: &BTreeSet<&str>, pull: &BTreeSet<&str>) -> Option<&'static 
     }
 }
 
+/// The marks a pull request's state is said with, tehas-ports' words for
+/// [`STATE_LABELS`], in the same order. Only these go on or come off.
+pub const STATE_MARKS: [tehas_ports::Mark; 3] = [
+    tehas_ports::Mark::State(tehas_ports::State::Running),
+    tehas_ports::Mark::State(tehas_ports::State::NeedsPerson),
+    tehas_ports::Mark::State(tehas_ports::State::AwaitingMerge),
+];
+
+/// [`mark`], on the marks the ports read (I4 slice 16): the one rule, for
+/// a caller that holds marks, not labels.
+pub fn mark_of(issue: &[tehas_ports::Mark], pull: &[tehas_ports::Mark]) -> Mark {
+    use tehas_ports::{Mark as M, State};
+    let has = |marks: &[M], s: State| marks.contains(&M::State(s));
+    if has(issue, State::Running) || has(pull, State::Refreshing) {
+        Mark::Wip
+    } else if has(issue, State::NeedsPerson) {
+        Mark::Halt
+    } else {
+        Mark::Clear
+    }
+}
+
+/// [`wanted`], on the marks the ports read: one of [`STATE_MARKS`], or
+/// None.
+pub fn wanted_of(
+    issue: &[tehas_ports::Mark],
+    pull: &[tehas_ports::Mark],
+) -> Option<tehas_ports::Mark> {
+    let [running, needs, awaiting] = STATE_MARKS;
+    match mark_of(issue, pull) {
+        Mark::Wip => issue.contains(&running).then_some(running),
+        Mark::Halt => Some(needs),
+        Mark::Clear => issue.contains(&awaiting).then_some(awaiting),
+    }
+}
+
 /// `title` without the old prefixes at its start.
 pub fn bare(title: &str) -> &str {
     let mut bare = title;

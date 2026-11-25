@@ -7,10 +7,10 @@
 //! [`Sent`] keeps what a stream sent, so a change re-sends only the parts it
 //! changed.
 //!
-//! Every value from GitHub, the factory or a person goes through web-kit's
+//! Every value from GitHub, the factory or a person goes through site's
 //! one escape; the Markdown of the logbook and the assistant is the one
 //! renderer's
-//! (src/markdown.rs), which escapes its text itself. A link goes out only to
+//! (`site::markdown`), which escapes its text itself. A link goes out only to
 //! an address of the web, and a link to a ticket of the same factory is the
 //! relative `N`, as in the Markdown, so one part serves every site the page
 //! is at. Times are left for the page to say against its own clock and
@@ -21,18 +21,17 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use serde_json::Value;
-use web_kit::escape;
-
-use crate::markdown::{self, Refs};
+use site::escape;
+use site::markdown::{self, Refs};
 
 /// The parts the server renders, in the order a stream sends them.
 pub const PARTS: [&str; 4] = ["head", "progress", "chat", "logbook"];
 
 /// The stages of the progress line, by place: their colour's key.
-const STAGE_KEYS: [&str; 6] = ["proto", "line", "plan", "prod", "review", "ship"];
-const MARKS: [&str; 7] = ["todo", "done", "now", "stop", "wait", "skip", "end"];
+const STAGE_KEYS: [&str; 6] = ["idea", "line", "plan", "prod", "review", "ship"];
+const MARKS: [&str; 6] = ["todo", "done", "now", "stop", "wait", "end"];
 const TONES: [&str; 8] = [
-    "proto", "line", "plan", "prod", "review", "ship", "stop", "idle",
+    "idea", "line", "plan", "prod", "review", "ship", "stop", "idle",
 ];
 
 /// The id of the status box, which its Hide button controls.
@@ -340,9 +339,9 @@ fn part(p: &Value, ask: bool) -> String {
             };
             q(format!("{pre}{}{more}", links.join(", ")))
         }
-        kind @ ("since" | "ago") => match p["at"].as_i64() {
+        "since" => match p["at"].as_i64() {
             Some(at) => q(format!(
-                "{pre}<b class=\"tk-live\" data-kind=\"{kind}\" data-at=\"{at}\"></b>"
+                "{pre}<b class=\"tk-live\" data-kind=\"since\" data-at=\"{at}\"></b>"
             )),
             None => String::new(),
         },
@@ -484,24 +483,32 @@ fn thread(v: &Value, n: u64) -> String {
     if v["assistant"]["thinking"] == true {
         out.push_str("<div class=\"tk-thinking\" role=\"status\"><span class=\"dots\" aria-hidden=\"true\"><i></i><i></i><i></i></span><span>The assistant is reading the ticket…</span></div>");
     }
-    let q = &v["question"];
-    if q.is_object() {
+    // A question's or a stop's answers as buttons, each pressing the answer
+    // press of its choice's word as the person signed in, all greyed out
+    // with the view's reason when it gives one.
+    for (block, asks) in [
+        ("question", "A question waits for an answer."),
+        ("stop", "The factory stopped and asks what to do."),
+    ] {
+        let q = &v[block];
+        if !q.is_object() {
+            continue;
+        }
         let why = &q["why"];
         let barred_by = why.as_str().is_some();
-        out.push_str("<div class=\"tk-question\"><p>A question waits for an answer.</p><div class=\"tk-choices\">");
-        for c in q["choices"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            let press = serde_json::json!({"kind": "answer", "choice": c}).to_string();
+        let _ = write!(
+            out,
+            "<div class=\"tk-question\"><p>{asks}</p><div class=\"tk-choices\">"
+        );
+        for a in q["answers"].as_array().into_iter().flatten() {
+            let press =
+                serde_json::json!({"issue": v["issue"], "choice": a["choice"], "by": v["you"]});
             let _ = write!(
                 out,
                 "<button class=\"tk-choice\" type=\"button\" data-press=\"{}\"{}>{}</button>",
-                escape(&press),
+                escape(&press.to_string()),
                 if barred_by { " disabled" } else { "" },
-                escape(c)
+                escape(text(a, "label"))
             );
         }
         let _ = write!(
@@ -509,7 +516,7 @@ fn thread(v: &Value, n: u64) -> String {
             "</div><div class=\"tk-note\">{}</div></div>",
             escape(
                 why.as_str()
-                    .unwrap_or("Pressing writes the answer in the logbook as you.")
+                    .unwrap_or("Pressing sends the answer to the factory as you.")
             )
         );
     }

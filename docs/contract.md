@@ -1,33 +1,74 @@
-# The contract of industry 1.x
+# The contract of industry 2.x
 
-What industry promises the programs and people that use it, from v1.0.0 on:
-what is public, what is internal, and what is building. The plan
-`docs/plans/2026-11-19-v1.0.0.md` is where this was decided; its Decisions
-section wins over this page where the two differ, until this page is
-changed to match.
+What industry promises the programs and people that use it in 2.x: what is
+public, what is internal, and what is building. The plan
+`docs/plans/2026-11-19-v1.0.0.md` is where the 1.0 contract was decided, and
+`docs/plans/2026-11-21-coding-standard-v2.md` (step I9) is where 2.0 changes
+it; their decisions win over this page where they differ, until this page
+is changed to match.
 
 Industry's readers are few: its operator, the end-to-end tests of the
 tehas system, Obeya, the factories' dashboards and the skills in this
 repository. Each of them breaks with no warning when a public name changes,
 so the names are written down and a test holds them.
 
+2.0 is a major release. What it changed is listed once, in "Changed in
+2.0", each change with its readers.
+
 ## The rules
 
-- Within 1.x the public surface is only added to. A command, flag, exit
-  status, setting, value, route, field, label, marker or public item of
-  `factory-api` keeps its name and its meaning. A change to either waits for
-  a major version.
-- A public name is one line of `api/surface-1.0.txt`. A name that is not
+- **What 2.x keeps.** Within 2.x a public name is only added, never
+  renamed, removed or given a new meaning. A command, flag, exit status,
+  setting, value, route, field, label, marker, sentence, event name or
+  public item of `factory-api` keeps its name and its meaning. A change to
+  either waits for a major version.
+- **What 2.x may add.** Within 2.x a command, flag, setting, route, field,
+  enum value, exit status, event name or optional field of an event's
+  payload may be added. Nothing is added beside an old term to bring back a
+  behaviour 2.0 removed: 2.x keeps no alias, renamed command, deprecated
+  flag or setting for a form of 1.x.
+- **Readers.** A program that reads what industry prints or answers (a
+  `--json` view, a route's answer, a sample, an event) ignores a field it
+  does not know, and treats an enum value, a state or an event name it does
+  not know as unknown, not as an error: it skips an event it does not
+  know. A schema or sample in the repository describes the release that
+  ships it, and a later 2.x release may add to it. "Rules for readers and
+  writers" below has the rest, as tehas's contract has them.
+- **Events from industry's polls.** Industry raises a factory's events from
+  what it reads of the factory by its polls, so which events a reader sees
+  depends on industry's release as well as the factory's. The events tehas
+  adds in 2.1 that industry raises from its polls, `phase.*`,
+  `question.answered` and `plugin.verdict`, reach Obeya only with industry
+  2.1. Under industry 2.0 a tehas 2.1 factory's events of those names do
+  not arrive, and a reader does not take their absence as a sign that
+  nothing happened.
+- **Plugins are not promised yet** (the owner's word). Industry 2.x
+  promises nothing of tehas's plugins: no plugin's setting, command, grant,
+  label, event, skill or page is on the list, and what industry already
+  reads of them is building ("What is building"). A later 2.x release may
+  promise them, as an addition. Two names that touch plugins are public,
+  because Obeya reads them today, each under its own rule: a ticket's
+  `phase` in Obeya's answers ("Obeya's answers"), and the route `GET
+  /obeya/f/<factory>/skills` ("What is building"). `GET /wizard/skills`,
+  which only industry's own wizard reads, is building.
+- A public name is one line of `api/surface-2.0.txt`. A name that is not
   there is internal or building, and may change in any release.
+  `api/surface-1.0.txt`, the 1.x list, is in git's history from before I9.
 - A building feature's settings, commands, routes and fields are outside the
   contract until the release that ships it. Then its names join the list.
 - Until v1.0.0-rc.1, the freeze, a public name may still go or change: the
   plan's "Before the freeze" lists those that will. From rc.1 on, nothing on
-  the list goes.
+  the list goes in 1.x.
+- On `refactor/coding-standard-v2`, the branch industry 2.0 is made on, a
+  public name may go until v2.0.0-rc.1, the 2.0 freeze, when the owner's
+  2.0 decision removes the thing it names and "Changed in 2.0" below lists
+  it with its readers. Such a pull request writes the list again and adds
+  the name to `retired.names`. The cases: #1550 (the owner allowed factory-api's new
+  items) and #1577 (the Protolab).
 
 ## How the list is kept
 
-`api/surface-1.0.txt` holds one name per line, its kind first, sorted. It is
+`api/surface-2.0.txt` holds one name per line, its kind first, sorted. It is
 written by `cargo xtask surface` from the code, never by hand
 (`crates/xtask/src/surface/`). `cargo xtask surface check` says whether it
 is current.
@@ -54,22 +95,23 @@ building features.
 | --- | --- | --- |
 | `command`, `flag` | An `industry` command (every leading part of one too) and a flag it takes | The synopsis of the two usage texts, `USAGE` in `crates/industry/src/main.rs` and `crates/industry/src/host/cli.rs`. The description below a synopsis is not read |
 | `exit` | A status `industry` may end with | Each `ExitCode::from` of an integer or an integer const in `crates/industry/src`, and `SUCCESS` and `FAILURE`. See "Exit statuses" |
-| `file` | A file the settings directory or the secrets directory may hold | `FACTORY_FILES`, `MILLWRIGHT_FILES` and `MODELS` in the settings crate, and `creds::layer` |
+| `file` | A file the settings directory or the secrets directory may hold | `FACTORY_FILES`, `MILLWRIGHT_FILES` and `MODELS` in the settings crate, and `creds::layer` in `crates/industry-host/src/creds.rs` |
 | `section`, `setting` | A table and a key of `industry.toml` or `factory.toml` | The structs the settings crate parses the files into, walked from `IndustryFile` and `FactoryFile`; a map's key is a placeholder |
-| `value` | A value a setting takes from a fixed set | The function or enum that parses it: `priority`, `tickets_of`, `milestones_of`, `alert_span`'s `"off"`, `ObeyaMemory`, the comparison of `[backend] kind` |
+| `value` | A value a setting takes from a fixed set | The function or enum that parses it: `priority`, `tickets_of`, `milestones_of`, `alert_span`'s `"off"`, `view::obeya::Memory`, the comparison of `[backend] kind` |
 | `secret` | A variable of the secrets | The string consts that name an `INDUSTRY_` variable, each `*_key_env` function of the settings crate, and the parts that call the gateway under a fixed name |
 | `route` | A route of the workshop another program calls | The handlers in `ROUTES` in the generator |
 | `concierge-route`, `gateway-route` | A route of the concierge or of the gateway | Their handlers |
 | `header`, `gateway-header` | A request header a route reads | The `x-industry-` literals of the workshop's web code; the gateway's `*_HEADER` consts and its bearer key |
 | `gateway-status` | A status the gateway answers with, 400 and up | Each `StatusCode` of `crates/gateway/src/proxy.rs` |
 | `field` | A field of the host bridge's answer | `bridge_answer` and Obeya's `fragment::merge_as` |
-| `bridge-menu-item` | A menu item the bridge adds to a dashboard | `WIZARD_ITEM`, `RELEASES_ITEM` and the fragment's `ITEM` |
+| `bridge-menu-item` | A menu item the bridge adds to a dashboard | `WIZARD_ITEM`, `RELEASES_ITEM`, `CONCIERGE_ITEM` and the fragment's `ITEM` |
 | `label`, `marker`, `marker-action` | What industry writes on GitHub | `queue::ticket`, `queue::blocked` and `millwright::marker` |
-| `release-tracker` | How a release's tracking issue is known | `workshop::obeya::release_tracker` and the millwright's `PARTS` |
+| `release-tracker` | How a release's tracking issue is known | `workshop_sync::obeya::release_tracker` and the millwright's `PARTS` |
 | `milestone-title`, `milestone-adjective`, `milestone-animal` | The milestone title's shape and its two name lists | `queue::milestone`: `title`, `parse_title` and `names/*.txt` |
-| `sends` | What industry posts to another service | The warehouse post of `crates/industry/src/analytics.rs` |
+| `sends` | What industry posts to another service | The warehouse post of `crates/provision/src/analytics.rs` |
+| `obeya-sentence` | A sentence tehas-obeya matches in an answer's `"error"` | The string consts of `crates/workshop-sync/src/obeya/says.rs`. See "Obeya's answers" |
 | `feature-word` | A feature word industry reads in a factory's `tehas api --json` | `NEEDED` and `OPTIONAL` of `factory-api` |
-| `factory-api` | A public item of the `factory-api` crate: const, static, fn, type, struct, field, enum, variant, method | The crate's four modules: `pub` items, `pub` fields, variants and the `pub` methods of inherent `impl`s. A `pub mod` in a file the generator does not read, or a `pub use`, stops it |
+| `factory-api` | A public item of the `factory-api` crate: const, static, fn, type, struct, field, enum, variant, method | The crate's five modules (lib.rs, `disk`, `factory`, `mcp`, `settings_rules`): `pub` items, `pub` fields, variants and the `pub` methods of inherent `impl`s. A `pub mod` in a file the generator does not read, or a `pub use`, stops it |
 
 A placeholder is written `<like-this>`. `ANY` is a route that takes any
 method. Which handler or const holds a kind of name is the generator's
@@ -78,26 +120,27 @@ stops the generator with its path rather than dropping names.
 
 ## What is public
 
-| Surface | In 1.0 | On the list |
+| Surface | In 2.x | On the list |
 | --- | --- | --- |
 | The `industry` commands and their flags | Public. The two usage texts are the list | `command`, `flag` |
-| `tehas industry` | Public: `/usr/local/bin/tehas-industry` is a link to `industry` on every host `init` set up, so `tehas industry <words>` is `industry <words>`, by tehas's rule for the commands of other parts. `industry <words>` itself works as before through 1.x; 2.0 may retire it. A file of that name that is not a link is left, and `init` says so. `/usr/local/bin/tehas` is the front of the tehas release `vendor/tehas-front.pin` names, put in place by `init` and every upgrade on an x86_64 host, so the host has a `tehas` to type. A `tehas` that is not industry's link is left, and `init` says so | No: `machine::PART_PROGRAM`, `host::front` and their tests |
+| `tehas industry` | Public: `/usr/local/bin/tehas-industry` is a link to `industry` on every host `init` set up, so `tehas industry <words>` is `industry <words>`, by tehas's rule for the commands of other parts. `industry <words>` is as in 2.0, and within 2.x only added to, like every listed name: the words on the list are promised, and words not on it are not. A file of that name that is not a link is left, and `init` says so. `/usr/local/bin/tehas` is the front of the tehas release `vendor/tehas-front.pin` names, put in place by `init` and every upgrade on an x86_64 host, so the host has a `tehas` to type. A `tehas` that is not industry's link is left, and `init` says so | No: industry-host's `machine::PART_PROGRAM` and `front`, and their tests |
 | Exit statuses | Public: the meanings below | `exit`, for the whole program |
-| `industry status --json` | Public: a view of its own, which the gate's `status --json` prints too, `"api": 1`, with `api/status.schema.json` and the samples `api/status.sample.json` and `api/status.records.json` (`--records`). A reader refuses another version. The loop's state file stays internal (Decisions) | No: the schema is the list |
+| `industry status --json` | Public: a view of its own, which the gate's `status --json` prints too, `"api": 2`, with `api/status.schema.json` and the samples `api/status.sample.json` and `api/status.records.json` (`--records`). A reader refuses another version. The loop's state file stays internal (Decisions) | No: the schema is the list |
 | `industry.toml`, `factory.toml` and the files a factory's directory may hold | Public: every key, what a missing one does, and that a malformed one stops the command with 78 | `file`, `section`, `setting`, `value` |
 | The secrets' names and the secrets file's grammar | Public. The grammar is the tightened one (#1084, #1106), and `industry settings check --secrets <dir>` lists every line it refuses | `secret`, `file`, `flag` |
 | `factory-api` public items | Public under semver from 1.0. The crate carries industry's version, and a test fails when the two differ. Trimmed to what industry's other crates and the end-to-end tests use: an item only the crate itself reads is `pub(crate)`, and its tests live in the crate | `factory-api` |
-| The tehas releases industry manages | Public: tehas 1.x, from `factory_api::LOWEST`, v1.0.0. A factory whose tag is an older release is refused with 78 by `industry settings check`, `factory create` and `factory upgrade`, and the millwright skips it. A tag that is no release, a branch of a checkout, is the owner's to place. Within the range a capability is read from `tehas api --json`, never from the tag | `factory-api` (`LOWEST`) |
+| The tehas releases industry manages | Public: tehas 2.x, from `factory_api::LOWEST`. Industry 2.0 manages tehas 2.0 factories, with no mixed versions (the owner, 2026-11-22). `LOWEST` is v2.0.0-alpha.1, the first 2.0 prerelease: a prerelease orders before its release and every v2.0.0 prerelease orders the same, so it takes every alpha, beta and release of 2.x, where v2.0.0 would refuse the alphas and betas ("Changed in 2.0"). A factory whose tag is an older release is refused with 78 by `industry settings check`, `factory create` and `factory upgrade`, and the millwright skips it. A tag that is no release, a branch of a checkout, is the owner's to place. Within the range a capability is read from `tehas api --json`, never from the tag | `factory-api` (`LOWEST`) |
 | The host bridge's answer (`"bridge": 1`) and the routes under `/host/` | Public. tehas froze `/host/` as the host's namespace (#1400) | `route`, `field`, `bridge-menu-item` |
 | The gateway: `/<pool>/v1/<path>`, the key, the issue header, its statuses | Public. The records file's lines are internal | `gateway-route`, `gateway-header`, `gateway-status` |
 | The routes Obeya and the wizard call on the workshop (`/obeya/*`, `/wizard/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
+| What Obeya reads in the answers of `/obeya/*`: each pinned sample's status and field names, and the four sentences it matches | Public from industry 2.0.0. See "Obeya's answers" | `obeya-sentence`; the samples are the list of the shapes |
 | The senders' messages to the chat, `POST /api/<factory>/messages` and its answer | Public, with `[workshop.senders.<name>]` and `INDUSTRY_WORKSHOP_SENDER_<NAME>`. Decided, see "Borderline names" | `route`, `section`, `secret` |
-| The concierge's panel URL `/f/<project>` and its `/health` | Public: `concierge create` prints the `tehas panel set` line that stores the URL in a factory | `concierge-route` |
+| The concierge's page `/f/<project>` and its `/health` | Public: the workshop's bridge menu links the page, as its `concierge` item | `concierge-route` |
 | Labels and markers industry writes on GitHub | Public: `cross-project`, `tehas:millwright-escalated`, the millwright's and the hold's markers, and the `tehas:blocked` marker as tehas defines it | `label`, `marker`, `marker-action` |
-| "Blocked by" links the App writes | Public: see "Blocked by links" | `setting` for `[workshop] retract_links` |
+| "Blocked by" links the App writes | Public: see "Blocked by links" | No |
 | Milestones industry writes | Public: see "Milestones" | `milestone-*`, `release-tracker` |
 | The analytics copy posted to the warehouse, `POST /v1/analytics/<project>` | Public for what industry sends and when it deletes a copy. The export's shape is tehas's | `sends` |
-| State under `--state`, the workshop's store, the usage database | The update from 0.37.x is public. The files' shapes are internal | No |
+| State under `--state`, the workshop's store, the usage database | The update from 1.0.x is public (`docs/upgrade-2.0.md`). The files' shapes are internal | No |
 
 GitHub's things are named as GitHub's: a label, a milestone, a comment, the
 App. Industry's own vocabulary is not put on them.
@@ -113,6 +156,269 @@ The token budgets ship (Decisions): `[budget]` in `factory.toml`,
 text's synopsis now names them, and the app flags on `factory add`, as the
 parser takes them.
 
+## Obeya's answers
+
+tehas-obeya reads industry's answers through its own client, from copies of
+the samples in `crates/workshop/tests/samples/obeya/`. The owner made what
+it reads public (2026-11-22), from industry 2.0.0, the release
+`refactor/coding-standard-v2` ships as: each public sample's status and its
+field names, and the four sentences it matches. The other parts of an
+answer, its values and the order of its fields, are not promised.
+
+The samples are the list of the shapes, as `api/status.schema.json` is for
+`status --json`: each one is `{"status", "body"}` of one answer, written by
+the test that makes the call (the samples' README names each test). A
+sample that differs from what its route answers fails its test, and
+`samples::ALL` with `the_directory_holds_every_sample_and_no_other` fails
+when a file no test writes is left in the directory.
+
+**The rule for a change.** These terms follow this page's rules: within a
+major version they are only added to. A change is expand, then contract.
+First an issue in tehas-obeya says what will change. Then industry adds the
+new field, status or sentence beside the old, writes the samples again, and
+Obeya takes the new one. The old term goes only in a major release, as with
+every public name. A field is never renamed or retyped in place, and an
+answer never takes another status in place.
+
+**A ticket's state** on a row of `tickets` and in `ticket/<n>` is
+`kind`, `says` and `tone`, and for a ticket in a plugin's phase of the
+ticket flow (a `tehas:p-<plugin>-<phase>` label, tehas 2.1) also `phase`,
+the label's name, with `kind` `phase` (from 2.0.0, tehas-obeya#124).
+`phase` is left out for every other kind. `says` is for a person and is
+not parsed.
+
+**Chat items.** The items of a ticket's `chat` on `/obeya/*` (the
+person's own chat with the ticket assistant among them), and the lines of
+the wizard's chat, follow one rule. A chat item always carries `text`, a
+complete plain-text rendering of it. Items may gain fields and kinds
+within 2.x; the field name `blocks` is reserved for typed content. A
+reader that does not know a kind or a field shows `text`. Industry's own
+pages read them so: `workshop_sync`'s `every_chat_item_carries_its_text`,
+the ticket page's `a_chat_item_of_an_unknown_kind_is_drawn_by_its_text`
+and the wizard's model test of a line of an unknown kind hold it.
+
+**The four sentences**, `workshop_sync::obeya::says`, each listed as
+`obeya-sentence` in `api/surface-2.0.txt`. Obeya compares them as they are,
+so a change of a character is a change of the contract:
+
+| Sentence | Status | Where |
+| --- | --- | --- |
+| `Obeya's key is missing or wrong` | 401 | every `/obeya/*` route, when Obeya's key is missing or wrong; Obeya then does not sign the person out |
+| `Your account cannot read this factory's repository.` | 403 | every route under `/obeya/f/<f>/`, the stream included, when the person's account cannot read the factory's repository |
+| `This factory plans no releases.` | 404 | `GET /obeya/f/<f>/releases`, when industry does not keep the factory's milestones |
+| `Obeya is not on for that factory` | 404 | every route under `/obeya/f/<f>/`, and `GET /obeya/who?factory=<f>`, for a factory Obeya is not on for |
+
+`crates/workshop/tests/it/obeya_routes.rs`
+(`obeya_s_sentences_are_sent_where_it_matches_them`) holds each: the key
+sentence on 27 routes (`take`, `who`, `signout` and the 24 factory routes
+in its `FACTORY_ROUTES`: `events`, `tickets`, `queue` GET and POST,
+`activity`, `releases`, `releases/plan`, `apply`, `move`, `prepare`,
+`release`, `ticket/<n>`, its `session`, `debug`, `entry/<id>`, `act`,
+`text`, `change`, `withdraw` and `comment`, `file`, `report` GET and POST,
+and `skills`); "not on" and "cannot read" on the 24 factory routes, and
+"not on" on `who?factory=`; "plans no releases" on `GET releases` for
+milestones `none` and `hand`.
+
+**The stream's events.** From 2.0.0 the stream of `/obeya/f/<f>/events`
+carries, beside its hints, the envelope of each event industry raises
+about `f` (tehas-obeya#102): `id: <source> <name> <key>`, `event:
+<name>`, `data: <envelope>`, the names and the envelope being tehas's
+events spec's, `source` always `f`. The stream keeps no replay:
+`Last-Event-ID` is ignored, and a page that reconnects gets the queue and
+then only the events raised after it. The envelopes are tehas's own type
+(`tehas_ports::events`, vendored), written in its field order: `api`,
+`source`, `event`, `data`, `when`, `key`, `at`. A cycle's events are keyed
+by its cycle id, `<blueprint>-<attempt>`, which tehas 2.0 prints in both
+`tehas status` and `tehas history` (feature `cycle-ids`); a line or a
+running cycle without one raises nothing. `events.envelopes.sse` is the
+sample, and `obeya_routes.rs`
+(`the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec`) holds
+each envelope's data to the fields and required fields of tehas's vendored
+`api/event-*.schema.json`. Obeya copies the sample in its 2.0 shape in
+tehas-obeya#135.
+
+**The samples.** The public set is the one tehas-obeya pins: the 51 files
+its `crates/obeya/tests/industry-samples/MANIFEST` lists, copied from
+industry at 9e2458b0 (50 `.json` files and `events.sse`), and the six it
+asked for, recorded with this rule (`report.can.json`,
+`report.can.false.json`, `report.json`, `report.refused.json`,
+`releases.unplanned.json`, `skills.missing.json`): 57 in all. Six more
+files in the directory are recorded only, since Obeya does not copy them:
+`debug.json`, `act.pending.refused.json`, `act.reply.json` and
+`ticket.stopped.json`, and two of a ticket in a plugin's phase,
+`ticket.phase.json` and `tickets.phase.json`. A recorded-only sample
+becomes public by the same rule, once Obeya pins it. `events.envelopes.sse`, the stream with industry's
+events, is public from 2.0.0, agreed in tehas-obeya#102. The five samples
+of the answer press below
+(`act.answer.*.json`) are public from 2.0.0, agreed in
+tehas-obeya#61, and Obeya pins them when it moves to the press. The directory's `README.md` is no sample. The table
+lists the top-level fields; the nested ones are as the sample holds them.
+
+| Sample | Status | Top-level fields of the body | Standing |
+| --- | --- | --- | --- |
+| `act.answer.not-allowed.json` | 409 | `error` | public from 2.0.0 (tehas-obeya#61) |
+| `act.answer.not-yours.json` | 403 | `error` | public from 2.0.0 (tehas-obeya#61) |
+| `act.answer.nothing-waits.json` | 409 | `error` | public from 2.0.0 (tehas-obeya#61) |
+| `act.answer.recorded.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public from 2.0.0 (tehas-obeya#61) |
+| `act.answer.words.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public from 2.0.0 (tehas-obeya#61) |
+| `act.close.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public, in the MANIFEST |
+| `act.close.refused.json` | 409 | `error` | public, in the MANIFEST |
+| `act.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
+| `act.pending.refused.json` | 409 | `error` | recorded only: not in Obeya's MANIFEST |
+| `act.refused.json` | 409 | `error` | public, in the MANIFEST |
+| `act.reply.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | recorded only: not in Obeya's MANIFEST |
+| `activity.json` | 200 | list | public, in the MANIFEST |
+| `activity.unread.json` | 503 | `error` | public, in the MANIFEST |
+| `apply.json` | 200 | `ok`, `said`, `moved` | public, in the MANIFEST |
+| `apply.stale.json` | 409 | `error` | public, in the MANIFEST |
+| `change.json` | 200 | `number`, `changed` | public, in the MANIFEST |
+| `comment.ask.json` | 409 | `error`, `ask` | public, in the MANIFEST |
+| `comment.json` | 200 | `url` | public, in the MANIFEST |
+| `config.json` | file | `obeya`, `gateway_url`, `workshop`, `industry_version`, `factories` | public, in the MANIFEST |
+| `debug.json` | 200 | `api`, `issue`, `events`, `capped`, `unread` | recorded only: the debug output, which Obeya shows only with `[obeya] experimental` |
+| `error.key.json` | 401 | `error` | public, in the MANIFEST |
+| `error.not-on.json` | 404 | `error` | public, in the MANIFEST |
+| `error.reader.json` | 403 | `error` | public, in the MANIFEST |
+| `error.session.json` | 401 | `error` | public, in the MANIFEST |
+| `events.envelopes.sse` | stream | event kinds: `queue`, `cycle.started`, `cycle.parked`, `cycle.ended`, `factory.limit-changed`; each envelope's `api`, `source`, `when`, `key`, `at`, `event`, `data` | public from 2.0.0 (tehas-obeya#102) |
+| `events.sse` | stream | event kinds: `queue`, `tickets`, `releases`, `ticket`, `refill` | public, in the MANIFEST |
+| `file.json` | 200 | `number`, `url`, `subs`, `epic`, `release` | public, in the MANIFEST |
+| `file.problem.json` | 200 | `number`, `url`, `subs`, `epic`, `release` | public, in the MANIFEST |
+| `fragment.json` | file | `fragment`, `factory`, `time`, `menu`, `ticketNotes` | public, in the MANIFEST |
+| `install.json` | file | `exec_start`, `environment_file`, `config`, `secrets`, `key_file`, `key_variable`, `gateway_key_file`, `program`, `release` | public, in the MANIFEST |
+| `move.json` | 200 | `ok`, `said` | public, in the MANIFEST |
+| `plan.json` | 200 | `plan`, `moved`, `urgent` | public, in the MANIFEST |
+| `prepare.json` | 200 | `ok`, `said`, `version`, `pull` | public, in the MANIFEST |
+| `prepare.refused.json` | 409 | `error` | public, in the MANIFEST |
+| `queue.json` | 200 | `order`, `view`, `next`, `held`, `paused`, `generatedAt`, `age` | public, in the MANIFEST |
+| `release.gained.json` | 409 | `error` | public, in the MANIFEST |
+| `release.json` | 200 | `ok`, `said`, `version`, `pull` | public, in the MANIFEST |
+| `release.refused.json` | 409 | `error` | public, in the MANIFEST |
+| `releases.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public, in the MANIFEST |
+| `releases.prepared.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public, in the MANIFEST |
+| `releases.rolling.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public, in the MANIFEST |
+| `releases.unplanned.json` | 404 | `error` | public, recorded by this change |
+| `releases.unread.json` | 200 | `error` | public, in the MANIFEST |
+| `report.can.false.json` | 200 | `can`, `repo`, `private` | public, recorded by this change |
+| `report.can.json` | 200 | `can`, `repo`, `private` | public, recorded by this change |
+| `report.json` | 200 | `url`, `number`, `repo`, `private` | public, recorded by this change |
+| `report.refused.json` | 403 | `error` | public, recorded by this change |
+| `serves.json` | 200 | `factories` | public, in the MANIFEST |
+| `session.json` | 200 | `run`, `live`, `offset`, `next`, `size`, `text` | public, in the MANIFEST |
+| `signout.json` | 200 | `signed_out` | public, in the MANIFEST |
+| `skills.json` | 200 | `api`, `chat`, `skills` | public, in the MANIFEST |
+| `skills.missing.json` | 404 | `error` | public, recorded by this change |
+| `take.json` | 200 | `session` | public, in the MANIFEST |
+| `take.refused.json` | 401 | `error` | public, in the MANIFEST |
+| `text.frozen.json` | 409 | `error` | public, in the MANIFEST |
+| `text.json` | 200 | `ok`, `url` | public, in the MANIFEST |
+| `ticket.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
+| `ticket.missing.json` | 404 | `error` | public, in the MANIFEST |
+| `ticket.ready.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
+| `ticket.running.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
+| `ticket.phase.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: a ticket in a plugin's phase, kind `phase` and its label's name in `state.phase` (tehas-obeya#124) |
+| `ticket.stopped.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: a stopped ticket and its `stop.answers` (#1562) |
+| `tickets.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public, in the MANIFEST |
+| `tickets.phase.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | recorded only: a row in a plugin's phase, with `state.phase` (tehas-obeya#124) |
+| `tickets.unread.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public, in the MANIFEST |
+| `who.factory.json` | 200 | `login`, `can_read`, `can_file`, `visibility`, `allowed` | public, in the MANIFEST |
+| `who.json` | 200 | `login` | public, in the MANIFEST |
+| `who.not-on.json` | 404 | `error` | public, in the MANIFEST |
+| `withdraw.json` | 200 | `number`, `closed` | public, in the MANIFEST |
+
+**The answer press** (tehas-obeya#61, tehas#2782). tehas 2.0 retires the
+tick box as a way to answer the factory, and a question is answered through
+its verb `tehas answer`. The answer action of `POST
+/obeya/f/<factory>/ticket/<n>/act` takes the press:
+
+```json
+{"issue": 434, "choice": "option:2", "by": "janit"}
+```
+
+- `issue` is the route's ticket.
+- `choice` is `retry`, `retry-text` or `park` for a stopped ticket, and
+  `option:<k>` (from 1), `update` or `end` for a planning question: the
+  `choice` of one of the ticket's `answers` (below). `text` with `"text":
+  "<words>"` is a planning question's answer in words, an answer of its
+  own: `text` comes with no other choice. The words are at least one byte
+  and at most 1 MiB, as tehas reads them
+  (`factory_api::factory::TEXT_MAX`). A reply to the planner stays its own
+  press, `{"kind": "reply", "text"}`.
+- `by` is the person signed in, since tehas trusts `--by` as the host's
+  caller. A `kind` of `answer` may come with the press.
+- The workshop runs the factory's `tehas answer <n> <choice> --by <by>
+  --json`, or `tehas answer <n> --text - --by <by> --json` with the words on
+  standard input (through the gate's, never in an argument), as the
+  factory's user, through `factory_api::factory::Factory`.
+  Once recorded, the answer waits as `pending` until the factory's next poll
+  acts on it, and the same answer sent again meanwhile is refused, as every
+  press is.
+
+**The answers a ticket offers** (#1562). The ticket's view gives the
+choices of the question it waits on, from the factory's `tehas question
+<n> --json` (`factory_api::factory::Factory::question`), never from a
+comment's text:
+
+- `question`, while a planning question waits: `{"answers": [{"label",
+  "choice"}], "why"}`;
+- `stop`, while the ticket is stopped and needs a person: the same, with
+  the stop's choices. It is null otherwise, as `question` is.
+
+Each answer is one choice tehas lists, in its order: `label` the words a
+person sees, `choice` the word the press sends. A question of the other
+kind, or none, offers no answer. `why` is null when the answers may be
+pressed, or the sentence that says why not: the factory's features (below),
+an account the factory takes no work from, "The question is answered
+already." when the factory asks nothing, or "The factory's question could
+not be read just now. Look again in a minute." The workshop's own buttons
+and the assistant's proposed answers send the press of an answer's
+`choice`; a proposed answer's `press` in the chat is that press.
+
+**Only by `tehas answer`.** Industry 2.0 answers a question through the
+verbs alone. Whether a factory has them is read from its feature words
+`answer` and `question` (`factory_api::ANSWER`, `factory_api::QUESTION`) in
+`tehas api --json`, never from its version; the sync reads the features
+with the factory's start order, at most every ten minutes. Both are in
+`factory_api::NEEDED`, which every tehas from `factory_api::LOWEST`
+(v2.0.0-alpha.1) lists, so a factory that lacks one is not synced at all.
+Before anything runs, an answer press is refused with 503:
+
+- before the sync has read the features, "The factory's features have not
+  been read yet. Try again in a minute.";
+- when they were read and lack a word industry needs, "This factory's
+  tehas lacks \"<word>\", so industry does not manage it.", naming the
+  first it lacks.
+
+No answer press writes on GitHub. The view runs the same decision, and
+greys its answers out with the same sentence in `why`.
+
+Every status the press sends, each with `{"error"}` but 200:
+
+| Status | When | Sample |
+| --- | --- | --- |
+| 200 | Recorded: the ticket, with `said` | `act.answer.recorded.json`, and in words `act.answer.words.json` |
+| 400 | A body that is not the press (another field, a field of another type, another `kind`, `text` with another choice, `text` as the choice with no words, or no `by`), a choice tehas does not take, another issue than the route's, or words that are empty or over 1 MiB | |
+| 403 | `by` is another account than the one signed in | `act.answer.not-yours.json` |
+| 409 | The person's account is not one the factory takes work from (checked here, and tehas's 78) | `act.answer.not-allowed.json` |
+| 409 | The factory is kept by labels alone | |
+| 409 | The same answer waits already | |
+| 409 | No question of that kind waits, or it does not offer that option (tehas's 3) | `act.answer.nothing-waits.json` |
+| 502 | The factory did not keep it: its store failed (tehas's 1), it refused an argument (64), or the gate failed | |
+| 503 | The workshop has no way to the factory, or has not read its features yet, or read them and found one industry needs missing (each with its own sentence, above) | |
+| 504 | The gate did not answer in time: the answer may be recorded, and the ticket shows it on its next look | |
+
+The press is public from industry 2.0.0. The ticket page's own press,
+`POST /api/<factory>/ticket/<n>/act`, takes the same body. The old answer
+press, `{"kind": "answer", "choice": "<box>"}`, is gone ("Changed in 2.0").
+
+The gateway's answers to Obeya are recorded in
+`crates/gateway/tests/samples/` (`crates/gateway/tests/it/samples.rs`):
+stop, tool calls with their arguments as text and as an object, `length`,
+no usage, a 429 and a 503 passed on, and the gateway's own 503. They are
+recorded only. The gateway passes a model server's answer on as it came, so
+their bodies are the server's; the gateway's statuses are public already
+(`gateway-status`).
+
 ## What is internal
 
 Internal names may change in any release. Each ships in the same release as
@@ -126,7 +432,7 @@ whatever uses it.
   `industry-mcp`. The `industry` verbs of each part are public.
 - The gate's own words, what `millwright-gate` runs from
   `SSH_ORIGINAL_COMMAND` (`status --json`, `live --json`, `usage --json`,
-  `factory drain|undrain|hold|api|status|disk|clean|history|order|plugin-skills`). The
+  `factory drain|undrain|hold|api|status|disk|clean|history|order|plugin-skills|answer|question`). The
   workshop calls them, and `industry upgrade` updates both sides together.
   The command `industry millwright-gate` and its flags are public. Decided,
   see "Borderline names".
@@ -154,27 +460,39 @@ A building feature may change or go until the release that ships it. Its
 names are not on the list, and those the code already has are in the
 generator's `NOT_PUBLIC` as building.
 
-- The industry MCP server (Decisions): its five tools, its refusals, `[mcp]`
-  and `INDUSTRY_GATEWAY_KEY_MCP_CALLER`. No release program starts it and no
-  Caddy route reaches it (`docs/mcp.md`). It ships in a later release that
-  deploys it. Each tool already publishes an output schema, and its answers
-  carry `"api": 1`: `api/mcp/<tool>.schema.json`, with a sample beside each.
-  `INDUSTRY_MCP_KEY_<PROJECT>`, the key industry reads a factory's own MCP
-  server with, is public.
-- Terminal chat: `[workshop] terminal_chat`, `/host/cli/*` and the bridge
-  answer's `chat`. The code calls it experimental. Decided, see "Borderline names".
-- `[[app]]` and `INDUSTRY_DEPLOY_TOKEN`, the deploy commands of epic #415.
-  Nothing reads them yet. Decided, see "Borderline names".
 - The Kubernetes backend. It is in the spec and the README only.
 - Spend limits beyond the token budgets.
 - Messages between factories (#660 to #671).
 - The merge queue (`docs/specs/2026-11-05-merge-queue.md`, a draft).
-- The contractors view (#1387), with tehas outsource in 1.1.
 - The change watcher and webhooks (#1402, #1403), with tehas#2436.
 - Field reports from tehas-om (`docs/specs/2026-11-21-om-intake.md`):
   `industry om intake`, a factory's `[om]`, the `om` and `om:p1` to `om:p3`
   labels and the `<!-- tehas-om fingerprint=<fingerprint> -->` marker, and
   the `industry-om` units. Deployed nowhere yet.
+- Plugin skills: `factory_api::PluginSkills`, `Skill`, `ChatHost`,
+  `plugin_skills_args` and `Factory::plugin_skills`, over tehas's
+  `tehas plugin skills --json`. tehas 2.0 keeps that command outside its
+  frozen surface and 2.1 reshapes it, so these stay building until tehas
+  ships plugins. The route Obeya reads them through, `GET
+  /obeya/f/<factory>/skills` (tehas-obeya's `crates/obeya/src/industry/http.rs`),
+  stays public, under one rule for all of 2.x: its answers only gain
+  optional fields (tehas 2.1's tools, `entry`), a name or its meaning never
+  changes, and a reader ignores a field it does not know. Industry passes
+  on a field tehas adds as tehas printed it.
+- The wizard's plugin skills route, `GET /wizard/skills`: only industry's
+  own wizard reads it (`crates/wizard/src/workshop.rs`), so it is building
+  in 2.x and not a line of `api/surface-2.0.txt` (the generator's
+  `NOT_PUBLIC`, "Changed in 2.0").
+- Plugin event delivery: **specified, not delivered**
+  (`docs/specs/2026-11-24-plugin-delivery.md`, plan I11). How an event
+  reaches a plugin (tehas's envelope as JSON, held to tehas's
+  `api/event*.schema.json`; a notify run after the fact, or a gate that may
+  hold the step, each with a time limit) and each event as a `hook:` grant
+  a person reviews, checked again on every install, enable and pin move.
+  Plugins are off in 2.0.0 and the owner has promised no plugin surface
+  yet, so industry 2.0 promises none of it: no command, setting, field,
+  schema or grant word, and `api/surface-2.0.txt` names none. Industry
+  delivers no event to a plugin, and its own events reach none.
 
 ## Exit statuses
 
@@ -187,7 +505,6 @@ it has a name for the case:
 | 1 | It failed: something could not be read, run or written. Whether a command may simply be run again is its own rule. `factory upgrade` may: a run that fails leaves the factory drained and marks that drain as the upgrade's. The next run at the same tag runs the install and its checks again, skipping only the move, and clears that drain when it succeeds. A drain a person set before the upgrade stays (#1074) |
 | 3 | `remanufacture sent`: the module was sent before and is unchanged since. Nothing was written |
 | 64 | The command line is not one the usage text names |
-| 69 | `millwright-gate`: the factory lacks the feature the word needs |
 | 75 | Busy: another run holds the lock (`factory archive`, the gate's reads). Try again later |
 | 77 | Refused: not root where root is needed, or a word the gate does not run |
 | 78 | The settings, the secrets or an argument they are read with are missing or malformed, checked before anything is touched |
@@ -206,12 +523,20 @@ usage text names some of them where it describes a command.
   message that names the file, the key and what is wrong.
 - A key that was removed or renamed is refused with 78 and a message that
   names the fix, and `industry settings check` finds it first and lists
-  every one, not the first (owner, 2026-11-19). `[foreman]`, the
-  `INDUSTRY_FOREMAN_*` secrets and the per-role apps' settings and secrets
-  are refused so. Still warned of in 1.0, and refused in 1.1:
-  `INDUSTRY_GITHUB_APP_ID` while `[github]` is missing, `GH_CYCLE_TOKEN`, and
-  `[disk] pause_*`. `[workshop] host_label` is taken only as `"-host"`, with
-  a note, so a tree 0.37.x still reads can be upgraded from.
+  every one, not the first (owner, 2026-11-19). In 2.0 the per-role apps'
+  settings fail with 78 as unknown keys, with no fix hint: 1.0 refused
+  each at load, so no 1.0.x tree holds one. A factory's `TEHAS_FIXER_*`
+  is no longer refused: `industry upgrade` drops it from `instance.env`.
+  The upgrade unsets the per-role apps' secrets and
+  `INDUSTRY_MILLWRIGHT_TOKEN`, and no setting may name one of them for a
+  live key. Still warned of in 1.0, and refused in 1.1: `GH_CYCLE_TOKEN`.
+  2.0 reads the app's ID from `[github] app_id`
+  alone, and from 2.0 on `industry upgrade` moves 1.0's
+  `INDUSTRY_GITHUB_APP_ID` there (see "Changed in 2.0"). `[disk] pause_*`
+  and `[workshop] host_label` as `"-host"`, which 1.0 loaded with a note,
+  are unknown keys in 2.0: `industry upgrade`'s rewrite takes them out of
+  a 1.0.x tree, and `industry settings check` judges a tree as the rewrite
+  leaves it, so a 1.0.x tree still passes.
 - One factory's bad files refuse that factory, not the industry: the loop
   and the gate go on for the others, and every other command refuses them
   all (#1308). `industry status` does not exit 0 for a sweep that read
@@ -230,8 +555,7 @@ The same rules as tehas's contract:
 - Every JSON object industry prints for a program carries a version key,
   and a schema and a sample live in the repository: the gate's lines
   (`"api":1`), the bridge answer (`"bridge":1`), `industry status --json`
-  (`"api":1`, `api/status.*`) and the MCP tools' answers (`"api":1`,
-  `api/mcp/`). `remanufacture count --json` is internal, and the
+  (`"api":1`, `api/status.*`). `remanufacture count --json` is internal, and the
   concierge's `status` has no version key yet.
 - A setting that was removed or renamed is refused with 78 and a message
   that names the fix. `industry settings check` lists every one.
@@ -266,7 +590,7 @@ The workshop writes GitHub milestones through the App. The rules are in
 - The roll: after a minor release the old next is current and a new next is
   made. A patch release rolls nothing.
 - No majors. Industry never makes, proposes or renames to a major. A person
-  decides and designs one. Majors may come in a later 1.x as an addition.
+  decides and designs one. Majors may come in a later 2.x as an addition.
   The workshop's button for a major (`Press::Major`), `milestone::majors`
   and "Plan a later release" went in #1479 and are in `retired.names`.
 - The cap of 10 open tickets in next, strays and the refill, as the spec
@@ -304,9 +628,7 @@ order only ranks its parts; it makes no link. What is frozen:
 - The workshop retracts a link the App wrote that no marker names any more.
   It retracts only a link whose newest add was by the App's bot, so a
   person's link stays, and none of an issue's links when its comments
-  could not all be read.
-- `[workshop] retract_links` in a factory's `factory.toml`, true by
-  default, holds the retraction off for that factory when false.
+  could not all be read. No setting holds it off (2.0, "Changed in 2.0").
 
 ## Borderline names
 
@@ -328,7 +650,8 @@ plan's Decisions say so.
 3. **Terminal chat, `/host/cli/*`.** Recommended: building. The code calls
    it experimental and it is off by default. tehas calls the routes, so
    when it ships they are public. Applied: building, with
-   `[workshop] terminal_chat` and the bridge answer's `chat`.
+   `[workshop] terminal_chat` and the bridge answer's `chat`. Removed in
+   2.0 (#1671): see "Changed in 2.0".
 4. **The gate's own commands.** Recommended: internal. The workshop calls
    them over SSH, and `industry upgrade` runs `workshop create`, so both
    sides ship together. Applied: not on the list. The usage text of
@@ -343,7 +666,8 @@ plan's Decisions say so.
    the `MW_*` keys of `millwright.env` internal, versioned with the skill as
    its scripts are. Applied that way.
 7. **`[[app]]` and `INDUSTRY_DEPLOY_TOKEN`.** Recommended: building. The
-   settings say nothing reads them yet. Applied: building.
+   settings say nothing reads them yet. Applied: building. Removed in 2.0
+   (#1668): see "Changed in 2.0".
 8. **Enum values in settings.** Recommended: they count as names, since a
    value that goes breaks settings that load today. Applied: `value` lines
    for `priority`, `[workshop] tickets`, `[workshop] milestones` (added
@@ -351,6 +675,1273 @@ plan's Decisions say so.
    `[backend] kind`, and the `"off"` that `[alerts] pause_after` and
    `freeze_after` take beside a span. A span itself (`2h`) is free text in
    a grammar, not a value from a set, so it has no line.
+
+## Changed in 2.0
+
+What industry 2.0 changes in this contract, with the readers of each
+change (plan `docs/plans/2026-11-21-coding-standard-v2.md`, step I9). The
+owner supports only the trio of versions that ship together, so a change
+here keeps no old form beside the new one.
+
+### The Protolab is gone
+
+tehas 2.0 removes the Protolab (tehas step T14, tehas#2826, the owner's
+decision of 2026-11-22). Industry goes first. Each removed name is in
+`retired.names`, as parked: the owner means to bring the Protolab back,
+and `docs/specs/parked-protolab.md` records what industry had.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `Status::prototypes` | `factory-api` field | The workshop's ticket page (`web.rs`). tehas-e2e does not use it |
+| `Prototype` | `factory-api` struct | The same. tehas-e2e does not use it |
+| `Prototype::issue`, `Prototype::built_at` | `factory-api` field | The same. tehas-e2e does not use them |
+
+Not on the list, and gone with it:
+
+- `queue::ticket::label::PROTOTYPE`: industry never wrote `tehas:prototype`.
+  It no longer requires the label in tehas's `labels.tsv`. tehas's T14
+  (tehas#2877) kept it there to apply by hand, so `label::DROPPED_UPSTREAM`
+  held it apart for the labels test until tehas#2899 dropped the label and
+  the prototype kind (vendored at 40ee4124). With that the hold had nothing
+  left to hold and went too. tehas 2.0's `TEHAS_ISSUE_TYPES` maps only
+  `improvement`: a `prototype=` pair loads with a warning and is dropped.
+  Industry writes no `TEHAS_ISSUE_TYPES`.
+- The ticket page's first stage is renamed Idea (the owner, 2026-11-22):
+  a ticket can be in development before it is in line, and nothing is
+  called Prototype. There are still six stages. Idea's key is `idea`, its
+  name "Idea", its mark `now` while the ticket is open and not yet in line
+  (the box then sits on Idea, tone `idea`), and `done` once it has gone in
+  line, closed ones included. Its fact is empty, since tehas keeps no
+  record of who shapes an idea. The mark `skip` goes, and tehas adds no
+  `tehas:idea` label. Obeya's answers that carry a progress line
+  (`ticket*.json`, `act*.json`) change the first stage's key, name, mark
+  and fact; `act.json`, a ticket not yet in line, has Idea `now` and
+  `detail.at` 0 (it was null), and the others keep every `at`. The field names stay; the values are not promised (see
+  "Obeya's answers"). Obeya's side is tehas-obeya#80.
+- `factory create` starts the edge router where `tehas-preview.timer` is
+  enabled. `tehas-protolab.timer` is no longer asked about.
+- tehas's T14 (tehas#2877) also drops the `protolab-zip-url` and
+  `prototype-file` flags of `tehas api`, `tehas prototype file`, the
+  `prototypes` of `tehas status --json` and `live/protolab.json`, none of
+  which industry reads. tehas 2.0 loads a line setting
+  `TEHAS_PROTOLAB_URL`, `TEHAS_PROTOLAB_ZIP_URL`,
+  `TEHAS_PROTOLAB_ZIP_HOSTS` or `TEHAS_PROTOTYPE_FILE` with a warning and
+  reads nothing of it, so `industry upgrade` and `cargo xtask config-check`
+  drop such a line from each factory's `instance.env`
+  (`settings::rewrite_instance_env`) and say so.
+
+### The old answer press and box labels are gone
+
+tehas 2.0 retires the tick box (tehas#2782, tehas step T12): an answer goes
+by `tehas answer`, and the choices come from `tehas question` (tehas#2830).
+The owner supports only the trio, so industry keeps no old form beside the
+new (#1562). Obeya is the reader (tehas-obeya#61, and its pins of the
+progress line's samples, tehas-obeya#81); Obeya asked for `answers` and
+reads only that.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| The old answer press, `{"kind": "answer", "choice": "<box>"}`, on `POST /obeya/f/<f>/ticket/<n>/act` and `POST /api/<f>/ticket/<n>/act` | press body | Obeya, which sends the new press (tehas-obeya#61). It is now 400, "the body is not a press" |
+| `question.choices`, the box labels of the planning question | field of the ticket's view | Obeya, which reads `question.answers` in its place. Every sample with a waiting question changed (`act.answer.recorded.json`, `act.answer.words.json`, `act.reply.json`) |
+| `act.answer.json`, the old press's 409 | sample, recorded only | Obeya did not pin it |
+| The sentence "This factory reads no ticked box. Answer with the choice's word, as {issue, choice, by}." | refusal | Obeya did not match it |
+
+Added in its place: `question.answers` and `stop`, with `stop.answers`
+(above). `stop` is a new field of every view of a ticket, null unless the
+ticket is stopped, so every ticket-shaped sample gains it. The feature
+sentence now names both verbs. Industry's tick code goes with them:
+`queue::question`, `queue::ticket::Tick` and `Step::tick`, the tracker's
+`Issues::tick` and `Gh::save_tick`, and `ticket_chat`'s box reading
+(`choices`, `plan_question`, `answer_tick`). The distinctive removed
+names are in `retired.names`.
+
+### Every millwright start is `tehas start`
+
+tehas 2.0 drops the millwright's grant (plan I9, "What tehas 2.0
+removes"). Industry goes first: every start millwright asks for is the
+factory's own `tehas start`, run as its user, on the approval of the
+allowed person who applied `tehas:ready`. Authority stays with that
+person, and the decision comment names them. The batch millwright applies
+no `tehas:ready`, and the chat millwright's goes with the grant (below).
+Every tehas industry manages has `host-start` (since v0.30.2), so
+nothing that works today stops. A host start carries no comment to the
+cycle, so millwright no longer decides `change`.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `factory_api::NEEDED` holds `HOST_START` (`host-start`), and `OPTIONAL` no longer does. A factory whose `tehas api` lacks it is not managed: the loop says "not managed: the factory lacks \"host-start\"", and the batch millwright skips it | `factory-api` const (its value and array length); `feature-word` | The loop and every caller of `Api::check_manageable`; the batch millwright. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, and drive a tehas release that lists `host-start`, so they are not affected |
+| The decision comment for a retry says "Millwright approves it from the host now, with `tehas start`, for `<login>`'s approval". The line "Millwright applies `tehas:ready` now; the dispatcher starts the cycle within the millwright's grant." is gone | comment text, not promised | People reading the issue |
+| The marker action `change` is gone: millwright writes only `retry`, `person` and `ask`. A comment written before with `action=change` still reads as a start, so it still counts against the limit | `marker-action` | tehas's dispatcher, which read `change` under the grant and reads none under `tehas start`; the millwright skills (their text changed, and `action=change` joined `retired.names`, when the grant went: "The millwright's grant is gone") |
+| A question the script asks itself, not the model, ends with `<!-- tehas:millwright asked=<key> -->` (key `no-park`). Millwright knows it asked by that line, so the question's words may change. A comment from before the line is known by the words it was asked in until 2.0 ships | `marker` (added) | Millwright itself |
+
+Gone with it, all internal: the millwright crate's `StartBy` and
+`Factory::start_by`, `comment::render_by` (`comment::render` takes the
+approving person), industry's `millwright::start_by` and
+`millwright::ask_start_by` (now `can_start` and `ask_can_start`), and the
+label arm of the run; `Action::Change` with its check rules, `Decision::change`,
+`Facts::last_change`, `comment::change_of` and the model's `change`
+field; and the millwright's `Factory::gives_files`. The distinctive names
+are in `retired.names`. The settings side of `gives_files`
+(`TEHAS_WORK_IMAGES` and `TEHAS_WORK_FILES` read into the millwright
+settings) went when tehas 2.0 took text files out of core (below). The
+grant's other parts went when tehas dropped it (next section).
+
+### The millwright's grant is gone
+
+tehas 2.0 drops the millwright's grant (tehas#2894, vendored at 40ee4124).
+The millwright's `tehas:ready` starts nothing, save on an epic's part under
+`TEHAS_MILLWRIGHT_EPICS`; a program starts work for a person only through
+`tehas start`. `TEHAS_MILLWRIGHT_FEED`, `TEHAS_MILLWRIGHT_MAX_FEEDS` and
+`TEHAS_MILLWRIGHT_MAX_RETRIES` are on tehas's `IGNORED`, the feature word
+`millwright-grant` is gone, and so are the store's `fixer_starts` and
+`park_lifted`. `action=retry` and `action=change` comments now do nothing
+in tehas. `TEHAS_MILLWRIGHT_APP` stays: it names the millwright's app, and
+`factory create` still writes it.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `feed` of a line record (`$defs/record` of `api/status.schema.json`, and both samples) | field of `industry status --json` and `--records` | Readers of the records: the workshop's landing page and `industry status --line`, which drew it as the `Feed` row. A record a 1.x workshop wrote with `feed` still reads, and is printed without it |
+| The `Feed` row of `industry status --line` and the landing page, and `feed on` or `feed off` in the line summary of `industry status` | text, not promised | Operators |
+| `MW_GRANT` and `MW_FEED`, which `industry workshop create` and the chat set for the millwright skill, and which its scripts checked | skill settings, not promised | The millwright skill. A line of either left in a factory's `~/.config/millwright/<factory>.env` does nothing. A lesson written `--under` either holds no more: `mw-mem lesson stale` lists it as `now gone`, to retire |
+| The feed line of each chat pass's prompt and of `system.md` | prompt text, not promised | The chat millwright |
+| `TEHAS_MILLWRIGHT_FEED`, `TEHAS_MILLWRIGHT_MAX_FEEDS` and `TEHAS_MILLWRIGHT_MAX_RETRIES` in a factory's `instance.env` | factory settings, dropped by the config rewrite (`docs/upgrade-2.0.md`) | Operators. tehas 2.0 reads none of them |
+
+Not on the list, and gone with it:
+
+- Millwright's start limit is its own: `millwright::facts::MAX_STARTS`, 2,
+  in place of `TEHAS_MILLWRIGHT_MAX_RETRIES` read into the settings'
+  `Decides::max_starts` and millwright's `Factory::max_starts`. A host that
+  set another value has it dropped by the rewrite; none did.
+- The workshop's `workshop_sessions::feed`, `queue::line::Feed`, the
+  sessions' `Spec::instance_env` and `Reach::instance_env`, which only the
+  feed read.
+- The millwright skill's grant mode (`references/grant.md`) and every
+  mention of the grant, the feed and the label start. The core keeps only
+  the rule every factory shares (`references/feed.md`, "Who starts work":
+  a start rests on a person's approval, the chat prepares the work and asks
+  the person, and the queue's order is `scripts/queue`'s). How tehas 2.0
+  takes a start and who retries a stopped run are said once, in the tehas
+  adapter's README ("Who starts a cycle").
+- `millwright-grant` and `fixer-grant` leave factory-api's test fixtures.
+  No public `factory-api` item changes, so the end-to-end tests, which use
+  only `Api`, `LimitSet`, `LimitShow` and `LimitState`, are not affected.
+- `retired.names` gains `MW_FEED`, `MW_GRANT`, `line::Feed`, `mw_feed`,
+  `workshop_sessions::feed`, `feed::pass_prompt`, `max_starts`,
+  `millwright-grant`, `fixer-grant`, `references/grant.md`, `Grant mode`,
+  `tehas:prototype`, `DROPPED_UPSTREAM`, and `action=change`, now that the
+  skills no longer name it.
+
+### All hands is gone
+
+tehas 2.0 drops all-hands (`tehas:all-hands`, `status.allHands`, the
+feature word `all-hands`). Industry went first (#1584), and tehas
+followed in tehas#2881, vendored at bf6a70d3. Priority, the waiting
+limit and the person's hold stay. The distinctive removed names, with
+`tehas:all-hands` and `allHands`, are in `retired.names`.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `Status::all_hands` | `factory-api` field | The loop (`industry-loop`'s `control::observe`), which read it into the decision. The end-to-end tests do not use it |
+| `all_hands` of a factory's row | field of `industry status --json` (`api/status.schema.json`) and of the MCP `industry_schedule` answer's `row` | Readers of `industry status --json`; MCP clients of `industry_schedule` |
+| "another factory is all-hands" | value of a row's `why` | The same readers, and `industry status` |
+| "industry: another project is all-hands" | limit reason | Factory dashboards that show the reason of the limit they hold |
+
+Not on the list, and gone with it:
+
+- The decision's pool rule: a factory that reported all-hands took every
+  slot and the others none, the waiting limit stood aside, and the others
+  planned nothing. `decision::Report::all_hands` and `Why::AllHands` go.
+  `plan` is now off only under the host's disk guard.
+- A fresh status that does not say `allHands` was down; it is now up, as
+  tehas 2.0 sends none. A stale or missing answer is still down. A tehas
+  1.x status that carries `allHands` still parses: `Status` ignores fields
+  it does not know (`unknown_fields_are_ignored`).
+- `queue::ticket::label::ALL_HANDS`: industry never wrote
+  `tehas:all-hands`, and it no longer requires the label in tehas's
+  `labels.tsv`. tehas's All hands step dropped it from `labels.tsv`, so
+  `label::DROPPED_UPSTREAM` no longer names it. tehas does not delete the
+  label from repositories; a label left on a control issue does nothing.
+
+### The state check is gone
+
+`Factory::state_check` ran `tehas state check --json` for one reader,
+`factory adopt`'s `store_schema` and `read_store_schema`, and nothing but
+tests read those. Adopt checks the store through the store's own `store
+check` on both sides, as before. The feature word `state-check` stays
+tehas's; industry no longer asks it (#1591).
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `Factory::state_check` | `factory-api` method | Tests only. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
+
+Not on the list, and gone with it, all internal: factory-api's
+`STATE_CHECK` and `state_check_args`, and provision's `adopt::store_schema`,
+`adopt::read_store_schema` and `adopt::schema_of`. The distinctive names
+are in `retired.names`.
+
+### The box parser is gone
+
+tehas 2.0 writes no boxes and reads no ticks (tehas#2843): a person
+answers by a reply that names the choice's word, or through `tehas
+answer`. Industry read boxes in two places, and both change (I12 step 21).
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The debug output's `edit` events, each edit of a comment with boxes, and `edits` in its `unread` | field of `debug.json`, recorded only | Obeya, behind `[obeya] experimental`. It shows the events it gets, and gets no `edit` now |
+| A logbook entry's kind `question` in the ticket's view: now the one comment `tehas question` names by its id, not every comment with a box. A ticket the view asks no question of marks none. The view is the one owner of the kind, since only it asks the factory | field of the ticket's view | The workshop's ticket page, which draws it as a word. Obeya reads no logbook entry kind (tehas-obeya-44). The samples with a waiting question changed, and in each the waiting comment is now the one `question` entry (`act.answer.recorded.json`, `act.answer.words.json`, `act.reply.json`) |
+| `kind` of `GET /obeya/f/<f>/ticket/<n>/entry/<id>`: never `question` now, only `opened`, `hold` or "" | field of an Obeya answer | Obeya, which reads no logbook entry kind (tehas-obeya-44) |
+| `kind` of the logbook entries of the assistant's `read_ticket` and of `read_entry`: never `question` now | field of an assistant tool's answer | The ticket assistant's model, which reads the kind as a word |
+
+Not on the list, and gone with it, all internal: workshop-sync's
+`flow::checkbox`, `flow::has_boxes`, `flow::ticked`, `flow::edit_events`
+and `Gh::comment_edits` with its query, and the fake forge's
+`comment_edits`. The distinctive names are in `retired.names`.
+
+### The cluster route is gone
+
+Energy use leaves tehas core in 2.0 (tehas#2864, tehas step T16):
+`tehasbot energy`, `tehas-energy.service` and `live/energy.json` go, and
+the settings `TEHAS_ENERGY`, `TEHAS_ENERGY_URL` and
+`TEHAS_ENERGY_SOURCE_URL` are no longer read. Nothing in 2.0 asks the
+gateway for the mesh's `/v1/cluster`, so the route that passed it through
+goes. It comes back in 2.1 only if the energy plugin needs it.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `ANY /<pool>/v1/cluster`, passed through read-only and not counted. A request there is now one like any other: forwarded to the pool's servers and recorded | `gateway-route` | tehas's energy view, which leaves core with it |
+| 405, which only a write to the cluster route got | `gateway-status` | The same |
+
+Not on the list, and gone with it: provision no longer stops
+`tehas-energy.service` before an adopt nor starts it in `factory create`,
+and `industry upgrade` drops a line setting one of the three energy
+settings from each factory's `instance.env` (`settings::rewrite_instance_env`).
+No `factory-api` item changes. The distinctive names are in `retired.names`.
+
+### Text files, zips, comment links and the review loop leave tehas core
+
+tehas 2.0 gives a cycle images only (tehas#2875): a cycle's describe, text
+files, zips and comment links leave core for a 2.1 plugin, and so does the
+review loop (tehas#2857). tehas loads a line setting `TEHAS_WORK_DESCRIBE`,
+`TEHAS_WORK_FILES`, `TEHAS_WORK_ZIPS`, `TEHAS_WORK_COMMENTS`,
+`TEHAS_REVIEW` or `TEHAS_REVIEW_REPO` with a warning and reads nothing of
+it. `TEHAS_WORK_IMAGES` stays.
+
+No public name of industry changes, and no `factory-api` item. Gone with
+it: `settings::Decides::gives_files`, which read `TEHAS_WORK_IMAGES` and
+`TEHAS_WORK_FILES` and had no reader since millwright stopped deciding
+`change`. `industry upgrade` and `cargo xtask config-check` drop a line
+setting one of the six from each factory's `instance.env`
+(`settings::rewrite_instance_env`) and say so. `gives_files` is in
+`retired.names`.
+
+### Outsource leaves tehas core
+
+tehas 2.0 drops outsource, its model proxy and its contractors
+(tehas#2886, vendored at 2c892c20): `tehas outsource`, `flags.outsource`
+of `tehas api`, `contractors` of `tehas status --json` and the factory
+MCP's `factory_contractors` go, and no release had outsource on. tehas
+loads a line setting one of the ten `TEHAS_OUTSOURCE*` settings with a
+warning and reads nothing of it.
+
+No public name of industry changes, and no `factory-api` item: industry
+read none of it. The contractors view (#1387), which was building, is not
+coming. `industry upgrade` and `cargo xtask config-check` drop a line
+setting one of the ten from each factory's `instance.env`
+(`settings::rewrite_instance_env`) and say so.
+
+### The per-role apps' refusals are gone
+
+Industry acts as the one app of `[github]`. 1.0 refused the settings and
+secrets of the per-role apps before it, each with a fix. 2.0 drops the
+refusals (#1598).
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `[workshop]` and `[concierge]` `app_id`, `installation` and `login`, `[millwright] login`, `[front] client_id`: 78 as unknown keys, with no fix hint | `setting` refusals | Settings repository authors and `industry settings check`. 1.0 refused each at load, so no 1.0.x tree holds one |
+| `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN`, `TEHAS_MILLWRIGHT_LOGIN` in a factory's `instance.env`: no longer refused by industry, which writes the app ID itself and no longer filters them from the copy it pushes | `instance.env` refusals | The same. 1.0 refused them at load, so no 1.0.x tree holds one |
+| `TEHAS_FIXER_*` in a factory's `instance.env`: no longer refused; `industry upgrade` drops the line | `instance.env` refusal | The same. 1.0 refused it only for a factory millwright decides for |
+| The six per-role apps' secrets and `INDUSTRY_MILLWRIGHT_TOKEN`: no longer refused; `industry upgrade` unsets them from every layer, and a pool's `token_env` naming one is refused with 78 (and `[mcp] key_env`, until the MCP server went) | secret refusals | Operators, and `industry settings check --secrets` |
+
+`GH_TOKEN` is still refused: industry never acts as a user.
+
+### The upgrade floor is 1.0.x
+
+Industry 2.0 upgrades from 1.0.x only, the host and its settings both: the
+owner's rule, migrations cover only 1.0.x to 2.0. `industry upgrade` moves
+to no release older than v1.0.0, back or forward, so a host cannot roll
+back to 0.x. `docs/upgrade-2.0.md` replaces `docs/upgrade-1.0.md` and says
+what the upgrade rewrites.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The update of the state, the store and the usage database: from 1.0.x, not 0.37.x | the row "State under `--state`" above | Operators, who move a host to the newest 1.0.x first |
+| `industry upgrade`'s oldest release: v1.0.0, not v0.37.0 | behaviour of `industry upgrade` | Operators. A forced move to an older release is refused with nothing changed |
+
+Not on the list, and gone with it, all internal: the upgrade's
+`OLD_WORKSHOP_COPY` and its skipping of `industry-foreman` and
+`industry-chat` in a release, which no release from 1.0.0 carries.
+
+### Industry's own MCP server is gone
+
+The industry MCP server, one read-only endpoint over several factories
+behind a caller key of its own, was building: no release program started
+it and no Caddy route reached it. The owner decided to drop it, and 2.0
+removes it with its settings and caller key. The `industry-mcp` command,
+`mcp::Client` with its named reads of a factory's own MCP server, and
+`INDUSTRY_MCP_KEY_<PROJECT>` stay.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `[mcp]` (`listen`, `key_env`, `factories`) in `industry.toml` | `setting` (building) | Settings repository authors. 1.0 accepted the table, so `industry upgrade` drops it and says so; a 2.0 load refuses it with 78 as an unknown table |
+| `INDUSTRY_GATEWAY_KEY_MCP_CALLER` | `secret` (building) | Operators who set it by hand. `industry upgrade` unsets it from every layer, and a factory named `mcp-caller`, whose gateway key it would be, is refused |
+| `mcp` in `features` | value of `industry status --json` (`api/status.schema.json`) | Readers of `features`. A host listed it only while `[mcp]` was set |
+| The tools `factory_status`, `factory_sessions`, `industry_status`, `industry_schedule` and `industry_spend` of industry's endpoint, and their schemas and samples in `api/mcp/` | MCP tools (building) | None: nothing served them. A factory's own MCP tools are tehas's and are not affected |
+
+Not on the list, and gone with it, all internal: the `mcp::server` module
+(`Server`, `Config`, `Tool`, `TOOLS`, `Records`, `Reader`, `FactorySecrets`,
+`Secret`), `settings::McpOptions`, `Settings::mcp`, `mcp_caller_key_env`,
+`other_key_of`, `is_mcp_key_env` and `MCP_KEY_MIN`, and
+`industry_loop::status::schedule` with `Schedule` and `SchedulePool`, which
+only the server read. No `factory-api` item changes, so the end-to-end tests are not
+affected. The distinctive names are in `retired.names`.
+
+### Industry raises events from its polls
+
+Industry 2.0 raises events, in tehas's events spec's words, from what it
+reads of each factory (plan I11; `docs/specs/2026-11-23-industry-events.md`).
+To read history by write order, factory-api reads more of a history line.
+Only added: nothing is renamed or removed.
+
+| Added | Kind | Readers |
+| --- | --- | --- |
+| `Cycle::cursor`, `Cycle::failure_cause`, `Cycle::repeat`, `Cycle::how`: a history line's cursor, failure cause, repeat count and how it started, which tehas prints already | `factory-api` field | The loop's events. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
+| `How`, with its variants: history's `how`, 1.x's `label` read as `Approved` and `fixer` as `Millwright`, a word industry does not know as `Unknown` | `factory-api` enum | The same |
+| `KnownLimitState`, with its four variants and `TryFrom<LimitState>`: the limit states industry knows, named once | `factory-api` enum | The loop (`control::limit_known`) and the events. The end-to-end tests do not use it |
+| `cursor_seq`: a history line's place in the order the store wrote it | `factory-api` fn | The events' witness |
+| `Factory::history_read` and `factory::HistoryFailure` (`Cursor`, `Failed`, `Unreadable`): `tehas history --json`, after a cursor or whole, read into its type | `factory-api` method and enum | The loop's events. The end-to-end tests do not use them |
+
+The events themselves (`wire::events`, its Rust items) stay internal. What
+a reader sees of them is public from 2.0.0 (#1608): the envelopes on the
+`/obeya` stream and in `industry status --json`.
+
+| Added | Kind | Readers |
+| --- | --- | --- |
+| The envelope of each event industry raises about a factory, on that factory's `/obeya/f/<f>/events` stream: `id: <source> <name> <key>`, `event: <name>` and the envelope as `data`, `source` always the factory, no replay. Step 1 carries `cycle.started`, `cycle.parked`, `cycle.ended` and `factory.limit-changed`, and `question.asked` once it is raised; `ticket.*` and `change.*` follow I4. The shape is tehas's events spec's; the sample is `events.envelopes.sse` (see "Obeya's answers") | stream event | Obeya, which raises each as `tehas:<name>` on its pages (tehas-obeya#102) |
+| `events` in `industry status --json` (`api/status.schema.json`, `$defs/event`): the newest 64 envelopes the loop raised, oldest first, each with its factory as `source`. The gate's `status --json` carries them to the workshop, whose stream relays the ones it has not seen | field of the status view | The workshop. A reader of the view that does not know the field ignores it, by the view's rules |
+
+With tehas vendored at its 2.0 output (#1646), the envelopes change shape,
+as agreed with Obeya in tehas-obeya#102 and copied in tehas-obeya#135:
+
+- A cycle's key changes from `<issue>@<started>` to `<blueprint>-<attempt>`,
+  the cycle id.
+- `cycle.parked` no longer carries `started`.
+- The payloads gain `cycle`, `how` (and `by` when a person started it),
+  `end`, `provider` on `cycle.parked`, and on `factory.limit-changed`
+  exactly one of `set` (a limit industry set) and `observed` (a change a
+  poll saw), which are its key and `at`. `change`, `recorded` and
+  `signalled` come when the line has them.
+- The envelope's fields are written in tehas's order: `api`, `source`,
+  `event`, `data`, `when`, `key`, `at`.
+
+A cycle that runs through the upgrade has its `cycle.started` raised once
+more under its new key (docs/upgrade-2.0.md).
+
+### The concierge's filing limit is gone
+
+The concierge files no issues: the ticket wizard took filing over, and a
+draft from before it is a line of its chat, with no card (#1656). 1.0 still read
+`[concierge.limits] filed_per_day`, though only to refuse a 0. 2.0 removes
+the key with the concierge's filing code (#1619).
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `[concierge.limits] filed_per_day` in `industry.toml` | `setting` | Settings repository authors and `industry settings check`. 1.0 accepted it, so `industry upgrade` drops it and says so (`settings::rewrite_industry`); a 2.0 load refuses it with 78 as an unknown key. `industry concierge create` no longer writes it into the concierge's config. The concierge's other three limits stay |
+
+Not on the list, and gone with it, all internal: the concierge's
+`limits::may_file` and `ADDRESS_FILED`, `Count`'s `address_filed` and
+`factory_filed`, the store's `add_draft`, `draft`, `mark_filed` and
+`note_filed`, `Conversation::filed`, `draft::head` and `draft::filed_body`,
+and the gate's `Live::recheck` with the keeper's wait on
+`closed_outside_a_round`. The store keeps its tables and columns, and a
+draft line a 1.0.x store holds is still shown as a card, until the draft
+cards go. `stats` still reports `filed`, always 0 now. No `factory-api`
+item changes, so the end-to-end tests are not affected. The distinctive
+names are in `retired.names`.
+
+### The disk guard's thaw is gone
+
+The disk guard stopped freezing cycles in #828, and since then it only
+thawed, with `tehas thaw`, the cycles an earlier guard had frozen. Every
+host has run the thawing guard on a one-minute timer since well before
+1.0, so no 1.0.x finding still lists such a cycle. 2.0 removes the thaw,
+what it read and what it showed (I12, the clean-house annex's item 9).
+`tehas freeze` and `tehas thaw` stay tehas's; industry no longer asks for
+the feature word `freeze`.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `FREEZE` | `factory-api` const, and the `feature-word` `freeze` | The disk guard. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, and none of these reaches it, so they are not affected |
+| `Freeze`, with its fields `issue` and `asked` and `Freeze::parse` | `factory-api` struct | The disk guard. Not the end-to-end tests |
+| `thaw_args` | `factory-api` fn | The disk guard. Not the end-to-end tests |
+| `OPTIONAL` loses `FREEZE`, so its length is 11 | `factory-api` const (its value and array length) | Callers that list the optional words. Not the end-to-end tests |
+| `disk.frozen` and `disk.freezes` | fields of `industry status --json` (`api/status.schema.json`) | Readers of `industry status --json`, the gate's `status --json` among them: the workshop's Disk panel and banner, which no longer show a frozen cycle, and `industry status`, which no longer prints one |
+| `"api": 1` of `industry status --json` becomes `"api": 2` | the view's version | Every reader of the view. Version 1 promised that a field is only added, and 2.0 drops `disk.frozen`, `disk.freezes` and a factory row's `all_hands`, so the view says it is another version rather than keep the fields as empty arrays (the owner's rule: no compatibility levers). The workshop, workshop-sync, gate-client and the millwright are built with the loop in one release and read version 2; a reader that knows only 1 refuses the view. The events inside it keep their own `"api": 1` |
+
+Not on the list, and gone with it, all internal: provision's `disk::thaw`,
+`thaw_call`, `ended`, `freeze_line`, `Hand`, `Freezing` and the finding's
+`frozen` and `freezes`; the `Earlier` variants of `disk::Via` and
+`disk::Act`, which read back a finding written before #1010 or #828; and
+wire's `disk::Frozen` with `Hold::frozen` and `Hold::freezes`. A 1.0.x
+`disk.json` still reads: it holds `frozen` and `freezes`, which the 2.0
+finding ignores, and a `via` and an `act` that 2.0 still knows. The
+distinctive names are in `retired.names`.
+
+### The retraction of "blocked by" links cannot be held off
+
+1.0 let a factory hold off the retraction of the "blocked by" links the
+App wrote that no marker names any more, with `[workshop] retract_links =
+false` in its `factory.toml`. That kept the behaviour from before 1.0, a
+toggle the owner's rule does not keep. 2.0 always retracts (#1622). What
+is retracted does not change: only a link whose newest add was by the
+App's bot, never a person's, and none of an issue's links when its
+comments could not all be read.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `[workshop] retract_links` in a factory's `factory.toml` | `setting` | Settings repository authors and `industry settings check`. 1.0 accepted it, so `industry upgrade` drops it and says so (`settings::rewrite`, reading each factory's `factory.toml`); a 2.0 load refuses it with 78 as an unknown key |
+| The retraction held off on a factory that set the key `false` | behaviour of the workshop's fields pass | The people of that factory's repository: from 2.0 the workshop retracts the App's links its markers no longer name there too. The upgrade's change for that factory names it. A link a person wants kept is added again by the person, and then stands |
+
+Not on the list, and gone with it, all internal: `Settings::retract_links`,
+`settings::Factory::retract_links`, `queue::fields::Options::retract` (and
+`queue::fields::retract` takes no options), `workshop_sync::fields::Rules`
+(`plan` and `keep` take the App's login) and
+`workshop_sync::watch::Watched::retract_links`. No `factory-api` item
+changes, so the end-to-end tests are not affected. The key stays off
+`retired.names`, since `industry upgrade`'s rewrite names it to drop it,
+and none of the internal names is distinctive enough for it.
+
+### Plugin skills are building
+
+tehas 2.0 keeps `tehas plugin skills --json`
+(`api/plugin-skills.schema.json`) outside its frozen surface, as a
+building feature, and 2.1 reshapes it. A frozen type over it would force
+industry 2.0 onto a 3.0 when tehas ships plugins, so factory-api's
+wrappers of it leave the list and stay building, as tehas's do.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `PluginSkills` (with `chat`, `skills`, `from_exit`, `none`, `shaping`), `Skill` and its fields, `ChatHost` and its words, `plugin_skills_args`, `Factory::plugin_skills` | `factory-api` items, now building | The gate's `factory plugin-skills` and the wizard and Obeya skill routes, which keep working. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
+| `GET /wizard/skills` | route, now building | Industry's own wizard (`crates/wizard/src/workshop.rs`), which ships with it and keeps working. Obeya reads `GET /obeya/f/<factory>/skills`, which stays public |
+
+### The concierge is in the bridge's menu, not a panel
+
+tehas 2.0 removes panels (`tehas panel`, tehas#2900); the dashboard's dock
+stays. `industry concierge create` printed a `tehas panel set` line for a
+person to run as each factory's user, so the concierge showed on its
+dashboard. That line is gone. Instead the workshop's bridge answer names a
+`concierge` item in the menu of each factory the concierge serves,
+labelled with `[concierge] label` as before (1 to 24 characters), and the
+dashboard opens it in its dock. The setting keeps its meaning, so a 1.0.x
+configuration needs no change.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The bridge menu's `concierge` item | `bridge-menu-item`, added | tehas's dashboard, which draws the menu and opens the item in its dock |
+| The `tehas panel set` line `industry concierge create` printed | command output, removed | Operators, who ran it once per factory; nothing to do now |
+
+Not on the list, and gone with it: service-containers' `concierge::panel_lines`.
+
+### The refresh ask is `tehas refresh --pr N --json`
+
+Industry asked for a pull request's refresh with `tehasbot refresh --pr
+N`, the 1.x alias of `tehas refresh`. It now runs `<home>/tehas/bin/tehas
+refresh --pr N --json`, as the factory's user, with the same `HOME` and
+`PATH`. tehas v1.0.0 and v1.0.1 list `command refresh` and `flag refresh
+--json` in their surface, as does every tehas from `factory_api::LOWEST`,
+so every managed factory accepts the command. No public name changes. `tehasbot
+clean` stays until tehas has a public verb for it.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `refresh_pr_args` builds `refresh --pr N --json`, the arguments after `<home>/tehas/bin/tehas`, not after `tehasbot` | `factory-api` fn (its value) | provision's `Incus::refresh_pr_args`, which the loop's refresh asks run. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
+| `RefreshAsk::from_exit(code, stdout, stderr)` takes the standard output too. The exit status decides; the refresh object gives a decline's reason, and one that says the other way from the exit is `Broken`. Without an object the reason is read from standard error. Either way it is one line of at most 200 characters | `factory-api` method (its signature) | industry-loop's `ask_refreshes` (tick.rs). The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
+
+Not on the list: factory-api's `Refresh`, the object as industry reads it,
+which is crate-private.
+
+### Epic #415's deploy settings are gone
+
+Epic #415 planned `industry` commands that deploy an app's release to one
+factory's machine and roll it back, gated on the app's store schema. Only
+the settings and the pieces under them were built, and no command read
+them. The owner decided on 2026-11-22 that industry 2.0 drops the epic's
+code, and 2.0 removes the settings with their secret.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `[[app]]` (`name`, `repo`, `factory`, `schema_floor`) in `industry.toml` | `setting` (building) | Settings repository authors. 1.0 accepted any `[[app]]`, loading a malformed one with a note, so `industry upgrade` drops every one, and an empty `app = []`, and names each app; a 2.0 load refuses `app` with 78 as an unknown key |
+| `INDUSTRY_DEPLOY_TOKEN` | `secret` (building) | Operators who set it by hand, in the app's own layer `<app>.env`. `industry upgrade` unsets it from the shared layer, millwright's and the concierge's, each factory's and, when `industry.toml` still holds `[[app]]`, each app's. The rewrite's change line for each app names the command that unsets it by hand, for settings whose `[[app]]` was merged away first, as docs/upgrade-2.0.md's order does |
+
+Not on the list, and gone with it, all internal: `settings::App`,
+`Settings::apps`, `settings::DEPLOY_TOKEN`, the `settings::deploy_gate`
+module (`decide`, `Gate`, `Reason`), industry-host's `creds::DEPLOY_TOKEN`,
+`creds::deploy_token` and `creds::deploy_reader`, and millwright's
+`Gh::tags` and `Gh::file_at` with their token check. No `factory-api` item
+changes, so the end-to-end tests are not affected. The distinctive names
+are in `retired.names`.
+
+### The terminal chat is gone
+
+The terminal chat let a person ssh'd into a factory chat about a ticket
+with `tehas chat <n>`, signed in through a code they approved on the
+factory's host site. It was experimental and off by default. The owner
+decided on 2026-11-22 that industry 2.0 drops it, and 2.0 removes its
+setting, its routes and its field of the bridge's answer. The ticket page
+keeps each person's chat about a ticket.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `[workshop] terminal_chat` in `industry.toml` | `setting` (building) | Settings repository authors. 1.0 read the key, false by default, so `industry upgrade` drops it and says so, naming each factory of `[workshop]` when it was `true`; a 2.0 load refuses it with 78 as an unknown key |
+| `POST /host/cli/sign-in`, `GET /host/cli/sign-in/<id>`, and `GET /host/cli/ticket/<n>` with `POST` of its `say` and `choose`, on a factory's site | `route` (building) | A `tehas chat` client. No tehas release has one: tehas 2.0's vendored surface names no `tehas chat` command and no `chat` field of the bridge's answer. Each now answers 404 |
+| `GET` and `POST /cli/approve` on a factory's host site | page (building) | A person approving a terminal's code. It now answers 404 |
+| `chat` (`signIn`, `ticket`) in `GET /host/bridge.json` | `field` (building) | A `tehas chat` client, as above. The workshop sent it only while `terminal_chat` was on |
+
+Not on the list, and gone with it, all internal: the workshop's
+`terminal` module (`view`, `pick`, `Pick`, `VERSION`, `SAVE_EDIT`), its
+`TERMINAL_SIGN_IN`, `TERMINAL_TICKET` and `TERMINAL_POLL`, the
+`terminal` argument of `bridge_answer`, and workshop-auth's terminal
+sessions (`TERMINAL_TTL`, `TERMINAL_ASKS_MAX`, `TerminalPoll`,
+`terminal_code`, `Auth::with_terminals`, `terminals`, `terminal_start`,
+`terminal_approve`, `terminal_poll` and `terminal_person`). No
+`factory-api` item changes, and the end-to-end tests call none of these
+routes, so they are not affected. The distinctive names are in
+`retired.names`.
+
+### The app's ID is `[github] app_id` alone
+
+1.0 read the app's ID from `[github] app_id`, else, while `industry.toml`
+had no `[github]`, from the secret `INDUSTRY_GITHUB_APP_ID`: the stand-in
+`industry github setup` wrote so a new app worked before its pull request
+was merged. The owner decided on 2026-11-22 that industry 2.0 drops the
+GitHub first-run legacy paths. 2.0 reads the ID only from `[github]
+app_id`, and `industry github setup` no longer writes the secret.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `INDUSTRY_GITHUB_APP_ID` | `secret` (outside the surface, as an old name) | Hosts set up with `industry github setup` before `[github]` was merged, and every command and part that acts as the app. `industry upgrade` keeps 1.0's choice: with `[github] app_id` set it stays, and each layer whose secret held another value, or no app ID, says so as the secret is unset. Without `[github]`, the shared layer's value goes into `[github] app_id` in the host's checkout, said as a change for the settings repository. It stops with nothing changed when that value is no app ID, when only a part's own layer holds the secret, or when a part's layer, millwright's, the concierge's or a factory's, holds another value: 1.0 acted as that part's value there, and 2.0 acts as one app. Then the secret is unset from every layer, each named. The move and the unset run only when 2.0 or later runs `industry upgrade`. The jump from 1.0.x is run by the 1.0.x program, which runs no rewrite, so 2.0's `industry settings check`, run as root on a host, refuses while `industry.env` holds the secret and `industry.toml` has no `[github]`: that upgrade stops with nothing changed until `[github] app_id` is merged. A secret left after the jump is unset at the next upgrade, or by `industry secrets unset INDUSTRY_GITHUB_APP_ID [--factory <name>]` |
+| The first run's stand-in | behaviour | Operators. `industry github setup` stores the app's key and the sign-in's client ID and secret, prints the `[github] app_id` lines for a pull request, and keeps the ID nowhere else. Nothing acts as the app until that merge reaches the host: `industry init` waits for it (`waiting for [github] app_id in industry.toml`), and a second `industry github setup` stops and says the same instead of checking. `industry workshop create` no longer puts the ID in the workshop's secrets, and the workshop and the engineer read no such file |
+
+Not on the list, and gone with it, all internal: `settings::GITHUB_APP_ID`,
+`settings::app_id_in` and the private `app_id_of` and `app_id_with`, the
+`secrets` argument of `settings::app_id`, of
+`settings::view::push::acting_app_id` and of the engineer's and Obeya's
+views' `app_id`, the `Settings` argument of `settings::obsolete`, the
+workshop's `config::app_id` and the upgrade's `old_app_id`. No
+`factory-api` item changes, so the end-to-end tests are not affected. The
+distinctive names are in `retired.names`; the secret's name stays off it,
+since the rewrite names it.
+
+### The engineer reads GitHub through tehas's ports
+
+The engineer reads the changes merged since its cursor, each queued
+cycle's pull request and the backlog's open findings through tehas's
+ports (`CodeHost::changes`, `CodeHost::change`, `Tickets::list`), as the
+App's agent, one `ports::blocking` per read over a site the program gives
+it: the adapter's GitHub site (`github_client::ports::app_site`), one per
+project, whose reads are GraphQL questions. Until I4 slice 4b that site
+was `github_client::ports::Interim`, the engineer's old REST reads behind
+the same ports. What reading through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| More than 1000 changes merged since a factory's cursor | behaviour | Operators. Before, a list past 20 pages of closed pull requests failed the read on every pass. Now the read is cut: the cursor moves to now, those changes are not scored, and the pass says `<factory>: more than 1000 merged since the cursor: it moves to now, and those are not scored`. The adapter asks GitHub for merged pull requests alone, newest updated first, and stops at the first updated before the cursor, so only merged ones count toward the 1000 |
+| A pull request past 300 files or review comments | behaviour | The scoring models. Before, its first 100 files and 100 review comments were read. Now one of up to 300 is read whole; past that its digest alone is (title, body, how many files), and the record says so in a `pr.cut` part, so a big one is scored on every pass, never cut on each |
+| A code host that is spent or does not answer in time | behaviour | Operators. Its factory's other queued cycles wait for the next pass, with one line; what a pass's reads met is said once at its end, `industry-engineer: the code host: <outcome> (<n> calls this pass)` |
+| The words of a failed read | log line | Operators. `GitHub: <GitHub's text>` is `the code host: <outcome>` in our words, with no line of GitHub's text |
+| A pull request's review notes | behaviour | The scoring models. Before, the notes were the review comments on files, in the order GitHub made them, each author's login as REST spells it. Now they are each review's notes in the order of the reviews: a review's own text, when it has one, as a note on the whole change, then its notes on files. A login is folded as every account is: lower case, an App's without `[bot]` |
+| A pull request past 300 reviews or conversation comments | behaviour | The scoring models. The bound of 300 holds the reviews, the conversation comments and the review notes on files too, so one past it on any of them is scored on its digest, as one past 300 files is. Before, neither was read |
+| GitHub's tokens and budgets | behaviour | Operators. Each project's site mints its own agent token, narrowed to that project alone, and keeps it in memory: a factory with a backlog mints two where one token over both was minted before. The reads spend GitHub's GraphQL budget, not its REST one, and a spent budget is held per project |
+| A full backlog | behaviour | Operators. The open findings are its open tickets carrying tehas's improvement mark, listed to 10, not a search; more than 10 holds the pass as 10 did, saying `holds more than 10 open tehas:improvement, past the most at once`. They are counted before the filing route's token is minted |
+| A merged pull request without a merge time | behaviour | Operators. Before, a merged pull request the list gave without a merge time was left out. Now one without it, or whose answer lacks a field the digest needs, fails the factory's merged read on every pass, `<factory>: the code host: the answer does not read`, and the cursor holds, so nothing merged after it is lost. It reads again once GitHub answers the pull request whole. One with a null merge commit is read as 1.0 read it: the engineer never reads the merge commit |
+| A merged change whose author is not named | behaviour | Before, a pull request with no author was left out of the read. Now it is read, and is not the factory's where its account is known; where it is not, its branch decides, as for any other |
+
+No public name of the surface changes. The engineer's `decide::Pull`,
+`record::Pr`, `record::PrFile`, `record::Comment`, `finder::Github` and
+`scoring::PullApi` go; they are in `retired.names`. At I4 slice 4b,
+github-client's `ports::Interim`, `Client::merged_pulls` and
+`MERGED_PAGES_MAX` go too, and are in `retired.names`. No `factory-api`
+item changes, so the end-to-end tests are not affected.
+
+### The loop reads the pull requests awaiting review through tehas's ports
+
+The loop reads each factory's open pull requests, for its `wip` count and
+the refreshes industry schedules, through tehas's ports
+(`Board::open_changes` with each change's files and the issues it closes,
+`Blueprints::several` for the bodies of busy issues, `Identity::me` for
+the App's login), as the factory's own account narrowed to reads, one
+pass a factory over the adapter's GitHub site of its repository. main.rs
+builds those sites on one `github_client::ports::Program`: the host
+programs' one ledger in industry's shared state root (the parent of the
+loop's `--state`; on a host `/var/lib/industry/state/ledger/`, beside the
+loop's and the millwright's parts), one line on stderr per health notice,
+and one store of the factory's tokens. What reading through the ports
+changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The words of a failed read | log line, `industry status` | Operators. A factory's reason for no count is in our words, `the code host did not answer within 10s`, `a list, or a part of one change, past its bound: ...`, `the code host's budget is spent until <time>`, never GitHub's text |
+| A credential GitHub refuses | behaviour | Operators. As in 1.x, a 401 (`SignedOut`) forgets the factory's kept tokens and facts (`TokenStore::forget`), once a read, and a missing installation is the adapter's to forget. A 403 (`Forbidden`: a missing permission, a SAML or IP block, one repository out of reach) keeps the token, which it says nothing of. Either stops that factory's read: no body is read and no other credential is tried. The plan's row 13 said `Forbidden` forgets too; the lead ruled it does not |
+| The turn's time limit | behaviour | Operators. Before, the turn waited at most 10 s on all reads. Now 10 s from the turn's start is every handle's deadline, in whole seconds rounded up and at least one: past it a call answers a timeout with no request. A pass that overruns it by more than the ledger's lock wait (5 s) is read as timed out |
+| A spent budget or an outage | behaviour, stderr | Operators. The loop's GitHub sites keep GitHub's health in the host programs' ledger, so a pool one program meets spent holds the loop's calls in it with no request, and a change is said once, on stderr |
+| A merge state GitHub has not worked out but calls dirty | behaviour | Operators. Before, only `mergeable: CONFLICTING` asked a refresh. The adapter reads `mergeStateStatus: DIRTY` with `mergeable: UNKNOWN` as a conflict too (the ports' "a conflict wins"), so the loop now asks a refresh for such a pull request |
+| The issues a pull request closes | behaviour | Operators. Before, the first five, of any repository, matched by number, so one closing an issue here and another project's issue closed two and was never asked for. Now every one of the factory's repository is read and another project's issue is left out, so such a pull request is asked for on its issue here. One whose marks could not be read keeps the pull request from being asked for, and counts it as awaiting review |
+| What a refresh record saw | state file | None. A record keeps each label by its name, as 1.x did, so a record 1.x wrote reads as seen for the same labels and no pull request is asked for again after the upgrade. Only a label whose name no mark can hold (not a mark name: past 50 characters, or another character) is left out of what a read sees; a record holding one is asked for once more |
+| The requests a read sends | behaviour | None in the common case. Before, one GraphQL question a page of 25 open pull requests (2 for 30), and one for the busy bodies. Now the Board's list in pages of 25 with each pull request's files and the issues it closes in the page: 2 for 30 open pull requests, each closing an issue (pinned by github-client's `the_loops_open_changes_of_thirty_cost_two_requests`), and one for the bodies. A part a page holds less of is read apart for that pull request alone, and a pull request past the files' bound has the list read again without files and each one's files apart, one after another on the turn's deadline. A factory whose read passes the deadline has no count, and with a `wip` starts nothing until a read answers |
+
+No public name of the surface changes. `refresh::Pull`,
+`Mergeable::from_github`, `reviews::query`, `query_after`, `next_page`,
+`joined`, `bodies_query`, `bodies`, `pulls`, `refused` and `PAGE_MAX` go;
+they are in `retired.names`. No `factory-api` item changes, so the
+end-to-end tests are not affected.
+
+### file-issue and the cycle findings file through tehas's ports
+
+The millwright's `file-issue` and the engineer's cycle findings search,
+file and comment through tehas's ports (I4 slice 12): `Tickets::search`,
+`TicketWrites::ensure_mark`, `file` and `note`, and `CodeHost::facts` for
+a component's visibility, one site per repository. `file-issue` acts as
+the operator's own `gh` login (`Actor::Operator`, on
+`github_client::ports::operator_site`), as it did; the engineer as the
+App's agent. The operator is never ours: `AccountKind::Ours` is the App's
+bot account alone, by its type (`Bot`) and its numeric id, and nothing the
+operator's credential makes or reads is. What going through the ports
+changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A search's hits | behaviour | The millwright's agent and the engineer. Before, GitHub's search decided a hit, in titles, texts and comments, and the words were GitHub's query syntax. Now a hit holds every word, ASCII case folded, in its title and text (`search`) or its title (the same-title check before a filing); a comment is not searched, and a word that spells a qualifier (`repo:x`, `-x`, `OR`) is a word, so no words reach past the repository |
+| The state word of `file-issue search` | output | The millwright's agent. `open` or `closed`, where it was GitHub's `OPEN` or `CLOSED` |
+| A filing whose answer was lost | behaviour | Operators and the engineer. Before, a time limit or a failure after the issue was sent was an error, and filing again could make a second issue. Now a filing whose answer did not come (`Unavailable` with the request maybe sent, or an answer that did not read), the filing's own or the pass's around it, is settled by reading the backlog's newest open issues (`file_issue::SETTLE_FIRST` of them): one is the filing only when its title is the title (as the adapter compares titles, `ports::same_title`), it was made at or after the attempt began, and its author is ours (the App's bot by type and numeric id, the same account `Identity::me` answers). Found, its link is printed and it says the answer was lost. Otherwise it says it may have been filed and to search before filing again, exit 1. That includes every filing by the operator, which is never ours and so is never told from another person's issue. It is never sent again. A comment whose answer was lost says it may have been posted, exit 1, and is not posted again |
+| The component's label | behaviour | Operators. Before, it was made, and on any failure its colour set. Now it is read first, then made or its colour put back only when it differs; a label already right sends nothing. The other labels are asked for on the filing, as before, and not read back: they are asked, not promised (Decided 118), and a filing GitHub made is the filing whatever labels it dropped |
+| A component whose label can be no mark's name | setting | Operators. An `MW_COMPONENTS` name whose `component:<name>` is past 50 characters, or holds a character other than letters, digits, `-`, `_`, `:`, `.`, `/` and space, is left out, said on stderr (`MW_COMPONENTS leaves out <names>: ...`) and by `industry-engineer check`; a finding about it is not a component's. Before, it was taken: GitHub refuses a label past 50 characters, and took the other characters |
+| A text holding one of the factory's markers | behaviour | Operators and the engineer. A finding (its title or its filed text) or a comment whose text holds a marker of tehas or industry, in any form (`ports::holds_marker`, the adapter's own check), is refused before any request: no search, no label, no write. `file-issue` exits 65 (`file_issue::MARKER`, the code of a body that holds a token) and says the body holds a marker; the engineer's pass says it among its failures. The adapter writes markers alone |
+| The words of a failure | log line | Operators. GitHub's own text is our words: `<repository>: the search: <outcome>`, `the filing: <outcome>`, `the label <name>: <outcome>`, and the visibility notice names why the facts did not read |
+| The engineer's searches of the components | behaviour | Operators. Each component's repository is searched on its own site, which mints an agent token over that repository alone, where one token over the owner's repositories searched them all; the searches spend GitHub's GraphQL budget. A failed filing says `file: <why>` or `comment on #<n>: <why>`, where it said `file-issue exited <n>: <why>` |
+| A component's repository the App cannot read | behaviour | Operators. Never silent: `industry-engineer check` reads each component's repository once and names one the App cannot read (`factory <f> component <c> (<repo>) cannot be read by the App (<why>): its findings are not searched there`). A pass whose search meets one (no site, `NotFound` or `Forbidden`) holds every proposal of the pass, whatever its component: none is filed or commented on, the pass says so once (`<f>: findings held: not searched this pass, every proposal held, this pass will be asked again: component <c> (<repo>): <why>`), each proposal is said as `not searched: <title>: held`, the pass fails, and the cursor stays, so those cycles are read and put to the model again once the repository answers. See the departure below |
+| A component left out of `MW_COMPONENTS` | behaviour | Operators. A component whose name is left out (the row on a label that can be no mark's name) is no component at all: its repository is not searched by `file-issue search` or by the engineer, where 1.x searched it. A finding already filed there is not seen, so a duplicate may be filed in the backlog |
+
+**Departure from 1.x: the engineer's reach into the components' repositories
+(the lead's ruling on #1704).** In 1.x the cycle findings searched every
+component's repository with the backlog's one token, and GitHub's search let
+that token read a public repository the App is not installed on, such as an
+upstream project. In 2.0 each component's repository is searched on a site of
+its own, with an agent token minted over that repository alone (least
+privilege), so a repository the App is not installed on, or not granted, is
+not searched at all. This is kept on purpose, not a gap to close: install the
+App on the component's repository, or leave the component out of
+`MW_COMPONENTS`, to have its findings filed again. Until one of those is done,
+every pass of that factory holds its findings, as the row above says.
+
+No public name of the surface changes. `file_issue::Tracker`,
+`file_issue::is_private` and the engineer's `findings::Tracks` go; they
+are in `retired.names`. No `factory-api` item changes, so the end-to-end
+tests are not affected.
+
+### The batch millwright reads the App's login through tehas's ports
+
+`industry millwright` reads the App's login, the account the factories
+without an App of their own post as, through the adapter's
+`Identity::me`, as the batch run's agent on the first factory's site (I4
+slice 21's millwright glue). Before, it was the App's setup through the
+host's runner (`provision::github::login`, `Runner::app_login`, since slice
+22c), which reads `GET /app`.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The App's login | behaviour | Operators. Read as the App's bot account: `GET /app` with the App's key, then the bot account `<slug>[bot]` by its login, which the adapter checks is a bot of the id it knows, so a later read of the run tells the App's own comments by id. A failure stops the run before any factory, as before, in our words: `the App's account: <outcome>` |
+| A factory with an App of its own | none | As slice 14 left it: the run acts as industry's App on every factory's site, its agent token minted over that repository alone, and reads the factory's own App's bot account by its login (`Identity::account_by_login`), so its comments are told by id. The factory's own App's key is in its own layer, so the run never acts as that App, and no token over several repositories (`token_over`) is minted |
+
+No public name of the surface changes. `millwright::act_as` takes the
+first factory's site in place of a runner and the App; it is not in the
+surface. `provision::github::login` stays for provision's own callers. No `factory-api` item changes, so the end-to-end tests are not
+affected.
+
+### om's field reports file through tehas's ports
+
+`industry om intake` reads, files and raises field reports through
+tehas's ports (I4 slice 21), as the App's agent (`Actor::Ours(Scope::Agent)`),
+one pass a write over the adapter's GitHub site of the factory's
+repository, built on the host programs' `github_client::ports::Program`
+as the loop's sites are. A write that may have been made is looked for by
+`Tickets::find_marked` (the issues carrying `om`, open or closed, whose
+text or a comment holds om's marker of that fingerprint) and, when that
+finds none, by a search of the fingerprint's text among the issues
+carrying `om`. An issue is filed with `TicketWrites::file`, its labels
+made first with `ensure_mark`; an elevation is a `note` and a `mark`. The
+marker is the adapter's to write, `<!-- tehas-om fingerprint=<fingerprint> -->`
+as 1.0 wrote it, so the issues 1.0 filed are found by it and never filed
+again. The labels, the marker's text and om's state file are unchanged.
+What going through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The look for a pending write | behaviour | Operators. Before, the om issues were listed (open and closed) and one whose body held the marker's text anywhere, by anyone, was the filing. Now the App's bot account is read first (`Identity::me`), and the adapter reads each om issue whole, its text and every comment: a marker it reads there is the filing only in a text or comment written by the App's bot (its type and numeric id), unedited or last edited by the bot or by an account whose standing on the repository is Triage or higher (read through the adapter's identity, by the one rule of who may act). A marker in a quote or code, one a person wrote, or one in a text anyone else last edited, even an edit that kept the marker, is not; nor is one edited by an account GitHub names no permission of. Past 200 issues carrying `om`, or in an issue past 1000 comments whose text holds no marker of ours, that read is cut (`Unread(Cut)`), and om then reads the newest updated om issues made since the write began, less an hour for the clocks, for the marker in their text. When neither finds one, a search for the fingerprint stands beside them: a hit is the filing only when it carries `om`, is the App's bot's own text by the same rule, and holds `tehas-om fingerprint=<fingerprint>` as visible text (the draft's own marker, escaped by the neutral pass, as 1.0's bodies hold it). Of several, the lowest number is the filing. A failure of any read files nothing, and the write stays pending |
+| The labels | behaviour | Operators. Before, the labels were asked for on the filing and GitHub made those missing. Now each is made first if it is missing (`ensure_mark`, its name alone, so a colour or text a person gave it is kept), then asked for on the filing or put on after the note. A label that cannot be made fails the write before anything else is sent |
+| A draft whose text holds a marker after the neutral pass | behaviour | Operators. A title or text that still holds a marker of tehas or industry (in a fence the pass keeps as written) is skipped and said once (`skipped: the text holds a marker of tehas's or industry's`), with nothing sent; that version of the file is recorded, so a later pass does not say it again. Before, it was filed, and the marker in it read as the factory's |
+| An elevation's writes | behaviour | Operators. The label is made and put on first, then the note with the marker: a pass that fails after the label tries again with no second note. Before, the comment went first, then the label |
+| The words of a failure | log line | Operators. `<factory>: <file>: open the issue: <outcome>`, `raise the issue: <outcome>` or `the search for its marker: <outcome>`, in our words, never GitHub's text |
+| GitHub's tokens and budgets | behaviour | Operators. Each factory's site mints its own agent token over its repository alone, kept in memory for the run. The reads spend GitHub's GraphQL budget, and a spent budget or an outage is held in the ledger under the parent of `om intake`'s `--state`, said once on stderr. That is the loop's ledger, shared with it, only when both `--state` folders are parts of the same state root, as the units set them (`/var/lib/industry/state/<part>`) |
+
+The concierge and the wizard do not move in 2.0: they read GitHub as a
+stranger, or with the wizard's given token, as in 1.x, through
+github-client's `anonymous` reads, with the concierge's gate reserve
+unchanged. Nothing a visitor or an operator sees changes there (a written
+departure until 2.1, in docs/architecture.md).
+
+No public name of the surface changes. `om::Github` goes; it is in
+`retired.names`. No `factory-api` item changes, so the end-to-end tests
+are not affected.
+
+### A question of a kind industry does not know reads by its text
+
+tehas may add a kind of question in 2.x (a plugin's answers, under an
+`answer:<kind>` grant). Industry 2.0 keeps reading the whole question, by
+its own reader rule ("Rules for readers and writers"): `factory-api` reads a
+kind it does not know as `factory::QuestionKind::Unknown`, from
+`tehas question --json` and `tehas answer --json` alike, and a choice word
+it does not know in an answer as the crate-private `ChoiceWord::Unknown`.
+Both enums are `#[non_exhaustive]`. What that changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `factory::QuestionKind` gains `Unknown` and is `#[non_exhaustive]`: a kind tehas adds reads as it, and the gate writes it back as `unknown` | public enum (`variant factory::QuestionKind::Unknown`) | Programs built on `factory-api` that match on the kind must have an arm for other kinds. The end-to-end tests use `factory::{AnswerAsk, AnswerOutcome, Choice, Output}`, not `QuestionKind`, and `Choice` does not change |
+| A question of a kind industry does not know | behaviour | People on the ticket page and in Obeya. Before, `tehas question` with a kind other than `park` or `plan` did not read, and the page said the question could not be read. Now it reads with no choice: every item it lists, in version 1's shape or any other, is passed over, never pressed (a known kind still refuses an item out of that shape, and `choices` stays a required list). The comment it names is marked as the question in the logbook and drawn by its text, the block the labels show offers no button, and its note, and any proposed answer, says `ticket_chat::UNKNOWN_KIND`, before whether the person may answer. The assistant is told the same reason. The answer press asks `tehas question` again before it sends anything, and refuses with 409 and the same words while a question of an unknown kind waits, however it was pressed: a page drawn earlier, Obeya's words, a direct press or a proposal. A question that does not read then leaves the press to `tehas answer`. Its other fields keep their checks |
+| An answer of a kind, or with a choice word, industry does not know | behaviour | None today. `tehas answer --json` with such a kind or word reads, an option number with the word or without, and is never the answer asked for. A word industry does not know is another answer (`tehas answer: it recorded another answer than ...`), as a plugin's answer is. The answer asked, by the person, recorded to a question of a kind industry does not know, is an error of its own: `tehas answer: it recorded #<n> <choice> to a question of a kind industry does not know` |
+| The gate's `factory question` for such a question | gate line | The workshop. The gate writes the kind as `unknown`. A workshop and a gate ship together (`industry upgrade` updates both sides), so there is no mix in a supported install; were an older workshop to read it, `unknown` would not read there and it would say `QUESTION_UNREAD`, offering nothing, which is safe |
+
+No name leaves the surface. `variant factory::QuestionKind::Unknown` is
+added to it.
+
+### tehas's repository is `tehas-app/tehas-factory`
+
+The owner renamed tehas's repository. It was
+`tehas-app/tehas` and is `tehas-app/tehas-factory` now. The product and
+the `tehas` command keep their names. GitHub redirects the old name only
+until it is used again, so industry's own code names the new one
+everywhere. A host's settings may still name the old one: the backend's
+`release_repo` is refused (the owner's call), and every other setting
+that names it loads with a note.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `[backend] release_repo` defaults to `tehas-app/tehas-factory`. An explicit `tehas-app/tehas`, in any case, is refused with 78 by `industry settings check` and every command that loads the settings, and the line names the new name: `industry.toml: backend release_repo "tehas-app/tehas" is tehas's old name; it is "tehas-app/tehas-factory" now`. No rewrite turns it into the new name: the host's settings repository changes it in a pull request of its own | `setting` (its default, and a value refused) | Hosts' `industry.toml` |
+| A factory's `TEHAS_REPO`, `[backend] platform` (a clone of the old name), `[concierge.factory.*] repo`, `[patrol] targets` and `[[skills]] repo` that name `tehas-app/tehas`, in any case, still load, each with a note every command that loads the settings says: `factories/<name>/instance.env: TEHAS_REPO "tehas-app/tehas" names tehas's old repository; it is "tehas-app/tehas-factory" now, and GitHub redirects the old name only until it is used again`. The factory whose own project is tehas is the one most likely to name it | `setting` (a note) | Hosts' settings repositories |
+
+Not on the list, all internal: the host's front and `cargo xtask tehas`
+download from the same constant, `settings::RELEASE_REPO_DEFAULT`, in
+place of copies of their own (`front::REPO` and `xtask::REPO` go).
+Release asset names, install flags, `vendor/tehas`, `cargo xtask tehas`
+and industry's own repository and schema ids keep their names. No
+`factory-api` item changes, so the end-to-end tests are not affected.
+
+### The millwright's batch run, its index and `held` go through tehas's ports
+
+The batch run (`industry millwright`) reads and writes each factory
+through tehas's ports (I4 slice 14), as the App's agent
+(`millwright::BATCH`, `Actor::Ours(Scope::Agent)`), on the adapter's site
+of that factory's repository: the parked issues are `Tickets::list` of
+the open tickets carrying `needs-human-attention`, each one is read whole
+(`Board::work_item` with every note and event, `Unread(Cut)` past 1000),
+who may answer is `Identity::account_by_login` with a standing of `Write`
+or above, and the decision is `TicketWrites::note` with its markers
+beside the text, then `mark` or `unmark` of the escalation. The tickets
+index is fed by three deltas (`Tickets::delta`, `Blueprints::delta`,
+`CodeHost::delta`, with the pull requests' conversation comments), each
+from its own stored cursor. `held`, which `reserved` and the sweep ask,
+reads `Board::work_item` as the operator's `gh` login (`Actor::Operator`,
+on slice 12's `operator_site`). The markers are read and written by the
+adapter: the factory's park (`Marker::Park`), millwright's decision
+(`Marker::Millwright`) and its question's mark (`Marker::Project` of
+`industry:asked`), in the forms 1.0 wrote them, so a comment 1.0 wrote
+reads the same. What going through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The tickets index | state file | Operators. Schema 2 keeps a comment by the site's id within its project, its text without our markers, its park sig and decision word from its markers, and its author's kind and id beside the login. An index of schema 1 is brought over in place when the next run opens it: each comment's id as text, its stored text read again through the adapter's reader of markers, its author of kind `legacy` (told by login for one release), and the three deltas started from 1.x's two times, everything of those seconds read again, at most 500 changes a delta a run; the run's index line says `; more next run` until they are through. A 1.x binary does not read schema 2: going back to 1.x is deleting the index, which 1.x then reads again from GitHub |
+| An index still reading its history | output | The millwright's agent. While the last sync left more to read (an index brought over, or a busy factory), `millwright-decisions` and `millwright-inbox` say `industry-mcp: <factory>: millwright's tickets index is still reading this factory's history; these records may be partial` on stderr, never a silent partial answer |
+| Whose a stored comment is | behaviour | Operators. The index and the mcp verbs take millwright's decisions as the App's account (`ours`) and the factory's parks as the App's, or as the factory's own App's bot account, by its Bot kind and the id millwright's run read for it by login once a run, which the index keeps for its readers (the mcp verbs read no GitHub); with no id known no comment is that bot's; a login decides only for a comment brought over from 1.x |
+| A busy list of comments | behaviour | Operators. The two deltas read one list of comments, by time, from where the last read ended. Comments of the other kind, and one whose address names no item of this project (a renamed or moved repository, said once), are passed over and the mark moves past them, so a busy list never stalls a delta; a list cut by the most pages a read takes says `more`, and a read that gave nothing says no more and reads on next time. A comment edited while the list is read is read where it moved to. The pull requests are read oldest updated first from the page the last read got to, so neither a pull request opened meanwhile nor a history of more than 10,000 fails the delta |
+| The index's pull requests | behaviour | The model. A pull request is kept with its title, its marks and how it ended, not its text: the code host's delta reads digests. Its conversation comments are kept, as before |
+| `millwright-decisions` and `millwright-inbox` | output | The millwright's agent and Obeya's readers of the MCP verbs. A comment's `comment` and `id` are the site's id as a JSON string (`"70"`), where they were a number. A decision's action is the index's `decision` column, the word of millwright's marker; the words a comment shows are its text without markers. An index of schema 1 is refused (`millwright's tickets index of an older schema; its next run reads it again`) until millwright's next run |
+| Which comments are millwright's | behaviour | Operators. Its decisions and questions count only from the App's own account (`AccountKind::Ours`: GitHub types it `Bot` and its id is the App's bot account's, read by `Identity::me` at the start of each factory's run), never by login. A factory with an App of its own has its bot account read by login once a run (`Identity::account_by_login`), and its parks count only from a `Bot` of that id; one that is not a bot account stops the run |
+| Where a marker stands | behaviour | Operators. The adapter's reader takes a wrapped marker wherever it stands outside a quote and code: millwright's decision on a later line of its own comment counts, a park written inline counts, a quoted one does not, and a marker of millwright's that does not read still makes the comment millwright's. Before, the decision was the first line alone and a park a line of its own. Obeya reads the same way: an ask on a later line is an ask |
+| The escalation's mark | behaviour | Operators. The run sets up `tehas:millwright-escalated` alone first (`TicketWrites::prepare_one`, Decided 127: made, or brought to the colour and text of tehas's labels table), then puts it on by `mark`. A label that cannot be set up never blocks an escalation or a question (the industry lead's ruling on #1708): on any refusal the mark goes on all the same, and stderr says `<repo>#<n>: tehas:millwright-escalated not set up (<outcome>); marked all the same`; only where that setup failed does GitHub make a missing label as the mark goes on, with no colour and no text. Before 2.0 the run made that label with its colour and text first and stopped when it could not |
+| A decision's text holding a marker | behaviour | Operators. A text the model wrote that still holds a marker of tehas's or industry's in any form, after its HTML comments are shown, is refused by the adapter before any request (`Refused(Invalid)`), and the run fails there |
+| Who may answer | behaviour | Operators. A candidate's standing is `Write`, `Maintain` or `Admin`; `Triage` is not. A custom role GitHub gives no evidence for fails the run, as an unknown permission word did |
+| The words of a failure | log line | Operators. `<repo>#<n>: <outcome>` and `the tickets' changes: <outcome>` in our words, never GitHub's text; what each factory's site met is said once at the end of its run, `<factory>: the board: <outcome> (<n> calls)` |
+| GitHub's tokens | behaviour | Operators. Each factory's site mints its own agent token over that repository alone, where one token over all the factories' repositories was minted; `act_as` reads the App's login alone |
+| `held`'s login | output | `scripts/reserved` and the sweep. `held #<n> by=<login>` names the login folded, lower case, as the ports fold every account |
+
+No public name of the surface changes; the surface generator reads the
+millwright's marker forms from tehas's vendored table now. The batch run's
+`GitHub` trait over `Gh`, `facts::Issue`, `EventKind`, the issue read's
+queries, `make_label`, the marker text readers of the millwright, the mcp
+verbs and Obeya go; they are in `retired.names`. No `factory-api` item
+changes, so the end-to-end tests are not affected.
+
+### The release tracker and an ask's subjects go through tehas's ports
+
+The millwright's `release` verbs and `mw-mem ask`'s reads of an ask's issue
+and pull request go through tehas's ports (I4 slice 15), as the operator's
+own `gh` login (`Actor::Operator`, on slice 12's `operator_site`), the site
+made when a verb first reaches GitHub. The tracking issue is read by
+`Blueprints::blueprint` and written by `BlueprintWrites::edit` held to the
+revision it was read at; its parts are what `Tickets::what_are` says each
+number is, read by `several`, `parts` and `CodeHost::changes`; the merged
+pull requests are `changes` of the merged since a time; the tags and
+releases are `latest_release`, `release`, `resolve_tag` and `recent_tags`.
+An ask's issues are `what_are`, then `several`, and its pull
+requests `changes`, each number with its own answer. What going through the
+ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| An edit of the tracker | behaviour | Operators and the millwright's agent. `take`, `drop`, `tick` and `shipped` hold each edit to the text they read: an edit someone made before the adapter's read for the write (`Conflict(Changed)`) is read again, the edit planned again from the new text, and tried once more; a second loss stops the verb, exit 1, `millwright: #<n> changed while it was edited, twice: nothing written; run the verb again`, nothing written and nothing logged. This narrows the overwrite, it does not close it: GitHub takes no condition with the write (no If-Match), so a person's edit in the moment between the adapter's read and its write is still written over. An edit whose answer was lost (sent, no answer that reads) says it may have been written, exit 1, nothing logged; the run again finds it done (`#<n> is already a part`, `#<n> is already moved out of #<t>`), exit 0, and logs it. Before, an edit wrote over whatever the issue held, and a `drop` of a part already moved out was refused |
+| `shipped` | behaviour | Operators. The done parts are ticked, moved under `## Shipped in <tag>` and the tracker renamed in one edit, where it was three writes (the ticks, the body, the title), any of which could fail after another had written |
+| More than 200 merged pull requests | behaviour | Operators and the millwright's agent. `show` reads the pull requests merged since the last release whole, at most 200. Past it, the line `untracked not-read: more than 200 merged since <tag> (<n> in all)`, or `more pull requests changed since <tag> than one read of the code host takes` when even a count of 1000 does not read, and a list that moved while it was read twice says so; each is said in place of the untracked lines, and the parts' verdict and its exit stand. Before, the list was cut at 200 and the rest not said. `--since <tag>` starts at the tag's release, or, with none published, when the tag itself was made; a lightweight tag with no published release has no time to start from and fails |
+| The latest release | behaviour | Operators. The newest release made that is published and no prerelease, read from the list of releases a page of a hundred at a time, as GitHub's own latest; before, from the newest twenty alone, and none past them |
+| A tag's age | behaviour | Operators and the millwright's agent. A tag's age is when the tag was made, as tehas's port says (`Tag.at`, Decided 128): the adapter reads an annotated tag's tagger date from the tag object and never a commit's date, so an annotated tag made just now on an old commit is pending, not stuck. A lightweight tag has no time of its own: `not-read <tag>: no time of its own (a lightweight tag), so its age is not known`, exit 2, never stuck; 1.x took its commit's date. The line says `<tag>: <n> min old`. The tag and its release are two reads, the tag first, so a release published between them is read as published; the newest tag is the newest made, of every tag (the adapter reads them all, up to 1000, since GitHub pages them by their commits' dates), and a named tag is read by its name and dated from the same whole list whatever its age; past 1000 tags a tag's age is `not-read`, never stuck |
+| A missing tag | output | Operators. `tag       not-read the tag <tag>: no such tag`, or `the newest tag: no such tag`, where it said `<repo> has no tag <tag>` |
+| A part's state | behaviour | Operators. An issue's open closing pull request is the open one of the lowest number among those whose closing references name it, where it was the first of three GitHub gave; its sub-issues are its parts in this repository; `blocked` and `queued` are the block and approve marks. A taken number that is neither an issue nor a pull request stops `take`, exit 1 |
+| An ask's subject | output | Operators and the workshop's deck. A retired ask's line says `issue #<n> is closed` and `pull request #<n> is merged` (lower case), where it said `CLOSED` and `MERGED`; a waiting issue is named by the mark as the site spells it; a number that is nothing reads `not found, or not visible to this actor`. An issue updated after the answer is compared by time, not by text; an answer's time that does not read is never settled |
+| The words of a failure | log line | Operators. `millwright: <what>: <outcome>` in the ports' words, never GitHub's text |
+
+No public name of the surface changes. `TrackerGh`, the tracker's queries,
+`impl Subjects for Gh` and the subjects' query and its parse go; they are in
+`retired.names`. No `factory-api` item changes, so the end-to-end tests are
+not affected.
+
+### The ticket page reads and presses through tehas's ports
+
+The workshop's ticket page, Obeya's ticket answer and the assistant's
+ticket reads read one ticket through tehas's ports (I4 slice 17):
+`Board::work_item`, as the factory's account narrowed to reads, with the
+ticket's newest 100 notes, its approvals and its closes in a window of
+100 each, and the five changes that close it in any state. A press, a
+close and a logbook entry are written with `TicketWrites::apply` as the
+person who pressed (`Actor::Person`), their user token held for them by
+the site; whether the number a duplicate names is a ticket is
+`Tickets::what_is`. main.rs builds one site a factory
+(`github_client::ports::person_site`), its people held once for all
+(`People`). What going through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The words of a failed read or press | page, log line | People and operators. A ticket that could not be read, or a press GitHub did not take, says it in our words (`GitHub could not be reached just now`, `GitHub's budget for this is spent until 14:05 UTC`, `GitHub does not allow this here`), never GitHub's text |
+| A token GitHub no longer takes, on a press | behaviour | People. As in 1.x, the press answers 401 `sign in first` and the person's sessions end everywhere; now that is read from the press's `Outcome::SignedOut`, never from GitHub's words. The site drops the token, so a session that still holds it presses nothing more, with no request, until the person signs in again. The wizard's and Obeya's walk routes end the sessions on their reply's sign-out, no longer on its status |
+| A press cut part way | behaviour, chat, store | People. Before, a press whose comment was posted and whose labels or close then failed answered 502 and was kept nowhere, and pressing again posted a second comment. Now the press's note stays in the chats, said with `(cut short)` and logged at the note's address, and what is left of the press is kept for the person in the store's new `cut_presses` table (made on first use; nothing else migrates). It answers 502, saying to press again. The same person's next press of the same action, within 30 minutes, reads the ticket afresh and finishes it: its note found (by its id, or, when GitHub did not say whether it was posted, by a comment of theirs since the press with the same text and markers), only the marks and the close left are applied; not found, the press is posted again whole. The rule and the state are not asked again for it, so the half-applied state cannot refuse its end. The note is never posted twice |
+| The first view of a ticket | page | People. It is drawn from the ticket as a page last read it, while that read is at most four freshness periods old (`issue_fresh` is 15 s, so a minute by default), else from the board's copy the last sync read (I4 slice 18, #1736), as 1.x drew it from the sync's copy of the issue. A ticket neither has read has no first view, and the page waits for the full one |
+| The pull requests a page reads of a ticket | behaviour, page | People. The five newest that close it, open first, in any state, as 1.x read five. With more than five open ones (a fork's pull requests can add them), the ports refuse a short list, so the ticket is read again without them: no pull request is drawn, the view says `changes_unread`, and the state and presses stand, where 1.x took the first five |
+| A note too large to read whole | behaviour | People. The ticket is read again with its notes cut to the adapter's bound, as 1.x's logbook showed a long note cut; the page is never blank and its presses stand |
+| The logbook's entry ids | page | Obeya and the page's script. An entry's id is its comment's id as the site names it: on GitHub the comment's number, as before. A comment GitHub gave no address for is no longer named by its place |
+| The millwright's ask and acts on Obeya's ticket answer | behaviour | Obeya. They are read from the markers the adapter reads out of each comment: the millwright's first marker for the ticket, wherever it stands in the comment, where 1.x took an ask only from a marker on the comment's first line. A millwright's marker that does not read is an act said as a comment, never an ask |
+
+No public name of the surface changes. `ports::Issues`, `ISSUE_QUERY`,
+`Gh::issue`, `Gh::write_step` and `progress::Pr` go. All
+but `Gh::issue`, a name the millwright's own client still has, are in
+`retired.names`. No `factory-api` item changes, so the end-to-end tests
+are not affected.
+
+### The queue, the fields and the achievements read through tehas's ports
+
+The workshop's sync reads a factory's open tickets through tehas's ports
+(I4 slice 18): `Board::open_work` as the factory's account, each ticket
+with its newest 100 notes, its newest 100 marks put on and 100 taken off
+(each kind in a window of its own), its newest 20 kind changes and 25
+links added, and the five open changes that close it. The fields pass
+reads the same answer and writes with `TicketWrites::set_kind`,
+`wait_on` and `stop_waiting`; the achievements panel reads
+`Board::closed_work`; the `epic` mark is `TicketWrites::mark` after `prepare_one` of that mark alone. One
+`Program` a workshop process holds the ledger under `<state>/ledger/`,
+the notices and the tokens, and the ticket pages' sites and the sync's are
+built on it, so one outage or spent pool holds both and is said once. The
+first view of a ticket page comes from the sync's `WorkItem` again when no
+page has read the ticket lately (slice 17's interim goes), and Obeya's
+rows read it with the readers of the ticket's own answer. What going
+through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A ticket that does not read | behaviour, log line | Operators and people. In 1.x any failure failed the whole sync and paused the queue. Now a ticket whose read fails (past a bound, malformed) fails alone: it is in no view and is not started, a marker naming it still holds as on an open ticket, its kept state stands (it is never read as closed), and the log says it once while it stands. The rest of the queue is synced. While one does not read, the start order is never cleared: the ranking goes with `--only` even when it is empty, so the factory starts nothing outside it by its labels; and every ticket whose text names a path is held out of the order (`/queue`'s `held` says `#<n> did not read`), since the read cannot say what the unread one changes or whether a cycle or a refresh runs on it. A ticket that names no path still starts |
+| More than five open pull requests close a ticket | behaviour | People. 1.x took the first five; now that ticket does not read (`Unread(Cut)`), as above |
+| The label history | behaviour, store | People. 1.x read the last 100 label events of every kind together; now the newest 100 marks put on and 100 taken off, each apart, so a burst of one cuts none of the other. A ticket whose window is full, and whose events since the last sync's are not all in it, keeps its kept state with no history row, said once; it is never closed or failed for it. Its `epic` title is not marked while a window is full |
+| The `epic` mark | behaviour | People. Written with `TicketWrites::mark`, that one mark made sure of first with `prepare_one`, never a preparation of the project's whole set on the sync's path; the set is prepared when a factory is made, adopted or checked. A mark that cannot be made sure of is still put on. A mark that cannot be written is said and tried on the next sync |
+| A recent read reused | behaviour | People. A sync takes a read of the open tickets made at most 180 s before by a site of the workshop (the milestones' pass's), as the milestones' pass took the sync's in 1.x. A write through any site of the workshop drops it, the milestones' writes among them since I4 slice 19 and the wizard's and Obeya's since slice 20b; a write by anyone else is seen by the next read past it, at most 180 s on. The queue's `generatedAt` and `age` (`/api/<f>/queue`, `/obeya/f/<f>/tickets`, `/obeya/f/<f>/releases`) are those of the read the sync took, a kept read's own time, not the sync's |
+| The fields pass | behaviour | People. It reads the sync's answer, no read of its own; the project's types come from `Tickets::kinds`. A link is the App's when the factory's own account added it (`AccountKind::Ours`: GitHub types it a bot and its id is the App's bot's, which the workshop reads with `Identity::me` at its start and gives its sites; the login decides nothing. A read that fails is said once, and with no id known no account is the App's, so no link is retracted (fail closed): the queues' sites ask again at the start of each sync, quietly, until one reads it, and say once that it did; every site of the workshop, the ticket pages' and the milestones' among them, takes the id as soon as a sync reads it, since a program's sites of one App hold it in one cell (I4 slice 19), and no other queue asks again); a type is a person's unless the factory's account or another program set it last. A write GitHub refuses for good is held as before; any other failure stops the pass, as before. The types are the enabled issue types the project offers (`Repository.issueTypes`, the field 1.x read with the App's installation token), read whole (at most 1000) where 1.x read the first 25; a person's project offers GitHub's own (Task, Bug, Feature), as in 1.x; a type turned off, or whose name no kind can be, is left out (#1736) |
+| The changed files of a refreshed pull request | behaviour | Operators. Read only for the pull requests a held ticket's refresh is asked for or runs on, through `Board::open_changes` with each change's files up to 100; a change past it is read apart (`CodeHost::changed_files`, REST's list), and only that one counts as changing every path. A change whose files GitHub will not list, past the bound or not found counts as changing every path too, and its hold stands; it never fails the files' read (#1736). The loop's read of a factory's open changes does the same, and reads a change whose files' answer cannot be read (malformed, a path twice) as cut too: such a change may change anything, and the factory's count stands; a failure of GitHub itself (unreachable, late, spent, signed out, forbidden) fails that turn's read, as the list's own read does |
+| The achievements read | behaviour | People. `Board::closed_work` since the window, with each ticket's two newest merged changes and their sizes, where 1.x took the first two closing pull requests and counted the merged among them. A card is a ticket closed as done (`CloseReason::Done`). A ticket that does not read fails the read, as a page of 1.x's did |
+| A milestone and its rank | behaviour | People. A ticket's release is its target's title while the target is open (`TargetName.open`); a target whose openness the read does not say counts as none. A milestone kept by hand ranks by its number as the adapter reads it from the target's id (`ports::milestone_of`); the workshop never parses one |
+| The epics the milestones read | behaviour | People. Read through the board, a fresh read for a person's press and a read at most 180 s old for the background pass; a ticket that does not read fails that read, never a short list of epics |
+| A label event by another program | store, debug output | People and Obeya. 1.x read GraphQL's bare slug of another App as a person. Now an account the site types a bot that is not the factory's own is another program's: the history row's source is `Source::Bot` with its login (`read_from: "bot"` in the debug output's state events), never a person and never the factory. A mark only the factory writes stays the factory's |
+| A ticket's `pulls` and `preview` | Obeya's wire | Obeya. `pulls` on `/obeya/f/<f>/tickets` (and through it `/queue` and `/releases`) lists a ticket's open closing pull requests in ascending number order, as the board gives them, where 1.x gave GitHub's order of `closedByPullRequestsReferences`. `preview` takes the first of `pulls` the factory lists a preview for, so with two previews it may name another one than 1.x did |
+| A pull request of another repository that closes a ticket | behaviour, Obeya's wire | People and Obeya. The board reads only the factory's own repository's pull requests as a ticket's changes, so one from another repository is left out of `pulls` and does not put the ticket in review: a ticket closed only by another repository's pull request is no longer `in_review` (1.x listed it and read it as in review) |
+| A label whose name is no mark | Obeya's wire, page | People and Obeya. A label whose name is outside tehas's `MarkName` rule (ASCII letters, digits, `-`, `_`, `:`, `.`, `/` and space, 1 to 50 characters), such as `won't fix` or one with an emoji, is shown in a ticket's `labels` on `/obeya/f/<f>/tickets` and `/obeya/f/<f>/releases` and on the workshop's own pages, from the site's names (tehas's Decided 130), as 1.x showed every label. It decides nothing: `urgent` and the queue read marks alone |
+| The words of a failed read or write | log line, tab | Operators. In our words (`GitHub could not be reached`, the budget's `until`), never GitHub's |
+
+No public name of the surface changes. The queue's and the fields' GraphQL
+documents, `Gh::issues`, `open_epics`, `closed_issues`, `add_label`,
+`pull_files` and slice 6's `typed` module go; their names are in
+`retired.names`. No `factory-api` item changes, so the end-to-end tests
+are not affected.
+
+### The milestones and the release go through tehas's ports
+
+The workshop's milestones pass, the Milestones view's presses and Obeya's
+release routes read and write GitHub through tehas's ports (I4 slice 19),
+under the caller `workshop.milestones`: the milestones are the tickets
+port's targets (`Tickets::targets`, each one's number read by the
+adapter), the tags `CodeHost::tags`, the tickets closed since the last
+pass `Board::closed_work` and a release's tickets `Board::target_work`;
+a milestone is made with `TicketWrites::new_target`, renamed, opened and
+closed with `edit_target`, and a ticket put in one with `set_target`
+(built in the adapter in this slice); the version bump is one
+`CodeHostWrites::propose` from the default branch's head (`facts`,
+`branch` and `file`), read back with `CodeHost::changes` of its one
+number and its `checks`, merged with `merge` as a merge commit, closed with
+`close_change`, and its merge commit tagged with `tag`. The pass writes as
+the factory's account through the factory's queue site; a person's press
+(the Milestones view's, Obeya's Prepare, Release, move, apply and a filed
+ticket's release) writes as the person (`Actor::Person`), their user
+token held by the workshop's `People`, through the ticket pages' site, as
+the ticket page's press does. The epics are read through the queue's site
+as the sync reads them, under `workshop.sync`, so the pass may take the
+sync's kept read. The frozen rules of [Milestones](#milestones) do not
+change: the titles, the three slots, the roll, the two presses of a
+release, and that industry never merges on its own. What going through
+the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| Prepare pressed again | behaviour, Obeya's wire | People and Obeya. The bump is idempotent by what it holds: pressed again while its pull request is open (the store having lost the first press, or a press cut short after the branch or the commit), it answers that pull request, never a second one; 1.x asked GitHub for a second pull request and failed with GitHub's refusal. One short of its pull request records no pending release and says how far it got (`its branch and commit were made, its pull request was not`); the next press of the same bump finishes it. A bump closed unmerged opens anew on the same branch, as before |
+| A branch of the bump's name already there | behaviour | People. Taken over, as 1.x's `is_bump` took it, when it holds exactly one commit past the default branch's history, of one parent, whose message is the bump's title (`release vX.Y.Z`), and no open pull request uses it, whoever wrote the commit (`Takeover::SameShape`). The messages compare once the spaces, tabs and line ends at the end of each are taken off, nothing else: 1.x took off all white space at the end. Any other branch of that name, and one an open pull request uses, is refused, said in our words (`the branch release-vX.Y.Z is there and is not this version bump, or an open pull request uses it`) |
+| The merge's way | behaviour | People. Release merges the bump as a merge commit (`MergeHow::Merge`), named, where 1.x sent no way, which GitHub read as a merge commit: the same, and never the repository's default way, which is not the bump's to choose. Industry tags that merge commit |
+| Whether a bump can be merged | behaviour, page | People and Obeya. The gate reads the port's `Mergeable` and the bump's checks (`CodeHost::checks`, every check run and status of its head), one read more while a bump waits than 1.x. The bump's own state is read as its digest alone (`CodeHost::changes` of its one number), never its files, reviews or comments, so a bump with many of them reads as 1.x's `GET /pulls/{n}` did. A digest that does not read whole (past the adapter's 100 labels or 100 closed tickets, which a bump does not have) fails closed with its reason, `pull request #N: more than the read takes`: the pass fails and its last view stands, and Release merges nothing and answers `502` `The tracker did not take the press.`, the reason in the log. It passes only a bump that can merge with its checks passed or none: checks failed, running or ended otherwise refuse with `The checks of the version bump have not passed yet.`, as 1.x refused GitHub's `unstable`; a conflict, a bump behind its base, a draft and a rule or a review it waits on are refused as before; a state or a reason not known, and checks that did not read, refuse with `Whether the version bump can be merged is not known yet.` (fail closed). `release.can` and its reasons on `/obeya/f/<f>/releases` keep their texts |
+| `view.bump` on `/factory/<f>/milestones.json` | page | The Milestones view's script. Its keys and values are 1.x's, `mergeable` and `mergeable_state`, our own words now, mapped from the port's `Mergeable` and the checks (`clean`, `unstable`, `dirty`, `behind`, `draft`, `blocked`, `unknown`). No key changes. One value does: GitHub's `has_hooks` is now `clean` (its checks passed or none) or `unstable` (not passed), never `has_hooks`. The port's `Mergeable` folds GitHub's `HAS_HOOKS` into `Yes` with `CLEAN` and `UNSTABLE`, and tehas's ports carry no other word for it, so it cannot come back through them: a written departure from the lead's ruling 5 (coding-standard plan, I4), until tehas's ports carry it. No script of ours reads the value; the gate passed a `has_hooks` bump in 1.x and still does The public Releases view and Obeya do not show it, as before |
+| A rename with an open or a close | behaviour | People. Two edits of the milestone, the rename first, where 1.x made one; a failure after the first is said with what was done, and the next pass reads the truth. None of the pass's or the presses' edits today renames and opens or closes at once |
+| A sign-in GitHub no longer takes, on a press | behaviour | People. As in 1.x, a press of the Milestones view, Obeya's Prepare, Release, move, apply and a filed ticket's release answers 401 `sign in first` and the person's sessions end everywhere; now that is read from the press's `Outcome::SignedOut`, never from GitHub's words (`obeya::sign_in_refused` went) |
+| A milestone list or a release's tickets that do not read whole | behaviour | People. The milestones, the tags, the closed tickets and a release's tickets are read whole: past the read's bound (1000 tickets, as 1.x's ten pages) or with one ticket that does not read, the read fails and the pass or the press says so, never a short list; a release is never decided on a ticket it could not read. A ticket of a release with more than five open pull requests closing it does not read, so the release waits, where 1.x took the first five. A target whose id names no milestone number fails the read |
+| The closed tickets the pass reads | behaviour | People. The tickets closed since the last pass, less the hour's margin, by their close time (`Board::closed_work`), where 1.x read GitHub's issues updated since then: a ticket closed long ago and touched lately is no longer read again. What joins the current milestone is decided as before |
+| A milestone write and the sync's kept read | behaviour | People. A milestone write of the pass or a press drops what the sync kept of the project, so `tickets` and `releases` on Obeya show it on the next sync, no longer up to 180 s later |
+| The words of a failed read or write | log line, page, Obeya's wire | People and operators. In our words (`the milestones' read: GitHub could not be reached`, the budget's `until`), never GitHub's text, on the Milestones view's 502 and in the log. On Obeya, a move that GitHub did not take is `#N could not be moved: <our words>`, a filed ticket not put in its release still `#N was filed, but could not be put in <title>.`, and a release press GitHub failed still `The tracker did not take the press.` |
+| A factory with no milestones' sites, on a write | Obeya's wire | Obeya. `POST /obeya/f/<f>/releases/prepare` and `releases/release` answer `503` `This factory plans no releases.` when this factory has no `milestones::Sites`, where 1.x answered it only when the workshop had no GitHub client at all. `POST /obeya/f/<f>/releases/move` and `releases/apply` answer `503` `This factory plans no releases.` when the factory has no `milestones::Sites`, after the sign-in check (a signed-out person still gets `401` `sign in first`); 1.x wrote through the person's own client and had no such refusal. `POST /obeya/f/<f>/file` asks it after the sign-in check and before anything is filed, so with no sites it answers that `503` and files nothing, where 1.x filed the ticket; that `503` comes before the `404` of a factory the sign-in does not know. With sites but no ticket pages' site, a person's write fails as `502` (`The tracker did not take the press.`, `#N could not be moved: no site takes a person's press here`, `#N was filed, but could not be put in <title>.`). None of these is reached in production: each route needs a releases view, which a pass reads, which needs the sites, and every watched factory has a ticket pages' site |
+| A pass that fails | page, Obeya's wire | People and Obeya. A spent budget or an outage leaves the last view the pass read standing: the Milestones view, the Releases view and Obeya's `releases` keep it, and the failure is said once in the log, where 1.x put the error in the view's place. With no view read yet, the error is shown, as before |
+
+No public name of the surface changes. `ports::Forge`, `milestones::As`,
+`milestones::Pull`, `milestones::PullRef` (now `BumpRef`, its keys on
+Obeya's wire the same), `MEMBERS_QUERY`, `obeya::sign_in_refused`,
+`Gh::with_queues` and the `Forge` methods of `Gh` go; their names are in
+`retired.names`. No `factory-api` item changes. Of the items the end-to-end
+tests import, `workshop_sync::github::Gh` loses `with_queues` and its
+`Forge` methods; `Gh::new` and `Gh::with_api`, which they call, stay.
+
+### The wizard's and Obeya's writes and the debug report go through tehas's ports
+
+The ticket wizard's routes (`/wizard/who`, `file`, `withdraw`, `change`)
+and the Obeya routes that use them (`/obeya/who`, a ticket's `withdraw`,
+`change` and `text`, `/obeya/f/<f>/file`), and Obeya's debug output and
+its report, read and write GitHub through tehas's ports (I4 slice 20b), as
+the person (`Actor::Person`), their user token held by the workshop's
+`People`, through the factory's ticket pages' site, under the caller
+`workshop.wizard`: who a person is to a repository is `CodeHost::facts`
+and `Identity::me` as them and `Identity::standing` as the App; a ticket
+is the board's `work_item` as them, `Tickets::what_is` when it is none; a
+filing is `TicketWrites::file`, a lost press is found with
+`Tickets::filed_by` (built in the adapter in this slice), a withdrawal is
+one `TicketWrites::apply` of its note and its close, and a change or an
+added point is `TicketWrites::edit` since the revision read. A filing's
+parts are `TicketWrites::add_part` and its problem mark `TicketWrites::mark`
+of the project's `bug`. Who may answer the millwright is read with
+`Identity::account_by_login` and `standing`, as the App. The debug output's
+history is the board's `work_item` as the person under `workshop.report`,
+and its report is filed in `tehas-app/tehas-obeya` through a site of that
+repository of its own, as the person, never as the App. workshop-sync's
+`Gh` went whole. What going through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A change or an added point made while the ticket changed | behaviour, wizard's wire, Obeya's wire | People, the wizard and Obeya. A change (`/wizard/change`, a ticket's `change` on Obeya and the ticket page) and an added point (`/obeya/f/<f>/ticket/<n>/text`) write only if the issue's title and text are still as the press read them (`edit` since that revision). One edited on GitHub between the read and the write is refused with `409` (`the issue changed meanwhile, so it was not asked to change the issue. Look again.`) and nothing is written over it. 1.x wrote with no condition, and lost such an edit. The workshop's own two points pressed at once still wait on each other, as before |
+| A filed problem's mark | behaviour | People. A ticket filed on Obeya as a problem carries the project's own `bug` mark (`Mark::Project`), the label 1.x put on, as the person; the queue's urgency reads that mark, so it counts as urgent as before. It is never the `Bug` type. A mark already on it is done with nothing sent |
+| Who may triage | behaviour | People. Withdraw and "Change it" on a ticket another person filed are the person's when GitHub's standing for them on the repository is triage or above (`Standing::Triage`), read as the App. 1.x read the person's own `permissions` on the repository; the levels are the same, but a custom role is now never above reading, so it no longer triages, and a standing that cannot be read is no triage (fail closed). Filing, withdrawing and changing one's own ticket need no standing, as before |
+| A lost press found again | behaviour | People. A filing whose answer was lost is looked for among the issues the person filed since the press less a minute (`Tickets::filed_by`, as many as 100), on its title and the wizard's first line. Of two alike, the newest by number is taken, where 1.x took the first of GitHub's newest-first list: two filed in one second share a time, never a number. A press with no time looks for nothing and asks GitHub nothing. A filing GitHub may have made (no answer in time, or a server's failure after the request went out) stays pending and the next press looks first, as before; one GitHub refused made nothing and is forgotten, so the next press files anew |
+| A withdrawal | behaviour | People. Its note and its close are one press, as the ticket page's are; a close that fails after the note was posted is said with the close's words, and the next press finds the note and only closes, as before |
+| A ticket the wizard reads | behaviour | People. Read as the board reads a ticket page's, as the person: its newest 100 comments and its newest 100 marks put on, where 1.x read its whole timeline to 1000 events and failed past it. A pull request closing it counts in any state, and more open ones than the read takes count too (they name a pull request); one that names it counts, as before. Its hold is read as the queue reads it, the newest `tehas:ready` by time, so a hold and a `tehas:ready` in one second are ordered by their times alone |
+| Who may answer the millwright | behaviour | Obeya. A person may answer when GitHub's standing for them is write or above, as 1.x's collaborator permission said `write` or `admin`, read as the App through the factory's site: three requests where 1.x made one, kept five minutes as before |
+| A sign-in GitHub no longer takes | behaviour | People. As in 1.x, the wizard's routes and Obeya's answer `401` and the person's sessions end everywhere; now that is read from the outcome (`Outcome::SignedOut`), never from GitHub's status |
+| The words of a failed call | wizard's wire, Obeya's wire | The wizard and Obeya. A failure GitHub answers with its own server error, an outage or a spent budget is `502` in our words (`GitHub was asked to open the issue: GitHub could not be reached`), where 1.x said GitHub's status (`GitHub answered 503 when asked to ...`). The refusals keep their statuses and texts: `403` `GitHub does not let you ...`, `404` `GitHub cannot find what you asked to ...`, `422` `GitHub would not ...`. A part of a filing or its problem mark GitHub did not take is `502` with the same text as 1.x (`#N was filed, but could not be made a part of #P.`, `#N was filed, but could not be marked as a problem.`); a part already of the same parent is done, one of another parent is refused, never moved |
+| A factory with no site for its tickets | wizard's wire | The wizard. Its routes answer `503` `the workshop does not reach GitHub for this factory` for a factory the workshop has no ticket pages' site of; every watched factory has one, so it is not reached in production |
+| The debug output's history | Obeya's wire | Obeya. `GET /obeya/f/<f>/ticket/<n>/debug` reads the ticket as the person through the board: the newest 1000 comments and the newest 1000 marks put on and 1000 taken off, where 1.x read GitHub's timeline to 2000 events. Past them the oldest are left out and `capped` is true, where 1.x left out the newest. A `label` event's `label` is the site's name of the mark. A `comment`'s `body` is its text with our markers after it as the site writes them, where 1.x gave the body as GitHub held it; its `id` is GitHub's number, as before. A comment too large to read whole reads every comment cut, with `capped` |
+| The debug report | Obeya's wire | Obeya. `GET .../report` asks the repository's facts and `POST .../report` files the issue through a site of `tehas-app/tehas-obeya` as the person, never as the App, as before; a failure is `502` with the texts of 1.x, said in our words in the log |
+| A write through the wizard and the sync's kept read | behaviour | People. A filing, a withdrawal, a change, an added point, a part and a problem mark drop what the sync kept of the project, so `tickets` and `releases` on Obeya show them on the next sync, no longer up to 180 s later |
+
+No public name of the surface changes. workshop-sync's `Gh` (`new`,
+`with_api`, `as_agent`, `token_for`, `can_write`, `as_person`) goes; its
+names are in `retired.names`. github-client adds the callers
+`WORKSHOP_WIZARD` and `WORKSHOP_REPORT` and builds `Tickets::filed_by`. No
+`factory-api` item changes. Of the items the end-to-end tests import,
+`workshop_sync::github::Gh` goes whole, and `workshop::web::App::sign_in_with`
+takes the sign-in alone (`sign_in_with(auth)`), with no `Gh`.
+
+### The millwright's skill verbs go through tehas's ports
+
+`industry-millwright`'s `overlap`, `stuck`, `titles`, `stale` and
+`approvals`, and `scripts/factory`'s sweep, `park-evidence` and `chain`,
+read and write through tehas's ports (I4 slice 16) as the operator's `gh`
+login (`Actor::Operator`, on github-client's `GhLogin`, which asks
+`gh auth token` once and builds slice 12's operator site), on
+`MW_GITHUB_API`'s root in tests. `overlap` reads the issue's blueprint,
+`Board::open_work` of the open issues carrying `tehas:running` or
+`tehas:ready` and `Board::open_changes` with each one's files; `stuck`
+and `titles` read `Board::open_changes` with the issues each closes,
+`stuck` reads a stuck one's issue (`Board::work_item`) and its head's
+`CodeHost::checks`, and `titles` writes `mark_change`, `unmark_change`
+and `edit_change` of the title alone; `stale` reads `Board::open_work` of
+the open issues carrying `needs-human-attention` or `tehas:question`
+and `Board::open_changes` of the factory's pull requests with their
+newest 50 events (`CodeHost::activity`, built in this slice);
+`approvals` reads `Blueprints::several` and `Tickets::several`. What
+going through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| Whose pull requests are the factory's | behaviour | Operators. `stuck`, `titles` and `stale` read `MW_FACTORY_LOGIN` as an account (`Identity::account_by_login`) once a verb: a `<slug>[bot]` login must name a bot account with an id, any other a person's. The rule for every bot millwright resolves, the batch run's factory with an App of its own too: a bot is asked by its full login with the `[bot]` suffix, never by the bare slug folded from it, since the slug may be an organisation's (`tehas-app` the organisation, `tehas-app[bot]` the App), and is then compared by its numeric id. A pull request is the factory's when its author is that account, by id and kind, never by the login's text; the factory's pull requests are asked by that author, so others' open pull requests never push the read past its bound. A login that names no such account stops the verb with exit 2 (`the factory's login <login>: not found`) |
+| The millwright's own touches | behaviour | Operators. `stale --ignore <login>` reads each login as an account once a verb, as given, and passes over the touches of that account, by id and kind; a login GitHub has no account of passes over nothing, so every touch counts, and stderr says so (`--ignore <login>: GitHub has no such account; its touches count`). A pull request closed between the list and its events' read is left out, not the run |
+| What touches an issue | behaviour | Operators. An issue's touches are its last 50 comments and its last 50 events, of every kind the ports read (a mark on or off, an assignment, a reopen, a title, a target, a blocker), and the last edit of its text; a cross reference from elsewhere no longer counts on an issue, since the ports have no word for it. The touches are cut when either list held more. A pull request's touches are its newest 50 timeline items of every kind (`CodeHost::activity`, Decided 124 as tehas-84 ruled): a subscription, a review asked for or a base branch changed counts now too, where 1.x read 13 kinds; a pending review and a mark event whose label is gone are left out. An item GitHub gives no time for (a review thread) takes the next item's time, else the previous one's, and a read with no dated item fails |
+| Two jobs of one name | behaviour | `stuck`'s readers. Every check run is read (`filter=all`) and the newest of each App, check suite and name is kept, the ports' law (Decided 129): a failed `test` of one workflow beside a passing `test` of another is `failing`, whatever GitHub's own latest fold would take |
+| An unknown end of a check | output | `stuck`'s readers. A check that ended in a word industry does not fold (GitHub's `action_required` or `stale`, and any word GitHub adds) is `checks=unreadable`, where 1.x read it as `failing`; a failed check beside it is still `failing`. A cancelled check is `failing`, as before |
+| `titles`' writes | behaviour | Operators. A mark goes on or off and a title is written through the ports as the operator; the adapter takes the operator's writes of a change's title and marks alone (a body or a marker from the operator is `Forbidden` before any request), its standing on GitHub deciding. A failed write's line names the outcome in industry's words (`failed #<pr> <outcome>`), never GitHub's message |
+| `approvals`' record | behaviour | Operators. An issue counts as approved by the `tehas:ready` or `tehas:refine` mark, and its edit time is the body's last edit as the ports read it, to the second in UTC, as GitHub wrote it, so a record 1.x wrote reads the same |
+| `overlap`'s lists | behaviour | Operators. The running and readied issues are one list of at most 200 (100 each before), and each open pull request's files are read whole up to 3000, GitHub's own most; one past it fails the read (1.x read a hundred pages). An issue of the line that does not read fails the read |
+| The sweep's stops | behaviour | `scripts/industry` and the millwright's agent. `status --sweep`'s `stopped` lines are `Board::open_work` of the open issues carrying `needs-human-attention`, read whole up to 200, where 1.x took the first 50 of a search; past 200, or with one stopped issue that does not read, or more than 20 open pull requests closing one, the sweep fails (exit 1, `<factory>: the stops not read: <why>`). An issue is in review only when an open pull request of the same repository closes it. A stop's time is the newest of the 20 newest times the mark went on, else the issue's last update, in UTC to the second |
+| The sweep's `queued` | behaviour | `scripts/industry`. The ready issues are read whole up to 1000, where 1.x counted the first 200; past 1000 the sweep fails rather than count short |
+| `park-evidence`'s GitHub part | output | The millwright's agent. The label changes and the park comment come from one read of the issue (every comment and every mark event, whole up to 1000). A change counts as a person's when its account is a person's, by kind; the factory's account, bots and deleted accounts are left out, and the login is printed folded. The park comment is its text without tehas's markers. A read that fails says `<factory>: #<n> not read: <why>` once, prints nothing under those two headings, still prints the host's sections, and exits 2, where 1.x printed `none` and exited with the last host command's code |
+| `chain`'s reads | behaviour | The millwright's agent. The epic, its parts and their blockers are read through the ports: an epic that is not there says `GitHub not read (epic): #<n>: <outcome>`; its sub-issues are read whole (1.x took 50); a sub-issue of another repository is named as the site names it, `done` or `elsewhere`, with no title; a part of another repository is read on that repository's own operator site, and one the token cannot see still says `GitHub shows no such repository to this token`; up to 20 open closing pull requests a part are read (1.x read 5) and more fails the chain; a part's blocked-by list too long to read whole fails the chain (exit 2), where 1.x printed it as held. Reading part by part costs more requests than 1.x's one question |
+| The words of a failure | log line | Operators. `<repo>: <verb>: GitHub not read: <what>: <outcome>` in industry's words, never GitHub's text; what the verb's handles met is said once at its end, `<repo>: the board: <outcome> (<n> calls)` |
+### The host's releases, tags and tarballs are read through tehas's ports
+
+`industry upgrade`, `industry bootstrap`, the front's download, `industry
+factory create` and Obeya's create read a release, a tag and a skills
+repository's tarball through github-client's code host port (I4 slice
+22b), one site per repository (`ports::command_site`), on a runtime of
+their own (`ports::on_own_runtime`). Each read is by the reader's rule:
+with no credential when a stranger sees the repository (`CodeHost::facts`
+as `Actor::Anonymous`), else as the App with a token that reads code over
+that one repository alone (`Actor::Ours(Scope::Files)`). A laptop reads
+as the operator (`Actor::Operator`, its `gh` sign-in) or as a stranger.
+The App's tokens (`provision::github::mint`) come from the identity port
+(`Identity::token`, `token_over`), and the App's setup (the manifest's
+code traded for the App, its installations, its login, its installation
+on an owner, an owner's kind) is github-client's App setup
+(`github_client::app`), not a port. The operator may write a change's
+title and marks on the code host (slice 16's), their standing on GitHub
+deciding as a person's does; every other code host write stays refused to
+them, a new change, a merge, a tag and a release above all (the fleet's
+pull request, which 22b opened as the operator, went at slice 23's
+preparation). What going through the
+ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A skills repository that is public | behaviour | Operators. `industry upgrade` reads a public `[[skills]]` repository with no credential, where it minted the App's read token for every one; a private one is read with the App's token over that one repository, as before |
+| A tehas release `industry factory create` downloads | behaviour | Operators. A public release repository is read with no credential, where the token of the operator's `gh` sign-in on the host went with it when there was one. A private one is read with the App's token over that one repository, as before |
+| A token of the App with no scope | behaviour | Operators. `industry github check`'s test token reads code alone, over the one repository it was made for, where it had every permission of the installation over every repository. A token of permissions industry does not mint (other than code read, or an agent's) is refused before any request |
+| The words of a failed read or token | log line | Operators. A refused or failed release, tag, tarball or token read says the ports' outcome in our words after what was read (`the release v1.2.0 of tehas-app/tehas-industry: not found, or not visible to this actor`), where it said GitHub's status (`GitHub answered 404 to ...`) |
+| A tag of a skills repository | behaviour | Operators. An annotated tag is followed to its commit by the code host's own read. It follows a tag of a tag of a commit, two annotated tags deep, and refuses a deeper chain as an answer that does not read, where industry followed three annotated tags deep itself; a tag of anything but a commit is still refused |
+| A release file past 1 GiB, or a pass past fifteen minutes | behaviour | Operators. Unchanged in size. In time, a release's files and the reads before them (whether the repository is public, the token, the release) share one pass of fifteen minutes, where each file had fifteen minutes of its own. A release file is now held in memory whole before it is written, so 1 GiB is also what one may cost there. It is written beside its name with `.part` added and renamed once whole, as before, and a disk that will not take it says the file and the disk's own error |
+
+No public name of the surface changes. `provision::github::release_token`,
+`get_as_app`, `post_anonymous`, `repo_get` and the upgrade's `github_token`
+go; they are in `retired.names`. No `factory-api` item changes, so the
+end-to-end tests are not affected.
+
+### The concierge's setup and the fleet's GitHub go through tehas's ports
+
+`industry concierge create` asks whether a stranger sees each served
+repository with `CodeHost::facts` as `Actor::Anonymous`, and makes its
+`concierge` label with `TicketWrites::ensure_mark` as the App, with an
+agent's token over that one repository (I4 slice 22c). The concierge
+service's own gate and tools keep their anonymous reads through
+`github_client::anonymous` until 2.1, a written departure. `industry
+workshop create` reads the App's key with github-client's App setup and
+mints the settings clone's token through the identity port, as 22b's
+`provision::github::mint_read`. The fleet crate's library had a release
+check and a pull request on the ports too, which no command called; they
+went before 2.0 (slice 23's preparation), and a rollout's pull request is
+a 2.1 feature on the ports. What changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A served repository GitHub names otherwise | behaviour | Operators. `industry concierge create` refuses a repository GitHub knows by another name, moved or renamed, and names that name (`GitHub names it example-org/new`), where it refused GitHub's answer that it moved (`GitHub answered 301`) |
+| A visibility read that fails in passing | exit code | Operators. `industry concierge create` stops with exit 1 when GitHub is out of reach, its budget is spent or it failed, where a spent budget (403) and a server's error (5xx) were refused as a setting (78). Not public, not found, a refusal and an answer that does not read stay 78 |
+| The concierge's label | behaviour | Operators. The label is read first and made only when it is missing. One already there gets its colour (`ededed`) and its text put back, where GitHub's 422 was taken as there and the label left as it was. It is made with an agent's token over that one repository, where the token had every permission of the installation over every repository |
+| The words of a failed concierge check or label | log line | Operators. They say the ports' outcome in our words (`ask GitHub about example-org/web: the site could not be reached`, `the label concierge on example-org/web: this actor may not do this`), where they said GitHub's status |
+
+No public name of the surface changes. `provision::github::app`,
+`blocking` and `get_anonymous`, `fleet::github::blocking` and
+`service_containers::concierge::public` go; they are in `retired.names`.
+testing's shared fake GitHub of the host's commands (`fake_github_app`)
+goes: the tests read from tehas's fake site over a `World`, and the App's
+login is asked through `Runner::app_login`. No `factory-api` item
+changes, so the end-to-end tests are not affected.
+### The millwright reaches a factory through factory-api's handle
+
+`scripts/factory`'s tehas adapter runs the factory's own commands (`status`,
+`status --json`, `history`, `history <issue>`, `disk`, the sweep's status
+and history, `park-evidence`'s runs, `titles`' features and `eras`'
+history) through factory-api's `Factory` handle over the millwright's own
+ssh `Backend` (I6, the millwright part), as industry and fleet do. The
+command line on the host is the same: `ssh` to `MW_SSH_USER` at
+`MW_SSH_HOST`, `source ~/tehas/env.sh; tehas/bin/tehas <args>`, the same
+arguments, each now single-quoted for the far side's shell
+(`factory_api::factory::quote`), so a word reaches tehas whole. The GAP reads of the factory's files (`decisions`, `follow`,
+`clean`, the sweep's held issues, `park-evidence`'s workspace sections,
+`eras`' images) are shell lines over the same login, as before. Settings
+are read as before, so every adapter file loads unchanged. What a reader
+can see:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| An issue number past `ISSUE_MAX` | behaviour | Operators and the millwright's agent. `history <n>` and `park-evidence <n>` with a number past 999999999 exit 64, `millwright: not an issue number tehas takes: <n>`, and nothing reaches the host; 1.x sent the number on to tehas. `park-evidence` refuses it before its first section |
+| `status` and `status --json` | behaviour | Operators and the millwright's agent. The factory's answer is read whole, within the adapter's bound for a read (300 s), and then printed, where 1.x streamed it with no bound. An answer is tehas's exit 0 or 3 (fail or stale): `status --json` prints the object and exits with tehas's code, `status` prints the text and exits 0, or 1 for the 3, as before. A command that gave no answer (tehas failed, ssh did not reach the host, the bound ran out) prints nothing on stdout, says why on stderr and exits 1, where 1.x printed what had come, a cut object among it, and `status --json` exited with ssh's or tehas's code (255 for a host ssh did not reach). The command no longer reads the caller's standard input |
+| `eras` with a history that does not read | output | The millwright's agent. One line on stderr, `millwright: eras: <why>`, before exit 1, where 1.x exited 1 with nothing more said |
+
+Three public names are added to `api/surface-2.0.txt`, none changed or
+removed: `factory_api::factory::Factory::status_text` and
+`Factory::history`, over builders factory-api had already, and
+`factory_api::factory::quote`, the one shell quoter, moved from
+`provision::create::quote`, which the list did not hold. Millwright's
+`tehas_on_host` and `history_issue_line` go, internal. The end-to-end
+tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, all
+unchanged, so they are not affected. Fleet's `Ssh` backend quotes each
+argument of `tehas` the same way (`fleet/src/report.rs`); the command it
+runs on the host is otherwise the same.
+
+### The sign-in and the workshop's tokens go through tehas's ports
+
+A person signs in to the workshop through tehas's identity port (I4 slice
+20a): `Identity::sign_in_link` makes GitHub's authorize link and
+`Identity::signed_in` trades the code for their user token and account,
+on a site of the workshop's program for each web origin that starts a
+sign-in (the landing site's and the chat's), each with its own callback.
+The person's token is held under their key for the ticket pages' presses
+from the sign-in on. The tokens the workshop keeps are the port's: pi's
+`token_over(Scope::Agent)` over the factories' repositories of the first
+one's owner, the settings pull's `token(Scope::Files)`, the patrol's
+`token_over(Scope::Files)` over its targets in the App's grant, and the
+ticket wizard's `token(Scope::Read)`. The App's login is read by
+github-client's App setup (`GET /app`), as the host's commands read it.
+What going through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A patrol target outside the App's grant | behaviour, log line | Operators. Before, one token was minted over every `[patrol] targets` repository of the first factory's owner, so one target the App is not installed on failed the patrol's token for all of them, and a target of another owner was cloned with no token whatever it was. Now the targets the grant covers get the token. A target outside it is read anonymously when GitHub says it is public, and cloned with no token, as before. A private one is `Forbidden`, never given a wider token, and the workshop says once, while it stays so: `the patrol cannot read <target>: it is private and the App's grant does not cover it (Forbidden); install the App on it, or leave it out of [patrol] targets`. The remedy is one of the two. A target GitHub has no installation for (404) is outside the grant as a refused one is, and the others keep their token. Whether a target outside the grant is public is asked again only with a new token (about hourly), not each minute, and a spent budget or a passing failure keeps the last answer |
+| The ticket wizard's read token | behaviour | The wizard. Its reach widens to pull requests on the same repository (`Scope::Read`: contents, issues, pull requests and metadata, read), where 1.x's left pull requests out: tehas's ports have no narrower scope, and narrowing it is for 2.1. It still covers the factory's one repository and writes nothing |
+| A sign-in with no factory of `[workshop]` | behaviour | Operators. The sign-in sites are built on the first watched factory's repository, since the port's site is a project's. A workshop with no factory still serves, and answers a sign-in with 503 (`no one signs in on <origin>`), where 1.x signed people in. The settings refuse an empty `[workshop] factories`, so a workshop that starts has one. The remedy is to add a factory to `[workshop] factories` |
+| A sign-in GitHub refuses | log line, page | People. The sign-in's error says `GitHub refused the sign-in`, without GitHub's error code. One GitHub could not finish says why in plain words (`GitHub's sign-in did not finish: GitHub could not be reached; try again in a minute`) |
+| The login of a person signed in | behaviour | People and the pages. It is the port's: lower case, as every account is read, for what a page shows and for matching a login a person types. Who is the factory's own account is decided by GitHub's numeric id and type, never by a login. Whom tehas takes work from is matched to `TEHAS_ALLOWED_LABELERS` without case, on the chat and on the ticket pages' presses alike (1.x matched the presses exactly), so a labeller written in GitHub's spelling still presses. A person's ticket chat kept before 2.0 under GitHub's spelling is found by the folded login, shown once, and is still no one else's. A hold a press wrote names the folded login, and is read as its author's whatever GitHub's spelling, with what it waited on |
+
+No public name of the surface changes. `workshop_auth::SignIn` and its
+`Exchange`, `GitHubSignIn`, `Gh::login`, `Gh::read_token`,
+`Gh::user_token`, `Gh::user_login`, `wizard_permissions`,
+`Client::narrowed_token` and the keepers' `pi_scope`, `pull_scope` and
+`patrol_scope` go; they are in `retired.names` (`Gh::login`,
+`Gh::read_token` and `Exchange` by their words elsewhere excepted).
+`Auth::new` takes the sites alone, `Auth::start` the caller's link and
+`Auth::finish` hands back the checked code. No `factory-api` item
+changes, so the end-to-end tests are not affected.
+
+### github-client's surface is the ports, the App's setup and the stranger's reader
+
+github-client keeps public only what a crate outside it uses (I4 slice
+23): tehas's ports (`ports`), the App's key, token words and setup
+(`app`), how a spent rate limit is said (`limit`), the stranger's reader
+the concierge and the ticket wizard keep until 2.1 (`anonymous`, whole),
+the API root (`API`), `split_repo` and `agent_scope`, and, for tests, the
+fake GitHub behind the `fake` feature. What changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `github_client::legacy` | Rust API | The crates' code and tests, and the end-to-end tests. It is `github_client::ports::text`, the adapter's reading and writing of its own wire text: `mark_of`, `label_of`, `read`, `blocked` and `write` keep their names and behaviour, `markers` is `markers_of`, and `marks` and `is_open` went (`mark_of` over each label is `marks`). A 1.x hold, label or marker reads as before |
+| `testing::fake_github` | Rust API | The crates' tests, and the end-to-end tests. It is `github_client::fake`, the adapter's own, with the same names and behaviour, built for a crate whose dev-dependency on github-client turns on its `fake` feature |
+| The App's 1.x client | Rust API | The crates' code. `github_client::Client` went with nothing calling it, and with it the modules `cache`, `download`, `releases` and `repo`, all of `meter` but GitHub's rate limit headers, which are now the crate's own (`meter` is a crate-private module), `usage`, `refusal`, `WriteFailure`, `parse`, `REST_PAGES_MAX`, `app::token_request` and the hyper types the root re-exported. `Http`, `Answer`, `Failure`, `exchange_blocking`, `blocking`, `encoded`, `limit::said`, `limit::Said`, `limit::SPENT`, `ports::operator_site` and `ports::GH_BOUND` are the crate's own |
+| The engineer's read of the App's login | log line | Operators. `industry-engineer` reads the App's login through the App's setup (`app::login`, `GET /app` as the App), as the workshop and the host's commands do, where it read it through the App's client. A failure says `the app's login: ...`, where it said `GitHub answered <status> to who the App is` |
+
+No public name of the surface changes. The deleted names are in
+`retired.names`; the moved ones that keep their names are not. No
+`factory-api` item changes. Of the items the end-to-end tests import,
+`github_client::legacy::{read, mark_of}` are `github_client::ports::text::{read,
+mark_of}`, and `testing::fake_github` is `github_client::fake`, which
+needs the `fake` feature of their github-client dependency.
+
+### An outage the workshop's loops meet again is said once
+
+The workshop's loops that read GitHub over and over (the queue's sync,
+the issue fields, the milestones, the closed issues' read) say an outage
+once while it stands (I4 slice 23b), as they said a spent budget: a code
+host that times out says `queue paused: the open tickets' read: GitHub
+could not be reached` once, not on every sync, and `queue: it works
+again` when a sync works. An outage whose words change is said again. A
+failure an operator must act on (GitHub no longer takes the App's token,
+does not allow it, has no such project) is said on every pass, as in 1.x.
+The closed issues' history read asks the gate, not GitHub, and is logged
+on every failed pass as before.
+
+"One report" is one line from each place that sees it: the adapter says
+the outage once on its own (github-client/src/ports/notices.rs, `<site>
+is out: ...` and `<site> works again`), and each workshop loop says its
+line once per factory. What changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A repeated outage of a loop | log line | Operators. 1.x and 2.0's alphas logged an outage or a timeout on every pass; now a loop logs it when it starts, again when its words change, and `<what>: it works again` when a pass works. Every other failure is logged on every pass, as before. The tab's paused line and the board's state are as before |
+
+No public name of the surface changes. github-client's `limit` gains
+`WORKS_AGAIN` and `UNREACHABLE`. No `factory-api` item changes, and none
+of the items the end-to-end tests import.
+
+### tehas 2.0 is the lowest release industry manages
+
+At the trio's signed pull (tehas v2.0.0-alpha.1, I9 step 5 and I12 item
+17), `factory_api::LOWEST` rises to v2.0.0-alpha.1 and the features every
+tehas 2.0 lists are needed. A factory that lacks one is not managed: the
+loop says "not managed: the factory lacks \"<word>\"", the batch
+millwright skips it, and the workshop's sync refuses it whole. `analytics`
+alone stays optional: tehas 2.0's beta takes out its cost and its views
+(tehas TF-B50), so industry does not hold a factory to it. The end-to-end
+tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState` of
+`factory-api`, and call `Api::check_manageable` on a factory made from
+the tehas their manifest names, so they need that pin at v2.0.0-alpha.1
+or later.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `factory_api::LOWEST` is v2.0.0-alpha.1, not v1.0.0. v2.0.0 would refuse every v2.0.0 prerelease, since a prerelease orders before its release (`provision::lifecycle`), while all v2.0.0 prereleases order the same | `factory-api` const (its value) | `industry settings check`, `factory create` and `factory upgrade` (78 below it), the batch millwright (skips), the refusal sentences that name it. The end-to-end tests do not use it |
+| `factory_api::NEEDED` holds 16 words: `history`, `mcp-dashboard-keys`, `state-move`, `clean`, `disk`, `cycle-writes`, `settings-rules`, `status-previews`, `answer` and `question` join it, and `OPTIONAL` holds `analytics` alone, so its length is 1 | `factory-api` const (its value and array length); `feature-word` | The loop and every caller of `Api::check_manageable`; the batch millwright; the workshop's sync; the end-to-end tests, which call `check_manageable` (api.rs, allowance.rs, update.rs) and so need their tehas pin at v2.0.0-alpha.1 or later |
+| `factory_api::settings_rules::NO_SUCH_VERB` (64) is gone: every tehas from `LOWEST` has the console's settings rules, so a console that answers 64 fails `factory create` and `factory upgrade` as any other failure does, "ask tehas for its settings rules: exit 64" | `factory-api` const | provision's settings check. Not the end-to-end tests |
+| The answer press's 409 "The factory's features do not list `answer` and `question`", with its sentence "This factory has no `tehas answer` and `tehas question`; industry 2.0 needs tehas 2.0, whose factories do.", is gone. A factory without them is not synced, so its press is a 503 that names the word it lacks: "This factory's tehas lacks \"<word>\", so industry does not manage it." The ticket's view greys its answers out with the same sentence in `question.why` and `stop.why`, and a proposed answer's `why` | status and refusal of `POST /obeya/f/<f>/ticket/<n>/act` and `POST /api/<f>/ticket/<n>/act`; the view's `why` | Obeya, which showed a 409's sentence to the person and shows its own words for a factory that is down on a 503 (crates/obeya/src/web/chat.rs); it matches no sentence, and shows a view's `why` as given. No factory industry 2.0 manages lacks the words, so the press it sends meets neither |
+| The workshop's sync refuses a factory that lacks any word of `NEEDED`, naming the first: "the factory lacks \"<word>\": industry needs tehas <LOWEST> or later". It said so of `start-order` alone | log line and the tab's paused line | Operators |
+| `millwright-gate`'s exit 69, for a factory whose features lack `disk` on `factory disk`, is gone: the gate reads the disk only of a factory that lists every word of `NEEDED`, and one that does not fails: the line "tehas api: the factory lacks \"<word>\"" goes to the gate's journal, and the SSH caller sees exit 1 | exit status | The millwright adapter's `disk` verb, which passes the gate's status on. Its own 69, for a verb with no `MW_GATE` or no tool on the server, stays |
+
+Removed names, in `retired.names`: `NO_SUCH_VERB`, `NO_VERB`,
+`AnswerRefused::NoVerb` and `DiskUnread`.
+
+### Decided, and not made yet
+
+These are decided for 2.0. The pull request that makes each one removes
+the names, writes the surface again, adds the names to `retired.names`
+and moves its row into a section of its own above. The plan's I9, "What
+tehas 2.0 removes", has the whole list and the order.
+
+None at present.
 
 ## Appendix: notes from the first draft
 

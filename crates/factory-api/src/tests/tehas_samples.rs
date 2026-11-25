@@ -6,14 +6,10 @@
 //! A field read through `#[serde(default)]` parses as none when tehas
 //! renames it, so each field the loop reads is asserted to have its value.
 
-use crate::{CycleKind, Cycles, DiskCycles, Freeze, History, HistoryLines, LimitState, Status};
+use crate::{CycleKind, Cycles, DiskCycles, History, HistoryLines, LimitState, Status};
 
 const BUSY: &str = include_str!("../../../../vendor/tehas/api/status.busy.json");
 const QUIET: &str = include_str!("../../../../vendor/tehas/api/status.quiet.json");
-const FROZEN: &str = include_str!("../../../../vendor/tehas/api/freeze.frozen.json");
-const ASKED: &str = include_str!("../../../../vendor/tehas/api/freeze.asked.json");
-const IDLE: &str = include_str!("../../../../vendor/tehas/api/freeze.idle.json");
-const THAW: &str = include_str!("../../../../vendor/tehas/api/freeze.thaw.json");
 const HISTORY: &str = include_str!("../../../../vendor/tehas/api/history.sample.json");
 const NO_HISTORY: &str = include_str!("../../../../vendor/tehas/api/history.empty.json");
 const DISK_CYCLES: &str = include_str!("../../../../vendor/tehas/api/disk-cycles.sample.json");
@@ -36,7 +32,6 @@ fn a_busy_factory() {
     assert!(s.paused.local);
     assert!(!s.paused.label);
     assert!(s.is_paused());
-    assert_eq!(s.all_hands, Some(true));
     assert_eq!(
         s.demand.as_ref().and_then(|d| d.refresh_hold.as_deref()),
         Some("refreshes are off on this host")
@@ -84,15 +79,6 @@ fn a_busy_factory() {
         Some(unix("2026-10-17T13:47:00Z"))
     );
     assert_eq!(s.planning[1].since, None);
-    let built: Vec<(u64, Option<i64>)> = s
-        .prototypes
-        .iter()
-        .map(|p| (p.issue, p.built_at.map(|t| t.timestamp())))
-        .collect();
-    assert_eq!(
-        built,
-        [(21, Some(unix("2026-10-17T09:12:00Z"))), (20, None)]
-    );
     assert_eq!(
         s.last_start().map(|t| t.timestamp()),
         Some(unix("2026-10-17T13:59:00Z"))
@@ -131,7 +117,6 @@ fn a_quiet_factory() {
     assert_eq!(s.state, "pass");
     assert!(s.reasons.is_empty());
     assert!(!s.is_paused());
-    assert_eq!(s.all_hands, None);
     assert_eq!(s.limit.state, LimitState::None);
     assert_eq!(
         (s.limit.cycles, s.limit.plan, s.limit.until),
@@ -140,7 +125,6 @@ fn a_quiet_factory() {
     assert!(!s.limit.lasts());
     assert!(s.running.is_empty());
     assert!(s.planning.is_empty());
-    assert!(s.prototypes.is_empty());
     assert_eq!(s.last_start(), None);
     assert_eq!(s.demand, None);
     assert_eq!(s.hold, None);
@@ -152,7 +136,7 @@ fn a_quiet_factory() {
 #[test]
 fn the_history_sample_parses() {
     let h = History::parse(HISTORY).unwrap();
-    assert_eq!(h.cycles.len(), 4);
+    assert_eq!(h.cycles.len(), 5);
     let work = &h.cycles[0];
     assert_eq!((work.kind, work.issue), (CycleKind::Work, 12));
     assert_eq!(
@@ -175,6 +159,41 @@ fn the_history_sample_parses() {
     assert_eq!(work.status, Some(10));
     assert_eq!(work.cap.as_deref(), Some("step-failed:develop"));
     assert_eq!(work.provider, Some(false));
+    assert_eq!(work.cursor.as_deref(), Some("1760700000-12-1"));
+    assert_eq!(work.failure_cause.as_deref(), Some("exit-1"));
+    assert_eq!(work.repeat, None);
+    assert_eq!(work.cycle.as_deref(), Some("12-1"));
+    assert_eq!(work.end.as_deref(), Some("failed"));
+    assert_eq!(work.change, Some(9));
+    assert_eq!((work.recorded, work.signalled), (None, None));
+    assert_eq!(work.how, Some(crate::How::Approved));
+    // 1.x's words are gone: tehas 2.0's store step wrote them as 2.0's.
+    for old in ["label", "fixer", "retry-tick"] {
+        let line = HISTORY.replacen(r#""how": "approved""#, &format!(r#""how": "{old}""#), 1);
+        let h = History::parse(&line).unwrap();
+        assert_eq!(h.cycles[0].how, Some(crate::How::Unknown), "{old}");
+    }
+    assert_eq!(h.cycles[1].repeat, Some(1));
+    assert_eq!(h.cycles[1].how, Some(crate::How::Hand));
+    assert_eq!(
+        h.cycles
+            .iter()
+            .map(|c| c.cursor.as_deref().and_then(crate::cursor_seq))
+            .collect::<Vec<_>>(),
+        [Some(1), Some(2), Some(3), Some(4), Some(5)]
+    );
+    assert_eq!(h.cycles[2].signalled, Some(true));
+    // A start that died without a word has its line, written after its end.
+    let lost = &h.cycles[3];
+    assert_eq!((lost.issue, lost.outcome.as_deref()), (5, Some("lost")));
+    assert_eq!(
+        (lost.cycle.as_deref(), lost.end.as_deref()),
+        (Some("5-1"), Some("failed"))
+    );
+    assert_eq!(
+        lost.recorded.map(|t| t.timestamp()),
+        Some(unix("2025-10-17T11:23:00Z"))
+    );
     // A cycle that leaves out what it does not know reads as unknown.
     let short = &h.cycles[2];
     assert_eq!((short.kind, short.issue), (CycleKind::Work, 9));
@@ -183,52 +202,37 @@ fn the_history_sample_parses() {
         (None, None, None)
     );
     assert_eq!(short.pr, None);
-    let plan = &h.cycles[3];
+    assert_eq!(
+        (short.repeat, short.failure_cause.as_deref()),
+        (None, Some("findings-open"))
+    );
+    let plan = &h.cycles[4];
     assert_eq!(
         (plan.kind, plan.issue, plan.turn),
         (CycleKind::Plan, 7, Some(1))
     );
     assert_eq!(plan.step, None);
     assert_eq!((plan.status, plan.cap.as_deref()), (Some(0), None));
-    assert_eq!(h.next.as_deref(), Some("1760700300-7-4"));
+    assert_eq!((plan.cycle.as_deref(), plan.end.as_deref()), (None, None));
+    assert_eq!(h.next.as_deref(), Some("1760700300-7-5"));
 
     let none = History::parse(NO_HISTORY).unwrap();
     assert!(none.cycles.is_empty());
     assert_eq!(none.next, None);
 }
 
-/// The answers of `tehas freeze --json`, which `tehas thaw --json` shares:
-/// every field the disk guard reads has its value.
-#[test]
-fn the_freeze_samples_parse() {
-    for (sample, running, asked, frozen) in [
-        (FROZEN, true, true, true),
-        (ASKED, true, true, false),
-        (IDLE, false, false, false),
-        (THAW, true, false, true),
-    ] {
-        let f = Freeze::parse(sample).unwrap();
-        assert_eq!(f.issue, 7, "{sample}");
-        assert_eq!(
-            (f.running, f.asked, f.frozen),
-            (running, asked, frozen),
-            "{sample}"
-        );
-    }
-}
-
 /// The lines kept whole are the sample's own, with every field it printed.
 #[test]
 fn the_history_sample_reads_as_whole_lines() {
     let h = HistoryLines::parse(HISTORY).unwrap();
-    assert_eq!(h.cycles.len(), 4);
+    assert_eq!(h.cycles.len(), 5);
     assert_eq!(h.cycles[0]["failureCause"], "exit-1");
     assert_eq!(h.cycles[2]["parkReason"], "findings-open");
     assert_eq!(
         crate::line_ended(&h.cycles[1]).map(|t| t.timestamp()),
         Some(unix("2025-10-17T11:21:00Z"))
     );
-    assert_eq!(h.next.as_deref(), Some("1760700300-7-4"));
+    assert_eq!(h.next.as_deref(), Some("1760700300-7-5"));
 }
 
 /// `tehas disk --cycles --json`: each cycle's figures, and a figure tehas

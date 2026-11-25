@@ -70,6 +70,29 @@ pub enum Gated {
         name: String,
         chat: factory_api::ChatHost,
     },
+    /// The factory's `tehas answer <issue> <choice> --by <login> --json`:
+    /// a person's answer to the question an issue waits on, which the
+    /// workshop names. The gate prints what tehas said as an
+    /// `AnswerOutcome`.
+    Answer {
+        name: String,
+        ask: factory_api::factory::AnswerAsk,
+    },
+    /// The factory's `tehas question <issue> --json`: the question an issue
+    /// waits on and the choices it offers. The gate prints what tehas said
+    /// as a `QuestionOutcome`.
+    Question {
+        name: String,
+        issue: u64,
+    },
+    /// The same for an answer in words, `tehas answer <issue> --text -
+    /// --by <login> --json`: the words come on the gate's standard input,
+    /// never in the request, and go on to tehas's.
+    AnswerWords {
+        name: String,
+        issue: u64,
+        by: String,
+    },
 }
 
 /// The reason the gate gives every start order it sets, the same as the
@@ -94,26 +117,25 @@ impl Gated {
             | Gated::Clean { name: n, .. }
             | Gated::IssueHistory { name: n, .. }
             | Gated::OrderSet { name: n, .. }
-            | Gated::PluginSkills { name: n, .. } => Some(n),
+            | Gated::PluginSkills { name: n, .. }
+            | Gated::Answer { name: n, .. }
+            | Gated::Question { name: n, .. }
+            | Gated::AnswerWords { name: n, .. } => Some(n),
         }
     }
 
-    /// The `tehas` arguments of an order request, `--json` included. None
-    /// for another request, or an order tehas would refuse.
-    pub fn order_args(&self) -> Option<Vec<String>> {
+    /// What an order request asks of the factory. None for another request.
+    pub fn order_ask(&self) -> Option<factory_api::factory::OrderAsk> {
         match self {
-            Gated::Order(_) => Some(factory_api::order_show()),
-            Gated::OrderClear(_) => Some(factory_api::order_clear()),
+            Gated::Order(_) => Some(factory_api::factory::OrderAsk::Show),
+            Gated::OrderClear(_) => Some(factory_api::factory::OrderAsk::Clear),
             Gated::OrderSet { issues, .. } => {
-                let mut args = factory_api::OrderSet {
+                Some(factory_api::factory::OrderAsk::Set(factory_api::OrderSet {
                     issues: issues.clone(),
                     only: true,
                     for_seconds: None,
                     reason: Some(ORDER_REASON.to_owned()),
-                }
-                .args()?;
-                args.push("--json".to_owned());
-                Some(args)
+                }))
             }
             _ => None,
         }
@@ -136,8 +158,10 @@ pub const LIVE_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
 /// chooses the range from the cursor this command keeps), `factory status
 /// <p>`, `factory history <p> --issue <n>`, `factory order <p>`, `factory
 /// order <p> clear`, `factory order <p> --issues <list> --only` or `factory
-/// plugin-skills <p> --chat <c>`, with `<c>` one of obeya, wizard and
-/// assistant, `<n>` an issue number as the ticket pages take one: digits, no
+/// plugin-skills <p> --chat <c>` or `factory answer <p> <n> <choice> --by
+/// <login>`, `factory answer <p> <n> --text - --by <login>` (the words on
+/// standard input), `factory question <p> <n>`, with `<c>` one of obeya, wizard and assistant, `<choice>` a
+/// word of `factory_api::factory::Choice`, `<n>` an issue number as the ticket pages take one: digits, no
 /// leading zero, at most nine, and `<list>` distinct such numbers joined by commas, at most
 /// `factory_api::ORDER_MAX`, or the empty word for the empty list. Words
 /// are split on single spaces, with `<p>` one of the workshop's factories.
@@ -203,8 +227,42 @@ pub fn parse(command: &str, chat: &settings::Workshop) -> Result<Gated, String> 
             })?;
             Ok(Gated::PluginSkills { name, chat })
         }
+        ["factory", "answer", p, n, choice, "--by", by] => {
+            let name = factory(p)?;
+            let refused = |what: &str| format!("refused {}: {what}", shown(command));
+            let issue =
+                issue_number(n).ok_or_else(|| refused(&format!("{n:?} is not an issue number")))?;
+            let choice = factory_api::factory::Choice::from_word(choice).ok_or_else(|| {
+                refused(&format!("{choice:?} is not a choice tehas answer takes"))
+            })?;
+            let ask = factory_api::factory::AnswerAsk::new(issue, choice, by)
+                .ok_or_else(|| refused(&format!("{by:?} is not an account name")))?;
+            Ok(Gated::Answer { name, ask })
+        }
+        ["factory", "question", p, n] => {
+            let name = factory(p)?;
+            let issue = issue_number(n).ok_or_else(|| {
+                format!("refused {}: {n:?} is not an issue number", shown(command))
+            })?;
+            Ok(Gated::Question { name, issue })
+        }
+        ["factory", "answer", p, n, "--text", "-", "--by", by] => {
+            let name = factory(p)?;
+            let refused = |what: &str| format!("refused {}: {what}", shown(command));
+            let issue =
+                issue_number(n).ok_or_else(|| refused(&format!("{n:?} is not an issue number")))?;
+            // The words are read later; any will do to check the rest.
+            let probe = factory_api::factory::Choice::Text("words".to_owned());
+            factory_api::factory::AnswerAsk::new(issue, probe, by)
+                .ok_or_else(|| refused(&format!("{by:?} is not an account name")))?;
+            Ok(Gated::AnswerWords {
+                name,
+                issue,
+                by: (*by).to_owned(),
+            })
+        }
         _ => Err(format!(
-            "refused {}: only status --json, usage --json <project>, live --json, and factory drain, undrain, hold, api, disk [--full], clean [--dry-run], status, history, history --issue <n>, order, order clear, order --issues <list> --only or plugin-skills --chat <chat> of a project",
+            "refused {}: only status --json, usage --json <project>, live --json, and factory drain, undrain, hold, api, disk [--full], clean [--dry-run], status, history, history --issue <n>, order, order clear, order --issues <list> --only, plugin-skills --chat <chat> answer <n> <choice> --by <login>, answer <n> --text - --by <login> or question <n> of a project",
             shown(command)
         )),
     }

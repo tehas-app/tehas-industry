@@ -12,10 +12,9 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::Host;
-use fleet::push::{
-    ASKPASS, MovedFactory, PushError, PushOutcome, branch, factory_file, push_moved, retag,
-};
-use fleet::run::{Output, Runner, System};
+use fleet::github::{ASKPASS, MovedFactory, PushError, PushOutcome, branch, push_moved};
+use fleet::{Output, Runner, System};
+use settings::factory_file;
 use testing::TestDir;
 
 const TOKEN: &str = "gho_fleettesttoken0123456789";
@@ -590,25 +589,6 @@ fn a_failed_push_exits_1_and_names_the_local_branch() {
     };
     assert!(matches!(e, PushError::Git(_)), "{e:?}");
     assert_eq!(e.code(), 1);
-}
-
-#[test]
-fn retag_changes_the_top_level_tag_only() {
-    let text = factory_toml("v0.9.0");
-    assert_eq!(
-        retag(&text, "v0.9.0", "v1.0.0").unwrap(),
-        factory_toml("v1.0.0")
-    );
-    assert!(retag(&text, "v0.8.0", "v1.0.0").is_err());
-    assert!(retag("pool = \"slow\"\n", "v0.9.0", "v1.0.0").is_err());
-    let twice = "tag = \"v0.9.0\"\ntag = \"v0.9.0\"\n";
-    assert!(retag(twice, "v0.9.0", "v1.0.0").is_err());
-    // A `tag` inside a table is some other setting's.
-    let nested = "tag = \"v0.9.0\"\n[release]\ntag = \"other\"\n";
-    assert_eq!(
-        retag(nested, "v0.9.0", "v1.0.0").unwrap(),
-        "tag = \"v1.0.0\"\n[release]\ntag = \"other\"\n"
-    );
 }
 
 /// Real git with an environment of the fixture's own, and `gh` answered by

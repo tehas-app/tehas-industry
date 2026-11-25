@@ -74,7 +74,8 @@ Small and only what the spec asks:
   Where they are stored (an append-only file on one machine, or SQLite) is
   decided when the counting is built.
 - `/v1/cluster` passed through read-only for the energy panel, so a factory
-  behind the gateway needs no `TEHAS_ENERGY_URL`.
+  behind the gateway needs no `TEHAS_ENERGY_URL`. (Retired in 2.0, when
+  energy use left tehas core: see the contract's "Changed in 2.0".)
 - Built on hyper and tokio, tested against a fake server like
   `upstream.py`, with each row of the table above as a test.
 

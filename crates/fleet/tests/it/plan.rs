@@ -1,10 +1,8 @@
 //! The canonical plan bytes: one serialiser, a fixed key order, absent
 //! equal to empty, and a golden fixture that fails loudly on any change.
 
-use fleet::hex::hex;
-use fleet::keys::Key;
-use fleet::plan::{Factory, Move, Plan, canonical};
-use fleet::ticket;
+use fleet::approval::{self, Factory, Key, Move, Plan, canonical};
+use settings::secrets::hex;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
@@ -54,7 +52,7 @@ fn the_canonical_bytes_are_the_golden_fixture() {
 fn the_tag_over_the_golden_bytes_is_the_golden_hex() {
     let bytes = std::fs::read(format!("{FIXTURES}/plan.bin")).unwrap();
     let want = std::fs::read_to_string(format!("{FIXTURES}/plan.hex")).unwrap();
-    assert_eq!(hex(&ticket::tag(&fixture_key(), &bytes)), want.trim());
+    assert_eq!(hex(&approval::tag(&fixture_key(), &bytes)), want.trim());
 }
 
 #[test]

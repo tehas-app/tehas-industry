@@ -10,8 +10,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use millwright::reserved::{self, NotDropped, Settings};
-use queue::ticket::hold_comment;
-use serde_json::json;
 use testing::TestDir;
 use testing::fake_http::{Answer, Fake};
 
@@ -66,10 +64,10 @@ fn factory() -> Factory {
         let v: serde_json::Value = serde_json::from_str(&a.body).unwrap_or_default();
         let v = &v["variables"];
         let line = format!(
-            "owner={} name={} n={}\n",
+            "owner={} name={} number={}\n",
             v["owner"].as_str().unwrap_or_default(),
             v["name"].as_str().unwrap_or_default(),
-            v["n"]
+            v["number"]
         );
         {
             use std::io::Write;
@@ -83,36 +81,32 @@ fn factory() -> Factory {
         if d.join("fail").exists() {
             return github_reach::graphql(None);
         }
-        let held = d.join(format!("held-{}.json", v["n"]));
-        Answer::new(
-            200,
-            std::fs::read_to_string(&held)
-                .or_else(|_| std::fs::read_to_string(d.join("free.json")))
-                .unwrap(),
-        )
+        let held = d.join(format!("held-{}.json", v["number"]));
+        let free = || {
+            let n = v["number"].as_u64().unwrap_or(1);
+            Ok::<_, std::io::Error>(github_reach::work_item(n, &[]).to_string())
+        };
+        let text = std::fs::read_to_string(&held).or_else(|_| free()).unwrap();
+        Answer::new(200, github_reach::of_repo(&text, v).to_string())
     });
     std::fs::write(dir.join("api"), &fake.url).unwrap();
-    std::fs::write(dir.join("free.json"), issue(&[]).to_string()).unwrap();
     Factory { dir, _fake: fake }
-}
-
-fn issue(comments: &[serde_json::Value]) -> serde_json::Value {
-    json!({"data": {"repository": {"issue": {
-        "number": 1, "state": "OPEN", "title": "t", "body": "b", "lastEditedAt": null,
-        "labels": {"totalCount": 0, "nodes": []},
-        "timelineItems": {"pageInfo": {"hasPreviousPage": false}, "nodes": []},
-        "comments": {"pageInfo": {"hasPreviousPage": false}, "nodes": comments},
-    }}}})
 }
 
 /// Alice holds issue `n` on GitHub.
 fn hold(dir: &Path, n: u64) {
-    let c = json!({
-        "databaseId": 900 + n, "author": {"login": "alice"},
-        "createdAt": "2026-11-05T10:00:00Z", "lastEditedAt": null, "editor": null,
-        "body": hold_comment("alice", "wait for the design", &[]),
-    });
-    std::fs::write(dir.join(format!("held-{n}.json")), issue(&[c]).to_string()).unwrap();
+    let c = github_reach::comment(
+        900 + n,
+        n,
+        "alice",
+        "2026-11-05T10:00:00Z",
+        &hold_comment("alice", "wait for the design", &[]),
+    );
+    std::fs::write(
+        dir.join(format!("held-{n}.json")),
+        github_reach::work_item(n, &[c]).to_string(),
+    )
+    .unwrap();
 }
 
 fn run_with(dir: &Path, path: &str, args: &[&str]) -> Output {
@@ -197,7 +191,7 @@ fn a_number_outside_the_list_asks_github_for_its_hold() {
         log.contains("owner=o") && log.contains("name=local"),
         "{log}"
     );
-    assert!(log.contains("n=13"), "{log}");
+    assert!(log.contains("number=13"), "{log}");
 }
 
 #[test]
@@ -445,4 +439,11 @@ fn rewritten_keeps_every_other_line() {
         reserved::rewritten(text, &["3".into(), "4-5".into()]),
         "A=1\nB=2\nMW_RESERVED=\"3 4-5\"\n"
     );
+}
+
+/// A hold comment as the workshop posts it: queue's hold, written in by
+/// the adapter's words, as a 1.0.x install wrote it too.
+fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
+    let (text, marker) = queue::ticket::hold(by, reason, waited_on);
+    github_client::ports::text::write(&text, &[marker]).unwrap()
 }

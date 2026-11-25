@@ -1,6 +1,7 @@
 //! `industry-workshop serve` as a whole: the example settings with `[workshop]`,
 //! fake-pi, a fake MCP server, a fake GitHub and a fake `ssh` for the gate.
 
+use mcp::FactoryTool;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -17,7 +18,7 @@ use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::net::TcpStream;
 use tokio::process::{Child, ChildStderr};
 
-use testing::fake_github;
+use github_client::fake;
 use testing::fake_mcp;
 
 const GATEWAY_KEY: &str = "gw-key-0123456789abcdef0123456789abcdef";
@@ -54,8 +55,9 @@ fn write_mode(path: &Path, text: &str, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
+/// fake-pi and the turn it prints, beside the sessions that run pi.
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../workshop-sessions/tests/fixtures")
 }
 
 struct Setup {
@@ -101,9 +103,9 @@ fn setup(mcp_url: &str) -> Setup {
     let text = std::fs::read_to_string(&env).unwrap();
     let text = text.replace(
         "TEHAS_ALLOWED_LABELERS=\"alice\"",
-        &format!("TEHAS_ALLOWED_LABELERS=\"alice {}\"", fake_github::LOGIN),
+        &format!("TEHAS_ALLOWED_LABELERS=\"alice {}\"", fake::LOGIN),
     );
-    assert!(text.contains(fake_github::LOGIN), "{text}");
+    assert!(text.contains(fake::LOGIN), "{text}");
     std::fs::write(&env, text).unwrap();
     append(&factory.join("instance.env"), "TEHAS_REPO=acme/acme-web\n");
     std::fs::write(
@@ -128,7 +130,7 @@ impl Setup {
         std::fs::create_dir_all(&s).unwrap();
         let pem = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../github-app/tests/fixtures/test-app-key.pem"),
+                .join("../github-client/tests/fixtures/test-app-key.pem"),
         )
         .unwrap();
         write_mode(&s.join("INDUSTRY_GITHUB_APP_KEY"), &pem, 0o600);
@@ -186,12 +188,12 @@ impl Setup {
         );
         // Each request the gate is asked is logged, one line a request, so a
         // test can see which reads the workshop made. `factory api` answers
-        // as a factory with `start-order`, and `factory order` holds the
+        // as a tehas 2.0 factory, with every feature industry needs, and `factory order` holds the
         // issues it was sent.
         write_exe(
             &bin.join("ssh"),
             &format!(
-                "#!/bin/sh\necho \"$*\" >>'{log}/gate'\ncase \"$*\" in\n*' factory api '*) echo '{{\"api\":1,\"repo\":\"acme/acme-web\",\"features\":[\"status\",\"limit\",\"start-order\"]}}' ;;\n*' factory order '*) i=$(printf '%s' \"$*\" | sed -n 's/.*--issues \\([0-9,]*\\).*/\\1/p'); echo \"{{\\\"api\\\":1,\\\"state\\\":\\\"ok\\\",\\\"issues\\\":[$i],\\\"only\\\":true,\\\"reason\\\":\\\"industry queue\\\"}}\" ;;\n*) echo '{{\"pools\":[]}}' ;;\nesac\n",
+                "#!/bin/sh\necho \"$*\" >>'{log}/gate'\ncase \"$*\" in\n*' factory api '*) echo '{{\"api\":1,\"repo\":\"acme/acme-web\",\"features\":[\"status\",\"limit\",\"start-order\",\"host-message\",\"refresh-pr\",\"host-start\",\"history\",\"mcp-dashboard-keys\",\"state-move\",\"clean\",\"disk\",\"cycle-writes\",\"settings-rules\",\"status-previews\",\"answer\",\"question\"]}}' ;;\n*' factory order '*) i=$(printf '%s' \"$*\" | sed -n 's/.*--issues \\([0-9,]*\\).*/\\1/p'); echo \"{{\\\"api\\\":1,\\\"state\\\":\\\"ok\\\",\\\"issues\\\":[$i],\\\"only\\\":true,\\\"reason\\\":\\\"industry queue\\\"}}\" ;;\n*) echo '{{\"pools\":[]}}' ;;\nesac\n",
                 log = self.d.path().join("log").display(),
             ),
         );
@@ -299,10 +301,10 @@ impl Setup {
     /// The button on `host`: the state GitHub is sent, and the nonce cookie
     /// as the browser sends it back.
     async fn start_sign_in(&self, host: &str) -> (String, String) {
-        let (status, headers, _) = self
+        let (status, headers, body) = self
             .request("GET", host, "/auth/signin?back=%2F", None, None)
             .await;
-        assert_eq!(status, 303);
+        assert_eq!(status, 303, "{body}");
         let to = headers["location"].to_str().unwrap().to_owned();
         assert!(
             to.contains(&format!(
@@ -533,8 +535,14 @@ async fn a_gateway_key_beside_the_chats_secrets_is_78_before_pi_starts() {
 async fn serves_a_factory_end_to_end() {
     let mcp = fake_mcp::start(
         fake_mcp::Script::default()
-            .tool("factory_status", json!({"status": "pass", "cycles": []}))
-            .tool("factory_events", json!({"events": [], "next": "c1"})),
+            .tool(
+                FactoryTool::Status.name(),
+                json!({"status": "pass", "cycles": []}),
+            )
+            .tool(
+                FactoryTool::Events.name(),
+                json!({"events": [], "next": "c1"}),
+            ),
     );
     let page = json!({"data": {"repository": {"issues": {
         "pageInfo": {"hasNextPage": false, "endCursor": null},
@@ -542,7 +550,7 @@ async fn serves_a_factory_end_to_end() {
                    "state": "OPEN", "body": "", "labels": {"nodes": [{"name": "tehas:ready"}]},
                    "subIssues": {"nodes": []}, "comments": {"nodes": []},
                    "closedByPullRequestsReferences": {"nodes": []}}]}}}});
-    let gh = fake_github::start(fake_github::Script {
+    let gh = fake::start(fake::Script {
         pages: vec![page],
         ..Default::default()
     });
@@ -580,20 +588,28 @@ async fn serves_a_factory_end_to_end() {
     );
     assert!(headers.get("set-cookie").is_none(), "{headers:?}");
 
-    // The queue is read from GitHub, and the rule's ranking goes to the
-    // factory as its start order.
+    // The queue is read through tehas's ports (I4 slice 18): the board's
+    // question is the adapter's, which the shared stand-in does not answer,
+    // so the sync pauses in our words and sends the factory no order. The
+    // queue's sync itself is tested on tehas's fake World (workshop-sync's
+    // queue_ports and github tests), and the board's questions on the
+    // adapter's replays.
     let mut q = Value::Null;
     for _ in 0..200 {
         q = serde_json::from_str(&s.ask("GET", "/api/acme-web/queue", None).await.1).unwrap();
-        if !q["view"].is_null() {
+        if !q["paused"].is_null() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(q["view"]["loose"]["9"]["title"], "Fix <b>map</b>", "{q}");
-    assert_eq!(q["next"], json!([9]));
+    let paused = q["paused"].as_str().unwrap_or_default();
+    assert!(paused.starts_with("the open tickets' read: "), "{q}");
     assert!(
-        gate_asked(&s).contains("factory order acme-web --issues 9 --only"),
+        !paused.contains("GraphQL"),
+        "our words, never GitHub's: {q}"
+    );
+    assert!(
+        !gate_asked(&s).contains("factory order acme-web --issues"),
         "{}",
         gate_asked(&s)
     );
@@ -631,14 +647,14 @@ async fn serves_a_factory_end_to_end() {
     let factory = std::fs::read_to_string(s.d.path().join("log/factory-login")).unwrap();
     assert_eq!(factory.trim(), "acme-industry[bot]");
     let hosts = std::fs::read_to_string(s.d.path().join("state/gh/hosts.yml")).unwrap();
-    assert!(hosts.contains(fake_github::TOKEN));
+    assert!(hosts.contains(fake::TOKEN));
 }
 
 /// `Scrub` has tests of its own. This one is of the wiring: that what serve
 /// reads and what it mints reach the session's `Scrub`.
 #[tokio::test]
 async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes_with_own_turn();
     let secrets = s.secrets();
@@ -649,14 +665,14 @@ async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
     // pi cannot read a token before it is written, so neither does this.
     let hosts = s.d.path().join("state/gh/hosts.yml");
     for _ in 0..200 {
-        if std::fs::read_to_string(&hosts).is_ok_and(|h| h.contains(fake_github::TOKEN)) {
+        if std::fs::read_to_string(&hosts).is_ok_and(|h| h.contains(fake::TOKEN)) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let pem = std::fs::read_to_string(secrets.join("INDUSTRY_GITHUB_APP_KEY")).unwrap();
     let gate = std::fs::read_to_string(secrets.join("INDUSTRY_WORKSHOP_GATE_KEY")).unwrap();
-    let printed = format!("printed: {MCP_KEY} {} {gate} {pem}", fake_github::TOKEN);
+    let printed = format!("printed: {MCP_KEY} {} {gate} {pem}", fake::TOKEN);
     let content = json!([{"type": "text", "text": printed}]);
     s.set_turn(&[
         json!({"type": "response", "command": "prompt", "success": true,
@@ -690,7 +706,7 @@ async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
     assert!(transcript.contains("printed:"), "{transcript}");
 
     // A shorter line of a key is not looked for alone: see `scrub`.
-    let mut held = vec![MCP_KEY, fake_github::TOKEN, gate.as_str()];
+    let mut held = vec![MCP_KEY, fake::TOKEN, gate.as_str()];
     held.extend(pem.lines().filter(|l| l.len() >= 16));
     assert!(held.len() > 3, "the key has no line to look for");
     for secret in held {
@@ -704,7 +720,7 @@ async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
 #[tokio::test]
 async fn without_a_sign_in_pages_are_the_signin_page_and_data_is_401() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
@@ -750,7 +766,7 @@ async fn without_a_sign_in_pages_are_the_signin_page_and_data_is_401() {
 #[tokio::test]
 async fn a_sign_in_with_a_bad_state_or_code_opens_no_session() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
@@ -775,7 +791,7 @@ async fn a_sign_in_with_a_bad_state_or_code_opens_no_session() {
 #[tokio::test]
 async fn a_state_is_used_once_and_only_by_the_browser_that_started_it() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
@@ -803,7 +819,7 @@ async fn a_state_is_used_once_and_only_by_the_browser_that_started_it() {
 #[tokio::test]
 async fn signout_forgets_the_session_from_the_site_only() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
@@ -829,7 +845,7 @@ async fn signout_forgets_the_session_from_the_site_only() {
 #[tokio::test]
 async fn a_token_is_never_in_the_state_or_the_output() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
@@ -852,7 +868,7 @@ async fn a_token_is_never_in_the_state_or_the_output() {
     for f in files {
         let bytes = std::fs::read(&f).unwrap_or_default();
         let text = String::from_utf8_lossy(&bytes);
-        assert!(!text.contains(fake_github::USER_TOKEN), "{}", f.display());
+        assert!(!text.contains(fake::USER_TOKEN), "{}", f.display());
         assert!(!text.contains("client-secret"), "{}", f.display());
     }
 }
@@ -884,7 +900,7 @@ async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
 /// The location the sign-in button sends a person to, on a workshop whose
 /// sign-in secrets are the files `names` name.
 async fn signin_location(names: [&str; 2]) -> (String, String) {
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
@@ -986,7 +1002,7 @@ fn path_of(url: &str) -> String {
 #[tokio::test]
 async fn one_sign_in_on_the_landing_site_signs_in_the_chat() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
@@ -1064,7 +1080,7 @@ async fn one_sign_in_on_the_landing_site_signs_in_the_chat() {
 #[tokio::test]
 async fn a_hand_off_waits_for_the_sign_in_and_takes_only_the_chat_s_states() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
@@ -1118,10 +1134,16 @@ async fn a_hand_off_waits_for_the_sign_in_and_takes_only_the_chat_s_states() {
 async fn sigterm_stops_each_pi_in_order_and_exits_0() {
     let mcp = fake_mcp::start(
         fake_mcp::Script::default()
-            .tool("factory_status", json!({"status": "pass", "cycles": []}))
-            .tool("factory_events", json!({"events": [], "next": "c1"})),
+            .tool(
+                FactoryTool::Status.name(),
+                json!({"status": "pass", "cycles": []}),
+            )
+            .tool(
+                FactoryTool::Events.name(),
+                json!({"events": [], "next": "c1"}),
+            ),
     );
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
@@ -1169,27 +1191,17 @@ fn without_github(s: &Setup) {
     std::fs::write(&toml, text).unwrap();
 }
 
+/// The app's ID is `[github] app_id` alone: the file a 1.0.x `workshop
+/// create` left beside the key is not read.
 #[tokio::test]
-async fn without_github_the_old_app_id_beside_the_key_starts_the_workshop() {
-    // The upgrade runs the new workshop before [github] is merged; it finds
-    // the ID as every command does, so it keeps its clone pulled meanwhile.
-    let gh = fake_github::start(fake_github::Script::default());
+async fn without_github_is_78_before_pi_starts_whatever_file_holds_an_old_app_id() {
     let s = setup("http://127.0.0.1:9/mcp");
     without_github(&s);
     s.fakes();
     let secrets = s.secrets();
     write_mode(&secrets.join("INDUSTRY_GITHUB_APP_ID"), "123456\n", 0o600);
-    let _served = s.serve(&secrets, &gh.url).await;
-    s.up().await;
-}
-
-#[tokio::test]
-async fn without_github_or_the_old_app_id_is_78_before_pi_starts() {
-    let s = setup("http://127.0.0.1:9/mcp");
-    without_github(&s);
-    s.fakes();
     let out = s
-        .command(&s.secrets(), "http://127.0.0.1:9")
+        .command(&secrets, "http://127.0.0.1:9")
         .output()
         .await
         .unwrap();
@@ -1204,7 +1216,7 @@ async fn without_github_or_the_old_app_id_is_78_before_pi_starts() {
 /// its closed-issue read once both reads of the pass are done, and then its
 /// history read when that failed.
 async fn first_achievements_pass(s: &Setup, until: &str) -> String {
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     s.fakes();
     let Served {
         child: _child,

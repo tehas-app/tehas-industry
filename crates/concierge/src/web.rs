@@ -19,14 +19,12 @@ use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
-use settings::ConciergeFactory;
+use site::{error, json, not_found, reply};
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
 use tokio::time::Instant;
-use web_kit::{error, json, not_found, reply};
 
 use crate::config::Config;
-use crate::draft;
 use crate::gate::State;
 use crate::limits::{self, CALLS_AT_ONCE, Refusal, TURNS_WAITING};
 use crate::reach::{Facts, Gated};
@@ -45,7 +43,7 @@ const READ_ONLY_SECS: i64 = 86_400;
 const STORE_MAX: u64 = 256 << 20;
 const WAIT: Duration = Duration::from_secs(25);
 const REQUEST: Duration = Duration::from_secs(10);
-/// How often a read that waits looks at the gate, and for a draft made during
+/// How often a read that waits looks at the gate, and for a card made during
 /// a turn.
 const LOOK: Duration = Duration::from_secs(2);
 /// The longest a connection lives: a request, the longest wait and a reader
@@ -66,7 +64,7 @@ const TOO_SLOW: &str = "That request took too long.";
 const BROKEN: &str = "Something went wrong here. Please try again.";
 
 /// The page of one factory, an askama template under `assets/`. Each value
-/// it writes is escaped by `web_kit::Html` (`askama.toml`).
+/// it writes is escaped by `site::Html` (`askama.toml`).
 #[derive(Template)]
 #[template(path = "concierge.html")]
 struct Page<'a> {
@@ -88,7 +86,7 @@ pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 type Out = Full<Bytes>;
 
 pub fn wall_clock() -> Clock {
-    Arc::new(web_kit::now)
+    Arc::new(net::now)
 }
 
 /// What the spec fixes. The tests shorten them.
@@ -195,7 +193,7 @@ pub struct App<M, F> {
     /// seats bound what all factories together can hold of the 256. The
     /// bounds in here keep one address or one factory from taking those.
     waits: Arc<Mutex<Waits>>,
-    /// The factory's theme ([`web_kit::theme`]) with its fonts where this
+    /// The factory's theme ([`site::theme`]) with its fonts where this
     /// service keeps them.
     theme: String,
 }
@@ -312,7 +310,7 @@ fn plain(path: &str, request: &HeaderMap) -> Option<Response<Out>> {
             .find(|a| a.path == to)
             .map(|a| (a.kind, Bytes::from_static(a.bytes)))
     };
-    web_kit::modules::plain(path, &crate::assets::PLAIN, file, request)
+    site::modules::plain(path, &crate::assets::PLAIN, file, request)
 }
 
 /// What an address counts as. One person holds a whole IPv6 /64, so that is
@@ -427,7 +425,7 @@ where
                 ended,
             }),
             waits: Arc::new(Mutex::new(Waits::default())),
-            theme: web_kit::theme::theme_at("/assets/"),
+            theme: site::theme::theme_at("/assets/"),
         })
     }
 
@@ -480,7 +478,7 @@ where
         peer: SocketAddr,
     ) -> Result<Response<Out>, Infallible> {
         let path = req.uri().path().to_owned();
-        let parts = web_kit::segments(&path);
+        let parts = site::segments(&path);
         let get = req.method() == Method::GET;
         let post = req.method() == Method::POST;
         let mut r = match parts.as_slice() {
@@ -500,7 +498,7 @@ where
     /// and styles by their hashed names, gzip to a browser that takes it,
     /// then the fonts and their licence.
     fn asset(&self, path: &str, file: &str, request: &HeaderMap) -> Response<Out> {
-        static PACKED: web_kit::gzip::Packed = web_kit::gzip::Packed::new();
+        static PACKED: site::gzip::Packed = site::gzip::Packed::new();
         if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
             // The theme's font paths are rewritten here; its name follows
             // the source bytes, and the rewrite is fixed in the binary.
@@ -518,7 +516,7 @@ where
             );
             return r;
         }
-        let mut r = match web_kit::theme::font_file(file) {
+        let mut r = match site::theme::font_file(file) {
             Some((kind, bytes)) => reply(StatusCode::OK, kind, Bytes::from_static(bytes)),
             None => return not_found(),
         };
@@ -562,7 +560,7 @@ where
         let Some(value) = headers.get(header::AUTHORIZATION) else {
             return Ok(None);
         };
-        let hash = Secret::hash(web_kit::bearer_value(value).ok_or(Barred::Stranger)?);
+        let hash = Secret::hash(site::bearer_value(value).ok_or(Barred::Stranger)?);
         match self.store.conversation(project, &hash)? {
             Some(c) => Ok(Some(c)),
             None if self.store.secret_is_known(&hash)? => Err(Barred::OtherFactory),
@@ -728,21 +726,13 @@ where
         }
     }
 
-    fn line(&self, project: &str, factory: &ConciergeFactory, line: &Line) -> Value {
+    fn line(&self, project: &str, line: &Line) -> Value {
         let mut v = json!({
             "seq": line.seq,
             "at": line.at,
             "kind": line.kind,
             "text": line.text,
         });
-        if let Some(d) = &line.draft {
-            v["id"] = json!(d.id);
-            v["title"] = json!(d.title);
-            v["body"] = json!(d.body);
-            v["link"] = json!(draft::link(&factory.repo, &d.title, &d.body));
-            // Nothing here files a draft: the wizard took filing over.
-            v["file"] = json!(false);
-        }
         // The card's link is the config's, as it is now: nothing of it was
         // stored, and nothing of it came from the model.
         if line.kind == Kind::Wizard
@@ -769,9 +759,9 @@ where
         req: Request<Incoming>,
         peer: SocketAddr,
     ) -> Response<Out> {
-        let Some(factory) = self.config.concierge.factories.get(project) else {
+        if !self.config.concierge.factories.contains_key(project) {
             return not_found();
-        };
+        }
         if !self.open(project) {
             return refusal(Refusal::Closed);
         }
@@ -802,12 +792,12 @@ where
             // With no turn running no line can come, so a place would be held
             // for nothing, by a secret that lives for 30 days.
             if !thinking || !lines.is_empty() || woken || Instant::now() >= by {
-                return self.lines_answer(project, factory, id, &lines, thinking);
+                return self.lines_answer(project, id, &lines, thinking);
             }
             if wait.is_none() {
                 wait = self.take_wait(project, &address, id);
                 if wait.is_none() {
-                    return self.lines_answer(project, factory, id, &lines, thinking);
+                    return self.lines_answer(project, id, &lines, thinking);
                 }
             }
             let look = by.min(Instant::now() + self.options.look);
@@ -843,7 +833,6 @@ where
     fn lines_answer(
         &self,
         project: &str,
-        factory: &ConciergeFactory,
         id: i64,
         lines: &[Line],
         thinking: bool,
@@ -859,10 +848,7 @@ where
                 return broken();
             }
         };
-        let lines: Vec<Value> = lines
-            .iter()
-            .map(|l| self.line(project, factory, l))
-            .collect();
+        let lines: Vec<Value> = lines.iter().map(|l| self.line(project, l)).collect();
         let state = if read_only(&c, now) {
             "read-only"
         } else {

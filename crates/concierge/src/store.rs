@@ -2,8 +2,12 @@
 //! their secret, and counts. A secret and an address are never kept as they
 //! came, and nothing lists conversations.
 //!
-//! Numbers a visitor sees, a line's and a draft's, count within the
-//! conversation, so they say nothing of other visitors.
+//! A line's number, which a visitor sees, counts within the conversation, so
+//! it says nothing of other visitors.
+//!
+//! The file's `user_version` says which release shaped it: 0 is 1.0.x's, or
+//! a file nothing has written yet, and 1 is this one's. [`Store::open`] moves
+//! a 0 up once, and refuses any other.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -14,13 +18,23 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use ring::digest::{SHA256, digest};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
-use web_kit::hex;
+use settings::secrets::hex;
 
 use crate::limits::{ADDRESS_WINDOW_SECS, Count, Refusal};
 
+/// The shape this build reads and writes, in SQLite's `user_version`.
+const VERSION: i64 = 1;
+
+// The tables are 1.0.x's, unchanged. The `drafts` table, `lines.draft`,
+// `conversations.filed` and `addresses.filed` are left as 1.0.x made them and
+// nothing reads or writes them: taking them out would rewrite tables that
+// hold what visitors said, and an unused column costs nothing. `days.drafts`
+// and `days.filed` are only read, by `stats`.
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS conversations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -91,11 +105,25 @@ CREATE TABLE IF NOT EXISTS gates (
 ) WITHOUT ROWID;
 ";
 
+/// The one move, from 1.0.x's shape: a draft's line becomes a line the
+/// concierge said, with the draft's title and body as its text, and the issue
+/// it was filed as when it was. The line keeps its number and its time. One
+/// whose draft is not there keeps its own text, which was the title.
+const DRAFTS_TO_LINES: &str = "
+UPDATE lines SET kind = 'concierge', text = COALESCE((
+    SELECT 'I drafted this issue:' || char(10) || char(10) || d.title
+           || CASE WHEN d.body = '' THEN '' ELSE char(10) || char(10) || d.body END
+           || CASE WHEN d.filed IS NULL THEN ''
+                   ELSE char(10) || char(10) || 'It was filed as ' || d.filed END
+    FROM drafts d WHERE d.conversation = lines.conversation AND d.id = lines.draft
+), text)
+WHERE kind = 'draft';
+";
+
 const DAY_SECS: i64 = 86_400;
 /// A conversation is removed this long after its last message, and the day
 /// counts with it.
 const KEEP_DAYS: i64 = 30;
-const DRAFTS: i64 = 5;
 /// The most one call may add to a count. A model server's figure is not
 /// trusted to fit: SQLite turns an integer that overflows into a float.
 const TOKENS_MAX: u64 = 1 << 40;
@@ -110,7 +138,7 @@ fn sqlerr(e: rusqlite::Error) -> String {
 }
 
 fn random() -> Result<[u8; 32], String> {
-    web_kit::random().map_err(|e| format!("store: {e}"))
+    settings::secrets::random().map_err(|e| format!("store: {e}"))
 }
 
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
@@ -150,7 +178,6 @@ pub enum Kind {
     Visitor,
     Concierge,
     Note,
-    Draft,
     /// A card that opens the ticket wizard.
     Wizard,
 }
@@ -161,7 +188,6 @@ impl Kind {
             Kind::Visitor => "visitor",
             Kind::Concierge => "concierge",
             Kind::Note => "note",
-            Kind::Draft => "draft",
             Kind::Wizard => "wizard",
         }
     }
@@ -171,19 +197,10 @@ impl Kind {
             "visitor" => Ok(Kind::Visitor),
             "concierge" => Ok(Kind::Concierge),
             "note" => Ok(Kind::Note),
-            "draft" => Ok(Kind::Draft),
             "wizard" => Ok(Kind::Wizard),
             other => Err(format!("store: a line of kind {other:?}")),
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Draft {
-    pub id: i64,
-    pub title: String,
-    pub body: String,
-    pub filed: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -192,8 +209,6 @@ pub struct Line {
     pub at: i64,
     pub kind: Kind,
     pub text: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub draft: Option<Draft>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,7 +217,6 @@ pub struct Conversation {
     pub last: i64,
     pub messages: u32,
     pub tokens: u64,
-    pub filed: bool,
 }
 
 pub struct Store {
@@ -218,7 +232,6 @@ fn conversation_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
         last: r.get(1)?,
         messages: r.get(2)?,
         tokens: big(r.get(3)?),
-        filed: r.get::<_, i64>(4)? != 0,
     })
 }
 
@@ -278,14 +291,13 @@ fn line(
     at: i64,
     kind: Kind,
     text: &str,
-    draft: Option<i64>,
 ) -> Result<i64, String> {
     tx.query_row(
-        "INSERT INTO lines (conversation, seq, at, kind, text, draft)
+        "INSERT INTO lines (conversation, seq, at, kind, text)
          VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM lines WHERE conversation = ?1),
-                 ?2, ?3, ?4, ?5)
+                 ?2, ?3, ?4)
          RETURNING seq",
-        params![conversation, at, kind.word(), text, draft],
+        params![conversation, at, kind.word(), text],
         |r| r.get(0),
     )
     .map_err(sqlerr)
@@ -310,6 +322,32 @@ fn take_back(
     )
     .map(|_| ())
     .map_err(sqlerr)
+}
+
+fn version(db: &Connection) -> Result<i64, String> {
+    db.pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(sqlerr)
+}
+
+/// Brings a file of version 0 to [`VERSION`]: the tables made if nothing has
+/// made them, and 1.0.x's draft lines moved, in one transaction that holds the
+/// write lock from its start. The version is read again inside it, since
+/// another process may have made the move while this one waited for the lock;
+/// then nothing is left to do.
+fn prepare(db: &mut Connection) -> Result<i64, String> {
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(sqlerr)?;
+    let found = version(&tx)?;
+    if found != 0 {
+        return Ok(found);
+    }
+    tx.execute_batch(SCHEMA).map_err(sqlerr)?;
+    tx.execute_batch(DRAFTS_TO_LINES).map_err(sqlerr)?;
+    tx.pragma_update(None, "user_version", VERSION)
+        .map_err(sqlerr)?;
+    tx.commit().map_err(sqlerr)?;
+    Ok(VERSION)
 }
 
 fn refused(db: &Connection, factory: &str, day: i64, word: &str) -> Result<(), String> {
@@ -348,8 +386,27 @@ fn flush(db: &Connection) -> Result<(), String> {
 impl Store {
     pub fn open(path: &Path) -> Result<Store, String> {
         let at = path.display();
-        // Before SQLite opens it: the log and the shared memory file take
-        // their mode from it, and they hold what visitors said.
+        let unknown = |found: i64| {
+            format!(
+                "{at}: the store's schema is {found}, and this build reads {VERSION}; run the release that wrote it"
+            )
+        };
+        // First through a connection that cannot write, and before the
+        // file's mode is set: a store this build does not know is left as it
+        // is, its log not moved into it. A file that is not there is new.
+        let found = if path.exists() {
+            let look = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e| format!("{at}: {e}"))?;
+            look.busy_timeout(Duration::from_secs(5)).map_err(sqlerr)?;
+            version(&look).map_err(|e| format!("{at}: {e}"))?
+        } else {
+            0
+        };
+        if !(0..=VERSION).contains(&found) {
+            return Err(unknown(found));
+        }
+        // Before SQLite opens it to write: the log and the shared memory file
+        // take their mode from it, and they hold what visitors said.
         OpenOptions::new()
             .create(true)
             .append(true)
@@ -357,18 +414,23 @@ impl Store {
             .open(path)
             .and_then(|f| f.set_permissions(fs::Permissions::from_mode(0o600)))
             .map_err(|e| format!("{at}: {e}"))?;
-        let db = Connection::open(path).map_err(|e| format!("{at}: {e}"))?;
+        let mut db = Connection::open(path).map_err(|e| format!("{at}: {e}"))?;
+        db.busy_timeout(Duration::from_secs(5)).map_err(sqlerr)?;
         // WAL lets the page read lines while a turn appends them.
         db.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| format!("{at}: {e}"))?;
-        db.busy_timeout(Duration::from_secs(5)).map_err(sqlerr)?;
         db.pragma_update(None, "foreign_keys", "ON")
             .map_err(sqlerr)?;
         // What is removed is overwritten: a chat at 30 days, and yesterday's
         // salt, which would otherwise let addresses be guessed from a copy.
         db.pragma_update(None, "secure_delete", "ON")
             .map_err(sqlerr)?;
-        db.execute_batch(SCHEMA).map_err(|e| format!("{at}: {e}"))?;
+        if found != VERSION {
+            let now = prepare(&mut db).map_err(|e| format!("{at}: {e}"))?;
+            if now != VERSION {
+                return Err(unknown(now));
+            }
+        }
         Ok(Store {
             db: Mutex::new(db),
             path: path.to_owned(),
@@ -412,7 +474,7 @@ impl Store {
     ) -> Result<Option<Conversation>, String> {
         self.db()
             .query_row(
-                "SELECT id, last, messages, tokens, filed FROM conversations
+                "SELECT id, last, messages, tokens FROM conversations
                  WHERE factory = ?1 AND secret_hash = ?2",
                 params![factory, &secret_hash[..]],
                 conversation_row,
@@ -430,7 +492,7 @@ impl Store {
     ) -> Result<Option<Conversation>, String> {
         self.db()
             .query_row(
-                "SELECT id, last, messages, tokens, filed FROM conversations
+                "SELECT id, last, messages, tokens FROM conversations
                  WHERE factory = ?1 AND id = ?2",
                 params![factory, id],
                 conversation_row,
@@ -454,7 +516,6 @@ impl Store {
     }
 
     /// Keeps a line and gives its number. A visitor's line adds one message.
-    /// A draft's line comes with its draft, from [`Store::add_draft`].
     pub fn append(
         &self,
         conversation: i64,
@@ -462,13 +523,10 @@ impl Store {
         text: &str,
         now: i64,
     ) -> Result<i64, String> {
-        if kind == Kind::Draft {
-            return Err("store: a draft is added as a draft".to_owned());
-        }
         let mut db = self.db();
         let tx = db.transaction().map_err(sqlerr)?;
         let factory = factory_of(&tx, conversation)?;
-        let seq = line(&tx, conversation, now, kind, text, None)?;
+        let seq = line(&tx, conversation, now, kind, text)?;
         if kind != Kind::Note {
             tx.execute(
                 "UPDATE conversations SET last = ?2 WHERE id = ?1",
@@ -511,7 +569,7 @@ impl Store {
             .prepare(
                 "SELECT c.id, c.factory, l.at FROM conversations c
                  JOIN lines l ON l.conversation = c.id
-                 WHERE l.kind IN ('visitor', 'draft')
+                 WHERE l.kind = 'visitor'
                    AND l.seq = (SELECT MAX(seq) FROM lines WHERE conversation = c.id)",
             )
             .map_err(sqlerr)?
@@ -523,14 +581,7 @@ impl Store {
             let on = day(*at);
             take_back(&tx, *conversation, factory, on)?;
             refused(&tx, factory, on, Refusal::Rest.word())?;
-            line(
-                &tx,
-                *conversation,
-                now,
-                Kind::Note,
-                Refusal::Rest.text(),
-                None,
-            )?;
+            line(&tx, *conversation, now, Kind::Note, Refusal::Rest.text())?;
         }
         tx.commit().map_err(sqlerr)?;
         Ok(cut.len() as u64)
@@ -542,120 +593,27 @@ impl Store {
         let db = self.db();
         let mut q = db
             .prepare(
-                "SELECT l.seq, l.at, l.kind, l.text, d.id, d.title, d.body, d.filed
-                 FROM lines l
-                 LEFT JOIN drafts d ON d.conversation = l.conversation AND d.id = l.draft
-                 WHERE l.conversation = ?1 AND l.seq > ?2
-                 ORDER BY l.seq LIMIT ?3",
+                "SELECT seq, at, kind, text FROM lines
+                 WHERE conversation = ?1 AND seq > ?2
+                 ORDER BY seq LIMIT ?3",
             )
             .map_err(sqlerr)?;
         let rows = q
             .query_map(params![conversation, after, limit], |r| {
-                let draft = match r.get::<_, Option<i64>>(4)? {
-                    Some(id) => Some(Draft {
-                        id,
-                        title: r.get(5)?,
-                        body: r.get(6)?,
-                        filed: r.get(7)?,
-                    }),
-                    None => None,
-                };
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get(3)?,
-                    draft,
-                ))
+                Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get(3)?))
             })
             .map_err(sqlerr)?;
         let mut out = Vec::new();
         for row in rows {
-            let (seq, at, kind, text, draft) = row.map_err(sqlerr)?;
+            let (seq, at, kind, text) = row.map_err(sqlerr)?;
             out.push(Line {
                 seq,
                 at,
                 kind: Kind::of(&kind)?,
                 text,
-                draft,
             });
         }
         Ok(out)
-    }
-
-    /// Keeps a draft and its line, and gives its id. None past the fifth.
-    pub fn add_draft(
-        &self,
-        conversation: i64,
-        title: &str,
-        body: &str,
-        now: i64,
-    ) -> Result<Option<i64>, String> {
-        let mut db = self.db();
-        let tx = db.transaction().map_err(sqlerr)?;
-        let factory = factory_of(&tx, conversation)?;
-        let made: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM drafts WHERE conversation = ?1",
-                params![conversation],
-                |r| r.get(0),
-            )
-            .map_err(sqlerr)?;
-        if made >= DRAFTS {
-            return Ok(None);
-        }
-        let id = made + 1;
-        tx.execute(
-            "INSERT INTO drafts (conversation, id, title, body) VALUES (?1, ?2, ?3, ?4)",
-            params![conversation, id, title, body],
-        )
-        .map_err(sqlerr)?;
-        line(&tx, conversation, now, Kind::Draft, title, Some(id))?;
-        bump_day(&tx, &factory, day(now), "drafts", 1)?;
-        tx.commit().map_err(sqlerr)?;
-        Ok(Some(id))
-    }
-
-    pub fn draft(&self, conversation: i64, id: i64) -> Result<Option<Draft>, String> {
-        self.db()
-            .query_row(
-                "SELECT id, title, body, filed FROM drafts WHERE conversation = ?1 AND id = ?2",
-                params![conversation, id],
-                |r| {
-                    Ok(Draft {
-                        id: r.get(0)?,
-                        title: r.get(1)?,
-                        body: r.get(2)?,
-                        filed: r.get(3)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(sqlerr)
-    }
-
-    /// Marks a draft filed. An error when it is not this conversation's, when
-    /// it was filed, or when the conversation has filed: one issue each.
-    pub fn mark_filed(&self, conversation: i64, id: i64, url: &str) -> Result<(), String> {
-        let mut db = self.db();
-        let tx = db.transaction().map_err(sqlerr)?;
-        let draft = tx
-            .execute(
-                "UPDATE drafts SET filed = ?3
-                 WHERE conversation = ?1 AND id = ?2 AND filed IS NULL",
-                params![conversation, id, url],
-            )
-            .map_err(sqlerr)?;
-        let chat = tx
-            .execute(
-                "UPDATE conversations SET filed = 1 WHERE id = ?1 AND filed = 0",
-                params![conversation],
-            )
-            .map_err(sqlerr)?;
-        if draft != 1 || chat != 1 {
-            return Err("store: not a draft that can be filed".to_owned());
-        }
-        tx.commit().map_err(sqlerr)
     }
 
     /// Adds what a call used to `conversation` and to `factory` on `day`, the
@@ -746,24 +704,24 @@ impl Store {
             .optional()
             .map_err(sqlerr)?
             .unwrap_or(0);
-        (c.address_conversations, c.address_filed) = db
+        c.address_conversations = db
             .query_row(
-                "SELECT conversations, filed FROM addresses WHERE day = ?1 AND address = ?2",
+                "SELECT conversations FROM addresses WHERE day = ?1 AND address = ?2",
                 params![day(now), address],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sqlerr)?
+            .unwrap_or(0);
+        (c.factory_conversations, c.factory_tokens) = db
+            .query_row(
+                "SELECT conversations, tokens FROM days WHERE factory = ?1 AND day = ?2",
+                params![factory, day(now)],
+                |r| Ok((r.get(0)?, big(r.get(1)?))),
             )
             .optional()
             .map_err(sqlerr)?
             .unwrap_or((0, 0));
-        (c.factory_conversations, c.factory_tokens, c.factory_filed) = db
-            .query_row(
-                "SELECT conversations, tokens, filed FROM days WHERE factory = ?1 AND day = ?2",
-                params![factory, day(now)],
-                |r| Ok((r.get(0)?, big(r.get(1)?), r.get(2)?)),
-            )
-            .optional()
-            .map_err(sqlerr)?
-            .unwrap_or((0, 0, 0));
         Ok(c)
     }
 
@@ -782,15 +740,6 @@ impl Store {
             params![window, address],
         )
         .map_err(sqlerr)?;
-        tx.commit().map_err(sqlerr)
-    }
-
-    pub fn note_filed(&self, factory: &str, address: &str, day: i64) -> Result<(), String> {
-        hashed(address)?;
-        let mut db = self.db();
-        let tx = db.transaction().map_err(sqlerr)?;
-        bump_address(&tx, day, address, "filed")?;
-        bump_day(&tx, factory, day, "filed", 1)?;
         tx.commit().map_err(sqlerr)
     }
 
@@ -836,9 +785,10 @@ impl Store {
         Ok(json!(out))
     }
 
-    /// Removes conversations 30 days after their last message, lines and
-    /// drafts alike, and says how many. Old salts and address hashes go too:
-    /// on a quiet day no message comes to [`Store::address`] to remove them.
+    /// Removes conversations 30 days after their last message, with their
+    /// lines and what 1.0.x kept of their drafts, and says how many. Old salts
+    /// and address hashes go too: on a quiet day no message comes to
+    /// [`Store::address`] to remove them.
     pub fn sweep(&self, now: i64) -> Result<u64, String> {
         let keep = KEEP_DAYS * DAY_SECS;
         let mut db = self.db();

@@ -2,20 +2,21 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tehas-app/tehas-industry/api/status.schema.json",
   "title": "industry status --json",
-  "description": "What industry status --json prints, and the gate's status --json passes on, version 1: the loop's last turn as a view of its own. The loop's status.json under --state is internal and is not this. Within version 1 a field or a value is only added. A reader ignores a field it does not know and treats a value it does not know as unknown. Every object is closed, so a field industry adds is added here too. crates/industry/tests/it/status_view.rs checks status.sample.json and status.records.json beside this file against it, and that the command prints the sample. The times are seconds since the epoch, the spans seconds.",
+  "description": "What industry status --json prints, and the gate's status --json passes on, version 2: the loop's last turn as a view of its own. The loop's status.json under --state is internal and is not this. Within version 2 a field or a value is only added. A reader ignores a field it does not know and treats a value it does not know as unknown. Every object is closed, so a field industry adds is added here too. crates/industry-loop/tests/it/status_view.rs checks status.sample.json and status.records.json beside this file against it, and crates/industry/tests/it/status_view_command.rs that the command prints the sample. The times are seconds since the epoch, the spans seconds.",
   "type": "object",
-  "required": ["api", "at", "pools", "liveness", "alerts", "features", "lines", "disk", "skill_repos"],
+  "required": ["api", "at", "pools", "liveness", "alerts", "features", "lines", "disk", "skill_repos", "events"],
   "additionalProperties": false,
   "properties": {
-    "api": {"const": 1},
+    "api": {"const": 2},
     "at": {"type": "integer", "description": "The loop's turn this view is of."},
     "pools": {"type": "array", "items": {"$ref": "#/$defs/pool"}},
     "liveness": {"type": "array", "description": "The workshop's parts as the liveness check found them; empty without [workshop].", "items": {"$ref": "#/$defs/part"}},
     "alerts": {"type": "array", "description": "The liveness check's latest changes, oldest first.", "items": {"$ref": "#/$defs/liveness_alert"}},
-    "features": {"type": "array", "description": "The optional parts the settings switch on: gateway, millwright, workshop, concierge, wizard, obeya, mcp, developers, archive, engineer. Empty says nothing, not that everything is off.", "items": {"type": "string"}},
+    "features": {"type": "array", "description": "The optional parts the settings switch on: gateway, millwright, workshop, concierge, wizard, obeya, developers, archive, engineer, om. Empty says nothing, not that everything is off.", "items": {"type": "string"}},
     "lines": {"type": "array", "description": "Each factory of [workshop] with the line's record its last pass left.", "items": {"$ref": "#/$defs/line"}},
     "disk": {"description": "Whether the disk guard holds every factory; null from a loop without --state.", "type": ["object", "null"], "$ref": "#/$defs/disk"},
     "skill_repos": {"type": "array", "description": "The skills from other repositories the host has in place, as industry upgrade recorded them.", "items": {"$ref": "#/$defs/skill_repo"}},
+    "events": {"type": "array", "description": "The newest events the loop raised, oldest first, at most 64, each with its factory as source: what the workshop's /obeya stream relays (docs/specs/2026-11-23-industry-events.md). Empty from a loop that has raised none since it started.", "items": {"$ref": "#/$defs/event"}},
     "usage": {"$ref": "#/$defs/usage", "description": "The gateway's token totals, only with --records."}
   },
   "$defs": {
@@ -32,7 +33,7 @@
     },
     "factory": {
       "type": "object",
-      "required": ["name", "priority", "tag", "installed", "running", "cycles", "plan", "why", "held", "passed_over", "waiting", "all_hands", "stuck", "stuck_for", "blockers", "problem", "limit_at", "hold", "analytics", "versions", "alerts", "refreshes"],
+      "required": ["name", "priority", "tag", "installed", "running", "cycles", "plan", "why", "held", "passed_over", "waiting", "stuck", "stuck_for", "blockers", "problem", "limit_at", "hold", "analytics", "versions", "alerts", "refreshes"],
       "additionalProperties": false,
       "properties": {
         "name": {"type": "string"},
@@ -42,11 +43,10 @@
         "running": {"type": "integer", "minimum": 0},
         "cycles": {"type": ["integer", "null"], "minimum": 0, "description": "The allowance; null before the factory's first decision."},
         "plan": {"type": ["boolean", "null"]},
-        "why": {"type": ["string", "null"], "description": "Why the allowance is what it is: down, paused, nothing waiting, at its own limits, wip full, another factory is all-hands, given, given after the waiting limit, held for priority, the pool is full, token budget spent, held by the disk guard."},
+        "why": {"type": ["string", "null"], "description": "Why the allowance is what it is: down, paused, nothing waiting, at its own limits, wip full, given, given after the waiting limit, held for priority, the pool is full, token budget spent, held by the disk guard."},
         "held": {"type": "integer", "description": "Seconds held for priority."},
         "passed_over": {"type": "boolean"},
         "waiting": {"type": ["integer", "null"], "minimum": 0},
-        "all_hands": {"type": ["boolean", "null"]},
         "stuck": {"type": "boolean"},
         "stuck_for": {"type": "integer"},
         "blockers": {"type": "array", "items": {"type": "string"}},
@@ -187,7 +187,7 @@
     },
     "record": {
       "type": ["object", "null"],
-      "required": ["factory", "at", "fresh_for", "queue", "shift", "feed"],
+      "required": ["factory", "at", "fresh_for", "queue", "shift"],
       "additionalProperties": false,
       "properties": {
         "factory": {"type": "string"},
@@ -238,15 +238,6 @@
             "last_end": {"type": ["string", "null"], "description": "What ended the shift before it: hours or context."}
           }
         },
-        "feed": {
-          "type": "object",
-          "required": ["on", "from"],
-          "additionalProperties": false,
-          "properties": {
-            "on": {"type": "boolean"},
-            "from": {"type": "string"}
-          }
-        },
         "holds": {
           "type": "object",
           "description": "Left out when the guard's holds were not counted.",
@@ -261,7 +252,7 @@
     },
     "disk": {
       "type": ["object", "null"],
-      "required": ["host", "holding", "why", "at", "stale", "fs", "frozen", "freezes"],
+      "required": ["host", "holding", "why", "at", "stale", "fs"],
       "additionalProperties": false,
       "properties": {
         "host": {"type": ["string", "null"]},
@@ -279,22 +270,22 @@
             "total": {"type": "integer", "minimum": 0},
             "free": {"type": "integer", "minimum": 0}
           }
-        },
-        "frozen": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["factory", "issue", "container", "at"],
-            "additionalProperties": false,
-            "properties": {
-              "factory": {"type": "string"},
-              "issue": {"type": "integer", "minimum": 1},
-              "container": {"type": "string"},
-              "at": {"type": "integer"}
-            }
-          }
-        },
-        "freezes": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "description": "An event's envelope as tehas's events spec (docs/specs/2026-11-22-events.md) writes it, with source set. Times are RFC 3339 strings, whole seconds, UTC. A key holds no white space and is at most 200 characters.",
+      "required": ["api", "source", "when", "key", "at", "event", "data"],
+      "additionalProperties": false,
+      "properties": {
+        "api": {"const": 1},
+        "source": {"type": "string", "description": "The factory's name."},
+        "when": {"const": "after"},
+        "key": {"type": "string", "description": "The event's identity within its name and factory."},
+        "at": {"type": "string", "description": "When the fact happened, never when it was raised."},
+        "event": {"enum": ["cycle.started", "cycle.parked", "question.asked", "cycle.ended", "change.offered", "factory.limit-changed", "ticket.acted", "ticket.closed", "change.merged"]},
+        "data": {"type": "object", "description": "The name's payload, as tehas's events spec gives it. A field with no value is left out."}
       }
     },
     "skill_repo": {

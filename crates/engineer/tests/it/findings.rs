@@ -1,19 +1,26 @@
-//! Cycle findings: the decision, pure, and the pass with the factory, GitHub
-//! and the model as fakes.
+//! Cycle findings: the decision, pure, and the pass with the factory and
+//! the model as fakes, and GitHub on tehas's fake site: the backlog's open
+//! findings counted, the backlog and the components searched, and the
+//! findings filed and commented on in the backlog (I4 slice 12).
 
 use std::cell::RefCell;
-use std::path::Path;
+use std::sync::Arc;
 
 use engineer::findings::{
-    self, Action, Done, FactoryReads, Hit, Proposal, Stopped, Target, Tracks, names_repo,
+    self, Action, Done, FactoryReads, Hit, Proposal, Stopped, Target, names_repo,
 };
-use engineer::report;
 use engineer::scoring::CycleApi;
 use engineer::store::Store;
-use millwright::file_issue::{self, Found, Tracker};
+use engineer::{Said, report};
+use factory_api::mcp::{Session, SessionDetail, SessionLog};
+use millwright::file_issue;
 use model_client::{Prompt, Reply};
 use serde_json::{Value, json};
+use tehas_ports::fake::{Fault, Op, TicketsOp, World, Wrote};
+use tehas_ports::{At, Body, CloseReason, Mark, MarkName, Pool, Site, State, TicketKey, Write};
 use testing::TestDir;
+
+use crate::sites;
 
 const NOW: i64 = 1_792_242_000; // 2026-10-16T13:00:00Z
 
@@ -161,7 +168,8 @@ fn a_session_list_entry_reads_only_as_a_stopped_work_run() {
     let s = json!({"id": "work-7-1792240000", "kind": "work", "issue": 7,
         "ended": "2026-10-16T12:30:00Z", "outcome": "parked", "parkReason": "checks",
         "failureCause": "cargo test failed"});
-    let got = Stopped::from_session(&s).unwrap();
+    let read = |v: &Value| serde_json::from_value::<Session>(v.clone()).unwrap();
+    let got = Stopped::from_session(&read(&s)).unwrap();
     assert_eq!(got.issue, 7);
     assert_eq!(got.park_reason.as_deref(), Some("checks"));
     for change in [
@@ -173,7 +181,7 @@ fn a_session_list_entry_reads_only_as_a_stopped_work_run() {
         for (k, x) in change.as_object().unwrap() {
             v[k] = x.clone();
         }
-        assert_eq!(Stopped::from_session(&v), None, "{change}");
+        assert_eq!(Stopped::from_session(&read(&v)), None, "{change}");
     }
 }
 
@@ -210,8 +218,13 @@ impl FakeFactory {
 }
 
 impl CycleApi for FakeFactory {
-    async fn session(&self, _id: &str) -> Result<Value, String> {
-        Ok(json!({"logs": [{"file": "console", "size": 10}]}))
+    async fn session(&self, _id: &str) -> Result<SessionDetail, String> {
+        Ok(SessionDetail {
+            logs: vec![SessionLog {
+                file: Some("console".to_owned()),
+            }],
+            ..SessionDetail::default()
+        })
     }
 
     async fn log_tail(&self, _id: &str, _word: &str, _bytes: usize) -> Result<String, String> {
@@ -238,72 +251,6 @@ fn stopped(n: u64, ended: i64) -> Stopped {
         failure_kind: Some("infra".to_owned()),
         cause: Some("docker pull timed out".to_owned()),
         park_reason: None,
-    }
-}
-
-/// GitHub as the filing route reads and writes it, recording each write.
-/// A search for a label answers with `open_findings` open issues.
-#[derive(Default)]
-struct FakeTracker {
-    found: Vec<(String, Found)>,
-    open_findings: usize,
-    writes: RefCell<Vec<String>>,
-}
-
-impl Tracks for FakeTracker {
-    type Tracker = FakeTracker;
-
-    async fn tracker(&self) -> Result<&FakeTracker, String> {
-        Ok(self)
-    }
-}
-
-impl Tracker for FakeTracker {
-    fn issues(&self, repo: &str, state: &str, search: &str, _: u32) -> Result<Vec<Found>, String> {
-        if search.starts_with("label:") {
-            assert_eq!((repo, state), (BACKLOG, "open"));
-            return Ok((0..self.open_findings)
-                .map(|n| Found {
-                    number: 100 + n as u64,
-                    state: "OPEN".to_owned(),
-                    title: format!("finding {n}"),
-                })
-                .collect());
-        }
-        Ok(self
-            .found
-            .iter()
-            .filter(|(r, _)| r == repo)
-            .map(|(_, f)| f.clone())
-            .collect())
-    }
-
-    fn label(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn create(
-        &self,
-        repo: &str,
-        title: &str,
-        _: &str,
-        labels: &[String],
-    ) -> Result<String, String> {
-        self.writes
-            .borrow_mut()
-            .push(format!("new {repo} {title} {}", labels.join(",")));
-        Ok(format!("https://example.test/{repo}/issues/1\n"))
-    }
-
-    fn comment(&self, repo: &str, issue: u64, _: &Path) -> Result<String, String> {
-        self.writes
-            .borrow_mut()
-            .push(format!("comment {repo}#{issue}"));
-        Ok(String::new())
-    }
-
-    fn repository(&self, _: &str) -> Result<String, String> {
-        Ok("{}".to_owned())
     }
 }
 
@@ -349,13 +296,71 @@ fn filing() -> Result<file_issue::Settings, String> {
     })
 }
 
+/// The backlog's world: `open` open findings, and beside them a closed one
+/// and an open issue that is no finding, which are not counted.
+fn backlog_world(open: usize) -> World {
+    let mut w = sites::world(NOW).named(BACKLOG);
+    let finding = Mark::State(State::Proposal);
+    for n in 1..=open as u64 {
+        w = w.ticket(n, |t| {
+            t.title(&format!("finding {n}")).mark(finding.clone())
+        });
+    }
+    let n = open as u64;
+    w = w.ticket(n + 1, |t| {
+        t.title("done")
+            .mark(finding.clone())
+            .closed(CloseReason::Done)
+    });
+    w.ticket(n + 2, |t| t.title("a bug"))
+}
+
+/// The backlog's site, with `open` open findings.
+fn backlog(open: usize) -> Arc<dyn Site> {
+    sites::site(&backlog_world(open))
+}
+
+/// The components' repositories, each a world of its own with one issue:
+/// tehas's holds an open one on pulling images, pi's a closed one on a
+/// lint step.
+fn components_sites() -> Vec<(String, Arc<dyn Site>)> {
+    let tehas = sites::world(NOW)
+        .named("acme/tehas")
+        .ticket(30, |t| t.title("Image pulls hang"));
+    let pi = sites::world(NOW)
+        .named("acme/pi")
+        .ticket(4, |t| t.title("Lint step fails").closed(CloseReason::Done));
+    vec![
+        ("acme/tehas".to_owned(), sites::site(&tehas)),
+        ("acme/pi".to_owned(), sites::site(&pi)),
+    ]
+}
+
 fn target<'a>(api: &'a FakeFactory) -> Target<'a, FakeFactory> {
+    with_backlog(api, backlog(0))
+}
+
+fn with_backlog(api: &FakeFactory, site: Arc<dyn Site>) -> Target<'_, FakeFactory> {
     Target {
         name: "tehas",
         repo: "acme/tehas",
         filing: filing(),
+        backlog: Some(site),
+        components: components_sites(),
         api,
     }
+}
+
+/// The writes `w` holds.
+fn writes(w: &World) -> Vec<Write> {
+    w.wrote()
+        .into_iter()
+        .map(|Wrote { what, .. }| what)
+        .collect()
+}
+
+fn project(label: &str) -> Mark {
+    Mark::Project(MarkName::new(label).unwrap())
 }
 
 fn store(dir: &TestDir) -> Store {
@@ -367,20 +372,48 @@ async fn stopped_cycles_are_read_and_findings_filed_with_industry_s_labels() {
     let dir = TestDir::new("engineer-findings-file");
     let mut s = store(&dir);
     let f = FakeFactory::with(vec![stopped(7, NOW - 600), stopped(8, NOW - 300)]);
-    let gh = FakeTracker::default();
     let m = model(json!([
         {"title": "Docker pull times out", "body": "Both cycles stopped on it; see acme/pi.",
          "component": "tehas", "severity": "high", "search": "docker pull timeout"},
     ]));
-    let d = findings::pass(&mut s, &target(&f), &gh, &m, 1_000_000, NOW)
-        .await
-        .unwrap();
+    let w = backlog_world(0);
+    let d = findings::pass(
+        &mut s,
+        &with_backlog(&f, sites::site(&w)),
+        &m,
+        1_000_000,
+        NOW,
+        &Said::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!((d.read, d.filed, d.held.clone()), (2, 1, None), "{d:?}");
+    let filed: Vec<_> = writes(&w)
+        .into_iter()
+        .filter_map(|x| match x {
+            Write::FileTicket(new) => Some(new),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(filed.len(), 1, "{:?}", writes(&w));
+    assert_eq!(filed[0].title, "Docker pull times out");
     assert_eq!(
-        gh.writes.borrow().as_slice(),
+        filed[0].marks,
         [
-            "new acme/backlog Docker pull times out component:tehas,severity:high,from:millwright,untriaged,tehas:improvement,cross-project"
+            project("component:tehas"),
+            project("severity:high"),
+            project("from:millwright"),
+            project("untriaged"),
+            Mark::State(State::Proposal),
+            project("cross-project"),
         ]
+    );
+    let Body::Text(text) = &filed[0].text else {
+        panic!("a summed text")
+    };
+    assert!(
+        text.starts_with("Both cycles stopped on it; see acme/pi.\n\n---\nFiled by the cycle findings of tehas (industry)."),
+        "{text}"
     );
     // The cursor moved to the last cycle read, with the record.
     assert_eq!(s.findings_cursor("tehas").unwrap(), Some(NOW - 300));
@@ -396,26 +429,180 @@ async fn a_finding_open_in_the_backlog_is_commented_on() {
     let dir = TestDir::new("engineer-findings-comment");
     let mut s = store(&dir);
     let f = FakeFactory::with(vec![stopped(7, NOW - 600)]);
-    let gh = FakeTracker {
-        found: vec![(
-            BACKLOG.to_owned(),
-            Found {
-                number: 21,
-                state: "OPEN".to_owned(),
-                title: "Docker pull times out".to_owned(),
-            },
-        )],
-        ..FakeTracker::default()
-    };
+    let w = backlog_world(0).ticket(21, |t| t.title("Docker pull times out"));
     let m = model(json!([
         {"title": "Docker pull times out", "body": "Again.", "component": "tehas",
          "severity": "high", "search": "docker pull"},
     ]));
-    let d = findings::pass(&mut s, &target(&f), &gh, &m, 1_000_000, NOW)
+    let d = findings::pass(
+        &mut s,
+        &with_backlog(&f, sites::site(&w)),
+        &m,
+        1_000_000,
+        NOW,
+        &Said::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!((d.filed, d.commented), (0, 1), "{d:?}");
+    assert_eq!(
+        writes(&w),
+        [Write::TicketNote {
+            ticket: TicketKey::Number(std::num::NonZeroU64::new(21).unwrap()),
+            body: Body::Text("Seen again by the cycle findings of tehas:\n\nAgain.".to_owned()),
+            markers: Vec::new(),
+        }]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_finding_tracked_in_a_component_s_repository_is_not_filed() {
+    let dir = TestDir::new("engineer-findings-component");
+    let mut s = store(&dir);
+    let f = FakeFactory::with(vec![stopped(7, NOW - 600)]);
+    let w = backlog_world(0);
+    let m = model(json!([
+        {"title": "Image pulls hang", "body": "Again.", "component": "tehas",
+         "severity": "high", "search": "image pulls"},
+        {"title": "Lint step fails", "body": "Again.", "component": "pi",
+         "severity": "low", "search": "lint step"},
+    ]));
+    let d = findings::pass(
+        &mut s,
+        &with_backlog(&f, sites::site(&w)),
+        &m,
+        1_000_000,
+        NOW,
+        &Said::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!((d.filed, d.commented, d.dropped), (0, 0, 2), "{d:?}");
+    assert!(writes(&w).is_empty(), "{:?}", writes(&w));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_search_that_fails_files_nothing_and_says_it_once() {
+    let dir = TestDir::new("engineer-findings-search-fails");
+    let mut s = store(&dir);
+    let f = FakeFactory::with(vec![stopped(7, NOW - 600)]);
+    let w = backlog_world(0);
+    let m = model(json!([
+        {"title": "One", "body": "b", "component": "tehas", "severity": "low", "search": "one"},
+    ]));
+    let site = sites::faulty(&w, Op::Tickets(TicketsOp::Search), Fault::Timeout);
+    let said = Said::default();
+    let d = findings::pass(&mut s, &with_backlog(&f, site), &m, 1_000_000, NOW, &said)
         .await
         .unwrap();
-    assert_eq!((d.filed, d.commented), (0, 1));
-    assert_eq!(gh.writes.borrow().as_slice(), ["comment acme/backlog#21"]);
+    assert_eq!((d.filed, d.dropped), (0, 1), "{d:?}");
+    assert!(
+        d.failed[0].starts_with("search: acme/backlog: the search: "),
+        "{d:?}"
+    );
+    assert!(writes(&w).is_empty());
+    assert_eq!(said.take().len(), 1);
+    // The cycles were read: the cursor moves.
+    assert_eq!(s.findings_cursor("tehas").unwrap(), Some(NOW - 600));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_component_the_app_cannot_reach_holds_every_proposal_of_the_pass() {
+    // pi's repository answers as one the App is not installed on, or not
+    // granted: its token is not minted, `Forbidden`. (No installation is
+    // `NotFound`, which the binary's `check` meets on GitHub's stand-in.)
+    let dir = TestDir::new("engineer-findings-unreached");
+    let mut s = store(&dir);
+    let f = FakeFactory::with(vec![stopped(7, NOW - 600)]);
+    // An open finding of the same title in the backlog: even its comment
+    // is held.
+    let w = backlog_world(0).ticket(21, |t| t.title("Image pulls hang"));
+    let m = model(json!([
+        {"title": "Docker pull times out", "body": "Both.", "component": "tehas",
+         "severity": "high", "search": "docker pull"},
+        {"title": "Lint step fails", "body": "Again.", "component": "pi",
+         "severity": "low", "search": "lint step"},
+        {"title": "Image pulls hang", "body": "Again.", "component": "tehas",
+         "severity": "low", "search": "image pulls"},
+    ]));
+    let pi = sites::world(NOW)
+        .named("acme/pi")
+        .ticket(4, |t| t.title("Lint step fails").closed(CloseReason::Done));
+    let mut t = with_backlog(&f, sites::site(&w));
+    t.components = vec![
+        components_sites().remove(0),
+        (
+            "acme/pi".to_owned(),
+            sites::faulty(&pi, Op::Tickets(TicketsOp::Search), Fault::Forbidden),
+        ),
+    ];
+    let d = findings::pass(&mut s, &t, &m, 1_000_000, NOW, &Said::default())
+        .await
+        .unwrap();
+    // One named notice for the pass.
+    let held = d.held.clone().unwrap_or_default();
+    assert!(
+        held.starts_with(
+            "not searched this pass, every proposal held, this pass will be asked again: component pi (acme/pi): the search: "
+        ),
+        "{d:?}"
+    );
+    // Every proposal held and said, whatever its component: none filed,
+    // none commented on, none dropped as if it had no hit.
+    assert_eq!((d.filed, d.commented, d.dropped), (0, 0, 0), "{d:?}");
+    assert_eq!(
+        d.failed,
+        [
+            "not searched: Docker pull times out: held",
+            "not searched: Lint step fails: held",
+            "not searched: Image pulls hang: held",
+        ],
+        "{d:?}"
+    );
+    assert!(writes(&w).is_empty(), "{:?}", writes(&w));
+    // The cursor stays: the cycles are read again once pi answers.
+    assert_eq!(s.findings_cursor("tehas").unwrap(), None);
+    let passes = s.findings_passes().unwrap();
+    assert_eq!(passes.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_filing_whose_answer_was_lost_is_never_filed_again() {
+    for applied in [true, false] {
+        let dir = TestDir::new("engineer-findings-lost");
+        let mut s = store(&dir);
+        let f = FakeFactory::with(vec![stopped(7, NOW - 600)]);
+        let w = backlog_world(0);
+        let m = model(json!([
+            {"title": "One", "body": "b", "component": "tehas", "severity": "low", "search": "one"},
+        ]));
+        let lost = Fault::TimeoutMaybe { applied };
+        let site = sites::faulty(&w, Op::Tickets(TicketsOp::File), lost);
+        let d = findings::pass(
+            &mut s,
+            &with_backlog(&f, site),
+            &m,
+            1_000_000,
+            NOW,
+            &Said::default(),
+        )
+        .await
+        .unwrap();
+        let filed = writes(&w)
+            .iter()
+            .filter(|x| matches!(x, Write::FileTicket(_)))
+            .count();
+        assert_eq!(filed, usize::from(applied), "{applied}");
+        if applied {
+            // Found among the backlog's newest open issues: filed.
+            assert_eq!(d.filed, 1, "{d:?}");
+            assert!(d.failed.is_empty(), "{d:?}");
+        } else {
+            assert_eq!(d.filed, 0, "{d:?}");
+            assert!(d.failed[0].contains("it may have been filed"), "{d:?}");
+        }
+        assert_eq!(s.findings_cursor("tehas").unwrap(), Some(NOW - 600));
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -426,9 +613,8 @@ async fn a_factory_that_does_not_answer_keeps_its_cursor() {
         down: true,
         ..FakeFactory::with(vec![])
     };
-    let gh = FakeTracker::default();
     let m = model(json!([]));
-    let e = findings::pass(&mut s, &target(&f), &gh, &m, 1_000_000, NOW)
+    let e = findings::pass(&mut s, &target(&f), &m, 1_000_000, NOW, &Said::default())
         .await
         .unwrap_err();
     assert!(e.contains("connection refused"), "{e}");
@@ -449,9 +635,8 @@ async fn no_backlog_means_no_pass_and_a_status_line() {
         filing: Err("file-issue needs MW_BACKLOG and MW_COMPONENTS in the settings".to_owned()),
         ..target(&f)
     };
-    let gh = FakeTracker::default();
     let m = model(json!([]));
-    let d = findings::pass(&mut s, &t, &gh, &m, 1_000_000, NOW)
+    let d = findings::pass(&mut s, &t, &m, 1_000_000, NOW, &Said::default())
         .await
         .unwrap();
     assert!(d.held.as_deref().unwrap().contains("MW_BACKLOG"), "{d:?}");
@@ -477,9 +662,8 @@ async fn a_spent_day_holds_the_pass() {
     let mut s = store(&dir);
     s.spend(NOW.div_euclid(86_400), 500).unwrap();
     let f = FakeFactory::with(vec![stopped(7, NOW - 600)]);
-    let gh = FakeTracker::default();
     let m = model(json!([]));
-    let d = findings::pass(&mut s, &target(&f), &gh, &m, 500, NOW)
+    let d = findings::pass(&mut s, &target(&f), &m, 500, NOW, &Said::default())
         .await
         .unwrap();
     assert!(d.held.as_deref().unwrap().contains("token limit"));
@@ -491,12 +675,9 @@ async fn a_full_backlog_holds_the_pass_and_a_near_full_one_files_fewer() {
     let dir = TestDir::new("engineer-findings-full");
     let mut s = store(&dir);
     let f = FakeFactory::with(vec![stopped(7, NOW - 600)]);
-    let gh = FakeTracker {
-        open_findings: findings::OPEN_MAX,
-        ..FakeTracker::default()
-    };
     let m = model(json!([]));
-    let d = findings::pass(&mut s, &target(&f), &gh, &m, 1_000_000, NOW)
+    let full = with_backlog(&f, backlog(findings::OPEN_MAX));
+    let d = findings::pass(&mut s, &full, &m, 1_000_000, NOW, &Said::default())
         .await
         .unwrap();
     assert!(
@@ -510,18 +691,53 @@ async fn a_full_backlog_holds_the_pass_and_a_near_full_one_files_fewer() {
     // The cycles wait for room, as the factory's loop waited.
     assert_eq!(s.findings_cursor("tehas").unwrap(), None);
 
-    let gh = FakeTracker {
-        open_findings: findings::OPEN_MAX - 1,
-        ..FakeTracker::default()
-    };
+    // Past the bound the list is cut: more than the most, held too.
+    let past = with_backlog(&f, backlog(findings::OPEN_MAX + 1));
+    let d = findings::pass(&mut s, &past, &m, 1_000_000, NOW, &Said::default())
+        .await
+        .unwrap();
+    assert!(
+        d.held
+            .as_deref()
+            .unwrap()
+            .contains("more than 10 open tehas:improvement"),
+        "{d:?}"
+    );
+    assert_eq!(*m.asked.borrow(), 0);
+    assert_eq!(s.findings_cursor("tehas").unwrap(), None);
+
     let m = model(json!([
         {"title": "One", "body": "b", "component": "tehas", "severity": "low", "search": "one"},
         {"title": "Two", "body": "b", "component": "tehas", "severity": "low", "search": "two"},
     ]));
-    let d = findings::pass(&mut s, &target(&f), &gh, &m, 1_000_000, NOW)
+    let near = with_backlog(&f, backlog(findings::OPEN_MAX - 1));
+    let d = findings::pass(&mut s, &near, &m, 1_000_000, NOW, &Said::default())
         .await
         .unwrap();
     assert_eq!((d.filed, d.dropped), (1, 1), "{d:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_spent_or_slow_backlog_fails_the_pass_with_one_report() {
+    let dir = TestDir::new("engineer-findings-backlog-down");
+    let mut s = store(&dir);
+    let f = FakeFactory::with(vec![stopped(7, NOW - 600)]);
+    let spent = Fault::Spent {
+        pool: Pool::Calls,
+        until: At::new(NOW + 60),
+    };
+    for fault in [spent, Fault::Timeout] {
+        let m = model(json!([]));
+        let site = sites::faulty(&backlog_world(0), Op::Tickets(TicketsOp::List), fault);
+        let said = Said::default();
+        let e = findings::pass(&mut s, &with_backlog(&f, site), &m, 1_000_000, NOW, &said)
+            .await
+            .unwrap_err();
+        assert!(e.contains("acme/backlog: the open findings: "), "{e}");
+        assert_eq!(said.take().len(), 1);
+        assert_eq!(*m.asked.borrow(), 0);
+        assert_eq!(s.findings_cursor("tehas").unwrap(), None);
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -529,17 +745,15 @@ async fn an_answer_off_the_shape_twice_moves_the_cursor_and_says_so() {
     let dir = TestDir::new("engineer-findings-offshape");
     let mut s = store(&dir);
     let f = FakeFactory::with(vec![stopped(7, NOW - 600)]);
-    let gh = FakeTracker::default();
     let m = FakeModel {
         answer: json!({"nope": 1}),
         asked: RefCell::new(0),
     };
-    let d = findings::pass(&mut s, &target(&f), &gh, &m, 1_000_000, NOW)
+    let d = findings::pass(&mut s, &target(&f), &m, 1_000_000, NOW, &Said::default())
         .await
         .unwrap();
     assert_eq!(*m.asked.borrow(), 2);
     assert!(d.failed[0].contains("off the shape"), "{d:?}");
-    assert!(gh.writes.borrow().is_empty());
     // Both answers are paid for, and the same cycles are not asked again.
     assert_eq!(s.spent(NOW.div_euclid(86_400)).unwrap(), 100);
     assert_eq!(s.findings_cursor("tehas").unwrap(), Some(NOW - 600));

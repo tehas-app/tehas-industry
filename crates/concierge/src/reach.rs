@@ -5,22 +5,19 @@
 //! Errors are this service's own words: a server's text never reaches the
 //! model or a visitor.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use mcp::Client;
+use mcp::{Client, FactoryTool};
 use serde_json::{Map, Value, json};
-use tokio::sync::Notify;
 
 use crate::config::Config;
-use crate::gate::{self, ALLOWED, Look, Seen, State};
-use factory_api::mcp::{overview, status_repo};
+use crate::gate::{self, Look, Seen, State};
 use github_client::anonymous::Anonymous;
 use queue::ticket;
 
 const KEEP_SECS: i64 = 60;
-const STATUS: &str = "factory_status";
 const CLOSED: &str = "the concierge is closed for this project";
 const UNREAD: &str = "the factory could not be read";
 
@@ -92,8 +89,6 @@ pub struct Live {
     github: Anonymous,
     gates: Mutex<BTreeMap<String, State>>,
     kept: Mutex<Kept>,
-    /// Told when a gate closes outside a round, which nobody else would note.
-    closed: Notify,
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -123,13 +118,16 @@ pub fn stage(issue: &Value) -> Option<String> {
     if issue["state"] == "closed" {
         return Some(ticket::says(&ticket::Ticket::Done));
     }
-    let labels: BTreeSet<&str> = issue["labels"]
+    // The labels as marks, by the adapter's reading of a label: the
+    // concierge reads as a stranger, with no `work_item`, until 2.1.
+    let marks: Vec<_> = issue["labels"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
+        .map(github_client::ports::text::mark_of)
         .collect();
-    Some(ticket::says(&ticket::read(&labels, &[], false, None)))
+    Some(ticket::says(&ticket::read(&marks, &[], false, None)))
 }
 
 impl Live {
@@ -165,7 +163,6 @@ impl Live {
             sites,
             gates: Mutex::new(BTreeMap::new()),
             kept: Mutex::new(Kept::default()),
-            closed: Notify::new(),
         })
     }
 
@@ -185,7 +182,7 @@ impl Live {
             tools: None,
             repo_said: None,
         };
-        gate::next(&stored, &nothing, &site.repo, web_kit::now())
+        gate::next(&stored, &nothing, &site.repo, net::now())
     }
 
     /// Takes `look` for `factory`, and gives the state it comes to. What was
@@ -210,10 +207,10 @@ impl Live {
             let tools = site.client.tools().await.ok();
             let scoped = tools
                 .as_ref()
-                .is_some_and(|t| t.iter().all(|n| ALLOWED.contains(&n.as_str())));
+                .is_some_and(|t| t.iter().all(|n| FactoryTool::on_dashboard(n)));
             let repo_said = if scoped {
-                let status = site.client.call(STATUS, json!({})).await.ok();
-                status.as_ref().and_then(status_repo)
+                let status = site.client.status().await.ok();
+                status.and_then(|s| s.repo())
             } else {
                 None
             };
@@ -226,42 +223,9 @@ impl Live {
         }
     }
 
-    /// The visibility check again, just before a filing. Private closes the
-    /// factory. An answer that cannot be read leaves the reads to the gate's
-    /// 30 minutes, but this filing is told closed: a doubt about visibility
-    /// must not end in a public write. Nothing here opens or renews a gate.
-    pub async fn recheck(&self, factory: &str, now: i64) -> State {
-        let Some(site) = self.sites.get(factory) else {
-            return State::default();
-        };
-        let seen = self.github.visibility(&site.repo).await;
-        let look = Look {
-            repo: seen,
-            tools: None,
-            repo_said: None,
-        };
-        let state = self.take(factory, &site.repo, &look, now);
-        if matches!(state, State::Closed { .. }) {
-            self.closed.notify_one();
-        }
-        match (seen, state) {
-            (Seen::Public, state) => state,
-            (_, State::Open { .. }) => State::Closed {
-                why: "unknown".to_owned(),
-                since: now,
-            },
-            (_, state) => state,
-        }
-    }
-
     /// When GitHub's allowance renews, if the gate was refused and told.
     pub fn renews(&self) -> Option<i64> {
         self.github.renews()
-    }
-
-    /// Ends when a recheck has found a gate closed.
-    pub async fn closed_outside_a_round(&self) {
-        self.closed.notified().await;
     }
 
     fn open(&self, factory: &str) -> Result<&Site, String> {
@@ -272,11 +236,11 @@ impl Live {
     }
 
     fn kept(&self, factory: &str, what: &str) -> Option<Value> {
-        locked(&self.kept).get(factory, what, web_kit::now())
+        locked(&self.kept).get(factory, what, net::now())
     }
 
     fn keep(&self, factory: &str, what: &str, value: &Value) {
-        locked(&self.kept).put(factory, what, value.clone(), web_kit::now());
+        locked(&self.kept).put(factory, what, value.clone(), net::now());
     }
 }
 
@@ -292,12 +256,8 @@ impl Facts for Live {
         if let Some(v) = self.kept(factory, "overview") {
             return Ok(v);
         }
-        let status = site
-            .client
-            .call(STATUS, json!({}))
-            .await
-            .map_err(|_| UNREAD.to_owned())?;
-        let v = marked(Value::Object(overview(&status)), STATUS);
+        let status = site.client.status().await.map_err(|_| UNREAD.to_owned())?;
+        let v = marked(Value::Object(status.overview()), FactoryTool::Status.name());
         self.keep(factory, "overview", &v);
         Ok(v)
     }

@@ -1,16 +1,24 @@
 [package]
 name = "wire"
 version = "0.1.0"
-description = "The JSON industry prints for its workshop: the view of industry status --json, usage --json and live --json"
+description = "The JSON industry prints for its workshop: the view of industry status --json, usage --json and live --json, and industry's events with their dispatcher"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+chrono.workspace = true
 factory-api = { path = "../factory-api" }
 queue = { path = "../queue" }
 serde.workspace = true
+serde_json.workspace = true
+tehas-ports.workspace = true
+
+[dev-dependencies]
+# The event-names test reads architecture.toml's pattern and matches it.
+regex.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

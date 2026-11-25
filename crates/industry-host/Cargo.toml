@@ -1,0 +1,36 @@
+[package]
+name = "industry-host"
+version = "0.1.0"
+description = "The host industry runs on: init, the check, the upgrade, the secrets, the GitHub setup, bootstrap and the factory commands' list"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The GitHub setup keeps an app's key as the base64 of its .pem.
+base64.workspace = true
+github-client = { path = "../github-client" }
+net = { path = "../net" }
+# A factory's machine and the host's layout, the runner, the release names.
+provision = { path = "../provision" }
+# The release tag order, and the login rule the GitHub setup asks.
+queue = { path = "../queue" }
+rpassword.workspace = true
+serde_json.workspace = true
+# The services' containers: init applies the names, the upgrade asks whether
+# the workshop's container is there.
+service-containers = { path = "../service-containers" }
+settings = { path = "../settings" }
+sha2.workspace = true
+# The one HTML escape, for the GitHub setup's page.
+site = { path = "../site" }
+toml.workspace = true
+
+[dev-dependencies]
+# tehas's fake site over a World, the code host the tests read from.
+tehas-ports.workspace = true
+testing = { path = "../testing", features = ["fakes"] }
+
+[lints]
+workspace = true

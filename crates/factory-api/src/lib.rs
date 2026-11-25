@@ -1,17 +1,17 @@
 //! The JSON a tehas factory prints, as industry reads it: `tehas api --json`,
-//! `tehas status --json`, `tehas limit --json`, `tehas drain --json` and
-//! `tehas history --json`, `tehas freeze --json` and
-//! `tehas disk --cycles --json`, `tehas order --json` and `tehas
+//! `tehas status --json`, `tehas limit --json`, `tehas drain --json`,
+//! `tehas history --json` and `tehas disk --cycles --json`, `tehas order --json` and `tehas
 //! host-message list --json`, `tehas start --json`, `tehas plugin skills
 //! --json`, and the arguments of
-//! `tehas limit set`, `tehas history` (`--after` and `--issue`), `tehas
-//! thaw`, `tehas disk --cycles`, `tehas order set`, `tehas
+//! `tehas limit set`, `tehas history` (`--after` and `--issue`),
+//! `tehas disk --cycles`, `tehas order set`, `tehas
 //! host-message`, `tehas start` and `tehas plugin skills`.
 //! The shapes are tehas's, in its `docs/specs/2026-10-17-factories.md`,
 //! tehas#1145, tehas#1918, tehas#1873 and tehas#1967.
 //! [`mcp`] reads the answers of the factory's MCP server,
 //! [`settings_rules`] the console's check of the instance settings, and
-//! [`disk`] `tehas disk [--full] --json`.
+//! [`disk`] `tehas disk [--full] --json`. [`factory`] is the one way to
+//! reach a factory: a handle over a backend, a named method per command.
 //!
 //! Every object must say `"api": 1`; anything else is refused, so a factory
 //! that speaks another version is never managed by guesswork. Within version
@@ -31,6 +31,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 pub mod disk;
+pub mod factory;
 pub mod mcp;
 pub mod settings_rules;
 
@@ -43,21 +44,20 @@ pub const API: u64 = 1;
 /// The lowest tehas release industry manages. `industry settings check`
 /// refuses a factory whose tag is older. Within the supported range a
 /// capability is decided by `"api"` and the features below, never by the tag.
-/// Industry 1.x manages tehas 1.x: every tehas release from v1.0.0 names
-/// each of [`NEEDED`] and [`OPTIONAL`], and speaks the 1.0 names only.
-pub const LOWEST: &str = "v1.0.0";
+/// Industry 2.0 manages tehas 2.0 factories only. It is the first 2.0
+/// prerelease, not v2.0.0: `provision::lifecycle` orders a prerelease before
+/// its release, so v2.0.0 would refuse every alpha and beta factory, while
+/// every v2.0.0 prerelease orders the same, so this takes them all.
+pub const LOWEST: &str = "v2.0.0-alpha.1";
 
 // Every feature of `tehas api --json` industry reads, in one table. A factory
-// that lacks one of [`NEEDED`] is not managed; each of [`OPTIONAL`] turns on
-// one thing where it is used, and a factory without it goes on without that.
+// that lacks one of [`NEEDED`] is not managed. [`OPTIONAL`] turns on one
+// thing where it is used, and a factory without it goes on without that.
 
 /// `tehas status --json`.
 pub(crate) const STATUS: &str = "status";
 /// `tehas limit` with `--json` and `set`.
 pub(crate) const LIMIT: &str = "limit";
-/// `tehas freeze` and `tehas thaw` (host/docs/api.md, "tehas freeze and
-/// tehas thaw").
-pub const FREEZE: &str = "freeze";
 /// `tehas history --json`.
 pub const HISTORY: &str = "history";
 /// `TEHAS_MCP_DASHBOARD_KEYS` in the factory's settings.
@@ -87,17 +87,17 @@ pub(crate) const HOST_MESSAGE: &str = "host-message";
 /// with the factory's own reason (host/docs/api.md, "Settings rules",
 /// tehas#1879, v0.29.0). [`settings_rules`] reads them.
 pub const SETTINGS_RULES: &str = "settings-rules";
-/// `tehasbot refresh --pr N` asks for the refresh of one pull request
+/// `tehas refresh --pr N` asks for the refresh of one pull request
 /// (host/docs/api.md, v0.29.0). [`refresh_pr_args`] builds it. Industry
 /// schedules every factory's refreshes this way (tehas-industry#1041).
 pub(crate) const REFRESH_PR: &str = "refresh-pr";
 
 /// `tehas start <issue>` approves an issue from the host, in place of a
 /// `tehas:ready` label (host/docs/api.md, "tehas start", tehas#1967,
-/// v0.30.2). [`start_args`] builds it. Where a factory has it, industry's
-/// millwright starts work this way and decides the retries itself
-/// (tehas-industry#819); without it the millwright applies `tehas:ready`
-/// under the factory's grant.
+/// v0.30.2). [`start_args`] builds it. Industry's millwright starts work
+/// this way only, and decides the retries itself (tehas-industry#819), so
+/// every factory industry manages has it: the millwright applies no
+/// `tehas:ready`.
 pub const HOST_START: &str = "host-start";
 
 /// `tehas status --json` lists each open pull request's preview (field
@@ -106,23 +106,43 @@ pub const HOST_START: &str = "host-start";
 /// show no link to try a change.
 pub(crate) const STATUS_PREVIEWS: &str = "status-previews";
 
-/// What industry needs a factory to have before it manages it.
-pub const NEEDED: [&str; 5] = [STATUS, LIMIT, START_ORDER, HOST_MESSAGE, REFRESH_PR];
+/// `tehas answer`: the factory takes a person's answer to the question an
+/// issue waits on through the verb (host/docs/api.md, "tehas answer",
+/// tehas#2782). [`factory::Factory::answer`] runs it.
+pub const ANSWER: &str = "answer";
 
-/// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 11] = [
-    FREEZE,
+/// `tehas question`: the factory tells the question an issue waits on and
+/// the choices it offers, each in the word `tehas answer` takes
+/// (host/docs/api.md, "tehas question", tehas#2830).
+/// [`factory::Factory::question`] runs it. It and [`ANSWER`] are tehas
+/// 2.0's, and [`NEEDED`]: the workshop answers through them alone.
+pub const QUESTION: &str = "question";
+
+/// What industry needs a factory to have before it manages it. Every tehas
+/// from [`LOWEST`] lists each of them.
+pub const NEEDED: [&str; 16] = [
+    STATUS,
+    LIMIT,
+    START_ORDER,
+    HOST_MESSAGE,
+    REFRESH_PR,
+    HOST_START,
     HISTORY,
     MCP_DASHBOARD_KEYS,
     STATE_MOVE,
-    ANALYTICS,
     CLEAN,
     DISK,
     CYCLE_WRITES,
     SETTINGS_RULES,
-    HOST_START,
     STATUS_PREVIEWS,
+    ANSWER,
+    QUESTION,
 ];
+
+/// What industry uses when a factory has it. [`ANALYTICS`] stays here: tehas
+/// 2.0's beta takes its cost and its views out, so industry does not hold
+/// a factory to it.
+pub const OPTIONAL: [&str; 1] = [ANALYTICS];
 
 #[derive(Debug)]
 pub enum Error {
@@ -222,12 +242,6 @@ pub struct Status {
     pub state: String,
     pub reasons: Vec<String>,
     pub paused: Paused,
-    /// `tehas:all-hands` holds on the control issue. None when the last
-    /// snapshot could not read it or is older than ten minutes: the loop
-    /// must not read that as false, since a factory in all-hands would then
-    /// lose the pool.
-    #[serde(default)]
-    pub all_hands: Option<bool>,
     pub limit: Limit,
     pub running: Vec<Running>,
     /// None when the last poll could not read the queue.
@@ -250,10 +264,6 @@ pub struct Status {
     /// one must not cost the loop the factory.
     #[serde(default, deserialize_with = "readable_items")]
     pub planning: Vec<Planning>,
-    /// The issues with a Protolab page, from tehas v0.25.0. Empty when the
-    /// host runs no Protolab or the factory is older. Read as `planning` is.
-    #[serde(default, deserialize_with = "readable_items")]
-    pub prototypes: Vec<Prototype>,
     /// The start order the factory holds, from tehas v0.29.0 (feature
     /// `start-order`), when its health page has it; no order is `{"state":
     /// "none"}`. None from an older tehas, when the page lacks it, or when
@@ -365,9 +375,37 @@ pub enum LimitState {
     Unknown,
 }
 
-/// One running cycle. Where its step is (`step_number` to `step_since`)
-/// comes from tehas v0.25.0, each field left out until the driver says it;
-/// tehas 1.0 gives them under `progress` ([`hoist_progress`]). Those five
+/// A limit's state that industry knows: [`LimitState`] without `Unknown`.
+/// The one list of the known states. The loop leaves alone a factory whose
+/// limit is not one of these, and the events write only these. A state tehas
+/// adds reads as `Unknown` until it is named here too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KnownLimitState {
+    None,
+    Ok,
+    Expired,
+    Unreadable,
+}
+
+impl TryFrom<LimitState> for KnownLimitState {
+    type Error = LimitState;
+
+    /// The known state, or the state back when industry does not know it.
+    fn try_from(state: LimitState) -> Result<Self, LimitState> {
+        match state {
+            LimitState::None => Ok(KnownLimitState::None),
+            LimitState::Ok => Ok(KnownLimitState::Ok),
+            LimitState::Expired => Ok(KnownLimitState::Expired),
+            LimitState::Unreadable => Ok(KnownLimitState::Unreadable),
+            other => Err(other),
+        }
+    }
+}
+
+/// One running cycle. Where its step is (`step` to `step_since`) comes under
+/// `progress` ([`hoist_progress`]), each field left out until the driver
+/// says it. Those five
 /// are shown to a person and never steer the loop, so one that does not read
 /// is none rather than a refused status: a damaged step count must not cost
 /// the loop the factory.
@@ -393,25 +431,53 @@ pub struct Running {
     /// When the step started.
     #[serde(default, deserialize_with = "readable")]
     pub step_since: Option<DateTime<Utc>>,
+    /// The cycle's id, `<issue>-<attempt>`, the one its history line will
+    /// carry (feature `cycle-ids`).
+    #[serde(default, deserialize_with = "readable")]
+    pub cycle: Option<String>,
+    /// How it started.
+    #[serde(default, deserialize_with = "readable")]
+    pub how: Option<How>,
+    /// Who asked for it; none for a cycle run by hand.
+    #[serde(default, deserialize_with = "readable")]
+    pub by: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for Running {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let v = hoist_progress(Value::deserialize(d)?);
+        let v = hoist_progress(Value::deserialize(d)?, &RUNNING_PROGRESS);
         Running::deserialize(v).map_err(serde::de::Error::custom)
     }
 }
 
-/// A running cycle or a line of history with the fields of its `progress`
-/// object, where tehas 1.x gives them, at its top, where these structs keep
-/// them. A field already at the top stays as it is; anything else is left
-/// alone.
-fn hoist_progress(mut v: Value) -> Value {
-    if let Some(item) = v.as_object_mut()
-        && let Some(Value::Object(progress)) = item.remove("progress")
-    {
-        for (k, field) in progress {
-            item.entry(k).or_insert(field);
+/// The fields of a running cycle's `progress`.
+const RUNNING_PROGRESS: [&str; 6] = [
+    "step",
+    "stepNumber",
+    "stepTotal",
+    "round",
+    "roundLimit",
+    "stepSince",
+];
+
+/// The fields of a history line's `progress`.
+const CYCLE_PROGRESS: [&str; 4] = ["step", "stepNumber", "stepTotal", "round"];
+
+/// A running cycle or a line of history with the `fields` of its `progress`
+/// object at its top, where these structs keep them. Only `progress` gives
+/// them: one of `fields` at the top is dropped, and anything else in
+/// `progress` is left out. Every other field at the top, such as `cap`,
+/// stays as it is.
+fn hoist_progress(mut v: Value, fields: &[&str]) -> Value {
+    if let Some(item) = v.as_object_mut() {
+        let progress = item.remove("progress");
+        item.retain(|k, _| !fields.contains(&k.as_str()));
+        if let Some(Value::Object(progress)) = progress {
+            for (k, field) in progress {
+                if fields.contains(&k.as_str()) {
+                    item.insert(k, field);
+                }
+            }
         }
     }
     v
@@ -426,16 +492,6 @@ pub struct Planning {
     pub turn: u32,
     #[serde(default, deserialize_with = "readable")]
     pub since: Option<DateTime<Utc>>,
-}
-
-/// An issue with a Protolab page.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Prototype {
-    pub issue: u64,
-    /// When its page was last built; none when tehas cannot read it.
-    #[serde(default, deserialize_with = "readable")]
-    pub built_at: Option<DateTime<Utc>>,
 }
 
 /// The word of a preview that is up, the only state whose `url` is given.
@@ -538,6 +594,11 @@ fn readable<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Opti
 /// is not one.
 fn count<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
     Ok(readable::<D, u32>(d)?.filter(|n| *n >= 1))
+}
+
+/// A number from 1, as an issue's or a change's: none when it is not one.
+fn number<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    Ok(readable::<D, u64>(d)?.filter(|n| *n >= 1))
 }
 
 /// The same for a count the item cannot do without: the item does not read.
@@ -889,6 +950,16 @@ pub fn cursor_shaped(cursor: &str) -> bool {
     parts.len() == 3 && parts.iter().all(|p| group(p))
 }
 
+/// The place of a history line in the order the store wrote it: the last
+/// part of its cursor, one number across cycles and planning turns. None for
+/// a cursor [`cursor_shaped`] refuses.
+pub fn cursor_seq(cursor: &str) -> Option<u64> {
+    if !cursor_shaped(cursor) {
+        return None;
+    }
+    cursor.rsplit('-').next()?.parse().ok()
+}
+
 /// The arguments after `tehas` for `tehas history --json --after <cursor>`,
 /// the read of the factory's finished cycles (spec
 /// `2026-11-03-achievements.md`, "Gate: `factory history <p>`"). The cursor is
@@ -968,6 +1039,10 @@ pub struct PluginSkills {
     /// The host's word, as tehas printed it.
     pub chat: String,
     pub skills: Vec<Skill>,
+    /// Fields tehas adds within 2.x, passed on as tehas printed them: the
+    /// skills routes promise their readers new optional fields as they come.
+    #[serde(flatten)]
+    pub(crate) more: serde_json::Map<String, Value>,
 }
 
 /// One skill of a plugin, at the plugin's pin.
@@ -981,6 +1056,9 @@ pub struct Skill {
     pub chats: Vec<String>,
     pub text: String,
     pub sha256: String,
+    /// Fields tehas adds within 2.x, passed on as tehas printed them.
+    #[serde(flatten)]
+    pub(crate) more: serde_json::Map<String, Value>,
 }
 
 impl PluginSkills {
@@ -990,6 +1068,7 @@ impl PluginSkills {
             api: V1,
             chat: chat.word().to_owned(),
             skills: Vec::new(),
+            more: serde_json::Map::new(),
         }
     }
 
@@ -1077,13 +1156,19 @@ pub struct Shaping {
     pub labels: Vec<String>,
 }
 
-/// The arguments after `tehasbot` for `tehasbot refresh --pr <n>`: ask the
-/// factory to refresh pull request `n` (host/docs/api.md, "tehasbot
-/// refresh"). None for 0 or a number past [`ISSUE_MAX`].
+/// The arguments after `tehas` for `tehas refresh --pr <n> --json`: ask the
+/// factory to refresh pull request `n` (host/docs/api.md, "tehas refresh").
+/// `tehasbot refresh`, its 1.x alias, is not used. None for 0 or a number
+/// past [`ISSUE_MAX`].
 pub fn refresh_pr_args(pr: u64) -> Option<Vec<String>> {
-    (1..=ISSUE_MAX)
-        .contains(&pr)
-        .then(|| vec!["refresh".to_owned(), "--pr".to_owned(), pr.to_string()])
+    (1..=ISSUE_MAX).contains(&pr).then(|| {
+        vec![
+            "refresh".to_owned(),
+            "--pr".to_owned(),
+            pr.to_string(),
+            "--json".to_owned(),
+        ]
+    })
 }
 
 /// The arguments after `tehas` for `tehas start <issue> --json`: approve
@@ -1159,8 +1244,27 @@ impl StartAsk {
     }
 }
 
-/// What `tehasbot refresh --pr N` said, from its exit status and the first
-/// line of its standard error. An exit it does not know is
+/// What `tehas refresh --pr N --json` printed (api/refresh.schema.json), on
+/// exit 0, 3 and 1. Only what industry reads is kept.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct Refresh {
+    pub(crate) api: V1,
+    /// The request was written.
+    pub(crate) asked: bool,
+    /// Why it was not, for a person.
+    #[serde(default)]
+    pub(crate) why: Option<String>,
+}
+
+impl Refresh {
+    pub(crate) fn parse(json: &str) -> Result<Self, Error> {
+        Ok(serde_json::from_str(json)?)
+    }
+}
+
+/// What `tehas refresh --pr N --json` said, from its exit status, the object
+/// on its standard output and the first line of its standard error. An exit
+/// it does not know, or an object that says the other way, is
 /// [`RefreshAsk::Broken`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1182,16 +1286,41 @@ pub enum RefreshAsk {
 /// What tehas puts before the reason of a decline on standard error.
 const DECLINED: &str = "is not refreshed: ";
 
+/// The most characters of a decline's reason kept. The same as the cut
+/// provision gives standard error, so the loop's records and `industry
+/// status` hold one line of the same size whichever source gave it.
+pub(crate) const DECLINE_MAX: usize = 200;
+
+/// The first line of `text` that is not blank, trimmed and cut to
+/// [`DECLINE_MAX`] characters.
+fn decline_line(text: &str) -> String {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    line.trim().chars().take(DECLINE_MAX).collect()
+}
+
 impl RefreshAsk {
-    pub fn from_exit(code: i32, stderr: &str) -> RefreshAsk {
+    /// The exit status decides; the object, when it reads, gives the reason
+    /// of a decline. Without one the reason is read from standard error.
+    /// Either way the reason is one line of at most [`DECLINE_MAX`]
+    /// characters.
+    pub fn from_exit(code: i32, stdout: &str, stderr: &str) -> RefreshAsk {
+        let said = Refresh::parse(stdout).ok();
+        if let (Some(r), 0 | 3) = (&said, code)
+            && r.asked != (code == 0)
+        {
+            return RefreshAsk::Broken(code);
+        }
         match code {
             0 => RefreshAsk::Written,
             3 => {
-                let why = stderr
-                    .split_once(DECLINED)
-                    .map_or(stderr, |(_, why)| why)
-                    .trim();
-                RefreshAsk::Declined(why.to_owned())
+                let why = said
+                    .and_then(|r| r.why)
+                    .map(|why| decline_line(&why))
+                    .filter(|why| !why.is_empty())
+                    .unwrap_or_else(|| {
+                        decline_line(stderr.split_once(DECLINED).map_or(stderr, |(_, why)| why))
+                    });
+                RefreshAsk::Declined(why)
             }
             1 => RefreshAsk::Retry,
             other => RefreshAsk::Broken(other),
@@ -1199,14 +1328,14 @@ impl RefreshAsk {
     }
 }
 
-/// `tehas history --json`: what has ended, oldest first. tehas 1.0 names
-/// the list `runs`, since it holds planning turns too.
+/// `tehas history --json`: what has ended, oldest first. tehas names the
+/// list `runs`, since it holds planning turns too.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct History {
     pub(crate) api: V1,
     /// A line that does not read is left out, as tehas leaves out a line of
     /// its store it cannot read.
-    #[serde(alias = "runs", deserialize_with = "readable_items")]
+    #[serde(rename = "runs", deserialize_with = "readable_items")]
     pub cycles: Vec<Cycle>,
     #[serde(default)]
     pub next: Option<String>,
@@ -1232,11 +1361,11 @@ pub const CAP_DISK: &str = "disk";
 /// `tehas history --json` with each line kept as tehas printed it, for a
 /// reader that stores or passes on the lines rather than reading them. A
 /// list left out or null is no lines; one that is not a list does not read.
-/// The list is `runs` from tehas 1.0, as in [`History`].
+/// The list is `runs`, as in [`History`].
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct HistoryLines {
     pub(crate) api: V1,
-    #[serde(default, alias = "runs", deserialize_with = "list_or_none")]
+    #[serde(default, rename = "runs", deserialize_with = "list_or_none")]
     pub cycles: Vec<Value>,
     #[serde(default)]
     pub next: Option<String>,
@@ -1274,6 +1403,26 @@ pub fn speaks_v1(json: &str) -> bool {
     serde_json::from_str::<Speaks>(json).is_ok()
 }
 
+/// How a cycle started, history's and status's `how`, in tehas 2.0's
+/// words. A word industry does not know, 1.x's among them, is
+/// [`How::Unknown`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum How {
+    Approved,
+    Refresh,
+    OutageRetry,
+    Millwright,
+    Host,
+    Reply,
+    Answer,
+    Hand,
+    /// A word tehas gives that industry does not know.
+    #[serde(other)]
+    Unknown,
+}
+
 /// What a line of `tehas history` is: a cycle or a planning turn. A kind
 /// industry does not know is [`CycleKind::Unknown`]: the line is kept, and a
 /// reader that counts cycles or turns passes over it.
@@ -1290,11 +1439,16 @@ pub enum CycleKind {
 
 /// One line of `tehas history --json`, with the fields the ticket page
 /// reads. Each is none when the line leaves it out or it does not read.
-/// Where the step was comes under `progress` from tehas 1.0
-/// ([`hoist_progress`]).
+/// Where the step was comes under `progress` ([`hoist_progress`]).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(remote = "Self", rename_all = "camelCase")]
 pub struct Cycle {
+    /// The line's place in history: the seconds of its end, the issue, and
+    /// the number the store gave the line as it wrote it, one number across
+    /// cycles and planning turns (`1760700000-12-41`). Pass it as `--after`
+    /// to read what was written since.
+    #[serde(default, deserialize_with = "readable")]
+    pub cursor: Option<String>,
     pub kind: CycleKind,
     pub issue: u64,
     #[serde(default, deserialize_with = "readable")]
@@ -1332,44 +1486,48 @@ pub struct Cycle {
     /// fail.
     #[serde(default, deserialize_with = "readable")]
     pub failure_kind: Option<String>,
+    /// The cause of the failure, as a word.
+    #[serde(default, deserialize_with = "readable")]
+    pub failure_cause: Option<String>,
+    /// How the cycle started.
+    #[serde(default, deserialize_with = "readable")]
+    pub how: Option<How>,
     /// Whether the cycle's provider was asked.
     #[serde(default, deserialize_with = "readable")]
     pub provider: Option<bool>,
+    /// On the park of a run of parks only: the parks in a row before it that
+    /// stopped exactly as this one did, so 1 on the first repeat.
+    #[serde(default, deserialize_with = "count")]
+    pub repeat: Option<u32>,
+    /// The cycle's id, `<issue>-<attempt>`, on a work line: the one a
+    /// running cycle has in `tehas status` (feature `cycle-ids`).
+    #[serde(default, deserialize_with = "readable")]
+    pub cycle: Option<String>,
+    /// The end word tehas decided for a work line, from its closed set
+    /// (`offered`, `merged`, `handoff`, `parked`, `failed`, `refused`,
+    /// `stopped`).
+    #[serde(default, deserialize_with = "readable")]
+    pub end: Option<String>,
+    /// The number of the change the line names, whose address is `pr`.
+    #[serde(default, deserialize_with = "number")]
+    pub change: Option<u64>,
+    /// When a line was written after its end: a lost cycle's, whose `ended`
+    /// is when it was last heard from.
+    #[serde(default, deserialize_with = "readable")]
+    pub recorded: Option<DateTime<Utc>>,
+    /// True when a signal stopped the cycle; left out otherwise.
+    #[serde(default, deserialize_with = "readable")]
+    pub signalled: Option<bool>,
+    /// Who asked for the cycle or the turn; none for one run by hand.
+    #[serde(default, deserialize_with = "readable")]
+    pub by: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for Cycle {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let v = hoist_progress(Value::deserialize(d)?);
+        let v = hoist_progress(Value::deserialize(d)?, &CYCLE_PROGRESS);
         Cycle::deserialize(v).map_err(serde::de::Error::custom)
     }
-}
-
-/// `tehas freeze <issue> --json` and `tehas thaw <issue> --json`, which
-/// answer the same object. Each answers 0 when there is nothing to do, so
-/// what was done is read from these fields, not from the exit.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Freeze {
-    pub(crate) api: V1,
-    pub issue: u64,
-    /// The issue has a running cycle. Without one there is nothing to hold.
-    pub(crate) running: bool,
-    /// A freeze is asked of the cycle's watch.
-    pub asked: bool,
-    /// The watch has paused the cycle's container. After a freeze it turns
-    /// true on the watch's next look, and after a thaw false.
-    pub(crate) frozen: bool,
-}
-
-impl Freeze {
-    pub fn parse(json: &str) -> Result<Self, Error> {
-        Ok(serde_json::from_str(json)?)
-    }
-}
-
-/// The arguments after `tehas` for `tehas thaw <issue> --json`. None for
-/// issue 0, which is no issue.
-pub fn thaw_args(issue: u64) -> Option<Vec<String>> {
-    (issue > 0).then(|| vec!["thaw".to_owned(), issue.to_string(), "--json".to_owned()])
 }
 
 /// The arguments after `tehas` for `tehas disk --cycles --json`. Never

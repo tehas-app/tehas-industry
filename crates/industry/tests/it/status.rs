@@ -186,7 +186,6 @@ fn the_line_table_comes_from_one_command() {
             "oldest_approval": null,
         },
         "shift": null,
-        "feed": { "on": true, "from": "TEHAS_MILLWRIGHT_FEED=\"1\" in factories/tehas/instance.env" },
     });
     let snapshot = serde_json::json!({
         "at": now,
@@ -240,24 +239,24 @@ fn a_status_without_line_records_has_no_table() {
 
 #[test]
 fn the_status_lists_each_skills_repository_with_its_commit() {
-    let d = testing::TestDir::new("industry-status-skills");
     let commit = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
-    std::fs::write(
-        d.join("REPOS"),
-        format!("# a comment\nacme/skills {commit} v1.0.0 deploy review\nbroken line\n"),
-    )
-    .unwrap();
-    let s: industry::status::Snapshot =
+    let s: industry_loop::status::Snapshot =
         serde_json::from_str(r#"{"at": 100, "pools": []}"#).unwrap();
-    let none = industry::status::view(s.clone(), &d.join("elsewhere"));
+    let none = industry_loop::status::view(s.clone(), Vec::new());
     let plain = serde_json::to_value(&none).unwrap();
     assert_eq!(
         plain["skill_repos"],
         serde_json::json!([]),
         "none, an empty list"
     );
-    let s = industry::status::view(s, &d);
-    let text = industry::status::render(&s, 100, None);
+    let installed = vec![settings::InstalledSkillRepo {
+        repo: "acme/skills".to_owned(),
+        commit: commit.to_owned(),
+        git_ref: "v1.0.0".to_owned(),
+        skills: vec!["deploy".to_owned(), "review".to_owned()],
+    }];
+    let s = industry_loop::status::view(s, installed);
+    let text = industry_loop::status::render(&s, 100, None);
     assert!(
         text.contains(&format!(
             "skills of acme/skills at {commit} (v1.0.0): deploy, review"
@@ -274,20 +273,15 @@ fn the_status_lists_each_skills_repository_with_its_commit() {
 /// queued, one too old, one that waits on the factory, and one score of
 /// the queued one's neighbour.
 fn engineer_store(dir: &Path) {
-    use engineer::decide::{Pull, TOO_OLD_REASON};
+    use engineer::decide::TOO_OLD_REASON;
+    use engineer::store::Merged;
     let path = dir.join(engineer::STORE);
     let mut s = engineer::store::Store::open(&path).unwrap();
-    let pull = |n: u64| {
-        (
-            Pull {
-                number: n,
-                url: format!("https://github.com/acme/web/pull/{n}"),
-                head: format!("tehas/issue-{n}"),
-                author: "tehas-bot[bot]".to_owned(),
-                merged_at: 1_793_577_600 + n as i64,
-            },
-            n,
-        )
+    let pull = |n: u64| Merged {
+        pr: n,
+        issue: n,
+        url: format!("https://github.com/acme/web/pull/{n}"),
+        merged_at: 1_793_577_600 + n as i64,
     };
     let kept: Vec<_> = (1..=4).map(pull).collect();
     s.record_read("tehas", &kept, 1_793_577_700, 1_793_577_700)

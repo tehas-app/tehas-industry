@@ -3,6 +3,8 @@
 //! `[patrol] product = true` allows it. Pure: the settings are loaded
 //! outside.
 
+use std::path::PathBuf;
+
 use settings::{Patrol, Settings};
 
 /// What every patrol command says without `[patrol]`.
@@ -22,7 +24,10 @@ pub fn check(s: &Settings, target: &str) -> Result<(), String> {
         ));
     }
     // A factory's product waits for the trial and the owner's approval
-    // (spec, "The targets and their lockfiles").
+    // (spec, "The targets and their lockfiles"); settings holds the rule.
+    if s.patrolled().is_some_and(|t| t.iter().any(|t| t == target)) {
+        return Ok(());
+    }
     if let Some(f) = s
         .factories
         .values()
@@ -33,16 +38,19 @@ pub fn check(s: &Settings, target: &str) -> Result<(), String> {
             f.name, f.name
         ));
     }
-    Ok(())
+    Err(format!("{target} may not be patrolled"))
 }
 
-/// The targets a patrol may scan now, in the order `[patrol] targets`
-/// lists them: a factory's product without its setting is left out.
+/// The targets a patrol may scan now ([`Settings::patrolled`]), or why
+/// every patrol command stops.
 pub fn patrolled(s: &Settings) -> Result<Vec<String>, String> {
-    Ok(patrol(s)?
-        .targets
-        .iter()
-        .filter(|t| check(s, t).is_ok())
-        .cloned()
-        .collect())
+    patrol(s)?;
+    Ok(s.patrolled().unwrap_or_default())
+}
+
+/// The Rust toolchain a patrol builds with, `[patrol] toolchain`: none
+/// without `[patrol]` or the key. The one answer, for the crate fetch and
+/// for the scan's options.
+pub fn toolchain(s: &Settings) -> Option<PathBuf> {
+    s.patrol.as_ref().and_then(|p| p.toolchain.clone())
 }

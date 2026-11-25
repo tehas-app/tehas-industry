@@ -10,13 +10,16 @@
         "product",
         "model:2000000",
         "action:refresh",
-        "hook:after:work"
+        "hook:after:change.offered"
       ],
       "state": "unbuilt",
       "refusal": null,
       "image": null,
       "manifest_sha256": null,
-      "bases": []
+      "bases": [],
+      "last_run": null,
+      "tokens_today": 0,
+      "status_unwritten": null
     }
   ]
 }

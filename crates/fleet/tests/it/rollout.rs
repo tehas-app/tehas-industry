@@ -5,10 +5,9 @@ use std::cell::RefCell;
 use std::io;
 use std::path::Path;
 
-use fleet::layout::Layout;
-use fleet::lock::{self, Holder, Locked};
-use fleet::rollout::{self, Step, Stopped};
-use fleet::run::{Output, Runner};
+use fleet::rollout::{self, Holder, Locked, Step, Stopped};
+use fleet::{Output, Runner};
+use provision::layout::Layout;
 use testing::TestDir;
 
 /// Something another process does to the host while a step runs.
@@ -50,7 +49,7 @@ impl Fake {
         if now && let Some((_, f)) = self.during.borrow_mut().take() {
             f();
         }
-        let other = lock::take(&self.layout, &other());
+        let other = rollout::take(&self.layout, &other());
         self.held
             .borrow_mut()
             .push(matches!(other, Err(Locked::Held { .. })));
@@ -113,7 +112,7 @@ fn steps() -> Vec<Step> {
 }
 
 fn free(l: &Layout) -> bool {
-    lock::take(l, &other()).is_ok()
+    rollout::take(l, &other()).is_ok()
 }
 
 #[test]
@@ -188,7 +187,7 @@ fn a_failed_check_stops_the_run_and_lets_the_lock_go() {
 fn a_held_lock_runs_nothing_and_exits_75() {
     let dir = TestDir::new("fleet-rollout");
     let l = host(&dir);
-    let _held = lock::take(&l, &other()).unwrap();
+    let _held = rollout::take(&l, &other()).unwrap();
     let fake = Fake::new(&l);
     let e = rollout::run(&fake, &l, &me(), &steps(), &mut |_| {}).unwrap_err();
     assert!(matches!(e, Stopped::Lock(Locked::Held { .. })), "{e:?}");
@@ -204,8 +203,8 @@ fn a_held_lock_runs_nothing_and_exits_75() {
 const PLAN: &[u8] = br#"{"format":1,"industry":"tehas","settings":"","release":{"from":"","to":""},"factories":[]}"#;
 const SHOWN: fleet::Seconds = 1_794_000_000;
 
-fn key() -> fleet::keys::Key {
-    fleet::keys::Key::from_bytes(&[5; 32]).unwrap()
+fn key() -> fleet::approval::Key {
+    fleet::approval::Key::from_bytes(&[5; 32]).unwrap()
 }
 
 /// Two factories, each drained, moved and undrained. Only the drain of each
@@ -230,11 +229,11 @@ fn names(s: &[&str]) -> Vec<String> {
 /// file the host has now, at the time `clock` gives.
 fn approval(
     l: &Layout,
-    t: &fleet::ticket::Ticket,
+    t: &fleet::approval::Ticket,
     clock: &RefCell<fleet::Seconds>,
 ) -> Result<(), String> {
     let plan = std::fs::read(l.plan_file()).map_err(|e| format!("the plan: {e}"))?;
-    fleet::ticket::verify(&key(), &plan, t, t.expires, *clock.borrow()).map_err(|e| e.to_string())
+    fleet::approval::verify(&key(), &plan, t, t.expires, *clock.borrow()).map_err(|e| e.to_string())
 }
 
 fn cancelled_after_a() -> Stopped {
@@ -264,7 +263,7 @@ fn an_unlock_mid_step_stops_the_run_at_the_next_boundary_with_no_factory_drained
     let dir = TestDir::new("fleet-rollout");
     let l = host(&dir);
     std::fs::write(l.plan_file(), PLAN).unwrap();
-    let t = fleet::ticket::sign(&key(), PLAN, SHOWN);
+    let t = fleet::approval::sign(&key(), PLAN, SHOWN);
     let clock = RefCell::new(SHOWN + 1);
     let fake = Fake::new(&l);
     let unlocked = l.clone();
@@ -312,7 +311,7 @@ fn an_expired_ticket_stops_the_run_the_same_way() {
     let dir = TestDir::new("fleet-rollout");
     let l = host(&dir);
     std::fs::write(l.plan_file(), PLAN).unwrap();
-    let t = fleet::ticket::sign(&key(), PLAN, SHOWN);
+    let t = fleet::approval::sign(&key(), PLAN, SHOWN);
     let clock = std::rc::Rc::new(RefCell::new(SHOWN + 1));
     let fake = Fake::new(&l);
     let later = clock.clone();
@@ -340,7 +339,7 @@ fn an_expired_ticket_stops_the_run_the_same_way() {
 }
 
 fn t_expires() -> fleet::Seconds {
-    SHOWN + fleet::ticket::TICKET_LIFE
+    SHOWN + fleet::approval::TICKET_LIFE
 }
 
 #[test]
@@ -348,7 +347,7 @@ fn an_unlock_before_the_start_runs_nothing() {
     let dir = TestDir::new("fleet-rollout");
     let l = host(&dir);
     std::fs::write(l.plan_file(), PLAN).unwrap();
-    let t = fleet::ticket::sign(&key(), PLAN, SHOWN);
+    let t = fleet::approval::sign(&key(), PLAN, SHOWN);
     let clock = RefCell::new(SHOWN + 1);
     fleet::unlock::void_and_clear(&l, "tehas", false).unwrap();
     let fake = Fake::new(&l);
@@ -375,7 +374,7 @@ fn a_holding_approval_runs_every_step() {
     let dir = TestDir::new("fleet-rollout");
     let l = host(&dir);
     std::fs::write(l.plan_file(), PLAN).unwrap();
-    let t = fleet::ticket::sign(&key(), PLAN, SHOWN);
+    let t = fleet::approval::sign(&key(), PLAN, SHOWN);
     let clock = RefCell::new(SHOWN + 1);
     let fake = Fake::new(&l);
     let mut asked = 0;

@@ -1,13 +1,22 @@
 # Skills that evolve
 
 > **Note, 2026-11-10.** The host App named below is not made. The industry has one GitHub App (`docs/specs/2026-11-10-one-github-app.md`), and the host's jobs act as it with a scoped token. Read "A new GitHub App, `tehas-host`" and its three secrets as that app.
+>
+> **Names as of the spec's date.** The chat (`industry-chat`, `[chat]`, `crates/chat`) became foreman (`industry-foreman`, `[foreman]`, `crates/foreman`) on 2026-11-03, and foreman is the workshop now (`industry-workshop`, `[workshop]`, `crates/workshop`). Read the old names as the workshop's.
 
 The millwright and each factory's concierge learn on their own. An agent leaving
 its shift judges the skills it used and may change them. Its change merges by
 itself. The next shift runs the newest skills, and industry records which commit
 each shift ran, so the stats show whether a change helped or hurt.
 
-Status: draft for the owner. Nothing here is built.
+Status: part 1 of "Order of the work", the recording, is built (#251,
+`docs/plans/2026-11-01-skills-evolve-recording.md`): the skills commit on
+shifts and cases, `skill_reads` and `mw-mem stats --by-skills`. The rest is
+not built. The parts that merge with no person are not adopted (clean house,
+2026-11-24): the door and its merges (parts 4 and 6), the exception to
+AGENTS.md hard rule 6 under "What this overrides", and "No person merges
+these" under "What the owner decided". Hard rule 6 holds: nothing merges on
+its own. Read those sections as a record of the proposal.
 
 ## Why
 

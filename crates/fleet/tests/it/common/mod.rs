@@ -3,22 +3,18 @@
 
 #![allow(dead_code)]
 
-use std::cell::RefCell;
 use std::io;
 use std::ops::Deref;
 use std::path::Path;
 
-use fleet::hex::hex;
-use fleet::layout::Layout;
-use fleet::run::{Output, Runner};
+use fleet::{Output, Runner};
+use provision::layout::Layout;
+use settings::secrets::hex;
 use testing::fake_host::{self, Reply};
 
 #[derive(Default)]
 pub struct Host {
     host: fake_host::Host,
-    /// The API root a test's fake GitHub listens on. Without one, GitHub is
-    /// an address nothing listens on, so no test reaches the real one.
-    pub github: RefCell<Option<String>>,
 }
 
 impl Deref for Host {
@@ -30,13 +26,6 @@ impl Deref for Host {
 }
 
 impl Host {
-    /// A host whose GitHub is the fake at `url`.
-    pub fn with_github(url: &str) -> Host {
-        let h = Host::default();
-        *h.github.borrow_mut() = Some(url.to_owned());
-        h
-    }
-
     /// Fails the test when any command, argument, standard input or
     /// environment value the host was given holds `key`, raw or as hex.
     pub fn assert_never_given(&self, key: &[u8]) {
@@ -115,13 +104,6 @@ impl Runner for Host {
     ) -> io::Result<Output> {
         out(self.call_env(program, args, env))
     }
-
-    fn github_api(&self) -> String {
-        self.github
-            .borrow()
-            .clone()
-            .unwrap_or_else(|| "http://127.0.0.1:9".to_owned())
-    }
 }
 
 /// The host as the fleet sees it from the laptop.
@@ -139,7 +121,7 @@ pub fn key_in(dir: &Path, industry: &str, bytes: &[u8]) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let keys = dir.join("keys");
     std::fs::create_dir_all(&keys).unwrap();
-    let file = fleet::keys::path(&keys, industry);
+    let file = fleet::approval::key_file(&keys, industry);
     std::fs::write(&file, bytes).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     keys

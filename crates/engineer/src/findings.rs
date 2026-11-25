@@ -6,38 +6,53 @@
 //! engineer's model, which proposes findings. Those not already tracked are
 //! filed in the millwright's backlog through its one filing route,
 //! [`millwright::file_issue`], labelled `tehas:improvement` and never
-//! `tehas:ready`.
+//! `tehas:ready`, as [`crate::ACTOR`] on the backlog's site.
 //!
 //! The name is "cycle findings", not "improve": that word belongs to the
 //! millwright's review of its own skill (`MW_IMPROVE_HOURS`).
 //!
 //! [`decide`] is pure, with its own tests (AGENTS.md rule 4). [`pass`] reads
-//! and writes through traits, so its tests use fakes.
+//! the factory through a trait and GitHub through tehas's ports, so its
+//! tests use fakes and tehas's fake site. How many findings the backlog
+//! holds open is `Tickets::list` of the open tickets carrying tehas's
+//! improvement mark; the search (`Tickets::search` of the backlog and of
+//! each component's repository, each on its own site), the filing
+//! (`ensure_mark` and `file`) and the comment (`note`) are the millwright's
+//! route, all as [`crate::ACTOR`] (I4, slice 12).
 //!
 //! Every tehas industry manages (from `factory_api::LOWEST`) has no
 //! improvement loop of its own (tehas#1927), so a pass runs on every factory
 //! with somewhere to file (tehas-industry#1016).
 
 use std::future::Future;
-use std::path::Path;
+use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use chrono::DateTime;
-use millwright::file_issue::{self, Tracker, Verb};
+use factory_api::mcp::Session;
+use millwright::file_issue::{self, Finding, Places, Unsearched};
 use model_client::Prompt;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tehas_ports::{
+    Actor, At, Bound, Caller, Filter, Mark, Outcome, Report, Site, State, Unread, Within,
+};
 
 use crate::decide::utc_day;
 use crate::record::{self, cut};
 use crate::score::ask_twice;
 use crate::scoring::CycleApi;
 use crate::store::Store;
+use crate::{Said, on_tickets};
 
 /// The most findings filed in one pass, as the factory's loop did.
 pub const CAP: usize = 3;
 /// The most open findings a backlog holds before a pass files more, as the
 /// factory's own loop held them before tehas 1.0 removed it.
 pub const OPEN_MAX: usize = 10;
+/// [`OPEN_MAX`] as the bound of the list that counts them: a longer list
+/// is `Unread(Cut)`, a full backlog.
+const OPEN_BOUND: NonZeroU32 = NonZeroU32::new(OPEN_MAX as u32).unwrap();
 /// The most findings the model may propose in one pass.
 pub const PROPOSALS_MAX: usize = 6;
 /// The most stopped cycles read in one pass; the rest wait for the next.
@@ -68,23 +83,23 @@ pub struct Stopped {
 impl Stopped {
     /// One session of a `factory_sessions` answer, when it is a work run that
     /// parked or failed and says when it ended.
-    pub fn from_session(s: &Value) -> Option<Stopped> {
-        let word = |k: &str| s[k].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
-        if s["kind"].as_str().is_some_and(|k| k != "work") {
+    pub fn from_session(s: &Session) -> Option<Stopped> {
+        let word = |w: Option<&str>| w.filter(|v| !v.is_empty()).map(str::to_owned);
+        if !s.is_work() {
             return None;
         }
-        let outcome = word("outcome").filter(|o| STOPPED.contains(&o.as_str()))?;
-        let ended = DateTime::parse_from_rfc3339(s["ended"].as_str()?)
+        let outcome = word(s.outcome()).filter(|o| STOPPED.contains(&o.as_str()))?;
+        let ended = DateTime::parse_from_rfc3339(s.ended.as_deref()?)
             .ok()?
             .timestamp();
         Some(Stopped {
-            id: word("id")?,
-            issue: s["issue"].as_u64()?,
+            id: word(s.id.as_deref())?,
+            issue: s.issue?,
             ended,
             outcome,
-            failure_kind: word("failureKind"),
-            cause: word("failureCause"),
-            park_reason: word("parkReason"),
+            failure_kind: word(s.failure_kind.as_deref()),
+            cause: word(s.failure_cause.as_deref()),
+            park_reason: word(s.park_reason.as_deref()),
         })
     }
 }
@@ -336,14 +351,6 @@ pub trait FactoryReads: CycleApi {
     fn stopped_since(&self, since: i64) -> impl Future<Output = Result<Vec<Stopped>, String>>;
 }
 
-/// Where the filing route's GitHub comes from. A pass asks for it only once
-/// it has cycles to put to the model, so a held pass mints no token, and it
-/// is async so a token is minted on the caller's own runtime.
-pub trait Tracks {
-    type Tracker: Tracker;
-    fn tracker(&self) -> impl Future<Output = Result<&Self::Tracker, String>>;
-}
-
 /// Where one factory's findings go: the millwright's backlog and the
 /// components, as its `millwright.env` names them.
 pub struct Target<'a, A> {
@@ -354,7 +361,52 @@ pub struct Target<'a, A> {
     /// None when `MW_BACKLOG` or `MW_COMPONENTS` is not set, or does not
     /// read: then no pass runs, and this says why.
     pub filing: Result<file_issue::Settings, String>,
+    /// The site of the backlog's project, where the open findings are
+    /// counted, searched and filed; None when there is nowhere to file.
+    pub backlog: Option<Arc<dyn Site>>,
+    /// The site of each component's repository, by its `owner/name`, where
+    /// a finding is searched for before it is filed.
+    pub components: Vec<(String, Arc<dyn Site>)>,
     pub api: &'a A,
+}
+
+/// The filing route's places: the backlog's site and each component's, as
+/// [`crate::ACTOR`], what each handle met kept in the pass's [`Said`].
+struct Filing<'a> {
+    backlog: (&'a str, &'a Arc<dyn Site>),
+    components: &'a [(String, Arc<dyn Site>)],
+    said: &'a Said,
+    /// The pass's time, when a filing's attempt starts.
+    now: i64,
+}
+
+impl Places for Filing<'_> {
+    fn site(&self, repo: &str) -> Result<Arc<dyn Site>, String> {
+        if repo == self.backlog.0 {
+            return Ok(Arc::clone(self.backlog.1));
+        }
+        self.components
+            .iter()
+            .find(|(r, _)| r == repo)
+            .map(|(_, site)| Arc::clone(site))
+            .ok_or_else(|| format!("{repo}: no site"))
+    }
+
+    fn actor(&self) -> Actor {
+        crate::ACTOR
+    }
+
+    fn caller(&self) -> Caller {
+        github_client::ports::ENGINEER
+    }
+
+    fn said(&self, reports: Vec<Report>) {
+        self.said.add(reports);
+    }
+
+    fn now(&self) -> At {
+        At::new(self.now)
+    }
 }
 
 /// What one factory's pass did, as the store keeps it.
@@ -364,10 +416,12 @@ pub struct Done {
     pub filed: usize,
     pub commented: usize,
     pub dropped: usize,
-    /// Why no pass ran, when none did.
+    /// Why no pass ran, when none did, or why its proposals were held.
     pub held: Option<String>,
     /// What failed in the filing, one line each. The cursor still moves:
-    /// the cycles were read.
+    /// the cycles were read. When a component's repository could not be
+    /// searched, every proposal is one, `not searched: <title>: held`,
+    /// with `held` naming the repository, and the cursor stays.
     pub failed: Vec<String>,
 }
 
@@ -377,14 +431,15 @@ pub struct Done {
 /// moves in the same transaction as the record. A model that answers off
 /// the shape twice moves it too, so the same cycles are not paid for on
 /// every pass. An error is the store, the factory's reads, GitHub or a
-/// model that does not answer, which leave the cursor where it was.
+/// model that does not answer, which leave the cursor where it was. What
+/// the backlog's site met goes to `said`.
 pub async fn pass<A: FactoryReads>(
     store: &mut Store,
     target: &Target<'_, A>,
-    tracks: &impl Tracks,
     model: &impl Prompt,
     limit: u64,
     now: i64,
+    said: &Said,
 ) -> Result<Done, String> {
     let name = target.name;
     let held = |why: String| Done {
@@ -416,21 +471,44 @@ pub async fn pass<A: FactoryReads>(
         store.record_findings(name, &d, None, now)?;
         return Ok(d);
     };
-    let gh = tracks.tracker().await.map_err(|e| format!("{name}: {e}"))?;
-    let open = open_findings(gh, &filing.backlog)?;
-    if open >= OPEN_MAX {
-        let d = held(format!(
-            "{} holds {open} open {}, the most at once",
-            filing.backlog,
-            queue::ticket::industry::IMPROVEMENT
-        ));
-        store.record_findings(name, &d, None, now)?;
-        return Ok(d);
-    }
+    let backlog = target
+        .backlog
+        .as_ref()
+        .ok_or_else(|| format!("{name}: no site for {}", filing.backlog))?;
+    let open = match open_findings(backlog, said).await {
+        Ok(open) => Some(open),
+        Err(Outcome::Unread(Unread::Cut)) => None,
+        Err(e) => {
+            return Err(format!(
+                "{}: the open findings: {}",
+                filing.backlog,
+                e.line()
+            ));
+        }
+    };
+    let label = queue::ticket::industry::IMPROVEMENT;
+    let open = match open {
+        Some(n) if n < OPEN_MAX => n,
+        full => {
+            let why = match full {
+                Some(n) => format!("holds {n} open {label}, the most at once"),
+                None => format!("holds more than {OPEN_MAX} open {label}, past the most at once"),
+            };
+            let d = held(format!("{} {why}", filing.backlog));
+            store.record_findings(name, &d, None, now)?;
+            return Ok(d);
+        }
+    };
+    let gh = Filing {
+        backlog: (&filing.backlog, backlog),
+        components: &target.components,
+        said,
+        now,
+    };
     let mut reads = Vec::new();
     for s in stopped {
         let log = match target.api.session(&s.id).await {
-            Ok(session) if record::has_log(&session, record::LOG) => target
+            Ok(session) if session.has_log(record::LOG) => target
                 .api
                 .log_tail(&s.id, record::LOG, LOG_BYTES)
                 .await
@@ -462,14 +540,51 @@ pub async fn pass<A: FactoryReads>(
         return Ok(done);
     };
     let mut hits = Vec::new();
+    let mut unreached: Vec<(String, String)> = Vec::new();
     for p in &proposals {
-        hits.push(match search(gh, filing, &p.search, &p.title) {
-            Ok(h) => Some(h),
-            Err(e) => {
-                done.failed.push(format!("search: {e}"));
-                None
-            }
-        });
+        // One repository the App cannot reach holds the whole pass: no
+        // search after it is of use.
+        if !unreached.is_empty() {
+            break;
+        }
+        hits.push(
+            match search(&gh, filing, &p.search, &p.title, &mut unreached).await {
+                Ok(h) => Some(h),
+                Err(e) => {
+                    done.failed.push(format!("search: {e}"));
+                    None
+                }
+            },
+        );
+    }
+    // A component's repository the App cannot reach holds every proposal
+    // of the pass, whatever its component: a finding held only there
+    // would not be seen, so none is filed or commented on as if it had
+    // no hit. Said once, each proposal reported not searched, and the
+    // cursor kept, so the cycles are read again once it answers.
+    if !unreached.is_empty() {
+        let said: Vec<String> = unreached
+            .iter()
+            .map(|(repo, why)| {
+                let names: Vec<&str> = filing
+                    .components
+                    .iter()
+                    .filter(|(_, r)| r.as_deref() == Some(repo.as_str()))
+                    .map(|(n, _)| n.as_str())
+                    .collect();
+                format!("component {} ({repo}): {why}", names.join(" "))
+            })
+            .collect();
+        done.held = Some(format!(
+            "not searched this pass, every proposal held, this pass will be asked again: {}",
+            said.join("; ")
+        ));
+        done.failed = proposals
+            .iter()
+            .map(|p| format!("not searched: {}: held", p.title))
+            .collect();
+        store.record_findings(name, &done, None, now)?;
+        return Ok(done);
     }
     let stack: Vec<String> = filing
         .components
@@ -477,7 +592,6 @@ pub async fn pass<A: FactoryReads>(
         .filter_map(|(_, r)| r.clone())
         .filter(|r| !r.eq_ignore_ascii_case(target.repo))
         .collect();
-    let scratch = std::env::temp_dir();
     let cap = CAP.min(OPEN_MAX - open);
     for action in decide(&proposals, &hits, &filing.backlog, &components, &stack, cap) {
         match action {
@@ -488,12 +602,11 @@ pub async fn pass<A: FactoryReads>(
                     "Seen again by the cycle findings of {name}:\n\n{}",
                     cut(&p.body, BODY_MAX)
                 );
-                match write(gh, filing, &scratch, &body, |b| Verb::Comment {
-                    issue,
-                    body: b,
-                }) {
-                    Ok(()) => done.commented += 1,
-                    Err(e) => done.failed.push(e),
+                match file_issue::comment(filing, &gh, issue, &body).await {
+                    Ok(_) => done.commented += 1,
+                    Err(stop) => done
+                        .failed
+                        .push(format!("comment on #{issue}: {}", stop.why)),
                 }
             }
             Action::File {
@@ -505,17 +618,17 @@ pub async fn pass<A: FactoryReads>(
                 if cross_project {
                     marks.push(queue::ticket::industry::CROSS_PROJECT);
                 }
-                let verb = |b| Verb::New {
+                let finding = Finding {
                     component: p.component.clone(),
                     severity: p.severity.clone(),
                     title: cut(&p.title, TITLE_MAX),
-                    body: b,
+                    text: cut(&p.body, BODY_MAX),
                     security: false,
-                    marks: marks.clone(),
+                    marks,
                 };
-                match write(gh, filing, &scratch, &cut(&p.body, BODY_MAX), verb) {
-                    Ok(()) => done.filed += 1,
-                    Err(e) => done.failed.push(e),
+                match file_issue::file(filing, &gh, &finding).await {
+                    Ok(_) => done.filed += 1,
+                    Err(stop) => done.failed.push(format!("file: {}", stop.why)),
                 }
             }
         }
@@ -524,85 +637,78 @@ pub async fn pass<A: FactoryReads>(
     Ok(done)
 }
 
-/// How many open findings `backlog` holds, counted up to [`OPEN_MAX`].
-fn open_findings(gh: &impl Tracker, backlog: &str) -> Result<usize, String> {
-    let label = format!("label:\"{}\"", queue::ticket::industry::IMPROVEMENT);
-    let most = u32::try_from(OPEN_MAX).unwrap_or(u32::MAX);
-    gh.issues(backlog, "open", &label, most)
-        .map(|found| found.len())
-        .map_err(|e| format!("{backlog}: the open findings: {e}"))
+/// How many open findings the backlog's site holds: its open tickets that
+/// carry tehas's improvement mark, its proposal state. More than
+/// [`OPEN_MAX`] is `Unread(Cut)`.
+#[expect(
+    clippy::field_reassign_with_default,
+    reason = "P1's freeze rule: a ports struct is built from its default and its fields set by name, never a literal"
+)]
+async fn open_findings(backlog: &Arc<dyn Site>, said: &Said) -> tehas_ports::Got<usize> {
+    let mut open = Filter::default();
+    open.open = Some(true);
+    open.carrying = vec![Mark::State(State::Proposal)];
+    on_tickets(backlog, said, move |t| {
+        t.list(&open, Bound::from(OPEN_BOUND))
+    })
+    .await
+    .map(|found| found.items().len())
 }
 
 /// The issues the backlog and the components hold for `words`, through the
-/// filing route's own search.
-fn search(
-    gh: &impl Tracker,
+/// filing route's own search ([`file_issue::search_in`], as
+/// [`file_issue::search`] reads, the first [`file_issue::SEARCH_FIRST`]
+/// of each): every hit, or the first failure. A component's repository
+/// the App cannot reach (no site, `NotFound` or `Forbidden`: not
+/// installed there, or not granted it) is kept in `unreached` with why,
+/// and neither searched again this pass nor a failure of this search; one
+/// already there is skipped.
+async fn search(
+    gh: &Filing<'_>,
     filing: &file_issue::Settings,
     words: &str,
     title: &str,
+    unreached: &mut Vec<(String, String)>,
 ) -> Result<Vec<Hit>, String> {
     let words = match words.trim() {
         "" => title.trim(),
         w => w,
     };
-    let repos = std::iter::once(filing.backlog.as_str())
-        .chain(filing.components.iter().filter_map(|(_, r)| r.as_deref()));
     let mut out = Vec::new();
-    for repo in repos {
-        for f in gh.issues(repo, "all", words, 10)? {
-            out.push(Hit {
-                repo: repo.to_owned(),
+    for repo in filing.searched() {
+        if unreached.iter().any(|(r, _)| *r == repo) {
+            continue;
+        }
+        let found = file_issue::search_in(
+            gh,
+            &repo,
+            words,
+            Within::Everything,
+            None,
+            file_issue::SEARCH_FIRST,
+        )
+        .await;
+        match found {
+            Ok(found) => out.extend(found.into_iter().map(|f| Hit {
+                repo: f.repo,
                 number: f.number,
-                open: f.state.eq_ignore_ascii_case("open"),
+                open: f.open,
                 title: f.title,
-            });
+            })),
+            Err(u) if repo != filing.backlog && unreachable(&u) => {
+                unreached.push((repo, u.line()));
+            }
+            Err(u) => return Err(format!("{repo}: {}", u.line())),
         }
     }
     Ok(out)
 }
 
-/// Runs one writing verb of the filing route with `body` in a file of its
-/// own, which is removed after.
-fn write(
-    gh: &impl Tracker,
-    filing: &file_issue::Settings,
-    dir: &Path,
-    body: &str,
-    verb: impl FnOnce(std::path::PathBuf) -> Verb,
-) -> Result<(), String> {
-    let file = tempfile_in(dir)?;
-    std::fs::write(&file, body).map_err(|e| format!("{}: {e}", file.display()))?;
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = file_issue::run(&verb(file.clone()), filing, gh, &mut out, &mut err);
-    let _ = std::fs::remove_file(&file);
-    match code {
-        0 => Ok(()),
-        c => Err(format!(
-            "file-issue exited {c}: {}",
-            String::from_utf8_lossy(&err).trim()
-        )),
-    }
-}
-
-/// A new file name in `dir`, made mode 600 so no one else reads a finding
-/// before it is filed.
-fn tempfile_in(dir: &Path) -> Result<std::path::PathBuf, String> {
-    use std::os::unix::fs::OpenOptionsExt;
-    for n in 0..100u32 {
-        let p = dir.join(format!(
-            "industry-engineer-finding-{}-{n}.md",
-            std::process::id()
-        ));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&p)
-        {
-            Ok(_) => return Ok(p),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(format!("{}: {e}", p.display())),
-        }
-    }
-    Err(format!("{}: no free name for a finding", dir.display()))
+/// Whether a search's failure says the App cannot reach the repository at
+/// all, rather than that this search failed.
+fn unreachable(u: &Unsearched) -> bool {
+    matches!(
+        u,
+        Unsearched::Site(_) | Unsearched::Outcome(Outcome::NotFound | Outcome::Forbidden)
+    )
 }

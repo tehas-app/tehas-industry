@@ -4,10 +4,12 @@
 use std::path::{Path, PathBuf};
 
 use decision::Priority;
+use settings::view::engineer::{Engineer, Limits};
+use settings::view::fleet::Fleet;
+use settings::view::obeya::{self, Obeya};
+use settings::view::push::model_key_env;
 use settings::{
-    Backend, FactoryMachine, FleetIndustry, Instance, Settings, Source, concurrency_in_env,
-    credentials_in_models, credentials_in_settings, env_is_readable, env_value, instance_in_env,
-    is_name, is_platform, is_tag, is_user, load, model_key_env, secrets_in_env, secrets_in_models,
+    Backend, FactoryMachine, Instance, Settings, Source, env_value, instance_in_env, is_name, load,
 };
 
 const INDUSTRY: &str = r#"
@@ -215,10 +217,28 @@ fn factories_come_from_signed_releases_unless_a_checkout_is_named() {
     assert_eq!(
         source(&repo.load().unwrap()),
         Source::Release {
-            repo: "tehas-app/tehas".to_owned()
+            repo: "tehas-app/tehas-factory".to_owned()
         },
         "the default: tehas's own releases"
     );
+    assert_eq!(settings::RELEASE_REPO_DEFAULT, "tehas-app/tehas-factory");
+    backend("release_repo = \"tehas-app/tehas-factory\"\n");
+    assert!(repo.load().is_ok(), "the new name, written out");
+    // The old name is refused, in any case, and the problem names the new
+    // one: GitHub's redirect ends once the name is used again.
+    // The old name is the new one without its suffix, so no test writes it.
+    let renamed = settings::RELEASE_REPO_DEFAULT
+        .strip_suffix("-factory")
+        .expect("the new name");
+    for old in [renamed.to_owned(), renamed.to_uppercase()] {
+        backend(&format!("release_repo = {old:?}\n"));
+        refused(
+            &repo,
+            &format!(
+                "industry.toml: backend release_repo {old:?} is tehas's old name; it is \"tehas-app/tehas-factory\" now"
+            ),
+        );
+    }
     backend("release_repo = \"acme/tehas-fork\"\n");
     assert_eq!(
         source(&repo.load().unwrap()),
@@ -238,6 +258,81 @@ fn factories_come_from_signed_releases_unless_a_checkout_is_named() {
     );
     backend("platform = \"/srv/tehas\"\nrelease_repo = \"acme/tehas\"\n");
     refused(&repo, "both platform and release_repo");
+}
+
+/// Every other setting that names tehas's old repository still loads, as
+/// 1.0.x's did, with a note that names the new one: a factory whose own
+/// project is tehas, a concierge factory, a patrol target, a skills
+/// repository and a checkout to clone. Case does not matter to GitHub, so
+/// it does not here.
+#[test]
+fn other_settings_that_name_tehas_s_old_repository_load_with_a_note() {
+    // The old name is the new one without its suffix, so no test writes it.
+    let old = settings::RELEASE_REPO_DEFAULT
+        .strip_suffix("-factory")
+        .expect("the new name");
+    let upper = old.to_uppercase();
+    let repo = concierge_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    let text = text
+        .replace(
+            "git@github.com:janit/tehas.git",
+            &format!("git@github.com:{old}.git"),
+        )
+        .replace("repo = \"acme/site\"", &format!("repo = {upper:?}"));
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{text}\n[patrol]\ntargets = [{old:?}]\n\n[[skills]]\nrepo = {old:?}\nref = \"v1.0.0\"\n"
+        ),
+    );
+    repo.factory("tehas-tehas");
+    repo.write(
+        "factories/tehas-tehas/instance.env",
+        &ENV.replace("acme/web", &upper),
+    );
+    let notes = repo.load().unwrap().notes;
+    let new = settings::RELEASE_REPO_DEFAULT;
+    let note = |at: &str, value: &str| {
+        format!(
+            "{at} {value:?} names tehas's old repository; it is {new:?} now, and GitHub \
+             redirects the old name only until it is used again"
+        )
+    };
+    let platform = format!("git@github.com:{old}.git");
+    for want in [
+        note("industry.toml: backend platform", &platform),
+        note("factories/tehas-tehas/instance.env: TEHAS_REPO", &upper),
+        note("industry.toml: concierge factory acme-site repo", &upper),
+        note("industry.toml: patrol target", old),
+        note("industry.toml: skills repo", old),
+    ] {
+        assert!(notes.contains(&want), "{want:?} not in {notes:#?}");
+    }
+    assert_eq!(notes.len(), 5, "{notes:#?}");
+
+    // The new name, and a name that only starts with the old one, say
+    // nothing.
+    let repo = Repo::new();
+    repo.factory("tehas-tehas");
+    for name in [new.to_owned(), format!("{old}-industry")] {
+        repo.write(
+            "factories/tehas-tehas/instance.env",
+            &ENV.replace("acme/web", &name),
+        );
+        assert!(repo.load().unwrap().notes.is_empty(), "{name}");
+    }
+    for platform in [
+        format!("https://github.com/{new}.git"),
+        format!("https://github.com/{old}-industry"),
+        "/srv/tehas".to_owned(),
+    ] {
+        repo.write(
+            "industry.toml",
+            &INDUSTRY.replace("git@github.com:janit/tehas.git", &platform),
+        );
+        assert!(repo.load().unwrap().notes.is_empty(), "{platform}");
+    }
 }
 
 #[test]
@@ -262,14 +357,6 @@ fn every_load_refuses_an_instance_env_without_its_repository() {
         &repo,
         "factories/acme-web/instance.env: TEHAS_REPO is not set",
     );
-}
-
-#[test]
-fn millwright_does_not_decide_for_a_factory_without_its_repository() {
-    let e =
-        settings::decides_in_env(&ENV.replace("TEHAS_REPO=acme/web", "TEHAS_REPO=")).unwrap_err();
-    assert!(e.iter().any(|p| p == "TEHAS_REPO is not set"), "{e:#?}");
-    assert!(settings::decides_in_env(ENV).is_ok());
 }
 
 #[test]
@@ -722,21 +809,6 @@ fn a_secret_in_instance_env_is_refused() {
 }
 
 #[test]
-fn which_variables_look_like_secrets() {
-    let env = "TEHAS_REPO=a/b\nGH_TOKEN=x\nexport TEHAS_MODEL_KEY_MAIN=k\n  DB_PASSWORD=p\n\
-               #COMMENTED_TOKEN=x\nTEHAS_KEYBOARD=1\nNOT A VAR=1\nAPI_SECRET =s\n";
-    assert_eq!(
-        secrets_in_env(env),
-        [
-            "GH_TOKEN",
-            "TEHAS_MODEL_KEY_MAIN",
-            "DB_PASSWORD",
-            "API_SECRET"
-        ]
-    );
-}
-
-#[test]
 fn the_mcp_key_lists_are_refused_in_any_factory() {
     for name in ["TEHAS_MCP_KEYS", "TEHAS_MCP_DASHBOARD_KEYS"] {
         let repo = Repo::new();
@@ -758,115 +830,6 @@ fn the_mcp_key_lists_are_refused_in_any_factory() {
 }
 
 #[test]
-fn every_way_the_shell_sets_a_variable_is_seen() {
-    for env in [
-        "TEHAS_MCP_KEYS=k",
-        "  TEHAS_MCP_KEYS=k",
-        "export TEHAS_MCP_KEYS=k",
-        "export   TEHAS_MCP_KEYS=k",
-        "export\tTEHAS_MCP_KEYS=k",
-        "\texport\t\tTEHAS_MCP_KEYS=k",
-        "export \\\n  TEHAS_MCP_KEYS=k",
-        "TEHAS_MCP_\\\nKEYS=k",
-        "TEHAS_MCP_KEYS+=k",
-        "A=1 TEHAS_MCP_KEYS=k",
-        "A=\"1 2\" TEHAS_MCP_KEYS=k",
-        "export A=1 TEHAS_MCP_KEYS=k",
-        "A=1; TEHAS_MCP_KEYS=k",
-        "true && TEHAS_MCP_KEYS=k",
-        "(TEHAS_MCP_KEYS=k)",
-        "if true; then TEHAS_MCP_KEYS=k; fi",
-        "declare -x TEHAS_MCP_KEYS=k",
-        "readonly TEHAS_MCP_KEYS=k",
-        "typeset -x TEHAS_MCP_KEYS=k",
-        "eval \"TEHAS_MCP_KEYS=k\"",
-        "eval 'TEHAS_MCP_KEYS=k'",
-        ": ${TEHAS_MCP_KEYS:=k}",
-        "A=\"$(TEHAS_MCP_KEYS=k true)\"",
-        "read TEHAS_MCP_KEYS <<< k",
-        "printf -v TEHAS_MCP_KEYS k",
-        // A quote that opens on one line and closes on the next: the second
-        // line looks like a comment to a reader of lines.
-        "A=\"x\n#\"; TEHAS_MCP_KEYS=k",
-        "A='x\n#'; TEHAS_MCP_KEYS=k",
-        // $'' takes a backslash, so its quote ends later than a plain one.
-        "A=$'\\'' TEHAS_MCP_KEYS=k",
-        // A comment does not continue on the next line.
-        "# note \\\nTEHAS_MCP_KEYS=k",
-        // An element of an array named like a secret.
-        "TEHAS_MCP_KEYS[0]=k",
-        "TEHAS_MCP_KEYS[1+1]+=k",
-        "TEHAS_MCP_KEYS[1 + 1]=k",
-        // A name in quotes, whole or in part.
-        "export TEHAS_MCP_KEY\"S\"=k",
-        "printf -v 'TEHAS_MCP_KEYS' k",
-        "read \"TEHAS_MCP_KEYS\" <<< k",
-        "read TEHAS'_MCP_KEYS' <<< k",
-        "read \\TEHAS_MCP_KEYS <<< k",
-        "read $'TEHAS_MCP_KEYS' <<< k",
-        // A name stuck to its option.
-        "printf -vTEHAS_MCP_KEYS k",
-        "read -aTEHAS_MCP_KEYS <<< k",
-        "read -raTEHAS_MCP_KEYS <<< k",
-        // A name a reference points at.
-        "declare -n R=TEHAS_MCP_KEYS; R=k",
-        // A command in a quoted string.
-        "eval 'read TEHAS_MCP_KEYS <<< k'",
-        "eval 'printf -v TEHAS_MCP_KEYS k'",
-        "eval $'A=1\\nTEHAS_MCP_KEYS=k'",
-        // Commands that take a name without a `=`.
-        "for TEHAS_MCP_KEYS in k; do :; done",
-        "mapfile -t TEHAS_MCP_KEYS <<< k",
-        // A `#` that opens no comment: a reader that takes it for one stops
-        // reading the line.
-        ": ${X:-a #}; TEHAS_MCP_KEYS=k",
-        "X=a\u{a0}#;TEHAS_MCP_KEYS=k",
-        "X=a\u{c}#;TEHAS_MCP_KEYS=k",
-        "X=a\u{b}#;TEHAS_MCP_KEYS=k",
-        "(( # )); TEHAS_MCP_KEYS=k",
-        ": `echo #`; TEHAS_MCP_KEYS=k",
-        // A quote nested in a command in a quote is not the end of either.
-        ": \"$(echo \"a'b\")\"; TEHAS_MCP_KEYS=k",
-        // After a here document, and from inside one.
-        "cat <<EOF\nit's\nEOF\nTEHAS_MCP_KEYS=k",
-        ": <<EOF\n${TEHAS_MCP_KEYS:=k}\nEOF",
-        "eval \"$(cat <<'EOF'\nTEHAS_MCP_KEYS=k\nEOF\n)\"",
-        "eval \"$(cat <<'EOF'\nread TEHAS_MCP_KEYS\nEOF\n)\"",
-    ] {
-        assert_eq!(secrets_in_env(env), ["TEHAS_MCP_KEYS"], "{env:?}");
-    }
-}
-
-#[test]
-fn a_lower_case_name_counts_where_a_command_takes_a_name() {
-    for env in [
-        "read api_token <<< k",
-        "read -r \"api_token\" <<< k",
-        "printf -v api_token k",
-        "printf -vapi_token k",
-        "read -akey <<< k",
-        "mapfile api_token <<< k",
-        "for api_token in k; do :; done",
-        "declare -n r=api_token",
-        "eval 'read api_token <<< k'",
-    ] {
-        assert_eq!(secrets_in_env(env).len(), 1, "{env:?}");
-    }
-    assert_eq!(secrets_in_env("read API_TOKENS <<< k"), ["API_TOKENS"]);
-    for env in [
-        // The name ends with its command.
-        "read a; echo the key",
-        "read a\necho secret",
-        "read a && echo private",
-        // Lower case with no such command is a word, not a name.
-        "echo the key",
-        "echo -n secret",
-    ] {
-        assert!(secrets_in_env(env).is_empty(), "{env:?}");
-    }
-}
-
-#[test]
 fn an_array_element_names_its_variable_in_every_check() {
     let repo = Repo::new();
     repo.factory("acme-web");
@@ -875,10 +838,6 @@ fn an_array_element_names_its_variable_in_every_check() {
         &format!("{ENV}API_TOKEN[0]=the-value-itself\n"),
     );
     refused(&repo, "API_TOKEN looks like a secret");
-    assert_eq!(
-        concurrency_in_env("TEHAS_TICKET_CONCURRENCY[0]=2", 1).len(),
-        1
-    );
     assert_eq!(
         env_value("TEHAS_REPO[0]=a/b", "TEHAS_REPO").as_deref(),
         Some("a/b")
@@ -916,14 +875,12 @@ fn every_setting_after_a_here_document_is_read() {
         "((1<<2))\n",
         ": ${X:-<<EOF}\n",
     ] {
-        let env = format!("{doc}TEHAS_REPO=a/b\nTEHAS_TICKET_CONCURRENCY=2\nTEHAS_CONCURRENCY=8\n");
+        let env = format!("{doc}TEHAS_REPO=a/b\nTEHAS_MAX_CYCLES=2\nTEHAS_CONCURRENCY=8\n");
         assert_eq!(
             env_value(&env, "TEHAS_REPO").as_deref(),
             Some("a/b"),
             "{env:?}"
         );
-        assert_eq!(concurrency_in_env(&env, 2).len(), 2, "{env:?}");
-        assert!(env_is_readable(&env), "{env:?}");
     }
 
     let repo = workshop_repo();
@@ -946,20 +903,6 @@ fn a_here_document_is_text_and_not_settings() {
 
 #[test]
 fn a_file_the_reader_cannot_follow_is_refused() {
-    for env in [
-        "A='x\nTEHAS_REPO=a/b\n",
-        "A=\"x\nTEHAS_REPO=a/b\n",
-        "A=$(x\nTEHAS_REPO=a/b\n",
-        "A=${x\nTEHAS_REPO=a/b\n",
-        "A=`x\nTEHAS_REPO=a/b\n",
-        // A here document that never ends: the shell warns and takes the
-        // rest of the file as text.
-        "cat <<EOF\nTEHAS_REPO=a/b\n",
-    ] {
-        assert!(!env_is_readable(env), "{env:?}");
-    }
-    assert!(env_is_readable("A='x'\n# it's\nTEHAS_REPO=a/b\n"));
-
     let repo = Repo::new();
     repo.factory("acme-web");
     repo.write(
@@ -971,41 +914,6 @@ fn a_file_the_reader_cannot_follow_is_refused() {
     repo.factory("acme-web");
     repo.write("factories/acme-web/millwright.env", "NOTE='never closed\n");
     refused(&repo, "factories/acme-web/millwright.env: cannot be read");
-}
-
-#[test]
-fn nesting_without_end_stops_the_reader_and_not_the_process() {
-    let deep = "$(".repeat(20_000);
-    assert!(!env_is_readable(&deep));
-    assert!(!env_is_readable(&"\"${".repeat(20_000)));
-    assert!(secrets_in_env(&deep).is_empty());
-}
-
-#[test]
-fn what_only_looks_like_a_secret_is_left_alone() {
-    for env in [
-        "# TEHAS_MCP_KEYS=k",
-        "   # TEHAS_MCP_KEYS=k",
-        "A=1 # TEHAS_MCP_KEYS=k",
-        "A=1; # TEHAS_MCP_KEYS=k",
-        "A='# x' # TEHAS_MCP_KEYS=k",
-        "TEHAS_ALLOWED_LABELERS=\"alice bob\"",
-        "MW_TRAITS=\"lang=rust ui=no\"",
-        "TEHAS_REPO=acme/private_key_store",
-        "TEHAS_REPO=acme/secret",
-        // The count of tokens a model keeps free, not a list of them.
-        "PI_RESERVE_TOKENS=16384",
-        "PI_RESERVE_TOKENS=\"16384\"",
-        // tehas's own instance reads a file outside the repository this way.
-        "if [ -r \"$HOME/.config/tehas/private.env\" ]; then\n  \
-         . \"$HOME/.config/tehas/private.env\"\nfi\n",
-        "if [ \"$GH_TOKEN\" = x ]; then A=1; fi",
-        "PI_RESERVE_TOKENS=16384\nexport PI_RESERVE_TOKENS",
-        "A=\"$GH_TOKEN\"",
-    ] {
-        assert!(secrets_in_env(env).is_empty(), "{env:?}");
-    }
-    assert_eq!(secrets_in_env("A_TOKENS=abc"), ["A_TOKENS"]);
 }
 
 #[test]
@@ -1033,30 +941,16 @@ fn values_are_read_as_the_shell_reads_them() {
 
 // --- The size sets the concurrency -----------------------------------------
 
-#[test]
-fn ticket_concurrency_in_instance_env_is_refused() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!("{ENV}export TEHAS_TICKET_CONCURRENCY=3\n"),
-    );
-    refused(
-        &repo,
-        "TEHAS_TICKET_CONCURRENCY is set by the factory's size",
-    );
-}
-
-/// tehas v0.31.0's name for the same setting is the size's too.
+/// The size sets how many cycles run side by side, so the factory's file
+/// may not, exported or not.
 #[test]
 fn max_cycles_in_instance_env_is_refused() {
     let repo = Repo::new();
     repo.factory("acme-web");
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!("{ENV}TEHAS_MAX_CYCLES=3\n"),
-    );
-    refused(&repo, "TEHAS_MAX_CYCLES is set by the factory's size");
+    for line in ["TEHAS_MAX_CYCLES=3", "export TEHAS_MAX_CYCLES=3"] {
+        repo.write("factories/acme-web/instance.env", &format!("{ENV}{line}\n"));
+        refused(&repo, "TEHAS_MAX_CYCLES is set by the factory's size");
+    }
 }
 
 #[test]
@@ -1076,18 +970,6 @@ fn concurrency_above_one_needs_a_size_of_one() {
 }
 
 #[test]
-fn which_concurrency_settings_are_refused() {
-    let env = "TEHAS_CONCURRENCY=\"1\"\n# TEHAS_TICKET_CONCURRENCY=2\n";
-    assert!(concurrency_in_env(env, 4).is_empty());
-    assert_eq!(concurrency_in_env("TEHAS_CONCURRENCY=3\n", 2).len(), 1);
-    assert!(concurrency_in_env("TEHAS_CONCURRENCY=3\n", 1).is_empty());
-    assert_eq!(
-        concurrency_in_env(" TEHAS_TICKET_CONCURRENCY=1\n", 1).len(),
-        1
-    );
-}
-
-#[test]
 fn a_key_in_models_json_is_refused() {
     let repo = Repo::new();
     repo.factory("acme-web");
@@ -1098,113 +980,6 @@ fn a_key_in_models_json_is_refused() {
     refused(&repo, "local.apiKey must be $TEHAS_MODEL_KEY_<NAME>");
     repo.write("factories/acme-web/models.json", "{not json");
     refused(&repo, "models.json");
-}
-
-#[test]
-fn which_api_keys_are_allowed() {
-    let models = r#"{"providers":{
-        "a":{"apiKey":"$TEHAS_MODEL_KEY_MAIN","backupApiKey":"${TEHAS_MODEL_KEY_FLEET}"},
-        "b":{"apiKey":"unused"},
-        "c":{"apiKey":"$OTHER_VAR"},
-        "d":{"apiKey":"abcdefghijklmnopq"},
-        "e":{"apiKey":"sk-1"},
-        "f":{"backupApiKey":7},
-        "g":{}
-    }}"#;
-    assert_eq!(
-        secrets_in_models(models).unwrap(),
-        ["c.apiKey", "d.apiKey", "e.apiKey", "f.backupApiKey"]
-    );
-    assert!(secrets_in_models("{}").unwrap().is_empty());
-}
-
-#[test]
-fn a_credential_in_models_json_is_found() {
-    let models = r#"{"providers":{
-        "a":{"baseUrl":"https://user:hunter2@models.example/v1"},
-        "b":{"baseUrl":"https://user@models.example/v1"},
-        "c":{"baseUrl":"https://models.example/v1?api_key=hunter2"},
-        "d":{"baseUrl":"https://models.example/v1#hunter2"},
-        "e":{"backupBaseUrl":"https://user:hunter2@fleet.example/v1"},
-        "f":{"baseUrl":"https://models.example/v1","headers":{"Authorization":"Bearer hunter2"}},
-        "g":{"baseUrl":"https://models.example/v1","headers":{"X-Api-Key":"hunter2"}},
-        "h":{"baseUrl":"https://models.example/v1","models":[{"id":"m","headers":{"X":"y"}}]},
-        "i":{"baseUrl":"https://models.example/v1","models":[{"id":"m","apiKey":"hunter2"}]},
-        "j":{"baseUrl":"https://models.example/v1","token":"hunter2"},
-        "k":{"baseUrl":"https://models.example/v1","note":"Bearer hunter2"}
-    }}"#;
-    assert_eq!(
-        credentials_in_models(models).unwrap(),
-        [
-            "providers.a.baseUrl",
-            "providers.b.baseUrl",
-            "providers.c.baseUrl",
-            "providers.d.baseUrl",
-            "providers.e.backupBaseUrl",
-            "providers.f.headers",
-            "providers.g.headers",
-            "providers.h.models[0].headers",
-            "providers.i.models[0].apiKey",
-            "providers.j.token",
-            "providers.k.note",
-        ]
-    );
-}
-
-#[test]
-fn a_clean_models_json_has_no_credential() {
-    let models = r#"{"providers":{"fleet":{
-        "api":"openai-completions",
-        "baseUrl":"http://models.example:8080/v1",
-        "backupBaseUrl":"https://fleet.example/v1",
-        "apiKey":"$TEHAS_MODEL_KEY_MAIN",
-        "backupApiKey":"unused",
-        "authHeader":true,
-        "headers":{},
-        "models":[{"id":"m","contextWindow":262144,"maxTokens":32768,
-                   "compat":{"maxTokensField":"max_tokens"}}]
-    }}}"#;
-    assert!(credentials_in_models(models).unwrap().is_empty());
-    assert!(credentials_in_models("{}").unwrap().is_empty());
-    assert!(credentials_in_models("{not json").is_err());
-}
-
-#[test]
-fn a_credential_in_settings_json_is_found() {
-    let settings = r#"{
-        "token":"hunter2",
-        "provider":{"clientSecret":"hunter2"},
-        "packages":["git+https://user:hunter2@git.example/pack"],
-        "extra":{"url":"https://models.example/v1?token=hunter2"},
-        "login":{"credentials":{"user":"u"}},
-        "apiKey":"sk-hunter2",
-        "providers":{"x":{"apiKey":"sk-hunter2"}}
-    }"#;
-    assert_eq!(
-        credentials_in_settings(settings).unwrap(),
-        [
-            "apiKey",
-            "extra.url",
-            "login.credentials",
-            "packages[0]",
-            "provider.clientSecret",
-            "providers.x.apiKey",
-            "token",
-        ]
-    );
-}
-
-#[test]
-fn a_clean_settings_json_has_no_credential() {
-    let settings = r#"{
-        "retry":{"maxRetries":10,"provider":{"timeoutMs":600000}},
-        "defaultProvider":"fleet",
-        "defaultModel":"qwen3.8-flash-next",
-        "compaction":{"reserveTokens":16384,"keepRecentTokens":20000},
-        "packages":["git+ssh://git@github.com/acme/pack","https://acme.example/pack?v=1"],
-        "hideThinkingBlock":true
-    }"#;
-    assert!(credentials_in_settings(settings).unwrap().is_empty());
 }
 
 #[test]
@@ -1261,51 +1036,6 @@ fn names_and_tags() {
     }
     for bad in ["", "A", "a_b", "-a", "a-", "a.b", &"a".repeat(64)] {
         assert!(!is_name(bad), "{bad}");
-    }
-    for good in [
-        "git@github.com:janit/tehas.git",
-        "https://github.com/janit/tehas.git",
-        "ssh://git@github.com/janit/tehas.git",
-        "/srv/git/tehas",
-    ] {
-        assert!(is_platform(good), "{good}");
-    }
-    for bad in [
-        "",
-        "--upload-pack=x",
-        "https://bot:ghp_x@github.com/janit/tehas.git",
-        "/srv/a b",
-    ] {
-        assert!(!is_platform(bad), "{bad}");
-    }
-    for good in ["tehas", "_t", "a-1"] {
-        assert!(is_user(good), "{good}");
-    }
-    for bad in ["", "Tehas", "1a", "-a", "a b", "a;b", &"a".repeat(33)] {
-        assert!(!is_user(bad), "{bad}");
-    }
-    for good in [
-        "v0.8.0",
-        "v10.20.30",
-        "v1.0.0-rc.1",
-        "v0.22.0-rc.10",
-        "v1.0.0-beta-2",
-        "v1.0.0-beta.1",
-        "v1.0.0-rc.2",
-    ] {
-        assert!(is_tag(good), "{good}");
-    }
-    for bad in [
-        "0.8.0",
-        "v0.8",
-        "v0.8.0.1",
-        "v0.x.0",
-        "v0.8.0-",
-        "v0.8.0-a b",
-        "main",
-        "",
-    ] {
-        assert!(!is_tag(bad), "{bad}");
     }
 }
 
@@ -1562,6 +1292,20 @@ fn gateway_settings_fail_closed() {
         "token_env \"TEHAS_MODEL_KEY_MAIN\" must be INDUSTRY_<NAME>",
     );
 
+    // A name industry upgrade unsets would lose the token on the next upgrade.
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.write(
+        "industry.toml",
+        &std::fs::read_to_string(repo.path().join("industry.toml"))
+            .unwrap()
+            .replace("INDUSTRY_MODEL_TOKEN_MAIN", "INDUSTRY_OAUTH_CLIENT_SECRET"),
+    );
+    refused(
+        &repo,
+        "token_env \"INDUSTRY_OAUTH_CLIENT_SECRET\" is a name industry upgrade unsets",
+    );
+
     let repo = Repo::new();
     with_gateway(&repo);
     repo.write(
@@ -1657,9 +1401,11 @@ fn gateway_key_names() {
         settings::gateway_key_env("tehas-lab"),
         "INDUSTRY_GATEWAY_KEY_TEHAS_LAB"
     );
-    assert!(settings::is_industry_env("INDUSTRY_MODEL_TOKEN_MAIN"));
-    assert!(!settings::is_industry_env("INDUSTRY_"));
-    assert!(!settings::is_industry_env("TEHAS_MODEL_KEY_MAIN"));
+    assert!(settings::secrets::is_industry_env(
+        "INDUSTRY_MODEL_TOKEN_MAIN"
+    ));
+    assert!(!settings::secrets::is_industry_env("INDUSTRY_"));
+    assert!(!settings::secrets::is_industry_env("TEHAS_MODEL_KEY_MAIN"));
 }
 
 // --- Millwright ----------------------------------------------------------------
@@ -1689,46 +1435,6 @@ fn good_millwright_settings() {
     assert_eq!(d.repo, "acme/web");
     assert_eq!(d.control, 1);
     assert_eq!(d.allowed, ["alice", "bob"]);
-    assert_eq!(d.max_starts, 2, "tehas's default");
-    assert!(
-        !d.gives_files,
-        "off unless the instance gives images or files"
-    );
-}
-
-#[test]
-fn millwright_reads_the_grant_from_the_instance() {
-    let repo = millwright_repo();
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!("{MILLWRIGHT_ENV}TEHAS_MILLWRIGHT_MAX_RETRIES=3\nTEHAS_WORK_FILES=1\n"),
-    );
-    let b = repo.load().unwrap().millwright.unwrap();
-    assert_eq!(b.factories["acme-web"].max_starts, 3);
-    assert!(b.factories["acme-web"].gives_files);
-}
-
-#[test]
-fn the_old_fixer_names_are_refused() {
-    let repo = millwright_repo();
-    for old in [
-        "TEHAS_FIXER_LOGIN=acme-millwright",
-        "TEHAS_FIXER_MAX_RETRIES=3",
-        "TEHAS_FIXER_MAX_PLAN_ANSWERS=1",
-    ] {
-        repo.write(
-            "factories/acme-web/instance.env",
-            &format!("{MILLWRIGHT_ENV}{old}\n"),
-        );
-        let name = old.split('=').next().unwrap();
-        refused(
-            &repo,
-            &format!(
-                "{name} is no longer read; rename it TEHAS_MILLWRIGHT_{}",
-                name.strip_prefix("TEHAS_FIXER_").unwrap()
-            ),
-        );
-    }
 }
 
 #[test]
@@ -2057,7 +1763,6 @@ fn workshop_loads() {
             tickets: settings::Tickets::Labels,
             wizard: false,
             obeya: false,
-            terminal_chat: false,
             senders: Default::default(),
         })
     );
@@ -2068,33 +1773,28 @@ fn workshop_loads_with_no_notes() {
     assert!(workshop_repo().load().unwrap().notes.is_empty());
 }
 
+/// `[chat]` and `[foreman]`, `[workshop]`'s names before the renames, are
+/// tables industry.toml does not have, refused as any unknown one is.
 #[test]
-fn chat_is_refused_with_the_way_on() {
-    let repo = workshop_repo();
-    rewrite_industry(&repo, "\n[workshop]\n", "\n[chat]\n");
-    refused(
-        &repo,
-        "[chat] is [workshop]'s chat-era name and is no longer read",
-    );
-    refused(
-        &repo,
-        "upgrade to v0.13.1 first and finish its foreman migration",
-    );
-    refused(&repo, "\"From the chat to foreman\"");
-}
-
-#[test]
-fn chat_is_refused_whatever_it_holds() {
-    for table in [
-        "\n[chat]\n",
-        "\n[chat]\nlisten = 7\n",
-        "\n[chat]\nnot_a_key = 1\n",
-    ] {
+fn the_workshops_old_tables_are_unknown() {
+    for old in ["chat", "foreman"] {
+        let repo = workshop_repo();
+        rewrite_industry(&repo, "\n[workshop]\n", &format!("\n[{old}]\n"));
+        refused(&repo, &format!("unknown field `{old}`"));
         let repo = workshop_repo();
         let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-        repo.write("industry.toml", &format!("{text}{table}"));
-        refused(&repo, "upgrade to v0.13.1 first");
+        repo.write(
+            "industry.toml",
+            &format!("{text}\n[{old}]\nnot_a_key = 1\n"),
+        );
+        refused(&repo, &format!("unknown field `{old}`"));
     }
+    let repo = workshop_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[foreman]\ntickets = \"managed\"\n"),
+    );
+    refused(&repo, "unknown field `foreman`");
 }
 
 #[test]
@@ -2156,17 +1856,6 @@ fn a_malformed_sender_is_refused() {
 }
 
 #[test]
-fn chat_beside_workshop_is_refused_as_chat() {
-    let repo = workshop_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}{}", WORKSHOP.replace("[workshop]", "[chat]")),
-    );
-    refused(&repo, "upgrade to v0.13.1 first");
-}
-
-#[test]
 fn workshop_url_is_kept_when_it_is_an_origin_on_the_industry_name() {
     let repo = workshop_repo();
     rewrite_industry(
@@ -2201,17 +1890,29 @@ fn workshop_url_refuses_what_is_no_origin_or_not_the_industry_name() {
     }
 }
 
+/// 1.0 read `[workshop] terminal_chat`; 2.0 refuses it as an unknown key,
+/// so a 1.0.x tree that turned it on loads only once `industry upgrade`'s
+/// rewrite has taken it out, naming each factory of `[workshop]`.
 #[test]
-fn workshop_terminal_chat_is_off_unless_turned_on() {
-    let chat = workshop_repo().load().unwrap().workshop.unwrap();
-    assert!(!chat.terminal_chat);
+fn a_1_0_terminal_chat_loads_once_rewritten() {
     let repo = workshop_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
         "pass_minutes = 10\nterminal_chat = true\n",
     );
-    assert!(repo.load().unwrap().workshop.unwrap().terminal_chat);
+    refused(&repo, "terminal_chat");
+    let rewrite = settings::rewrite(repo.path()).unwrap();
+    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 1, "{said:#?}");
+    assert!(
+        said[0].starts_with("industry.toml: [workshop] terminal_chat = true dropped: ")
+            && said[0].contains(" it covered acme-web;"),
+        "{said:#?}"
+    );
+    rewrite.write().unwrap();
+    assert!(repo.load().is_ok());
+    assert!(settings::rewrite(repo.path()).unwrap().changes.is_empty());
 }
 
 /// `workshop_repo` with `[workshop] url` set, and `more` after it.
@@ -2240,29 +1941,13 @@ fn a_host_site_needs_no_setting() {
     assert_eq!(settings::HOST_LABEL, "-host");
 }
 
+/// 2.0 knows no `[workshop] host_label`: `industry upgrade`'s rewrite takes
+/// 1.0's `"-host"` out, and the loader refuses the key, whatever it holds.
 #[test]
-fn the_old_host_label_setting_is_taken_only_as_the_fixed_one_with_a_note() {
-    // 0.37.x needs the key, so a tree both read keeps it until the last
-    // host is upgraded.
-    let s = url_repo("http://industry.tehas", "host_label = \"-host\"\n")
-        .load()
-        .unwrap();
-    assert!(
-        s.notes.iter().any(
-            |n| n.contains("[workshop] host_label is no longer a setting")
-                && n.contains("<factory>-host.<suffix>")
-                && n.contains("take the key out")
-        ),
-        "{:#?}",
-        s.notes
-    );
-    for other in ["\"-site\"", "\"\"", "1"] {
-        let repo = url_repo("http://industry.tehas", &format!("host_label = {other}\n"));
-        refused(&repo, "[workshop] host_label is no longer a setting");
-        // Taking the key out would stop a host still on 0.37.x, which
-        // needs it, from reading the settings and so from upgrading.
-        refused(&repo, "set it to \"-host\" in a pull request");
-        refused(&repo, "take the key out if no host runs industry 0.37.x");
+fn the_old_host_label_setting_is_an_unknown_key() {
+    for value in ["\"-host\"", "\"-site\"", "\"\"", "1"] {
+        let repo = url_repo("http://industry.tehas", &format!("host_label = {value}\n"));
+        refused(&repo, "unknown field `host_label`");
     }
 }
 
@@ -2289,18 +1974,7 @@ fn a_host_site_that_is_a_factory_s_name_is_refused() {
 }
 
 #[test]
-fn host_sites_are_apart_on_https_or_under_one_label() {
-    for (url, apart) in [
-        ("https://industry.example.org", true),
-        ("https://industry.tehas", true),
-        ("http://industry.tehas", true),
-        ("http://industry.tehas:8490", true),
-        ("http://industry.example.org", false),
-        ("http://industry", false),
-        ("http://chat.tehas", false),
-    ] {
-        assert_eq!(settings::host_sites_apart(url), apart, "{url}");
-    }
+fn a_host_site_is_the_factory_s_name_and_the_host_label() {
     assert_eq!(
         settings::host_origin("http://industry.tehas:8490", "acme-web").as_deref(),
         Some("http://acme-web-host.tehas:8490")
@@ -2360,11 +2034,7 @@ fn workshop_shifts_can_be_set() {
         "pass_minutes = 10\nshift_hours = 24\nshift_context_tokens = 16000\n",
     );
     let chat = repo.load().unwrap().workshop.unwrap();
-    assert_eq!(chat.shift_hours, settings::SHIFT_HOURS_MAX);
-    assert_eq!(
-        chat.shift_context_tokens,
-        settings::SHIFT_CONTEXT_TOKENS_MIN
-    );
+    assert_eq!((chat.shift_hours, chat.shift_context_tokens), (24, 16000));
 }
 
 #[test]
@@ -2391,12 +2061,16 @@ fn workshop_shift_context_tokens_floor() {
     refused(&repo, "workshop shift_context_tokens");
 }
 
+/// pi's default `reserveTokens`: pi compacts once the context comes this
+/// close to the window.
+const PI_RESERVE_TOKENS: u64 = 16384;
+
 #[test]
 fn workshop_shift_limit_must_sit_below_the_window() {
     let repo = workshop_repo();
     repo.write(
         "models.json",
-        &WORKSHOP_MODELS.replace("262144", &(56000 + settings::PI_RESERVE_TOKENS).to_string()),
+        &WORKSHOP_MODELS.replace("262144", &(56000 + PI_RESERVE_TOKENS).to_string()),
     );
     refused(&repo, "workshop shift_context_tokens 56000");
     rewrite_industry(
@@ -2420,11 +2094,14 @@ fn workshop_model_needs_a_window_pi_can_compact_in() {
     );
     let at = |window: u64| WORKSHOP_MODELS.replace("262144", &window.to_string());
     // Accepted before: below pi's keepRecentTokens, and just above them.
-    for small in [32768, 36400, settings::PI_COMPACT_WINDOW_MIN - 1] {
+    // pi's keepRecentTokens, a summary of up to 0.8 of its reserveTokens,
+    // and the reserve.
+    let least = 20000 + 13107 + PI_RESERVE_TOKENS;
+    for small in [32768, 36400, least - 1] {
         repo.write("models.json", &at(small));
         refused(&repo, "pi could not make room");
     }
-    repo.write("models.json", &at(settings::PI_COMPACT_WINDOW_MIN));
+    repo.write("models.json", &at(least));
     repo.load().unwrap();
 }
 
@@ -2801,19 +2478,17 @@ fn workshop_refuses_a_factory_named_millwright() {
 
 #[test]
 fn workshop_refuses_a_factory_named_after_its_container() {
-    for name in ["workshop", "foreman"] {
-        let repo = workshop_repo();
-        repo.factory(name);
-        refused(
-            &repo,
-            &format!("factories/{name}: {name} is the workshop's container"),
-        );
-    }
+    let repo = workshop_repo();
+    repo.factory("workshop");
+    refused(
+        &repo,
+        "factories/workshop: workshop is the workshop's container",
+    );
 }
 
 #[test]
-fn a_factory_may_be_named_foreman_without_the_workshop() {
-    let repo = Repo::new();
+fn a_factory_may_be_named_foreman() {
+    let repo = workshop_repo();
     repo.factory("foreman");
     repo.load().unwrap();
 }
@@ -2867,61 +2542,16 @@ fn mcp_key_env_forms_name() {
     );
 }
 
+/// The workshop's secret names before the renames are read by nothing,
+/// so nothing refuses them either.
 #[test]
-fn a_secret_under_its_foreman_name_is_refused_with_the_new_name() {
-    for (old, workshop, new) in [
-        (
-            "INDUSTRY_FOREMAN_APP_KEY",
-            "INDUSTRY_WORKSHOP_APP_KEY",
-            "INDUSTRY_GITHUB_APP_KEY",
-        ),
-        (
-            "INDUSTRY_FOREMAN_CLIENT_ID",
-            "INDUSTRY_WORKSHOP_CLIENT_ID",
-            "INDUSTRY_GITHUB_CLIENT_ID",
-        ),
-        (
-            "INDUSTRY_FOREMAN_GATE_KEY",
-            "INDUSTRY_WORKSHOP_GATE_KEY",
-            "INDUSTRY_WORKSHOP_GATE_KEY",
-        ),
-        (
-            "INDUSTRY_FOREMAN_SENDER_WORK_SESSION",
-            "INDUSTRY_WORKSHOP_SENDER_WORK_SESSION",
-            "INDUSTRY_WORKSHOP_SENDER_WORK_SESSION",
-        ),
-    ] {
-        let e = settings::foreman_secret(old).unwrap();
+fn a_secret_under_an_old_workshop_name_is_not_refused() {
+    for old in ["INDUSTRY_FOREMAN_APP_KEY", "INDUSTRY_CHAT_APP_KEY"] {
         assert!(
-            e.contains(&format!("{old} is the workshop's old name for {workshop}"))
-                && e.contains(&format!("sudo industry secrets set {new}"))
-                && e.contains(&format!("sudo industry secrets unset {old}")),
-            "{e}"
+            settings::refused_secrets(&format!("{old}=secret-a\n")).is_empty(),
+            "{old}"
         );
-        let refused = settings::refused_secrets(&format!("{old}=secret-a\n"));
-        assert_eq!(refused, vec![e], "{old}");
-        assert!(!refused[0].contains("secret-a"), "names only: {refused:?}");
     }
-    for name in [
-        "INDUSTRY_FOREMAN_",
-        "INDUSTRY_WORKSHOP_APP_KEY",
-        "INDUSTRY_CHAT_APP_KEY",
-        "FOREMAN_APP_KEY",
-    ] {
-        assert_eq!(settings::foreman_secret(name), None, "{name}");
-    }
-}
-
-#[test]
-fn a_chat_era_secret_is_refused_with_the_way_on() {
-    let e = settings::chat_era_secret("INDUSTRY_CHAT_APP_KEY").unwrap();
-    assert!(
-        e.contains("INDUSTRY_CHAT_APP_KEY is a chat-era name")
-            && e.contains("upgrade to v0.13.1 first and finish its foreman migration"),
-        "{e}"
-    );
-    assert_eq!(settings::chat_era_secret("INDUSTRY_FOREMAN_APP_KEY"), None);
-    assert_eq!(settings::chat_era_secret("INDUSTRY_WORKSHOP_APP_KEY"), None);
 }
 
 #[test]
@@ -3104,7 +2734,6 @@ fn concierge_loads_with_defaults() {
         settings::Limits {
             tokens_per_day: 500_000,
             conversations_per_day: 100,
-            filed_per_day: 5,
             messages_per_conversation: 12,
         }
     );
@@ -3152,7 +2781,7 @@ fn concierge_managed_defaults_its_mcp_url() {
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write(
         "industry.toml",
-        &format!("{text}{WORKSHOP}url = \"http://industry.tehas\"\nhost_label = \"-host\"\n"),
+        &format!("{text}{WORKSHOP}url = \"http://industry.tehas\"\n"),
     );
     concierge_env_domain(&repo, "acme-web.tehas");
     repo.write(
@@ -3366,7 +2995,6 @@ fn concierge_refuses_a_limit_of_zero() {
     for limit in [
         "tokens_per_day",
         "conversations_per_day",
-        "filed_per_day",
         "messages_per_conversation",
     ] {
         let repo = concierge_repo();
@@ -3379,6 +3007,33 @@ fn concierge_refuses_a_limit_of_zero() {
         assert_eq!(problems.len(), 1, "{limit}: {problems:#?}");
         assert!(problems[0].contains(limit), "{problems:#?}");
     }
+}
+
+/// 1.0 took `[concierge.limits] filed_per_day`; 2.0 knows no such key, so
+/// the tree loads only once `industry upgrade`'s rewrite has taken it out.
+#[test]
+fn concierge_filed_per_day_loads_once_rewritten() {
+    let repo = concierge_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}\n[concierge.limits]\nfiled_per_day = 5\n"),
+    );
+    let problems = repo.load().unwrap_err();
+    assert!(
+        problems.iter().any(|p| p.contains("filed_per_day")),
+        "{problems:#?}"
+    );
+    let rewrite = settings::rewrite(repo.path()).unwrap();
+    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 1, "{said:#?}");
+    assert!(
+        said[0].starts_with("industry.toml: [concierge.limits] filed_per_day dropped: "),
+        "{said:#?}"
+    );
+    rewrite.write().unwrap();
+    let c = repo.load().unwrap().concierge.unwrap();
+    assert_eq!(c.limits, settings::Limits::default());
 }
 
 #[test]
@@ -3570,9 +3225,9 @@ fn concierge_key_names() {
         settings::concierge_mcp_key_env("acme-web"),
         "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB"
     );
-    assert!(settings::is_industry_env(&settings::concierge_mcp_key_env(
-        "acme-web"
-    )));
+    assert!(settings::secrets::is_industry_env(
+        &settings::concierge_mcp_key_env("acme-web")
+    ));
 }
 
 #[test]
@@ -3654,7 +3309,7 @@ fn archive_loads_an_absolute_dir() {
     repo.write("industry.toml", &format!("{INDUSTRY}{ARCHIVE}"));
     assert_eq!(
         repo.load().unwrap().archive,
-        Some(settings::Archive {
+        Some(settings::view::archive::Section {
             dir: PathBuf::from("/var/lib/industry/archive")
         })
     );
@@ -4034,14 +3689,16 @@ fn no_factory_may_be_called_millwright_even_without_millwright() {
 }
 
 /// A factory `mcp-caller` would be handed INDUSTRY_GATEWAY_KEY_MCP_CALLER,
-/// the key that opens industry's MCP server (#1169, #1171).
+/// the caller key of 1.0's MCP server, which `industry upgrade` unsets: the
+/// upgrade would delete that factory's key (#1169, #1171).
 #[test]
-fn no_factory_may_take_a_name_whose_key_is_industrys_own() {
+fn no_factory_may_take_a_name_whose_key_the_upgrade_unsets() {
     let repo = Repo::new();
     repo.factory("acme-web").factory("mcp-caller");
     refused(
         &repo,
-        "factories/mcp-caller: its gateway key would be INDUSTRY_GATEWAY_KEY_MCP_CALLER",
+        "factories/mcp-caller: its gateway key would be INDUSTRY_GATEWAY_KEY_MCP_CALLER, \
+         a name industry upgrade unsets",
     );
 }
 
@@ -4066,61 +3723,6 @@ fn the_reserved_factory_names_are_refused_whatever_the_settings_hold() {
     for name in ["acme-web", "dev-alice", "mcp", "caller", "millwright-2"] {
         assert_eq!(settings::reserved_factory_name(name), None, "{name}");
     }
-}
-
-/// Two owners of one variable are refused, whatever the names: the folding
-/// of case and `-` into `_` is where two names become one secret (#1171).
-#[test]
-fn two_names_that_make_one_secret_are_refused() {
-    let owners = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
-        pairs
-            .iter()
-            .map(|(v, w)| ((*v).to_owned(), (*w).to_owned()))
-            .collect()
-    };
-    let clash = settings::secret_clashes(&owners(&[
-        (&settings::gateway_key_env("dev-alice"), "factory dev-alice"),
-        (&settings::developer_key_env("alice"), "developer alice"),
-    ]));
-    assert_eq!(clash.len(), 1, "{clash:?}");
-    assert!(
-        clash[0].contains("INDUSTRY_GATEWAY_KEY_DEV_ALICE")
-            && clash[0].contains("factory dev-alice")
-            && clash[0].contains("developer alice"),
-        "{clash:?}"
-    );
-    let folded = settings::secret_clashes(&owners(&[
-        (
-            &settings::concierge_mcp_key_env("mcp-key-tehas"),
-            "factory mcp-key-tehas",
-        ),
-        (
-            &settings::concierge_mcp_key_env("mcp_key_tehas"),
-            "factory mcp_key_tehas",
-        ),
-    ]));
-    assert_eq!(folded.len(), 1, "{folded:?}");
-    let caller = settings::secret_clashes(&owners(&[
-        (
-            &settings::mcp_caller_key_env(),
-            "the industry MCP server's caller",
-        ),
-        (
-            &settings::gateway_key_env("mcp-caller"),
-            "factory mcp-caller",
-        ),
-    ]));
-    assert_eq!(caller.len(), 1, "{caller:?}");
-    assert!(
-        settings::secret_clashes(&owners(&[
-            ("INDUSTRY_MCP_KEY_ACME_WEB", "factory acme-web"),
-            ("INDUSTRY_GATEWAY_KEY_ACME_WEB", "factory acme-web"),
-            ("INDUSTRY_GATEWAY_KEY_ACME_WEB", "factory acme-web"),
-            ("INDUSTRY_GATEWAY_KEY_DEV_BOB", "developer bob"),
-        ]))
-        .is_empty(),
-        "one owner may hold a variable more than once"
-    );
 }
 
 /// The settings with a developer beside a factory whose key it would share
@@ -4166,7 +3768,7 @@ fn no_factory_may_be_called_gateway() {
 fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
     let repo = workshop_repo();
     assert!(
-        settings::endpoints(&repo.load().unwrap()).is_empty(),
+        settings::view::workshop::endpoints(&repo.load().unwrap()).is_empty(),
         "no person"
     );
     with_developer(
@@ -4174,7 +3776,7 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
         "name = \"alice\"\nproject = \"acme-web\"\npool = \"main\"\n",
     );
     assert!(
-        settings::endpoints(&repo.load().unwrap()).is_empty(),
+        settings::view::workshop::endpoints(&repo.load().unwrap()).is_empty(),
         "no [workshop] url"
     );
     rewrite_industry(
@@ -4182,297 +3784,16 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
         "model = \"qwen3.8-flash-next\"\n",
         "model = \"qwen3.8-flash-next\"\nurl = \"http://industry.tehas\"\n",
     );
-    let e = settings::endpoints(&repo.load().unwrap());
+    let e = settings::view::workshop::endpoints(&repo.load().unwrap());
     assert_eq!(e.len(), 2, "each pool with a server: {e:?}");
     assert_eq!(
         e[0],
-        settings::Endpoint {
+        settings::view::workshop::Endpoint {
             pool: "main".to_owned(),
             url: "http://gateway.tehas/main/v1".to_owned(),
             models: vec!["qwen3.8-flash-next".to_owned()],
         }
     );
-}
-
-// --- The apps industry deploys: `[[app]]` ------------------------------------
-
-fn with_app(repo: &Repo, entry: &str) {
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write("industry.toml", &format!("{text}\n[[app]]\n{entry}"));
-}
-
-/// The settings load, the app is left out, and `says` is a note of it.
-fn app_dropped(repo: &Repo, app: &str, says: &str) -> settings::Settings {
-    let s = match repo.load() {
-        Ok(s) => s,
-        Err(problems) => panic!("refused; expected a note {says:?}: {problems:#?}"),
-    };
-    assert!(!s.apps.contains_key(app), "{app:?} loaded: {:#?}", s.apps);
-    let at = format!("industry.toml: app {app:?}: ");
-    assert!(
-        s.notes
-            .iter()
-            .any(|n| n.starts_with(&at) && n.contains(says)),
-        "{says:?} not in {:#?}",
-        s.notes
-    );
-    s
-}
-
-const APP: &str =
-    "name = \"billing\"\nrepo = \"acme/billing\"\nfactory = \"acme-web\"\nschema_floor = 3\n";
-
-#[test]
-fn an_app_loads_beside_the_other_sections() {
-    let repo = front_repo();
-    with_developer(
-        &repo,
-        "name = \"alice\"\nproject = \"acme-web\"\npool = \"main\"\n",
-    );
-    with_app(&repo, APP);
-    let s = repo.load().unwrap();
-    assert_eq!(
-        s.apps["billing"],
-        settings::App {
-            name: "billing".to_owned(),
-            repo: "acme/billing".to_owned(),
-            factory: "acme-web".to_owned(),
-            schema_floor: 3,
-        }
-    );
-    assert_eq!(s.pools["main"].ceiling, 4);
-    assert_eq!(s.developers["alice"].project, "acme-web");
-    assert!(settings::front(repo.path()).is_ok(), "[front] still reads");
-}
-
-#[test]
-fn apps_are_optional() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    assert!(repo.load().unwrap().apps.is_empty());
-}
-
-#[test]
-fn an_app_is_checked() {
-    let entry = |name: &str, repo: &str, factory: &str, floor: &str| {
-        format!("name = {name:?}\nrepo = {repo:?}\nfactory = {factory:?}\n{floor}")
-    };
-    let floor = "schema_floor = 3\n";
-    for (entry, name, says) in [
-        (
-            entry("Billing", "acme/billing", "acme-web", floor),
-            "Billing",
-            "not a name",
-        ),
-        (
-            entry("billing", "acme", "acme-web", floor),
-            "billing",
-            "repo \"acme\" is not owner/name",
-        ),
-        (
-            entry("billing", "acme/..", "acme-web", floor),
-            "billing",
-            "is not owner/name",
-        ),
-        (
-            entry("billing", "acme/billing", "acme-nope", floor),
-            "billing",
-            "factory \"acme-nope\" is not a factory of factories/",
-        ),
-        (
-            entry("billing", "acme/billing", "acme-web", ""),
-            "billing",
-            "no schema_floor",
-        ),
-        (
-            entry(
-                "billing",
-                "acme/billing",
-                "acme-web",
-                "schema_floor = \"3\"\n",
-            ),
-            "billing",
-            "is not a whole number",
-        ),
-        (
-            entry("billing", "acme/billing", "acme-web", "schema_floor = -1\n"),
-            "billing",
-            "is not a whole number",
-        ),
-        (
-            entry(
-                "billing",
-                "acme/billing",
-                "acme-web",
-                "schema_floor = 2.5\n",
-            ),
-            "billing",
-            "is not a whole number",
-        ),
-        (
-            entry("acme-web", "acme/billing", "acme-web", floor),
-            "acme-web",
-            "factory \"acme-web\"'s name",
-        ),
-        (
-            entry("millwright", "acme/billing", "acme-web", floor),
-            "millwright",
-            "\"millwright\" is one of industry's own names",
-        ),
-        (
-            entry("industry", "acme/billing", "acme-web", floor),
-            "industry",
-            "\"industry\" is one of industry's own names",
-        ),
-        (
-            entry("chat", "acme/billing", "acme-web", floor),
-            "chat",
-            "\"chat\" is one of industry's own names",
-        ),
-        (format!("{APP}token = \"x\"\n"), "billing", "unknown field"),
-    ] {
-        let repo = Repo::new();
-        repo.factory("acme-web");
-        with_app(&repo, &entry);
-        app_dropped(&repo, name, says);
-    }
-}
-
-#[test]
-fn a_key_twice_in_an_app_is_not_toml() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    with_app(&repo, &format!("{APP}schema_floor = 4\n"));
-    refused(&repo, "duplicate key");
-}
-
-#[test]
-fn each_defect_of_an_app_is_its_own_note() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    with_app(
-        &repo,
-        "name = \"Billing\"\nrepo = \"acme\"\nfactory = \"acme-nope\"\nschema_floor = \"x\"\n",
-    );
-    for says in [
-        "not a name",
-        "repo \"acme\" is not owner/name",
-        "factory \"acme-nope\" is not a factory",
-        "schema_floor \"x\" is not a whole number",
-    ] {
-        app_dropped(&repo, "Billing", says);
-    }
-}
-
-#[test]
-fn a_bad_app_is_left_out_and_the_rest_loads() {
-    let repo = front_repo();
-    repo.factory("acme-api").factory("acme-ops");
-    with_app(&repo, APP);
-    with_app(
-        &repo,
-        "name = \"ledger\"\nrepo = \"acme/ledger\"\nfactory = \"acme-api\"\n",
-    );
-    with_app(
-        &repo,
-        "name = \"audit\"\nrepo = \"acme/audit\"\nfactory = \"acme-ops\"\nschema_floor = 0\n",
-    );
-    with_developer(
-        &repo,
-        "name = \"alice\"\nproject = \"acme-web\"\npool = \"main\"\n",
-    );
-    let s = app_dropped(
-        &repo,
-        "ledger",
-        "no schema_floor; it has no default, so set it",
-    );
-    assert_eq!(
-        s.apps.keys().collect::<Vec<_>>(),
-        ["audit", "billing"],
-        "the other apps load"
-    );
-    assert_eq!(s.pools["main"].ceiling, 4);
-    assert_eq!(s.developers["alice"].project, "acme-web");
-    assert!(s.factories.contains_key("acme-api"));
-    assert!(
-        !s.notes
-            .iter()
-            .any(|n| n.contains("app \"billing\"") || n.contains("app \"audit\"")),
-        "the good apps have no note: {:#?}",
-        s.notes
-    );
-}
-
-#[test]
-fn an_app_without_a_name_is_noted() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    with_app(
-        &repo,
-        "repo = \"acme/billing\"\nfactory = \"acme-web\"\nschema_floor = 3\n",
-    );
-    let s = repo.load().unwrap();
-    assert!(s.apps.is_empty());
-    assert!(
-        s.notes
-            .iter()
-            .any(|n| n.starts_with("industry.toml: app: ") && n.contains("name")),
-        "{:#?}",
-        s.notes
-    );
-}
-
-#[test]
-fn an_app_is_named_once() {
-    let repo = Repo::new();
-    repo.factory("acme-web").factory("acme-api");
-    with_app(&repo, APP);
-    with_app(&repo, &APP.replace("acme-web", "acme-api"));
-    let s = repo.load().unwrap();
-    assert_eq!(s.apps["billing"].factory, "acme-web", "the first one stays");
-    assert!(
-        s.notes
-            .iter()
-            .any(|n| n == "industry.toml: app \"billing\": twice"),
-        "{:#?}",
-        s.notes
-    );
-}
-
-#[test]
-fn a_factory_takes_one_app() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    with_app(&repo, APP);
-    with_app(&repo, &APP.replace("billing", "ledger"));
-    let s = app_dropped(
-        &repo,
-        "ledger",
-        "factory \"acme-web\" is app \"billing\"'s already",
-    );
-    assert_eq!(s.apps["billing"].factory, "acme-web");
-}
-
-#[test]
-fn the_examples_commented_app_loads() {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    let read = |f: &str| std::fs::read_to_string(example.join(f)).unwrap();
-    let text = example_with_section(&example_with_servers(&read("industry.toml")), "[[app]]");
-    let repo = Repo::new();
-    repo.write("industry.toml", &text);
-    repo.write("models.json", &read("models.json"));
-    repo.write(
-        "factories/acme-web/factory.toml",
-        &read("factories/acme-web/factory.toml"),
-    );
-    repo.write(
-        "factories/acme-web/instance.env",
-        &read("factories/acme-web/instance.env"),
-    );
-    let s = repo.load().unwrap();
-    let app = &s.apps["billing"];
-    assert_eq!(app.factory, "acme-web");
-    assert_eq!(app.schema_floor, 3);
 }
 
 // --- Ticket state: `tickets` (spec 2026-11-05-ticket-state.md) ---------------
@@ -4732,7 +4053,9 @@ fn obeya_is_off_when_unset() {
     let s = workshop_repo().load().unwrap();
     assert!(!s.workshop.as_ref().unwrap().obeya);
     assert!(!s.obeya("acme-web"));
-    assert_eq!(s.obeya, None);
+    assert!(!s.obeya_on());
+    assert!(!s.features().contains(&"obeya"));
+    assert_eq!(Obeya::of(&s), None);
     let repo = Repo::new();
     repo.factory("acme-web");
     assert!(!repo.load().unwrap().obeya("acme-web"));
@@ -4743,22 +4066,56 @@ fn obeya_loads_with_the_defaults() {
     let s = obeya_repo().load().unwrap();
     assert!(s.obeya("acme-web"));
     assert!(!s.wizard("acme-web"));
+    assert!(s.obeya_on());
+    assert!(s.features().contains(&"obeya"));
     assert_eq!(
-        s.obeya,
-        Some(settings::Obeya {
+        Obeya::of(&s).unwrap().section,
+        obeya::Section {
             listen: "0.0.0.0:8493".parse().unwrap(),
             url: "http://obeya.tehas".to_owned(),
             model: "qwen3.8-flash-next".to_owned(),
             pool: "main".to_owned(),
-            limits: settings::ObeyaLimits {
+            limits: obeya::Limits {
                 messages_per_10_minutes: 30,
                 tokens_per_person_per_day: 2_000_000,
             },
             attachments: false,
-            memory: settings::ObeyaMemory::Local,
+            memory: obeya::Memory::Local,
             release: None,
+        }
+    );
+}
+
+/// The view holds what Obeya's container reads beside `[obeya]`: the
+/// factories it is on for, the workshop, the gateway, the image, the bridge
+/// and the app.
+#[test]
+fn obeyas_view_holds_what_its_container_reads() {
+    let repo = obeya_repo();
+    repo.factory("acme-api");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nobeya = false\n"),
+    );
+    let s = repo.load().unwrap();
+    let o = Obeya::of(&s).unwrap();
+    assert_eq!(o.factories, ["acme-api"]);
+    assert_eq!(
+        o.workshop,
+        Some(obeya::Workshop {
+            url: None,
+            port: 8490
         })
     );
+    assert_eq!(
+        o.gateway.as_ref().map(|g| g.url.as_str()),
+        Some("http://192.0.2.1:8480")
+    );
+    let Backend::Incus { image, .. } = &s.backend;
+    assert_eq!(&o.image, image);
+    assert_eq!(o.bridge(), Ok(settings::bridge::bridge(&s).unwrap().0));
+    assert_eq!(o.app_id(), Ok(1));
+    assert_eq!(o.app_id(), settings::app_id(&s));
 }
 
 /// The workshop and Obeya each run in a port-isolated container, and
@@ -4771,20 +4128,22 @@ fn obeyas_door_is_caddy_on_the_bridge_never_obeyas_container() {
     assert_eq!(door, "192.0.2.1:80".parse().unwrap());
     let (bridge, _) = settings::bridge::bridge(&s).unwrap();
     assert_ne!(door.ip(), settings::bridge::obeya_address(bridge));
-    let mut s = s;
-    s.obeya = None;
-    assert!(settings::bridge::obeya_door(&s).is_err());
+    // The tree before `obeya_repo` adds Obeya (no `[obeya]`, no `[workshop]
+    // obeya`, which the loader refuses without `[obeya]`) has no door.
+    let s = workshop_repo().load().unwrap();
+    let why = settings::bridge::obeya_door(&s).unwrap_err();
+    assert!(why.contains("no [obeya]"), "{why}");
 }
 
 #[test]
 fn obeya_serializes_as_its_config_names_it() {
-    let o = obeya_repo().load().unwrap().obeya.unwrap();
+    let o = Obeya::of(&obeya_repo().load().unwrap()).unwrap().section;
     let v = serde_json::to_value(&o).unwrap();
     assert_eq!(v["listen"], "0.0.0.0:8493");
     assert_eq!(v["memory"], "local");
     assert_eq!(v["attachments"], false);
     assert_eq!(v["limits"]["messages_per_10_minutes"], 30);
-    let back: settings::Obeya = serde_json::from_value(v).unwrap();
+    let back: obeya::Section = serde_json::from_value(v).unwrap();
     assert_eq!(back, o);
 }
 
@@ -4799,11 +4158,11 @@ fn an_obeya_section_sets_its_limits_attachments_and_memory() {
             text
         ),
     );
-    let o = repo.load().unwrap().obeya.unwrap();
+    let o = Obeya::of(&repo.load().unwrap()).unwrap().section;
     assert_eq!(o.limits.messages_per_10_minutes, 12);
     assert_eq!(o.limits.tokens_per_person_per_day, 2_000_000);
     assert!(o.attachments);
-    assert_eq!(o.memory, settings::ObeyaMemory::Vipune);
+    assert_eq!(o.memory, obeya::Memory::Vipune);
 }
 
 /// `obeya_repo` with `[obeya.release]` and its key file.
@@ -4823,15 +4182,16 @@ fn obeya_release_repo(tag: &str, key: &str) -> Repo {
 
 #[test]
 fn obeya_release_is_optional_and_read_when_there() {
-    assert_eq!(obeya_repo().load().unwrap().obeya.unwrap().release, None);
-    let o = obeya_release_repo("v0.1.0", "obeya-minisign.pub")
-        .load()
-        .unwrap()
-        .obeya
-        .unwrap();
+    let release = |s: &Settings| Obeya::of(s).unwrap().section;
+    assert_eq!(release(&obeya_repo().load().unwrap()).release, None);
+    let o = release(
+        &obeya_release_repo("v0.1.0", "obeya-minisign.pub")
+            .load()
+            .unwrap(),
+    );
     assert_eq!(
         o.release,
-        Some(settings::ObeyaRelease {
+        Some(obeya::Release {
             tag: "v0.1.0".to_owned(),
             key: "obeya-minisign.pub".to_owned(),
         })
@@ -4976,7 +4336,7 @@ fn obeya_shares_millwrights_pool() {
         "{problems:#?}"
     );
     repo.write("industry.toml", &format!("{text}{OBEYA}"));
-    assert!(repo.load().unwrap().obeya.is_some());
+    assert!(repo.load().unwrap().obeya_on());
 }
 
 #[test]
@@ -4996,7 +4356,7 @@ fn obeya_and_the_wizard_need_their_own_origins() {
     );
     repo.write("industry.toml", &format!("{text}{WIZARD}"));
     let s = repo.load().unwrap();
-    assert!(s.obeya.is_some() && s.wizard.is_some());
+    assert!(s.obeya_on() && s.wizard.is_some());
     // The wizard's host on another port is still the wizard's host.
     repo.write(
         "industry.toml",
@@ -5045,7 +4405,7 @@ fn obeya_needs_a_host_of_its_own() {
             ),
         );
     }
-    assert!(with_landing(OBEYA).load().unwrap().obeya.is_some());
+    assert!(with_landing(OBEYA).load().unwrap().obeya_on());
 }
 
 #[test]
@@ -5559,23 +4919,12 @@ fn wizard_is_on_while_the_wizard_field_is_some() {
 
 #[test]
 fn obeya_is_on_while_the_obeya_field_is_some() {
+    // The field is the loader's alone, so the tree before `obeya_repo` adds
+    // Obeya (no `[obeya]`, no `[workshop] obeya`) stands for it set to none.
     let s = obeya_repo().load().unwrap();
-    feature_follows_its_field(s, "obeya", |s| s.obeya = None);
-}
-
-#[test]
-fn mcp_is_on_while_the_mcp_field_is_some() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    repo.write(
-        "industry.toml",
-        &format!(
-            "{INDUSTRY}\n[mcp]\nlisten = \"127.0.0.1:8492\"\nkey_env = \"INDUSTRY_GATEWAY_KEY_MCP_CALLER\"\nfactories = [\"acme-web\"]\n"
-        ),
-    );
-    let s = repo.load().unwrap();
-    assert_eq!(s.features(), ["mcp"]);
-    feature_follows_its_field(s, "mcp", |s| s.mcp = None);
+    assert!(s.features().contains(&"obeya"), "{:?}", s.features());
+    let s = workshop_repo().load().unwrap();
+    assert!(!s.features().contains(&"obeya"), "{:?}", s.features());
 }
 
 #[test]
@@ -5612,7 +4961,7 @@ fn warehouse_loads_its_url() {
     repo.write("industry.toml", &format!("{INDUSTRY}{ARCHIVE}{WAREHOUSE}"));
     assert_eq!(
         repo.load().unwrap().warehouse,
-        Some(settings::Warehouse {
+        Some(settings::view::archive::Warehouse {
             url: "http://192.0.2.1:7480".to_owned()
         })
     );
@@ -5721,29 +5070,38 @@ fn fleet_repo(fleet: &str) -> Repo {
 #[test]
 fn fleet_is_optional() {
     let s = fleet_repo("").load().unwrap();
-    assert_eq!(s.fleet, None);
+    assert_eq!(
+        Fleet::of(&s),
+        Err(settings::view::fleet::NO_FLEET.to_owned())
+    );
 }
 
 #[test]
 fn a_fleet_loads() {
-    let fleet = fleet_repo(FLEET).load().unwrap().fleet.unwrap();
+    let fleet = Fleet::of(&fleet_repo(FLEET).load().unwrap()).unwrap();
     assert_eq!(
         fleet.industries,
         std::collections::BTreeMap::from([(
             "acme".to_owned(),
-            FleetIndustry {
+            settings::view::fleet::Industry {
                 factories: vec!["acme-web".to_owned()],
                 tag: Some("v0.10.2".to_owned()),
             }
         )])
     );
+    // The tag each factory is set to, and the backend's user.
+    assert_eq!(
+        fleet.planned,
+        std::collections::BTreeMap::from([("acme-web".to_owned(), "v0.8.0".to_owned())])
+    );
+    assert_eq!(fleet.user, "tehas");
 }
 
 /// `tag` is optional: without it the industry loads with none.
 #[test]
 fn a_fleet_tag_is_optional() {
     let repo = fleet_repo("\n[fleet.acme]\nfactories = [\"acme-web\"]\n");
-    let fleet = repo.load().unwrap().fleet.unwrap();
+    let fleet = Fleet::of(&repo.load().unwrap()).unwrap();
     assert_eq!(fleet.industries["acme"].tag, None);
 }
 
@@ -5859,9 +5217,12 @@ fn the_examples_commented_fleet_loads() {
         "factories/acme-web/instance.env",
         &read("factories/acme-web/instance.env"),
     );
-    let fleet = repo.load().unwrap().fleet.unwrap();
+    let fleet = Fleet::of(&repo.load().unwrap()).unwrap();
     assert_eq!(fleet.industries["acme"].factories, ["acme-web"]);
-    assert_eq!(fleet.industries["acme"].tag.as_deref(), Some("v0.10.2"));
+    assert_eq!(
+        fleet.industries["acme"].tag.as_deref(),
+        Some("v2.0.0-alpha.1")
+    );
 }
 
 // --- The disk guard -----------------------------------------------------------
@@ -5882,7 +5243,7 @@ fn every_disk_line_has_its_default() {
     for (line, above, undo, free) in lines {
         assert_eq!(
             line,
-            settings::DiskLine {
+            settings::view::disk::Line {
                 above,
                 undo,
                 free_bytes: free
@@ -5890,7 +5251,7 @@ fn every_disk_line_has_its_default() {
         );
         assert_eq!(line.above - line.undo, 5, "{line:?}");
     }
-    assert_eq!(disk, settings::Disk::default());
+    assert_eq!(disk, settings::view::disk::Section::default());
 }
 
 /// Each key moves its own line and leaves the rest at the default.
@@ -5908,48 +5269,69 @@ fn a_disk_line_is_moved_alone() {
     assert_eq!(disk.pool, "big");
     assert_eq!(
         disk.hold,
-        settings::DiskLine {
+        settings::view::disk::Line {
             above: 88,
             undo: 84,
             free_bytes: 20_000_000_000
         }
     );
-    assert_eq!(disk.prune, settings::Disk::default().prune);
+    assert_eq!(disk.prune, settings::view::disk::Section::default().prune);
 }
 
-/// The gone pause step's keys still load, change nothing, and each is said
-/// in a note (#828).
+/// A 1.0.x tree holding both keys 1.0 loaded with a note, `[disk] pause_*`
+/// and `[workshop] host_label = "-host"`: 2.0 refuses it as it is, the
+/// rewrite takes both out and says so, and the tree then loads with no word
+/// of either.
 #[test]
-fn the_pause_keys_load_and_are_said_as_no_longer_used() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
+fn a_1_0_tree_with_the_old_disk_and_host_label_keys_loads_once_rewritten() {
+    let repo = url_repo("http://industry.tehas", "host_label = \"-host\"\n");
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write(
         "industry.toml",
-        &format!(
-            "{INDUSTRY}\n[disk]\npause_above = 92\npause_undo = 87\npause_free_bytes = 8589934592\n"
-        ),
+        &format!("{text}\n[disk]\npause_above = 92\npause_undo = 87\n"),
     );
-    let s = repo.load().unwrap();
-    assert_eq!(s.disk, settings::Disk::default());
-    for key in ["pause_above", "pause_undo", "pause_free_bytes"] {
+    assert!(repo.load().is_err());
+    let rewrite = settings::rewrite(repo.path()).unwrap();
+    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
+    for key in [
+        "[disk] pause_above",
+        "[disk] pause_undo",
+        "[workshop] host_label",
+    ] {
         assert!(
-            s.notes
-                .iter()
-                .any(|n| n.contains(&format!("disk {key} is no longer used"))),
-            "{key}: {:#?}",
-            s.notes
+            said.iter()
+                .any(|c| c.starts_with(&format!("industry.toml: {key} dropped"))),
+            "{key}: {said:#?}"
         );
     }
-    let repo = Repo::new();
-    repo.factory("acme-web");
+    rewrite.write().unwrap();
+    let s = repo.load().unwrap();
     assert!(
-        !repo
-            .load()
-            .unwrap()
-            .notes
+        s.notes
             .iter()
-            .any(|n| n.contains("pause")),
+            .all(|n| !n.contains("pause_") && !n.contains("host_label")),
+        "{:#?}",
+        s.notes
     );
+    assert!(settings::rewrite(repo.path()).unwrap().changes.is_empty());
+}
+
+/// The gone pause step's keys (#828): 1.0 loaded them with a note, 2.0
+/// knows none of them. `industry upgrade`'s rewrite takes them out of a
+/// 1.0.x tree, and the loader refuses each as an unknown key.
+#[test]
+fn the_pause_keys_are_unknown_keys() {
+    for key in [
+        "pause_above = 92",
+        "pause_undo = 87",
+        "pause_free_bytes = 8589934592",
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("industry.toml", &format!("{INDUSTRY}\n[disk]\n{key}\n"));
+        let name = key.split(' ').next().unwrap();
+        refused(&repo, &format!("unknown field `{name}`"));
+    }
 }
 
 /// An undo line at or above its fire line is refused, naming the step.
@@ -6113,6 +5495,30 @@ fn patrol_refuses_an_empty_list_and_unknown_keys() {
     refused(&repo, "missing field `targets`");
 }
 
+/// The one answer to what a patrol may scan, which its read token reaches
+/// too: a factory's product is left out until it says `product = true`.
+#[test]
+fn patrolled_leaves_out_a_product_until_it_is_allowed() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    assert_eq!(repo.load().unwrap().patrolled(), None, "no [patrol]");
+    repo.write("industry.toml", &format!("{INDUSTRY}{PATROL}"));
+    assert_eq!(
+        repo.load().unwrap().patrolled(),
+        Some(vec!["tehas/tools".to_owned()]),
+        "acme/web is acme-web's product"
+    );
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[patrol]\nproduct = true\n"),
+    );
+    assert_eq!(
+        repo.load().unwrap().patrolled(),
+        Some(vec!["tehas/tools".to_owned(), "acme/web".to_owned()]),
+        "in [patrol] targets' order"
+    );
+}
+
 #[test]
 fn a_factory_allows_its_product_only_by_saying_so() {
     let repo = Repo::new();
@@ -6159,26 +5565,70 @@ fn engineer_repo(extra: &str) -> Repo {
 #[test]
 fn engineer_is_off_when_unset() {
     let s = workshop_repo().load().unwrap();
-    assert_eq!(s.engineer, None);
+    assert_eq!(
+        Engineer::of(&s),
+        Err(settings::view::engineer::NO_ENGINEER.to_owned())
+    );
+    assert!(!s.engineer_on());
     assert!(!s.features().contains(&"engineer"));
 }
 
 #[test]
 fn engineer_loads_every_factory_and_the_default_limit() {
     let s = engineer_repo("").load().unwrap();
+    let e = Engineer::of(&s).unwrap();
+    assert_eq!(e.score_model, "arex-2");
+    assert_eq!(e.check_model, "qwen3.8-flash-next");
+    assert_eq!(e.pool, "main");
+    let names: Vec<&str> = e.factories.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["acme-api", "acme-web"]);
     assert_eq!(
-        s.engineer,
-        Some(settings::Engineer {
-            score_model: "arex-2".to_owned(),
-            check_model: "qwen3.8-flash-next".to_owned(),
-            pool: "main".to_owned(),
-            factories: vec!["acme-api".to_owned(), "acme-web".to_owned()],
-            limits: settings::EngineerLimits {
-                tokens_per_day: 2_000_000
-            },
-        })
+        e.limits,
+        Limits {
+            tokens_per_day: 2_000_000
+        }
     );
+    assert_eq!(e.limits, Limits::default());
+    assert!(s.engineer_on());
     assert!(s.features().contains(&"engineer"));
+}
+
+/// The view holds what the engineer reads of each factory, the gateway it
+/// calls and the app it acts as, so the engineer reads nothing else.
+#[test]
+fn the_engineers_view_holds_its_factories_gateway_and_app() {
+    let repo = engineer_repo("factories = [\"acme-web\"]\n");
+    let s = repo.load().unwrap();
+    let e = Engineer::of(&s).unwrap();
+    let web = &e.factories[0];
+    assert_eq!(web.name, "acme-web");
+    assert_eq!(web.repo, "acme/web");
+    assert_eq!(web.dir, s.factories["acme-web"].dir);
+    assert_eq!(web.domain, s.factories["acme-web"].domain);
+    assert_eq!(web.login, None, "it acts as industry's app");
+    assert!(
+        e.gateway.starts_with("http://192.0.2.1:8480"),
+        "{}",
+        e.gateway
+    );
+    assert_eq!(e.app_id(), Ok(1));
+}
+
+/// Without the workshop or the gateway beside `[engineer]` nothing is
+/// scored; load refuses both, so only settings made by hand meet it.
+#[test]
+fn the_engineers_view_needs_the_workshop_and_the_gateway() {
+    let mut s = engineer_repo("").load().unwrap();
+    s.gateway = None;
+    assert_eq!(
+        Engineer::of(&s),
+        Err("industry.toml: [engineer] needs a [gateway]".to_owned())
+    );
+    s.workshop = None;
+    assert_eq!(
+        Engineer::of(&s),
+        Err("industry.toml: [engineer] needs a [workshop]".to_owned())
+    );
 }
 
 #[test]
@@ -6187,8 +5637,9 @@ fn engineer_takes_its_factories_and_limit() {
         engineer_repo("factories = [\"acme-web\"]\n\n[engineer.limits]\ntokens_per_day = 5000\n")
             .load()
             .unwrap();
-    let e = s.engineer.unwrap();
-    assert_eq!(e.factories, ["acme-web"]);
+    let e = Engineer::of(&s).unwrap();
+    let names: Vec<&str> = e.factories.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["acme-web"]);
     assert_eq!(e.limits.tokens_per_day, 5000);
 }
 
@@ -6340,167 +5791,99 @@ fn github_section_reads_app_id() {
 }
 
 #[test]
-fn settings_without_github_load_with_a_warning_and_the_app_id_is_asked_at_use() {
+fn settings_without_github_load_with_a_note_and_the_app_id_is_asked_at_use() {
     let repo = Repo::new();
     repo.factory("acme-web");
     rewrite_industry(&repo, "[github]\napp_id = 1\n", "");
-    let s = repo.load().expect("a missing [github] is no load error");
+    let s = repo
+        .load()
+        .expect("a missing [github] is no load error, as in 1.0");
     assert_eq!(s.github, None);
-    let warn = "industry.toml has no [github]: add [github] app_id (industry github setup); falling back to INDUSTRY_GITHUB_APP_ID";
+    let warn = "industry.toml has no [github]: add [github] app_id in a pull request (industry github setup prints it); until then nothing that acts as the app runs";
     assert_eq!(
         s.notes.iter().filter(|n| *n == warn).count(),
         1,
         "{:#?}",
         s.notes
     );
-    // The old secret stands in; with neither, the refusal names the setup.
-    assert_eq!(settings::app_id(&s, "INDUSTRY_GITHUB_APP_ID=77\n"), Ok(77));
-    // The wizard keeps the ID there until [github] is merged: the warning
-    // says what to add, not that the name is unused.
-    assert_eq!(
-        settings::obsolete(&s, "INDUSTRY_GITHUB_APP_ID=77\n"),
-        [
-            "INDUSTRY_GITHUB_APP_ID stands in until industry.toml has [github] app_id: add [github] app_id = 77 in a pull request"
-        ]
-    );
-    for none in [
-        "",
-        "INDUSTRY_GITHUB_APP_ID=0\n",
-        "INDUSTRY_GITHUB_APP_ID=x\n",
-    ] {
-        let e = settings::app_id(&s, none).unwrap_err();
-        assert!(e.contains("industry github setup"), "{e}");
-    }
-    // [github] wins over the secret.
-    let with = Repo::new();
-    assert_eq!(
-        settings::app_id(&with.load().unwrap(), "INDUSTRY_GITHUB_APP_ID=77\n"),
-        Ok(1)
-    );
+    // [github] app_id is the one place: the refusal names the setup.
+    let e = settings::app_id(&s).unwrap_err();
+    assert!(e.contains("industry github setup"), "{e}");
+    assert_eq!(settings::app_id(&Repo::new().load().unwrap()), Ok(1));
     // No factory, and nothing that acts as the app: nothing to say.
     let bare = Repo::new();
     rewrite_industry(&bare, "[github]\napp_id = 1\n", "");
     assert!(bare.load().unwrap().notes.iter().all(|n| n != warn));
 }
 
-/// A deployed industry: the per-role apps' settings from before the one
-/// app, a factory's triple and the front's client id.
+/// The per-role apps' settings from before the one app are unknown fields:
+/// 1.0 refused each at load, so no 1.0.x tree holds one.
 #[test]
-fn old_fields_are_refused_each_where_it_is() {
-    let repo = workshop_repo();
-    rewrite_industry(
-        &repo,
-        "pass_minutes = 10\n",
-        "pass_minutes = 10\napp_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n",
-    );
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!(
-            "{text}{}{}\n[front]\ndomain = \"example.org\"\nlisten = \"127.0.0.1:8400\"\nclient_id = \"Ov23liExample\"\n\
-             \n",
-            MILLWRIGHT.replace("[\"acme-web\"]", "[\"acme-api\"]").replace(
-                "[millwright]\n",
-                "[millwright]\nlogin = \"acme-millwright\"\n"
-            ),
-            CONCIERGE_WITH_APP,
-        ),
-    );
-    repo.write(
-        "models.json",
-        r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"small-model"},{"id":"qwen3.8-flash-next","contextWindow":262144}]}}}"#,
-    );
-    repo.factory("acme-api");
-    repo.write(
-        "factories/acme-api/instance.env",
-        &MILLWRIGHT_ENV.replace("acme/web", "acme/api"),
-    );
-    let triple = "TEHAS_GITHUB_APP_ID=1\nTEHAS_GITHUB_APP_INSTALLATION=2\n\
-                  TEHAS_BOT_LOGIN=acme-bot[bot]\nTEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n";
-    for f in ["acme-web", "acme-api"] {
-        let env = std::fs::read_to_string(repo.path().join(format!("factories/{f}/instance.env")))
-            .unwrap();
-        repo.write(
-            &format!("factories/{f}/instance.env"),
-            &format!("{env}{triple}"),
+fn the_per_role_apps_settings_are_unknown_fields() {
+    let workshop = |key: &str| {
+        let repo = workshop_repo();
+        rewrite_industry(
+            &repo,
+            "pass_minutes = 10\n",
+            &format!("pass_minutes = 10\n{key} = 1\n"),
         );
-    }
-    // Each is refused where it is, with what to do; none loads.
-    let problems = repo.load().unwrap_err();
-    let mut expected = vec![
-        "industry.toml: [workshop] app_id".to_owned(),
-        "industry.toml: [workshop] installation".to_owned(),
-        "industry.toml: [workshop] login".to_owned(),
-        "industry.toml: [concierge] app_id".to_owned(),
-        "industry.toml: [concierge] installation".to_owned(),
-        "industry.toml: [concierge] login".to_owned(),
-        "industry.toml: [millwright] login".to_owned(),
-        "industry.toml: [front] client_id".to_owned(),
+        repo
+    };
+    let appended = |table: &str| {
+        let repo = workshop_repo();
+        let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+        repo.write("industry.toml", &format!("{text}\n{table}"));
+        repo
+    };
+    let concierge = |key: &str| {
+        appended(&format!(
+            "[concierge]\nlisten = \"0.0.0.0:8491\"\nurl = \"https://concierge.example.org\"\n\
+             address_header = \"cf-connecting-ip\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\
+             {key} = 1\n"
+        ))
+    };
+    let cases = [
+        ("app_id", workshop("app_id")),
+        ("installation", workshop("installation")),
+        ("login", workshop("login")),
+        ("app_id", concierge("app_id")),
+        ("installation", concierge("installation")),
+        ("login", concierge("login")),
+        (
+            "login",
+            appended(&MILLWRIGHT.replace("[millwright]\n", "[millwright]\nlogin = \"x\"\n")),
+        ),
+        (
+            "client_id",
+            appended(
+                "[front]\ndomain = \"example.org\"\nlisten = \"127.0.0.1:8400\"\n\
+                 client_id = \"Ov23liExample\"\n",
+            ),
+        ),
     ];
-    for f in ["acme-web", "acme-api"] {
-        for name in [
-            "TEHAS_GITHUB_APP_INSTALLATION",
-            "TEHAS_BOT_LOGIN",
-            "TEHAS_MILLWRIGHT_LOGIN",
-        ] {
-            expected.push(format!("factories/{f}/instance.env: {name}"));
-        }
+    for (key, repo) in cases {
+        let problems = repo.load().unwrap_err().join("\n");
+        assert!(
+            problems.contains(&format!("unknown field `{key}`")),
+            "{key}: {problems}"
+        );
+        assert!(!problems.contains("is no longer read"), "{problems}");
     }
-    let tail =
-        " is no longer read: industry acts as the app in [github]; take it out in a pull request";
-    let mut got: Vec<String> = problems
-        .iter()
-        .filter_map(|p| p.strip_suffix(tail).map(str::to_owned))
-        .collect();
-    got.sort();
-    expected.sort();
-    assert_eq!(got, expected, "{problems:#?}");
 }
 
 #[test]
-fn the_old_apps_secrets_are_refused_each_with_what_to_do() {
+fn the_per_role_apps_secrets_are_not_refused() {
     let secrets = "INDUSTRY_GITHUB_APP_INSTALLATION=2\nINDUSTRY_WORKSHOP_APP_KEY=k\n\
                    INDUSTRY_WORKSHOP_CLIENT_ID=i\nINDUSTRY_WORKSHOP_CLIENT_SECRET=s\n\
                    INDUSTRY_CONCIERGE_APP_KEY=k\nINDUSTRY_OAUTH_CLIENT_SECRET=s\n\
-                   INDUSTRY_GATEWAY_KEY_X=ok\nINDUSTRY_GITHUB_APP_KEY=k\nGH_CYCLE_TOKEN=ghp_x\n";
-    let refused = settings::refused_secrets(secrets);
-    assert_eq!(refused.len(), 6, "{refused:#?}");
-    for (name, new) in [
-        ("INDUSTRY_WORKSHOP_APP_KEY", "INDUSTRY_GITHUB_APP_KEY"),
-        ("INDUSTRY_WORKSHOP_CLIENT_ID", "INDUSTRY_GITHUB_CLIENT_ID"),
-        (
-            "INDUSTRY_WORKSHOP_CLIENT_SECRET",
-            "INDUSTRY_GITHUB_CLIENT_SECRET",
-        ),
-    ] {
-        assert!(
-            refused.contains(&format!(
-                "{name} is no longer read: industry acts as the app in [github], whose name for \
-                 it is {new}; sudo industry secrets set {new} with its value if it is not set, \
-                 then sudo industry secrets unset {name}"
-            )),
-            "{refused:#?}"
-        );
-    }
-    for name in [
-        "INDUSTRY_GITHUB_APP_INSTALLATION",
-        "INDUSTRY_CONCIERGE_APP_KEY",
-        "INDUSTRY_OAUTH_CLIENT_SECRET",
-    ] {
-        assert!(
-            refused.contains(&format!(
-                "{name} is no longer read: industry acts as the app in [github]; \
-                 sudo industry secrets unset {name}"
-            )),
-            "{refused:#?}"
-        );
-    }
-    assert!(refused.iter().all(|l| !l.contains("=k")), "names only");
+                   INDUSTRY_MILLWRIGHT_TOKEN=t\nINDUSTRY_GATEWAY_KEY_X=ok\n\
+                   INDUSTRY_GITHUB_APP_KEY=k\nGH_CYCLE_TOKEN=ghp_x\n";
+    // industry upgrade unsets them (settings::unused_secrets).
+    assert_eq!(settings::refused_secrets(secrets), Vec::<String>::new());
     // The cycle token an older industry wrote in a factory's layer is said,
     // not refused: factory create leaves it out.
-    let s = Repo::new().load().unwrap();
     assert_eq!(
-        settings::obsolete(&s, secrets),
+        settings::obsolete(secrets),
         [
             "GH_CYCLE_TOKEN is no longer used: industry acts as the app in [github]; \
           remove it with industry secrets unset GH_CYCLE_TOKEN"
@@ -6508,41 +5891,11 @@ fn the_old_apps_secrets_are_refused_each_with_what_to_do() {
     );
 }
 
-const CONCIERGE_WITH_APP: &str = r#"
-[concierge]
-listen = "0.0.0.0:8491"
-url = "https://concierge.example.org"
-address_header = "cf-connecting-ip"
-model = "qwen3.8-flash-next"
-pool = "main"
-app_id = 123456
-installation = 7890123
-login = "acme-concierge[bot]"
-
-[concierge.factory.acme-web]
-repo = "acme/web"
-dashboard = "https://acme-web.example.org"
-mcp_url = "https://acme.example.org/mcp"
-"#;
-
 #[test]
-fn millwright_token_refused() {
-    assert_eq!(
-        settings::refused_secrets("INDUSTRY_GATEWAY_KEY_X=a\n"),
-        Vec::<String>::new()
-    );
-    let one = settings::refused_secrets("INDUSTRY_MILLWRIGHT_TOKEN=t\n");
-    assert_eq!(one.len(), 1);
-    assert!(
-        one[0].contains("INDUSTRY_MILLWRIGHT_TOKEN is refused"),
-        "{one:?}"
-    );
-    let gh = settings::refused_secrets("GH_TOKEN=t\nINDUSTRY_MILLWRIGHT_TOKEN=t\n");
-    assert_eq!(gh.len(), 2, "{gh:?}");
-    assert!(
-        gh.iter().any(|l| l.contains("GH_TOKEN is refused")),
-        "{gh:?}"
-    );
+fn a_persons_token_is_refused() {
+    let gh = settings::refused_secrets("GH_TOKEN=t\nINDUSTRY_GATEWAY_KEY_X=a\n");
+    assert_eq!(gh.len(), 1, "{gh:?}");
+    assert!(gh[0].contains("GH_TOKEN is refused"), "{gh:?}");
 }
 
 #[test]
@@ -6555,53 +5908,6 @@ fn app_key_reads_the_apps_name_alone() {
     assert!(
         e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
         "{e}"
-    );
-}
-
-// --- [foreman] is refused ---------------------------------------------------
-
-#[test]
-fn foreman_is_refused_with_the_rename() {
-    let repo = workshop_repo();
-    rewrite_industry(&repo, "\n[workshop]\n", "\n[foreman]\n");
-    refused(
-        &repo,
-        "industry.toml: [foreman] is [workshop]'s old name and is no longer read: rename it [workshop]",
-    );
-    // Its senders too, which the message names.
-    let repo = workshop_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}\n[foreman.senders.work-session]\nfactories = [\"acme-web\"]\n"),
-    );
-    refused(
-        &repo,
-        "[foreman.senders.<name>] to [workshop.senders.<name>]",
-    );
-}
-
-#[test]
-fn foreman_beside_workshop_is_refused_as_well() {
-    let repo = workshop_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}\n[foreman]\nnot_a_key = 1\n"),
-    );
-    refused(&repo, "[foreman] is [workshop]'s old name");
-}
-
-#[test]
-fn a_factory_foreman_table_is_refused_with_the_rename() {
-    let repo = workshop_repo();
-    repo.write(
-        "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[foreman]\ntickets = \"managed\"\n"),
-    );
-    refused(
-        &repo,
-        "factories/acme-web/factory.toml: [foreman] is [workshop]'s old name and is no longer read: rename it [workshop]",
     );
 }
 
@@ -6675,7 +5981,7 @@ fn without_models_the_instance_names_its_own() {
     let repo = roles_repo("");
     repo.write("factories/acme-web/instance.env", MILLWRIGHT_ENV);
     let s = repo.load().unwrap();
-    assert!(s.models.is_empty());
+    assert!(s.models.0.is_empty());
     assert!(s.model_lines(&s.factories["acme-web"]).unwrap().is_empty());
 }
 
@@ -6789,10 +6095,12 @@ fn a_server_may_name_the_models_it_takes() {
     let s = repo.load().unwrap();
     let g = s.gateway.unwrap();
     assert_eq!(g.servers["main"][0].models, Some(vec!["coder".to_owned()]));
-    assert!(g.serves("main", "coder") && g.serves("main", "small-model"));
-    assert!(!g.serves("main", "reviewer"));
-    assert!(
-        g.serves("slow", "reviewer"),
+    assert_eq!(
+        g.servers["main"][1].models,
+        Some(vec!["small-model".to_owned()])
+    );
+    assert_eq!(
+        g.servers["slow"][0].models, None,
         "a server with no list takes all"
     );
 }
@@ -6917,23 +6225,40 @@ fn a_factory_posts_as_its_own_app_or_as_industrys() {
     );
 }
 
+/// 1.0 read a factory's `[workshop] retract_links`; 2.0 always retracts the
+/// app's links no marker names, so the key is unknown and the tree loads
+/// only once `industry upgrade`'s rewrite has taken it out. A factory that
+/// held it off is named, since its behaviour changes.
 #[test]
-fn the_app_s_links_are_retracted_unless_a_factory_holds_it_off() {
+fn retract_links_loads_once_rewritten_and_names_the_factory_it_held_off() {
     let repo = workshop_repo();
     repo.factory("acme-api");
     repo.write(
         "factories/acme-web/factory.toml",
         &format!("{FACTORY}\n[workshop]\nretract_links = false\n"),
     );
-    let s = repo.load().unwrap();
-    assert!(!s.retract_links("acme-web"));
-    assert!(s.retract_links("acme-api"), "on by default");
-    assert!(s.retract_links("no-such-factory"));
     repo.write(
-        "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[workshop]\nretract_links = \"no\"\n"),
+        "factories/acme-api/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nretract_links = true\n"),
     );
-    refused(&repo, "expected a boolean");
+    refused(&repo, "retract_links");
+    let rewrite = settings::rewrite(repo.path()).unwrap();
+    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 2, "{said:#?}");
+    assert!(
+        said[0].starts_with("factories/acme-api/factory.toml: [workshop] retract_links dropped: "),
+        "{said:#?}"
+    );
+    assert!(!said[0].contains("acme-api's"), "{said:#?}");
+    assert!(
+        said[1].starts_with(
+            "factories/acme-web/factory.toml: [workshop] retract_links = false dropped: \
+             on acme-web's tickets"
+        ),
+        "{said:#?}"
+    );
+    rewrite.write().unwrap();
+    repo.load().unwrap();
 }
 
 // --- Keys travel only to safe hosts (#1080, #1082, #1083, #1179) -----------
@@ -7024,7 +6349,7 @@ fn a_warehouse_off_the_network_in_plain_http_is_refused() {
 /// landing site's suffix, `[workshop] url`'s.
 #[test]
 fn a_factory_s_mcp_url_in_plain_http_is_local_only_under_the_landing_site_s_suffix() {
-    let landing = "url = \"http://industry.tehas\"\nhost_label = \"-host\"\n";
+    let landing = "url = \"http://industry.tehas\"\n";
     let with_landing = |repo: &Repo| {
         let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
         repo.write("industry.toml", &format!("{text}{landing}"));
@@ -7087,4 +6412,204 @@ fn a_millwright_s_mcp_url_is_checked_when_it_is_given() {
     );
     let e = repo.load().unwrap_err().join("\n");
     assert!(e.contains("factories/acme-web: the MCP URL"), "{e}");
+}
+
+/// The concierge's label is the service's own name. queue holds the label
+/// and does not depend on settings, so this holds the two equal.
+#[test]
+fn the_concierge_label_is_the_service_name() {
+    assert_eq!(queue::ticket::industry::CONCIERGE, settings::CONCIERGE);
+}
+
+// --- The pushed form: what provision pushes into a factory -------------------
+
+/// `text` as industry pushes it.
+fn pushed(
+    text: &str,
+    models: &[(String, String)],
+    app_id: u64,
+    millwright: Option<&str>,
+    concurrency: u32,
+) -> String {
+    settings::view::push::instance_env(
+        text,
+        &settings::view::push::Pushed {
+            models,
+            app_id,
+            millwright,
+            concurrency,
+        },
+    )
+}
+
+/// The app lines for app 5, and the size's lines for `n` cycles.
+const ID_LINES: &str = "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=5\n";
+fn size_lines(n: u32) -> String {
+    format!("# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES={n}\n")
+}
+
+#[test]
+fn the_pushed_instance_env_names_only_the_app_it_acts_as() {
+    // A factory's own lines for the app and the millwright's app go.
+    let text = format!("{ENV}TEHAS_GITHUB_APP_ID=77\nTEHAS_MILLWRIGHT_APP=other-app\n");
+    assert_eq!(
+        pushed(&text, &[], 5, None, 1),
+        format!("{ENV}{ID_LINES}{}", size_lines(1))
+    );
+    assert_eq!(
+        pushed("", &[], 5, None, 1),
+        format!("{ID_LINES}{}", size_lines(1))
+    );
+    assert_eq!(
+        pushed("TEHAS_REPO=acme/web", &[], 5, None, 3),
+        format!("TEHAS_REPO=acme/web\n{ID_LINES}{}", size_lines(3)),
+        "a last line with no newline gets one"
+    );
+}
+
+#[test]
+fn a_factory_with_its_own_app_trusts_industrys_as_its_millwright() {
+    let text = format!("{ENV}TEHAS_MILLWRIGHT_APP=someone[bot]\n");
+    assert_eq!(
+        pushed(&text, &[], 77, Some("acme-industry[bot]"), 1),
+        format!(
+            "{ENV}# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=77\n\
+             # Set by industry: its millwright, industry's app.\n\
+             TEHAS_MILLWRIGHT_APP=acme-industry[bot]\n{}",
+            size_lines(1)
+        )
+    );
+}
+
+/// The `[models]` block, then the app, then the size's line last: tehas
+/// sources the file as shell, so the last line wins.
+#[test]
+fn the_models_block_comes_before_the_app_and_the_size_is_last() {
+    let models = lines(&[
+        ("PI_ENSEMBLE_SUBAGENT_MODEL", "coder"),
+        ("PI_ENSEMBLE_SUBAGENT_PROVIDER", "big"),
+    ]);
+    assert_eq!(
+        pushed("TEHAS_REPO=acme/web\n", &models, 5, Some("i[bot]"), 2),
+        format!(
+            "TEHAS_REPO=acme/web\n# Set by industry from [models].\n\
+             PI_ENSEMBLE_SUBAGENT_MODEL=coder\nPI_ENSEMBLE_SUBAGENT_PROVIDER=big\n\
+             {ID_LINES}# Set by industry: its millwright, industry's app.\n\
+             TEHAS_MILLWRIGHT_APP=i[bot]\n{}",
+            size_lines(2)
+        )
+    );
+    // Whatever the factory's copy says, the size's line is the last.
+    let sized = pushed(&format!("{ENV}TEHAS_MAX_CYCLES=99\n"), &[], 5, None, 3);
+    assert!(sized.ends_with("TEHAS_MAX_CYCLES=3\n"), "{sized}");
+}
+
+#[test]
+fn industrys_models_point_at_the_gateway_for_the_factorys_pool() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.write(
+        "models.json",
+        r#"{"providers":{"fleet":{"api":"openai-completions","baseUrl":"https://llm.example/v1",
+        "apiKey":"$TEHAS_MODEL_KEY_MAIN","backupBaseUrl":"https://b/v1","backupApiKey":"$TEHAS_MODEL_KEY_B",
+        "models":[{"id":"m"}]}}}"#,
+    );
+    repo.factory("acme-web").factory("acme-api");
+    repo.remove("factories/acme-api/models.json");
+    let s = repo.load().unwrap();
+    assert_eq!(
+        settings::view::push::models(&s, &s.factories["acme-web"]).unwrap(),
+        None
+    );
+    let text = settings::view::push::models(&s, &s.factories["acme-api"])
+        .unwrap()
+        .expect("industry's copy");
+    let out: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let fleet = &out["providers"]["fleet"];
+    assert_eq!(fleet["baseUrl"], "http://192.0.2.1:8480/main/v1");
+    assert_eq!(
+        fleet["apiKey"], "$TEHAS_MODEL_KEY_FLEET",
+        "the provider's own name: tehas setup reads the key by it"
+    );
+    assert!(fleet.get("backupBaseUrl").is_none() && fleet.get("backupApiKey").is_none());
+    assert_eq!(
+        fleet["models"][0]["id"], "m",
+        "the models as industry lists them"
+    );
+}
+
+#[test]
+fn a_factory_without_models_needs_a_gateway() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let mut s = repo.load().unwrap();
+    let f = s.factories.get_mut("acme-web").unwrap();
+    std::fs::remove_file(f.dir.join("models.json")).unwrap();
+    let f = s.factories["acme-web"].clone();
+    s.gateway = None;
+    let e = settings::view::push::models(&s, &f).unwrap_err();
+    assert!(e.contains("no [gateway]"), "{e}");
+}
+
+#[test]
+fn the_relay_gets_industrys_models_with_a_word_for_a_key() {
+    let out: serde_json::Value = serde_json::from_str(
+        &settings::view::push::relay_models(MODELS, "http://127.0.0.1:9", "main").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        out["providers"]["local"]["baseUrl"],
+        "http://127.0.0.1:9/main/v1"
+    );
+    assert_eq!(out["providers"]["local"]["apiKey"], "relay");
+}
+
+#[test]
+fn the_pushed_files_are_the_regular_instance_files_and_the_gateway_copy() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.factory("acme-web").factory("acme-api");
+    repo.remove("factories/acme-api/models.json");
+    repo.write("factories/acme-web/sandbox.Dockerfile", "FROM x\n");
+    repo.write("factories/acme-web/millwright.env", "MW_X=1\n");
+    let s = repo.load().unwrap();
+    let web = &s.factories["acme-web"];
+    let api = &s.factories["acme-api"];
+    assert_eq!(
+        settings::view::push::files(web, true),
+        ["instance.env", "models.json", "sandbox.Dockerfile"],
+        "the millwright's files never reach an instance"
+    );
+    assert_eq!(
+        settings::view::push::files(api, true),
+        ["instance.env", "models.json"]
+    );
+    assert_eq!(
+        settings::view::push::files(api, false),
+        ["instance.env"],
+        "without industry's copy"
+    );
+    // A link is no regular file: a host file never reaches an instance.
+    std::os::unix::fs::symlink("/etc/hostname", web.dir.join("settings.json")).unwrap();
+    assert!(!settings::view::push::files(web, true).contains(&"settings.json".to_owned()));
+}
+
+#[test]
+fn the_acting_app_is_the_factorys_own_else_industrys() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let mut s = repo.load().unwrap();
+    let mut f = s.factories["acme-web"].clone();
+    assert_eq!(settings::view::push::acting_app_id(&s, &f), Ok(1));
+    f.app = Some(settings::FactoryGithub {
+        app_id: 77,
+        slug: "acme-web-app".to_owned(),
+    });
+    assert_eq!(settings::view::push::acting_app_id(&s, &f), Ok(77));
+    f.app = None;
+    s.github = None;
+    assert_eq!(
+        settings::view::push::acting_app_id(&s, &f),
+        Err(settings::NO_GITHUB.to_owned())
+    );
 }

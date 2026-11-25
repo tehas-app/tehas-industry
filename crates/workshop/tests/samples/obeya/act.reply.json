@@ -15,12 +15,23 @@
     "lock": null,
     "waits": null,
     "question": {
-      "choices": [
-        "Update this issue",
-        "End this planning session"
+      "answers": [
+        {
+          "label": "Adopt all",
+          "choice": "option:1"
+        },
+        {
+          "label": "Update this issue",
+          "choice": "update"
+        },
+        {
+          "label": "End this planning session",
+          "choice": "end"
+        }
       ],
       "why": null
     },
+    "stop": null,
     "actions": [
       {
         "kind": "start",
@@ -77,7 +88,7 @@
         "kind": "press",
         "who": "janit",
         "text": "janit replied to the planner",
-        "logged": "https://github.com/acme/acme-web/issues/434#issuecomment-1"
+        "logged": "https://fake.test/fake/project/n/comment-4"
       }
     ],
     "assistant": {
@@ -87,7 +98,7 @@
     "logbook": [
       {
         "id": "opened",
-        "at": 1793781600,
+        "at": 1000000,
         "who": "janit",
         "kind": "opened",
         "text": "Shaped with the ticket wizard.\n\nWhat issue 434 asks for.",
@@ -96,26 +107,37 @@
         "html": "<p>Shaped with the ticket wizard.</p><p>What issue 434 asks for.</p>"
       },
       {
-        "id": "7",
+        "id": "2",
         "at": 1793782800,
         "who": "acme-bot",
-        "kind": "question",
-        "text": "How should the ball be drawn?\n\n- [x] Update this issue\n- [ ] End this planning session\n\nTick one box, or reply in a comment. Only an answer from an account that may authorise work counts.",
-        "url": "https://github.com/acme/acme-web/issues/434#issuecomment-7",
+        "kind": "",
+        "text": "How should the ball be drawn?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n1. Update this issue\n2. End this planning session: the session ends, and nothing more is planned.\n\nOnly an answer from an account that may authorise work counts.",
+        "url": "https://github.com/acme/acme-web/issues/434#issuecomment-2",
         "more": 0,
-        "html": "<p>How should the ball be drawn?</p><ul><li>[x] Update this issue</li><li>[ ] End this planning session</li></ul><p>Tick one box, or reply in a comment. Only an answer from an account that may authorise work counts.</p>"
+        "html": "<p>How should the ball be drawn?</p><p>Reply in a comment with the number of one of these, or answer in your own words:</p><ol><li>Update this issue</li><li>End this planning session: the session ends, and nothing more is planned.</li></ol><p>Only an answer from an account that may authorise work counts.</p>"
       },
       {
-        "id": "9",
+        "id": "3",
         "at": 1793782800,
         "who": "acme-bot",
         "kind": "question",
-        "text": "How should the ball be drawn?\n\n- [ ] Update this issue\n- [ ] End this planning session\n\nTick one box, or reply in a comment. Only an answer from an account that may authorise work counts.",
-        "url": "https://github.com/acme/acme-web/issues/434#issuecomment-9",
+        "text": "How should the ball be drawn?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n1. Update this issue\n2. End this planning session: the session ends, and nothing more is planned.\n\nOnly an answer from an account that may authorise work counts.",
+        "url": "https://github.com/acme/acme-web/issues/434#issuecomment-3",
         "more": 0,
-        "html": "<p>How should the ball be drawn?</p><ul><li>[ ] Update this issue</li><li>[ ] End this planning session</li></ul><p>Tick one box, or reply in a comment. Only an answer from an account that may authorise work counts.</p>"
+        "html": "<p>How should the ball be drawn?</p><p>Reply in a comment with the number of one of these, or answer in your own words:</p><ol><li>Update this issue</li><li>End this planning session: the session ends, and nothing more is planned.</li></ol><p>Only an answer from an account that may authorise work counts.</p>"
+      },
+      {
+        "id": "4",
+        "at": 1000000,
+        "who": "janit",
+        "kind": "",
+        "text": "A look-and-confirm by eye.",
+        "url": "https://github.com/acme/acme-web/issues/434#issuecomment-4",
+        "more": 0,
+        "html": "<p>A look-and-confirm by eye.</p>"
       }
     ],
+    "changes_unread": false,
     "pending": {
       "kind": "reply",
       "choice": null,
@@ -126,11 +148,11 @@
     "progress": {
       "stages": [
         {
-          "key": "proto",
-          "name": "Prototype",
-          "mark": "skip",
+          "key": "idea",
+          "name": "Idea",
+          "mark": "done",
           "fact": {
-            "text": "none"
+            "text": ""
           }
         },
         {

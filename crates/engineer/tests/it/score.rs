@@ -5,9 +5,8 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::Path;
 
-use engineer::decide::Pull;
 use engineer::score::{self, Keep, Part, Record};
-use engineer::store::Store;
+use engineer::store::{Merged, Store};
 use model_client::{Prompt, Reply};
 use rubrics::{Rubric, RubricSet};
 use serde_json::{Value, json};
@@ -66,7 +65,7 @@ impl Prompt for FakeModel {
 fn rubrics() -> RubricSet {
     let dir =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/industrial-engineer/rubrics");
-    rubrics::load_dir(&dir).unwrap()
+    RubricSet::from_files(testing::read_files(&dir, rubrics::is_rubric_file).unwrap()).unwrap()
 }
 
 fn verbosity(set: &RubricSet) -> &Rubric {
@@ -108,14 +107,13 @@ fn keep() -> Keep {
 /// A store holding one queued cycle.
 fn store(dir: &TestDir) -> Store {
     let mut s = Store::open(&dir.join("engineer.db")).unwrap();
-    let pull = Pull {
-        number: PR,
+    let merged = Merged {
+        pr: PR,
+        issue: 5,
         url: format!("https://github.com/acme/web/pull/{PR}"),
-        head: "tehas/issue-5".to_owned(),
-        author: "tehas-bot[bot]".to_owned(),
         merged_at: NOW - 600,
     };
-    s.record_read(FACTORY, &[(pull, 5)], NOW - 600, NOW - 500)
+    s.record_read(FACTORY, &[merged], NOW - 600, NOW - 500)
         .unwrap();
     s.queue(FACTORY, PR, "s-1").unwrap();
     s

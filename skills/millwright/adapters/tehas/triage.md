@@ -44,7 +44,7 @@ link.
 - **A new work item** (no spec yet): a brief issue in tehas written as the
   issue to file (Deliverables with paths, Acceptance criteria; `planning.md`),
   then `tehas:plan`, which runs the pi-rukas planner. When the draft is
-  right, tick **Update this issue** (v0.14.5, #874): the plan becomes that
+  right, answer **Update this issue** with a reply naming its number (#874): the plan becomes that
   issue's text, and no second issue is filed.
 - **A body that is already a cycle's issue** (deliverables with paths and
   acceptance criteria): file it as written. The planner calls such a body a

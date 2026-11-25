@@ -1,6 +1,15 @@
 //! `cargo xtask tehas pull <tag> [--key <file>]` takes the factory's files at
 //! that tehas release into `vendor/tehas/`. `cargo xtask tehas check` pulls
 //! the tag the folder names again and fails when any file differs.
+//! `cargo xtask tehas pull --commit <sha> [--key <file>]` takes them,
+//! unsigned, from a commit on tehas's refactor/coding-standard-v2, for
+//! industry's branch of that name until the trio is tagged. A plain check
+//! refuses that folder; `cargo xtask tehas check --branch` holds the files
+//! to its manifest, and with `--again` pulls the commit again and compares.
+//! `cargo xtask tehas check --base <branch>` is the vendored job's: it runs
+//! `check --branch --again` for a commit pull on a pull request into
+//! industry's refactor/coding-standard-v2, refuses one anywhere else, and
+//! runs the plain check for a tag.
 //! `cargo xtask tehas kit <checkout> [<commit>]` takes the front-end kit
 //! from the committed files of a local tehas checkout, at its HEAD or at
 //! the commit named, until a tag ships it; the check fails while it does.
@@ -11,9 +20,18 @@
 //! `cargo xtask web check` fails when one is not the one it would write.
 //! Both then check the scripts' types with the pinned `tsc`, when it is
 //! there.
-//! `cargo xtask surface` writes `api/surface-1.0.txt`, the public names of
-//! industry 1.x, from the code; `cargo xtask surface check` fails when the
+//! `cargo xtask surface` writes `api/surface-2.0.txt`, the public names of
+//! industry 2.x, from the code; `cargo xtask surface check` fails when the
 //! file is not what it would write.
+//! `cargo xtask config-check --settings <path>` copies each instance of a
+//! settings checkout, rewrites the copy as `industry upgrade` does and loads
+//! it as 2.0 ([`xtask::config_check`]), with a `pass` line for each factory
+//! loaded and one for its instance. It exits 1 when any instance fails,
+//! and 78 when `--settings` is missing or names no directory.
+//! `cargo xtask config-check --settings <path> --render <out>` also writes
+//! each loaded factory's pushed form into `<out>/<factory>/`
+//! ([`xtask::config_check`]); it exits 78 when `--render` has no
+//! value, or names a path inside the checkout or one that is not empty.
 //! `cargo xtask quick [base]` is the light check for while a change is made:
 //! the format, clippy, and the tests of the crates changed since `base`
 //! (origin/main when not named). `scripts/verify.sh` stays the gate.
@@ -21,25 +39,38 @@
 use std::process::ExitCode;
 
 use xtask::{
-    FRONT_PIN, KEY, MANIFEST, VENDOR, check_folder, differences, kit_pin_refused, pull, pull_front,
-    pull_kit, read_folder, root, with_kit, without_kit, write,
+    Commit, FRONT_PIN, KEY, MANIFEST, Mode, Pin, VENDOR, check_folder, check_mode, differences,
+    kit_pin_refused, pin_refused, pull, pull_commit, pull_front, pull_kit, read_folder, root,
+    with_kit, without_kit, write,
 };
 
 const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
+       cargo xtask tehas pull --commit <40-hex sha> [--key <file>]
        cargo xtask tehas check
+       cargo xtask tehas check --branch [--again]
+       cargo xtask tehas check --base <branch the pull request goes into>
        cargo xtask tehas kit <tehas checkout> [<commit>]
        cargo xtask tehas front <tag>
        cargo xtask web [check]
        cargo xtask surface [check]
+       cargo xtask config-check --settings <path> [--render <out>]
        cargo xtask quick [base]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if args.first() == Some(&"config-check") {
+        return config_check(&args[1..]);
+    }
     let done = match args.as_slice() {
+        ["tehas", "pull", "--commit", commit] => commit_to_vendor(commit, None),
+        ["tehas", "pull", "--commit", commit, "--key", key] => commit_to_vendor(commit, Some(key)),
         ["tehas", "pull", tag] => pull_to_vendor(tag, None),
         ["tehas", "pull", tag, "--key", key] => pull_to_vendor(tag, Some(key)),
         ["tehas", "check"] => check(),
+        ["tehas", "check", "--branch"] => check_branch(false),
+        ["tehas", "check", "--branch", "--again"] => check_branch(true),
+        ["tehas", "check", "--base", base] => check_for(base),
         ["tehas", "front", tag] => front_to_vendor(tag),
         ["tehas", "kit", checkout] => kit_to_vendor(checkout, None),
         ["tehas", "kit", checkout, commit] => kit_to_vendor(checkout, Some(commit)),
@@ -60,6 +91,48 @@ fn main() -> ExitCode {
             eprintln!("{e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `config-check --settings <path> [--render <out>]`: 78 before anything
+/// is read when the path is not given or is no directory, or when `--render`
+/// has no value or names a path the render refuses; 1 when an instance
+/// fails.
+fn config_check(args: &[&str]) -> ExitCode {
+    use std::path::Path;
+    let (path, render) = match args {
+        ["--settings", path] => (Path::new(path), None),
+        ["--settings", path, "--render", out] | ["--render", out, "--settings", path] => {
+            (Path::new(path), Some(Path::new(out)))
+        }
+        _ => {
+            eprintln!("usage: cargo xtask config-check --settings <path> [--render <out>]");
+            return ExitCode::from(78);
+        }
+    };
+    if !path.is_dir() {
+        eprintln!(
+            "config-check: --settings {} is not a directory",
+            path.display()
+        );
+        return ExitCode::from(78);
+    }
+    let scratch =
+        std::env::temp_dir().join(format!("industry-config-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let checked = xtask::config_check(path, &scratch, render);
+    if let Some(why) = &checked.refused {
+        eprintln!("config-check: --render {why}");
+        return ExitCode::from(78);
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+    for line in &checked.lines {
+        println!("{line}");
+    }
+    if checked.failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
@@ -89,6 +162,19 @@ fn pull_to_vendor(tag: &str, key: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+fn commit_to_vendor(commit: &str, key: Option<&str>) -> Result<(), String> {
+    let commit = Commit::parse(commit)?;
+    let key = trusted_key(key)?;
+    let (manifest, files) = pull_commit(&commit, &key)?;
+    write(&root().join(VENDOR), &manifest, &files)?;
+    println!(
+        "{VENDOR}: {} files from tehas's {} at {commit}, unsigned, NOT A RELEASE",
+        files.len(),
+        xtask::TEHAS_BRANCH
+    );
+    Ok(())
+}
+
 fn front_to_vendor(tag: &str) -> Result<(), String> {
     let pin = pull_front(tag, &trusted_key(None)?)?;
     let to = root().join(FRONT_PIN);
@@ -102,7 +188,7 @@ fn kit_to_vendor(checkout: &str, at: Option<&str>) -> Result<(), String> {
     let have =
         check_folder(&dir).map_err(|e| format!("{VENDOR} does not match {MANIFEST}:\n{e}"))?;
     let (commit, kit) = pull_kit(std::path::Path::new(checkout), at)?;
-    let (manifest, files) = with_kit(&have, &read_folder(&dir)?, &kit, &commit);
+    let (manifest, files) = with_kit(&have, &read_folder(&dir)?, &kit, &commit)?;
     write(&dir, &manifest, &files)?;
     println!(
         "{VENDOR}: the kit, {} files, from tehas commit {commit}; pull a tag that ships it to repin",
@@ -115,7 +201,10 @@ fn check() -> Result<(), String> {
     let dir = root().join(VENDOR);
     let mut have =
         check_folder(&dir).map_err(|e| format!("{VENDOR} does not match {MANIFEST}:\n{e}"))?;
-    let (want, mut files) = pull(&have.tag, &trusted_key(None)?)?;
+    let Pin::Tag { tag, release, .. } = have.pin.clone() else {
+        return Err(pin_refused(&have, false).unwrap_or_default());
+    };
+    let (want, mut files) = pull(&tag, &trusted_key(None)?)?;
     let refused = kit_pin_refused(&have);
     if refused.is_some() {
         have.files = without_kit(&have.files);
@@ -124,20 +213,56 @@ fn check() -> Result<(), String> {
     let mut diff = differences(&have, &files);
     diff.extend(refused);
     if want.commit != have.commit {
-        diff.push(format!("{} is now commit {}", have.tag, want.commit));
+        diff.push(format!("{tag} is now commit {}", want.commit));
     }
-    if want.release != have.release {
-        diff.push(format!("the {} tarball has changed", have.tag));
+    if !matches!(&want.pin, Pin::Tag { release: r, .. } if *r == release) {
+        diff.push(format!("the {tag} tarball has changed"));
     }
     if diff.is_empty() {
-        println!("{VENDOR} matches tehas {}", have.tag);
+        println!("{VENDOR} matches tehas {tag}");
         Ok(())
     } else {
         Err(format!(
-            "{VENDOR} does not match tehas {}:\n{}",
-            have.tag,
+            "{VENDOR} does not match tehas {tag}:\n{}",
             diff.join("\n")
         ))
+    }
+}
+
+/// The check of a commit pull: the files hold to the manifest, and with
+/// `again` the commit is still on tehas's branch and its files the same.
+fn check_branch(again: bool) -> Result<(), String> {
+    let dir = root().join(VENDOR);
+    let have =
+        check_folder(&dir).map_err(|e| format!("{VENDOR} does not match {MANIFEST}:\n{e}"))?;
+    if let Some(why) = pin_refused(&have, true) {
+        return Err(why);
+    }
+    let name = have.name();
+    if again {
+        let key = trusted_key(None)?;
+        let (_, files) = pull_commit(&have.commit, &key)?;
+        let diff = differences(&have, &files);
+        if !diff.is_empty() {
+            return Err(format!(
+                "{VENDOR} does not match tehas {name}:\n{}",
+                diff.join("\n")
+            ));
+        }
+    }
+    println!("{VENDOR} matches tehas {name}, unsigned, NOT A RELEASE");
+    Ok(())
+}
+
+/// The vendored job's check, for a pull request into industry's `base`
+/// (empty on a push): [`check_mode`] picks it.
+fn check_for(base: &str) -> Result<(), String> {
+    let dir = root().join(VENDOR);
+    let have =
+        check_folder(&dir).map_err(|e| format!("{VENDOR} does not match {MANIFEST}:\n{e}"))?;
+    match check_mode(&have, base)? {
+        Mode::Plain => check(),
+        Mode::Branch => check_branch(true),
     }
 }
 
@@ -174,7 +299,7 @@ fn web(check: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes `api/surface-1.0.txt`, or with `check` only compares it.
+/// Writes `api/surface-2.0.txt`, or with `check` only compares it.
 fn surface(check: bool) -> Result<(), String> {
     use xtask::surface::{FILE, generate, text};
     let root = root();

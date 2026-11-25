@@ -254,3 +254,12 @@ test("each open question says what it would do", () => {
   assert.deepEqual(leave.presses.map((p) => [p.label, p.arg]), [["Throw it away", 7], ["Keep it for later", 7], ["Stay", undefined]]);
   assert.equal(NO_TICKET.presses.length, 1);
 });
+
+test("a line of a kind the page does not know is shown by its text", () => {
+  const lines = [
+    { seq: 1, at: 0, who: "wizard", text: "What is it about?", step: 0, superseded: false },
+    { seq: 2, at: 1, who: "chart", text: "Builds per day: 3, 5, 2", step: 0, superseded: false, blocks: [{ type: "bars" }] },
+  ];
+  const out = talkBlocks(draft(), lines, false, LINK);
+  assert.deepEqual(out.find((b) => b.text === "Builds per day: 3, 5, 2"), { t: "note", text: "Builds per day: 3, 5, 2" });
+});

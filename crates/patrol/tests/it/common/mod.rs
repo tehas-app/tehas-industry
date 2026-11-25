@@ -10,8 +10,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
-use patrol::copy::{self, KEV_URL, OSV_BASE};
-use patrol::fetch::{Fetch, Got};
+use patrol::copy::{self, Fetch, Got, KEV_URL, OSV_BASE};
 use serde_json::{Value, json};
 
 /// When the tests' clock says it is: 2026-11-08T12:00:00Z.

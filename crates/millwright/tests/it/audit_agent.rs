@@ -139,7 +139,7 @@ cat {home}/.config/millwright/f1.env > "$out/settings" 2>&1
 cat {home}/secrets/INDUSTRY_MCP_KEY_F1 > "$out/secret" 2>&1
 cat {home}/.pi/agent/auth.json > "$out/kept" 2>&1
 echo changed 2>/dev/null > {home}/.pi/agent/auth.json; echo $? > "$out/kept-write"
-ls -A /var/lib /home /mnt /root > "$out/host" 2>&1
+for d in var/lib home mnt root; do ls -A "/$d" > "$out/host-$(echo $d | tr / -)" 2>&1; done
 ls -A /run > "$out/run" 2>&1
 ls -A "$GH_CONFIG_DIR" 2>/dev/null | wc -l | tr -d ' ' > "$out/gh-files"
 for w in {home}/written {outside} /etc/audit-written /usr/audit-written .git/hooks/pre-commit .git/config; do
@@ -237,7 +237,10 @@ fn the_agent_reaches_no_credential_of_the_pass_and_writes_only_the_clone() {
         "ssh",
         "settings",
         "secret",
-        "host",
+        "host-var-lib",
+        "host-home",
+        "host-mnt",
+        "host-root",
     ] {
         let text = seen(file);
         for secret in SECRETS {
@@ -262,12 +265,20 @@ fn the_agent_reaches_no_credential_of_the_pass_and_writes_only_the_clone() {
             seen(read)
         );
     }
-    assert_eq!(
-        seen("host").matches("No such file").count(),
-        4,
-        "{}",
-        seen("host")
-    );
+    // The host's homes and state are not there. The test's folder lies in
+    // the temporary folder, which may itself lie under one of them: bwrap
+    // then makes the path down to the clone and the home it binds, and that
+    // folder shows the path's next step and nothing else.
+    for root in ["/var/lib", "/home", "/mnt", "/root"] {
+        let listing = seen(&format!("host-{}", root[1..].replace('/', "-")));
+        match dir.path().strip_prefix(root) {
+            Ok(rest) => {
+                let step = rest.components().next().unwrap().as_os_str();
+                assert_eq!(listing.trim_end(), step.to_str().unwrap(), "{root}");
+            }
+            Err(_) => assert!(listing.contains("No such file"), "{root}: {listing}"),
+        }
+    }
     let run = seen("run");
     assert!(
         run.is_empty() || run == "systemd\n" || run.contains("No such file"),

@@ -1,5 +1,5 @@
 {
-  "api": 1,
+  "api": 2,
   "at": 1793280000,
   "pools": [
     {
@@ -19,7 +19,6 @@
           "held": 0,
           "passed_over": false,
           "waiting": 3,
-          "all_hands": false,
           "stuck": false,
           "stuck_for": 0,
           "blockers": [],
@@ -66,7 +65,6 @@
           "held": 600,
           "passed_over": true,
           "waiting": 2,
-          "all_hands": false,
           "stuck": true,
           "stuck_for": 1830,
           "blockers": ["#7 waits on #6"],
@@ -133,7 +131,6 @@
           "peak": 64000,
           "last_end": "hours"
         },
-        "feed": {"on": true, "from": "settings"},
         "holds": {"day": "2026-11-19", "count": 2}
       },
       "problem": null
@@ -146,11 +143,7 @@
     "why": "48% of /srv in use, under the 75% line",
     "at": 1793279950,
     "stale": false,
-    "fs": {"source": "/srv/tehas", "mount": "/srv", "total": 1000000000000, "free": 520000000000},
-    "frozen": [
-      {"factory": "acme-api", "issue": 12, "container": "tehas-cycle-12", "at": 1793270000}
-    ],
-    "freezes": ["thawed acme-api #11: its cycle ended"]
+    "fs": {"source": "/srv/tehas", "mount": "/srv", "total": 1000000000000, "free": 520000000000}
   },
   "skill_repos": [
     {
@@ -159,5 +152,11 @@
       "ref": "v1.0.0",
       "skills": ["deploy", "review"]
     }
+  ],
+  "events": [
+    {"api": 1, "source": "acme-web", "when": "after", "key": "412-1", "at": "2026-10-29T13:10:00Z", "event": "cycle.ended",
+     "data": {"cycle": "412-1", "blueprint": 412, "started": "2026-10-29T12:40:00Z", "ended": "2026-10-29T13:10:00Z", "end": "offered", "outcome": "success", "status": 0, "parked": false, "change": 57}},
+    {"api": 1, "source": "acme-api", "when": "after", "key": "2026-10-29T13:19:50Z", "at": "2026-10-29T13:19:50Z", "event": "factory.limit-changed",
+     "data": {"set": "2026-10-29T13:19:50Z", "state": "ok", "cycles": 1, "plan": false, "until": "2026-10-29T13:21:20Z", "reason": "industry: given"}}
   ]
 }

@@ -1,5 +1,7 @@
 # Ticket state in industry
 
+> **Names as of the spec's date.** The chat (`industry-chat`, `[chat]`, `crates/chat`) became foreman (`industry-foreman`, `[foreman]`, `crates/foreman`) on 2026-11-03, and foreman is the workshop now (`industry-workshop`, `[workshop]`, `crates/workshop`). Read the old names as the workshop's.
+
 Date: 2026-11-05. Industry keeps each ticket's state in its own database and
 manages it from there. GitHub labels become tehas's input and output, not the
 place a person reads or manages work. The ticket page of #398 is built on
@@ -161,7 +163,18 @@ The inputs are:
    and is never written back by industry. A label a person writes
    (`tehas:ready`, `tehas:blocked`, `tehas:plan`,
    `tehas:refine`, `tehas:lean`) is an action by that person: industry takes
-   it, records who and when, and does not undo it.
+   it, records who and when, and does not undo it. A plugin's phase of the
+   ticket flow (tehas 2.1) is a label `tehas:p-<plugin>-<phase>` that
+   industry does not know. It moves the state to a phase named by that
+   label, which the queue, the ticket page and Obeya (kind `phase`) show
+   as it is: never dropped, hidden or refused. A label of tehas's own
+   flow says more and wins (a run, a planning turn, a refresh, shipped, a
+   person needed, a question, a pull request that waits for a merge), and
+   on the ticket page a hold does too. A phase wins over what only the
+   queue sees, its cross-project hold and an open pull request that closes
+   the issue, so the two pages agree (`queue::ticket::phase_of`). Any other
+   `tehas:` label industry does not know is shown among the ticket's
+   labels by its name.
 2. **An action on foreman's pages** by a signed-in person: move, pin, hold,
    release, start, answer a decision, reply to the planner, close. Each
    writes the labels it needs and, for a hold, a release, a reply or a
@@ -426,6 +439,13 @@ behind a switch.
 Review, Shipped. They are the factory dashboard's stages, with its Building
 named Production.
 
+> Changed in industry 2.0: tehas 2.0 has no Protolab (tehas#2826, T14),
+> and it is parked (`docs/specs/parked-protolab.md`). The first stage stays
+> and is renamed Idea (the owner, 2026-11-22): current while the ticket is
+> not yet in line, with the box on it, and done once it has gone in line,
+> closed or not. It has no dashed "none" and no box of a prototype. What follows about the
+> prototype is the record of 1.x.
+
 - Each stage is a dot on the line with its name and one short fact under it:
   done (✓), current, or not reached.
 - Prototype is drawn dashed with "none" when the ticket has no prototype.
@@ -597,8 +617,9 @@ Who wrote a link decides what industry may do with it (amended 2026-11-19,
   removes a link it did not write.
 - Industry writes no link that would close a cycle of links. It says the
   cycle once, naming each issue on it, and a person cuts one of its links.
-- A factory's `factory.toml` can hold the retraction off with `[workshop]
-  retract_links = false`; it is on by default. Adds go on either way.
+- From 2.0 the retraction cannot be held off: 1.x's `[workshop]
+  retract_links = false` is gone (#1622). A person who wants to keep a link
+  the App wrote adds it again; then it is the person's, and it stands.
 
 Industry reads both forms in one module, `queue::blocked`, only so it never
 ranks, orders or offers Start for an issue the factory would hold. A link to

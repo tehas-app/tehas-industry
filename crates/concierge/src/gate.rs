@@ -6,13 +6,7 @@
 //! 2. The key sees no tool beyond what the dashboard shows.
 //! 3. The factory says the repository the settings say.
 
-/// The tools a dashboard key has. A key that lists any other is too wide.
-pub const ALLOWED: [&str; 4] = [
-    "factory_status",
-    "factory_issues",
-    "factory_endings",
-    "factory_stats",
-];
+use mcp::FactoryTool;
 
 /// How long an open gate lives on answers that cannot be read.
 const UNKNOWN_SECS: i64 = 1800;
@@ -66,7 +60,7 @@ pub fn next(state: &State, look: &Look, want_repo: &str, now: i64) -> State {
         return closed(state, "private", now);
     }
     if let Some(tools) = &look.tools
-        && !tools.iter().all(|t| ALLOWED.contains(&t.as_str()))
+        && !tools.iter().all(|t| FactoryTool::on_dashboard(t))
     {
         return closed(state, "scope", now);
     }

@@ -39,18 +39,6 @@ pub enum State {
     Unknown,
 }
 
-/// A cycle an earlier guard froze, before the pause step was removed
-/// (#828). The guard now only thaws these.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Frozen {
-    pub factory: String,
-    pub issue: u64,
-    /// Its container, by which the guard sees the cycle has ended.
-    pub container: String,
-    /// Unix time of the turn that froze it.
-    pub at: i64,
-}
-
 /// Whether the disk guard holds every factory, as the loop read it this
 /// turn, and why. It goes to `status.json`, where `industry status` and the
 /// workshop show it.
@@ -69,11 +57,4 @@ pub struct Hold {
     /// not be read or there was no finding.
     #[serde(deserialize_with = "crate::present")]
     pub fs: Option<Fs>,
-    /// The cycles an earlier guard froze that this one has not yet thawed.
-    /// Default, so a status written before the pause still reads.
-    #[serde(default)]
-    pub frozen: Vec<Frozen>,
-    /// What the guard's last turn thawed, one line each.
-    #[serde(default)]
-    pub freezes: Vec<String>,
 }

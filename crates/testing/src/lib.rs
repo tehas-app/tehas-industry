@@ -2,11 +2,15 @@
 //! runs it, a scratch directory that removes itself, a free port, a fake
 //! host that answers command lines and records them, and the runner of the
 //! `*.test.html` pages in a headless browser and of the page scripts' Node
-//! tests. With
-//! the `fakes` feature, the fake servers too: GitHub, a factory's MCP server
-//! and a plain server that answers each path what the test gives it. One of
-//! each, so a test of any crate stands GitHub in the same way. With the
-//! `schema` feature, a check of JSON against the schemas in `api/`.
+//! tests, and the reading of a directory's files for a pure crate. With
+//! the `fakes` feature, the fake servers too: a factory's MCP server and a
+//! plain server that answers each path what the test gives it. One of each,
+//! so a test of any crate stands them in the same way. The fake GitHub is
+//! the adapter's own, `github_client::fake` behind its `fake` feature (I4
+//! slice 23); the host's commands meet tehas's fake site over a `World`
+//! instead (I4 slice 22c).
+//! With the `schema` feature, a check of JSON against the schemas in
+//! `api/`.
 //!
 //! A test that writes an executable and runs it at once can fail with
 //! `ETXTBSY` (`Text file busy`). Cargo runs a crate's tests as threads of one
@@ -19,20 +23,33 @@
 //! no fork of the test process can hold it.
 
 pub mod browser;
-#[cfg(feature = "fakes")]
-pub mod fake_github;
 pub mod fake_host;
 #[cfg(feature = "fakes")]
 pub mod fake_http;
 #[cfg(feature = "fakes")]
 pub mod fake_mcp;
+mod keep_rules;
 pub mod node;
 #[cfg(feature = "schema")]
 pub mod schema;
 
+pub use keep_rules::{Keeper, keeps_as_the_store_does};
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A mark no other test's process carries: `test.<what>.<pid>.<n>`, `n`
+/// counting the marks this process has made. Tests put it in the
+/// environment of the processes they start, to find or kill those alone.
+pub fn unique_mark(what: &str) -> String {
+    static N: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "test.{what}.{}.{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    )
+}
 
 /// A fresh, empty directory under the system temp dir, removed with all it
 /// holds when the value drops, so a test leaves nothing behind whether it
@@ -99,6 +116,44 @@ pub fn free_port() -> u16 {
         .and_then(|l| l.local_addr())
         .expect("free_port: cannot bind 127.0.0.1:0")
         .port()
+}
+
+/// Why [`read_files`] refused a directory. `file` names the file when one
+/// could not be read, so the caller can blame it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadError {
+    pub file: Option<String>,
+    pub reason: String,
+}
+
+/// The files of `dir` whose names `keep` takes, as (file name, text) pairs,
+/// for a crate that parses files without reading them. A directory that
+/// cannot be read, a name that is not UTF-8 or a file that cannot be read
+/// refuses the whole directory.
+pub fn read_files(
+    dir: &Path,
+    keep: impl Fn(&str) -> bool,
+) -> Result<Vec<(String, String)>, ReadError> {
+    let in_dir = |reason: String| ReadError { file: None, reason };
+    let cannot = |e: std::io::Error| in_dir(format!("cannot read {}: {e}", dir.display()));
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(cannot)? {
+        let name = entry.map_err(cannot)?.file_name();
+        let Some(name) = name.to_str() else {
+            return Err(in_dir(format!(
+                "{}: a file name that is not UTF-8",
+                dir.display()
+            )));
+        };
+        if keep(name) {
+            let text = std::fs::read_to_string(dir.join(name)).map_err(|e| ReadError {
+                file: Some(name.to_owned()),
+                reason: format!("cannot read: {e}"),
+            })?;
+            files.push((name.to_owned(), text));
+        }
+    }
+    Ok(files)
 }
 
 /// `body` at `path`, mode 0755, ready to run.

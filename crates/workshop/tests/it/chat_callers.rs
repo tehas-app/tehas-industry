@@ -16,11 +16,12 @@ use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::auth::{Auth, Oauth, Person};
-use workshop::line::Kind;
-use workshop::pacer::Input;
-use workshop::store::Store;
-use workshop::web::{App, NOT_AN_OPERATOR, Sink};
+use workshop::web::{App, NOT_AN_OPERATOR};
+use workshop_auth::{Auth, Person, Sites};
+use workshop_sessions::line::Kind;
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::Sink;
+use workshop_sync::store::Store;
 
 const FACTORY: &str = "acme-web";
 const CHAT: &str = "chat.example.org";
@@ -36,29 +37,6 @@ struct Double(Mutex<Vec<Input>>);
 impl Sink for Double {
     fn input(&self, i: Input) {
         self.0.lock().unwrap().push(i);
-    }
-}
-
-/// Tickets no test here reads: only their setups count, for who may act.
-struct NoIssues;
-
-impl workshop::ticket_chat::Issues for NoIssues {
-    fn issue<'a>(
-        &'a self,
-        _repo: &'a str,
-        _n: u64,
-    ) -> workshop::ticket_chat::Fut<'a, Option<Value>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn write<'a>(
-        &'a self,
-        _repo: &'a str,
-        _n: u64,
-        _step: &'a queue::ticket::Step,
-        _token: &'a str,
-    ) -> workshop::ticket_chat::Fut<'a, String> {
-        Box::pin(async { Err("no writes here".to_owned()) })
     }
 }
 
@@ -98,35 +76,32 @@ async fn rig() -> Rig {
     )
     .await
     .unwrap();
-    let gh = Arc::new(workshop::github::Gh::new(github_app::App {
-        id: 1,
-        pem: String::new(),
+    let auth = Arc::new(Auth::new(Sites {
+        origin: format!("http://{LANDING}"),
     }));
-    let auth = Arc::new(Auth::new(
-        Oauth {
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            web: "https://github.com".into(),
-            origin: format!("http://{LANDING}"),
-        },
-        gh,
-    ));
     app.sign_in_with(Arc::clone(&auth));
     app.keep_tickets(
-        vec![workshop::ticket_chat::Setup {
+        vec![workshop_sync::ticket_chat::Setup {
             factory: FACTORY.into(),
             repo: "acme/acme-web".into(),
             tickets: settings::Tickets::Managed,
             markers: [OPERATOR.to_owned()].into(),
             machine: Default::default(),
         }],
-        Arc::new(NoIssues),
+        // Tickets no test here reads: an empty World, which has none.
+        BTreeMap::from([(
+            FACTORY.to_owned(),
+            Arc::new(tehas_ports::fake::FakeSite::new(
+                &tehas_ports::fake::World::new(),
+            )) as Arc<dyn tehas_ports::Site>,
+        )]),
+        None,
     );
     let cookie = |login: &str| {
         let id = auth
             .session_for(
                 Person::new(login.into(), format!("gho_{login}")),
-                web_kit::now(),
+                net::now(),
             )
             .unwrap();
         format!("industry_session={id}")
@@ -194,7 +169,7 @@ impl Rig {
         .await
     }
 
-    fn admin_lines(&self) -> Vec<workshop::line::Line> {
+    fn admin_lines(&self) -> Vec<workshop_sessions::line::Line> {
         self.store
             .since(FACTORY, 0, 1000)
             .unwrap()

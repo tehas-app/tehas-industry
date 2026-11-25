@@ -10,15 +10,21 @@
 //!
 //! The key stays here. Commands get the plan bytes on standard input and
 //! the host and file in their arguments, and nothing else.
+//!
+//! The parts of an approval are named through this module too: the plan
+//! and its canonical bytes, the per-industry key and its file (`key_dir`,
+//! `key_file`, `init_key`, `load_key`) and the ticket (`sign`, `verify`).
 
 use std::path::Path;
 
 use crate::Seconds;
-use crate::keys::{self, Key};
-use crate::layout::{Layout, USER};
-use crate::plan::{self, Plan};
 use crate::run::Runner;
-use crate::ticket::{self, Ticket};
+use crate::{keys, plan, ticket};
+
+pub use crate::keys::{KEY_LEN, Key, Made, init_key, key_dir, key_file, key_repository, load_key};
+pub use crate::plan::{Factory, Move, Plan, canonical};
+pub use crate::ticket::{Refused, TICKET_LIFE, Ticket, sign, tag, verify};
+use provision::layout::{Layout, USER};
 
 /// A plan on the host and the ticket for it.
 #[derive(Debug)]
@@ -84,7 +90,7 @@ pub fn commit(
         return Err(format!("{industry:?} is not an industry name"));
     }
     let target = checked(target)?;
-    let key = keys::load(keys_dir, industry, repo)?;
+    let key = keys::load_key(keys_dir, industry, repo)?;
     let bytes = plan::canonical(plan);
     let file = layout.plan_file().display().to_string();
     let out = r

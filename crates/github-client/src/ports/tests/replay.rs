@@ -1,0 +1,196 @@
+//! The recorder and the player: a recording holds no credential, plays back
+//! with nothing sent, and keeps its hooks in their place.
+
+use std::sync::Arc;
+
+use crate::fake;
+use tehas_ports::{Actor, Outcome, PersonKey, Scope, Secret, Unread};
+
+use super::super::bridge::{Pass, blocking};
+use super::super::replay::{Hook, Player, Recorder, Recording, SCRUBBED, scrub};
+use super::super::site::{GitHub, Options};
+use super::super::tokens::Tokens;
+use super::{C, REPO, app, keyring, rig};
+
+const FIXTURE: &str = "acme/web on the shared fake: the App installed as 77";
+
+/// What the fixture asks: the factory's token and who a person is, with a
+/// push between. The factory's own `me` reads its bot account, which the
+/// shared fake does not hold: `ours.rs` plays it back.
+fn questions(h: &Pass) -> tehas_ports::Got<Vec<String>> {
+    let mut ours = h.identity(&Actor::Ours(Scope::Full))?;
+    let token = ours.token(Scope::Full)?;
+    h.hook(Hook::Push, || Ok(()))
+        .map_err(|_| Outcome::Unread(Unread::Inconsistent))?;
+    let person = h.identity(&Actor::Person(PersonKey::new("s1")))?.me()?;
+    Ok(vec![
+        token.secret.expose().to_owned(),
+        person.login.as_str().to_owned(),
+    ])
+}
+
+async fn recorded() -> (Recording, Vec<String>) {
+    let recorder = Arc::new(Recorder::new());
+    let r = rig(|o| o.record = Some(Arc::clone(&recorder)));
+    r.keyring.person(
+        PersonKey::new("s1"),
+        fake::LOGIN,
+        Secret::new(fake::USER_TOKEN),
+    );
+    let live = blocking(&r.site, C, questions)
+        .await
+        .expect("the live answers");
+    (recorder.recording(FIXTURE), live)
+}
+
+fn player_site(recording: Recording) -> (Arc<GitHub>, Arc<Player>) {
+    let player = Arc::new(Player::new(recording));
+    let (keyring, _) = keyring();
+    keyring.person(
+        PersonKey::new("s1"),
+        fake::LOGIN,
+        Secret::new("gho_another"),
+    );
+    let mut options = Options::new("industry-test", REPO, keyring);
+    options.app = Some(app());
+    options.tokens = Arc::new(Tokens::new());
+    options.play = Some(Arc::clone(&player));
+    (GitHub::new(options).expect("a playing site"), player)
+}
+
+#[tokio::test]
+async fn a_recording_holds_no_credential() {
+    let (recording, live) = recorded().await;
+    assert_eq!(live[0], fake::TOKEN);
+    let text = serde_json::to_string_pretty(&recording).unwrap();
+    for secret in [fake::TOKEN, fake::USER_TOKEN, "Bearer", "eyJ"] {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+    assert!(text.contains(SCRUBBED), "{text}");
+    let back: Recording = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, recording);
+}
+
+#[tokio::test]
+async fn a_recording_plays_back_with_nothing_sent() {
+    let (recording, live) = recorded().await;
+    let steps = recording.steps.len();
+    let (site, player) = player_site(recording);
+    let played = blocking(&site, C, questions)
+        .await
+        .expect("the played answers");
+    // The token itself was never kept.
+    assert_eq!(played[0], SCRUBBED);
+    assert_eq!(played[1..], live[1..]);
+    assert!(player.misses().is_empty(), "{:?}", player.misses());
+    assert_eq!(player.left(), 0, "of {steps} steps");
+}
+
+#[tokio::test]
+async fn a_request_past_a_hook_not_reached_is_not_in_the_recording() {
+    let (recording, _) = recorded().await;
+    let (site, player) = player_site(recording);
+    let skipped = blocking(&site, C, |h| {
+        let mut ours = h.identity(&Actor::Ours(Scope::Full))?;
+        ours.token(Scope::Full)?;
+        // The push is skipped: the person's read is past it.
+        let early = h.identity(&Actor::Person(PersonKey::new("s1")))?.me();
+        h.hook(Hook::Push, || Ok(()))
+            .map_err(|_| Outcome::Unread(Unread::Inconsistent))?;
+        let late = h.identity(&Actor::Person(PersonKey::new("s1")))?.me();
+        Ok((early.map(|_| ()), late.map(|a| a.login)))
+    })
+    .await
+    .expect("the pass");
+    assert_eq!(skipped.0, Err(Outcome::Unread(Unread::Inconsistent)));
+    assert_eq!(
+        skipped.1.expect("read after the push").as_str(),
+        fake::LOGIN
+    );
+    assert_eq!(player.misses().len(), 1);
+    assert_eq!(player.left(), 0);
+}
+
+#[test]
+fn every_credential_is_scrubbed() {
+    let table = [
+        (
+            r#"{"token":"v1.abc","expires_at":"2099-01-01T00:00:00Z"}"#,
+            r#"{"token":"<scrubbed>","expires_at":"2099-01-01T00:00:00Z"}"#,
+        ),
+        (
+            r#"{"access_token": "gho_x1", "token_type":"bearer"}"#,
+            r#"{"access_token": "<scrubbed>", "token_type":"bearer"}"#,
+        ),
+        (
+            r#"{"client_secret":"a\"b"}"#,
+            r#"{"client_secret":"<scrubbed>"}"#,
+        ),
+        ("see ghs_AbC123 and ghp_x", "see <scrubbed> and <scrubbed>"),
+        ("github_pat_11AA_bb here", "<scrubbed> here"),
+        (
+            "/login?access_token=abc&x=1",
+            "/login?access_token=<scrubbed>&x=1",
+        ),
+        // A word that only holds a prefix is no token.
+        ("theghs_word", "theghs_word"),
+        (
+            r#"{"tokens":3,"token":null}"#,
+            r#"{"tokens":3,"token":null}"#,
+        ),
+    ];
+    for (text, want) in table {
+        assert_eq!(scrub(text, &[]), want, "{text}");
+    }
+    assert_eq!(
+        scrub("a s3cret-value b", &["s3cret-value".to_owned()]),
+        "a <scrubbed> b"
+    );
+}
+
+/// A moved project's `Location` is kept, for the code host's facts to
+/// follow it in a replay; its query is not, since a redirect to a download
+/// can carry a signed one.
+#[test]
+fn a_location_is_kept_with_no_query_no_user_and_scrubbed() {
+    use super::super::replay::{Heard, Step};
+    use super::super::wire::Ask;
+    use crate::{Answer, Bytes, HeaderMap, HeaderValue, Method};
+    let recorder = Recorder::new();
+    for (location, kept) in [
+        (
+            "https://api.github.com/repositories/42",
+            "https://api.github.com/repositories/42",
+        ),
+        (
+            "https://objects.example/file?X-Signature=abc&token=def",
+            "https://objects.example/file?<scrubbed>",
+        ),
+        (
+            "https://user:ghs_inauserinfo@objects.example/file",
+            "https://objects.example/file",
+        ),
+        (
+            "https://objects.example/ghs_inapathsegment/file",
+            "https://objects.example/<scrubbed>/file",
+        ),
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert("location", HeaderValue::from_static(location));
+        headers.insert("set-cookie", HeaderValue::from_static("session=abc"));
+        let answer = Answer {
+            status: 301,
+            headers,
+            body: Bytes::new(),
+        };
+        recorder.record(&Ask::new(Method::GET, super::REPO_PATH), &Ok(answer));
+        let recording = recorder.recording(FIXTURE);
+        let Some(Step::Asked(ex)) = recording.steps.last() else {
+            panic!("no step");
+        };
+        let Heard::Answer { headers, .. } = &ex.answer else {
+            panic!("no answer");
+        };
+        assert_eq!(headers, &vec![("location".to_owned(), kept.to_owned())]);
+    }
+}

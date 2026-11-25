@@ -1,10 +1,24 @@
-use millwright::stale::{self, Ask, Item, Kind, Touch};
+//! Abandoned work: the pure rules of `stale`, and `stale::read` against
+//! tehas's fake site, as the operator reads it (I4 slice 16).
+
+use std::sync::Arc;
+
+use millwright::Said;
+use millwright::stale::{self, Ask, Item, Kind, QUESTION, REFRESHING, RUNNING, STOPPED, Touch};
 use serde_json::json;
+use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, IdentityOp, Op, World};
+use tehas_ports::{
+    Account, AccountId, AccountKind, At, ChangeHappened, CloseReason, Login, Mark, Mergeable,
+    NotMergeable, Pool, Realm, Site, Standing,
+};
 
 // 2026-11-02T12:00:00Z
 const NOW: i64 = 1_793_620_800;
 const HOUR: i64 = 3_600;
+const DAY: i64 = 86_400;
 const HEAD: &str = "abc1234def";
+/// The millwright's own account, an App's.
+const MW: &str = "to-millwright";
 
 /// Industry's ask for pull request `pr` at `head`, first answered `ago`
 /// seconds before [`NOW`].
@@ -19,9 +33,23 @@ fn ask(pr: u64, head: &str, outcome: &str, ago: i64) -> Ask {
     }
 }
 
+/// An account of the code host with an id of its own login: the
+/// millwright's an App's, any other a person's.
+fn account(login: &str) -> Account {
+    let kind = if login == MW {
+        AccountKind::Bot
+    } else {
+        AccountKind::Person
+    };
+    let mut a = Account::new(Realm::CodeHost, Login::new(login), kind);
+    a.id = Some(AccountId::new(format!("id-{login}")));
+    a
+}
+
 fn t(who: &str, at: &str) -> Touch {
     Touch {
         who: who.into(),
+        by: Some(account(who)),
         at: at.into(),
     }
 }
@@ -34,7 +62,7 @@ fn issue(n: u64, touches: Vec<Touch>) -> Item {
         opened: t("someone", "2026-10-01T00:00:00Z"),
         touches,
         cut: false,
-        labels: vec!["needs-human-attention".into()],
+        marks: vec![STOPPED],
         issue: None,
         head: String::new(),
         draft: false,
@@ -45,7 +73,7 @@ fn issue(n: u64, touches: Vec<Touch>) -> Item {
     }
 }
 
-fn pull(n: u64, draft: bool, conflicting: bool, labels: &[&str]) -> Item {
+fn pull(n: u64, draft: bool, conflicting: bool, marks: &[Mark]) -> Item {
     Item {
         kind: Kind::Pull,
         issue: Some(n - 100),
@@ -53,13 +81,13 @@ fn pull(n: u64, draft: bool, conflicting: bool, labels: &[&str]) -> Item {
         draft,
         conflicting,
         issue_open: Some(true),
-        labels: labels.iter().map(|l| (*l).to_owned()).collect(),
+        marks: marks.to_vec(),
         ..issue(n, vec![t("bot", "2026-11-01T00:00:00Z")])
     }
 }
 
-fn mw() -> Vec<String> {
-    vec!["to-millwright[bot]".into()]
+fn mw() -> Vec<Account> {
+    vec![account(MW)]
 }
 
 #[test]
@@ -104,13 +132,12 @@ fn a_ticket_untouched_for_the_hours_is_stale_with_who_and_how_long() {
 
 #[test]
 fn the_millwrights_own_touches_do_not_reset_the_clock() {
-    // GraphQL names an app by its slug, REST as <slug>[bot]: both are ignored.
     let touched = issue(
         7,
         vec![
             t("owner", "2026-11-01T10:00:00Z"),
-            t("to-millwright", "2026-11-02T11:00:00Z"),
-            t("To-Millwright[bot]", "2026-11-02T11:30:00Z"),
+            t(MW, "2026-11-02T11:00:00Z"),
+            t(MW, "2026-11-02T11:30:00Z"),
         ],
     );
     let lines = stale::stale(&[touched], &[], &mw(), 12, NOW);
@@ -120,12 +147,30 @@ fn the_millwrights_own_touches_do_not_reset_the_clock() {
     assert!(lines[0].contains(" mw=2026-11-02T11:30:00Z "), "{lines:?}");
 }
 
+/// The ignored are told by account, never by login: a person's account
+/// of the same name as the millwright's, or one with no id, is not it.
+#[test]
+fn the_ignored_are_told_by_account_not_by_login() {
+    let mut namesake = t(MW, "2026-11-02T11:00:00Z");
+    if let Some(a) = namesake.by.as_mut() {
+        a.kind = AccountKind::Person;
+    }
+    let mut no_id = t(MW, "2026-11-02T11:00:00Z");
+    if let Some(a) = no_id.by.as_mut() {
+        a.id = None;
+    }
+    for touch in [namesake, no_id] {
+        let it = issue(7, vec![t("owner", "2026-11-01T10:00:00Z"), touch]);
+        assert!(stale::stale(&[it], &[], &mw(), 12, NOW).is_empty());
+    }
+}
+
 #[test]
 fn the_millwrights_touch_before_the_last_other_one_is_not_an_act_since() {
     let answered = issue(
         7,
         vec![
-            t("to-millwright", "2026-10-31T10:00:00Z"),
+            t(MW, "2026-10-31T10:00:00Z"),
             t("owner", "2026-11-01T10:00:00Z"),
         ],
     );
@@ -141,7 +186,7 @@ fn a_factorys_or_a_persons_touch_does_reset_it() {
 
 #[test]
 fn a_cut_timeline_of_only_the_millwrights_touches_is_not_known_so_left_out() {
-    let mut cut = issue(7, vec![t("to-millwright", "2026-11-02T11:00:00Z")]);
+    let mut cut = issue(7, vec![t(MW, "2026-11-02T11:00:00Z")]);
     cut.cut = true;
     assert!(stale::stale(&[cut.clone()], &[], &mw(), 12, NOW).is_empty());
     // Not cut: the opening is the last touch that counts.
@@ -152,7 +197,7 @@ fn a_cut_timeline_of_only_the_millwrights_touches_is_not_known_so_left_out() {
 #[test]
 fn an_issue_a_run_owns_is_never_stale() {
     let mut owned = issue(7, vec![]);
-    owned.labels.push("tehas:running".into());
+    owned.marks.push(RUNNING);
     assert!(stale::stale(&[owned], &[], &mw(), 12, NOW).is_empty());
 }
 
@@ -165,10 +210,10 @@ fn takeover_for_a_conflict_the_refresh_did_not_resolve_draft_or_not() {
     taken.others = vec![300];
     let cases = [
         (pull(201, true, true, &[]), "also=- closed=no takeover=yes"),
-        (pull(202, false, true, &["tehas:question"]), "takeover=yes"),
+        (pull(202, false, true, &[QUESTION]), "takeover=yes"),
         (pull(203, false, true, &[]), "takeover=yes"),
         (pull(204, true, false, &[]), "takeover=no"),
-        (pull(205, true, true, &["tehas:refreshing"]), "takeover=no"),
+        (pull(205, true, true, &[REFRESHING]), "takeover=no"),
         // Taken over already, or a person's pull request carries it.
         (taken, "also=300 closed=no takeover=no"),
     ];
@@ -214,7 +259,7 @@ fn takeover_reads_industry_s_ask_at_this_head() {
 #[test]
 fn asks_come_from_industry_status_json() {
     let snapshot =
-        json!({"api": 1, "at": NOW, "pools": [{"name": "main", "ceiling": 2, "max_wait": 0, "factories": [{
+        json!({"api": 2, "at": NOW, "pools": [{"name": "main", "ceiling": 2, "max_wait": 0, "factories": [{
         "name": "web", "priority": "normal", "tag": "v0.29.0", "installed": null, "running": 0,
         "cycles": null, "plan": null, "why": null, "held": 0, "problem": null, "limit_at": null,
         "refreshes": {"asks": [{"pr": 201, "head_sha": HEAD, "since": NOW - 100, "at": NOW,
@@ -264,91 +309,6 @@ fn hours_are_whole_and_bounded() {
     }
 }
 
-fn answer(pulls: serde_json::Value) -> serde_json::Value {
-    json!({"data": {"repository": {
-        "stopped": {"totalCount": 2, "nodes": [
-            {"number": 5, "title": "parked", "createdAt": "2026-10-01T00:00:00Z",
-             "author": {"login": "owner"}, "lastEditedAt": "2026-11-01T01:00:00Z", "editor": {"login": "owner"},
-             "labels": {"nodes": [{"name": "needs-human-attention"}]},
-             "closedByPullRequestsReferences": {"totalCount": 0},
-             "timelineItems": {"totalCount": 1, "nodes": [
-                {"__typename": "IssueComment", "createdAt": "2026-10-31T00:00:00Z", "author": {"login": "tehas-bot"}}]}},
-            {"number": 6, "title": "in review", "createdAt": "2026-10-01T00:00:00Z",
-             "author": {"login": "owner"}, "labels": {"nodes": []},
-             "closedByPullRequestsReferences": {"totalCount": 1},
-             "timelineItems": {"totalCount": 0, "nodes": []}}]},
-        "asked": {"totalCount": 1, "nodes": [
-            {"number": 5, "title": "parked", "createdAt": "2026-10-01T00:00:00Z",
-             "author": {"login": "owner"}, "labels": {"nodes": []},
-             "closedByPullRequestsReferences": {"totalCount": 0},
-             "timelineItems": {"totalCount": 0, "nodes": []}}]},
-        "pullRequests": pulls
-    }}})
-}
-
-#[test]
-fn items_reads_issues_once_and_skips_those_in_review() {
-    let items = stale::items(
-        &answer(json!({"totalCount": 0, "nodes": []})),
-        "tehas-bot[bot]",
-    )
-    .unwrap();
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].number, 5);
-    // The body's last edit counts as a touch.
-    assert_eq!(items[0].last(&[]).unwrap().at, "2026-11-01T01:00:00Z");
-}
-
-#[test]
-fn items_reads_only_the_factorys_cycle_pull_requests() {
-    let p = |n: u64, head: &str, who: &str| {
-        json!({"number": n, "title": "t", "isDraft": true, "mergeable": "CONFLICTING",
-               "headRefName": head, "headRefOid": "abc1234", "createdAt": "2026-10-01T00:00:00Z", "author": {"login": who},
-               "labels": {"nodes": []},
-               "closingIssuesReferences": {"nodes": [{"number": 34, "state": "OPEN", "labels": {"nodes": [{"name": "tehas:question"}]},
-                   "closedByPullRequestsReferences": {"nodes": [{"number": n}]}}]},
-               "timelineItems": {"totalCount": 1, "nodes": [
-                  {"__typename": "PullRequestCommit", "commit": {"committedDate": "2026-10-02T00:00:00Z", "author": {"user": {"login": "tehas-bot"}}}}]}})
-    };
-    let pulls = json!({"totalCount": 3, "nodes": [
-        p(10, "feature/issue-34-x", "tehas-bot"),
-        p(11, "feature/issue-35-y", "someone"),
-        p(12, "my-branch", "tehas-bot"),
-    ]});
-    let items = stale::items(&answer(pulls), "tehas-bot[bot]").unwrap();
-    let pull: Vec<&Item> = items.iter().filter(|i| i.kind == Kind::Pull).collect();
-    assert_eq!(pull.len(), 1);
-    assert_eq!(pull[0].number, 10);
-    assert_eq!(pull[0].issue, Some(34));
-    assert_eq!(pull[0].head, "abc1234");
-    assert!(pull[0].takeover(&[ask(10, "abc1234", "asked", 12 * HOUR)], 12, NOW));
-    assert!(pull[0].others.is_empty());
-    assert_eq!(pull[0].last(&[]).unwrap().at, "2026-10-02T00:00:00Z");
-}
-
-#[test]
-fn a_list_past_one_page_is_an_error_not_half_an_answer() {
-    let mut a = answer(json!({"totalCount": 0, "nodes": []}));
-    a["data"]["repository"]["pullRequests"]["totalCount"] = json!(101);
-    assert!(stale::items(&a, "tehas-bot").is_err());
-    assert!(stale::items(&json!({"data": {"repository": null}}), "tehas-bot").is_err());
-}
-
-#[test]
-fn items_reads_the_other_open_pull_requests_of_the_issue() {
-    let pulls = json!({"totalCount": 1, "nodes": [
-        {"number": 10, "title": "t", "isDraft": false, "mergeable": "CONFLICTING",
-         "headRefName": "feature/issue-34-x", "createdAt": "2026-10-01T00:00:00Z", "author": {"login": "tehas-bot"},
-         "labels": {"nodes": []},
-         "closingIssuesReferences": {"nodes": [{"number": 34, "state": "OPEN", "labels": {"nodes": []},
-             "closedByPullRequestsReferences": {"nodes": [{"number": 10}, {"number": 41}]}}]},
-         "timelineItems": {"totalCount": 0, "nodes": []}}]});
-    let items = stale::items(&answer(pulls), "tehas-bot").unwrap();
-    let pull = items.iter().find(|i| i.kind == Kind::Pull).unwrap();
-    assert_eq!(pull.others, [41]);
-    assert!(!pull.takeover(&[ask(10, "", "asked", 12 * HOUR)], 12, NOW));
-}
-
 /// Work whose issue is closed landed another way, or is not wanted: the
 /// line says so and offers no takeover (tehas-industry#1114). Nor does a
 /// pull request whose issue's state was not read, since it does not close
@@ -363,111 +323,274 @@ fn a_pull_request_whose_issue_is_closed_is_no_takeover() {
     ] {
         let p = Item {
             issue_open: open,
-            ..pull(201, false, true, &["needs-human-attention"])
+            ..pull(201, false, true, &[STOPPED])
         };
         let lines = stale::stale(std::slice::from_ref(&p), &asks, &mw(), 12, NOW);
         assert!(lines[0].contains(want), "{open:?}: {}", lines[0]);
     }
 }
 
-/// One pull request from the factory's cycle branch, its issue's `state`
-/// and its own `mergeable` as given.
-fn cycle_pull(state: &str, mergeable: &str) -> serde_json::Value {
-    json!({"totalCount": 1, "nodes": [
-        {"number": 10, "title": "t", "isDraft": false, "mergeable": mergeable,
-         "headRefName": "feature/issue-34-x", "headRefOid": HEAD,
-         "createdAt": "2026-10-01T00:00:00Z", "author": {"login": "tehas-bot"},
-         "labels": {"nodes": []},
-         "closingIssuesReferences": {"nodes": [{"number": 34, "state": state,
-             "labels": {"nodes": [{"name": "needs-human-attention"}]},
-             "closedByPullRequestsReferences": {"nodes": [{"number": 10}]}}]},
-         "timelineItems": {"totalCount": 0, "nodes": []}}]})
+// `stale::read` on tehas's fake site, as the operator. The world's
+// `factory` is the factory's own account, an App's.
+
+const FACTORY: &str = "factory[bot]";
+
+/// acme/web three days before [`NOW`]: alice a person, the millwright an
+/// App beside the factory's.
+fn world() -> World {
+    let w = World::new()
+        .named("acme/web")
+        .with_account("alice", AccountKind::Person, Standing::Write)
+        .with_account(MW, AccountKind::Bot, Standing::Write);
+    w.set_now(At::new(NOW - 3 * DAY));
+    w
 }
 
-#[test]
-fn items_read_the_issue_s_state_and_a_mergeable_not_worked_out() {
-    let asks = [ask(10, HEAD, "declined", 12 * HOUR)];
-    let read = |state: &str, mergeable: &str| {
-        let items = stale::items(&answer(cycle_pull(state, mergeable)), "tehas-bot").unwrap();
-        items.into_iter().find(|i| i.kind == Kind::Pull).unwrap()
-    };
-    let p = read("OPEN", "CONFLICTING");
+fn site(w: &World) -> Arc<dyn Site> {
+    Arc::new(FakeSite::new(w))
+}
+
+fn faulty(w: &World, op: Op, fault: Fault) -> Arc<dyn Site> {
+    Arc::new(Faulty::new(FakeSite::new(w)).on(op, fault))
+}
+
+async fn read(site: &Arc<dyn Site>, ignore: &[&str]) -> Result<(Vec<Item>, Vec<Account>), String> {
+    let ignore: Vec<String> = ignore.iter().map(|l| (*l).to_owned()).collect();
+    stale::read(site, &Said::default(), FACTORY, &ignore).await
+}
+
+fn numbers(items: &[Item], kind: Kind) -> Vec<u64> {
+    let mut n: Vec<u64> = items
+        .iter()
+        .filter(|i| i.kind == kind)
+        .map(|i| i.number)
+        .collect();
+    n.sort_unstable();
+    n
+}
+
+/// A factory's pull request from issue 34's cycle branch, closing it,
+/// opened and pushed to by the factory two days before [`NOW`]; issue 34
+/// stopped.
+fn cycle_pull(w: World, merge: Mergeable) -> World {
+    w.set_now(At::new(NOW - 2 * DAY));
+    w.ticket(34, |t| t.title("thirty-four").mark(STOPPED))
+        .change(10, "feature/issue-34-x", |c| {
+            c.title("t")
+                .closes(34)
+                .merge_state(merge)
+                .event("factory", ChangeHappened::Pushed)
+        })
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn read_takes_stopped_and_questioned_issues_and_not_one_in_review() {
+    let w = world()
+        .ticket(5, |t| t.title("parked").author("alice").mark(STOPPED))
+        .ticket(6, |t| t.title("asked").mark(QUESTION))
+        .ticket(8, |t| t.title("in review").mark(STOPPED))
+        .ticket(9, |t| t.title("unmarked"))
+        // A person's open pull request closes #8: it is in review.
+        .change(20, "fix-8", |c| c.author("alice").closes(8));
+    let (items, _) = read(&site(&w), &[]).await.unwrap();
+    assert_eq!(numbers(&items, Kind::Issue), [5, 6]);
+    assert!(numbers(&items, Kind::Pull).is_empty(), "{items:?}");
+    let five = items.iter().find(|i| i.number == 5).unwrap();
+    assert_eq!(five.opened.who, "alice");
+    assert_eq!(five.marks, [STOPPED]);
+    assert!(!five.cut);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_issue_in_review_is_not_stale() {
+    let w = world()
+        .ticket(8, |t| t.title("in review").author("alice").mark(STOPPED))
+        .change(20, "fix-8", |c| c.author("alice").closes(8));
+    let (items, ignore) = read(&site(&w), &[MW]).await.unwrap();
+    assert!(stale::stale(&items, &[], &ignore, 12, NOW).is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_body_s_last_edit_counts_as_a_touch() {
+    let w = world().ticket(5, |t| t.title("parked").author("alice").mark(STOPPED));
+    w.set_now(At::new(NOW - DAY));
+    w.edit_elsewhere(&w.key(5), "A new body.", "alice");
+    let (items, _) = read(&site(&w), &[]).await.unwrap();
+    let last = items[0].last(&[]).unwrap();
+    assert_eq!(last.at, "2026-11-01T12:00:00Z");
+    assert_eq!(last.who, "alice");
+}
+
+/// The millwright's own comment on a stopped issue, an hour ago, does
+/// not make it fresh: the read tells its account, and the line says when
+/// it acted.
+#[tokio::test(flavor = "current_thread")]
+async fn the_millwrights_own_touches_do_not_reset_staleness() {
+    let w = world().ticket(5, |t| t.title("parked").author("alice").mark(STOPPED));
+    w.set_now(At::new(NOW - HOUR));
+    let w = w.ticket(5, |t| t.comment(MW, "Asked the owner."));
+    let s = site(&w);
+    let (items, ignore) = read(&s, &[&format!("{MW}[bot]"), "nobody"]).await.unwrap();
+    assert_eq!(ignore.len(), 1, "a login of no account ignores nothing");
+    assert_eq!(ignore[0].login.as_str(), MW);
+    assert_eq!(
+        stale::stale(&items, &[], &ignore, 12, NOW),
+        [
+            "stale issue #5 last=2026-10-30T12:00:00Z by=alice for=3d0h mw=2026-11-02T11:00:00Z parked"
+        ]
+    );
+    // Not ignored, the same comment is a touch an hour old.
+    let (items, ignore) = read(&s, &[]).await.unwrap();
+    assert!(ignore.is_empty());
+    assert!(stale::stale(&items, &[], &ignore, 12, NOW).is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn read_takes_only_the_factorys_cycle_pull_requests() {
+    let w = cycle_pull(world(), Mergeable::No(NotMergeable::Conflict))
+        .ticket(35, |t| t.mark(STOPPED))
+        // A person's, from a cycle's branch, and the factory's from
+        // another branch.
+        .change(11, "feature/issue-35-y", |c| c.author("alice").closes(35))
+        .change(12, "my-branch", |c| c.closes(35));
+    let head = w.head("feature/issue-34-x").unwrap();
+    let (items, ignore) = read(&site(&w), &[MW]).await.unwrap();
+    assert_eq!(numbers(&items, Kind::Pull), [10]);
+    let p = items.iter().find(|i| i.kind == Kind::Pull).unwrap();
+    assert_eq!(p.issue, Some(34));
+    assert_eq!(p.head, head.as_str());
+    assert!(p.conflicting && !p.mergeable_unknown);
     assert_eq!(p.issue_open, Some(true));
+    assert!(p.others.is_empty());
+    assert!(
+        p.marks.contains(&STOPPED),
+        "its issue's marks: {:?}",
+        p.marks
+    );
+    assert_eq!(p.last(&ignore).unwrap().at, "2026-10-31T12:00:00Z");
+    let asks = [ask(10, head.as_str(), "asked", 12 * HOUR)];
     assert!(p.takeover(&asks, 12, NOW));
-
-    let shipped = read("CLOSED", "CONFLICTING");
-    assert_eq!(shipped.issue_open, Some(false));
-    assert!(!shipped.takeover(&asks, 12, NOW));
-
-    for word in ["UNKNOWN", "SOMETHING_NEW"] {
-        let p = read("OPEN", word);
-        assert!(p.mergeable_unknown && !p.conflicting, "{word}");
-        assert!(!p.takeover(&asks, 12, NOW), "{word}");
-        let lines = stale::stale(std::slice::from_ref(&p), &asks, &mw(), 12, NOW);
-        assert!(lines[0].contains(" conflict=unknown "), "{}", lines[0]);
-    }
-    let p = read("OPEN", "MERGEABLE");
-    assert!(!p.mergeable_unknown && !p.conflicting);
+    let lines = stale::stale(&items, &asks, &ignore, 12, NOW);
+    assert!(
+        lines.contains(
+            &"stale pull #10 issue=34 last=2026-10-31T12:00:00Z by=factory for=2d0h mw=- draft=no conflict=yes also=- closed=no takeover=yes t"
+                .to_owned()
+        ),
+        "{lines:?}"
+    );
 }
 
-/// A list or a field the query asks for and the answer lacks is an error,
-/// never an item left out or read as not conflicting: a broken read is not
-/// "nothing to take over" (tehas-industry#1189, #1135).
-#[test]
-fn an_answer_that_lacks_what_the_query_asks_for_is_an_error() {
-    type Edit = fn(&mut serde_json::Value);
-    let cases: [(&str, Edit); 12] = [
-        ("pullRequests: no list of nodes", |r| {
-            r["pullRequests"]["nodes"] = json!(null);
-        }),
-        ("stopped: no list of nodes", |r| {
-            r["stopped"] = json!({"totalCount": 0});
-        }),
-        ("pullRequests: an item with no number", |r| {
-            r["pullRequests"]["nodes"][0]["number"] = json!(null);
-        }),
-        ("pullRequests #10: no createdAt", |r| {
-            r["pullRequests"]["nodes"][0]["createdAt"] = json!(null);
-        }),
-        ("pullRequests #10: no mergeable", |r| {
-            r["pullRequests"]["nodes"][0]["mergeable"] = json!(null);
-        }),
-        ("pullRequests #10: no isDraft", |r| {
-            r["pullRequests"]["nodes"][0]["isDraft"] = json!("no");
-        }),
-        ("pullRequests #10: no headRefName", |r| {
-            r["pullRequests"]["nodes"][0]["headRefName"] = json!(null);
-        }),
-        ("pullRequests #10: timelineItems: no count", |r| {
-            r["pullRequests"]["nodes"][0]["timelineItems"]["totalCount"] = json!(null);
-        }),
-        (
-            "pullRequests #10: timelineItems: an item with no time",
-            |r| {
-                r["pullRequests"]["nodes"][0]["timelineItems"]["nodes"] =
-                    json!([{"__typename": "LabeledEvent", "actor": {"login": "x"}}]);
-            },
-        ),
-        (
-            "pullRequests #10: closingIssuesReferences: no list of nodes",
-            |r| {
-                r["pullRequests"]["nodes"][0]["closingIssuesReferences"] = json!({});
-            },
-        ),
-        ("pullRequests #10: issue #34: no state", |r| {
-            r["pullRequests"]["nodes"][0]["closingIssuesReferences"]["nodes"][0]["state"] =
-                json!(null);
-        }),
-        (
-            "stopped #6: closedByPullRequestsReferences: no count",
-            |r| {
-                r["stopped"]["nodes"][1]["closedByPullRequestsReferences"] = json!({});
-            },
-        ),
-    ];
-    for (want, edit) in cases {
-        let mut a = answer(cycle_pull("OPEN", "CONFLICTING"));
-        edit(&mut a["data"]["repository"]);
-        assert_eq!(stale::items(&a, "tehas-bot").unwrap_err(), want);
+/// The skill's verbs write as the operator's login: `titles` an hour ago,
+/// its mark and its title, is the millwright's touch when that login is
+/// ignored, and the factory's push two days ago stays the last activity.
+#[tokio::test(flavor = "current_thread")]
+async fn the_millwrights_touch_on_a_pull_request_is_not_activity() {
+    let w = world();
+    w.set_now(At::new(NOW - 2 * DAY));
+    let w = w
+        .ticket(34, |t| t.mark(STOPPED))
+        .change(10, "feature/issue-34-x", |c| {
+            c.title("WIP: t")
+                .closes(34)
+                .event("factory", ChangeHappened::Pushed)
+        });
+    w.set_now(At::new(NOW - HOUR));
+    let s = site(&w);
+    let said = Said::default();
+    let f = millwright::pulls::factorys(&s, &said, FACTORY)
+        .await
+        .unwrap();
+    let wrote = millwright::pulls::keep(&s, &said, &f).await;
+    assert_eq!(wrote.len(), 2, "{wrote:?}");
+    let (items, ignore) = read(&s, &["operator"]).await.unwrap();
+    assert_eq!(
+        stale::stale(&items, &[], &ignore, 12, NOW),
+        [
+            "stale pull #10 issue=34 last=2026-10-31T12:00:00Z by=factory for=2d0h mw=2026-11-02T11:00:00Z draft=no conflict=no also=- closed=no takeover=no t"
+        ]
+    );
+    // Not ignored, the operator's writes are an hour old.
+    let (items, ignore) = read(&s, &[]).await.unwrap();
+    assert!(stale::stale(&items, &[], &ignore, 12, NOW).is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn conflict_is_unknown_while_the_host_has_not_worked_it_out() {
+    let w = cycle_pull(world(), Mergeable::Unknown);
+    let (items, ignore) = read(&site(&w), &[]).await.unwrap();
+    let p = items.iter().find(|i| i.kind == Kind::Pull).unwrap();
+    assert!(p.mergeable_unknown && !p.conflicting);
+    let asks = [ask(10, &p.head, "declined", 12 * HOUR)];
+    assert!(!p.takeover(&asks, 12, NOW));
+    let lines = stale::stale(&items, &asks, &ignore, 12, NOW);
+    let line = lines.iter().find(|l| l.contains("pull #10")).unwrap();
+    assert!(line.contains(" conflict=unknown "), "{line}");
+    assert!(line.contains(" takeover=no "), "{line}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn also_names_the_other_open_pull_requests_of_the_issue() {
+    let w = cycle_pull(world(), Mergeable::No(NotMergeable::Conflict)).change(
+        41,
+        "takeover/issue-34",
+        |c| c.author("alice").closes(34),
+    );
+    let (items, ignore) = read(&site(&w), &[]).await.unwrap();
+    let p = items.iter().find(|i| i.kind == Kind::Pull).unwrap();
+    assert_eq!(p.others, [41]);
+    let asks = [ask(10, &p.head, "asked", 12 * HOUR)];
+    let lines = stale::stale(&items, &asks, &ignore, 12, NOW);
+    let line = lines.iter().find(|l| l.contains("pull #10")).unwrap();
+    assert!(line.contains(" also=41 closed=no takeover=no "), "{line}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn closed_says_whether_the_closing_issue_is_closed() {
+    let w = cycle_pull(world(), Mergeable::No(NotMergeable::Conflict))
+        .ticket(34, |t| t.closed(CloseReason::Done));
+    let (items, ignore) = read(&site(&w), &[]).await.unwrap();
+    let p = items.iter().find(|i| i.kind == Kind::Pull).unwrap();
+    assert_eq!(p.issue_open, Some(false));
+    let asks = [ask(10, &p.head, "asked", 12 * HOUR)];
+    let lines = stale::stale(&items, &asks, &ignore, 12, NOW);
+    let line = lines.iter().find(|l| l.contains("pull #10")).unwrap();
+    assert!(line.contains(" closed=yes takeover=no "), "{line}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_factory_login_of_no_account_of_its_kind_fails_the_read() {
+    let w = cycle_pull(world(), Mergeable::Yes);
+    let s = site(&w);
+    for login in ["nobody", "factory", "alice[bot]"] {
+        let got = stale::read(&s, &Said::default(), login, &[]).await;
+        assert!(got.is_err(), "{login}: {got:?}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_list_past_its_bound_fails_the_read() {
+    let mut w = world();
+    for n in 1..=u64::from(stale::LIST_MAX) + 1 {
+        w = w.change(100 + n, &format!("feature/issue-{n}"), |c| c);
+    }
+    assert!(read(&site(&w), &[]).await.is_err());
+}
+
+/// A read the budget or the clock stopped fails closed: no half a list,
+/// which would hide what is stale.
+#[tokio::test(flavor = "current_thread")]
+async fn a_read_that_fails_fails_closed() {
+    let w = cycle_pull(world(), Mergeable::Yes).ticket(5, |t| t.mark(STOPPED));
+    let spent = Fault::Spent {
+        pool: Pool::Priced,
+        until: At::new(NOW + HOUR),
+    };
+    for (op, fault) in [
+        (Op::Board(BoardOp::OpenWork), spent),
+        (Op::Board(BoardOp::OpenChanges), Fault::Timeout),
+        (Op::Identity(IdentityOp::AccountByLogin), Fault::Timeout),
+    ] {
+        let got = read(&faulty(&w, op, fault), &[MW]).await;
+        assert!(got.is_err(), "{op:?}: {got:?}");
     }
 }

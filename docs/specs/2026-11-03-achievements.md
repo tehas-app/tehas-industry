@@ -1,5 +1,7 @@
 # Achievements
 
+> **Names as of the spec's date.** The chat (`industry-chat`, `[chat]`, `crates/chat`) became foreman (`industry-foreman`, `[foreman]`, `crates/foreman`) on 2026-11-03, and foreman is the workshop now (`industry-workshop`, `[workshop]`, `crates/workshop`). Read the old names as the workshop's.
+
 Date: 2026-11-03. A new panel on foreman's landing page, beside Token use and
 millwright's activity.
 
@@ -145,7 +147,7 @@ both themes.
 puts it in the menu. It comes after millwright's activity and before the
 endpoints.
 
-- **Tabs** as in `activity.rs`: radio inputs, All checked, then each of
+- **Tabs** as in `activity_panel.rs`: radio inputs, All checked, then each of
   foreman's factories in its order. With no script every tab's content is in
   the page and the radios switch it with CSS, as the activity panel does.
 - **Head of each tab**, one line: epics done, tickets done, active hours,

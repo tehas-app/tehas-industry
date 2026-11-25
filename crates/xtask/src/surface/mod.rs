@@ -1,5 +1,5 @@
-//! `cargo xtask surface` writes `api/surface-1.0.txt`: every public name of
-//! industry 1.x, one per line with its kind first, sorted. It reads them
+//! `cargo xtask surface` writes `api/surface-2.0.txt`: every public name of
+//! industry 2.x, one per line with its kind first, sorted. It reads them
 //! from the code: the two usage texts, the settings crate's file structs,
 //! the routes of the servers' handlers, the consts that name labels,
 //! markers, secrets and feature words, the milestone name lists and the
@@ -20,17 +20,20 @@ use syn::{Expr, Lit};
 pub mod code;
 pub mod factory_api;
 pub mod routes;
-pub mod settings;
+mod settings;
 pub mod usage;
 
 use code::{Code, VisitNode, fill, literals, matched_literals};
 
 /// The surface list, from the repository's root.
-pub const FILE: &str = "api/surface-1.0.txt";
+pub const FILE: &str = "api/surface-2.0.txt";
+
+/// The sentences tehas-obeya matches, each a string const.
+const OBEYA_SAYS: &str = "crates/workshop-sync/src/obeya/says.rs";
 
 /// What the file says first, before its names.
 const HEADER: &str = "\
-# The public surface of industry 1.x: one name per line, its kind first.
+# The public surface of industry 2.x: one name per line, its kind first.
 # Written by `cargo xtask surface` from the code; do not edit it by hand.
 # docs/contract.md says what each kind means, what is internal and what is
 # building. crates/xtask/tests/it/surface.rs fails when a name here is gone
@@ -42,8 +45,6 @@ const HEADER: &str = "\
 /// Why a name the code has is not on the surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// It goes before the freeze (plan, "Before the freeze").
-    Old,
     /// Its feature is building: outside the contract until it ships.
     Building,
     /// Only industry's own parts use it, and they ship together.
@@ -53,36 +54,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 24] = [
-    // Old keys the settings still parse: to refuse them with the fix, or to
-    // ignore them with a warning.
-    ("setting industry.toml [workshop] app_id", Why::Old),
-    ("setting industry.toml [workshop] installation", Why::Old),
-    ("setting industry.toml [workshop] login", Why::Old),
-    ("setting industry.toml [concierge] app_id", Why::Old),
-    ("setting industry.toml [concierge] installation", Why::Old),
-    ("setting industry.toml [concierge] login", Why::Old),
-    ("setting industry.toml [millwright] login", Why::Old),
-    ("setting industry.toml [front] client_id", Why::Old),
-    ("setting industry.toml [disk] pause_*", Why::Old),
-    ("secret INDUSTRY_GITHUB_APP_ID", Why::Old),
-    ("secret INDUSTRY_MILLWRIGHT_TOKEN", Why::Old),
-    // #1401: a factory's host site is <factory>-host.
-    ("setting industry.toml [workshop] host_label", Why::Old),
-    // The industry MCP server: nothing deploys it yet.
-    ("section industry.toml [mcp]", Why::Building),
-    ("setting industry.toml [mcp] *", Why::Building),
-    ("secret INDUSTRY_GATEWAY_KEY_MCP_CALLER", Why::Building),
-    // Terminal chat, experimental: `[workshop] terminal_chat`, /host/cli/*
-    // and the bridge answer's `chat`.
-    (
-        "setting industry.toml [workshop] terminal_chat",
-        Why::Building,
-    ),
-    ("field GET /host/bridge.json chat*", Why::Building),
-    // [[app]] and its deploy token: read by nothing yet (epic #415).
-    ("setting industry.toml app", Why::Building),
-    ("secret INDUSTRY_DEPLOY_TOKEN", Why::Building),
+pub const NOT_PUBLIC: [(&str, Why); 15] = [
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -90,6 +62,26 @@ pub const NOT_PUBLIC: [(&str, Why); 24] = [
     ("flag industry om intake *", Why::Building),
     ("section factory.toml [om]", Why::Building),
     ("setting factory.toml [om] *", Why::Building),
+    // tehas's `tehas plugin skills --json` (api/plugin-skills.schema.json)
+    // is a building feature outside tehas 2.0's frozen surface, and 2.1
+    // reshapes it; a frozen type over it would force a 3.0. Building here
+    // too, until tehas ships plugins.
+    ("factory-api struct PluginSkills", Why::Building),
+    ("factory-api field PluginSkills::*", Why::Building),
+    ("factory-api method PluginSkills::*", Why::Building),
+    ("factory-api struct Skill", Why::Building),
+    ("factory-api field Skill::*", Why::Building),
+    ("factory-api enum ChatHost", Why::Building),
+    ("factory-api * ChatHost::*", Why::Building),
+    ("factory-api fn plugin_skills_args", Why::Building),
+    (
+        "factory-api method factory::Factory::plugin_skills",
+        Why::Building,
+    ),
+    // Only industry's own wizard reads the wizard's plugin skills route
+    // (crates/wizard/src/workshop.rs), so it is building with the skills it
+    // serves. Obeya's skills route stays public (docs/contract.md).
+    ("route GET /wizard/skills", Why::Building),
 ];
 
 /// A handler whose routes are read, the prefix its paths go under, and the
@@ -147,9 +139,8 @@ pub const ROUTES: [RouteSource; 7] = [
         prefix: "/",
         public: Some(&["GET /health", "* /api/<factory>/messages*"]),
     },
-    // The concierge's page and its script's routes are internal; the panel
-    // URL `tehas panel set` stores in a factory, and the health check, are
-    // not.
+    // The concierge's page and its script's routes are internal; the page
+    // the bridge menu links for a factory, and the health check, are not.
     RouteSource {
         kind: "concierge-route",
         file: "crates/concierge/src/web.rs",
@@ -161,19 +152,24 @@ pub const ROUTES: [RouteSource; 7] = [
 
 const MAIN: &str = "crates/industry/src/main.rs";
 const HOST_CLI: &str = "crates/industry/src/host/cli.rs";
-const CREDS: &str = "crates/industry/src/host/creds.rs";
-const ANALYTICS: &str = "crates/industry/src/analytics.rs";
-const WORKSHOP_RS: &str = "crates/industry/src/workshop.rs";
-const GITHUB_APP: &str = "crates/github-app/src/lib.rs";
+const CREDS: &str = "crates/industry-host/src/creds.rs";
+const ANALYTICS: &str = "crates/provision/src/analytics.rs";
+const WORKSHOP_RS: &str = "crates/service-containers/src/workshop.rs";
 const GATEWAY_CONFIG: &str = "crates/gateway/src/config.rs";
 const PROXY: &str = "crates/gateway/src/proxy.rs";
 const WEB: &str = "crates/workshop/src/web.rs";
 const FRAGMENT: &str = "crates/workshop/src/fragment.rs";
-const OBEYA: &str = "crates/workshop/src/obeya.rs";
+const OBEYA: &str = "crates/workshop-sync/src/obeya.rs";
 const TICKET: &str = "crates/queue/src/ticket.rs";
-const BLOCKED: &str = "crates/queue/src/blocked.rs";
+const TEXT: &str = "crates/github-client/src/ports/text.rs";
 const MILESTONE: &str = "crates/queue/src/milestone.rs";
 const MARKER: &str = "crates/millwright/src/marker.rs";
+/// The adapter's reader of markers, which names the field of the
+/// millwright's question in the form 1.0 wrote it.
+const MARKER_TEXT: &str = "crates/github-client/src/ports/marker_text.rs";
+/// tehas's table of markers, vendored: the millwright's decision is its
+/// row, which the adapter writes (I4 slice 14).
+const MARKERS_TSV: &str = "vendor/tehas/host/markers.tsv";
 const RELEASE: &str = "crates/millwright/src/release.rs";
 const FLEET_UNLOCK: &str = "crates/fleet/src/unlock.rs";
 
@@ -259,19 +255,22 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         CREDS,
         ANALYTICS,
         WORKSHOP_RS,
-        GITHUB_APP,
         GATEWAY_CONFIG,
         PROXY,
         WEB,
         FRAGMENT,
         OBEYA,
+        OBEYA_SAYS,
         TICKET,
-        BLOCKED,
+        TEXT,
         MILESTONE,
         MARKER,
+        MARKER_TEXT,
         RELEASE,
         FLEET_UNLOCK,
         settings::SOURCE,
+        settings::OBEYA_VIEW,
+        settings::ARCHIVE_VIEW,
     ];
     files.extend(ROUTES.iter().map(|r| r.file));
     files.extend(factory_api::MODULES.iter().map(|(f, _)| *f));
@@ -298,7 +297,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
     }
     bridge(&code, &mut all)?;
     gateway(&code, &mut all)?;
-    github(&code, &mut all)?;
+    github(&code, root, &mut all)?;
     milestones(&code, &mut all)?;
     for w in code
         .str_list(factory_api::MODULES[0].0, "NEEDED")?
@@ -306,6 +305,10 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         .chain(code.str_list(factory_api::MODULES[0].0, "OPTIONAL")?)
     {
         all.insert(format!("feature-word {w}"));
+    }
+    // The sentences tehas-obeya matches in an answer's "error".
+    for s in code.str_consts(OBEYA_SAYS)?.into_values() {
+        all.insert(format!("obeya-sentence {s}"));
     }
     all.extend(factory_api::lines(&code)?);
 
@@ -555,10 +558,13 @@ fn values(
                 .collect(),
         ),
     ];
-    let memory = code.enumeration(src, "ObeyaMemory")?;
+    let memory = code.enumeration(settings::OBEYA_VIEW, "Memory")?;
     let lower = code::serde_value(&memory.attrs, "rename_all").as_deref() == Some("lowercase");
     if !lower {
-        return Err(format!("{src}: ObeyaMemory is not renamed lowercase"));
+        return Err(format!(
+            "{}: Memory is not renamed lowercase",
+            settings::OBEYA_VIEW
+        ));
     }
     found.push((
         vec!["industry.toml [obeya] memory"],
@@ -638,7 +644,7 @@ fn compared_with(file: &syn::File, field: &str) -> BTreeSet<String> {
 /// the gateway keys of the parts that are callers by a fixed name.
 fn secrets(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     let src = settings::SOURCE;
-    for rel in [src, GITHUB_APP, ANALYTICS, WORKSHOP_RS, CREDS] {
+    for rel in [src, settings::ARCHIVE_VIEW, ANALYTICS, WORKSHOP_RS, CREDS] {
         for (_, v) in code.str_consts(rel)? {
             let name = v.starts_with("INDUSTRY_")
                 && !v.ends_with('_')
@@ -742,6 +748,7 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     for (rel, name) in [
         (WEB, "WIZARD_ITEM"),
         (WEB, "RELEASES_ITEM"),
+        (WEB, "CONCIERGE_ITEM"),
         (FRAGMENT, "ITEM"),
     ] {
         all.insert(format!("bridge-menu-item {}", code.str_const(rel, name)?));
@@ -962,7 +969,7 @@ fn status_number(name: &str) -> Option<u16> {
 
 /// What industry writes on GitHub and posts elsewhere: its labels, its
 /// markers, how it knows a release's tracking issue, and the analytics copy.
-fn github(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
+fn github(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(), String> {
     for l in code.str_list(TICKET, "industry::ALL")? {
         all.insert(format!("label {l}"));
     }
@@ -971,29 +978,51 @@ fn github(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
         "label {}",
         code.str_const(TICKET, "label::ESCALATED")?
     ));
-    let consts = code.str_consts(TICKET)?;
-    for f in code.formats(TICKET, "hold_comment")? {
-        if f.starts_with("{HOLD_MARKER}") {
-            all.insert(format!(
-                "marker {}",
-                fill(&f, &consts, &[("by", "<login>"), ("", "<n>,<n>")])?
-            ));
-        }
-    }
+    // The adapter writes a marker in an HTML comment, a project's own with
+    // its fields as `name=value` words (`text::write`); the hold's fields
+    // are queue's.
+    let (open, close) = (
+        code.str_const(TEXT, "WRAP")?,
+        code.str_const(TEXT, "WRAP_END")?,
+    );
+    let hold = format!(
+        "{open}{} {}=<login>",
+        code.str_const(TICKET, "HOLD")?,
+        code.str_const(TICKET, "HOLD_BY")?
+    );
+    all.insert(format!("marker {hold}{close}"));
+    all.insert(format!(
+        "marker {hold} {}=<n>,<n>{close}",
+        code.str_const(TICKET, "HOLD_WAITED_ON")?
+    ));
     let blocked = format!(
-        "{}{}{}<n>,<n>{}",
-        code.str_const(BLOCKED, "WRAP")?,
+        "{open}{}{}<n>,<n>{close}",
         code.str_const(TICKET, "label::BLOCKED")?,
-        code.str_const(BLOCKED, "BY")?,
-        code.str_const(BLOCKED, "WRAP_END")?
+        code.str_const(TEXT, "BY")?,
     );
     all.insert(format!("marker {blocked}"));
-    for f in code.formats(MARKER, "line")? {
-        all.insert(format!(
-            "marker {}",
-            fill(&f, &BTreeMap::new(), &[("issue", "<n>"), ("", "<action>")])?
-        ));
-    }
+    // The millwright's decision, as tehas's table writes it, and its
+    // question's mark in the form 1.0 wrote it, under the same word.
+    let table = std::fs::read_to_string(root.join(MARKERS_TSV))
+        .map_err(|e| format!("{MARKERS_TSV}: {e}"))?;
+    let row = table
+        .lines()
+        .find_map(|l| l.strip_prefix("Millwright\t"))
+        .and_then(|rest| rest.split('\t').next())
+        .ok_or_else(|| format!("{MARKERS_TSV}: no Millwright row"))?;
+    all.insert(format!(
+        "marker {}",
+        row.replace("{issue}", "<n>")
+            .replace("{action}", "<action>")
+    ));
+    let word = row
+        .strip_prefix(open.as_str())
+        .and_then(|rest| rest.split(' ').next())
+        .ok_or_else(|| format!("{MARKERS_TSV}: the Millwright row is not wrapped as {open:?}"))?;
+    all.insert(format!(
+        "marker {open}{word} {}=<key>{close}",
+        code.str_const(MARKER_TEXT, "ASKED_FIELD")?
+    ));
     for w in literals(code.function(MARKER, "word")?.block) {
         all.insert(format!("marker-action {w}"));
     }

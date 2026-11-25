@@ -4,9 +4,10 @@
 //! script, `adapters/<name>/factory.sh`, and runs as before.
 //!
 //! The tehas adapter talks to the factory only as the factory API allows
-//! (AGENTS.md rule 1): its own commands as its user over SSH, or its
-//! read-only MCP server through `industry-mcp`, and GitHub through
-//! `github-client` as `gh` is logged in.
+//! (AGENTS.md rule 1): its own commands as its user over SSH, through
+//! factory-api's `Factory` handle over millwright's `Backend` (`backend`),
+//! or its read-only MCP server through `industry-mcp`, and GitHub on tehas's
+//! ports as `gh` is logged in (`board`).
 //! The reads of the factory's files where the API has no answer yet are
 //! marked GAP: each is a thing to propose for the factory API, not a habit
 //! to spread.
@@ -20,19 +21,26 @@
 //! follow's polls, 15 unset) and `MW_GATE` for the reads that go through
 //! industry's gate. `MW_FACTORY_LOGIN` for stuck, titles and stale.
 
+mod backend;
+mod board;
 pub mod read;
 
+pub use board::{Chain, Park, READY_MAX, STOPS_MAX, Sites, chain, park, queued, stops};
+
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
-use queue::ticket::label;
-use serde_json::{Value, json};
+use factory_api::factory::{Asked, Factory};
+use tehas_ports::Site;
 
 use crate::bounded::{self, Kill};
-use crate::github::{self, Gh};
+use crate::site::{self, Operator, Said};
+use backend::{Ssh, answer, now, ran};
 
 /// What `industry-millwright` does after a factory verb: exit, or run one of
 /// its own verbs in this process, with `stdin` as its input where given.
@@ -44,7 +52,8 @@ pub enum Next {
     },
 }
 
-pub const USAGE: &str = "usage: MW_FACTORY=<name> scripts/factory <verb> [args]
+pub const USAGE: &str = queue::fill!(
+    "usage: MW_FACTORY=<name> scripts/factory <verb> [args]
   status               the factory's state, in its own words, in short
                        lines
   status --json        the same as the factory's whole object, for a
@@ -62,7 +71,9 @@ pub const USAGE: &str = "usage: MW_FACTORY=<name> scripts/factory <verb> [args]
                                              whom and why
   decisions [n]        its scheduler's last n decisions (start, skip, wait)
   history [issue]      runs that ended, one JSON object a line
-  park-evidence <n>    why issue n's last run stopped: the failing checks
+  park-evidence <n>    why issue n's last run stopped: the failing checks;
+                       exit 2 when GitHub was not read, after every
+                       section the host gave
   follow               events as they happen, one line each, until killed;
                        with MW_WATCHED set the chat keeps the watch, so it
                        exits 69
@@ -113,8 +124,8 @@ pub const USAGE: &str = "usage: MW_FACTORY=<name> scripts/factory <verb> [args]
                        that ask MW_STALE_HOURS ago or more, no refresh is
                        queued, no other pull request closes the issue and
                        the issue is open. Industry asks only while the
-                       issue carries tehas:awaiting-merge or
-                       needs-human-attention. The asks come from industry
+                       issue carries {label::AWAITING_MERGE} or
+                       {label::NEEDS_PERSON}. The asks come from industry
                        status --json through MW_GATE; without it every
                        pull request is takeover=no.
                        exit 0 read, 2 GitHub not read, 78 a setting
@@ -124,12 +135,13 @@ pub const USAGE: &str = "usage: MW_FACTORY=<name> scripts/factory <verb> [args]
                        would take
 exit: the adapter's; 78 settings missing; 64 an unknown verb; 69 a verb
 the adapter cannot reach this factory for (MW_REACH=mcp, no tool yet).
-For chain, overlap, stuck, titles and stale, 2 is a read that
-failed, with one line on stderr naming the factory or its repository, the
+For chain, overlap, park-evidence, stuck, titles and stale, 2 is a read
+that failed, with one line on stderr naming the factory or its repository, the
 read and why: never take it for \"nothing found\", which exits 0.
 The tehas adapter's own exits: 0 done, 1 the host did not answer, 77 the
 MCP server refused the request (401, 403, 405, or 502 from its proxy), and
-for status the health page did not answer either.";
+for status the health page did not answer either."
+);
 
 const VERBS: &[&str] = &[
     "status",
@@ -254,6 +266,11 @@ fn print_lines<S: AsRef<str>>(lines: &[S]) {
     }
 }
 
+/// A command's output as it printed it.
+fn print_raw(text: &str) {
+    let _ = std::io::stdout().lock().write_all(text.as_bytes());
+}
+
 /// `$(...)` and `printf '%s\n'`: the text without its trailing newlines, as
 /// one line more, or nothing when it is empty.
 fn print_text(text: &str) {
@@ -287,7 +304,8 @@ fn num(n: &str) -> Result<u64, Next> {
     }
 }
 
-/// A verb the MCP server has no tool for: say which tool tehas lacks.
+/// A verb the MCP server has no tool for: say what tehas lacks. Its tools
+/// are named in industry-mcp, which millwright asks by verb.
 fn no_mcp(verb: &str, tool: &str) -> Next {
     say(format!(
         "{verb} is not available over MCP until tehas has {tool}"
@@ -376,7 +394,14 @@ struct Tehas<'a> {
     mcp: bool,
     factory: &'a str,
     repo: &'a str,
-    gh: Gh,
+    operator: Operator,
+    /// The runtime every read of GitHub runs on: a site is bound to the
+    /// runtime it was made on, and the operator keeps its sites.
+    rt: OnceCell<tokio::runtime::Runtime>,
+    /// The factory's host over ssh, its stderr ours, and the same with its
+    /// stderr dropped.
+    loud: Ssh<'a>,
+    quiet: Ssh<'a>,
 }
 
 impl<'a> Tehas<'a> {
@@ -414,7 +439,10 @@ impl<'a> Tehas<'a> {
             mcp,
             factory: env.get("MW_FACTORY"),
             repo: env.get("MW_REPO"),
-            gh: Gh::ambient(),
+            operator: Operator::default(),
+            rt: OnceCell::new(),
+            loud: Ssh::new(env, false),
+            quiet: Ssh::new(env, true),
         })
     }
 
@@ -429,30 +457,30 @@ impl<'a> Tehas<'a> {
         }
     }
 
-    /// ssh to the factory as its user.
-    fn ssh(&self) -> Command {
-        let mut c = Command::new("ssh");
-        c.args(["-l", self.env.get("MW_SSH_USER")]);
-        c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=20"]);
-        c.args(["-o", "ServerAliveInterval=60"]);
-        let key = self.env.get("MW_SSH_KEY");
-        if !key.is_empty() {
-            let key = match key.strip_prefix('~') {
-                Some(rest) => format!("{}{rest}", self.env.get("HOME")),
-                None => key.to_owned(),
-            };
-            c.args(["-i", &key, "-o", "IdentitiesOnly=yes"]);
-        }
-        c.arg(self.env.get("MW_SSH_HOST"));
-        c
+    /// The factory, reached one way: factory-api's handle over the ssh
+    /// backend. What its commands say on stderr goes on to ours unless
+    /// `quiet`.
+    fn tehas(&self, quiet: bool) -> Factory<'_, Ssh<'a>> {
+        Factory::new(if quiet { &self.quiet } else { &self.loud }, self.factory)
     }
 
-    /// Only the factory's own command, with its settings loaded as a login
-    /// would. Paths are relative to the factory user's home, where ssh starts.
+    /// `tehas history --json --issue <n>`. A number factory-api refuses
+    /// (past `factory_api::ISSUE_MAX`) is refused here too, with 64, and
+    /// nothing runs.
+    fn history_issue(&self, n: u64) -> Result<Asked<'_, Ssh<'a>>, Next> {
+        match self.tehas(false).history_issue(n) {
+            Some(asked) => Ok(asked),
+            None => {
+                say(format!("not an issue number tehas takes: {n}"));
+                Err(exit(64))
+            }
+        }
+    }
+
+    /// A GAP read on the factory's host: a shell line over the same login,
+    /// for what the factory API has no answer to yet.
     fn on_host(&self, remote: &str) -> Command {
-        let mut c = self.ssh();
-        c.arg(format!("source ~/tehas/env.sh; {remote}"));
-        c
+        self.loud.shell(remote)
     }
 
     /// Industry's gate, the SSH host `industry workshop create` writes.
@@ -472,11 +500,7 @@ impl<'a> Tehas<'a> {
     /// read, is an error and never an empty disk.
     fn disk_read(&self, full: bool) -> Result<Vec<String>, String> {
         let shown = format!("tehas {}", factory_api::disk::disk_args(full).join(" "));
-        let r = capture(
-            &mut self.on_host(&format!("tehas/bin/{shown}")),
-            None,
-            false,
-        );
+        let r = ran(self.tehas(false).disk(full));
         if !r.ok() {
             return Err(format!("{shown}: exit {}", r.code));
         }
@@ -533,20 +557,15 @@ impl<'a> Tehas<'a> {
             "follow" => self.mcp_follow(),
             "decisions" => {
                 // The tool's own answer, newest last, as status gives
-                // factory_status. Its limit is 1 to 200; the SSH path's
-                // default of 15 holds here too.
-                let n = if arg.is_empty() { "15" } else { arg };
-                let n = match num(n) {
-                    Ok(n) => n,
-                    Err(next) => return Some(next),
-                };
-                if n > 200 {
-                    say(format!("decisions reads at most 200, not {n}"));
-                    return Some(exit(64));
+                // factory_status. industry-mcp owns the limit, its default
+                // and its bounds: a number it refuses exits 64 with its own
+                // words.
+                let mut words = vec!["decisions"];
+                if !arg.is_empty() {
+                    words.push(arg);
                 }
-                let limit = format!("{{\"limit\":{n}}}");
-                match inherit(&mut self.mcp(&["call", "factory_decisions", &limit])) {
-                    69 => no_mcp("decisions", "factory_decisions"),
+                match inherit(&mut self.mcp(&words)) {
+                    69 => no_mcp("decisions", "a tool of decisions"),
                     rc => exit(rc),
                 }
             }
@@ -558,13 +577,12 @@ impl<'a> Tehas<'a> {
                     Ok(n) => n,
                     Err(next) => return Some(next),
                 };
-                let issue = format!("{{\"issue\":{n}}}");
-                match inherit(&mut self.mcp(&["call", "factory_park", &issue])) {
-                    69 => no_mcp("park-evidence", "factory_park"),
+                match inherit(&mut self.mcp(&["park-evidence", &n.to_string()])) {
+                    69 => no_mcp("park-evidence", "a tool of park evidence"),
                     rc => exit(rc),
                 }
             }
-            "eras" => no_mcp("eras", "factory_sessions with the agent image"),
+            "eras" => no_mcp("eras", "the agent image on its sessions"),
             "disk" | "clean" => {
                 if !self.has_gate() {
                     say(format!(
@@ -597,19 +615,33 @@ impl<'a> Tehas<'a> {
         })
     }
 
-    /// The `stopped` lines, from GitHub: a stop is the newest time the stop
-    /// label went on, and an issue an open pull request closes is in review,
-    /// not stopped. Stops that cannot be read fail the sweep, since none
-    /// would read as no stops (rule 2).
+    /// One read of the factory's repository on its operator site
+    /// (`board`), with what the handles met said once after it. A site
+    /// that cannot be made is a read that failed.
+    fn on_site<T>(
+        &self,
+        read: impl AsyncFnOnce(&Arc<dyn Site>, &Said) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let rt = match self.rt.get() {
+            Some(rt) => rt,
+            None => {
+                let rt = site::runtime()?;
+                self.rt.get_or_init(|| rt)
+            }
+        };
+        let said = Said::default();
+        let got = rt.block_on(async {
+            let site = self.operator.site(self.repo)?;
+            read(&site, &said).await
+        });
+        site::say(self.repo, &said);
+        got
+    }
+
+    /// The `stopped` lines, from GitHub (`board::stops`). Stops that cannot
+    /// be read fail the sweep, since none would read as no stops (rule 2).
     fn stops(&self) -> Result<Vec<String>, Next> {
-        let q = format!(
-            "repo:{} is:issue is:open label:{}",
-            self.repo,
-            label::NEEDS_PERSON
-        );
-        self.gh
-            .graphql(read::STOPS_QUERY, json!({"q": q}))
-            .and_then(|v| read::stops(&v))
+        self.on_site(async |site, said| board::stops(site, said).await)
             .map_err(|why| {
                 say(format!("{}: the stops not read: {why}", self.factory));
                 exit(1)
@@ -704,7 +736,7 @@ impl<'a> Tehas<'a> {
         loop {
             match inherit(&mut self.mcp(&["events", "--mark", &mark])) {
                 0 => {}
-                69 => return no_mcp("follow", "factory_events"),
+                69 => return no_mcp("follow", "a tool of events"),
                 // A bad argument or a setting (an emptied key file) is not an
                 // outage.
                 rc @ (64 | 78) => return exit(rc),
@@ -803,15 +835,27 @@ impl<'a> Tehas<'a> {
 
     fn status(&self, arg: &str) -> Next {
         match arg {
-            "--json" => exit(inherit(&mut self.on_host("tehas/bin/tehas status --json"))),
+            // The factory's answer and its exit, 3 for fail or stale among
+            // them. A command that gave no answer (it failed, the host did
+            // not answer within the bound) prints nothing: a cut object is
+            // no status.
+            "--json" => {
+                let Some(r) = answer(self.tehas(false).status()) else {
+                    return exit(1);
+                };
+                print_raw(&r.out);
+                exit(r.code)
+            }
             "--sweep" => self.sweep(),
-            "" => exit(
-                if inherit(&mut self.on_host("tehas/bin/tehas status")) == 0 {
-                    0
-                } else {
-                    1
-                },
-            ),
+            // The text, and 0 only when the factory says all is well, as
+            // 1.x: its 3 is 1 here.
+            "" => {
+                let Some(r) = answer(self.tehas(false).status_text()) else {
+                    return exit(1);
+                };
+                print_raw(&r.out);
+                exit(if r.ok() { 0 } else { 1 })
+            }
             other => {
                 say(format!("status: unknown argument: {other}"));
                 exit(64)
@@ -823,11 +867,7 @@ impl<'a> Tehas<'a> {
         // tehas status --json exits 3 on fail or stale
         // and still prints the object, so the output decides, not the exit
         // status.
-        let status = capture(
-            &mut self.on_host("tehas/bin/tehas status --json"),
-            None,
-            false,
-        );
+        let status = ran(self.tehas(false).status());
         match read::status_lines(&status.out) {
             Ok(lines) => print_lines(&lines),
             Err(_) => {
@@ -847,25 +887,7 @@ impl<'a> Tehas<'a> {
             false,
         );
         let held = read::held(&log.out);
-        // GitHub's issue list holds pull requests too; the first 200 issues,
-        // as `gh issue list --limit 200` read them.
-        let queued = self
-            .gh
-            .pages(&format!(
-                "repos/{}/issues?state=open&labels={}&per_page=100",
-                self.repo,
-                github::escape(label::READY, false)
-            ))
-            .map(|items| {
-                Value::Array(
-                    items
-                        .into_iter()
-                        .filter(|i| i.get("pull_request").is_none())
-                        .take(200)
-                        .collect(),
-                )
-            })
-            .and_then(|v| read::queued(&v, &held));
+        let queued = self.on_site(async |site, said| board::queued(site, said, &held).await);
         match queued {
             Ok(n) => print_lines(&[format!("queued {n}")]),
             // A count that was not read is no count: zero would read as an
@@ -887,11 +909,7 @@ impl<'a> Tehas<'a> {
             // before any step says `refused`: its cause is only in the park
             // comment. The word is all the history adds, so a history that
             // cannot be read leaves the stops as they are.
-            let history = capture(
-                &mut self.on_host("tehas/bin/tehas history --json"),
-                None,
-                true,
-            );
+            let history = ran(self.tehas(true).history());
             let refused = read::refused(&read::cycles(&history.out));
             print_lines(&read::mark_refused(&stops, &refused));
         }
@@ -900,15 +918,14 @@ impl<'a> Tehas<'a> {
     }
 
     fn history(&self, issue: &str) -> Next {
-        let remote = if issue.is_empty() {
-            "tehas/bin/tehas history --json".to_owned()
+        let r = if issue.is_empty() {
+            ran(self.tehas(false).history())
         } else {
-            match num(issue) {
-                Ok(n) => format!("tehas/bin/tehas history --json --issue {n}"),
+            match num(issue).and_then(|n| self.history_issue(n)) {
+                Ok(asked) => ran(asked.run()),
                 Err(next) => return next,
             }
         };
-        let r = capture(&mut self.on_host(&remote), None, false);
         let lines = Some(&r)
             .filter(|r| r.ok())
             .ok_or(())
@@ -923,6 +940,11 @@ impl<'a> Tehas<'a> {
     }
 
     fn park_evidence(&self, n: u64) -> Next {
+        // Refused before any section, as a number that is not one.
+        let history = match self.history_issue(n) {
+            Ok(asked) => asked,
+            Err(next) => return next,
+        };
         // GAP: the failing checks of a parked run are only in its workspace
         // and logs; the API gives the cap, not the assertion.
         // A build that ran out of room fails like a bad change: read this
@@ -930,35 +952,30 @@ impl<'a> Tehas<'a> {
         print_lines(&["== disk now (bytes: mount, free, total, floor)"]);
         print_lines(&self.disk_line(&self.disk_brief()));
         print_lines(&["== last runs"]);
-        let history = capture(
-            &mut self.on_host(&format!("tehas/bin/tehas history --json --issue {n}")),
-            None,
-            false,
-        );
-        let history = read::cycles(&history.out);
+        let history = read::cycles(&ran(history.run()).out);
         print_lines(&read::last_runs(&history));
         // A person who took tehas:ready off after the run ended took the
         // issue out of the queue on purpose (a hand build, a hold): do not
         // requeue it.
         print_lines(&["== label changes by a person since the last end"]);
-        let end = read::last_end(&history).unwrap_or_else(|| "0".into());
-        // As one page: label_changes reads the pages `gh --slurp` gave.
-        let events = self
-            .gh
-            .pages(&format!(
-                "repos/{}/issues/{n}/events?per_page=100",
-                self.repo
-            ))
-            .map_or(Value::Null, |items| json!([items]));
-        print_lines(&read::label_changes(&events, &end));
-        print_lines(&["== park comment"]);
-        match self.gh.pages(&format!(
-            "repos/{}/issues/{n}/comments?per_page=100",
-            self.repo
-        )) {
-            Ok(comments) => print_lines(&[read::park_comment(&json!({"comments": comments}))]),
-            Err(why) => say(format!("{}: the comments not read: {why}", self.factory)),
-        }
+        let end = read::last_end(&history)
+            .as_deref()
+            .and_then(read::epoch)
+            .map(tehas_ports::At::new);
+        let park = self.on_site(async |site, said| board::park(site, said, n, end).await);
+        let park = match park {
+            Ok(p) => {
+                print_lines(&p.label_changes);
+                print_lines(&["== park comment"]);
+                print_lines(&[p.comment]);
+                true
+            }
+            Err(why) => {
+                say(format!("{}: #{n} not read: {why}", self.factory));
+                print_lines(&["== park comment"]);
+                false
+            }
+        };
         // The newest run only: an older run's failures under a new park
         // mislead.
         print_lines(&["== failing checks (gate lines from the newest run)"]);
@@ -970,92 +987,38 @@ impl<'a> Tehas<'a> {
         // against main with a scratch index, so nothing in the workspace
         // changes.
         print_lines(&["== uncommitted work in the kept worktree"]);
-        exit(inherit(
-            &mut self.on_host(&UNCOMMITTED.replace("@N@", &n.to_string())),
-        ))
-    }
-
-    /// A GraphQL read for chain. A read GitHub refuses says so on one line
-    /// and exits 2: an epic with no parts is also an answer, and the two must
-    /// not look alike.
-    fn graphql(&self, epic: u64, what: &str, vars: Value, query: &str) -> Result<Value, Next> {
-        let why = match self.gh.graphql(query, vars) {
-            Ok(v) if v.get("data").is_some_and(|d| !d.is_null()) => return Ok(v),
-            Ok(_) => "the answer has no data".to_owned(),
-            Err(why) => why,
-        };
-        Err(self.not_read(epic, what, why))
-    }
-
-    fn not_read(&self, epic: u64, what: &str, why: String) -> Next {
-        say(format!(
-            "{}: chain #{epic}: GitHub not read ({what}): {why}",
-            self.factory
-        ));
-        exit(2)
+        let rc = inherit(&mut self.on_host(&UNCOMMITTED.replace("@N@", &n.to_string())));
+        // The host's sections are printed all the same; a label change or a
+        // park comment not read is never taken for none.
+        exit(if park { rc } else { 2 })
     }
 
     fn chain(&self, n: u64) -> Next {
         // An epic's parts in order, each with where it is and what it waits
-        // for. A part's blockers are the last tehas:blocked marker in its
-        // comments, as the dispatcher reads them.
-        let (owner, name) = self.repo.split_once('/').unwrap_or((self.repo, ""));
-        let vars = || json!({"o": owner, "r": name});
-        let mut epic = vars();
-        epic["n"] = json!(n);
-        let answer = match self.graphql(n, "epic", epic, read::EPIC_QUERY) {
-            Ok(a) => a,
-            Err(next) => return next,
+        // for (`board::chain`). A read GitHub refuses says so on one line
+        // and exits 2: an epic with no parts is also an answer, and the two
+        // must not look alike.
+        let others = |repo: &str| self.operator.site(repo);
+        let chain = self
+            .on_site(async |site, said| Ok(board::chain(site, said, &others, self.repo, n).await));
+        let chain = match chain {
+            Ok(c) => c,
+            Err(why) => board::Chain {
+                lines: Vec::new(),
+                failed: Some(("epic", why)),
+            },
         };
-        let Some(epic) = read::epic(&answer, self.repo) else {
-            say(format!(
-                "{}: chain #{n}: GitHub not read (epic): the answer has no issue",
-                self.factory
-            ));
-            return exit(2);
-        };
-        print_lines(&[format!("#{n} epic: {}", epic.title), epic.source_line()]);
-        let parts = epic.parts;
-        if parts.is_empty() {
-            return exit(0);
-        }
-        let (query, more) = read::parts_query(&parts);
-        let mut parts_vars = vars();
-        if let (Some(v), Value::Object(m)) = (parts_vars.as_object_mut(), more) {
-            v.extend(m);
-        }
-        // A part that does not read is named on its own line: one cited
-        // number must not take the whole chain down with it.
-        let read = self
-            .gh
-            .graphql_answer(&query, parts_vars)
-            .and_then(|v| read::parts_errors(&v).map(|()| v));
-        let info = match read {
-            Ok(v) if v.get("data").is_some_and(|d| !d.is_null()) => v,
-            Ok(_) => return self.not_read(n, "parts", "the answer has no data".into()),
-            Err(why) => return self.not_read(n, "parts", why),
-        };
-        let blockers = read::blockers(&info);
-        let states = if blockers.is_empty() {
-            HashMap::new()
-        } else {
-            let answer = match self.graphql(n, "blockers", vars(), &read::blockers_query(&blockers))
-            {
-                Ok(a) => a,
-                Err(next) => return next,
-            };
-            match read::states(&answer) {
-                Ok(s) => s,
-                Err(_) => return exit(1),
+        print_lines(&chain.lines);
+        match chain.failed {
+            None => exit(0),
+            Some((what, why)) => {
+                say(format!(
+                    "{}: chain #{n}: GitHub not read ({what}): {why}",
+                    self.factory
+                ));
+                exit(2)
             }
-        };
-        let lines: Vec<String> = parts
-            .iter()
-            .map(|p| read::part_line(&info, p, self.repo, &states))
-            .collect();
-        print_lines(&lines);
-        print_lines(&[read::head_line(&lines)]);
-        exit(0)
+        }
     }
 
     fn pulls(&self, verb: &str) -> Next {
@@ -1091,7 +1054,7 @@ impl<'a> Tehas<'a> {
                 // The verb reads the features and holds the rule. No answer
                 // is an empty input, and it then writes no title.
                 let api = if !self.mcp {
-                    capture(&mut self.on_host("tehas/bin/tehas api --json"), None, false).out
+                    ran(self.tehas(false).api()).out
                 } else if self.has_gate() {
                     capture(
                         &mut self.gate(&format!("factory api {}", self.factory)),
@@ -1157,16 +1120,13 @@ impl<'a> Tehas<'a> {
             "" => self.config_dir().join(format!("{}.eras", self.factory)),
             f => PathBuf::from(f),
         };
-        let history = capture(
-            &mut self.on_host("tehas/bin/tehas history --json"),
-            None,
-            false,
-        );
-        let Some(history) = Some(&history)
-            .filter(|r| r.ok())
-            .and_then(|r| factory_api::History::parse(&r.out).ok())
-        else {
-            return exit(1);
+        let history = match now(self.tehas(false).history_read(None)) {
+            Some(Ok(h)) => h,
+            Some(Err(e)) => {
+                say(format!("eras: {e}"));
+                return exit(1);
+            }
+            None => return exit(1),
         };
         let work: Vec<factory_api::Cycle> = history
             .cycles

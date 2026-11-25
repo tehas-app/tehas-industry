@@ -1,0 +1,204 @@
+//! The fake host for the host tests, `testing::fake_host` on provision's
+//! `Runner` with tehas's fake site over one `World` per repository as its
+//! code host (I4 slice 22b), and a prompt that answers from a script.
+
+#![allow(dead_code)]
+
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::ops::Deref;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use industry_host::prompt::Prompt;
+use provision::backend::Output;
+use provision::create::Runner;
+use provision::github::Reach;
+use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, World};
+use tehas_ports::{Actor, Scope, Site};
+use testing::fake_host::{self, Reply};
+
+/// The code host the host's commands read releases, tags and tarballs
+/// from: one `World` per repository, made public on first ask, and who
+/// each site was made to act as.
+#[derive(Default)]
+pub struct Code {
+    worlds: Mutex<HashMap<String, World>>,
+    reaches: Mutex<Vec<(String, &'static str)>>,
+    faults: Mutex<Vec<(String, Op, Fault)>>,
+}
+
+impl Code {
+    /// `repo`'s world, made on first ask.
+    pub fn world(&self, repo: &str) -> World {
+        self.worlds
+            .lock()
+            .unwrap()
+            .entry(repo.to_owned())
+            .or_insert_with(|| World::new().named(repo))
+            .clone()
+    }
+
+    /// The release `tag` of `repo`, carrying `files`, each a name and its
+    /// body.
+    pub fn release(&self, repo: &str, tag: &str, files: &[(&str, &str)]) {
+        let files: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (*n, b.as_bytes())).collect();
+        let _ = self.world(repo).release(tag, &files);
+    }
+
+    /// The fake site of `repo`, kept as made for `reach`.
+    pub fn site(&self, repo: &str, reach: &Reach) -> Arc<dyn Site> {
+        let kind = match reach {
+            Reach::App(_) => "app",
+            Reach::Operator(_) => "operator",
+            Reach::Anonymous => "anonymous",
+        };
+        self.reaches.lock().unwrap().push((repo.to_owned(), kind));
+        let site = FakeSite::new(&self.world(repo));
+        let faults: Vec<(Op, Fault)> = self
+            .faults
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(r, _, _)| r == repo)
+            .map(|(_, op, f)| (*op, *f))
+            .collect();
+        if faults.is_empty() {
+            return Arc::new(site);
+        }
+        let mut faulty = Faulty::new(site);
+        for (op, fault) in faults {
+            faulty = faulty.on(op, fault);
+        }
+        Arc::new(faulty)
+    }
+
+    /// Every later call of `op` on `repo` answers `fault`.
+    pub fn fail(&self, repo: &str, op: Op, fault: Fault) {
+        self.faults
+            .lock()
+            .unwrap()
+            .push((repo.to_owned(), op, fault));
+    }
+
+    /// Who each site was made to act as, by repository, in order.
+    pub fn reaches(&self) -> Vec<(String, &'static str)> {
+        self.reaches.lock().unwrap().clone()
+    }
+
+    /// How many requests `repo`'s world answered `actor`.
+    pub fn sent_by(&self, repo: &str, actor: &Actor) -> u64 {
+        self.world(repo).sent_by(actor)
+    }
+
+    /// How many requests `repo`'s world answered the App with a token
+    /// that reads code alone.
+    pub fn read_as_files(&self, repo: &str) -> u64 {
+        self.sent_by(repo, &Actor::Ours(Scope::Files))
+    }
+
+    /// How many requests every world answered.
+    pub fn sent(&self) -> u64 {
+        self.worlds.lock().unwrap().values().map(World::sent).sum()
+    }
+}
+
+/// The fake host, with the code host its runner asks.
+#[derive(Default)]
+pub struct Host(fake_host::Host, pub Code);
+
+impl Deref for Host {
+    type Target = fake_host::Host;
+
+    fn deref(&self) -> &fake_host::Host {
+        &self.0
+    }
+}
+
+fn out(reply: Reply) -> io::Result<Output> {
+    Ok(Output {
+        status: Some(reply.status),
+        stderr: if reply.ok() {
+            String::new()
+        } else {
+            "failed".to_owned()
+        },
+        stdout: reply.stdout,
+    })
+}
+
+impl Runner for Host {
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        out(self.call(program, args))
+    }
+
+    fn ask_within(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
+        out(self.call_within(program, args, bound))
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        out(self.call(program, args))
+    }
+
+    fn run_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        out(self.call_env(program, args, env))
+    }
+
+    fn ask_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        out(self.call_env(program, args, env))
+    }
+
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        out(self.call_input(program, args, stdin))
+    }
+
+    fn code_host_site(&self, repo: &str, reach: Reach) -> Result<Arc<dyn Site>, String> {
+        Ok(self.1.site(repo, &reach))
+    }
+}
+
+/// Answers questions from a script; a question past its end is refused, as
+/// a preseeded run refuses every one.
+#[derive(Default)]
+pub struct Script {
+    pub lines: VecDeque<String>,
+    pub hidden: VecDeque<String>,
+    pub asked: Vec<String>,
+    pub asked_hidden: Vec<String>,
+    pub waits: Vec<String>,
+}
+
+impl Prompt for Script {
+    fn line(&mut self, question: &str, default: Option<&str>) -> Result<String, String> {
+        self.asked.push(question.to_owned());
+        match self.lines.pop_front() {
+            Some(a) if a.is_empty() => default
+                .map(str::to_owned)
+                .ok_or_else(|| "no answer".to_owned()),
+            Some(a) => Ok(a),
+            None => Err(format!("needs an answer: {question}")),
+        }
+    }
+
+    fn hidden(&mut self, question: &str) -> Result<String, String> {
+        self.asked_hidden.push(question.to_owned());
+        self.hidden
+            .pop_front()
+            .ok_or_else(|| format!("needs an answer: {question}"))
+    }
+
+    fn wait(&mut self, message: &str) -> Result<(), String> {
+        self.waits.push(message.to_owned());
+        Ok(())
+    }
+}

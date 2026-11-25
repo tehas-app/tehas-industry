@@ -4,8 +4,9 @@
 use serde_json::{Value, json};
 use testing::TestDir;
 use wire::status::View;
-use workshop::liveness::{due, noted_path, panel, read_mark, write_mark};
-use workshop::session::Beat;
+use workshop::liveness_panel::panel;
+use workshop_sessions::session::Beat;
+use workshop_sync::liveness::{due, noted_path, read_mark, write_mark};
 
 const T: i64 = 1_763_000_000;
 
@@ -30,7 +31,7 @@ fn the_session_writes_the_file_the_loop_reads() {
 
 fn status() -> View {
     serde_json::from_value(json!({
-        "api": 1,
+        "api": 2,
         "at": T,
         "pools": [],
         "liveness": [
@@ -71,7 +72,7 @@ fn the_panel_shows_each_part_and_how_long_it_has_failed() {
 #[test]
 fn no_parts_is_no_panel() {
     assert_eq!(panel(None, T), "");
-    let empty: View = serde_json::from_value(json!({"api": 1, "at": T, "pools": []})).unwrap();
+    let empty: View = serde_json::from_value(json!({"api": 2, "at": T, "pools": []})).unwrap();
     assert_eq!(panel(Some(&empty), T), "");
 }
 
@@ -86,7 +87,7 @@ fn the_landing_page_carries_the_panel() {
         achievements: String::new(),
         login: None,
     };
-    let known = workshop::pages::Known::default();
+    let known = workshop_sync::board::Known::default();
     let html = workshop::pages::landing(Some(&status()), &known, &[], &opts);
     assert!(html.contains("<h2>Liveness</h2>"), "{html}");
     assert!(html.contains("href=\"#liveness\""), "a tab for it: {html}");
@@ -131,7 +132,7 @@ fn the_mark_survives_a_restart_and_starts_at_now() {
 
 #[test]
 fn a_restart_carries_the_last_pass_the_wait_and_a_start_with_no_pass() {
-    use workshop::session::carried;
+    use workshop_sessions::session::carried;
     let fresh = Beat {
         started: T,
         pass: None,

@@ -1,17 +1,20 @@
 //! `industry-engineer` itself: its settings and secrets fail closed, and a
-//! pass reads GitHub as the workshop's App and the factory over MCP, and
-//! scores what it queued through the gateway.
+//! pass reads GitHub as the workshop's App through the adapter's site (its
+//! GraphQL questions on the fake) and the factory over MCP, and scores what
+//! it queued through the gateway.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use mcp::FactoryTool;
 use serde_json::json;
 use testing::TestDir;
 
-use testing::{fake_github, fake_http, fake_mcp};
+use github_client::fake;
+use testing::{fake_http, fake_mcp};
 
-const PEM: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+const PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 
 const INDUSTRY: &str = r#"
 [github]
@@ -151,6 +154,35 @@ fn check_says_what_it_would_read() {
 }
 
 #[test]
+fn check_says_a_component_the_app_is_not_installed_on() {
+    // The App has no installation on `nobody`'s repositories on GitHub's
+    // stand-in: findings about that component are not searched there,
+    // and check says so before any pass.
+    let gh = fake::start(fake::Script::default());
+    let s = Setup::new("http://127.0.0.1:9/mcp");
+    let env = s.dir.join("settings/factories/acme-web/millwright.env");
+    let t = std::fs::read_to_string(&env).unwrap();
+    std::fs::write(
+        &env,
+        format!("{t}MW_BACKLOG=acme/backlog\nMW_COMPONENTS=\"lone=nobody/lone none=-\"\n"),
+    )
+    .unwrap();
+    let o = s.run("check", Some(&gh.url));
+    assert!(o.status.success(), "{}", text(&o));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        out.contains("factory acme-web findings to acme/backlog"),
+        "{out}"
+    );
+    assert!(
+        out.contains("factory acme-web component lone (nobody/lone) cannot be read by the App (")
+            && out.contains("): its findings are not searched there"),
+        "{out}"
+    );
+    assert!(!out.contains("component none"), "{out}");
+}
+
+#[test]
 fn no_engineer_section_stops_it() {
     let s = Setup::new("http://127.0.0.1:9/mcp");
     let toml = s.dir.join("settings/industry.toml");
@@ -229,7 +261,7 @@ fn factory() -> fake_mcp::Fake {
     fake_mcp::start(
         fake_mcp::Script::default()
             .tool(
-                "factory_sessions",
+                FactoryTool::Sessions.name(),
                 json!({"api": 1, "sessions": [
                     {"id": "work-5-1", "kind": "work", "issue": 5, "prUrl": URL,
                      "started": "2099-01-01T00:00:00Z", "ended": "2099-01-01T01:00:00Z",
@@ -237,7 +269,7 @@ fn factory() -> fake_mcp::Fake {
                 ]}),
             )
             .tool(
-                "factory_session",
+                FactoryTool::Session.name(),
                 json!({"api": 1, "stale": false, "session": {
                     "id": "work-5-1", "kind": "work", "issue": 5, "outcome": "pr",
                     "seconds": 1800, "tehasVersion": "v0.25.6",
@@ -248,30 +280,76 @@ fn factory() -> fake_mcp::Fake {
                 }}),
             )
             .tool(
-                "factory_log",
+                FactoryTool::Log.name(),
                 json!({"api": 1, "id": "work-5-1", "file": "console", "size": 40,
                        "offset": 0, "text": "cargo test\n12 passed\n"}),
             ),
     )
 }
 
-/// GitHub with pull request 9 merged, and a person's release bump.
-fn merged(gh: &fake_github::Fake) {
-    gh.with(|script| fake_github::Script {
-        pulls: vec![
-            json!({"number": 9, "html_url": URL, "head": {"ref": "feature/issue-5-x"},
-                   "user": {"login": "acme-industry[bot]"},
-                   "updated_at": "2099-01-01T02:00:00Z", "merged_at": "2099-01-01T01:30:00Z"}),
-            json!({"number": 8, "html_url": "https://github.com/acme/acme-web/pull/8",
-                   "head": {"ref": "release-bump"}, "user": {"login": "a-person"},
-                   "updated_at": "2099-01-01T02:00:00Z", "merged_at": "2099-01-01T01:00:00Z"}),
+/// A merged pull request as the code host's GraphQL question gives it.
+fn pull(number: u64, url: &str, head: &str, login: &str, merged_at: &str) -> serde_json::Value {
+    json!({"number": number, "title": format!("Change {number}"), "state": "MERGED",
+           "isDraft": false, "isCrossRepository": false,
+           "headRefName": head, "headRefOid": "1111111111111111111111111111111111111111",
+           "baseRefName": "main", "baseRefOid": "2222222222222222222222222222222222222222",
+           "createdAt": "2099-01-01T00:30:00Z", "updatedAt": "2099-01-01T02:00:00Z",
+           "mergedAt": merged_at, "closedAt": merged_at, "lastEditedAt": null,
+           "additions": 40, "deletions": 2, "changedFiles": 1,
+           "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN",
+           "url": url, "authorAssociation": "NONE",
+           "author": {"__typename": "Bot", "login": login, "databaseId": 7},
+           "editor": null, "mergedBy": null,
+           "mergeCommit": {"oid": "3333333333333333333333333333333333333333"},
+           "labels": {"totalCount": 0, "nodes": []},
+           "closingIssuesReferences": {"totalCount": 0, "nodes": []}})
+}
+
+/// A list of GitHub's GraphQL answers, all on one page.
+fn page(nodes: Vec<serde_json::Value>) -> serde_json::Value {
+    json!({"totalCount": nodes.len(),
+           "pageInfo": {"hasNextPage": false, "endCursor": null},
+           "nodes": nodes})
+}
+
+/// GitHub with pull request 9 merged, and a person's release bump: the
+/// merged list, and pull request 9 read whole with its file and a review's
+/// note on it.
+fn merged(gh: &fake::Fake) {
+    let mut nine = pull(
+        9,
+        URL,
+        "feature/issue-5-x",
+        "acme-industry",
+        "2099-01-01T01:30:00Z",
+    );
+    nine["title"] = json!("Add the export button");
+    let mut whole = nine.clone();
+    whole["body"] = json!("Adds the export button. Tested with cargo test.");
+    whole["files"] = page(vec![
+        json!({"path": "src/export.rs", "additions": 40, "deletions": 2}),
+    ]);
+    whole["reviews"] = page(vec![json!({
+        "id": "PRR_1", "databaseId": 1, "state": "COMMENTED", "body": "",
+        "submittedAt": "2099-01-01T01:10:00Z", "createdAt": "2099-01-01T01:10:00Z",
+        "author": {"__typename": "User", "login": "a-reviewer", "databaseId": 11},
+        "comments": page(vec![json!({
+            "databaseId": 21, "path": "src/export.rs", "body": "Fine.",
+            "author": {"__typename": "User", "login": "a-reviewer", "databaseId": 11}})]),
+    })]);
+    whole["comments"] = page(Vec::new());
+    gh.with(|script| fake::Script {
+        pull_requests: vec![
+            nine,
+            pull(
+                8,
+                "https://github.com/acme/acme-web/pull/8",
+                "release-bump",
+                "a-person",
+                "2099-01-01T01:00:00Z",
+            ),
         ],
-        pull: json!({"number": 9, "title": "Add the export button",
-                     "body": "Adds the export button. Tested with cargo test."}),
-        pull_files: vec![json!({"filename": "src/export.rs", "additions": 40, "deletions": 2})],
-        review_comments: vec![
-            json!({"user": {"login": "a-reviewer"}, "path": "src/export.rs", "body": "Fine."}),
-        ],
+        pull_request: whole,
         ..script
     });
 }
@@ -279,7 +357,7 @@ fn merged(gh: &fake_github::Fake) {
 #[test]
 fn once_finds_a_merged_cycle_and_scores_it() {
     let mcp = factory();
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     let gw = gateway();
     let s = Setup::with_gateway(&mcp.url, &gw.url);
 
@@ -299,33 +377,27 @@ fn once_finds_a_merged_cycle_and_scores_it() {
     assert!(out.contains("acme-web: merged 2 found 1 queued 1"), "{out}");
     assert!(out.contains("scored 1 unscored 0"), "{out}");
     assert!(out.contains("scored: 1"), "{out}");
-    // It only read GitHub.
-    assert!(
-        gh.requests()
-            .iter()
-            .all(|r| r.starts_with("GET ") || r.ends_with("/access_tokens")),
-        "{:?}",
-        gh.requests()
-    );
-    let asked = |tool: &str| -> Vec<serde_json::Value> {
+    // It only read GitHub: every request but its token mints is a REST
+    // read or a GraphQL request, and no GraphQL request is a mutation.
+    let mints = gh.record.lock().unwrap().mint_bodies.len();
+    let writes = gh
+        .requests()
+        .iter()
+        .filter(|r| !r.starts_with("GET "))
+        .count();
+    assert_eq!(writes, mints + gh.questions(), "{:?}", gh.requests());
+    assert!(gh.questions() > 0 && gh.mutations().is_empty());
+    // One page of the issue's runs, the session, and the log twice: its size,
+    // then its tail. What each call carries is mcp's to pin (tests/it/reads.rs).
+    let calls = |tool: FactoryTool| {
         mcp.seen()
             .iter()
-            .filter(|s| s.body["params"]["name"] == tool)
-            .map(|s| s.body["params"]["arguments"].clone())
-            .collect()
+            .filter(|s| s.body["params"]["name"] == tool.name())
+            .count()
     };
-    assert_eq!(
-        asked("factory_sessions"),
-        [json!({"issue": 5, "kind": "work", "limit": 200})]
-    );
-    assert_eq!(asked("factory_session"), [json!({"id": "work-5-1"})]);
-    assert_eq!(
-        asked("factory_log"),
-        [
-            json!({"id": "work-5-1", "file": "console", "bytes": 1}),
-            json!({"id": "work-5-1", "file": "console", "offset": 0, "bytes": 32768}),
-        ]
-    );
+    assert_eq!(calls(FactoryTool::Sessions), 1);
+    assert_eq!(calls(FactoryTool::Session), 1);
+    assert_eq!(calls(FactoryTool::Log), 2);
     // Three rubrics, each scored and checked, under the engineer's key, in
     // the settings' pool.
     let calls = gw.seen();
@@ -369,7 +441,7 @@ fn once_finds_a_merged_cycle_and_scores_it() {
 #[test]
 fn a_model_down_leaves_the_cycle_queued_and_fails_the_pass() {
     let mcp = factory();
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     let s = Setup::new(&mcp.url);
     assert!(s.run("once", Some(&gh.url)).status.success());
     merged(&gh);
@@ -378,6 +450,39 @@ fn a_model_down_leaves_the_cycle_queued_and_fails_the_pass() {
     let out = text(&o);
     assert!(out.contains("scoring stopped"), "{out}");
     assert!(out.contains("queued: 1"), "{out}");
+}
+
+#[test]
+fn a_merged_pull_without_a_merge_commit_is_read_and_the_cursor_moves() {
+    // GitHub's schema lets a merged pull request's merge commit be null.
+    // The engineer decides by branch and author, never by the merge
+    // commit, so such a pull request is read as merged with none, its
+    // cycle is found and scored, and the cursor moves past it.
+    let mcp = factory();
+    let gh = fake::start(fake::Script::default());
+    let gw = gateway();
+    let s = Setup::with_gateway(&mcp.url, &gw.url);
+    assert!(s.run("once", Some(&gh.url)).status.success());
+    merged(&gh);
+    gh.with(|script| {
+        let mut nodes = script.pull_requests.clone();
+        nodes[0]["mergeCommit"] = json!(null);
+        fake::Script {
+            pull_requests: nodes,
+            ..script
+        }
+    });
+    let o = s.run("once", Some(&gh.url));
+    assert!(o.status.success(), "{}", text(&o));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("acme-web: merged 2 found 1 queued 1"), "{out}");
+    assert!(out.contains("scored 1 unscored 0"), "{out}");
+    // The cursor moved to the newest merge, 9's: 8 is behind it, and 9,
+    // read again at the cursor, is kept once.
+    let o = s.run("once", Some(&gh.url));
+    assert!(o.status.success(), "{}", text(&o));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("acme-web: merged 1 found 0"), "{out}");
 }
 
 #[test]
@@ -407,11 +512,11 @@ fn engineer_token_is_scoped() {
     // to what an agent may do over the factory's repository, never the
     // installation's whole.
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     let s = Setup::new(&mcp.url);
     let o = s.run("once", Some(&gh.url));
     assert!(o.status.success(), "{}", text(&o));
-    let want = github_app::Scope::agents(&["acme-web".to_owned()]).json();
+    let want = github_client::app::Scope::agents(&["acme-web".to_owned()]).json();
     let bodies = gh.record.lock().unwrap().mint_bodies.clone();
     assert!(!bodies.is_empty(), "{:?}", gh.requests());
     assert!(bodies.iter().all(|(_, b)| *b == want), "{bodies:?}");

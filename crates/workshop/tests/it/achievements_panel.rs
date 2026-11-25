@@ -7,10 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
-use workshop::achievements::{
-    self, Card, Cards, Closed, GROUP_MAX, Kept, Lines, MIN_ACTIVE_SECONDS, Mark, Panel, Tokens,
-};
+use workshop::achievements_panel::{self, GROUP_MAX, Panel};
 use workshop::pages::TicketLinks;
+use workshop_sync::achievements::{
+    self, Card, Cards, Closed, Kept, Lines, MIN_ACTIVE_SECONDS, Mark, Tokens,
+};
 
 const WEB: &str = "acme-web";
 const API: &str = "acme-api";
@@ -89,7 +90,7 @@ fn reads_from(f: &Value) -> Reads {
 /// `runs` as one factory's read of its history, leaked so a test's map can
 /// hold it for as long as it likes.
 fn leaked(runs: &[Value]) -> &'static Lines {
-    Box::leak(Box::new(Lines::read(runs.to_vec(), false)))
+    Box::leak(Box::new(history_lines(runs.to_vec(), false)))
 }
 
 fn object<T>(v: &Value, f: impl Fn(&Value) -> T) -> BTreeMap<String, T> {
@@ -113,7 +114,7 @@ fn fixture_cards() -> Cards {
         .filter(|(f, _)| fixture()["lines"][f.as_str()].is_array())
         .map(|(f, runs)| (f.clone(), Some(leaked(runs)) as achievements::History))
         .collect();
-    achievements::cards(&issues, &lines, &tokens, at)
+    achievements::cards(&crate::ports_fake::closed_by(&issues), &lines, &tokens, at)
 }
 
 /// The fixture's reads as the page keeps them, both having worked.
@@ -126,11 +127,15 @@ fn fixture_kept() -> Kept {
     } = reads();
     let mut kept = Kept::default();
     for (factory, nodes) in &issues {
-        kept.set_closed(factory, Closed::read(nodes.clone(), at), at);
+        kept.set_closed(
+            factory,
+            Closed::read(crate::ports_fake::closed_items(nodes), at),
+            at,
+        );
     }
     for (factory, runs) in &answered {
         let none = fixture()["lines"][factory.as_str()].is_null();
-        kept.set_history(factory, Lines::read(runs.clone(), none), at);
+        kept.set_history(factory, history_lines(runs.clone(), none), at);
     }
     kept
 }
@@ -138,7 +143,7 @@ fn fixture_kept() -> Kept {
 /// The landing page's panel of the fixture's cards.
 fn landing(cards: &Cards, kept: &Kept) -> String {
     let repos = BTreeMap::from([(WEB.to_owned(), "acme/web".to_owned())]);
-    achievements::section(&Panel::Read {
+    achievements_panel::section(&Panel::Read {
         cards,
         kept,
         links: TicketLinks {
@@ -153,7 +158,7 @@ fn landing(cards: &Cards, kept: &Kept) -> String {
 
 /// A factory's own panel: one factory, no tabs.
 fn factory_page(cards: &Cards, kept: &Kept, name: &str) -> String {
-    achievements::section(&Panel::Read {
+    achievements_panel::section(&Panel::Read {
         cards,
         kept,
         links: TicketLinks {
@@ -174,7 +179,10 @@ fn stale() -> String {
     let mut stale = Kept::default();
     stale.set_closed(
         WEB,
-        Closed::read(vec![closed(1)], now() - 86_400),
+        Closed::read(
+            crate::ports_fake::closed_items(&[closed(1)]),
+            now() - 86_400,
+        ),
         now() - 86_400,
     );
     stale.closed_failed(WEB, "the socket closed".to_owned(), now() - 600);
@@ -197,14 +205,18 @@ fn drawn_with(v: &Value) -> String {
         .filter(|(f, _)| v["lines"][f.as_str()].is_array())
         .map(|(f, runs)| (f.clone(), Some(leaked(runs)) as achievements::History))
         .collect();
-    let cards = achievements::cards(&issues, &lines, &tokens, at);
+    let cards = achievements::cards(&crate::ports_fake::closed_by(&issues), &lines, &tokens, at);
     let mut kept = Kept::default();
     for (factory, nodes) in &issues {
-        kept.set_closed(factory, Closed::read(nodes.clone(), at), at);
+        kept.set_closed(
+            factory,
+            Closed::read(crate::ports_fake::closed_items(nodes), at),
+            at,
+        );
     }
     for (factory, runs) in &answered {
         let none = v["lines"][factory.as_str()].is_null();
-        kept.set_history(factory, Lines::read(runs.clone(), none), at);
+        kept.set_history(factory, history_lines(runs.clone(), none), at);
     }
     landing(&cards, &kept)
 }
@@ -434,10 +446,10 @@ fn the_head_says_how_many_closed_issues_had_no_work_time() {
 fn a_factory_the_page_has_never_read_says_so() {
     let cards = cards_of(vec![card(1, API)]);
     let mut kept = Kept::default();
-    kept.set_closed(WEB, Closed::read(vec![], now()), now());
+    kept.set_closed(WEB, Closed::read(Vec::new(), now()), now());
     // The tab exists but the read holds nothing of it.
     let repos = BTreeMap::new();
-    let html = achievements::section(&Panel::Read {
+    let html = achievements_panel::section(&Panel::Read {
         cards: &cards,
         kept: &kept,
         links: TicketLinks {
@@ -800,13 +812,22 @@ fn with_the_history_off_each_tab_says_history_is_not_set_up() {
     let Reads {
         issues, tokens, at, ..
     } = reads();
-    let cards = achievements::cards(&issues, &BTreeMap::new(), &tokens, at);
+    let cards = achievements::cards(
+        &crate::ports_fake::closed_by(&issues),
+        &BTreeMap::new(),
+        &tokens,
+        at,
+    );
     let mut kept = Kept {
         history_off: true,
         ..Kept::default()
     };
     for (factory, nodes) in &issues {
-        kept.set_closed(factory, Closed::read(nodes.clone(), at), at);
+        kept.set_closed(
+            factory,
+            Closed::read(crate::ports_fake::closed_items(nodes), at),
+            at,
+        );
     }
     let html = landing(&cards, &kept);
     for name in [WEB, API] {
@@ -827,7 +848,7 @@ fn with_the_history_off_each_tab_says_history_is_not_set_up() {
 
 #[test]
 fn before_the_first_read_the_panel_says_so_and_shows_no_tabs() {
-    let html = achievements::section(&Panel::Unread);
+    let html = achievements_panel::section(&Panel::Unread);
     assert!(html.contains("have not been read yet"), "{html}");
     assert!(html.contains("every 10 minutes"), "{html}");
     assert!(!html.contains("ach-switch"), "{html}");
@@ -847,8 +868,12 @@ fn the_note_of_a_fresh_read_is_one_sentence_and_no_more() {
     // came in, so the note is that sentence alone: it must open and close like
     // one, and not run into the age the way a fragment without its period does.
     let mut kept = Kept::default();
-    kept.set_closed(WEB, Closed::read(vec![closed(1)], now()), now());
-    kept.set_history(WEB, Lines::read(Vec::new(), false), now());
+    kept.set_closed(
+        WEB,
+        Closed::read(crate::ports_fake::closed_items(&[closed(1)]), now()),
+        now(),
+    );
+    kept.set_history(WEB, history_lines(Vec::new(), false), now());
     let html = landing(&fixture_cards(), &kept);
     assert!(
         html.contains("<p class=\"usage-note\">Read 0 s ago.</p>"),
@@ -861,13 +886,37 @@ fn the_note_of_an_old_read_names_the_age_and_no_failure() {
     let mut kept = Kept::default();
     kept.set_closed(
         WEB,
-        Closed::read(vec![closed(1)], now() - 7_200),
+        Closed::read(crate::ports_fake::closed_items(&[closed(1)]), now() - 7_200),
         now() - 7_200,
     );
-    kept.set_history(WEB, Lines::read(Vec::new(), false), now() - 7_200);
+    kept.set_history(WEB, history_lines(Vec::new(), false), now() - 7_200);
     let html = landing(&fixture_cards(), &kept);
     assert!(
         html.contains("<p class=\"usage-note\">Read 2 h ago.</p>"),
+        "{html}"
+    );
+}
+
+/// The note names the older of the two reads: neither number is newer than
+/// the page's claim.
+#[test]
+fn the_note_names_the_older_of_the_two_reads() {
+    let mut kept = Kept::default();
+    kept.set_closed(
+        WEB,
+        Closed::read(crate::ports_fake::closed_items(&[closed(1)]), now()),
+        now() - 3_600,
+    );
+    kept.set_history(WEB, history_lines(Vec::new(), false), now() - 7_200);
+    let html = landing(&fixture_cards(), &kept);
+    assert!(
+        html.contains("<p class=\"usage-note\">Read 2 h ago.</p>"),
+        "{html}"
+    );
+    kept.set_history(WEB, history_lines(Vec::new(), false), now());
+    let html = landing(&fixture_cards(), &kept);
+    assert!(
+        html.contains("<p class=\"usage-note\">Read 60 min ago.</p>"),
         "{html}"
     );
 }
@@ -944,7 +993,12 @@ fn the_all_tab_adds_cycles_and_not_rounded_percents() {
         issues.insert(f.to_string(), vec![closed(1)]);
         lines.insert(f.to_string(), Some(leaked(&runs[..])));
     }
-    let cards = achievements::cards(&issues, &lines, &BTreeMap::new(), now());
+    let cards = achievements::cards(
+        &crate::ports_fake::closed_by(&issues),
+        &lines,
+        &BTreeMap::new(),
+        now(),
+    );
     for h in &cards.heads[1..] {
         assert_eq!(h.success, Some(67), "each factory on its own");
     }
@@ -995,13 +1049,22 @@ fn a_factory_head_lines_only_its_own_rows_of_by_issue() {
 #[test]
 fn a_factory_kept_as_having_no_history_gives_the_cards_no_hours() {
     let mut kept = Kept::default();
-    kept.set_closed(WEB, Closed::read(vec![closed(1)], now()), now());
-    kept.set_history(WEB, Lines::read(Vec::new(), true), now());
+    kept.set_closed(
+        WEB,
+        Closed::read(crate::ports_fake::closed_items(&[closed(1)]), now()),
+        now(),
+    );
+    kept.set_history(WEB, history_lines(Vec::new(), true), now());
     let mut issues = BTreeMap::new();
     issues.insert(WEB.to_owned(), vec![closed(1)]);
     let mut lines = BTreeMap::new();
     lines.insert(WEB.to_owned(), kept.factories[WEB].history_lines());
-    let cards = achievements::cards(&issues, &lines, &BTreeMap::new(), now());
+    let cards = achievements::cards(
+        &crate::ports_fake::closed_by(&issues),
+        &lines,
+        &BTreeMap::new(),
+        now(),
+    );
     let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
     // A factory that has no history cannot say it worked no hours, so a card of
     // it has none rather than 0.
@@ -1032,7 +1095,12 @@ fn the_head_of_a_factory_is_its_own_and_the_all_tab_adds_them() {
     let none: BTreeMap<String, achievements::History> = BTreeMap::new();
     let only_api: BTreeMap<String, Vec<Value>> =
         BTreeMap::from([(API.to_owned(), issues[API].clone())]);
-    let cards = achievements::cards(&only_api, &none, &BTreeMap::new(), at);
+    let cards = achievements::cards(
+        &crate::ports_fake::closed_by(&only_api),
+        &none,
+        &BTreeMap::new(),
+        at,
+    );
     // No history given at all: the factory cannot say it worked on anything, so
     // every closed issue is drawn and the head counts them.
     assert!(cards.epics.is_empty());
@@ -1331,34 +1399,19 @@ fn a_ticket_with_no_merged_pull_request_draws_no_throughput_line() {
 
 #[test]
 fn a_pull_request_the_read_does_not_say_was_merged_adds_no_lines() {
-    // `merged` and `mergedAt` are the gate: a closed PR, or one with no moment,
-    // is not a diff the card may count; nor is a diff that does not read.
-    for (what, pr) in [
-        (
-            "not merged",
-            json!({"merged": false, "mergedAt": NOW, "additions": 10, "deletions": 5}),
-        ),
-        (
-            "no mergedAt",
-            json!({"merged": true, "additions": 10, "deletions": 5}),
-        ),
-        (
-            "an empty mergedAt",
-            json!({"merged": true, "mergedAt": "", "additions": 10, "deletions": 5}),
-        ),
-        (
-            "sides that do not read",
-            json!({"merged": true, "mergedAt": NOW, "additions": "many", "deletions": null}),
-        ),
-    ] {
-        let mut node = closed(1);
-        node["closedByPullRequestsReferences"]["nodes"] = json!([pr]);
-        let cards = built(vec![node], vec![run(1, 3_600)]);
-        let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
-        let rate = c;
-        assert_eq!(rate.lines, None, "{what} was counted as a diff");
-        assert_eq!(rate.throughput, None, "{what} gave a rate");
-    }
+    // Only a merged change counts its diff: a closed one is no diff the card
+    // may count. A merged change on tehas's ports always says when it was
+    // merged and its sizes are counts, so 1.x's cases of a missing or empty
+    // `mergedAt` and of sides that do not read are no cases any more (I4
+    // slice 18).
+    let mut node = closed(1);
+    node["closedByPullRequestsReferences"]["nodes"] = json!([
+        {"number": 9, "state": "CLOSED", "merged": false, "additions": 10, "deletions": 5}
+    ]);
+    let cards = built(vec![node], vec![run(1, 3_600)]);
+    let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
+    assert_eq!(c.lines, None, "a closed change was counted as a diff");
+    assert_eq!(c.throughput, None, "a closed change gave a rate");
 }
 
 #[test]
@@ -1367,8 +1420,8 @@ fn a_diff_beyond_the_ceiling_is_clamped_and_not_wrapped() {
     // of them: each side is clamped before it is added, and the total after.
     let mut node = closed(1);
     node["closedByPullRequestsReferences"]["nodes"] = json!([
-        {"merged": true, "mergedAt": NOW, "additions": u64::MAX, "deletions": u64::MAX},
-        {"merged": true, "mergedAt": NOW, "additions": 1, "deletions": 0},
+        {"number": 9, "merged": true, "mergedAt": NOW, "additions": u32::MAX, "deletions": u32::MAX},
+        {"number": 10, "merged": true, "mergedAt": NOW, "additions": 1, "deletions": 0},
     ]);
     let cards = built(vec![node], vec![run(1, 3_600)]);
     let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
@@ -1384,27 +1437,6 @@ fn closed_with_pr(n: u64, additions: u64, deletions: u64) -> Value {
         {"number": 9, "merged": true, "mergedAt": NOW, "additions": additions, "deletions": deletions}
     ]);
     node
-}
-
-#[test]
-fn the_changed_lines_keys_are_the_four_the_reader_names() {
-    // `changed_lines` is the one owner of the shape of a closed pull request,
-    // so the keys it reads are named here: a rename fails a test rather than
-    // drawing blanks through the real path.
-    let src = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/achievements.rs"),
-    )
-    .expect("achievements.rs");
-    let body = src
-        .split("fn changed_lines(issue: &Value) -> u64 {")
-        .nth(1)
-        .expect("changed_lines")
-        .split("\n}")
-        .next()
-        .expect("its body");
-    for key in ["merged", "mergedAt", "additions", "deletions"] {
-        assert!(body.contains(&format!("\"{key}\"")), "{key} is not read");
-    }
 }
 
 #[test]
@@ -1445,8 +1477,12 @@ fn the_panel_and_the_queue_call_the_same_node_an_epic() {
         let open = json!({"number": issue, "__typename": "Issue", "state": "OPEN",
                          "title": "x", "labels": node["labels"].clone(),
                          "subIssues": node["subIssues"].clone()});
-        let view =
-            workshop::github::view(&[open], "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
+        let view = workshop_sync::github::view(
+            &crate::ports_fake::queue_items(&[open]),
+            "acme/acme-web",
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
         assert_eq!(
             view.epics.contains_key(&issue),
             is_epic,
@@ -1462,7 +1498,10 @@ fn a_broken_closed_read_says_why_and_the_reason_is_escaped() {
     let mut kept = Kept::default();
     kept.set_closed(
         WEB,
-        Closed::read(vec![closed(1)], now() - 86_400),
+        Closed::read(
+            crate::ports_fake::closed_items(&[closed(1)]),
+            now() - 86_400,
+        ),
         now() - 86_400,
     );
     kept.closed_failed(WEB, "the gate said \"<nope>\"".to_owned(), now() - 600);
@@ -1482,7 +1521,11 @@ fn a_broken_closed_read_says_why_and_the_reason_is_escaped() {
 #[test]
 fn a_long_failure_reason_is_cut_and_the_page_stays_a_page() {
     let mut kept = Kept::default();
-    kept.set_closed(WEB, Closed::read(vec![closed(1)], now() - 600), now() - 600);
+    kept.set_closed(
+        WEB,
+        Closed::read(crate::ports_fake::closed_items(&[closed(1)]), now() - 600),
+        now() - 600,
+    );
     kept.history_failed(WEB, "/x".repeat(4_000), now() - 600);
     let html = landing(&cards_of(vec![card(1, WEB)]), &kept);
     assert!(html.contains("/x/x/x"), "{html}");
@@ -1503,7 +1546,7 @@ fn a_long_failure_reason_is_cut_and_the_page_stays_a_page() {
 #[test]
 fn a_repository_the_settings_got_wrong_draws_no_link() {
     // The settings narrow the character class, but a value that passes
-    // `settings::is_repo` can still be host-shaped or carry a `..` segment,
+    // `queue::login::is_repo` can still be host-shaped or carry a `..` segment,
     // each of which would walk a card's link off a GitHub repository. Such a
     // value draws the bare number, as a factory with no repository does.
     for bad in [
@@ -1535,7 +1578,7 @@ fn a_repository_the_settings_got_wrong_draws_no_link() {
 fn landed_with_repo(repo: &str) -> String {
     let cards = cards_of(vec![card(1, WEB)]);
     let repos = BTreeMap::from([(WEB.to_owned(), repo.to_owned())]);
-    achievements::section(&Panel::Read {
+    achievements_panel::section(&Panel::Read {
         cards: &cards,
         kept: &Kept::default(),
         links: TicketLinks {
@@ -1569,7 +1612,12 @@ fn built(issues: Vec<Value>, runs: Vec<Value>) -> Cards {
     by.insert(WEB.to_owned(), issues);
     let mut lines = BTreeMap::new();
     lines.insert(WEB.to_owned(), Some(leaked(&runs[..])));
-    achievements::cards(&by, &lines, &BTreeMap::new(), now())
+    achievements::cards(
+        &crate::ports_fake::closed_by(&by),
+        &lines,
+        &BTreeMap::new(),
+        now(),
+    )
 }
 
 fn one_run(n: u64) -> Vec<Value> {
@@ -1585,7 +1633,7 @@ fn run(n: u64, s: i64) -> Value {
 fn with_the_landing_site_known_the_title_links_to_the_ticket_page() {
     let cards = cards_of(vec![card(1, WEB)]);
     let repos = BTreeMap::from([(WEB.to_owned(), "acme/web".to_owned())]);
-    let html = achievements::section(&Panel::Read {
+    let html = achievements_panel::section(&Panel::Read {
         cards: &cards,
         kept: &Kept::default(),
         links: TicketLinks {
@@ -1600,4 +1648,20 @@ fn with_the_landing_site_known_the_title_links_to_the_ticket_page() {
     let page = format!("href=\"https://{WEB}.example.org/host/ticket/1\"");
     assert!(html.contains(&page), "{html}");
     assert!(!html.contains("github.com"), "{html}");
+}
+
+/// The gate's history of `lines`, lines of tehas history as the gate prints
+/// them, kept as a pass keeps it (`Lines::of`). A line that does not read as
+/// a cycle is counted, as gate-client counts it.
+pub(crate) fn history_lines(lines: Vec<serde_json::Value>, none: bool) -> Lines {
+    let all = lines.len();
+    let cycles: Vec<factory_api::Cycle> = lines
+        .into_iter()
+        .filter_map(|l| serde_json::from_value(l).ok())
+        .collect();
+    Lines::of(gate_client::GateHistory {
+        unreadable: all - cycles.len(),
+        cycles,
+        none,
+    })
 }

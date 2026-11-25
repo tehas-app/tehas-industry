@@ -1,0 +1,27 @@
+[package]
+name = "workshop-sessions"
+version = "0.1.0"
+description = "The workshop's sessions: one pi per factory, paced, scrubbed and kept through Keep, and the relay that holds pi's gateway key"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+chrono.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+net = { path = "../net" }
+queue = { path = "../queue" }
+serde.workspace = true
+serde_json.workspace = true
+settings = { path = "../settings" }
+tokio.workspace = true
+
+[dev-dependencies]
+testing = { path = "../testing" }
+
+[lints]
+workspace = true

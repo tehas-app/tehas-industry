@@ -1,5 +1,5 @@
-//! The lowest tehas release industry supports, v1.0.0: industry 1.x manages
-//! tehas 1.x only. `industry settings check` refuses a factory whose tag is
+//! The lowest tehas release industry supports, v2.0.0-alpha.1: industry 2.x
+//! manages tehas 2.x only. `industry settings check` refuses a factory whose tag is
 //! older, and names the version; `factory create` and `factory upgrade`
 //! refuse it with 78 before they touch a machine.
 
@@ -10,63 +10,6 @@ use testing::TestDir;
 
 fn example_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example")
-}
-
-fn example() -> settings::Settings {
-    settings::load(&example_dir()).unwrap()
-}
-
-fn with_tag(tag: &str) -> settings::Settings {
-    let mut s = example();
-    s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
-    s
-}
-
-#[test]
-fn the_example_is_in_the_supported_range() {
-    assert_eq!(
-        industry::lifecycle::unsupported(&example()),
-        Vec::<String>::new()
-    );
-}
-
-#[test]
-fn the_lowest_release_and_newer_ones_are_supported() {
-    assert_eq!(factory_api::LOWEST, "v1.0.0");
-    for tag in [
-        factory_api::LOWEST,
-        "v1.0.1",
-        "v1.1.0",
-        "v1.2.0-beta.2",
-        "v2.0.0",
-    ] {
-        assert_eq!(
-            industry::lifecycle::unsupported(&with_tag(tag)),
-            Vec::<String>::new(),
-            "{tag}"
-        );
-    }
-}
-
-#[test]
-fn an_older_release_is_refused_with_the_lowest_version_named() {
-    for tag in [
-        "v0.37.0",
-        "v0.31.0",
-        "v0.29.0",
-        "v0.10.2",
-        "v1.0.0-rc.1",
-        "v1.0.0-beta.7",
-    ] {
-        let said = industry::lifecycle::unsupported(&with_tag(tag));
-        assert_eq!(said.len(), 1, "{tag}: {said:?}");
-        assert!(
-            said[0].starts_with("factories/acme-web/factory.toml"),
-            "{said:?}"
-        );
-        assert!(said[0].contains(tag), "{said:?}");
-        assert!(said[0].contains(factory_api::LOWEST), "{said:?}");
-    }
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -136,9 +79,11 @@ fn settings_check_refuses_a_setting_the_pulled_rules_require_and_the_factory_lea
     std::fs::write(&env, without).unwrap();
     let (code, said) = check(&repo);
     assert_eq!(code, Some(78), "{said}");
-    // The release named is the pulled one, so a pull does not change this.
+    // The release named is the pulled one, so a pull does not change this:
+    // a tag, or the commit of tehas's branch the 2.0 branch vendors.
+    let at = "factories/acme-web/instance.env: TEHAS_CONTROL_ISSUE is not set; tehas ";
     assert!(
-        said.contains("factories/acme-web/instance.env: TEHAS_CONTROL_ISSUE is not set; tehas v"),
+        said.contains(&format!("{at}v")) || said.contains(&format!("{at}commit ")),
         "{said}"
     );
     assert!(said.contains(" requires it"), "{said}");
@@ -303,16 +248,16 @@ fn factory_create_and_upgrade_refuse_a_tag_below_the_lowest_release_with_78() {
     let (code, said) = run(&["create", "acme-web"]);
     assert_eq!(code, Some(78), "{said}");
     assert!(
-        said.contains("tehas v0.37.0 is older than v1.0.0")
-            && said.contains("set the factory's tag to v1.0.0 or later"),
+        said.contains("tehas v0.37.0 is older than v2.0.0-alpha.1")
+            && said.contains("set the factory's tag to v2.0.0-alpha.1 or later"),
         "{said}"
     );
 
     std::fs::write(&toml, &text).unwrap();
-    let (code, said) = run(&["upgrade", "acme-web", "--tag", "v1.0.0-rc.1"]);
+    let (code, said) = run(&["upgrade", "acme-web", "--tag", "v1.99.0"]);
     assert_eq!(code, Some(78), "{said}");
     assert!(
-        said.contains("tehas v1.0.0-rc.1 is older than v1.0.0"),
+        said.contains("tehas v1.99.0 is older than v2.0.0-alpha.1"),
         "{said}"
     );
     assert_eq!(
@@ -320,4 +265,67 @@ fn factory_create_and_upgrade_refuse_a_tag_below_the_lowest_release_with_78() {
         text,
         "factory.toml is not bumped"
     );
+}
+
+#[test]
+fn settings_check_judges_a_1_0_tree_as_the_upgrade_leaves_it() {
+    // A 1.0.x release upgrading to this one asks this check of its settings,
+    // so a key the upgrade's rewrite takes out must not refuse them.
+    let d = TestDir::new("industry-check-rewrite");
+    let repo = d.path().join("settings");
+    copy_tree(&example_dir(), &repo);
+    let toml = repo.join("industry.toml");
+    let text = format!(
+        "{}\n[disk]\npause_above = 92\n",
+        std::fs::read_to_string(&toml).unwrap()
+    );
+    std::fs::write(&toml, &text).unwrap();
+    let (code, said) = check(&repo);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("industry upgrade rewrites industry.toml: [disk] pause_above dropped"),
+        "{said}"
+    );
+    assert!(
+        !said.contains("disk pause_above is no longer used"),
+        "{said}"
+    );
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), text, "only read");
+}
+
+/// tehas's repository was renamed. `settings check` refuses a backend that
+/// names the old name with 78, and the line names the new one; the new name
+/// written out passes.
+#[test]
+fn settings_check_refuses_tehas_s_old_repository_name() {
+    let d = TestDir::new("industry-renamed");
+    let repo = d.path().join("settings");
+    copy_tree(&example_dir(), &repo);
+    let toml = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let with = |name: &str| {
+        let named = text.replacen(
+            "user = \"tehas\"\n",
+            &format!("user = \"tehas\"\nrelease_repo = {name:?}\n"),
+            1,
+        );
+        assert_ne!(named, text, "the example's backend names its user");
+        std::fs::write(&toml, named).unwrap();
+        check(&repo)
+    };
+    // The new name without its suffix, so no test writes the old one.
+    let old = settings::RELEASE_REPO_DEFAULT
+        .strip_suffix("-factory")
+        .expect("the new name");
+    let (code, said) = with(old);
+    assert_eq!(code, Some(78), "{said}");
+    assert!(
+        said.contains(&format!(
+            "backend release_repo {old:?} is tehas's old name; it is \"tehas-app/tehas-factory\" now"
+        )),
+        "{said}"
+    );
+    assert!(!said.contains("the settings are good"), "{said}");
+    let (code, said) = with("tehas-app/tehas-factory");
+    assert_eq!(code, Some(0), "{said}");
 }

@@ -16,9 +16,11 @@ use queue::release::{self, CAP, Moved, Plan, Slot, Write};
 use queue::{Order, Pin};
 
 use super::*;
-use crate::auth::Served as _;
-use crate::milestones::{As, Forge as _, Kind, Offer, Offers, Press, Pressed, Refused, Stage};
-use crate::obeya as rules;
+use tehas_ports::Outcome;
+use workshop_auth::Served as _;
+use workshop_sync::milestones::{Kind, Offer, Offers, Press, Pressed, Refused, Sites, Stage};
+use workshop_sync::obeya as rules;
+use workshop_sync::obeya::says::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
 
 /// What a comment on a ticket with an open millwright ask is told first:
 /// posted, it would be taken as the answer.
@@ -32,8 +34,6 @@ pub const BOARD_STALE: &str =
 /// A filing pressed again while GitHub may still be making the first one.
 const FILING_UNDER_WAY: &str =
     "The last press may still be filing this ticket. Look for it before pressing File again.";
-/// A person who may not read the factory's repository.
-const NOT_A_READER: &str = "Your account cannot read this factory's repository.";
 /// A ticket the session console is asked of that is not open here.
 const NO_OPEN_TICKET: &str = "There is no such open ticket here.";
 /// A console the factory did not give.
@@ -43,7 +43,6 @@ const CONSOLE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 const UNREAD_QUEUE: &str = "The work order has not been read yet.";
 const UNREAD_RELEASES: &str = "The releases have not been read yet.";
 const NOT_MADE: &str = "The next release and the backlog are not both made yet.";
-const NO_RELEASES: &str = "This factory plans no releases.";
 /// A prepare GitHub's state refused after the offer allowed it.
 const PREPARE_REFUSED: &str = "The release cannot be prepared now. Look at the releases again.";
 const NO_CURRENT: &str =
@@ -51,6 +50,9 @@ const NO_CURRENT: &str =
 /// How long what GitHub said of a person's write access is used again, in
 /// seconds.
 const WRITERS_KEEP: i64 = 5 * 60;
+/// The project's own mark a filed problem carries: the label `bug`, which
+/// the queue's urgency reads (`queue::release`).
+const PROBLEM: &str = "bug";
 
 /// What a release route needs, as the workshop last read it.
 struct Plans {
@@ -59,7 +61,6 @@ struct Plans {
     board: release::Board,
     chosen: BTreeMap<u64, u64>,
     read_at: Option<i64>,
-    repo: String,
 }
 
 /// A refusal of the release routes: its status and its sentence.
@@ -115,6 +116,23 @@ fn hints(c: &Change, f: &str, login: &str) -> Vec<(&'static str, Value)> {
     }
 }
 
+/// The message a change makes on the Obeya stream of factory `f` when it is
+/// an event of `f`: as tehas's events spec writes SSE for a stream of many
+/// factories, `id: <source> <name> <key>`, `event: <name>` and the envelope
+/// as `data`, `source` set. A page raises it as `tehas:<name>`. An event of
+/// another factory, or without a source, makes none.
+fn told(c: &Change, f: &str) -> Option<Bytes> {
+    let Change::Event(e) = c else {
+        return None;
+    };
+    if e.source.as_ref().is_none_or(|s| s.as_str() != f) {
+        return None;
+    }
+    let id = wire::events::id(e)?;
+    let data = serde_json::to_string(e).ok()?;
+    Some(event(e.event.name().as_str(), Some(&id), &data))
+}
+
 /// The body as a JSON object, or the answer that says it is not one.
 async fn object(req: Request<Incoming>) -> Result<Value, Box<Response<Out>>> {
     let body = read_body(req).await?;
@@ -148,9 +166,9 @@ impl App {
         };
         let f = *f;
         let Some(o) = self.obeya.get() else {
-            return error(StatusCode::UNAUTHORIZED, "Obeya's key is missing or wrong");
+            return error(StatusCode::UNAUTHORIZED, KEY_REFUSED);
         };
-        if !o.serves(f) || !self.tabs.contains_key(f) {
+        if !o.serves(f) || !self.board.tabs.contains_key(f) {
             return error(StatusCode::NOT_FOUND, o.not_on());
         }
         if let Err(r) = self.obeya_reader(&person, f).await {
@@ -208,17 +226,15 @@ impl App {
     /// sessions, as `/obeya/who` does.
     async fn obeya_reader(&self, person: &auth::Person, f: &str) -> Result<(), Box<Response<Out>>> {
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
-            return Err(Box::new(error(
-                StatusCode::UNAUTHORIZED,
-                "Obeya's key is missing or wrong",
-            )));
+            return Err(Box::new(error(StatusCode::UNAUTHORIZED, KEY_REFUSED)));
         };
-        let repos = lock(&self.known).repos.clone();
+        let repos = lock(&self.board.known).repos.clone();
         let env = wizard_api::Env {
             kept: &self.obeya_kept,
-            gh: auth.gh(),
+            people: self.people(),
             store: &self.store,
             repos: &repos,
+            sites: self.tickets.get().map(|t| &t.sites),
             access: o,
             now: now(),
         };
@@ -226,7 +242,7 @@ impl App {
             Ok(Some(_)) => Ok(()),
             Ok(None) => Err(Box::new(error(StatusCode::FORBIDDEN, NOT_A_READER))),
             Err(r) => {
-                if r.status == 401 {
+                if r.signed_out {
                     auth.end_login(&person.login);
                 }
                 Err(Box::new(json_answer(
@@ -247,11 +263,8 @@ impl App {
         if unknown.is_empty() {
             return !writers.is_empty();
         }
-        let Some(auth) = self.auth.get() else {
-            return true;
-        };
         let l = login.to_ascii_lowercase();
-        match auth.gh().can_write(repo, &l).await {
+        match self.may_write(repo, &l).await {
             Ok(w) => {
                 lock(&self.writers).insert((repo.to_owned(), l), (now(), w));
                 w
@@ -261,6 +274,46 @@ impl App {
                 true
             }
         }
+    }
+
+    /// Whether `login` may write to `repo`: their standing on it, read as
+    /// the App through the factory's site, is Write or above, as 1.x's
+    /// collaborator permission said `write` or `admin` (Identity::standing,
+    /// I4 slice 20b). The millwright takes only such a person's comment as
+    /// the answer to its ask (millwright's `run.rs`). A login GitHub has no
+    /// account of, or no standing for, may not.
+    async fn may_write(&self, repo: &str, login: &str) -> Result<bool, String> {
+        if !queue::login::is_login(login) {
+            return Ok(false);
+        }
+        let t = self
+            .tickets
+            .get()
+            .ok_or("no factory's tickets are read here")?;
+        let site = t
+            .setups
+            .values()
+            .find(|s| s.repo == repo)
+            .and_then(|s| t.sites.get(&s.factory))
+            .cloned()
+            .ok_or_else(|| format!("no site reaches {repo}"))?;
+        let login = tehas_ports::Login::new(login);
+        github_client::ports::blocking(&site, github_client::ports::WORKSHOP_PAGE, move |h| {
+            let mut who = h.identity(&tehas_ports::Actor::Ours(tehas_ports::Scope::Read))?;
+            let id = match who.account_by_login(&login) {
+                Ok(a) => a.id,
+                Err(Outcome::NotFound) => None,
+                Err(o) => return Err(o),
+            };
+            let Some(id) = id else { return Ok(false) };
+            match who.standing(&id) {
+                Ok(s) => Ok(s >= tehas_ports::Standing::Write),
+                Err(Outcome::NotFound) => Ok(false),
+                Err(o) => Err(o),
+            }
+        })
+        .await
+        .map_err(|o| workshop_sync::github::outcome_clause(&o))
     }
 
     /// Of `logins`, those GitHub said recently may write to `repo`, and
@@ -294,11 +347,8 @@ impl App {
     /// writing, and is asked again next time.
     async fn writers(&self, repo: &str, logins: &BTreeSet<String>) -> BTreeSet<String> {
         let (mut writers, unknown) = self.kept_writers(repo, logins);
-        let Some(auth) = self.auth.get() else {
-            return writers;
-        };
         for l in unknown {
-            match auth.gh().can_write(repo, &l).await {
+            match self.may_write(repo, &l).await {
                 Ok(w) => {
                     lock(&self.writers).insert((repo.to_owned(), l.clone()), (now(), w));
                     if w {
@@ -339,7 +389,7 @@ impl App {
     /// preview is from the factory's status as last read, read again
     /// behind when it is old.
     fn obeya_tickets(self: Arc<Self>, f: &str) -> Response<Out> {
-        let Some(tab) = self.tabs.get(f) else {
+        let Some(tab) = self.board.tabs.get(f) else {
             return not_found();
         };
         let managed = self.managed(f);
@@ -349,12 +399,16 @@ impl App {
             Ok(o) => o,
             Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
         };
-        let repo = lock(&self.known).repos.get(f).cloned().unwrap_or_default();
+        let repo = lock(&self.board.known)
+            .repos
+            .get(f)
+            .cloned()
+            .unwrap_or_default();
         let s = lock(&tab.synced);
         let logins: BTreeSet<String> = s
             .open
             .iter()
-            .flat_map(|(n, issue)| rules::ask_candidates(issue, *n, &machine))
+            .flat_map(|(n, issue)| rules::item_ask_candidates(issue, *n, &machine))
             .collect();
         let (writers, unknown) = self.kept_writers(&repo, &logins);
         let tickets: Vec<Value> = match &s.view {
@@ -382,7 +436,7 @@ impl App {
             tokio::spawn(async move {
                 let found = app.writers(&repo, &unknown).await;
                 if !found.is_empty() {
-                    let _ = app.changes.send(Change::Queue(f));
+                    let _ = app.board.changes.send(Change::Queue(f));
                 }
             });
         }
@@ -410,7 +464,7 @@ impl App {
         person: &auth::Person,
         req: Request<Incoming>,
     ) -> Response<Out> {
-        let Some(tab) = self.tabs.get(f) else {
+        let Some(tab) = self.board.tabs.get(f) else {
             return not_found();
         };
         let body = match read_body(req).await {
@@ -453,21 +507,21 @@ impl App {
     /// every stream of the factory. `releases` wakes the milestones pass.
     fn moved(&self, f: &str, note: &str, releases: bool) {
         self.note(f, note);
-        if let Some(tab) = self.tabs.get(f) {
+        if let Some(tab) = self.board.tabs.get(f) {
             tab.sink.input(Input::Moved(note.to_owned()));
             tab.sync.notify_one();
         }
         if releases && let Some(w) = self.milestones_wanted(f) {
             w.notify_one();
         }
-        let _ = self.changes.send(Change::Queue(f.to_owned()));
+        let _ = self.board.changes.send(Change::Queue(f.to_owned()));
     }
 
     /// What the milestones pass of `f` makes Obeya's board from: the queue
     /// and the open issues as the last sync read them, and when that sync
     /// began. None before a sync has read GitHub.
-    pub fn lineup(&self, f: &str) -> Option<crate::milestones::Lineup> {
-        let tab = self.tabs.get(f)?;
+    pub fn lineup(&self, f: &str) -> Option<workshop_sync::milestones::Lineup> {
+        let tab = self.board.tabs.get(f)?;
         let managed = self.managed(f);
         let stored = self.store.order(f).ok()?;
         let s = lock(&tab.synced);
@@ -479,7 +533,7 @@ impl App {
             .filter(|(n, issue)| rules::urgent_of(issue, &view, **n, managed))
             .map(|(n, _)| *n)
             .collect();
-        Some(crate::milestones::Lineup {
+        Some(workshop_sync::milestones::Lineup {
             order: queue::reconcile(&stored, &view),
             skip: rules::not_placed(&s.open),
             urgent,
@@ -492,7 +546,7 @@ impl App {
     /// millwright's chat hears it as a note, and every Obeya stream of the
     /// factory as a `refill`, which Obeya tells in the chats about the
     /// tickets that moved. The sync reads the releases again.
-    pub fn refilled(&self, f: &str, r: crate::milestones::Refilled) {
+    pub fn refilled(&self, f: &str, r: workshop_sync::milestones::Refilled) {
         let named: Vec<String> = r.tickets.iter().map(|n| format!("#{n}")).collect();
         self.note(
             f,
@@ -502,11 +556,12 @@ impl App {
                 named.join(", ")
             ),
         );
-        if let Some(tab) = self.tabs.get(f) {
+        if let Some(tab) = self.board.tabs.get(f) {
             tab.sync.notify_one();
         }
-        let _ = self.changes.send(Change::Queue(f.to_owned()));
+        let _ = self.board.changes.send(Change::Queue(f.to_owned()));
         let _ = self
+            .board
             .changes
             .send(Change::Refill(f.to_owned(), r.release, r.tickets));
     }
@@ -514,8 +569,7 @@ impl App {
     /// The releases, the queue and the board of `f` as last read.
     fn plans(&self, f: &str) -> Result<Plans, Refusal> {
         // Milestones a person keeps by hand have no slots to plan with.
-        let setup = self
-            .milestone_setup(f)
+        self.milestone_setup(f)
             .filter(|s| s.mode == settings::Milestones::Industry)
             .ok_or_else(|| refusal(StatusCode::NOT_FOUND, NO_RELEASES))?;
         let read = self
@@ -529,6 +583,7 @@ impl App {
             _ => return Err(refusal(StatusCode::CONFLICT, UNREAD_RELEASES)),
         };
         let tab = self
+            .board
             .tabs
             .get(f)
             .ok_or_else(|| refusal(StatusCode::NOT_FOUND, NO_RELEASES))?;
@@ -555,7 +610,6 @@ impl App {
             board,
             chosen,
             read_at: s.read_at,
-            repo: setup.repo.clone(),
         })
     }
 
@@ -600,7 +654,7 @@ impl App {
             .store
             .releases(f)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        Ok(crate::milestones::offers(
+        Ok(workshop_sync::milestones::offers(
             &view,
             setup.release.as_ref().map(|r| r.roll),
             &kept,
@@ -636,16 +690,15 @@ impl App {
         if let Some(w) = self.milestones_wanted(f) {
             w.notify_one();
         }
-        let _ = self.changes.send(Change::Queue(f.to_owned()));
+        let _ = self.board.changes.send(Change::Queue(f.to_owned()));
     }
 
-    /// The kind of release a press names, and GitHub's client to make it
-    /// with.
+    /// The kind of release a press names, and the sites to make it through.
     async fn release_press(
         &self,
         f: &str,
         req: Request<Incoming>,
-    ) -> Result<(Kind, Option<Arc<crate::github::Gh>>, Offer), Box<Response<Out>>> {
+    ) -> Result<(Kind, Option<Sites>, Offer), Box<Response<Out>>> {
         let asked = object(req).await?;
         let kind = match asked["kind"].as_str() {
             Some("minor") => Kind::Minor,
@@ -657,7 +710,7 @@ impl App {
                 ));
             }
         };
-        let gh = self.milestones.get().and_then(|m| m.gh.clone());
+        let gh = self.milestone_sites(f).cloned();
         let offers = self.offers(f).map_err(|(s, why)| refuse(s, &why))?;
         let offer = if kind == Kind::Minor {
             offers.minor
@@ -667,13 +720,18 @@ impl App {
         Ok((kind, gh, offer))
     }
 
-    /// A press that GitHub failed: a sign-in it no longer takes ends the
-    /// person's sessions, as the other writes do.
-    fn release_failed(&self, f: &str, person: &auth::Person, why: &str) -> Response<Out> {
+    /// A press that GitHub failed: a sign-in it no longer takes
+    /// (`Refused::SignedOut`, read from the outcome) ends the person's
+    /// sessions, as the other writes do.
+    fn release_failed(
+        &self,
+        f: &str,
+        person: &auth::Person,
+        why: &str,
+        signed_out: bool,
+    ) -> Response<Out> {
         eprintln!("industry-workshop: {f}: release: {why}");
-        if rules::sign_in_refused(why)
-            && let Some(auth) = self.auth.get()
-        {
+        if signed_out && let Some(auth) = self.auth.get() {
             auth.end_login(&person.login);
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         }
@@ -707,12 +765,13 @@ impl App {
         } else {
             Press::Patch
         };
-        let done = crate::milestones::press(
-            &*gh,
+        let key = self.hold_person(person);
+        let done = workshop_sync::milestones::press(
+            &gh,
             setup,
             &self.store,
             &person.login,
-            person.token(),
+            key,
             &what,
             now(),
         )
@@ -735,7 +794,8 @@ impl App {
                 eprintln!("industry-workshop: {f}: prepare refused: {why}");
                 error(StatusCode::CONFLICT, PREPARE_REFUSED)
             }
-            Err(Refused::Failed(why)) => self.release_failed(f, person, &why),
+            Err(Refused::Failed(why)) => self.release_failed(f, person, &why, false),
+            Err(Refused::SignedOut(why)) => self.release_failed(f, person, &why, true),
         }
     }
 
@@ -763,8 +823,9 @@ impl App {
         let (Some(setup), Some(gh)) = (self.milestone_setup(f), gh) else {
             return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
         };
+        let key = self.hold_person(person);
         let done =
-            crate::milestones::release_bump(&*gh, setup, &self.store, person.token(), kind).await;
+            workshop_sync::milestones::release_bump(&gh, setup, &self.store, key, kind).await;
         self.release_pressed(f);
         match done {
             Ok(r) => json_answer(
@@ -777,7 +838,8 @@ impl App {
                 }),
             ),
             Err(Refused::Conflict(why)) => error(StatusCode::CONFLICT, &why),
-            Err(Refused::Failed(why)) => self.release_failed(f, person, &why),
+            Err(Refused::Failed(why)) => self.release_failed(f, person, &why, false),
+            Err(Refused::SignedOut(why)) => self.release_failed(f, person, &why, true),
         }
     }
 
@@ -810,6 +872,10 @@ impl App {
             .auth
             .get()
             .ok_or_else(|| refuse(StatusCode::UNAUTHORIZED, "sign in first"))?;
+        let sites = self
+            .milestone_sites(f)
+            .ok_or_else(|| refuse(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES))?;
+        let key = self.hold_person(person);
         let mut done: Vec<(u64, Version, u64)> = Vec::new();
         let mut failed = None;
         let mut signed_out = false;
@@ -818,22 +884,24 @@ impl App {
                 failed = Some(format!("The release of #{} is not open.", w.issue));
                 break;
             };
-            if let Err(e) = auth
-                .gh()
-                .set_milestone(As::Person(person.token()), &p.repo, w.issue, m.number)
-                .await
-            {
-                eprintln!("industry-workshop: {f}: #{}: {e}", w.issue);
-                if rules::sign_in_refused(&e) {
-                    auth.end_login(&person.login);
-                    signed_out = true;
-                }
-                failed = Some(format!("#{} could not be moved: {e}", w.issue));
+            let placed =
+                workshop_sync::milestones::place(sites, key.clone(), w.issue, m.number).await;
+            if let Err(r) = placed {
+                let why = match r {
+                    Refused::SignedOut(why) => {
+                        auth.end_login(&person.login);
+                        signed_out = true;
+                        why
+                    }
+                    Refused::Conflict(why) | Refused::Failed(why) => why,
+                };
+                eprintln!("industry-workshop: {f}: #{}: {why}", w.issue);
+                failed = Some(format!("#{} could not be moved: {why}", w.issue));
                 break;
             }
             done.push((w.issue, w.to, m.number));
         }
-        if let Some(tab) = self.tabs.get(f)
+        if let Some(tab) = self.board.tabs.get(f)
             && let Some(view) = lock(&tab.synced).view.as_mut()
         {
             for (issue, to, _) in &done {
@@ -853,7 +921,7 @@ impl App {
             Some(why) => {
                 // What was written stays written: every page reads it again.
                 if !done.is_empty() {
-                    let _ = self.changes.send(Change::Queue(f.to_owned()));
+                    let _ = self.board.changes.send(Change::Queue(f.to_owned()));
                 }
                 if signed_out {
                     return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
@@ -873,7 +941,11 @@ impl App {
         plan: &Plan,
         order_after: fn(&Order, &Plan) -> Order,
     ) -> Result<(), Box<Response<Out>>> {
-        let tab = self.tabs.get(f).ok_or_else(|| Box::new(not_found()))?;
+        let tab = self
+            .board
+            .tabs
+            .get(f)
+            .ok_or_else(|| Box::new(not_found()))?;
         let _moves = tab.moves.lock().await;
         let Some(view) = lock(&tab.synced).view.clone() else {
             return Err(refuse(StatusCode::CONFLICT, UNREAD_QUEUE));
@@ -903,7 +975,7 @@ impl App {
         let Some(basis) = asked["basis"].as_str() else {
             return error(StatusCode::BAD_REQUEST, "The press names no plan.");
         };
-        let Some(tab) = self.tabs.get(f) else {
+        let Some(tab) = self.board.tabs.get(f) else {
             return not_found();
         };
         let (p, plan) = {
@@ -985,7 +1057,7 @@ impl App {
                 );
             }
         };
-        let Some(tab) = self.tabs.get(f) else {
+        let Some(tab) = self.board.tabs.get(f) else {
             return not_found();
         };
         let (p, plan, unit) = {
@@ -1052,15 +1124,16 @@ impl App {
 
     /// The wizard's checks of the person, with Obeya's access.
     async fn obeya_triage(&self, person: &auth::Person, f: &str) -> Option<bool> {
-        let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
+        let (Some(_), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return None;
         };
-        let repos = lock(&self.known).repos.clone();
+        let repos = lock(&self.board.known).repos.clone();
         let env = wizard_api::Env {
             kept: &self.obeya_kept,
-            gh: auth.gh(),
+            people: self.people(),
             store: &self.store,
             repos: &repos,
+            sites: self.tickets.get().map(|t| &t.sites),
             access: o,
             now: now(),
         };
@@ -1100,15 +1173,19 @@ impl App {
             wizard_api::walk_back(&issue, &now_is, &person.login, triage)
         });
         v["walk"] = json!({ "may_withdraw": withdraw && free, "may_change": change && free });
-        v["state"]["kind"] = json!(rules::kind(&now_is));
+        let shown = rules::state(&now_is);
+        v["state"]["kind"] = json!(shown.kind);
+        if let Some(p) = shown.phase {
+            v["state"]["phase"] = json!(p);
+        }
         v["text"] = json!(issue_text(&issue));
         let writers = self
             .writers(
                 &setup.repo,
-                &rules::ask_candidates(&issue, n, &setup.machine),
+                &rules::item_ask_candidates(&issue, n, &setup.machine),
             )
             .await;
-        let open = rules::open_ask(&issue, n, &setup.machine, &writers);
+        let open = rules::item_open_ask(&issue, n, &setup.machine, &writers);
         let answers = match open {
             Some(_) => self.would_answer(&setup.repo, &person.login).await,
             None => false,
@@ -1119,7 +1196,7 @@ impl App {
         }
         v["millwright"] = json!({
             "ask": ask,
-            "acts": rules::millwright_acts(&issue, n),
+            "acts": rules::item_millwright_acts(&issue, n),
         });
         v["preview"] = self.preview_for(f, n, &issue).await;
         if let Some(actions) = v["actions"].as_array_mut()
@@ -1135,7 +1212,13 @@ impl App {
 
     /// The close press of ticket `n`'s view, greyed out with the rule's
     /// sentence when it may not be closed now, and the reasons it offers.
-    fn close_press(&self, f: &str, n: u64, issue: &Value, now_is: &queue::ticket::Ticket) -> Value {
+    fn close_press(
+        &self,
+        f: &str,
+        n: u64,
+        issue: &WorkItem,
+        now_is: &queue::ticket::Ticket,
+    ) -> Value {
         let why = match self.closing_of(f, n, issue, true) {
             None => Some(UNREAD_QUEUE.to_owned()),
             // Any reason the rule takes without another ticket: the page
@@ -1158,14 +1241,14 @@ impl App {
     /// The preview of ticket `n`'s pull request: the open ones GitHub links,
     /// else the one its history names, as the progress line finds it. Both
     /// reads were just made for the view, so they come from what is kept.
-    async fn preview_for(&self, f: &str, n: u64, issue: &Value) -> Value {
+    async fn preview_for(&self, f: &str, n: u64, issue: &WorkItem) -> Value {
         let (status, history) = tokio::join!(self.floor_status(f), self.floor_history(f, n));
-        let mut pulls = rules::open_pulls(issue);
+        let mut pulls = rules::item_open_pulls(issue);
         if pulls.is_empty() {
             pulls.extend(history.iter().flatten().rev().find_map(|c| {
                 c.pr.as_deref()
-                    .and_then(crate::progress::pr_of_url)
-                    .map(|p| p.number)
+                    .and_then(workshop_sync::progress::pr_of_url)
+                    .map(|p| p.number())
             }));
         }
         rules::preview_of(super::previews_of(status.as_ref()).as_deref(), &pulls)
@@ -1212,7 +1295,7 @@ impl App {
             },
         };
         match self.read_issue(t, setup, n, Age::Recent).await {
-            Ok(Some(issue)) if issue["state"].as_str() != Some("CLOSED") => {}
+            Ok(Some(issue)) if ticket_chat::is_open(&issue) => {}
             Ok(_) => return error(StatusCode::NOT_FOUND, NO_OPEN_TICKET),
             Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
         }
@@ -1225,7 +1308,7 @@ impl App {
             };
             let logs = match run.logs.clone() {
                 Some(l) => l,
-                None => c.session(&run.id).await?["session"]["logs"].take(),
+                None => c.session(&run.id).await?.logs,
             };
             if !console::has_log(&logs, console::LOG) {
                 return Ok(json!({ "run": null }));
@@ -1234,13 +1317,13 @@ impl App {
                 Some(o) => o,
                 None => {
                     let probe = c.log(&run.id, console::LOG, 0, 1).await?;
-                    console::tail_start(probe["size"].as_u64().ok_or("the log has no size")?)
+                    console::tail_start(probe.size.ok_or("the log has no size")?)
                 }
             };
             let got = c.log(&run.id, console::LOG, start, console::CHUNK).await?;
-            let size = got["size"].as_u64().ok_or("the log has no size")?;
-            let text = got["text"].as_str().ok_or("the log has no text")?;
-            let start = got["offset"].as_u64().unwrap_or(start);
+            let size = got.size.ok_or("the log has no size")?;
+            let text = got.text.as_deref().ok_or("the log has no text")?;
+            let start = got.offset.unwrap_or(start);
             let s = console::shown(text, start, size, run.live, offset.is_none());
             Ok::<_, String>(json!({
                 "run": run.id,
@@ -1280,8 +1363,17 @@ impl App {
                 "A comment is posted with its own press.",
             );
         }
+        if asked.get("by").is_some() {
+            return match serde_json::from_value::<ticket_chat::AnswerBody>(asked) {
+                Ok(body) => self.obeya_answer(f, n, person, &body).await,
+                Err(_) => error(StatusCode::BAD_REQUEST, "the body is not a press"),
+            };
+        }
+        // An answer is the press with `by`, above: `{"kind": "answer"}`
+        // alone names no word and is no press.
         let action = match serde_json::from_value::<queue::ticket::Action>(asked) {
-            Ok(queue::ticket::Action::Log { .. }) | Err(_) => {
+            Ok(queue::ticket::Action::Log { .. } | queue::ticket::Action::Answer { .. })
+            | Err(_) => {
                 return error(StatusCode::BAD_REQUEST, "the body is not a press");
             }
             Ok(a) => a,
@@ -1293,6 +1385,7 @@ impl App {
         // "To the top" moves the work order too, which needs a sync first;
         // said here in Obeya's words, before anything is read.
         let unread = self
+            .board
             .tabs
             .get(f)
             .is_none_or(|tab| lock(&tab.synced).view.is_none());
@@ -1314,6 +1407,31 @@ impl App {
         }
         let said = matches!(action, queue::ticket::Action::Reply { .. })
             .then(|| ticket_chat::REPLY_SAID.to_owned());
+        self.obeya_ticket_saying(f, n, person, said).await
+    }
+
+    /// The answer action of `POST .../ticket/<n>/act` from industry 2.0:
+    /// `{"issue", "choice", "text"?, "by"}` (tehas-obeya#61), sent to the
+    /// factory's `tehas answer` ([`App::answer_routed`]).
+    async fn obeya_answer(
+        &self,
+        f: &str,
+        n: &str,
+        person: &auth::Person,
+        body: &ticket_chat::AnswerBody,
+    ) -> Response<Out> {
+        let (t, setup, number) = match self.ticket_of(f, n) {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        let ask = match ticket_chat::answer_press(body, number) {
+            Ok(ask) => ask,
+            Err(why) => return error(StatusCode::BAD_REQUEST, why),
+        };
+        if let Err(r) = self.answer_routed(t, setup, number, person, &ask).await {
+            return *r;
+        }
+        let said = Some(ticket_chat::ANSWER_SAID.to_owned());
         self.obeya_ticket_saying(f, n, person, said).await
     }
 
@@ -1359,10 +1477,10 @@ impl App {
                 let writers = self
                     .writers(
                         &setup.repo,
-                        &rules::ask_candidates(&issue, number, &setup.machine),
+                        &rules::item_ask_candidates(&issue, number, &setup.machine),
                     )
                     .await;
-                let counts = match rules::open_ask(&issue, number, &setup.machine, &writers) {
+                let counts = match rules::item_open_ask(&issue, number, &setup.machine, &writers) {
                     Some(_) => self.would_answer(&setup.repo, &person.login).await,
                     None => false,
                 };
@@ -1371,7 +1489,12 @@ impl App {
             Ok(None) => return not_found(),
             Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
         };
-        let guard = |issue: &Value| match rules::open_ask(issue, number, &setup.machine, &writers) {
+        let guard = |issue: &WorkItem| match rules::item_open_ask(
+            issue,
+            number,
+            &setup.machine,
+            &writers,
+        ) {
             Some(ask) if counts && !answers => Err(Box::new(json_answer(
                 StatusCode::CONFLICT,
                 &json!({ "error": ASK_WAITS, "ask": ask }),
@@ -1461,6 +1584,7 @@ impl App {
             Err(r) => return *r,
         };
         let Some(view) = self
+            .board
             .tabs
             .get(f)
             .and_then(|tab| lock(&tab.synced).view.clone())
@@ -1473,18 +1597,19 @@ impl App {
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
-        let repos = lock(&self.known).repos.clone();
+        let repos = lock(&self.board.known).repos.clone();
         let env = wizard_api::Env {
             kept: &self.obeya_kept,
-            gh: auth.gh(),
+            people: self.people(),
             store: &self.store,
             repos: &repos,
+            sites: self.tickets.get().map(|t| &t.sites),
             access: o,
             now: now(),
         };
         let r = wizard_api::append(&env, &setup.factory, number, &point, person).await;
         if r.status != 200 {
-            if r.status == 401 {
+            if r.signed_out {
                 auth.end_login(&person.login);
             }
             return json_answer(
@@ -1496,6 +1621,7 @@ impl App {
         // afresh.
         let _ = self.read_issue(t, setup, number, Age::Now).await;
         let _ = self
+            .board
             .changes
             .send(Change::Ticket(setup.factory.clone(), number));
         json_answer(StatusCode::OK, &r.body)
@@ -1513,7 +1639,7 @@ impl App {
         let Some(issue) = issue else {
             return error(StatusCode::BAD_REQUEST, "The ticket is not a number.");
         };
-        let kept = lock(&self.activity);
+        let kept = lock(&self.board.activity);
         let Some(acts) = &kept.acts else {
             return error(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -1558,6 +1684,7 @@ impl App {
             None => r.slots.backlog,
             Some(e) => {
                 let tab = self
+                    .board
                     .tabs
                     .get(f)
                     .ok_or_else(|| refusal(StatusCode::NOT_FOUND, NO_RELEASES))?;
@@ -1578,90 +1705,87 @@ impl App {
         Ok((m.number, m.title.clone(), r.slots.slot_of(version)))
     }
 
-    /// A write to the tracker as the person that it answered `status`: a
-    /// sign-in it no longer takes ends that login's sessions and asks them
-    /// to sign in again; anything else is `lost`.
+    /// A write to the tracker as the person that came to `o`: a sign-in it
+    /// no longer takes ends that login's sessions and asks them to sign in
+    /// again; anything else is `lost`, said in our words in the log.
     fn refused_write(
         &self,
         auth: &auth::Auth,
         person: &auth::Person,
-        status: u16,
+        o: &Outcome,
         lost: &str,
     ) -> Box<Response<Out>> {
-        if status == 401 {
+        if *o == Outcome::SignedOut {
             auth.end_login(&person.login);
             return refuse(StatusCode::UNAUTHORIZED, "sign in first");
         }
+        eprintln!(
+            "industry-workshop: {lost} {}",
+            workshop_sync::github::outcome_clause(o)
+        );
         refuse(StatusCode::BAD_GATEWAY, lost)
     }
 
-    /// Links issue `child` under `parent` as a sub-issue, as the person.
-    /// One linked by an earlier press of the same filing is linked already.
+    /// One write to factory `f`'s tracker as the person, through its site.
+    async fn write_as(
+        &self,
+        f: &str,
+        person: &auth::Person,
+        write: impl FnOnce(&mut dyn tehas_ports::TicketWrites) -> tehas_ports::Did + Send + 'static,
+    ) -> tehas_ports::Did {
+        let site = self
+            .tickets
+            .get()
+            .and_then(|t| t.sites.get(f))
+            .cloned()
+            .ok_or(Outcome::NotFound)?;
+        let key = self.hold_person(person);
+        github_client::ports::blocking(&site, github_client::ports::WORKSHOP_WIZARD, move |h| {
+            let mut w = h.ticket_writes(&tehas_ports::Actor::Person(key))?;
+            write(w.as_mut())
+        })
+        .await
+    }
+
+    /// Makes issue `child` a part of `parent`, as the person. One made a
+    /// part by an earlier press of the same filing is done; one that is a
+    /// part of another parent is refused, never moved.
     async fn link_sub(
         &self,
-        auth: &auth::Auth,
-        repo: &str,
+        auth: &SignedIn,
+        f: &str,
         person: &auth::Person,
         parent: u64,
         child: u64,
     ) -> Result<(), Box<Response<Out>>> {
         let lost = format!("#{child} was filed, but could not be made a part of #{parent}.");
-        let gh = auth.gh();
-        let (status, issue) = gh
-            .as_person(
-                Method::GET,
-                &format!("/repos/{repo}/issues/{child}"),
-                person.token(),
-                None,
-            )
-            .await
-            .map_err(|_| refuse(StatusCode::BAD_GATEWAY, &lost))?;
-        let Some(id) = issue["id"].as_u64().filter(|_| status == 200) else {
-            return Err(self.refused_write(auth, person, status, &lost));
+        let (Some(p), Some(c)) = (ticket_chat::key(parent), ticket_chat::key(child)) else {
+            return Err(refuse(StatusCode::BAD_GATEWAY, &lost));
         };
-        let (status, _) = gh
-            .as_person(
-                Method::POST,
-                &format!("/repos/{repo}/issues/{parent}/sub_issues"),
-                person.token(),
-                Some(json!({ "sub_issue_id": id })),
-            )
+        self.write_as(f, person, move |w| w.add_part(&p, &c))
             .await
-            .map_err(|_| refuse(StatusCode::BAD_GATEWAY, &lost))?;
-        // 422 is GitHub's answer to a link that is there already.
-        if status == 201 || status == 200 || status == 422 {
-            Ok(())
-        } else {
-            Err(self.refused_write(auth, person, status, &lost))
-        }
+            .map_err(|o| self.refused_write(auth, person, &o, &lost))
     }
 
-    /// Marks a ticket filed as a problem with the `bug` label, as the
-    /// person, so it counts as urgent as every problem does. A label that is
-    /// on it already is fine.
+    /// Marks a ticket filed as a problem with the project's `bug` mark, the
+    /// label 1.x put on, as the person, so it counts as urgent as every
+    /// problem does. A mark that is on it already is done.
     async fn mark_problem(
         &self,
-        auth: &auth::Auth,
-        repo: &str,
+        auth: &SignedIn,
+        f: &str,
         person: &auth::Person,
         n: u64,
     ) -> Result<(), Box<Response<Out>>> {
         let lost = format!("#{n} was filed, but could not be marked as a problem.");
-        let (status, _) = auth
-            .gh()
-            .as_person(
-                Method::POST,
-                &format!("/repos/{repo}/issues/{n}/labels"),
-                person.token(),
-                Some(json!({ "labels": ["bug"] })),
-            )
+        let (Some(key), Ok(bug)) = (ticket_chat::key(n), tehas_ports::MarkName::new(PROBLEM))
+        else {
+            return Err(refuse(StatusCode::BAD_GATEWAY, &lost));
+        };
+        let mark = tehas_ports::Mark::Project(bug);
+        self.write_as(f, person, move |w| w.mark(&key, &mark))
             .await
-            .map_err(|_| refuse(StatusCode::BAD_GATEWAY, &lost))?;
-        if status == 200 {
-            Ok(())
-        } else {
-            Err(self.refused_write(auth, person, status, &lost))
-        }
+            .map_err(|o| self.refused_write(auth, person, &o, &lost))
     }
 
     /// `POST .../file`: a ticket as the person, with its sub-tickets linked
@@ -1695,15 +1819,21 @@ impl App {
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
-        let repos = lock(&self.known).repos.clone();
-        let Some(repo) = repos.get(f).cloned() else {
-            return error(StatusCode::NOT_FOUND, o.not_on());
+        // Known before anything is filed, and after the sign-in as 1.x
+        // asked it: the release is put through them.
+        let Some(sites) = self.milestone_sites(f) else {
+            return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
         };
+        let repos = lock(&self.board.known).repos.clone();
+        if !repos.contains_key(f) {
+            return error(StatusCode::NOT_FOUND, o.not_on());
+        }
         let env = wizard_api::Env {
             kept: &self.obeya_kept,
-            gh: auth.gh(),
+            people: self.people(),
             store: &self.store,
             repos: &repos,
+            sites: self.tickets.get().map(|t| &t.sites),
             access: o,
             now: now(),
         };
@@ -1726,7 +1856,7 @@ impl App {
             });
             let mut r = wizard_api::file(&env, &one, person).await;
             if r.status != 200 {
-                if r.status == 401 {
+                if r.signed_out {
                     auth.end_login(&person.login);
                 }
                 // Only the wizard's wait is reworded: it gives a time.
@@ -1745,34 +1875,35 @@ impl App {
             return error(StatusCode::BAD_GATEWAY, "The new ticket could not be read.");
         }
         for (up, down) in rules::sub_links(filing.epic, joins, &numbers) {
-            if let Err(r) = self.link_sub(auth, &repo, person, up, down).await {
+            if let Err(r) = self.link_sub(auth, f, person, up, down).await {
                 return *r;
             }
         }
         // A problem is one ticket, never split, so it is the first filed.
         if filing.problem
-            && let Err(r) = self.mark_problem(auth, &repo, person, numbers[0]).await
+            && let Err(r) = self.mark_problem(auth, f, person, numbers[0]).await
         {
             return *r;
         }
+        let key = self.hold_person(person);
         for n in &numbers {
-            if let Err(e) = auth
-                .gh()
-                .set_milestone(As::Person(person.token()), &repo, *n, number)
-                .await
-            {
-                eprintln!("industry-workshop: {f}: #{n}: {e}");
-                if rules::sign_in_refused(&e) {
+            match workshop_sync::milestones::place(sites, key.clone(), *n, number).await {
+                Ok(()) => {}
+                Err(Refused::SignedOut(why)) => {
+                    eprintln!("industry-workshop: {f}: #{n}: {why}");
                     auth.end_login(&person.login);
                     return error(StatusCode::UNAUTHORIZED, "sign in first");
                 }
-                return error(
-                    StatusCode::BAD_GATEWAY,
-                    &format!("#{n} was filed, but could not be put in {title}."),
-                );
+                Err(Refused::Conflict(why) | Refused::Failed(why)) => {
+                    eprintln!("industry-workshop: {f}: #{n}: {why}");
+                    return error(
+                        StatusCode::BAD_GATEWAY,
+                        &format!("#{n} was filed, but could not be put in {title}."),
+                    );
+                }
             }
         }
-        if let Some(tab) = self.tabs.get(f) {
+        if let Some(tab) = self.board.tabs.get(f) {
             tab.sync.notify_one();
         }
         let (head, subs) = match filing.epic.filter(|_| joins) {
@@ -1802,7 +1933,7 @@ impl App {
     /// a ticket again, and a hint of the person's own chat alone. It joins
     /// no presence. A session that ended ends it with `signed_out`.
     fn obeya_events(self: Arc<Self>, f: &str, login: String, session: String) -> Response<Out> {
-        let mut changes = self.changes.subscribe();
+        let mut changes = self.board.changes.subscribe();
         let (tx, rx) = mpsc::channel(16);
         let app = Arc::clone(&self);
         let f = f.to_owned();
@@ -1843,7 +1974,15 @@ impl App {
                 let events = tokio::select! {
                     () = tx.closed() => return,
                     r = changes.recv() => match r {
-                        Ok(c) => hints(&c, &f, &login),
+                        Ok(c) => match told(&c, &f) {
+                            Some(m) if live(&app) => {
+                                if tx.send(m).await.is_err() {
+                                    return;
+                                }
+                                Vec::new()
+                            }
+                            _ => hints(&c, &f, &login),
+                        },
                         Err(broadcast::error::RecvError::Lagged(_)) => vec![
                             ("queue", Value::Null),
                             ("tickets", json!({})),
@@ -1904,6 +2043,39 @@ mod tests {
         assert!(names(Change::Presence(f.into())).is_empty());
         assert!(names(Change::Waits(f.into())).is_empty());
         assert!(names(Change::Usage).is_empty());
+    }
+
+    #[test]
+    fn an_event_is_told_to_its_factory_s_stream_alone() {
+        use wire::events::{CycleId, CycleStarted, Envelope, How, Source, rfc3339};
+        let p = CycleStarted::new(
+            CycleId::read("431-1").unwrap(),
+            wire::events::BlueprintNo::new(431).unwrap(),
+            rfc3339::read("2026-11-18T11:20:00Z").unwrap(),
+            How::Hand,
+        );
+        let bare = Envelope::new(p);
+        let env = bare.clone().from(Source::new("acme-web").unwrap());
+        let told = |e: &Envelope, f: &str| {
+            told(&Change::Event(Box::new(e.clone())), f)
+                .map(|b| String::from_utf8(b.to_vec()).unwrap())
+        };
+        let got = told(&env, "acme-web").unwrap();
+        let data = serde_json::to_string(&env).unwrap();
+        assert_eq!(
+            got,
+            format!(
+                "id: acme-web cycle.started 431-1\n\
+                 event: cycle.started\ndata: {data}\n\n"
+            )
+        );
+        assert_eq!(told(&env, "acme-api"), None);
+        assert_eq!(told(&bare, "acme-web"), None, "no source, no stream");
+        assert!(hints(&Change::Event(Box::new(env)), "acme-web", "janit").is_empty());
+        assert_eq!(
+            super::told(&Change::Queue("acme-web".into()), "acme-web"),
+            None
+        );
     }
 
     #[test]

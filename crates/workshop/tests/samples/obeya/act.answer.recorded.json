@@ -1,0 +1,220 @@
+{
+  "status": 200,
+  "body": {
+    "factory": "acme-web",
+    "issue": 434,
+    "title": "Issue 434",
+    "url": "https://github.com/acme/acme-web/issues/434",
+    "you": "janit",
+    "managed": true,
+    "state": {
+      "says": "Waiting on an answer",
+      "tone": "ask",
+      "kind": "question"
+    },
+    "lock": null,
+    "waits": null,
+    "question": {
+      "answers": [
+        {
+          "label": "Adopt all",
+          "choice": "option:1"
+        },
+        {
+          "label": "Update this issue",
+          "choice": "update"
+        },
+        {
+          "label": "End this planning session",
+          "choice": "end"
+        }
+      ],
+      "why": null
+    },
+    "stop": null,
+    "actions": [
+      {
+        "kind": "start",
+        "text": "Start",
+        "enabled": false,
+        "why": "A question waits for an answer first."
+      },
+      {
+        "kind": "hold",
+        "text": "Hold",
+        "enabled": true,
+        "why": null
+      },
+      {
+        "kind": "top",
+        "text": "To the top",
+        "enabled": true,
+        "why": null
+      },
+      {
+        "kind": "retry",
+        "text": "Retry",
+        "enabled": false,
+        "why": "Only a stopped ticket can be tried again."
+      },
+      {
+        "kind": "plan",
+        "text": "Blueprint",
+        "enabled": false,
+        "why": "A question waits for an answer first."
+      },
+      {
+        "kind": "reply",
+        "text": "Reply to the planner",
+        "enabled": true,
+        "why": null
+      },
+      {
+        "kind": "close",
+        "text": "Close",
+        "enabled": true,
+        "why": null,
+        "reasons": [
+          "completed",
+          "not_planned",
+          "duplicate"
+        ]
+      }
+    ],
+    "chat": [
+      {
+        "id": 1,
+        "at": 0,
+        "kind": "press",
+        "who": "janit",
+        "text": "janit answered: option:1",
+        "logged": null
+      }
+    ],
+    "assistant": {
+      "on": false,
+      "thinking": false
+    },
+    "logbook": [
+      {
+        "id": "opened",
+        "at": 1000000,
+        "who": "janit",
+        "kind": "opened",
+        "text": "Shaped with the ticket wizard.\n\nWhat issue 434 asks for.",
+        "url": "https://github.com/acme/acme-web/issues/434",
+        "more": 0,
+        "html": "<p>Shaped with the ticket wizard.</p><p>What issue 434 asks for.</p>"
+      },
+      {
+        "id": "2",
+        "at": 1793782800,
+        "who": "acme-bot",
+        "kind": "",
+        "text": "How should the ball be drawn?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n1. Update this issue\n2. End this planning session: the session ends, and nothing more is planned.\n\nOnly an answer from an account that may authorise work counts.",
+        "url": "https://github.com/acme/acme-web/issues/434#issuecomment-2",
+        "more": 0,
+        "html": "<p>How should the ball be drawn?</p><p>Reply in a comment with the number of one of these, or answer in your own words:</p><ol><li>Update this issue</li><li>End this planning session: the session ends, and nothing more is planned.</li></ol><p>Only an answer from an account that may authorise work counts.</p>"
+      },
+      {
+        "id": "3",
+        "at": 1793782800,
+        "who": "acme-bot",
+        "kind": "question",
+        "text": "How should the ball be drawn?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n1. Update this issue\n2. End this planning session: the session ends, and nothing more is planned.\n\nOnly an answer from an account that may authorise work counts.",
+        "url": "https://github.com/acme/acme-web/issues/434#issuecomment-3",
+        "more": 0,
+        "html": "<p>How should the ball be drawn?</p><p>Reply in a comment with the number of one of these, or answer in your own words:</p><ol><li>Update this issue</li><li>End this planning session: the session ends, and nothing more is planned.</li></ol><p>Only an answer from an account that may authorise work counts.</p>"
+      }
+    ],
+    "changes_unread": false,
+    "pending": {
+      "kind": "answer",
+      "choice": "option:1",
+      "by": "janit",
+      "at": 0,
+      "stale": false
+    },
+    "progress": {
+      "stages": [
+        {
+          "key": "idea",
+          "name": "Idea",
+          "mark": "done",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "line",
+          "name": "In line",
+          "mark": "done",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "plan",
+          "name": "Blueprint",
+          "mark": "done",
+          "fact": {
+            "text": "skipped"
+          }
+        },
+        {
+          "key": "prod",
+          "name": "Production",
+          "mark": "wait",
+          "fact": {
+            "text": "waits on a person"
+          }
+        },
+        {
+          "key": "review",
+          "name": "Review",
+          "mark": "todo",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "ship",
+          "name": "Shipped",
+          "mark": "todo",
+          "fact": {
+            "text": ""
+          }
+        }
+      ],
+      "detail": {
+        "at": 3,
+        "tone": "review",
+        "ask": true,
+        "rows": [
+          [
+            {
+              "kind": "what",
+              "text": "Waiting on an answer."
+            },
+            {
+              "kind": "text",
+              "text": "The factory asks a question, in the chat below."
+            }
+          ]
+        ],
+        "ticks": null
+      }
+    },
+    "walk": {
+      "may_withdraw": true,
+      "may_change": true
+    },
+    "text": "What issue 434 asks for.",
+    "millwright": {
+      "ask": null,
+      "acts": []
+    },
+    "preview": null,
+    "said": "Your answer is sent to the factory. It acts on it at its next look."
+  }
+}
