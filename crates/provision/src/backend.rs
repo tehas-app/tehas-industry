@@ -244,6 +244,13 @@ impl Incus {
     }
 }
 
+/// Whether a container named `name` is on this host: `incus info <name>`
+/// answers it. A command that cannot run is a no.
+pub fn container_there<R: crate::create::Runner>(r: &R, name: &str) -> bool {
+    r.ask("incus", &["info".to_owned(), name.to_owned()])
+        .is_ok_and(|o| o.ok())
+}
+
 async fn incus(args: &[String], timeout: Duration) -> io::Result<Output> {
     incus_with(args, timeout, None).await
 }

@@ -51,7 +51,9 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   release: checked, kept as .prev, and put back when the
                   check fails. Then, when the workshop's container is there,
                   workshop create gives it the new ones and restarts
-                  the workshop. Factories are not touched
+                  the workshop. Factories are not touched. While a
+                  container named concierge, the 1.x concierge's, is
+                  here, it changes nothing and exits 78
   secrets         set one secret, remove some, or list the names of a
                   layer. unset takes several names, writes the layer once
                   and restarts its readers once; it refuses them all when
@@ -656,14 +658,16 @@ fn secrets_refused_in(s: &settings::Settings, repo: &Path, secrets: &Path) -> Ve
 /// is an app ID the upgrade would still move from the shared layer into the
 /// settings in `dir`: a 1.0.x program's upgrade runs no rewrite, so 2.0
 /// would read no ID, and 2.0's own upgrade gives this check the settings
-/// with the ID moved.
+/// with the ID moved. So is the 1.x concierge's container
+/// ([`upgrade::container_left`]): a 1.0.x upgrade asks this check before
+/// it changes anything.
 fn host_secrets_refused(s: &settings::Settings, dir: &Path) -> Vec<String> {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let l = Layout::system();
     if !is_root(&status) || !matches!(answers::load(&l), Ok(Some(_))) {
         return Vec::new();
     }
-    let mut out = Vec::new();
+    let mut out: Vec<String> = upgrade::container_left(&System).into_iter().collect();
     for layer in checked_layers(s) {
         match creds::read(&System, &l, &layer) {
             Ok(text) => {
@@ -802,6 +806,10 @@ fn upgrade(args: &[String]) -> Option<ExitCode> {
     }
     if let Err(c) = root() {
         return Some(c);
+    }
+    if let Some(e) = upgrade::container_left(&System) {
+        say(&e);
+        return code(78);
     }
     let verify = |dir: &Path, tag: &str, arch: &str| {
         let [tarball, _, sig] = provision::layout::release::files(tag, arch);

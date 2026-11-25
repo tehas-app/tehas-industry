@@ -39,6 +39,25 @@ pub fn programs() -> Result<Vec<&'static str>, String> {
 /// refused too.
 const OLDEST: &str = "v1.0.0";
 
+/// The 1.x concierge's container. 2.0 has no concierge and looks after no
+/// such container, so no upgrade goes ahead beside it.
+const CONCIERGE_LEFT: &str = "concierge";
+
+/// Why an upgrade is refused on this host before anything is read or
+/// changed, or None: a container named `concierge`, the 1.x concierge's,
+/// is here. `industry upgrade` exits 78 on it, and so does the settings
+/// check a 1.0.x upgrade asks this release, so the jump from 1.0.x stops
+/// too.
+pub fn container_left<R: Runner>(r: &R) -> Option<String> {
+    provision::backend::container_there(r, CONCIERGE_LEFT).then(|| {
+        format!(
+            "the container {CONCIERGE_LEFT}, the 1.x concierge's, is still on this host: \
+             stop and delete it first (incus stop {CONCIERGE_LEFT}; incus delete \
+             {CONCIERGE_LEFT}), as docs/upgrade-2.0.md says; nothing was changed"
+        )
+    })
+}
+
 /// What was in place before the swap, so a rollback puts back only that and
 /// takes away what the host did not have.
 struct Kept {

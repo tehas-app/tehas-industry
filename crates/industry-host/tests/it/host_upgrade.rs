@@ -6,7 +6,7 @@ use crate::common;
 use std::path::Path;
 
 use common::Host;
-use industry_host::upgrade::{newer, run};
+use industry_host::upgrade::{container_left, newer, run};
 use provision::layout::Layout;
 use provision::layout::answers::{Answers, save};
 use provision::layout::release;
@@ -89,6 +89,18 @@ fn signed(_: &Path, _: &str, _: &str) -> Result<(), String> {
 
 fn quiet() -> impl FnMut(&str) {
     |_: &str| {}
+}
+
+#[test]
+fn a_container_named_concierge_refuses_the_upgrade() {
+    let h = Host::default();
+    // The machine's own answer of whether the container is there.
+    h.answer_containing(" info concierge", 0, "Name: concierge\n");
+    let e = container_left(&h).unwrap_or_else(|| panic!("refused"));
+    assert!(e.contains("stop and delete it first"), "{e}");
+    assert!(e.contains("nothing was changed"), "{e}");
+    h.answer_containing(" info concierge", 1, "");
+    assert_eq!(container_left(&h), None);
 }
 
 #[test]

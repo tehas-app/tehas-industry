@@ -135,8 +135,26 @@ in the settings repository before the upgrade.
    straight after the last factory of this step. The window ends in the
    beta, where 2.0's own upgrade moves the factories.
 
-5. **Upgrade the host.** Once the merge and the bumps have reached the
-   host (`sudo systemctl start industry-pull`), run:
+5. **Upgrade the host.** On a host that runs the concierge, stop and
+   delete its container first. 2.0 has no concierge and looks after no
+   such container:
+
+   ```
+   sudo incus stop concierge
+   sudo incus delete concierge
+   ```
+
+   While a container named `concierge` is there, 2.0's `industry upgrade`
+   changes nothing and exits 78, and 2.0's settings check, run as root on
+   the host, refuses with a line that says so. The upgrade from 1.0.x asks
+   that check, so 1.0.x prints `<tag> refuses the settings in <dir>;
+   nothing was changed`. The first `industry init --units-only` of a
+   release that no longer carries `industry-concierge` takes away
+   `/usr/local/bin/industry-concierge` and its `.prev`. Every upgrade runs
+   it.
+
+   Once the merge and the bumps have reached the host (`sudo systemctl
+   start industry-pull`), run:
 
    ```
    sudo industry upgrade

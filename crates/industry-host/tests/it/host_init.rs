@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use common::{Host, Script};
 use industry_host::check;
 use industry_host::creds::{elevate, elevate_obeya, elevate_wizard, elevate_workshop};
-use industry_host::init::{Outcome, Stop, run, units_only};
+use industry_host::init::{Outcome, Stop, run, take_away_left_behind, units_only};
 use industry_host::prompt::Never;
 use provision::backend::Output;
 use provision::create::Runner;
@@ -586,6 +586,44 @@ fn units_only_reads_the_units_only_when_one_changed() {
     assert_eq!(h.count("systemctl daemon-reload"), 1);
     assert!(!units_only(&h, &l, &mut quiet()).unwrap());
     assert_eq!(h.count("systemctl daemon-reload"), 1, "nothing changed");
+}
+
+#[test]
+fn a_program_the_release_leaves_out_is_taken_away_with_its_prev() {
+    let r = root();
+    let l = Layout::under(&r);
+    std::fs::create_dir_all(l.bin()).unwrap();
+    for p in ["industry", "industry-concierge", "industry-concierge.prev"] {
+        std::fs::write(l.bin().join(p), "x").unwrap();
+    }
+    let mut said = Vec::new();
+    take_away_left_behind(&l, &["industry", "industry-concierge"], &mut |m| {
+        said.push(m.to_owned())
+    });
+    assert!(l.bin().join("industry-concierge").is_file(), "it is listed");
+    assert!(said.is_empty(), "{said:?}");
+    take_away_left_behind(&l, &["industry"], &mut |m| said.push(m.to_owned()));
+    assert!(!l.bin().join("industry-concierge").exists());
+    assert!(!l.bin().join("industry-concierge.prev").exists());
+    assert!(l.bin().join("industry").is_file(), "only the one left out");
+    assert_eq!(said.len(), 2, "{said:?}");
+    take_away_left_behind(&l, &["industry"], &mut |m| said.push(m.to_owned()));
+    assert_eq!(said.len(), 2, "nothing there is nothing said: {said:?}");
+}
+
+#[test]
+fn units_only_runs_with_the_programs_left_out_taken_away() {
+    let (_r, l, h) = ready();
+    save(&l, &answers()).unwrap();
+    std::fs::create_dir_all(l.bin()).unwrap();
+    std::fs::write(l.bin().join("industry-concierge.prev"), "x").unwrap();
+    units_only(&h, &l, &mut quiet()).unwrap();
+    let listed = industry_host::release::host_programs().unwrap();
+    assert_eq!(
+        l.bin().join("industry-concierge.prev").exists(),
+        listed.contains(&"industry-concierge"),
+        "taken away once the release leaves it out"
+    );
 }
 
 #[test]
