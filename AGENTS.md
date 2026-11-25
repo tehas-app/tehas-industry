@@ -114,13 +114,12 @@ Rust, and when you touch one that holds logic, consider moving it into Rust.
 
 ## Coding standard
 
-`tehas.toml`, its `[standard]` table, key `version`, says which standard
-this repository follows: `v2`, the architecture method (tehas-docs,
-`wiki/decisions/architecture-method.md`), since 2.0.0-alpha.1, when the
-refactoring on `refactor/coding-standard-v2`
-(`docs/plans/2026-11-21-coding-standard-v2.md`) was done; `v1` before it. v2
-is about where knowledge lives, not the code style, which stays as "Style"
-says. The rules in short:
+`tehas.toml`'s `[standard] version` says which standard this repository
+follows (`v2` since 2.0.0-alpha.1; see
+`docs/plans/2026-11-21-coding-standard-v2.md`): the architecture method
+(tehas-docs, `wiki/decisions/architecture-method.md`). v2 is about where
+knowledge lives, not the code style, which stays as "Style" says. The rules
+in short:
 
 - R1 one owner for each piece of knowledge: a supplier's paths, fields and
   documents, a file's layout, a set of state words;
@@ -140,9 +139,9 @@ counts in `architecture.toml`, with its own tests in
 `scripts/architecture_test.py`. The script is the same file in every
 tehas repository: a change to it is made in all of them together, never in
 this copy alone. A count may not rise, the pull request that lowers one
-lowers its `max`, and a `max` above 0 says `why`. At `v1` it is skipped;
-on a pull request into the branch run it with
-`--force --base origin/refactor/coding-standard-v2`. The map of who knows
+lowers its `max`, and a `max` above 0 says `why`. Without `--force` it
+enforces at `v2` and skips at `v1`; on a pull request run it with
+`--base origin/<base>`. The map of who knows
 what, the contract and the grades are in `docs/architecture.md`. Review
 every pull request into the branch, and every one from `v2` on, against
 the questions in `docs/architecture-review.md`, and answer them in the
