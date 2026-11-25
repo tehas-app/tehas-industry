@@ -5,7 +5,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use github_client::app::{
     App, Scope, installation_answer, installation_path, installation_token, jwt, key_pair,
-    login_answer, pem_of_base64, token_request,
+    login_answer, pem_of_base64,
 };
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 
@@ -83,17 +83,6 @@ fn the_app_is_an_id_and_a_key_and_shows_no_key() {
     );
     assert!(App::from(0, &STANDARD.encode(KEY)).is_err());
     assert!(App::from(1, "not a key").is_err());
-}
-
-#[test]
-fn token_request_with_and_without_scope() {
-    let (path, body) = token_request(7, None);
-    assert_eq!(path, "/app/installations/7/access_tokens");
-    assert_eq!(body, None);
-    let scope = Scope::agents(&["settings".to_owned()]);
-    let (path, body) = token_request(7, Some(&scope));
-    assert_eq!(path, "/app/installations/7/access_tokens");
-    assert_eq!(body, Some(scope.json()));
 }
 
 #[test]

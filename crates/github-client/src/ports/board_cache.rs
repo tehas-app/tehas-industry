@@ -1,7 +1,7 @@
 //! What the board keeps between reads (I4 slice 9): workshop-sync's rules
-//! for its queue read, moved behind the port. Today they live in
-//! github-client's `Client` cache, which workshop-sync's `Gh` holds one of
-//! per process. This cache is one per site (`Shared::board_cache`), made by
+//! for its queue read, moved behind the port. They lived in
+//! github-client's 1.x `Client` cache, which workshop-sync's `Gh` held one of
+//! per process, until I4 slice 23. This cache is one per site (`Shared::board_cache`), made by
 //! each `GitHub::new`. A process that holds two sites of one repository
 //! sees a write through one in the other only once the other's kept answer
 //! is older than its `max_age`, as with a write from another process.
@@ -285,7 +285,7 @@ impl BoardCache {
     ///
     /// Every write handle the site makes calls it before its send and
     /// again after the answer (`Items::send_write`), as workshop-sync's
-    /// `Client` moves its generation today.
+    /// 1.x's `Client` moved its generation.
     pub(crate) fn wrote(&self, repo: &str) {
         let mut inner = self.lock();
         *inner.generations.entry(lower(repo)).or_insert(0) += 1;

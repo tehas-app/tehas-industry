@@ -4,9 +4,9 @@
 //! GitHub's own words. A consumer outside the crate names only `blocking`
 //! (over any `Site`) or `off_runtime`, the `Handles` a pass makes, its
 //! caller's name, `app_site`, the site of a program that acts as the App
-//! alone, `operator_site`, the site of an operator's tool, and `Program`,
-//! what a program's sites share; the rest stays
-//! private.
+//! alone, `GhLogin`, the site of an operator's tool, `Program`, what a
+//! program's sites share, and `text`, the adapter's reading of its own
+//! wire text; the rest stays private.
 //!
 //! The foundation (I4, slice 2):
 //! - `site`: `GitHub`, the `Site` of one project, its meter and the
@@ -178,12 +178,10 @@ pub use callers::{
     WORKSHOP_TOKENS, WORKSHOP_WIZARD,
 };
 pub use deltas::{Of as DeltaOf, resume_cursor};
-pub use gh_login::{GH_BOUND, GhLogin, api_root};
+pub use gh_login::{GhLogin, api_root};
 pub use handoff::{Handoff, handoff, names_handoff};
 pub use ledger::WAIT as LEDGER_WAIT;
-pub use site::{
-    People, Program, Reach, SignInClient, app_site, command_site, operator_site, person_site,
-};
+pub use site::{People, Program, Reach, SignInClient, app_site, command_site, person_site};
 
 /// Whether `text` may not go into a ticket's text or a note as it stands:
 /// it holds a marker of tehas's or industry's, in any form, which the

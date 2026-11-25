@@ -1788,7 +1788,6 @@ dependencies = [
 name = "testing"
 version = "0.1.0"
 dependencies = [
- "base64",
  "bytes",
  "http-body-util",
  "hyper",

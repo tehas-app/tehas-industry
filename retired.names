@@ -1237,3 +1237,29 @@ legacy::markers(	I4 slice 23
 legacy::marks(	I4 slice 23
 legacy::is_open(	I4 slice 23
 testing::fake_github	I4 slice 23
+
+# The App's 1.x client of github-client went in I4 slice 23, with nothing
+# calling it: every caller goes through tehas's ports, and the engineer
+# reads the App's login through the App's setup (`app::login`). Its cache,
+# its releases' and one repository's reads, its count of requests and the
+# helpers only it used went with it.
+github_client::Client	I4 slice 23
+github_client::cache	I4 slice 23
+github_client::download	I4 slice 23
+github_client::releases	I4 slice 23
+github_client::repo	I4 slice 23
+github_client::meter	I4 slice 23
+github_client::usage	I4 slice 23
+\bWriteFailure\b	I4 slice 23
+\bREST_PAGES_MAX\b	I4 slice 23
+\btoken_request\b	I4 slice 23
+\bgraphql_kept\b	I4 slice 23
+\bask_named\b	I4 slice 23
+\bscoped_token\b	I4 slice 23
+\bact_token\b	I4 slice 23
+\binstallation_of\b	I4 slice 23
+\bfiles_if_any\b	I4 slice 23
+\bcounted_name\b	I4 slice 23
+\brest_name\b	I4 slice 23
+\bwith_cost\b	I4 slice 23
+\bcost_of\b	I4 slice 23

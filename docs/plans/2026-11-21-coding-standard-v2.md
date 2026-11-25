@@ -509,6 +509,14 @@ a fake code host that times out or rate-limits leaves the queue and
 the workshop running, with one report, and a test runs the queue with
 tickets from one fake and blueprints and changes from another.
 
+*At I4 slice 23 (the lead's ruling):* `github-paths` (`github-rest-paths`)
+is 3, each a written floor in docs/architecture.md: the two `--github-api`
+help texts naming GitHub's default API root (concierge/src/main.rs,
+workshop/src/main.rs) and xtask's codeload URL for the vendoring. No code
+changes for them. `github-graphql` is 0. `pull-structs` is 0, under the 1
+named here: the last two went at slice 19 and none is left, which the aim
+allows.
+
 Written departure (the lead's ruling on slice 21, #1714): the concierge and
 the wizard keep github-client's `anonymous::Anonymous` until 2.1. GitHub's
 GraphQL has no anonymous reader, so the adapter's `work_item` and `search`

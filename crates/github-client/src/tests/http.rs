@@ -2,7 +2,7 @@
 //! comes back whole with its headers, a redirect is not followed, and nothing
 //! listening is a failure the caller words.
 
-use github_client::{Bytes, Failure, Full, Http, Method};
+use crate::{Bytes, Failure, Full, Http, Method};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -41,14 +41,14 @@ async fn the_answer_comes_back_with_its_headers() {
     .await;
     let http = Http::new("industry-test");
     let a = http
-        .exchange(get(&http, &format!("{url}/repos/acme/web")))
+        .exchange(get(&http, &format!("{url}/a/b")))
         .await
         .unwrap();
     assert_eq!(a.status, 403);
     assert_eq!(a.headers["x-ratelimit-reset"], "42");
     assert_eq!(&a.body[..], b"{}");
     let asked = asked.await.unwrap().to_ascii_lowercase();
-    assert!(asked.starts_with("get /repos/acme/web "), "{asked}");
+    assert!(asked.starts_with("get /a/b "), "{asked}");
     assert!(asked.contains("user-agent: industry-test"), "{asked}");
     assert!(
         asked.contains("accept: application/vnd.github+json"),
@@ -89,20 +89,20 @@ async fn an_answer_cut_short_broke_off() {
     assert_eq!(f, Failure::BrokeOff);
 }
 
-fn blocking_get(url: &str) -> Result<github_client::Answer, Failure> {
+fn blocking_get(url: &str) -> Result<crate::Answer, Failure> {
     let req = Http::new("industry-test")
         .request(Method::GET, url, "application/vnd.github+json")
         .body(Full::new(Bytes::new()))
         .unwrap();
-    github_client::exchange_blocking("industry-test", req)
+    crate::exchange_blocking("industry-test", req)
 }
 
 #[test]
 fn a_blocking_exchange_works_outside_any_runtime() {
     let fake = testing::fake_http::start_with(|_| testing::fake_http::Answer::new(200, "{}"));
-    let a = blocking_get(&format!("{}/user", fake.url)).unwrap();
+    let a = blocking_get(&format!("{}/who", fake.url)).unwrap();
     assert_eq!((a.status, &a.body[..]), (200, &b"{}"[..]));
-    assert_eq!(fake.lines(), "GET /user\n");
+    assert_eq!(fake.lines(), "GET /who\n");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -17,7 +17,7 @@ use tehas_ports::{Secret, Site};
 use super::site::operator_site;
 
 /// How long `gh auth token` may take to answer.
-pub const GH_BOUND: Duration = Duration::from_secs(30);
+pub(crate) const GH_BOUND: Duration = Duration::from_secs(30);
 
 /// The stderr lines a failed `gh auth token` keeps. gh prints the cause
 /// last, after any lines of context.
