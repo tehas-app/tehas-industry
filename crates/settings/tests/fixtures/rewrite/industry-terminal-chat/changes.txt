@@ -1,1 +1,0 @@
-[workshop] terminal_chat = true dropped: the terminal chat experiment is gone; it covered acme-web, acme-api; the ticket page still holds each person's chat

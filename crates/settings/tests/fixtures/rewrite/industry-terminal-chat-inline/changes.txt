@@ -1,1 +1,0 @@
-[workshop] terminal_chat = false dropped: the terminal chat experiment is gone, and the key held it off

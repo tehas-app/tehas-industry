@@ -268,29 +268,33 @@ fn factory_create_and_upgrade_refuse_a_tag_below_the_lowest_release_with_78() {
 }
 
 #[test]
-fn settings_check_judges_a_1_0_tree_as_the_upgrade_leaves_it() {
+fn settings_check_passes_a_1_0_tree_that_holds_keys_2_0_ignores() {
     // A 1.0.x release upgrading to this one asks this check of its settings,
-    // so a key the upgrade's rewrite takes out must not refuse them.
-    let d = TestDir::new("industry-check-rewrite");
+    // and runs no rewrite: then the new release loads the tree as it is. So a
+    // key 1.0 accepted and 2.0 removes passes with its note, and the raw
+    // tree loads too.
+    let d = TestDir::new("industry-check-ignored");
     let repo = d.path().join("settings");
     copy_tree(&example_dir(), &repo);
     let toml = repo.join("industry.toml");
     let text = format!(
-        "{}\n[disk]\npause_above = 92\n",
+        "{}\n[disk]\npause_above = 92\n\n[mcp]\nlisten = \"127.0.0.1:8492\"\n\n[[app]]\nname = \"billing\"\n",
         std::fs::read_to_string(&toml).unwrap()
     );
     std::fs::write(&toml, &text).unwrap();
     let (code, said) = check(&repo);
     assert_eq!(code, Some(0), "{said}");
-    assert!(
-        said.contains("industry upgrade rewrites industry.toml: [disk] pause_above dropped"),
-        "{said}"
-    );
-    assert!(
-        !said.contains("disk pause_above is no longer used"),
-        "{said}"
-    );
+    for key in ["[mcp]", "[[app]]", "[disk] pause_above"] {
+        assert!(
+            said.contains(&format!("industry.toml: {key} is ignored, ")),
+            "{key}: {said}"
+        );
+    }
+    assert!(!said.contains("industry upgrade rewrites"), "{said}");
     assert_eq!(std::fs::read_to_string(&toml).unwrap(), text, "only read");
+    let raw = settings::load(&repo).unwrap_or_else(|p| panic!("{p}"));
+    let ignored = raw.notes.iter().filter(|n| n.contains(" is ignored, "));
+    assert_eq!(ignored.count(), 3, "{:#?}", raw.notes);
 }
 
 /// tehas's repository was renamed. `settings check` refuses a backend that

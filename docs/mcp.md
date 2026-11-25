@@ -41,6 +41,7 @@ sets `TEHAS_MCP_KEYS` or `TEHAS_MCP_DASHBOARD_KEYS`.
 factories behind a caller key of its own, set in `[mcp]` with
 `INDUSTRY_GATEWAY_KEY_MCP_CALLER`. No release started it. The owner decided
 to drop it, and 2.0 removes it (`docs/contract.md`, "Changed in 2.0").
-`industry upgrade` drops `[mcp]` from `industry.toml` and unsets
+2.0 ignores `[mcp]` in `industry.toml` with a note, through 2.x, and
+`industry upgrade` leaves it there and unsets
 `INDUSTRY_GATEWAY_KEY_MCP_CALLER` from every layer, and says so
-(`docs/upgrade-2.0.md`).
+(`docs/upgrade-2.0.md`, "What 2.0 ignores").

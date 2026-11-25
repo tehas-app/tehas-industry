@@ -1,8 +1,0 @@
-[backend]
-kind = "incus"
-user = "tehas"
-
-# The disk guard's lines.
-[disk]
-prune_above = 80
-hold_above = 95

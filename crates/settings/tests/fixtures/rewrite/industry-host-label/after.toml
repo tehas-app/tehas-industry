@@ -1,6 +1,0 @@
-[workshop]
-listen = "0.0.0.0:8490"
-factories = ["acme-web"]
-url = "https://industry.example.org"
-model = "qwen3.8-flash-next"
-pool = "main"

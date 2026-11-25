@@ -10,6 +10,9 @@ A 1.0.x configuration never fails to load in 2.0. It either loads as it is,
 or `industry upgrade` rewrites it to the 2.0 form and says what changed.
 2.0 then reads only the new form. Make the same change in the settings
 repository first, so the host's checkout and the repository stay the same.
+A setting 1.0 accepted and 2.0 removes is the exception: it stays where it
+is, and 2.0 loads it with a note and reads nothing of it, through 2.x ("What
+2.0 ignores").
 
 One exception, the owner's call: tehas's repository was renamed, and 2.0
 refuses an `industry.toml` whose `[backend] release_repo` is tehas's old
@@ -48,7 +51,9 @@ in the settings repository before the upgrade.
    It copies each instance's files to a scratch folder, rewrites the copy
    as `industry upgrade` does, and loads it as 2.0. The checkout is only
    read. For each instance it prints a `changed <instance>: <what>` line
-   for each change the rewrite makes. Then it prints `pass
+   for each change the rewrite makes, and a `note <instance>: <note>` line
+   for each note of the load, a setting 2.0 ignores among them. A note
+   fails nothing. Then it prints `pass
    <instance>/<factory>` for each factory it loaded and `pass <instance>`,
    or `fail <instance>: <reason>`. It exits 1 on any failure. A factory
    whose tehas tag is below v2.0.0-alpha.1, the lowest industry 2.0
@@ -69,8 +74,11 @@ in the settings repository before the upgrade.
 
 2. **Merge the changes there.** For each `changed` line, make that change
    in a pull request on the settings repository, and merge it. 1.0.x reads
-   the 2.0 form too, so the hosts on 1.0.x keep running. Run the check
-   again: no `changed` line is left. Fix a `fail` line before you go on.
+   the 2.0 form too, so the hosts on 1.0.x keep running. The `changed`
+   lines left are the drop of a factory's `TEHAS_FIXER_*` line, which 1.0.x
+   reads nothing of. Run the check again: no `changed` line is left. Fix a
+   `fail` line before you go on. A `note` line of a setting 2.0 ignores may
+   stay ("What 2.0 ignores").
 
    When `industry.toml` has no `[github]`, add `[github] app_id` in the same
    pull request. 2.0 reads the app's ID nowhere else, and the config check
@@ -152,75 +160,14 @@ run even if this guide misses it.
 
 In the settings:
 
-- `[disk] pause_above`, `pause_undo` and `pause_free_bytes` in
-  `industry.toml`. The pause step is gone. On a low disk the factory's own
-  cycle stop acts.
-- `[workshop] host_label` in `industry.toml` when it is `"-host"`. Every
-  factory's host site is `<factory>-host.<suffix>`. Another value is
-  refused, as 1.0 refuses it.
-
-2.0 does not know the two keys above: a tree that still sets them after
-the upgrade is refused at load, so take them out in the settings
-repository with the rest (the config check shows each).
-- `TEHAS_ENERGY`, `TEHAS_ENERGY_URL` and `TEHAS_ENERGY_SOURCE_URL` in a
-  factory's `instance.env`. Energy use left tehas core in 2.0, and tehas no
-  longer reads them.
-- `TEHAS_WORK_DESCRIBE`, `TEHAS_WORK_FILES`, `TEHAS_WORK_ZIPS`,
-  `TEHAS_WORK_COMMENTS`, `TEHAS_REVIEW`, `TEHAS_REVIEW_REPO` and
-  `TEHAS_WIKI` in a factory's `instance.env`. A cycle's describe, text
-  files, zips and comment links, the review loop and the product wiki left
-  tehas core in 2.0, and tehas no longer reads them. `TEHAS_WORK_IMAGES`
-  stays.
-- `TEHAS_PROTOLAB_URL`, `TEHAS_PROTOLAB_ZIP_URL`,
-  `TEHAS_PROTOLAB_ZIP_HOSTS` and `TEHAS_PROTOTYPE_FILE` in a factory's
-  `instance.env`. tehas 2.0 parked the Protolab, and tehas no longer reads
-  them.
-- `TEHAS_OUTSOURCE`, `TEHAS_OUTSOURCE_TIMEOUT`, `TEHAS_OUTSOURCE_GRACE`,
-  `TEHAS_OUTSOURCE_RETRIES`, `TEHAS_OUTSOURCE_REST`,
-  `TEHAS_OUTSOURCE_REPOS`, `TEHAS_OUTSOURCE_CONTRACTORS`,
-  `TEHAS_OUTSOURCE_JOIN_TTL`, `TEHAS_OUTSOURCE_PROXY_ADDR` and
-  `TEHAS_OUTSOURCE_PROXY_IDLE` in a factory's `instance.env`. Outsource,
-  its model proxy and its contractors left tehas core in 2.0, and tehas no
-  longer reads them. No release had outsource on.
-- `TEHAS_MILLWRIGHT_FEED`, `TEHAS_MILLWRIGHT_MAX_FEEDS` and
-  `TEHAS_MILLWRIGHT_MAX_RETRIES` in a factory's `instance.env`. tehas 2.0
-  dropped the millwright's grant, and tehas no longer reads them.
-  Industry's millwright starts an issue at most twice after a person
-  approved it, a limit of its own. `TEHAS_MILLWRIGHT_APP` stays: industry
-  still writes it.
-- `TEHAS_SPEC_PIPE` in a factory's `instance.env`. The spec mark left
-  tehas core in 2.0 (tehas#2892), and tehas drops the setting with a
-  warning. `industry upgrade` removes the line and says so.
-- `TEHAS_TOP` in a factory's `instance.env`. The host panel left tehas
-  core in 2.0, and tehas no longer reads it. `tehas top` stays, and
-  `tehas update` removes the `tehas-top.service` unit.
+- Any `TEHAS_FIXER_<name>` line in a factory's `instance.env`,
+  millwright's names before the rename. Nothing reads them, and tehas 2.0
+  refuses them.
 - The concierge's panel line. `industry concierge create` no longer prints
   a `tehas panel set` line: tehas 2.0 has no panels. Each factory the
   concierge serves shows it in its dashboard's menu instead, under
   `[concierge] label`, opening in the dock. A panel set by hand under 1.x
   is left on the host for a 2.1 plugin to migrate; nothing reads it.
-- Any `TEHAS_FIXER_<name>` line in a factory's `instance.env`,
-  millwright's names before the rename. Nothing reads them.
-- `[mcp]` in `industry.toml`, the settings of industry's own MCP server,
-  which 2.0 removes. No release started it. When its `key_env` named a
-  variable other than `INDUSTRY_GATEWAY_KEY_MCP_CALLER`, the change names
-  that variable: unset it yourself.
-- Every `[[app]]` in `industry.toml`, with its `schema_floor`: the apps
-  of epic #415's deploy commands, which were never built. Nothing read
-  them. The change names each app, and an empty `app = []` goes too. 1.0
-  loaded a malformed app with a note, so each goes whatever it holds.
-- `[concierge.limits] filed_per_day` in `industry.toml`. The concierge
-  files no issues: the ticket wizard files them, under its own
-  `[wizard.limits]`. The concierge's other limits stay.
-- `[workshop] terminal_chat` in `industry.toml`, the switch of the
-  terminal chat experiment (`tehas chat <n>`), which 2.0 removes. No tehas
-  release has a `tehas chat` client. When it was `true`, the change names
-  each factory of `[workshop]`. The ticket page keeps each person's chat.
-- `[workshop] retract_links` in a factory's `factory.toml`. The workshop
-  always retracts a "blocked by" link its app wrote that no blocked marker
-  names any more. On a factory that held it `false` it now does so too, and
-  the change names that factory. A person's link still stands; to keep one
-  the app wrote, add it again yourself.
 
 In the concierge's store, the first time the 2.0 concierge starts or
 `industry concierge status` reads it, not at `industry upgrade`:
@@ -273,11 +220,10 @@ concierge's and each factory's, and from the own layer of each app while
 - `INDUSTRY_DEPLOY_TOKEN`, an app's deploy token, from industry's own
   layers and each factory's. 1.0 asked for it in the app's own layer
   (`industry secrets set INDUSTRY_DEPLOY_TOKEN --factory <app>`), which
-  the upgrade finds only by the app's name in `[[app]]`. Step 2 merges
-  `[[app]]` away first, so the upgrade does not read that layer: unset the
-  token yourself. The config check's `changed` line for each app names the
-  command: `sudo industry secrets unset INDUSTRY_DEPLOY_TOKEN --factory
-  <app>`.
+  the upgrade finds only by the app's name in `[[app]]`, so it reads that
+  layer on every upgrade while `[[app]]` stays. Once you take `[[app]]`
+  out, unset a token left there yourself: `sudo industry secrets unset
+  INDUSTRY_DEPLOY_TOKEN --factory <app>`.
 
 Each one is said as it goes. 2.0 reads none of them.
 
@@ -294,6 +240,77 @@ sudo industry secrets unset INDUSTRY_CHAT_APP_KEY --factory acme-web
 
 `secrets unset` refuses a name the layer does not hold, so name only what
 `secrets list` shows.
+
+### What 2.0 ignores
+
+A setting 1.0 accepted and 2.0 removes still loads, through 2.x (the
+owner, 2026-11-25). Every command that loads the settings says it is
+ignored, `industry settings check` and the config check included, and
+nothing in it is read or checked, so a value 1.0 refused loads too.
+`industry upgrade` leaves it where it is. Each note ends "take it out of
+the settings repository once no host that shares it runs industry 1.0.x":
+take them out once no host that shares the repository runs industry
+1.0.x. Each key, with what its note says after `industry.toml: ` or
+`factories/<name>/factory.toml: `:
+
+- `[mcp]` in `industry.toml`, the settings of industry's own MCP server:
+  "[mcp] is ignored, since 2.0 has no MCP server of industry's own". When
+  its `key_env` named a variable other than
+  `INDUSTRY_GATEWAY_KEY_MCP_CALLER`, unset that one by hand, as the note
+  says: `sudo industry secrets unset <name>`.
+- `[[app]]` in `industry.toml`, and an empty `app = []`: "[[app]] is
+  ignored, since industry deploys no apps", once however many apps it
+  holds.
+- `[disk] pause_above`, `pause_undo` and `pause_free_bytes` in
+  `industry.toml`: "[disk] pause_above is ignored, since 2.0 has no pause
+  step and on a low disk the factory's own cycle stop acts", one for each
+  key.
+- `[workshop] host_label` in `industry.toml`, whatever its value: "[workshop]
+  host_label is ignored, since every factory's host site is
+  <factory>-host.<suffix>".
+- `[workshop] terminal_chat` in `industry.toml`: "[workshop] terminal_chat
+  is ignored, since 2.0 has no terminal chat; where it was true, no
+  terminal signs in to a factory's site any more". The ticket page keeps
+  each person's chat.
+- `[concierge.limits] filed_per_day` in `industry.toml`: "[concierge.limits]
+  filed_per_day is ignored, since the ticket wizard files issues under
+  [wizard.limits]". The concierge's other limits stay.
+- `[workshop] retract_links` in a factory's `factory.toml`: "[workshop]
+  retract_links is ignored, since the workshop always retracts a "blocked
+  by" link its app wrote that no blocked marker names; where it was false,
+  those links are now retracted", one for each factory that holds it. The
+  note cannot say which factory held it `false`, since the load reads no
+  value: check that in the settings repository. A person's link still
+  stands; to keep one the app wrote, add it again yourself.
+
+A line of a factory's `instance.env` that tehas 2.0 loads with a warning
+stays too, since tehas 1.x still reads it: tehas warns of it, not
+industry.
+
+- `TEHAS_ENERGY`, `TEHAS_ENERGY_URL` and `TEHAS_ENERGY_SOURCE_URL`. Energy
+  use left tehas core in 2.0.
+- `TEHAS_WORK_DESCRIBE`, `TEHAS_WORK_FILES`, `TEHAS_WORK_ZIPS`,
+  `TEHAS_WORK_COMMENTS`, `TEHAS_REVIEW`, `TEHAS_REVIEW_REPO` and
+  `TEHAS_WIKI`. A cycle's describe, text files, zips and comment links, the
+  review loop and the product wiki left tehas core in 2.0.
+  `TEHAS_WORK_IMAGES` stays.
+- `TEHAS_PROTOLAB_URL`, `TEHAS_PROTOLAB_ZIP_URL`,
+  `TEHAS_PROTOLAB_ZIP_HOSTS` and `TEHAS_PROTOTYPE_FILE`. tehas 2.0 parked
+  the Protolab.
+- `TEHAS_OUTSOURCE`, `TEHAS_OUTSOURCE_TIMEOUT`, `TEHAS_OUTSOURCE_GRACE`,
+  `TEHAS_OUTSOURCE_RETRIES`, `TEHAS_OUTSOURCE_REST`,
+  `TEHAS_OUTSOURCE_REPOS`, `TEHAS_OUTSOURCE_CONTRACTORS`,
+  `TEHAS_OUTSOURCE_JOIN_TTL`, `TEHAS_OUTSOURCE_PROXY_ADDR` and
+  `TEHAS_OUTSOURCE_PROXY_IDLE`. Outsource, its model proxy and its
+  contractors left tehas core in 2.0. No release had outsource on.
+- `TEHAS_MILLWRIGHT_FEED`, `TEHAS_MILLWRIGHT_MAX_FEEDS` and
+  `TEHAS_MILLWRIGHT_MAX_RETRIES`. tehas 2.0 dropped the millwright's grant;
+  a 1.x factory still reads them. Industry's millwright starts an issue at
+  most twice after a person approved it, a limit of its own.
+  `TEHAS_MILLWRIGHT_APP` stays: industry still writes it.
+- `TEHAS_SPEC_PIPE`. The spec mark left tehas core in 2.0 (tehas#2892).
+- `TEHAS_TOP`. The host panel left tehas core in 2.0. `tehas top` stays,
+  and `tehas update` removes the `tehas-top.service` unit.
 
 ## Going back
 
