@@ -95,6 +95,17 @@ impl Tracker {
         for (_, v) in issues() {
             crate::ports_fake::put(&world, &v);
         }
+        // The releases, numbered as the milestones pass reads them.
+        for (n, minor) in [(2, 10), (3, 11), (4, 12)] {
+            world
+                .clone()
+                .target(&n.to_string(), &shown(n, minor).title, None);
+        }
+        // What the wizard's filing makes on GitHub, which the World holds
+        // too, so a filed ticket can be put in its release.
+        for n in [42, 43, 44] {
+            world.clone().ticket(n, |t| t.title(&format!("Filed {n}")));
+        }
         Tracker {
             world,
             refuse: Arc::default(),
@@ -251,6 +262,368 @@ impl Site for Refusing {
     }
     fn until(&self, until: At) -> Arc<dyn Site> {
         self.inner.until(until)
+    }
+}
+
+/// The bumps' pull requests as GitHub numbers them in these tests, from
+/// #77 on, with GitHub's addresses: the World numbers a change after its
+/// tickets, and Obeya's samples name #77. A change the World opened before
+/// keeps its own number.
+#[derive(Default)]
+struct Bumps {
+    /// (GitHub's number, the World's), in the order opened.
+    pairs: Mutex<Vec<(u64, u64)>>,
+    /// While it holds one, a merge is answered with it: GitHub refusing a
+    /// person who may not merge.
+    refuse_merge: Mutex<Option<Outcome>>,
+    /// While it holds one, a bump is answered with it, nothing made.
+    refuse_propose: Mutex<Option<Outcome>>,
+}
+
+/// The number the first bump of a test is given.
+const FIRST_BUMP: u64 = 77;
+
+impl Bumps {
+    /// GitHub's number of the World's change `world`, given now if it has
+    /// none.
+    fn github(&self, world: u64) -> u64 {
+        let mut pairs = self.pairs.lock().unwrap();
+        if let Some((g, _)) = pairs.iter().find(|(_, w)| *w == world) {
+            return *g;
+        }
+        let g = FIRST_BUMP + pairs.len() as u64;
+        pairs.push((g, world));
+        g
+    }
+
+    /// The World's number of GitHub's change `github`.
+    fn world(&self, github: u64) -> u64 {
+        self.pairs
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(g, _)| *g == github)
+            .map_or(github, |(_, w)| *w)
+    }
+
+    fn of_world(&self, no: tehas_ports::ChangeNo) -> tehas_ports::ChangeNo {
+        let known = self
+            .pairs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, w)| *w == no.get());
+        if known {
+            tehas_ports::ChangeNo::new(self.github(no.get())).unwrap()
+        } else {
+            no
+        }
+    }
+
+    fn to_world(&self, no: tehas_ports::ChangeNo) -> tehas_ports::ChangeNo {
+        tehas_ports::ChangeNo::new(self.world(no.get())).unwrap()
+    }
+}
+
+/// Where a person opens pull request `n` on GitHub.
+fn pull_link(n: u64) -> tehas_ports::WebLink {
+    tehas_ports::WebLink::new(format!("https://github.com/{REPO}/pull/{n}")).unwrap()
+}
+
+/// A site whose code host numbers the bumps as [`Bumps`] does.
+struct Bumped {
+    inner: Arc<dyn Site>,
+    bumps: Arc<Bumps>,
+}
+
+impl Site for Bumped {
+    fn realms(&self) -> &[Realm] {
+        self.inner.realms()
+    }
+    fn tickets(&self, by: &Actor, c: Caller) -> Got<Box<dyn Tickets + Send>> {
+        self.inner.tickets(by, c)
+    }
+    fn ticket_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        self.inner.ticket_writes(by, c)
+    }
+    fn blueprints(&self, by: &Actor, c: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        self.inner.blueprints(by, c)
+    }
+    fn blueprint_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
+        self.inner.blueprint_writes(by, c)
+    }
+    fn code_host(&self, by: &Actor, c: Caller) -> Got<Box<dyn CodeHost + Send>> {
+        Ok(Box::new(Host {
+            inner: self.inner.code_host(by, c)?,
+            bumps: Arc::clone(&self.bumps),
+        }))
+    }
+    fn code_host_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
+        Ok(Box::new(Host {
+            inner: self.inner.code_host_writes(by, c)?,
+            bumps: Arc::clone(&self.bumps),
+        }))
+    }
+    fn identity(&self, by: &Actor, c: Caller) -> Got<Box<dyn Identity + Send>> {
+        self.inner.identity(by, c)
+    }
+    fn board(&self, by: &Actor, c: Caller) -> Got<Box<dyn Board + Send>> {
+        self.inner.board(by, c)
+    }
+    fn meter(&self) -> Vec<MeterRow> {
+        self.inner.meter()
+    }
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.inner.mark_name(mark)
+    }
+    fn marker_text(&self, marker: &Marker) -> String {
+        self.inner.marker_text(marker)
+    }
+    fn until(&self, until: At) -> Arc<dyn Site> {
+        Arc::new(Bumped {
+            inner: self.inner.until(until),
+            bumps: Arc::clone(&self.bumps),
+        })
+    }
+}
+
+/// A code host handle that answers in GitHub's numbers of the bumps.
+struct Host<T: ?Sized> {
+    inner: Box<T>,
+    bumps: Arc<Bumps>,
+}
+
+impl<T: ?Sized + CodeHost> tehas_ports::Reports for Host<T> {
+    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+        self.inner.take_reports()
+    }
+}
+
+impl<T: ?Sized + CodeHost> tehas_ports::Cites for Host<T> {
+    fn cite(&self, what: &tehas_ports::Cite) -> String {
+        self.inner.cite(what)
+    }
+    fn link(&self, what: &tehas_ports::Cite) -> Option<tehas_ports::WebLink> {
+        self.inner.link(what)
+    }
+}
+
+impl<T: ?Sized + CodeHost> CodeHost for Host<T> {
+    fn facts(&mut self) -> Got<tehas_ports::Facts> {
+        self.inner.facts()
+    }
+    fn branch(&mut self, name: &tehas_ports::Branch) -> Got<Option<tehas_ports::CommitId>> {
+        self.inner.branch(name)
+    }
+    fn compare(
+        &mut self,
+        base: &tehas_ports::CommitId,
+        head: &tehas_ports::CommitId,
+    ) -> Got<tehas_ports::Compared> {
+        self.inner.compare(base, head)
+    }
+    fn file(
+        &mut self,
+        path: &tehas_ports::RepoPath,
+        at: &tehas_ports::Rev,
+        limit: u64,
+    ) -> Got<Vec<u8>> {
+        self.inner.file(path, at, limit)
+    }
+    fn changes(
+        &mut self,
+        filter: &tehas_ports::ChangeFilter,
+        bound: tehas_ports::Bound,
+    ) -> Got<tehas_ports::Whole<tehas_ports::ChangeDigest>> {
+        self.inner.changes(filter, bound)
+    }
+    fn change(
+        &mut self,
+        no: tehas_ports::ChangeNo,
+        bound: tehas_ports::Bound,
+    ) -> Got<tehas_ports::Change> {
+        let mut c = self.inner.change(self.bumps.to_world(no), bound)?;
+        c.digest.no = self.bumps.of_world(c.digest.no);
+        if c.digest.no != self.bumps.to_world(c.digest.no) {
+            c.digest.link = pull_link(c.digest.no.get());
+        }
+        Ok(c)
+    }
+    fn changed_files(
+        &mut self,
+        no: tehas_ports::ChangeNo,
+        bound: tehas_ports::Bound,
+    ) -> Got<tehas_ports::Whole<tehas_ports::ChangedFile>> {
+        self.inner.changed_files(self.bumps.to_world(no), bound)
+    }
+    fn activity(
+        &mut self,
+        no: tehas_ports::ChangeNo,
+        window: tehas_ports::Window,
+    ) -> Got<tehas_ports::Took<tehas_ports::ChangeEvent>> {
+        self.inner.activity(self.bumps.to_world(no), window)
+    }
+    fn checks(
+        &mut self,
+        at: &tehas_ports::CommitId,
+        name: Option<&str>,
+    ) -> Got<tehas_ports::Checks> {
+        self.inner.checks(at, name)
+    }
+    fn tags(&mut self, bound: tehas_ports::Bound) -> Got<tehas_ports::Whole<tehas_ports::Tag>> {
+        self.inner.tags(bound)
+    }
+    fn recent_tags(
+        &mut self,
+        first: std::num::NonZeroU32,
+    ) -> Got<tehas_ports::Took<tehas_ports::Tag>> {
+        self.inner.recent_tags(first)
+    }
+    fn resolve_tag(&mut self, name: &tehas_ports::TagName) -> Got<tehas_ports::CommitId> {
+        self.inner.resolve_tag(name)
+    }
+    fn releases(
+        &mut self,
+        bound: tehas_ports::Bound,
+    ) -> Got<tehas_ports::Whole<tehas_ports::Release>> {
+        self.inner.releases(bound)
+    }
+    fn recent_releases(
+        &mut self,
+        first: std::num::NonZeroU32,
+    ) -> Got<tehas_ports::Took<tehas_ports::Release>> {
+        self.inner.recent_releases(first)
+    }
+    fn latest_release(&mut self) -> Got<Option<tehas_ports::Release>> {
+        self.inner.latest_release()
+    }
+    fn release(&mut self, tag: &tehas_ports::TagName) -> Got<tehas_ports::Release> {
+        self.inner.release(tag)
+    }
+    fn download(
+        &mut self,
+        tag: &tehas_ports::TagName,
+        file: &tehas_ports::FileName,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> tehas_ports::Did {
+        self.inner.download(tag, file, limit, into)
+    }
+    fn archive(
+        &mut self,
+        at: &tehas_ports::CommitId,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> tehas_ports::Did {
+        self.inner.archive(at, limit, into)
+    }
+    fn changed(
+        &mut self,
+        since: Option<&tehas_ports::ChangeToken>,
+    ) -> Got<(bool, tehas_ports::ChangeToken)> {
+        self.inner.changed(since)
+    }
+    fn delta(
+        &mut self,
+        from: Option<&tehas_ports::Cursor>,
+        bound: tehas_ports::Bound,
+    ) -> Got<tehas_ports::ChangeDelta> {
+        self.inner.delta(from, bound)
+    }
+    fn remote(&mut self, access: tehas_ports::Access) -> Got<tehas_ports::Remote> {
+        self.inner.remote(access)
+    }
+}
+
+impl<T: ?Sized + CodeHostWrites> CodeHostWrites for Host<T> {
+    fn open_change(
+        &mut self,
+        new: &tehas_ports::NewChange,
+    ) -> Got<tehas_ports::Posted<tehas_ports::ChangeNo>> {
+        self.inner.open_change(new)
+    }
+    fn edit_change(
+        &mut self,
+        no: tehas_ports::ChangeNo,
+        title: Option<&str>,
+        body: Option<&str>,
+        markers: &tehas_ports::MarkerEdit,
+    ) -> Got<tehas_ports::WebLink> {
+        self.inner
+            .edit_change(self.bumps.to_world(no), title, body, markers)
+    }
+    fn mark_change(&mut self, no: tehas_ports::ChangeNo, mark: &Mark) -> tehas_ports::Did {
+        self.inner.mark_change(self.bumps.to_world(no), mark)
+    }
+    fn unmark_change(&mut self, no: tehas_ports::ChangeNo, mark: &Mark) -> tehas_ports::Did {
+        self.inner.unmark_change(self.bumps.to_world(no), mark)
+    }
+    fn comment_change(
+        &mut self,
+        no: tehas_ports::ChangeNo,
+        body: &str,
+        markers: &[Marker],
+    ) -> Got<tehas_ports::Posted<tehas_ports::CommentId>> {
+        self.inner
+            .comment_change(self.bumps.to_world(no), body, markers)
+    }
+    fn close_change(&mut self, no: tehas_ports::ChangeNo) -> tehas_ports::Did {
+        self.inner.close_change(self.bumps.to_world(no))
+    }
+    fn merge(
+        &mut self,
+        no: tehas_ports::ChangeNo,
+        head: &tehas_ports::CommitId,
+        how: tehas_ports::MergeHow,
+    ) -> tehas_ports::Did {
+        if let Some(o) = self.bumps.refuse_merge.lock().unwrap().clone() {
+            return Err(o);
+        }
+        self.inner.merge(self.bumps.to_world(no), head, how)
+    }
+    fn propose(
+        &mut self,
+        p: &tehas_ports::Proposal,
+        files: &dyn tehas_ports::Blobs,
+    ) -> Result<tehas_ports::Proposed, tehas_ports::Applied<tehas_ports::ProposalPart>> {
+        if let Some(o) = self.bumps.refuse_propose.lock().unwrap().clone() {
+            let mut stopped = tehas_ports::Applied::default();
+            stopped.stopped = Some((tehas_ports::ProposalPart::Branch, o));
+            return Err(stopped);
+        }
+        let mut done = self.inner.propose(p, files)?;
+        let n = self.bumps.github(done.change.id.get());
+        done.change.id = tehas_ports::ChangeNo::new(n).unwrap();
+        done.change.link = pull_link(n);
+        Ok(done)
+    }
+    fn tag(&mut self, name: &tehas_ports::TagName, at: &tehas_ports::CommitId) -> tehas_ports::Did {
+        self.inner.tag(name, at)
+    }
+    fn set_status(
+        &mut self,
+        at: &tehas_ports::CommitId,
+        status: &tehas_ports::Status,
+    ) -> tehas_ports::Did {
+        self.inner.set_status(at, status)
+    }
+    fn new_release(
+        &mut self,
+        new: &tehas_ports::NewRelease,
+    ) -> Got<tehas_ports::Posted<tehas_ports::ReleaseId>> {
+        self.inner.new_release(new)
+    }
+    fn upload(
+        &mut self,
+        release: &tehas_ports::ReleaseId,
+        name: &tehas_ports::FileName,
+        file: &tehas_ports::Sum,
+        files: &dyn tehas_ports::Blobs,
+    ) -> tehas_ports::Did {
+        self.inner.upload(release, name, file, files)
+    }
+    fn publish_release(&mut self, release: &tehas_ports::ReleaseId) -> tehas_ports::Did {
+        self.inner.publish_release(release)
     }
 }
 
@@ -716,6 +1089,10 @@ impl workshop::console::Consoles for Runs {
 
 struct Rig {
     _dir: TestDir,
+    /// The bumps' pull requests, as GitHub numbers them.
+    bumps: Arc<Bumps>,
+    /// The factory's milestones and the sites they reach the World through.
+    milestones: (MilestoneSetup, workshop_sync::milestones::Sites),
     floor: Arc<Floors>,
     runs: Arc<Runs>,
     gh: Fake,
@@ -815,19 +1192,29 @@ async fn rig_kept(
         FACTORY.to_owned(),
         Arc::clone(&runs) as Arc<dyn workshop::console::Consoles>,
     )]));
+    let bumps = Arc::new(Bumps::default());
+    let site: Arc<dyn Site> = Arc::new(Bumped {
+        inner: tracker.site(),
+        bumps: Arc::clone(&bumps),
+    });
+    let milestone_sites = workshop_sync::milestones::Sites {
+        queue: workshop_sync::github::QueueSite::new(Arc::clone(&site), None),
+        person: Some(site),
+    };
+    let milestone_setup = MilestoneSetup {
+        factory: FACTORY.into(),
+        repo: REPO.into(),
+        release: release.then(|| settings::Release {
+            files: vec!["Cargo.toml".into()],
+            pattern: "version = \"{version}\"".into(),
+            roll,
+        }),
+        mode,
+        control: Some(1),
+    };
     app.keep_milestones(
-        vec![MilestoneSetup {
-            factory: FACTORY.into(),
-            repo: REPO.into(),
-            release: release.then(|| settings::Release {
-                files: vec!["Cargo.toml".into()],
-                pattern: "version = \"{version}\"".into(),
-                roll,
-            }),
-            mode,
-            control: Some(1),
-        }],
-        release.then_some(ghc),
+        vec![milestone_setup.clone()],
+        BTreeMap::from([(FACTORY.to_owned(), milestone_sites.clone())]),
     );
     if read {
         app.milestones_read(FACTORY, Ok(if release { offered() } else { milestones() }));
@@ -843,6 +1230,8 @@ async fn rig_kept(
     tokio::spawn(Arc::clone(&app).serve(listener));
     Rig {
         _dir: dir,
+        bumps,
+        milestones: (milestone_setup, milestone_sites),
         floor,
         runs,
         gh,
@@ -963,15 +1352,17 @@ impl Rig {
 
     /// The milestone writes made as the person, as (issue, milestone).
     fn milestone_writes(&self) -> Vec<(u64, u64)> {
-        self.gh
-            .calls()
+        self.tracker
+            .world
+            .wrote()
             .into_iter()
-            .filter(|(m, _, auth, body)| {
-                m == "PATCH" && auth == &format!("Bearer {TOKEN}") && body["milestone"].is_u64()
-            })
-            .map(|(_, path, _, body)| {
-                let n = path.rsplit('/').next().unwrap().parse().unwrap();
-                (n, body["milestone"].as_u64().unwrap())
+            .filter(|w| w.by.login.as_str() == "janit")
+            .filter_map(|w| match w.what {
+                Write::SetTarget {
+                    ticket: TicketKey::Number(n),
+                    target: Some(t),
+                } => Some((n.get(), t.as_str().parse().unwrap())),
+                _ => None,
             })
             .collect()
     }
@@ -2499,12 +2890,10 @@ async fn a_milestone_write_the_tracker_refuses_ends_the_session() {
     // so the move itself is what the tracker refuses.
     let earlier = r.session().await;
     assert_eq!(r.obeya(&earlier, "GET", "tickets", None).await.0, 200);
-    // A sign-in whose token the tracker no longer takes.
-    let id = r
-        .auth
-        .session_for(Person::new("janit".into(), "gho_revoked".into()), now())
-        .unwrap();
-    let session = r.session_of(&format!("industry_session={id}")).await;
+    let session = r.session().await;
+    // The tracker no longer takes the person's sign-in: the outcome says
+    // so (`SignedOut`), no text is read.
+    *r.tracker.refuse.lock().unwrap() = Some(Outcome::SignedOut);
     let (status, body) = r
         .obeya(
             &session,
@@ -2515,8 +2904,11 @@ async fn a_milestone_write_the_tracker_refuses_ends_the_session() {
         .await;
     assert_eq!(status, 401, "{body}");
     assert_eq!(body["error"], "sign in first");
+    assert!(r.milestone_writes().is_empty());
     let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(status, 401, "every Obeya session of the login ended");
+    let (status, _) = r.obeya(&earlier, "GET", "tickets", None).await;
+    assert_eq!(status, 401, "the earlier one too");
 }
 
 /// Issue 432 as the tracker answers a person's read of it, filed by
@@ -3828,45 +4220,46 @@ async fn the_samples_are_what_the_routes_answer() {
     samples::check("error.reader.json", answer(status, body));
 }
 
-/// GitHub as a release reads it: tagged 0.10.0, current 0.10 (#2) and next
-/// 0.11 (#3) with nothing open, a feature closed in next, and the
-/// version file.
+/// GitHub as a release reads it, in the World: tagged 0.10.0, current
+/// 0.10 (#2) and next 0.11 (#3) with nothing open, a feature closed in
+/// next, and the version file.
 fn release_github(r: &Rig) {
-    let m = |n: u64, minor: u64| {
-        json!({"number": n, "title": shown(n, minor).title, "state": "open",
-               "open_issues": 0, "closed_issues": 1})
-    };
-    r.gh.with(|s| fake_github::Script {
-        tags: vec![json!({"name": "v0.10.0"})],
-        milestones: vec![m(2, 10), m(3, 11), m(4, 12)],
-        milestone_closed: vec![json!({"number": 440, "title": "feat: dark mode",
-                                      "state": "closed", "state_reason": "completed",
-                                      "type": {"name": "Feature"}})],
-        file: "[package]\nversion = \"0.10.0\"\n".into(),
-        pull: json!({"number": 77, "state": "open", "merged": false,
-                     "head": {"sha": "commit1"}, "mergeable": true,
-                     "mergeable_state": "clean",
-                     "html_url": "https://github.com/acme/acme-web/pull/77"}),
-        ..s
-    });
-    r.gh.tracker(|g| {
-        g.repo["default_branch"] = json!("main");
-        g.repo["permissions"]["push"] = json!(true);
+    let w = &r.tracker.world;
+    w.put_file("main", "Cargo.toml", b"[package]\nversion = \"0.10.0\"\n");
+    let head = w.head("main").unwrap();
+    w.clone().tag("v0.10.0", &head);
+    w.clone().ticket(440, |t| {
+        t.title("feat: dark mode")
+            .kind(tehas_ports::Kind::Feature)
+            .target("3")
+            .closed(CloseReason::Done)
     });
 }
 
 /// The pass's read after a prepare: the release pending, and its bump as
-/// GitHub said of it.
+/// GitHub said of it, in 1.x's words: `clean`, `unstable` (its checks have
+/// not passed) or `dirty` (a conflict).
 fn read_prepared(r: &Rig, state: &str) {
+    use tehas_ports::{Mergeable, NotMergeable, Overall};
     let mut v = offered();
     v.buttons = workshop_sync::milestones::Buttons::default();
     v.pending = r.app_pending();
+    let (merge, checks) = match state {
+        "clean" => (Mergeable::Yes, Some(Overall::Pass)),
+        "unstable" => (Mergeable::Yes, Some(Overall::Fail)),
+        "dirty" => (Mergeable::No(NotMergeable::Conflict), Some(Overall::Pass)),
+        _ => (Mergeable::Unknown, None),
+    };
+    let (mergeable, words) = workshop_sync::milestones::bump_words(merge, checks);
+    let pending = r.app_pending().expect("a prepared release");
     v.bump = Some(workshop_sync::milestones::BumpRead {
-        number: 77,
+        number: pending.pull,
         open: true,
-        head: Some("commit1".into()),
-        mergeable: Some(state != "dirty"),
-        mergeable_state: Some(state.into()),
+        head: pending.head.clone(),
+        mergeable,
+        mergeable_state: Some(words.into()),
+        merge,
+        checks,
     });
     r.app.milestones_read(FACTORY, Ok(v));
 }
@@ -3876,13 +4269,47 @@ impl Rig {
         self.store.releases(FACTORY).unwrap().pending
     }
 
-    /// The merges asked of GitHub, as (who, path, body).
-    fn merges(&self) -> Vec<(String, String, Value)> {
-        self.gh
-            .release()
+    /// The merges the World took, as (who, pull request, head).
+    fn merges(&self) -> Vec<(String, u64, String)> {
+        self.tracker
+            .world
+            .wrote()
             .into_iter()
-            .filter(|(req, _, _)| req.starts_with("PUT ") && req.ends_with("/merge"))
+            .filter_map(|w| match w.what {
+                Write::Merge { no, head, .. } => Some((
+                    w.by.login.as_str().to_owned(),
+                    self.bumps.github(no.get()),
+                    head.as_str().to_owned(),
+                )),
+                _ => None,
+            })
             .collect()
+    }
+
+    /// The bumps the World took, as who proposed each.
+    fn proposed(&self) -> Vec<String> {
+        self.tracker
+            .world
+            .wrote()
+            .into_iter()
+            .filter_map(|w| match w.what {
+                Write::Propose(_) => Some(w.by.login.as_str().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// One milestones pass over the World, as the workshop's runs it, its
+    /// read given to the App.
+    async fn pass(&self, at: i64) {
+        let (setup, sites) = &self.milestones;
+        let read = workshop_sync::milestones::keep(sites, setup, &self.store, at).await;
+        self.app.milestones_read(FACTORY, read);
+    }
+
+    /// The head of the prepared release's bump, as the World has it.
+    fn bump_head(&self) -> tehas_ports::CommitId {
+        tehas_ports::CommitId::new(self.app_pending().unwrap().head.unwrap()).unwrap()
     }
 }
 
@@ -3940,11 +4367,7 @@ async fn a_minor_with_open_tickets_cannot_be_prepared_and_says_how_many() {
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["error"], "3 tickets in 0.11 are still open.");
-    assert!(
-        r.gh.release()
-            .iter()
-            .all(|(req, _, _)| !req.starts_with("POST "))
-    );
+    assert!(r.proposed().is_empty());
 }
 
 #[tokio::test]
@@ -3973,18 +4396,17 @@ async fn prepare_opens_the_bump_as_the_person_and_release_merges_it_as_them() {
         json!({"number": 77, "url": "https://github.com/acme/acme-web/pull/77"})
     );
     // The bump's pull request is the person's, and nothing is merged.
-    let opened: Vec<_> =
-        r.gh.release()
-            .into_iter()
-            .filter(|(req, _, _)| req.ends_with("/pulls") && req.starts_with("POST "))
-            .collect();
-    assert_eq!(opened.len(), 1);
-    assert_eq!(opened[0].1, "user");
+    assert_eq!(r.proposed(), ["janit"]);
     assert!(r.merges().is_empty());
     let p = r.app_pending().unwrap();
+    let head = r
+        .tracker
+        .world
+        .head("release-v0.11.0")
+        .map(|c| c.as_str().to_owned());
     assert_eq!(
-        (p.pull, p.head.as_deref(), p.pressed_by.as_str()),
-        (77, Some("commit1"), "janit")
+        (p.pull, p.head.clone(), p.pressed_by.as_str()),
+        (77, head, "janit")
     );
 
     // Until the pass reads the bump, it is prepared, and whether it can be
@@ -4044,9 +4466,7 @@ async fn prepare_opens_the_bump_as_the_person_and_release_merges_it_as_them() {
     assert_eq!(body["pull"]["number"], 77);
     let merges = r.merges();
     assert_eq!(merges.len(), 1, "{merges:?}");
-    assert_eq!(merges[0].0, "PUT /repos/acme/acme-web/pulls/77/merge");
-    assert_eq!(merges[0].1, "user");
-    assert_eq!(merges[0].2, json!({"sha": "commit1"}));
+    assert_eq!(merges[0], ("janit".to_owned(), 77, p.head.clone().unwrap()));
 }
 
 #[tokio::test]
@@ -4088,17 +4508,17 @@ async fn a_release_is_not_merged_before_it_is_prepared_or_while_its_checks_wait(
         (409, &json!("Another version bump waits to be released."))
     );
 
-    // GitHub says the checks have not passed: the gate reads it again
+    // GitHub says the checks have not passed: the gate reads them again
     // itself, whatever the pass read last.
     read_prepared(&r, "clean");
-    r.gh.with(|s| fake_github::Script {
-        pull: {
-            let mut p = s.pull.clone();
-            p["mergeable_state"] = json!("unstable");
-            p
-        },
-        ..s
-    });
+    let head = r.bump_head();
+    r.tracker.world.clone().check(
+        &head,
+        tehas_ports::Check::new(
+            "ci".to_owned(),
+            tehas_ports::CheckStatus::Done(tehas_ports::Conclusion::Failed),
+        ),
+    );
     let (status, body) = r
         .obeya(
             &session,
@@ -4113,40 +4533,15 @@ async fn a_release_is_not_merged_before_it_is_prepared_or_while_its_checks_wait(
         "The checks of the version bump have not passed yet."
     );
 
-    // The branch moved since it was prepared.
-    r.gh.with(|s| fake_github::Script {
-        pull: {
-            let mut p = s.pull.clone();
-            p["mergeable_state"] = json!("clean");
-            p["head"]["sha"] = json!("someone-else");
-            p
-        },
-        ..s
-    });
-    let (status, body) = r
-        .obeya(
-            &session,
-            "POST",
-            "releases/release",
-            Some(json!({"kind": "patch"})),
-        )
-        .await;
-    assert_eq!(status, 409, "{body}");
-    assert_eq!(
-        body["error"],
-        "The version bump has changed since it was prepared."
-    );
-
     // GitHub itself refuses a person who may not merge.
-    r.gh.with(|s| fake_github::Script {
-        pull: {
-            let mut p = s.pull.clone();
-            p["head"]["sha"] = json!("commit1");
-            p
-        },
-        merge_status: Some(403),
-        ..s
-    });
+    r.tracker.world.clone().check(
+        &head,
+        tehas_ports::Check::new(
+            "ci".to_owned(),
+            tehas_ports::CheckStatus::Done(tehas_ports::Conclusion::Passed),
+        ),
+    );
+    *r.bumps.refuse_merge.lock().unwrap() = Some(Outcome::Forbidden);
     let (status, body) = r
         .obeya(
             &session,
@@ -4159,6 +4554,25 @@ async fn a_release_is_not_merged_before_it_is_prepared_or_while_its_checks_wait(
     assert_eq!(
         body["error"],
         "Your account cannot merge in this repository."
+    );
+    *r.bumps.refuse_merge.lock().unwrap() = None;
+
+    // The branch moved since it was prepared.
+    r.tracker
+        .world
+        .push("release-v0.10.1", "a push", "teammate");
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/release",
+            Some(json!({"kind": "patch"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["error"],
+        "The version bump has changed since it was prepared."
     );
 
     read_prepared(&r, "unstable");
@@ -4352,12 +4766,10 @@ async fn release_is_refused_and_the_bump_closed_when_next_gained_a_ticket() {
         .unwrap();
     read_prepared(&r, "clean");
     // A ticket was put in 0.11 since the bump was prepared.
-    r.gh.with(|s| fake_github::Script {
-        members: vec![json!({"number": 460, "title": "Late", "state": "OPEN",
-            "stateReason": null, "issueType": null, "labels": {"nodes": []},
-            "closedByPullRequestsReferences": {"nodes": []}})],
-        ..s
-    });
+    r.tracker
+        .world
+        .clone()
+        .ticket(460, |t| t.title("Late").target("3"));
     let (status, body) = r
         .obeya(
             &session,
@@ -4373,13 +4785,17 @@ async fn release_is_refused_and_the_bump_closed_when_next_gained_a_ticket() {
     );
     samples::check("release.gained.json", answer(status, body));
     assert!(r.merges().is_empty(), "nothing merges");
-    let closed: Vec<(String, String, Value)> =
-        r.gh.release()
-            .into_iter()
-            .filter(|(req, _, _)| req.starts_with("PATCH ") && req.contains("/pulls/"))
-            .collect();
-    assert_eq!(closed.len(), 1, "{closed:?}");
-    assert_eq!(closed[0].1, "app");
+    let closed: Vec<(AccountKind, u64)> = r
+        .tracker
+        .world
+        .wrote()
+        .into_iter()
+        .filter_map(|w| match w.what {
+            Write::CloseChange { no } => Some((w.by.kind, r.bumps.github(no.get()))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closed, [(AccountKind::Ours, 77)], "closed as the App");
     assert_eq!(r.app_pending(), None);
 }
 
@@ -5265,4 +5681,159 @@ fn the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec() {
             "factory.limit-changed"
         ]
     );
+}
+
+/// The whole milestones flow in process over tehas's World (ruling 9 of I4
+/// slice 19): the pass reads the releases, Prepare opens the bump as the
+/// person, the gate refuses it while its checks run, Release merges it as
+/// the person once they pass, and the next pass tags the merge commit.
+#[tokio::test]
+async fn the_milestones_flow_runs_on_the_world_read_bump_refusal_merge_tag() {
+    let r = rig_of(true, true).await;
+    release_github(&r);
+    let session = r.session().await;
+    r.pass(1000).await;
+    let (_, body) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(
+        body["release"]["minor"]["prepare"],
+        json!({"can": true, "why": null}),
+        "{body}"
+    );
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/prepare",
+            Some(json!({"kind": "minor"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(r.proposed(), ["janit"]);
+    let head = r.bump_head();
+    r.tracker.world.clone().check(
+        &head,
+        tehas_ports::Check::new("ci".to_owned(), tehas_ports::CheckStatus::Running),
+    );
+    r.pass(1100).await;
+    let (_, body) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(
+        body["release"]["minor"]["release"],
+        json!({"can": false, "why": "The checks of the version bump have not passed yet."}),
+        "{body}"
+    );
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/release",
+            Some(json!({"kind": "minor"})),
+        )
+        .await;
+    assert_eq!(
+        (status, &body["error"]),
+        (
+            409,
+            &json!("The checks of the version bump have not passed yet.")
+        )
+    );
+    assert!(r.merges().is_empty());
+    r.tracker.world.clone().check(
+        &head,
+        tehas_ports::Check::new(
+            "ci".to_owned(),
+            tehas_ports::CheckStatus::Done(tehas_ports::Conclusion::Passed),
+        ),
+    );
+    r.pass(1200).await;
+    let (_, body) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(body["release"]["minor"]["release"]["can"], true, "{body}");
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/release",
+            Some(json!({"kind": "minor"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(r.merges().len(), 1);
+    r.pass(1300).await;
+    let kept = r.store.releases(FACTORY).unwrap();
+    assert_eq!(kept.pending, None);
+    let done = kept.done.last().unwrap();
+    assert_eq!(
+        (done.version.as_str(), done.pressed_by.as_str()),
+        ("0.11.0", "janit")
+    );
+    let tagged: Vec<String> = r
+        .tracker
+        .world
+        .wrote()
+        .into_iter()
+        .filter_map(|w| match w.what {
+            Write::Tag { name, at } => Some(format!("{} {}", name.as_str(), at.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tagged, [format!("v0.11.0 {}", done.sha)]);
+}
+
+/// GitHub no longer taking the person's sign-in on a release press or a
+/// filed ticket's release is read from the outcome: 401 `sign in first`,
+/// and every session of the login ends.
+#[tokio::test]
+async fn a_signed_out_release_press_or_filing_ends_the_sessions() {
+    for what in ["prepare", "release", "file"] {
+        let r = rig_of(true, true).await;
+        release_github(&r);
+        let session = r.session().await;
+        let (status, body) = match what {
+            "prepare" => {
+                *r.bumps.refuse_propose.lock().unwrap() = Some(Outcome::SignedOut);
+                r.obeya(
+                    &session,
+                    "POST",
+                    "releases/prepare",
+                    Some(json!({"kind": "minor"})),
+                )
+                .await
+            }
+            "release" => {
+                let (status, _) = r
+                    .obeya(
+                        &session,
+                        "POST",
+                        "releases/prepare",
+                        Some(json!({"kind": "minor"})),
+                    )
+                    .await;
+                assert_eq!(status, 200);
+                *r.bumps.refuse_merge.lock().unwrap() = Some(Outcome::SignedOut);
+                r.obeya(
+                    &session,
+                    "POST",
+                    "releases/release",
+                    Some(json!({"kind": "minor"})),
+                )
+                .await
+            }
+            _ => {
+                *r.tracker.refuse.lock().unwrap() = Some(Outcome::SignedOut);
+                r.obeya(
+                    &session,
+                    "POST",
+                    "file",
+                    Some(json!({"draft": "s1", "kind": "idea", "title": "T", "body": "B"})),
+                )
+                .await
+            }
+        };
+        assert_eq!(
+            (status, &body["error"]),
+            (401, &json!("sign in first")),
+            "{what}"
+        );
+        let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
+        assert_eq!(status, 401, "{what}: the sessions ended");
+    }
 }

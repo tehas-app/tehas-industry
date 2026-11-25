@@ -13,6 +13,11 @@
 //!   mutation's answer names both issues, and a part's names the child's
 //!   parent after it, so the answer shows the write applied.
 //! - A target is a milestone, `TargetId` its number, as the reads give it.
+//!   A ticket's target is its milestone, set by its number on the issue
+//!   (`PATCH .../issues/{n}` with `milestone`), or taken off with `null`
+//!   (I4 slice 19). The issue's milestone is read first, so the target it
+//!   has already is done with nothing sent; a set that may have landed is
+//!   settled by that read again, never sent twice.
 //!
 //! A link already there, or already gone, is done with nothing sent. A
 //! loop is `Refused(Cycle)` before anything is sent, found by reading the
@@ -23,7 +28,9 @@
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tehas_ports::{At, Did, Got, Item, Kind, Outcome, Refusal, TargetEdit, TargetId, TicketKey};
+use tehas_ports::{
+    At, Did, Got, Item, Kind, Outcome, Refusal, Sent, TargetEdit, TargetId, TicketKey,
+};
 
 use super::issue_reads::{
     CUT, INCONSISTENT, Items, MALFORMED, PAGE, Page, Repo, alias, of_items, several_vars,
@@ -51,6 +58,9 @@ pub(crate) const PARENT_FIELDS: &str = "parent { number repository { nameWithOwn
 
 /// The field the read before a type asks: the issue's type.
 pub(crate) const KIND_FIELDS: &str = "issueType { name }";
+
+/// The field the read before a target's set asks: the issue's milestone.
+pub(crate) const TARGET_FIELDS: &str = "milestone { number }";
 
 /// `key` waits on `on`.
 pub(crate) const WAIT_ON: &str = "mutation($issue: ID!, $blocking: ID!) { done: addBlockedBy(input: {issueId: $issue, blockingIssueId: $blocking}) { issue { number } blockingIssue { number } } }";
@@ -103,6 +113,27 @@ struct ParentOf {
 #[serde(rename_all = "camelCase")]
 struct KindNode {
     issue_type: Option<Name>,
+}
+
+/// An issue's milestone, as the read before a target's set gives it.
+#[derive(Deserialize)]
+struct TargetNode {
+    milestone: Option<Num>,
+}
+
+/// The body of an issue's target set: the milestone's number, or `null`
+/// to take it off.
+#[derive(Serialize)]
+struct MilestoneBody {
+    milestone: Option<u64>,
+}
+
+/// GitHub's answer to an issue's target set: the issue and its milestone.
+#[derive(Deserialize)]
+struct TargetSet {
+    number: u64,
+    #[serde(default)]
+    milestone: Option<Num>,
 }
 
 /// GitHub's answer to an issue's type set.
@@ -541,6 +572,53 @@ impl Items {
         match done.sub_issue.parent {
             Some(Num { number }) if number == p => Err(NOT_APPLIED),
             _ => Ok(()),
+        }
+    }
+
+    /// The milestone of issue `n`, as the read before a target's set asks
+    /// it: its number, None for none. A failure is its outcome with nothing
+    /// sent.
+    fn milestone_number(&mut self, n: u64) -> Got<Option<u64>> {
+        let node: TargetNode = self.before(n, TARGET_FIELDS)?;
+        Ok(node.milestone.map(|m| m.number))
+    }
+
+    /// The ticket's target set to the milestone `target` names, or taken
+    /// off with None: the issue's milestone read first, the same done with
+    /// nothing sent, then one `PATCH` whose answer must name the milestone
+    /// asked. An id that is no milestone's number is `NotFound` with no
+    /// request. A set that may have landed (`Unavailable { sent: Maybe }`)
+    /// is settled by reading the issue's milestone again: done when it is
+    /// the one asked, else that outcome, never sent again.
+    pub(crate) fn target_set(&mut self, key: &TicketKey, target: Option<&TargetId>) -> Did {
+        let asked = target.map(target_number).transpose()?;
+        let n = number(key)?;
+        if self.milestone_number(n)? == asked {
+            return Ok(());
+        }
+        let path = self.issue_path(n);
+        let body = MilestoneBody { milestone: asked };
+        match self.judged_write(Method::PATCH, path, Some(&body)) {
+            Ok(answer) => {
+                let set: TargetSet = serde_json::from_slice(&answer.body).map_err(|_| MALFORMED)?;
+                if set.number != n {
+                    return Err(INCONSISTENT);
+                }
+                if set.milestone.map(|m| m.number) == asked {
+                    Ok(())
+                } else {
+                    Err(NOT_APPLIED)
+                }
+            }
+            Err(
+                o @ Outcome::Unavailable {
+                    sent: Sent::Maybe, ..
+                },
+            ) => match self.milestone_number(n) {
+                Ok(now) if now == asked => Ok(()),
+                _ => Err(o),
+            },
+            Err(o) => Err(o),
         }
     }
 

@@ -1,0 +1,774 @@
+//! The milestones' reads and writes of GitHub, on tehas's ports (I4 slice
+//! 19): what 1.x's `Forge` did over its own client, each call one pass of
+//! `ports::blocking` under `WORKSHOP_MILESTONES`, its handles made in it
+//! and dropped with it, so no task shares one and none is called on a
+//! runtime thread. The decisions stay pure in `queue::milestone` and
+//! `queue::release`; what comes back here is the milestones' own shapes,
+//! and a failure is said in our words (`github::outcome_says`), never
+//! GitHub's.
+//!
+//! - The milestones are the tickets port's targets (`Tickets::targets`),
+//!   each one's number read by the adapter (`ports::milestone_of`); one
+//!   that names no number fails the read. The tags are `CodeHost::tags`.
+//!   Neither is ever read short: past the bound the read fails.
+//! - The tickets closed since a time are `Board::closed_work`; those of a
+//!   milestone `Board::target_work`, every one of them read or the read
+//!   fails, so a release never lists short.
+//! - A milestone is made with `TicketWrites::new_target`, renamed, opened
+//!   and closed with `edit_target` (a rename with an open or a close is
+//!   two edits, the rename first), and a ticket put in one with
+//!   `set_target`.
+//! - The bump is `CodeHostWrites::propose` with `Takeover::SameShape` of
+//!   its title: the same press twice answers the same pull request, and a
+//!   branch that holds one commit of that title over the default branch's
+//!   history is taken over whoever wrote it, once no open pull request
+//!   uses it. Its state is `CodeHost::change`, its checks
+//!   `CodeHost::checks`; it is merged with `merge(head, MergeHow::Merge)`,
+//!   closed with `close_change`, and its merge commit tagged with `tag`.
+//!
+//! Who writes: the factory's account (`Actor::Ours(Scope::Full)`) through
+//! the factory's queue site for the pass, and a person
+//! (`Actor::Person(key)`) through the ticket pages' site for a press, as
+//! the ticket page's own press does. Reads are the factory's account's,
+//! through the site of the pass or the press.
+
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use github_client::ports::{self, WORKSHOP_MILESTONES};
+use queue::milestone::Closed;
+use tehas_ports::{
+    Actor, Applied, At, Blobs, BoardAsk, Body, Bound, Branch, ChangeNo, ChangeState, ChangeStates,
+    CloseReason, CommitId, Depth, Got, Lost, MergeHow, Mergeable, NewChange, Outcome, Overall,
+    PersonKey, Proposal, ProposalPart, Refusal, RepoPath, Rev, Scope, Sha256, Site, Sum, TagName,
+    Takeover, TargetEdit, TicketKey, TicketState, Window, WorkItem,
+};
+
+use super::{Base, Bump, Epic, Held, InRelease, Merge, Milestone, Opened, sort_of};
+use crate::github::{self, QueueSite, outcome_says};
+
+/// Who the reads are made as: the factory's account, whole, as 1.x's
+/// installation token read.
+const READER: Actor = Actor::Ours(Scope::Full);
+
+/// The most tickets one read of a milestone, or of the closed ones, takes:
+/// ten pages of a hundred, as 1.x's lists read. Past it the read fails,
+/// never a short list.
+const TICKETS_MAX: u32 = 1000;
+
+/// The open changes that close a ticket the release rules read, as 1.x's
+/// five. More make that ticket's read fail, so the release waits.
+const CLOSERS: NonZeroU32 = NonZeroU32::new(5).unwrap();
+
+/// The most bytes of a release file read: a version file is small.
+const FILE_MAX: u64 = 1 << 20;
+
+/// What a change is read with: its files, reviews and comments up to this.
+const CHANGE_BOUND: u32 = 100;
+
+/// A failed read or write of the milestones' GitHub: what to say, in our
+/// words, and the port's outcome when one gave it, so a press can tell a
+/// person whose sign-in GitHub no longer takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Failed {
+    pub(super) said: String,
+    pub(super) outcome: Option<Outcome>,
+}
+
+impl Failed {
+    fn of(what: &str, o: Outcome) -> Failed {
+        Failed {
+            said: outcome_says(what, &o),
+            outcome: Some(o),
+        }
+    }
+
+    pub(super) fn said(said: impl Into<String>) -> Failed {
+        Failed {
+            said: said.into(),
+            outcome: None,
+        }
+    }
+}
+
+impl Failed {
+    /// What failed in a clause without what was asked, for a sentence of
+    /// the caller's own.
+    pub(super) fn clause(&self) -> String {
+        self.outcome
+            .as_ref()
+            .map_or_else(|| self.said.clone(), github::outcome_clause)
+    }
+}
+
+impl From<Failed> for String {
+    fn from(f: Failed) -> String {
+        f.said
+    }
+}
+
+/// Who a write is made as: the factory's account, or a person by the key
+/// their user token is held under in the program's `People`. No token
+/// crosses here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum By {
+    App,
+    Person(PersonKey),
+}
+
+impl By {
+    /// What a write as this actor failed on: a person's sign-in GitHub no
+    /// longer takes is said as theirs, not the App's.
+    fn failed(&self, what: &str, o: Outcome) -> Failed {
+        match (self, &o) {
+            (By::Person(_), Outcome::SignedOut) => Failed {
+                said: format!(
+                    "{what}: GitHub no longer takes the sign-in of the person who pressed"
+                ),
+                outcome: Some(o),
+            },
+            _ => Failed::of(what, o),
+        }
+    }
+}
+
+/// The sites one pass or press reaches GitHub through.
+pub(super) struct Reach {
+    queue: QueueSite,
+    person: Option<Arc<dyn Site>>,
+    /// A person's press: its reads go through the person's site too.
+    pressing: bool,
+}
+
+impl Reach {
+    /// The pass's, through the factory's queue site alone.
+    pub(super) fn pass(sites: &super::Sites) -> Reach {
+        Reach {
+            queue: sites.queue.clone(),
+            person: sites.person.clone(),
+            pressing: false,
+        }
+    }
+
+    /// A person's press's, through the ticket pages' site.
+    pub(super) fn press(sites: &super::Sites) -> Reach {
+        Reach {
+            pressing: true,
+            ..Reach::pass(sites)
+        }
+    }
+
+    /// The site reads go through.
+    fn reads(&self) -> Arc<dyn Site> {
+        match (&self.person, self.pressing) {
+            (Some(p), true) => Arc::clone(p),
+            _ => Arc::clone(&self.queue.site),
+        }
+    }
+
+    /// The site and actor a write by `by` goes through.
+    fn writes(&self, by: &By) -> Result<(Arc<dyn Site>, Actor), Failed> {
+        match by {
+            By::App => Ok((self.reads(), Actor::Ours(Scope::Full))),
+            By::Person(key) => match &self.person {
+                Some(p) => Ok((Arc::clone(p), Actor::Person(key.clone()))),
+                None => Err(Failed::said("no site takes a person's press here")),
+            },
+        }
+    }
+
+    /// One pass of `blocking` on the reads' site.
+    async fn read<T, F>(&self, what: &str, pass: F) -> Result<T, Failed>
+    where
+        T: Send + 'static,
+        F: FnOnce(&ports::Handles) -> Got<T> + Send + 'static,
+    {
+        ports::blocking(&self.reads(), WORKSHOP_MILESTONES, pass)
+            .await
+            .map_err(|o| Failed::of(what, o))
+    }
+
+    /// Every milestone, open and closed: the project's targets, each one's
+    /// number the adapter's.
+    pub(super) async fn milestones(&self) -> Result<Vec<Milestone>, Failed> {
+        let targets = self
+            .read("the milestones' read", |h| {
+                h.tickets(&READER)?.targets(tehas_ports::ALL_MAX)
+            })
+            .await?;
+        targets
+            .into_items()
+            .into_iter()
+            .map(|t| {
+                let number = ports::milestone_of(&t.id).ok_or_else(|| {
+                    Failed::of(
+                        "the milestones' read",
+                        Outcome::Unread(tehas_ports::Unread::Malformed),
+                    )
+                })?;
+                Ok(Milestone {
+                    number,
+                    title: t.title,
+                    open: t.open,
+                    open_issues: u64::from(t.open_count),
+                    closed_issues: u64::from(t.closed_count),
+                    due: t.due.map(At::secs),
+                })
+            })
+            .collect()
+    }
+
+    /// The project's tags, by name.
+    pub(super) async fn tags(&self) -> Result<Vec<String>, Failed> {
+        let tags = self
+            .read("the tags' read", |h| {
+                h.code_host(&READER)?.tags(tehas_ports::ALL_MAX)
+            })
+            .await?;
+        Ok(tags
+            .into_items()
+            .into_iter()
+            .map(|t| t.name.as_str().to_owned())
+            .collect())
+    }
+
+    /// The open epics, through the queue site as the sync reads them
+    /// (`github::open_work`): a read at most `max_age` seconds old, 0 for
+    /// one made now, which a press acts on.
+    pub(super) async fn epics(&self, max_age: i64) -> Result<Vec<Epic>, Failed> {
+        let (work, _) = github::open_work(&self.queue, max_age)
+            .await
+            .map_err(|o| Failed::of("the epics' read", o))?;
+        github::epics_of(&work).map_err(Failed::said)
+    }
+
+    /// The tickets closed since `since`, seconds since the epoch, as the
+    /// milestones read them: every one, or the read fails.
+    pub(super) async fn closed(&self, since: i64) -> Result<Vec<Closed>, Failed> {
+        let what = "the closed tickets' read";
+        let got = self
+            .read(what, move |h| {
+                h.board(&READER)?
+                    .closed_work(&plain_ask(), At::new(since), tickets_bound())
+            })
+            .await?;
+        let mut out = Vec::new();
+        for item in every(what, got.into_items())? {
+            let (Some(number), Some(closed_at)) = (number_of(&item), item.ticket.closed) else {
+                continue;
+            };
+            let kind = item
+                .ticket
+                .digest
+                .kind
+                .as_ref()
+                .and_then(crate::fields::kind_name);
+            out.push(Closed {
+                number,
+                title: item.ticket.digest.title.clone(),
+                issue_type: kind,
+                completed: done(&item),
+                is_epic: github::is_epic(&item),
+                in_milestone: item.ticket.digest.target.is_some(),
+                closed_at: closed_at.secs(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Every ticket of milestone `m`, read with `ask`: each must read.
+    async fn of_milestone(&self, m: u64, ask: BoardAsk) -> Result<Vec<WorkItem>, Failed> {
+        let what = "the milestone's tickets' read";
+        let target = ports::target_of(m);
+        let got = self
+            .read(what, move |h| {
+                h.board(&READER)?
+                    .target_work(&ask, &target, tickets_bound())
+            })
+            .await?;
+        every(what, got.into_items())
+    }
+
+    /// The tickets milestone `m` holds closed as done, each with its kind
+    /// of change.
+    pub(super) async fn closed_held(&self, m: u64) -> Result<Vec<Held>, Failed> {
+        Ok(self
+            .of_milestone(m, plain_ask())
+            .await?
+            .iter()
+            .filter(|i| done(i))
+            .filter_map(|i| {
+                let title = i.ticket.digest.title.clone();
+                Some(Held {
+                    issue: number_of(i)?,
+                    kind: sort_of(kind_of(i).as_deref(), &title),
+                    title,
+                })
+            })
+            .collect())
+    }
+
+    /// Every ticket milestone `m` holds, open and closed, as the release
+    /// rules read them: what industry decides a release on.
+    pub(super) async fn members(&self, m: u64) -> Result<Vec<InRelease>, Failed> {
+        let mut ask = plain_ask();
+        ask.changes = Some((ChangeStates::Open, Window::Last(CLOSERS)));
+        Ok(self
+            .of_milestone(m, ask)
+            .await?
+            .iter()
+            .filter_map(|i| {
+                let title = i.ticket.digest.title.clone();
+                let marks = &i.ticket.digest.marks;
+                Some(InRelease {
+                    issue: number_of(i)?,
+                    kind: sort_of(kind_of(i).as_deref(), &title),
+                    title,
+                    open: i.ticket.digest.state == TicketState::Open,
+                    completed: done(i),
+                    held: queue::ticket::industry::held(|m| marks.contains(m)),
+                    open_pull: i
+                        .changes
+                        .items
+                        .iter()
+                        .find(|c| c.state == ChangeState::Open)
+                        .map(|c| c.no.get()),
+                })
+            })
+            .collect())
+    }
+
+    /// One write by `by` through its site, under `WORKSHOP_MILESTONES`.
+    async fn write<T, F>(&self, by: &By, what: &str, pass: F) -> Result<T, Failed>
+    where
+        T: Send + 'static,
+        F: FnOnce(&ports::Handles, &Actor) -> Got<T> + Send + 'static,
+    {
+        let (site, actor) = self.writes(by)?;
+        ports::blocking(&site, WORKSHOP_MILESTONES, move |h| pass(h, &actor))
+            .await
+            .map_err(|o| by.failed(what, o))
+    }
+
+    /// Makes an open milestone titled `title`, as `by`.
+    pub(super) async fn make(&self, by: &By, title: &str) -> Result<(), Failed> {
+        let title = title.to_owned();
+        self.write(by, "a new milestone", move |h, a| {
+            h.ticket_writes(a)?.new_target(&title, None).map(|_| ())
+        })
+        .await
+    }
+
+    /// Renames milestone `m`, then opens or closes it, as `by`: two edits,
+    /// the rename first, so a pass between them reads it renamed.
+    pub(super) async fn edit(
+        &self,
+        by: &By,
+        m: u64,
+        title: Option<&str>,
+        open: Option<bool>,
+    ) -> Result<(), Failed> {
+        let what = format!("a change of milestone {m}");
+        if let Some(t) = title {
+            let edit = TargetEdit::Retitle(t.to_owned());
+            self.write(by, &what, move |h, a| {
+                h.ticket_writes(a)?.edit_target(&ports::target_of(m), &edit)
+            })
+            .await?;
+        }
+        if let Some(o) = open {
+            let edit = if o {
+                TargetEdit::Reopen
+            } else {
+                TargetEdit::Close
+            };
+            let done = if title.is_some() {
+                " after its rename"
+            } else {
+                ""
+            };
+            self.write(by, &format!("{what}{done}"), move |h, a| {
+                h.ticket_writes(a)?.edit_target(&ports::target_of(m), &edit)
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Puts ticket `issue` in milestone `m`, as `by`.
+    pub(super) async fn set(&self, by: &By, issue: u64, m: u64) -> Result<(), Failed> {
+        let what = format!("the milestone of #{issue}");
+        let key = ticket_key(issue).ok_or_else(|| Failed::of(&what, Outcome::NotFound))?;
+        self.write(by, &what, move |h, a| {
+            h.ticket_writes(a)?
+                .set_target(&key, Some(&ports::target_of(m)))
+        })
+        .await
+    }
+
+    /// The default branch, its head and `paths` as they are there.
+    pub(super) async fn base(&self, paths: &[String]) -> Result<Base, Failed> {
+        let asked: Vec<(String, RepoPath)> = paths
+            .iter()
+            .map(|p| {
+                RepoPath::new(p.clone())
+                    .map(|r| (p.clone(), r))
+                    .map_err(|_| Failed::said(format!("{p} is not a path in the project")))
+            })
+            .collect::<Result<_, _>>()?;
+        let read = self
+            .read("the default branch's read", move |h| {
+                let mut c = h.code_host(&READER)?;
+                let branch = c.facts()?.default_branch;
+                let head = c.branch(&branch)?;
+                let mut files = Vec::new();
+                if let Some(head) = &head {
+                    for (p, r) in &asked {
+                        files.push((p.clone(), c.file(r, &Rev::Commit(head.clone()), FILE_MAX)));
+                    }
+                }
+                Ok((branch, head, files))
+            })
+            .await?;
+        let (branch, head, files) = read;
+        let head = head.ok_or_else(|| {
+            Failed::said(format!(
+                "the default branch {} is not there",
+                branch.as_str()
+            ))
+        })?;
+        let mut out = Vec::new();
+        for (p, got) in files {
+            let bytes = got.map_err(|o| Failed::of(&format!("the file {p}"), o))?;
+            let text = String::from_utf8(bytes)
+                .map_err(|_| Failed::said(format!("{p}: not UTF-8 text")))?;
+            out.push((p, text));
+        }
+        Ok(Base {
+            branch: branch.as_str().to_owned(),
+            sha: head.as_str().to_owned(),
+            files: out,
+        })
+    }
+
+    /// Opens `bump` from `base`'s head as `by`: one `propose`, idempotent
+    /// by its inputs. A bump short of its pull request says how far it got,
+    /// and the next press of the same bump finishes it.
+    pub(super) async fn propose(
+        &self,
+        by: &By,
+        base: &Base,
+        bump: &Bump,
+    ) -> Result<Opened, Failed> {
+        let what = "the version bump";
+        let p = proposal(base, bump)?;
+        let files = Files::of(&bump.files);
+        let (site, actor) = self.writes(by)?;
+        let got = ports::blocking(&site, WORKSHOP_MILESTONES, move |h| {
+            let mut w = h.code_host_writes(&actor)?;
+            Ok(w.propose(&p, &files))
+        })
+        .await
+        .map_err(|o| by.failed(what, o))?;
+        match got {
+            Ok(done) => Ok(Opened {
+                number: done.change.id.get(),
+                head: Some(done.head.as_str().to_owned()),
+                url: Some(done.change.link.as_str().to_owned()),
+            }),
+            Err(applied) => Err(short(by, &bump.branch, applied)),
+        }
+    }
+
+    /// Pull request `no` as far as the release reads it.
+    pub(super) async fn change(&self, no: u64) -> Result<BumpState, Failed> {
+        let what = format!("pull request #{no}");
+        let n = ChangeNo::new(no).ok_or_else(|| Failed::of(&what, Outcome::NotFound))?;
+        let c = self
+            .read(&what, move |h| {
+                h.code_host(&READER)?.change(n, change_bound())
+            })
+            .await?;
+        let d = c.digest;
+        let (open, merged, commit, by) = match d.state {
+            ChangeState::Open => (true, false, None, None),
+            ChangeState::Merged { by, commit, .. } => (
+                false,
+                true,
+                commit.map(|c| c.as_str().to_owned()),
+                by.map(|a| a.login.as_str().to_owned()),
+            ),
+            ChangeState::Closed { .. } => (false, false, None, None),
+        };
+        Ok(BumpState {
+            open,
+            merged,
+            merge_sha: commit,
+            merged_by: by,
+            head: d.head_commit.as_str().to_owned(),
+            merge: d.merge_state,
+            url: Some(d.link.as_str().to_owned()),
+        })
+    }
+
+    /// What the checks at `head` add up to.
+    pub(super) async fn checks(&self, head: &str) -> Result<Overall, Failed> {
+        let what = "the version bump's checks";
+        let at = CommitId::new(head).map_err(|_| Failed::of(what, Outcome::NotFound))?;
+        let checks = self
+            .read(what, move |h| h.code_host(&READER)?.checks(&at, None))
+            .await?;
+        Ok(checks.overall)
+    }
+
+    /// Closes pull request `no` unmerged, as the factory: done with nothing
+    /// sent when it is closed already.
+    pub(super) async fn close(&self, no: u64) -> Result<(), Failed> {
+        let what = format!("the close of pull request #{no}");
+        let n = ChangeNo::new(no).ok_or_else(|| Failed::of(&what, Outcome::NotFound))?;
+        self.write(&By::App, &what, move |h, a| {
+            h.code_host_writes(a)?.close_change(n)
+        })
+        .await
+    }
+
+    /// Merges pull request `no` as `by`, a merge commit, only while its
+    /// head is `head`. What GitHub refused is said in the person's words.
+    pub(super) async fn merge(&self, by: &By, no: u64, head: &str) -> Result<Merge, Failed> {
+        let what = "the merge";
+        let n = ChangeNo::new(no).ok_or_else(|| Failed::of(what, Outcome::NotFound))?;
+        let at = CommitId::new(head).map_err(|_| Failed::of(what, Outcome::NotFound))?;
+        let (site, actor) = self.writes(by)?;
+        let got = ports::blocking(&site, WORKSHOP_MILESTONES, move |h| {
+            Ok(h.code_host_writes(&actor)?.merge(n, &at, MergeHow::Merge))
+        })
+        .await
+        .map_err(|o| by.failed(what, o))?;
+        merged(by, got)
+    }
+
+    /// Tags `sha` as the factory: the same tag on the same commit is done.
+    pub(super) async fn tag(&self, tag: &str, sha: &str) -> Result<(), Failed> {
+        let what = format!("the tag {tag}");
+        let name = TagName::new(tag).map_err(|_| Failed::said(format!("{tag} is not a tag")))?;
+        let at = CommitId::new(sha).map_err(|_| Failed::of(&what, Outcome::NotFound))?;
+        let got = self
+            .write(&By::App, &what, move |h, a| {
+                Ok(h.code_host_writes(a)?.tag(&name, &at))
+            })
+            .await?;
+        match got {
+            Ok(()) => Ok(()),
+            Err(Outcome::Conflict(Lost::Elsewhere)) => Err(Failed {
+                said: format!("the tag {tag} is already on another commit"),
+                outcome: Some(Outcome::Conflict(Lost::Elsewhere)),
+            }),
+            Err(o) => Err(Failed::of(&what, o)),
+        }
+    }
+}
+
+/// A bump pull request as a read of it gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct BumpState {
+    pub(super) open: bool,
+    pub(super) merged: bool,
+    /// The commit it merged as; None while not merged, or when GitHub
+    /// holds none.
+    pub(super) merge_sha: Option<String>,
+    pub(super) merged_by: Option<String>,
+    /// The head commit, which a merge names so a branch moved since is not
+    /// merged.
+    pub(super) head: String,
+    /// Whether it can merge now.
+    pub(super) merge: Mergeable,
+    /// Where a person opens it.
+    pub(super) url: Option<String>,
+}
+
+/// What a merge came to: done, or refused in the person's words, as 1.x
+/// said it; a sign-in no longer taken, a spent budget or an outage is the
+/// merge's failure.
+fn merged(by: &By, got: tehas_ports::Did) -> Result<Merge, Failed> {
+    let refused = |s: &str| Ok(Merge::Refused(s.to_owned()));
+    match got {
+        Ok(()) => Ok(Merge::Done),
+        Err(Outcome::Conflict(Lost::HeadMoved)) => refused(super::BUMP_CHANGED),
+        Err(Outcome::Refused(Refusal::NotMergeable)) => {
+            refused("The version bump cannot be merged now.")
+        }
+        Err(Outcome::Forbidden | Outcome::NotFound) => {
+            refused("Your account cannot merge in this repository.")
+        }
+        Err(o) => Err(by.failed("the merge", o)),
+    }
+}
+
+/// What a bump GitHub took part of says: how far it got, and that the next
+/// press of the same bump finishes it.
+fn short(by: &By, branch: &str, applied: Applied<ProposalPart>) -> Failed {
+    let Some((part, o)) = applied.stopped else {
+        return Failed::said("the version bump answered nothing");
+    };
+    let made = |parts: &[ProposalPart]| -> &'static str {
+        match parts {
+            [] => "",
+            [ProposalPart::Branch] => "its branch was made, ",
+            _ => "its branch and commit were made, ",
+        }
+    };
+    let why = match (&part, &o) {
+        (ProposalPart::Branch, Outcome::Refused(Refusal::Exists)) => format!(
+            "the branch {branch} is there and is not this version bump, or an open pull \
+             request uses it: merge, close or rename it first"
+        ),
+        _ => {
+            let what = format!(
+                "the version bump ({}its {} was not)",
+                made(&applied.done),
+                part_word(part)
+            );
+            return by.failed(&what, o);
+        }
+    };
+    Failed {
+        said: why,
+        outcome: Some(o),
+    }
+}
+
+fn part_word(p: ProposalPart) -> &'static str {
+    match p {
+        ProposalPart::Branch => "branch",
+        ProposalPart::Commit => "commit",
+        ProposalPart::Change => "pull request",
+    }
+}
+
+/// The proposal of `bump` from `base`'s head: its files by sum, its commit
+/// message the bump's title, as 1.x's was, so a branch 1.x left is taken
+/// over too.
+fn proposal(base: &Base, bump: &Bump) -> Result<Proposal, Failed> {
+    let branch = Branch::new(bump.branch.clone())
+        .map_err(|_| Failed::said(format!("{} is not a branch", bump.branch)))?;
+    let into = Branch::new(base.branch.clone())
+        .map_err(|_| Failed::said(format!("{} is not a branch", base.branch)))?;
+    let at = CommitId::new(base.sha.clone())
+        .map_err(|_| Failed::said(format!("{} is not a commit", base.sha)))?;
+    let files = bump
+        .files
+        .iter()
+        .map(|(p, text)| {
+            let path = RepoPath::new(p.clone())
+                .map_err(|_| Failed::said(format!("{p} is not a path in the project")))?;
+            Ok((path, sum_of(text.as_bytes())))
+        })
+        .collect::<Result<_, Failed>>()?;
+    Ok(Proposal {
+        base: at,
+        branch: branch.clone(),
+        files,
+        message: bump.title.clone(),
+        change: NewChange {
+            head: branch,
+            base: into,
+            title: bump.title.clone(),
+            body: Body::Text(bump.body.clone()),
+            draft: false,
+            closes: Vec::new(),
+        },
+        takeover: Takeover::SameShape {
+            message: bump.title.clone(),
+        },
+    })
+}
+
+/// The sum of `bytes`, as a proposal names a file.
+fn sum_of(bytes: &[u8]) -> Sum {
+    use sha2::Digest as _;
+    let hex: String = sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Sum {
+        sha256: Sha256::new(hex).unwrap_or_else(|_| unreachable!("a sha-256 is 64 hex digits")),
+        len: bytes.len() as u64,
+    }
+}
+
+/// The bump's files, by sum, for `propose`.
+struct Files(BTreeMap<String, Vec<u8>>);
+
+impl Files {
+    fn of(files: &[(String, String)]) -> Files {
+        Files(
+            files
+                .iter()
+                .map(|(_, text)| {
+                    let bytes = text.as_bytes().to_vec();
+                    (sum_of(&bytes).sha256.as_str().to_owned(), bytes)
+                })
+                .collect(),
+        )
+    }
+}
+
+impl Blobs for Files {
+    fn open(&self, sum: &Sum) -> Option<Box<dyn std::io::Read + '_>> {
+        let bytes = self.0.get(sum.sha256.as_str())?;
+        Some(Box::new(bytes.as_slice()))
+    }
+}
+
+/// What the milestones ask of each ticket: its fields alone.
+fn plain_ask() -> BoardAsk {
+    BoardAsk::new(Depth::Cut { notes: 0 })
+}
+
+fn tickets_bound() -> Bound {
+    Bound::new(TICKETS_MAX).unwrap_or(tehas_ports::ALL_MAX)
+}
+
+fn change_bound() -> Bound {
+    Bound::new(CHANGE_BOUND).unwrap_or(tehas_ports::ALL_MAX)
+}
+
+/// Every ticket of a read, each read whole: one that did not read fails
+/// the read, said with its number; one gone since the list is left out.
+fn every(what: &str, items: Vec<(TicketKey, Got<WorkItem>)>) -> Result<Vec<WorkItem>, Failed> {
+    let mut out = Vec::new();
+    for (key, got) in items {
+        match got {
+            Ok(item) => out.push(item),
+            Err(Outcome::NotFound) => {}
+            Err(o) => {
+                let n = github::number_of(&key).map_or_else(String::new, |n| format!(" of #{n}"));
+                return Err(Failed::of(&format!("{what}{n}"), o));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn number_of(item: &WorkItem) -> Option<u64> {
+    github::number_of(&item.ticket.digest.key)
+}
+
+fn ticket_key(n: u64) -> Option<TicketKey> {
+    std::num::NonZeroU64::new(n).map(TicketKey::Number)
+}
+
+/// Closed as done.
+fn done(item: &WorkItem) -> bool {
+    item.ticket.digest.state == TicketState::Closed(CloseReason::Done)
+}
+
+/// Its type's name, when it has one the milestones read.
+fn kind_of(item: &WorkItem) -> Option<String> {
+    item.ticket
+        .digest
+        .kind
+        .as_ref()
+        .and_then(crate::fields::kind_name)
+}

@@ -2,10 +2,11 @@
 //! read through tehas's ports (I4 slice 18): `Board::open_work` as the
 //! factory's account, each ticket a `WorkItem`, shaped here into the queue's
 //! view, and the queue rule's ranking handed to the factory by `tehas order
-//! set` (`Orders`). No label of order is written or read here. `Gh` stays
-//! the App's own client for the milestones (`Forge`), the wizard's token
-//! and the sign-in until slices 19 and 20. No token is put in a URL, a log
-//! line or an error.
+//! set` (`Orders`). No label of order is written or read here. The
+//! milestones went to tehas's ports in I4 slice 19 (`crate::milestones`);
+//! `Gh` stays the App's own client for the wizard's and Obeya's person's
+//! reads and writes and a collaborator's permission until slice 20b. No
+//! token is put in a URL, a log line or an error.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -21,13 +22,13 @@ use factory_api::mcp::StatusAnswer;
 use github_client::app::{App, Scope, epoch_of};
 use github_client::legacy;
 use github_client::ports::{self, KeptReads, WORKSHOP_SYNC};
-use github_client::{Client, Method, parse};
+use github_client::{Client, Method};
 pub use github_client::{agent_scope, split_repo};
 use queue::blocked::{Held, Link, Linked, Note, Says, held_by, last_marker, links};
 use queue::pull::{self, Mark as PullMark};
 use queue::ticket::{self, Hold, Said};
 use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tehas_ports::{
     Account, Actor, BlockerState, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeNo, ChangeStates,
     Depth, Happened, HappenedKind, Item as PortItem, Mark, OpenWork, Outcome, Ref, Site, TicketKey,
@@ -234,18 +235,21 @@ pub async fn open_work(q: &QueueSite, max_age: i64) -> Result<(Arc<OpenWork>, i6
 /// words. A spent budget reads as `github_client::limit`'s, so a loop's
 /// `Notice` says the hold once.
 pub fn outcome_says(what: &str, o: &Outcome) -> String {
+    format!("{what}: {}", outcome_clause(o))
+}
+
+/// What [`outcome_says`] says of `o`, without what failed.
+pub fn outcome_clause(o: &Outcome) -> String {
     match o {
-        Outcome::Spent { until, .. } => {
-            format!("{what}: {}", github_client::limit::spent(until.secs()))
-        }
-        Outcome::Unavailable { .. } => format!("{what}: GitHub could not be reached"),
-        Outcome::SignedOut => format!("{what}: GitHub no longer takes the App's token"),
-        Outcome::Forbidden => format!("{what}: GitHub does not allow it"),
-        Outcome::NotFound => format!("{what}: GitHub has no such project"),
-        Outcome::Unread(Unread::Cut) => format!("{what}: more than the read takes"),
-        Outcome::Unread(_) => format!("{what}: GitHub's answer could not be read"),
-        Outcome::Conflict(_) => format!("{what}: it changed meanwhile"),
-        Outcome::Refused(_) => format!("{what}: GitHub refused it"),
+        Outcome::Spent { until, .. } => github_client::limit::spent(until.secs()),
+        Outcome::Unavailable { .. } => "GitHub could not be reached".to_owned(),
+        Outcome::SignedOut => "GitHub no longer takes the App's token".to_owned(),
+        Outcome::Forbidden => "GitHub does not allow it".to_owned(),
+        Outcome::NotFound => "GitHub has no such project".to_owned(),
+        Outcome::Unread(Unread::Cut) => "more than the read takes".to_owned(),
+        Outcome::Unread(_) => "GitHub's answer could not be read".to_owned(),
+        Outcome::Conflict(_) => "it changed meanwhile".to_owned(),
+        Outcome::Refused(_) => "GitHub refused it".to_owned(),
     }
 }
 
@@ -957,30 +961,11 @@ pub fn repo_of_remote(url: &str) -> Option<String> {
 
 /// One page of a connection, as the answer gave it: its nodes, whether it
 /// says there is another, and the cursor of that page.
-struct Page {
-    nodes: Vec<Value>,
-    more: bool,
-    cursor: Option<String>,
-}
-
-/// The nodes of a GraphQL connection, none when it is missing.
-fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
-    v["nodes"].as_array().into_iter().flatten()
-}
-
-/// A GitHub time, `YYYY-MM-DDTHH:MM:SSZ`, of seconds since the epoch: the
-/// form `since` takes, and the form [`epoch_of`] reads back. None for a
-/// second no UTC date names.
-fn github_stamp(seconds: i64) -> Option<String> {
-    chrono::DateTime::from_timestamp(seconds, 0).map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
-}
-
 /// GitHub as the one App of the industry, for what is not on tehas's ports
-/// yet: the milestones among them. The epics the milestones read come from
-/// the board, through each factory's [`QueueSite`].
+/// yet: the wizard's and Obeya's person's REST calls and a collaborator's
+/// permission, which slice 20b moves.
 pub struct Gh {
     client: Client,
-    queues: BTreeMap<String, QueueSite>,
 }
 
 // The client leaves out the key and the token, so a log line of a Gh holds
@@ -997,24 +982,13 @@ impl Gh {
     }
 
     fn of(client: Client) -> Gh {
-        Gh {
-            client,
-            queues: BTreeMap::new(),
-        }
-    }
-
-    /// The same App with each factory's queue site, by its repository
-    /// (`owner/name`), which the milestones read the epics through.
-    pub fn with_queues(mut self, queues: BTreeMap<String, QueueSite>) -> Gh {
-        self.queues = queues;
-        self
+        Gh { client }
     }
 
     /// The same App for a host LLM agent over `repos` (`owner/name`): its own
     /// reads and writes use the tokens of [`agent_scope`], never a wider one.
     pub fn as_agent(self, repos: &[String]) -> Gh {
-        let queues = self.queues;
-        Gh::of(self.client.as_agent(repos)).with_queues(queues)
+        Gh::of(self.client.as_agent(repos))
     }
 
     /// The token of this `Gh`'s own work on `repo`: narrowed when it is an
@@ -1025,27 +999,7 @@ impl Gh {
 
     /// The same App against another API root, such as a test's fake.
     pub fn with_api(self, api: &str) -> Gh {
-        let queues = self.queues;
-        Gh::of(self.client.with_api(api)).with_queues(queues)
-    }
-
-    /// The epics among `repo`'s open tickets, from a read of the open work
-    /// at most `max_age` seconds old (0: read now).
-    async fn epics_read(
-        &self,
-        repo: &str,
-        max_age: i64,
-    ) -> Result<Vec<crate::milestones::Epic>, String> {
-        let q = self
-            .queues
-            .iter()
-            .find(|(r, _)| r.eq_ignore_ascii_case(repo))
-            .map(|(_, q)| q)
-            .ok_or_else(|| format!("{repo} has no queue site to read its epics through"))?;
-        let (work, _) = open_work(q, max_age)
-            .await
-            .map_err(|o| outcome_says("the epics' read", &o))?;
-        epics_of(&work)
+        Gh::of(self.client.with_api(api))
     }
 
     /// A token of the App's installation on `repo`'s owner (`owner/name`),
@@ -1103,798 +1057,6 @@ impl Gh {
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         ))
-    }
-
-    /// One page of a GraphQL connection: the ask, its status, its JSON, the
-    /// `nodes` of `repository`'s connection and its `pageInfo`. Every
-    /// connection read of this module asks through here, so a page that is
-    /// refused says so the same way whatever asked for it, and the ceiling on
-    /// pages is a property of the reader rather than of the one call site that
-    /// remembered to ask. `name` names the query in a reason; a reason never
-    /// holds the request, so none of them can carry a token.
-    async fn graphql_page(
-        &self,
-        token: &str,
-        query: Value,
-        name: &str,
-        field: &str,
-    ) -> Result<Page, String> {
-        let url = format!("{}/graphql", self.client.api());
-        let (status, body) = self
-            .client
-            .ask_named(name, Method::POST, &url, token, Some(query))
-            .await
-            .map_err(|e| format!("the {name}: {e}"))?;
-        if status != 200 {
-            return Err(format!("GitHub answered {status} to the {name}"));
-        }
-        let v: Value = serde_json::from_slice(&body)
-            .map_err(|_| format!("GitHub's answer to the {name} could not be read"))?;
-        if let Some(e) = v["errors"].as_array().and_then(|e| e.first()) {
-            let why = e["message"].as_str().unwrap_or("no message");
-            return Err(format!("the {name} failed: {why}"));
-        }
-        let issues = &v["data"]["repository"][field];
-        Ok(Page {
-            // Moved out of the answer, not cloned out of a page kept alive
-            // beside it: a page's bodies are the biggest thing the achievements
-            // read holds, and a pass keeps them once.
-            nodes: issues["nodes"]
-                .as_array()
-                .cloned()
-                .ok_or_else(|| format!("the {name} gave no {field}"))?,
-            more: issues["pageInfo"]["hasNextPage"].as_bool() == Some(true),
-            // `endCursor` must be a string to be asked with again: a page that
-            // says there is another and hands back `null`, or a number, names
-            // no page this read can go to.
-            cursor: match &issues["pageInfo"]["endCursor"] {
-                Value::String(c) => Some(c.clone()),
-                Value::Null => None,
-                _ => return Err(format!("the {name} gave a cursor that is not text")),
-            },
-        })
-    }
-
-    /// The nodes of one connection, every page of it, bounded by `pages_max`;
-    /// `unique` says whether an issue already read is asked for again. Both
-    /// reads page from `hasNextPage`/`endCursor`, which the answer supplies,
-    /// so without this an answer that repeats - a proxy replaying one page, a
-    /// GitHub edge holding a stale payload, a caller's own bug - keeps the
-    /// task that runs it asking forever. `pages_max` is this side's own count
-    /// of pages, so the ceiling is a property of paging a connection here and
-    /// not of whichever reader remembered to ask for it.
-    pub(crate) async fn connection(
-        &self,
-        token: &str,
-        query: impl Fn(Value) -> Value,
-        name: &str,
-        pages_max: usize,
-        unique: bool,
-    ) -> Result<Vec<Value>, String> {
-        self.connection_of("issues", token, query, name, pages_max, unique)
-            .await
-    }
-
-    /// [`Gh::connection`] of the repository's connection `field`.
-    async fn connection_of(
-        &self,
-        field: &str,
-        token: &str,
-        query: impl Fn(Value) -> Value,
-        name: &str,
-        pages_max: usize,
-        unique: bool,
-    ) -> Result<Vec<Value>, String> {
-        let mut out = Vec::new();
-        // The cursors already asked for, and the numbers already kept: an edge
-        // can serve the same node twice, which a cursor guard does not catch.
-        // Only the achievements read dedupes: it reads a bounded window and a
-        // repeat there is a fault, while the queue's read is told to take what
-        // it is given.
-        let mut seen: BTreeSet<String> = BTreeSet::new();
-        let mut kept: BTreeSet<u64> = BTreeSet::new();
-        let mut after = Value::Null;
-        for pages in 1..=pages_max {
-            let page = self.graphql_page(token, query(after), name, field).await?;
-            out.extend(page.nodes.into_iter().filter(|n| {
-                if !unique {
-                    return true;
-                }
-                match n["number"].as_u64() {
-                    // A node with no number is not one this read can name, so
-                    // it is kept as it came rather than dropped for a field a
-                    // card does not read.
-                    None => true,
-                    Some(number) => kept.insert(number),
-                }
-            }));
-            if !page.more {
-                return Ok(out);
-            }
-            // The cursor is asked for before the page bound is reported, so a
-            // reason never says "too many pages" of a read stuck on one page.
-            let next = match page.cursor {
-                Some(c) if seen.insert(c.clone()) => c,
-                Some(_) => return Err(format!("the {name} repeated its page")),
-                None => return Err(format!("the {name} gave no next page")),
-            };
-            if pages == pages_max {
-                return Err(format!("the {name} gave more than {pages_max} pages"));
-            }
-            after = Value::from(next);
-        }
-        unreachable!("the page bound returns")
-    }
-}
-
-/// `s` as one part of a URL path: anything but a letter, a digit or `-._~/`
-/// is percent-encoded.
-fn path_part(s: &str) -> String {
-    s.bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
-                (b as char).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect()
-}
-
-impl Gh {
-    /// Whether the branch `branch` (already a path part) holds a bump
-    /// industry made: its head is one commit titled as the bump, on a parent
-    /// the default branch holds. Anything else is a person's branch.
-    async fn is_bump(
-        &self,
-        token: &str,
-        repo: &str,
-        default: &str,
-        branch: &str,
-        bump: &crate::milestones::Bump,
-    ) -> Result<bool, String> {
-        let head = self
-            .client
-            .call(
-                token,
-                Method::GET,
-                &format!("/repos/{repo}/git/ref/heads/{branch}"),
-                None,
-                &[200],
-                "the bump branch",
-            )
-            .await?;
-        let sha = parse(&head, "branch", |v| {
-            v["object"]["sha"].as_str().map(str::to_owned)
-        })?;
-        let commit = self
-            .client
-            .call(
-                token,
-                Method::GET,
-                &format!("/repos/{repo}/git/commits/{sha}"),
-                None,
-                &[200],
-                "the bump branch's commit",
-            )
-            .await?;
-        let (message, parents) = parse(&commit, "commit", |v| {
-            let message = v["message"].as_str()?.to_owned();
-            let parents: Vec<String> = v["parents"]
-                .as_array()?
-                .iter()
-                .filter_map(|p| p["sha"].as_str().map(str::to_owned))
-                .collect();
-            Some((message, parents))
-        })?;
-        let [parent] = parents.as_slice() else {
-            return Ok(false);
-        };
-        if message.trim_end() != bump.title {
-            return Ok(false);
-        }
-        let compared = self
-            .client
-            .call(
-                token,
-                Method::GET,
-                &format!(
-                    "/repos/{repo}/compare/{}...{}",
-                    path_part(default),
-                    path_part(parent)
-                ),
-                None,
-                &[200],
-                "the bump branch's parent",
-            )
-            .await?;
-        let status = parse(&compared, "comparison", |v| {
-            v["status"].as_str().map(str::to_owned)
-        })?;
-        // "identical" or "behind": the parent is the default branch's head or
-        // one of its ancestors.
-        Ok(matches!(status.as_str(), "identical" | "behind"))
-    }
-}
-
-/// Every issue of one milestone, open and closed, with what the release
-/// rules read of each: its state, why it closed, its type, its labels and
-/// the open pull requests that would close it (`closedByPullRequestsReferences`
-/// gives open ones only by default), as the queue reads one in review.
-pub const MEMBERS_QUERY: &str = "query($owner: String!, $name: String!, $milestone: String!, $after: String) { repository(owner: $owner, name: $name) { issues(first: 100, after: $after, filterBy: {milestoneNumber: $milestone}) { pageInfo { hasNextPage endCursor } nodes { number title state stateReason issueType { name } labels(first: 50) { nodes { name } } closedByPullRequestsReferences(first: 5) { nodes { number } } } } } }";
-
-/// The most pages of a milestone's issues one decision reads.
-const MEMBERS_PAGES_MAX: usize = 10;
-
-/// One node of [`MEMBERS_QUERY`]. A node whose number or state does not
-/// read stops the read: a release is never decided on an issue it cannot
-/// name.
-fn member_of(n: &Value) -> Result<crate::milestones::InRelease, String> {
-    let issue = n["number"]
-        .as_u64()
-        .ok_or("the milestone's issues query gave an issue with no number")?;
-    let open = match n["state"].as_str() {
-        Some("OPEN") => true,
-        Some("CLOSED") => false,
-        _ => {
-            return Err(format!(
-                "the milestone's issues query gave #{issue} no state"
-            ));
-        }
-    };
-    let title = n["title"].as_str().unwrap_or("").to_owned();
-    let labels: BTreeSet<&str> = nodes(&n["labels"])
-        .filter_map(|l| l["name"].as_str())
-        .collect();
-    Ok(crate::milestones::InRelease {
-        issue,
-        kind: crate::milestones::sort_of(n["issueType"]["name"].as_str(), &title),
-        title,
-        open,
-        completed: !open && n["stateReason"].as_str() == Some("COMPLETED"),
-        held: {
-            let marks = legacy::marks(labels.iter().copied());
-            ticket::industry::held(|m| marks.contains(m))
-        },
-        open_pull: nodes(&n["closedByPullRequestsReferences"]).find_map(|p| p["number"].as_u64()),
-    })
-}
-
-impl Gh {
-    async fn as_token(&self, repo: &str, who: crate::milestones::As<'_>) -> Result<String, String> {
-        match who {
-            crate::milestones::As::App => self.act_token(repo).await,
-            crate::milestones::As::Person(t) => Ok(t.to_owned()),
-        }
-    }
-}
-
-impl crate::ports::Forge for Gh {
-    async fn milestones(&self, repo: &str) -> Result<Vec<crate::milestones::Milestone>, String> {
-        split_repo(repo)?;
-        let items = self
-            .client
-            .list(
-                repo,
-                &format!("/repos/{repo}/milestones?state=all"),
-                "list of milestones",
-            )
-            .await?;
-        Ok(items
-            .iter()
-            .filter_map(|m| {
-                Some(crate::milestones::Milestone {
-                    number: m["number"].as_u64()?,
-                    title: m["title"].as_str()?.to_owned(),
-                    open: m["state"].as_str()? == "open",
-                    open_issues: m["open_issues"].as_u64().unwrap_or(0),
-                    closed_issues: m["closed_issues"].as_u64().unwrap_or(0),
-                    due: m["due_on"]
-                        .as_str()
-                        .and_then(epoch_of)
-                        .and_then(|t| i64::try_from(t).ok()),
-                })
-            })
-            .collect())
-    }
-
-    async fn tags(&self, repo: &str) -> Result<Vec<String>, String> {
-        split_repo(repo)?;
-        let items = self
-            .client
-            .list(repo, &format!("/repos/{repo}/tags?"), "list of tags")
-            .await?;
-        Ok(items
-            .iter()
-            .filter_map(|t| t["name"].as_str().map(str::to_owned))
-            .collect())
-    }
-
-    async fn epics(&self, repo: &str) -> Result<Vec<crate::milestones::Epic>, String> {
-        self.epics_read(repo, 0).await
-    }
-
-    async fn recent_epics(&self, repo: &str) -> Result<Vec<crate::milestones::Epic>, String> {
-        self.epics_read(repo, OPEN_REUSE).await
-    }
-
-    async fn closed(
-        &self,
-        repo: &str,
-        since: i64,
-    ) -> Result<Vec<queue::milestone::Closed>, String> {
-        split_repo(repo)?;
-        let stamp = github_stamp(since).ok_or("the milestones' start is not a GitHub time")?;
-        let items = self
-            .client
-            .list(
-                repo,
-                &format!("/repos/{repo}/issues?state=closed&since={stamp}"),
-                "list of closed issues",
-            )
-            .await?;
-        Ok(items
-            .iter()
-            .filter(|i| i.get("pull_request").is_none_or(Value::is_null))
-            .filter_map(|i| {
-                let labels: BTreeSet<&str> = i["labels"]
-                    .as_array()
-                    .map(|l| l.iter().filter_map(|l| l["name"].as_str()).collect())
-                    .unwrap_or_default();
-                Some(queue::milestone::Closed {
-                    number: i["number"].as_u64()?,
-                    title: i["title"].as_str().unwrap_or("").to_owned(),
-                    issue_type: i["type"]["name"].as_str().map(str::to_owned),
-                    completed: i["state_reason"].as_str() == Some("completed"),
-                    is_epic: labels.contains(EPIC)
-                        || i["sub_issues_summary"]["total"].as_u64().unwrap_or(0) > 0,
-                    in_milestone: !i["milestone"].is_null(),
-                    closed_at: i["closed_at"]
-                        .as_str()
-                        .and_then(epoch_of)
-                        .and_then(|t| i64::try_from(t).ok())?,
-                })
-            })
-            .collect())
-    }
-
-    async fn closed_in(&self, repo: &str, milestone: u64) -> Result<Vec<(u64, String)>, String> {
-        Ok(self
-            .closed_held(repo, milestone)
-            .await?
-            .into_iter()
-            .map(|h| (h.issue, h.title))
-            .collect())
-    }
-
-    async fn closed_held(
-        &self,
-        repo: &str,
-        milestone: u64,
-    ) -> Result<Vec<crate::milestones::Held>, String> {
-        split_repo(repo)?;
-        let items = self
-            .client
-            .list(
-                repo,
-                &format!("/repos/{repo}/issues?state=closed&milestone={milestone}"),
-                "list of a milestone's closed issues",
-            )
-            .await?;
-        Ok(items
-            .iter()
-            .filter(|i| i.get("pull_request").is_none_or(Value::is_null))
-            .filter(|i| i["state_reason"].as_str() == Some("completed"))
-            .filter_map(|i| {
-                let title = i["title"].as_str()?.to_owned();
-                Some(crate::milestones::Held {
-                    issue: i["number"].as_u64()?,
-                    kind: crate::milestones::sort_of(i["type"]["name"].as_str(), &title),
-                    title,
-                })
-            })
-            .collect())
-    }
-
-    async fn make_milestone(
-        &self,
-        who: crate::milestones::As<'_>,
-        repo: &str,
-        title: &str,
-    ) -> Result<u64, String> {
-        split_repo(repo)?;
-        let token = self.as_token(repo, who).await?;
-        let body = self
-            .client
-            .call(
-                &token,
-                Method::POST,
-                &format!("/repos/{repo}/milestones"),
-                Some(json!({"title": title})),
-                &[201],
-                "a new milestone",
-            )
-            .await?;
-        parse(&body, "new milestone", |v| v["number"].as_u64())
-    }
-
-    async fn edit_milestone(
-        &self,
-        who: crate::milestones::As<'_>,
-        repo: &str,
-        number: u64,
-        title: Option<&str>,
-        open: Option<bool>,
-    ) -> Result<(), String> {
-        split_repo(repo)?;
-        let token = self.as_token(repo, who).await?;
-        let mut change = serde_json::Map::new();
-        if let Some(t) = title {
-            change.insert("title".into(), json!(t));
-        }
-        if let Some(o) = open {
-            change.insert("state".into(), json!(if o { "open" } else { "closed" }));
-        }
-        self.client
-            .call(
-                &token,
-                Method::PATCH,
-                &format!("/repos/{repo}/milestones/{number}"),
-                Some(Value::Object(change)),
-                &[200],
-                &format!("a change of milestone {number}"),
-            )
-            .await
-            .map(|_| ())
-    }
-
-    async fn set_milestone(
-        &self,
-        who: crate::milestones::As<'_>,
-        repo: &str,
-        issue: u64,
-        milestone: u64,
-    ) -> Result<(), String> {
-        split_repo(repo)?;
-        let token = self.as_token(repo, who).await?;
-        self.client
-            .call(
-                &token,
-                Method::PATCH,
-                &format!("/repos/{repo}/issues/{issue}"),
-                Some(json!({"milestone": milestone})),
-                &[200],
-                &format!("the milestone of #{issue}"),
-            )
-            .await
-            .map(|_| ())
-    }
-
-    async fn base(&self, repo: &str, paths: &[String]) -> Result<crate::milestones::Base, String> {
-        use base64::Engine as _;
-        split_repo(repo)?;
-        let token = self.act_token(repo).await?;
-        let r = self
-            .client
-            .call(
-                &token,
-                Method::GET,
-                &format!("/repos/{repo}"),
-                None,
-                &[200],
-                "the repository",
-            )
-            .await?;
-        let branch = parse(&r, "repository", |v| {
-            v["default_branch"].as_str().map(str::to_owned)
-        })?;
-        let head = self
-            .client
-            .call(
-                &token,
-                Method::GET,
-                &format!("/repos/{repo}/git/ref/heads/{}", path_part(&branch)),
-                None,
-                &[200],
-                "the default branch",
-            )
-            .await?;
-        let sha = parse(&head, "default branch", |v| {
-            v["object"]["sha"].as_str().map(str::to_owned)
-        })?;
-        let mut files = Vec::new();
-        for p in paths {
-            let answer = self
-                .client
-                .call(
-                    &token,
-                    Method::GET,
-                    &format!("/repos/{repo}/contents/{}?ref={sha}", path_part(p)),
-                    None,
-                    &[200],
-                    &format!("the file {p}"),
-                )
-                .await?;
-            let b64 = parse(&answer, "file", |v| {
-                v["content"].as_str().map(str::to_owned)
-            })?;
-            let raw = base64::engine::general_purpose::STANDARD
-                .decode(b64.replace(['\n', '\r'], ""))
-                .map_err(|_| format!("{p}: GitHub's content is not base64"))?;
-            let text = String::from_utf8(raw).map_err(|_| format!("{p}: not UTF-8 text"))?;
-            files.push((p.clone(), text));
-        }
-        Ok(crate::milestones::Base { branch, sha, files })
-    }
-
-    async fn open_bump(
-        &self,
-        who: crate::milestones::As<'_>,
-        repo: &str,
-        base: &crate::milestones::Base,
-        bump: &crate::milestones::Bump,
-    ) -> Result<crate::milestones::Opened, String> {
-        split_repo(repo)?;
-        let token = self.as_token(repo, who).await?;
-        let token = token.as_str();
-        let commit = self
-            .client
-            .call(
-                token,
-                Method::GET,
-                &format!("/repos/{repo}/git/commits/{}", base.sha),
-                None,
-                &[200],
-                "the default branch's commit",
-            )
-            .await?;
-        let tree = parse(&commit, "commit", |v| {
-            v["tree"]["sha"].as_str().map(str::to_owned)
-        })?;
-        let entries: Vec<Value> = bump
-            .files
-            .iter()
-            .map(|(path, text)| json!({"path": path, "mode": "100644", "type": "blob", "content": text}))
-            .collect();
-        let made = self
-            .client
-            .call(
-                token,
-                Method::POST,
-                &format!("/repos/{repo}/git/trees"),
-                Some(json!({"base_tree": tree, "tree": entries})),
-                &[201],
-                "the bump's tree",
-            )
-            .await?;
-        let new_tree = parse(&made, "tree", |v| v["sha"].as_str().map(str::to_owned))?;
-        let made = self
-            .client
-            .call(
-                token,
-                Method::POST,
-                &format!("/repos/{repo}/git/commits"),
-                Some(json!({"message": bump.title, "tree": new_tree, "parents": [base.sha]})),
-                &[201],
-                "the bump's commit",
-            )
-            .await?;
-        let new_commit = parse(&made, "commit", |v| v["sha"].as_str().map(str::to_owned))?;
-        let url = format!("{}/repos/{repo}/git/refs", self.client.api());
-        let made = json!({"ref": format!("refs/heads/{}", bump.branch), "sha": new_commit});
-        match self
-            .client
-            .ask(Method::POST, &url, token, Some(made))
-            .await?
-            .0
-        {
-            201 => {}
-            // The branch is there: GitHub keeps the branch of a pull request
-            // closed unmerged, so a press of the same version again finds it.
-            // It is moved to the bump unless an open pull request uses it.
-            422 => {
-                let (owner, _) = split_repo(repo)?;
-                let branch = path_part(&bump.branch);
-                let open = self
-                    .client
-                    .call(
-                        token,
-                        Method::GET,
-                        &format!("/repos/{repo}/pulls?state=open&head={owner}:{branch}"),
-                        None,
-                        &[200],
-                        "the bump branch's pull requests",
-                    )
-                    .await?;
-                let using = parse(&open, "list of pull requests", |v| {
-                    v.as_array().map(|a| {
-                        a.iter()
-                            .filter_map(|p| p["number"].as_u64())
-                            .collect::<Vec<_>>()
-                    })
-                })?;
-                if let Some(n) = using.first() {
-                    return Err(format!(
-                        "the branch {} is in open pull request #{n}: merge or close it first",
-                        bump.branch
-                    ));
-                }
-                // Only a bump industry made is moved: a person's branch of
-                // the same name is theirs, and moving it would lose their
-                // work (AGENTS.md rule 2, fail closed).
-                if !self
-                    .is_bump(token, repo, &base.branch, &branch, bump)
-                    .await?
-                {
-                    return Err(format!(
-                        "the branch {} is there and is not a version bump industry made: \
-                         rename or delete it first",
-                        bump.branch
-                    ));
-                }
-                self.client
-                    .call(
-                        token,
-                        Method::PATCH,
-                        &format!("/repos/{repo}/git/refs/heads/{branch}"),
-                        Some(json!({"sha": new_commit, "force": true})),
-                        &[200],
-                        "the move of the bump's branch",
-                    )
-                    .await?;
-            }
-            s => return Err(format!("GitHub answered {s} to the bump's branch")),
-        }
-        let pr = self
-            .client
-            .call(
-                token,
-                Method::POST,
-                &format!("/repos/{repo}/pulls"),
-                Some(json!({"title": bump.title, "head": bump.branch, "base": base.branch, "body": bump.body})),
-                &[201],
-                "the bump's pull request",
-            )
-            .await?;
-        parse(&pr, "pull request", |v| {
-            Some(crate::milestones::Opened {
-                number: v["number"].as_u64()?,
-                head: Some(new_commit.clone()),
-                url: v["html_url"].as_str().map(str::to_owned),
-            })
-        })
-    }
-
-    async fn pull(&self, repo: &str, number: u64) -> Result<crate::milestones::Pull, String> {
-        split_repo(repo)?;
-        let token = self.act_token(repo).await?;
-        let body = self
-            .client
-            .call(
-                &token,
-                Method::GET,
-                &format!("/repos/{repo}/pulls/{number}"),
-                None,
-                &[200],
-                &format!("pull request #{number}"),
-            )
-            .await?;
-        parse(&body, "pull request", |v| {
-            Some(crate::milestones::Pull {
-                open: v["state"].as_str()? == "open",
-                merged: v["merged"].as_bool().unwrap_or(false),
-                merge_sha: v["merge_commit_sha"].as_str().map(str::to_owned),
-                merged_by: v["merged_by"]["login"].as_str().map(str::to_owned),
-                head: v["head"]["sha"].as_str().map(str::to_owned),
-                mergeable: v["mergeable"].as_bool(),
-                mergeable_state: v["mergeable_state"].as_str().map(str::to_owned),
-                url: v["html_url"].as_str().map(str::to_owned),
-            })
-        })
-    }
-
-    async fn close_pull(&self, repo: &str, number: u64) -> Result<(), String> {
-        split_repo(repo)?;
-        let token = self.act_token(repo).await?;
-        self.client
-            .call(
-                &token,
-                Method::PATCH,
-                &format!("/repos/{repo}/pulls/{number}"),
-                Some(json!({"state": "closed"})),
-                &[200],
-                &format!("the close of pull request #{number}"),
-            )
-            .await
-            .map(|_| ())
-    }
-
-    async fn members(
-        &self,
-        repo: &str,
-        milestone: u64,
-    ) -> Result<Vec<crate::milestones::InRelease>, String> {
-        let (owner, name) = split_repo(repo)?;
-        let token = self.act_token(repo).await?;
-        let number = milestone.to_string();
-        let nodes = self
-            .connection(
-                &token,
-                |after| {
-                    json!({
-                        "query": MEMBERS_QUERY,
-                        "variables": {"owner": owner, "name": name, "milestone": number, "after": after},
-                    })
-                },
-                "milestone's issues query",
-                MEMBERS_PAGES_MAX,
-                true,
-            )
-            .await?;
-        nodes.iter().map(member_of).collect()
-    }
-
-    async fn merge(
-        &self,
-        token: &str,
-        repo: &str,
-        number: u64,
-        head: &str,
-    ) -> Result<crate::milestones::Merge, String> {
-        use crate::milestones::Merge;
-        split_repo(repo)?;
-        // `sha` makes GitHub refuse a head moved since the gate read it.
-        let url = format!("{}/repos/{repo}/pulls/{number}/merge", self.client.api());
-        let (status, _) = self
-            .client
-            .ask(Method::PUT, &url, token, Some(json!({"sha": head})))
-            .await?;
-        Ok(match status {
-            200 => Merge::Done,
-            409 => Merge::Refused(crate::milestones::BUMP_CHANGED.to_owned()),
-            405 => Merge::Refused("The version bump cannot be merged now.".to_owned()),
-            403 | 404 => Merge::Refused("Your account cannot merge in this repository.".to_owned()),
-            401 => return Err("GitHub answered 401 to the merge".to_owned()),
-            s => return Err(format!("GitHub answered {s} to the merge")),
-        })
-    }
-
-    async fn tag(&self, repo: &str, tag: &str, sha: &str) -> Result<(), String> {
-        split_repo(repo)?;
-        let token = self.act_token(repo).await?;
-        let url = format!("{}/repos/{repo}/git/refs", self.client.api());
-        let body = json!({"ref": format!("refs/tags/{tag}"), "sha": sha});
-        let (status, _) = self
-            .client
-            .ask(Method::POST, &url, &token, Some(body))
-            .await?;
-        match status {
-            201 => Ok(()),
-            // There already: fine when it is on the same commit, as after a
-            // restart between the tag and the store's write.
-            422 => {
-                let there = self
-                    .client
-                    .call(
-                        &token,
-                        Method::GET,
-                        &format!("/repos/{repo}/git/ref/tags/{}", path_part(tag)),
-                        None,
-                        &[200],
-                        &format!("the tag {tag}"),
-                    )
-                    .await?;
-                let on = parse(&there, "tag", |v| {
-                    v["object"]["sha"].as_str().map(str::to_owned)
-                })?;
-                if on == sha {
-                    Ok(())
-                } else {
-                    Err(format!("the tag {tag} is already on another commit"))
-                }
-            }
-            s => Err(format!("GitHub answered {s} to the tag {tag}")),
-        }
     }
 }
 
@@ -2148,7 +1310,7 @@ async fn send_order(
 /// The epics among the open work, as the milestones read them. A ticket
 /// that did not read fails the read: the milestones never place a release
 /// on epics they could not all see.
-fn epics_of(work: &OpenWork) -> Result<Vec<crate::milestones::Epic>, String> {
+pub(crate) fn epics_of(work: &OpenWork) -> Result<Vec<crate::milestones::Epic>, String> {
     let mut out = Vec::new();
     for (key, got) in work.items.items() {
         let item = match got {

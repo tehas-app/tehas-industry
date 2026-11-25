@@ -91,6 +91,12 @@
 //! sync's reuse of a kept read of the open work; the callers
 //! `WORKSHOP_SYNC` and `WORKSHOP_ACHIEVEMENTS`; and `milestone_of`, the
 //! adapter's reading of a 1.0 milestone number as a target.
+//!
+//! Slice 19, the workshop's milestones: `TicketWrites::set_target`
+//! (`link_writes`); `target_of`, a milestone's number as its target, the
+//! inverse of `milestone_of`; `WORKSHOP_MILESTONES`; and one cell for the
+//! App's bot id per App in a `Program`, so every site of the program takes
+//! the id as soon as any of them reads it.
 #![cfg_attr(
     not(test),
     expect(
@@ -158,7 +164,7 @@ pub use board::KeptReads;
 pub use bridge::{Handles, blocking_on as blocking, off_runtime, on_own_runtime};
 pub use callers::{
     ENGINEER, FILE_ISSUE, HOST, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM, WORKSHOP_ACHIEVEMENTS,
-    WORKSHOP_PAGE, WORKSHOP_SIGN_IN, WORKSHOP_SYNC, WORKSHOP_TOKENS,
+    WORKSHOP_MILESTONES, WORKSHOP_PAGE, WORKSHOP_SIGN_IN, WORKSHOP_SYNC, WORKSHOP_TOKENS,
 };
 pub use deltas::{Of as DeltaOf, resume_cursor};
 pub use gh_login::{GH_BOUND, GhLogin, api_root};
@@ -212,6 +218,15 @@ pub fn milestone_of(target: &tehas_ports::TargetId) -> Option<u64> {
         return None;
     }
     text.parse().ok()
+}
+
+/// The target a milestone's number names on GitHub: the inverse of
+/// [`milestone_of`], for a consumer that holds only the number (a 1.0
+/// store, a request body), so it never writes a target's id itself. A
+/// number GitHub never gives (0) names a target no read answers, so a write
+/// to it is `NotFound`.
+pub fn target_of(number: u64) -> tehas_ports::TargetId {
+    tehas_ports::TargetId::new(number.to_string())
 }
 
 /// Whether a title GitHub answered is the title sent, as the adapter's

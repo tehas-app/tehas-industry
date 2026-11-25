@@ -17,10 +17,9 @@ use queue::{Order, Pin};
 
 use super::*;
 use workshop_auth::Served as _;
-use workshop_sync::milestones::{As, Kind, Offer, Offers, Press, Pressed, Refused, Stage};
+use workshop_sync::milestones::{Kind, Offer, Offers, Press, Pressed, Refused, Sites, Stage};
 use workshop_sync::obeya as rules;
 use workshop_sync::obeya::says::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
-use workshop_sync::ports::Forge as _;
 
 /// What a comment on a ticket with an open millwright ask is told first:
 /// posted, it would be taken as the answer.
@@ -58,7 +57,6 @@ struct Plans {
     board: release::Board,
     chosen: BTreeMap<u64, u64>,
     read_at: Option<i64>,
-    repo: String,
 }
 
 /// A refusal of the release routes: its status and its sentence.
@@ -533,8 +531,7 @@ impl App {
     /// The releases, the queue and the board of `f` as last read.
     fn plans(&self, f: &str) -> Result<Plans, Refusal> {
         // Milestones a person keeps by hand have no slots to plan with.
-        let setup = self
-            .milestone_setup(f)
+        self.milestone_setup(f)
             .filter(|s| s.mode == settings::Milestones::Industry)
             .ok_or_else(|| refusal(StatusCode::NOT_FOUND, NO_RELEASES))?;
         let read = self
@@ -575,7 +572,6 @@ impl App {
             board,
             chosen,
             read_at: s.read_at,
-            repo: setup.repo.clone(),
         })
     }
 
@@ -659,13 +655,12 @@ impl App {
         let _ = self.board.changes.send(Change::Queue(f.to_owned()));
     }
 
-    /// The kind of release a press names, and GitHub's client to make it
-    /// with.
+    /// The kind of release a press names, and the sites to make it through.
     async fn release_press(
         &self,
         f: &str,
         req: Request<Incoming>,
-    ) -> Result<(Kind, Option<Arc<workshop_sync::github::Gh>>, Offer), Box<Response<Out>>> {
+    ) -> Result<(Kind, Option<Sites>, Offer), Box<Response<Out>>> {
         let asked = object(req).await?;
         let kind = match asked["kind"].as_str() {
             Some("minor") => Kind::Minor,
@@ -677,7 +672,7 @@ impl App {
                 ));
             }
         };
-        let gh = self.milestones.get().and_then(|m| m.gh.clone());
+        let gh = self.milestone_sites(f).cloned();
         let offers = self.offers(f).map_err(|(s, why)| refuse(s, &why))?;
         let offer = if kind == Kind::Minor {
             offers.minor
@@ -687,13 +682,18 @@ impl App {
         Ok((kind, gh, offer))
     }
 
-    /// A press that GitHub failed: a sign-in it no longer takes ends the
-    /// person's sessions, as the other writes do.
-    fn release_failed(&self, f: &str, person: &auth::Person, why: &str) -> Response<Out> {
+    /// A press that GitHub failed: a sign-in it no longer takes
+    /// (`Refused::SignedOut`, read from the outcome) ends the person's
+    /// sessions, as the other writes do.
+    fn release_failed(
+        &self,
+        f: &str,
+        person: &auth::Person,
+        why: &str,
+        signed_out: bool,
+    ) -> Response<Out> {
         eprintln!("industry-workshop: {f}: release: {why}");
-        if rules::sign_in_refused(why)
-            && let Some(auth) = self.auth.get()
-        {
+        if signed_out && let Some(auth) = self.auth.get() {
             auth.end_login(&person.login);
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         }
@@ -727,12 +727,13 @@ impl App {
         } else {
             Press::Patch
         };
+        let key = self.hold_person(person);
         let done = workshop_sync::milestones::press(
-            &*gh,
+            &gh,
             setup,
             &self.store,
             &person.login,
-            person.token(),
+            key,
             &what,
             now(),
         )
@@ -755,7 +756,8 @@ impl App {
                 eprintln!("industry-workshop: {f}: prepare refused: {why}");
                 error(StatusCode::CONFLICT, PREPARE_REFUSED)
             }
-            Err(Refused::Failed(why)) => self.release_failed(f, person, &why),
+            Err(Refused::Failed(why)) => self.release_failed(f, person, &why, false),
+            Err(Refused::SignedOut(why)) => self.release_failed(f, person, &why, true),
         }
     }
 
@@ -783,9 +785,9 @@ impl App {
         let (Some(setup), Some(gh)) = (self.milestone_setup(f), gh) else {
             return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
         };
+        let key = self.hold_person(person);
         let done =
-            workshop_sync::milestones::release_bump(&*gh, setup, &self.store, person.token(), kind)
-                .await;
+            workshop_sync::milestones::release_bump(&gh, setup, &self.store, key, kind).await;
         self.release_pressed(f);
         match done {
             Ok(r) => json_answer(
@@ -798,7 +800,8 @@ impl App {
                 }),
             ),
             Err(Refused::Conflict(why)) => error(StatusCode::CONFLICT, &why),
-            Err(Refused::Failed(why)) => self.release_failed(f, person, &why),
+            Err(Refused::Failed(why)) => self.release_failed(f, person, &why, false),
+            Err(Refused::SignedOut(why)) => self.release_failed(f, person, &why, true),
         }
     }
 
@@ -831,6 +834,10 @@ impl App {
             .auth
             .get()
             .ok_or_else(|| refuse(StatusCode::UNAUTHORIZED, "sign in first"))?;
+        let sites = self
+            .milestone_sites(f)
+            .ok_or_else(|| refuse(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES))?;
+        let key = self.hold_person(person);
         let mut done: Vec<(u64, Version, u64)> = Vec::new();
         let mut failed = None;
         let mut signed_out = false;
@@ -839,17 +846,19 @@ impl App {
                 failed = Some(format!("The release of #{} is not open.", w.issue));
                 break;
             };
-            if let Err(e) = auth
-                .gh()
-                .set_milestone(As::Person(person.token()), &p.repo, w.issue, m.number)
-                .await
-            {
-                eprintln!("industry-workshop: {f}: #{}: {e}", w.issue);
-                if rules::sign_in_refused(&e) {
-                    auth.end_login(&person.login);
-                    signed_out = true;
-                }
-                failed = Some(format!("#{} could not be moved: {e}", w.issue));
+            let placed =
+                workshop_sync::milestones::place(sites, key.clone(), w.issue, m.number).await;
+            if let Err(r) = placed {
+                let why = match r {
+                    Refused::SignedOut(why) => {
+                        auth.end_login(&person.login);
+                        signed_out = true;
+                        why
+                    }
+                    Refused::Conflict(why) | Refused::Failed(why) => why,
+                };
+                eprintln!("industry-workshop: {f}: #{}: {why}", w.issue);
+                failed = Some(format!("#{} could not be moved: {why}", w.issue));
                 break;
             }
             done.push((w.issue, w.to, m.number));
@@ -1836,21 +1845,25 @@ impl App {
         {
             return *r;
         }
+        let Some(sites) = self.milestone_sites(f) else {
+            return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
+        };
+        let key = self.hold_person(person);
         for n in &numbers {
-            if let Err(e) = auth
-                .gh()
-                .set_milestone(As::Person(person.token()), &repo, *n, number)
-                .await
-            {
-                eprintln!("industry-workshop: {f}: #{n}: {e}");
-                if rules::sign_in_refused(&e) {
+            match workshop_sync::milestones::place(sites, key.clone(), *n, number).await {
+                Ok(()) => {}
+                Err(Refused::SignedOut(why)) => {
+                    eprintln!("industry-workshop: {f}: #{n}: {why}");
                     auth.end_login(&person.login);
                     return error(StatusCode::UNAUTHORIZED, "sign in first");
                 }
-                return error(
-                    StatusCode::BAD_GATEWAY,
-                    &format!("#{n} was filed, but could not be put in {title}."),
-                );
+                Err(Refused::Conflict(why) | Refused::Failed(why)) => {
+                    eprintln!("industry-workshop: {f}: #{n}: {why}");
+                    return error(
+                        StatusCode::BAD_GATEWAY,
+                        &format!("#{n} was filed, but could not be put in {title}."),
+                    );
+                }
             }
         }
         if let Some(tab) = self.board.tabs.get(f) {

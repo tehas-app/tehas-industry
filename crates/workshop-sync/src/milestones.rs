@@ -12,18 +12,43 @@
 //! ([`keep_with`], `queue::release::ready`).
 //!
 //! The names, versions and the bump are `queue::milestone`'s pure functions.
-//! GitHub is reached through [`Forge`] (`crate::ports`), which `Gh` implements; what waits for
-//! a merge is in the store, so a restart between a press and its merge still
-//! tags it.
+//! GitHub is reached through tehas's ports (I4 slice 19, `reach`): the
+//! factory's [`Sites`], the pass as the factory's account and a press as
+//! the person who pressed; what waits for a merge is in the store, so a
+//! restart between a press and its merge still tags it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use queue::milestone::{self as ms, Standing, Version};
 use queue::release::{self, Due, Facts};
 use serde::{Deserialize, Serialize};
+use tehas_ports::{Mergeable, NotMergeable, Overall, PersonKey, Site};
 
-use crate::ports::Forge;
+use crate::github::{OPEN_REUSE, QueueSite};
 use crate::store::Store;
+
+mod reach;
+
+use reach::{BumpState, By, Failed, Reach};
+
+/// Where a factory's milestones reach GitHub through tehas's ports: the
+/// factory's queue site, which the pass reads and writes through as the
+/// factory's account and the epics are read through as the queue reads
+/// them; and the site a person's press goes through, the ticket pages' own
+/// on the workshop's one `Program`, whose `People` hold their user tokens.
+#[derive(Clone)]
+pub struct Sites {
+    pub queue: QueueSite,
+    /// None: no one presses here (a pass's test).
+    pub person: Option<Arc<dyn Site>>,
+}
+
+impl std::fmt::Debug for Sites {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Sites(..)")
+    }
+}
 
 /// A managed factory's part: its repository and its release settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,26 +115,6 @@ pub struct Epic {
     pub parts: Vec<u64>,
 }
 
-/// A pull request's state, as far as the tag needs it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Pull {
-    pub open: bool,
-    pub merged: bool,
-    pub merge_sha: Option<String>,
-    pub merged_by: Option<String>,
-    /// The head commit, which a merge names so a branch moved since is not
-    /// merged.
-    pub head: Option<String>,
-    /// GitHub's `mergeable`: None while it is still working it out.
-    pub mergeable: Option<bool>,
-    /// GitHub's `mergeable_state`: `clean` when it may be merged and its
-    /// checks pass, `unstable`, `blocked`, `behind`, `dirty`, `draft` or
-    /// `unknown` otherwise.
-    pub mergeable_state: Option<String>,
-    /// Where a person opens it.
-    pub url: Option<String>,
-}
-
 /// A bump pull request as opened: its number, its head commit and where a
 /// person opens it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -157,7 +162,7 @@ pub fn sort_of(issue_type: Option<&str>, title: &str) -> Sort {
     }
 }
 
-/// One issue of a milestone as [`Forge::members`] reads it.
+/// One issue of a milestone as the release rules read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InRelease {
     pub issue: u64,
@@ -178,13 +183,6 @@ pub struct Base {
     pub branch: String,
     pub sha: String,
     pub files: Vec<(String, String)>,
-}
-
-/// Who a write is made as: the App, or a signed-in person by their token.
-#[derive(Clone, Copy, Debug)]
-pub enum As<'a> {
-    App,
-    Person(&'a str),
 }
 
 /// A bump pull request to open.
@@ -381,7 +379,10 @@ pub struct View {
     pub bump: Option<BumpRead>,
 }
 
-/// A pending bump pull request as a pass read it.
+/// A pending bump pull request as a pass read it: whether it can merge
+/// (`Mergeable`) and what its checks add up to, read through tehas's ports;
+/// on the page as 1.x's `mergeable` and `mergeable_state`, our own words
+/// for them now ([`bump_words`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct BumpRead {
     pub number: u64,
@@ -389,17 +390,52 @@ pub struct BumpRead {
     pub head: Option<String>,
     pub mergeable: Option<bool>,
     pub mergeable_state: Option<String>,
+    /// Whether it can merge now, as the code host says.
+    #[serde(skip)]
+    pub merge: Mergeable,
+    /// What its checks add up to; None when they did not read.
+    #[serde(skip)]
+    pub checks: Option<Overall>,
 }
 
 impl BumpRead {
-    pub fn of(number: u64, p: &Pull) -> BumpRead {
+    /// The read of bump `number`: its state, and its checks as they read.
+    fn of(number: u64, p: &BumpState, checks: Option<Overall>) -> BumpRead {
+        let (mergeable, state) = bump_words(p.merge, checks);
         BumpRead {
             number,
             open: p.open,
-            head: p.head.clone(),
-            mergeable: p.mergeable,
-            mergeable_state: p.mergeable_state.clone(),
+            head: Some(p.head.clone()),
+            mergeable,
+            mergeable_state: Some(state.to_owned()),
+            merge: p.merge,
+            checks,
         }
+    }
+}
+
+/// The page's words for whether a bump can merge, 1.x's `mergeable` and
+/// `mergeable_state`, from the code host's `Mergeable` and the checks:
+/// `clean` only for a bump that can merge with its checks passed or none;
+/// `unstable` while its checks have not passed; `dirty` (and not
+/// mergeable) for a conflict; `behind`, `draft` and `blocked` for those
+/// reasons; `unknown`, mergeable not known, for anything else, checks
+/// that did not read among it. Pure, so each word is pinned by a test.
+pub fn bump_words(merge: Mergeable, checks: Option<Overall>) -> (Option<bool>, &'static str) {
+    match merge {
+        Mergeable::Yes => match checks {
+            Some(Overall::Pass | Overall::None) => (Some(true), "clean"),
+            Some(Overall::Fail | Overall::Pending | Overall::Unknown) => (Some(true), "unstable"),
+            None => (Some(true), "unknown"),
+        },
+        Mergeable::No(NotMergeable::Conflict) => (Some(false), "dirty"),
+        Mergeable::No(NotMergeable::Behind) => (Some(true), "behind"),
+        Mergeable::No(NotMergeable::Draft) => (Some(true), "draft"),
+        Mergeable::No(NotMergeable::Blocked | NotMergeable::ReviewWanted) => {
+            (Some(true), "blocked")
+        }
+        Mergeable::No(NotMergeable::ChecksFailing) => (Some(true), "unstable"),
+        Mergeable::No(_) | Mergeable::Unknown => (None, "unknown"),
     }
 }
 
@@ -647,10 +683,38 @@ pub enum Refused {
     Conflict(String),
     /// GitHub or the store failed: 502.
     Failed(String),
+    /// GitHub no longer takes the person's sign-in (`Outcome::SignedOut`):
+    /// their sessions end, 401. What was said is for the log.
+    SignedOut(String),
 }
 
-fn failed(e: String) -> Refused {
-    Refused::Failed(e)
+/// A store's failure, or GitHub's in our words.
+fn failed(e: impl Into<Fault>) -> Refused {
+    match e.into() {
+        Fault::Store(e) => Refused::Failed(e),
+        Fault::Port(f) if f.outcome == Some(tehas_ports::Outcome::SignedOut) => {
+            Refused::SignedOut(f.said)
+        }
+        Fault::Port(f) => Refused::Failed(f.said),
+    }
+}
+
+/// What a press failed on: the store, or a read or write of GitHub.
+enum Fault {
+    Store(String),
+    Port(Failed),
+}
+
+impl From<String> for Fault {
+    fn from(e: String) -> Fault {
+        Fault::Store(e)
+    }
+}
+
+impl From<Failed> for Fault {
+    fn from(f: Failed) -> Fault {
+        Fault::Port(f)
+    }
 }
 
 fn conflict(s: impl Into<String>) -> Refused {
@@ -659,13 +723,8 @@ fn conflict(s: impl Into<String>) -> Refused {
 
 /// One pass over a managed factory: [`keep_with`]'s with no lineup, so
 /// strays and the refill wait. `now` is seconds since the epoch.
-pub async fn keep<F: Forge>(
-    forge: &F,
-    setup: &Setup,
-    store: &Store,
-    now: i64,
-) -> Result<View, String> {
-    keep_with(forge, setup, store, now, None)
+pub async fn keep(sites: &Sites, setup: &Setup, store: &Store, now: i64) -> Result<View, String> {
+    keep_with(sites, setup, store, now, None)
         .await
         .map(|(v, _)| v)
 }
@@ -683,27 +742,29 @@ pub async fn keep<F: Forge>(
 /// and the backlog, is left alone. Strays and the refill need `lineup`,
 /// read by a sync that began after the milestones last changed; without
 /// one they wait. Gives the view and the refill made, if one was.
-pub async fn keep_with<F: Forge>(
-    forge: &F,
+pub async fn keep_with(
+    sites: &Sites,
     setup: &Setup,
     store: &Store,
     now: i64,
     lineup: Option<&Lineup>,
 ) -> Result<(View, Option<Refilled>), String> {
-    let repo = setup.repo.as_str();
+    let gh = &Reach::pass(sites);
     let factory = setup.factory.as_str();
     // A press may write the releases while this pass waits on GitHub, so
     // each write below changes only its own field of them as they are then,
     // never a copy read earlier.
     let since = store.update_releases(factory, |r| Ok(*r.since.get_or_insert(now)))?;
     let kept = store.releases(factory)?;
-    let mut tags = forge.tags(repo).await?;
-    // The pending bump as read here, for whether a person may release it.
+    let mut tags = gh.tags().await?;
+    // The pending bump as read here, for whether a person may release it:
+    // its state and, while it is open, its checks (1.x's `unstable`).
     let mut read = None;
     if let Some(p) = kept.pending.clone() {
-        let pull = forge.pull(repo, p.pull).await?;
+        let pull = gh.change(p.pull).await?;
         if pull.open {
-            read = Some((p.pull, pull.clone()));
+            let checks = gh.checks(&pull.head).await.ok();
+            read = Some(BumpRead::of(p.pull, &pull, checks));
         }
         if pull.merged {
             let sha = pull
@@ -712,13 +773,13 @@ pub async fn keep_with<F: Forge>(
                 .ok_or_else(|| format!("pull request #{} is merged without a commit", p.pull))?;
             let v = Version::parse(&p.version)
                 .ok_or_else(|| format!("store: {:?} is not a version", p.version))?;
-            forge.tag(repo, &v.tag(), &sha).await?;
+            gh.tag(&v.tag(), &sha).await?;
             tags.push(v.tag());
             // A ticket that came into an automatic minor after its bump was
             // prepared is not in it: it moves on to the new next release. A
             // person's bump is released as it always was.
             let carry = if p.kind == Kind::Minor && p.auto {
-                gained(forge, repo, &forge.milestones(repo).await?, &p).await?
+                gained(gh, &gh.milestones().await?, &p).await?
             } else {
                 Vec::new()
             };
@@ -771,7 +832,7 @@ pub async fn keep_with<F: Forge>(
             })?;
         }
     }
-    let mut all = forge.milestones(repo).await?;
+    let mut all = gh.milestones().await?;
     let mut refilled = None;
     // Before any release tag the milestones still start, from 0.1
     // (`ms::Standing::Untagged`).
@@ -786,9 +847,7 @@ pub async fn keep_with<F: Forge>(
             .collect();
         for v in ms::to_close(&open, latest) {
             if let Some((_, m)) = open_named(&all, latest).into_iter().find(|(o, _)| *o == v) {
-                forge
-                    .edit_milestone(As::App, repo, m.number, None, Some(false))
-                    .await?;
+                gh.edit(&By::App, m.number, None, Some(false)).await?;
             }
         }
         let mut still: Vec<Version> = open
@@ -804,9 +863,9 @@ pub async fn keep_with<F: Forge>(
         if due == Due::Released
             && let Some(r) = release::roll(&still, latest)
         {
-            roll(forge, repo, &all, latest, &mut titles, r).await?;
+            roll(gh, &all, latest, &mut titles, r).await?;
             moved = true;
-            all = forge.milestones(repo).await?;
+            all = gh.milestones().await?;
             still = open_named(&all, latest)
                 .into_iter()
                 .map(|(v, _)| v)
@@ -816,7 +875,7 @@ pub async fn keep_with<F: Forge>(
         let make = ms::to_make(&still, standing);
         moved |= !make.is_empty();
         for v in make {
-            open_or_make(forge, As::App, repo, &all, &mut titles, v).await?;
+            open_or_make(gh, &By::App, &all, &mut titles, v).await?;
         }
         if moved {
             store.update_releases(factory, |r| {
@@ -824,16 +883,14 @@ pub async fn keep_with<F: Forge>(
                 Ok(())
             })?;
         }
-        all = forge.milestones(repo).await?;
+        all = gh.milestones().await?;
         if let (Some(current), _) = current_and_next(&all, setup.mode, standing) {
             let from = kept
                 .read_from
                 .map_or(since, |r| r.saturating_sub(READ_MARGIN).max(since));
-            let closed = forge.closed(repo, from).await?;
+            let closed = gh.closed(from).await?;
             for n in ms::joins(&closed, since) {
-                forge
-                    .set_milestone(As::App, repo, n, current.number)
-                    .await?;
+                gh.set(&By::App, n, current.number).await?;
             }
             store.update_releases(factory, |r| {
                 r.read_from = Some(now);
@@ -841,7 +898,7 @@ pub async fn keep_with<F: Forge>(
             })?;
         }
         let pass = Pass {
-            forge,
+            gh,
             setup,
             store,
             all: &all,
@@ -850,7 +907,7 @@ pub async fn keep_with<F: Forge>(
         };
         refilled = pass.place(due, moved, lineup).await?;
         if refilled.is_some() {
-            all = forge.milestones(repo).await?;
+            all = gh.milestones().await?;
         }
         // After the refill, which fills only an empty next, so a pass after
         // the roll waits for it: a ticket carried over from the minor
@@ -863,20 +920,20 @@ pub async fn keep_with<F: Forge>(
             && let (_, Some((_, next))) = current_and_next(&all, setup.mode, standing)
         {
             for n in &carry {
-                forge.set_milestone(As::App, repo, *n, next.number).await?;
+                gh.set(&By::App, *n, next.number).await?;
             }
             store.update_releases(factory, |r| {
                 r.carry.retain(|n| !carry.contains(n));
                 Ok(())
             })?;
-            all = forge.milestones(repo).await?;
+            all = gh.milestones().await?;
         }
     }
-    let epics = forge.recent_epics(repo).await?;
+    let epics = gh.epics(OPEN_REUSE).await?;
     // As they are now, a press during this pass included.
     let kept = store.releases(factory)?;
     let holds = match current_and_next(&all, setup.mode, standing).0 {
-        Some(current) => unreleased(forge, setup, &kept, current.number).await?,
+        Some(current) => unreleased(gh, &kept, current.number).await?,
         None => Vec::new(),
     };
     let mut out = view(
@@ -887,10 +944,8 @@ pub async fn keep_with<F: Forge>(
         rows(&holds),
         kept.pending.clone(),
     );
-    out.bump = read
-        .filter(|(n, _)| kept.pending.as_ref().is_some_and(|p| p.pull == *n))
-        .map(|(n, p)| BumpRead::of(n, &p));
-    if let Some(p) = roll_forward(forge, setup, store, &out, now).await? {
+    out.bump = read.filter(|b| kept.pending.as_ref().is_some_and(|p| p.pull == b.number));
+    if let Some(p) = roll_forward(gh, setup, store, &out, now).await? {
         out.pending = Some(p);
         out.buttons = Buttons::default();
     }
@@ -900,14 +955,9 @@ pub async fn keep_with<F: Forge>(
 /// The open issues of the milestone `p` releases, among `all`: those that
 /// came into it after its bump was prepared, since a bump holds only closed
 /// ones. None when that milestone is not open any more.
-async fn gained<F: Forge>(
-    forge: &F,
-    repo: &str,
-    all: &[Milestone],
-    p: &Pending,
-) -> Result<Vec<u64>, String> {
+async fn gained(gh: &Reach, all: &[Milestone], p: &Pending) -> Result<Vec<u64>, Failed> {
     let v = Version::parse(&p.version)
-        .ok_or_else(|| format!("store: {:?} is not a version", p.version))?
+        .ok_or_else(|| Failed::said(format!("store: {:?} is not a version", p.version)))?
         .milestone();
     let Some(m) = all
         .iter()
@@ -915,8 +965,8 @@ async fn gained<F: Forge>(
     else {
         return Ok(Vec::new());
     };
-    Ok(forge
-        .members(repo, m.number)
+    Ok(gh
+        .members(m.number)
         .await?
         .into_iter()
         .filter(|i| i.open)
@@ -964,8 +1014,8 @@ struct Weighed {
 /// through the code a person's Prepare runs, and holds exactly the issues
 /// read here. What kept each other one back is kept for Obeya. A pass that
 /// finds the lock taken leaves the decision to the next one.
-async fn roll_forward<F: Forge>(
-    forge: &F,
+async fn roll_forward(
+    gh: &Reach,
     setup: &Setup,
     store: &Store,
     v: &View,
@@ -993,7 +1043,6 @@ async fn roll_forward<F: Forge>(
         return Ok(None);
     }
     let factory = setup.factory.as_str();
-    let repo = setup.repo.as_str();
     let Some(_pressing) = store.pressing(factory) else {
         return Ok(None);
     };
@@ -1001,16 +1050,16 @@ async fn roll_forward<F: Forge>(
     if kept.pending.is_some() {
         return Ok(None);
     }
-    let tags = forge.tags(repo).await?;
+    let tags = gh.tags().await?;
     let standing = ms::standing(&tags);
     if matches!(standing, Standing::Pre(_)) {
         return Ok(None);
     }
-    let all = forge.milestones(repo).await?;
+    let all = gh.milestones().await?;
     let (current, next) = current_and_next(&all, setup.mode, standing);
     let released: BTreeSet<u64> = kept.done.iter().flat_map(|d| d.holds.clone()).collect();
     let weigh = async |kind: Kind, version: Version, m: &Milestone| -> Result<Weighed, String> {
-        let read = forge.members(repo, m.number).await?;
+        let read = gh.members(m.number).await?;
         let members = as_members(store, factory, &read)?;
         let done = match kind {
             Kind::Patch => release::patch_done(&members, &released),
@@ -1081,12 +1130,12 @@ async fn roll_forward<F: Forge>(
         && let Ok(holds) = &w.done
     {
         let by = Who {
-            who: As::App,
+            who: By::App,
             login: INDUSTRY,
             said: "prepared by industry on its own: every issue in it is closed".to_owned(),
         };
         match open_release(
-            forge,
+            gh,
             setup,
             rel,
             store,
@@ -1106,7 +1155,7 @@ async fn roll_forward<F: Forge>(
                 at: now,
                 why,
             }),
-            Err(Refused::Failed(e)) => checked.push(Checked {
+            Err(Refused::Failed(e) | Refused::SignedOut(e)) => checked.push(Checked {
                 kind: w.kind,
                 version: w.version.to_string(),
                 at: now,
@@ -1126,7 +1175,7 @@ async fn roll_forward<F: Forge>(
 /// Who prepares a release: as whom it is written, the login the record
 /// names, and how the bump's text says it was made.
 struct Who<'a> {
-    who: As<'a>,
+    who: By,
     login: &'a str,
     said: String,
 }
@@ -1135,8 +1184,8 @@ struct Who<'a> {
 /// step a person's Prepare and an automatic roll share. The caller holds
 /// the press lock. `holds` is what it releases.
 #[allow(clippy::too_many_arguments)]
-async fn open_release<F: Forge>(
-    forge: &F,
+async fn open_release(
+    gh: &Reach,
     setup: &Setup,
     release: &settings::Release,
     store: &Store,
@@ -1147,8 +1196,7 @@ async fn open_release<F: Forge>(
     holds: Vec<Held>,
     now: i64,
 ) -> Result<Pending, Refused> {
-    let repo = setup.repo.as_str();
-    let base = forge.base(repo, &release.files).await.map_err(failed)?;
+    let base = gh.base(&release.files).await.map_err(failed)?;
     let files =
         ms::bump(&base.files, &release.pattern, &version.to_string()).map_err(Refused::Conflict)?;
     let list: String = holds
@@ -1172,10 +1220,7 @@ async fn open_release<F: Forge>(
         ),
         files,
     };
-    let opened = forge
-        .open_bump(by.who, repo, &base, &bump)
-        .await
-        .map_err(failed)?;
+    let opened = gh.propose(&by.who, &base, &bump).await.map_err(failed)?;
     let pull = opened.number;
     let pending = Pending {
         version: version.to_string(),
@@ -1187,7 +1232,7 @@ async fn open_release<F: Forge>(
         head: opened.head,
         url: opened.url,
         changes: holds,
-        auto: matches!(by.who, As::App),
+        auto: by.who == By::App,
     };
     store
         .update_releases(&setup.factory, |r| match &r.pending {
@@ -1211,9 +1256,8 @@ async fn open_release<F: Forge>(
 /// own name, then a fresh next made at the backlog's old version. In that
 /// order, so a pass between the two never reads a backlog that is gone, and
 /// the pass after it only makes the next.
-async fn roll<F: Forge>(
-    forge: &F,
-    repo: &str,
+async fn roll(
+    gh: &Reach,
     all: &[Milestone],
     latest: Version,
     titles: &mut Vec<String>,
@@ -1231,8 +1275,7 @@ async fn roll<F: Forge>(
     // None: a pass before this one retitled it, then stopped.
     if let Some((_, to)) = r.backlog {
         let title = ms::title(to, &name);
-        forge
-            .edit_milestone(As::App, repo, backlog.number, Some(&title), None)
+        gh.edit(&By::App, backlog.number, Some(&title), None)
             .await?;
         titles.push(title);
     }
@@ -1241,14 +1284,14 @@ async fn roll<F: Forge>(
     let mut history = ms::history(titles, r.next);
     history.push(name);
     let made = ms::title(r.next, &ms::next_name(&history, r.next));
-    forge.make_milestone(As::App, repo, &made).await?;
+    gh.make(&By::App, &made).await?;
     titles.push(made);
     Ok(())
 }
 
 /// What the placing part of a pass reads from.
-struct Pass<'a, F> {
-    forge: &'a F,
+struct Pass<'a> {
+    gh: &'a Reach,
     setup: &'a Setup,
     store: &'a Store,
     /// Every milestone, as they are after this pass made its own.
@@ -1258,7 +1301,7 @@ struct Pass<'a, F> {
     now: i64,
 }
 
-impl<F: Forge> Pass<'_, F> {
+impl Pass<'_> {
     /// The open milestone of version `v`.
     fn milestone(&self, v: Version) -> Option<&Milestone> {
         open_named(self.all, self.latest)
@@ -1276,7 +1319,6 @@ impl<F: Forge> Pass<'_, F> {
         lineup: Option<&Lineup>,
     ) -> Result<Option<Refilled>, String> {
         let factory = self.setup.factory.as_str();
-        let repo = self.setup.repo.as_str();
         let handled = self.latest.milestone().to_string();
         if due == Due::Start {
             store_handled(self.store, factory, &handled)?;
@@ -1317,9 +1359,7 @@ impl<F: Forge> Pass<'_, F> {
                 let Some(m) = self.milestone(w.to) else {
                     continue;
                 };
-                self.forge
-                    .set_milestone(As::App, repo, w.issue, m.number)
-                    .await?;
+                self.gh.set(&By::App, w.issue, m.number).await?;
                 view.releases.insert(w.issue, w.to);
             }
         }
@@ -1367,9 +1407,7 @@ impl<F: Forge> Pass<'_, F> {
                 let Some(m) = self.milestone(w.to) else {
                     continue;
                 };
-                self.forge
-                    .set_milestone(As::App, repo, w.issue, m.number)
-                    .await?;
+                self.gh.set(&By::App, w.issue, m.number).await?;
             }
             told = Some(Refilled {
                 release: next.title.clone(),
@@ -1394,40 +1432,32 @@ fn store_handled(store: &Store, factory: &str, handled: &str) -> Result<(), Stri
 /// twice: GitHub refuses a second milestone of the same title. `titles` is
 /// every title so far, and gets the new one, so two made in one pass never
 /// share a word.
-async fn open_or_make<F: Forge>(
-    forge: &F,
-    who: As<'_>,
-    repo: &str,
+async fn open_or_make(
+    gh: &Reach,
+    who: &By,
     all: &[Milestone],
     titles: &mut Vec<String>,
     v: Version,
-) -> Result<String, String> {
+) -> Result<String, Failed> {
     let again = all
         .iter()
         .find(|m| !m.open && ms::parse_title(&m.title).is_some_and(|(o, _)| o == v));
     if let Some(m) = again {
-        forge
-            .edit_milestone(who, repo, m.number, None, Some(true))
-            .await?;
+        gh.edit(who, m.number, None, Some(true)).await?;
         return Ok(m.title.clone());
     }
     let name = ms::next_name(&ms::history(titles, v), v);
     let made = ms::title(v, &name);
-    forge.make_milestone(who, repo, &made).await?;
+    gh.make(who, &made).await?;
     titles.push(made.clone());
     Ok(made)
 }
 
 /// The closed issues of the current milestone no release took yet.
-async fn unreleased<F: Forge>(
-    forge: &F,
-    setup: &Setup,
-    kept: &Releases,
-    current: u64,
-) -> Result<Vec<Held>, String> {
+async fn unreleased(gh: &Reach, kept: &Releases, current: u64) -> Result<Vec<Held>, Failed> {
     let released: Vec<u64> = kept.done.iter().flat_map(|d| d.holds.clone()).collect();
-    Ok(forge
-        .closed_held(&setup.repo, current)
+    Ok(gh
+        .closed_held(current)
         .await?
         .into_iter()
         .filter(|h| !released.contains(&h.issue))
@@ -1443,18 +1473,20 @@ fn rows(held: &[Held]) -> Vec<Row> {
         .collect()
 }
 
-/// What `login` pressed, as them with `token`: writes it to GitHub and says
-/// what was done.
-pub async fn press<F: Forge>(
-    forge: &F,
+/// What `login` pressed, as them: the person whose user token the
+/// program's `People` hold under `person`. Writes it to GitHub through the
+/// person's site and says what was done.
+pub async fn press(
+    sites: &Sites,
     setup: &Setup,
     store: &Store,
     login: &str,
-    token: &str,
+    person: PersonKey,
     what: &Press,
     now: i64,
 ) -> Result<Pressed, Refused> {
-    let repo = setup.repo.as_str();
+    let gh = &Reach::press(sites);
+    let as_person = By::Person(person);
     if setup.mode != settings::Milestones::Industry {
         return Err(conflict(
             "a person keeps this factory's milestones by hand, on GitHub",
@@ -1465,7 +1497,7 @@ pub async fn press<F: Forge>(
             "this factory has no [release] settings, so it makes no releases",
         ));
     }
-    let tags = forge.tags(repo).await.map_err(failed)?;
+    let tags = gh.tags().await.map_err(failed)?;
     let standing = ms::standing(&tags);
     if matches!(what, Press::Patch | Press::Release) && matches!(standing, Standing::Pre(_)) {
         return Err(conflict(
@@ -1473,7 +1505,7 @@ pub async fn press<F: Forge>(
         ));
     }
     let latest = standing.base();
-    let all = forge.milestones(repo).await.map_err(failed)?;
+    let all = gh.milestones().await.map_err(failed)?;
     let (current, next) = current_and_next(&all, setup.mode, standing);
     match what {
         Press::Pull { epic, into } => {
@@ -1489,16 +1521,13 @@ pub async fn press<F: Forge>(
                     .map(|(_, m)| m),
             }
             .ok_or_else(|| conflict("that milestone is not made yet; try again in a minute"))?;
-            let epics = forge.epics(repo).await.map_err(failed)?;
+            let epics = gh.epics(0).await.map_err(failed)?;
             let e = epics
                 .iter()
                 .find(|e| e.number == *epic)
                 .ok_or_else(|| conflict(format!("#{epic} is not an open epic")))?;
             for n in std::iter::once(e.number).chain(e.parts.iter().copied()) {
-                forge
-                    .set_milestone(As::Person(token), repo, n, target.number)
-                    .await
-                    .map_err(failed)?;
+                gh.set(&as_person, n, target.number).await.map_err(failed)?;
             }
             Ok(Pressed::said(format!(
                 "#{epic} and its parts are in {}",
@@ -1522,8 +1551,7 @@ pub async fn press<F: Forge>(
                     m.title
                 )));
             }
-            forge
-                .edit_milestone(As::Person(token), repo, m.number, None, Some(false))
+            gh.edit(&as_person, m.number, None, Some(false))
                 .await
                 .map_err(failed)?;
             Ok(Pressed::said(format!("{} is dropped", m.title)))
@@ -1548,7 +1576,7 @@ pub async fn press<F: Forge>(
                 })?;
                 let current =
                     current.ok_or_else(|| conflict("the current milestone is not made yet"))?;
-                let holds = unreleased(forge, setup, &kept, current.number)
+                let holds = unreleased(gh, &kept, current.number)
                     .await
                     .map_err(failed)?;
                 (patch, Kind::Patch, holds, current.title.clone())
@@ -1561,16 +1589,16 @@ pub async fn press<F: Forge>(
                     )));
                 }
                 let kind = Kind::Minor;
-                let holds = forge.closed_held(repo, m.number).await.map_err(failed)?;
+                let holds = gh.closed_held(m.number).await.map_err(failed)?;
                 (v, kind, holds, m.title.clone())
             };
             let by = Who {
-                who: As::Person(token),
+                who: as_person,
                 login,
                 said: format!("pressed by @{login} in the Milestones view"),
             };
             let pending = open_release(
-                forge, setup, release, store, &by, kind, version, &title, holds, now,
+                gh, setup, release, store, &by, kind, version, &title, holds, now,
             )
             .await?;
             let pull = pending.pull;
@@ -1580,6 +1608,27 @@ pub async fn press<F: Forge>(
             })
         }
     }
+}
+
+/// Puts ticket `issue` in milestone `milestone` as the person whose user
+/// token the program's `People` hold under `person`, through the person's
+/// site: Obeya's moves and a filed ticket's release. What failed is said
+/// as a clause in our words, for the caller's sentence.
+pub async fn place(
+    sites: &Sites,
+    person: PersonKey,
+    issue: u64,
+    milestone: u64,
+) -> Result<(), Refused> {
+    Reach::press(sites)
+        .set(&By::Person(person), issue, milestone)
+        .await
+        .map_err(|f| {
+            failed(Failed {
+                said: f.clause(),
+                outcome: f.outcome,
+            })
+        })
 }
 
 /// What a press did: what the page says, and the release it prepared, if it
@@ -1631,9 +1680,10 @@ pub enum Stage {
     Prepared,
 }
 
-/// A bump pull request: its number and where a person opens it.
+/// A version bump as Obeya names it, its pull request's number and where a
+/// person opens it: on Obeya's wire as an offer's `pull`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct PullRef {
+pub struct BumpRef {
     pub number: u64,
     pub url: Option<String>,
 }
@@ -1647,7 +1697,7 @@ pub struct Offer {
     pub state: Stage,
     pub prepare: Can,
     pub release: Can,
-    pub pull: Option<PullRef>,
+    pub pull: Option<BumpRef>,
     pub changes: Vec<Held>,
     /// The release notes the bump writes. Industry's bump writes none.
     pub notes: Option<String>,
@@ -1727,8 +1777,12 @@ fn open_said(n: u64, release: &str) -> String {
 }
 
 /// Whether a prepared bump, as last read, may be merged now: open, at the
-/// head it was prepared with, without conflicts, and with its checks passed
-/// where GitHub reports them. Pure, so each refusal is tested.
+/// head it was prepared with, mergeable as the code host says, and its
+/// checks passed or none. Pure, so each refusal is tested. It fails
+/// closed: a merge state or a reason not known, and checks that did not
+/// read, refuse, with the reason; 1.x's `unstable` bump (checks not passed,
+/// which the adapter's `Mergeable` holds mergeable) is refused by its
+/// checks.
 pub fn merge_gate(b: &BumpRead, prepared: Option<&str>) -> Result<(), &'static str> {
     if !b.open {
         return Err(BUMP_CLOSED);
@@ -1738,17 +1792,18 @@ pub fn merge_gate(b: &BumpRead, prepared: Option<&str>) -> Result<(), &'static s
         (_, None) => return Err(BUMP_UNKNOWN),
         _ => {}
     }
-    let state = b.mergeable_state.as_deref().unwrap_or("unknown");
-    if b.mergeable == Some(false) || state == "dirty" {
-        return Err(BUMP_CONFLICTS);
-    }
-    match (b.mergeable, state) {
-        (Some(true), "clean" | "has_hooks") => Ok(()),
-        (_, "unstable") => Err(BUMP_CHECKS),
-        (_, "blocked") => Err(BUMP_BLOCKED),
-        (_, "behind") => Err(BUMP_BEHIND),
-        (_, "draft") => Err(BUMP_DRAFT),
-        _ => Err(BUMP_UNKNOWN),
+    match b.merge {
+        Mergeable::Yes => match b.checks {
+            Some(Overall::Pass | Overall::None) => Ok(()),
+            Some(Overall::Fail | Overall::Pending | Overall::Unknown) => Err(BUMP_CHECKS),
+            None => Err(BUMP_UNKNOWN),
+        },
+        Mergeable::No(NotMergeable::Conflict) => Err(BUMP_CONFLICTS),
+        Mergeable::No(NotMergeable::ChecksFailing) => Err(BUMP_CHECKS),
+        Mergeable::No(NotMergeable::Behind) => Err(BUMP_BEHIND),
+        Mergeable::No(NotMergeable::Draft) => Err(BUMP_DRAFT),
+        Mergeable::No(NotMergeable::Blocked | NotMergeable::ReviewWanted) => Err(BUMP_BLOCKED),
+        Mergeable::No(_) | Mergeable::Unknown => Err(BUMP_UNKNOWN),
     }
 }
 
@@ -1920,7 +1975,7 @@ pub fn offers(v: &View, roll: Option<settings::Roll>, kept: &Releases) -> Offers
             },
             prepare,
             release,
-            pull: prepared.map(|p| PullRef {
+            pull: prepared.map(|p| BumpRef {
                 number: p.pull,
                 url: p.url.clone(),
             }),
@@ -1955,18 +2010,20 @@ pub struct Released {
     pub url: Option<String>,
 }
 
-/// The second step of a release: `login` merges the prepared bump of `kind`
-/// as them with `token`, read again from GitHub first, so a bump whose
+/// The second step of a release: the person whose user token the program's
+/// `People` hold under `person` merges the prepared bump of `kind` as
+/// them, read again from GitHub first, its checks among it, so a bump whose
 /// checks have not passed, or whose head moved since it was prepared, is
 /// refused. The pass then tags the merge commit as it does for a merge made
 /// on GitHub, and records who pressed and who merged.
-pub async fn release_bump<F: Forge>(
-    forge: &F,
+pub async fn release_bump(
+    sites: &Sites,
     setup: &Setup,
     store: &Store,
-    token: &str,
+    person: PersonKey,
     kind: Kind,
 ) -> Result<Released, Refused> {
+    let gh = &Reach::press(sites);
     let _pressing = store.pressing(&setup.factory).ok_or_else(|| {
         conflict("Another release press is being handled. Try again in a minute.")
     })?;
@@ -1976,7 +2033,7 @@ pub async fn release_bump<F: Forge>(
         Some(_) => return Err(conflict(OTHER_WAITS)),
         None => return Err(conflict(PREPARE_FIRST)),
     };
-    let pull = forge.pull(&setup.repo, p.pull).await.map_err(failed)?;
+    let pull = gh.change(p.pull).await.map_err(failed)?;
     if pull.merged {
         return Err(conflict("The version bump is merged already."));
     }
@@ -1988,13 +2045,10 @@ pub async fn release_bump<F: Forge>(
     // is released as it always was, so a factory with roll off is not
     // changed.
     if p.auto {
-        let all = forge.milestones(&setup.repo).await.map_err(failed)?;
-        let more = gained(forge, &setup.repo, &all, &p).await.map_err(failed)?;
+        let all = gh.milestones().await.map_err(failed)?;
+        let more = gained(gh, &all, &p).await.map_err(failed)?;
         if !more.is_empty() {
-            forge
-                .close_pull(&setup.repo, p.pull)
-                .await
-                .map_err(failed)?;
+            gh.close(p.pull).await.map_err(failed)?;
             store
                 .update_releases(&setup.factory, |r| {
                     if r.pending.as_ref() == Some(&p) {
@@ -2006,11 +2060,12 @@ pub async fn release_bump<F: Forge>(
             return Err(conflict(gained_said(&p.version, more.len())));
         }
     }
-    let read = BumpRead::of(p.pull, &pull);
+    // Checks that do not read refuse the merge: the gate fails closed.
+    let checks = gh.checks(&pull.head).await.ok();
+    let read = BumpRead::of(p.pull, &pull, checks);
     merge_gate(&read, p.head.as_deref()).map_err(conflict)?;
-    let head = read.head.clone().unwrap_or_default();
-    match forge
-        .merge(token, &setup.repo, p.pull, &head)
+    match gh
+        .merge(&By::Person(person), p.pull, &pull.head)
         .await
         .map_err(failed)?
     {

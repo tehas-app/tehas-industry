@@ -303,3 +303,185 @@ fn a_targets_milestone_number_is_the_adapters_to_read() {
         );
     }
 }
+
+/// A site of `repo` on `program` for `app`, playing `steps`, with the
+/// factory's tokens for it kept in the program's store, whole and for
+/// reading, so no mint is asked.
+fn played_on(
+    program: &super::super::site::Program,
+    repo: &str,
+    app: crate::App,
+    bot: Option<u64>,
+    steps: Vec<super::super::replay::Step>,
+) -> (Arc<GitHub>, Arc<super::super::replay::Player>) {
+    use super::super::replay::{Player, Recording};
+    use tehas_ports::{At, Covers, SiteId, Token};
+    let player = Arc::new(Player::new(Recording {
+        fixture: "acme: hand-made in GitHub's shapes".to_owned(),
+        steps,
+    }));
+    for scope in [Scope::Full, Scope::Read] {
+        program.tokens().keep(
+            &Covers::Site(SiteId::new(repo)),
+            scope,
+            &Token::new(
+                Secret::new("ghs_keptforthereplay"),
+                At::new(net::now() + 3600),
+            ),
+        );
+    }
+    let (keyring, _) = keyring();
+    let mut options = Options::new("industry-test", repo, keyring);
+    options.app = Some(app);
+    options.play = Some(Arc::clone(&player));
+    options.bot = bot;
+    (program.site_of(options).expect("a playing site"), player)
+}
+
+/// The App's bot account, as GitHub's REST answers it.
+fn bot_rest(login: &str, id: u64) -> String {
+    serde_json::json!({ "login": login, "type": "Bot", "id": id }).to_string()
+}
+
+/// Every step asked, in order, and nothing else.
+fn asked_all(p: &super::super::replay::Player) {
+    assert!(p.misses().is_empty(), "{:?}", p.misses());
+    assert_eq!(p.left(), 0, "steps not asked");
+}
+
+/// The kind of account `id` as `site` reads it, as the factory, in one
+/// pass of `blocking`.
+async fn kind_of(site: &Arc<GitHub>, id: u64) -> tehas_ports::AccountKind {
+    blocking(site, C, move |h| {
+        h.identity(&Actor::Ours(Scope::Full))?
+            .account(&tehas_ports::AccountId::new(id.to_string()))
+    })
+    .await
+    .expect("the account")
+    .kind
+}
+
+/// Every site a program builds for one App holds one cell of the App's bot
+/// id (I4 slice 19): once `me` reads it through one queue site, a person
+/// site and another queue site tell the factory's account `Ours` with no
+/// identity request of their own; a spoof stays a bot on both; a site of
+/// another App never takes the id.
+#[tokio::test(flavor = "current_thread")]
+async fn a_programs_sites_of_one_app_share_its_bot_id_once_any_reads_it() {
+    use super::reads::{Q, ok};
+    use tehas_ports::AccountKind;
+    const BOT: u64 = 900;
+    let state = testing::TestDir::new("gh-program-bot");
+    let program = super::super::site::Program::new(state.path());
+    let users = Q::Get("/users/acme-factory%5Bbot%5D".to_owned());
+    let (queue, queue_played) = played_on(
+        &program,
+        REPO,
+        super::app(),
+        None,
+        vec![
+            Q::Get("/app".to_owned()).step(ok(r#"{"slug":"acme-factory","id":12345}"#)),
+            users.step(ok(&bot_rest("acme-factory[bot]", BOT))),
+        ],
+    );
+    let read = |id: u64, login: &str| Q::Get(format!("/user/{id}")).step(ok(&bot_rest(login, id)));
+    let (person, person_played) = played_on(
+        &program,
+        REPO,
+        super::app(),
+        None,
+        vec![read(BOT, "acme-factory[bot]"), read(7, "acme-factory[bot]")],
+    );
+    let (other, other_played) = played_on(
+        &program,
+        "acme/other",
+        super::app(),
+        None,
+        vec![read(BOT, "acme-factory[bot]"), read(7, "acme-factory[bot]")],
+    );
+    let another_app = crate::App {
+        id: 777,
+        pem: super::app().pem,
+    };
+    let (theirs, theirs_played) = played_on(
+        &program,
+        "acme/theirs",
+        another_app,
+        None,
+        vec![read(BOT, "acme-factory[bot]")],
+    );
+    // Before any read, no account is ours, on any site.
+    assert_eq!(person.shared().bot(), None);
+    let me = blocking(&queue, C, |h| h.identity(&Actor::Ours(Scope::Read))?.me())
+        .await
+        .expect("me reads");
+    assert_eq!(me.kind, AccountKind::Ours);
+    asked_all(&queue_played);
+    // The person site and the other queue site take it, asking nothing of
+    // who the App is.
+    assert_eq!(kind_of(&person, BOT).await, AccountKind::Ours);
+    assert_eq!(kind_of(&other, BOT).await, AccountKind::Ours);
+    // A bot of the App's login and another id is no account of ours.
+    assert_eq!(kind_of(&person, 7).await, AccountKind::Bot);
+    assert_eq!(kind_of(&other, 7).await, AccountKind::Bot);
+    asked_all(&person_played);
+    asked_all(&other_played);
+    // Another App's site keeps a cell of its own.
+    assert_eq!(kind_of(&theirs, BOT).await, AccountKind::Bot);
+    asked_all(&theirs_played);
+}
+
+/// An id the program gave stands for every site of the App: a `me` that
+/// answers another id is inconsistent, and the given id is not replaced.
+#[tokio::test(flavor = "current_thread")]
+async fn a_given_bot_id_is_not_replaced_by_a_read_on_any_site_of_the_app() {
+    use super::reads::{Q, ok};
+    use tehas_ports::{AccountKind, Kept, SiteId, Unread};
+    const BOT: u64 = 900;
+    let state = testing::TestDir::new("gh-program-given-bot");
+    let program = super::super::site::Program::new(state.path());
+    let users = Q::Get("/users/acme-factory%5Bbot%5D".to_owned());
+    let (queue, queue_played) = played_on(
+        &program,
+        REPO,
+        super::app(),
+        Some(BOT),
+        vec![
+            users.step(ok(&bot_rest("acme-factory[bot]", 7))),
+            Q::Get("/app".to_owned()).step(ok(r#"{"slug":"acme-factory","id":12345}"#)),
+            users.step(ok(&bot_rest("acme-factory[bot]", 7))),
+        ],
+    );
+    program
+        .tokens()
+        .keep_fact(&SiteId::new(REPO), Kept::Me, "acme-factory[bot]");
+    let (person, person_played) = played_on(
+        &program,
+        REPO,
+        super::app(),
+        None,
+        vec![Q::Get(format!("/user/{BOT}")).step(ok(&bot_rest("acme-factory[bot]", BOT)))],
+    );
+    let me = blocking(&queue, C, |h| h.identity(&Actor::Ours(Scope::Read))?.me()).await;
+    assert_eq!(
+        me.map(|a| a.kind),
+        Err(Outcome::Unread(Unread::Inconsistent))
+    );
+    asked_all(&queue_played);
+    assert_eq!(person.shared().bot(), Some(BOT));
+    assert_eq!(kind_of(&person, BOT).await, AccountKind::Ours);
+    asked_all(&person_played);
+}
+
+/// The target a milestone's number names is the adapter's to write too,
+/// the inverse of its reading (I4 slice 19).
+#[test]
+fn a_milestones_target_is_the_adapters_to_write() {
+    use super::super::{milestone_of, target_of};
+    assert_eq!(target_of(12), tehas_ports::TargetId::new("12"));
+    for n in [1, 7, 12, 99_999] {
+        assert_eq!(milestone_of(&target_of(n)), Some(n), "{n}");
+    }
+    // GitHub gives no milestone 0: its target names none a read answers.
+    assert_eq!(milestone_of(&target_of(0)), None);
+}

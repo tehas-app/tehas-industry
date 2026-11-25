@@ -1,143 +1,17 @@
-//! The stand-ins for what the workshop reaches outside itself: GitHub as the
-//! milestones reach it, the assistant's tools' reads, and the
-//! factory's start order and its own reads through the gate. Each is a
-//! trait, so tests can stand in, and each is implemented beside its adapter
-//! (`Gh`, the gate). This is the one place I4 swaps for tehas's ports (plan
-//! `docs/plans/2026-11-21-coding-standard-v2.md`, I7, "What waits for I4").
-//! GitHub's web flow for a sign-in went to the GitHub adapter's identity
-//! port in I4 slice 20a.
-
-use std::future::Future;
+//! The stand-ins for what the workshop reaches outside itself: the
+//! assistant's tools' reads, and the factory's start order and its own
+//! reads through the gate. Each is a trait, so tests can stand in, and each
+//! is implemented beside its adapter (the gate). This is the one place I4
+//! swaps for tehas's ports (plan `docs/plans/2026-11-21-coding-standard-v2.md`,
+//! I7, "What waits for I4"). GitHub's web flow for a sign-in went to the
+//! GitHub adapter's identity port in I4 slice 20a, and the milestones'
+//! `Forge` to tehas's ports in slice 19 (`crate::milestones`).
 
 use factory_api::OrderShow;
 use factory_api::factory::{AnswerAsk, AnswerOutcome, QuestionOutcome};
-use queue::milestone::Closed;
 use tehas_ports::WorkItem;
 
-use crate::milestones::{
-    As, Base, Bump, Epic, Held, InRelease, Merge, Milestone, Opened, Pull, sort_of,
-};
 use crate::ticket_chat::Fut;
-
-/// GitHub as the milestones read and write it.
-pub trait Forge: Sync {
-    /// Every milestone, open and closed.
-    fn milestones(&self, repo: &str)
-    -> impl Future<Output = Result<Vec<Milestone>, String>> + Send;
-    fn tags(&self, repo: &str) -> impl Future<Output = Result<Vec<String>, String>> + Send;
-    /// The open epics, read from GitHub now: what a person's press acts on.
-    fn epics(&self, repo: &str) -> impl Future<Output = Result<Vec<Epic>, String>> + Send;
-    /// The open epics for a background pass, which may come from a recent
-    /// read of the same repository. A press never takes them from here: an
-    /// edit made in GitHub since that read would not be in them.
-    fn recent_epics(&self, repo: &str) -> impl Future<Output = Result<Vec<Epic>, String>> + Send {
-        self.epics(repo)
-    }
-    /// The issues closed since `since`, seconds since the epoch.
-    fn closed(
-        &self,
-        repo: &str,
-        since: i64,
-    ) -> impl Future<Output = Result<Vec<Closed>, String>> + Send;
-    /// The closed issues a milestone holds, (number, title).
-    fn closed_in(
-        &self,
-        repo: &str,
-        milestone: u64,
-    ) -> impl Future<Output = Result<Vec<(u64, String)>, String>> + Send;
-    /// The closed issues a milestone holds, each with its kind of change.
-    /// Without the issue types at hand, each is read by its title.
-    fn closed_held(
-        &self,
-        repo: &str,
-        milestone: u64,
-    ) -> impl Future<Output = Result<Vec<Held>, String>> + Send {
-        async move {
-            Ok(self
-                .closed_in(repo, milestone)
-                .await?
-                .into_iter()
-                .map(|(issue, title)| Held {
-                    issue,
-                    kind: sort_of(None, &title),
-                    title,
-                })
-                .collect())
-        }
-    }
-    /// Makes an open milestone, and gives its number.
-    fn make_milestone(
-        &self,
-        who: As<'_>,
-        repo: &str,
-        title: &str,
-    ) -> impl Future<Output = Result<u64, String>> + Send;
-    /// Renames a milestone, or opens or closes it.
-    fn edit_milestone(
-        &self,
-        who: As<'_>,
-        repo: &str,
-        number: u64,
-        title: Option<&str>,
-        open: Option<bool>,
-    ) -> impl Future<Output = Result<(), String>> + Send;
-    fn set_milestone(
-        &self,
-        who: As<'_>,
-        repo: &str,
-        issue: u64,
-        milestone: u64,
-    ) -> impl Future<Output = Result<(), String>> + Send;
-    /// The default branch's head and `paths` as they are on it.
-    fn base(
-        &self,
-        repo: &str,
-        paths: &[String],
-    ) -> impl Future<Output = Result<Base, String>> + Send;
-    /// Opens `bump` on a branch from `base` as `who`, a person or the App,
-    /// and gives the pull request's number, head and address. A branch of
-    /// the same name that holds industry's own bump, left by a pull request
-    /// closed unmerged, is moved to the new one. One an open pull request
-    /// uses, or one that is not such a bump, is refused.
-    fn open_bump(
-        &self,
-        who: As<'_>,
-        repo: &str,
-        base: &Base,
-        bump: &Bump,
-    ) -> impl Future<Output = Result<Opened, String>> + Send;
-    fn pull(&self, repo: &str, number: u64) -> impl Future<Output = Result<Pull, String>> + Send;
-    /// Closes pull request `number` unmerged, as the App.
-    fn close_pull(
-        &self,
-        repo: &str,
-        number: u64,
-    ) -> impl Future<Output = Result<(), String>> + Send;
-    /// Every issue milestone `milestone` holds, open and closed, read from
-    /// GitHub now: what industry decides a release on.
-    fn members(
-        &self,
-        repo: &str,
-        milestone: u64,
-    ) -> impl Future<Output = Result<Vec<InRelease>, String>> + Send;
-    /// Merges pull request `number` as the person, only while its head is
-    /// `head`. Never with an administrator's bypass: GitHub's own rules of
-    /// the branch hold.
-    fn merge(
-        &self,
-        token: &str,
-        repo: &str,
-        number: u64,
-        head: &str,
-    ) -> impl Future<Output = Result<Merge, String>> + Send;
-    /// Tags `sha` as the App. A tag that is already on `sha` is fine.
-    fn tag(
-        &self,
-        repo: &str,
-        tag: &str,
-        sha: &str,
-    ) -> impl Future<Output = Result<(), String>> + Send;
-}
 
 /// The factory's start order, as the workshop reaches it (the gate's
 /// `factory order <p>`). A trait, so tests can stand in. The gate adds
