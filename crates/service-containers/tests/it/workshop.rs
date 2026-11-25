@@ -677,10 +677,33 @@ fn a_missing_applied_file_applies_everything() {
     );
 }
 
-/// What 1.x's patrol left goes, as root: in the container its sudoers rule
-/// first, then `industry-patrol` and the patrol's token directory, and on
-/// the host the program and the `.prev` an upgrade kept of it. Nothing
-/// pushes `industry-patrol` any more.
+/// The paths 1.x's patrol left in the workshop's container.
+const PATROL_PATHS: [&str; 6] = [
+    "/etc/sudoers.d/industry-patrol",
+    "/etc/sudoers.d/.industry-patrol.new",
+    "/usr/local/bin/industry-patrol",
+    "/var/lib/industry-patrol",
+    "/var/lib/industry-workshop/patrol-gh",
+    "/var/lib/patrol-scan",
+];
+
+/// The container's cleanup as `workshop create` ran it, and the script it
+/// gave `sh -c`.
+fn patrol_cleanup(ran: &[String]) -> (usize, String) {
+    let at = position(
+        ran,
+        "exec workshop -- sh -c rm -rf -- /etc/sudoers.d/industry-patrol",
+    );
+    let (_, script) = ran[at]
+        .split_once(" sh -c ")
+        .unwrap_or_else(|| panic!("{}", ran[at]));
+    (at, script.to_owned())
+}
+
+/// What 1.x's patrol left goes, as root: in the container its sudoers rules,
+/// `industry-patrol`, its folder, the token directory and the scan user,
+/// and on the host the program and the `.prev` an upgrade kept of it.
+/// Nothing pushes `industry-patrol` any more.
 #[test]
 fn what_the_patrol_left_is_taken_away() {
     let w = full_world();
@@ -689,24 +712,96 @@ fn what_the_patrol_left_is_taken_away() {
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
     let ran = f.ran();
-    let container = position(
-        &ran,
-        "exec workshop -- rm -rf -- /etc/sudoers.d/industry-patrol \
-         /usr/local/bin/industry-patrol /var/lib/industry-workshop/patrol-gh",
+    let (_, script) = patrol_cleanup(&ran);
+    assert!(
+        script.starts_with(&format!("rm -rf -- {} && ", PATROL_PATHS.join(" "))),
+        "{script}"
     );
     assert!(
-        ran[container].ends_with("/var/lib/industry-workshop/patrol-gh"),
-        "{}",
-        ran[container]
+        script.contains("userdel patrol-scan") && script.contains("groupdel patrol-scan"),
+        "{script}"
     );
     let bin = w.l.bin().join("industry-patrol").display().to_string();
     assert!(
         ran.contains(&format!("rm -f -- {bin} {bin}.prev")),
         "{ran:#?}"
     );
-    assert!(
-        !ran.iter().any(|l| l.contains(".industry-patrol.new")),
+}
+
+/// The container's cleanup comes after the workshop's restart: until then a
+/// 1.x workshop renews the patrol's token and writes its directory again.
+#[test]
+fn the_patrol_cleanup_runs_after_the_workshop_restarts() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let restart = position(&ran, "systemctl restart industry-workshop.service");
+    let (cleanup, _) = patrol_cleanup(&ran);
+    assert!(restart < cleanup, "{ran:#?}");
+    assert_eq!(
+        ran.iter().filter(|l| l.contains("patrol-gh")).count(),
+        1,
         "{ran:#?}"
+    );
+}
+
+/// Runs the cleanup's script with stand-ins for every command it calls,
+/// `id` and `getent` answering `found`, and says what it called.
+fn cleanup_calls(root: &Path, script: &str, found: bool) -> (bool, String) {
+    let bin = root.join(if found { "bin-found" } else { "bin-absent" });
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = bin.join("calls");
+    let code = if found { 0 } else { 1 };
+    for c in ["rm", "id", "getent", "userdel", "groupdel"] {
+        let answer = if matches!(c, "id" | "getent") {
+            code
+        } else {
+            0
+        };
+        write_mode(
+            &bin.join(c),
+            &format!(
+                "#!/bin/sh\necho \"{c} $*\" >>'{}'\nexit {answer}\n",
+                log.display()
+            ),
+            0o755,
+        );
+    }
+    let ok = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .env("PATH", &bin)
+        .status()
+        .unwrap()
+        .success();
+    (ok, std::fs::read_to_string(&log).unwrap_or_default())
+}
+
+/// A container that never ran 1.x has none of it: the cleanup still
+/// passes and deletes no user or group. One that did loses both.
+#[test]
+fn the_patrol_cleanup_passes_when_nothing_is_there() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let (_, script) = patrol_cleanup(&f.ran());
+    let (ok, calls) = cleanup_calls(&w.root.join("cleanup"), &script, false);
+    assert!(ok, "{calls}");
+    assert!(
+        !calls.contains("userdel") && !calls.contains("groupdel"),
+        "{calls}"
+    );
+    assert!(calls.starts_with("rm -rf -- "), "{calls}");
+    let (ok, calls) = cleanup_calls(&w.root.join("cleanup"), &script, true);
+    assert!(ok, "{calls}");
+    assert!(
+        calls.contains("userdel patrol-scan\n") && calls.contains("groupdel patrol-scan\n"),
+        "{calls}"
     );
 }
 

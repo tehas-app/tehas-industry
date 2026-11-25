@@ -246,11 +246,13 @@ create`, which the upgrade runs, no longer pushes `industry-patrol` into
 the workshop's container or makes its scan user, folder and sudoers rule,
 and it removes what 1.x left:
 
-- In the workshop's container, `/usr/local/bin/industry-patrol`, its
-  sudoers rule `/etc/sudoers.d/industry-patrol` and the patrol's token
-  directory `/var/lib/industry-workshop/patrol-gh`. The `patrol-scan`
-  user and `/var/lib/industry-patrol` stay; they own nothing the workshop
-  reads.
+- In the workshop's container, after the workshop restarts:
+  `/usr/local/bin/industry-patrol`, its sudoers rule
+  `/etc/sudoers.d/industry-patrol` and the `.industry-patrol.new` a run
+  left beside it, its folder `/var/lib/industry-patrol`, the patrol's
+  token directory `/var/lib/industry-workshop/patrol-gh`, and the
+  `patrol-scan` user with its home `/var/lib/patrol-scan` and its group.
+  Each is taken away only where it is there.
 - On the host, `/usr/local/bin/industry-patrol` and the
   `industry-patrol.prev` an upgrade kept beside it.
 

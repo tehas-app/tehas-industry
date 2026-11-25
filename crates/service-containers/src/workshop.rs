@@ -895,7 +895,7 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
             ),
         ]),
     ));
-    steps.extend(patrol_left(c.bin));
+    steps.push(patrol_left_on_host(c.bin));
     for p in PROGRAMS {
         steps.extend(push_program(CONTAINER, c.bin, p));
     }
@@ -1030,6 +1030,7 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
             "start the workshop with what was written",
             exec(&["systemctl", "restart", "industry-workshop.service"]),
         ),
+        patrol_left_in_container(),
         put(&Put {
             path: APPLIED.to_owned(),
             owner: "root",
@@ -1040,36 +1041,55 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
     steps
 }
 
-/// What 1.x's night guard left, which 2.0 has no use for: in the container
-/// its sudoers rule, then `industry-patrol` and the patrol's token
-/// directory, and on the host the program and the `.prev` an upgrade kept of
-/// it. The container's scan user and its folder stay; they own nothing the
-/// workshop reads.
-fn patrol_left(bin: &Path) -> [Step; 2] {
-    let at = bin.join("industry-patrol");
-    [
-        incus(
-            "take away 1.x's industry-patrol and its sudoers rule",
-            exec(&[
-                "rm",
-                "-rf",
-                "--",
-                "/etc/sudoers.d/industry-patrol",
-                "/usr/local/bin/industry-patrol",
-                &format!("{STATE}/patrol-gh"),
-            ]),
-        ),
-        Step::new(
-            "take away 1.x's industry-patrol on the host",
-            "rm",
-            strings(&[
-                "-f",
-                "--",
-                &at.display().to_string(),
-                &format!("{}.prev", at.display()),
-            ]),
-        ),
+/// The scan user 1.x's night guard made in the workshop's container.
+const PATROL_SCAN: &str = "patrol-scan";
+
+/// What 1.x's night guard left in the workshop's container, which 2.0 has
+/// no use for: its sudoers rule and the copy a run left beside it,
+/// `industry-patrol`, its folder, the patrol's token directory, and the scan
+/// user with its home and group. It runs after the workshop's restart:
+/// until then a 1.x workshop renews the patrol's token and writes the
+/// directory again. Each part is skipped when it is not there, so a
+/// container that never ran 1.x passes. Delete this and
+/// [`patrol_left_on_host`] once no 1.x host remains.
+fn patrol_left_in_container() -> Step {
+    let paths = [
+        "/etc/sudoers.d/industry-patrol",
+        "/etc/sudoers.d/.industry-patrol.new",
+        "/usr/local/bin/industry-patrol",
+        "/var/lib/industry-patrol",
+        &format!("{STATE}/patrol-gh"),
+        "/var/lib/patrol-scan",
     ]
+    .join(" ");
+    incus(
+        "take away what 1.x's patrol left in the container",
+        exec(&[
+            "sh",
+            "-c",
+            &format!(
+                "rm -rf -- {paths} \
+                 && if id -u {PATROL_SCAN} >/dev/null 2>&1; then userdel {PATROL_SCAN}; fi \
+                 && if getent group {PATROL_SCAN} >/dev/null; then groupdel {PATROL_SCAN}; fi"
+            ),
+        ]),
+    )
+}
+
+/// 1.x's `industry-patrol` on the host, and the `.prev` an upgrade kept of
+/// it. Delete this once no 1.x host remains.
+fn patrol_left_on_host(bin: &Path) -> Step {
+    let at = bin.join("industry-patrol");
+    Step::new(
+        "take away 1.x's industry-patrol on the host",
+        "rm",
+        strings(&[
+            "-f",
+            "--",
+            &at.display().to_string(),
+            &format!("{}.prev", at.display()),
+        ]),
+    )
 }
 
 /// The digest of everything [`workshop_steps`] writes after the gate's key: the

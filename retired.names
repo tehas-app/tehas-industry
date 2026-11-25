@@ -1307,9 +1307,9 @@ left tehas core in 2.0, and tehas no longer reads it	ignored settings
 # crate and industry-patrol's code, its settings (ignored, not refused, so
 # bare patrol and [patrol] stay off this list), the workshop's patrol token
 # keeper, the scan user's setup and the patrol's lock in the millwright's
-# memory. industry-patrol itself stays off: workshop create names the 1.x
-# binary to remove it; its verbs are on, and so is `[patrol] product`, the
-# setting the factory's patrol read.
+# memory. industry-patrol and patrol-scan stay off: workshop create names
+# the 1.x binary and scan user to remove them. Its verbs are on, and so is
+# `[patrol] product`, the setting the factory's patrol read.
 patrol::	patrol, 2.0
 crates/patrol	patrol, 2.0
 "../patrol"	patrol, 2.0
@@ -1332,7 +1332,6 @@ MW_PATROL_GH	patrol, 2.0
 \bPatrolFile\b	patrol, 2.0
 \bFactoryPatrolFile\b	patrol, 2.0
 patrol.md	patrol, 2.0
-patrol-scan	patrol, 2.0
 industry-patrol next	patrol, 2.0
 industry-patrol sandbox	patrol, 2.0
 [patrol] product	patrol, 2.0
