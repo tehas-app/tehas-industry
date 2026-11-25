@@ -502,11 +502,16 @@ generator's `NOT_PUBLIC` as building.
 A reserved name is not sent yet, but its name and meaning are fixed: a
 later 2.x release sends it as written here, and a reader accepts it now.
 
-- **`unread` on a ticket row.** Every ticket row of `GET
-  /obeya/f/<f>/tickets`, `GET /obeya/f/<f>/queue` and `GET
-  /obeya/f/<f>/releases` may carry a top-level boolean `unread`, absent
-  when false. True means the row's other fields are last known, not
-  current. 2.0 never sends it. It is planned for 2.2.
+- **`unread` on a ticket row.** Every ticket row of these may carry a
+  top-level boolean `unread`, absent when false:
+  - `GET /obeya/f/<f>/tickets`: each row;
+  - `GET /obeya/f/<f>/queue`: each item of `view.loose[]` and of
+    `view.epics[].parts[]` (the route sends the sync's view, not rows of
+    its own);
+  - `GET /obeya/f/<f>/releases`: each item of `slots[].units[].tickets[]`.
+
+  True means the row's other fields are last known, not current. 2.0
+  never sends it. It is planned for 2.2.
 - **`changes_unread` on a row of `tickets`.** A row of `GET
   /obeya/f/<f>/tickets` may carry a top-level boolean `changes_unread`
   beside its `pulls`, absent when false. True means the row's closing
@@ -1653,7 +1658,7 @@ through the ports changes:
 | A milestone and its rank | behaviour | People. A ticket's release is its target's title while the target is open (`TargetName.open`); a target whose openness the read does not say counts as none. A milestone kept by hand ranks by its number as the adapter reads it from the target's id (`ports::milestone_of`); the workshop never parses one |
 | The epics the milestones read | behaviour | People. Read through the board, a fresh read for a person's press and a read at most 180 s old for the background pass; a ticket that does not read fails that read, never a short list of epics |
 | A label event by another program | store, debug output | People and Obeya. 1.x read GraphQL's bare slug of another App as a person. Now an account the site types a bot that is not the factory's own is another program's: the history row's source is `Source::Bot` with its login (`read_from: "bot"` in the debug output's state events), never a person and never the factory. A mark only the factory writes stays the factory's |
-| A ticket's `pulls` and `preview` | Obeya's wire | Obeya. `pulls` on `/obeya/f/<f>/tickets` (and through it `/queue` and `/releases`) lists a ticket's open closing pull requests in ascending number order, as the board gives them, where 1.x gave GitHub's order of `closedByPullRequestsReferences`. `preview` takes the first of `pulls` the factory lists a preview for, so with two previews it may name another one than 1.x did |
+| A ticket's `pulls` and `preview` | Obeya's wire | Obeya. `pulls` on `/obeya/f/<f>/tickets` lists a ticket's open closing pull requests in ascending number order, as the board gives them, where 1.x gave GitHub's order of `closedByPullRequestsReferences`. `preview` takes the first of `pulls` the factory lists a preview for, so with two previews it may name another one than 1.x did |
 | A pull request of another repository that closes a ticket | behaviour, Obeya's wire | People and Obeya. The board reads only the factory's own repository's pull requests as a ticket's changes, so one from another repository is left out of `pulls` and does not put the ticket in review: a ticket closed only by another repository's pull request is no longer `in_review` (1.x listed it and read it as in review) |
 | A label whose name is no mark | Obeya's wire, page | People and Obeya. A label whose name is outside tehas's `MarkName` rule (ASCII letters, digits, `-`, `_`, `:`, `.`, `/` and space, 1 to 50 characters), such as `won't fix` or one with an emoji, is shown in a ticket's `labels` on `/obeya/f/<f>/tickets` and `/obeya/f/<f>/releases` and on the workshop's own pages, from the site's names (tehas's Decided 130), as 1.x showed every label. It decides nothing: `urgent` and the queue read marks alone |
 | The words of a failed read or write | log line, tab | Operators. In our words (`GitHub could not be reached`, the budget's `until`), never GitHub's |
