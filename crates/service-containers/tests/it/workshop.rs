@@ -1272,6 +1272,46 @@ fn a_missing_secret_is_78_before_any_step() {
     }
 }
 
+/// The App's key is checked before any step to be an RSA key, the one
+/// kind the App signs its JSON Web Token with: base64 of anything else is
+/// refused, naming the variable and never its value.
+#[test]
+fn an_app_key_that_cannot_sign_is_78_before_any_step() {
+    let not_a_key = base64::engine::general_purpose::STANDARD
+        .encode("-----BEGIN RSA PRIVATE KEY-----\nbm90IGEga2V5\n-----END RSA PRIVATE KEY-----\n");
+    let mut s = all_secrets();
+    s[0].1 = not_a_key.clone();
+    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let w = world(true, &pairs);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    match run(&f, &w) {
+        Err(Stop::Settings(e)) => {
+            assert!(e.contains("INDUSTRY_GITHUB_APP_KEY"), "{e}");
+            assert!(!e.contains(&not_a_key) && !e.contains("bm90"), "{e}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(f.ran().is_empty(), "{:?}", f.ran());
+}
+
+/// The key the workshop is handed is one the App signs a JSON Web Token
+/// with, as GitHub decodes it.
+#[test]
+fn the_app_key_handed_to_the_workshop_signs_a_jwt() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let pem = f
+        .input_of("/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY")
+        .unwrap();
+    let jwt = github_client::app::jwt(5452597, &pem, 1_793_000_000).unwrap();
+    assert_eq!(jwt.split('.').count(), 3, "{jwt}");
+}
+
 /// A `[workshop.senders]` entry for acme-web, added to a world's settings.
 fn with_sender(w: &World) {
     let toml = w.repo.join("industry.toml");

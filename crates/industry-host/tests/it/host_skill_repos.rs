@@ -19,6 +19,9 @@ use settings::{InstalledSkillRepo, SkillRepo};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{Actor, Scope, Site};
 
+/// The start of every token tehas's fake World mints.
+const MINTED: &str = "minted-";
+
 /// A commit, as the pure tests name one.
 const COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
 
@@ -174,6 +177,7 @@ fn a_private_repository_is_read_with_a_token_and_a_public_one_with_none() {
     let files = Actor::Ours(Scope::Files);
     assert_eq!(gh.world.sent_by(&files), 2, "the tag and the tarball");
     assert!(gh.calls.borrow().iter().all(|c| !c.starts_with("gh ")));
+    assert!(gh.calls.borrow().iter().all(|c| !c.contains(MINTED)));
 
     let work = scratch();
     let gh = GitHub::new(false, true);
@@ -193,6 +197,10 @@ fn a_repository_this_machine_cannot_read_names_it() {
     let e = fetch(&gh, &[acme(Some("skills"))], &work, &app(), &mut |_| {}).unwrap_err();
     assert!(e.contains("skills acme/skills"), "{e}");
     assert!(e.contains("closed repository"), "{e}");
+    // The App read it with a token: none of it, nor the key, is said.
+    assert!(gh.world.sent_by(&Actor::Ours(Scope::Files)) > 0);
+    assert!(!e.contains(MINTED), "{e}");
+    assert!(!e.contains("PRIVATE KEY"), "{e}");
 }
 
 #[test]

@@ -17,6 +17,8 @@ use tehas_ports::fake::{CodeHostOp, Fault, Op};
 /// upgrade that read its own crate's version (0.1.0) or the binary's would
 /// fail these tests. industry's host::cli gives it `industry::version()`.
 const CURRENT: &str = "1.2.3";
+/// The start of every token tehas's fake World mints.
+const MINTED: &str = "minted-";
 
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -406,6 +408,7 @@ fn a_private_release_is_read_with_a_token_over_it_alone() {
         h.1.reaches()
     );
     assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
+    assert!(!h.calls.borrow().iter().any(|c| c.contains(MINTED)));
     assert_eq!(downloads(&l, "v9.0.0").len(), 3);
     let work = l.home().join("upgrade");
     for f in release::files("v9.0.0", "x86_64") {
@@ -1168,6 +1171,7 @@ fn a_repositorys_skills_are_read_as_the_app_over_it_alone() {
     with_skills_repo(&l, &h);
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
+    assert!(!h.calls.borrow().iter().any(|c| c.contains(MINTED)));
     assert!(
         h.1.read_as_files("acme/skills") >= 2,
         "the tag and the tarball"
@@ -1199,6 +1203,7 @@ fn a_repository_this_machine_cannot_read_stops_before_any_change() {
     assert!(e.contains("skills acme/skills"), "{e}");
     assert!(e.contains("closed repository"), "{e}");
     assert!(e.contains("nothing was changed"), "{e}");
+    assert!(!e.contains(MINTED), "{e}");
     nothing_changed(&h, &l);
 }
 

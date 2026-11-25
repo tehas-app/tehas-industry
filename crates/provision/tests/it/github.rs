@@ -15,7 +15,7 @@ use provision::github::{
     App, Reach, Scope, ambient_token, download_release, ensure_mark, is_public, mint, mint_read,
     release_files_if_any, stranger_facts,
 };
-use tehas_ports::fake::{Asked, FakeSite, MemoryTokens, World};
+use tehas_ports::fake::{Asked, FakeSite, Fault, Faulty, IdentityOp, MemoryTokens, Op, World};
 use tehas_ports::{
     Actor, Body, Caller, Colour, Covers, MarkName, MarkSpec, NewRelease, ProjectName,
     Scope as PortScope, Site, SiteId, TagName, Write,
@@ -327,5 +327,52 @@ fn the_ambient_token_is_gh_s_sign_in_or_none() {
     ] {
         let l = Laptop::new("http://127.0.0.1:9", gh);
         assert_eq!(ambient_token(&l), None, "{gh:?}");
+    }
+}
+
+/// A mint the code host fails says why after naming the repository, and
+/// never holds a token or the key (rule 5). GitHub's wire is the
+/// adapter's, tested there (github-client's `command_site`).
+#[test]
+fn a_mint_that_fails_says_why_and_names_no_secret() {
+    for (fault, says) in [
+        (Fault::SignedOut, "no longer good"),
+        (Fault::Forbidden, "may not do this"),
+        (Fault::Malformed, ""),
+        (Fault::Unreachable, "reached"),
+    ] {
+        let h = Faulted {
+            host: host(World::new().named("acme/w")),
+            fault: (Op::Identity(IdentityOp::Token), fault),
+        };
+        let e = mint(&h, &app(), "acme/w", None, HOST).unwrap_err();
+        assert!(e.contains("acme/w") && e.contains(says), "{fault:?}: {e}");
+        for secret in ["minted-", "PRIVATE KEY", "eyJ"] {
+            assert!(!e.contains(secret), "{fault:?}: {secret} in {e}");
+        }
+        assert!(kept(&h.host).is_empty(), "{fault:?}: a token was kept");
+    }
+}
+
+/// `Host` whose code host answers `fault` to every call of its method.
+struct Faulted {
+    host: Host,
+    fault: (Op, Fault),
+}
+
+impl Runner for Faulted {
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.host.ask(program, args)
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.host.run(program, args)
+    }
+
+    fn code_host_site(&self, _repo: &str, _reach: Reach) -> Result<Arc<dyn Site>, String> {
+        let tokens: Arc<dyn tehas_ports::TokenStore> = self.host.tokens.clone();
+        let site = FakeSite::new(&self.host.world).with_tokens(tokens);
+        let (op, fault) = self.fault;
+        Ok(Arc::new(Faulty::new(site).on(op, fault)))
     }
 }
