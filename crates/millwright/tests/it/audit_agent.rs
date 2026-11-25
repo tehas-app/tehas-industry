@@ -192,8 +192,7 @@ fn run(dir: &TestDir, args: &[&str], agent: Option<&str>, keep: Option<&str>) ->
         .env("GIT_CONFIG_KEY_0", "credential.helper")
         .env("GIT_CONFIG_VALUE_0", SECRETS[2])
         .env("MW_MCP_KEY_FILE", home.join("secrets/INDUSTRY_MCP_KEY_F1"))
-        .env("MW_CHAT_KEY_FILE", SECRETS[2])
-        .env("MW_PATROL_GH", SECRETS[2]);
+        .env("MW_CHAT_KEY_FILE", SECRETS[2]);
     if let Some(a) = agent {
         cmd.env("MW_AUDIT_AGENT", a);
     }
@@ -305,7 +304,6 @@ fn the_agent_reaches_no_credential_of_the_pass_and_writes_only_the_clone() {
         "GIT_CONFIG_KEY_0",
         "MW_MCP_KEY_FILE",
         "MW_CHAT_KEY_FILE",
-        "MW_PATROL_GH",
         "HARNESS_TOKEN",
         "MW_AUDIT_AGENT_ENV",
     ] {

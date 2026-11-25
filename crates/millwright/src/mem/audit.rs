@@ -1,11 +1,6 @@
 //! `audit`: one row per audit of a component (millwright-audit), one lens
 //! each, the commit it read, and the findings it filed. Audits belong to the
 //! industry: two factories of one industry share a component's record.
-//!
-//! A patrol (night guard) is a row too, only as its lock: its target is the
-//! repository as industry-patrol names it, its rev the copy's date, and its
-//! record is industry-patrol's own. It is not a lens, so `next` never names
-//! it.
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -27,7 +22,6 @@ pub enum Audit {
     Next {
         target: String,
     },
-    /// A lens audit, or a patrol's lock when the lens is `patrol`.
     Start {
         target: String,
         lens: String,
@@ -60,18 +54,6 @@ fn word(t: &str) -> Result<(), Stop> {
     }
 }
 
-/// A repository as industry-patrol names it: `owner/name`, each of
-/// `[A-Za-z0-9._-]+`.
-fn repository(t: &str) -> bool {
-    let part = |p: &str| {
-        !p.is_empty()
-            && p.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
-    };
-    t.split_once('/')
-        .is_some_and(|(owner, name)| part(owner) && part(name))
-}
-
 /// Reads what follows `audit`.
 pub fn parse(args: &[String]) -> Result<Audit, Stop> {
     let arg = |i: usize| args.get(i).map_or("", String::as_str);
@@ -87,21 +69,12 @@ pub fn parse(args: &[String]) -> Result<Audit, Stop> {
                 return Err(Stop::usage());
             }
             let (target, lens) = (arg(1), arg(2));
-            if lens == "patrol" {
-                // One key per repository, whatever word a factory gives it.
-                if !repository(target) {
-                    return Err(Stop::bad(format!(
-                        "a patrol's target is owner/name, as industry-patrol names it: {target}"
-                    )));
-                }
-            } else {
-                word(target)?;
-                if !LENSES.contains(&lens) {
-                    return Err(Stop::bad(format!(
-                        "not a lens: {lens} ({})",
-                        LENSES.join(" ")
-                    )));
-                }
+            word(target)?;
+            if !LENSES.contains(&lens) {
+                return Err(Stop::bad(format!(
+                    "not a lens: {lens} ({})",
+                    LENSES.join(" ")
+                )));
             }
             if arg(3).is_empty() {
                 return Err(Stop::usage());
@@ -138,9 +111,7 @@ pub fn parse(args: &[String]) -> Result<Audit, Stop> {
                 [t] => t.as_str(),
                 _ => return Err(Stop::usage()),
             };
-            if !repository(t) {
-                word(t)?;
-            }
+            word(t)?;
             Ok(Audit::List {
                 target: Some(t.into()),
                 bound,
@@ -181,7 +152,12 @@ pub fn run(db: &Connection, s: &Settings, a: Audit) -> Result<String, Stop> {
         }
         Audit::List { target, bound } => {
             let (test, p): (&str, Vec<String>) = match target {
-                None => ("industry = ?1", vec![s.industry.clone()]),
+                // A 1.x patrol row has no lens of today's; its target, a
+                // repository, is no word, so only this list could show it.
+                None => (
+                    "industry = ?1 AND lens != 'patrol'",
+                    vec![s.industry.clone()],
+                ),
                 Some(t) => ("industry = ?1 AND target = ?2", vec![s.industry.clone(), t]),
             };
             let found = rows(
@@ -245,8 +221,7 @@ fn next(db: &Connection, s: &Settings, target: &str) -> Result<String, Stop> {
     }
 }
 
-/// Begins one, unless one of that lens (or a patrol of that repository)
-/// already runs in the industry: the check and the row in one write.
+/// Begins one, unless one of that lens already runs in the industry: the check and the row in one write.
 fn start(
     db: &Connection,
     s: &Settings,
@@ -276,11 +251,9 @@ fn start(
     if added == 1 {
         return Ok(format!("{}\n", db.last_insert_rowid()));
     }
-    Err(Stop::failed(if lens == "patrol" {
-        format!("a patrol of {target} is running already")
-    } else {
-        format!("a {lens} audit of {target} is running already")
-    }))
+    Err(Stop::failed(format!(
+        "a {lens} audit of {target} is running already"
+    )))
 }
 
 #[cfg(test)]
@@ -292,9 +265,8 @@ mod tests {
     }
 
     #[test]
-    fn a_lens_audit_takes_a_word_and_a_patrol_a_repository() {
+    fn a_lens_audit_takes_a_word_and_a_lens() {
         assert!(parse(&v(&["start", "comp-a", "security", "abc"])).is_ok());
-        assert!(parse(&v(&["start", "o/tools", "patrol", "2026-11-08T12:00:00Z"])).is_ok());
         assert_eq!(
             parse(&v(&["start", "comp-a", "speed", "abc"]))
                 .unwrap_err()
@@ -306,12 +278,6 @@ mod tests {
                 .unwrap_err()
                 .why,
             "millwright: not a target: Comp A"
-        );
-        assert_eq!(
-            parse(&v(&["start", "comp-a", "patrol", "d"]))
-                .unwrap_err()
-                .code,
-            64
         );
         assert_eq!(
             parse(&v(&["start", "o/tools", "security", "abc"]))
@@ -333,7 +299,6 @@ mod tests {
             "millwright: not an end: finished"
         );
         assert!(parse(&v(&["end", "1", "abandoned"])).is_ok());
-        assert!(parse(&v(&["list", "o/tools"])).is_ok());
         assert!(parse(&v(&["list", "comp-a"])).is_ok());
         assert_eq!(parse(&v(&["list", "Comp"])).unwrap_err().code, 64);
         assert_eq!(
@@ -351,13 +316,5 @@ mod tests {
             })
         );
         assert_eq!(parse(&v(&["list", "a", "b"])), Err(Stop::usage()));
-    }
-
-    #[test]
-    fn a_repository_is_two_parts() {
-        assert!(repository("o/tools"));
-        for bad in ["tools", "o/", "/t", "o/t/x", "o t/x"] {
-            assert!(!repository(bad), "{bad}");
-        }
     }
 }

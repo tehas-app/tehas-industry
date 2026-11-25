@@ -190,7 +190,6 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             repo: "acme/web".to_owned(),
             domain: None,
             remanufacture: settings::Remanufacture::default(),
-            patrol_product: false,
             om_outbox: None,
             app: None,
         }
@@ -245,7 +244,6 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
     s.disk = Default::default();
     s.developers = Default::default();
     s.skills = Default::default();
-    s.patrol = None;
     s
 }
 

@@ -339,27 +339,6 @@
 //! url = "http://192.0.2.1:7480"
 //! ```
 //!
-//! The night guard's part is optional too, and read by `industry-patrol`
-//! (spec `2026-11-08-night-guard.md`, "Settings"). Without it every patrol
-//! command stops. `targets` are the repositories a patrol may scan, each
-//! `owner/name` and named once; any other is refused. A repository that is
-//! a factory's `TEHAS_REPO` is that factory's product, and is refused too
-//! until the factory's own `[patrol] product = true` allows it.
-//! `toolchain` is a Rust toolchain's folder, whose `bin` holds `cargo` and
-//! `rustc`, readable by the scan's sandbox user. The scan builds a Rust
-//! target with it to see what our code reaches. Without it every Rust
-//! candidate's reach is unknown, which counts as reached.
-//!
-//! ```toml
-//! [patrol]
-//! targets = ["acme/tools", "acme/web"]
-//! toolchain = "/opt/rust"  # optional, an absolute path
-//!
-//! # factories/<project>/factory.toml
-//! [patrol]
-//! product = false        # optional, false by default
-//! ```
-//!
 //! A factory takes field reports from tehas-om when its own `[om]` names
 //! the outbox tehas-om writes its drafts to, an absolute path that
 //! `industry om intake` reads and never writes (spec
@@ -653,8 +632,6 @@ pub struct Settings {
     /// The repositories whose skills industry installs beside its release's,
     /// in the order `[[skills]]` names them.
     pub skills: Vec<SkillRepo>,
-    /// What the night guard may patrol, when industry runs it.
-    pub patrol: Option<Patrol>,
     /// The industrial engineer, when industry runs it; the engineer reads
     /// its part through [`view::engineer`], and any other reader asks
     /// [`Settings::engineer_on`]. Private: the view is the only way in.
@@ -727,28 +704,6 @@ impl Settings {
         self.obeya.is_some()
     }
 
-    /// The targets a patrol may scan now, in the order `[patrol] targets`
-    /// lists them: a factory's product is left out until its own
-    /// `[patrol] product = true` allows it, since it waits for the trial and
-    /// the owner's approval. None without `[patrol]`. The one answer, for the
-    /// patrol's scan and for the workshop's read token, so the token reaches
-    /// no repository the patrol may not scan.
-    pub fn patrolled(&self) -> Option<Vec<String>> {
-        let p = self.patrol.as_ref()?;
-        Some(
-            p.targets
-                .iter()
-                .filter(|t| {
-                    !self
-                        .factories
-                        .values()
-                        .any(|f| &f.repo == *t && !f.patrol_product)
-                })
-                .cloned()
-                .collect(),
-        )
-    }
-
     /// Whether `factory` has Obeya: its own `[workshop] obeya`, else
     /// industry's, else not.
     pub fn obeya(&self, factory: &str) -> bool {
@@ -799,16 +754,6 @@ fn obeya_for(factory: Option<&Factory>, workshop: Option<&Workshop>) -> bool {
         .and_then(|f| f.obeya)
         .or_else(|| workshop.map(|f| f.obeya))
         .unwrap_or(false)
-}
-
-/// `[patrol]` in industry.toml: the repositories the night guard may scan.
-/// The module doc says how a factory's product is kept out.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Patrol {
-    /// Each `owner/name`, once, in the order written.
-    pub targets: Vec<String>,
-    /// The Rust toolchain the scan builds with, an absolute path.
-    pub toolchain: Option<PathBuf>,
 }
 
 /// A person who calls industry's models from their own machine (spec
@@ -1998,9 +1943,6 @@ pub struct Factory {
     pub domain: Option<String>,
     /// How `industry remanufacture count` splits its product into modules.
     pub remanufacture: Remanufacture,
-    /// Its own `[patrol] product`: whether the night guard may scan its
-    /// repository. False unless it says so.
-    pub patrol_product: bool,
     /// Its own `[models]`, which wins over industry's key by key.
     pub models: RoleModels,
     /// Its own `[github]`: the GitHub App it acts as in place of
@@ -2217,7 +2159,10 @@ const INDUSTRY_IGNORED: [(&str, &[Ignored]); 4] = [
 
 /// A factory's factory.toml's tables of ignored keys, as
 /// [`INDUSTRY_IGNORED`].
-const FACTORY_IGNORED: [(&str, &[Ignored]); 1] = [("workshop", &FACTORY_WORKSHOP_FILE_GONE)];
+const FACTORY_IGNORED: [(&str, &[Ignored]); 2] = [
+    ("", &FACTORY_FILE_GONE),
+    ("workshop", &FACTORY_WORKSHOP_FILE_GONE),
+];
 
 /// The notes of the ignored keys `text` holds, one per key, whatever its
 /// value: the load reads none of it. `file` names the file in each note.
@@ -2252,14 +2197,18 @@ fn ignored_notes(file: &str, text: &str, tables: &IgnoredIn) -> Vec<String> {
 }
 
 /// `IndustryFile`'s ignored keys.
-const INDUSTRY_FILE_GONE: [Ignored; 2] = [
+const INDUSTRY_FILE_GONE: [Ignored; 3] = [
     (
         "[mcp]",
         "2.0 has no MCP server of industry's own; a secret its key_env named other than \
          INDUSTRY_GATEWAY_KEY_MCP_CALLER is unset by hand",
     ),
     ("[[app]]", "industry deploys no apps"),
+    ("[patrol]", PATROL_WHY),
 ];
+
+/// Why `[patrol]` is ignored, in industry.toml and in a factory.toml.
+const PATROL_WHY: &str = "2.0 has no patrol";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2283,7 +2232,6 @@ struct IndustryFile {
     disk: Option<DiskFile>,
     warehouse: Option<WarehouseFile>,
     fleet: Option<FleetFile>,
-    patrol: Option<PatrolFile>,
     engineer: Option<EngineerFile>,
     alerts: Option<AlertsFile>,
     models: Option<BTreeMap<String, String>>,
@@ -2297,6 +2245,10 @@ struct IndustryFile {
     #[serde(rename = "app")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_app: Gone,
+    /// The night guard's patrol, `targets` and `toolchain`.
+    #[serde(rename = "patrol")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
+    gone_patrol: Gone,
 }
 
 #[derive(Deserialize)]
@@ -2366,22 +2318,6 @@ const DISK_FILE_GONE: [Ignored; 3] = [
     ("pause_undo", PAUSE_WHY),
     ("pause_free_bytes", PAUSE_WHY),
 ];
-
-/// `[patrol]` as written: `targets` and `toolchain`, which [`patrol`]
-/// checks.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PatrolFile {
-    targets: Vec<String>,
-    toolchain: Option<String>,
-}
-
-/// A factory's `[patrol]` as written.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FactoryPatrolFile {
-    product: Option<bool>,
-}
 
 /// `[warehouse]` as written: only `url`, which [`warehouse`] checks.
 #[derive(Deserialize)]
@@ -2612,11 +2548,17 @@ struct FactoryFile {
     release: Option<ReleaseFile>,
     alerts: Option<AlertsFile>,
     remanufacture: Option<RemanufactureFile>,
-    patrol: Option<FactoryPatrolFile>,
+    /// The night guard's patrol of the factory's product, `product`.
+    #[serde(rename = "patrol")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
+    gone_patrol: Gone,
     models: Option<BTreeMap<String, String>>,
     github: Option<FactoryGithubFile>,
     om: Option<FactoryOmFile>,
 }
+
+/// `FactoryFile`'s ignored keys.
+const FACTORY_FILE_GONE: [Ignored; 1] = [("[patrol]", PATROL_WHY)];
 
 /// A factory's `[om]` as written: the tehas-om outbox its field reports
 /// come from (spec `2026-11-21-om-intake.md`).
@@ -3933,7 +3875,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     let fleet = file
         .fleet
         .and_then(|f| fleet(f, &factories, &refused, &mut problems));
-    let patrol = file.patrol.and_then(|p| patrol(p, &mut problems));
     let engineer = file.engineer.and_then(|e| {
         engineer(
             e,
@@ -3996,7 +3937,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         backend.as_ref(),
         &factories,
         concierge.as_ref(),
-        patrol.as_ref(),
         &skills,
     ));
 
@@ -4017,7 +3957,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             fleet,
             developers,
             skills,
-            patrol,
             engineer,
             disk,
             github,
@@ -4057,7 +3996,6 @@ fn renamed_notes(
     backend: Option<&Backend>,
     factories: &BTreeMap<String, Factory>,
     concierge: Option<&Concierge>,
-    patrol: Option<&Patrol>,
     skills: &[SkillRepo],
 ) -> Vec<String> {
     let mut named: Vec<(String, &str)> = Vec::new();
@@ -4087,12 +4025,6 @@ fn renamed_notes(
                         f.repo.as_str(),
                     )
                 }),
-        )
-        .chain(
-            patrol
-                .iter()
-                .flat_map(|p| &p.targets)
-                .map(|t| ("industry.toml: patrol target".to_owned(), t.as_str())),
         )
         .chain(
             skills
@@ -4553,7 +4485,6 @@ fn factory(
         repo,
         domain,
         remanufacture,
-        patrol_product: file.patrol.and_then(|p| p.product).unwrap_or(false),
         models: fmodels,
         app,
         om_outbox,
@@ -5324,43 +5255,6 @@ fn disk(d: DiskFile, problems: &mut Vec<String>) -> view::disk::Section {
         }
     }
     out
-}
-
-/// The night guard's targets: `[patrol]` in industry.toml. A name that is
-/// not `owner/name`, or one named twice, is refused, as is an empty list:
-/// a patrol with nothing to scan is a setting left half written. A
-/// toolchain that is not an absolute path is refused too.
-fn patrol(p: PatrolFile, problems: &mut Vec<String>) -> Option<Patrol> {
-    let start = problems.len();
-    if p.targets.is_empty() {
-        problems.push(
-            "industry.toml: patrol targets is empty; name the repositories a patrol may scan"
-                .to_owned(),
-        );
-    }
-    let mut seen = BTreeSet::new();
-    for t in &p.targets {
-        if !is_repo(t) {
-            problems.push(format!(
-                "industry.toml: patrol target {t:?} is not owner/name"
-            ));
-        } else if !seen.insert(t.as_str()) {
-            problems.push(format!("industry.toml: patrol target {t:?} is named twice"));
-        }
-    }
-    let toolchain = p.toolchain.map(PathBuf::from);
-    if let Some(t) = &toolchain
-        && (!t.is_absolute() || t.as_os_str().as_encoded_bytes().contains(&b':'))
-    {
-        problems.push(format!(
-            "industry.toml: patrol toolchain {:?} is not an absolute path without :",
-            t.display().to_string()
-        ));
-    }
-    (problems.len() == start).then_some(Patrol {
-        targets: p.targets,
-        toolchain,
-    })
 }
 
 /// The warehouse's settings: `[warehouse]` in industry.toml. `url` is

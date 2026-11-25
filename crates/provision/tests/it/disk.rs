@@ -52,7 +52,6 @@ fn settings() -> Settings {
                 repo: "acme/web".to_owned(),
                 domain: None,
                 remanufacture: settings::Remanufacture::default(),
-                patrol_product: false,
                 om_outbox: None,
                 app: None,
             },
@@ -83,7 +82,6 @@ fn settings() -> Settings {
     s.disk = Disk::default();
     s.developers = Default::default();
     s.skills = Default::default();
-    s.patrol = None;
     s
 }
 
