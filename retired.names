@@ -1,7 +1,8 @@
 # Names this repository retired. crates/xtask/tests/it/retired.rs fails when one
 # comes back in crates/*/src, crates/*/assets, a crate's Cargo.toml, build.rs
 # or askama.toml, the root Cargo.toml or README.md, example/, scripts/,
-# .github/workflows/, skills/ or deploy/.
+# .github/workflows/, skills/ or deploy/. The architecture script and its
+# tests are tehas-standard's and are not scanned.
 #
 # One entry per line: a pattern, a tab, then the issue or pull request that
 # retired it. A pattern is a fixed string, or a word written \bname\b that
