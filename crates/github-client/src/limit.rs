@@ -135,37 +135,46 @@ pub fn is_spent(reason: &str) -> bool {
     reason.contains(SPENT)
 }
 
+/// The words a reason holds when GitHub could not be reached in time
+/// (`Outcome::Unavailable`: an outage, a timeout), which a caller writes
+/// and a [`Notice`] reads as a passing failure.
+pub const UNREACHABLE: &str = "GitHub could not be reached";
+
 /// What a loop that reads GitHub over and over logs of a hold or an
 /// outage: each once when it starts and once when it ends, not on every
-/// pass. A failure is said again only when its reason changes, so a code
-/// host that times out or holds the App's requests for an hour makes one
-/// line, and one more when it answers again.
+/// pass, so a code host that times out or holds the App's requests for an
+/// hour makes one line, and one more when it answers again. An outage is
+/// said again when its words change. Any other failure (a credential
+/// GitHub no longer takes, a refusal, a project not found) is one an
+/// operator must act on, so it is said on every pass, as in 1.x.
 #[derive(Debug, Default)]
 pub struct Notice {
     said: Option<Spoke>,
 }
 
-/// What a [`Notice`] last said.
+/// What a [`Notice`] last said and swallows a repeat of.
 #[derive(Debug, PartialEq, Eq)]
 enum Spoke {
     /// A hold of the App's requests (a spent budget), whatever its time.
     Hold,
-    /// Any other failure, by its reason.
-    Failure(String),
+    /// An outage or a timeout, by its reason.
+    Outage(String),
 }
 
-/// What a [`Notice`] says when a pass works after a failure that was not
-/// a hold.
+/// What a [`Notice`] says when a pass works after an outage it said.
 pub const WORKS_AGAIN: &str = "it works again";
 
 impl Notice {
     /// The line to log for a pass that failed with `why`, if any: none when
-    /// the last line said the same failure, or a hold for any time.
+    /// the last line said a hold, for any time, or the same outage.
     pub fn failed(&mut self, why: &str) -> Option<String> {
         let now = if is_spent(why) {
             Spoke::Hold
+        } else if why.contains(UNREACHABLE) {
+            Spoke::Outage(why.to_owned())
         } else {
-            Spoke::Failure(why.to_owned())
+            self.said = None;
+            return Some(why.to_owned());
         };
         if self.said.as_ref() == Some(&now) {
             return None;
@@ -175,11 +184,11 @@ impl Notice {
     }
 
     /// The line to log for a pass that worked: [`RENEWED`] after a hold
-    /// this notice said, [`WORKS_AGAIN`] after another failure.
+    /// this notice said, [`WORKS_AGAIN`] after an outage.
     pub fn worked(&mut self) -> Option<&'static str> {
         match self.said.take()? {
             Spoke::Hold => Some(RENEWED),
-            Spoke::Failure(_) => Some(WORKS_AGAIN),
+            Spoke::Outage(_) => Some(WORKS_AGAIN),
         }
     }
 }
@@ -351,24 +360,33 @@ mod tests {
         assert_eq!(n.worked(), None);
     }
 
-    /// An outage is said once while its reason stands, again when the
-    /// reason changes, and once when a pass works.
+    /// An outage is said once while its words stand, again when they
+    /// change, and once when a pass works. A failure an operator must act
+    /// on is said on every pass.
     #[test]
-    fn an_outage_is_said_once_until_it_ends_or_changes() {
+    fn an_outage_is_said_once_and_a_failure_to_act_on_every_time() {
         let mut n = Notice::default();
-        let down = "the open tickets' read: GitHub could not be reached";
-        assert_eq!(n.failed(down), Some(down.to_owned()));
-        assert_eq!(n.failed(down), None);
-        assert_eq!(n.failed("boom"), Some("boom".to_owned()));
-        assert_eq!(n.failed("boom"), None);
+        let down = format!("the open tickets' read: {UNREACHABLE}");
+        assert_eq!(n.failed(&down), Some(down.clone()));
+        assert_eq!(n.failed(&down), None);
+        let other = format!("the closed issues' read: {UNREACHABLE}");
+        assert_eq!(n.failed(&other), Some(other.clone()));
         let held = format!("the issues query: {}", spent(NOW));
         assert_eq!(n.failed(&held), Some(held.clone()));
         assert_eq!(
             n.failed(&format!("the issues query: {}", spent(NOW + 60))),
             None
         );
-        assert_eq!(n.failed(down), Some(down.to_owned()));
+        assert_eq!(n.failed(&down), Some(down.clone()));
         assert_eq!(n.worked(), Some(WORKS_AGAIN));
         assert_eq!(n.worked(), None);
+        let signed_out = "the open tickets' read: GitHub no longer takes the App's token";
+        for _ in 0..3 {
+            assert_eq!(n.failed(signed_out), Some(signed_out.to_owned()));
+        }
+        assert_eq!(n.worked(), None);
+        assert_eq!(n.failed(&down), Some(down.clone()));
+        assert_eq!(n.failed(signed_out), Some(signed_out.to_owned()));
+        assert_eq!(n.failed(&down), Some(down));
     }
 }

@@ -521,14 +521,19 @@ allows.
 out or rate-limits leaves the queue and the workshop running with one
 report: workshop-sync/tests/it/watch.rs
 `a_code_host_that_times_out_is_said_once_and_the_queue_runs_on` (new; the
-loop's `limit::Notice` now says an outage once while it lasts, as it said
-a hold) and `a_spent_budget_fails_the_sync_in_words_said_once`, with
+loop's `limit::Notice` now says an outage or a timeout once while it
+lasts, as it said a hold, and a failure an operator must act on every
+time) and `a_spent_budget_fails_the_sync_in_words_said_once`, with
 queue_ports.rs `a_spent_budget_is_one_failed_sync`, and the workshop's
 queue route still serving and saying why it is paused, its last read kept
 (workshop/tests/it/web.rs `queue_route_says_paused_and_why`,
 `queue_route_says_when_github_was_read_and_a_failed_sync_keeps_it`); (c)
 queue_ports.rs `the_queue_runs_with_tickets_from_one_fake_and_changes_from_another`
-runs the queue over two fakes joined as a split setup. I4 is done.
+runs the queue over two fakes joined as a split setup. "One report" is one
+line from each place that sees it: the adapter says the outage once on
+its own (github-client/src/ports/notices.rs, `<site> is out: ...` and
+`<site> works again`), and each workshop loop says its line once per
+factory. I4 is done.
 
 Written departure (the lead's ruling on slice 21, #1714): the concierge and
 the wizard keep github-client's `anonymous::Anonymous` until 2.1. GitHub's
@@ -1270,9 +1275,11 @@ are typed (I4 to I6). What is left is moved or written down as a floor.
 Done when: `untyped-signatures` and `untyped-fields` are 0 or at written
 floors.
 
-*Done (I4 slice 23b):* every `Value` left in `untyped-signatures` (293),
-`untyped-fields` (47) and `untyped-defaults` (45) is written as a floor by
-group, with the reason it stays, in docs/architecture.md (Floors).
+*Done for 2.0 (I4 slice 23b):* every `Value` left in `untyped-signatures`
+(293), `untyped-fields` (47) and `untyped-defaults` (45) is written by
+group, with its reason, in docs/architecture.md (Floors). The rest are
+floors, and these groups are written departures to 2.1: the model's wire,
+the stranger's reader and the pages' and Obeya's JSON. R4 stays partial.
 
 ### I9. The contract for 2.0
 
