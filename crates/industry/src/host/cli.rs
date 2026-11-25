@@ -593,8 +593,12 @@ fn developer(args: &[String]) -> Option<ExitCode> {
 
 /// `industry settings check --repo <dir> [--secrets <dir>]`: the settings
 /// after `industry upgrade`'s rewrite, judged on a copy. A 1.0.x release
-/// upgrading to this one asks it, so a tree that still holds a key the
-/// rewrite takes out passes.
+/// upgrading to this one asks it and runs no rewrite, and then this release
+/// loads the tree as it is. So the check judges what 2.0 loads: a key 1.0
+/// accepted and 2.0 removes loads with a note, and the rewrite changes no
+/// key of industry.toml or factory.toml: it drops a factory's setting under
+/// millwright's old name, which tehas refuses, and moves the app's ID, which
+/// [`unmoved_app_id`] requires before such an upgrade.
 fn check_settings(args: &[String]) -> Option<ExitCode> {
     let (mut dir, mut secrets) = (None, None);
     let mut it = args.iter();

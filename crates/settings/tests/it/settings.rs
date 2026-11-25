@@ -1890,29 +1890,30 @@ fn workshop_url_refuses_what_is_no_origin_or_not_the_industry_name() {
     }
 }
 
-/// 1.0 read `[workshop] terminal_chat`; 2.0 refuses it as an unknown key,
-/// so a 1.0.x tree that turned it on loads only once `industry upgrade`'s
-/// rewrite has taken it out, naming each factory of `[workshop]`.
+/// 1.0 read `[workshop] terminal_chat`; 2.0 has no terminal chat and
+/// ignores the key, whatever it holds, with a note, and the rewrite leaves
+/// it.
 #[test]
-fn a_1_0_terminal_chat_loads_once_rewritten() {
-    let repo = workshop_repo();
-    rewrite_industry(
-        &repo,
-        "pass_minutes = 10\n",
-        "pass_minutes = 10\nterminal_chat = true\n",
-    );
-    refused(&repo, "terminal_chat");
-    let rewrite = settings::rewrite(repo.path()).unwrap();
-    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
-    assert_eq!(said.len(), 1, "{said:#?}");
-    assert!(
-        said[0].starts_with("industry.toml: [workshop] terminal_chat = true dropped: ")
-            && said[0].contains(" it covered acme-web;"),
-        "{said:#?}"
-    );
-    rewrite.write().unwrap();
-    assert!(repo.load().is_ok());
-    assert!(settings::rewrite(repo.path()).unwrap().changes.is_empty());
+fn a_1_0_terminal_chat_is_ignored_with_a_note() {
+    for value in ["true", "false", "7", "\"on\""] {
+        let repo = workshop_repo();
+        rewrite_industry(
+            &repo,
+            "pass_minutes = 10\n",
+            &format!("pass_minutes = 10\nterminal_chat = {value}\n"),
+        );
+        let s = repo.load().unwrap();
+        assert_eq!(s.notes.len(), 1, "{value}: {:#?}", s.notes);
+        assert!(
+            s.notes[0].starts_with(
+                "industry.toml: [workshop] terminal_chat is ignored, since 2.0 has no terminal \
+                 chat; where it was true, no terminal signs in"
+            ),
+            "{:#?}",
+            s.notes
+        );
+        assert!(settings::rewrite(repo.path()).unwrap().changes.is_empty());
+    }
 }
 
 /// `workshop_repo` with `[workshop] url` set, and `more` after it.
@@ -1941,13 +1942,22 @@ fn a_host_site_needs_no_setting() {
     assert_eq!(settings::HOST_LABEL, "-host");
 }
 
-/// 2.0 knows no `[workshop] host_label`: `industry upgrade`'s rewrite takes
-/// 1.0's `"-host"` out, and the loader refuses the key, whatever it holds.
+/// 2.0 has no `[workshop] host_label`: it ignores the key with a note,
+/// whatever it holds, as 1.0 took `"-host"` with a note.
 #[test]
-fn the_old_host_label_setting_is_an_unknown_key() {
+fn the_old_host_label_setting_is_ignored_with_a_note() {
     for value in ["\"-host\"", "\"-site\"", "\"\"", "1"] {
         let repo = url_repo("http://industry.tehas", &format!("host_label = {value}\n"));
-        refused(&repo, "unknown field `host_label`");
+        let s = repo.load().unwrap();
+        assert_eq!(s.notes.len(), 1, "{value}: {:#?}", s.notes);
+        assert!(
+            s.notes[0].starts_with(
+                "industry.toml: [workshop] host_label is ignored, since every factory's host \
+                 site is <factory>-host.<suffix>; take it out of the settings repository"
+            ),
+            "{:#?}",
+            s.notes
+        );
     }
 }
 
@@ -3009,31 +3019,28 @@ fn concierge_refuses_a_limit_of_zero() {
     }
 }
 
-/// 1.0 took `[concierge.limits] filed_per_day`; 2.0 knows no such key, so
-/// the tree loads only once `industry upgrade`'s rewrite has taken it out.
+/// 1.0 took `[concierge.limits] filed_per_day`; 2.0 ignores it with a note,
+/// a 0 too, which 1.0 refused, and the limits are the defaults.
 #[test]
-fn concierge_filed_per_day_loads_once_rewritten() {
-    let repo = concierge_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}\n[concierge.limits]\nfiled_per_day = 5\n"),
-    );
-    let problems = repo.load().unwrap_err();
-    assert!(
-        problems.iter().any(|p| p.contains("filed_per_day")),
-        "{problems:#?}"
-    );
-    let rewrite = settings::rewrite(repo.path()).unwrap();
-    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
-    assert_eq!(said.len(), 1, "{said:#?}");
-    assert!(
-        said[0].starts_with("industry.toml: [concierge.limits] filed_per_day dropped: "),
-        "{said:#?}"
-    );
-    rewrite.write().unwrap();
-    let c = repo.load().unwrap().concierge.unwrap();
-    assert_eq!(c.limits, settings::Limits::default());
+fn concierge_filed_per_day_is_ignored_with_a_note() {
+    for value in ["5", "0"] {
+        let repo = concierge_repo();
+        let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+        repo.write(
+            "industry.toml",
+            &format!("{text}\n[concierge.limits]\nfiled_per_day = {value}\n"),
+        );
+        let s = repo.load().unwrap();
+        assert!(
+            s.notes.iter().any(|n| n.starts_with(
+                "industry.toml: [concierge.limits] filed_per_day is ignored, since the ticket \
+                 wizard files issues under [wizard.limits]"
+            )),
+            "{:#?}",
+            s.notes
+        );
+        assert_eq!(s.concierge.unwrap().limits, settings::Limits::default());
+    }
 }
 
 #[test]
@@ -5278,49 +5285,209 @@ fn a_disk_line_is_moved_alone() {
     assert_eq!(disk.prune, settings::view::disk::Section::default().prune);
 }
 
-/// A 1.0.x tree holding both keys 1.0 loaded with a note, `[disk] pause_*`
-/// and `[workshop] host_label = "-host"`: 2.0 refuses it as it is, the
-/// rewrite takes both out and says so, and the tree then loads with no word
-/// of either.
+/// Every key 1.0 accepted and 2.0 removes, in one 1.0.x tree: it loads,
+/// with one note a key in the order of the file structs, and loads the same
+/// settings as the tree without them, so nothing of them is read. The
+/// rewrite leaves every one, since a 1.0.x program's upgrade runs no
+/// rewrite and the new release then loads the tree as it is.
 #[test]
-fn a_1_0_tree_with_the_old_disk_and_host_label_keys_loads_once_rewritten() {
-    let repo = url_repo("http://industry.tehas", "host_label = \"-host\"\n");
+fn a_1_0_tree_with_every_removed_key_loads_with_a_note_each() {
+    let repo = workshop_repo();
+    repo.factory("acme-api");
+    let industry = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    let factory =
+        std::fs::read_to_string(repo.path().join("factories/acme-web/factory.toml")).unwrap();
+    let ignored = industry.replace(
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nhost_label = \"-host\"\nterminal_chat = true\n",
+    ) + "\n[disk]\nprune_above = 80\npause_above = 92\npause_undo = 87\n\
+         pause_free_bytes = 8589934592\n\n\
+         [mcp]\nlisten = \"127.0.0.1:8492\"\nkey_env = \"INDUSTRY_GATEWAY_KEY_MCP_CALLER\"\n\
+         factories = [\"acme-web\"]\n\n\
+         [[app]]\nname = \"billing\"\nschema_floor = 3\n\n[[app]]\nname = \"audit\"\n";
+    let kept = industry.clone() + "\n[disk]\nprune_above = 80\n";
+    repo.write("industry.toml", &ignored);
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{factory}\n[workshop]\nretract_links = false\n"),
+    );
+    repo.write(
+        "factories/acme-api/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nretract_links = true\n"),
+    );
+    let s = repo.load().unwrap();
+    let keys = [
+        "industry.toml: [mcp] is ignored, ",
+        "industry.toml: [[app]] is ignored, ",
+        "industry.toml: [disk] pause_above is ignored, ",
+        "industry.toml: [disk] pause_undo is ignored, ",
+        "industry.toml: [disk] pause_free_bytes is ignored, ",
+        "industry.toml: [workshop] host_label is ignored, ",
+        "industry.toml: [workshop] terminal_chat is ignored, ",
+        "factories/acme-api/factory.toml: [workshop] retract_links is ignored, ",
+        "factories/acme-web/factory.toml: [workshop] retract_links is ignored, ",
+    ];
+    assert_eq!(s.notes.len(), keys.len(), "{:#?}", s.notes);
+    for (note, key) in s.notes.iter().zip(keys) {
+        assert!(note.starts_with(key), "{key}: {note}");
+        assert!(
+            note.ends_with(
+                "; take it out of the settings repository once no host that shares it runs \
+                 industry 1.0.x"
+            ),
+            "{note}"
+        );
+    }
+    let rewrite = settings::rewrite(repo.path()).unwrap();
+    assert!(rewrite.changes.is_empty(), "{:#?}", rewrite.changes);
+
+    repo.write("industry.toml", &kept);
+    repo.write("factories/acme-web/factory.toml", &factory);
+    repo.write("factories/acme-api/factory.toml", FACTORY);
+    let without = repo.load().unwrap();
+    assert!(without.notes.is_empty(), "{:#?}", without.notes);
+    let mut s = s;
+    s.notes.clear();
+    assert_eq!(s, without);
+}
+
+/// Each key 2.0 ignores, alone in its table, loads with its one note
+/// whatever it holds: a number, a string, a list or a table. A key of the
+/// same name as a live one would be taken by the live one instead, and give
+/// no note or a refusal, so this is also the check that no ignored key is a
+/// live one.
+#[test]
+fn each_ignored_key_alone_loads_with_its_note_whatever_it_holds() {
+    let values = ["1", "\"x\"", "[]", "{ held = true }"];
+    for value in values {
+        let cases: [(&str, Repo, &str); 9] = [
+            ("[mcp]", Repo::new(), "\n[mcp]\nlisten = VALUE\n"),
+            ("[[app]]", Repo::new(), "\n[[app]]\nname = VALUE\n"),
+            (
+                "[disk] pause_above",
+                Repo::new(),
+                "\n[disk]\npause_above = VALUE\n",
+            ),
+            (
+                "[disk] pause_undo",
+                Repo::new(),
+                "\n[disk]\npause_undo = VALUE\n",
+            ),
+            (
+                "[disk] pause_free_bytes",
+                Repo::new(),
+                "\n[disk]\npause_free_bytes = VALUE\n",
+            ),
+            (
+                "[workshop] host_label",
+                workshop_repo(),
+                "host_label = VALUE\n",
+            ),
+            (
+                "[workshop] terminal_chat",
+                workshop_repo(),
+                "terminal_chat = VALUE\n",
+            ),
+            (
+                "[concierge.limits] filed_per_day",
+                concierge_repo(),
+                "\n[concierge.limits]\nfiled_per_day = VALUE\n",
+            ),
+            (
+                "[workshop] retract_links",
+                workshop_repo(),
+                "\n[workshop]\nretract_links = VALUE\n",
+            ),
+        ];
+        for (key, repo, line) in cases {
+            let line = line.replace("VALUE", value);
+            let file = if key == "[workshop] retract_links" {
+                "factories/acme-web/factory.toml"
+            } else {
+                if key.starts_with("[disk]")
+                    || key.starts_with("[mcp]")
+                    || key.starts_with("[[app]]")
+                {
+                    repo.factory("acme-web");
+                }
+                "industry.toml"
+            };
+            let text = std::fs::read_to_string(repo.path().join(file)).unwrap();
+            let text = if key.starts_with("[workshop] ") && file == "industry.toml" {
+                text.replace("pass_minutes = 10\n", &format!("pass_minutes = 10\n{line}"))
+            } else {
+                text + &line
+            };
+            repo.write(file, &text);
+            let notes = repo
+                .load()
+                .unwrap_or_else(|p| panic!("{key} = {value}: {p:#?}"))
+                .notes;
+            let ignored: Vec<&String> = notes
+                .iter()
+                .filter(|n| n.contains(" is ignored, "))
+                .collect();
+            assert_eq!(ignored.len(), 1, "{key} = {value}: {notes:#?}");
+            assert!(
+                ignored[0].starts_with(&format!("{file}: {key} is ignored, ")),
+                "{key} = {value}: {notes:#?}"
+            );
+        }
+    }
+}
+
+/// Only the keys 2.0 ignores are ignored: a typo of one is refused as any
+/// unknown key is, naming its line, and so is an ignored key in a table
+/// that never had it.
+#[test]
+fn a_key_like_an_ignored_one_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write(
         "industry.toml",
-        &format!("{text}\n[disk]\npause_above = 92\npause_undo = 87\n"),
+        &format!("{text}\n[disk]\npause_abvoe = 92\n"),
     );
-    assert!(repo.load().is_err());
-    let rewrite = settings::rewrite(repo.path()).unwrap();
-    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
-    for key in [
-        "[disk] pause_above",
-        "[disk] pause_undo",
-        "[workshop] host_label",
-    ] {
-        assert!(
-            said.iter()
-                .any(|c| c.starts_with(&format!("industry.toml: {key} dropped"))),
-            "{key}: {said:#?}"
-        );
-    }
-    rewrite.write().unwrap();
-    let s = repo.load().unwrap();
+    let problems = repo.load().unwrap_err();
     assert!(
-        s.notes
+        problems
             .iter()
-            .all(|n| !n.contains("pause_") && !n.contains("host_label")),
-        "{:#?}",
-        s.notes
+            .any(|p| p.contains("unknown field `pause_abvoe`") && p.contains("line ")),
+        "{problems:#?}"
     );
-    assert!(settings::rewrite(repo.path()).unwrap().changes.is_empty());
+
+    let repo = workshop_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\npause_above = 1\n",
+    );
+    refused(&repo, "unknown field `pause_above`");
+
+    let repo = workshop_repo();
+    let factory =
+        std::fs::read_to_string(repo.path().join("factories/acme-web/factory.toml")).unwrap();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{factory}\n[workshop]\nhost_label = \"-host\"\n"),
+    );
+    refused(&repo, "unknown field `host_label`");
+
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let factory =
+        std::fs::read_to_string(repo.path().join("factories/acme-web/factory.toml")).unwrap();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("retract_links = false\n{factory}"),
+    );
+    refused(&repo, "unknown field `retract_links`");
 }
 
-/// The gone pause step's keys (#828): 1.0 loaded them with a note, 2.0
-/// knows none of them. `industry upgrade`'s rewrite takes them out of a
-/// 1.0.x tree, and the loader refuses each as an unknown key.
+/// The gone pause step's keys (#828): 1.0 loaded them with a note, and 2.0
+/// ignores each with a note.
 #[test]
-fn the_pause_keys_are_unknown_keys() {
+fn the_pause_keys_are_ignored_with_a_note() {
     for key in [
         "pause_above = 92",
         "pause_undo = 87",
@@ -5330,7 +5497,17 @@ fn the_pause_keys_are_unknown_keys() {
         repo.factory("acme-web");
         repo.write("industry.toml", &format!("{INDUSTRY}\n[disk]\n{key}\n"));
         let name = key.split(' ').next().unwrap();
-        refused(&repo, &format!("unknown field `{name}`"));
+        let s = repo.load().unwrap();
+        assert_eq!(s.notes.len(), 1, "{:#?}", s.notes);
+        assert!(
+            s.notes[0].starts_with(&format!(
+                "industry.toml: [disk] {name} is ignored, since 2.0 has no pause step and on a \
+                 low disk the factory's own cycle stop acts;"
+            )),
+            "{:#?}",
+            s.notes
+        );
+        assert_eq!(s.disk, settings::view::disk::Section::default());
     }
 }
 
@@ -6226,11 +6403,11 @@ fn a_factory_posts_as_its_own_app_or_as_industrys() {
 }
 
 /// 1.0 read a factory's `[workshop] retract_links`; 2.0 always retracts the
-/// app's links no marker names, so the key is unknown and the tree loads
-/// only once `industry upgrade`'s rewrite has taken it out. A factory that
-/// held it off is named, since its behaviour changes.
+/// app's links no marker names, so it ignores the key with a note for each
+/// factory that holds it. The note says what changes where it held them
+/// off, since the load reads no value of it.
 #[test]
-fn retract_links_loads_once_rewritten_and_names_the_factory_it_held_off() {
+fn retract_links_is_ignored_with_a_note_for_each_factory() {
     let repo = workshop_repo();
     repo.factory("acme-api");
     repo.write(
@@ -6241,24 +6418,19 @@ fn retract_links_loads_once_rewritten_and_names_the_factory_it_held_off() {
         "factories/acme-api/factory.toml",
         &format!("{FACTORY}\n[workshop]\nretract_links = true\n"),
     );
-    refused(&repo, "retract_links");
-    let rewrite = settings::rewrite(repo.path()).unwrap();
-    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
-    assert_eq!(said.len(), 2, "{said:#?}");
-    assert!(
-        said[0].starts_with("factories/acme-api/factory.toml: [workshop] retract_links dropped: "),
-        "{said:#?}"
-    );
-    assert!(!said[0].contains("acme-api's"), "{said:#?}");
-    assert!(
-        said[1].starts_with(
-            "factories/acme-web/factory.toml: [workshop] retract_links = false dropped: \
-             on acme-web's tickets"
-        ),
-        "{said:#?}"
-    );
-    rewrite.write().unwrap();
-    repo.load().unwrap();
+    let s = repo.load().unwrap();
+    assert_eq!(s.notes.len(), 2, "{:#?}", s.notes);
+    for (note, factory) in s.notes.iter().zip(["acme-api", "acme-web"]) {
+        assert!(
+            note.starts_with(&format!(
+                "factories/{factory}/factory.toml: [workshop] retract_links is ignored, since \
+                 the workshop always retracts a \"blocked by\" link its app wrote that no \
+                 blocked marker names; where it was false, those links are now retracted;"
+            )),
+            "{note}"
+        );
+    }
+    assert!(settings::rewrite(repo.path()).unwrap().changes.is_empty());
 }
 
 // --- Keys travel only to safe hosts (#1080, #1082, #1083, #1179) -----------
