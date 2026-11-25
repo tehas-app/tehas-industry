@@ -540,14 +540,26 @@ fn running<R: Runner>(r: &R) -> bool {
     })
 }
 
+/// Whether `/proc/<pid>/status` shows a process that can gain nothing:
+/// `NoNewPrivs` set, and no capability held or to be had. A missing line is a
+/// no.
+pub fn sandbox_holds(status: &str) -> bool {
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix(':'))
+            .map(str::trim)
+    };
+    let none =
+        |name: &str| field(name).is_some_and(|v| v.bytes().all(|b| b == b'0') && !v.is_empty());
+    field("NoNewPrivs") == Some("1") && none("CapEff") && none("CapBnd")
+}
+
 /// Refused unless the running service has the sandbox the unit asks for, as
 /// the concierge's is. One that does not hold is stopped and kept off.
 fn check_sandbox<R: Runner>(r: &R, say: &mut impl FnMut(&str)) -> Result<(), String> {
     let status = asked(r, "incus", &exec_in(CONTAINER, &["sh", "-c", STATUS_SH]));
-    if status
-        .as_deref()
-        .is_some_and(crate::concierge::sandbox_holds)
-    {
+    if status.as_deref().is_some_and(sandbox_holds) {
         return Ok(());
     }
     run_steps(r, &[turn_off()], say)?;
