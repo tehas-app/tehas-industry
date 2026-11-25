@@ -16,11 +16,8 @@ use provision::backend::Output;
 use provision::create::Runner;
 use provision::github::{App, Reach};
 use settings::{InstalledSkillRepo, SkillRepo};
-use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
 use tehas_ports::{Actor, Scope, Site};
-
-/// The start of every token tehas's fake World mints.
-const MINTED: &str = "minted-";
 
 /// A commit, as the pure tests name one.
 const COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
@@ -34,6 +31,15 @@ struct GitHub {
     world: World,
     commit: String,
     calls: RefCell<Vec<String>>,
+    /// The site refuses every ask for a token.
+    no_tokens: bool,
+}
+
+/// `site`, refusing every ask for a token as the factory's.
+fn no_tokens(site: FakeSite) -> Faulty<FakeSite> {
+    Faulty::new(site)
+        .on(Op::Identity(IdentityOp::Token), Fault::SignedOut)
+        .on(Op::Identity(IdentityOp::TokenOver), Fault::SignedOut)
 }
 
 impl GitHub {
@@ -51,6 +57,7 @@ impl GitHub {
             world,
             commit: commit.as_str().to_owned(),
             calls: RefCell::default(),
+            no_tokens: false,
         }
     }
 
@@ -93,7 +100,12 @@ impl Runner for GitHub {
 
     fn code_host_site(&self, repo: &str, _reach: Reach) -> Result<Arc<dyn Site>, String> {
         assert_eq!(repo, "acme/skills");
-        Ok(Arc::new(FakeSite::new(&self.world)))
+        let site = FakeSite::new(&self.world);
+        Ok(if self.no_tokens {
+            Arc::new(no_tokens(site))
+        } else {
+            Arc::new(site)
+        })
     }
 }
 
@@ -177,7 +189,6 @@ fn a_private_repository_is_read_with_a_token_and_a_public_one_with_none() {
     let files = Actor::Ours(Scope::Files);
     assert_eq!(gh.world.sent_by(&files), 2, "the tag and the tarball");
     assert!(gh.calls.borrow().iter().all(|c| !c.starts_with("gh ")));
-    assert!(gh.calls.borrow().iter().all(|c| !c.contains(MINTED)));
 
     let work = scratch();
     let gh = GitHub::new(false, true);
@@ -190,6 +201,18 @@ fn a_private_repository_is_read_with_a_token_and_a_public_one_with_none() {
     );
 }
 
+/// The host holds no token of its own: the port reads as the App, so a
+/// site that refuses every token ask still reads the repository. The
+/// token on the wire is the adapter's (github-client's `command_site`).
+#[test]
+fn the_host_reads_a_private_repository_holding_no_token() {
+    let work = scratch();
+    let mut gh = GitHub::new(true, true);
+    gh.no_tokens = true;
+    fetch(&gh, &[acme(Some("skills"))], &work, &app(), &mut |_| {}).unwrap();
+    assert_eq!(gh.world.sent_by(&Actor::Ours(Scope::Files)), 2);
+}
+
 #[test]
 fn a_repository_this_machine_cannot_read_names_it() {
     let work = scratch();
@@ -197,9 +220,6 @@ fn a_repository_this_machine_cannot_read_names_it() {
     let e = fetch(&gh, &[acme(Some("skills"))], &work, &app(), &mut |_| {}).unwrap_err();
     assert!(e.contains("skills acme/skills"), "{e}");
     assert!(e.contains("closed repository"), "{e}");
-    // The App read it with a token: none of it, nor the key, is said.
-    assert!(gh.world.sent_by(&Actor::Ours(Scope::Files)) > 0);
-    assert!(!e.contains(MINTED), "{e}");
     assert!(!e.contains("PRIVATE KEY"), "{e}");
 }
 

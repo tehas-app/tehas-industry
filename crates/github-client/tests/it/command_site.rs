@@ -149,9 +149,9 @@ fn the_installation_is_looked_up_then_the_token_minted_with_the_jwt_as_a_bearer(
         ask.line(),
         format!("POST {}", access_tokens_path(INSTALLATION))
     );
-    let jwt = jwt_of(lookup);
-    jwt_of(ask);
-    assert_no_secret_outside_the_header(&g, &[MINTED, &jwt, "PRIVATE KEY"]);
+    let looked_up = jwt_of(lookup);
+    let minted_with = jwt_of(ask);
+    assert_no_secret_outside_the_header(&g, &[MINTED, &looked_up, &minted_with, "PRIVATE KEY"]);
 }
 
 #[test]
@@ -246,9 +246,12 @@ fn a_mint_github_cannot_be_reached_for_is_unavailable() {
         |h| h.identity(&Actor::Ours(Scope::Full))?.token(Scope::Full),
     )
     .expect("a site");
-    assert!(
-        matches!(got, Err(Outcome::Unavailable { .. })),
-        "{:?}",
-        got.map(|_| ())
-    );
+    let Err(o) = got else {
+        panic!("a token from nowhere");
+    };
+    assert!(matches!(o, Outcome::Unavailable { .. }), "{o:?}");
+    let said = format!("{} {o:?}", o.line());
+    for secret in ["eyJ", "ghs_", "PRIVATE KEY"] {
+        assert!(!said.contains(secret), "{secret} in {said}");
+    }
 }

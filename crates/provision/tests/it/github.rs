@@ -38,6 +38,8 @@ struct Host {
     world: World,
     tokens: Arc<MemoryTokens>,
     reaches: Mutex<Vec<&'static str>>,
+    /// What every call of one method answers, if any.
+    fault: Option<(Op, Fault)>,
 }
 
 impl Runner for Host {
@@ -56,7 +58,11 @@ impl Runner for Host {
             Reach::Anonymous => "anonymous",
         });
         let tokens: Arc<dyn tehas_ports::TokenStore> = self.tokens.clone();
-        Ok(Arc::new(FakeSite::new(&self.world).with_tokens(tokens)))
+        let site = FakeSite::new(&self.world).with_tokens(tokens);
+        Ok(match self.fault {
+            Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
+            None => Arc::new(site),
+        })
     }
 }
 
@@ -66,6 +72,7 @@ fn host(world: World) -> Host {
         world,
         tokens,
         reaches: Mutex::default(),
+        fault: None,
     }
 }
 
@@ -331,48 +338,20 @@ fn the_ambient_token_is_gh_s_sign_in_or_none() {
 }
 
 /// A mint the code host fails says why after naming the repository, and
-/// never holds a token or the key (rule 5). GitHub's wire is the
-/// adapter's, tested there (github-client's `command_site`).
+/// keeps nothing. That no secret is in what GitHub's wire gives back is
+/// the adapter's, tested there (github-client's `command_site`).
 #[test]
-fn a_mint_that_fails_says_why_and_names_no_secret() {
+fn a_mint_that_fails_says_why_and_keeps_nothing() {
     for (fault, says) in [
         (Fault::SignedOut, "no longer good"),
         (Fault::Forbidden, "may not do this"),
-        (Fault::Malformed, ""),
+        (Fault::Malformed, "the answer does not read"),
         (Fault::Unreachable, "reached"),
     ] {
-        let h = Faulted {
-            host: host(World::new().named("acme/w")),
-            fault: (Op::Identity(IdentityOp::Token), fault),
-        };
+        let mut h = host(World::new().named("acme/w"));
+        h.fault = Some((Op::Identity(IdentityOp::Token), fault));
         let e = mint(&h, &app(), "acme/w", None, HOST).unwrap_err();
         assert!(e.contains("acme/w") && e.contains(says), "{fault:?}: {e}");
-        for secret in ["minted-", "PRIVATE KEY", "eyJ"] {
-            assert!(!e.contains(secret), "{fault:?}: {secret} in {e}");
-        }
-        assert!(kept(&h.host).is_empty(), "{fault:?}: a token was kept");
-    }
-}
-
-/// `Host` whose code host answers `fault` to every call of its method.
-struct Faulted {
-    host: Host,
-    fault: (Op, Fault),
-}
-
-impl Runner for Faulted {
-    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        self.host.ask(program, args)
-    }
-
-    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        self.host.run(program, args)
-    }
-
-    fn code_host_site(&self, _repo: &str, _reach: Reach) -> Result<Arc<dyn Site>, String> {
-        let tokens: Arc<dyn tehas_ports::TokenStore> = self.host.tokens.clone();
-        let site = FakeSite::new(&self.host.world).with_tokens(tokens);
-        let (op, fault) = self.fault;
-        Ok(Arc::new(Faulty::new(site).on(op, fault)))
+        assert!(kept(&h).is_empty(), "{fault:?}: a token was kept");
     }
 }
