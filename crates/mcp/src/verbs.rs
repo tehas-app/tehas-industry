@@ -67,7 +67,7 @@ pub const STATUS_ITEMS_MAX: usize = 10;
 /// limit <key>=<value> ...
 /// queue <key>=<value> ...                 a list counts as its length
 /// cycle <issue> <status> <step> [since <time>]
-/// planning <issue> [turn <n>]
+/// planning <issue> [turn <n>]              or `planning not read`
 /// demand <key>=<value> ...
 /// platform <key>=<value> ...
 /// repo <repo>
@@ -111,14 +111,20 @@ pub fn status_lines(status: &StatusLines) -> Result<Vec<String>, String> {
         line
     });
     push_list(&mut lines, "cycle", cycles);
-    let planning = status.planning.iter().map(|p| {
-        let issue = p.issue.map_or("-".to_owned(), |n| n.to_string());
-        match p.turn {
-            Some(t) => format!("{issue} turn {t}"),
-            None => issue,
+    match &status.planning {
+        Some(planning) => {
+            let planning = planning.iter().map(|p| {
+                let issue = p.issue.map_or("-".to_owned(), |n| n.to_string());
+                match p.turn {
+                    Some(t) => format!("{issue} turn {t}"),
+                    None => issue,
+                }
+            });
+            push_list(&mut lines, "planning", planning);
         }
-    });
-    push_list(&mut lines, "planning", planning);
+        // Not read is not "no planning": say so rather than print nothing.
+        None => lines.push("planning not read".to_owned()),
+    }
     for (key, map) in [("demand", &status.demand), ("platform", &status.platform)] {
         if let Some(p) = pairs(map) {
             lines.push(format!("{key} {p}"));

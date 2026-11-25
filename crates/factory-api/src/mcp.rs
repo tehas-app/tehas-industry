@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
-use crate::{readable, readable_items};
+use crate::{nothing_listed, readable, readable_items, whole_or_unread};
 
 /// `factory_status`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -106,8 +106,11 @@ pub fn cycle_issues(answer: &Value) -> Option<BTreeSet<u64>> {
 /// (tehas `host/docs/mcp-server.md`, "Tools").
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Decisions {
-    /// A decision that does not read as an object is left out.
-    #[serde(deserialize_with = "list_of_decisions")]
+    /// A decision that does not read, or decisions that are not a list,
+    /// make the answer unreadable: the stall rule decides from the newest
+    /// decision of each issue, and one left out would let an older one pass
+    /// for it.
+    #[serde(deserialize_with = "readable_items")]
     pub(crate) decisions: Vec<Decision>,
     /// Whether the read reached the start of the log.
     #[serde(default, deserialize_with = "readable")]
@@ -154,16 +157,6 @@ fn unknown_decision() -> DecisionKind {
 
 fn decision_kind<'de, D: Deserializer<'de>>(d: D) -> Result<DecisionKind, D::Error> {
     Ok(readable::<D, DecisionKind>(d)?.unwrap_or(DecisionKind::Unknown))
-}
-
-fn list_of_decisions<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Decision>, D::Error> {
-    match Option::<Value>::deserialize(d)? {
-        Some(Value::Array(items)) => Ok(items
-            .into_iter()
-            .filter_map(|v| serde_json::from_value(v).ok())
-            .collect()),
-        _ => Err(serde::de::Error::custom("decisions is not a list")),
-    }
 }
 
 impl Decision {
@@ -301,8 +294,10 @@ fn waiting<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
 /// A page of `factory_sessions`, newest first.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Sessions {
-    /// None when the answer has no list of sessions. A session that is not
-    /// an object is left out.
+    /// None when the answer has no list of sessions. A session that does
+    /// not read makes the answer unreadable: the engineer scores an issue's
+    /// runs and pages back to a cursor from them, and a run left out would
+    /// be a run the factory never made.
     #[serde(default, deserialize_with = "sessions")]
     pub sessions: Option<Vec<Session>>,
     /// The last id when more remain: pass it as `before`.
@@ -317,15 +312,12 @@ impl Sessions {
 }
 
 fn sessions<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<Session>>, D::Error> {
-    Ok(match Option::<Value>::deserialize(d)? {
-        Some(Value::Array(items)) => Some(
-            items
-                .into_iter()
-                .filter_map(|v| serde_json::from_value(v).ok())
-                .collect(),
-        ),
-        _ => None,
-    })
+    match Option::<Value>::deserialize(d)? {
+        Some(v @ Value::Array(_)) => readable_items(v)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+        _ => Ok(None),
+    }
 }
 
 /// One run of `factory_sessions`. Each field is none when it is left out or
@@ -462,8 +454,11 @@ pub struct StatusLines {
     /// A cycle that is not an object makes the answer unreadable.
     #[serde(default, deserialize_with = "readable_items")]
     pub cycles: Vec<StatusCycle>,
-    #[serde(default, deserialize_with = "readable_items")]
-    pub planning: Vec<Planning>,
+    /// The planning turns, as [`crate::Status::planning`] reads them: some
+    /// empty list when left out, none when there and not read whole, and
+    /// the rest of the answer still reads.
+    #[serde(default = "nothing_listed", deserialize_with = "whole_or_unread")]
+    pub planning: Option<Vec<Planning>>,
     #[serde(default, deserialize_with = "object_or_default")]
     pub demand: Map<String, Value>,
     /// Whether the factory's tehas is behind its upstream, and the like.

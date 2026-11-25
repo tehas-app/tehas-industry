@@ -553,7 +553,7 @@ fn the_step_comes_only_from_progress() {
         (r.step.as_deref(), r.step_number, r.step_total, r.round),
         (Some("review"), Some(7), Some(9), None)
     );
-    assert!(s.planning.is_empty());
+    assert_eq!(s.planning, Some(Vec::new()));
 
     let h = History::parse(
         r#"{"api": 1, "runs": [
@@ -592,53 +592,65 @@ fn a_damaged_progress_field_is_none_and_the_status_still_reads() {
         ),
         (None, None, None, None, None)
     );
-    let turns: Vec<(u64, u32)> = s.planning.iter().map(|p| (p.issue, p.turn)).collect();
-    assert_eq!(turns, [(8, 2)]);
+    assert_eq!(turns(&s), [(8, 2)]);
     assert_eq!(
-        s.planning[0].since, None,
+        s.planning.unwrap()[0].since,
+        None,
         "a since that does not read is none"
     );
 }
 
-/// One planning turn that does not read makes the whole status unreadable:
-/// a list with it left out would say fewer turns run than do.
+/// Planning turns left out are none running: some empty list.
 #[test]
-fn a_planning_turn_that_does_not_read_makes_the_status_unreadable() {
-    let good = json!({"issue": 8, "turn": 2});
-    for bad in [
-        json!({"issue": 7, "turn": 0}),
-        json!({"turn": 1}),
-        json!("junk"),
-    ] {
-        let got = status_with(|v| v["planning"] = json!([good, bad]));
-        assert!(got.is_err(), "{bad}: {got:?}");
-    }
+fn planning_left_out_is_no_turn() {
+    let s = status_with(|v| {
+        v.as_object_mut().unwrap().remove("planning");
+    })
+    .unwrap();
+    assert_eq!(s.planning, Some(Vec::new()));
 }
 
-/// A planning field that is not a list is no list at all, never an empty one.
+/// A planning list whose every item reads is read whole, in its order.
 #[test]
-fn a_planning_field_that_is_not_a_list_makes_the_status_unreadable() {
-    for bad in [
-        json!(null),
-        json!({"issue": 8, "turn": 2}),
-        json!("x"),
-        json!(3),
-    ] {
-        let got = status_with(|v| v["planning"] = bad.clone());
-        assert!(got.is_err(), "{bad}: {got:?}");
-    }
-}
-
-/// A list whose every item reads is read whole, in its order.
-#[test]
-fn a_planning_list_that_reads_is_read_whole() {
+fn planning_that_reads_is_the_list() {
     let s = status_with(|v| {
         v["planning"] = json!([{"issue": 8, "turn": 2}, {"issue": 9, "turn": 1,
             "since": "2026-10-17T11:20:00Z"}]);
     })
     .unwrap();
-    let turns: Vec<(u64, u32)> = s.planning.iter().map(|p| (p.issue, p.turn)).collect();
+    let turns: Vec<(u64, u32)> = turns(&s);
     assert_eq!(turns, [(8, 2), (9, 1)]);
+}
+
+/// Planning that is there and does not read whole (not a list, null, or
+/// one item that does not read) is not read, never a shorter list or none,
+/// and the rest of the status still reads.
+#[test]
+fn planning_that_does_not_read_is_not_read_and_the_status_still_reads() {
+    let good = json!({"issue": 8, "turn": 2});
+    let whole = status_with(|v| v["planning"] = json!([good])).unwrap();
+    for bad in [
+        json!([good, {"issue": 7, "turn": 0}]),
+        json!([good, {"turn": 1}]),
+        json!([good, "junk"]),
+        json!(null),
+        json!(good),
+        json!("x"),
+        json!(3),
+    ] {
+        let s = status_with(|v| v["planning"] = bad.clone()).unwrap();
+        assert_eq!(s.planning, None, "{bad}");
+        let rest = Status {
+            planning: None,
+            ..whole.clone()
+        };
+        assert_eq!(s, rest, "{bad}: the rest of the status reads as it did");
+    }
+}
+
+fn turns(s: &Status) -> Vec<(u64, u32)> {
+    let planning = s.planning.as_deref().expect("planning read");
+    planning.iter().map(|p| (p.issue, p.turn)).collect()
 }
 
 /// A history line that does not read makes the history unreadable, so a

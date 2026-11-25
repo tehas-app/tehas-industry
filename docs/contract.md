@@ -2095,20 +2095,26 @@ are in `retired.names`.
 
 factory-api read a list in a factory's answer item by item and left out
 an item that did not read; a value that was not a list read as empty. A
-damaged answer passed for a shorter whole one. Now one item that does
-not read, or a value that is not a list (null among them), makes the
-whole answer unreadable, in the error its reader already has for one. A
-list the answer leaves out reads as empty, as before, where the field
-may be left out.
+damaged answer passed for a shorter whole one. Now a list that decides
+something (a history's lines, the cycles, the dispatcher's decisions, the
+runs) fails the whole answer when one item does not read, or when it is
+not a list (null among them), in the error its reader already has for an
+unreadable answer. The planning turns are shown to a person only, so they
+are marked not read instead, and the rest of the status reads. A list the
+answer leaves out reads as empty, as before, where the field may be left
+out.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| `tehas status --json`'s `planning` | behaviour | `Status::parse` fails, so `Output::status` does: the loop, the millwright and the workshop's progress line read the factory's status as not read. Left out, as by a tehas before v0.25.0, it is empty |
+| `tehas status --json`'s `planning` | behaviour, `factory-api` field type | `Status::planning` is `Option<Vec<Planning>>`, as `previews` is: some empty list when left out (a tehas before v0.25.0), the list when it reads whole, none when it is there and does not (not a list, null, or one item that does not read). The status still reads. The ticket page's progress line says "The factory's planning turns could not be read." with "not read" under Blueprint, never that no turn runs |
+| `factory_status`'s `planning`, in `StatusLines` | behaviour, `factory-api` field type | The same: `StatusLines::planning` is `Option<Vec<mcp::Planning>>`, and `industry-mcp status` prints `planning not read` for none |
 | `tehas history --json`'s `runs` | behaviour | `History::parse` fails and `Factory::history_read` is `HistoryFailure::Unreadable`: the loop says the history is not read and keeps its cursor, so no line is passed over; `eras` exits 1. `runs` left out fails, as before |
-| `factory_status`'s `cycles`, and `StatusLines`' `cycles` and `planning` | behaviour | `mcp::Status::read` and `StatusLines::read` fail with `factory_status: ...`. A health page with no cycles check gives no `cycles`, which reads as none |
+| `factory_status`'s `cycles`, in `mcp::Status` and `StatusLines` | behaviour | `read` fails with `factory_status: ...`. A health page with no cycles check gives no `cycles`, which reads as none |
+| `factory_decisions`' `decisions` | behaviour | `Decisions::read` fails with `factory_decisions: ...`, and the workshop's sync says the factory's decisions could not be read: the stall rule decides from the newest decision of each issue, and one left out would let an older one pass for it |
+| `factory_sessions`' `sessions` | behaviour | `Sessions::read` fails with `factory_sessions: ...`: the engineer scores an issue's runs and pages back to a cursor from them. Sessions left out, or not a list, are none, as before |
 
-No public name or signature of `factory-api` changes. The end-to-end
-tests use none of these readers.
+No public name of `factory-api` changes. The end-to-end tests use none of
+these types or readers.
 
 ### Decided, and not made yet
 

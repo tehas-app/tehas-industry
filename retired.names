@@ -1336,3 +1336,6 @@ patrol.md	patrol, 2.0
 industry-patrol next	patrol, 2.0
 industry-patrol sandbox	patrol, 2.0
 [patrol] product	patrol, 2.0
+
+# A list of decisions reads whole or not at all (grade R4, IND-G11b).
+\blist_of_decisions\b	R4 IND-G11b

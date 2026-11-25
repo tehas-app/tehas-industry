@@ -258,12 +258,15 @@ pub struct Status {
     /// say.
     #[serde(default)]
     pub versions: Option<Versions>,
-    /// The planning turns running now, from tehas v0.25.0. Empty from an
-    /// older tehas, which leaves the field out. An item that does not read
-    /// makes the status unreadable, as a list with it left out would say
-    /// fewer turns run than do.
-    #[serde(default, deserialize_with = "readable_items")]
-    pub planning: Vec<Planning>,
+    /// The planning turns running now, from tehas v0.25.0. Some empty list
+    /// when the field is left out, as by an older tehas: no turn runs. None
+    /// when it is there and does not read whole (not a list, null, or one
+    /// item that does not read): the turns were not read, which a reader
+    /// says as such, never as no turn. A list with the item left out would
+    /// say fewer turns run than do. It costs the status nothing, as the
+    /// turns are shown to a person and must not cost the loop the factory.
+    #[serde(default = "nothing_listed", deserialize_with = "whole_or_unread")]
+    pub planning: Option<Vec<Planning>>,
     /// The start order the factory holds, from tehas v0.29.0 (feature
     /// `start-order`), when its health page has it; no order is `{"state":
     /// "none"}`. None from an older tehas, when the page lacks it, or when
@@ -624,6 +627,28 @@ fn readable_items<'de, D: Deserializer<'de>, T: DeserializeOwned>(
                 .map_err(|e| serde::de::Error::custom(format!("item {i} does not read: {e}")))
         })
         .collect()
+}
+
+/// A list a field left out stands for: nothing listed.
+pub(crate) fn nothing_listed<T>() -> Option<Vec<T>> {
+    Some(Vec::new())
+}
+
+/// A list whose every item reads as `T`, or none, for a list shown to a
+/// person: a value that is not a list, null among them, or one with an item
+/// that does not read is not read, and the rest of the answer still reads.
+/// A field left out is the caller's `default`, never this.
+pub(crate) fn whole_or_unread<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    d: D,
+) -> Result<Option<Vec<T>>, D::Error> {
+    let Value::Array(items) = Value::deserialize(d)? else {
+        return Ok(None);
+    };
+    Ok(items
+        .into_iter()
+        .map(serde_json::from_value)
+        .collect::<Result<_, _>>()
+        .ok())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

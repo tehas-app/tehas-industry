@@ -72,13 +72,14 @@ fn a_busy_factory() {
         ),
         (None, None, None, None, None)
     );
-    let turns: Vec<(u64, u32)> = s.planning.iter().map(|p| (p.issue, p.turn)).collect();
+    let planning = s.planning.as_deref().unwrap();
+    let turns: Vec<(u64, u32)> = planning.iter().map(|p| (p.issue, p.turn)).collect();
     assert_eq!(turns, [(7, 2), (9, 1)]);
     assert_eq!(
-        s.planning[0].since.map(|t| t.timestamp()),
+        planning[0].since.map(|t| t.timestamp()),
         Some(unix("2026-10-17T13:47:00Z"))
     );
-    assert_eq!(s.planning[1].since, None);
+    assert_eq!(planning[1].since, None);
     assert_eq!(
         s.last_start().map(|t| t.timestamp()),
         Some(unix("2026-10-17T13:59:00Z"))
@@ -124,7 +125,7 @@ fn a_quiet_factory() {
     );
     assert!(!s.limit.lasts());
     assert!(s.running.is_empty());
-    assert!(s.planning.is_empty());
+    assert_eq!(s.planning, Some(Vec::new()));
     assert_eq!(s.last_start(), None);
     assert_eq!(s.demand, None);
     assert_eq!(s.hold, None);

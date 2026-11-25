@@ -63,15 +63,27 @@ fn a_status_whose_cycles_do_not_read_is_unreadable() {
     assert!(s.cycles.is_empty());
 }
 
-/// The same for the planning turns of [`StatusLines`].
+/// The planning turns of [`StatusLines`] read as [`crate::Status`]'s do:
+/// left out is no turn, a whole list is the list, and one that is there and
+/// does not read whole is not read while the rest of the answer reads.
 #[test]
-fn status_lines_whose_planning_is_not_a_list_are_unreadable() {
+fn status_lines_planning_is_the_list_none_or_not_read() {
+    let left_out = StatusLines::read(&json!({"status": "pass"})).unwrap();
+    assert_eq!(left_out.planning, Some(Vec::new()));
+    let whole = StatusLines::read(&json!({"status": "pass", "planning": [{"issue": 8}]})).unwrap();
+    assert_eq!(
+        whole.planning,
+        Some(vec![Planning {
+            issue: Some(8),
+            turn: None
+        }])
+    );
     for planning in [json!(null), json!({"issue": 8}), json!(3)] {
         let answer = json!({"status": "pass", "planning": planning});
-        assert!(StatusLines::read(&answer).is_err(), "{answer}");
+        let s = StatusLines::read(&answer).unwrap();
+        assert_eq!(s.planning, None, "{answer}");
+        assert_eq!(s.health(), Ok("pass"), "{answer}");
     }
-    let s = StatusLines::read(&json!({"status": "pass"})).unwrap();
-    assert!(s.planning.is_empty());
 }
 
 #[test]
@@ -155,12 +167,11 @@ fn a_session_says_its_kind_and_whether_it_ended() {
 
 #[test]
 fn a_page_of_sessions_reads_its_runs_and_its_cursor() {
-    let page = Sessions::read(
-        &json!({"sessions": [{"id": "work-5-2", "issue": 5}, 3], "next": "work-5-2"}),
-    )
-    .unwrap();
+    let page =
+        Sessions::read(&json!({"sessions": [{"id": "work-5-2", "issue": 5}], "next": "work-5-2"}))
+            .unwrap();
     let runs = page.sessions.unwrap();
-    assert_eq!(runs.len(), 1, "a run that is not an object is left out");
+    assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].id.as_deref(), Some("work-5-2"));
     assert_eq!(page.next.as_deref(), Some("work-5-2"));
     assert_eq!(Sessions::read(&json!({})).unwrap().sessions, None);
@@ -168,6 +179,17 @@ fn a_page_of_sessions_reads_its_runs_and_its_cursor() {
         Sessions::read(&json!({"sessions": "x"})).unwrap().sessions,
         None
     );
+}
+
+/// A run that does not read makes the page unreadable: the engineer scores
+/// an issue's runs from it, and a run left out is one the factory never made.
+#[test]
+fn a_page_with_a_run_that_does_not_read_is_unreadable() {
+    for bad in [json!(3), json!("x"), json!(null)] {
+        let answer = json!({"sessions": [{"id": "work-5-2", "issue": 5}, bad], "next": "work-5-2"});
+        let err = Sessions::read(&answer).unwrap_err();
+        assert!(err.starts_with("factory_sessions: "), "{answer}: {err}");
+    }
 }
 
 #[test]
@@ -217,12 +239,12 @@ fn status_lines_keep_the_objects_and_name_the_rest() {
     let p = |issue, turn| Planning { issue, turn };
     assert_eq!(
         s.planning,
-        [
+        Some(vec![
             p(Some(7), None),
             p(Some(8), Some(2)),
             p(Some(9), None),
             p(None, None)
-        ]
+        ])
     );
     assert_eq!(s.generated_at.as_deref(), Some("2026-11-08T10:01:00Z"));
     assert_eq!(s.more(), ["prototypes", "zeta"]);
@@ -368,18 +390,13 @@ fn decisions_read_in_the_servers_shape_newest_last() {
             {"time": "2026-11-09T06:39:30Z", "decision": "pause", "issue": 1704, "reason": "new word"},
             {"time": "soon", "decision": "skip", "issue": 1705},
             {"time": "2026-11-09T06:40:00Z", "decision": 3, "issue": 1706},
-            7,
         ],
         "whole": false,
         "more": "a field read by nobody",
     }))
     .unwrap();
     assert_eq!(d.whole, Some(false));
-    assert_eq!(
-        d.decisions.len(),
-        6,
-        "the item that is no object is left out"
-    );
+    assert_eq!(d.decisions.len(), 6);
     let newest = d.newest();
     assert_eq!(newest[&1702].decision, DecisionKind::Hold);
     assert_eq!(newest[&1702].at(), Some(1_794_206_334));
@@ -389,9 +406,20 @@ fn decisions_read_in_the_servers_shape_newest_last() {
     assert!(!newest.contains_key(&1705), "a time that does not read");
 }
 
+/// The stall rule decides from the newest decision of each issue, so one
+/// that does not read makes the answer unreadable: left out, an older
+/// decision would pass for the newest.
 #[test]
-fn decisions_without_their_list_do_not_read() {
-    for bad in [json!({}), json!({"decisions": "x"}), json!([1])] {
+fn decisions_without_their_list_or_with_one_that_does_not_read_do_not_read() {
+    let good = json!({"time": "2026-11-09T06:38:00Z", "decision": "start", "issue": 1702});
+    for bad in [
+        json!({}),
+        json!({"decisions": "x"}),
+        json!({"decisions": null}),
+        json!([1]),
+        json!({"decisions": [good, 7]}),
+        json!({"decisions": [good, "start"]}),
+    ] {
         assert!(mcp::Decisions::read(&bad).is_err(), "{bad}");
     }
 }

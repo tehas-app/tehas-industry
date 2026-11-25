@@ -1011,6 +1011,24 @@ fn status_lines_need_a_status() {
     assert!(err.contains("no status"), "{err}");
 }
 
+/// Planning that did not read is said as not read, never as no planning;
+/// planning left out prints no line, as before.
+#[test]
+fn status_lines_say_planning_not_read() {
+    use factory_api::mcp::StatusLines;
+    let lines = |answer| mcp::verbs::status_lines(&StatusLines::read(&answer).unwrap()).unwrap();
+    let unread = lines(json!({"status": "pass", "planning": {"issue": 7}}));
+    assert!(
+        unread.contains(&"planning not read".to_owned()),
+        "{unread:?}"
+    );
+    let left_out = lines(json!({"status": "pass"}));
+    assert!(
+        !left_out.iter().any(|l| l.starts_with("planning")),
+        "{left_out:?}"
+    );
+}
+
 /// How many times `tool` was called.
 fn calls(fake: &fake::Fake, tool: FactoryTool) -> usize {
     fake.seen()
