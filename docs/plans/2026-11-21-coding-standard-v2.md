@@ -68,7 +68,7 @@ Keep it light: no rules on function length or naming, and no rewrite.
    log.
 5. **Finish.**
    1. The last pull request into the branch writes `v2` in
-      `.tehas/coding-standard` (see "Done").
+      `tehas.toml` `[standard] version` (see "Done").
    2. Once the trio is ready (see "Released as a trio"), one pull
       request from `refactor/coding-standard-v2` into `main`. The
       repository allows squash merges only, so main is fast-forwarded to
@@ -1748,7 +1748,7 @@ All of these, in the last pull request into the branch:
 - every count in `architecture.toml` at 0 or at a floor written in
   `docs/architecture.md`;
 - a fresh grade at **conformant**, confirmed by the owner;
-- `.tehas/coding-standard` says `v2`, and the architecture test passes
+- `tehas.toml` `[standard] version` says `v2`, and the architecture test passes
   without `--force`, against the base;
 - `scripts/verify.sh` passes, and the surface test holds the 2.0 list;
 - I11's "Done when" holds: the events dispatched, the plugin delivery
