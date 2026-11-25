@@ -236,6 +236,75 @@ fn tickets_several_carries_each_closer() {
     all_played(&player);
 }
 
+/// Ticket 7's labels in the site's order: names outside the mark rule
+/// around a tehas mark, and a project mark last. The order is not by name.
+fn many_labels() -> Issue {
+    let mut i = Issue::new(7);
+    i.labels = vec![
+        ("LA_wont".to_owned(), "won't fix".to_owned()),
+        ("LA_approve".to_owned(), mark_name(&Mark::Act(Act::Approve))),
+        ("LA_cpp".to_owned(), "c++".to_owned()),
+        ("LA_ship".to_owned(), "\u{1f680} ship".to_owned()),
+        ("LA_bug".to_owned(), "bug".to_owned()),
+    ];
+    i
+}
+
+/// `labels` holds every name the site gives, in its order, through both
+/// `list` and `several`. A name no mark can be is kept, and a ticket with
+/// no labels has an empty list.
+#[test]
+fn tickets_every_label_is_in_labels_in_order() {
+    let seven = many_labels();
+    let eight = Issue::new(8);
+    let held: Vec<(TicketKey, Vec<String>)> = vec![
+        (
+            key(7),
+            seven.labels.iter().map(|(_, n)| n.clone()).collect(),
+        ),
+        (key(8), Vec::new()),
+    ];
+    let (site, player) = played(vec![
+        list_step(&Filter::default(), &[seven.clone(), eight.clone()]),
+        step(
+            body(&several_question(2, false), &numbers(&[7, 8])),
+            ok(data(format!(
+                r#"{{"k0":{},"k1":{}}}"#,
+                seven.json(),
+                eight.json()
+            ))),
+        ),
+    ]);
+    let mut h = items(&site);
+    assert_eq!(
+        laws::tickets::every_label_is_in_labels_in_order(&mut h, &held, ALL_MAX),
+        Ok(())
+    );
+    all_played(&player);
+}
+
+/// A label outside the mark rule is shown in `labels` but is no mark: a
+/// name like "won't fix" can never be asked for or written as one.
+#[test]
+fn a_label_outside_the_mark_rule_is_in_labels_and_not_in_marks() {
+    let seven = many_labels();
+    let (site, player) = played(vec![step(
+        body(&several_question(1, false), &numbers(&[7])),
+        ok(data(format!(r#"{{"k0":{}}}"#, seven.json()))),
+    )]);
+    let mut h = items(&site);
+    let (_, digest) = Tickets::several(&mut h, &[key(7)]).pop().unwrap();
+    let digest = digest.unwrap();
+    assert!(digest.labels.contains(&"won't fix".to_owned()));
+    assert!(digest.labels.contains(&"c++".to_owned()));
+    let names: Vec<String> = digest.marks.iter().map(mark_name).collect();
+    assert_eq!(
+        names,
+        [mark_name(&Mark::Act(Act::Approve)), "bug".to_owned()]
+    );
+    all_played(&player);
+}
+
 fn no(n: u64) -> BlueprintNo {
     BlueprintNo::new(n).unwrap()
 }
