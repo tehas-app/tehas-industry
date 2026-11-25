@@ -231,12 +231,6 @@ that comment: it is industry's record of the start, and reaches no cycle.
 So the chat applies no `tehas:ready` to retry an issue and writes no marker
 comment for a start.
 
-The hold on an issue with both `tehas:improvement` and `cross-project` is
-industry's queue rule: the queue never marks such an issue to start,
-whoever readied it (`planning.md`, "Cycle findings"). tehas has no
-improvement loop of its own, and no copy of the hold
-(tehas-app/tehas-factory#1927).
-
 After a park the dispatcher holds a new `tehas:ready` while the issue
 still has the body that cycle ran on (`hold #<n>: its last cycle parked on
 ...`, tehas `host/docs/operating.md`). Only a park by a provider outage is

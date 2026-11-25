@@ -246,7 +246,7 @@ pub mod label {
 /// `ensure_mark` and `mark` with their own slices of I4 (12 for the
 /// millwright's findings, 21 for om).
 pub mod industry {
-    use tehas_ports::{Mark, MarkName, State};
+    use tehas_ports::{Mark, MarkName};
 
     /// A finding whose text names another repository of the stack.
     pub const CROSS_PROJECT: &str = "cross-project";
@@ -292,14 +292,6 @@ pub mod industry {
     pub fn mark(label: &str) -> Mark {
         MarkName::new(label).map_or(Mark::Unknown, Mark::Project)
     }
-
-    /// The cross-project hold: a finding about another repository of the
-    /// stack never starts on its own, whoever readied it. A person moves it
-    /// to the repository it is about, or takes one of the two labels off.
-    /// tehas's improvement label is its proposal state.
-    pub fn held(mut has: impl FnMut(&Mark) -> bool) -> bool {
-        has(&Mark::State(State::Proposal)) && has(&mark(CROSS_PROJECT))
-    }
 }
 
 /// The plugin's phase an issue stands in, by its marks: the one answer
@@ -307,9 +299,9 @@ pub mod industry {
 /// page, Obeya and the queue agree on it. A state of tehas's own flow says
 /// more (a run, a planning turn, a refresh, shipped, a person needed, a
 /// question, a pull request that waits for a merge), so with any of them
-/// on there is none. A phase says more than what only the queue sees, its
-/// cross-project hold and an open pull request that closes the issue,
-/// which the ticket page does not read; neither starts a phase.
+/// on there is none. A phase says more than what only the queue sees, an
+/// open pull request that closes the issue, which the ticket page does not
+/// read; it starts no phase.
 pub fn phase_of(marks: &[Mark]) -> Option<&str> {
     let flow = [
         State::Running,

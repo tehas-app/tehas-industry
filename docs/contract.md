@@ -1255,9 +1255,9 @@ rubrics, and filed cycle findings from the cycles that parked or failed.
 The owner decided on 2026-11-25 that industry 2.0 drops it. 1.0's
 `industry` binary and settings carried the engineer's command, flag and
 settings; the `industry-engineer` program itself was in no release, so no
-host runs it. 2.0 removes the frozen 1.0 surface with them. The
-`tehas:improvement` and `cross-project` labels and the queue's
-cross-project hold stay, for the cycle findings already in a backlog.
+host runs it. 2.0 removes the frozen 1.0 surface with them, and the
+queue's cross-project hold, which only cycle findings needed. The
+`tehas:improvement` and `cross-project` labels stay names industry knows.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
@@ -1267,7 +1267,8 @@ cross-project hold stay, for the cycle findings already in a backlog.
 | `INDUSTRY_ENGINEER_GATEWAY_KEY` | `secret` | Operators. Nothing reads it, and no host read it before: the engineer's program was in no release. A copy left in a layer does nothing |
 | `engineer` in `features` | value of `industry status --json` (`api/status.schema.json`) | Readers of `features`. A 2.0 host never lists it; a 1.x snapshot that lists it still reads |
 | The reserved factory name `engineer` | behaviour | Operators. It was the engineer's caller name at the gateway. A factory may now be named `engineer` |
-| `improvement` and `cross-project` of `file-issue new` | flag of the millwright's script | Millwright agents. Industry files no cycle finding of its own, so `file-issue new` takes `security` alone and answers either word with its usage and 64. A person adds the labels by hand where a finding needs them |
+| `improvement` and `cross-project` of `file-issue new` | flag of the millwright's script | Millwright agents. Industry files no cycle finding of its own, so `file-issue new` takes `security` alone and answers either word with its usage and 64 |
+| The queue's cross-project hold | behaviour | Operators and the millwright's agent. An issue with both `tehas:improvement` and `cross-project` was held, never marked to start, and the millwright skipped it as `held-cross-project`. Nothing files such an issue now: industry files no cycle finding, and tehas removed its improvement loop and asks for the label to come off open issues. So the queue and the millwright treat it as any other issue; take a label off one that should not start |
 | `industry-mcp failing-scores`, with `MW_ENGINEER_DB` | verb of the millwright's MCP tools (internal, no surface line) | Millwright agents. industry-mcp failing-scores is gone with the engineer: nothing scores a cycle, so there is nothing failing to list. industry keeps `industry-mcp` and its other verbs |
 
 Not on the list, and gone with it, all internal: the `engineer` and

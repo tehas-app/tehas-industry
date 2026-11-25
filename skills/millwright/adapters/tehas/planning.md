@@ -120,7 +120,6 @@ removed that loop. Industry files none: its industrial engineer was in no
 release, and 2.0 deletes it. So no new ones come.
 
 `cross-project` on one means its text names another repository of the stack.
-Industry's queue holds an issue that carries both labels, and the millwright
-starts nothing on it: move it to the repository it is about, or take one label
-off, before it can start. The factory's older loop named test files that do
+Nothing holds it since 2.0: move it to the repository it is about, or close
+it, before anyone readies it. The factory's older loop named test files that do
 not exist (`test/docs_test.sh`); a docs-only change needs no test.

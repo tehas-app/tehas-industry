@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use queue::ticket::industry;
 use queue::ticket::label;
-use tehas_ports::{Act, Mark, MarkName, State, laws};
+use tehas_ports::{Act, Mark, MarkName, laws};
 
 /// Every label const of `queue::ticket::label`.
 const ALL: [&str; 20] = [
@@ -37,19 +37,6 @@ const ALL: [&str; 20] = [
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-#[test]
-fn the_cross_project_hold_needs_both_marks() {
-    let proposal = Mark::State(State::Proposal);
-    let cross = industry::mark(industry::CROSS_PROJECT);
-    let ready = Mark::Act(Act::Approve);
-    let held = |ms: &[Mark]| industry::held(|m| ms.contains(m));
-    assert!(held(&[proposal.clone(), cross.clone()]));
-    assert!(held(&[ready.clone(), proposal.clone(), cross.clone()]));
-    assert!(!held(&[proposal, ready.clone()]));
-    assert!(!held(&[cross, ready]));
-    assert!(!held(&[]));
 }
 
 #[test]

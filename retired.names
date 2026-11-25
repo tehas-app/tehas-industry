@@ -1341,3 +1341,9 @@ rubrics::	engineer removed
 \bis_rubric_file\b	engineer removed
 \bparse_traits\b	engineer removed
 industry::IMPROVEMENT	engineer removed
+
+# The queue's cross-project hold and the millwright's skip for it, removed
+# from 2.0 since nothing files a cross-project cycle finding any more.
+industry::held	cross-project hold removed
+Skip::CrossProject	cross-project hold removed
+held-cross-project	cross-project hold removed
