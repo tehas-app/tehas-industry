@@ -144,3 +144,35 @@ async fn a_bad_answer_is_no_token() {
         assert!(token(&f).get_at(NOW).await.is_none(), "{body}");
     }
 }
+
+/// A token ask that fails says why with neither the key, the session nor
+/// any token the answer held (rule 5).
+#[tokio::test]
+async fn a_failed_token_ask_names_no_key_session_or_token() {
+    for (status, body) in [
+        (401, json!({"error": "sign in first", "token": "ghs_leak"})),
+        (500, json!({"error": "ghs_leak"})),
+        (200, json!({"token": "ghs_leak two", "expires": NOW + 3600})),
+        (200, json!({"token": "ghs_leak"})),
+    ] {
+        let f = fake::start();
+        f.set("/wizard/token", status, &body);
+        let w = Workshop::new(&f.url, "http://industry.example.org", Secret::new(KEY)).unwrap();
+        let Err(e) = w.token("acme", SESSION).await else {
+            panic!("{status} {body}: a token");
+        };
+        for secret in [KEY, SESSION, "ghs_leak"] {
+            assert!(!e.contains(secret), "{status} {body}: {secret} in {e}");
+        }
+    }
+    let gone = Workshop::new(
+        "http://127.0.0.1:9",
+        "http://industry.example.org",
+        Secret::new(KEY),
+    )
+    .unwrap();
+    let Err(e) = gone.token("acme", SESSION).await else {
+        panic!("a token from nowhere");
+    };
+    assert!(!e.contains(KEY) && !e.contains(SESSION), "{e}");
+}

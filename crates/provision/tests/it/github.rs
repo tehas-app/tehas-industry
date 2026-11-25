@@ -15,7 +15,7 @@ use provision::github::{
     App, Reach, Scope, ambient_token, download_release, ensure_mark, is_public, mint, mint_read,
     release_files_if_any, stranger_facts,
 };
-use tehas_ports::fake::{Asked, FakeSite, MemoryTokens, World};
+use tehas_ports::fake::{Asked, FakeSite, Fault, Faulty, IdentityOp, MemoryTokens, Op, World};
 use tehas_ports::{
     Actor, Body, Caller, Colour, Covers, MarkName, MarkSpec, NewRelease, ProjectName,
     Scope as PortScope, Site, SiteId, TagName, Write,
@@ -38,6 +38,8 @@ struct Host {
     world: World,
     tokens: Arc<MemoryTokens>,
     reaches: Mutex<Vec<&'static str>>,
+    /// What every call of one method answers, if any.
+    fault: Option<(Op, Fault)>,
 }
 
 impl Runner for Host {
@@ -56,7 +58,11 @@ impl Runner for Host {
             Reach::Anonymous => "anonymous",
         });
         let tokens: Arc<dyn tehas_ports::TokenStore> = self.tokens.clone();
-        Ok(Arc::new(FakeSite::new(&self.world).with_tokens(tokens)))
+        let site = FakeSite::new(&self.world).with_tokens(tokens);
+        Ok(match self.fault {
+            Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
+            None => Arc::new(site),
+        })
     }
 }
 
@@ -66,6 +72,7 @@ fn host(world: World) -> Host {
         world,
         tokens,
         reaches: Mutex::default(),
+        fault: None,
     }
 }
 
@@ -327,5 +334,24 @@ fn the_ambient_token_is_gh_s_sign_in_or_none() {
     ] {
         let l = Laptop::new("http://127.0.0.1:9", gh);
         assert_eq!(ambient_token(&l), None, "{gh:?}");
+    }
+}
+
+/// A mint the code host fails says why after naming the repository, and
+/// keeps nothing. That no secret is in what GitHub's wire gives back is
+/// the adapter's, tested there (github-client's `command_site`).
+#[test]
+fn a_mint_that_fails_says_why_and_keeps_nothing() {
+    for (fault, says) in [
+        (Fault::SignedOut, "no longer good"),
+        (Fault::Forbidden, "may not do this"),
+        (Fault::Malformed, "the answer does not read"),
+        (Fault::Unreachable, "reached"),
+    ] {
+        let mut h = host(World::new().named("acme/w"));
+        h.fault = Some((Op::Identity(IdentityOp::Token), fault));
+        let e = mint(&h, &app(), "acme/w", None, HOST).unwrap_err();
+        assert!(e.contains("acme/w") && e.contains(says), "{fault:?}: {e}");
+        assert!(kept(&h).is_empty(), "{fault:?}: a token was kept");
     }
 }

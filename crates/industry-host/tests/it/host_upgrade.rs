@@ -11,7 +11,7 @@ use provision::layout::Layout;
 use provision::layout::answers::{Answers, save};
 use provision::layout::release;
 use tehas_ports::Actor;
-use tehas_ports::fake::{CodeHostOp, Fault, Op};
+use tehas_ports::fake::{CodeHostOp, Fault, IdentityOp, Op};
 
 /// The version the upgrade is told this program has: no crate's, so an
 /// upgrade that read its own crate's version (0.1.0) or the binary's would
@@ -392,10 +392,13 @@ fn a_clean_rollback_gives_only_the_first_failure() {
 
 /// A private release is read as the App with a token that reads code over
 /// that repository alone, never with no credential and never as a person;
-/// the token is the adapter's and is in no command line.
+/// the token is the adapter's: the host holds none, so a site that
+/// refuses every token ask still reads it (github-client's `command_site`
+/// tests the token on the wire).
 #[test]
 fn a_private_release_is_read_with_a_token_over_it_alone() {
     let (_r, l, h) = host();
+    no_tokens(&h, release::REPO);
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     assert!(h.1.read_as_files(release::REPO) > 0);
     assert!(
@@ -410,6 +413,13 @@ fn a_private_release_is_read_with_a_token_over_it_alone() {
     let work = l.home().join("upgrade");
     for f in release::files("v9.0.0", "x86_64") {
         assert_eq!(std::fs::read_to_string(work.join(&f)).unwrap(), "a file");
+    }
+}
+
+/// `repo`'s site refuses every ask for a token as the factory's.
+fn no_tokens(h: &Host, repo: &str) {
+    for op in [IdentityOp::Token, IdentityOp::TokenOver] {
+        h.1.fail(repo, Op::Identity(op), Fault::SignedOut);
     }
 }
 
@@ -1160,12 +1170,13 @@ fn an_upgrade_puts_a_repositorys_skills_beside_the_releases() {
 }
 
 /// A private skills repository is read as the App, with a token that
-/// reads code over it alone; no token is in a command line and `gh` is not
+/// reads code over it alone, which the host never holds; `gh` is not
 /// asked.
 #[test]
 fn a_repositorys_skills_are_read_as_the_app_over_it_alone() {
     let (_r, l, h) = host();
     with_skills_repo(&l, &h);
+    no_tokens(&h, "acme/skills");
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
     assert!(
