@@ -149,6 +149,31 @@ pub fn programs() -> Result<Vec<(&'static str, Goes)>, String> {
         .collect()
 }
 
+/// The programs of this release that a later major release may leave out.
+/// Industry 2.0 drops the concierge and the patrol. Neither runs from the
+/// host's `/usr/local/bin`: the concierge runs in its own container, and the
+/// patrol is pushed into the workshop's. So an upgrade or a bootstrap to such
+/// a release leaves the old copy where it is. Any other program a release
+/// lacks still stops both.
+pub const MAY_DROP: [&str; 2] = ["industry-concierge", "industry-patrol"];
+
+/// The programs of [`MAY_DROP`] that release `tag` leaves out, by `has`. Only
+/// a release of major version 2 or later may: a 1.x release without one is
+/// broken, and fails as before. A tag that does not read as a version may
+/// drop nothing.
+pub fn dropped(tag: &str, has: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    // Digits only: `parse` alone would read `+2` as 2.
+    let major = tag
+        .strip_prefix('v')
+        .and_then(|v| v.split('.').next())
+        .filter(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|m| m.parse::<u64>().ok());
+    if !major.is_some_and(|m| m >= 2) {
+        return Vec::new();
+    }
+    MAY_DROP.into_iter().filter(|p| !has(p)).collect()
+}
+
 /// The programs of a release a host runs.
 pub fn host_programs() -> Result<Vec<&'static str>, String> {
     Ok(programs()?
