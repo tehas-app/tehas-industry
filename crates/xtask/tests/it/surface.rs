@@ -1,5 +1,5 @@
-//! The API stability test: `api/surface-1.0.txt` lists every public name of
-//! industry 1.x, and this fails when one of them is gone from the code. It
+//! The API stability test: `api/surface-2.0.txt` lists every public name of
+//! industry 2.x, and this fails when one of them is gone from the code. It
 //! also fails when the file is not what `cargo xtask surface` writes, when
 //! a name on it is also in `retired.names`, and when an entry of the
 //! generator's `NOT_PUBLIC` matches nothing.
@@ -30,8 +30,10 @@ fn no_public_name_is_gone() {
         .collect();
     assert!(
         gone.is_empty(),
-        "public names gone from the code, a breaking change after rc.1:\n{}\n\
-         Before rc.1 a name may go: run cargo xtask surface and add it to retired.names",
+        "public names gone from the code, a breaking change in 2.x:\n{}\n\
+         A listed name is removed only before v2.0.0-rc.1, as docs/contract.md \
+         says, or in the next major release: then run cargo xtask surface and \
+         add it to retired.names",
         gone.join("\n")
     );
 }

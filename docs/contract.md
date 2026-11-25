@@ -51,23 +51,24 @@ so the names are written down and a test holds them.
   `phase` in Obeya's answers ("Obeya's answers"), and the route `GET
   /obeya/f/<factory>/skills` ("What is building"). `GET /wizard/skills`,
   which only industry's own wizard reads, is building.
-- A public name is one line of `api/surface-1.0.txt`. A name that is not
+- A public name is one line of `api/surface-2.0.txt`. A name that is not
   there is internal or building, and may change in any release.
+  `api/surface-1.0.txt`, the 1.x list, is in git's history from before I9.
 - A building feature's settings, commands, routes and fields are outside the
   contract until the release that ships it. Then its names join the list.
 - Until v1.0.0-rc.1, the freeze, a public name may still go or change: the
   plan's "Before the freeze" lists those that will. From rc.1 on, nothing on
   the list goes in 1.x.
 - On `refactor/coding-standard-v2`, the branch industry 2.0 is made on, a
-  public name may go before step I9 when the owner's 2.0 decision removes
-  the thing it names and "Changed in 2.0" below lists it with its readers.
-  Such a pull request writes the list again and adds the name to
-  `retired.names`. The cases: #1550 (the owner allowed factory-api's new
+  public name may go until v2.0.0-rc.1, the 2.0 freeze, when the owner's
+  2.0 decision removes the thing it names and "Changed in 2.0" below lists
+  it with its readers. Such a pull request writes the list again and adds
+  the name to `retired.names`. The cases: #1550 (the owner allowed factory-api's new
   items) and #1577 (the Protolab).
 
 ## How the list is kept
 
-`api/surface-1.0.txt` holds one name per line, its kind first, sorted. It is
+`api/surface-2.0.txt` holds one name per line, its kind first, sorted. It is
 written by `cargo xtask surface` from the code, never by hand
 (`crates/xtask/src/surface/`). `cargo xtask surface check` says whether it
 is current.
@@ -197,7 +198,7 @@ the ticket page's `a_chat_item_of_an_unknown_kind_is_drawn_by_its_text`
 and the wizard's model test of a line of an unknown kind hold it.
 
 **The four sentences**, `workshop_sync::obeya::says`, each listed as
-`obeya-sentence` in `api/surface-1.0.txt`. Obeya compares them as they are,
+`obeya-sentence` in `api/surface-2.0.txt`. Obeya compares them as they are,
 so a change of a character is a change of the contract:
 
 | Sentence | Status | Where |
@@ -482,8 +483,8 @@ generator's `NOT_PUBLIC` as building.
   on a field tehas adds as tehas printed it.
 - The wizard's plugin skills route, `GET /wizard/skills`: only industry's
   own wizard reads it (`crates/wizard/src/workshop.rs`), so it is building
-  in 2.x. It is still a line of `api/surface-1.0.txt` and leaves the list
-  when `api/surface-2.0.txt` is written, at step I9.
+  in 2.x and not a line of `api/surface-2.0.txt` (the generator's
+  `NOT_PUBLIC`, "Changed in 2.0").
 - Plugin event delivery: **specified, not delivered**
   (`docs/specs/2026-11-24-plugin-delivery.md`, plan I11). How an event
   reaches a plugin (tehas's envelope as JSON, held to tehas's
@@ -492,7 +493,7 @@ generator's `NOT_PUBLIC` as building.
   a person reviews, checked again on every install, enable and pin move.
   Plugins are off in 2.0.0 and the owner has promised no plugin surface
   yet, so industry 2.0 promises none of it: no command, setting, field,
-  schema or grant word, and `api/surface-1.0.txt` names none. Industry
+  schema or grant word, and `api/surface-2.0.txt` names none. Industry
   delivers no event to a plugin, and its own events reach none.
 
 ## Exit statuses
@@ -1133,6 +1134,7 @@ wrappers of it leave the list and stay building, as tehas's do.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `PluginSkills` (with `chat`, `skills`, `from_exit`, `none`, `shaping`), `Skill` and its fields, `ChatHost` and its words, `plugin_skills_args`, `Factory::plugin_skills` | `factory-api` items, now building | The gate's `factory plugin-skills` and the wizard and Obeya skill routes, which keep working. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
+| `GET /wizard/skills` | route, now building | Industry's own wizard (`crates/wizard/src/workshop.rs`), which ships with it and keeps working. Obeya reads `GET /obeya/f/<factory>/skills`, which stays public |
 
 ### The concierge is in the bridge's menu, not a panel
 
@@ -1541,7 +1543,7 @@ the site; whether the number a duplicate names is a ticket is
 | The words of a failed read or press | page, log line | People and operators. A ticket that could not be read, or a press GitHub did not take, says it in our words (`GitHub could not be reached just now`, `GitHub's budget for this is spent until 14:05 UTC`, `GitHub does not allow this here`), never GitHub's text |
 | A token GitHub no longer takes, on a press | behaviour | People. As in 1.x, the press answers 401 `sign in first` and the person's sessions end everywhere; now that is read from the press's `Outcome::SignedOut`, never from GitHub's words. The site drops the token, so a session that still holds it presses nothing more, with no request, until the person signs in again. The wizard's and Obeya's walk routes end the sessions on their reply's sign-out, no longer on its status |
 | A press cut part way | behaviour, chat, store | People. Before, a press whose comment was posted and whose labels or close then failed answered 502 and was kept nowhere, and pressing again posted a second comment. Now the press's note stays in the chats, said with `(cut short)` and logged at the note's address, and what is left of the press is kept for the person in the store's new `cut_presses` table (made on first use; nothing else migrates). It answers 502, saying to press again. The same person's next press of the same action, within 30 minutes, reads the ticket afresh and finishes it: its note found (by its id, or, when GitHub did not say whether it was posted, by a comment of theirs since the press with the same text and markers), only the marks and the close left are applied; not found, the press is posted again whole. The rule and the state are not asked again for it, so the half-applied state cannot refuse its end. The note is never posted twice |
-| The first view of a ticket | page | People. It is drawn from the ticket as a page last read it, at most four freshness periods old (`issue_fresh`, a minute by default), no longer from the sync's copy of the issue: a ticket no page has read yet has no first view, and the page waits for the full one. The sync reads the queue through the board at I4 slice 18, and the first view comes from it again then |
+| The first view of a ticket | page | People. It is drawn from the ticket as a page last read it, while that read is at most four freshness periods old (`issue_fresh` is 15 s, so a minute by default), else from the board's copy the last sync read (I4 slice 18, #1736), as 1.x drew it from the sync's copy of the issue. A ticket neither has read has no first view, and the page waits for the full one |
 | The pull requests a page reads of a ticket | behaviour, page | People. The five newest that close it, open first, in any state, as 1.x read five. With more than five open ones (a fork's pull requests can add them), the ports refuse a short list, so the ticket is read again without them: no pull request is drawn, the view says `changes_unread`, and the state and presses stand, where 1.x took the first five |
 | A note too large to read whole | behaviour | People. The ticket is read again with its notes cut to the adapter's bound, as 1.x's logbook showed a long note cut; the page is never blank and its presses stand |
 | The logbook's entry ids | page | Obeya and the page's script. An entry's id is its comment's id as the site names it: on GitHub the comment's number, as before. A comment GitHub gave no address for is no longer named by its place |
@@ -1815,7 +1817,7 @@ can see:
 | `status` and `status --json` | behaviour | Operators and the millwright's agent. The factory's answer is read whole, within the adapter's bound for a read (300 s), and then printed, where 1.x streamed it with no bound. An answer is tehas's exit 0 or 3 (fail or stale): `status --json` prints the object and exits with tehas's code, `status` prints the text and exits 0, or 1 for the 3, as before. A command that gave no answer (tehas failed, ssh did not reach the host, the bound ran out) prints nothing on stdout, says why on stderr and exits 1, where 1.x printed what had come, a cut object among it, and `status --json` exited with ssh's or tehas's code (255 for a host ssh did not reach). The command no longer reads the caller's standard input |
 | `eras` with a history that does not read | output | The millwright's agent. One line on stderr, `millwright: eras: <why>`, before exit 1, where 1.x exited 1 with nothing more said |
 
-Three public names are added to `api/surface-1.0.txt`, none changed or
+Three public names are added to `api/surface-2.0.txt`, none changed or
 removed: `factory_api::factory::Factory::status_text` and
 `Factory::history`, over builders factory-api had already, and
 `factory_api::factory::quote`, the one shell quoter, moved from

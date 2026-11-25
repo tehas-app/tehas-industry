@@ -1,4 +1,4 @@
-# The public surface of industry 1.x: one name per line, its kind first.
+# The public surface of industry 2.x: one name per line, its kind first.
 # Written by `cargo xtask surface` from the code; do not edit it by hand.
 # docs/contract.md says what each kind means, what is internal and what is
 # building. crates/xtask/tests/it/surface.rs fails when a name here is gone
@@ -1172,7 +1172,6 @@ route GET /obeya/f/<factory>/tickets
 route GET /obeya/serves
 route GET /obeya/who
 route GET /wizard/serves
-route GET /wizard/skills
 route GET /wizard/who
 route POST /api/<factory>/messages
 route POST /obeya/f/<factory>/file

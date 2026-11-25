@@ -178,7 +178,7 @@ Nothing of this. It is listed in `docs/contract.md`, "What is building",
 as specified, not delivered:
 
 - no command, flag, setting, route, field, label or schema of industry
-  names a plugin's event or grant, and `api/surface-1.0.txt` gains none;
+  names a plugin's event or grant, and `api/surface-2.0.txt` holds none;
 - the `hook:` words, the context's `event`, the gate's answer and the time
   limits are tehas's, outside tehas's frozen surface while its plugins
   feature is building;
