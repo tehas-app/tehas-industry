@@ -12,7 +12,7 @@
     "pools": {"type": "array", "items": {"$ref": "#/$defs/pool"}},
     "liveness": {"type": "array", "description": "The workshop's parts as the liveness check found them; empty without [workshop].", "items": {"$ref": "#/$defs/part"}},
     "alerts": {"type": "array", "description": "The liveness check's latest changes, oldest first.", "items": {"$ref": "#/$defs/liveness_alert"}},
-    "features": {"type": "array", "description": "The optional parts the settings switch on: gateway, millwright, workshop, concierge, wizard, obeya, developers, archive, engineer, om. Empty says nothing, not that everything is off.", "items": {"type": "string"}},
+    "features": {"type": "array", "description": "The optional parts the settings switch on: gateway, millwright, workshop, concierge, wizard, obeya, developers, archive, om. Empty says nothing, not that everything is off.", "items": {"type": "string"}},
     "lines": {"type": "array", "description": "Each factory of [workshop] with the line's record its last pass left.", "items": {"$ref": "#/$defs/line"}},
     "disk": {"description": "Whether the disk guard holds every factory; null from a loop without --state.", "type": ["object", "null"], "$ref": "#/$defs/disk"},
     "skill_repos": {"type": "array", "description": "The skills from other repositories the host has in place, as industry upgrade recorded them.", "items": {"$ref": "#/$defs/skill_repo"}},

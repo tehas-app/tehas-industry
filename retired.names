@@ -1325,6 +1325,7 @@ crates/rubrics	engineer removed
 \bengineer_on\b	engineer removed
 \bENGINEER\b	engineer removed
 \bENGINEER_GATEWAY_KEY\b	engineer removed
+INDUSTRY_ENGINEER_GATEWAY_KEY	engineer removed
 \bNO_ENGINEER\b	engineer removed
 \bEngineerFile\b	engineer removed
 \bEngineerLimitsFile\b	engineer removed

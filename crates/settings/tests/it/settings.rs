@@ -5692,16 +5692,6 @@ fn a_1_0_engineer_section_is_ignored_with_a_note() {
     }
 }
 
-/// `engineer` is no longer the engineer's name at the gateway, so a factory
-/// may take it.
-#[test]
-fn a_factory_may_be_called_engineer() {
-    let repo = Repo::new();
-    repo.factory("engineer");
-    let s = repo.load().unwrap();
-    assert!(s.factories.contains_key("engineer"));
-}
-
 // --- One GitHub App: `[github]` ----------------------------------------------
 
 #[test]

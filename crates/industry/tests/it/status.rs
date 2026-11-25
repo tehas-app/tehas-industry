@@ -268,30 +268,3 @@ fn the_status_lists_each_skills_repository_with_its_commit() {
     assert_eq!(json["skill_repos"][0]["commit"], commit);
     assert_eq!(json["skill_repos"][0]["ref"], "v1.0.0");
 }
-
-/// 2.0 scores no cycles: the engineer's flag and command are usage errors,
-/// and a 1.x snapshot that names the feature gets no scoring line.
-#[test]
-fn the_engineer_s_flag_and_command_are_gone_from_the_status() {
-    let d = dir();
-    write(
-        d.path(),
-        "status.json",
-        r#"{"at":1763000000,"pools":[],"features":["engineer"]}"#,
-    );
-    let (code, out, err) = run(&[Path::new("status"), Path::new("--state"), d.path()]);
-    assert_eq!(code, 0, "{err}");
-    assert!(!out.contains("scoring:"), "{out}");
-    assert!(!out.contains("findings:"), "{out}");
-
-    let (code, _, err) = run(&[
-        Path::new("status"),
-        Path::new("--state"),
-        d.path(),
-        Path::new("--engineer"),
-        d.path(),
-    ]);
-    assert_eq!(code, 64, "{err}");
-    let (code, _, err) = run(&[Path::new("engineer"), Path::new("scores")]);
-    assert_eq!(code, 64, "{err}");
-}

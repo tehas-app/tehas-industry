@@ -148,7 +148,8 @@ App. Industry's own vocabulary is not put on them.
 Every part that is built and deployed ships in 1.0 with its surface frozen
 (Decisions): the workshop, the wizard, Obeya's routes, the gateway and its
 token budgets, the concierge, the night guard, remanufacture, the engineer's
-scoring and achievements.
+scoring and achievements. The engineer's scoring is removed in 2.0: see
+"The industrial engineer and cycle scoring are gone".
 
 The token budgets ship (Decisions): `[budget]` in `factory.toml`,
 `[pool.<name>.budget]`, and `--tokens-per-day`, `--tokens-per-month` and
@@ -427,9 +428,8 @@ whatever uses it.
 - `industry-millwright`, the `mw-*` scripts and `skills/millwright/scripts/`.
   They are versioned with the skill (Decisions). Their medium bugs are still
   required for 1.0.
-- `industry-fleet`, `industry-engineer`, `industry-patrol`,
-  `industry-concierge`, `industry-workshop`, `industry-wizard` and
-  `industry-mcp`. The `industry` verbs of each part are public.
+- `industry-fleet`, `industry-patrol`, `industry-concierge`,
+  `industry-workshop`, `industry-wizard` and `industry-mcp`. The `industry` verbs of each part are public.
 - The gate's own words, what `millwright-gate` runs from
   `SSH_ORIGINAL_COMMAND` (`status --json`, `live --json`, `usage --json`,
   `factory drain|undrain|hold|api|status|disk|clean|history|order|plugin-skills|answer|question`). The

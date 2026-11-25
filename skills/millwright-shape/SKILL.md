@@ -113,8 +113,9 @@ first.
 
 ## Cycle findings
 
-Industry 1.x filed them in the backlog beside the millwright's findings
-(`tehas:improvement`; the adapter's `planning.md`, "Cycle findings"), and
+Some are left in the backlog beside the millwright's findings
+(`tehas:improvement`; the adapter's `planning.md`, "Cycle findings" says
+who filed them; industry files none), and
 `../millwright-triage/SKILL.md` decides what becomes of each. This skill
 writes the issue a triage verdict plans: fix what cannot pass (a test file
 that does not exist, a check no run can make) and name the blockers.

@@ -1,14 +1,14 @@
 ---
 name: millwright-triage
-description: Use on a schedule (daily) or when the owner asks, to review the industry's private backlog of findings - the millwright's own and the cycle findings left from industry 1.x - and plan what becomes of each - closed as fixed or moot, merged into a duplicate, built by the factory, built by hand, or handed to another component's team. Ends in one plan table for the owner, then carries out only the rows the owner approves. Needs the millwright skill's settings and scripts.
+description: Use on a schedule (daily) or when the owner asks, to review the industry's private backlog of findings - the millwright's own and the cycle findings left in it - and plan what becomes of each - closed as fixed or moot, merged into a duplicate, built by the factory, built by hand, or handed to another component's team. Ends in one plan table for the owner, then carries out only the rows the owner approves. Needs the millwright skill's settings and scripts.
 ---
 
 # Millwright: triage the backlog
 
 The private backlog (`MW_BACKLOG`) holds the tickets machines file: the
 millwright's findings (`file-issue new`, labelled `from:millwright` and
-`untriaged`) and, where the adapter says so, the cycle findings industry
-1.x filed (`tehas:improvement`); 2.0 files none. New work and requests from people do not go there: they are filed in
+`untriaged`) and, where the adapter says so, cycle findings left from
+before (`tehas:improvement`); industry files none. New work and requests from people do not go there: they are filed in
 the component's own repository, where the owner reads them, and the passes
 shape them (`../millwright-shape/SKILL.md`). Nothing in the backlog is built
 until it is triaged.

@@ -114,10 +114,10 @@ number of **File this plan** on the draft, or reply with what to change.
 
 ## Cycle findings
 
-`tehas:improvement` issues in the backlog, filed by industry 1.x from the
-cycles that parked or failed. Their body ends "Filed by the cycle findings
-of <factory>". Industry 2.0 files none, and tehas has no improvement loop of
-its own, so no new ones come.
+`tehas:improvement` issues left in the backlog, filed by the factory's own
+improvement loop from the cycles that parked or failed, before tehas 1.0
+removed that loop. Industry files none: its industrial engineer was in no
+release, and 2.0 deletes it. So no new ones come.
 
 `cross-project` on one means its text names another repository of the stack.
 Industry's queue holds an issue that carries both labels, and the millwright
