@@ -639,19 +639,11 @@ pub fn pull_want(settings_repo: &str) -> Result<Want, String> {
     })
 }
 
-/// A token a keeper wrote.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Minted {
-    pub token: String,
-}
-
 /// The token `want` names, minted or kept by the port.
-async fn mint(sites: &SiteOf, want: &Want) -> Result<Minted, String> {
+async fn mint(sites: &SiteOf, want: &Want) -> Result<String, String> {
     let token = |t: tehas_ports::Got<tehas_ports::Token>| {
-        t.map(|t| Minted {
-            token: t.secret.expose().to_owned(),
-        })
-        .map_err(|o| format!("the App's token: {o:?}"))
+        t.map(|t| t.secret.expose().to_owned())
+            .map_err(|o| format!("the App's token: {o:?}"))
     };
     use tehas_ports::{Actor, ProjectName, Scope};
     match want {
@@ -686,27 +678,27 @@ async fn mint(sites: &SiteOf, want: &Want) -> Result<Minted, String> {
 
 /// One check of the token in `dir`: the token `want` names, written when
 /// it is not `written` (the one written last), and told to `scrub` first.
-/// Returns what the directory holds now.
+/// Returns the token the directory holds now.
 pub async fn token_once(
     sites: &SiteOf,
     dir: &Path,
     scrub: &Scrub,
     want: &Want,
     written: &str,
-) -> Result<Minted, String> {
-    let m = mint(sites, want).await?;
-    if m.token != written {
-        scrub.rotate(&m.token);
-        github::write_gh_config(dir, &m.token).map_err(|e| format!("{}: {e}", dir.display()))?;
+) -> Result<String, String> {
+    let token = mint(sites, want).await?;
+    if token != written {
+        scrub.rotate(&token);
+        github::write_gh_config(dir, &token).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    Ok(m)
+    Ok(token)
 }
 
 async fn keep(sites: &SiteOf, dir: &Path, scrub: &Scrub, want: &Want, every: Duration) {
     let mut written = String::new();
     loop {
         match token_once(sites, dir, scrub, want, &written).await {
-            Ok(m) => written = m.token,
+            Ok(token) => written = token,
             Err(e) => eprintln!("industry-workshop: {e}"),
         }
         tokio::time::sleep(every).await;

@@ -30,15 +30,15 @@ in the settings repository before the upgrade.
 
 ## The order
 
-0. **Upgrade the host to industry v1.0.1 first.** A 1.0.0 host's upgrade
-   to this release fails at the install and rolls back. This release no
-   longer ships `industry-patrol`, and 1.0.0's `industry upgrade` and
-   `industry bootstrap` install every program 1.0.0's release named. 1.0.1's
-   leave a program the new release lacks as it is (#1750, on
-   `release/1.0.x`), and 2.0's `workshop create` then takes
-   `industry-patrol` away ("What the upgrade removes"). v2.0.0-alpha.1 still shipped it, so a 1.0.0 host could
-   take alpha.1. `industry factory upgrade --tag` is the same in 1.0.0 and
-   1.0.1, so the steps below are the same on either.
+0. **Upgrade the host to industry v1.0.1 first.** A 1.0.0 host's upgrade to
+   this release fails at the install and rolls back. This release no longer
+   ships `industry-patrol`, and 1.0.0's `industry upgrade` and `industry
+   bootstrap` install every program 1.0.0's release named. 1.0.1's leave
+   `industry-patrol`, which the new release lacks, as it is (#1750, on
+   `release/1.0.x`), and 2.0's `workshop create` then takes `industry-patrol`
+   away ("What the upgrade removes"). v2.0.0-alpha.1 still shipped it, so a
+   1.0.0 host could take alpha.1. `industry factory upgrade --tag` is the
+   same in 1.0.0 and 1.0.1, so the steps below are the same on either.
 
 1. **Check the settings.** From a checkout of industry at the 2.0 tag, run
    the config check on a checkout of the settings repository:

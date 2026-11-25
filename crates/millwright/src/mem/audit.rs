@@ -152,7 +152,12 @@ pub fn run(db: &Connection, s: &Settings, a: Audit) -> Result<String, Stop> {
         }
         Audit::List { target, bound } => {
             let (test, p): (&str, Vec<String>) = match target {
-                None => ("industry = ?1", vec![s.industry.clone()]),
+                // A 1.x patrol row has no lens of today's; its target, a
+                // repository, is no word, so only this list could show it.
+                None => (
+                    "industry = ?1 AND lens != 'patrol'",
+                    vec![s.industry.clone()],
+                ),
                 Some(t) => ("industry = ?1 AND target = ?2", vec![s.industry.clone(), t]),
             };
             let found = rows(

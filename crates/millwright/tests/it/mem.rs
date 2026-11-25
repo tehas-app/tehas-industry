@@ -1974,6 +1974,27 @@ fn a_patrol_is_no_lens_and_a_repository_no_target() {
     assert_eq!(m.code(&["audit", "list", "o/tools"]), 64);
 }
 
+/// A 1.x patrol row is kept, but `audit list` leaves it out, and `audit end
+/// <id> abandoned` ends one 1.x left running.
+#[test]
+fn a_1x_patrol_row_stays_out_of_the_list_and_can_be_abandoned() {
+    let m = Mem::new();
+    m.ok(&["audit", "start", "comp-a", "security", "r1"]);
+    m.sql()
+        .execute("INSERT INTO audits (at, industry, factory, target, lens, rev) VALUES ('t', 'i1', 'f1', 'o/r', 'patrol', 'd')", [])
+        .expect("the audits table takes a patrol");
+    let list = m.ok(&["audit", "list"]);
+    assert!(list.starts_with("comp-a | security | never"), "{list}");
+    assert!(!list.contains("patrol"), "{list}");
+    let id = m.one("SELECT id FROM audits WHERE lens = 'patrol'");
+    m.ok(&["audit", "end", &id, "abandoned"]);
+    assert_eq!(
+        m.one("SELECT status FROM audits WHERE lens = 'patrol'"),
+        "abandoned"
+    );
+    assert!(!m.ok(&["audit", "list"]).contains("patrol"));
+}
+
 #[test]
 fn triage_rows_are_applied_ended_and_counted() {
     let m = Mem::new();

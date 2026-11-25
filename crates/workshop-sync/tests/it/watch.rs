@@ -1037,7 +1037,7 @@ async fn chat_agent_token_is_scoped() {
     )
     .await
     .unwrap();
-    assert_eq!(t.token, fake::TOKEN);
+    assert_eq!(t, fake::TOKEN);
     let want = github_client::app::Scope::agents(&["acme-api".to_owned(), "acme-web".to_owned()]);
     let bodies = fake.record.lock().unwrap().mint_bodies.clone();
     assert_eq!(bodies, vec![(77, want.json())]);

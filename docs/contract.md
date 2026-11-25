@@ -147,8 +147,8 @@ App. Industry's own vocabulary is not put on them.
 
 Every part that is built and deployed ships in 1.0 with its surface frozen
 (Decisions): the workshop, the wizard, Obeya's routes, the gateway and its
-token budgets, the concierge, the night guard, remanufacture, the engineer's
-scoring and achievements.
+token budgets, the concierge, the night guard (removed in 2.0: see "Changed
+in 2.0"), remanufacture, the engineer's scoring and achievements.
 
 The token budgets ship (Decisions): `[budget]` in `factory.toml`,
 `[pool.<name>.budget]`, and `--tokens-per-day`, `--tokens-per-month` and
@@ -427,9 +427,8 @@ whatever uses it.
 - `industry-millwright`, the `mw-*` scripts and `skills/millwright/scripts/`.
   They are versioned with the skill (Decisions). Their medium bugs are still
   required for 1.0.
-- `industry-fleet`, `industry-engineer`, `industry-patrol`,
-  `industry-concierge`, `industry-workshop`, `industry-wizard` and
-  `industry-mcp`. The `industry` verbs of each part are public.
+- `industry-fleet`, `industry-engineer`, `industry-concierge`,
+  `industry-workshop`, `industry-wizard` and `industry-mcp`. The `industry` verbs of each part are public.
 - The gate's own words, what `millwright-gate` runs from
   `SSH_ORIGINAL_COMMAND` (`status --json`, `live --json`, `usage --json`,
   `factory drain|undrain|hold|api|status|disk|clean|history|order|plugin-skills|answer|question`). The
@@ -2010,13 +2009,14 @@ leaves a program the new release lacks as it is.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
-| The night guard's patrol: `[patrol]` (`targets`, `toolchain`) in `industry.toml`, `[patrol]` (`product`) in a factory's `factory.toml`, the program `industry-patrol` and the verb `mw-mem audit start <owner/name> patrol` | `section` and `setting` lines; an internal program and verb | Settings repository authors: a 1.0.x `[patrol]` in either file still loads, and every command that loads the settings says it is ignored, with the note `[patrol] is ignored, since 2.0 has no patrol`; take it out once no host that shares the repository runs industry 1.0.x. Operators: no patrol runs until tehas-plugin-guard's dependency advisories in 2.1. Upgrade the host to industry v1.0.1 before 2.0: a 1.0.0 host's upgrade to a release without `industry-patrol` fails at the install and rolls back. `workshop create` no longer pushes `industry-patrol` into the workshop's container or makes its scan user, folder and sudoers rule, and it removes what 1.x left: in the container the binary, its sudoers rule and the patrol's token directory, and on the host `/usr/local/bin/industry-patrol` and its `.prev`. The `patrol-scan` user and `/var/lib/industry-patrol` in the container stay. Millwright agents: `mw-mem audit start <owner/name> patrol` and `mw-mem audit list <owner/name>` answer 64; a memory's 1.x patrol rows are kept |
+| The night guard's patrol: `[patrol]` (`targets`, `toolchain`) in `industry.toml`, `[patrol]` (`product`) in a factory's `factory.toml`, the program `industry-patrol` and the verb `mw-mem audit start <owner/name> patrol` | `section` and `setting` lines; an internal program and verb | Settings repository authors: a 1.0.x `[patrol]` in either file still loads, and every command that loads the settings says it is ignored, with the note `[patrol] is ignored, since 2.0 has no patrol`; take it out once no host that shares the repository runs industry 1.0.x. Operators: no patrol runs until tehas-plugin-guard's dependency advisories in 2.1. Upgrade the host to industry v1.0.1 before 2.0: a 1.0.0 host's upgrade to a release without `industry-patrol` fails at the install and rolls back. `workshop create` no longer pushes `industry-patrol` into the workshop's container or makes its scan user, folder and sudoers rule, and it removes what 1.x left: in the container the binary, its sudoers rule and the patrol's token directory, and on the host `/usr/local/bin/industry-patrol` and its `.prev`. The `patrol-scan` user and `/var/lib/industry-patrol` in the container stay. Millwright agents: `mw-mem audit start <owner/name> patrol` and `mw-mem audit list <owner/name>` answer 64; a memory's 1.x patrol rows are kept, the untargeted `mw-mem audit list` leaves them out, and `mw-mem audit end <id> abandoned` clears one 1.x left running |
 
 Not on the list, gone with it, all internal: the `patrol` crate,
 `settings::Patrol`, `Settings::patrol`, `Settings::patrolled`,
 `Factory::patrol_product`, the workshop's patrol token keeper
 (`watch::keep_patrol_token`, `patrol_grant`, `PatrolGrant`, `PatrolSeen`,
-`Want::Patrol`, `forbidden_line`, `token_seen` and `Minted::forbidden`),
+`Want::Patrol`, `forbidden_line`, `token_seen` and `watch::Minted`, the
+token's wrapper, whose other field was `forbidden`),
 `Reach::patrol_gh` and `MW_PATROL_GH`, the workshop's patrol log line for a
 target outside the App's grant, and `skills/millwright-audit/patrol.md`
 with the millwright-audit skill's patrol step. No `factory-api` item
