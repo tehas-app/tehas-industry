@@ -1,21 +1,20 @@
 [package]
 name = "testing"
 version = "0.1.0"
-description = "Helpers the crates' tests share: writing a script to run, a scratch directory, a free port, a fake host, the browser page runner, the fake servers, and a JSON Schema check"
+description = "Helpers the crates' tests share: writing a script to run, a scratch directory, a free port, a fake host, the browser page runner, the fake MCP and plain servers, and a JSON Schema check"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [features]
-# The fake GitHub, the fake MCP server and the plain fake server. Behind a
+# The fake MCP server and the plain fake server. Behind a
 # feature so a crate that needs none of them builds no HTTP server.
 # The check of JSON against a schema in api/.
 schema = ["dep:serde_json"]
-fakes = ["dep:base64", "dep:bytes", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:serde_json", "dep:tokio"]
+fakes = ["dep:bytes", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:serde_json", "dep:tokio"]
 
 [dependencies]
-base64 = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }

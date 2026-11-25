@@ -118,15 +118,15 @@ pub fn stage(issue: &Value) -> Option<String> {
     if issue["state"] == "closed" {
         return Some(ticket::says(&ticket::Ticket::Done));
     }
-    // The labels as marks, through the adapter's words until the concierge
-    // reads `work_item` (I4, slice 21).
-    let marks = github_client::legacy::marks(
-        issue["labels"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str),
-    );
+    // The labels as marks, by the adapter's reading of a label: the
+    // concierge reads as a stranger, with no `work_item`, until 2.1.
+    let marks: Vec<_> = issue["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(github_client::ports::text::mark_of)
+        .collect();
     Some(ticket::says(&ticket::read(&marks, &[], false, None)))
 }
 

@@ -11,7 +11,8 @@ use mcp::FactoryTool;
 use serde_json::json;
 use testing::TestDir;
 
-use testing::{fake_github, fake_http, fake_mcp};
+use github_client::fake;
+use testing::{fake_http, fake_mcp};
 
 const PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 
@@ -157,7 +158,7 @@ fn check_says_a_component_the_app_is_not_installed_on() {
     // The App has no installation on `nobody`'s repositories on GitHub's
     // stand-in: findings about that component are not searched there,
     // and check says so before any pass.
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     let s = Setup::new("http://127.0.0.1:9/mcp");
     let env = s.dir.join("settings/factories/acme-web/millwright.env");
     let t = std::fs::read_to_string(&env).unwrap();
@@ -314,7 +315,7 @@ fn page(nodes: Vec<serde_json::Value>) -> serde_json::Value {
 /// GitHub with pull request 9 merged, and a person's release bump: the
 /// merged list, and pull request 9 read whole with its file and a review's
 /// note on it.
-fn merged(gh: &fake_github::Fake) {
+fn merged(gh: &fake::Fake) {
     let mut nine = pull(
         9,
         URL,
@@ -337,7 +338,7 @@ fn merged(gh: &fake_github::Fake) {
             "author": {"__typename": "User", "login": "a-reviewer", "databaseId": 11}})]),
     })]);
     whole["comments"] = page(Vec::new());
-    gh.with(|script| fake_github::Script {
+    gh.with(|script| fake::Script {
         pull_requests: vec![
             nine,
             pull(
@@ -356,7 +357,7 @@ fn merged(gh: &fake_github::Fake) {
 #[test]
 fn once_finds_a_merged_cycle_and_scores_it() {
     let mcp = factory();
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     let gw = gateway();
     let s = Setup::with_gateway(&mcp.url, &gw.url);
 
@@ -440,7 +441,7 @@ fn once_finds_a_merged_cycle_and_scores_it() {
 #[test]
 fn a_model_down_leaves_the_cycle_queued_and_fails_the_pass() {
     let mcp = factory();
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     let s = Setup::new(&mcp.url);
     assert!(s.run("once", Some(&gh.url)).status.success());
     merged(&gh);
@@ -458,7 +459,7 @@ fn a_merged_pull_without_a_merge_commit_is_read_and_the_cursor_moves() {
     // commit, so such a pull request is read as merged with none, its
     // cycle is found and scored, and the cursor moves past it.
     let mcp = factory();
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     let gw = gateway();
     let s = Setup::with_gateway(&mcp.url, &gw.url);
     assert!(s.run("once", Some(&gh.url)).status.success());
@@ -466,7 +467,7 @@ fn a_merged_pull_without_a_merge_commit_is_read_and_the_cursor_moves() {
     gh.with(|script| {
         let mut nodes = script.pull_requests.clone();
         nodes[0]["mergeCommit"] = json!(null);
-        fake_github::Script {
+        fake::Script {
             pull_requests: nodes,
             ..script
         }
@@ -511,7 +512,7 @@ fn engineer_token_is_scoped() {
     // to what an agent may do over the factory's repository, never the
     // installation's whole.
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let gh = fake_github::start(fake_github::Script::default());
+    let gh = fake::start(fake::Script::default());
     let s = Setup::new(&mcp.url);
     let o = s.run("once", Some(&gh.url));
     assert!(o.status.success(), "{}", text(&o));

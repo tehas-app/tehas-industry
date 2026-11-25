@@ -4,13 +4,8 @@
 
 mod anonymous;
 mod app;
-mod cache;
-mod client;
+mod fake;
 mod gh_login;
-mod http;
-mod legacy;
-mod limit;
-mod meter;
-mod releases;
-mod repo;
+mod repo_names;
 mod setup;
+mod text;

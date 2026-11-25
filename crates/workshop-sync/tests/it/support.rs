@@ -140,11 +140,11 @@ pub fn at_of(v: &serde_json::Value) -> Option<tehas_ports::At> {
 /// reads them out of it: the hold, the blocked markers, the millwright's
 /// decisions and the factory's parks. The text left is the comment's body.
 pub fn markers_of(body: &str, n: u64) -> (Vec<tehas_ports::Marker>, String) {
-    use github_client::legacy;
+    use github_client::ports::text;
     let hold = tehas_ports::MarkName::new(queue::ticket::HOLD).unwrap();
-    let (mut markers, rest) = legacy::read(body, &[&hold]);
-    markers.extend(legacy::blocked(body));
-    let (theirs, _) = legacy::markers(body, n);
+    let (mut markers, rest) = text::read(body, &[&hold]);
+    markers.extend(text::blocked(body));
+    let (theirs, _) = text::markers_of(body, n);
     for m in theirs {
         if !markers.contains(&m) {
             markers.push(m);
@@ -171,11 +171,11 @@ fn happened(
     Option<String>,
     Option<tehas_ports::At>,
 )> {
-    use github_client::legacy;
+    use github_client::ports::text;
     use tehas_ports::{Happened, Item, Kind, Ref};
     let what = match e["__typename"].as_str()? {
-        "LabeledEvent" => Happened::Marked(legacy::mark_of(e["label"]["name"].as_str()?)),
-        "UnlabeledEvent" => Happened::Unmarked(legacy::mark_of(e["label"]["name"].as_str()?)),
+        "LabeledEvent" => Happened::Marked(text::mark_of(e["label"]["name"].as_str()?)),
+        "UnlabeledEvent" => Happened::Unmarked(text::mark_of(e["label"]["name"].as_str()?)),
         "IssueTypeAddedEvent" | "IssueTypeChangedEvent" => Happened::Kind(Some(Kind::named(
             e["issueType"]["name"].as_str().unwrap_or("Task"),
         ))),
@@ -216,7 +216,7 @@ fn happened(
 /// type and link events, comments with their markers, and the pull
 /// requests that close it as changes with their labels as marks.
 pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
-    use github_client::legacy;
+    use github_client::ports::text;
     use tehas_ports::{ChangeState, CloseReason, Item, Kind, TicketKey};
     let nodes = |v: &serde_json::Value| v["nodes"].as_array().cloned().unwrap_or_default();
     let n = v["number"].as_u64().unwrap();
@@ -278,7 +278,7 @@ pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
         world.clone().change(no, &head, |c| {
             let mut c = c.closes(n).state(state);
             for l in &labels {
-                c = c.mark(legacy::mark_of(l));
+                c = c.mark(text::mark_of(l));
             }
             if added.is_some() || deleted.is_some() {
                 let a = u32::try_from(added.unwrap_or(0)).unwrap_or(u32::MAX);
@@ -298,7 +298,7 @@ pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
         .filter_map(happened)
         .collect();
     let body = v["body"].as_str().unwrap_or("").to_owned();
-    let body_markers = legacy::blocked(&body);
+    let body_markers = text::blocked(&body);
     let open = v["state"].as_str().is_none_or(|s| s == "OPEN");
     let reason = match v["stateReason"].as_str() {
         Some("NOT_PLANNED") => CloseReason::NotPlanned,
@@ -310,7 +310,7 @@ pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
             t = t.author(a);
         }
         for l in &labels {
-            t = t.mark(legacy::mark_of(l));
+            t = t.mark(text::mark_of(l));
         }
         if let Some(k) = v["issueType"]["name"].as_str() {
             t = t.kind(Kind::named(k));

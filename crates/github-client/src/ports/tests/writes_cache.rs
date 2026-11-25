@@ -9,12 +9,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::fake::{self, Gate};
 use serde_json::json;
 use tehas_ports::{
     Act, Actor, Mark, MarkerKind, OpenWork, Outcome, Passing, PortName, Refusal, Scope, Sent,
     TicketKey, TicketWrites,
 };
-use testing::fake_github::{self, Gate};
 
 use super::super::board::Closers;
 use super::super::board_cache::{BoardCache, EPICS_REUSE, Served, key_of};
@@ -151,9 +151,9 @@ fn a_write_the_deadline_stops_in_the_send_step_still_unserves_the_kept_answer() 
 #[tokio::test]
 async fn a_read_begun_while_a_write_was_out_is_not_kept() {
     let gate = Gate::shut();
-    let script = fake_github::Script {
+    let script = fake::Script {
         write_gate: Some(gate.clone()),
-        ..fake_github::Script::default()
+        ..fake::Script::default()
     };
     let r = super::rig_on(script, |_| {});
     let (c, _clock) = cache();

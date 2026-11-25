@@ -1,11 +1,11 @@
-//! The adapter's reading of today's GitHub text (`github_client::legacy`):
+//! The adapter's reading of its own wire text (`github_client::ports::text`):
 //! 1.0's blocked marker rules, 1.0's hold comment as a project marker, and
 //! labels as marks. A hold comment, a label and a marker an install wrote
 //! before still read.
 
 use std::num::NonZeroU64;
 
-use github_client::legacy::{blocked, is_open, label_of, mark_of, marks, read, write};
+use github_client::ports::text::{blocked, label_of, mark_of, read, write};
 use queue::ticket::{industry, label};
 use tehas_ports::{Act, Choice, Mark, MarkName, Marker, MarkerKind, Ref, State, TicketKey, laws};
 
@@ -192,12 +192,9 @@ fn labels_read_as_their_marks() {
     assert_eq!(label_of(&Mark::Epic), "epic");
     let running = label_of(&Mark::State(State::Running));
     assert_eq!(
-        marks([ready.as_str(), running.as_str()]),
+        [mark_of(&ready), mark_of(&running)],
         [Mark::Act(Act::Approve), Mark::State(State::Running)]
     );
-    assert_eq!(is_open(&serde_json::json!("OPEN")), Some(true));
-    assert_eq!(is_open(&serde_json::json!("CLOSED")), Some(false));
-    assert_eq!(is_open(&serde_json::Value::Null), None);
 }
 
 /// Each of the queue's label consts, the words `queue::fill!` puts in a
@@ -260,6 +257,6 @@ fn industry_labels_are_apart_from_the_vendored_table() {
 #[test]
 fn a_plugins_phase_label_is_a_project_mark() {
     let phase = format!("{}audit-review", label::PHASE);
-    let m = marks([phase.as_str()]);
+    let m = [mark_of(&phase)];
     assert_eq!(queue::ticket::label::phase(&m), Some(phase.as_str()));
 }

@@ -21,7 +21,7 @@ use workshop_sync::watch::{self, Gate, Hub as _, NO_WATCH, Watched};
 
 use crate::support::{self, Hubbed};
 
-use testing::fake_github;
+use github_client::fake;
 use testing::fake_mcp;
 
 /// A well-formed App key for the fake GitHub API: it checks the JWT's shape,
@@ -989,7 +989,7 @@ async fn the_start_order_goes_through_the_gate_in_its_own_words() {
 
 /// The App's sites of the fake, one per repository, as the workshop builds
 /// them on its program: what the token keepers mint through (I4 slice 20a).
-fn app_sites(fake: &fake_github::Fake) -> watch::SiteOf {
+fn app_sites(fake: &fake::Fake) -> watch::SiteOf {
     let api = fake.url.clone();
     Arc::new(move |repo: &str| {
         github_client::ports::app_site(
@@ -1006,7 +1006,7 @@ fn app_sites(fake: &fake_github::Fake) -> watch::SiteOf {
 }
 
 /// Waits until the fake has minted `n` tokens.
-async fn minted(fake: &fake_github::Fake, n: u32) {
+async fn minted(fake: &fake::Fake, n: u32) {
     for _ in 0..200 {
         if fake.mints() >= n {
             return;
@@ -1019,7 +1019,7 @@ async fn minted(fake: &fake_github::Fake, n: u32) {
 #[tokio::test]
 async fn chat_agent_token_is_scoped() {
     // One check, awaited: no timer and no abort to race the write.
-    let fake = fake_github::start(fake_github::Script::default());
+    let fake = fake::start(fake::Script::default());
     let d = dir();
     let want = watch::pi_want(&["acme/acme-web".into(), "acme/acme-api".into()]).unwrap();
     let t = watch::token_once(
@@ -1031,18 +1031,18 @@ async fn chat_agent_token_is_scoped() {
     )
     .await
     .unwrap();
-    assert_eq!(t.token, fake_github::TOKEN);
+    assert_eq!(t.token, fake::TOKEN);
     let want = github_client::app::Scope::agents(&["acme-api".to_owned(), "acme-web".to_owned()]);
     let bodies = fake.record.lock().unwrap().mint_bodies.clone();
     assert_eq!(bodies, vec![(77, want.json())]);
     // The scoped token is what pi's gh holds.
     let hosts = std::fs::read_to_string(d.path().join("gh/hosts.yml")).unwrap();
-    assert!(hosts.contains(fake_github::TOKEN), "{hosts}");
+    assert!(hosts.contains(fake::TOKEN), "{hosts}");
 }
 
 #[tokio::test]
 async fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
-    let fake = fake_github::start(fake_github::Script::default());
+    let fake = fake::start(fake::Script::default());
     let d = dir();
     let sites = app_sites(&fake);
     let scrub = Scrub::default();
@@ -1073,7 +1073,7 @@ async fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
     );
     for sub in ["gh", "pull-gh"] {
         let hosts = std::fs::read_to_string(d.path().join(sub).join("hosts.yml")).unwrap();
-        assert!(hosts.contains(fake_github::TOKEN), "{sub}: {hosts}");
+        assert!(hosts.contains(fake::TOKEN), "{sub}: {hosts}");
     }
     assert!(watch::pull_want("not a repo").is_err());
 }
@@ -1083,7 +1083,7 @@ async fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
 /// target that is no factory can be read without pi's token reaching it.
 #[tokio::test]
 async fn the_patrol_gets_a_token_of_its_own_that_reads_its_targets() {
-    let fake = fake_github::start(fake_github::Script::default());
+    let fake = fake::start(fake::Script::default());
     let d = dir();
     let want = watch::Want::Patrol {
         home: "acme/acme-web".into(),
@@ -1113,7 +1113,7 @@ async fn the_patrol_gets_a_token_of_its_own_that_reads_its_targets() {
         )]
     );
     let hosts = std::fs::read_to_string(d.path().join("patrol-gh").join("hosts.yml")).unwrap();
-    assert!(hosts.contains(fake_github::TOKEN), "{hosts}");
+    assert!(hosts.contains(fake::TOKEN), "{hosts}");
 }
 
 /// The patrol's targets on tehas's fake sites: `acme-store` in the App's
@@ -1297,24 +1297,20 @@ async fn a_spent_read_of_an_outside_target_keeps_the_last_word() {
 /// still minted, never the whole grant lost.
 #[tokio::test]
 async fn a_target_github_has_no_installation_for_leaves_the_others_their_token() {
-    let fake = fake_github::start(fake_github::Script::default());
+    let fake = fake::start(fake::Script::default());
     let targets: Vec<String> = ["acme/acme-store", "acme/acme-web", "acme/unlisted"]
         .map(String::from)
         .to_vec();
     // The shared fake answers no anonymous read, so the target's word is
     // the one learned with this token before: private.
     let mut seen = watch::PatrolSeen {
-        token: Some(fake_github::TOKEN.to_owned()),
+        token: Some(fake::TOKEN.to_owned()),
         public: [("acme/unlisted".to_owned(), false)].into(),
     };
     let grant = watch::patrol_grant(&app_sites(&fake), "acme/acme-web", &targets, &mut seen)
         .await
         .unwrap();
-    assert_eq!(
-        grant.token.as_deref(),
-        Some(fake_github::TOKEN),
-        "{grant:?}"
-    );
+    assert_eq!(grant.token.as_deref(), Some(fake::TOKEN), "{grant:?}");
     assert_eq!(grant.covered, ["acme/acme-store", "acme/acme-web"]);
     assert_eq!(grant.forbidden, ["acme/unlisted"]);
     let bodies = fake.record.lock().unwrap().mint_bodies.clone();
@@ -1333,7 +1329,7 @@ async fn a_target_github_has_no_installation_for_leaves_the_others_their_token()
 async fn chat_agent_token_keeps_to_the_installation_of_the_first_repository() {
     // A repository of another owner is another installation, which a scope
     // naming it here would be refused for.
-    let fake = fake_github::start(fake_github::Script::default());
+    let fake = fake::start(fake::Script::default());
     let d = dir();
     let task = tokio::spawn(watch::keep_token(
         app_sites(&fake),
@@ -1353,7 +1349,7 @@ async fn chat_agent_token_keeps_to_the_installation_of_the_first_repository() {
 async fn keep_token_refreshes_the_scoped_token() {
     // A token that is past its time is minted again, with the same scope:
     // never an unscoped one, which pi's gh must not hold.
-    let fake = fake_github::start(fake_github::Script {
+    let fake = fake::start(fake::Script {
         expires_at: "2000-01-01T00:00:00Z".into(),
         ..Default::default()
     });
@@ -1421,8 +1417,9 @@ async fn a_spent_budget_fails_the_sync_in_words_said_once() {
 async fn the_milestones_read_the_epics_through_the_queue_site() {
     let (s, _) = setup_queue_of(Tickets::Labels, None, START_ORDER.to_vec());
     s.world.clone().ticket(900, |t| {
-        t.title("An epic")
-            .mark(github_client::legacy::mark_of(queue::ticket::label::EPIC))
+        t.title("An epic").mark(github_client::ports::text::mark_of(
+            queue::ticket::label::EPIC,
+        ))
     });
     let sites = workshop_sync::milestones::Sites {
         queue: s.watched.queue.clone(),

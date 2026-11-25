@@ -1,6 +1,6 @@
 //! Industry's own 1.0 markers read by the adapter's reader as the ports'
 //! `Marker::Project`: the hold, with the same 1.0 samples and expectations
-//! as `legacy`'s tests (crates/github-client/tests/it/legacy.rs), which
+//! as `text`'s tests (crates/github-client/tests/it/text.rs), which
 //! pin what a running 1.0.x install wrote; om's fingerprint; and the
 //! millwright's own question. Marker words come from the reader's names
 //! and slice 1's rows, never written by hand.
@@ -40,7 +40,7 @@ fn unreadable(name: &str) -> Marker {
     }
 }
 
-/// legacy's `a_one_zero_hold_comment_reads_as_a_project_marker`, through
+/// text's `a_one_zero_hold_comment_reads_as_a_project_marker`, through
 /// the reader: the same samples, the same markers.
 #[test]
 fn a_one_zero_hold_comment_reads_as_a_project_marker() {
@@ -79,7 +79,7 @@ fn a_one_zero_hold_comment_reads_as_a_project_marker() {
     }
 }
 
-/// legacy's `a_project_marker_writes_as_it_reads`, its written text read
+/// text's `a_project_marker_writes_as_it_reads`, its written text read
 /// by the reader.
 #[test]
 fn a_hold_as_one_zero_wrote_it_reads_back() {

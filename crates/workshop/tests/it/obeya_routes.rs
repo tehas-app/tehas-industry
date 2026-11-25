@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use factory_api::factory::{AnswerAsk, AnswerOutcome, Choice, Output};
-use github_client::legacy;
+use github_client::fake;
+use github_client::ports::text;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::body::Incoming;
@@ -27,7 +28,6 @@ use tehas_ports::{
     Site, Standing, TicketKey, TicketWrites, Tickets, Write,
 };
 use testing::TestDir;
-use testing::fake_github;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::App;
@@ -54,7 +54,7 @@ const LANDING: &str = "industry.example.org";
 const OBEYA: &str = "http://obeya.tehas";
 const OBEYA_KEY: &str = "obeya-key-not-real";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-const TOKEN: &str = fake_github::USER_TOKEN;
+const TOKEN: &str = fake::USER_TOKEN;
 
 /// What the millwright's session heard.
 #[derive(Default)]
@@ -268,12 +268,12 @@ impl Tracker {
                 )),
                 Write::Mark { ticket, mark } => {
                     if let Some(last) = out.last_mut().filter(|l| l.0 == n(&ticket)) {
-                        last.1.add.push(legacy::label_of(&mark));
+                        last.1.add.push(text::label_of(&mark));
                     }
                 }
                 Write::Unmark { ticket, mark } => {
                     if let Some(last) = out.last_mut().filter(|l| l.0 == n(&ticket)) {
-                        last.1.remove.push(legacy::label_of(&mark));
+                        last.1.remove.push(text::label_of(&mark));
                     }
                 }
                 Write::Close { ticket, reason } => {
@@ -2660,7 +2660,7 @@ fn labelled(r: &Rig) -> Vec<(u64, String)> {
         .person_writes()
         .into_iter()
         .filter_map(|(n, w)| match w {
-            Write::Mark { mark, .. } => Some((n, legacy::label_of(&mark))),
+            Write::Mark { mark, .. } => Some((n, text::label_of(&mark))),
             _ => None,
         })
         .collect()
@@ -3267,8 +3267,8 @@ async fn a_point_is_not_added_while_the_ticket_or_its_epic_is_built() {
     // sync refuses too.
     r.tracker.track("janit");
     r.tracker.world.clone().ticket(432, |t| {
-        t.mark(legacy::mark_of(label::READY))
-            .mark(legacy::mark_of(label::RUNNING))
+        t.mark(text::mark_of(label::READY))
+            .mark(text::mark_of(label::RUNNING))
     });
     let (status, body) = r
         .obeya(
@@ -4982,7 +4982,7 @@ fn at(t: &str) -> i64 {
 
 /// A label put on (`on`) or taken off by `by` at `t`, as the board reads it.
 fn label_event(on: bool, label: &str, by: &str, t: &str) -> tehas_ports::TicketEvent {
-    let m = legacy::mark_of(label);
+    let m = text::mark_of(label);
     let mut e = tehas_ports::TicketEvent::new(if on {
         tehas_ports::Happened::Marked(m)
     } else {

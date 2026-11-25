@@ -119,7 +119,7 @@ fn store() -> (testing::TestDir, Store) {
 }
 
 fn ready() -> Mark {
-    github_client::legacy::mark_of(queue::ticket::label::READY)
+    github_client::ports::text::mark_of(queue::ticket::label::READY)
 }
 
 /// Ticket #7, approved long ago, then marked and unmarked 101 times each

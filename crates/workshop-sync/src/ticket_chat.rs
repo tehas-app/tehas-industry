@@ -20,7 +20,7 @@ use std::future::Future;
 use std::num::NonZeroU64;
 use std::pin::Pin;
 
-use github_client::legacy;
+use github_client::ports::text;
 use queue::ticket::{self, Action, Hold, Said, Ticket, label};
 use queue::{State, View};
 use serde_json::{Value, json};
@@ -119,7 +119,7 @@ pub fn port_step(step: &ticket::Step, of: Option<u64>) -> Option<PortStep> {
     let marks = |labels: &[&str]| -> Option<Vec<Mark>> {
         labels
             .iter()
-            .map(|l| Some(legacy::mark_of(l)).filter(|m| *m != Mark::Unknown))
+            .map(|l| Some(text::mark_of(l)).filter(|m| *m != Mark::Unknown))
             .collect()
     };
     let close = match step.close {
@@ -1153,7 +1153,7 @@ pub fn milestone(item: &WorkItem) -> Option<String> {
 }
 
 fn carries(item: &WorkItem, label: &str) -> bool {
-    let mark = legacy::mark_of(label);
+    let mark = text::mark_of(label);
     item.ticket.digest.marks.contains(&mark)
 }
 

@@ -1860,6 +1860,29 @@ No public name of the surface changes. `workshop_auth::SignIn` and its
 `Auth::finish` hands back the checked code. No `factory-api` item
 changes, so the end-to-end tests are not affected.
 
+### github-client's surface is the ports, the App's setup and the stranger's reader
+
+github-client keeps public only what a crate outside it uses (I4 slice
+23): tehas's ports (`ports`), the App's key, token words and setup
+(`app`), how a spent rate limit is said (`limit`), the stranger's reader
+the concierge and the ticket wizard keep until 2.1 (`anonymous`, whole),
+the API root (`API`), `split_repo` and `agent_scope`, and, for tests, the
+fake GitHub behind the `fake` feature. What changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `github_client::legacy` | Rust API | The crates' code and tests, and the end-to-end tests. It is `github_client::ports::text`, the adapter's reading and writing of its own wire text: `mark_of`, `label_of`, `read`, `blocked` and `write` keep their names and behaviour, `markers` is `markers_of`, and `marks` and `is_open` went (`mark_of` over each label is `marks`). A 1.x hold, label or marker reads as before |
+| `testing::fake_github` | Rust API | The crates' tests, and the end-to-end tests. It is `github_client::fake`, the adapter's own, with the same names and behaviour, built for a crate whose dev-dependency on github-client turns on its `fake` feature |
+| The App's 1.x client | Rust API | The crates' code. `github_client::Client` went with nothing calling it, and with it the modules `cache`, `download`, `releases` and `repo`, all of `meter` but GitHub's rate limit headers, which are now the crate's own (`meter` is a crate-private module), `usage`, `refusal`, `WriteFailure`, `parse`, `REST_PAGES_MAX`, `app::token_request` and the hyper types the root re-exported. `Http`, `Answer`, `Failure`, `exchange_blocking`, `blocking`, `encoded`, `limit::said`, `limit::Said`, `limit::SPENT`, `ports::operator_site` and `ports::GH_BOUND` are the crate's own |
+| The engineer's read of the App's login | log line | Operators. `industry-engineer` reads the App's login through the App's setup (`app::login`, `GET /app` as the App), as the workshop and the host's commands do, where it read it through the App's client. A failure says `the app's login: ...`, where it said `GitHub answered <status> to who the App is` |
+
+No public name of the surface changes. The deleted names are in
+`retired.names`; the moved ones that keep their names are not. No
+`factory-api` item changes. Of the items the end-to-end tests import,
+`github_client::legacy::{read, mark_of}` are `github_client::ports::text::{read,
+mark_of}`, and `testing::fake_github` is `github_client::fake`, which
+needs the `fake` feature of their github-client dependency.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

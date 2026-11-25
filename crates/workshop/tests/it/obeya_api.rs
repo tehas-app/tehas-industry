@@ -8,13 +8,13 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use github_client::fake;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper_util::rt::TokioIo;
 use net::now;
 use serde_json::{Value, json};
 use testing::TestDir;
-use testing::fake_github;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::App;
@@ -35,7 +35,7 @@ const OBEYA_KEY: &str = "obeya-key-not-real";
 const WIZARD: &str = "http://wizard.tehas";
 const WIZARD_KEY: &str = "wizard-key-not-real";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-const PERSON_TOKEN: &str = fake_github::USER_TOKEN;
+const PERSON_TOKEN: &str = fake::USER_TOKEN;
 
 #[derive(Default)]
 struct Quiet;

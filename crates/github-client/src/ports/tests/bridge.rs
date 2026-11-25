@@ -4,8 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::fake;
 use tehas_ports::{Actor, Outcome, Passing, PersonKey, Pool, PortName, Scope, Secret, Sent, Site};
-use testing::fake_github;
 
 use super::super::bridge::blocking;
 use super::super::callers;
@@ -24,7 +24,7 @@ async fn two_passes_at_once_on_a_current_thread_runtime() {
             .token(Scope::Full)),
     );
     for token in [first, second] {
-        assert_eq!(token.expect("a token").secret.expose(), fake_github::TOKEN);
+        assert_eq!(token.expect("a token").secret.expose(), fake::TOKEN);
     }
     let rows = r.site.meter();
     let calls = |caller| {
@@ -60,7 +60,7 @@ async fn passes_share_one_site_on_a_runtime_of_threads() {
     });
     for pass in passes {
         let token = pass.await.expect("the task ran").expect("a token");
-        assert_eq!(token.secret.expose(), fake_github::TOKEN);
+        assert_eq!(token.secret.expose(), fake::TOKEN);
     }
     // The first pass minted; the others found its token kept.
     assert_eq!(r.fake.mints(), 1);
@@ -88,7 +88,7 @@ async fn a_refused_connection_is_unreachable_and_never_sent() {
     keyring.person(
         PersonKey::new("s1"),
         "someone",
-        Secret::new(fake_github::USER_TOKEN),
+        Secret::new(fake::USER_TOKEN),
     );
     let unreachable = Outcome::Unavailable {
         why: Passing::Unreachable,
@@ -202,7 +202,7 @@ async fn a_credential_no_header_can_hold_is_signed_out_not_an_outage() {
 /// the token is kept in the program's store under the covers it gave.
 #[tokio::test(flavor = "current_thread")]
 async fn a_consumer_s_pass_off_the_runtime_sends_through_a_programs_site() {
-    let fake = Arc::new(fake_github::start(fake_github::Script::default()));
+    let fake = Arc::new(fake::start(fake::Script::default()));
     let state = testing::TestDir::new("gh-program");
     let program = super::super::site::Program::new(state.path());
     let (site, covers) = program
@@ -223,7 +223,7 @@ async fn a_consumer_s_pass_off_the_runtime_sends_through_a_programs_site() {
     .await;
     assert!(ran);
     let token = got.lock().unwrap().take().expect("the pass ran");
-    assert_eq!(token.expect("a token").secret.expose(), fake_github::TOKEN);
+    assert_eq!(token.expect("a token").secret.expose(), fake::TOKEN);
     let kept = program.tokens().kept(&covers, Scope::Read, 0);
     assert!(kept.is_some(), "kept in the program's store");
     assert!(program.tokens().forget(&covers, None));

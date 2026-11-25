@@ -363,8 +363,8 @@ impl Items {
     /// its status first. None sends no body.
     ///
     /// Every write here goes out through this one, so slice 9's read cache
-    /// is told of each as `Client` tells its cache today
-    /// (github-client/src/lib.rs, the REST write and the mutation):
+    /// is told of each as 1.x's `Client` told its cache
+    /// (the REST write and the mutation, gone at I4 slice 23):
     /// `BoardCache::wrote(project)` here, by `board_cache::around`, the
     /// helper the code host's writes send through too, after the read
     /// before the write

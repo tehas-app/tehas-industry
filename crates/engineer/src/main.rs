@@ -591,37 +591,26 @@ fn store_at(state: &Path) -> Result<Store, String> {
 async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
     let mut store = store_at(&a.state)?;
     let (id, pem) = r.app.clone().ok_or("no App key")?;
-    // The engineer is an agent of the host: its token is narrowed to what an
-    // agent may do over the factories it scores.
-    let mut repos: Vec<String> = r
-        .setups
-        .iter()
-        .map(|(s, _)| s.target.repo.clone())
-        .collect();
-    // Cycle findings file in each factory's backlog and search its
-    // components.
-    for (s, _) in &r.setups {
-        if let Ok(f) = &s.filing {
-            repos.push(f.backlog.clone());
-            repos.extend(f.components.iter().filter_map(|(_, r)| r.clone()));
-        }
-    }
-    repos.sort();
-    repos.dedup();
-    let mut gh = github_client::Client::new(
-        "industry-engineer",
-        github_client::app::App {
-            id,
-            pem: pem.clone(),
-        },
-    )
-    .as_agent(&repos);
-    if let Some(api) = &a.github_api {
-        gh = gh.with_api(api);
-    }
     // The factories' cycles open pull requests as the App itself, unless a
     // factory has an app of its own, whose login its target already holds.
-    let login = gh.login().await?;
+    // The App's login is read by github-client's App setup (`GET /app` as
+    // the App), off the runtime. The engineer's own reads and writes go
+    // through its sites below, each narrowed to what it may do.
+    let login = {
+        let app = github_client::app::App {
+            id,
+            pem: pem.clone(),
+        };
+        let api = a
+            .github_api
+            .clone()
+            .unwrap_or_else(|| github_client::API.to_owned());
+        tokio::task::spawn_blocking(move || {
+            github_client::app::login(&api, "industry-engineer", &app)
+        })
+        .await
+        .map_err(|e| format!("who the App is: {e}"))??
+    };
     let targets: Vec<Target> = r
         .setups
         .iter()

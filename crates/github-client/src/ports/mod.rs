@@ -4,9 +4,9 @@
 //! GitHub's own words. A consumer outside the crate names only `blocking`
 //! (over any `Site`) or `off_runtime`, the `Handles` a pass makes, its
 //! caller's name, `app_site`, the site of a program that acts as the App
-//! alone, `operator_site`, the site of an operator's tool, and `Program`,
-//! what a program's sites share; the rest stays
-//! private.
+//! alone, `GhLogin`, the site of an operator's tool, `Program`, what a
+//! program's sites share, and `text`, the adapter's reading of its own
+//! wire text; the rest stays private.
 //!
 //! The foundation (I4, slice 2):
 //! - `site`: `GitHub`, the `Site` of one project, its meter and the
@@ -97,6 +97,11 @@
 //! inverse of `milestone_of`; `WORKSHOP_MILESTONES`; and one cell for the
 //! App's bot id per App in a `Program`, so every site of the program takes
 //! the id as soon as any of them reads it.
+//!
+//! Slice 23: `text`, the adapter's reading and writing of its own wire
+//! text (`mark_of`, `label_of`, `markers_of`, `read`, `blocked`, `write`),
+//! public for what still holds GitHub's text outside a port's read; it was
+//! the crate's `legacy` module.
 #![cfg_attr(
     not(test),
     expect(
@@ -130,7 +135,7 @@ mod issue_reads;
 // `Tickets::kinds`: the project's issue types (#1736).
 mod keyring;
 mod kinds;
-// The reader of markers; legacy's 1.0 project markers read through it
+// The reader of markers; text's 1.0 project markers read through it
 // (slice 5b).
 pub(crate) mod marker_text;
 // The writer of markers, the reader's inverse, and the writes of the
@@ -146,7 +151,10 @@ mod ticket_writes;
 mod tickets;
 mod tokens;
 mod wire;
-// `legacy` reads labels and the blocked marker's word through it (slice 6).
+// The adapter's reading and writing of its own wire text, for what holds
+// GitHub's text outside a port's read (I4 slice 23, from `legacy`).
+pub mod text;
+// `text` reads labels and the blocked marker's word through it (slice 6).
 pub(crate) mod words;
 // The ledger, its health and its notices, wired into every site a
 // `Program` builds (slice 13).
@@ -170,12 +178,10 @@ pub use callers::{
     WORKSHOP_TOKENS, WORKSHOP_WIZARD,
 };
 pub use deltas::{Of as DeltaOf, resume_cursor};
-pub use gh_login::{GH_BOUND, GhLogin, api_root};
+pub use gh_login::{GhLogin, api_root};
 pub use handoff::{Handoff, handoff, names_handoff};
 pub use ledger::WAIT as LEDGER_WAIT;
-pub use site::{
-    People, Program, Reach, SignInClient, app_site, command_site, operator_site, person_site,
-};
+pub use site::{People, Program, Reach, SignInClient, app_site, command_site, person_site};
 
 /// Whether `text` may not go into a ticket's text or a note as it stands:
 /// it holds a marker of tehas's or industry's, in any form, which the

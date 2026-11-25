@@ -7,12 +7,12 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use crate::fake;
 use tehas_ports::laws::search;
 use tehas_ports::{
     AccountId, Actor, Filter, Holder, Outcome, Pool, Refusal, Secret, TicketDigest, Tickets, Took,
     Unread, Within,
 };
-use testing::fake_github;
 
 use super::super::issue_reads::Var;
 use super::super::search::{query, search_question, words_of};
@@ -368,15 +368,15 @@ async fn the_operators_writes_carry_the_operators_credential() {
 /// operator's that went.
 #[tokio::test(flavor = "current_thread")]
 async fn the_operators_reads_carry_the_operators_credential_and_spend_their_budget() {
-    let script = fake_github::Script {
-        limited: Some(fake_github::Limited {
+    let script = fake::Script {
+        limited: Some(fake::Limited {
             graphql: true,
             reset: 4_000_000_000,
         }),
-        ..fake_github::Script::default()
+        ..fake::Script::default()
     };
     let r = super::rig_on(script, |o| {
-        o.operator = Some(Secret::new(fake_github::TOKEN));
+        o.operator = Some(Secret::new(fake::TOKEN));
     });
     let site = Arc::clone(&r.site);
     let (searched, recent) = tokio::task::spawn_blocking(move || {
@@ -410,7 +410,7 @@ async fn the_operators_reads_carry_the_operators_credential_and_spend_their_budg
     assert!(matches!(recent, Err(Outcome::Spent { .. })), "{recent:?}");
     // One request in all, the search's question; the next was held.
     let auth: Vec<String> = r.fake.calls().into_iter().map(|c| c.2).collect();
-    assert_eq!(auth, [format!("Bearer {}", fake_github::TOKEN)]);
+    assert_eq!(auth, [format!("Bearer {}", fake::TOKEN)]);
     assert_eq!(r.fake.mints(), 0, "the factory's token is never minted");
     let operator = Holder::Person(AccountId::new("operator"));
     let holders = r.site.shared().holders();

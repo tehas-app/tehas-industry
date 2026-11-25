@@ -39,7 +39,7 @@
 //! Each request is counted in the meter by caller, port and pool. Once
 //! GitHub says a holder's pool is spent, the site holds that holder's
 //! requests in the pool until the reset, answering `Spent` with no request,
-//! as `Client` holds them today.
+//! as 1.x's `Client` held them.
 //!
 //! A site wired with its trust domain's `Ledger` and `Notices`
 //! (`Options::health`, slice 13) keeps GitHub's health there too, through
@@ -228,7 +228,7 @@ pub fn app_site(
 /// token of the factory's is minted, and no person signs in. `api` is
 /// GitHub's API root, or a stand-in's in tests. Built on the program's
 /// runtime, which drives its requests.
-pub fn operator_site(
+pub(crate) fn operator_site(
     agent: &'static str,
     repo: &str,
     token: Secret,
@@ -1030,6 +1030,10 @@ impl Handle {
     pub(crate) fn exchange(&mut self, asked: Asked, ask: Ask, holder: &Holder) -> Got<Answer> {
         // The deadline answers before a hold: a call past it is a timeout.
         self.within()?;
+        // The site's own holds are read against the wall clock in process,
+        // not an injected clock: each is a reset time GitHub gave, in wall
+        // clock seconds, kept for this site alone. The ledger's watch,
+        // which other programs share, takes its clock when it is made.
         let now = net::now();
         let pools = asked.pools();
         if let Some((pool, until)) = self.shared.held(holder, pools, now) {

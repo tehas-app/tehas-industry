@@ -1,5 +1,5 @@
-//! `Tokens`: the adapter's `TokenStore` in memory, what `Client` keeps in
-//! its token and installation maps today, keyed the ports' way. A token is
+//! `Tokens`: the adapter's `TokenStore` in memory, what 1.x's `Client` kept in
+//! its token and installation maps, keyed the ports' way. A token is
 //! kept by what it covers and its scope, so one project's token, or one
 //! set's, never overwrites another's. The installation of a project is its
 //! `Kept::Grant` fact and the App's login its `Kept::Me`, so a mint looks

@@ -4,8 +4,8 @@
 
 use std::sync::Arc;
 
+use crate::fake;
 use tehas_ports::{AccountKind, Actor, Outcome, Refusal, Secret, SignInCode};
-use testing::fake_github;
 
 use super::super::bridge::blocking;
 use super::super::replay::{Player, Recorder, Recording};
@@ -14,7 +14,7 @@ use super::super::tokens::Tokens;
 use super::{C, REPO, app, keyring, rig, sent};
 
 /// The fake's web flow, as a site's sign-in client names it.
-fn client(fake: &fake_github::Fake, secret: &str) -> SignInClient {
+fn client(fake: &fake::Fake, secret: &str) -> SignInClient {
     SignInClient {
         web: "https://github.com".into(),
         exchange: fake.url.clone(),
@@ -27,7 +27,7 @@ fn client(fake: &fake_github::Fake, secret: &str) -> SignInClient {
 /// `signed_in` on a site of the fake whose client holds `secret`, and how
 /// many requests the fake was sent.
 async fn signed_in(secret: &str, code: &str) -> (Result<(String, String), Outcome>, u32) {
-    let fake = Arc::new(fake_github::start(fake_github::Script::default()));
+    let fake = Arc::new(fake::start(fake::Script::default()));
     let site = rig_with(&fake, Some(client(&fake, secret)));
     let code = SignInCode::new(code);
     let got = blocking(&site, C, move |h| {
@@ -39,7 +39,7 @@ async fn signed_in(secret: &str, code: &str) -> (Result<(String, String), Outcom
 }
 
 /// A site of `fake` with `sign_in`.
-fn rig_with(fake: &Arc<fake_github::Fake>, sign_in: Option<SignInClient>) -> Arc<GitHub> {
+fn rig_with(fake: &Arc<fake::Fake>, sign_in: Option<SignInClient>) -> Arc<GitHub> {
     let (keyring, _) = keyring();
     let mut options = Options::new("industry-test", REPO, keyring);
     options.api = fake.url.clone();
@@ -54,10 +54,7 @@ async fn a_code_is_traded_for_the_person_and_their_token() {
     let (got, sent) = signed_in("client-secret", "good").await;
     assert_eq!(
         got,
-        Ok((
-            fake_github::LOGIN.to_owned(),
-            fake_github::USER_TOKEN.to_owned()
-        ))
+        Ok((fake::LOGIN.to_owned(), fake::USER_TOKEN.to_owned()))
     );
     assert_eq!(sent, 2, "the exchange, then who it is");
 }
@@ -95,7 +92,7 @@ async fn a_site_without_a_client_signs_no_one_in() {
 /// the code nor the person's token, and plays back with nothing sent.
 #[tokio::test]
 async fn the_code_exchange_plays_back_from_a_recording_that_holds_no_credential() {
-    let fake = Arc::new(fake_github::start(fake_github::Script::default()));
+    let fake = Arc::new(fake::start(fake::Script::default()));
     let recorder = Arc::new(Recorder::new());
     let (ring, _) = keyring();
     let mut options = Options::new("industry-test", REPO, ring);
@@ -114,7 +111,7 @@ async fn the_code_exchange_plays_back_from_a_recording_that_holds_no_credential(
     assert_eq!(live.0.kind, AccountKind::Person);
     let recording = recorder.recording("the fake's web flow");
     let text = serde_json::to_string_pretty(&recording).unwrap();
-    for secret in ["client-secret", "\"good\"", fake_github::USER_TOKEN] {
+    for secret in ["client-secret", "\"good\"", fake::USER_TOKEN] {
         assert!(!text.contains(secret), "{secret} in {text}");
     }
     let back: Recording = serde_json::from_str(&text).unwrap();

@@ -118,7 +118,7 @@ impl Site for Shaped {
     }
     /// A mark by its label, as GitHub's adapter names it.
     fn mark_name(&self, mark: &Mark) -> String {
-        github_client::legacy::label_of(mark)
+        github_client::ports::text::label_of(mark)
     }
     fn marker_text(&self, marker: &Marker) -> String {
         self.inner.marker_text(marker)

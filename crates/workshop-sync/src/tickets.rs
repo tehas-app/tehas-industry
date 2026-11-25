@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use github_client::legacy;
+use github_client::ports::text;
 use queue::ticket::{self, Hold, Source, Ticket};
 
 use crate::store::{HistoryRow, Store};
@@ -102,8 +102,8 @@ impl Read {
 const HOLD_SLACK: i64 = 60;
 
 fn state(labels: &BTreeSet<String>, waits: &[u64], unnamed: bool, hold: Option<&Hold>) -> Ticket {
-    let labels: BTreeSet<&str> = labels.iter().map(String::as_str).collect();
-    ticket::read(&legacy::marks(labels), waits, unnamed, hold)
+    let marks: Vec<_> = labels.iter().map(|l| text::mark_of(l)).collect();
+    ticket::read(&marks, waits, unnamed, hold)
 }
 
 /// The history rows a sync adds for `read`, given the state kept for it
@@ -157,7 +157,7 @@ pub fn history(
         .iter()
         .enumerate()
         .map(|(i, e)| {
-            let source = ticket::source_of(&legacy::mark_of(&e.label), e.actor.as_ref());
+            let source = ticket::source_of(&text::mark_of(&e.label), e.actor.as_ref());
             let by = match &source {
                 Source::Person(p) => Some(p.as_str()),
                 _ => None,

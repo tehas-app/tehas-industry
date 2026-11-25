@@ -1226,3 +1226,46 @@ Gh::new(	I4 slice 20b
 \bcan_write\b	I4 slice 20b
 .as_person(	I4 slice 20b
 \bTIMELINE_PAGES\b	I4 slice 20b
+
+# The adapter's `legacy` module went in I4 slice 23. Its readers and
+# writers of GitHub's text are `github_client::ports::text` (`mark_of`,
+# `label_of`, `markers_of`, `read`, `blocked`, `write`); `marks` and
+# `is_open` went. The fake GitHub moved into the adapter as
+# `github_client::fake`, behind its `fake` feature.
+github_client::legacy	I4 slice 23
+legacy::markers(	I4 slice 23
+legacy::marks(	I4 slice 23
+legacy::is_open(	I4 slice 23
+testing::fake_github	I4 slice 23
+
+# The App's 1.x client of github-client went in I4 slice 23, with nothing
+# calling it: every caller goes through tehas's ports, and the engineer
+# reads the App's login through the App's setup (`app::login`). Its cache,
+# its releases' and one repository's reads, its count of requests and the
+# helpers only it used went with it.
+github_client::Client	I4 slice 23
+github_client::cache	I4 slice 23
+github_client::download	I4 slice 23
+github_client::releases	I4 slice 23
+github_client::repo	I4 slice 23
+github_client::meter	I4 slice 23
+github_client::usage	I4 slice 23
+\bWriteFailure\b	I4 slice 23
+\bREST_PAGES_MAX\b	I4 slice 23
+\btoken_request\b	I4 slice 23
+\bgraphql_kept\b	I4 slice 23
+\bask_named\b	I4 slice 23
+\bscoped_token\b	I4 slice 23
+\bact_token\b	I4 slice 23
+\binstallation_of\b	I4 slice 23
+\bfiles_if_any\b	I4 slice 23
+\bcounted_name\b	I4 slice 23
+\brest_name\b	I4 slice 23
+\bwith_cost\b	I4 slice 23
+\bcost_of\b	I4 slice 23
+\btaggable\b	I4 slice 23
+\bas_agent\b	I4 slice 23
+\binto_reason\b	I4 slice 23
+\bLOW_PERCENT\b	I4 slice 23
+\bSUMMARY_EVERY_SECS\b	I4 slice 23
+\brecord_as\b	I4 slice 23
