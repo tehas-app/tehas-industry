@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use xtask::root;
-use xtask::surface::{FILE, Surface, generate, glob, names, text, usage};
+use xtask::surface::{FILE, NOT_PUBLIC, Surface, Why, generate, glob, names, text, usage};
 
 use super::retired;
 
@@ -289,4 +289,35 @@ fn a_key_2_0_ignores_is_not_on_the_surface() {
             .names
             .contains("setting industry.toml [disk] prune_above")
     );
+}
+
+/// Machine setup is building, not public (IND-B75): the `[backend]`
+/// settings of industry.toml and the `[machine]` settings of factory.toml
+/// leave the surface so machine setup can move to tehas-infra before 3.0.
+/// The names stay in the code, so no retired.names entry.
+#[test]
+fn machine_setup_is_building_not_public() {
+    let surface = names(&listed());
+    for line in [
+        "section industry.toml [backend]",
+        "setting industry.toml [backend] image",
+        "setting industry.toml [backend] kind",
+        "setting industry.toml [backend] platform",
+        "setting industry.toml [backend] release_repo",
+        "setting industry.toml [backend] user",
+        "value industry.toml [backend] kind incus",
+        "section factory.toml [machine]",
+        "setting factory.toml [machine] packages",
+        "setting factory.toml [machine] ssh_keys",
+    ] {
+        assert!(!surface.contains(line), "{line} is on the surface");
+    }
+    let machine: Vec<&(&str, Why)> = NOT_PUBLIC
+        .iter()
+        .filter(|(p, _)| p.contains("[backend]") || p.contains("[machine]"))
+        .collect();
+    assert_eq!(machine.len(), 5, "machine-setup NOT_PUBLIC entries");
+    for (p, why) in machine {
+        assert_eq!(*why, Why::Building, "{p} is not marked building");
+    }
 }
