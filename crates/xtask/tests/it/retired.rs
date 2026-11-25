@@ -75,11 +75,14 @@ impl Pattern {
 
 /// The tracked files the check reads: each crate's `src`, `assets` and build
 /// files, the workspace manifest and README, the example settings, the
-/// scripts, the workflows, the skills and the deploy files.
+/// scripts, the workflows, the skills and the deploy files. The architecture
+/// script and its tests are tehas-standard's, the same bytes in every
+/// repository, so this repository's retired words do not bind them.
 fn scanned(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
         ["crates", "testing", ..] => false,
+        ["scripts", "architecture.py" | "architecture_test.py"] => false,
         ["crates", _, "src" | "assets", _, ..] => true,
         ["crates", _, "Cargo.toml" | "build.rs" | "askama.toml"] => true,
         ["Cargo.toml" | "README.md"] => true,
@@ -212,6 +215,13 @@ fn code_settings_and_scripts_are_scanned() {
     assert!(scanned(".github/workflows/verify.yml"));
     assert!(scanned("skills/millwright/SKILL.md"));
     assert!(scanned("deploy/README.md"));
+}
+
+#[test]
+fn the_standards_shared_script_is_not_scanned() {
+    assert!(!scanned("scripts/architecture.py"));
+    assert!(!scanned("scripts/architecture_test.py"));
+    assert!(scanned("scripts/architecture.sh"));
 }
 
 #[test]
