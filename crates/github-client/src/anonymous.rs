@@ -1,7 +1,6 @@
-//! GitHub, read as a stranger reads it. `Anonymous` holds no token: the
-//! concierge's gate asks what a stranger can see, and a credential could see
-//! more. The `_as` reads take a bearer for one call, for a caller that reads a
-//! private repository (the ticket wizard); the plain reads never send one.
+//! GitHub, read as a stranger reads it. `Anonymous` holds no token. Its
+//! reads take a bearer for one call, for a caller that reads a private
+//! repository (the ticket wizard); without one they go as a stranger's.
 //! Requests go through [`Http`], which follows no redirect, so a request
 //! reaches the one host it was built for.
 
@@ -11,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::{Bytes, Failure, Full, HeaderMap, Http, Method, encoded};
 
-const AGENT: &str = "industry-concierge";
+const AGENT: &str = "industry-wizard";
 const ACCEPT: &str = "application/vnd.github+json";
 const BODY_CHARS: usize = 4000;
 const COMMENT_CHARS: usize = 1000;
@@ -24,19 +23,10 @@ const WAIT_SECS: i64 = 60;
 /// The anonymous allowance renews within the hour, so a later time is wrong.
 const WAIT_MAX_SECS: i64 = 3600;
 
-/// What a stranger sees of a repository.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Seen {
-    Public,
-    Private,
-    /// An answer that could not be read, or no answer.
-    Unknown,
-}
-
-/// What is kept back from tool reads each hour for `factories` factories: the
-/// gate's six rounds of each, and four for filings. A stranger's questions
-/// must not be able to spend what closes the concierge when it is gone.
-pub fn gate_reserve(factories: usize) -> i64 {
+/// What is kept back from tokenless reads each hour for `factories`
+/// factories: six of each, and four. A read that finds GitHub's allowance at
+/// it waits for the allowance to renew.
+fn gate_reserve(factories: usize) -> i64 {
     i64::try_from(factories)
         .unwrap_or(i64::MAX / 6)
         .saturating_mul(6)
@@ -46,9 +36,6 @@ pub fn gate_reserve(factories: usize) -> i64 {
 /// Who a request to GitHub is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ask {
-    /// The gate. It always asks: a wait of this service's own must not turn
-    /// into not knowing.
-    Gate,
     Read,
     /// A read from GitHub's other allowance, 10 searches a minute, whose
     /// figures say nothing of the 60 calls an hour.
@@ -142,9 +129,6 @@ pub struct Anonymous {
     wait: Mutex<i64>,
     /// What tool reads leave of the allowance.
     reserve: i64,
-    /// When the allowance renews, if the gate's last question was refused and
-    /// GitHub said.
-    renews: Mutex<Option<i64>>,
 }
 
 impl Default for Anonymous {
@@ -165,18 +149,7 @@ impl Anonymous {
             base: base.trim_end_matches('/').to_owned(),
             wait: Mutex::new(0),
             reserve: gate_reserve(1),
-            renews: Mutex::new(None),
         }
-    }
-
-    /// The same, keeping the gate's reserve for `factories` factories.
-    pub fn reserving(mut self, factories: usize) -> Anonymous {
-        self.reserve = gate_reserve(factories);
-        self
-    }
-
-    pub fn renews(&self) -> Option<i64> {
-        *self.renews.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn waiting(&self) -> bool {
@@ -198,7 +171,7 @@ impl Anonymous {
         ask: Ask,
         bearer: Option<&str>,
     ) -> Result<(u16, Bytes), String> {
-        if bearer.is_none() && ask != Ask::Gate && self.waiting() {
+        if bearer.is_none() && self.waiting() {
             return Err("GitHub's allowance has run out for now".to_owned());
         }
         let mut req = self
@@ -234,10 +207,6 @@ impl Anonymous {
             if refused || at_reserve {
                 self.wait_for(wait_until(headers, net::now()));
             }
-            if ask == Ask::Gate {
-                let renews = refused.then(|| renewal(headers, net::now())).flatten();
-                *self.renews.lock().unwrap_or_else(|e| e.into_inner()) = renews;
-            }
         }
         Ok((status, answer.body))
     }
@@ -250,36 +219,9 @@ impl Anonymous {
         }
     }
 
-    /// What a stranger sees of `repo`. Unknown unless GitHub said plainly, and
-    /// a repository that is not plainly public is treated as private.
-    pub async fn visibility(&self, repo: &str) -> Seen {
-        let Ok((status, bytes)) = self.get(&format!("/repos/{repo}"), Ask::Gate, None).await else {
-            return Seen::Unknown;
-        };
-        match status {
-            404 => Seen::Private,
-            200 => {
-                let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
-                    return Seen::Unknown;
-                };
-                match (v["private"].as_bool(), v.get("visibility")) {
-                    (Some(false), None) => Seen::Public,
-                    (Some(false), Some(said)) if said == "public" => Seen::Public,
-                    (Some(_), _) => Seen::Private,
-                    (None, _) => Seen::Unknown,
-                }
-            }
-            _ => Seen::Unknown,
-        }
-    }
-
-    /// Issue or pull request `n`, cut. An issue that is not there is an
-    /// answer, not a failure: `exists` is false.
-    pub async fn issue(&self, repo: &str, n: u64) -> Result<Value, String> {
-        self.issue_as(repo, n, None).await
-    }
-
-    /// The same, as the holder of `bearer` when one is given.
+    /// Issue or pull request `n`, cut, as the holder of `bearer` when one
+    /// is given. An issue that is not there is an answer, not a failure:
+    /// `exists` is false.
     pub async fn issue_as(
         &self,
         repo: &str,
@@ -347,13 +289,9 @@ impl Anonymous {
             .collect())
     }
 
-    /// At most five issues of `repo` with `words`. The query is built here,
-    /// so it names one repository whatever `words` held.
-    pub async fn search(&self, repo: &str, words: &str) -> Result<Value, String> {
-        self.search_as(repo, words, None).await
-    }
-
-    /// The same, as the holder of `bearer` when one is given.
+    /// At most five issues of `repo` with `words`, as the holder of
+    /// `bearer` when one is given. The query is built here, so it names one
+    /// repository whatever `words` held.
     pub async fn search_as(
         &self,
         repo: &str,

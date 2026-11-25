@@ -6,14 +6,10 @@
 #
 # A placeholder is written <like-this>. ANY is a route that takes any method.
 
-bridge-menu-item concierge
 bridge-menu-item obeya
 bridge-menu-item releases
 bridge-menu-item ticket
 command industry bootstrap
-command industry concierge
-command industry concierge create
-command industry concierge status
 command industry developer
 command industry developer key
 command industry disk
@@ -61,8 +57,6 @@ command industry wizard
 command industry wizard create
 command industry workshop
 command industry workshop create
-concierge-route GET /f/<project>
-concierge-route GET /health
 exit industry 0
 exit industry 1
 exit industry 3
@@ -617,8 +611,6 @@ file settings industry.toml
 file settings models.json
 flag industry bootstrap --preseed
 flag industry bootstrap --version
-flag industry concierge create --repo
-flag industry concierge create --secrets
 flag industry disk guard --once
 flag industry disk guard --repo
 flag industry disk guard --state
@@ -1185,10 +1177,8 @@ route POST /wizard/file
 route POST /wizard/take
 route POST /wizard/token
 route POST /wizard/withdraw
-secret INDUSTRY_CONCIERGE_MCP_KEY_<PROJECT>
 secret INDUSTRY_FACTORY_APP_KEY
 secret INDUSTRY_GATEWAY_KEY_<NAME>
-secret INDUSTRY_GATEWAY_KEY_CONCIERGE
 secret INDUSTRY_GATEWAY_KEY_DEV_<NAME>
 secret INDUSTRY_GATEWAY_KEY_MILLWRIGHT
 secret INDUSTRY_GITHUB_APP_KEY
@@ -1214,9 +1204,6 @@ section industry.toml [[skills]]
 section industry.toml [alerts]
 section industry.toml [archive]
 section industry.toml [backend]
-section industry.toml [concierge.factory.<project>]
-section industry.toml [concierge.limits]
-section industry.toml [concierge]
 section industry.toml [disk]
 section industry.toml [fleet.<industry>]
 section industry.toml [front]
@@ -1281,18 +1268,6 @@ setting industry.toml [backend] kind
 setting industry.toml [backend] platform
 setting industry.toml [backend] release_repo
 setting industry.toml [backend] user
-setting industry.toml [concierge.factory.<project>] dashboard
-setting industry.toml [concierge.factory.<project>] mcp_url
-setting industry.toml [concierge.factory.<project>] repo
-setting industry.toml [concierge.limits] conversations_per_day
-setting industry.toml [concierge.limits] messages_per_conversation
-setting industry.toml [concierge.limits] tokens_per_day
-setting industry.toml [concierge] address_header
-setting industry.toml [concierge] label
-setting industry.toml [concierge] listen
-setting industry.toml [concierge] model
-setting industry.toml [concierge] pool
-setting industry.toml [concierge] url
 setting industry.toml [disk] hold_above
 setting industry.toml [disk] hold_free_bytes
 setting industry.toml [disk] hold_undo

@@ -81,6 +81,7 @@ fn each_instance_is_rewritten_on_a_copy_and_loaded() {
     assert_eq!(
         notes,
         [
+            "industry.toml: [concierge]",
             "industry.toml: [mcp]",
             "industry.toml: [[app]]",
             "industry.toml: [disk] pause_above",
@@ -88,7 +89,6 @@ fn each_instance_is_rewritten_on_a_copy_and_loaded() {
             "industry.toml: [disk] pause_free_bytes",
             "industry.toml: [workshop] host_label",
             "industry.toml: [workshop] terminal_chat",
-            "industry.toml: [concierge.limits] filed_per_day",
             "factories/acme-web/factory.toml: [workshop] retract_links",
         ]
     );
@@ -282,13 +282,12 @@ fn the_render_writes_what_provision_pushes() {
         "{gateway}"
     );
     // The gateway's key for each provider of industry's models.json, then
-    // the MCP keys of the chat and the concierge that read it: by name
+    // the MCP key of the chat that reads it: by name
     // alone, never quoted, for tehas's config-check --env.
     let redacted = std::fs::read_to_string(out.join("acme-web/env.redacted")).unwrap();
     assert_eq!(
         redacted,
-        "TEHAS_MODEL_KEY_FLEET=<redacted>\nTEHAS_MCP_KEYS=<redacted>\n\
-         TEHAS_MCP_DASHBOARD_KEYS=<redacted>\n"
+        "TEHAS_MODEL_KEY_FLEET=<redacted>\nTEHAS_MCP_KEYS=<redacted>\n"
     );
     assert!(gateway.contains("$TEHAS_MODEL_KEY_FLEET"), "{gateway}");
     assert!(

@@ -1,6 +1,6 @@
 //! `Anonymous`, GitHub read as a stranger reads it, against a fake GitHub.
 
-use github_client::anonymous::{Anonymous, Seen, clean_words, gate_reserve, last_page};
+use github_client::anonymous::{Anonymous, clean_words, last_page};
 use serde_json::json;
 use testing::fake_http as fake;
 
@@ -54,43 +54,6 @@ fn the_last_page_holds_the_last_five() {
 }
 
 #[tokio::test]
-async fn visibility_reads_what_github_says() {
-    let github = fake::start();
-    let a = Anonymous::new_at(&github.url);
-    let answers = [
-        (200, json!({"private": false}), Seen::Public),
-        (
-            200,
-            json!({"private": false, "visibility": "public"}),
-            Seen::Public,
-        ),
-        (200, json!({"private": true}), Seen::Private),
-        (
-            200,
-            json!({"private": false, "visibility": "internal"}),
-            Seen::Private,
-        ),
-        (404, json!({"message": "Not Found"}), Seen::Private),
-        (200, json!({}), Seen::Unknown),
-        (200, json!({"private": "false"}), Seen::Unknown),
-        (500, json!({"private": false}), Seen::Unknown),
-        (301, json!({"private": false}), Seen::Unknown),
-    ];
-    for (status, body, want) in answers {
-        github.set(REPO_PATH, status, &body);
-        assert_eq!(a.visibility("acme/web").await, want, "{status} {body}");
-    }
-}
-
-#[tokio::test]
-async fn an_answer_that_is_not_json_is_unknown() {
-    let github = fake::start();
-    github.set_raw(REPO_PATH, 200, "<html>", &[]);
-    let a = Anonymous::new_at(&github.url);
-    assert_eq!(a.visibility("acme/web").await, Seen::Unknown);
-}
-
-#[tokio::test]
 async fn a_token_goes_to_no_plain_http_base_with_an_at() {
     for base in [
         "http://127.0.0.1@evil.example",
@@ -101,18 +64,6 @@ async fn a_token_goes_to_no_plain_http_base_with_an_at() {
         let e = a.issue_as("acme/web", 1, Some("t")).await.unwrap_err();
         assert!(e.contains("not sent over plain http"), "{base}: {e}");
     }
-}
-
-#[tokio::test]
-async fn nothing_listening_is_unknown() {
-    let a = Anonymous::new_at("http://127.0.0.1:9");
-    assert_eq!(a.visibility("acme/web").await, Seen::Unknown);
-}
-
-#[test]
-fn the_reserve_is_six_for_each_factory_and_four() {
-    assert_eq!(gate_reserve(1), 10);
-    assert_eq!(gate_reserve(3), 22);
 }
 
 fn an_issue(n: u64) -> serde_json::Value {

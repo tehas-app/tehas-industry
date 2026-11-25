@@ -4,7 +4,6 @@ use gateway::config::Config;
 
 const KEY_A: &str = "ka-0123456789abcdef0123456789abcdef";
 const KEY_B: &str = "kb-0123456789abcdef0123456789abcdef";
-const KEY_CONCIERGE: &str = "kc-0123456789abcdef0123456789abcdef";
 const TOKEN: &str = "upstream-token-xyz";
 
 fn env(var: &str) -> Option<String> {
@@ -237,7 +236,6 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
     s.notes = Vec::new();
     s.refused = BTreeMap::new();
     s.github = Some(settings::Github { app_id: 1 });
-    s.concierge = None;
     s.wizard = None;
     s.archive = None;
     s.warehouse = None;
@@ -418,92 +416,10 @@ fn chat_alone_is_a_gateway_caller() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-fn concierge(pool: &str) -> settings::Concierge {
-    settings::Concierge {
-        listen: "0.0.0.0:8491".parse().unwrap(),
-        url: "https://concierge.example.org".into(),
-        address_header: "cf-connecting-ip".into(),
-        label: settings::CONCIERGE_LABEL_DEFAULT.into(),
-        model: "m".into(),
-        pool: pool.into(),
-        limits: settings::Limits::default(),
-        factories: std::collections::BTreeMap::new(),
-    }
-}
-
-#[test]
-fn concierge_is_a_caller_of_its_pool() {
-    let dir = scratch();
-    let mut s = industry(&dir);
-    s.gateway.as_mut().unwrap().servers.insert(
-        "other".to_owned(),
-        vec![settings::Server {
-            models: Default::default(),
-            url: "http://other.example/v1".to_owned(),
-            token_env: None,
-        }],
-    );
-    s.concierge = Some(concierge("other"));
-    let key = "k".repeat(40);
-    let env = |var: &str| match var {
-        "INDUSTRY_GATEWAY_KEY_CONCIERGE" => Some(key.clone()),
-        v => industry_env(v),
-    };
-    let c = Config::from_settings(&s, env).unwrap();
-    let caller = c.caller(&key).unwrap();
-    assert_eq!(
-        (caller.name.as_str(), caller.pool.as_str()),
-        (settings::CONCIERGE, "other")
-    );
-    s.concierge = None;
-    let c = Config::from_settings(&s, env).unwrap();
-    assert!(c.caller(&key).is_none());
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn concierge_without_its_key_is_left_out_and_the_rest_still_run() {
-    // [concierge] reaches the settings by the five-minute pull, before init
-    // makes the key. A restart then must not stop every factory's models.
-    let dir = scratch();
-    let mut s = industry(&dir);
-    s.concierge = Some(concierge("main"));
-    let c = Config::from_settings(&s, industry_env).unwrap();
-    assert_eq!(
-        c.left_out,
-        ["caller concierge: INDUSTRY_GATEWAY_KEY_CONCIERGE is not set"]
-    );
-    assert_eq!(c.caller(KEY_A).unwrap().name, "acme-web");
-    assert!(c.caller("").is_none());
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn concierge_with_a_bad_key_stops_the_gateway() {
-    // Only a key that is not there is waited for: a wrong one is a mistake.
-    let dir = scratch();
-    let mut s = industry(&dir);
-    s.concierge = Some(concierge("main"));
-    for (key, says) in [
-        ("", "empty or has spaces"),
-        ("has spaces", "empty or has spaces"),
-        ("short", "shorter than"),
-    ] {
-        let e = Config::from_settings(&s, |var| match var {
-            "INDUSTRY_GATEWAY_KEY_CONCIERGE" => Some(key.into()),
-            v => industry_env(v),
-        })
-        .unwrap_err();
-        assert!(e.contains(says), "{e}");
-    }
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
 #[test]
 fn a_caller_in_use_without_its_key_stops_the_gateway() {
     let dir = scratch();
-    let mut s = industry(&dir);
-    s.concierge = Some(concierge("main"));
+    let s = industry(&dir);
     let e = Config::from_settings(&s, |var| match var {
         "INDUSTRY_GATEWAY_KEY_ACME_WEB" => None,
         v => industry_env(v),
@@ -513,35 +429,6 @@ fn a_caller_in_use_without_its_key_stops_the_gateway() {
         e.contains("INDUSTRY_GATEWAY_KEY_ACME_WEB is not set"),
         "{e}"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn nothing_is_left_out_with_the_key_there() {
-    let dir = scratch();
-    let mut s = industry(&dir);
-    s.concierge = Some(concierge("main"));
-    let c = Config::from_settings(&s, |var| match var {
-        "INDUSTRY_GATEWAY_KEY_CONCIERGE" => Some(KEY_CONCIERGE.into()),
-        v => industry_env(v),
-    })
-    .unwrap();
-    assert!(c.left_out.is_empty(), "{:?}", c.left_out);
-    assert_eq!(c.caller(KEY_CONCIERGE).unwrap().name, "concierge");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn concierge_shares_a_key_with_no_one() {
-    let dir = scratch();
-    let mut s = industry(&dir);
-    s.concierge = Some(concierge("main"));
-    let e = Config::from_settings(&s, |var| match var {
-        "INDUSTRY_GATEWAY_KEY_CONCIERGE" => Some(KEY_A.into()),
-        v => industry_env(v),
-    })
-    .unwrap_err();
-    assert!(e.contains("another caller's"), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

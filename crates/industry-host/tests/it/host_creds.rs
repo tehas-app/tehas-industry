@@ -285,22 +285,39 @@ fn a_layer_for_a_reserved_name_is_refused() {
     assert!(r.argv.borrow().is_empty(), "nothing ran");
 }
 
-/// Millwright's and the concierge's layers are read over the shared one, so
-/// they can be written though no factory may take those names.
+/// Millwright's layer is read over the shared one, so it can be written
+/// though no factory may take that name.
 #[test]
-fn millwrights_and_the_concierges_layers_can_be_set() {
-    for name in ["millwright", "concierge"] {
-        let r = Fake::default();
-        set(&r, &host(), Some(name), "A", "1", &mut |_| {}).unwrap();
-        assert!(
-            r.argv
-                .borrow()
-                .iter()
-                .any(|a| a.ends_with(&format!("{name}.env"))),
-            "{:?}",
-            r.argv.borrow()
-        );
-    }
+fn millwrights_layer_can_be_set() {
+    let r = Fake::default();
+    set(&r, &host(), Some("millwright"), "A", "1", &mut |_| {}).unwrap();
+    assert!(
+        r.argv
+            .borrow()
+            .iter()
+            .any(|a| a.ends_with("millwright.env")),
+        "{:?}",
+        r.argv.borrow()
+    );
+}
+
+/// The 1.x concierge's layer is read by nothing: `concierge` is accepted
+/// only as the upgrade-only layer, so a name can be unset from it but none
+/// set in it.
+#[test]
+fn the_concierges_layer_takes_an_unset_and_no_set() {
+    let r = Fake::default();
+    let e = set(&r, &host(), Some("concierge"), "A", "1", &mut |_| {}).unwrap_err();
+    assert!(e.starts_with("concierge: "), "{e}");
+    assert!(r.argv.borrow().is_empty(), "nothing ran");
+    *r.stored.borrow_mut() = "A=1\nB=2\n".to_owned();
+    unset(&r, &host(), Some("concierge"), &["A"], &mut |_| {}).unwrap();
+    assert_eq!(*r.stored.borrow(), "B=2\n");
+    assert!(
+        r.argv.borrow().iter().any(|a| a.ends_with("concierge.env")),
+        "{:?}",
+        r.argv.borrow()
+    );
 }
 
 /// What `secrets set` writes is always inside the secrets file's grammar,

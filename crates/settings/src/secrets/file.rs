@@ -11,8 +11,8 @@ pub fn secret(path: &Path) -> Result<String, String> {
 }
 
 /// A secret a service reads through its group: mode 600, or 640 and root's,
-/// as `concierge create` writes them, and not empty. The error names the
-/// file, never what is in it.
+/// as `wizard create` writes them, and not empty. The error names the file,
+/// never what is in it.
 pub fn group_secret(path: &Path) -> Result<String, String> {
     read_secret(path, group_mode_ok, "mode 600, or 640 and root's")
 }

@@ -28,11 +28,10 @@ revision 2025-11-25. It serves no MCP endpoint of its own.
 
 Industry reads a factory with the key in `INDUSTRY_MCP_KEY_<PROJECT>`
 (`settings::mcp_key_env`), which `industry init` generates for each factory
-the workshop reads. The concierge reads with its own dashboard key,
-`INDUSTRY_CONCIERGE_MCP_KEY_<PROJECT>`. Factory create gives each to the
-factory, and industry sets the factory's MCP settings itself: a factory the
-workshop or the concierge reads may not set `TEHAS_MCP`, and no factory
-sets `TEHAS_MCP_KEYS` or `TEHAS_MCP_DASHBOARD_KEYS`.
+the workshop reads. Factory create gives it to the factory, and industry
+sets the factory's MCP settings itself: a factory the workshop reads may not
+set `TEHAS_MCP`, and no factory sets `TEHAS_MCP_KEYS` or
+`TEHAS_MCP_DASHBOARD_KEYS`.
 
 ## Industry's own server is gone
 

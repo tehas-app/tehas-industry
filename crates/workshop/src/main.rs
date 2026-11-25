@@ -445,7 +445,6 @@ struct Ready {
     web_flow: WebFlow,
     wizard: Option<auth::WizardAccess>,
     obeya: Option<workshop_sync::obeya::ObeyaAccess>,
-    concierge: Option<web::ConciergeItem>,
     /// The factories whose tickets industry manages, for their milestones.
     milestones: Vec<workshop_sync::milestones::Setup>,
     /// The programs that may message the sessions, with their keys.
@@ -575,13 +574,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
                 .with_door(door?)
                 .with_factories(o.factories),
         )
-    });
-    // The concierge's item on each factory's bridge menu, labelled as
-    // `[concierge] label` says, for the factories it serves.
-    let concierge = settings.concierge.as_ref().map(|c| web::ConciergeItem {
-        label: c.label.clone(),
-        url: c.url.clone(),
-        factories: c.factories.keys().cloned().collect(),
     });
     let listen = config::loopback(workshop.listen).to_string();
 
@@ -736,7 +728,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         web_flow,
         wizard,
         obeya,
-        concierge,
         app,
         github_api: s.github_api.clone(),
         shift,
@@ -1023,9 +1014,6 @@ async fn serve(s: Serve) -> ExitCode {
     app.senders_with(r.senders);
     if let Some(w) = r.wizard {
         app.wizard_with(w);
-    }
-    if let Some(c) = r.concierge {
-        app.concierge_with(c);
     }
     if let Some(o) = r.obeya {
         app.obeya_with(o);

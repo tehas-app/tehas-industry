@@ -64,7 +64,7 @@ const UNIT: &str = "tehas-obeya.service";
 /// The filter that keeps the container at its address: Caddy trusts it.
 const FILTERED: &str = "security.ipv4_filtering=true";
 const DROP_INS: &str = "/etc/systemd/system/tehas-obeya.service.d";
-/// See `concierge::BOOTS`: the same container without nesting needs the same
+/// See `wizard::BOOTS`: the same container without nesting needs the same
 /// two rules to boot.
 const BOOTS: &str = "raw.apparmor=signal (send) peer=**,\nptrace (read) peer=**,";
 const BOOTED_SH: &str = "until s=\"$(systemctl is-system-running 2>/dev/null)\"; \

@@ -94,7 +94,7 @@ pub struct RouteSource {
     pub public: Option<&'static [&'static str]>,
 }
 
-pub const ROUTES: [RouteSource; 7] = [
+pub const ROUTES: [RouteSource; 6] = [
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
@@ -138,15 +138,6 @@ pub const ROUTES: [RouteSource; 7] = [
         func: "handle",
         prefix: "/",
         public: Some(&["GET /health", "* /api/<factory>/messages*"]),
-    },
-    // The concierge's page and its script's routes are internal; the page
-    // the bridge menu links for a factory, and the health check, are not.
-    RouteSource {
-        kind: "concierge-route",
-        file: "crates/concierge/src/web.rs",
-        func: "handle",
-        prefix: "/",
-        public: Some(&["GET /health", "GET /f/<project>"]),
     },
 ];
 
@@ -748,7 +739,6 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     for (rel, name) in [
         (WEB, "WIZARD_ITEM"),
         (WEB, "RELEASES_ITEM"),
-        (WEB, "CONCIERGE_ITEM"),
         (FRAGMENT, "ITEM"),
     ] {
         all.insert(format!("bridge-menu-item {}", code.str_const(rel, name)?));

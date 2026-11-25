@@ -193,8 +193,7 @@ async fn tools_says_how_it_failed() {
 
 #[tokio::test]
 async fn a_list_with_more_pages_is_not_read_as_whole() {
-    // The concierge proves a key's scope from this list, and a first page
-    // would hide the tools it must not have.
+    // A first page alone would hide the tools past it.
     let fake = fake::start(Script {
         next_cursor: Some("2".into()),
         ..status_script()

@@ -1,6 +1,6 @@
-//! `industry wizard create` against a fake runner, as `tests/it/concierge.rs`
-//! runs `concierge create`: what is refused before any machine, that no
-//! factory is touched, and that no secret is on a command line.
+//! `industry wizard create` against a fake runner: what is refused before
+//! any machine, that no factory is touched, and that no secret is on a
+//! command line.
 
 use std::cell::RefCell;
 use std::io;

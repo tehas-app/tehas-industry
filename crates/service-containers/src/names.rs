@@ -39,17 +39,11 @@
 //! on the bridge, so people on the tailnet reach it by name. Every call there
 //! needs a key, as it does from a factory.
 //!
-//! With `[concierge]` (spec `2026-10-30-concierge.md`, "The name"),
-//! `concierge.<suffix>` goes to its own container on `[concierge] listen`'s
-//! port, and each managed factory gets the same site of its own, once
-//! whether it is in `[workshop]` too or not. One only under `[concierge]`
-//! has no ticket pages, so its site has no `/host/*`.
-//!
 //! With `[wizard]` (spec `2026-11-06-ticket-wizard.md`), `wizard.<suffix>`
 //! goes to its own container on `[wizard] listen`'s port. The wizard reaches
 //! the workshop through Caddy, as the landing site: the workshop's site lets the
 //! wizard's one fixed address in on `/wizard/*` and nothing else, and every
-//! other site answers that address with 403, as it does the concierge's.
+//! other site answers that address with 403.
 //!
 //! With `[obeya]` (tehas-obeya's spec `2026-11-18-obeya.md`), the same holds
 //! for Obeya: `obeya.<suffix>` goes to its own container on `[obeya]
@@ -59,19 +53,10 @@
 //! Every site but the gateway's sends pages, scripts, styles and JSON
 //! compressed to a client that asks for it; a stream goes out as it is.
 //! The gateway's answers are for a factory's harness, not a browser.
-//!
-//! The concierge must reach Caddy for `/mcp`, and the dashboards have no
-//! login: on the bridge, the name is all that picks them. So every other
-//! site answers its one fixed address, pinned on its container and filtered
-//! there, with 403. Port isolation does not help here, as it stops only the
-//! way between containers. Its own site takes `address_header` from the
-//! peer, as the proxy in front does on the public way in: a client's own
-//! value would let it pick the address its rates count under.
 
 use std::net::Ipv4Addr;
 use std::path::Path;
 
-use crate::concierge::CONTAINER as CONCIERGE_CONTAINER;
 use crate::workshop::CONTAINER;
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
@@ -154,8 +139,6 @@ fn compress_snippet() -> String {
     )
 }
 
-/// The snippet that shuts a site to the concierge.
-const GUARD: &str = "not_the_concierge";
 /// The snippet that shuts a site to the wizard.
 const WIZARD_GUARD: &str = "not_the_wizard";
 /// The snippet that shuts a site to Obeya.
@@ -179,15 +162,12 @@ fn proxy(machine: &str, port: u16, ip: Ipv4Addr, pad: usize) -> String {
 
 /// The Caddyfile of `sites`.
 pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> String {
-    let (chat, concierge, gateway) = (sites.chat.as_ref(), sites.concierge.as_ref(), sites.gateway);
+    let (chat, gateway) = (sites.chat.as_ref(), sites.gateway);
     let wizard = sites.wizard.as_ref();
     let obeya = sites.obeya.as_ref();
-    let guard_of = |pad: usize, concierge_too: bool| {
+    let guard = |pad: usize| {
         let p = " ".repeat(pad);
         let mut out = String::new();
-        if concierge_too && concierge.is_some() {
-            out.push_str(&format!("{p}import {GUARD}\n"));
-        }
         if wizard.is_some() {
             out.push_str(&format!("{p}import {WIZARD_GUARD}\n"));
         }
@@ -199,9 +179,6 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
     // On a program's own site, the guards of the others.
     let others = |me: &str| {
         let mut out = String::new();
-        if concierge.is_some() {
-            out.push_str(&format!("    import {GUARD}\n"));
-        }
         if wizard.is_some() && me != WIZARD_GUARD {
             out.push_str(&format!("    import {WIZARD_GUARD}\n"));
         }
@@ -210,7 +187,6 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
         }
         out
     };
-    let guard = |pad: usize| guard_of(pad, true);
     let site = |pattern: &str, port: u16| {
         format!(
             "http://{pattern}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
@@ -219,12 +195,6 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
         )
     };
     let mut snippet = compress_snippet();
-    if let Some(c) = concierge {
-        snippet.push_str(&format!(
-            "({GUARD}) {{\n    @concierge remote_ip {}\n    respond @concierge 403\n}}\n\n",
-            c.address
-        ));
-    }
     if let Some(w) = wizard {
         snippet.push_str(&format!(
             "({WIZARD_GUARD}) {{\n    @wizard remote_ip {}\n    respond @wizard 403\n}}\n\n",
@@ -252,24 +222,11 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
             .chain(obeya.map(|o| (o.address, OBEYA_PATHS)))
             .collect();
         out.push_str(&format!(
-            "\nhttp://{}.{domain}, http://{}.{domain} {{\n    import {COMPRESS}\n{}{}{}}}\n",
+            "\nhttp://{}.{domain}, http://{}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
             settings::CHAT_NAME,
             settings::INDUSTRY_NAME,
             refuse_bridge(ip, prefix, &programs, 4),
-            match concierge {
-                Some(_) => format!("    import {GUARD}\n"),
-                None => String::new(),
-            },
             proxy(CONTAINER, c.port, ip, 4)
-        ));
-    }
-    if let Some(c) = concierge {
-        let peer = [format!("header_up {} {{remote_host}}", c.address_header)];
-        out.push_str(&format!(
-            "\nhttp://{}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
-            settings::CONCIERGE,
-            guard_of(4, false),
-            proxy_with(CONCIERGE_CONTAINER, c.port, ip, 4, &peer)
         ));
     }
     if let Some(w) = wizard {
@@ -289,12 +246,8 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
         ));
     }
     let chat_factories = chat.map_or(&[][..], |c| &c.factories);
-    let concierge_factories = concierge.map_or(&[][..], |c| &c.factories);
-    let only_concierge = concierge_factories
-        .iter()
-        .filter(|f| !chat_factories.contains(f));
-    for f in chat_factories.iter().chain(only_concierge) {
-        let mcp_guard = guard_of(8, !concierge_factories.contains(f));
+    for f in chat_factories {
+        let mcp_guard = guard(8);
         // The host bridge's paths go to the workshop, behind its own door.
         // Only a factory of [workshop] has ticket pages; the wizard's
         // exception is left out, as no path here is one of its own.
@@ -302,12 +255,8 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
             .filter(|c| c.factories.contains(f))
             .map_or_else(String::new, |c| {
                 format!(
-                    "    handle /host/* {{\n{}{}{}    }}\n",
+                    "    handle /host/* {{\n{}{}    }}\n",
                     refuse_bridge(ip, prefix, &[], 8),
-                    match concierge {
-                        Some(_) => format!("        import {GUARD}\n"),
-                        None => String::new(),
-                    },
                     proxy(CONTAINER, c.port, ip, 8)
                 )
             });
@@ -325,12 +274,8 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
         let label = settings::HOST_LABEL;
         for f in &c.factories {
             out.push_str(&format!(
-                "\nhttp://{f}{label}.{domain} {{\n    import {COMPRESS}\n{}{}{}}}\n",
+                "\nhttp://{f}{label}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
                 refuse_bridge(ip, prefix, &[], 4),
-                match concierge {
-                    Some(_) => format!("    import {GUARD}\n"),
-                    None => String::new(),
-                },
                 proxy(CONTAINER, c.port, ip, 4)
             ));
         }

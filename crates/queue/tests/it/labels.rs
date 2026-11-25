@@ -42,7 +42,6 @@ fn root() -> PathBuf {
 #[test]
 fn industry_labels_are_project_marks() {
     for l in [
-        industry::CONCIERGE,
         industry::OM,
         industry::FROM_MILLWRIGHT,
         industry::UNTRIAGED,

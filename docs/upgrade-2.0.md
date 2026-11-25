@@ -24,21 +24,27 @@ release_repo = "tehas-app/tehas-factory"  # was "tehas-app/tehas"
 The config check shows the old name as a `fail` line. Other settings that
 name the old repository still load, each with a note: a factory's
 `TEHAS_REPO` (the factory whose own project is tehas), `[backend]
-platform`, `[concierge.factory.*] repo` and `[[skills]] repo`. GitHub redirects the old name only until it is used
-again, so change those too. 1.0.x reads the new name, so make every change
+platform` and `[[skills]] repo`. A
+`[concierge.factory.*] repo` gives no note: 2.0 ignores `[concierge]`
+whole. GitHub redirects the old name only until it is used again, so change
+those too. 1.0.x reads the new name, so make every change
 in the settings repository before the upgrade.
 
 ## The order
 
 0. **Upgrade the host to industry v1.0.1 first.** A 1.0.0 host's upgrade to
    this release fails at the install and rolls back. This release no longer
-   ships `industry-patrol`, and 1.0.0's `industry upgrade` and `industry
-   bootstrap` install every program 1.0.0's release named. 1.0.1's leave
-   `industry-patrol`, which the new release lacks, as it is (#1750, on
-   `release/1.0.x`), and 2.0's `workshop create` then takes `industry-patrol`
-   away ("What the upgrade removes"). v2.0.0-alpha.1 still shipped it, so a
-   1.0.0 host could take alpha.1. `industry factory upgrade --tag` is the
-   same in 1.0.0 and 1.0.1, so the steps below are the same on either.
+   ships `industry-concierge` or `industry-patrol`, and 1.0.0's `industry
+   upgrade` and `industry bootstrap` install every program 1.0.0's release
+   named. 1.0.1's leave the programs the new release lacks, as they are
+   (#1750, on `release/1.0.x`): 2.0's `workshop create` then takes
+   `industry-patrol` away ("What the upgrade removes"), and `industry init
+   --units-only` takes `industry-concierge` away ("The concierge's
+   leftovers"). v2.0.0-alpha.1 still shipped both, so a 1.0.0 host could take
+   alpha.1. `industry factory upgrade --tag` is the same in 1.0.0 and 1.0.1,
+   so the steps below are the same on either. Bootstrap a 2.0 host from a
+   laptop whose `industry` is 2.0 or 1.0.1, and install one with 2.0's own
+   `deploy/install`.
 
 1. **Check the settings.** From a checkout of industry at the 2.0 tag, run
    the config check on a checkout of the settings repository:
@@ -162,21 +168,8 @@ In the settings:
 - Any `TEHAS_FIXER_<name>` line in a factory's `instance.env`,
   millwright's names before the rename. Nothing reads them, and tehas 2.0
   refuses them.
-- The concierge's panel line. `industry concierge create` no longer prints
-  a `tehas panel set` line: tehas 2.0 has no panels. Each factory the
-  concierge serves shows it in its dashboard's menu instead, under
-  `[concierge] label`, opening in the dock. A panel set by hand under 1.x
-  is left on the host for a 2.1 plugin to migrate; nothing reads it.
-
-In the concierge's store, the first time the 2.0 concierge starts or
-`industry concierge status` reads it, not at `industry upgrade`:
-
-- The draft cards of chats 1.0.x kept. The concierge files no issues and
-  2.0 has no card for a draft, so each becomes a line the concierge said,
-  in the same place in its chat: "I drafted this issue:", then the draft's
-  title and body, and "It was filed as" with the issue's address when it
-  was filed. No text of a chat is removed. The store is marked as 2.0's,
-  so the move is made once.
+- Nothing of the 1.x concierge. 2.0 has no concierge: see "The
+  concierge's leftovers" below.
 
 The app's ID, from the secrets into the settings, only when 2.0 or later
 runs `industry upgrade`. The jump from 1.0.x is run by the 1.0.x program,
@@ -184,7 +177,8 @@ which makes neither change: a host without `[github]` is refused until
 `[github] app_id` is merged (step 2), and a host with it keeps the secret
 in every layer. 2.0 does not read it. The next upgrade unsets it, or unset
 it yourself: `sudo industry secrets unset INDUSTRY_GITHUB_APP_ID`, and with
-`--factory <name>` for millwright's, the concierge's or a factory's layer.
+`--factory <name>` for millwright's, the 1.x concierge's or a factory's
+layer.
 
 - `INDUSTRY_GITHUB_APP_ID`, which 1.0 read while `industry.toml` had no
   `[github]`. With `[github] app_id` set, 1.0 acted as the setting, so it
@@ -192,13 +186,13 @@ it yourself: `sudo industry secrets unset INDUSTRY_GITHUB_APP_ID`, and with
   the secret is unset. Without `[github]`, the shared layer's value goes
   into `[github] app_id` in the host's checkout, said as a change to make in
   the settings repository too. The upgrade stops with nothing changed when
-  that value is no app ID, when only millwright's, the concierge's or a
-  factory's layer holds the secret, or when one of them holds another
+  that value is no app ID, when only millwright's, the 1.x concierge's or
+  a factory's layer holds the secret, or when one of them holds another
   value: 1.0 acted as that layer's value for its part, and 2.0 acts as one
   app. Unset the wrong one, or add `[github] app_id` yourself, and run the
   upgrade again. Then the secret is unset from every layer below.
 
-In the secrets, each from industry's own layer, millwright's, the
+In the secrets, each from industry's own layer, millwright's, the 1.x
 concierge's and each factory's, and from the own layer of each app while
 `industry.toml` still holds `[[app]]`, wherever it is set:
 
@@ -216,6 +210,8 @@ concierge's and each factory's, and from the own layer of each app while
 - `INDUSTRY_MILLWRIGHT_TOKEN`. Industry acts as the app, never as a user.
 - `INDUSTRY_GATEWAY_KEY_MCP_CALLER`, the caller key of industry's own MCP
   server.
+- `INDUSTRY_GATEWAY_KEY_CONCIERGE` and every
+  `INDUSTRY_CONCIERGE_MCP_KEY_<PROJECT>`, the concierge's keys.
 - `INDUSTRY_DEPLOY_TOKEN`, an app's deploy token, from industry's own
   layers and each factory's. 1.0 asked for it in the app's own layer
   (`industry secrets set INDUSTRY_DEPLOY_TOKEN --factory <app>`), which
@@ -303,9 +299,10 @@ take them out once no host that shares the repository runs industry
   factory's `factory.toml` (`product`), the night guard's: "[patrol] is
   ignored, since 2.0 has no patrol", once for each file that holds it.
   Nothing in it is checked, so a malformed one loads too.
-- `[concierge.limits] filed_per_day` in `industry.toml`: "[concierge.limits]
-  filed_per_day is ignored, since the ticket wizard files issues under
-  [wizard.limits]". The concierge's other limits stay.
+- `[concierge]` in `industry.toml`, the whole table with
+  `[concierge.limits]` and `[concierge.factory.<project>]`: "[concierge] is
+  ignored, since 2.0 has no concierge", once however much it holds, a
+  malformed one too.
 - `[workshop] retract_links` in a factory's `factory.toml`: "[workshop]
   retract_links is ignored, since the workshop always retracts a "blocked
   by" link its app wrote that no blocked marker names; where it was false,
@@ -343,9 +340,35 @@ industry.
 - `TEHAS_TOP`. The host panel left tehas core in 2.0. `tehas top` stays,
   and `tehas update` removes the `tehas-top.service` unit.
 
+### The concierge's leftovers
+
+2.0 has no concierge (`docs/contract.md`, "The concierge is gone"). What a
+1.x concierge left goes as follows:
+
+- The `concierge` Incus container: stop and delete it before the upgrade
+  (step 5). 2.0's `industry upgrade` exits 78 while it is there.
+- `/usr/local/bin/industry-concierge` and its `.prev`: the first `industry
+  init --units-only` of 2.0 takes both away. Every upgrade runs it.
+- The `concierge.<suffix>` site: it goes at the next names apply, `sudo
+  industry init`, and no other site imports its guard any more.
+- `INDUSTRY_GATEWAY_KEY_CONCIERGE` and each
+  `INDUSTRY_CONCIERGE_MCP_KEY_<PROJECT>`: 2.0's `industry upgrade` unsets
+  them, from every layer, the 1.x concierge's `concierge.env` among them.
+  Or unset them yourself: `sudo industry secrets unset
+  INDUSTRY_GATEWAY_KEY_CONCIERGE`, and `--factory concierge` for that
+  layer, which `secrets unset` still takes.
+- `TEHAS_MCP_DASHBOARD_KEYS` in each factory's env: the factory's next
+  `industry factory upgrade` writes the env without it.
+- The `concierge` label on the repositories it served: remove it by hand
+  on GitHub if you want it gone. Nothing reads it.
+- `[concierge]` in the settings repository: take it out once no host that
+  shares it runs 1.0.x ("What 2.0 ignores").
+
 ## Going back
 
 To go back, `sudo industry upgrade --force --version <a 1.0.x tag>`. 2.0
 moves to no release older than v1.0.0. The settings in the 2.0 form load
-in 1.0.x, so nothing else needs to change. The concierge's store opens in
-1.0.x too: a draft that 2.0 made a line stays a line.
+in 1.0.x, so nothing else needs to change. A 1.0.x concierge does not come
+back by itself: once 2.0's upgrade has unset its keys and its container is
+gone, it needs `sudo industry init` and `sudo industry concierge create`
+again.

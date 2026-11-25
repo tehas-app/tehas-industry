@@ -151,7 +151,7 @@ type Unset = Vec<(String, String)>;
 struct Pending {
     rewrite: settings::Rewrite,
     /// Each layer's names to unset: `None` is the shared layer, else
-    /// millwright's or the concierge's, a factory's, under the name the
+    /// millwright's or the 1.x concierge's, a factory's, under the name the
     /// settings checked, or the own layer of an app of 1.0's `[[app]]`.
     unset: Vec<(Option<String>, Unset)>,
     /// The settings rewritten, on a copy: what this release loads and the
@@ -176,9 +176,11 @@ fn plan_rewrite<R: Runner>(r: &R, l: &Layout, dir: &Path) -> Result<Pending, Str
     // found from: the shared one, industry's own, each factory's, and each
     // app's, where 1.0 kept its deploy token. 1.0 read the app's ID from
     // all of them but the apps'.
-    let read_id = 1 + creds::OWN_LAYERS.len() + rewrite.factories().len();
-    let named = creds::OWN_LAYERS
+    let own = creds::OWN_LAYERS
         .iter()
+        .chain(std::iter::once(&creds::UPGRADE_ONLY_LAYER));
+    let read_id = 1 + own.clone().count() + rewrite.factories().len();
+    let named = own
         .map(|n| (*n).to_owned())
         .chain(rewrite.factories().iter().cloned())
         .chain(rewrite.app_layers().iter().cloned());

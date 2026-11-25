@@ -100,11 +100,11 @@ building features.
 | `value` | A value a setting takes from a fixed set | The function or enum that parses it: `priority`, `tickets_of`, `milestones_of`, `alert_span`'s `"off"`, `view::obeya::Memory`, the comparison of `[backend] kind` |
 | `secret` | A variable of the secrets | The string consts that name an `INDUSTRY_` variable, each `*_key_env` function of the settings crate, and the parts that call the gateway under a fixed name |
 | `route` | A route of the workshop another program calls | The handlers in `ROUTES` in the generator |
-| `concierge-route`, `gateway-route` | A route of the concierge or of the gateway | Their handlers |
+| `gateway-route` | A route of the gateway | Its handlers |
 | `header`, `gateway-header` | A request header a route reads | The `x-industry-` literals of the workshop's web code; the gateway's `*_HEADER` consts and its bearer key |
 | `gateway-status` | A status the gateway answers with, 400 and up | Each `StatusCode` of `crates/gateway/src/proxy.rs` |
 | `field` | A field of the host bridge's answer | `bridge_answer` and Obeya's `fragment::merge_as` |
-| `bridge-menu-item` | A menu item the bridge adds to a dashboard | `WIZARD_ITEM`, `RELEASES_ITEM`, `CONCIERGE_ITEM` and the fragment's `ITEM` |
+| `bridge-menu-item` | A menu item the bridge adds to a dashboard | `WIZARD_ITEM`, `RELEASES_ITEM` and the fragment's `ITEM` |
 | `label`, `marker`, `marker-action` | What industry writes on GitHub | `queue::ticket`, `queue::blocked` and `millwright::marker` |
 | `release-tracker` | How a release's tracking issue is known | `workshop_sync::obeya::release_tracker` and the millwright's `PARTS` |
 | `milestone-title`, `milestone-adjective`, `milestone-animal` | The milestone title's shape and its two name lists | `queue::milestone`: `title`, `parse_title` and `names/*.txt` |
@@ -135,7 +135,6 @@ stops the generator with its path rather than dropping names.
 | The routes Obeya and the wizard call on the workshop (`/obeya/*`, `/wizard/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
 | What Obeya reads in the answers of `/obeya/*`: each pinned sample's status and field names, and the four sentences it matches | Public from industry 2.0.0. See "Obeya's answers" | `obeya-sentence`; the samples are the list of the shapes |
 | The senders' messages to the chat, `POST /api/<factory>/messages` and its answer | Public, with `[workshop.senders.<name>]` and `INDUSTRY_WORKSHOP_SENDER_<NAME>`. Decided, see "Borderline names" | `route`, `section`, `secret` |
-| The concierge's page `/f/<project>` and its `/health` | Public: the workshop's bridge menu links the page, as its `concierge` item | `concierge-route` |
 | Labels and markers industry writes on GitHub | Public: `tehas:millwright-escalated`, the millwright's and the hold's markers, and the `tehas:blocked` marker as tehas defines it | `label`, `marker`, `marker-action` |
 | "Blocked by" links the App writes | Public: see "Blocked by links" | No |
 | Milestones industry writes | Public: see "Milestones" | `milestone-*`, `release-tracker` |
@@ -147,10 +146,11 @@ App. Industry's own vocabulary is not put on them.
 
 Every part that is built and deployed ships in 1.0 with its surface frozen
 (Decisions): the workshop, the wizard, Obeya's routes, the gateway and its
-token budgets, the concierge, the night guard (removed in 2.0: see "Changed
+token budgets, the night guard (removed in 2.0: see "Changed
 in 2.0"), remanufacture, the engineer's scoring and achievements. The
 engineer's scoring is removed in 2.0: see "The industrial engineer and cycle
-scoring are gone".
+scoring are gone". The concierge shipped in 1.0 too; 2.0 removes it ("Changed
+in 2.0", "The concierge is gone").
 
 The token budgets ship (Decisions): `[budget]` in `factory.toml`,
 `[pool.<name>.budget]`, and `--tokens-per-day`, `--tokens-per-month` and
@@ -482,8 +482,10 @@ whatever uses it.
 - `industry-millwright`, the `mw-*` scripts and `skills/millwright/scripts/`.
   They are versioned with the skill (Decisions). Their medium bugs are still
   required for 1.0.
-- `industry-fleet`, `industry-concierge`,
-  `industry-workshop`, `industry-wizard` and `industry-mcp`. The `industry` verbs of each part are public.
+- `industry-fleet`, `industry-workshop` and `industry-wizard`. The
+  `industry` verbs of each part are public.
+- `industry-mcp` and its tools. They are internal, not part of the 2.x
+  contract, and the millwright's agent is their only caller.
 - The gate's own words, what `millwright-gate` runs from
   `SSH_ORIGINAL_COMMAND` (`status --json`, `live --json`, `usage --json`,
   `factory drain|undrain|hold|api|status|disk|clean|history|order|plugin-skills|answer|question`). The
@@ -493,7 +495,6 @@ whatever uses it.
 - The workshop's pages, their scripts' routes (`/api/<factory>/ticket/*`,
   `/api/<factory>/lines` and the like), `/factory/<name>/*`, the host site's
   ticket page and its API, `/usage.json` and `/live`.
-- The concierge's page and its script's routes.
 - The keys of `millwright.env`. The file's name is public.
 - Environment names that are not secrets: `INDUSTRY_BY`,
   `INDUSTRY_WORKSHOP_PI`, `INDUSTRY_WORKSHOP_LISTEN`, `INDUSTRY_TSC`,
@@ -650,9 +651,10 @@ usage text names some of them where it describes a command.
   too. Any other unknown key is refused with 78, with its line and column
   named, and `industry settings check` lists every problem, not the first
   (owner, 2026-11-19). So is a key 1.0 already refused: the per-role apps'
-  `[workshop]` and `[concierge]` `app_id`, `installation` and `login`,
-  `[millwright] login` and `[front] client_id` fail with 78 as unknown
-  keys, with no fix hint, since no 1.0.x tree holds one. A factory's
+  `[workshop]` `app_id`, `installation` and `login`, `[millwright] login`
+  and `[front] client_id` fail with 78 as unknown keys, with no fix hint,
+  since no 1.0.x tree holds one. The concierge's went with `[concierge]`,
+  which 2.0 ignores whole. A factory's
   `TEHAS_FIXER_*` is no longer refused by industry: tehas 2.0 refuses it,
   and `industry upgrade` drops it from `instance.env`. The upgrade unsets
   the per-role apps' secrets and `INDUSTRY_MILLWRIGHT_TOKEN`, and no
@@ -678,8 +680,7 @@ The same rules as tehas's contract:
 - Every JSON object industry prints for a program carries a version key,
   and a schema and a sample live in the repository: the gate's lines
   (`"api":1`), the bridge answer (`"bridge":1`), `industry status --json`
-  (`"api":1`, `api/status.*`). `remanufacture count --json` is internal, and the
-  concierge's `status` has no version key yet.
+  (`"api":1`, `api/status.*`). `remanufacture count --json` is internal.
 - A setting 1.x accepted and 2.x removes loads ignored, with a note,
   through 2.x. Any other setting that was removed or renamed is refused
   with 78 and a message that names the fix. `industry settings check`
@@ -1083,7 +1084,7 @@ refusals (#1598).
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| `[workshop]` and `[concierge]` `app_id`, `installation` and `login`, `[millwright] login`, `[front] client_id`: 78 as unknown keys, with no fix hint | `setting` refusals | Settings repository authors and `industry settings check`. 1.0 refused each at load, so no 1.0.x tree holds one |
+| `[workshop]` `app_id`, `installation` and `login`, `[millwright] login`, `[front] client_id`: 78 as unknown keys, with no fix hint (`[concierge]`'s too, until 2.0 ignored that table whole: "The concierge is gone") | `setting` refusals | Settings repository authors and `industry settings check`. 1.0 refused each at load, so no 1.0.x tree holds one |
 | `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN`, `TEHAS_MILLWRIGHT_LOGIN` in a factory's `instance.env`: no longer refused by industry, which writes the app ID itself and no longer filters them from the copy it pushes | `instance.env` refusals | The same. 1.0 refused them at load, so no 1.0.x tree holds one |
 | `TEHAS_FIXER_*` in a factory's `instance.env`: no longer refused; `industry upgrade` drops the line | `instance.env` refusal | The same. 1.0 refused it only for a factory millwright decides for |
 | The six per-role apps' secrets and `INDUSTRY_MILLWRIGHT_TOKEN`: no longer refused; `industry upgrade` unsets them from every layer, and a pool's `token_env` naming one is refused with 78 (and `[mcp] key_env`, until the MCP server went) | secret refusals | Operators, and `industry settings check --secrets` |
@@ -1172,28 +1173,29 @@ as agreed with Obeya in tehas-obeya#102 and copied in tehas-obeya#135:
 A cycle that runs through the upgrade has its `cycle.started` raised once
 more under its new key (docs/upgrade-2.0.md).
 
-### The concierge's filing limit is gone
+### The concierge is gone
 
-The concierge files no issues: the ticket wizard took filing over, and a
-draft from before it is a line of its chat, with no card (#1656). 1.0 still read
-`[concierge.limits] filed_per_day`, though only to refuse a 0. 2.0 removes
-the key with the concierge's filing code (#1619), and ignores it with a
-note.
+The concierge (`industry-concierge`) answered strangers about a factory's
+queue. 2.0 removes it with its commands, settings, routes, page, secrets,
+menu item and site (owner, 2026-11-25). Before it went, the ticket wizard
+had taken over its filing (#1619, #1656), and tehas 2.0's removal of panels
+had moved it from a `tehas panel set` line to an item of the bridge's menu
+(tehas#2900). This section takes the place of those two.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
-| `[concierge.limits] filed_per_day` in `industry.toml` | `setting` | Settings repository authors and `industry settings check`. 1.0 accepted it, so a 2.0 load ignores it with a note, and `industry upgrade` leaves it. `industry concierge create` no longer writes it into the concierge's config. The concierge's other three limits stay |
+| The concierge: the commands `industry concierge`, `industry concierge create` and `industry concierge status`, and `create`'s `--repo` and `--secrets`; its routes `GET /f/<project>` and `GET /health`, and the `concierge-route` kind with them; the `concierge` item of `GET /host/bridge.json`'s menu; the secrets `INDUSTRY_GATEWAY_KEY_CONCIERGE` and `INDUSTRY_CONCIERGE_MCP_KEY_<PROJECT>`; the sections `[concierge]`, `[concierge.limits]` and `[concierge.factory.<project>]` of `industry.toml`, with their settings `listen`, `url`, `address_header`, `label`, `model`, `pool`, `tokens_per_day`, `conversations_per_day`, `messages_per_conversation`, `filed_per_day`, `repo`, `dashboard` and `mcp_url`; `concierge` in `industry status --json`'s `features`; the release program `industry-concierge`; the `concierge.<suffix>` site, and every other site's guard against its address; `TEHAS_MCP_DASHBOARD_KEYS` in a factory's env | `command`, `flag`, `concierge-route`, `bridge-menu-item`, `secret`, `section`, `setting`, a `features` value, a release program, behaviour | Operators, settings repository authors, visitors and tehas's dashboard. What to do: put the host on industry v1.0.1 first, since 1.0.0's upgrade fails at the missing `industry-concierge` and rolls back; stop and delete the `concierge` Incus container before `sudo industry upgrade`, which changes nothing and exits 78 while a container of that name is there (and 2.0's settings check, run as root, refuses, so the 1.0.x upgrade stops too); take `[concierge]` out of the settings repository once no host that shares it runs 1.0.x. A 1.0.x `[concierge]` still loads, ignored with the note `[concierge] is ignored, since 2.0 has no concierge`, and nothing in it is checked. `industry upgrade` unsets the two secrets, the next `industry factory upgrade` drops `TEHAS_MCP_DASHBOARD_KEYS`, the next names apply drops the site, and the first `init --units-only` of a release without the program, which every upgrade runs, takes away `/usr/local/bin/industry-concierge` and its `.prev`. 2.0 answers `industry concierge` with its usage and 64. A factory or developer named `concierge` is still refused, and its bridge address stays held. A 1.x status snapshot that lists `concierge` still reads. The `concierge` label on the served repositories stays, for the owner to remove |
 
-Not on the list, and gone with it, all internal: the concierge's
-`limits::may_file` and `ADDRESS_FILED`, `Count`'s `address_filed` and
-`factory_filed`, the store's `add_draft`, `draft`, `mark_filed` and
-`note_filed`, `Conversation::filed`, `draft::head` and `draft::filed_body`,
-and the gate's `Live::recheck` with the keeper's wait on
-`closed_outside_a_round`. The store keeps its tables and columns, and a
-draft line a 1.0.x store holds is still shown as a card, until the draft
-cards go. `stats` still reports `filed`, always 0 now. No `factory-api`
-item changes, so the end-to-end tests are not affected. The distinctive
-names are in `retired.names`.
+Not on the list, and gone with it, all internal: the `concierge` crate,
+its page and scripts, `service_containers::concierge`, `settings::Concierge`
+and its views, the gateway's concierge caller, `github_client::ports`'s
+`concierge.gate` caller, the stranger's gate reserve for many factories and
+`anonymous::Seen` with `visibility`, `provision::github::ensure_mark`,
+`mcp::FactoryTool::DASHBOARD`, `queue::ticket::industry::CONCIERGE`, and
+the units in `deploy/concierge/`. The wizard's reads keep the stranger's
+reserve of one factory, unchanged. No `factory-api` item changes, so the
+end-to-end tests are not affected. The distinctive names are in
+`retired.names`.
 
 ### The disk guard's thaw is gone
 
@@ -1260,24 +1262,6 @@ wrappers of it leave the list and stay building, as tehas's do.
 | `PluginSkills` (with `chat`, `skills`, `from_exit`, `none`, `shaping`), `Skill` and its fields, `ChatHost` and its words, `plugin_skills_args`, `Factory::plugin_skills` | `factory-api` items, now building | The gate's `factory plugin-skills` and the wizard and Obeya skill routes, which keep working. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
 | `GET /wizard/skills` | route, now building | Industry's own wizard (`crates/wizard/src/workshop.rs`), which ships with it and keeps working. Obeya reads `GET /obeya/f/<factory>/skills`, which stays public |
 
-### The concierge is in the bridge's menu, not a panel
-
-tehas 2.0 removes panels (`tehas panel`, tehas#2900); the dashboard's dock
-stays. `industry concierge create` printed a `tehas panel set` line for a
-person to run as each factory's user, so the concierge showed on its
-dashboard. That line is gone. Instead the workshop's bridge answer names a
-`concierge` item in the menu of each factory the concierge serves,
-labelled with `[concierge] label` as before (1 to 24 characters), and the
-dashboard opens it in its dock. The setting keeps its meaning, so a 1.0.x
-configuration needs no change.
-
-| Changed | Kind | Readers |
-| --- | --- | --- |
-| The bridge menu's `concierge` item | `bridge-menu-item`, added | tehas's dashboard, which draws the menu and opens the item in its dock |
-| The `tehas panel set` line `industry concierge create` printed | command output, removed | Operators, who ran it once per factory; nothing to do now |
-
-Not on the list, and gone with it: service-containers' `concierge::panel_lines`.
-
 ### The refresh ask is `tehas refresh --pr N --json`
 
 Industry asked for a pull request's refresh with `tehasbot refresh --pr
@@ -1307,7 +1291,7 @@ code, and 2.0 removes the settings with their secret.
 | Removed | Kind | Readers |
 | --- | --- | --- |
 | `[[app]]` (`name`, `repo`, `factory`, `schema_floor`) in `industry.toml` | `setting` (building) | Settings repository authors. 1.0 accepted any `[[app]]`, loading a malformed one with a note, so a 2.0 load ignores `app`, whatever it holds, with one note, and `industry upgrade` leaves it |
-| `INDUSTRY_DEPLOY_TOKEN` | `secret` (building) | Operators who set it by hand, in the app's own layer `<app>.env`. `industry upgrade` unsets it from the shared layer, millwright's and the concierge's, each factory's and, while `industry.toml` holds `[[app]]`, each app's. Once `[[app]]` is taken out of the settings repository, a token left in an app's layer is unset by hand, with `industry secrets unset INDUSTRY_DEPLOY_TOKEN --factory <app>` |
+| `INDUSTRY_DEPLOY_TOKEN` | `secret` (building) | Operators who set it by hand, in the app's own layer `<app>.env`. `industry upgrade` unsets it from the shared layer, millwright's and the 1.x concierge's, each factory's and, while `industry.toml` holds `[[app]]`, each app's. Once `[[app]]` is taken out of the settings repository, a token left in an app's layer is unset by hand, with `industry secrets unset INDUSTRY_DEPLOY_TOKEN --factory <app>` |
 
 Not on the list, and gone with it, all internal: `settings::App`,
 `Settings::apps`, `settings::DEPLOY_TOKEN`, the `settings::deploy_gate`
@@ -1355,7 +1339,7 @@ app_id`, and `industry github setup` no longer writes the secret.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
-| `INDUSTRY_GITHUB_APP_ID` | `secret` (outside the surface, as an old name) | Hosts set up with `industry github setup` before `[github]` was merged, and every command and part that acts as the app. `industry upgrade` keeps 1.0's choice: with `[github] app_id` set it stays, and each layer whose secret held another value, or no app ID, says so as the secret is unset. Without `[github]`, the shared layer's value goes into `[github] app_id` in the host's checkout, said as a change for the settings repository. It stops with nothing changed when that value is no app ID, when only a part's own layer holds the secret, or when a part's layer, millwright's, the concierge's or a factory's, holds another value: 1.0 acted as that part's value there, and 2.0 acts as one app. Then the secret is unset from every layer, each named. The move and the unset run only when 2.0 or later runs `industry upgrade`. The jump from 1.0.x is run by the 1.0.x program, which runs no rewrite, so 2.0's `industry settings check`, run as root on a host, refuses while `industry.env` holds the secret and `industry.toml` has no `[github]`: that upgrade stops with nothing changed until `[github] app_id` is merged. A secret left after the jump is unset at the next upgrade, or by `industry secrets unset INDUSTRY_GITHUB_APP_ID [--factory <name>]` |
+| `INDUSTRY_GITHUB_APP_ID` | `secret` (outside the surface, as an old name) | Hosts set up with `industry github setup` before `[github]` was merged, and every command and part that acts as the app. `industry upgrade` keeps 1.0's choice: with `[github] app_id` set it stays, and each layer whose secret held another value, or no app ID, says so as the secret is unset. Without `[github]`, the shared layer's value goes into `[github] app_id` in the host's checkout, said as a change for the settings repository. It stops with nothing changed when that value is no app ID, when only a part's own layer holds the secret, or when a part's layer, millwright's, the 1.x concierge's or a factory's, holds another value: 1.0 acted as that part's value there, and 2.0 acts as one app. Then the secret is unset from every layer, each named. The move and the unset run only when 2.0 or later runs `industry upgrade`. The jump from 1.0.x is run by the 1.0.x program, which runs no rewrite, so 2.0's `industry settings check`, run as root on a host, refuses while `industry.env` holds the secret and `industry.toml` has no `[github]`: that upgrade stops with nothing changed until `[github] app_id` is merged. A secret left after the jump is unset at the next upgrade, or by `industry secrets unset INDUSTRY_GITHUB_APP_ID [--factory <name>]` |
 | The first run's stand-in | behaviour | Operators. `industry github setup` stores the app's key and the sign-in's client ID and secret, prints the `[github] app_id` lines for a pull request, and keeps the ID nowhere else. Nothing acts as the app until that merge reaches the host: `industry init` waits for it (`waiting for [github] app_id in industry.toml`), and a second `industry github setup` stops and says the same instead of checking. `industry workshop create` no longer puts the ID in the workshop's secrets, and the workshop reads no such file |
 
 Not on the list, and gone with it, all internal: `settings::GITHUB_APP_ID`,
@@ -1508,11 +1492,10 @@ What going through the ports changes:
 | The words of a failure | log line | Operators. `<factory>: <file>: open the issue: <outcome>`, `raise the issue: <outcome>` or `the search for its marker: <outcome>`, in our words, never GitHub's text |
 | GitHub's tokens and budgets | behaviour | Operators. Each factory's site mints its own agent token over its repository alone, kept in memory for the run. The reads spend GitHub's GraphQL budget, and a spent budget or an outage is held in the ledger under the parent of `om intake`'s `--state`, said once on stderr. That is the loop's ledger, shared with it, only when both `--state` folders are parts of the same state root, as the units set them (`/var/lib/industry/state/<part>`) |
 
-The concierge and the wizard do not move in 2.0: they read GitHub as a
-stranger, or with the wizard's given token, as in 1.x, through
-github-client's `anonymous` reads, with the concierge's gate reserve
-unchanged. Nothing a visitor or an operator sees changes there (a written
-departure until 2.1, in docs/architecture.md).
+The wizard does not move in 2.0: it reads GitHub as a stranger, or with
+its given token, as in 1.x, through github-client's `anonymous` reads, with
+the stranger's reserve unchanged. Nothing a person or an operator sees
+changes there (a written departure until 2.1, in docs/architecture.md).
 
 No public name of the surface changes. `om::Github` goes; it is in
 `retired.names`. No `factory-api` item changes, so the end-to-end tests
@@ -1551,7 +1534,7 @@ that names it loads with a note.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `[backend] release_repo` defaults to `tehas-app/tehas-factory`. An explicit `tehas-app/tehas`, in any case, is refused with 78 by `industry settings check` and every command that loads the settings, and the line names the new name: `industry.toml: backend release_repo "tehas-app/tehas" is tehas's old name; it is "tehas-app/tehas-factory" now`. No rewrite turns it into the new name: the host's settings repository changes it in a pull request of its own | `setting` (its default, and a value refused) | Hosts' `industry.toml` |
-| A factory's `TEHAS_REPO`, `[backend] platform` (a clone of the old name), `[concierge.factory.*] repo` and `[[skills]] repo` that name `tehas-app/tehas`, in any case, still load, each with a note every command that loads the settings says: `factories/<name>/instance.env: TEHAS_REPO "tehas-app/tehas" names tehas's old repository; it is "tehas-app/tehas-factory" now, and GitHub redirects the old name only until it is used again`. The factory whose own project is tehas is the one most likely to name it | `setting` (a note) | Hosts' settings repositories |
+| A factory's `TEHAS_REPO`, `[backend] platform` (a clone of the old name) and `[[skills]] repo` that name `tehas-app/tehas`, in any case, still load, each with a note every command that loads the settings says: `factories/<name>/instance.env: TEHAS_REPO "tehas-app/tehas" names tehas's old repository; it is "tehas-app/tehas-factory" now, and GitHub redirects the old name only until it is used again`. The factory whose own project is tehas is the one most likely to name it | `setting` (a note) | Hosts' settings repositories |
 
 Not on the list, all internal: the host's front and `cargo xtask tehas`
 download from the same constant, `settings::RELEASE_REPO_DEFAULT`, in
@@ -1879,35 +1862,21 @@ No public name of the surface changes. `provision::github::release_token`,
 go; they are in `retired.names`. No `factory-api` item changes, so the
 end-to-end tests are not affected.
 
-### The concierge's setup and the fleet's GitHub go through tehas's ports
+### The fleet's GitHub goes through tehas's ports
 
-`industry concierge create` asks whether a stranger sees each served
-repository with `CodeHost::facts` as `Actor::Anonymous`, and makes its
-`concierge` label with `TicketWrites::ensure_mark` as the App, with an
-agent's token over that one repository (I4 slice 22c). The concierge
-service's own gate and tools keep their anonymous reads through
-`github_client::anonymous` until 2.1, a written departure. `industry
-workshop create` reads the App's key with github-client's App setup and
-mints the settings clone's token through the identity port, as 22b's
-`provision::github::mint_read`. The fleet crate's library had a release
-check and a pull request on the ports too, which no command called; they
-went before 2.0 (slice 23's preparation), and a rollout's pull request is
-a 2.1 feature on the ports. What changes:
-
-| Changed | Kind | Readers |
-| --- | --- | --- |
-| A served repository GitHub names otherwise | behaviour | Operators. `industry concierge create` refuses a repository GitHub knows by another name, moved or renamed, and names that name (`GitHub names it example-org/new`), where it refused GitHub's answer that it moved (`GitHub answered 301`) |
-| A visibility read that fails in passing | exit code | Operators. `industry concierge create` stops with exit 1 when GitHub is out of reach, its budget is spent or it failed, where a spent budget (403) and a server's error (5xx) were refused as a setting (78). Not public, not found, a refusal and an answer that does not read stay 78 |
-| The concierge's label | behaviour | Operators. The label is read first and made only when it is missing. One already there gets its colour (`ededed`) and its text put back, where GitHub's 422 was taken as there and the label left as it was. It is made with an agent's token over that one repository, where the token had every permission of the installation over every repository |
-| The words of a failed concierge check or label | log line | Operators. They say the ports' outcome in our words (`ask GitHub about example-org/web: the site could not be reached`, `the label concierge on example-org/web: this actor may not do this`), where they said GitHub's status |
+`industry workshop create` reads the App's key with github-client's App
+setup and mints the settings clone's token through the identity port, as
+22b's `provision::github::mint_read` (I4 slice 22c). The fleet crate's
+library had a release check and a pull request on the ports too, which no
+command called; they went before 2.0 (slice 23's preparation), and a
+rollout's pull request is a 2.1 feature on the ports.
 
 No public name of the surface changes. `provision::github::app`,
-`blocking` and `get_anonymous`, `fleet::github::blocking` and
-`service_containers::concierge::public` go; they are in `retired.names`.
-testing's shared fake GitHub of the host's commands (`fake_github_app`)
-goes: the tests read from tehas's fake site over a `World`, and the App's
-login is asked through `Runner::app_login`. No `factory-api` item
-changes, so the end-to-end tests are not affected.
+`blocking` and `get_anonymous` and `fleet::github::blocking` go; they are
+in `retired.names`. testing's shared fake GitHub of the host's commands
+(`fake_github_app`) goes: the tests read from tehas's fake site over a
+`World`, and the App's login is asked through `Runner::app_login`. No
+`factory-api` item changes, so the end-to-end tests are not affected.
 ### The millwright reaches a factory through factory-api's handle
 
 `scripts/factory`'s tehas adapter runs the factory's own commands (`status`,
@@ -1978,7 +1947,7 @@ changes, so the end-to-end tests are not affected.
 github-client keeps public only what a crate outside it uses (I4 slice
 23): tehas's ports (`ports`), the App's key, token words and setup
 (`app`), how a spent rate limit is said (`limit`), the stranger's reader
-the concierge and the ticket wizard keep until 2.1 (`anonymous`, whole),
+the ticket wizard keeps until 2.1 (`anonymous`),
 the API root (`API`), `split_repo` and `agent_scope`, and, for tests, the
 fake GitHub behind the `fake` feature. What changes:
 
@@ -2094,7 +2063,7 @@ App's unnamed "blocked by" links retracted from 2.0 on, and a
 | `[disk] pause_free_bytes` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: the same, with its name |
 | `[workshop] host_label` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[workshop] host_label is ignored, since every factory's host site is <factory>-host.<suffix>`, whatever its value: 1.0 refused any but `"-host"` |
 | `[workshop] terminal_chat` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[workshop] terminal_chat is ignored, since 2.0 has no terminal chat; where it was true, no terminal signs in to a factory's site any more` |
-| `[concierge.limits] filed_per_day` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[concierge.limits] filed_per_day is ignored, since the ticket wizard files issues under [wizard.limits]`, a 0 too, which 1.0 refused |
+| `[concierge]` in `industry.toml`, the whole table with `[concierge.limits]` (`filed_per_day` among them) and `[concierge.factory.<project>]` | `section` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it, a malformed one too; `industry upgrade` leaves it. Its note: `[concierge] is ignored, since 2.0 has no concierge`, once for the whole table. It took the place of `filed_per_day`'s own note when the concierge went ("The concierge is gone") |
 | `[workshop] retract_links` in a factory's `factory.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[workshop] retract_links is ignored, since the workshop always retracts a "blocked by" link its app wrote that no blocked marker names; where it was false, those links are now retracted`, one for each factory that holds it |
 
 No public name changes, and no `factory-api` item, so the end-to-end tests
@@ -2187,9 +2156,6 @@ and are not settled elsewhere on this page:
 - **No exit table per command.** The statuses are listed for the whole
   program. A command's own table needs the code to say which command a
   status belongs to, which it does not today.
-- **`concierge status` has no version key.** `industry status --json` now
-  prints a versioned view (#1469), and `remanufacture count --json` is
-  internal.
 - **`factory-api` had 446 lines on the list.** The trim left 340: what
   industry's other crates and the end-to-end tests use. The rest
   is `pub(crate)`, and three names nothing used are deleted
@@ -2203,7 +2169,7 @@ and are not settled elsewhere on this page:
   chooses. It must be `INDUSTRY_<NAME>`, a variable in industry's secrets;
   any other name is refused with 78.
 - **The host form** (`sudo industry factory ...` without `--repo`, and
-  `workshop|wizard|obeya|concierge create`) is a second form of the same
+  `workshop|wizard|obeya create`) is a second form of the same
   commands, not listed apart.
 - **The wizard's `/wizard/*` routes** are called by `industry-wizard`,
   whose container `wizard create` updates and `industry upgrade` does not.
