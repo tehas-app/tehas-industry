@@ -97,6 +97,33 @@ python3 -I scripts/architecture.py --force --base origin/refactor/coding-standar
 The pull request that lowers a count lowers its `max`. A `max` is never
 raised without a new `why`.
 
+### Alpha grade and beta grade
+
+The owner, 2026-11-25: work is graded by what it does, and every line of
+work has its grade, set by the program manager.
+
+- **Alpha grade** shapes the code. Much of it is replaced by new work
+  soon, so most validation of it is wasted, and it takes the fast lane:
+  - a pull request whose files are all mechanical (docs, plan and log
+    rows, pins, lock files, pure moves, import-only edits, an
+    `architecture.toml` change that only lowers a `max` or drops an
+    allowance) needs green CI, and the lead merges it;
+  - other code needs green CI and the lead's own read of the diff, with
+    no independent review.
+  - Long serial chains go first: one worker each, and a build slot kept
+    free for them whatever the other priorities.
+- **Beta grade** improves the code that alpha work shaped, under the
+  standing rules: an independent review.
+
+At either grade the full review stays for a seam another part reads (`api/`, `crates/factory-api/`, `crates/wire/`, `crates/workshop-sync/src/obeya/`, a vendored file that differs from tehas at its PIN, and the events, ports and plugins specs), `scripts/architecture.py`,
+`.tehas/`, an `architecture.toml` change that raises a `max` or adds an
+allowance, an added ignore or skip, and tests removed. Gate files still need
+the owner each time; no count rises; a flake is fixed at its cause. A pull
+request may ask for beta grade on an alpha line (`Grade: beta` in its
+body), never the reverse.
+
+This branch is **alpha grade** until v2.0.0-alpha.1 is tagged.
+
 ## What must keep passing
 
 Every pull request: `scripts/verify.sh`, the whole gate, as AGENTS.md
@@ -1860,3 +1887,5 @@ are read with it, by date.
 | 2026-11-24 | I12, the annex's items 12 and 20: settings no longer parses `[disk] pause_above`, `pause_undo` and `pause_free_bytes` (`DiskFile`'s fields and its `gone` notes) or `[workshop] host_label` (`WorkshopFile::old_host_label`, its note for `"-host"` and its refusal of any other value), so 2.0 refuses each as an unknown key. #1581's rewrite already takes them out of a 1.0.x tree, and `industry settings check` judges the rewritten copy, so a 1.0.x tree still passes (a settings test rewrites a tree with both and loads it with no word of either; `settings check` and `config-check` cover the same). xtask's `Why::Old` goes with its last two `NOT_PUBLIC` entries (16 to 14); `api/surface-1.0.txt` unchanged. retired.names takes the loader's names for them and `Why::Old`, not the keys, which the rewrite names. The contract's state paragraph, docs/upgrade-2.0.md and the deploy README say 2.0 does not know the keys. No "Changed in 2.0" row: neither key was public, and a 1.0.x tree still loads after the upgrade | v2/i12-annex-12 |
 | 2026-11-24 | I4 slice 20a (lane A), the workshop's sign-in and tokens on tehas's identity port, on P3, by the lead's rulings (one sign-in site per web origin that starts a sign-in, all on the workshop's one `Program`; workshop-auth stays pure; the patrol's public targets read anonymously). github-client: `Identity::sign_in_link` builds GitHub's authorize link from a site's `SignInClient` (web root, client id and secret, callback) and `signed_in` is built: the code traded at the web root (the secret in the body alone, the code, the secret and the token scrubbed from a recording) and the account read with the token; `Program::person_site`; `WORKSHOP_SIGN_IN` and the new `WORKSHOP_TOKENS` public; `Client::narrowed_token` goes. workshop-auth: `SignIn` and `Exchange` go; `Auth::start` takes the caller's link, `Auth::finish` hands back the checked code. workshop: `/auth/signin` and `/auth/callback` go through the sign-in sites in `ports::blocking`, the person's token held in `People` under their key; main.rs builds the `Program`, the sign-in sites, the ticket pages' sites on it, and reads the App's login with github-client's App setup (`app::login`, `GET /app`, as slice 22c's commands do); the wizard's read token is `token(Scope::Read)` on the factory's site. workshop-sync: `GitHubSignIn`, `Gh::login`, `read_token`, `user_token`, `user_login` and `wizard_permissions` go; pi's token is `token_over(Scope::Agent)`, the settings pull's `token(Scope::Files)`, the patrol's `token_over(Scope::Files)` over its targets in the grant (`patrol_grant`), a target outside it read as `Actor::Anonymous` (`CodeHost::facts`): public, cloned with no token; private, `Forbidden`, said once with the remedy. contract.md's "Changed in 2.0" has the entry; retired.names takes the removed names; `github-rest-paths` 63 to 60, `github-calls` 42 to 41 and `github-statuses` 25 to 23 (merged on slices 22b and 22c's); `fake-github-shapes` unchanged at 24; no surface or factory-api change | v2/i4-slice-20a |
 | 2026-11-24 | I12, the annex's item 19, the docs sweep but for I9's contract.md and api/surface-2.0.txt: spec status lines (skills-evolve first: part 1, the recording, built; its merges with no person, parts 4 and 6 and the AGENTS rule 6 exception, not adopted; chat-messages, token-dashboard, night-guard and the concierge built, the concierge's note saying the old app settings are refused at load); github-reads and change-feed retargeted from v1.1.0 to after 2.0, the first renamed `2026-11-19-github-reads.md` with its three citing paths; solid-ui's status (0.41 and tehas v1.1.0's kit gone; its no-import-map design is what `cargo xtask web` does, so AGENTS.md's import-map paragraph is the owner's to update); a "names as of" note in fifteen built specs that use the chat's or foreman's names, and the install spec's program table from `release-programs`; the README's "Building" points at the contract and docs/upgrade-2.0.md; the serde default comments (wire status, the loop's tick, liveness and usage, queue's line, the gateway's records, wire usage) give the reason they stay. Comments and docs only | v2/i12-annex-19 |
+| 2026-11-25 | Alpha grade and beta grade (owner, 2026-11-25): How the work runs says what each grade takes (the fast lane for alpha grade, the standing rules for beta grade, the seams full at both); this branch is alpha grade until v2.0.0-alpha.1 |
+| 2026-11-25 | I9, re-vendor: tehas at 491a63264 (tehas-68's green pin, train 80; unsigned, NOT A RELEASE), from ae1e5baae. It brings Decided 130: `TicketDigest.labels`, the site's label names in site order, display only and never a decision input, `#[serde(default)]`, with the law `every_label_is_in_labels_in_order`; tehas's surface list is now `api/surface-2.0.txt` in the vendored tree. github-client's ticket digest fills `labels` from the same read as `marks`, so a label outside the mark-name rule ("won't fix", "c++", an emoji) is in `labels` and not in `marks`. The law runs over a replay in `laws_items` (two tickets, one unlabelled, site order kept), with a unit test of the split. The workshop and Obeya still show marks: moving their display onto `labels`, which ends slice 18's labels departure, goes on chain industry-i4c after slice 19. No `factory-api` item or `tehas` argument changes | this PR |

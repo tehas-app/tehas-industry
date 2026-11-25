@@ -576,6 +576,8 @@ impl Items {
             .iter()
             .filter_map(|l| words::mark_of(&l.name))
             .collect();
+        // The site's names whole, for display alone (Decided 130).
+        digest.labels = labels.iter().map(|l| l.name.clone()).collect();
         digest.target = match &d.milestone {
             None => None,
             Some(m) => {
