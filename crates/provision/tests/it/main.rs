@@ -13,6 +13,7 @@ mod github;
 mod history;
 mod journal;
 mod lifecycle;
+mod machine_laws;
 mod release;
 mod supported_release;
 mod units;

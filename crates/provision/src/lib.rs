@@ -6,6 +6,10 @@
 //! of an install, and the host's layout. The industry binary passes in its
 //! own version where an install writes it, so nothing here reads one of its
 //! own (plan, I7 step 10).
+//!
+//! The machine port (IND-G1) is at the root: its values, outcomes and
+//! traits, and with the `fakes` feature its fake world. Its module stays
+//! private, so the port adds no module a test can reach.
 
 pub mod adopt;
 pub mod analytics;
@@ -19,3 +23,15 @@ pub mod hold;
 pub mod journal;
 pub mod layout;
 pub mod lifecycle;
+
+mod machines;
+
+#[cfg(feature = "fakes")]
+pub use machines::fake::{BootStep, Call, FakeMachines, Times, odd, refuses, times_out};
+pub use machines::{
+    Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, EnvName, Fault, Force, Got,
+    GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Image, Invalid, Keep, Kind,
+    MachineHost, MachineName, MachineSpec, MachineState, Machines, Mode, NameSuffix, Nic, Note, Op,
+    Owner, Pool, Presence, Ran, Reach, Refusal, Run, SAID_MAX, Said, Secret, Sent, Service, Size,
+    Target, UserName, Version, Who,
+};
