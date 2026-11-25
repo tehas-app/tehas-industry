@@ -106,6 +106,15 @@ pub enum Times {
     After(usize),
 }
 
+/// How a call that was carried out loses its answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LostAs {
+    /// No answer within its bound.
+    NoAnswer,
+    /// The answer broke on its way back.
+    Lost,
+}
+
 /// What a boot shows, one question at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootStep {
@@ -289,13 +298,19 @@ impl FakeMachines {
         self
     }
 
-    /// Calls of `op` are carried out, then answer no answer with `sent:
-    /// Maybe`: a write that timed out after it happened.
-    pub fn lose_answer(&self, op: Op, times: Times) -> &Self {
-        let mut fault = times_out(op);
-        if let Fault::NoAnswer { sent, .. } = &mut fault {
-            *sent = Sent::Maybe;
-        }
+    /// Calls of `op` are carried out, then their answer is lost as `how`
+    /// says, with `sent: Maybe` for a write and `No` for a read, as the
+    /// adapter says it.
+    pub fn lose_answer(&self, op: Op, times: Times, how: LostAs) -> &Self {
+        let sent = if op.writes() { Sent::Maybe } else { Sent::No };
+        let fault = match how {
+            LostAs::NoAnswer => times_out(op),
+            LostAs::Lost => Fault::Lost {
+                op,
+                sent,
+                said: Said::new("the answer was lost"),
+            },
+        };
         self.world().failing.push(Failing {
             op: Some(op),
             times,
@@ -372,7 +387,8 @@ impl FakeMachines {
         if once {
             w.failing.remove(i);
         }
-        if applied {
+        // A read changes nothing, so losing its answer is failing it.
+        if applied && op.writes() {
             drop(w);
             *self.lost.lock().unwrap_or_else(|e| e.into_inner()) = Some(fault);
             return Ok(());

@@ -327,7 +327,8 @@ impl<T: Transport> Machines for IncusMachines<T> {
         let mib = classify::memory_mib(&memory).ok_or_else(|| {
             memory_what.unread(Op::Size, &format!("{memory:?} is not a size in MiB"))
         })?;
-        Size::new(cpus, mib).map_err(|e| cpu_what.unread(Op::Size, &e.to_string()))
+        let what = if cpus == 0 { &cpu_what } else { &memory_what };
+        Size::new(cpus, mib).map_err(|e| what.unread(Op::Size, &e.to_string()))
     }
 
     fn resize(&self, t: &Target, to: Size) -> Did {
@@ -379,7 +380,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
 
     fn set_note(&self, m: &MachineName, n: Note, text: &str) -> Did {
         // A value that starts with `-` would be read as a flag.
-        if text.is_empty() || text.starts_with('-') || text.contains(['\n', '\0']) {
+        if text.is_empty() || text.starts_with('-') || text.contains(['\n', '\r', '\0']) {
             return Err(invalid(
                 "a note is one line, not empty, not starting with -",
             ));
@@ -434,7 +435,8 @@ impl<T: Transport> Machines for IncusMachines<T> {
         } else if classify::missing_file(&out) {
             Ok(None)
         } else {
-            Err(what.failed(&out))
+            // Incus refusing the exec was read above; this is the guest's.
+            Err(classify::guest_failed(&out, None))
         }
     }
 

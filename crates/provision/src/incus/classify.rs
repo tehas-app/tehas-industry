@@ -15,9 +15,17 @@ use crate::machines::{Fault, NameSuffix, Op, Presence, Refusal, Said, Sent, Vers
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct State {
     #[serde(default)]
-    status: Option<String>,
+    status: Option<Status>,
     #[serde(default)]
     disk: Option<Disks>,
+}
+
+/// A status that is not text reads as none, as today's reading of it does.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Status {
+    Text(String),
+    Other(serde::de::IgnoredAny),
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -41,7 +49,11 @@ impl State {
     /// Running or stopped; any other status does not read, so it is never
     /// taken for either.
     pub(crate) fn presence(&self) -> Result<Presence, String> {
-        match self.status.as_deref() {
+        let text = match &self.status {
+            Some(Status::Text(t)) => Some(t.as_str()),
+            Some(Status::Other(_)) | None => None,
+        };
+        match text {
             Some("Running") => Ok(Presence::Running),
             Some("Stopped") => Ok(Presence::Stopped),
             other => Err(format!("{other:?} is neither running nor stopped")),
@@ -151,6 +163,12 @@ pub(crate) fn names(text: &str, at: Ipv4Addr) -> Option<NameSuffix> {
     let (n, _) = rest.split_once('/')?;
     let suffix = NameSuffix::new(n).ok()?;
     (super::argv::dnsmasq(&suffix, at) == text).then_some(suffix)
+}
+
+/// A guest command that failed, once `exec_refused` has said Incus did not
+/// refuse it: its own words are never read as Incus's.
+pub(crate) fn guest_failed(out: &Output, what: Option<&str>) -> Fault {
+    Fault::Refused(Refusal::Invalid, Said::about(what, &out.failure()))
 }
 
 /// `cat`'s own word for a file that is not there. `incus exec` failing for

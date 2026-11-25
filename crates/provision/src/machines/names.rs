@@ -115,7 +115,7 @@ impl GuestPath {
         if path.split('/').any(|p| p == "..") {
             return Err(Invalid::new("a guest path", path, "holds .."));
         }
-        if path.contains('\n') {
+        if path.contains(['\n', '\r']) {
             return Err(Invalid::new("a guest path", path, "holds a line break"));
         }
         Ok(GuestPath(path.to_owned()))
@@ -144,7 +144,7 @@ impl HostPath {
         if !path.is_absolute() {
             return Err(Invalid::new("a host path", text, "is not absolute"));
         }
-        if text.contains('\n') {
+        if text.contains(['\n', '\r']) {
             return Err(Invalid::new("a host path", text, "holds a line break"));
         }
         Ok(HostPath(path.to_path_buf()))

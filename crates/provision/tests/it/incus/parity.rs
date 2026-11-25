@@ -463,6 +463,16 @@ fn the_state_and_the_verbs_fail_in_lifecycle_s_words() {
         |r| over_runner(r).state(&a()).unwrap_err().to_string(),
         &[],
     );
+    // A status that is not text reads as none, in today's words.
+    let odd = Rec::answering(&[("incus query /1.0/instances/a/state", 0, r#"{"status":5}"#)]);
+    assert_eq!(
+        over_runner(&odd).state(&a()).unwrap_err().to_string(),
+        lifecycle::machine(&odd, "a").unwrap_err()
+    );
+    assert_eq!(
+        lifecycle::machine(&odd, "a").unwrap_err(),
+        "the machine's state: None is neither running nor stopped"
+    );
     both_say(
         "incus start a",
         |r| lifecycle::start(r, "a", &mut quiet()).unwrap_err(),

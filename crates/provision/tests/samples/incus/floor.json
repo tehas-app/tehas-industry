@@ -283,5 +283,64 @@
   "stdout": "",
   "stderr": "Error: Instance is not running",
   "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "config",
+   "device",
+   "get",
+   "bare",
+   "eth0",
+   "security.port_isolation"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: Device doesn't exist",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "exec",
+   "own",
+   "--",
+   "cat",
+   "/etc/x"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "cat: /etc/x: permission denied",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "config",
+   "get",
+   "zero",
+   "limits.cpu"
+  ],
+  "status": 0,
+  "stdout": "4\n",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "config",
+   "get",
+   "zero",
+   "limits.memory"
+  ],
+  "status": 0,
+  "stdout": "0MiB\n",
+  "stderr": "",
+  "ms": 0
  }
 ]

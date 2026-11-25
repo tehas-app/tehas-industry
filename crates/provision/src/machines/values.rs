@@ -275,7 +275,7 @@ pub struct HostCommand(String);
 
 impl HostCommand {
     pub fn shell(line: &str) -> Result<HostCommand, Invalid> {
-        if line.trim().is_empty() || line.contains(['\n', '\0']) {
+        if line.trim().is_empty() || line.contains(['\n', '\r', '\0']) {
             return Err(Invalid::new(
                 "a host command",
                 line,

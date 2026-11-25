@@ -101,12 +101,13 @@ fn span(s: u64) -> String {
 }
 
 /// A limit for `timeout` in whole seconds, rounded up. None under one
-/// second: `timeout` reads 0 as no limit at all.
+/// second, and None where rounding up would overflow: `timeout` reads 0 as
+/// no limit at all.
 pub(crate) fn whole_secs(d: Duration) -> Option<u64> {
     if d < Duration::from_secs(1) {
         return None;
     }
-    Some(d.as_secs() + u64::from(d.subsec_nanos() > 0))
+    d.as_secs().checked_add(u64::from(d.subsec_nanos() > 0))
 }
 
 pub(crate) fn state(n: &str) -> Line {
@@ -538,4 +539,18 @@ fn gateway(at: SocketAddrV4) -> (String, String) {
 
 pub(crate) fn probe_delete() -> Line {
     delete(PROBE, Force::Yes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_limit_is_whole_seconds_or_none() {
+        assert_eq!(whole_secs(Duration::from_millis(999)), None);
+        assert_eq!(whole_secs(Duration::from_millis(1500)), Some(2));
+        assert_eq!(whole_secs(Duration::from_secs(90)), Some(90));
+        assert_eq!(whole_secs(Duration::MAX), None);
+        assert_eq!(whole_secs(Duration::from_secs(u64::MAX)), Some(u64::MAX));
+    }
 }

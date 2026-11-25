@@ -90,6 +90,7 @@ fn a_degraded_boot_has_booted() {
 fn a_device_not_its_own_is_none_and_an_unknown_answer_a_fault() {
     let m = floor();
     assert_eq!(m.nic(&factory("prof")), Ok(None));
+    assert_eq!(m.nic(&factory("bare")), Ok(None));
     // Never "not filtered" from an answer that does not say so.
     assert!(matches!(
         m.nic(&factory("own")),
@@ -200,4 +201,28 @@ fn a_version_that_does_not_answer_is_none_as_the_preflight_reads_it() {
         spawn: None,
     }]));
     assert_eq!(m.version(), Ok(None));
+}
+
+/// A guest's own `permission denied` is the guest's failure, never Incus
+/// unreachable.
+#[test]
+fn a_failed_read_in_the_guest_is_the_guest_s() {
+    let m = floor();
+    let e = m
+        .read(&factory("own"), &GuestPath::new("/etc/x").unwrap())
+        .unwrap_err();
+    assert!(matches!(e, Fault::Refused(Refusal::Invalid, _)), "{e:?}");
+    no_misses(&m);
+}
+
+/// A size that does not hold names the key that is wrong.
+#[test]
+fn a_zero_memory_names_limits_memory() {
+    let m = floor();
+    let e = m.size(&factory("zero")).unwrap_err();
+    assert!(
+        e.to_string().starts_with("read limits.memory of zero: "),
+        "{e}"
+    );
+    no_misses(&m);
 }

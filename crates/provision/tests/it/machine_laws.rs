@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use provision::{
     BootStep, Call, Ended, FakeMachines, Fault, Force, GuestCommand, GuestPath, Image, Kind,
-    MachineName, MachineSpec, MachineState, Machines, Mode, Nic, Note, Op, Owner, Presence,
+    LostAs, MachineName, MachineSpec, MachineState, Machines, Mode, Nic, Note, Op, Owner, Presence,
     PutFile, Ran, Refusal, Run, Said, Secret, Sent, Service, Size, Target, Times, UserName, Who,
     odd, refuses, times_out,
 };
@@ -316,7 +316,7 @@ fn a_launch_that_timed_out_may_have_happened() {
 #[test]
 fn a_write_can_happen_and_lose_its_answer() {
     let f = FakeMachines::arm(Scene::Running);
-    f.lose_answer(Op::SetNote, Times::Once);
+    f.lose_answer(Op::SetNote, Times::Once, LostAs::NoAnswer);
     assert!(matches!(
         f.set_note(&name(), Note::Hold, "x"),
         Err(Fault::NoAnswer {
@@ -325,6 +325,22 @@ fn a_write_can_happen_and_lose_its_answer() {
         })
     ));
     assert_eq!(f.note(&name(), Note::Hold), Ok(Some("x".to_owned())));
+
+    f.lose_answer(Op::ClearNote, Times::Once, LostAs::Lost);
+    assert!(matches!(
+        f.clear_note(&name(), Note::Hold),
+        Err(Fault::Lost {
+            sent: Sent::Maybe,
+            ..
+        })
+    ));
+    assert_eq!(f.note(&name(), Note::Hold), Ok(None));
+    // A read that loses its answer changed nothing.
+    f.lose_answer(Op::State, Times::Once, LostAs::NoAnswer);
+    assert!(matches!(
+        f.state(&a()),
+        Err(Fault::NoAnswer { sent: Sent::No, .. })
+    ));
 }
 
 #[test]
