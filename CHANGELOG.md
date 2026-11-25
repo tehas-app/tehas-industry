@@ -1,0 +1,374 @@
+# Changelog
+
+Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
+
+## v2.0.0-alpha.1 (2026-11-25)
+
+This is an alpha, a pre-release for testing industry 2.0 with tehas 2.0 and Obeya. It is not for production: upgrade a test host only. It is published as a pre-release, never as the latest, so `industry upgrade` moves a host to it only when it is named. Industry 2.0 is the coding standard v2 refactor of industry: it adopts tehas 2.0's ports for its GitHub reads and writes (the concierge's and the ticket wizard's stranger reads stay outside them until 2.1, see Known gaps), and it manages tehas 2.0 factories only. It upgrades from 1.0.x only. Every change a reader of industry sees is listed, with its readers, in [docs/contract.md, "Changed in 2.0"](docs/contract.md#changed-in-20); the steps to move a host are in [docs/upgrade-2.0.md](docs/upgrade-2.0.md).
+
+### Changes
+
+#### Factories and the tehas range
+
+- Industry 2.0 manages tehas 2.0 factories only. `factory_api::LOWEST` is v2.0.0-alpha.1, not v1.0.0: a prerelease orders before its release, so v2.0.0 would refuse every alpha and beta of 2.0. A factory below it is refused with 78 by `industry settings check`, `factory create` and `factory upgrade`, the batch millwright skips it, and `cargo xtask config-check` fails its instance with a line naming it. `factory_api::NEEDED` holds 16 feature words, `answer` and `question` among them, and `analytics` alone is optional; a factory that lacks a needed word is not managed, and the workshop's sync refuses it whole, naming the word. #1751 ([contract](docs/contract.md#tehas-20-is-the-lowest-release-industry-manages))
+- `vendor/tehas` is tehas's signed v2.0.0-alpha.1, and the tehas front industry installs on a host with no tehas is v2.0.0-alpha.1. #1751
+- tehas's repository is `tehas-app/tehas-factory` everywhere in industry's code. An `industry.toml` whose `[backend] release_repo` names `tehas-app/tehas` is refused; other settings that name the old repository still load, each with a note. #1711 ([contract](docs/contract.md#tehass-repository-is-tehas-apptehas-factory))
+- Every millwright start is the factory's own `tehas start`, on the approval of the allowed person who applied `tehas:ready`; the marker action `change` is gone. #1585 ([contract](docs/contract.md#every-millwright-start-is-tehas-start))
+- The millwright's grant is gone, with `TEHAS_MILLWRIGHT_FEED`, `TEHAS_MILLWRIGHT_MAX_FEEDS` and `TEHAS_MILLWRIGHT_MAX_RETRIES`; the millwright's start limit is its own, 2. #1627 ([contract](docs/contract.md#the-millwrights-grant-is-gone))
+- The millwright reaches a factory one way, through factory-api's `Factory` handle. #1725 ([contract](docs/contract.md#the-millwright-reaches-a-factory-through-factory-apis-handle))
+- A pull request's refresh runs `tehas refresh --pr N --json`, not `tehasbot refresh --pr N`. #1662 ([contract](docs/contract.md#the-refresh-ask-is-tehas-refresh---pr-n---json))
+- `Factory::state_check` is gone; adopt checks the store with the store's own check, as before. #1591 ([contract](docs/contract.md#the-state-check-is-gone))
+- Plugin skills are a building feature, outside the frozen surface, as tehas's are; `GET /wizard/skills` is building, and `GET /obeya/f/<factory>/skills` stays public. #1631, #1740 ([contract](docs/contract.md#plugin-skills-are-building))
+
+#### What tehas 2.0 drops
+
+- The Protolab is gone (tehas parked it), and the ticket's first stage is Idea; there are still six stages. #1577, #1603, #1627 ([contract](docs/contract.md#the-protolab-is-gone))
+- The old answer press and the box labels are gone: an answer goes by `tehas answer` in the choice's words, and the ticket's view carries `question.answers` and `stop`. #1570, #1576, #1580 ([contract](docs/contract.md#the-old-answer-press-and-box-labels-are-gone))
+- An answer press to a factory whose tehas lacks a needed word is a 503 naming the word ("This factory's tehas lacks "<word>", so industry does not manage it."), not a 409. #1751 ([contract](docs/contract.md#tehas-20-is-the-lowest-release-industry-manages))
+- Industry's box parser and the tick wording are gone. #1596 ([contract](docs/contract.md#the-box-parser-is-gone))
+- All hands is gone, with `all_hands` of a factory's row in `industry status --json`. #1584, #1610 ([contract](docs/contract.md#all-hands-is-gone))
+- The gateway's cluster route is gone with tehas's energy use. #1597 ([contract](docs/contract.md#the-cluster-route-is-gone))
+- Text files, zips, comment links and the review loop leave tehas core, and so does outsource; `industry upgrade` drops their lines from each factory's `instance.env`. #1601, #1609 ([contract](docs/contract.md#text-files-zips-comment-links-and-the-review-loop-leave-tehas-core), [contract](docs/contract.md#outsource-leaves-tehas-core))
+- The concierge is an item of each factory's bridge menu, opened in the dashboard's dock, not a panel: `industry concierge create` no longer prints a `tehas panel set` line. #1635 ([contract](docs/contract.md#the-concierge-is-in-the-bridges-menu-not-a-panel))
+- A question of a kind industry does not know reads by its text. #1709 ([contract](docs/contract.md#a-question-of-a-kind-industry-does-not-know-reads-by-its-text))
+
+#### GitHub through tehas's ports
+
+Every GitHub read and write goes through tehas's ports and one GitHub adapter, except the concierge's and the ticket wizard's stranger reads (Known gaps). A failed read or write is said in industry's words (`GitHub could not be reached`, a spent budget's `until`), never GitHub's status text.
+
+- The engineer reads merged changes, queued cycles' pull requests and its backlog through the ports; past 1000 changes merged since its cursor the cursor moves to now. #1690, #1697, #1700 ([contract](docs/contract.md#the-engineer-reads-github-through-tehass-ports))
+- The loop reads the pull requests awaiting review through the ports. #1702 ([contract](docs/contract.md#the-loop-reads-the-pull-requests-awaiting-review-through-tehass-ports))
+- `file-issue` and the cycle findings file through the ports. #1704 ([contract](docs/contract.md#file-issue-and-the-cycle-findings-file-through-tehass-ports))
+- The millwright's batch run, its index and `held` go through the ports; the escalation makes its label before it marks, and a refused setup never blocks it. #1708, #1737 ([contract](docs/contract.md#the-millwrights-batch-run-its-index-and-held-go-through-tehass-ports))
+- The release tracker and an ask's subjects go through the ports. #1713 ([contract](docs/contract.md#the-release-tracker-and-an-asks-subjects-go-through-tehass-ports))
+- om's field reports file through the ports. #1714 ([contract](docs/contract.md#oms-field-reports-file-through-tehass-ports))
+- The batch millwright reads the App's login through the ports. #1717 ([contract](docs/contract.md#the-batch-millwright-reads-the-apps-login-through-tehass-ports))
+- The millwright's skill verbs go through the ports: `stale` counts every kind of a pull request's timeline as a touch, `stuck` reads a check end it does not know as `checks=unreadable`, and `history <n>` and `park-evidence <n>` past 999999999 exit 64. #1718, #1735 ([contract](docs/contract.md#the-millwrights-skill-verbs-go-through-tehass-ports))
+- The host reads releases, tags and tarballs through the ports, and a public release or skills repository with no credential. #1724 ([contract](docs/contract.md#the-hosts-releases-tags-and-tarballs-are-read-through-tehass-ports))
+- The concierge's setup and the fleet's GitHub go through the ports. #1724, #1741 ([contract](docs/contract.md#the-concierges-setup-and-the-fleets-github-go-through-tehass-ports))
+- The ticket page reads and presses through the ports. #1715 ([contract](docs/contract.md#the-ticket-page-reads-and-presses-through-tehass-ports))
+- The workshop's queue, fields and achievements read through the ports. A ticket whose read fails fails alone, where in 1.x any failure paused the queue; more than five open pull requests closing one ticket make that ticket unread; a label no mark can have is shown by its name. #1736, #1744, #1746, #1747 ([contract](docs/contract.md#the-queue-the-fields-and-the-achievements-read-through-tehass-ports))
+- The milestones, the bump, the merge and the tag go through the ports. #1744 ([contract](docs/contract.md#the-milestones-and-the-release-go-through-tehass-ports))
+- The ticket wizard's and Obeya's writes and the debug report go through the ports; a change or an added point made while the ticket changed is refused. #1747 ([contract](docs/contract.md#the-wizards-and-obeyas-writes-and-the-debug-report-go-through-tehass-ports))
+- The sign-in and the workshop's tokens go through the ports. The ticket wizard's read token also reads pull requests on the same repository, and a workshop with no watched factory answers a sign-in with 503. #1734 ([contract](docs/contract.md#the-sign-in-and-the-workshops-tokens-go-through-tehass-ports))
+- The workshop's loops say a repeated outage once while it stands, and `<what>: it works again` when a pass works. #1749 ([contract](docs/contract.md#an-outage-the-workshops-loops-meet-again-is-said-once))
+
+#### Events
+
+- Industry raises events from its polls, in tehas's events spec's words: `cycle.started`, `cycle.parked`, `cycle.ended` and `factory.limit-changed` on each factory's `/obeya/f/<f>/events` stream, and the newest 64 envelopes in `events` of `industry status --json`. A cycle's key is its cycle id, `<blueprint>-<attempt>`. #1604, #1608, #1646 ([contract](docs/contract.md#industry-raises-events-from-its-polls))
+
+#### Status view and exit statuses
+
+- `industry status --json` is `"api": 2`: it drops `disk.frozen`, `disk.freezes`, a factory row's `all_hands` and a line record's `feed`, and adds `events`. A reader that knows only version 1 refuses the view. #1629, #1584, #1627, #1608 ([contract](docs/contract.md#the-disk-guards-thaw-is-gone))
+- The disk guard's thaw is gone, with factory-api's `Freeze` and the feature word `freeze`. #1629 ([contract](docs/contract.md#the-disk-guards-thaw-is-gone))
+- `millwright-gate`'s exit 69 for a factory without `disk` is gone: such a factory fails with exit 1, and the reason goes to the gate's journal. #1751 ([contract](docs/contract.md#tehas-20-is-the-lowest-release-industry-manages))
+
+#### Settings and secrets
+
+- `industry upgrade` rewrites a 1.0.x configuration to the 2.0 form and says what changed, and `cargo xtask config-check` shows the same rewrite on a settings checkout; `--render` writes each factory's pushed files and an `env.redacted` naming its secrets. #1581, #1588, #1607, #1647
+- The app's ID is `[github] app_id` alone; `INDUSTRY_GITHUB_APP_ID` is no longer read, and `industry github setup` no longer writes it. #1675 ([contract](docs/contract.md#the-apps-id-is-github-app_id-alone))
+- The per-role apps' refusals are gone: their keys are refused with 78 as unknown keys, with no fix hint. #1598 ([contract](docs/contract.md#the-per-role-apps-refusals-are-gone))
+- 2.0 no longer parses `[disk] pause_*` or `[workshop] host_label`: a tree that still sets them is refused at load, and `industry upgrade` takes them out of a 1.0.x tree. #1723
+- `[workshop] retract_links` is gone: the workshop always retracts the "blocked by" links the App wrote that no marker names. #1622 ([contract](docs/contract.md#the-retraction-of-blocked-by-links-cannot-be-held-off))
+- `TEHAS_TICKET_CONCURRENCY` and `MW_MEM_SCRIPT` are gone. #1587, #1586
+
+#### Removed
+
+- Industry's own MCP server, which no release started, is gone with `[mcp]` and `INDUSTRY_GATEWAY_KEY_MCP_CALLER`. The `industry-mcp` command and `INDUSTRY_MCP_KEY_<PROJECT>` stay. #1605 ([contract](docs/contract.md#industrys-own-mcp-server-is-gone))
+- Epic #415's deploy settings, every `[[app]]` and `INDUSTRY_DEPLOY_TOKEN`, are gone; no command read them. #1668 ([contract](docs/contract.md#epic-415s-deploy-settings-are-gone))
+- The terminal chat is gone, with `[workshop] terminal_chat` and the `/host/cli/*` routes, which now answer 404. #1671 ([contract](docs/contract.md#the-terminal-chat-is-gone))
+- The concierge's filing limit, `[concierge.limits] filed_per_day`, is gone: the ticket wizard files issues. A 1.0.x store's draft cards become lines of their chats. #1619, #1656 ([contract](docs/contract.md#the-concierges-filing-limit-is-gone))
+- factory-api's pre-1.0 aliases (`runs`, `time`, and the step under progress only) are gone, and so are the foreman-era and chat-era refusals. #1630, #1592
+
+#### Upgrade and stores
+
+- Industry 2.0 upgrades from 1.0.x only: `industry upgrade` moves to no release older than v1.0.0, back or forward. #1600 ([contract](docs/contract.md#the-upgrade-floor-is-10x))
+- Every store migration stays, so what 1.0.0 left on disk opens under 2.0. #1658
+- The two credential writers keep a `.previous` copy. #1728
+- The loop asks no refresh for a pull request whose issue has closed. #1726
+
+#### Public surface and the Rust API
+
+- The public surface is `api/surface-2.0.txt`, 1,391 names, written by `cargo xtask surface`; `retired.names` holds the names 2.0 removed. #1740, #1751 ([contract](docs/contract.md#changed-in-20))
+- github-client's public surface is the ports, the App's setup and the stranger's reader. `github_client::legacy` is `github_client::ports::text` (`markers` is `markers_of`), `testing::fake_github` is `github_client::fake` behind the `fake` feature, and the App's 1.x `Client` and its modules are gone. #1748 ([contract](docs/contract.md#github-clients-surface-is-the-ports-the-apps-setup-and-the-strangers-reader))
+- `industry` and `factory-api` are version 2.0.0-alpha.1, and `.tehas/coding-standard` is v2, so the architecture test enforces `architecture.toml`. #1752
+
+### Adopter action
+
+For a host, in this order (the full guide is [docs/upgrade-2.0.md](docs/upgrade-2.0.md)):
+
+0. Put the host on the newest 1.0.x; 2.0 upgrades from 1.0.x only. Take industry v1.0.1 when it is released: it lets a 1.0.x host take a 2.0 release that no longer ships `industry-concierge` or `industry-patrol`. This alpha still ships both, so a 1.0.0 host can take it.
+1. From a checkout of industry at v2.0.0-alpha.1, run `cargo xtask config-check --settings <path>` on a checkout of the settings repository (add `--render <out>` to see each factory's files, and run tehas's own config check on them).
+2. Make each `changed` line's change in a pull request on the settings repository and merge it; 1.0.x reads the 2.0 form, so running hosts keep running. Add `[github] app_id` when `industry.toml` has no `[github]`, change a `[backend] release_repo` that names tehas's old repository to `tehas-app/tehas-factory`, and take out `[disk] pause_*` and `[workshop] host_label`. Run the check again until no `changed` line is left; a `fail` line naming a factory's tehas is cleared by steps 3 and 4.
+3. Under industry 1.0.x, move each factory below tehas v1.4.0 to v1.4.1 (`sudo industry factory upgrade <factory> --tag v1.4.1`): tehas updates to 2.0 from 1.4.x only. Commit each bump to the settings repository.
+4. Still under industry 1.0.x, move each factory to tehas v2.0.0-alpha.1 (`sudo industry factory upgrade <factory> --tag v2.0.0-alpha.1`), since industry 2.0 refuses a factory below it. Commit each bump. From the first factory moved here until step 5 is done, a ticked box is lost: tell the people who answer to answer in words on GitHub or with `tehas answer`, or drain each factory (`tehas drain`), and run step 5 straight after.
+5. Once the merge and the bumps have reached the host, upgrade it by naming the pre-release: `sudo industry upgrade --version v2.0.0-alpha.1`. It runs the new release's settings check first and stops with nothing changed when the check fails. Drain the factories first to avoid one repeated `cycle.started` per running cycle.
+6. Check: `sudo industry doctor` is clean, and `industry status` shows every factory.
+7. Unset the secrets 2.0 no longer reads, or let 2.0's next `industry upgrade` do it; `INDUSTRY_DEPLOY_TOKEN` in an app's own layer is unset by hand (`sudo industry secrets unset INDUSTRY_DEPLOY_TOKEN --factory <app>`). The list is in docs/upgrade-2.0.md, "What the upgrade removes".
+
+To go back: `sudo industry upgrade --force --version <a 1.0.x tag>`; the 2.0 settings form loads in 1.0.x.
+
+For programs that read industry:
+
+- Readers of `industry status --json` read `"api": 2`, without `disk.frozen`, `disk.freezes`, `all_hands` and `feed`, and may read `events`.
+- Obeya sends the answer press in words and reads `question.answers` and `stop`; it reads a 503, not a 409, for a factory that lacks a needed word; it reads the first stage as Idea; and it reads the events' envelopes in tehas's events spec's shape, keyed by the cycle id.
+- A `tehas chat` client, the MCP tools of industry's own endpoint and `GET /wizard/skills` as a stable route have no 2.0 form.
+- The end-to-end tests pin tehas at v2.0.0-alpha.1 or later, since they call `Api::check_manageable`; they read `github_client::legacy::{read, mark_of}` as `github_client::ports::text::{read, mark_of}`, and `testing::fake_github` as `github_client::fake`, with the `fake` feature of their github-client dependency.
+- The millwright adapter's `disk` verb sees exit 1, not 69, from the gate for a factory without `disk`.
+
+### Known gaps
+
+- The code is at alpha grade. The grade at the end of I4 (2026-11-25, confirmed by the owner) is adopting: R3 met; R8, R9 and R10 mostly; R1, R2 and R4 to R7 partial ([docs/architecture.md, "Grades"](docs/architecture.md#grades)).
+- github-client's checks fold keeps the newest run of each App, check suite and name, not of each workflow and event, until the beta: a re-run of a workflow in a new suite is held beside its older run, so a failed older run can still fail a change whose newer run passed. The fold errs toward a failure, never toward a pass.
+- Answers given by a ticked box are lost between the first factory's move to tehas 2.0 and the host's upgrade (Adopter action, step 4). The window ends in the beta, where 2.0's own upgrade moves the factories.
+- The concierge and the ticket wizard read GitHub as a stranger through `github_client::anonymous::Anonymous` until 2.1, since GitHub's GraphQL takes no anonymous reader.
+- The ticket wizard's read token also reads pull requests on the same repository until 2.1: tehas's ports have no narrower scope.
+- The tests that write 1.x's GitHub texts into tehas's fake World read them through `github_client::ports::text` until 2.1.
+- The architecture test holds written floors, among them `untyped-signatures` 293, `untyped-fields` 47 and `untyped-defaults` 45, each by group with why it stays; the counts marked "open, beta work" in [docs/architecture.md, "Floors"](docs/architecture.md#floors) and "Departures" are the beta's.
+
+### Not in this alpha
+
+Planned for the first beta, not in alpha.1:
+
+- The concierge, the industrial engineer and the patrol leave industry. All three are still in this alpha, and its release still ships `industry-concierge` and `industry-patrol`.
+- About 57 names of the concierge, the engineer and rubrics, the patrol and remanufacture leave the 2.0 surface (remanufacture itself stays).
+
+Planned later, not in alpha.1 and not yet set for a release:
+
+- `ticket.*` and `change.*` events on the stream.
+- The tightened architecture checks.
+
+After them the beta stabilizes 2.0, lowers the floors and pays down the departures.
+
+### Every pull request
+
+177 pull requests since v1.0.0, one squashed commit each, grouped by the step of the plan `docs/plans/2026-11-21-coding-standard-v2.md`, oldest first within a group.
+
+#### I0. The test, the rules, the map
+
+- #1544 CI runs the architecture test on pull requests into the 2.0 branch.
+- #1543 The architecture test, its checks, the knowledge map and the rubric.
+- #1552 The checks made as wide as their rules; Obeya's answers made public.
+
+#### I1. Fakes and tests at the ports
+
+No pull request names this step.
+
+#### I2. One vocabulary for ticket states
+
+- #1547 One vocabulary for ticket states, filled from the queue's label words.
+
+#### I3. The pure crates stay pure
+
+- #1545 The pure crates stay pure: rubrics takes its files from its caller.
+
+#### I4. Adopt tehas's ports, with the GitHub adapter
+
+- #1546 What industry needs of the ports written down; I4 adopts tehas's ports.
+- #1643 tehas vendored at T11.6 with tehas-ports; readers move to tehas 2.0's fields.
+- #1646 Events: wire's events are tehas-ports' own; the envelopes fit tehas's schemas.
+- #1648 Events are raised through tehas-ports' raise_envelope; the fork values are recorded.
+- #1672 tehas vendored at P1, c7d77d66a (the ports freeze rule).
+- #1673 The bridge between the sync ports and async industry, decided first.
+- #1674 Slice 1: host/markers.tsv vendored; the adapter's words table.
+- #1679 tehas vendored at P2, 5368f0a8c (T4.5 and T4.6).
+- #1677 Slice 3: the adapter's file Ledger, its Notices and health.
+- #1682 Slice 3D: one owner for the file lock and the atomic write (the new shared crate files).
+- #1683 Slice 2: the adapter foundation (Site, bridge, outcomes, pools, tokens), on P2.
+- #1685 Slice 6: the queue core on Mark and Marker; labels.tsv has one production owner.
+- #1686 tehas vendored at P3, de8108d38 (the last ports batch before the freeze).
+- #1687 Slice 4: the adapter's Identity and CodeHost reads, on P3.
+- #1689 Slice 5: the adapter's Tickets and Blueprints reads, on P3.
+- #1690 Slice 7: the engineer reads GitHub through tehas's ports.
+- #1692 Wiring 1: the code host from the Site, the Ours rule, marker_text and live recordings.
+- #1691 Slice 5b: industry's own 1.0 markers are read behind the adapter's reader.
+- #1693 tehas vendored at df2e51929 (checks fold statuses and keep every App).
+- #1694 Wiring 2: tickets and blueprints from the Site, the health deadline law, the final standing rule.
+- #1695 Slice 9: the board and the queue-read cache behind the port.
+- #1696 Slice 8: the adapter's TicketWrites and BlueprintWrites (the smaller cut) and the writer of markers, on P3.
+- #1697 Slice 4b: the code host reads a change and its body; the engineer reads through the adapter; Interim goes.
+- #1699 Routes: the board and the writes from the Site, one cache per site.
+- #1698 Slice 8b: the remaining ticket and blueprint writes of the GitHub adapter.
+- #1700 tehas vendored at 62ce2d2b (a merged change may have no merge commit; event payloads are non_exhaustive).
+- #1701 tehas vendored at 196e14d2 (a made ticket or target is Ok).
+- #1703 Slice 10: the adapter's CodeHostWrites.
+- #1706 Board reads open changes' files and closers in the list's pages.
+- #1702 Slice 13: the loop's reviews read through Board, on a Program's ledger and notices.
+- #1704 Slice 12: file-issue and the engineer's findings file through tehas's ports.
+- #1705 Reader sync: tehas's marker reader of da5c55804, the comrak oracle, restraints and the in-place edit.
+- #1707 Slice 22a: the adapter's release, tag, download and archive reads.
+- #1708 Slice 14: the millwright's batch run, its markers and its index's deltas on tehas's ports.
+- #1714 Slice 21: industry om on the ports, find_marked and the handoff in the adapter, and the concierge's departure.
+- #1713 Slice 15: millwright 2, the release tracker and an ask's subjects on tehas's ports.
+- #1715 Slice 17: the workshop's ticket page, its press and SignedOut on tehas's ports.
+- #1731 tehas vendored at 422328ba6 (Decided 116 to 129); prepare_one in the adapter.
+- #1718 Slice 16: millwright 3, stale, approvals, pulls, overlap, checks and the sweep on tehas's ports.
+- #1724 Slices 22b and 22c: the host, provision, service-containers and the fleet on the ports; the App fake goes.
+- #1717 Slice 21: the millwright glue reads the App's login through Identity::me.
+- #1735 The code host's activity gives every kind of a pull request's timeline; an undated item takes its neighbour's time.
+- #1739 Slice 23 preparation: the ledger's twins of tests/it/limit.rs, beside the ports.
+- #1741 Slice 23 preparation: fleet's unused GitHub calls go.
+- #1737 The millwright's escalation sets up its label alone, then marks; a refused setup never blocks it (Decided 127).
+- #1734 Slice 20a: the workshop's sign-in and tokens on tehas's identity port.
+- #1736 Slice 18: the workshop's queue, fields and achievements read through tehas's ports.
+- #1744 Slice 19: the workshop's milestones, bump, merge and tag go through tehas's ports.
+- #1746 Obeya's rows and the workshop's pages show labels no mark can have again; slice 18's labels departure ends.
+- #1747 Slice 20b: the wizard's and Obeya's remaining writes, and the debug report, go through tehas's ports.
+- #1748 Slice 23a: github-client's surface narrows to the ports.
+- #1749 Slice 23b: I4's done tests, I8's untyped floors written, and outages and holds said once each.
+
+#### I5. settings owns its files
+
+- #1549 settings owns its files: the settings edits move into settings.
+
+#### I6. One factory client
+
+- #1550 First part: one factory client, a Factory handle with named methods.
+- #1553 Second part: fleet reaches a factory over Backend; gate-client is typed.
+- #1725 The millwright reaches a factory one way.
+
+#### I7. Carve the god crates by knowledge
+
+- #1554 The carve, its order and its checks, as the owner chose.
+- #1556 github-app folds into github_client::app.
+- #1557 The net crate takes web-kit's connector.
+- #1559 settings::secrets takes the secret readers; the name rules move to queue.
+- #1558 Step 6, first part: the store keeps typed records; mask_secrets moves into scrub.
+- #1560 Step 6, second part: the Keep trait and the App's board.
+- #1561 Step 6, third part: the panels' read and HTML halves are split.
+- #1564 The site crate takes what was left of web-kit; web-kit is gone.
+- #1565 Step 10, first part: industry's version is passed in; status::view and the reviews reader come from main.
+- #1567 Step 10, second part: mcp.rs deleted, remanufacture::factory, the layout module.
+- #1569 Step 11: crates/control becomes industry-loop.
+- #1566 Step 7: the workshop-sessions crate.
+- #1568 Step 7, tests: the session's tests run on the in-memory Keep fake.
+- #1571 Step 8: the workshop-auth crate, with the SignIn seam.
+- #1572 Step 12: the provision crate.
+- #1578 Step 9: the workshop-sync crate, with ports.rs.
+- #1583 Step 13: the service-containers crate.
+- #1590 Step 14: industry-loop takes the loop modules.
+- #1595 Step 15: the industry-host crate.
+- #1606 Step 16: settings views for the engineer and industry-fleet.
+- #1611 Step 16: settings' items that no other crate names become private.
+- #1620 Step 16: a settings view for service-containers' Obeya container.
+- #1640 Step 16: provision's views of [disk], [archive] and [warehouse].
+- #1652 Step 17: tests-reach goes back to its fork value, 265 (232 at this release).
+- #1649 Step 17: fleet's tests reach 5 modules.
+- #1650 Step 17: patrol's tests reach 5 modules.
+- #1651 Step 17: the wizard's tests reach 5 modules.
+- #1661 Step 16: with_lines and model_key_env go to the pushed form's view, is_industry_env to secrets.
+- #1663 Step 16: service-containers' names go to settings::view::names; release_parse goes.
+- #1664 Step 16: industry-host is done with no view.
+- #1665 Step 16: the workshop's view, settings::view::workshop.
+- #1666 Step 16: the small consumers are done with no view.
+- #1667 Settings::patrolled: one owner of what a patrol may scan; the workshop's token narrows to it.
+- #1669 Step 16 closes: Settings' engineer, fleet and obeya fields become pub(crate).
+- #1680 settings-items: its rises since the fork, named as permanent.
+
+#### I8. Typed seams
+
+- #1599 First part: the factory's MCP reads are named and typed in the mcp crate.
+- #1602 Second part: the other MCP callers and gate-client's industry reads are named and typed.
+
+#### I9. The contract for 2.0
+
+- #1570 The answer press moves onto tehas answer, beside the old one (issue #1562).
+- #1576 Answers go only through tehas answer; a factory without it is refused (issue #1562).
+- #1577 The Protolab is dropped; the ticket's first stage becomes Idea.
+- #1580 Answers use tehas question's words; the tick path and the old answer press go (issue #1562).
+- #1582 What tehas 2.0 removes, moves to plugins or renames, in the plan.
+- #1584 All hands is dropped from industry, ahead of tehas 2.0.
+- #1585 Every millwright start goes through tehas start.
+- #1589 tehas vendored at 8f5678e5, the tip of its v2 branch.
+- #1593 tehas vendored at 12a04bed; the product wiki leaves tehas core.
+- #1597 tehas vendored at 107e6007; energy use leaves tehas core and the gateway's cluster route goes.
+- #1601 tehas vendored at 219cb823; text files, zips, comment links and the review loop leave tehas core.
+- #1603 tehas vendored at 6625b5f2; the Protolab is parked and its settings leave instance.env.
+- #1609 tehas vendored at 2c892c20; outsource, its proxy and its contractors leave instance.env.
+- #1610 tehas vendored at bf6a70d3; All hands leaves industry's fixtures, DROPPED_UPSTREAM and tests.
+- #1627 tehas vendored at 40ee4124; the millwright's grant and tehas:prototype leave industry.
+- #1631 factory-api's plugin-skills wrappers are building, as tehas's command is.
+- #1632 tehas vendored at 6b5b81a8; the host panel's unit and TEHAS_TOP leave industry.
+- #1634 The skills routes stay public under one 2.x rule; factory-api passes on fields tehas adds.
+- #1635 Panels: the concierge is an item of the host bridge's menu, not a panel line.
+- #1644 Contract: a chat item always carries text; blocks is reserved.
+- #1645 Answers: a plugin's answer is read, and is never a person's act.
+- #1709 Prep: a question of a kind industry does not know is read by its text.
+- #1719 Part: the 2.x contract's title, opening rules and U6.
+- #1738 The plugin-delivery spec follows tehas's 2.1 plugin spec; tehas#3166 dropped the /out answer path.
+- #1742 tehas vendored at ae1e5baae; add_part refuses a part of another parent as Invalid, and the new laws run.
+- #1745 tehas vendored at 491a63264; the ticket digest carries the site's label names (Decided 130), and its law runs.
+- #1740 The public surface is `api/surface-2.0.txt` (1,393 names; 1,391 after #1751); GET /wizard/skills leaves the stable surface and is marked building; the contract's first-view row says what the code does since slice 18.
+- #1751 tehas's signed v2.0.0-alpha.1 vendored, with its front; `factory_api::LOWEST` is v2.0.0-alpha.1 and the features every tehas 2.0 lists are needed (also I12 item 17).
+
+#### I10. The rename
+
+- #1711 Industry moves to tehas-app/tehas-factory, tehas's new repository name.
+
+#### I11. Events
+
+- #1604 First pull request: the events dispatcher, and the events the loop raises from its polls.
+- #1608 Second pull request: the /obeya stream carries the event envelopes industry raises.
+- #1638 Spec: plugin endpoints, the providers industry registers for its factories.
+- #1720 The plugin-delivery spec (specified, not delivered) and the event-names check.
+
+#### I12. Clean house
+
+- #1579 Clean house written into the plan.
+- #1581 PR 1: industry upgrade rewrites a 1.0.x config, and cargo xtask config-check.
+- #1587 PR 7: TEHAS_TICKET_CONCURRENCY goes.
+- #1588 config-check prints a pass line for each factory it loaded.
+- #1586 PR 2: test-only helpers and MW_MEM_SCRIPT go.
+- #1591 PR 3: Factory::state_check and factory adopt's store_schema go.
+- #1592 PR 4: the foreman-era and chat-era refusals go.
+- #1596 Step 21: industry's box parser and the tick wording go.
+- #1598 PR 5: the per-role app refusals go.
+- #1600 PR 6: industry upgrade's floor is 1.0.x.
+- #1605 Industry's own MCP server goes, by the owner's decision.
+- #1607 config-check --render writes each factory's pushed form, from the one function provision pushes with.
+- #1619 PR 13: the concierge's filing limit and its filing remnants go.
+- #1622 PR 15: [workshop] retract_links goes; the workshop always retracts.
+- #1630 PR 10: factory-api's pre-1.0 aliases go: runs, time, and the step under progress only.
+- #1629 PR 9: the disk guard's thaw and factory-api's Freeze go; the industry status view is api 2.
+- #1647 config-check --render writes env.redacted, naming the secrets.
+- #1656 PR 14: the concierge's draft cards go; a 1.0.x store's drafts become its lines.
+- #1658 Item 8: every store migration stays; what 1.0.0 left on disk opens under 2.0.
+- #1662 Item 11: a refresh runs tehas refresh --pr N --json.
+- #1668 Epic #415's deploy code goes; industry upgrade drops [[app]] and the deploy token.
+- #1671 The workshop's terminal chat goes; industry upgrade drops [workshop] terminal_chat.
+- #1675 The App's ID is [github] app_id alone; the first-run legacy paths go.
+- #1723 Annex items 12 and 20: settings stops parsing [disk] pause_* and [workshop] host_label; Why::Old goes.
+- #1722 Annex item 19: the docs sweep outside I9's contract.
+
+#### Docs
+
+- #1541 The plan adds the trio, the adapters and the rename to v2.0.0.
+- #1551 The owner's decisions of 2026-11-22 in the plan, the rubric and the ports needs.
+- #1633 docs/contributing.md: one build directory per worktree, and when a pull request merges (issue #1594).
+- #1743 The plan: alpha grade and beta grade work.
+
+#### Vendor (tehas)
+
+- #1563 cargo xtask tehas pull can vendor tehas from one commit on its v2 branch.
+
+#### Other
+
+- #1636 Four flaky tests wait for a signal or take a bound of their own.
+- #1637 Tickets: a plugin's phase is kept and shown by its label's name.
+- #1641 Tickets: one order for a plugin's phase, its name typed for Obeya.
+- #1660 Fleet: the key file's functions say they are the key's; one unit name; no hex hop.
+- #1659 Gateway: the connect-bound test holds under load.
+- #1676 github-client tests: longer windows that hold under load (cache write delay 3 s, limit resets 6 s); replaced by #1678.
+- #1678 github-client tests: three timing tests made event-driven, with no windows (replaces #1676's).
+- #1710 testing: a failing page's panic ends with its failed checks.
+- #1712 workshop: the ticket page's file checks wait for the post, never a fixed time.
+- #1716 Release: alpha pre-releases (vX.Y.Z-alpha.N).
+- #1727 Concierge serve tests wait for what the service says (issue #1628).
+- #1726 industry-loop: no refresh for a pull request whose issue has closed (issue #1486).
+- #1730 The audit agent test holds with any TMPDIR (issue #1729).
+- #1732 The wizard's timing tests wait for what they check (issue #1488).
+- #1728 The two credential writers keep a .previous copy (issue #1462).
+
+#### The release
+
+- #1752 Industry 2.0.0-alpha.1: the version, and `.tehas/coding-standard` is v2.
