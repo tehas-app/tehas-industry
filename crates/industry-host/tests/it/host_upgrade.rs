@@ -699,12 +699,7 @@ fn the_app_key_under_the_workshops_old_name_alone_stops_the_upgrade_before_any_c
     assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
 }
 
-const CHAT: [&str; 4] = [
-    "industry-workshop",
-    "industry-mcp",
-    "industry-millwright",
-    "industry-concierge",
-];
+const CHAT: [&str; 3] = ["industry-workshop", "industry-mcp", "industry-millwright"];
 
 /// A host where an earlier release put the chat's programs and skills.
 fn with_the_chat(l: &Layout) {
@@ -735,7 +730,6 @@ fn an_upgrade_puts_the_chats_programs_and_skills_in_place() {
         "industry-workshop",
         "industry-mcp",
         "industry-millwright",
-        "industry-concierge",
     ] {
         assert!(
             h.ran(&format!("install -m 0755 {new}/{p} {bin}/{p}")),
@@ -845,7 +839,6 @@ fn a_release_without_the_skills_puts_the_old_one_back() {
         "industry-workshop",
         "industry-mcp",
         "industry-millwright",
-        "industry-concierge",
     ] {
         assert!(
             h.ran(&format!("install -m 0755 {bin}/{p}.prev {bin}/{p}")),

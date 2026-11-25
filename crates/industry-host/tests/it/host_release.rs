@@ -90,7 +90,7 @@ fn bootstrap_never_puts_a_secret_in_argv() {
             "scp -q /tmp/d/industry-v0.2.0-linux-x86_64.tar.gz root@factory-host:/tmp/industry-v0.2.0.tar.gz",
             "ssh root@factory-host sudo tar -xzf /tmp/industry-v0.2.0.tar.gz -C /usr/local/bin \
              industry industry-gateway industry-workshop industry-mcp industry-millwright \
-             industry-concierge industry-wizard",
+             industry-wizard",
             "ssh root@factory-host sudo install -d -m 0755 /usr/local/share/industry",
             "ssh root@factory-host sudo rm -rf /usr/local/share/industry/skills",
             "ssh root@factory-host sudo tar -xzf /tmp/industry-v0.2.0.tar.gz -C /usr/local/share/industry skills",
