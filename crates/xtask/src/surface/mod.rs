@@ -94,7 +94,7 @@ pub struct RouteSource {
     pub public: Option<&'static [&'static str]>,
 }
 
-pub const ROUTES: [RouteSource; 7] = [
+pub const ROUTES: [RouteSource; 8] = [
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
@@ -130,6 +130,16 @@ pub const ROUTES: [RouteSource; 7] = [
         prefix: "/host/",
         public: None,
     },
+    // The landing site's `/auth/frame`: the one-use code its page posts to
+    // one named origin alone is public. The rest of the `/auth/` routes are
+    // the workshop's own.
+    RouteSource {
+        kind: "route",
+        file: "crates/workshop/src/web.rs",
+        func: "gate",
+        prefix: "/",
+        public: Some(&["GET /auth/frame"]),
+    },
     // The workshop's own pages and their scripts' routes are internal; the
     // health check and the senders' messages are another program's.
     RouteSource {
@@ -157,6 +167,8 @@ const ANALYTICS: &str = "crates/provision/src/analytics.rs";
 const WORKSHOP_RS: &str = "crates/service-containers/src/workshop.rs";
 const GATEWAY_CONFIG: &str = "crates/gateway/src/config.rs";
 const PROXY: &str = "crates/gateway/src/proxy.rs";
+/// The gateway's recorded answers, including the ones a model server made.
+const GATEWAY_SAMPLES: &str = "crates/gateway/tests/samples";
 const WEB: &str = "crates/workshop/src/web.rs";
 const FRAGMENT: &str = "crates/workshop/src/fragment.rs";
 const OBEYA: &str = "crates/workshop-sync/src/obeya.rs";
@@ -296,7 +308,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         }
     }
     bridge(&code, &mut all)?;
-    gateway(&code, &mut all)?;
+    gateway(&code, root, &mut all)?;
     github(&code, root, &mut all)?;
     milestones(&code, &mut all)?;
     for w in code
@@ -878,7 +890,7 @@ fn assigned_keys(block: &syn::Block) -> BTreeSet<String> {
 
 /// The gateway: its routes under a pool, the headers it reads and the
 /// statuses it answers with.
-fn gateway(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
+fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(), String> {
     let split = code.function(PROXY, "split")?;
     let v1 = literals(split.block)
         .into_iter()
@@ -929,6 +941,29 @@ fn gateway(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
             all.insert(format!("gateway-status {n}"));
         }
     }
+    // The pass-through rule: a model server's status and body reach the
+    // caller unchanged. The relayed samples are its source: their statuses
+    // are the server's, and `samples.rs` fails when the gateway makes one
+    // up. A pass-through with no sample left has nothing that pins it.
+    let mut relayed = 0;
+    let dir = std::fs::read_dir(root.join(GATEWAY_SAMPLES))
+        .map_err(|e| format!("{GATEWAY_SAMPLES}: {e}"))?;
+    for e in dir {
+        let name = e
+            .map_err(|e| format!("{GATEWAY_SAMPLES}: {e}"))?
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        if name.ends_with(".relayed.json") || name == "gateway.429.json" {
+            relayed += 1;
+        }
+    }
+    if relayed == 0 {
+        return Err(format!(
+            "{GATEWAY_SAMPLES}: no relayed sample: the pass-through has nothing that pins it"
+        ));
+    }
+    all.insert("gateway-passthrough model-status".to_owned());
     Ok(())
 }
 

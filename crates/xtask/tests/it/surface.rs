@@ -93,6 +93,7 @@ fn the_list_holds_every_kind() {
         "file",
         "flag",
         "gateway-header",
+        "gateway-passthrough",
         "gateway-route",
         "gateway-status",
         "header",
