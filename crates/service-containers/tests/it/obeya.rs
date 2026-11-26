@@ -31,7 +31,7 @@ const SANDBOXED: &str = "Name:\ttehas-obeya\nNoNewPrivs:\t1\nCapEff:\t0000000000
                          CapBnd:\t0000000000000000\n";
 /// Obeya's fixed address on the example's bridge, below the wizard's.
 const ADDRESS: &str = "192.0.2.252";
-const TAG: &str = "v0.1.0";
+const TAG: &str = "v1.0.0";
 /// The version main.rs passes in, industry's; a version that is no crate's.
 const INDUSTRY_VERSION: &str = "9.8.7";
 /// What the fake `tar` unpacks as the program.
@@ -42,7 +42,7 @@ const WORKSHOP: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"
     obeya = true\n";
 const OBEYA: &str = "\n[obeya]\nlisten = \"0.0.0.0:8493\"\nurl = \"http://obeya.tehas\"\n\
     model = \"qwen3.8-flash-next\"\npool = \"main\"\n\n\
-    [obeya.release]\ntag = \"v0.1.0\"\nkey = \"obeya-minisign.pub\"\n";
+    [obeya.release]\ntag = \"v1.0.0\"\nkey = \"obeya-minisign.pub\"\n";
 
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(Path::new(FIXTURES).join(name)).unwrap()
@@ -533,14 +533,14 @@ fn a_release_not_signed_as_obeyas_is_refused_before_any_container() {
     let f = Fake::default();
     fresh_signed(&f, "obeya-as-industry.txt.minisig");
     let e = refused_before_any_container(&f, &w);
-    assert!(e.contains("not as \"tehas-obeya v0.1.0"), "{e}");
+    assert!(e.contains("not as \"tehas-obeya v1.0.0"), "{e}");
 
     // Industry's own signature, made with another key.
     let w = world();
     let f = Fake::default();
     fresh_signed(&f, "release.txt.minisig");
     let e = refused_before_any_container(&f, &w);
-    assert!(e.contains("Obeya v0.1.0"), "{e}");
+    assert!(e.contains("Obeya v1.0.0"), "{e}");
     assert!(!w.kept().join("bin").exists());
 
     // Signed by Obeya's key, and the settings name another key.
@@ -555,11 +555,11 @@ fn a_release_not_signed_as_obeyas_is_refused_before_any_container() {
 #[test]
 fn a_release_not_on_github_is_refused_before_any_container() {
     let w = world();
-    w.industry_toml("tag = \"v0.1.0\"", "tag = \"v0.2.0\"");
+    w.industry_toml("tag = \"v1.0.0\"", "tag = \"v2.0.0\"");
     let f = Fake::default();
     fresh(&f);
     let e = refused_before_any_container(&f, &w);
-    assert!(e.contains("Obeya v0.2.0"), "{e}");
+    assert!(e.contains("Obeya v2.0.0"), "{e}");
 }
 
 #[test]
@@ -663,7 +663,7 @@ fn a_bad_setting_stops_create_before_any_machine() {
     // No [obeya.release]: nothing to run.
     let w = world();
     w.industry_toml(
-        "\n[obeya.release]\ntag = \"v0.1.0\"\nkey = \"obeya-minisign.pub\"\n",
+        "\n[obeya.release]\ntag = \"v1.0.0\"\nkey = \"obeya-minisign.pub\"\n",
         "",
     );
     assert!(refused_before_any_machine(&w).contains("[obeya.release] is needed"));
