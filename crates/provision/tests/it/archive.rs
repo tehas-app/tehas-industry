@@ -1092,7 +1092,7 @@ fn another_settings_exit_from_the_copy_fails_the_run() {
         "{e}"
     );
     assert!(e.contains("analytics are off"), "{e}");
-    assert!(e.contains("tehas analytics report"), "{e}");
+    assert!(e.contains("`tehas analytics` as the factory"), "{e}");
     assert!(
         !f.ran("analytics.db /"),
         "nothing is pulled: {:?}",
