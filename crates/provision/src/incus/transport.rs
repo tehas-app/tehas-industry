@@ -7,7 +7,7 @@ use std::io;
 use std::time::Duration;
 
 use super::argv::Line;
-use crate::backend::Output;
+use super::factory::Output;
 use crate::create::{ASK_BOUND, Runner, System};
 
 /// Which of today's ways of running a command a call takes.

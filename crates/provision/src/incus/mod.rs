@@ -1,9 +1,10 @@
 //! The Incus adapter of the machine port: the one module that knows Incus.
 //! `argv` writes its command lines, `classify` reads its answers, and
-//! `transport` carries them. The bounds of today are kept here (R6): the
-//! bound on a question for asks and inputs, and none yet for a launch, a
-//! push or a step that streams, each counted by `incus-unbounded` until it
-//! has one.
+//! `transport` carries them. `factory` runs a factory's own command as its
+//! user: the factory API's `Backend` over Incus. The bounds of today are
+//! kept here (R6): the bound on a question for asks and inputs, and none
+//! yet for a launch, a push or a step that streams, each counted by
+//! `incus-unbounded` until it has one.
 //!
 //! A fault is worded as today's caller words it: the operation in front
 //! (`the hold note: incus config set`, `incus start`, `read limits.cpu of
@@ -14,12 +15,13 @@
 
 pub(crate) mod argv;
 mod classify;
+pub mod factory;
 pub(crate) mod transport;
 
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
-use crate::backend::Output;
+use factory::Output;
 use crate::create::{BOOT_PAUSE, Boot as BootSeen, Runner, TIMED_OUT, boot_state};
 use crate::machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got, GuestFile,
