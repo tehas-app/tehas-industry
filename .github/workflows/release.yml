@@ -27,9 +27,15 @@
 # `industry bootstrap`, `upgrade` and `install` check, so a signed file of
 # another release or of tehas is refused.
 #
+# The same files go to object storage, public read and listing off, where
+# anyone downloads them with no credential (tehas-industry#1824):
+# <root>/<tag>/<file>, and <root>/latest naming the newest stable tag.
+#
 # Secrets: INDUSTRY_MINISIGN_SECRET_KEY, the whole secret key file, and
 # INDUSTRY_MINISIGN_PASSWORD, its password, only when the key has one. No other
 # workflow names them. The public half is deploy/minisign.pub.
+# INDUSTRY_RELEASES_S3_ACCESS_KEY and _SECRET_KEY, a key that may only
+# write to the releases bucket.
 name: release
 on:
   push:
@@ -159,6 +165,63 @@ jobs:
               minisign -S -s "$key" -m "$f" -t "industry $TAG $name" >/dev/null
             minisign -V -p deploy/minisign.pub -m "$f" | grep -qx "Trusted comment: industry $TAG $name"
           done
+      - name: copy the release to object storage, where it downloads with no credential
+        # tehas-industry#1824: `industry upgrade` and `bootstrap` read the
+        # files here, with no credential, and check each signature. Public
+        # read, listing off. The root is provision::layout::release::ROOT;
+        # crates/provision/tests/it/downloads.rs fails when they differ.
+        # Before the GitHub release, so a failed copy publishes nothing; a
+        # rerun puts the same files again. `latest` goes last, only for a
+        # stable release, and only when it is not older than the tag
+        # `latest` names now: a backport such as v1.0.3 after v2.0.0, or a
+        # rerun of an older release, leaves it, and is not GitHub's latest
+        # either.
+        env:
+          RELEASES_ROOT: https://idfq4.upcloudobjects.com/tehas-releases/tehas-industry
+          RELEASES_REGION: europe-1
+          INDUSTRY_RELEASES_S3_ACCESS_KEY: ${{ secrets.INDUSTRY_RELEASES_S3_ACCESS_KEY }}
+          INDUSTRY_RELEASES_S3_SECRET_KEY: ${{ secrets.INDUSTRY_RELEASES_S3_SECRET_KEY }}
+        run: |
+          [ -n "$INDUSTRY_RELEASES_S3_ACCESS_KEY" ] && [ -n "$INDUSTRY_RELEASES_S3_SECRET_KEY" ] ||
+            { echo "the secrets INDUSTRY_RELEASES_S3_ACCESS_KEY and _SECRET_KEY are not set" >&2; exit 1; }
+          # The key goes to curl in its config on standard input, never on
+          # a command line.
+          # curl's config reads \ and " in a quoted value as escapes.
+          quoted() { local v=${1//\\/\\\\}; printf '%s' "${v//\"/\\\"}"; }
+          put() {
+            printf 'user = "%s:%s"\n' "$(quoted "$INDUSTRY_RELEASES_S3_ACCESS_KEY")" "$(quoted "$INDUSTRY_RELEASES_S3_SECRET_KEY")" |
+              curl -fsS --retry 3 --retry-all-errors -K - \
+                --aws-sigv4 "aws:amz:$RELEASES_REGION:s3" -T "$1" "$RELEASES_ROOT/$2" >/dev/null
+          }
+          for f in "$DIST"/*; do
+            put "$f" "$TAG/$(basename "$f")"
+            echo "copied $(basename "$f")"
+          done
+          # Each file reads back with no credential, byte for byte.
+          for f in "$DIST"/*; do
+            curl -fsS "$RELEASES_ROOT/$TAG/$(basename "$f")" | cmp - "$f"
+          done
+          if [ "$MAKE_LATEST" = true ]; then
+            code=$(curl -sS -o "$RUNNER_TEMP/latest.now" -w '%{http_code}' "$RELEASES_ROOT/latest")
+            case $code in
+              200) now=$(cat "$RUNNER_TEMP/latest.now")
+                [[ $now =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "latest names $now, not a stable tag" >&2; exit 1; }
+                newest=$(printf '%s\n%s\n' "${now#v}" "${TAG#v}" | sort -V | tail -1)
+                if [ "$newest" != "${TAG#v}" ]; then
+                  echo "latest stays $now, newer than $TAG"
+                  echo "MAKE_LATEST=false" >>"$GITHUB_ENV"
+                  MAKE_LATEST=false
+                fi ;;
+              403 | 404) ;;
+              *) echo "latest: answered $code" >&2; exit 1 ;;
+            esac
+          fi
+          if [ "$MAKE_LATEST" = true ]; then
+            printf '%s\n' "$TAG" >"$RUNNER_TEMP/latest"
+            put "$RUNNER_TEMP/latest" latest
+            [ "$(curl -fsS "$RELEASES_ROOT/latest")" = "$TAG" ]
+            echo "latest is $TAG"
+          fi
       - name: publish the release
         env:
           GH_TOKEN: ${{ github.token }}

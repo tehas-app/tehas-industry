@@ -149,11 +149,7 @@ pub fn state_path(state: &Path, factory: &str) -> PathBuf {
 }
 
 pub fn load(path: &Path) -> Result<State, String> {
-    match std::fs::read_to_string(path) {
-        Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
+    Ok(provision::analytics::read_json(path)?.unwrap_or_default())
 }
 
 /// Written whole, so a crash leaves the old state or the new.
