@@ -84,7 +84,7 @@ impl Runner for Fake {
 fn the_upgrade_refuses_beside_the_concierge_before_it_runs() {
     let f = Fake::default();
     f.answer("incus list --format csv -c n ^concierge$", 0, "concierge\n");
-    assert_eq!(upgrade_gated(&f, None, false), ExitCode::from(78));
+    assert_eq!(upgrade_gated(&f, None, false), Some(ExitCode::from(78)));
     // None of the run's own asking happened: the gate stopped it.
     assert!(!f.ran("uname"), "upgrade::run was reached");
 }

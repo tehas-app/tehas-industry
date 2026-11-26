@@ -824,18 +824,18 @@ fn upgrade(args: &[String]) -> Option<ExitCode> {
     if let Err(c) = root() {
         return Some(c);
     }
-    Some(upgrade_gated(&System, wanted.as_deref(), force))
+    upgrade_gated(&System, wanted.as_deref(), force)
 }
 
 /// `industry upgrade` after its argument parsing and the root check: the
 /// concierge gate first, then [`upgrade::run`]. The runner is a parameter,
 /// public for the wiring test, which shows the gate refusing before the
 /// run asks the host anything.
-pub fn upgrade_gated<R: Runner>(r: &R, wanted: Option<&str>, force: bool) -> ExitCode {
+pub fn upgrade_gated<R: Runner>(r: &R, wanted: Option<&str>, force: bool) -> Option<ExitCode> {
     match upgrade::container_left(r) {
         Ok(Some(e)) | Err(e) => {
             say(&e);
-            return ExitCode::from(78);
+            return code(78);
         }
         Ok(None) => {}
     }
@@ -854,10 +854,10 @@ pub fn upgrade_gated<R: Runner>(r: &R, wanted: Option<&str>, force: bool) -> Exi
         verify,
         &mut say,
     ) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => Some(ExitCode::SUCCESS),
         Err(e) => {
             e.lines().for_each(say);
-            ExitCode::from(1)
+            Some(ExitCode::from(1))
         }
     }
 }

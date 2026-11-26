@@ -1,0 +1,378 @@
+//! The port's values: files, sizes, runs and what the host has. Each is
+//! checked when it is built and refuses what it cannot hold.
+
+use std::fmt;
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::time::Duration;
+
+use super::names::{EnvName, GuestPath, Image, Invalid, NameSuffix, UserName, no_nul};
+
+/// A user's numeric ids in a machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Ids {
+    pub uid: u32,
+    pub gid: u32,
+}
+
+/// Who owns a file put in a machine: root, numeric ids, or a user and its
+/// group of the same name.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Owner {
+    Root,
+    Ids(Ids),
+    User(UserName),
+}
+
+/// A file's mode, at most `0o7777`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Mode(u32);
+
+impl Mode {
+    pub fn new(mode: u32) -> Result<Mode, Invalid> {
+        if mode > 0o7777 {
+            return Err(Invalid::new(
+                "a mode",
+                &format!("{mode:o}"),
+                "is above 7777",
+            ));
+        }
+        Ok(Mode(mode))
+    }
+
+    pub fn bits(self) -> u32 {
+        self.0
+    }
+}
+
+/// Where a pushed file goes in a machine, and whose it is there. A push
+/// names its owner by numeric ids only, as Incus takes them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestFile {
+    pub path: GuestPath,
+    pub owner: Option<Ids>,
+    pub mode: Option<Mode>,
+}
+
+/// Where a file put from a body goes, whose it is and its mode, both of
+/// which the write needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PutFile {
+    pub path: GuestPath,
+    pub owner: Owner,
+    pub mode: Mode,
+}
+
+/// A machine's size: CPUs and memory, each at least 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Size {
+    cpus: u16,
+    memory_mib: u32,
+}
+
+impl Size {
+    pub fn new(cpus: u16, memory_mib: u32) -> Result<Size, Invalid> {
+        if cpus == 0 {
+            return Err(Invalid::new("a size", "0 CPUs", "needs at least 1 CPU"));
+        }
+        if memory_mib == 0 {
+            return Err(Invalid::new("a size", "0 MiB", "needs some memory"));
+        }
+        Ok(Size { cpus, memory_mib })
+    }
+
+    pub fn cpus(self) -> u16 {
+        self.cpus
+    }
+
+    pub fn memory_mib(self) -> u32 {
+        self.memory_mib
+    }
+}
+
+/// A machine's own network device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Nic {
+    /// It reaches only the host and the outside, never another machine.
+    pub port_isolated: bool,
+    /// Its address, pinned.
+    pub ipv4: Option<Ipv4Addr>,
+    /// It may not take another address.
+    pub ipv4_filtered: bool,
+}
+
+/// A secret on its way into a machine: never on a command line, and its
+/// Debug prints only its length. No record keeps more of it than that.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(Vec<u8>);
+
+impl Secret {
+    pub fn new(bytes: impl Into<Vec<u8>>) -> Secret {
+        Secret(bytes.into())
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The bytes, for the adapter that writes them to a standard input.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Secret({} bytes)", self.0.len())
+    }
+}
+
+/// How long a call may take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bound {
+    Within(Duration),
+    /// No bound yet. Counted by the architecture test's `incus-unbounded`,
+    /// whose aim is none.
+    Unbounded,
+}
+
+/// A command run in a machine, built by the module that owns its words. The
+/// port passes it on as it is.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GuestCommand {
+    program: String,
+    args: Vec<String>,
+}
+
+impl GuestCommand {
+    pub fn new(program: &str, args: &[&str]) -> Result<GuestCommand, Invalid> {
+        if program.is_empty() {
+            return Err(Invalid::new("a guest command", program, "names no program"));
+        }
+        no_nul("a guest command", program)?;
+        for a in args {
+            no_nul("a guest command's argument", a)?;
+        }
+        Ok(GuestCommand {
+            program: program.to_owned(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+        })
+    }
+
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+
+    pub fn args(&self) -> &[String] {
+        &self.args
+    }
+}
+
+/// Who a command runs as in a machine.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Who {
+    Root,
+    /// A user. With `session`, the uid whose systemd user manager the
+    /// command reaches (`XDG_RUNTIME_DIR` and the session bus).
+    User {
+        name: UserName,
+        session: Option<u32>,
+    },
+}
+
+/// What of a run's output is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keep {
+    /// Its output, and the first line of its standard error.
+    FirstLine,
+    /// Its standard error reaches the terminal, and its last line is kept.
+    LastLine,
+    /// Everything reaches the terminal, and nothing is kept.
+    Stream,
+}
+
+/// One command in a machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub who: Who,
+    pub cwd: Option<GuestPath>,
+    pub env: Vec<(EnvName, String)>,
+    pub cmd: GuestCommand,
+    pub stdin: Option<Secret>,
+    pub within: Bound,
+    /// A limit in the machine, kept by `timeout` there, past which the run
+    /// is ended and reads as [`super::Ended::GuestLimit`].
+    pub guest_limit: Option<Duration>,
+    pub keep: Keep,
+}
+
+impl Run {
+    /// `cmd` as `who`, kept as a question is: its output and the first line
+    /// of its standard error, within `within`.
+    pub fn new(who: Who, cmd: GuestCommand, within: Duration) -> Run {
+        Run {
+            who,
+            cwd: None,
+            env: Vec::new(),
+            cmd,
+            stdin: None,
+            within: Bound::Within(within),
+            guest_limit: None,
+            keep: Keep::FirstLine,
+        }
+    }
+}
+
+/// What a run in a machine did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ran {
+    pub ended: super::Ended,
+    pub stdout: Vec<u8>,
+    /// The line of its standard error that `keep` kept.
+    pub said: String,
+}
+
+/// A note industry keeps on a factory's machine, its own record of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Note {
+    /// Held on purpose by a person, and why.
+    Hold,
+    /// The drain it holds is an upgrade's.
+    Drain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Force {
+    No,
+    Yes,
+}
+
+/// A factory's machine runs its own containers; a service container none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Factory,
+    Service,
+}
+
+/// What a machine is launched with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineSpec {
+    pub image: Image,
+    pub size: Size,
+    /// Rules added to the machine's AppArmor profile.
+    pub apparmor: Option<String>,
+    pub nic: Nic,
+    pub kind: Kind,
+}
+
+/// A shell line on the host whose output feeds a run in a machine, quoted
+/// by the module that builds it. One line, not empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostCommand(String);
+
+impl HostCommand {
+    pub fn shell(line: &str) -> Result<HostCommand, Invalid> {
+        if line.trim().is_empty() || line.contains(['\n', '\r', '\0']) {
+            return Err(Invalid::new(
+                "a host command",
+                line,
+                "is empty or more than one line",
+            ));
+        }
+        Ok(HostCommand(line.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The version of the machine host's tools.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version {
+    pub major: u32,
+    pub minor: u32,
+}
+
+/// The storage pool machines are made on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pool {
+    pub name: String,
+}
+
+/// The bridge the machines are on, as the host has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bridge {
+    pub at: Ipv4Addr,
+    pub prefix: u8,
+    /// The suffix whose names it answers with its own address, when its
+    /// rules are the ones industry writes for one; None for no rules or
+    /// any others.
+    pub names: Option<NameSuffix>,
+}
+
+/// The bridge to make.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeSpec {
+    pub at: Ipv4Addr,
+    pub prefix: u8,
+    pub names: Option<NameSuffix>,
+}
+
+/// What a throwaway machine on the bridge is asked to reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    GitHub,
+    Gateway(SocketAddrV4),
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use crate::machines::*;
+
+    #[test]
+    fn names_fail_closed() {
+        assert!(MachineName::new("tehas").is_ok());
+        for bad in ["", "Tehas", "1a", "a b", "a/b", "a..b", &"a".repeat(64)] {
+            assert!(MachineName::new(bad).is_err(), "{bad}");
+        }
+        assert!(UserName::new("tehas").is_ok());
+        assert!(UserName::new("root;rm").is_err());
+        assert!(EnvName::new("PATH").is_ok());
+        assert!(EnvName::new("A=B").is_err());
+    }
+
+    #[test]
+    fn paths_fail_closed() {
+        assert!(GuestPath::new("/var/tmp/").is_ok());
+        for bad in ["var", "/a/../b", "/a\0", "/a\nb"] {
+            assert!(GuestPath::new(bad).is_err(), "{bad:?}");
+        }
+        assert!(HostPath::new(Path::new("")).is_err());
+    }
+
+    #[test]
+    fn values_fail_closed() {
+        assert!(Size::new(0, 1024).is_err());
+        assert!(Size::new(1, 0).is_err());
+        assert!(Mode::new(0o10000).is_err());
+        assert!(Image::new("-c").is_err());
+        assert!(Image::new("images:debian/13").is_ok());
+        assert!(GuestCommand::new("", &[]).is_err());
+        assert!(GuestCommand::new("cat", &["a\0"]).is_err());
+        assert!(HostCommand::shell("a\nb").is_err());
+        assert!(NameSuffix::new("factories.example").is_ok());
+        assert!(NameSuffix::new("a b").is_err());
+    }
+
+    #[test]
+    fn a_secret_shows_only_its_length() {
+        let s = Secret::new("hunter2");
+        assert_eq!(format!("{s:?}"), "Secret(7 bytes)");
+    }
+}

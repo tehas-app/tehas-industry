@@ -8,6 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Obeya's release tarball, with tar: read in-process, so each entry is
+# checked before its one file is written.
+flate2.workspace = true
 github-client = { path = "../github-client" }
 # Each container's steps are provision's (`create::Step`, `Runner`), and the
 # host's layout and release names.
@@ -17,6 +20,7 @@ queue = { path = "../queue" }
 serde_json.workspace = true
 settings = { path = "../settings" }
 sha2.workspace = true
+tar.workspace = true
 
 [dev-dependencies]
 # A tokens file keeps the app's key as the base64 of its .pem.
