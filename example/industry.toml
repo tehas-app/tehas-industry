@@ -118,38 +118,6 @@ url = "http://192.0.2.1:8480"
 # ref = "v1.0.0"
 # path = "skills"
 
-# The concierge, a customer service bot for anonymous visitors. Optional, and
-# off until this section is here (docs/specs/2026-10-30-concierge.md). A
-# factory of factories/ takes its MCP URL from TEHAS_DOMAIN, in plain http,
-# unless it names one; one this industry does not run names it as mcp_url.
-# Plain http carries a key only to a local name (deploy/README.md, "Where a
-# key may go"), so a factory whose domain is public names an https mcp_url.
-# Its keys are in industry's secrets; deploy/README.md, "Concierge", says how
-# to run it and how to stop it.
-#
-# [concierge]
-# listen = "0.0.0.0:8491"
-# url = "https://concierge.example.org"
-# address_header = "cf-connecting-ip"
-# label = "Ask the concierge"
-# model = "qwen3.8-flash-next"
-# pool = "main"
-#
-# [concierge.limits]
-# tokens_per_day = 500000
-# conversations_per_day = 100
-# messages_per_conversation = 12
-#
-# [concierge.factory.acme-web]
-# repo = "example-org/acme-web"
-# dashboard = "https://acme-web.example.org"
-# mcp_url = "https://acme-web.example.org/mcp"
-#
-# [concierge.factory.acme-site]
-# repo = "acme/site"
-# dashboard = "https://acme.example.org"
-# mcp_url = "https://acme.example.org/mcp"
-
 # The industries industry-fleet drives from a laptop, one table each, and the
 # factories of each. Optional, and read by nothing on a host. Every factory
 # must be a project under factories/, and under one industry only; tag, when

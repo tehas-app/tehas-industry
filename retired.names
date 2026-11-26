@@ -729,7 +729,7 @@ obeya::on(	#1620
 
 # The concierge's filing remnants: the concierge files no issues, the
 # ticket wizard does. `[concierge.limits] filed_per_day` stays off this list,
-# since the loader names it to ignore it in a 1.0.x industry.toml. may_file, mark_filed, note_filed and filed_body stay off it
+# since a 1.0.x industry.toml may still hold it, in the [concierge] the loader ignores. may_file, mark_filed, note_filed and filed_body stay off it
 # too: the wizard and millwright have their own.
 \bADDRESS_FILED\b	#1619
 \baddress_filed\b	#1619
@@ -1388,6 +1388,64 @@ patrol.md	patrol, 2.0
 industry-patrol next	patrol, 2.0
 industry-patrol sandbox	patrol, 2.0
 [patrol] product	patrol, 2.0
+
+# The concierge, removed from 2.0 (owner, 2026-11-25; docs/contract.md,
+# "The concierge is gone"). Bare `concierge` and `[concierge]` stay off:
+# the ignored field, the reserved name, the upgrade-only layer and the
+# upgrade's refusal while its container is there name them. So do
+# `industry-concierge`, which init --units-only takes away from a host,
+# and the two secrets, which industry upgrade unsets.
+industry concierge	concierge removed
+crates/concierge	concierge removed
+"../concierge"	concierge removed
+deploy/concierge	concierge removed
+\bconcierge_service\b	concierge removed
+service_containers::concierge	concierge removed
+settings::Concierge	concierge removed
+settings::CONCIERGE	concierge removed
+settings::Limits	concierge removed
+industry::CONCIERGE	concierge removed
+\bConciergeFactory\b	concierge removed
+\bConciergeFile\b	concierge removed
+\bConciergeFactoryFile\b	concierge removed
+\bConciergeNames\b	concierge removed
+\bConciergeMachine\b	concierge removed
+\bConciergeItem\b	concierge removed
+\bCONCIERGE_ITEM\b	concierge removed
+\bCONCIERGE_CONTAINER\b	concierge removed
+\bconcierge_with\b	concierge removed
+\bconcierge_mcp_key_env\b	concierge removed
+\bCONCIERGE_MCP_KEY_PREFIX\b	concierge removed
+\bCONCIERGE_LABEL_DEFAULT\b	concierge removed
+\bCONCIERGE_LABEL_MAX\b	concierge removed
+\bconcierge_address\b	concierge removed
+\belevate_concierge\b	concierge removed
+\bconcierge_units\b	concierge removed
+\bconcierge_create\b	concierge removed
+\bconcierge_status\b	concierge removed
+\bConciergeCreate\b	concierge removed
+\bConciergeStatus\b	concierge removed
+\bconcierge_limits\b	concierge removed
+\bconcierge_managed\b	concierge removed
+\bis_header_name\b	concierge removed
+settings::is_label	concierge removed
+not_the_concierge	concierge removed
+concierge.gate	concierge removed
+concierge-route	concierge removed
+web::CONCIERGE	concierge removed
+\bKIT_SCRIPTS\b	concierge removed
+anonymous::Seen	concierge removed
+anonymous::gate_reserve	concierge removed
+Anonymous::reserving	concierge removed
+Anonymous::visibility	concierge removed
+Anonymous::renews	concierge removed
+Anonymous::issue	concierge removed
+Anonymous::search	concierge removed
+Ask::Gate	concierge removed
+github::ensure_mark(	concierge removed
+push::MCP_DASHBOARD_KEYS	concierge removed
+FactoryTool::DASHBOARD	concierge removed
+\bon_dashboard\b	concierge removed
 
 # IND-G9: factory-api's old twins, pub(crate) before beta.1
 factory_api::factory::status_args	IND-G9

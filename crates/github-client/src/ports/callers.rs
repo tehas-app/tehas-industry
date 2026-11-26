@@ -44,8 +44,6 @@ pub const WORKSHOP_WIZARD: Caller = Caller::new("workshop.wizard");
 pub const WORKSHOP_REPORT: Caller = Caller::new("workshop.report");
 /// The ticket wizard, as its given token.
 pub(crate) const WIZARD: Caller = Caller::new("wizard.ticket");
-/// The concierge's gate and its tools' reads, anonymous.
-pub(crate) const CONCIERGE: Caller = Caller::new("concierge.gate");
 /// industry-loop's poll of the factories' queues and reviews. Public
 /// because the loop names no adapter: main.rs hands it this name, so the
 /// meter's rows keep one spelling.
@@ -73,7 +71,6 @@ pub(crate) const ALL: &[Caller] = &[
     WORKSHOP_WIZARD,
     WORKSHOP_REPORT,
     WIZARD,
-    CONCIERGE,
     LOOP,
     OM,
     HOST,

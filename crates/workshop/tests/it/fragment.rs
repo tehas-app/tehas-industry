@@ -35,7 +35,6 @@ fn answer() -> Value {
         true,
         Some("http://wizard.example.org/f/acme-web"),
         Some("http://industry.example.org/factory/acme-web/releases"),
-        None,
         NOW,
     )
 }
@@ -111,7 +110,7 @@ fn the_item_goes_after_industrys_and_the_notes_link_through_the_workshop() {
         assert_eq!(v[k], answer()[k], "{k}");
     }
     // Industry gave no menu: Obeya's item is the menu.
-    let bare = bridge_answer(false, None, None, None, NOW);
+    let bare = bridge_answer(false, None, None, NOW);
     let v = fragment::merge(bare, Some(&kept(good())), OBEYA, FACTORY, NOW);
     assert_eq!(ids(&v), ["obeya"], "{v}");
 }
@@ -387,7 +386,7 @@ fn the_sample_fragment_is_taken_whole() {
     });
     let body = serde_json::to_vec(&fragment).unwrap();
     let k = fragment::read(&body, FACTORY, NOW).expect("read");
-    let empty = bridge_answer(false, None, None, None, NOW);
+    let empty = bridge_answer(false, None, None, NOW);
     let merged = fragment::merge(empty, Some(&k), obeya, FACTORY, NOW);
     assert_eq!(merged["menu"].as_array().map(Vec::len), Some(1));
     assert_eq!(merged["menu"][0]["url"], fragment["menu"][0]["url"]);

@@ -1,6 +1,6 @@
 //! One message of the person, from the context to the stored reply: at most
-//! three rounds of three tools, then one call more that may only propose
-//! (patterned on `concierge::turn::run`). The server took the message and
+//! three rounds of three tools, then one call more that may only propose.
+//! The server took the message and
 //! checked the limits before this.
 //!
 //! Tool results stay in this function, so what a file or an issue says
@@ -18,8 +18,8 @@ use crate::tools::{self, OFFER, PROPOSE, Tools};
 const SYSTEM: &str = include_str!("system.md");
 pub const TOOL_ROUNDS: usize = 3;
 pub const TOOLS_PER_ROUND: usize = 3;
-/// All of a turn's reads, as JSON. Twice the concierge's: the wizard reads
-/// code and docs as well as issues.
+/// All of a turn's reads, as JSON: the wizard reads code and docs as well as
+/// issues.
 pub const TURN_RESULT_BYTES: usize = 24_000;
 pub const REPLY_CHARS: usize = 2000;
 /// The most of the plugin skills' text a prompt holds, in bytes.

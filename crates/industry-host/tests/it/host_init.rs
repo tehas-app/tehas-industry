@@ -7,10 +7,8 @@ use std::path::{Path, PathBuf};
 
 use common::{Host, Script};
 use industry_host::check;
-use industry_host::creds::{
-    elevate, elevate_concierge, elevate_obeya, elevate_wizard, elevate_workshop,
-};
-use industry_host::init::{Outcome, Stop, run, units_only};
+use industry_host::creds::{elevate, elevate_obeya, elevate_wizard, elevate_workshop};
+use industry_host::init::{Outcome, Stop, run, take_away_left_behind, units_only};
 use industry_host::prompt::Never;
 use provision::backend::Output;
 use provision::create::Runner;
@@ -127,17 +125,20 @@ fn init_twice_changes_nothing() {
     drop(calls);
 }
 
-/// `[concierge]` in the settings, as a merge brings it.
-fn merge_concierge(l: &Layout) {
-    let toml = l.settings().join("industry.toml");
-    let mut text = std::fs::read_to_string(&toml).unwrap();
-    text.push_str(
-        "\n[concierge]\nlisten = \"0.0.0.0:8491\"\nurl = \"https://concierge.example.org\"\n\
-         address_header = \"cf-connecting-ip\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\
-         [concierge.factory.acme-site]\nrepo = \"acme/site\"\n\
-         dashboard = \"https://acme.example.org\"\nmcp_url = \"https://acme.example.org/mcp\"\n",
-    );
-    std::fs::write(&toml, text).unwrap();
+/// A second factory in the settings, as a merge brings it: init makes its
+/// gateway key in the shared layer.
+fn merge_factory(l: &Layout) {
+    let from = l.settings().join("factories/acme-web");
+    let to = l.settings().join("factories/acme-site");
+    std::fs::create_dir_all(&to).unwrap();
+    for f in ["factory.toml", "instance.env"] {
+        let text = std::fs::read_to_string(from.join(f)).unwrap();
+        std::fs::write(
+            to.join(f),
+            text.replace("example-org/acme-web", "example-org/acme-site"),
+        )
+        .unwrap();
+    }
 }
 
 const GATEWAY_RESTART: &str = "systemctl try-restart industry-gateway.service";
@@ -147,7 +148,7 @@ const LOOP_RESTART: &str = "systemctl try-restart industry-loop.service";
 fn a_new_gateway_key_restarts_the_units_of_the_shared_layer_and_only_them() {
     let (_r, l, h) = ready();
     run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
-    merge_concierge(&l);
+    merge_factory(&l);
     h.calls.borrow_mut().clear();
 
     let out = run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
@@ -202,7 +203,7 @@ fn a_secret_the_gateway_does_not_read_restarts_only_the_loop() {
 fn a_key_written_while_waiting_restarts_the_gateway_when_init_finishes() {
     let (_r, l, h) = ready();
     run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
-    merge_concierge(&l);
+    merge_factory(&l);
     // A pool's token is missing: a restart now would stop a gateway that runs.
     h.answer(
         "systemd-creds decrypt",
@@ -216,10 +217,8 @@ fn a_key_written_while_waiting_restarts_the_gateway_when_init_finishes() {
     assert_eq!(h.count(GATEWAY_RESTART), 0);
 
     // The next run writes nothing new: the key is already there.
-    let keys = format!(
-        "{SECRETS}INDUSTRY_GATEWAY_KEY_CONCIERGE=0123456789abcdef0123456789abcdef9999\n\
-         INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE=0123456789abcdef0123456789abcdef8888\n"
-    );
+    let keys =
+        format!("{SECRETS}INDUSTRY_GATEWAY_KEY_ACME_SITE=0123456789abcdef0123456789abcdef9999\n");
     h.answer("systemd-creds decrypt", 0, &keys);
     h.calls.borrow_mut().clear();
     let out = run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
@@ -590,6 +589,75 @@ fn units_only_reads_the_units_only_when_one_changed() {
 }
 
 #[test]
+fn a_program_the_release_leaves_out_is_taken_away_with_its_prev() {
+    let r = root();
+    let l = Layout::under(&r);
+    std::fs::create_dir_all(l.bin()).unwrap();
+    for p in ["industry", "industry-concierge", "industry-concierge.prev"] {
+        std::fs::write(l.bin().join(p), "x").unwrap();
+    }
+    let mut said = Vec::new();
+    take_away_left_behind(&l, &["industry", "industry-concierge"], &mut |m| {
+        said.push(m.to_owned())
+    });
+    assert!(l.bin().join("industry-concierge").is_file(), "it is listed");
+    assert!(said.is_empty(), "{said:?}");
+    take_away_left_behind(&l, &["industry"], &mut |m| said.push(m.to_owned()));
+    assert!(!l.bin().join("industry-concierge").exists());
+    assert!(!l.bin().join("industry-concierge.prev").exists());
+    assert!(l.bin().join("industry").is_file(), "only the one left out");
+    assert_eq!(said.len(), 2, "{said:?}");
+    take_away_left_behind(&l, &["industry"], &mut |m| said.push(m.to_owned()));
+    assert_eq!(said.len(), 2, "nothing there is nothing said: {said:?}");
+}
+
+#[test]
+fn units_only_takes_away_the_program_left_out_with_its_prev() {
+    let (_r, l, h) = ready();
+    save(&l, &answers()).unwrap();
+    std::fs::create_dir_all(l.bin()).unwrap();
+    std::fs::write(l.bin().join("industry-concierge"), "x").unwrap();
+    std::fs::write(l.bin().join("industry-concierge.prev"), "x").unwrap();
+    let mut said = Vec::new();
+    units_only(&h, &l, &mut |m| said.push(m.to_owned())).unwrap();
+    let listed = industry_host::release::host_programs().unwrap();
+    assert!(
+        !listed.contains(&"industry-concierge"),
+        "this release carries no concierge program"
+    );
+    assert!(!l.bin().join("industry-concierge").exists());
+    assert!(!l.bin().join("industry-concierge.prev").exists());
+    assert!(
+        said.iter()
+            .any(|m| m.contains("/industry-concierge: taken away")),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|m| m.contains("/industry-concierge.prev: taken away")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_left_behind_program_that_cannot_be_taken_away_is_said() {
+    let (_r, l, h) = ready();
+    save(&l, &answers()).unwrap();
+    std::fs::create_dir_all(l.bin()).unwrap();
+    // Something else sits where the program was: the removal fails, and
+    // the run says it rather than pass it by.
+    std::fs::create_dir(l.bin().join("industry-concierge")).unwrap();
+    let mut said = Vec::new();
+    units_only(&h, &l, &mut |m| said.push(m.to_owned())).unwrap();
+    assert!(l.bin().join("industry-concierge").is_dir(), "still there");
+    assert!(
+        said.iter()
+            .any(|m| m.contains("bin/industry-concierge:") && !m.contains("taken away")),
+        "the failed removal was not said: {said:?}"
+    );
+}
+
+#[test]
 fn units_only_writes_nothing_from_settings_that_do_not_load() {
     let (_r, l, h) = ready();
     save(&l, &answers()).unwrap();
@@ -685,31 +753,6 @@ fn elevate_obeya_runs_as_root_with_millwrights_layer_when_there() {
         !elevate_obeya(&l, &l.settings(), false)
             .join(" ")
             .contains("millwright.env")
-    );
-}
-
-#[test]
-fn elevate_concierge_runs_as_industry_with_the_shared_layer() {
-    let l = Layout::system();
-    let line = elevate_concierge(&l, &l.settings()).join(" ");
-    assert!(
-        line.starts_with("--pipe --wait --collect --quiet --uid=industry -p"),
-        "it writes nothing that is root's: {line}"
-    );
-    assert!(
-        line.contains("-p SupplementaryGroups=incus-admin"),
-        "{line}"
-    );
-    assert!(
-        line.contains("-p LoadCredentialEncrypted=industry.env"),
-        "{line}"
-    );
-    assert!(!line.contains("millwright.env"), "{line}");
-    assert!(
-        line.ends_with(
-            "-- /usr/local/bin/industry concierge create --repo /var/lib/industry/settings"
-        ),
-        "{line}"
     );
 }
 

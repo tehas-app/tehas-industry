@@ -43,6 +43,9 @@
 //!   2.0 removes. 1.0 kept it in the app's own layer, `<app>.env`, which is
 //!   no factory's, so the upgrade reads each app's layer too
 //!   ([`Rewrite::app_layers`]) while industry.toml holds `[[app]]`.
+//! - The concierge's gateway key and its keys to the factories' MCP
+//!   servers ([`GONE_CONCIERGE_KEY`], [`GONE_CONCIERGE_MCP_KEYS`]), which
+//!   2.0 removes with the concierge.
 //! - A secret of the per-role apps before the one app in `[github]`, and
 //!   millwright's own token. 1.0 refused each in the shared layer at upgrade
 //!   and in a factory's tokens at create, but `industry secrets set` took
@@ -179,6 +182,12 @@ const ROLE_APP_SECRETS: [&str; 7] = [
     "INDUSTRY_MILLWRIGHT_TOKEN",
 ];
 
+/// The concierge's key at the gateway, under its caller name.
+const GONE_CONCIERGE_KEY: &str = "INDUSTRY_GATEWAY_KEY_CONCIERGE";
+/// What each of the concierge's keys to a factory's MCP server was named
+/// with, the factory's name after it.
+const GONE_CONCIERGE_MCP_KEYS: &str = "INDUSTRY_CONCIERGE_MCP_KEY_";
+
 /// The workshop's names before the renames, as a secret's name carries them:
 /// `INDUSTRY_<old>_<rest>`. 1.0 refused such a secret with a workshop but not
 /// without one, so a 1.0.x layer may still hold one.
@@ -196,8 +205,9 @@ fn under_old_workshop_name(name: &str) -> bool {
 /// refuses since v0.27.0, every secret under the workshop's names before
 /// the renames, which no release since 0.37.x reads, and the secrets of the
 /// per-role apps ([`ROLE_APP_SECRETS`]), which 1.0 refused, the caller
-/// key of industry's own MCP server ([`MCP_CALLER_KEY`]) and an app's deploy
-/// token ([`DEPLOY_TOKEN`]). A commented line sets nothing.
+/// key of industry's own MCP server ([`MCP_CALLER_KEY`]), an app's deploy
+/// token ([`DEPLOY_TOKEN`]) and the concierge's keys. A commented line sets
+/// nothing.
 pub fn unused_secrets(text: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let set = text
@@ -232,6 +242,14 @@ fn why_unused(name: &str) -> Option<String> {
     } else if name == MCP_CALLER_KEY {
         Some(format!(
             "{name} unset: the caller key of industry's own MCP server, which 2.0 removes"
+        ))
+    } else if name == GONE_CONCIERGE_KEY
+        || name
+            .strip_prefix(GONE_CONCIERGE_MCP_KEYS)
+            .is_some_and(|f| !f.is_empty())
+    {
+        Some(format!(
+            "{name} unset: a key of the concierge, which 2.0 removes"
         ))
     } else if name == DEPLOY_TOKEN {
         Some(format!(

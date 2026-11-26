@@ -287,7 +287,7 @@ fn after_the_move_the_tools_docs_and_units_follow() {
     );
     assert!(
         said.iter()
-            .any(|l| l.contains("tehas-mcp.service") && l.contains("[concierge]")),
+            .any(|l| l.contains("tehas-mcp.service") && l.contains("[workshop] decides it")),
         "{said:?}"
     );
     assert!(

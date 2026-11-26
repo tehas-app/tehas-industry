@@ -1227,7 +1227,6 @@ impl Dirs {
         settings.workshop = None;
         settings.notes = Vec::new();
         settings.github = Some(settings::Github { app_id: 1 });
-        settings.concierge = None;
         settings.wizard = None;
         settings.archive = None;
         settings.warehouse = None;
@@ -2457,24 +2456,22 @@ fn newer_orders_release_tags() {
 
 // --- A factory's keys are read before it is touched (AGENTS.md rule 2) --------
 
-fn with_concierge(d: &mut Dirs) {
-    d.settings.concierge = Some(settings::Concierge {
-        listen: "127.0.0.1:8088".parse().unwrap(),
-        url: "https://concierge.example.org".to_owned(),
-        address_header: "X-Forwarded-For".to_owned(),
-        label: "Ask".to_owned(),
+/// Factory `a` in `[workshop]`, so an upgrade writes its MCP key.
+fn with_workshop(d: &mut Dirs) {
+    d.settings.workshop = Some(settings::Workshop {
+        listen: "127.0.0.1:8490".parse().unwrap(),
+        factories: vec!["a".to_owned()],
+        pass_minutes: 10,
+        shift_hours: settings::SHIFT_HOURS_DEFAULT,
+        shift_context_tokens: settings::SHIFT_CONTEXT_TOKENS_DEFAULT,
         model: "m".to_owned(),
         pool: "main".to_owned(),
-        limits: settings::Limits::default(),
-        factories: BTreeMap::from([(
-            "a".to_owned(),
-            settings::ConciergeFactory {
-                repo: "acme/a".to_owned(),
-                dashboard: "https://a.example.org".to_owned(),
-                mcp_url: "https://a.example.org/mcp".to_owned(),
-                managed: true,
-            },
-        )]),
+        vision_model: None,
+        url: None,
+        tickets: settings::Tickets::Labels,
+        wizard: false,
+        obeya: false,
+        senders: Default::default(),
     });
 }
 
@@ -2495,12 +2492,12 @@ fn untouched(f: &Fake) {
 #[tokio::test]
 async fn upgrade_with_no_key_stops_before_the_drain() {
     for mut d in [Dirs::release("v2.31.0"), Dirs::new("v2.31.0")] {
-        with_concierge(&mut d);
+        with_workshop(&mut d);
         let f = upgradable("v2.30.0", "v2.31.0");
         let (r, _) = run_upgrade(&f, &d).await;
         let (code, why) = outcome(r);
         assert_ne!(code, 0);
-        assert!(why.contains("INDUSTRY_CONCIERGE_MCP_KEY_A"), "{why}");
+        assert!(why.contains("INDUSTRY_MCP_KEY_A"), "{why}");
         assert!(!why.contains("drained"), "nothing was drained: {why}");
         untouched(&f);
     }
@@ -2509,10 +2506,10 @@ async fn upgrade_with_no_key_stops_before_the_drain() {
 #[tokio::test]
 async fn upgrade_with_a_malformed_key_stops_before_the_drain() {
     let mut d = Dirs::release("v2.31.0");
-    with_concierge(&mut d);
+    with_workshop(&mut d);
     std::fs::write(
         d.secrets.join("a.env"),
-        format!("{}INDUSTRY_CONCIERGE_MCP_KEY_A=short\n", key_line()),
+        format!("{}INDUSTRY_MCP_KEY_A=short\n", key_line()),
     )
     .unwrap();
     let f = upgradable("v2.30.0", "v2.31.0");
@@ -2526,11 +2523,11 @@ async fn upgrade_with_a_malformed_key_stops_before_the_drain() {
 #[tokio::test]
 async fn upgrade_with_a_good_key_goes_on() {
     let mut d = Dirs::release("v2.31.0");
-    with_concierge(&mut d);
+    with_workshop(&mut d);
     let key = "k".repeat(40);
     std::fs::write(
         d.secrets.join("a.env"),
-        format!("{}INDUSTRY_CONCIERGE_MCP_KEY_A={key}\n", key_line()),
+        format!("{}INDUSTRY_MCP_KEY_A={key}\n", key_line()),
     )
     .unwrap();
     let f = upgradable("v2.30.0", "v2.31.0");
@@ -2543,7 +2540,7 @@ async fn upgrade_with_a_good_key_goes_on() {
 #[tokio::test]
 async fn no_drain_writes_no_env_so_it_needs_no_key() {
     let mut d = Dirs::release("v2.31.0");
-    with_concierge(&mut d);
+    with_workshop(&mut d);
     let f = upgradable("v2.30.0", "v2.31.0");
     let (r, _) = run_upgrade_with(&f, &d, true).await;
     r.unwrap();

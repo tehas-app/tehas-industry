@@ -10,6 +10,7 @@ use super::front;
 use super::machine;
 use super::preflight;
 use super::prompt::Prompt;
+use super::release;
 use super::settings_phase::{self, Needs};
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
@@ -77,8 +78,9 @@ fn millwright_factories(s: &Settings) -> Option<Vec<String>> {
 /// settings, read by systemd only when one changed. After every pull, so a
 /// change to `[millwright] factories` reaches its unit's credential lines.
 /// Settings that do not load stop it before any unit is written: a unit
-/// written from them could drop millwright's lines it still needs. True
-/// when a unit changed.
+/// written from them could drop millwright's lines it still needs. So does
+/// a release whose program list cannot be read, the list the removal of a
+/// left-behind program is decided from. True when a unit changed.
 pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> Result<bool, Stop> {
     let a = answers::load(l)
         .map_err(Stop::Settings)?
@@ -86,9 +88,11 @@ pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> R
     let dir = settings_phase::settings_dir(l, &a);
     let s = settings_phase::load(&dir).map_err(Stop::Settings)?;
     let millwright = millwright_factories(&s);
+    let listed = release::host_programs().map_err(Stop::Failed)?;
     let changed = machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?;
     part_link(l, say);
     front(r, l, say);
+    take_away_left_behind(l, &listed, say);
     if changed {
         run_steps(
             r,
@@ -102,6 +106,28 @@ pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> R
         .map_err(Stop::Failed)?;
     }
     Ok(changed)
+}
+
+/// Each program an earlier release put in place that `listed`, this
+/// release's host programs, leaves out ([`release::left_behind`]), taken
+/// away with the copy an upgrade kept of it as `.prev`. Every upgrade runs
+/// `--units-only` from the program it puts in place, so this is where the
+/// host stops holding them. Each one taken away is said; one that cannot be
+/// is said and stops nothing.
+pub fn take_away_left_behind(l: &Layout, listed: &[&str], say: &mut impl FnMut(&str)) {
+    for p in release::left_behind(listed) {
+        for name in [p.to_owned(), format!("{p}.prev")] {
+            let at = l.bin().join(&name);
+            match std::fs::remove_file(&at) {
+                Ok(()) => say(&format!(
+                    "{}: taken away, since this release does not carry {p}",
+                    at.display()
+                )),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => say(&format!("{}: {e}", at.display())),
+            }
+        }
+    }
 }
 
 /// The link for `tehas industry`. A link that cannot be made is said and

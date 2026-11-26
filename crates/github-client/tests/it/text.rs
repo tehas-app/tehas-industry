@@ -241,7 +241,6 @@ fn the_queues_labels_are_the_adapters_words() {
 #[test]
 fn industry_labels_are_apart_from_the_vendored_table() {
     for l in [
-        industry::CONCIERGE,
         industry::OM,
         industry::FROM_MILLWRIGHT,
         industry::UNTRIAGED,

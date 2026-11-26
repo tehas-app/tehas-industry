@@ -38,6 +38,7 @@ pause_above = 92
 pause_undo = 87
 pause_free_bytes = 8589934592
 
+# The concierge, which 2.0 removes, as a 1.0.x tree holds it.
 [concierge]
 listen = "0.0.0.0:8491"
 url = "https://concierge.example.org"
