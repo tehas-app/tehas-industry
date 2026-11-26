@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::{
     Boot, Bridge, BridgeSpec, Did, Force, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids,
     MachineName, MachineSpec, NameSuffix, Nic, Note, Pool, Presence, ProgramName, PutFile, Ran,
-    Reach, Run, Secret, Size, Target, UserName, Version,
+    Reach, RootUsage, Run, Secret, Size, Target, UserName, Version,
 };
 
 /// Reads only. Fleet, millwright's reports and the doctor take this.
@@ -65,7 +65,7 @@ pub trait Machines: MachineState {
     ) -> Did;
     fn ids(&self, t: &Target, user: &UserName) -> Got<Ids>;
     /// Bytes the machine's root disk holds.
-    fn root_disk_used(&self, m: &MachineName) -> Got<u64>;
+    fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage>;
 }
 
 /// A port borrowed answers as the port: a runner hands its machines out by
@@ -144,7 +144,7 @@ impl<M: Machines + ?Sized> Machines for &M {
     fn ids(&self, t: &Target, user: &UserName) -> Got<Ids> {
         (**self).ids(t, user)
     }
-    fn root_disk_used(&self, m: &MachineName) -> Got<u64> {
+    fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage> {
         (**self).root_disk_used(m)
     }
 }

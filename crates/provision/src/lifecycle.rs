@@ -512,25 +512,17 @@ async fn newest_release<B: Backend>(
 
 /// Whether release tag `a` comes after `b`. A tag that does not parse is
 /// never newer, so a lookup cannot move a factory to a value it cannot read.
-/// A prerelease comes before its release.
+/// A prerelease comes before its release, alpha before beta before rc, and
+/// a higher number of a stage is newer.
 pub fn newer(a: &str, b: &str) -> bool {
-    match (tag_key(a), tag_key(b)) {
+    match (
+        queue::milestone::Tag::parse(a),
+        queue::milestone::Tag::parse(b),
+    ) {
         (Some(a), Some(b)) => a > b,
         (Some(_), None) => true,
         _ => false,
     }
-}
-
-/// The order of a release tag `vX.Y.Z[-pre]`, none for any other text.
-fn tag_key(t: &str) -> Option<(u64, u64, u64, bool)> {
-    let rest = t.strip_prefix('v')?;
-    let (v, pre) = match rest.split_once('-') {
-        Some((v, _)) => (v, true),
-        None => (rest, false),
-    };
-    let mut n = v.split('.').map(|p| p.parse::<u64>().ok());
-    let k = (n.next()??, n.next()??, n.next()??, !pre);
-    n.next().is_none().then_some(k)
 }
 
 /// Whether `tag` is older than [`factory_api::LOWEST`]. This is industry's
@@ -538,7 +530,10 @@ fn tag_key(t: &str) -> Option<(u64, u64, u64, bool)> {
 /// parse is taken as in range, as `settings::load` has already checked its
 /// shape. A prerelease comes before its release.
 fn below_lowest(tag: &str) -> bool {
-    match (tag_key(tag), tag_key(factory_api::LOWEST)) {
+    match (
+        queue::milestone::Tag::parse(tag),
+        queue::milestone::Tag::parse(factory_api::LOWEST),
+    ) {
         (Some(t), Some(lowest)) => t < lowest,
         _ => false,
     }

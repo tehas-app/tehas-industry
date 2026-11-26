@@ -12,7 +12,7 @@ use super::{
     Boot, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got, GuestCommand, GuestFile,
     GuestPath, HostCommand, HostPath, Ids, MachineHost, MachineName, MachineSpec, MachineState,
     Machines, NameSuffix, Nic, Note, Op, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal,
-    Run, Said, Secret, Sent, Size, Target, UserName, Version, Who,
+    RootUsage, Run, Said, Secret, Sent, Size, Target, UserName, Version, Who,
 };
 
 /// One call the fake was asked, with what a test may assert on. A secret
@@ -153,7 +153,7 @@ struct Machine {
     notes: BTreeMap<Note, String>,
     users: BTreeMap<UserName, Ids>,
     files: BTreeMap<GuestPath, Vec<u8>>,
-    disk_used: u64,
+    disk_used: RootUsage,
     boots: VecDeque<BootStep>,
 }
 
@@ -218,7 +218,7 @@ impl FakeMachines {
                 notes: BTreeMap::new(),
                 users: BTreeMap::new(),
                 files: BTreeMap::new(),
-                disk_used: 0,
+                disk_used: RootUsage::NotKnown,
                 boots: VecDeque::new(),
             })
             .presence = presence;
@@ -248,8 +248,8 @@ impl FakeMachines {
         })
     }
 
-    pub fn disk_used(&self, t: &Target, bytes: u64) -> &Self {
-        self.with_machine(t, |m| m.disk_used = bytes)
+    pub fn disk_used(&self, t: &Target, used: RootUsage) -> &Self {
+        self.with_machine(t, |m| m.disk_used = used)
     }
 
     /// What a machine's boot shows, in turn. A boot that shows only
@@ -692,7 +692,7 @@ impl Machines for FakeMachines {
         })
     }
 
-    fn root_disk_used(&self, m: &MachineName) -> Got<u64> {
+    fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage> {
         self.call(Call::RootDiskUsed(m.clone()))?;
         self.there(&self.note_of(m), |m| Ok(m.disk_used))
     }

@@ -10,9 +10,9 @@
 
 use std::collections::BTreeSet;
 
-use serde::Deserialize;
 use tehas_ports::{Bound, ChangeNo, ChangedFile, Outcome, RepoPath, Unread, Whole};
 
+use super::super::rest_shapes::RestFile;
 use super::super::site::Handle;
 
 /// The most a page of GitHub's asks for.
@@ -24,14 +24,6 @@ pub(crate) const LISTED_MAX: usize = 3000;
 /// The path of page `page` of the files of pull request `no`, `per` a page.
 pub(crate) fn files_path(owner: &str, name: &str, no: u64, per: u32, page: u32) -> String {
     format!("/repos/{owner}/{name}/pulls/{no}/files?per_page={per}&page={page}")
-}
-
-/// A file as GitHub's REST list answers it.
-#[derive(Deserialize)]
-struct RestFile {
-    filename: String,
-    additions: u32,
-    deletions: u32,
 }
 
 impl Handle {
