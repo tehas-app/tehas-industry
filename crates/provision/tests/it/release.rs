@@ -62,33 +62,33 @@ fn verify_refuses_another_products_file() {
     assert!(e.contains("tehas v0.10.0 install"), "{e}");
 }
 
-const OBEYA_FILE: &str = "tehas-obeya-v0.1.0-linux-x86_64.tar.gz";
+const OBEYA_FILE: &str = "tehas-obeya-v1.0.0-linux-x86_64.tar.gz";
 
 #[test]
 fn verify_obeya_accepts_obeyas_signature_of_that_file_of_that_tag() {
     let key = fixture("obeya-test-key.pub");
     let data = fixture("obeya-release.txt");
     let sig = fixture("obeya-release.txt.minisig");
-    verify_obeya(&key, data.as_bytes(), &sig, "v0.1.0", OBEYA_FILE).unwrap();
+    verify_obeya(&key, data.as_bytes(), &sig, "v1.0.0", OBEYA_FILE).unwrap();
     assert!(
-        verify_obeya(&key, b"something else", &sig, "v0.1.0", OBEYA_FILE).is_err(),
+        verify_obeya(&key, b"something else", &sig, "v1.0.0", OBEYA_FILE).is_err(),
         "other data"
     );
     let e = verify_obeya(
         &key,
         data.as_bytes(),
         &sig,
-        "v0.2.0",
-        "tehas-obeya-v0.2.0-linux-x86_64.tar.gz",
+        "v2.0.0",
+        "tehas-obeya-v2.0.0-linux-x86_64.tar.gz",
     )
     .unwrap_err();
-    assert!(e.contains("not as \"tehas-obeya v0.2.0"), "{e}");
+    assert!(e.contains("not as \"tehas-obeya v2.0.0"), "{e}");
     let e = verify_obeya(
         &key,
         data.as_bytes(),
         &sig,
-        "v0.1.0",
-        "tehas-obeya-v0.1.0-linux-aarch64.tar.gz",
+        "v1.0.0",
+        "tehas-obeya-v1.0.0-linux-aarch64.tar.gz",
     )
     .unwrap_err();
     assert!(e.contains("signed as"), "another architecture's file: {e}");
@@ -103,28 +103,28 @@ fn verify_obeya_refuses_industrys_files_and_industry_refuses_obeyas() {
         &key,
         data.as_bytes(),
         &fixture("obeya-as-industry.txt.minisig"),
-        "v0.1.0",
+        "v1.0.0",
         OBEYA_FILE,
     )
     .unwrap_err();
-    assert!(e.contains("industry v0.1.0"), "{e}");
+    assert!(e.contains("industry v1.0.0"), "{e}");
     // Obeya's signature is not industry's, whatever the key.
     let e = verify_industry(
         &key,
         data.as_bytes(),
         &fixture("obeya-release.txt.minisig"),
-        "v0.1.0",
+        "v1.0.0",
         OBEYA_FILE,
     )
     .unwrap_err();
-    assert!(e.contains("tehas-obeya v0.1.0"), "{e}");
+    assert!(e.contains("tehas-obeya v1.0.0"), "{e}");
     // Industry's key does not hold for Obeya's signature.
     assert!(
         verify_obeya(
             &fixture("test-key.pub"),
             data.as_bytes(),
             &fixture("obeya-release.txt.minisig"),
-            "v0.1.0",
+            "v1.0.0",
             OBEYA_FILE,
         )
         .is_err()

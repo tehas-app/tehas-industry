@@ -680,8 +680,11 @@ impl<'a> Tehas<'a> {
         }
         // Which issues are stopped is read from GitHub, as over SSH: the
         // factory's ticket lists are not read (#826). The factory adds only
-        // the word `refused`, and a read of it that fails leaves the stops
-        // plain.
+        // its words: `refused` for a start it refused before any step, and
+        // `not read` for a stop whose newest run the sessions did not
+        // give. A stop plain would read as one whose run was not a
+        // refusal, so the words of every stop are kept, and a `refused`
+        // read that fails at large says so of every stop.
         let stops = match self.stops() {
             Ok(s) => s,
             Err(next) => return next,
@@ -694,13 +697,26 @@ impl<'a> Tehas<'a> {
             let mut args = vec!["refused"];
             args.extend(&numbers);
             let r = capture(&mut self.mcp(&args), None, true);
-            let out = if r.ok() { r.out } else { String::new() };
-            let refused: HashSet<String> = out
-                .lines()
-                .filter_map(|l| l.strip_prefix("refused "))
-                .map(|n| n.trim().to_owned())
-                .collect();
-            print_lines(&read::mark_refused(&stops, &refused));
+            let (refused, unread) = if r.ok() {
+                let mut refused = HashSet::new();
+                let mut unread = HashSet::new();
+                for l in r.out.lines() {
+                    if let Some(n) = l.strip_prefix("refused ") {
+                        refused.insert(n.trim().to_owned());
+                    } else if let Some(n) = l.strip_prefix("not read ") {
+                        unread.insert(n.trim().to_owned());
+                    }
+                }
+                (refused, unread)
+            } else {
+                // The read itself did not answer: every stop's word is
+                // unknown, and none of them is said as not refused.
+                (
+                    HashSet::new(),
+                    numbers.iter().map(|n| (*n).to_owned()).collect(),
+                )
+            };
+            print_lines(&read::mark_words(&stops, &refused, &unread));
         }
         if !self.has_gate() {
             return exit(0);

@@ -218,14 +218,16 @@
 //! tokens_per_person_per_day = 2000000
 //!
 //! [obeya.release]                # needed by industry obeya create
-//! tag = "v0.1.0"                 # the release of tehas-obeya industry runs
+//! tag = "v1.0.0"                 # the release of tehas-obeya industry runs
 //! key = "obeya-minisign.pub"     # its minisign public key, a file in this repository
 //! ```
 //!
 //! Obeya is released from its own repository, signed with its own key.
 //! `[obeya.release]` pins the tag and names the public key's file, a path
 //! inside the settings repository with no `..`. Both are the owner's to
-//! set: `deploy/README.md`, "Obeya", has the steps.
+//! set: `deploy/README.md`, "Obeya", has the steps. The settings check
+//! refuses a tag below `v1.0.0-alpha.1` with 78: an older Obeya does not
+//! speak to industry 2.0's workshop.
 //!
 //! No factory may be named `chat`, `industry`, `gateway`, `wizard` or
 //! `obeya`: those are the chat's, the landing page's, the gateway's, the
@@ -330,7 +332,7 @@ use std::path::{Path, PathBuf};
 use decision::Priority;
 use net::safe_hosts::{self, is_server_url};
 use queue::login::{is_login, is_repo};
-use queue::milestone::is_tag;
+use queue::milestone::{Tag, is_tag};
 use serde::{Deserialize, Serialize};
 
 /// The pool's waiting limit when it sets none: a day.
@@ -5307,6 +5309,13 @@ fn obeya(
     })
 }
 
+/// The lowest release of tehas-obeya industry 2.0 runs, the Obeya kin of
+/// `factory_api::LOWEST`: an older Obeya does not speak to 2.0's workshop.
+/// `industry settings check` and `cargo xtask config-check` refuse a
+/// `[obeya.release]` tag below it with exit 78. Its releases are tagged
+/// alpha, beta and rc only, so [`Tag`] orders every one of them.
+const OBEYA_LOWEST: &str = "v1.0.0-alpha.1";
+
 /// `[obeya.release]`: a release tag, and a key file that is in the settings
 /// repository and there. Whether it holds a key is for `obeya create`, which
 /// reads it.
@@ -5315,11 +5324,23 @@ fn obeya_release(
     root: &Path,
     problems: &mut Vec<String>,
 ) -> view::obeya::Release {
-    if !is_tag(&r.tag) {
-        problems.push(format!(
-            "industry.toml: obeya release tag {:?} is not a release tag, vX.Y.Z",
+    // `is_tag` is the settings' shape test, which takes any prerelease
+    // word; `Tag` is the order, which takes only the stages industry
+    // releases. A tag either of them cannot read is no release.
+    match (Tag::parse(&r.tag), Tag::parse(OBEYA_LOWEST), is_tag(&r.tag)) {
+        // A floor that parses is a fact of this file's const, held by the
+        // unit test in this crate's tests.
+        (Some(tag), Some(lowest), true) if tag >= lowest => {}
+        (Some(_), Some(_), true) => problems.push(format!(
+            "industry.toml: [obeya.release] tag {:?} is below {lowest}, the lowest \
+             release of tehas-obeya industry 2.0 runs; set it to {lowest} or later",
+            r.tag,
+            lowest = OBEYA_LOWEST
+        )),
+        _ => problems.push(format!(
+            "industry.toml: [obeya.release] tag {:?} is not a release tag, vX.Y.Z",
             r.tag
-        ));
+        )),
     }
     let inside = !r.key.is_empty()
         && Path::new(&r.key)

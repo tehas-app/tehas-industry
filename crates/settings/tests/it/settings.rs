@@ -3726,14 +3726,14 @@ fn obeya_release_is_optional_and_read_when_there() {
     let release = |s: &Settings| Obeya::of(s).unwrap().section;
     assert_eq!(release(&obeya_repo().load().unwrap()).release, None);
     let o = release(
-        &obeya_release_repo("v0.1.0", "obeya-minisign.pub")
+        &obeya_release_repo("v1.0.0", "obeya-minisign.pub")
             .load()
             .unwrap(),
     );
     assert_eq!(
         o.release,
         Some(obeya::Release {
-            tag: "v0.1.0".to_owned(),
+            tag: "v1.0.0".to_owned(),
             key: "obeya-minisign.pub".to_owned(),
         })
     );
@@ -3746,11 +3746,11 @@ fn obeya_release_is_optional_and_read_when_there() {
 fn a_bad_obeya_release_stops_loading() {
     refused(
         &obeya_release_repo("0.1.0", "obeya-minisign.pub"),
-        "obeya release tag \"0.1.0\" is not a release tag",
+        "[obeya.release] tag \"0.1.0\" is not a release tag",
     );
     refused(
         &obeya_release_repo("latest", "obeya-minisign.pub"),
-        "obeya release tag \"latest\" is not a release tag",
+        "[obeya.release] tag \"latest\" is not a release tag",
     );
     for outside in [
         "../obeya-minisign.pub",
@@ -3759,24 +3759,73 @@ fn a_bad_obeya_release_stops_loading() {
         "",
     ] {
         refused(
-            &obeya_release_repo("v0.1.0", outside),
+            &obeya_release_repo("v1.0.0", outside),
             "is not a path inside the settings repository",
         );
     }
     refused(
-        &obeya_release_repo("v0.1.0", "keys/obeya.pub"),
+        &obeya_release_repo("v1.0.0", "keys/obeya.pub"),
         "obeya release key \"keys/obeya.pub\" is not a file in the settings repository",
     );
-    let repo = obeya_release_repo("v0.1.0", "obeya-minisign.pub");
+    let repo = obeya_release_repo("v1.0.0", "obeya-minisign.pub");
     rewrite_industry(
         &repo,
         "key = \"obeya-minisign.pub\"\n",
         "key = \"obeya-minisign.pub\"\nurl = \"x\"\n",
     );
     refused(&repo, "unknown field `url`");
-    let repo = obeya_release_repo("v0.1.0", "obeya-minisign.pub");
-    rewrite_industry(&repo, "tag = \"v0.1.0\"\n", "");
+    let repo = obeya_release_repo("v1.0.0", "obeya-minisign.pub");
+    rewrite_industry(&repo, "tag = \"v1.0.0\"\n", "");
     refused(&repo, "missing field `tag`");
+}
+
+/// The Obeya pin's floor: an Obeya older than v1.0.0-alpha.1 does not speak
+/// to industry 2.0's workshop, so the settings check refuses it with 78 and
+/// names the setting, its value and the floor. The floor and above load,
+/// prereleases of 1.0.0 included, since a prerelease orders before its
+/// release.
+#[test]
+fn an_obeya_release_below_the_floor_is_refused() {
+    for below in ["v0.1.0", "v0.6.7"] {
+        refused(
+            &obeya_release_repo(below, "obeya-minisign.pub"),
+            &format!("[obeya.release] tag {below:?} is below v1.0.0-alpha.1"),
+        );
+    }
+    // The one below that only an order can see: an alpha of the floor's
+    // own release, before the floor's alpha.
+    refused(
+        &obeya_release_repo("v1.0.0-alpha.0", "obeya-minisign.pub"),
+        "[obeya.release] tag \"v1.0.0-alpha.0\" is below v1.0.0-alpha.1",
+    );
+    // The floor refuses nothing else: the floor itself, the prereleases of
+    // 1.0.0 that come after it, its release, and all of 2.x.
+    for tag in [
+        "v1.0.0-alpha.1",
+        "v1.0.0-alpha.2",
+        "v1.0.0-beta.0",
+        "v1.0.0-rc.1",
+        "v1.0.0",
+        "v1.2.3",
+        "v2.0.0-alpha.1",
+        "v2.0.0",
+        "v2.4.1",
+    ] {
+        let s = obeya_release_repo(tag, "obeya-minisign.pub").load();
+        assert!(s.is_ok(), "{tag} refused: {:?}", s.err());
+    }
+}
+
+/// The floor is not a shape test: a tag that does not order is refused as
+/// not a release tag, whether or not it is below the floor.
+#[test]
+fn an_unreadable_obeya_release_tag_is_refused() {
+    for bad in ["v1.0.0-dev.1", "v0.9.9-x", "v1.0", "2.0.0", ""] {
+        refused(
+            &obeya_release_repo(bad, "obeya-minisign.pub"),
+            "not a release tag",
+        );
+    }
 }
 
 #[test]
