@@ -1004,8 +1004,12 @@ impl Store {
     /// Open the index read of itself. The schema is millwright's: a database
     /// that is not one is refused, not answered empty (rule 2).
     fn open(path: &std::path::Path) -> Result<Store, String> {
+        // Read only, never created: a wrong path says so plainly, and an
+        // open that could write would leave an empty database to be found
+        // by every later run.
         let db =
-            rusqlite::Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
         let tables: i64 = db
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type = 'table'
