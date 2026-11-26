@@ -16,13 +16,13 @@ use tehas_ports::{Actor, Scope, Site};
 use decision::Priority;
 use provision::backend::Output;
 use provision::create::{
-    Act, Boot, From, HostLine, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct,
-    Probe, RELEASE_DIR, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step,
-    TEHAS_INSTALL_BOUND, TOOLS_BUILD_BOUND, USER_BOUND, boot_state, check_step, create, endpoint,
-    factory_tokens, factory_trees, forget_steps, install_steps, instance_on_machine,
-    instance_push_steps, keep_steps, machine_extra_steps, machine_steps, merge_tokens,
-    refused_tokens, release_files, release_steps, restore_steps, run_steps, slice_check, tokens,
-    upgrade_files, with_mcp,
+    Act, BOOTSTRAP_ROOT_BOUND, Boot, From, HostLine, ISOLATED, Ids, InstancePush, LEVEL_TOOLS,
+    Machine, MachineAct, Probe, RELEASE_DIR, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup,
+    Sources, Step, TEHAS_INSTALL_BOUND, TOOLS_BUILD_BOUND, USER_BOUND, boot_state, check_step,
+    create, endpoint, factory_tokens, factory_trees, forget_steps, install_steps,
+    instance_on_machine, instance_push_steps, keep_steps, machine_extra_steps, machine_steps,
+    merge_tokens, refused_tokens, release_files, release_steps, restore_steps, run_steps,
+    slice_check, tokens, upgrade_files, with_mcp,
 };
 use provision::{GuestCommand, Run, Who};
 
@@ -4491,10 +4491,10 @@ fn a_step_with_a_bound_of_its_own_reaches_the_runner_with_it() {
 }
 
 /// The host steps that mean to work past a run carry a bound of their own,
-/// named for what they bound: the installer and the tool builds run for
-/// over half an hour (tehas's sandbox build alone takes 1800 s), and the
-/// bound on a run would end a build that is going well. A step that builds
-/// nothing keeps the flat bound.
+/// named for what they bound: the installer, the bootstrap halves and the
+/// tool builds run for over half an hour (tehas's sandbox build alone takes
+/// 1800 s), and the bound on a run would end a build that is going well. A
+/// step that builds nothing keeps the flat bound.
 #[test]
 fn the_long_host_steps_carry_their_own_bounds() {
     let install = release_steps(&machine(), Path::new("/tmp/x"), "v0.10.0")
@@ -4517,6 +4517,10 @@ fn the_long_host_steps_carry_their_own_bounds() {
             .unwrap_or_else(|| panic!("no step {what:?}"))
             .within
     };
+    assert_eq!(
+        within(&from_checkout, "bootstrap.sh root"),
+        Some(BOOTSTRAP_ROOT_BOUND)
+    );
     assert_eq!(
         within(&from_checkout, "bootstrap.sh user"),
         Some(TOOLS_BUILD_BOUND)

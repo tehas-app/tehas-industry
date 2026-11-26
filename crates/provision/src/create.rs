@@ -546,6 +546,12 @@ pub const TEHAS_INSTALL_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
 /// build alone takes 1800 s (tehas `host/docs/tools-update.md`).
 pub const TOOLS_BUILD_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
 
+/// How long `./bootstrap.sh root` may take at a create from a checkout: it
+/// apt-gets the system packages tehas needs in the guest, the same work the
+/// release installer carries under [`TEHAS_INSTALL_BOUND`] when it runs the
+/// script. A fresh image has no package index, so a slow mirror has room.
+pub const BOOTSTRAP_ROOT_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
+
 /// `cmd` as root on the machine, its output on the terminal, ended at
 /// `within`.
 fn root_run(
@@ -1776,7 +1782,8 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
                     ]
                     .map(str::to_owned)
                     .to_vec(),
-                ),
+                )
+                .within(BOOTSTRAP_ROOT_BOUND),
                 user("bootstrap.sh user", &["./bootstrap.sh", "user"]).within(TOOLS_BUILD_BOUND),
                 user("bootstrap.sh check", &["./bootstrap.sh", "check"]),
                 Step {
