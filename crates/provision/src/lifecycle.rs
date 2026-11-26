@@ -13,6 +13,10 @@ use crate::archive;
 use crate::backend::{Backend, Factory, Output};
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 use crate::hold::{self, Hold};
+use crate::machines::{
+    Did, Ended, Fault, Force, GuestCommand, MachineName, MachineState, Machines, Note, Ran, Run,
+    Target, Who,
+};
 use settings::edit::{self, FactoryChange};
 
 /// How long one `tehas drain --wait` waits. The backend's `RUN_TIMEOUT` covers
@@ -34,46 +38,41 @@ pub const STILL_EVERY: Duration = Duration::from_secs(5 * 60);
 /// The reason `tehas drain` gives its limit.
 const DRAINING: &str = "draining";
 
-/// The key on the factory's Incus instance that says the drain it holds is
-/// an upgrade's, and its value. tehas's limit says only "draining", so
+/// The value of the drain note (`Note::Drain`) that says the drain the
+/// machine holds is an upgrade's. tehas's limit says only "draining", so
 /// without it a drain that a failed upgrade left looks like a person's, and
 /// the upgrade that then succeeds keeps it: tehas-tehas stood drained for
-/// a night that way. The key is industry's own record of the machine, not a
-/// factory file (AGENTS.md rule 1).
-const DRAIN_KEY: &str = crate::incus::argv::DRAIN_KEY;
+/// a night that way. The note is industry's own record of the machine, not
+/// a factory file (AGENTS.md rule 1).
 const BY_UPGRADE: &str = "upgrade";
 
 /// Whether the drain `name` holds was set by an upgrade. A read that fails
 /// is no: the drain is then kept, as a person's would be.
 fn upgrade_drained<R: Runner>(runner: &R, name: &str) -> bool {
-    runner
-        .ask(
-            "incus",
-            &["config", "get", name, DRAIN_KEY].map(str::to_owned),
-        )
-        .is_ok_and(|out| out.ok() && String::from_utf8_lossy(&out.stdout).trim() == BY_UPGRADE)
+    MachineName::new(name).is_ok_and(|m| {
+        runner
+            .machines()
+            .note(&m, Note::Drain)
+            .is_ok_and(|text| text.as_deref() == Some(BY_UPGRADE))
+    })
 }
 
 /// Mark the drain `name` holds as an upgrade's, or forget that it was. A
 /// failure is said and changes nothing else: without the mark a later
 /// upgrade keeps the drain, which is the safe side.
 fn mark_upgrade_drain<R: Runner>(runner: &R, name: &str, on: bool, say: &mut impl FnMut(&str)) {
-    let args: Vec<String> = if on {
-        ["config", "set", name, DRAIN_KEY, BY_UPGRADE]
-            .map(str::to_owned)
-            .to_vec()
-    } else {
-        ["config", "unset", name, DRAIN_KEY]
-            .map(str::to_owned)
-            .to_vec()
+    let m = match MachineName::new(name) {
+        Ok(m) => m,
+        Err(e) => return say(&format!("the drain's mark on {name} was not changed: {e}")),
     };
-    match runner.ask("incus", &args) {
-        Ok(out) if out.ok() => {}
-        Ok(out) => say(&format!(
-            "the drain's mark on {name} was not changed: {}",
-            out.failure()
-        )),
-        Err(e) => say(&format!("the drain's mark on {name} was not changed: {e}")),
+    let port = runner.machines();
+    let done = if on {
+        port.set_note(&m, Note::Drain, BY_UPGRADE)
+    } else {
+        port.clear_note(&m, Note::Drain)
+    };
+    if let Err(e) = done {
+        say(&e.to_string());
     }
 }
 
@@ -86,36 +85,19 @@ pub fn forget_upgrade_drain<R: Runner>(runner: &R, name: &str, say: &mut impl Fn
 }
 
 /// The state of a factory's machine.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Machine {
-    Missing,
-    Running,
-    Stopped,
+pub use crate::machines::Presence as Machine;
+
+/// The factory's machine. Incus holds no machine by a name it refuses, so
+/// such a name has none.
+fn target(name: &str) -> Option<Target> {
+    MachineName::new(name).ok().map(Target::Factory)
 }
 
-/// Ask Incus for the state of `name`'s machine.
+/// The state of `name`'s machine.
 pub fn machine<R: Runner>(runner: &R, name: &str) -> Result<Machine, String> {
-    let out = runner
-        .ask(
-            "incus",
-            &["query".to_owned(), format!("/1.0/instances/{name}/state")],
-        )
-        .map_err(|e| e.to_string())?;
-    if !out.ok() {
-        // Any other failure is not taken to mean the machine is gone.
-        if out.stderr.contains("not found") {
-            return Ok(Machine::Missing);
-        }
-        return Err(format!("the machine's state: {}", out.failure()));
-    }
-    let v: serde_json::Value =
-        serde_json::from_slice(&out.stdout).map_err(|e| format!("the machine's state: {e}"))?;
-    match v["status"].as_str() {
-        Some("Running") => Ok(Machine::Running),
-        Some("Stopped") => Ok(Machine::Stopped),
-        other => Err(format!(
-            "the machine's state: {other:?} is neither running nor stopped"
-        )),
+    match target(name) {
+        None => Ok(Machine::Missing),
+        Some(t) => runner.machines().state(&t).map_err(|e| e.to_string()),
     }
 }
 
@@ -967,16 +949,9 @@ async fn move_at<R: Runner, B: Backend>(
     }
     if let settings::Source::Checkout { .. } = source {
         let staged = staging(user);
-        let out = runner
-            .ask(
-                "incus",
-                &["exec", name, "--", "rm", "-rf", "--", &staged].map(str::to_owned),
-            )
-            .map_err(|e| e.to_string())?;
-        if !out.ok() {
+        if let Some(why) = remove(runner, name, &staged)? {
             say(&format!(
-                "the old checkout in {staged} was not removed: {}",
-                out.failure()
+                "the old checkout in {staged} was not removed: {why}"
             ));
         }
     }
@@ -994,6 +969,38 @@ async fn move_at<R: Runner, B: Backend>(
     undrain(backend, name, say).await?;
     mark_upgrade_drain(runner, name, false, say);
     Ok(())
+}
+
+/// Remove `path` in `name`'s machine, as root: why it was not, if it was
+/// not. A machine that is gone or stopped is said, as a failed removal
+/// is; any other fault stops the upgrade.
+fn remove<R: Runner>(runner: &R, name: &str, path: &str) -> Result<Option<String>, String> {
+    let rm = GuestCommand::new("rm", &["-rf", "--", path]).map_err(|e| e.to_string())?;
+    let t = target(name).ok_or_else(|| "no machine".to_owned())?;
+    match runner
+        .machines()
+        .exec(&t, &Run::new(Who::Root, rm, create::ASK_BOUND))
+    {
+        Ok(ran) if ran.ended.ok() => Ok(None),
+        Ok(ran) => Ok(Some(failure(&ran))),
+        Err(e @ (Fault::NotFound(_) | Fault::NotRunning(_))) => Ok(Some(e.to_string())),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// How a run that did not succeed ended, in the words of a command's
+/// failure.
+fn failure(ran: &Ran) -> String {
+    let status = match ran.ended {
+        Ended::Exit(c) => Some(c),
+        Ended::GuestLimit | Ended::Signal => None,
+    };
+    Output {
+        status,
+        stdout: Vec::new(),
+        stderr: ran.said.clone(),
+    }
+    .failure()
 }
 
 /// Fail unless the factory holds a drain and no cycle runs.
@@ -1018,13 +1025,14 @@ async fn drained<B: Backend>(backend: &B, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn incus<R: Runner>(runner: &R, args: &[&str]) -> Result<(), String> {
-    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-    let out = runner.ask("incus", &args).map_err(|e| e.to_string())?;
-    if !out.ok() {
-        return Err(format!("incus {}: {}", args[0], out.failure()));
-    }
-    Ok(())
+/// `act` on `name`'s machine, once [`machine`] has found it there.
+fn change<R: Runner>(
+    runner: &R,
+    name: &str,
+    act: impl FnOnce(&dyn Machines, &Target) -> Did,
+) -> Result<(), String> {
+    let t = target(name).ok_or_else(|| "no machine".to_owned())?;
+    act(&runner.machines(), &t).map_err(|e| e.to_string())
 }
 
 /// Start the factory's machine. A drain held before it stopped still holds,
@@ -1038,7 +1046,7 @@ pub fn start<R: Runner>(runner: &R, name: &str, say: &mut impl FnMut(&str)) -> R
         }
         Machine::Running => say("already running"),
         Machine::Stopped => {
-            incus(runner, &["start", name])?;
+            change(runner, name, |m, t| m.start(t))?;
             say("started; a drain it held still holds until undrain");
         }
     }
@@ -1073,7 +1081,7 @@ pub async fn stop<R: Runner, B: Backend>(
         Machine::Stopped => say("already stopped"),
         Machine::Running => {
             drained(backend, name).await?;
-            incus(runner, &["stop", name])?;
+            change(runner, name, |m, t| m.stop(t))?;
             say("stopped");
         }
     }
@@ -1111,7 +1119,7 @@ pub fn destroy<R: Runner>(
             "the machine runs: drain and stop it first (industry factory stop {name})"
         )),
         Machine::Stopped => {
-            incus(runner, &["delete", name])?;
+            change(runner, name, |m, t| m.delete(t, Force::No))?;
             say("destroyed, with its disk");
             Ok(())
         }

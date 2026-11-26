@@ -313,6 +313,16 @@ fn an_unclear_machine_state_is_an_error_not_missing() {
     assert!(machine(&f, "a").is_err());
 }
 
+/// Incus holds no machine by a name it refuses, so such a factory has no
+/// machine and no note, and nothing is asked.
+#[test]
+fn a_name_incus_refuses_has_no_machine() {
+    let f = Fake::default();
+    assert_eq!(machine(&f, "1a"), Ok(Machine::Missing));
+    assert_eq!(hold::read(&f, "1a"), Ok(None));
+    assert!(f.calls().is_empty(), "{:?}", f.calls());
+}
+
 // --- Drain ------------------------------------------------------------------
 
 #[tokio::test]
