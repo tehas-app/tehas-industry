@@ -46,6 +46,7 @@ use super::*;
 use crate::report;
 use mcp::FactoryTool;
 use workshop_sync::flow::{self, Event};
+use workshop_sync::github::Speaker;
 use workshop_sync::obeya as rules;
 
 /// How many of the newest comments, and of the newest marks put on and of
@@ -117,7 +118,7 @@ impl App {
             Err(o) => {
                 eprintln!(
                     "industry-workshop: {f} #{n}: the timeline: {}",
-                    workshop_sync::github::outcome_clause(&o)
+                    workshop_sync::github::outcome_clause(&o, Speaker::Operator)
                 );
                 return error(StatusCode::BAD_GATEWAY, UNREAD_TIMELINE);
             }
@@ -209,7 +210,7 @@ impl App {
                 eprintln!(
                     "industry-workshop: {}: {}",
                     report::REPO,
-                    workshop_sync::github::outcome_clause(&o)
+                    workshop_sync::github::outcome_clause(&o, Speaker::Operator)
                 );
                 return Err(refuse(StatusCode::BAD_GATEWAY, UNASKED));
             }
@@ -302,7 +303,7 @@ impl App {
                 eprintln!(
                     "industry-workshop: filing in {}: {}",
                     report::REPO,
-                    workshop_sync::github::outcome_clause(&o)
+                    workshop_sync::github::outcome_clause(&o, Speaker::Operator)
                 );
                 error(StatusCode::BAD_GATEWAY, NOT_FILED)
             }
