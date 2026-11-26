@@ -136,6 +136,7 @@ fn the_wizard_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "start it",
@@ -164,6 +165,7 @@ fn the_wizard_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "wait for systemd",
@@ -175,6 +177,7 @@ fn the_wizard_container_is_made_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "give the container its own network device",
@@ -209,6 +212,7 @@ fn the_wizard_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "isolate it from the factories",
@@ -239,6 +243,7 @@ fn the_wizard_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "fix its address on the bridge",
@@ -270,6 +275,7 @@ fn the_wizard_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "wait for the boot to end",
@@ -292,6 +298,7 @@ fn the_wizard_container_is_made_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "refresh the package index",
@@ -326,6 +333,7 @@ fn the_wizard_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "install git",
@@ -366,6 +374,7 @@ fn the_wizard_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "leave no setuid file in the container",
@@ -395,6 +404,7 @@ fn the_wizard_container_is_made_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "make the wizard's user",
@@ -434,6 +444,7 @@ fn the_wizard_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "make /var/lib/industry-wizard",
@@ -474,6 +485,7 @@ fn the_wizard_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "make /etc/industry-wizard",
@@ -514,6 +526,7 @@ fn the_wizard_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "make /etc/industry-wizard/secrets",
@@ -554,6 +567,7 @@ fn the_wizard_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
 ]"##
     );
@@ -583,6 +597,7 @@ fn the_wizard_files_and_program_are_put_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "write /etc/industry-wizard/secrets/TOKEN",
@@ -609,6 +624,7 @@ fn the_wizard_files_and_program_are_put_by_these_steps() {
             "a-secret",
         ),
         last_error: false,
+        within: None,
     },
     Step {
         what: "write /etc/industry-wizard/config.json",
@@ -635,6 +651,7 @@ fn the_wizard_files_and_program_are_put_by_these_steps() {
             "{\"a\":1}",
         ),
         last_error: false,
+        within: None,
     },
     Step {
         what: "write /etc/industry-wizard/key.env",
@@ -661,6 +678,7 @@ fn the_wizard_files_and_program_are_put_by_these_steps() {
             "KEY=a-secret\n",
         ),
         last_error: false,
+        within: None,
     },
     Step {
         what: "push industry-wizard",
@@ -685,6 +703,7 @@ fn the_wizard_files_and_program_are_put_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "put industry-wizard in place",
@@ -706,6 +725,7 @@ fn the_wizard_files_and_program_are_put_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "make /etc/systemd/system/industry-wizard.service.d",
@@ -746,6 +766,7 @@ fn the_wizard_files_and_program_are_put_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "write /etc/systemd/system/industry-wizard.service",
@@ -772,6 +793,7 @@ fn the_wizard_files_and_program_are_put_by_these_steps() {
             "[Service]\n",
         ),
         last_error: false,
+        within: None,
     },
     Step {
         what: "systemd: read the unit",
@@ -791,6 +813,7 @@ fn the_wizard_files_and_program_are_put_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
 ]"##
     );
@@ -820,6 +843,7 @@ fn the_wizard_is_started_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "start the wizard with what was written",
@@ -840,6 +864,7 @@ fn the_wizard_is_started_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "see the wizard answer",
@@ -856,6 +881,7 @@ fn the_wizard_is_started_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "remove the secrets the settings dropped",
@@ -883,6 +909,7 @@ fn the_wizard_is_started_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
 ]"##
     );
@@ -931,6 +958,7 @@ fn obeya_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "start it",
@@ -959,6 +987,7 @@ fn obeya_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "wait for systemd",
@@ -970,6 +999,7 @@ fn obeya_container_is_made_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "give the container its own network device",
@@ -1004,6 +1034,7 @@ fn obeya_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "isolate it from the factories",
@@ -1034,6 +1065,7 @@ fn obeya_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "fix its address on the bridge",
@@ -1065,6 +1097,7 @@ fn obeya_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "wait for the boot to end",
@@ -1087,6 +1120,7 @@ fn obeya_container_is_made_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "refresh the package index",
@@ -1121,6 +1155,7 @@ fn obeya_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "install the trusted roots",
@@ -1160,6 +1195,7 @@ fn obeya_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "leave no setuid file in the container",
@@ -1189,6 +1225,7 @@ fn obeya_container_is_made_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "make Obeya's user",
@@ -1228,6 +1265,7 @@ fn obeya_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "make /var/lib/tehas-obeya",
@@ -1268,6 +1306,7 @@ fn obeya_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "make /etc/tehas-obeya",
@@ -1308,6 +1347,7 @@ fn obeya_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "make /etc/tehas-obeya/secrets",
@@ -1348,6 +1388,7 @@ fn obeya_container_is_made_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
 ]"##
     );
@@ -1377,6 +1418,7 @@ fn obeya_files_and_program_are_put_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "write /etc/tehas-obeya/secrets/TOKEN",
@@ -1403,6 +1445,7 @@ fn obeya_files_and_program_are_put_by_these_steps() {
             "a-secret",
         ),
         last_error: false,
+        within: None,
     },
     Step {
         what: "write /etc/tehas-obeya/config.json",
@@ -1429,6 +1472,7 @@ fn obeya_files_and_program_are_put_by_these_steps() {
             "{\"a\":1}",
         ),
         last_error: false,
+        within: None,
     },
     Step {
         what: "write /etc/tehas-obeya/key.env",
@@ -1455,6 +1499,7 @@ fn obeya_files_and_program_are_put_by_these_steps() {
             "KEY=a-secret\n",
         ),
         last_error: false,
+        within: None,
     },
     Step {
         what: "push tehas-obeya",
@@ -1479,6 +1524,7 @@ fn obeya_files_and_program_are_put_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "put tehas-obeya in place",
@@ -1500,6 +1546,7 @@ fn obeya_files_and_program_are_put_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "make /etc/systemd/system/tehas-obeya.service.d",
@@ -1540,6 +1587,7 @@ fn obeya_files_and_program_are_put_by_these_steps() {
         ),
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "write /etc/systemd/system/tehas-obeya.service",
@@ -1566,6 +1614,7 @@ fn obeya_files_and_program_are_put_by_these_steps() {
             "[Service]\n",
         ),
         last_error: false,
+        within: None,
     },
     Step {
         what: "systemd: read the unit",
@@ -1585,6 +1634,7 @@ fn obeya_files_and_program_are_put_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
 ]"##
     );
@@ -1614,6 +1664,7 @@ fn obeya_is_started_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "start Obeya with what was written",
@@ -1634,6 +1685,7 @@ fn obeya_is_started_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "see Obeya answer",
@@ -1650,6 +1702,7 @@ fn obeya_is_started_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
     Step {
         what: "remove the secrets the settings dropped",
@@ -1677,6 +1730,7 @@ fn obeya_is_started_by_these_steps() {
         unless: None,
         stdin: None,
         last_error: false,
+        within: None,
     },
 ]"##
     );
