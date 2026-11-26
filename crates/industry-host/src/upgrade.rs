@@ -47,15 +47,19 @@ const CONCIERGE_LEFT: &str = "concierge";
 /// changed, or None: a container named `concierge`, the 1.x concierge's,
 /// is here. `industry upgrade` exits 78 on it, and so does the settings
 /// check a 1.0.x upgrade asks this release, so the jump from 1.0.x stops
-/// too.
-pub fn container_left<R: Runner>(r: &R) -> Option<String> {
-    provision::backend::container_there(r, CONCIERGE_LEFT).then(|| {
-        format!(
+/// too. An error is the check itself unable to answer: a host cannot be
+/// told it is clear on a question that was not answered, so an error is
+/// refused with 78 as well (fail closed).
+pub fn container_left<R: Runner>(r: &R) -> Result<Option<String>, String> {
+    match provision::backend::container_there(r, CONCIERGE_LEFT) {
+        Ok(true) => Ok(Some(format!(
             "the container {CONCIERGE_LEFT}, the 1.x concierge's, is still on this host: \
              stop and delete it first (incus stop {CONCIERGE_LEFT}; incus delete \
              {CONCIERGE_LEFT}), as docs/upgrade-2.0.md says; nothing was changed"
-        )
-    })
+        ))),
+        Ok(false) => Ok(None),
+        Err(e) => Err(format!("{e}; nothing was changed")),
+    }
 }
 
 /// What was in place before the swap, so a rollback puts back only that and

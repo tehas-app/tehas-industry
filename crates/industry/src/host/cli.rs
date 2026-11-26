@@ -659,15 +659,19 @@ fn secrets_refused_in(s: &settings::Settings, repo: &Path, secrets: &Path) -> Ve
 /// settings in `dir`: a 1.0.x program's upgrade runs no rewrite, so 2.0
 /// would read no ID, and 2.0's own upgrade gives this check the settings
 /// with the ID moved. So is the 1.x concierge's container
-/// ([`upgrade::container_left`]): a 1.0.x upgrade asks this check before
-/// it changes anything.
+/// ([`upgrade::container_left`]), and so is a host the check cannot
+/// answer about: a question not answered is no clearance. A 1.0.x
+/// upgrade asks this check before it changes anything.
 fn host_secrets_refused(s: &settings::Settings, dir: &Path) -> Vec<String> {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let l = Layout::system();
     if !is_root(&status) || !matches!(answers::load(&l), Ok(Some(_))) {
         return Vec::new();
     }
-    let mut out: Vec<String> = upgrade::container_left(&System).into_iter().collect();
+    let mut out: Vec<String> = match upgrade::container_left(&System) {
+        Ok(line) => line.into_iter().collect(),
+        Err(e) => vec![e],
+    };
     for layer in checked_layers(s) {
         match creds::read(&System, &l, &layer) {
             Ok(text) => {
@@ -807,9 +811,12 @@ fn upgrade(args: &[String]) -> Option<ExitCode> {
     if let Err(c) = root() {
         return Some(c);
     }
-    if let Some(e) = upgrade::container_left(&System) {
-        say(&e);
-        return code(78);
+    match upgrade::container_left(&System) {
+        Ok(Some(e)) | Err(e) => {
+            say(&e);
+            return code(78);
+        }
+        Ok(None) => {}
     }
     let verify = |dir: &Path, tag: &str, arch: &str| {
         let [tarball, _, sig] = provision::layout::release::files(tag, arch);

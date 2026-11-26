@@ -3,10 +3,13 @@
 
 use crate::common;
 
+use std::io;
 use std::path::Path;
 
 use common::Host;
 use industry_host::upgrade::{container_left, newer, run};
+use provision::backend::Output;
+use provision::create::Runner;
 use provision::layout::Layout;
 use provision::layout::answers::{Answers, save};
 use provision::layout::release;
@@ -94,13 +97,50 @@ fn quiet() -> impl FnMut(&str) {
 #[test]
 fn a_container_named_concierge_refuses_the_upgrade() {
     let h = Host::default();
-    // The machine's own answer of whether the container is there.
-    h.answer_containing(" info concierge", 0, "Name: concierge\n");
-    let e = container_left(&h).unwrap_or_else(|| panic!("refused"));
+    // The machine's own answers: the list names the container when it is
+    // there, and prints nothing when it is not.
+    h.answer("incus list --format csv -c n ^concierge$", 0, "concierge\n");
+    let e = container_left(&h)
+        .unwrap()
+        .unwrap_or_else(|| panic!("refused"));
     assert!(e.contains("stop and delete it first"), "{e}");
     assert!(e.contains("nothing was changed"), "{e}");
-    h.answer_containing(" info concierge", 1, "");
-    assert_eq!(container_left(&h), None);
+    h.answer("incus list --format csv -c n ^concierge$", 0, "");
+    assert_eq!(container_left(&h).unwrap(), None);
+}
+
+#[test]
+fn a_concierge_check_that_cannot_answer_refuses_the_upgrade() {
+    // Neither a command that cannot run nor a non-zero answer is a no:
+    // both are the check failing to answer, and the upgrade is refused.
+    let e = container_left(&NoIncus).unwrap_err();
+    assert!(
+        e.starts_with("cannot tell whether the container concierge is on this host"),
+        "{e}"
+    );
+    assert!(e.contains("nothing was changed"), "{e}");
+    let h = Host::default();
+    h.answer("incus list --format csv -c n ^concierge$", 1, "");
+    let e = container_left(&h).unwrap_err();
+    assert!(
+        e.starts_with("cannot tell whether the container concierge is on this host"),
+        "{e}"
+    );
+    assert!(e.contains("exited 1"), "{e}");
+    assert!(e.contains("nothing was changed"), "{e}");
+}
+
+/// A host with no `incus` to ask: the command itself does not run.
+struct NoIncus;
+
+impl Runner for NoIncus {
+    fn ask(&self, _: &str, _: &[String]) -> io::Result<Output> {
+        Err(io::Error::other("exec: No such file or directory"))
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.ask(program, args)
+    }
 }
 
 #[test]
