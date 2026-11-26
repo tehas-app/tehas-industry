@@ -59,16 +59,17 @@ pub fn who(login: Option<&str>) -> String {
         .to_owned()
 }
 
-/// `name` as a machine is named; a name Incus refuses is refused here.
-fn machine(name: &str) -> Result<MachineName, String> {
-    MachineName::new(name).map_err(|e| format!("the hold note: {e}"))
+/// The machine of the factory `name`. Incus holds no machine by a name it
+/// refuses, so a read finds none there, and a write says why.
+pub(crate) fn machine(name: &str) -> Result<MachineName, String> {
+    MachineName::new(name).map_err(|e| e.to_string())
 }
 
 /// The note `name` carries, if any. A note that does not read is an error,
 /// never no note. A machine that is not there holds none: the loop asks
 /// for every factory of the settings, made or not.
 pub fn read<R: Runner>(runner: &R, name: &str) -> Result<Option<Hold>, String> {
-    let Ok(m) = MachineName::new(name) else {
+    let Ok(m) = machine(name) else {
         return Ok(None);
     };
     let text = match runner.machines().note(&m, Note::Hold) {
@@ -81,12 +82,16 @@ pub fn read<R: Runner>(runner: &R, name: &str) -> Result<Option<Hold>, String> {
         .map_err(|e| format!("the hold note on {name} does not read: {e}"))
 }
 
+fn machine_to_write(name: &str) -> Result<MachineName, String> {
+    machine(name).map_err(|e| format!("the hold note: {e}"))
+}
+
 /// Keep `hold` as `name`'s note.
 pub fn write<R: Runner>(runner: &R, name: &str, hold: &Hold) -> Result<(), String> {
     let text = serde_json::to_string(hold).map_err(|e| format!("the hold note: {e}"))?;
     runner
         .machines()
-        .set_note(&machine(name)?, Note::Hold, &text)
+        .set_note(&machine_to_write(name)?, Note::Hold, &text)
         .map_err(|e| e.to_string())
 }
 
@@ -94,7 +99,7 @@ pub fn write<R: Runner>(runner: &R, name: &str, hold: &Hold) -> Result<(), Strin
 pub fn clear<R: Runner>(runner: &R, name: &str) -> Result<(), String> {
     runner
         .machines()
-        .clear_note(&machine(name)?, Note::Hold)
+        .clear_note(&machine_to_write(name)?, Note::Hold)
         .map_err(|e| e.to_string())
 }
 

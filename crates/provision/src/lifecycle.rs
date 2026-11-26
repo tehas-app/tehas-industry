@@ -14,8 +14,7 @@ use crate::backend::{Backend, Factory, Output};
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 use crate::hold::{self, Hold};
 use crate::machines::{
-    Did, Ended, Fault, Force, GuestCommand, MachineName, MachineState, Machines, Note, Ran, Run,
-    Target, Who,
+    Did, Fault, Force, GuestCommand, MachineState, Machines, Note, Run, Target, Who,
 };
 use settings::edit::{self, FactoryChange};
 
@@ -49,7 +48,7 @@ const BY_UPGRADE: &str = "upgrade";
 /// Whether the drain `name` holds was set by an upgrade. A read that fails
 /// is no: the drain is then kept, as a person's would be.
 fn upgrade_drained<R: Runner>(runner: &R, name: &str) -> bool {
-    MachineName::new(name).is_ok_and(|m| {
+    hold::machine(name).is_ok_and(|m| {
         runner
             .machines()
             .note(&m, Note::Drain)
@@ -61,7 +60,7 @@ fn upgrade_drained<R: Runner>(runner: &R, name: &str) -> bool {
 /// failure is said and changes nothing else: without the mark a later
 /// upgrade keeps the drain, which is the safe side.
 fn mark_upgrade_drain<R: Runner>(runner: &R, name: &str, on: bool, say: &mut impl FnMut(&str)) {
-    let m = match MachineName::new(name) {
+    let m = match hold::machine(name) {
         Ok(m) => m,
         Err(e) => return say(&format!("the drain's mark on {name} was not changed: {e}")),
     };
@@ -87,10 +86,14 @@ pub fn forget_upgrade_drain<R: Runner>(runner: &R, name: &str, say: &mut impl Fn
 /// The state of a factory's machine.
 pub use crate::machines::Presence as Machine;
 
-/// The factory's machine. Incus holds no machine by a name it refuses, so
-/// such a name has none.
+/// The factory's machine, when its name is one Incus could hold.
 fn target(name: &str) -> Option<Target> {
-    MachineName::new(name).ok().map(Target::Factory)
+    hold::machine(name).ok().map(Target::Factory)
+}
+
+/// The machine of a factory [`machine`] has found there.
+fn found(name: &str) -> Result<Target, String> {
+    target(name).ok_or_else(|| "no machine".to_owned())
 }
 
 /// The state of `name`'s machine.
@@ -972,35 +975,22 @@ async fn move_at<R: Runner, B: Backend>(
 }
 
 /// Remove `path` in `name`'s machine, as root: why it was not, if it was
-/// not. A machine that is gone or stopped is said, as a failed removal
-/// is; any other fault stops the upgrade.
+/// not. The upgrade is proven by then, so a machine that is gone, stopped
+/// or out of reach is said, as a failed removal is; only a call that got
+/// no answer or lost it stops the upgrade, as before.
 fn remove<R: Runner>(runner: &R, name: &str, path: &str) -> Result<Option<String>, String> {
     let rm = GuestCommand::new("rm", &["-rf", "--", path]).map_err(|e| e.to_string())?;
-    let t = target(name).ok_or_else(|| "no machine".to_owned())?;
     match runner
         .machines()
-        .exec(&t, &Run::new(Who::Root, rm, create::ASK_BOUND))
+        .exec(&found(name)?, &Run::new(Who::Root, rm, create::ASK_BOUND))
     {
         Ok(ran) if ran.ended.ok() => Ok(None),
-        Ok(ran) => Ok(Some(failure(&ran))),
-        Err(e @ (Fault::NotFound(_) | Fault::NotRunning(_))) => Ok(Some(e.to_string())),
+        Ok(ran) => Ok(Some(ran.failure())),
+        Err(e @ (Fault::NotFound(_) | Fault::NotRunning(_) | Fault::Unreachable(_))) => {
+            Ok(Some(e.to_string()))
+        }
         Err(e) => Err(e.to_string()),
     }
-}
-
-/// How a run that did not succeed ended, in the words of a command's
-/// failure.
-fn failure(ran: &Ran) -> String {
-    let status = match ran.ended {
-        Ended::Exit(c) => Some(c),
-        Ended::GuestLimit | Ended::Signal => None,
-    };
-    Output {
-        status,
-        stdout: Vec::new(),
-        stderr: ran.said.clone(),
-    }
-    .failure()
 }
 
 /// Fail unless the factory holds a drain and no cycle runs.
@@ -1031,8 +1021,7 @@ fn change<R: Runner>(
     name: &str,
     act: impl FnOnce(&dyn Machines, &Target) -> Did,
 ) -> Result<(), String> {
-    let t = target(name).ok_or_else(|| "no machine".to_owned())?;
-    act(&runner.machines(), &t).map_err(|e| e.to_string())
+    act(&runner.machines(), &found(name)?).map_err(|e| e.to_string())
 }
 
 /// Start the factory's machine. A drain held before it stopped still holds,

@@ -273,8 +273,10 @@ fn told(c: &Call) -> String {
         Call::SetNote(m, n, text) => format!("port set note {} {n:?} {text}", m.as_str()),
         Call::ClearNote(m, n) => format!("port clear note {} {n:?}", m.as_str()),
         Call::Exec(t, run, _) => format!(
-            "port exec {} {} {}",
+            "port exec {} as {:?} within {:?}: {} {}",
             t.name(),
+            run.who,
+            run.within,
             run.cmd.program(),
             run.cmd.args().join(" ")
         ),
@@ -1448,7 +1450,7 @@ async fn upgrade_drains_swaps_the_checkout_installs_checks_and_undrains() {
             "-- mv -T /home/tehas/tehas-upgrade/platform /home/tehas/tehas/platform",
             "./install.sh --check",
             "tehas@a api --json",
-            "port exec a rm -rf -- /home/tehas/tehas-upgrade",
+            "port exec a as Root within Within(25s): rm -rf -- /home/tehas/tehas-upgrade",
             "tehas@a limit clear",
         ],
     );
@@ -1460,6 +1462,38 @@ async fn upgrade_drains_swaps_the_checkout_installs_checks_and_undrains() {
         "staged beside ~/tehas, not in it: {calls:#?}"
     );
     assert!(said.contains(&"at v2.31.0".to_owned()), "{said:?}");
+}
+
+/// The old checkout is removed once the upgrade is proven: machines out of
+/// reach then are said, and the upgrade still ends as it should, undrained
+/// and unmarked.
+#[tokio::test]
+async fn an_old_checkout_out_of_reach_is_said_not_a_failed_upgrade() {
+    let d = Dirs::new("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    f.port().fail(
+        Op::Exec,
+        Times::Always,
+        Fault::Unreachable(Said::new("cannot reach the machine host")),
+    );
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    assert!(
+        said.contains(
+            &"the old checkout in /home/tehas/tehas-upgrade was not removed: \
+              cannot reach the machine host"
+                .to_owned()
+        ),
+        "{said:?}"
+    );
+    in_order(
+        &f.calls(),
+        &[
+            "port exec a as Root",
+            "tehas@a limit clear",
+            "port clear note a Drain",
+        ],
+    );
 }
 
 #[tokio::test]
