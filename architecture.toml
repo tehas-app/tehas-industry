@@ -370,11 +370,11 @@ why = "8 at I4 slice 23b, unchanged: open, beta work: read gateway::live's types
 id = "foreign-sql"
 rule = "R1"
 what = "a SQLite store is queried only by the crate that creates it (millwright's tickets index and memory, the workshop's chat.db)"
-pattern = '\b(FROM|JOIN|INTO|UPDATE)\s+(actions|shifts|tickets|comments|scores|cycles)\b'
+pattern = '\b(FROM|JOIN|INTO|UPDATE)\s+(actions|shifts|tickets|comments|cycles)\b'
 files = ["crates/mcp/src/**/*.rs", "crates/workshop-sync/src/activity.rs", "crates/millwright/src/mem/stats.rs"]
 comment = "//"
 max = 13
-why = "13 at the industrial engineer's removal (2.0 beta, owner 2026-11-25): mcp/src/scores.rs 4 to 0, the file went with `industry-mcp failing-scores`, which read the engineer's store, for good; the check's what drops the engineer store, since the engineer is gone (#1778). Before: 17 at I4 slice 23b, unchanged: open, for 2.1: each store answers typed reads to the crates that need them. Before: At e0c2fdae: mcp/src/main.rs 11, mcp/src/scores.rs 4, millwright/src/mem/stats.rs 1, workshop/src/activity.rs 1. The aim then: 0. I7: each store answers typed reads to the crates that need them. I7 step 9 moved the workshop's activity.rs into crates/workshop-sync/src, so the workshop paths above for that file read workshop-sync now; the count is the same."
+why = "13 at the industrial engineer's removal (2.0 beta, owner 2026-11-25): mcp/src/scores.rs 4 to 0, the file went with `industry-mcp failing-scores`, which read the engineer's store, for good; the check's what drops the engineer store, and its pattern the engineer's `scores` table, which no store has any more, since the engineer is gone (#1778). Before: 17 at I4 slice 23b, unchanged: open, for 2.1: each store answers typed reads to the crates that need them. Before: At e0c2fdae: mcp/src/main.rs 11, mcp/src/scores.rs 4, millwright/src/mem/stats.rs 1, workshop/src/activity.rs 1. The aim then: 0. I7: each store answers typed reads to the crates that need them. I7 step 9 moved the workshop's activity.rs into crates/workshop-sync/src, so the workshop paths above for that file read workshop-sync now; the count is the same."
 
 [[check]]
 id = "pi-wire"
