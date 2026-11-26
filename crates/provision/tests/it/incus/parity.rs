@@ -14,9 +14,9 @@ use provision::create::{self, Machine, Runner};
 use provision::hold::{self, Hold};
 use provision::lifecycle;
 use provision::{
-    Bound, EnvName, Force, GuestCommand, GuestFile, GuestPath, HostPath, Image, Keep, Kind,
-    MachineName, MachineSpec, MachineState, Machines, Nic, Note, Run, Size, Target, UserName, Who,
-    over_runner,
+    Bound, BridgeProbe, BridgeSpec, EnvName, Force, GuestCommand, GuestFile, GuestPath, HostPath,
+    Image, Keep, Kind, MachineHost, MachineName, MachineSpec, MachineState, Machines, NameSuffix,
+    Nic, Note, Reach, Run, Service, Size, Target, UserName, Who, over_runner,
 };
 
 /// One call of the runner: which method, the line, and its input.
@@ -981,4 +981,209 @@ fn the_tag_is_asked_as_at_c40758f1() {
         "incus: broken",
     );
     assert!(!create::at_tag(&broken, &m(), "v1.0.0"));
+}
+
+// --- The host's side, as industry-host asked it at b76a24f5 ---------------
+//
+// Before industry-host moved onto the port (IND-G1 slice 10), init's
+// preflight, its storage, its bridge and profile, the check's probe on the
+// bridge and the doctor's read of a workshop file ran these lines, written
+// out here so the port is held to them.
+
+const PRESEED_AT_BASE: &str = "storage_pools:
+- name: default
+  driver: dir
+profiles:
+- name: default
+  devices:
+    root:
+      path: /
+      pool: default
+      type: disk
+";
+
+const GITHUB_LOOP: &str = "for i in $(seq 30); do wget -q -T 5 --spider https://github.com && exit 0; sleep 2; done; exit 1";
+
+fn suffix() -> NameSuffix {
+    NameSuffix::new("tehas").unwrap()
+}
+
+fn bridge_at() -> std::net::Ipv4Addr {
+    "192.0.2.1".parse().unwrap()
+}
+
+#[test]
+fn the_host_s_tools_and_storage_ask_as_init_did() {
+    let r = Rec::default();
+    let port = over_runner(&r);
+    port.version().unwrap();
+    port.pool().unwrap();
+    assert_eq!(
+        r.take(),
+        asked(&["incus --version", "incus storage show default"])
+    );
+    port.init_storage().unwrap();
+    assert_eq!(
+        r.take(),
+        vec![(
+            "input".to_owned(),
+            "incus admin init --preseed".to_owned(),
+            Some(PRESEED_AT_BASE.as_bytes().to_vec()),
+        )]
+    );
+}
+
+#[test]
+fn the_bridge_s_changes_ask_as_init_did() {
+    let r = Rec::default();
+    let port = over_runner(&r);
+    let spec = |names| BridgeSpec {
+        at: bridge_at(),
+        prefix: 24,
+        names,
+    };
+    port.create_bridge(&spec(None)).unwrap();
+    port.create_bridge(&spec(Some(suffix()))).unwrap();
+    port.set_bridge_names(&suffix(), bridge_at()).unwrap();
+    assert!(port.profile_on_bridge().unwrap());
+    port.attach_profile().unwrap();
+    assert_eq!(
+        r.take(),
+        asked(&[
+            "incus network create incusbr0 ipv4.address=192.0.2.1/24 ipv4.nat=true ipv6.address=none",
+            "incus network create incusbr0 ipv4.address=192.0.2.1/24 ipv4.nat=true ipv6.address=none \
+             raw.dnsmasq=address=/tehas/192.0.2.1\nlocal=/tehas/",
+            "incus network set incusbr0 raw.dnsmasq=address=/tehas/192.0.2.1\nlocal=/tehas/",
+            "incus profile device get default eth0 network",
+            "incus profile device add default eth0 nic network=incusbr0 name=eth0",
+        ])
+    );
+    let off = Rec::answering(&[("incus profile device get", 1, "")]);
+    assert!(!over_runner(&off).profile_on_bridge().unwrap());
+}
+
+/// What the port says of a failure of `line`: the answer that failed, and
+/// the call that broke, as init's `must` gave them. What init said in front
+/// is its own.
+fn port_says(line: &str, port: impl Fn(&Rec) -> String) {
+    let failed = Rec::default().with(line, 1, "", BOOM);
+    assert_eq!(port(&failed), format!("exit 1: {BOOM}"), "{line} failed");
+    let broken = Rec::default().failing(line, io::ErrorKind::BrokenPipe, "incus: broken");
+    assert_eq!(port(&broken), "incus: broken", "{line} broke");
+}
+
+#[test]
+fn the_host_s_changes_fail_as_init_s_must_did() {
+    let spec = BridgeSpec {
+        at: bridge_at(),
+        prefix: 24,
+        names: None,
+    };
+    port_says("incus network create", |r| {
+        over_runner(r).create_bridge(&spec).unwrap_err().to_string()
+    });
+    port_says("incus network set", |r| {
+        over_runner(r)
+            .set_bridge_names(&suffix(), bridge_at())
+            .unwrap_err()
+            .to_string()
+    });
+    port_says("incus profile device add", |r| {
+        over_runner(r).attach_profile().unwrap_err().to_string()
+    });
+    port_says("incus admin init", |r| {
+        over_runner(r).init_storage().unwrap_err().to_string()
+    });
+}
+
+fn gateway() -> Reach {
+    Reach::Gateway("192.0.2.1:8480".parse().unwrap())
+}
+
+#[test]
+fn the_probe_asks_as_the_check_did() {
+    let nc = "incus exec industry-check -- nc -z -w 3 192.0.2.1 8480";
+    let sh = format!("incus exec industry-check -- sh -c {GITHUB_LOOP}");
+    let delete = "incus delete --force industry-check";
+    // There already, and everything in reach.
+    let r = Rec::default();
+    let reached = over_runner(&r).reach(&[Reach::GitHub, gateway()]).unwrap();
+    assert_eq!(reached, vec![(Reach::GitHub, true), (gateway(), true)]);
+    assert_eq!(
+        r.take(),
+        asked(&["incus info industry-check", &sh, nc, delete])
+    );
+    // Launched for the check, and GitHub out of reach.
+    let r = Rec::answering(&[
+        ("incus info industry-check", 1, ""),
+        ("incus exec industry-check -- sh", 1, ""),
+    ]);
+    let reached = over_runner(&r).reach(&[Reach::GitHub]).unwrap();
+    assert_eq!(reached, vec![(Reach::GitHub, false)]);
+    assert_eq!(
+        r.take(),
+        by(&[
+            ("ask", "incus info industry-check"),
+            (
+                "run_last_error",
+                "incus launch images:alpine/3.22 industry-check --ephemeral --quiet"
+            ),
+            ("ask", &sh),
+            ("ask", delete),
+        ])
+    );
+}
+
+#[test]
+fn a_probe_that_cannot_launch_fails_as_the_check_did() {
+    let start = "cannot start a container from images:alpine/3.22 on the bridge";
+    let r = Rec::answering(&[("incus info industry-check", 1, "")]).with(
+        "incus launch",
+        1,
+        "",
+        "Error: Failed instance creation: no storage pool",
+    );
+    let e = over_runner(&r).reach(&[Reach::GitHub]).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        format!("{start}: exit 1: Error: Failed instance creation: no storage pool")
+    );
+    assert_eq!(
+        r.take(),
+        by(&[
+            ("ask", "incus info industry-check"),
+            (
+                "run_last_error",
+                "incus launch images:alpine/3.22 industry-check --ephemeral --quiet"
+            ),
+            ("ask", "incus delete --force industry-check"),
+        ])
+    );
+    let r = Rec::answering(&[("incus info industry-check", 1, "")]).failing(
+        "incus launch",
+        io::ErrorKind::NotFound,
+        "incus: No such file or directory",
+    );
+    let e = over_runner(&r).reach(&[Reach::GitHub]).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        format!("{start}: incus: No such file or directory")
+    );
+}
+
+#[test]
+fn a_workshop_file_is_read_as_the_doctor_did() {
+    let path = "/var/lib/industry-workshop/milestones/acme-web.extra";
+    let r = Rec::answering(&[("incus exec workshop -- cat", 0, "0.11 Ruskea Ilves\n")]);
+    let got = over_runner(&r)
+        .read(
+            &Target::Service(Service::Workshop),
+            &GuestPath::new(path).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(got.as_deref(), Some(&b"0.11 Ruskea Ilves\n"[..]));
+    assert_eq!(
+        r.take(),
+        asked(&[&format!("incus exec workshop -- cat {path}")])
+    );
 }

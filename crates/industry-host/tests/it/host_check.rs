@@ -132,8 +132,9 @@ fn a_machine_not_made_or_stopped_is_said_not_failed() {
     f.answer("incus info acme-web", 1, "");
     let (failed, said) = check(&f);
     assert!(failed.is_empty(), "{failed:?}");
-    assert!(
-        said.iter().any(|l| l.contains("no machine yet")),
+    assert_eq!(
+        said,
+        ["acme-web: no machine yet; its size is not checked"],
         "{said:?}"
     );
 
@@ -141,7 +142,11 @@ fn a_machine_not_made_or_stopped_is_said_not_failed() {
     f.answer("incus exec acme-web -- true", 1, "");
     let (failed, said) = check(&f);
     assert!(failed.is_empty(), "{failed:?}");
-    assert!(said.iter().any(|l| l.contains("stopped")), "{said:?}");
+    assert_eq!(
+        said,
+        ["acme-web: the machine is stopped; its slice is not checked"],
+        "{said:?}"
+    );
 }
 
 #[test]

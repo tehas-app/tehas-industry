@@ -122,8 +122,95 @@ fn a_bridge_at_another_address_is_not_changed() {
         "198.51.100.1/24\n",
     );
     let e = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap_err();
-    assert!(e.contains("198.51.100.1/24"), "{e}");
+    assert_eq!(
+        e,
+        "incusbr0 is at 198.51.100.1/24, the settings want 192.0.2.1/24; init does not change a bridge"
+    );
     assert!(!h.ran("incus network create"));
+}
+
+/// The bridge's address as the host says it, when it is no IPv4 one.
+#[test]
+fn a_bridge_with_no_ipv4_address_is_not_changed() {
+    let (_root, l) = host();
+    let h = Host::default();
+    h.answer_containing("ipv4.address", 0, "none\n");
+    let e = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap_err();
+    assert_eq!(
+        e,
+        "incusbr0 is at none, the settings want 192.0.2.1/24; init does not change a bridge"
+    );
+}
+
+/// What the bridge's steps say, and each one's failure, in init's words at
+/// b76a24f5. The fake host fails a line with `failed`.
+#[test]
+fn the_bridge_s_steps_say_and_fail_in_init_s_words() {
+    let named = Answers {
+        names: Some("tehas".to_owned()),
+        ..answers()
+    };
+    let at = |h: &Host| h.answer_containing("ipv4.address", 0, "192.0.2.1/24\n");
+    let fails = |a: &Answers, arm: &dyn Fn(&Host)| {
+        let (_root, l) = host();
+        let h = Host::default();
+        arm(&h);
+        let mut p = Script::default();
+        p.hidden.extend(["g".into(), "m".into(), "b".into()]);
+        let mut said = Vec::new();
+        let e = run(&h, &l, a, &facts(), &mut p, &mut |s: &str| {
+            said.push(s.to_owned())
+        })
+        .err();
+        (e, said)
+    };
+    let (e, _) = fails(&answers(), &|h| h.answer_containing("ipv4.address", 1, ""));
+    assert_eq!(e.as_deref(), Some("the bridge: exit 1: failed"));
+    let (e, _) = fails(&named, &|h| {
+        at(h);
+        h.answer_containing("raw.dnsmasq", 1, "");
+    });
+    assert_eq!(e.as_deref(), Some("the bridge's names: exit 1: failed"));
+    let (e, _) = fails(&named, &|h| {
+        at(h);
+        h.answer_containing("raw.dnsmasq", 0, "\n");
+        h.answer_containing("raw.dnsmasq=", 1, "");
+    });
+    assert_eq!(e.as_deref(), Some("the bridge's names: exit 1: failed"));
+    let (e, _) = fails(&answers(), &|h| {
+        h.answer_containing("network show", 1, "");
+        h.answer_containing("network create", 1, "");
+    });
+    assert_eq!(e.as_deref(), Some("the bridge: exit 1: failed"));
+    let (e, _) = fails(&answers(), &|h| {
+        at(h);
+        h.answer_containing("device get default", 1, "");
+        h.answer_containing("device add default", 1, "");
+    });
+    assert_eq!(
+        e.as_deref(),
+        Some("the default profile's network: exit 1: failed")
+    );
+
+    let (e, said) = fails(&named, &|h| {
+        at(h);
+        h.answer_containing("raw.dnsmasq", 0, "\n");
+    });
+    assert_eq!(e, None);
+    assert_eq!(
+        said[1..3],
+        [
+            "the bridge: already there",
+            "the bridge answers the factories' names"
+        ],
+        "{said:?}"
+    );
+    let (e, said) = fails(&named, &|h| h.answer_containing("network show", 1, ""));
+    assert_eq!(e, None);
+    assert_eq!(
+        said[1], "made the bridge incusbr0 at 192.0.2.1/24",
+        "{said:?}"
+    );
 }
 
 #[test]

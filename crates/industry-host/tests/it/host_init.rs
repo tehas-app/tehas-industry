@@ -293,9 +293,39 @@ fn done_prints_create_lines_for_missing_factories() {
     .unwrap();
     assert!(
         said.iter()
-            .any(|s| s.contains("sudo industry factory create acme-web")),
+            .any(|s| s == "next: sudo industry factory create acme-web"),
         "{said:#?}"
     );
+}
+
+/// The storage, in init's words at b76a24f5: done already on a host that
+/// has its pool, made where it has none, and failed in front of the reason.
+#[test]
+fn the_storage_says_and_fails_in_init_s_words() {
+    let said_of = |h: &Host, l: &Layout| {
+        let mut said = Vec::new();
+        let done = run(h, l, Some(answers()), &mut Never, &mut |s: &str| {
+            said.push(s.to_owned())
+        });
+        (done, said)
+    };
+    let (_r, l, h) = ready();
+    let (_, said) = said_of(&h, &l);
+    assert!(
+        said.contains(&"Incus storage: already done".to_owned()),
+        "{said:#?}"
+    );
+    let (_r, l, h) = ready();
+    h.answer_containing("storage show default", 1, "");
+    let (_, said) = said_of(&h, &l);
+    assert!(said.contains(&"Incus storage".to_owned()), "{said:#?}");
+    let (_r, l, h) = ready();
+    h.answer_containing("storage show default", 1, "");
+    h.answer_containing("admin init", 1, "");
+    match said_of(&h, &l).0 {
+        Err(Stop::Failed(e)) => assert_eq!(e, "Incus storage: exit 1: failed"),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -420,8 +450,14 @@ fn check_says_why_the_probe_cannot_launch() {
         .iter()
         .filter(|f| f.contains("cannot start a container"))
         .collect();
-    assert_eq!(launch.len(), 1, "{failed:#?}");
-    assert!(launch[0].contains("no storage pool"), "{failed:#?}");
+    assert_eq!(
+        launch,
+        [
+            "cannot start a container from images:alpine/3.22 on the bridge: exit 1: \
+          Error: Failed instance creation: no storage pool"
+        ],
+        "{failed:#?}"
+    );
     no_reach_line(&failed);
     assert!(!h.ran("incus exec industry-check"), "no probe to run in");
     assert!(
@@ -442,8 +478,14 @@ fn check_says_incus_cannot_run_for_the_probe() {
         .iter()
         .filter(|f| f.contains("cannot start a container"))
         .collect();
-    assert_eq!(launch.len(), 1, "{failed:#?}");
-    assert!(launch[0].contains("No such file"), "{failed:#?}");
+    assert_eq!(
+        launch,
+        [
+            "cannot start a container from images:alpine/3.22 on the bridge: \
+          incus: No such file or directory"
+        ],
+        "{failed:#?}"
+    );
     no_reach_line(&failed);
     assert!(!h.ran("incus exec industry-check"), "no probe to run in");
 }
