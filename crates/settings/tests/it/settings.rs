@@ -1092,7 +1092,7 @@ fn good_front_settings() {
 }
 
 #[test]
-fn the_front_has_one_reader_of_factory_toml() {
+fn load_reads_public_default_private() {
     let repo = front_repo();
     assert!(
         !repo.load().unwrap().factories["acme-web"].public,
