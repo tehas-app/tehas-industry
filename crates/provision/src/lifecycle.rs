@@ -923,7 +923,8 @@ async fn move_at<R: Runner, B: Backend>(
             &format!("tehas {update}"),
             &["bash", "-c", &script],
         )
-        .map_err(|e| format!("{e}{stays}"))?;
+        .map_err(|e| format!("{e}{stays}"))?
+        .within(create::INSTALL_BOUND);
         run_steps(runner, &[step], say).map_err(|e| format!("{e}{stays}"))?;
     }
     if !no_drain {

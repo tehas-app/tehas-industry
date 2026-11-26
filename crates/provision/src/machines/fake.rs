@@ -105,6 +105,8 @@ pub enum Times {
     Once,
     /// After `n` calls of the operation that worked, on every call.
     After(usize),
+    /// The call after `n` that worked, alone.
+    Nth(usize),
 }
 
 /// How a call that was carried out loses its answer.
@@ -433,10 +435,12 @@ impl FakeMachines {
             let fails = match f.times {
                 Times::Always | Times::Once => true,
                 Times::After(n) => f.seen >= n,
+                Times::Nth(n) => f.seen == n,
             };
             f.seen += 1;
             if fails {
-                hit = Some((i, f.fault.clone(), f.times == Times::Once, f.applied));
+                let once = matches!(f.times, Times::Once | Times::Nth(_));
+                hit = Some((i, f.fault.clone(), once, f.applied));
                 break;
             }
         }

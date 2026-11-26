@@ -7,7 +7,17 @@ use std::io;
 use std::path::Path;
 
 use super::parity::{Asked, BOOM, Rec, by, m, run_saying};
+use provision::Machines;
 use provision::create::{self, From, Ids, Setup, Sources, Step};
+
+// IND-G1 slice 5b gives the install's runs bounds: the steps of a few
+// files and units STEP_BOUND, apt APT_BOUND (both 30 min), the installer,
+// bootstrap.sh, install.sh and setup 2 h. The lines, inputs and words are
+// as at c22f742a; only the runner method of a run on the machine is its
+// bounded one.
+const S_RUN: &str = "run_env_within 1800s";
+const L_RUN: &str = "run_env_within 7200s";
+const LAST_RUN: &str = "run_last_error_within 7200s";
 
 const IDS: Ids = Ids {
     uid: 1001,
@@ -80,16 +90,13 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
     assert_eq!(
         r.take(),
         by(&[
-            (
-                "run_env",
-                "incus exec a -- rm -rf -- /var/tmp/tehas-release"
-            ),
-            ("run_env", "incus exec a -- apt-get update -q"),
+            (S_RUN, "incus exec a -- rm -rf -- /var/tmp/tehas-release"),
+            (S_RUN, "incus exec a -- apt-get update -q"),
             (
                 "run_env",
                 "incus file push --recursive /tmp/release a/var/tmp/"
             ),
-            ("run_env", install),
+            (L_RUN, install),
         ])
     );
     assert_eq!(
@@ -206,7 +213,7 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
     let said = run_parts(&r, &parts);
     let mut want = vec![
         (
-            "run_env",
+            S_RUN,
             "incus exec a -- install -d -o tehas -g tehas /home/tehas/tehas".to_owned(),
         ),
         ("ask", NO_CHECKOUT.to_owned()),
@@ -215,28 +222,28 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
             "incus file push --recursive /tmp/x/platform a/home/tehas/tehas/".to_owned(),
         ),
         (
-            "run_env",
+            S_RUN,
             "incus exec a -- chown -R tehas:tehas /home/tehas/tehas/platform".to_owned(),
         ),
-        ("run_env", MAKE_CONFIG.to_owned()),
+        (S_RUN, MAKE_CONFIG.to_owned()),
     ];
     want.extend(the_pushes(&format!("{CONFIG}/github-app.pem")));
     want.extend([
         (
-            "run_env",
+            L_RUN,
             "incus exec a --cwd /home/tehas/tehas/platform -- ./bootstrap.sh root tehas".to_owned(),
         ),
-        ("run_env", user(PLATFORM, "./bootstrap.sh user")),
-        ("run_env", user(PLATFORM, "./bootstrap.sh check")),
-        ("run_last_error", user(PLATFORM, "./install.sh")),
+        (L_RUN, user(PLATFORM, "./bootstrap.sh user")),
+        (L_RUN, user(PLATFORM, "./bootstrap.sh check")),
+        (LAST_RUN, user(PLATFORM, "./install.sh")),
         (
-            "run_env",
+            S_RUN,
             user(HOME, "systemctl --user enable tehas-clean.timer"),
         ),
-        ("run_env", user(HOME, START_UNITS)),
-        ("run_env", user(HOME, START_ROUTER)),
-        ("run_env", user(PLATFORM, "./install.sh --check")),
-        ("run_env", user(HOME, RESTART_MCP)),
+        (S_RUN, user(HOME, START_UNITS)),
+        (S_RUN, user(HOME, START_ROUTER)),
+        (L_RUN, user(PLATFORM, "./install.sh --check")),
+        (S_RUN, user(HOME, RESTART_MCP)),
     ]);
     assert_eq!(r.take(), owned(&want));
     assert_eq!(
@@ -323,15 +330,12 @@ fn an_upgrade_from_a_checkout_stages_it_as_at_c22f742a() {
         r.take(),
         by(&[
             (
-                "run_env",
+                S_RUN,
                 "incus exec a -- install -d -o tehas -g tehas /home/tehas/tehas"
             ),
+            (S_RUN, "incus exec a -- rm -rf -- /home/tehas/tehas-upgrade"),
             (
-                "run_env",
-                "incus exec a -- rm -rf -- /home/tehas/tehas-upgrade"
-            ),
-            (
-                "run_env",
+                S_RUN,
                 "incus exec a -- install -d -o tehas -g tehas /home/tehas/tehas-upgrade"
             ),
             (
@@ -339,18 +343,18 @@ fn an_upgrade_from_a_checkout_stages_it_as_at_c22f742a() {
                 "incus file push --recursive /tmp/x/platform a/home/tehas/tehas-upgrade/"
             ),
             (
-                "run_env",
+                S_RUN,
                 "incus exec a -- mv -T /home/tehas/tehas/platform /home/tehas/tehas-upgrade/old"
             ),
             (
-                "run_env",
+                S_RUN,
                 "incus exec a -- mv -T /home/tehas/tehas-upgrade/platform /home/tehas/tehas/platform"
             ),
             (
-                "run_env",
+                S_RUN,
                 "incus exec a -- chown -R tehas:tehas /home/tehas/tehas/platform"
             ),
-            ("run_env", MAKE_CONFIG),
+            (S_RUN, MAKE_CONFIG),
         ])
     );
     assert_eq!(
@@ -368,7 +372,7 @@ fn an_upgrade_from_a_checkout_stages_it_as_at_c22f742a() {
     );
 }
 
-fn setup() -> Setup {
+fn setup_values() -> Setup {
     Setup {
         instance: settings::Instance {
             repo: "acme/web".to_owned(),
@@ -391,7 +395,7 @@ const SETUP: &str = "/home/tehas/tehas/current/bin/tehas setup --repo acme/web \
 #[test]
 fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
     let files = files();
-    let setup = setup();
+    let setup = setup_values();
     let parts = create::install_parts(
         &m(),
         IDS,
@@ -403,28 +407,28 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
     let setup_step = parts.apply.last().unwrap().what.clone();
     let r = Rec::default();
     let said = run_parts(&r, &parts);
-    let mut want = vec![("run_env", MAKE_CONFIG.to_owned())];
+    let mut want = vec![(S_RUN, MAKE_CONFIG.to_owned())];
     want.extend(the_pushes(&format!("{CONFIG}/github-app.pem.setup")));
     want.extend([
-        ("run_last_error", user(HOME, SETUP)),
+        (LAST_RUN, user(HOME, SETUP)),
         (
-            "run_env",
+            S_RUN,
             "incus exec a -- rm -f -- /home/tehas/.config/tehas/github-app.pem.setup".to_owned(),
         ),
         (
-            "run_env",
+            S_RUN,
             user(HOME, "systemctl --user enable tehas-clean.timer"),
         ),
-        ("run_env", user(HOME, START_UNITS)),
-        ("run_env", user(HOME, START_ROUTER)),
+        (S_RUN, user(HOME, START_UNITS)),
+        (S_RUN, user(HOME, START_ROUTER)),
         ("ask", check.clone()),
-        ("run_env", check.clone()),
+        (L_RUN, check.clone()),
         (
-            "run_env",
+            S_RUN,
             user(HOME, "systemctl --user enable tehas-mcp.service"),
         ),
         (
-            "run_env",
+            S_RUN,
             user(HOME, "systemctl --user restart tehas-mcp.service"),
         ),
     ]);
@@ -465,8 +469,8 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
         r.take()[4..],
         owned(&[
             ("ask", check.clone()),
-            ("run_env", user(CURRENT, "./bootstrap.sh user")),
-            ("run_env", check),
+            (L_RUN, user(CURRENT, "./bootstrap.sh user")),
+            (L_RUN, check),
         ])
     );
 
@@ -513,10 +517,10 @@ fn the_machine_table_asks_and_says_as_at_c22f742a() {
         r.take(),
         with_input(&[
             ("ask", dpkg, None),
-            ("run_env", "incus exec a -- apt-get update -q", None),
+            (S_RUN, "incus exec a -- apt-get update -q", None),
             ("ask", dpkg, None),
             (
-                "run_env",
+                S_RUN,
                 "incus exec a -- env DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
                  -- sqlite3 openssh-server",
                 None
@@ -526,24 +530,20 @@ fn the_machine_table_asks_and_says_as_at_c22f742a() {
                 "incus exec a -- tee /etc/ssh/sshd_config.d/10-industry.conf",
                 Some(rules)
             ),
-            ("run_env", "incus exec a -- sshd -t", None),
+            (S_RUN, "incus exec a -- sshd -t", None),
             (
-                "run_env",
+                S_RUN,
                 &user(HOME, "install -d -m 700 -- /home/tehas/.ssh"),
                 None
             ),
             ("input", &keys_to, Some("ssh-ed25519 AAAA k\n")),
             (
-                "run_env",
+                S_RUN,
                 &user(HOME, "chmod 600 -- /home/tehas/.ssh/authorized_keys"),
                 None
             ),
-            (
-                "run_env",
-                "incus exec a -- systemctl enable --now ssh",
-                None
-            ),
-            ("run_env", "incus exec a -- systemctl restart ssh", None),
+            (S_RUN, "incus exec a -- systemctl enable --now ssh", None),
+            (S_RUN, "incus exec a -- systemctl restart ssh", None),
         ])
     );
     assert_eq!(
@@ -598,9 +598,9 @@ fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
     assert_eq!(
         r.take(),
         owned(&[
-            ("run_env", user(HOME, &format!("mkdir -m 700 -- {KEPT}"))),
+            (S_RUN, user(HOME, &format!("mkdir -m 700 -- {KEPT}"))),
             (
-                "run_env",
+                S_RUN,
                 user(
                     HOME,
                     &format!("cp -a -- {CONFIG}/instance {CONFIG}/env {KEPT}/")
@@ -625,15 +625,15 @@ fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
     assert_eq!(
         r.take(),
         owned(&[
-            ("run_env", user(HOME, &rm)),
+            (S_RUN, user(HOME, &rm)),
             (
-                "run_env",
+                S_RUN,
                 user(
                     HOME,
                     &format!("mv -t {CONFIG} -- {KEPT}/instance {KEPT}/env")
                 )
             ),
-            ("run_env", user(HOME, &format!("rmdir -- {KEPT}"))),
+            (S_RUN, user(HOME, &format!("rmdir -- {KEPT}"))),
         ])
     );
     assert_eq!(
@@ -647,14 +647,14 @@ fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
     // A first create's files are removed, and nothing is put back.
     let (done, said) = run_saying(&r, &create::restore_steps(&m(), IDS, &[]).unwrap());
     done.unwrap();
-    assert_eq!(r.take(), owned(&[("run_env", user(HOME, &rm))]));
+    assert_eq!(r.take(), owned(&[(S_RUN, user(HOME, &rm))]));
     assert_eq!(said, ["remove the files this run pushed"]);
 
     let (done, said) = run_saying(&r, &create::forget_steps(&m(), IDS, &kept).unwrap());
     done.unwrap();
     assert_eq!(
         r.take(),
-        owned(&[("run_env", user(HOME, &format!("rm -rf -- {KEPT}")))])
+        owned(&[(S_RUN, user(HOME, &format!("rm -rf -- {KEPT}")))])
     );
     assert_eq!(said, ["remove the copies of the previous files"]);
     assert!(create::keep_steps(&m(), IDS, &[]).unwrap().is_empty());
@@ -799,4 +799,43 @@ fn a_question_as_the_user_asks_and_fails_as_at_c22f742a() {
     // The line adopt and archive run themselves.
     let l = create::as_user_line(&m(), IDS, "/", &["id", "-u"]).unwrap();
     assert_eq!(format!("{} {}", l.program, l.args.join(" ")), line);
+}
+
+/// A run that outlives its bound got no answer, and what it was to change
+/// may have happened: the port says so, and the step fails in its words.
+#[test]
+fn a_run_past_its_bound_may_have_happened() {
+    let setup = user(HOME, SETUP);
+    let r = Rec::default().failing(&setup, io::ErrorKind::TimedOut, "incus: no answer in 7200s");
+    let files = files();
+    let s = setup_values();
+    let parts = create::install_parts(
+        &m(),
+        IDS,
+        &sources(From::Release { setup: &s }, &files, false),
+    )
+    .unwrap();
+    let step = parts.apply.last().unwrap();
+    let (done, _) = run_saying(&r, std::slice::from_ref(step));
+    assert_eq!(
+        done.unwrap_err(),
+        format!("{}: incus: no answer in 7200s", step.what)
+    );
+    let provision::create::Act::Machine {
+        act: provision::create::MachineAct::Exec(run),
+        ..
+    } = &step.act
+    else {
+        panic!("a run on the machine");
+    };
+    match provision::over_runner(&r).exec(
+        &provision::Target::Factory(provision::MachineName::new("a").unwrap()),
+        run,
+    ) {
+        Err(provision::Fault::NoAnswer { bound, sent, .. }) => {
+            assert_eq!(bound, create::SETUP_BOUND);
+            assert_eq!(sent, provision::Sent::Maybe);
+        }
+        other => panic!("{other:?}"),
+    }
 }

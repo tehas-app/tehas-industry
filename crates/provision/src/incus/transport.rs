@@ -23,6 +23,8 @@ pub enum How {
     RunLastError,
     /// [`How::RunEnv`] within a bound.
     RunWithin(Duration),
+    /// The last line of standard error kept, within a bound.
+    RunLastErrorWithin(Duration),
     /// [`How::Ask`] with a standard input.
     Input,
     /// [`How::Input`] within another bound.
@@ -33,7 +35,10 @@ impl How {
     /// The bound the call is made within, for a fault that names it.
     pub fn bound(self) -> Duration {
         match self {
-            How::AskWithin(d) | How::InputWithin(d) | How::RunWithin(d) => d,
+            How::AskWithin(d)
+            | How::InputWithin(d)
+            | How::RunWithin(d)
+            | How::RunLastErrorWithin(d) => d,
             _ => ASK_BOUND,
         }
     }
@@ -68,6 +73,7 @@ impl<R: Runner + ?Sized> Transport for OverRunner<'_, R> {
             (How::RunEnv, None) => self.0.run_env(p, a, &[]),
             (How::RunLastError, None) => self.0.run_last_error(p, a, &[]),
             (How::RunWithin(d), None) => self.0.run_env_within(p, a, &[], d),
+            (How::RunLastErrorWithin(d), None) => self.0.run_last_error_within(p, a, &[], d),
             (How::Input, Some(s)) => self.0.input(p, a, s),
             (How::InputWithin(d), Some(s)) => self.0.input_within(p, a, s, d),
             _ => Err(input_mismatch()),
@@ -223,7 +229,7 @@ mod replay {
             // What each way of running keeps, as the runner of today keeps it.
             let (stdout, stderr) = match how {
                 How::RunEnv | How::RunWithin(_) => (Vec::new(), String::new()),
-                How::RunLastError => (Vec::new(), s.stderr),
+                How::RunLastError | How::RunLastErrorWithin(_) => (Vec::new(), s.stderr),
                 _ => (s.stdout.into_bytes(), s.stderr),
             };
             Ok(Output {

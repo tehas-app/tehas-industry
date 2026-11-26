@@ -196,6 +196,18 @@ impl Step {
         self
     }
 
+    /// A run on the machine ended at `bound`.
+    pub fn within(mut self, bound: Duration) -> Step {
+        if let Act::Machine {
+            act: MachineAct::Exec(run),
+            ..
+        } = &mut self.act
+        {
+            run.within = Bound::Within(bound);
+        }
+        self
+    }
+
     /// Its failure quotes the last line it printed on standard error.
     pub fn last_line(mut self) -> Step {
         match &mut self.act {
@@ -235,6 +247,18 @@ pub trait Runner {
         env: &[(String, String)],
     ) -> io::Result<Output> {
         self.run_env(program, args, env)
+    }
+    /// `run_last_error`, ended at `bound`. A fake that has no clock keeps
+    /// `run_last_error`.
+    fn run_last_error_within(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        let _ = bound;
+        self.run_last_error(program, args, env)
     }
     /// `run_env`, ended at `bound`. A fake that has no clock keeps
     /// `run_env`.
@@ -400,33 +424,17 @@ impl Runner for System {
         args: &[String],
         env: &[(String, String)],
     ) -> io::Result<Output> {
-        let mut child = Command::new(program)
-            .args(args)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .stdin(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
-        // Each line still reaches the terminal as it comes.
-        let mut last = String::new();
-        if let Some(pipe) = child.stderr.take() {
-            let mut terminal = io::stderr();
-            for line in io::BufReader::new(pipe).split(b'\n') {
-                let line = line?;
-                let _ = terminal.write_all(&line);
-                let _ = terminal.write_all(b"\n");
-                let text = first_line(&line);
-                if !text.is_empty() {
-                    last = text;
-                }
-            }
-        }
-        let status = child.wait()?;
-        Ok(Output {
-            status: status.code(),
-            stdout: Vec::new(),
-            stderr: last,
-        })
+        last_error(program, args, env, None)
+    }
+
+    fn run_last_error_within(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        last_error(program, args, env, Some(bound))
     }
 
     fn run_env_within(
@@ -467,6 +475,55 @@ impl Runner for System {
             ..Output::default()
         })
     }
+}
+
+/// `program args` with its standard error on the terminal as it comes, its
+/// last line kept for the failure; with a bound, killed and reaped there.
+fn last_error(
+    program: &str,
+    args: &[String],
+    env: &[(String, String)],
+    bound: Option<Duration>,
+) -> io::Result<Output> {
+    let mut child = Command::new(program)
+        .args(args)
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
+    // The reader has its own thread, so this one is free to watch the clock;
+    // killing the child closes the pipe, which ends the reader.
+    let pipe = child.stderr.take();
+    let reader = thread::spawn(move || -> io::Result<String> {
+        let mut last = String::new();
+        if let Some(pipe) = pipe {
+            let mut terminal = io::stderr();
+            for line in io::BufReader::new(pipe).split(b'\n') {
+                let line = line?;
+                let _ = terminal.write_all(&line);
+                let _ = terminal.write_all(b"\n");
+                let text = first_line(&line);
+                if !text.is_empty() {
+                    last = text;
+                }
+            }
+        }
+        Ok(last)
+    });
+    let status = match bound {
+        Some(bound) => wait_within(&mut child, program, bound),
+        None => child.wait(),
+    };
+    let last = reader
+        .join()
+        .unwrap_or_else(|_| Err(io::Error::other("the reader panicked")));
+    let status = status?;
+    Ok(Output {
+        status: status.code(),
+        stdout: Vec::new(),
+        stderr: last?,
+    })
 }
 
 /// What a factory's machine is made from.
@@ -579,22 +636,47 @@ fn guest(cmd: &[&str]) -> Result<GuestCommand, String> {
     GuestCommand::new(program, args).map_err(|e| e.to_string())
 }
 
-/// `run` with its output on the terminal, and no bound yet: the steps of
-/// the install run as long as they take (IND-G1 B1 gives each its own).
-fn streamed(run: Run) -> Run {
+/// How long tehas's installer, `install.sh`, its check and `tehas update`
+/// may take: they build tehas's programs and its sandbox image, on a host
+/// that may be busy. A run past its bound is killed; its step fails as a
+/// change that may have happened, and the install puts the factory's
+/// previous files back. The steps on the host runner name these too.
+pub const INSTALL_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// How long `bootstrap.sh` may take: it builds the pinned tools.
+pub const BOOTSTRAP_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// How long `tehas setup` may take: it builds the sandbox image.
+pub const SETUP_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// How long `apt-get` may take: a refresh of the index, or the factory's
+/// packages from a slow mirror.
+pub const APT_BOUND: Duration = Duration::from_secs(30 * 60);
+
+/// How long any other step of the install may take: a few files, units or
+/// containers changed. Room for a loaded host and the edge router's image.
+pub const STEP_BOUND: Duration = Duration::from_secs(30 * 60);
+
+/// `run` with its output on the terminal, ended at `within`.
+fn streamed(run: Run, within: Duration) -> Run {
     Run {
         keep: Keep::Stream,
-        within: Bound::Unbounded,
+        within: Bound::Within(within),
         ..run
     }
 }
 
-/// `cmd` as root on the machine, its output on the terminal.
+/// `cmd` as root on the machine, its output on the terminal, ended at
+/// [`STEP_BOUND`] unless the step says otherwise ([`Step::within`]).
 fn root_step(m: &Machine<'_>, what: &str, cmd: &[&str]) -> Result<Step, String> {
     let run = guest(cmd)
         .map(|c| Run::new(Who::Root, c, ASK_BOUND))
         .map_err(|e| format!("{what}: {e}"))?;
-    Ok(Step::machine(what, m.name, MachineAct::Exec(streamed(run))))
+    Ok(Step::machine(
+        what,
+        m.name,
+        MachineAct::Exec(streamed(run, STEP_BOUND)),
+    ))
 }
 
 /// `from`, a directory of the host, put in `to` on the machine.
@@ -1040,10 +1122,13 @@ pub fn machine_extra_steps(
         .concat();
         steps.push(
             root_step(m, "refresh the package index", &["apt-get", "update", "-q"])?
+                .within(APT_BOUND)
                 .unless_in(m.name, installed.clone()),
         );
         steps.push(
-            root_step(m, "install the factory's packages", &install)?.unless_in(m.name, installed),
+            root_step(m, "install the factory's packages", &install)?
+                .within(APT_BOUND)
+                .unless_in(m.name, installed),
         );
     }
     if ssh {
@@ -1152,7 +1237,7 @@ pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Result<Vec<Step>
         )?,
         // The installer apt-gets minisign before that release's bootstrap.sh
         // refreshes the package index, and a fresh image has none.
-        root_step(m, "refresh the package index", &["apt-get", "update", "-q"])?,
+        root_step(m, "refresh the package index", &["apt-get", "update", "-q"])?.within(APT_BOUND),
         push_tree(m, "push the release", dir, "/var/tmp/")?,
         root_step(
             m,
@@ -1166,7 +1251,8 @@ pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Result<Vec<Step>
                 RELEASE_DIR,
                 m.user,
             ],
-        )?,
+        )?
+        .within(INSTALL_BOUND),
     ])
 }
 
@@ -1380,7 +1466,11 @@ pub fn as_user(
     let run = m
         .user_run(ids, cwd, cmd)
         .map_err(|e| format!("{what}: {e}"))?;
-    Ok(Step::machine(what, m.name, MachineAct::Exec(streamed(run))))
+    Ok(Step::machine(
+        what,
+        m.name,
+        MachineAct::Exec(streamed(run, STEP_BOUND)),
+    ))
 }
 
 /// The command line of a question as the factory's user, for adopt's pipe
@@ -1754,16 +1844,20 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
                 Step::machine(
                     "bootstrap.sh root",
                     m.name,
-                    MachineAct::Exec(streamed(bootstrap)),
+                    MachineAct::Exec(streamed(bootstrap, BOOTSTRAP_BOUND)),
                 ),
-                user("bootstrap.sh user", &["./bootstrap.sh", "user"])?,
-                user("bootstrap.sh check", &["./bootstrap.sh", "check"])?,
-                user("install.sh", &["./install.sh"])?.last_line(),
+                user("bootstrap.sh user", &["./bootstrap.sh", "user"])?.within(BOOTSTRAP_BOUND),
+                user("bootstrap.sh check", &["./bootstrap.sh", "check"])?.within(BOOTSTRAP_BOUND),
+                user("install.sh", &["./install.sh"])?
+                    .within(INSTALL_BOUND)
+                    .last_line(),
             ]);
             finish.push(enable_cleaner.clone());
             finish.push(start_units.clone());
             finish.push(start_router.clone());
-            finish.push(user("install.sh --check", &["./install.sh", "--check"])?);
+            finish.push(
+                user("install.sh --check", &["./install.sh", "--check"])?.within(INSTALL_BOUND),
+            );
         }
         From::Release { setup } => {
             // tehas is not on the user's PATH before its first install, so
@@ -1772,7 +1866,11 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             let mut cmd = vec![tehas.as_str()];
             let args = setup.args();
             cmd.extend(args.iter().map(String::as_str));
-            steps.push(user(&home, "tehas setup", &cmd)?.last_line());
+            steps.push(
+                user(&home, "tehas setup", &cmd)?
+                    .within(SETUP_BOUND)
+                    .last_line(),
+            );
             if src.app_key.is_some() {
                 finish.push(root(
                     "remove the app key setup was given",
@@ -1790,9 +1888,10 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             // runs. It runs only when the check does not pass, so a machine
             // at its pins is not rebuilt.
             let passes = m.user_run(ids, &current, &check)?;
-            let level = user(&current, LEVEL_TOOLS, &["./bootstrap.sh", "user"])?;
+            let level =
+                user(&current, LEVEL_TOOLS, &["./bootstrap.sh", "user"])?.within(BOOTSTRAP_BOUND);
             finish.push(level.unless_in(m.name, passes));
-            finish.push(user(&current, "install.sh --check", &check)?);
+            finish.push(user(&current, "install.sh --check", &check)?.within(INSTALL_BOUND));
         }
     }
     if src.mcp {

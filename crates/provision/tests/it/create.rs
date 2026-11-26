@@ -3163,6 +3163,56 @@ fn a_push_that_times_out_puts_the_previous_files_back() {
     );
 }
 
+/// A setup that outlives its bound may have taken the files: it is killed,
+/// its step fails as one that may have happened, and the previous files are
+/// put back, as for a setup that refused them.
+#[test]
+fn a_setup_past_its_bound_puts_the_previous_files_back() {
+    let setup_at = |fake: &Fake| {
+        fake.port
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, Call::Exec(..)))
+            .position(|c| told(c).contains(&format!(": {SETUP}")))
+            .expect("setup runs")
+    };
+    let whole = running_factory();
+    let d = Dirs::new();
+    run_create(&whole, &d, &d.release()).unwrap();
+    let at = setup_at(&whole);
+
+    let d = Dirs::new();
+    let fake = running_factory();
+    let before = fake.files_under(CONFIG);
+    fake.port
+        .lose_answer(MachineOp::Exec, Times::Nth(at), LostAs::NoAnswer);
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(e.starts_with("tehas setup: no answer in 25s"), "{e}");
+    assert!(e.contains("previous files are back"), "{e}");
+    assert_eq!(fake.files_under(CONFIG), before);
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.ends_with("./install.sh --check")),
+        "nothing after setup runs"
+    );
+    let Call::Exec(_, run, _) = fake
+        .port
+        .calls()
+        .into_iter()
+        .filter(|c| matches!(c, Call::Exec(..)))
+        .nth(at)
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        run.within,
+        provision::Bound::Within(provision::create::SETUP_BOUND)
+    );
+}
+
 /// A state the port cannot read is neither running nor stopped: the create
 /// stops before it changes the machine.
 #[test]

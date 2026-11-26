@@ -15,7 +15,8 @@ use std::collections::BTreeMap;
 use factory_api::factory::quote;
 
 use crate::create::{
-    CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, as_user_line, ids, run_steps, tehas_cmd,
+    BOOTSTRAP_BOUND, CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, as_user_line, ids,
+    run_steps, tehas_cmd,
 };
 
 /// The feature `tehas api --json` lists on a release that has `state pack`
@@ -206,7 +207,8 @@ pub fn after_steps(
             tree,
             "bring the tools level with the clones (bootstrap.sh user)",
             &["./bootstrap.sh", "user"],
-        )?,
+        )?
+        .within(BOOTSTRAP_BOUND),
         // live/ is a bind mount, and unpack put another directory there
         // (tehas host/docs/api.md, "tehas state").
         as_user(

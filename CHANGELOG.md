@@ -28,6 +28,7 @@ Changes since v2.0.0-alpha.1, for the first beta. Each says its readers in [docs
 - A failed write of the machine's network device, the override or the setting, is named `give the machine its own network device: …`; the setting's failure was `isolate it from the other machines: …`. #1823
 - A machine whose state cannot be read stops the create with `read the state of <name>: …`, where its resize was skipped and the create went on with the old limits. #1823
 - A machine's memory limit is said in its largest whole unit: `limits.memory is "4GiB"` where it said `"4096MiB"`. A limit not set, pinned CPUs (`0-3`, `0,2`) and a share of memory (`50%`) are resized as before. #1823
+- Each step of `industry factory create` and of an upgrade's install on the machine has a bound (IND-G1 slice 5b): 2 h for tehas's installer, `install.sh` and its check, `bootstrap.sh`, `tehas setup` and `tehas update`, 30 min for `apt-get` and for every other step. A step past its bound is killed and fails with `<step>: incus: no answer in <bound>`; what it was to change may have happened, so the install puts the factory's previous files back as it does for any failure there. They ran with no bound before.
 - A limit Incus would not take, such as `limits.memory=lots`, stops the create with `read limits.memory of <name>: "lots" is not a memory limit`, where it was read as more than the size. #1823
 - Making the factory user and systemd's reload each end after 120 s with `incus: no answer in 120s`, where they had no bound. #1823
 

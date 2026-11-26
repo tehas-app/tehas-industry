@@ -130,6 +130,20 @@ impl Runner for Rec {
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         self.keep("input", program, args, Some(stdin))
     }
+    fn run_last_error_within(
+        &self,
+        program: &str,
+        args: &[String],
+        _: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        self.keep(
+            &format!("run_last_error_within {bound:?}"),
+            program,
+            args,
+            None,
+        )
+    }
     fn ask_within(&self, program: &str, args: &[String], _: Duration) -> io::Result<Output> {
         self.keep("ask_within", program, args, None)
     }
@@ -341,7 +355,7 @@ fn a_run_as_the_user_is_create_s_as_user() {
         env: vec![(EnvName::new("PATH").unwrap(), path.to_owned())],
         cmd: GuestCommand::new("tehas", &["setup"]).unwrap(),
         stdin: None,
-        within: Bound::Unbounded,
+        within: Bound::Within(create::STEP_BOUND),
         guest_limit: None,
         keep: Keep::Stream,
     };
