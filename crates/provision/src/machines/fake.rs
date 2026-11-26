@@ -47,6 +47,7 @@ pub enum Call {
     Pool,
     InitStorage,
     Bridge,
+    BridgeNames(Ipv4Addr),
     CreateBridge(BridgeSpec),
     SetBridgeNames(NameSuffix, Ipv4Addr),
     ProfileOnBridge,
@@ -83,6 +84,7 @@ impl Call {
             Call::Pool => Op::Pool,
             Call::InitStorage => Op::InitStorage,
             Call::Bridge => Op::Bridge,
+            Call::BridgeNames(_) => Op::BridgeNames,
             Call::CreateBridge(_) => Op::CreateBridge,
             Call::SetBridgeNames(..) => Op::SetBridgeNames,
             Call::ProfileOnBridge => Op::ProfileOnBridge,
@@ -174,6 +176,8 @@ struct World {
     version: Option<Version>,
     pool: bool,
     bridge: Option<Bridge>,
+    /// The suffix the bridge's rules answer for, and the address they give.
+    names: Option<(NameSuffix, Ipv4Addr)>,
     profile: bool,
     reachable: Vec<Reach>,
     failing: Vec<Failing>,
@@ -284,6 +288,12 @@ impl FakeMachines {
 
     pub fn with_bridge(&self, bridge: Option<Bridge>) -> &Self {
         self.world().bridge = bridge;
+        self
+    }
+
+    /// The bridge's rules answer `suffix` with `at`.
+    pub fn with_bridge_names(&self, suffix: &NameSuffix, at: Ipv4Addr) -> &Self {
+        self.world().names = Some((suffix.clone(), at));
         self
     }
 
@@ -742,6 +752,16 @@ impl MachineHost for FakeMachines {
         Ok(self.world().bridge.clone())
     }
 
+    fn bridge_names(&self, at: Ipv4Addr) -> Got<Option<NameSuffix>> {
+        self.call(Call::BridgeNames(at))?;
+        Ok(self
+            .world()
+            .names
+            .clone()
+            .filter(|(_, a)| *a == at)
+            .map(|(n, _)| n))
+    }
+
     fn create_bridge(&self, spec: &BridgeSpec) -> Did {
         self.apply(|| -> Did {
             self.call(Call::CreateBridge(spec.clone()))?;
@@ -752,11 +772,8 @@ impl MachineHost for FakeMachines {
                     Said::new("the bridge exists"),
                 ));
             }
-            w.bridge = Some(Bridge {
-                at: spec.at,
-                prefix: spec.prefix,
-                names: spec.names.clone(),
-            });
+            w.bridge = Some(Bridge::At(spec.at, spec.prefix));
+            w.names = spec.names.clone().map(|n| (n, spec.at));
             Ok(())
         })
     }
@@ -764,13 +781,12 @@ impl MachineHost for FakeMachines {
     fn set_bridge_names(&self, suffix: &NameSuffix, at: Ipv4Addr) -> Did {
         self.apply(|| -> Did {
             self.call(Call::SetBridgeNames(suffix.clone(), at))?;
-            match self.world().bridge.as_mut() {
-                Some(b) => {
-                    b.names = Some(suffix.clone());
-                    Ok(())
-                }
-                None => Err(Fault::NotFound(Said::new("no bridge"))),
+            let mut w = self.world();
+            if w.bridge.is_none() {
+                return Err(Fault::NotFound(Said::new("no bridge")));
             }
+            w.names = Some((suffix.clone(), at));
+            Ok(())
         })
     }
 

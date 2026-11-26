@@ -7,9 +7,9 @@
 use std::time::Duration;
 
 use provision::{
-    Boot, Bound, Ended, Fault, GuestCommand, GuestPath, HostPath, IncusMachines, Keep, Kind,
-    MachineHost, MachineName, MachineSpec, MachineState, Machines, Nic, Presence, Refusal, Replay,
-    RootUsage, Run, Size, Target, UserName, Version, Who,
+    Boot, Bound, Bridge, Ended, Fault, GuestCommand, GuestPath, HostPath, IncusMachines, Keep,
+    Kind, MachineHost, MachineName, MachineSpec, MachineState, Machines, Nic, Presence, Refusal,
+    Replay, RootUsage, Run, Size, Target, UserName, Version, Who,
 };
 
 fn floor() -> IncusMachines<Replay> {
@@ -69,9 +69,9 @@ fn ids_read_as_create_reads_them() {
 fn the_host_reads_as_init_reads_it() {
     let m = floor();
     assert_eq!(m.version(), Ok(Some(Version { major: 7, minor: 2 })));
-    let b = m.bridge().unwrap().unwrap();
-    assert_eq!((b.at.to_string(), b.prefix), ("192.0.2.1".to_owned(), 24));
-    assert_eq!(b.names, None);
+    let at = "192.0.2.1".parse().unwrap();
+    assert_eq!(m.bridge(), Ok(Some(Bridge::At(at, 24))));
+    assert_eq!(m.bridge_names(at), Ok(None));
     assert_eq!(m.profile_on_bridge(), Ok(false));
     no_misses(&m);
 }

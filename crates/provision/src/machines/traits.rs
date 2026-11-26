@@ -159,7 +159,12 @@ pub trait MachineHost {
     fn version(&self) -> Got<Option<Version>>;
     fn pool(&self) -> Got<Option<Pool>>;
     fn init_storage(&self) -> Did;
+    /// None when the host cannot show it.
     fn bridge(&self) -> Got<Option<Bridge>>;
+    /// The suffix whose names the bridge at `at` answers with its own
+    /// address, when its rules are the ones industry writes for one; None
+    /// for no rules or any others.
+    fn bridge_names(&self, at: Ipv4Addr) -> Got<Option<NameSuffix>>;
     fn create_bridge(&self, spec: &BridgeSpec) -> Did;
     fn set_bridge_names(&self, suffix: &NameSuffix, at: Ipv4Addr) -> Did;
     /// Whether the default profile puts machines on the bridge.
@@ -171,4 +176,40 @@ pub trait MachineHost {
 /// removed after.
 pub trait BridgeProbe {
     fn reach(&self, targets: &[Reach]) -> Got<Vec<(Reach, bool)>>;
+}
+
+impl<M: MachineHost + ?Sized> MachineHost for &M {
+    fn version(&self) -> Got<Option<Version>> {
+        (**self).version()
+    }
+    fn pool(&self) -> Got<Option<Pool>> {
+        (**self).pool()
+    }
+    fn init_storage(&self) -> Did {
+        (**self).init_storage()
+    }
+    fn bridge(&self) -> Got<Option<Bridge>> {
+        (**self).bridge()
+    }
+    fn bridge_names(&self, at: Ipv4Addr) -> Got<Option<NameSuffix>> {
+        (**self).bridge_names(at)
+    }
+    fn create_bridge(&self, spec: &BridgeSpec) -> Did {
+        (**self).create_bridge(spec)
+    }
+    fn set_bridge_names(&self, suffix: &NameSuffix, at: Ipv4Addr) -> Did {
+        (**self).set_bridge_names(suffix, at)
+    }
+    fn profile_on_bridge(&self) -> Got<bool> {
+        (**self).profile_on_bridge()
+    }
+    fn attach_profile(&self) -> Did {
+        (**self).attach_profile()
+    }
+}
+
+impl<P: BridgeProbe + ?Sized> BridgeProbe for &P {
+    fn reach(&self, targets: &[Reach]) -> Got<Vec<(Reach, bool)>> {
+        (**self).reach(targets)
+    }
 }

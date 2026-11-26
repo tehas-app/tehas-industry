@@ -38,6 +38,7 @@ pub enum Op {
     Pool,
     InitStorage,
     Bridge,
+    BridgeNames,
     CreateBridge,
     SetBridgeNames,
     ProfileOnBridge,
@@ -62,6 +63,7 @@ impl Op {
                 | Op::Version
                 | Op::Pool
                 | Op::Bridge
+                | Op::BridgeNames
                 | Op::ProfileOnBridge
         )
     }

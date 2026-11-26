@@ -538,22 +538,25 @@ impl<T: Transport> MachineHost for IncusMachines<T> {
 
     fn bridge(&self) -> Got<Option<Bridge>> {
         let what = What::none();
-        if !self.ask(Op::Bridge, &what, &argv::bridge_show())?.ok() {
+        // As init asked it: a bridge the host cannot show, for any reason,
+        // is made, and the create says what is wrong.
+        let shown = self.ask(Op::Bridge, &what, &argv::bridge_show());
+        if !shown.is_ok_and(|o| o.ok()) {
             return Ok(None);
         }
-        let get = |key: &str| -> Got<String> {
-            let out = self.must(Op::Bridge, &what, &argv::bridge_get(key), None, How::Ask)?;
-            Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
-        };
-        let at = get(argv::ADDRESS_KEY)?;
-        let (ip, prefix) = classify::address(&at)
-            .ok_or_else(|| what.unread(Op::Bridge, &format!("{} is {at:?}", argv::ADDRESS_KEY)))?;
-        let names = classify::names(&get(argv::DNSMASQ_KEY)?, ip);
-        Ok(Some(Bridge {
-            at: ip,
-            prefix,
-            names,
+        let line = argv::bridge_get(argv::ADDRESS_KEY);
+        let out = self.must(Op::Bridge, &what, &line, None, How::Ask)?;
+        let at = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        Ok(Some(match classify::address(&at) {
+            Some((ip, prefix)) => Bridge::At(ip, prefix),
+            None => Bridge::Other(at),
         }))
+    }
+
+    fn bridge_names(&self, at: Ipv4Addr) -> Got<Option<NameSuffix>> {
+        let line = argv::bridge_get(argv::DNSMASQ_KEY);
+        let out = self.must(Op::BridgeNames, &What::none(), &line, None, How::Ask)?;
+        Ok(classify::names(&String::from_utf8_lossy(&out.stdout), at))
     }
 
     fn create_bridge(&self, spec: &BridgeSpec) -> Did {
@@ -589,15 +592,18 @@ impl<T: Transport> BridgeProbe for IncusMachines<T> {
 impl<T: Transport> IncusMachines<T> {
     fn probe(&self, targets: &[Reach]) -> Got<Vec<(Reach, bool)>> {
         let refused = argv::probe_refused();
-        let what = What::both(refused.clone());
-        if !self
-            .ask(Op::Reach, &What::none(), &argv::probe_info())?
-            .ok()
-        {
+        let what = What::both(refused);
+        // As the check asked it: a probe the host cannot say is there is
+        // launched, and the launch says what is wrong.
+        let there = self.ask(Op::Reach, &What::none(), &argv::probe_info());
+        if !there.is_ok_and(|o| o.ok()) {
             let line = argv::probe_launch();
             let out = self.answer(Op::Reach, &what, &line, None, How::RunLastError)?;
             if !out.ok() {
-                return Err(invalid(&format!("{refused}: {}", out.failure())));
+                return Err(Fault::Refused(
+                    Refusal::Invalid,
+                    Said::about(what.exit.as_deref(), &out.failure()),
+                ));
             }
         }
         targets

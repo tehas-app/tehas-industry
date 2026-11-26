@@ -3,7 +3,7 @@
 //! is the one the caller runs today, word for word, so the old string fakes
 //! still pin it.
 
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use crate::create::{BOOT_ASK, BOOT_KILL};
@@ -541,7 +541,7 @@ pub(crate) fn probe_reach(target: Reach) -> Line {
     }
 }
 
-fn gateway(at: SocketAddrV4) -> (String, String) {
+fn gateway(at: SocketAddr) -> (String, String) {
     (at.ip().to_string(), at.port().to_string())
 }
 

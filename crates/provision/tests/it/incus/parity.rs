@@ -14,9 +14,9 @@ use provision::create::{self, Machine, Runner};
 use provision::hold::{self, Hold};
 use provision::lifecycle;
 use provision::{
-    Bound, BridgeProbe, BridgeSpec, EnvName, Force, GuestCommand, GuestFile, GuestPath, HostPath,
-    Image, Keep, Kind, MachineHost, MachineName, MachineSpec, MachineState, Machines, NameSuffix,
-    Nic, Note, Reach, Run, Service, Size, Target, UserName, Who, over_runner,
+    Bound, Bridge, BridgeProbe, BridgeSpec, EnvName, Force, GuestCommand, GuestFile, GuestPath,
+    HostPath, Image, Keep, Kind, MachineHost, MachineName, MachineSpec, MachineState, Machines,
+    NameSuffix, Nic, Note, Reach, Run, Service, Size, Target, UserName, Who, over_runner,
 };
 
 /// One call of the runner: which method, the line, and its input.
@@ -1185,5 +1185,105 @@ fn a_workshop_file_is_read_as_the_doctor_did() {
     assert_eq!(
         r.take(),
         asked(&[&format!("incus exec workshop -- cat {path}")])
+    );
+}
+
+#[test]
+fn the_bridge_reads_as_init_read_it() {
+    let at = "incus network get incusbr0 ipv4.address";
+    let r = Rec::answering(&[(at, 0, "192.0.2.1/24\n")]);
+    let port = over_runner(&r);
+    assert_eq!(port.bridge(), Ok(Some(Bridge::At(bridge_at(), 24))));
+    assert_eq!(r.take(), asked(&["incus network show incusbr0", at]));
+    // An address that is no IPv4 one is said as the host says it.
+    let r = Rec::answering(&[(at, 0, "none\n")]);
+    let b = over_runner(&r).bridge().unwrap().unwrap();
+    assert_eq!(b, Bridge::Other("none".to_owned()));
+    assert_eq!(b.to_string(), "none");
+    // Any failure to show it is no bridge: the create says why.
+    for r in [
+        Rec::answering(&[("incus network show", 1, "")]),
+        Rec::default().failing(
+            "incus network show",
+            io::ErrorKind::NotFound,
+            "incus: No such file or directory",
+        ),
+    ] {
+        assert_eq!(over_runner(&r).bridge(), Ok(None));
+        assert_eq!(r.take(), asked(&["incus network show incusbr0"]));
+    }
+    port_says(at, |r| over_runner(r).bridge().unwrap_err().to_string());
+}
+
+#[test]
+fn the_bridge_s_names_read_as_init_read_them() {
+    let get = "incus network get incusbr0 raw.dnsmasq";
+    let r = Rec::answering(&[(get, 0, "address=/tehas/192.0.2.1\nlocal=/tehas/\n")]);
+    assert_eq!(
+        over_runner(&r).bridge_names(bridge_at()),
+        Ok(Some(suffix()))
+    );
+    assert_eq!(r.take(), asked(&[get]));
+    for other in [
+        "\n",
+        "address=/tehas/192.0.2.1\n",
+        "address=/tehas/192.0.2.9\nlocal=/tehas/\n",
+    ] {
+        let r = Rec::answering(&[(get, 0, other)]);
+        assert_eq!(
+            over_runner(&r).bridge_names(bridge_at()),
+            Ok(None),
+            "{other:?}"
+        );
+    }
+    port_says(get, |r| {
+        over_runner(r)
+            .bridge_names(bridge_at())
+            .unwrap_err()
+            .to_string()
+    });
+}
+
+/// A probe the host could not be asked about is launched, as the check did:
+/// the launch says what is wrong.
+#[test]
+fn a_probe_that_cannot_be_asked_about_is_launched() {
+    let r = Rec::default().failing(
+        "incus info industry-check",
+        io::ErrorKind::TimedOut,
+        "incus: no answer in 25s",
+    );
+    over_runner(&r).reach(&[Reach::GitHub]).unwrap();
+    let asked: Vec<String> = r.take().into_iter().map(|(_, l, _)| l).collect();
+    assert_eq!(
+        asked[1],
+        "incus launch images:alpine/3.22 industry-check --ephemeral --quiet"
+    );
+}
+
+/// A launch's own words are kept whole behind what the check says, up to
+/// the most a failure keeps.
+#[test]
+fn a_long_launch_failure_is_kept_behind_the_check_s_words() {
+    let long = format!("Error: {}", "x".repeat(240));
+    let r =
+        Rec::answering(&[("incus info industry-check", 1, "")]).with("incus launch", 1, "", &long);
+    let e = over_runner(&r).reach(&[Reach::GitHub]).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        format!("cannot start a container from images:alpine/3.22 on the bridge: exit 1: {long}")
+    );
+}
+
+/// A gateway on any address is asked as the check asked it.
+#[test]
+fn a_gateway_on_ipv6_is_asked_as_the_check_did() {
+    let r = Rec::default();
+    let v6 = Reach::Gateway("[2001:db8::1]:8480".parse().unwrap());
+    over_runner(&r).reach(&[v6]).unwrap();
+    let asked: Vec<String> = r.take().into_iter().map(|(_, l, _)| l).collect();
+    assert_eq!(
+        asked[1],
+        "incus exec industry-check -- nc -z -w 3 2001:db8::1 8480"
     );
 }
