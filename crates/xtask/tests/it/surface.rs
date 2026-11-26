@@ -31,9 +31,9 @@ fn no_public_name_is_gone() {
     assert!(
         gone.is_empty(),
         "public names gone from the code, a breaking change in 2.x:\n{}\n\
-         A listed name is removed only before v2.0.0-rc.1, as docs/contract.md \
-         says, or in the next major release: then run cargo xtask surface and \
-         add it to retired.names",
+         A listed name is removed only before v2.0.0-beta.1 or in the next \
+         major release, as docs/contract.md says; such a removal runs cargo \
+         xtask surface and adds the name to retired.names",
         gone.join("\n")
     );
 }
@@ -328,6 +328,19 @@ fn host_step_builders_are_internal_not_public() {
         found().names.contains("factory-api fn refresh_pr_args"),
         "refresh_pr_args must stay on the surface",
     );
+}
+
+/// The words `[release] roll` takes are listed from settings' `Roll`
+/// itself, so a word gone from the enum is gone from the list too.
+#[test]
+fn the_roll_values_are_on_the_surface() {
+    for v in ["off", "prepare"] {
+        let line = format!("value factory.toml [release] roll {v}");
+        assert!(
+            found().names.contains(&line),
+            "{line} is not on the surface"
+        );
+    }
 }
 
 /// Machine setup is building, not public (IND-B75): the `[backend]`

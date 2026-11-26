@@ -1547,16 +1547,23 @@ the owner's steps, done once and again for each new Obeya release:
    ```
 
 The release is the tarball `tehas-obeya-<tag>-linux-<arch>.tar.gz` with its
-`.sha256` and `.minisig`, and the tarball holds the program `tehas-obeya`.
-Its signature's trusted comment is `tehas-obeya <tag> <file>`, so industry's
-own files, and Obeya's of another tag or architecture, are refused.
-`obeya create` downloads the three files once into
+`.sha256` and `.minisig`, and the tarball holds the program `tehas-obeya`
+alone. Its signature's trusted comment is `tehas-obeya <tag> <file>`, so
+industry's own files, and Obeya's of another tag or architecture, are
+refused. `obeya create` downloads the three files once into
 `/var/lib/industry/obeya/<tag>/` (mode 700), with a read-only token of
 industry's app when the repository is private, as for industry's own
-releases. It checks the signature on every run, downloads again when the kept
-tarball no longer holds it, and unpacks the program from the checked tarball
-each time. A release that is not signed as Obeya's stops the run before any
-container is touched.
+releases. On every run it checks the tarball twice, each check on its own:
+its SHA-256 is the one the `.sha256` names, which must be the one line
+`sha256sum` writes (`<64 lowercase hex>  <file>`), and the signature holds.
+It downloads again when the kept files no longer pass, and unpacks the
+program from the checked tarball each time. The tarball must hold exactly one
+entry, a regular file at the path `tehas-obeya`: another file, a directory, a
+link, a device or a fifo, or another path (`./tehas-obeya`,
+`../tehas-obeya`) is refused before anything is written, and leaves no
+program behind. A release that is missing its `.sha256`, has one that does
+not match, is not signed as Obeya's or holds more than its program stops the
+run before any container is touched.
 
 On a host with names, `[workshop] url` must be on `industry.<suffix>` and
 `[obeya] url` on `obeya.<suffix>`, the names Caddy gives them: `obeya

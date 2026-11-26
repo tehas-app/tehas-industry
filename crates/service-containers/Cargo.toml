@@ -8,6 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Obeya's release tarball, with tar: read in-process, so each entry is
+# checked before its one file is written.
+flate2.workspace = true
 # The concierge reads each factory's API for its MCP dashboards' keys.
 factory-api = { path = "../factory-api" }
 github-client = { path = "../github-client" }
@@ -19,6 +22,7 @@ queue = { path = "../queue" }
 serde_json.workspace = true
 settings = { path = "../settings" }
 sha2.workspace = true
+tar.workspace = true
 # The concierge's label, made through the tickets port (I4 slice 22c), and
 # a repository's facts as a stranger sees them.
 tehas-ports.workspace = true

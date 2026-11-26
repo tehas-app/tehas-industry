@@ -5,7 +5,7 @@
 
 use crate::common;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,12 @@ use tehas_ports::{Actor, Scope, Site};
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../provision/tests/fixtures");
+/// Obeya's releases for these tests, made as its `scripts/pack-release.sh`
+/// makes them and signed with a key made for them, whose secret half was
+/// thrown away: `key.pub`; v0.1.0's tarball, which holds [`PROGRAM`] as
+/// `tehas-obeya` alone, signed as Obeya's and, in `as-industry.minisig`, as
+/// industry's; and v0.2.0's, signed as Obeya's, which holds a `README` too.
+const OBEYA_FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/obeya");
 const GATEWAY_KEY: &str = "gwkey-millwright-0123456789abcdefghijklmn";
 const OBEYA_KEY: &str = "obeya-key-0123456789abcdefghijklmnopqrstu";
 const SANDBOXED: &str = "Name:\ttehas-obeya\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\n\
@@ -34,7 +40,7 @@ const ADDRESS: &str = "192.0.2.252";
 const TAG: &str = "v0.1.0";
 /// The version main.rs passes in, industry's; a version that is no crate's.
 const INDUSTRY_VERSION: &str = "9.8.7";
-/// What the fake `tar` unpacks as the program.
+/// The program in the release's tarball.
 const PROGRAM: &str = "the program";
 
 const WORKSHOP: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
@@ -48,9 +54,12 @@ fn fixture(name: &str) -> String {
     std::fs::read_to_string(Path::new(FIXTURES).join(name)).unwrap()
 }
 
+fn obeya_fixture(name: &str) -> Vec<u8> {
+    std::fs::read(Path::new(OBEYA_FIXTURES).join(name)).unwrap()
+}
+
 /// Answers a command line that holds every part of a key, the key with the
-/// most text first; anything else exits 0. Its `tar` unpacks [`PROGRAM`]
-/// from a tarball that is there, unless `empty` says the tarball holds none.
+/// most text first; anything else exits 0.
 #[derive(Default)]
 struct Fake {
     answers: RefCell<Vec<(Vec<String>, i32, String)>>,
@@ -59,7 +68,6 @@ struct Fake {
     inputs: RefCell<Vec<(String, String)>>,
     fails: RefCell<Vec<String>>,
     code: Code,
-    empty: Cell<bool>,
 }
 
 /// Obeya's release repository on tehas's fake site (I4 slice 22b),
@@ -156,21 +164,6 @@ impl Fake {
             .sent_by(&Actor::Ours(Scope::Files))
             .saturating_sub(1)
     }
-
-    fn unpack(&self, args: &[String]) {
-        let after = |flag: &str| {
-            args.iter()
-                .position(|a| a == flag)
-                .and_then(|i| args.get(i + 1))
-                .map(PathBuf::from)
-        };
-        if let (Some(tarball), Some(dir)) = (after("-xzf"), after("-C"))
-            && tarball.is_file()
-            && !self.empty.get()
-        {
-            std::fs::write(dir.join("tehas-obeya"), PROGRAM).unwrap();
-        }
-    }
 }
 
 fn line(program: &str, args: &[String]) -> String {
@@ -187,9 +180,6 @@ impl Runner for Fake {
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
         let l = line(program, args);
         self.ran.borrow_mut().push(l.clone());
-        if program == "tar" {
-            self.unpack(args);
-        }
         Ok(self.reply(&l, false))
     }
 
@@ -306,11 +296,7 @@ fn world() -> World {
         "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
     );
     std::fs::write(&toml, format!("{text}{WORKSHOP}{OBEYA}")).unwrap();
-    std::fs::write(
-        repo.join("obeya-minisign.pub"),
-        fixture("obeya-test-key.pub"),
-    )
-    .unwrap();
+    std::fs::write(repo.join("obeya-minisign.pub"), obeya_fixture("key.pub")).unwrap();
     let web = repo.join("factories/acme-web");
     append(&web.join("instance.env"), "");
     std::fs::write(
@@ -337,31 +323,56 @@ fn world() -> World {
     w
 }
 
-/// The release of [`TAG`] on the fake GitHub, its tarball signed as
-/// `signature` says.
-fn released(f: &Fake, signature: &str) {
-    let [tarball, sum, sig] = provision::layout::release::obeya_files(TAG, "x86_64");
-    let data = fixture("obeya-release.txt");
-    let signature = fixture(signature);
-    let _ = f.code.0.clone().release(
-        TAG,
-        &[
-            (tarball.as_str(), data.as_bytes()),
-            (sum.as_str(), b"a hash"),
-            (sig.as_str(), signature.as_bytes()),
-        ],
-    );
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// What the release's `.sha256` holds, as `sha256sum` writes it.
+fn sum_line(tarball: &str, data: &[u8]) -> String {
+    format!("{}  {tarball}\n", sha256_hex(data))
+}
+
+/// The release of `tag` on the fake GitHub: its tarball from the fixtures,
+/// signed as `signature` says, with `sum` as its `.sha256`, or none.
+fn released(f: &Fake, tag: &str, signature: &[u8], sum: Option<&[u8]>) {
+    let [tarball, sum_name, sig] = provision::layout::release::obeya_files(tag, "x86_64");
+    let data = obeya_fixture(&tarball);
+    let mut files = vec![
+        (tarball.as_str(), data.as_slice()),
+        (sig.as_str(), signature),
+    ];
+    if let Some(sum) = sum {
+        files.push((sum_name.as_str(), sum));
+    }
+    let _ = f.code.0.clone().release(tag, &files);
+}
+
+/// The `.sha256` of [`TAG`]'s tarball, as its release writes it.
+fn good_sum() -> String {
+    let [tarball, _, _] = provision::layout::release::obeya_files(TAG, "x86_64");
+    sum_line(&tarball, &obeya_fixture(&tarball))
 }
 
 /// A well host with no Obeya container yet, and the release on GitHub.
 fn fresh(f: &Fake) {
-    fresh_signed(f, "obeya-release.txt.minisig");
+    let [_, _, sig] = provision::layout::release::obeya_files(TAG, "x86_64");
+    fresh_signed(f, &obeya_fixture(&sig));
 }
 
-/// `fresh`, the release's tarball signed as `signature` says: a release
-/// is made once, as the code host keeps the first of a tag.
-fn fresh_signed(f: &Fake, signature: &str) {
-    released(f, signature);
+/// `fresh`, the release's tarball signed as `signature` says.
+fn fresh_signed(f: &Fake, signature: &[u8]) {
+    fresh_with(f, signature, Some(good_sum().as_bytes()));
+}
+
+/// `fresh`, the release's tarball signed as `signature` says and its
+/// `.sha256` holding `sum`, or not there: a release is made once, as the
+/// code host keeps the first of a tag.
+fn fresh_with(f: &Fake, signature: &[u8], sum: Option<&[u8]>) {
+    released(f, TAG, signature, sum);
     f.answer(&["uname -m"], 0, "x86_64\n");
     f.answer(&["incus info obeya"], 1, "");
     f.answer(&["incus exec obeya --"], 1, "");
@@ -432,26 +443,38 @@ fn applied_digest(w: &World) -> String {
 
 // --- The release ---------------------------------------------------------------
 
+/// What is said of a tarball that passed both checks.
+fn checked_line(tarball: &str) -> String {
+    format!("{tarball}: signed with Obeya's key, and the hash its .sha256 names")
+}
+
+/// The good case: one regular file, its `.sha256` matching, its signature
+/// Obeya's.
 #[test]
 fn the_program_comes_from_the_pinned_release_signed_with_obeyas_key() {
     let w = world();
     let f = Fake::default();
     fresh(&f);
     let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let [tarball, _, _] = provision::layout::release::obeya_files(TAG, "x86_64");
+    let [tarball, sum, _] = provision::layout::release::obeya_files(TAG, "x86_64");
     assert_eq!(f.downloads(), 3, "each file once");
     // A private repository: read with a token of industry's app.
     assert_eq!(f.code.0.sent_by(&Actor::Operator), 0);
-    assert!(
-        said.iter()
-            .any(|l| l == &format!("{tarball}: signed with Obeya's key")),
-        "{said:#?}"
+    assert!(said.contains(&checked_line(&tarball)), "{said:#?}");
+    assert_eq!(
+        std::fs::read_to_string(w.kept().join(sum)).unwrap(),
+        good_sum()
     );
     let bin = w.kept().join("bin");
     assert_eq!(
         std::fs::read_to_string(bin.join("tehas-obeya")).unwrap(),
         PROGRAM
     );
+    let names: Vec<_> = std::fs::read_dir(&bin)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["tehas-obeya"]);
     let mode = std::fs::metadata(w.kept()).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700);
     let ran = f.ran();
@@ -484,10 +507,8 @@ fn a_kept_release_is_checked_again_and_not_downloaded() {
     );
     let said = run(&again, &w).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(again.downloads(), 0);
-    assert!(
-        said.iter().any(|l| l.contains("signed with Obeya's key")),
-        "{said:#?}"
-    );
+    let [tarball, _, _] = provision::layout::release::obeya_files(TAG, "x86_64");
+    assert!(said.contains(&checked_line(&tarball)), "{said:#?}");
     // The digest skip: nothing written again.
     assert!(
         said.iter().any(|l| l.contains("already applied")),
@@ -511,8 +532,80 @@ fn a_kept_tarball_changed_since_is_downloaded_again() {
     run(&again, &w).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(again.downloads(), 3);
     assert_eq!(
-        std::fs::read_to_string(&tarball).unwrap(),
-        fixture("obeya-release.txt")
+        std::fs::read(&tarball).unwrap(),
+        obeya_fixture(&provision::layout::release::obeya_tarball(TAG, "x86_64"))
+    );
+}
+
+/// A dangling link and a plain file where the program goes are cleared,
+/// and the install goes on from the kept release.
+#[test]
+fn whatever_is_at_bin_is_cleared_and_the_install_goes_on() {
+    let w = world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let bin = w.kept().join("bin");
+    let nowhere = w.kept().join("nowhere");
+    for (what, make) in [
+        (
+            "a dangling link",
+            Box::new(|b: &Path| std::os::unix::fs::symlink(&nowhere, b).unwrap())
+                as Box<dyn Fn(&Path)>,
+        ),
+        (
+            "a file",
+            Box::new(|b: &Path| std::fs::write(b, "not a directory").unwrap()),
+        ),
+    ] {
+        std::fs::remove_dir_all(&bin).unwrap();
+        make(&bin);
+        let again = Fake::default();
+        fresh(&again);
+        run(&again, &w).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_eq!(again.downloads(), 0, "{what}");
+        let m = std::fs::symlink_metadata(&bin).unwrap();
+        assert!(m.is_dir(), "{what}");
+        assert_eq!(m.permissions().mode() & 0o777, 0o700, "{what}");
+        assert_eq!(
+            std::fs::read_to_string(bin.join("tehas-obeya")).unwrap(),
+            PROGRAM,
+            "{what}"
+        );
+        assert!(!nowhere.exists(), "{what}");
+    }
+}
+
+/// A dangling link where the release is kept is cleared, and the release
+/// downloaded again.
+#[test]
+fn a_dangling_link_for_the_kept_release_is_cleared() {
+    let w = world();
+    let kept = w.kept();
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(kept.with_file_name("nowhere"), &kept).unwrap();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(f.downloads(), 3);
+    assert!(std::fs::symlink_metadata(&kept).unwrap().is_dir());
+}
+
+#[test]
+fn a_kept_sha256_changed_since_is_downloaded_again() {
+    let w = world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let [_, sum, _] = provision::layout::release::obeya_files(TAG, "x86_64");
+    std::fs::write(w.kept().join(&sum), format!("{}\n", "0".repeat(64))).unwrap();
+    let again = Fake::default();
+    fresh(&again);
+    run(&again, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(again.downloads(), 3);
+    assert_eq!(
+        std::fs::read_to_string(w.kept().join(&sum)).unwrap(),
+        good_sum()
     );
 }
 
@@ -531,14 +624,14 @@ fn a_release_not_signed_as_obeyas_is_refused_before_any_container() {
     // Signed with the right key as industry's file.
     let w = world();
     let f = Fake::default();
-    fresh_signed(&f, "obeya-as-industry.txt.minisig");
+    fresh_signed(&f, &obeya_fixture("as-industry.minisig"));
     let e = refused_before_any_container(&f, &w);
     assert!(e.contains("not as \"tehas-obeya v0.1.0"), "{e}");
 
     // Industry's own signature, made with another key.
     let w = world();
     let f = Fake::default();
-    fresh_signed(&f, "release.txt.minisig");
+    fresh_signed(&f, fixture("release.txt.minisig").as_bytes());
     let e = refused_before_any_container(&f, &w);
     assert!(e.contains("Obeya v0.1.0"), "{e}");
     assert!(!w.kept().join("bin").exists());
@@ -562,14 +655,91 @@ fn a_release_not_on_github_is_refused_before_any_container() {
     assert!(e.contains("Obeya v0.2.0"), "{e}");
 }
 
-#[test]
-fn a_tarball_without_the_program_is_refused_before_any_container() {
+/// Refused before any container, with nothing unpacked.
+fn refused_unpacked_nothing(f: &Fake, w: &World) -> String {
+    let e = refused_before_any_container(f, w);
+    assert!(!w.kept().join("bin").exists(), "{e}");
+    e
+}
+
+/// `sum` as [`TAG`]'s `.sha256`, refused with `want` in the refusal.
+fn refused_for_sum(sum: Option<&str>, want: &str) {
     let w = world();
     let f = Fake::default();
+    let [_, _, sig] = provision::layout::release::obeya_files(TAG, "x86_64");
+    fresh_with(&f, &obeya_fixture(&sig), sum.map(str::as_bytes));
+    let e = refused_unpacked_nothing(&f, &w);
+    assert!(e.starts_with("Obeya v0.1.0: "), "{e}");
+    assert!(e.contains(want), "{sum:?}: {e}");
+}
+
+#[test]
+fn a_sha256_that_does_not_match_the_tarball_is_refused_before_anything_is_unpacked() {
+    let [tarball, _, _] = provision::layout::release::obeya_files(TAG, "x86_64");
+    let other = format!("{}  {tarball}\n", "0".repeat(64));
+    let want = format!("{tarball}: its SHA-256 is not the one {tarball}.sha256 names");
+    refused_for_sum(Some(&other), &want);
+    // The hash of another file, in the right shape.
+    let other = format!("{}  {tarball}\n", sha256_hex(b"something else"));
+    refused_for_sum(Some(&other), &want);
+}
+
+#[test]
+fn a_release_with_no_sha256_is_refused_before_anything_is_unpacked() {
+    let [_, sum, _] = provision::layout::release::obeya_files(TAG, "x86_64");
+    refused_for_sum(None, &format!("the release v0.1.0 has no {sum}"));
+}
+
+#[test]
+fn a_malformed_sha256_is_refused_before_anything_is_unpacked() {
+    let [tarball, sum, _] = provision::layout::release::obeya_files(TAG, "x86_64");
+    let hex = sha256_hex(&obeya_fixture(&tarball));
+    let want = format!("{sum} is not the line sha256sum writes for {tarball}");
+    for bad in [
+        String::new(),
+        "\n".to_owned(),
+        format!("{hex}\n"),
+        format!("{hex}  {tarball}"),
+        format!("{hex} {tarball}\n"),
+        format!("{hex}   {tarball}\n"),
+        format!("{hex} *{tarball}\n"),
+        format!("{hex}  ./{tarball}\n"),
+        format!("{hex}  {tarball}\r\n"),
+        format!("{hex}  {tarball}\n\n"),
+        format!("{hex}  {tarball}\n{hex}  {tarball}\n"),
+        format!(" {hex}  {tarball}\n"),
+        format!("{}  {tarball}\n", hex.to_uppercase()),
+        format!("{}  {tarball}\n", &hex[1..]),
+        format!("{hex}0  {tarball}\n"),
+        format!("{}g  {tarball}\n", &hex[1..]),
+        format!("{hex}  tehas-obeya-v0.2.0-linux-x86_64.tar.gz\n"),
+        format!("SHA256 ({tarball}) = {hex}\n"),
+    ] {
+        refused_for_sum(Some(&bad), &want);
+    }
+}
+
+/// A tarball signed as Obeya's whose `.sha256` holds, which holds a
+/// `README` beside the program: the unpack's own refusal stops the run.
+#[test]
+fn a_signed_tarball_that_holds_more_than_the_program_is_refused_before_any_container() {
+    let w = world();
+    w.industry_toml("tag = \"v0.1.0\"", "tag = \"v0.2.0\"");
+    let f = Fake::default();
+    let [tarball, _, sig] = provision::layout::release::obeya_files("v0.2.0", "x86_64");
+    let sum = sum_line(&tarball, &obeya_fixture(&tarball));
+    released(&f, "v0.2.0", &obeya_fixture(&sig), Some(sum.as_bytes()));
     fresh(&f);
-    f.empty.set(true);
     let e = refused_before_any_container(&f, &w);
-    assert!(e.contains("holds no tehas-obeya"), "{e}");
+    assert!(
+        e.contains(&format!(
+            "{tarball} holds more than tehas-obeya: \"README\" too"
+        )),
+        "{e}"
+    );
+    let kept = obeya::releases(&w.l).join("v0.2.0");
+    assert!(kept.join(&tarball).is_file());
+    assert!(!kept.join("bin").exists());
 }
 
 #[test]
