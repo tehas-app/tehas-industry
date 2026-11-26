@@ -957,10 +957,10 @@ pub fn machine_extra_steps(
                 "close the keys file",
                 &["chmod", "600", "--", &authorized],
             ),
-            incus("offer SSH", &systemd::argv("enable", "ssh", &["--now"])),
+            incus("offer SSH", &systemd::argv("enable", &["--now"], "ssh")),
             incus(
                 "start sshd with its rules",
-                &systemd::argv("restart", "ssh", &[]),
+                &systemd::argv("restart", &[], "ssh"),
             ),
         ]);
     }

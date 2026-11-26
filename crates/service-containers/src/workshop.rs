@@ -991,8 +991,8 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
             "pull the settings every five minutes",
             exec(&systemd::argv(
                 "enable",
-                "industry-workshop-pull.timer",
                 &["--now"],
+                "industry-workshop-pull.timer",
             )),
         ),
         // The workshop reads the settings from the clone when it starts, and the
@@ -1010,27 +1010,27 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
             "start the relay at boot",
             exec(&systemd::argv(
                 "enable",
-                "industry-workshop-relay.service",
                 &[],
+                "industry-workshop-relay.service",
             )),
         ),
         incus(
             "start the relay with what was written",
             exec(&systemd::argv(
                 "restart",
-                "industry-workshop-relay.service",
                 &[],
+                "industry-workshop-relay.service",
             )),
         ),
         incus(
             "start the workshop at boot",
-            exec(&systemd::argv("enable", "industry-workshop.service", &[])),
+            exec(&systemd::argv("enable", &[], "industry-workshop.service")),
         ),
         // Restarted, not only started: a new program or secret is read
         // when serve starts. The sessions resume from the state.
         incus(
             "start the workshop with what was written",
-            exec(&systemd::argv("restart", "industry-workshop.service", &[])),
+            exec(&systemd::argv("restart", &[], "industry-workshop.service")),
         ),
         patrol_left_in_container(),
         put(&Put {

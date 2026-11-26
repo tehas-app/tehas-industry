@@ -8,8 +8,9 @@
 //! with no unit (a reload, a boot question).
 
 /// `systemctl <verb> <flags> <unit>`: the words of a unit verb, the
-/// program first, so a caller writes none of them.
-pub fn argv<'a>(verb: &'a str, unit: &'a str, flags: &[&'a str]) -> Vec<&'a str> {
+/// program first, so a caller writes none of them. The parameters follow
+/// the emitted order, verb, flags, unit.
+pub fn argv<'a>(verb: &'a str, flags: &[&'a str], unit: &'a str) -> Vec<&'a str> {
     let mut words = vec!["systemctl", verb];
     words.extend_from_slice(flags);
     words.push(unit);
@@ -23,13 +24,13 @@ mod tests {
     #[test]
     fn verb_flags_then_unit() {
         assert_eq!(
-            argv("is-active", "caddy", &["--quiet"]),
+            argv("is-active", &["--quiet"], "caddy"),
             ["systemctl", "is-active", "--quiet", "caddy"],
         );
     }
 
     #[test]
     fn no_flags_keeps_three_words() {
-        assert_eq!(argv("enable", "ssh", &[]), ["systemctl", "enable", "ssh"]);
+        assert_eq!(argv("enable", &[], "ssh"), ["systemctl", "enable", "ssh"]);
     }
 }

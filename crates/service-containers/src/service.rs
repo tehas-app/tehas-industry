@@ -262,11 +262,11 @@ pub(crate) fn start_steps(r: &Recipe, puts: &[Put], address: Ipv4Addr, port: u16
     vec![
         incus(
             r.enable_words,
-            exec_in(r.container, &systemd::argv("enable", r.unit, &[])),
+            exec_in(r.container, &systemd::argv("enable", &[], r.unit)),
         ),
         incus(
             r.restart_words,
-            exec_in(r.container, &systemd::argv("restart", r.unit, &[])),
+            exec_in(r.container, &systemd::argv("restart", &[], r.unit)),
         ),
         Step::new(r.answer_words, "sh", strings(&["-c", &answers])),
         drop_old_secrets(r, puts),
@@ -450,7 +450,7 @@ fn check_address<R: Runner>(r: &Recipe, run: &R, address: Ipv4Addr) -> Result<()
 fn turn_off(r: &Recipe) -> Step {
     incus(
         r.turn_off_words,
-        exec_in(r.container, &systemd::argv("disable", r.unit, &["--now"])),
+        exec_in(r.container, &systemd::argv("disable", &["--now"], r.unit)),
     )
 }
 
@@ -474,7 +474,7 @@ fn running<R: Runner>(r: &Recipe, run: &R) -> bool {
     ["is-enabled", "is-active"].iter().all(|q| {
         run.ask(
             "incus",
-            &exec_in(r.container, &systemd::argv(q, r.unit, &["--quiet"])),
+            &exec_in(r.container, &systemd::argv(q, &["--quiet"], r.unit)),
         )
         .is_ok_and(|o| o.ok())
     })
