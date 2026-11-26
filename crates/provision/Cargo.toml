@@ -16,6 +16,11 @@ fakes = []
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
 github-client = { path = "../github-client" }
+# The download of industry's releases from object storage, with no
+# credential (tehas-industry#1824).
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 # `limit_known` alone, the loop's reading of a limit, which the lifecycle
 # asks before a drain (plan, I7, D3).
 industry-loop = { path = "../industry-loop" }

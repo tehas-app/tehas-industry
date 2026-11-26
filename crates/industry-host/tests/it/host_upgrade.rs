@@ -35,11 +35,6 @@ fn copy(from: &Path, to: &Path) {
 }
 
 fn host() -> (testing::TestDir, Layout, Host) {
-    host_of(true)
-}
-
-/// `host`, its release repository private or public to a stranger.
-fn host_of(private: bool) -> (testing::TestDir, Layout, Host) {
     let r = testing::TestDir::new("industry-upgrade");
     let l = Layout::under(&r);
     copy(
@@ -58,11 +53,6 @@ fn host_of(private: bool) -> (testing::TestDir, Layout, Host) {
     let h = Host::default();
     h.answer("uname -m", 0, "x86_64\n");
     h.answer("systemd-creds decrypt", 0, &app_secrets());
-    // Private, as industry's release repository is to a stranger: read as
-    // the App, with a token that reads code over it alone.
-    if private {
-        let _ = h.1.world(release::REPO).private();
-    }
     let same = format!("v{CURRENT}");
     for tag in ["v9.0.0", "v0.0.1", "v0.37.0", "v1.0.0", &same] {
         released(&h, tag);
@@ -70,11 +60,12 @@ fn host_of(private: bool) -> (testing::TestDir, Layout, Host) {
     (r, l, h)
 }
 
-/// The release `tag` on the fake code host, carrying the files for x86_64.
+/// The release `tag` on the fake object storage, carrying the files for
+/// x86_64.
 fn released(h: &Host, tag: &str) {
     let files = release::files(tag, "x86_64");
     let bodies: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), "a file")).collect();
-    h.1.release(release::REPO, tag, &bodies);
+    h.2.release(tag, &bodies);
 }
 
 /// The files of `tag`'s release for x86_64 the upgrade downloaded.
@@ -261,15 +252,38 @@ fn a_forced_downgrade_to_the_oldest_release_goes_ahead() {
 #[test]
 fn the_newest_release_is_asked_for_when_none_is_given() {
     let (_r, l, h) = host();
-    // Published last, so the code host's latest.
-    h.1.world(release::REPO).advance(60);
-    released(&h, "v0.0.1");
+    h.2.put("latest", b"v0.0.1\n");
     let e = run(&h, &l, CURRENT, None, false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("v0.0.1"), "{e}");
-    assert!(
-        h.1.read_as_files(release::REPO) > 0,
-        "the latest release is read as the App, with a token that reads code alone"
+    assert_eq!(
+        h.2.asked(),
+        [format!("{}/latest", common::DOWNLOADS)],
+        "the newest release is read from latest, with no credential"
     );
+    assert_eq!(h.1.sent(), 0, "{:?}", h.1.reaches());
+}
+
+#[test]
+fn a_latest_that_names_no_stable_tag_stops_before_any_download() {
+    for body in [
+        "",
+        "v9.0.0-rc.1\n",
+        "v9.0.0\nv9.1.0\n",
+        "9.0.0\n",
+        "../v9.0.0\n",
+    ] {
+        let (_r, l, h) = host();
+        h.2.put("latest", body.as_bytes());
+        let e = run(&h, &l, CURRENT, None, false, signed, &mut quiet()).unwrap_err();
+        assert!(
+            e.starts_with("the newest release: latest names"),
+            "{body:?}: {e}"
+        );
+        assert_eq!(h.2.asked().len(), 1, "{body:?}");
+    }
+    let (_r, l, h) = host();
+    let e = run(&h, &l, CURRENT, None, false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("/latest: not found"), "{e}");
 }
 
 #[test]
@@ -442,26 +456,26 @@ fn a_clean_rollback_gives_only_the_first_failure() {
     );
 }
 
-/// A private release is read as the App with a token that reads code over
-/// that repository alone, never with no credential and never as a person;
-/// the token is the adapter's: the host holds none, so a site that
-/// refuses every token ask still reads it (github-client's `command_site`
-/// tests the token on the wire).
+/// Industry's release is downloaded from object storage with no
+/// credential (#1824): no code host site is made for it, and nothing is
+/// asked of GitHub but what the skills repositories need.
 #[test]
-fn a_private_release_is_read_with_a_token_over_it_alone() {
+fn the_release_is_downloaded_with_no_credential() {
     let (_r, l, h) = host();
-    no_tokens(&h, release::REPO);
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    assert!(h.1.read_as_files(release::REPO) > 0);
     assert!(
         h.1.reaches()
             .iter()
-            .all(|(repo, kind)| repo == release::REPO && *kind == "app"),
+            .all(|(repo, _)| repo != "tehas-app/tehas-industry"),
         "{:?}",
         h.1.reaches()
     );
     assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
-    assert_eq!(downloads(&l, "v9.0.0").len(), 3);
+    let want: Vec<String> = release::files("v9.0.0", "x86_64")
+        .iter()
+        .map(|f| format!("{}/v9.0.0/{f}", common::DOWNLOADS))
+        .collect();
+    assert_eq!(h.2.asked(), want);
     let work = l.home().join("upgrade");
     for f in release::files("v9.0.0", "x86_64") {
         assert_eq!(std::fs::read_to_string(work.join(&f)).unwrap(), "a file");
@@ -475,21 +489,11 @@ fn no_tokens(h: &Host, repo: &str) {
     }
 }
 
-/// A public release is read with no credential: no token is made for it.
-#[test]
-fn a_public_release_is_read_with_no_credential() {
-    let (_r, l, h) = host_of(false);
-    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    assert_eq!(h.1.read_as_files(release::REPO), 0);
-    assert!(h.1.sent_by(release::REPO, &Actor::Anonymous) > 0);
-    assert_eq!(downloads(&l, "v9.0.0").len(), 3);
-}
-
 #[test]
 fn a_release_missing_a_file_stops_before_any_change() {
     let (_r, l, h) = host();
     let files = release::files("v9.1.0", "x86_64");
-    h.1.release(release::REPO, "v9.1.0", &[(files[0].as_str(), "a file")]);
+    h.2.release("v9.1.0", &[(files[0].as_str(), "a file")]);
     let e = run(&h, &l, CURRENT, Some("v9.1.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(
         e.contains(&format!("the release v9.1.0 has no {}", files[1])),
@@ -655,11 +659,7 @@ fn only_the_secret_moves_into_github_and_is_unset() {
     h.answer_containing("/new/industry settings check", 0, "");
     let (done, said) = said_by(&h, &l, "v9.0.0");
     done.unwrap();
-    assert!(
-        h.1.read_as_files(release::REPO) > 0,
-        "read as the App, with a token: {:?}",
-        h.1.reaches()
-    );
+    assert!(!h.2.asked().is_empty(), "the release was downloaded");
     assert!(
         said.iter().any(|s| s
             == "settings rewritten: industry.toml: [github] app_id = 123456 added: the app's ID, \
@@ -1487,11 +1487,7 @@ fn settings_this_release_cannot_read_are_judged_by_the_new_release() {
     // The release was read with the ID industry.toml writes and the key, and
     // the new release's check was asked: its answer is what stops the
     // upgrade.
-    assert!(
-        h.1.read_as_files(release::REPO) > 0,
-        "read as the App, with a token: {:?}",
-        h.1.reaches()
-    );
+    assert!(!h.2.asked().is_empty(), "the release was downloaded");
     assert_eq!(downloads(&l, "v9.0.0").len(), 3);
     assert!(e.contains("v9.0.0 refuses the settings"), "{e}");
     assert!(
@@ -1532,7 +1528,7 @@ fn unreadable_settings_without_github_cannot_read_the_release() {
     with_an_unknown_table(&l);
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(
-        e.contains("has no [github] app_id to read the release with"),
+        e.contains("has no [github] app_id to read the skills repositories with"),
         "{e}"
     );
     assert!(!h.ran("gh "), "{:#?}", h.calls.borrow());

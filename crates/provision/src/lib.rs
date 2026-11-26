@@ -18,6 +18,7 @@ pub mod analytics;
 pub mod archive;
 pub mod create;
 pub mod disk;
+pub mod downloads;
 pub mod github;
 pub mod history;
 pub mod hold;

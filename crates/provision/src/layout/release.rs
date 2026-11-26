@@ -1,14 +1,11 @@
 //! The names of industry's releases and their files, and Obeya's: where
-//! each is released, what a tag's files are called for an architecture,
+//! Obeya's are released (industry's are in `crate::downloads`), what a tag's files are called for an architecture,
 //! the line of a file's `.sha256`, and the signature each file carries:
 //! industry's made with industry's own key, Obeya's with Obeya's. This
 //! program's own version and industry's key are `host::release`'s.
 
 use minisign_verify::{PublicKey, Signature};
 use sha2::{Digest, Sha256};
-
-/// Where the releases are.
-pub const REPO: &str = "tehas-app/tehas-industry";
 
 /// `uname -m` as a release's architecture.
 pub fn arch(uname_m: &str) -> Result<&'static str, String> {
