@@ -1391,3 +1391,10 @@ industry-patrol sandbox	patrol, 2.0
 
 # A list of decisions reads whole or not at all (grade R4, IND-G11b).
 \blist_of_decisions\b	R4 IND-G11b
+# factory-api: the limit and host message builders are internal since 2.0;
+# a caller asks Factory::limit_set and Factory::host_message_set. Here a
+# call (`.args()`) is not caught, only a doc link or path. The real guard is
+# that these are the surface's names: surface.rs's
+# no_name_is_both_public_and_retired fails if either becomes public again.
+LimitSet::args	factory-api internal, 2.0
+HostMessageSet::args	factory-api internal, 2.0
