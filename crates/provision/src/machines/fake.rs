@@ -9,11 +9,11 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use super::{
-    Boot, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got, GuestCommand, GuestFile,
-    GuestPath, HostCommand, HostPath, Ids, Limits, MachineHost, MachineName, MachineSpec,
-    MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool, Presence, ProgramName,
-    PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size, Target, UserName,
-    Version, Who,
+    Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got, GuestCommand,
+    GuestFile, GuestPath, HostCommand, HostPath, Ids, Limits, MachineHost, MachineName,
+    MachineSpec, MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool, Presence,
+    ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size, Target,
+    UserName, Version, Who,
 };
 
 /// One call the fake was asked, with what a test may assert on. A secret
@@ -126,13 +126,27 @@ pub enum BootStep {
     Running,
 }
 
-/// No answer: for a write, it may have happened.
+/// No answer within the bound on a question, in the words the Incus
+/// adapter says it with: for a write, it may have happened.
 pub fn times_out(op: Op) -> Fault {
+    no_answer(op, Duration::from_secs(25))
+}
+
+fn no_answer(op: Op, bound: Duration) -> Fault {
     Fault::NoAnswer {
         op,
-        bound: Duration::from_secs(25),
+        bound,
         sent: if op.writes() { Sent::Maybe } else { Sent::No },
-        said: Said::new("no answer in 25s"),
+        said: Said::new(&format!("incus: no answer in {bound:?}")),
+    }
+}
+
+/// A run's lack of an answer names the run's own bound, as the adapter's
+/// does.
+fn at_its_bound(f: Fault, run: &Run) -> Fault {
+    match (f, run.within) {
+        (Fault::NoAnswer { op, .. }, Bound::Within(d)) => no_answer(op, d),
+        (f, _) => f,
     }
 }
 
@@ -674,6 +688,7 @@ impl Machines for FakeMachines {
             self.call(Call::Exec(t.clone(), kept, len))?;
             self.ran(t, run)
         })
+        .map_err(|f| at_its_bound(f, run))
     }
 
     fn run_fed(&self, feed: &HostCommand, t: &Target, run: &Run) -> Got<Ran> {
@@ -682,6 +697,7 @@ impl Machines for FakeMachines {
             self.call(Call::RunFed(feed.clone(), t.clone(), kept, len))?;
             self.ran(t, run)
         })
+        .map_err(|f| at_its_bound(f, run))
     }
 
     fn push(&self, t: &Target, from: &HostPath, to: &GuestFile, tree: bool) -> Did {

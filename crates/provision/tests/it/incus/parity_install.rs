@@ -10,11 +10,13 @@ use super::parity::{Asked, BOOM, Rec, by, m, run_saying};
 use provision::Machines;
 use provision::create::{self, From, Ids, Setup, Sources, Step};
 
-// IND-G1 slice 5b gives the install's runs bounds: the steps of a few
-// files and units STEP_BOUND, apt APT_BOUND (both 30 min), the installer,
-// bootstrap.sh, install.sh and setup 2 h. The lines, inputs and words are
-// as at c22f742a; only the runner method of a run on the machine is its
-// bounded one.
+// IND-G1 slice 5b gives each run on the machine a bound: the steps of a
+// few files and units STEP_BOUND, apt APT_BOUND (both 30 min), the
+// installer, bootstrap.sh, install.sh and setup 2 h; and a limit in the
+// machine a little under it, kept by `timeout` there (1710 s and 7110 s), so
+// the machine ends the run before the host stops waiting. A run given an
+// input keeps its step's bound, where it was asked within 25 s. Otherwise
+// the lines, inputs and words are as at c22f742a.
 const S_RUN: &str = "run_env_within 1800s";
 const L_RUN: &str = "run_env_within 7200s";
 const LAST_RUN: &str = "run_last_error_within 7200s";
@@ -85,13 +87,19 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
     let r = Rec::default();
     let (done, said) = run_saying(&r, &release_steps());
     done.unwrap();
-    let install = "incus exec a -- sh /var/tmp/tehas-release/install --version v1.0.0 \
+    let install = "incus exec a -- timeout --kill-after=30s 7110 sh /var/tmp/tehas-release/install --version v1.0.0 \
                    --from /var/tmp/tehas-release tehas";
     assert_eq!(
         r.take(),
         by(&[
-            (S_RUN, "incus exec a -- rm -rf -- /var/tmp/tehas-release"),
-            (S_RUN, "incus exec a -- apt-get update -q"),
+            (
+                S_RUN,
+                "incus exec a -- timeout --kill-after=30s 1710 rm -rf -- /var/tmp/tehas-release"
+            ),
+            (
+                S_RUN,
+                "incus exec a -- timeout --kill-after=30s 1710 apt-get update -q"
+            ),
             (
                 "run_env",
                 "incus file push --recursive /tmp/release a/var/tmp/"
@@ -113,12 +121,18 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
         Rec::default,
         &[
             (
-                "incus exec a -- rm",
+                "incus exec a -- timeout --kill-after=30s 1710 rm",
                 "clear the release directory on the machine",
             ),
-            ("incus exec a -- apt-get", "refresh the package index"),
+            (
+                "incus exec a -- timeout --kill-after=30s 1710 apt-get",
+                "refresh the package index",
+            ),
             ("incus file push", "push the release"),
-            ("incus exec a -- sh", "install tehas v1.0.0"),
+            (
+                "incus exec a -- timeout --kill-after=30s 7110 sh",
+                "install tehas v1.0.0",
+            ),
         ],
     );
 }
@@ -153,7 +167,7 @@ fn run_parts(r: &Rec, parts: &create::Parts) -> Vec<String> {
 }
 
 const NO_CHECKOUT: &str = "incus exec a -- test -d /home/tehas/tehas/platform/.git";
-const MAKE_CONFIG: &str = "incus exec a -- install -d -m 700 -o tehas -g tehas \
+const MAKE_CONFIG: &str = "incus exec a -- timeout --kill-after=30s 1710 install -d -m 700 -o tehas -g tehas \
                            /home/tehas/.config /home/tehas/.config/tehas \
                            /home/tehas/.config/tehas/instance";
 const START_UNITS: &str = "bash -c systemctl --user list-unit-files --state=enabled --plain \
@@ -214,7 +228,7 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
     let mut want = vec![
         (
             S_RUN,
-            "incus exec a -- install -d -o tehas -g tehas /home/tehas/tehas".to_owned(),
+            "incus exec a -- timeout --kill-after=30s 1710 install -d -o tehas -g tehas /home/tehas/tehas".to_owned(),
         ),
         ("ask", NO_CHECKOUT.to_owned()),
         (
@@ -223,7 +237,7 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
         ),
         (
             S_RUN,
-            "incus exec a -- chown -R tehas:tehas /home/tehas/tehas/platform".to_owned(),
+            "incus exec a -- timeout --kill-after=30s 1710 chown -R tehas:tehas /home/tehas/tehas/platform".to_owned(),
         ),
         (S_RUN, MAKE_CONFIG.to_owned()),
     ];
@@ -231,19 +245,19 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
     want.extend([
         (
             L_RUN,
-            "incus exec a --cwd /home/tehas/tehas/platform -- ./bootstrap.sh root tehas".to_owned(),
+            "incus exec a --cwd /home/tehas/tehas/platform -- timeout --kill-after=30s 7110 ./bootstrap.sh root tehas".to_owned(),
         ),
-        (L_RUN, user(PLATFORM, "./bootstrap.sh user")),
-        (L_RUN, user(PLATFORM, "./bootstrap.sh check")),
-        (LAST_RUN, user(PLATFORM, "./install.sh")),
+        (L_RUN, user(PLATFORM, "timeout --kill-after=30s 7110 ./bootstrap.sh user")),
+        (L_RUN, user(PLATFORM, "timeout --kill-after=30s 7110 ./bootstrap.sh check")),
+        (LAST_RUN, user(PLATFORM, "timeout --kill-after=30s 7110 ./install.sh")),
         (
             S_RUN,
-            user(HOME, "systemctl --user enable tehas-clean.timer"),
+            user(HOME, "timeout --kill-after=30s 1710 systemctl --user enable tehas-clean.timer"),
         ),
-        (S_RUN, user(HOME, START_UNITS)),
-        (S_RUN, user(HOME, START_ROUTER)),
-        (L_RUN, user(PLATFORM, "./install.sh --check")),
-        (S_RUN, user(HOME, RESTART_MCP)),
+        (S_RUN, user(HOME, &format!("timeout --kill-after=30s 1710 {START_UNITS}"))),
+        (S_RUN, user(HOME, &format!("timeout --kill-after=30s 1710 {START_ROUTER}"))),
+        (L_RUN, user(PLATFORM, "timeout --kill-after=30s 7110 ./install.sh --check")),
+        (S_RUN, user(HOME, &format!("timeout --kill-after=30s 1710 {RESTART_MCP}"))),
     ]);
     assert_eq!(r.take(), owned(&want));
     assert_eq!(
@@ -282,10 +296,13 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
         &all,
         base,
         &[
-            ("incus exec a -- install -d -o", "make ~/tehas"),
+            (
+                "incus exec a -- timeout --kill-after=30s 1710 install -d -o",
+                "make ~/tehas",
+            ),
             ("incus file push --recursive", "push the platform checkout"),
             (
-                "incus exec a -- chown",
+                "incus exec a -- timeout --kill-after=30s 1710 chown",
                 "give the checkout to the factory user",
             ),
             (MAKE_CONFIG, "make ~/.config/tehas"),
@@ -298,9 +315,15 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
                 "incus exec a --cwd /home/tehas/tehas/platform --",
                 "bootstrap.sh root",
             ),
-            (&user(PLATFORM, "./install.sh"), "install.sh"),
             (
-                &user(HOME, RESTART_MCP),
+                &user(PLATFORM, "timeout --kill-after=30s 7110 ./install.sh"),
+                "install.sh",
+            ),
+            (
+                &user(
+                    HOME,
+                    &format!("timeout --kill-after=30s 1710 {RESTART_MCP}"),
+                ),
                 "restart a running MCP server on the new env",
             ),
         ],
@@ -331,12 +354,15 @@ fn an_upgrade_from_a_checkout_stages_it_as_at_c22f742a() {
         by(&[
             (
                 S_RUN,
-                "incus exec a -- install -d -o tehas -g tehas /home/tehas/tehas"
+                "incus exec a -- timeout --kill-after=30s 1710 install -d -o tehas -g tehas /home/tehas/tehas"
             ),
-            (S_RUN, "incus exec a -- rm -rf -- /home/tehas/tehas-upgrade"),
             (
                 S_RUN,
-                "incus exec a -- install -d -o tehas -g tehas /home/tehas/tehas-upgrade"
+                "incus exec a -- timeout --kill-after=30s 1710 rm -rf -- /home/tehas/tehas-upgrade"
+            ),
+            (
+                S_RUN,
+                "incus exec a -- timeout --kill-after=30s 1710 install -d -o tehas -g tehas /home/tehas/tehas-upgrade"
             ),
             (
                 "run_env",
@@ -344,15 +370,15 @@ fn an_upgrade_from_a_checkout_stages_it_as_at_c22f742a() {
             ),
             (
                 S_RUN,
-                "incus exec a -- mv -T /home/tehas/tehas/platform /home/tehas/tehas-upgrade/old"
+                "incus exec a -- timeout --kill-after=30s 1710 mv -T /home/tehas/tehas/platform /home/tehas/tehas-upgrade/old"
             ),
             (
                 S_RUN,
-                "incus exec a -- mv -T /home/tehas/tehas-upgrade/platform /home/tehas/tehas/platform"
+                "incus exec a -- timeout --kill-after=30s 1710 mv -T /home/tehas/tehas-upgrade/platform /home/tehas/tehas/platform"
             ),
             (
                 S_RUN,
-                "incus exec a -- chown -R tehas:tehas /home/tehas/tehas/platform"
+                "incus exec a -- timeout --kill-after=30s 1710 chown -R tehas:tehas /home/tehas/tehas/platform"
             ),
             (S_RUN, MAKE_CONFIG),
         ])
@@ -403,33 +429,35 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
     )
     .unwrap();
     let check = user(CURRENT, "./install.sh --check");
-    // The setup step's name is pinned by create's own tests.
-    let setup_step = parts.apply.last().unwrap().what.clone();
+    let checked = user(
+        CURRENT,
+        "timeout --kill-after=30s 7110 ./install.sh --check",
+    );
     let r = Rec::default();
     let said = run_parts(&r, &parts);
     let mut want = vec![(S_RUN, MAKE_CONFIG.to_owned())];
     want.extend(the_pushes(&format!("{CONFIG}/github-app.pem.setup")));
     want.extend([
-        (LAST_RUN, user(HOME, SETUP)),
+        (LAST_RUN, user(HOME, &format!("timeout --kill-after=30s 7110 {SETUP}"))),
         (
             S_RUN,
-            "incus exec a -- rm -f -- /home/tehas/.config/tehas/github-app.pem.setup".to_owned(),
+            "incus exec a -- timeout --kill-after=30s 1710 rm -f -- /home/tehas/.config/tehas/github-app.pem.setup".to_owned(),
         ),
         (
             S_RUN,
-            user(HOME, "systemctl --user enable tehas-clean.timer"),
+            user(HOME, "timeout --kill-after=30s 1710 systemctl --user enable tehas-clean.timer"),
         ),
-        (S_RUN, user(HOME, START_UNITS)),
-        (S_RUN, user(HOME, START_ROUTER)),
+        (S_RUN, user(HOME, &format!("timeout --kill-after=30s 1710 {START_UNITS}"))),
+        (S_RUN, user(HOME, &format!("timeout --kill-after=30s 1710 {START_ROUTER}"))),
         ("ask", check.clone()),
-        (L_RUN, check.clone()),
+        (L_RUN, checked.clone()),
         (
             S_RUN,
-            user(HOME, "systemctl --user enable tehas-mcp.service"),
+            user(HOME, "timeout --kill-after=30s 1710 systemctl --user enable tehas-mcp.service"),
         ),
         (
             S_RUN,
-            user(HOME, "systemctl --user restart tehas-mcp.service"),
+            user(HOME, "timeout --kill-after=30s 1710 systemctl --user restart tehas-mcp.service"),
         ),
     ]);
     assert_eq!(r.take(), owned(&want));
@@ -442,7 +470,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
             "point tehas at the instance",
             "push the tokens",
             "push the app's key",
-            &setup_step,
+            "tehas setup",
             "remove the app key setup was given",
             "enable the cleaner's timer",
             "start the enabled timers and paths",
@@ -455,7 +483,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
     );
 
     // Tools behind the release's pins are brought level, then checked.
-    let r = Rec::answering(&[(&check, 1, "")]);
+    let r = Rec::answering(&[(&check, 1, ""), (&checked, 1, "")]);
     let (done, said) = run_saying(&r, &parts.finish);
     assert_eq!(done.unwrap_err(), "install.sh --check: exit 1");
     assert_eq!(
@@ -469,8 +497,11 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
         r.take()[4..],
         owned(&[
             ("ask", check.clone()),
-            (L_RUN, user(CURRENT, "./bootstrap.sh user")),
-            (L_RUN, check),
+            (
+                L_RUN,
+                user(CURRENT, "timeout --kill-after=30s 7110 ./bootstrap.sh user")
+            ),
+            (L_RUN, checked),
         ])
     );
 
@@ -479,19 +510,30 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
         &all,
         Rec::default,
         &[
-            (&user(HOME, SETUP), &setup_step),
             (
-                "incus exec a -- rm -f",
+                &user(HOME, &format!("timeout --kill-after=30s 7110 {SETUP}")),
+                "tehas setup",
+            ),
+            (
+                "incus exec a -- timeout --kill-after=30s 1710 rm -f",
                 "remove the app key setup was given",
             ),
             (
-                &user(HOME, "systemctl --user restart tehas-mcp.service"),
+                &user(
+                    HOME,
+                    "timeout --kill-after=30s 1710 systemctl --user restart tehas-mcp.service",
+                ),
                 "start the MCP server with the key",
             ),
         ],
     );
     // The last line setup said on standard error is its failure.
-    let refused = Rec::default().with(&user(HOME, SETUP), 78, "", "TEHAS_REPO: refused");
+    let refused = Rec::default().with(
+        &user(HOME, &format!("timeout --kill-after=30s 7110 {SETUP}")),
+        78,
+        "",
+        "TEHAS_REPO: refused",
+    );
     let (done, _) = run_saying(&refused, &all);
     assert_eq!(
         done.unwrap_err(),
@@ -512,38 +554,63 @@ fn the_machine_table_asks_and_says_as_at_c22f742a() {
     done.unwrap();
     let rules = "PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
                  PermitRootLogin no\nAllowUsers tehas\n";
-    let keys_to = user(HOME, "tee -- /home/tehas/.ssh/authorized_keys");
+    let keys_to = user(
+        HOME,
+        "timeout --kill-after=30s 1710 tee -- /home/tehas/.ssh/authorized_keys",
+    );
     assert_eq!(
         r.take(),
         with_input(&[
             ("ask", dpkg, None),
-            (S_RUN, "incus exec a -- apt-get update -q", None),
+            (
+                S_RUN,
+                "incus exec a -- timeout --kill-after=30s 1710 apt-get update -q",
+                None
+            ),
             ("ask", dpkg, None),
             (
                 S_RUN,
-                "incus exec a -- env DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
+                "incus exec a -- timeout --kill-after=30s 1710 env DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
                  -- sqlite3 openssh-server",
                 None
             ),
             (
                 "input",
-                "incus exec a -- tee /etc/ssh/sshd_config.d/10-industry.conf",
+                "incus exec a -- timeout --kill-after=30s 1710 tee /etc/ssh/sshd_config.d/10-industry.conf",
                 Some(rules)
             ),
-            (S_RUN, "incus exec a -- sshd -t", None),
             (
                 S_RUN,
-                &user(HOME, "install -d -m 700 -- /home/tehas/.ssh"),
+                "incus exec a -- timeout --kill-after=30s 1710 sshd -t",
+                None
+            ),
+            (
+                S_RUN,
+                &user(
+                    HOME,
+                    "timeout --kill-after=30s 1710 install -d -m 700 -- /home/tehas/.ssh"
+                ),
                 None
             ),
             ("input", &keys_to, Some("ssh-ed25519 AAAA k\n")),
             (
                 S_RUN,
-                &user(HOME, "chmod 600 -- /home/tehas/.ssh/authorized_keys"),
+                &user(
+                    HOME,
+                    "timeout --kill-after=30s 1710 chmod 600 -- /home/tehas/.ssh/authorized_keys"
+                ),
                 None
             ),
-            (S_RUN, "incus exec a -- systemctl enable --now ssh", None),
-            (S_RUN, "incus exec a -- systemctl restart ssh", None),
+            (
+                S_RUN,
+                "incus exec a -- timeout --kill-after=30s 1710 systemctl enable --now ssh",
+                None
+            ),
+            (
+                S_RUN,
+                "incus exec a -- timeout --kill-after=30s 1710 systemctl restart ssh",
+                None
+            ),
         ])
     );
     assert_eq!(
@@ -576,11 +643,17 @@ fn the_machine_table_asks_and_says_as_at_c22f742a() {
         &steps,
         || Rec::answering(&[(dpkg, 1, "")]),
         &[
-            ("incus exec a -- tee", "write sshd's rules"),
-            ("incus exec a -- sshd", "check sshd's rules"),
+            (
+                "incus exec a -- timeout --kill-after=30s 1710 tee",
+                "write sshd's rules",
+            ),
+            (
+                "incus exec a -- timeout --kill-after=30s 1710 sshd",
+                "check sshd's rules",
+            ),
             (&keys_to, "write the keys that may log in"),
             (
-                "incus exec a -- systemctl restart",
+                "incus exec a -- timeout --kill-after=30s 1710 systemctl restart",
                 "start sshd with its rules",
             ),
         ],
@@ -598,12 +671,20 @@ fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
     assert_eq!(
         r.take(),
         owned(&[
-            (S_RUN, user(HOME, &format!("mkdir -m 700 -- {KEPT}"))),
             (
                 S_RUN,
                 user(
                     HOME,
-                    &format!("cp -a -- {CONFIG}/instance {CONFIG}/env {KEPT}/")
+                    &format!("timeout --kill-after=30s 1710 mkdir -m 700 -- {KEPT}")
+                )
+            ),
+            (
+                S_RUN,
+                user(
+                    HOME,
+                    &format!(
+                        "timeout --kill-after=30s 1710 cp -a -- {CONFIG}/instance {CONFIG}/env {KEPT}/"
+                    )
                 )
             ),
         ])
@@ -619,7 +700,7 @@ fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
     let (done, said) = run_saying(&r, &create::restore_steps(&m(), IDS, &kept).unwrap());
     done.unwrap();
     let rm = format!(
-        "rm -rf -- {CONFIG}/instance {CONFIG}/env {CONFIG}/instance-dir \
+        "timeout --kill-after=30s 1710 rm -rf -- {CONFIG}/instance {CONFIG}/env {CONFIG}/instance-dir \
          {CONFIG}/github-app.pem {CONFIG}/github-app.pem.setup"
     );
     assert_eq!(
@@ -630,10 +711,18 @@ fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
                 S_RUN,
                 user(
                     HOME,
-                    &format!("mv -t {CONFIG} -- {KEPT}/instance {KEPT}/env")
+                    &format!(
+                        "timeout --kill-after=30s 1710 mv -t {CONFIG} -- {KEPT}/instance {KEPT}/env"
+                    )
                 )
             ),
-            (S_RUN, user(HOME, &format!("rmdir -- {KEPT}"))),
+            (
+                S_RUN,
+                user(
+                    HOME,
+                    &format!("timeout --kill-after=30s 1710 rmdir -- {KEPT}")
+                )
+            ),
         ])
     );
     assert_eq!(
@@ -654,7 +743,13 @@ fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
     done.unwrap();
     assert_eq!(
         r.take(),
-        owned(&[(S_RUN, user(HOME, &format!("rm -rf -- {KEPT}")))])
+        owned(&[(
+            S_RUN,
+            user(
+                HOME,
+                &format!("timeout --kill-after=30s 1710 rm -rf -- {KEPT}")
+            )
+        )])
     );
     assert_eq!(said, ["remove the copies of the previous files"]);
     assert!(create::keep_steps(&m(), IDS, &[]).unwrap().is_empty());
@@ -668,7 +763,10 @@ fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
     each_fails_in_its_words(
         &create::restore_steps(&m(), IDS, &kept).unwrap(),
         Rec::default,
-        &[(&user(HOME, "mv"), "put the previous files back")],
+        &[(
+            &user(HOME, "timeout --kill-after=30s 1710 mv"),
+            "put the previous files back",
+        )],
     );
 }
 
@@ -805,7 +903,7 @@ fn a_question_as_the_user_asks_and_fails_as_at_c22f742a() {
 /// may have happened: the port says so, and the step fails in its words.
 #[test]
 fn a_run_past_its_bound_may_have_happened() {
-    let setup = user(HOME, SETUP);
+    let setup = user(HOME, &format!("timeout --kill-after=30s 7110 {SETUP}"));
     let r = Rec::default().failing(&setup, io::ErrorKind::TimedOut, "incus: no answer in 7200s");
     let files = files();
     let s = setup_values();
@@ -815,11 +913,25 @@ fn a_run_past_its_bound_may_have_happened() {
         &sources(From::Release { setup: &s }, &files, false),
     )
     .unwrap();
+    // As the install runs it: the files applied, setup past its bound, then
+    // the previous files put back, and nothing of the rest.
     let step = parts.apply.last().unwrap();
-    let (done, _) = run_saying(&r, std::slice::from_ref(step));
-    assert_eq!(
-        done.unwrap_err(),
-        format!("{}: incus: no answer in 7200s", step.what)
+    let (done, _) = run_saying(&r, &parts.apply);
+    assert_eq!(done.unwrap_err(), "tehas setup: incus: no answer in 7200s");
+    let kept = ["env".to_owned()];
+    let (done, said) = run_saying(&r, &create::restore_steps(&m(), IDS, &kept).unwrap());
+    done.unwrap();
+    assert_eq!(said[0], "remove the files this run pushed");
+    let asked: Vec<String> = r.take().into_iter().map(|(_, l, _)| l).collect();
+    let at = asked.iter().position(|l| l == &setup).unwrap();
+    assert!(
+        asked[at + 1].contains("rm -rf -- /home/tehas/.config/tehas/instance"),
+        "{asked:#?}"
+    );
+    assert!(
+        !asked
+            .iter()
+            .any(|l| l.contains("install.sh --check") || l.contains("tehas-clean.timer"))
     );
     let provision::create::Act::Machine {
         act: provision::create::MachineAct::Exec(run),

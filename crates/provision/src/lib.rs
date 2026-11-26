@@ -16,6 +16,7 @@
 pub mod adopt;
 pub mod analytics;
 pub mod archive;
+mod bounds;
 pub mod create;
 pub mod disk;
 pub mod github;
@@ -32,6 +33,9 @@ mod machines;
 /// The factory API's backend over Incus, at its place in the adapter since
 /// IND-G1 slice 12 and named here for one release: slice 13 takes this
 /// path out.
+pub use bounds::{
+    APT_BOUND, BOOTSTRAP_BOUND, GUEST_MARGIN, INSTALL_BOUND, SETUP_BOUND, STEP_BOUND, guest_limit,
+};
 pub use incus::factory as backend;
 
 pub use incus::argv::{BRIDGE, Line, PRESEED, PUT_SH};

@@ -970,6 +970,9 @@ fn a_name_that_is_not_an_instance_file_is_never_pushed() {
     );
 }
 
+/// The name of the install's step that runs `tehas setup`.
+const SETUP_STEP: &str = "tehas setup";
+
 fn setup() -> Setup {
     Setup {
         instance: settings::Instance {
@@ -1080,7 +1083,7 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
             "push models.json",
             "point tehas at the instance",
             "push the tokens",
-            "tehas setup",
+            SETUP_STEP,
             "enable the cleaner's timer",
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
@@ -1090,7 +1093,7 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
         ],
         "no checkout; bootstrap.sh user only when the check does not pass"
     );
-    let setup_step = steps.iter().find(|s| s.what == "tehas setup").unwrap();
+    let setup_step = steps.iter().find(|s| s.what == SETUP_STEP).unwrap();
     assert_eq!(
         args(setup_step),
         "port exec acme-web in /home/tehas as tehas: /home/tehas/tehas/current/bin/tehas setup \
@@ -2567,7 +2570,7 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
             "point tehas at the instance",
             "push the tokens",
             "push the app's key",
-            "tehas setup",
+            SETUP_STEP,
             "remove the app key setup was given",
             "enable the cleaner's timer",
             "start the enabled timers and paths",
@@ -3148,7 +3151,10 @@ fn a_push_that_times_out_puts_the_previous_files_back() {
     fake.port
         .lose_answer(MachineOp::Push, Times::Once, LostAs::NoAnswer);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
-    assert!(e.starts_with("push instance.env: no answer in 25s"), "{e}");
+    assert!(
+        e.starts_with("push instance.env: incus: no answer in 25s"),
+        "{e}"
+    );
     assert!(e.contains("previous files are back"), "{e}");
     assert!(
         fake.pushed()[&format!("acme-web{LIVE_ENV}")].contains("TEHAS_CONTROL_ISSUE"),
@@ -3187,7 +3193,10 @@ fn a_setup_past_its_bound_puts_the_previous_files_back() {
     fake.port
         .lose_answer(MachineOp::Exec, Times::Nth(at), LostAs::NoAnswer);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
-    assert!(e.starts_with("tehas setup: no answer in 25s"), "{e}");
+    assert!(
+        e.starts_with("tehas setup: incus: no answer in 7200s"),
+        "{e}"
+    );
     assert!(e.contains("previous files are back"), "{e}");
     assert_eq!(fake.files_under(CONFIG), before);
     assert!(
@@ -3210,6 +3219,51 @@ fn a_setup_past_its_bound_puts_the_previous_files_back() {
     assert_eq!(
         run.within,
         provision::Bound::Within(provision::create::SETUP_BOUND)
+    );
+}
+
+/// A setup past its limit in the machine is ended there, before the host
+/// stops waiting: nothing of it is left to write the files the install then
+/// puts back, and nothing after it runs.
+#[test]
+fn a_setup_past_its_limit_in_the_machine_puts_the_previous_files_back() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    let before = fake.files_under(CONFIG);
+    fake.answers_with(
+        SETUP,
+        Ran {
+            ended: Ended::GuestLimit,
+            stdout: Vec::new(),
+            said: "building the sandbox image".to_owned(),
+        },
+    );
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.starts_with("tehas setup: ended by its limit: building the sandbox image; "),
+        "{e}"
+    );
+    assert!(e.contains("previous files are back"), "{e}");
+    assert_eq!(fake.files_under(CONFIG), before);
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.ends_with("./install.sh --check")),
+        "nothing after setup runs"
+    );
+    let setup = fake
+        .port
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            Call::Exec(_, run, _) if command_line(&run).starts_with(SETUP) => Some(run),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        setup.guest_limit,
+        provision::guest_limit(provision::create::SETUP_BOUND)
     );
 }
 
@@ -4107,7 +4161,7 @@ fn a_running_machine_is_never_given_less_memory() {
         !fake
             .calls()
             .iter()
-            .any(|c| c.starts_with("port resize") || c.contains("tehas setup")),
+            .any(|c| c.starts_with("port resize") || c.contains(SETUP)),
         "stopped before the machine was touched"
     );
 }

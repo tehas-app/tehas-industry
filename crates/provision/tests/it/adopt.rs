@@ -123,7 +123,8 @@ fn steps_stop_the_units_then_pipe() {
     assert!(stop.starts_with("incus exec acme-web"), "{stop}");
     assert!(
         stop.ends_with(
-            "runuser -u tehas -- systemctl --user stop tehas-*.timer tehas-*.path \
+            "runuser -u tehas -- timeout --kill-after=30s 1710 systemctl --user stop \
+             tehas-*.timer tehas-*.path \
              tehas-mcp.service"
         ),
         "{stop}"

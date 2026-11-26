@@ -356,7 +356,7 @@ fn a_run_as_the_user_is_create_s_as_user() {
         cmd: GuestCommand::new("tehas", &["setup"]).unwrap(),
         stdin: None,
         within: Bound::Within(create::STEP_BOUND),
-        guest_limit: None,
+        guest_limit: provision::guest_limit(create::STEP_BOUND),
         keep: Keep::Stream,
     };
     over_runner(&r).exec(&a(), &run).unwrap();
