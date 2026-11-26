@@ -607,3 +607,375 @@ fn a_factory_s_line_is_fleet_s_of_before() {
         ]
     );
 }
+
+// --- create's machine part, as it asked and said at c40758f1 ---------------
+//
+// IND-G1 slice 5a moves these onto the port. Each line, the runner method it
+// went through, each line said and each error is written out as it was at
+// c40758f1, so the caller is held to them whichever way it asks.
+
+/// Lines as the runner method of each asked them.
+fn by(lines: &[(&'static str, &str)]) -> Vec<Asked> {
+    lines
+        .iter()
+        .map(|(how, l)| (*how, (*l).to_owned(), None))
+        .collect()
+}
+
+fn run_saying(r: &Rec, steps: &[create::Step]) -> (Result<(), String>, Vec<String>) {
+    let mut said = Vec::new();
+    let done = create::run_steps(r, steps, &mut |l: &str| said.push(l.to_owned()));
+    (done, said)
+}
+
+const LAUNCH: &str = "incus launch images:debian/13 a -c security.nesting=true \
+     -c security.syscalls.intercept.mknod=true -c security.syscalls.intercept.setxattr=true \
+     -c limits.cpu=4 -c limits.memory=8GiB --device eth0,security.port_isolation=true";
+const BOOT: &str = "timeout --kill-after=2s 20s incus exec a -- systemctl is-system-running";
+
+/// A machine not made yet: every step runs, in order.
+fn fresh() -> Rec {
+    Rec::answering(&[
+        ("incus info a", 1, ""),
+        ("incus exec a -- true", 1, ""),
+        ("incus exec a -- id -u tehas", 1, ""),
+        (
+            "incus config device get a eth0 security.port_isolation",
+            1,
+            "",
+        ),
+    ])
+}
+
+#[test]
+fn the_machine_steps_ask_and_say_as_at_c40758f1() {
+    let r = fresh();
+    let (done, said) = run_saying(&r, &create::machine_steps(&m()));
+    done.unwrap();
+    assert_eq!(
+        r.take(),
+        by(&[
+            ("ask", "incus info a"),
+            ("run_env", LAUNCH),
+            ("ask", "incus exec a -- true"),
+            ("run_env", "incus start a"),
+            ("ask", BOOT),
+            ("ask", "incus exec a -- id -u tehas"),
+            (
+                "run_env",
+                "incus exec a -- useradd --create-home --shell /bin/bash tehas"
+            ),
+            (
+                "ask",
+                "incus config device get a eth0 security.port_isolation"
+            ),
+            (
+                "run_env",
+                "incus config device override a eth0 security.port_isolation=true"
+            ),
+            (
+                "run_env",
+                "incus config device set a eth0 security.port_isolation=true"
+            ),
+            ("run_env", "incus exec a -- systemctl daemon-reload"),
+        ])
+    );
+    assert_eq!(
+        said,
+        [
+            "make the container",
+            "start it",
+            "wait for systemd",
+            "make the factory user",
+            "give the machine its own network device",
+            "isolate it from the other machines",
+            "let systemd see the machine's size",
+        ]
+    );
+
+    // A machine made before: what is there is said and skipped.
+    let r = Rec::default();
+    let (done, said) = run_saying(&r, &create::machine_steps(&m()));
+    done.unwrap();
+    assert_eq!(
+        r.take(),
+        by(&[
+            ("ask", "incus info a"),
+            ("ask", "incus exec a -- true"),
+            ("ask", BOOT),
+            ("ask", "incus exec a -- id -u tehas"),
+            (
+                "ask",
+                "incus config device get a eth0 security.port_isolation"
+            ),
+            (
+                "run_env",
+                "incus config device set a eth0 security.port_isolation=true"
+            ),
+            ("run_env", "incus exec a -- systemctl daemon-reload"),
+        ])
+    );
+    assert_eq!(
+        said,
+        [
+            "make the container: already done",
+            "start it: already done",
+            "wait for systemd",
+            "make the factory user: already done",
+            "give the machine its own network device: already done",
+            "isolate it from the other machines",
+            "let systemd see the machine's size",
+        ]
+    );
+}
+
+#[test]
+fn each_machine_step_fails_in_its_words_as_at_c40758f1() {
+    for (line, what) in [
+        ("incus launch", "make the container"),
+        ("incus start a", "start it"),
+        ("incus exec a -- useradd", "make the factory user"),
+        (
+            "incus config device override",
+            "give the machine its own network device",
+        ),
+        (
+            "incus config device set",
+            "isolate it from the other machines",
+        ),
+        (
+            "incus exec a -- systemctl daemon-reload",
+            "let systemd see the machine's size",
+        ),
+    ] {
+        let failed = fresh().with(line, 1, "", BOOM);
+        let (done, _) = run_saying(&failed, &create::machine_steps(&m()));
+        assert_eq!(done.unwrap_err(), format!("{what}: exit 1: {BOOM}"));
+        let broken = fresh().failing(line, io::ErrorKind::BrokenPipe, "incus: broken");
+        let (done, _) = run_saying(&broken, &create::machine_steps(&m()));
+        assert_eq!(done.unwrap_err(), format!("{what}: incus: broken"));
+    }
+}
+
+#[test]
+fn the_boot_says_and_fails_as_at_c40758f1() {
+    let degraded = Rec::default().with(BOOT, 1, "degraded\n", "");
+    let (done, said) = run_saying(&degraded, &[create::boot_step("a")]);
+    done.unwrap();
+    assert_eq!(
+        said,
+        [
+            "wait for systemd",
+            "wait for systemd: a is degraded, a unit failed"
+        ]
+    );
+
+    let stuck = Rec::default().with(BOOT, 1, "initializing\n", "");
+    let (done, said) = run_saying(&stuck, &[create::boot_step("a")]);
+    assert_eq!(
+        done.unwrap_err(),
+        "wait for systemd: container a has not booted after 300 seconds, last state: \
+         initializing; `incus exec a -- systemctl list-jobs` shows what it waits for"
+    );
+    assert_eq!(said, ["wait for systemd", "wait for systemd: initializing"]);
+
+    let broken = Rec::default().failing(BOOT, io::ErrorKind::TimedOut, "incus: no answer in 25s");
+    let (done, _) = run_saying(&broken, &[create::boot_step("a")]);
+    assert_eq!(
+        done.unwrap_err(),
+        "wait for systemd: a: incus: no answer in 25s"
+    );
+}
+
+const CPU: &str = "incus config get a limits.cpu";
+const MEMORY: &str = "incus config get a limits.memory";
+
+fn sized(cpu: &str, memory: &str) -> Rec {
+    Rec::answering(&[(CPU, 0, cpu), (MEMORY, 0, memory)])
+}
+
+fn resize(r: &Rec) -> (Result<(), String>, Vec<String>) {
+    let mut said = Vec::new();
+    let done = create::resize(r, &m(), &mut |l: &str| said.push(l.to_owned()));
+    (done, said)
+}
+
+#[test]
+fn a_resize_asks_and_says_as_at_c40758f1() {
+    // Not made yet: left to the launch.
+    let r = Rec::answering(&[("incus info a", 1, "")]);
+    assert_eq!(resize(&r), (Ok(()), vec![]));
+    assert_eq!(r.take(), by(&[("ask", "incus info a")]));
+
+    let r = sized("4\n", "8GiB\n");
+    assert_eq!(
+        resize(&r),
+        (Ok(()), vec!["the machine is at its size".to_owned()])
+    );
+    assert_eq!(
+        r.take(),
+        by(&[("ask", "incus info a"), ("ask", CPU), ("ask", MEMORY)])
+    );
+
+    // More for a running machine: given at once.
+    let r = sized("2\n", "4096MiB\n");
+    assert_eq!(
+        resize(&r),
+        (
+            Ok(()),
+            vec![
+                "give the machine its size (limits.cpu is \"2\", its size has 4; \
+                 limits.memory is \"4096MiB\", its size has 8GiB)"
+                    .to_owned()
+            ]
+        )
+    );
+    assert_eq!(
+        r.take(),
+        by(&[
+            ("ask", "incus info a"),
+            ("ask", CPU),
+            ("ask", MEMORY),
+            ("ask", MEMORY),
+            (
+                "run_env",
+                "incus config set a limits.cpu=4 limits.memory=8GiB"
+            ),
+        ])
+    );
+}
+
+#[test]
+fn a_resize_refuses_and_fails_as_at_c40758f1() {
+    let refused = |memory: &str| {
+        format!(
+            "limits.memory of a is {memory:?} and its size has 8GiB: less memory under a \
+             running machine can kill its cycles. Drain it (industry factory drain a), stop it \
+             (industry factory stop a), then create it again"
+        )
+    };
+    // Less memory under a running machine waits for it to stop.
+    let r = sized("4\n", "16GiB\n");
+    assert_eq!(resize(&r).0, Err(refused("16GiB")));
+    assert_eq!(
+        r.take(),
+        by(&[
+            ("ask", "incus info a"),
+            ("ask", CPU),
+            ("ask", MEMORY),
+            ("ask", MEMORY),
+            ("ask", "incus exec a -- true"),
+        ])
+    );
+    // A limit that is not set, or not a size, reads as more than the size.
+    for (cpu, memory) in [("", ""), ("0-3", "lots")] {
+        let r = sized(cpu, memory);
+        assert_eq!(resize(&r).0, Err(refused(memory)));
+        let r = sized(cpu, memory).with("incus exec a -- true", 1, "", "");
+        let (done, said) = resize(&r);
+        done.unwrap();
+        assert_eq!(
+            said,
+            [format!(
+                "give the machine its size (limits.cpu is {cpu:?}, its size has 4; \
+                 limits.memory is {memory:?}, its size has 8GiB)"
+            )]
+        );
+    }
+    for line in [CPU, MEMORY] {
+        let key = &line["incus config get a ".len()..];
+        let failed = sized("2\n", "8GiB\n").with(line, 1, "", BOOM);
+        assert_eq!(
+            resize(&failed).0,
+            Err(format!("read {key} of a: exit 1: {BOOM}"))
+        );
+        let broken =
+            sized("2\n", "8GiB\n").failing(line, io::ErrorKind::BrokenPipe, "incus: broken");
+        assert_eq!(
+            resize(&broken).0,
+            Err(format!("read {key} of a: incus: broken"))
+        );
+    }
+    let failed = sized("2\n", "8GiB\n").with("incus config set", 1, "", BOOM);
+    assert_eq!(
+        resize(&failed).0,
+        Err(format!(
+            "give the machine its size (limits.cpu is \"2\", its size has 4): exit 1: {BOOM}"
+        ))
+    );
+}
+
+#[test]
+fn the_slice_asks_and_fails_as_at_c40758f1() {
+    const SHOW: &str = "incus exec a -- systemctl show tehas.slice -p MemoryMax --value";
+    let r = Rec::answering(&[(SHOW, 0, "6442450944\n")]);
+    create::check_slice(&r, &m()).unwrap();
+    assert_eq!(r.take(), by(&[("ask", SHOW)]));
+    let failed = Rec::default().with(SHOW, 1, "", BOOM);
+    assert_eq!(
+        create::check_slice(&failed, &m()).unwrap_err(),
+        format!("read tehas.slice: exit 1: {BOOM}")
+    );
+    let refused = Rec::default().with(SHOW, 1, "", "Error: Instance is not running");
+    assert_eq!(
+        create::check_slice(&refused, &m()).unwrap_err(),
+        "read tehas.slice: exit 1: Error: Instance is not running"
+    );
+    let broken = Rec::default().failing(SHOW, io::ErrorKind::BrokenPipe, "incus: broken");
+    assert_eq!(
+        create::check_slice(&broken, &m()).unwrap_err(),
+        "read tehas.slice: incus: broken"
+    );
+    let behind = Rec::answering(&[(SHOW, 0, "4294967296\n")]);
+    assert_eq!(
+        create::check_slice(&behind, &m()).unwrap_err(),
+        "tehas.slice's MemoryMax is 4.0 GiB, not 75% of the size's 8 GiB (6.0 GiB): \
+         systemd in the machine does not see its size"
+    );
+}
+
+#[test]
+fn ids_ask_and_fail_as_at_c40758f1() {
+    let r = Rec::answering(&[("incus exec a -- id", 0, "1000\n")]);
+    assert_eq!(
+        create::ids(&r, &m()).unwrap(),
+        create::Ids {
+            uid: 1000,
+            gid: 1000
+        }
+    );
+    assert_eq!(
+        r.take(),
+        by(&[
+            ("ask", "incus exec a -- id -u tehas"),
+            ("ask", "incus exec a -- id -g tehas"),
+        ])
+    );
+    for flag in ["-u", "-g"] {
+        let line = format!("incus exec a -- id {flag} tehas");
+        let fine = [("incus exec a -- id", 0, "1000\n")];
+        let failed = Rec::answering(&fine).with(&line, 1, "", BOOM);
+        assert_eq!(
+            create::ids(&failed, &m()).unwrap_err(),
+            format!("id {flag} tehas: exit 1: {BOOM}")
+        );
+        let broken =
+            Rec::answering(&fine).failing(&line, io::ErrorKind::BrokenPipe, "incus: broken");
+        assert_eq!(create::ids(&broken, &m()).unwrap_err(), "incus: broken");
+        let odd = Rec::answering(&fine).with(&line, 0, "lots\n", "");
+        assert_eq!(
+            create::ids(&odd, &m()).unwrap_err(),
+            format!("id {flag} tehas: not a number")
+        );
+    }
+}
+
+/// The question whether the machine runs the release's tag, asked before a
+/// download, as at c40758f1.
+#[test]
+fn the_tag_is_asked_as_at_c40758f1() {
+    assert_eq!(
+        create::at_tag(&m(), "v1.0.0").join(" "),
+        "exec a -- sh -c test \"$(readlink -- /home/tehas/tehas/current)\" = versions/v1.0.0"
+    );
+}
