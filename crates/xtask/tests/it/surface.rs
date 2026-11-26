@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use xtask::root;
-use xtask::surface::{FILE, NOT_PUBLIC, Surface, generate, glob, names, text, usage};
+use xtask::surface::{FILE, Surface, generate, glob, names, text, usage};
 
 use super::retired;
 
