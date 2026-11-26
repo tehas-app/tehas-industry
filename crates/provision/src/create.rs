@@ -97,8 +97,10 @@ pub struct Step {
     pub last_error: bool,
     /// End the command at this bound: for a host command that means to do
     /// work past the bound on a run, such as the export's copy. A step
-    /// given its input on standard input keeps the bound on a question,
-    /// and a step on the machine carries its limit in its `Run`.
+    /// given its input on standard input or asked for its last line takes
+    /// no bound: those ways of running keep none, and [`run_steps`]
+    /// refuses the combination before anything runs. A step on the
+    /// machine carries its limit in its `Run`.
     pub within: Option<Duration>,
 }
 
@@ -2100,6 +2102,17 @@ pub fn run_steps<R: Runner>(
                 continue;
             }
         };
+        // A bound is kept only on a plain run: with input or the last
+        // line the step would run through `input` or `run_last_error`,
+        // which take no bound, and it would go unheard. Refused like the
+        // machine guard above: a caller that wants both says which one it
+        // means.
+        if step.within.is_some() && (step.stdin.is_some() || step.last_error) {
+            return Err(format!(
+                "{}: a step with a bound of its own takes no input and no last line",
+                step.what
+            ));
+        }
         say(&step.what);
         let (program, args) = (line.program, &line.args);
         let out = match &step.stdin {

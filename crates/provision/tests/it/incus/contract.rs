@@ -202,13 +202,7 @@ fn a_pull_is_bounded_behind_its_own_timeout() {
     let from = GuestPath::new("/var/tmp/x").unwrap();
     let to = HostPath::new(std::path::Path::new("/tmp/x")).unwrap();
     let e = m
-        .pull(
-            &factory("beta"),
-            &from,
-            &to,
-            false,
-            Duration::from_secs(60),
-        )
+        .pull(&factory("beta"), &from, &to, false, Duration::from_secs(60))
         .unwrap_err();
     assert!(
         matches!(

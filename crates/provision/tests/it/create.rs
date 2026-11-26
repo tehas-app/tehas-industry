@@ -4588,33 +4588,29 @@ fn a_bounded_write_at_its_bound_says_it_may_still_be_running() {
     assert_eq!(e, "make a directory: install: no answer");
 }
 
-/// A step given both its input and a bound of its own runs through
-/// `input`, which keeps the bound on a question: the bound is not passed
-/// to the runner, as the field's doc says. Nothing gives both today, so
-/// this pins the precedence for the caller that one day does: a change
-/// to it, or a step that would want its input bounded too, has to say
-/// so here as well.
+/// A step given both its input and a bound of its own, or its last line
+/// and one, is refused before anything runs: `input` and `run_last_error`
+/// keep no bound, so the pair would run with the bound silently dropped.
+/// A caller that wants both says which one it means. The refusal reads as
+/// the one for a step on the machine does.
 #[test]
-fn an_input_step_keeps_the_bound_on_a_question() {
-    let fake = Fake::default();
-    let step = Step::new("write the rules", "tee", line(&["/tmp/rules"]))
-        .input("a secret".to_owned())
-        .within(COPY_BOUND);
-    run_steps(&fake, &[step], &mut |_| {}).unwrap();
-    assert_eq!(
-        fake.calls(),
-        ["input: tee /tmp/rules"],
-        "the step runs through input, once"
-    );
-    let bounded = fake.bounded.borrow();
-    assert!(
-        bounded.is_empty(),
-        "an input step does not pass its bound to the runner: {bounded:?}"
-    );
-    let inputs = fake.inputs.borrow();
-    assert_eq!(
-        inputs.get("input: tee /tmp/rules").map(String::as_str),
-        Some("a secret"),
-        "the input itself still reaches the runner"
-    );
+fn a_bound_given_with_input_or_the_last_line_is_refused() {
+    let base = Step::new("write the rules", "tee", line(&["/tmp/rules"]));
+    let steps = [
+        base.clone().input("a secret".to_owned()).within(COPY_BOUND),
+        Step {
+            last_error: true,
+            ..base
+        }
+        .within(COPY_BOUND),
+    ];
+    for step in steps {
+        let fake = Fake::default();
+        let e = run_steps(&fake, &[step], &mut |_| {}).unwrap_err();
+        assert_eq!(
+            e,
+            "write the rules: a step with a bound of its own takes no input and no last line"
+        );
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+    }
 }
