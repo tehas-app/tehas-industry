@@ -978,12 +978,9 @@ fn status_number(name: &str) -> Option<u16> {
     })
 }
 
-/// What industry writes on GitHub and posts elsewhere: its labels, its
+/// What industry writes on GitHub and posts elsewhere: its label, its
 /// markers, how it knows a release's tracking issue, and the analytics copy.
 fn github(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(), String> {
-    for l in code.str_list(TICKET, "industry::ALL")? {
-        all.insert(format!("label {l}"));
-    }
     // The millwright's escalation, named among tehas's labels.
     all.insert(format!(
         "label {}",

@@ -1520,7 +1520,7 @@ fn a_factory_with_a_reserved_name_gets_no_tokens() {
          INDUSTRY_GATEWAY_KEY_MCP_CALLER={GATEWAY_KEY}\nINDUSTRY_GATEWAY_KEY_CONCIERGE={GATEWAY_KEY}\n"
     );
     let via = ["fleet".to_owned()];
-    for name in ["millwright", "mcp-caller", "concierge", "engineer"] {
+    for name in ["millwright", "mcp-caller", "concierge"] {
         let e = factory_tokens(&tokens, name, Some(&via)).unwrap_err();
         assert!(e.contains(&format!("factories/{name}: ")), "{e}");
         assert!(!e.contains(GATEWAY_KEY), "{e}");

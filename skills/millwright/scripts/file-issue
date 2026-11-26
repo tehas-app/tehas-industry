@@ -8,12 +8,9 @@
 #                                        words, in the backlog and in every
 #                                        component's repository
 #   new <component> <severity> <title> <body-file> [security]
-#       [improvement] [cross-project]    files one issue in the backlog;
+#                                        files one issue in the backlog;
 #                                        prints its URL. security adds
-#                                        that label, for triage's rule;
-#                                        improvement and cross-project
-#                                        add industry's labels of a cycle
-#                                        finding
+#                                        that label, for triage's rule
 #   comment <backlog-issue> <body-file>  comments on one backlog issue; it
 #                                        never writes anywhere else
 #   visibility <component>               prints private or public: private

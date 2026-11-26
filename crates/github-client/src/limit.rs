@@ -12,8 +12,21 @@
 
 use crate::{Answer, HeaderMap};
 
+/// What a spent budget's words say after the code host's name.
+macro_rules! spent_words {
+    () => {
+        "rate limit for this app is spent"
+    };
+}
+/// What an outage's words say after the code host's name.
+macro_rules! unreachable_words {
+    () => {
+        "could not be reached"
+    };
+}
+
 /// The words every reason of a held request starts with.
-pub(crate) const SPENT: &str = "GitHub's rate limit for this app is spent";
+pub(crate) const SPENT: &str = concat!("GitHub's ", spent_words!());
 /// The line a loop logs once a hold it said has ended.
 pub const RENEWED: &str = "GitHub's rate limit for this app is renewed; reads go out again";
 /// How long to hold when GitHub gives no reset, or one that is not ahead.
@@ -122,9 +135,17 @@ pub(crate) fn said(answer: &Answer, budget: Budget, now: i64) -> Said {
 
 /// The reason of a request held until `until`, seconds since the epoch.
 pub fn spent(until: i64) -> String {
+    spent_named("GitHub's", until)
+}
+
+/// [`spent`] with the code host named by `host_s`, its possessive
+/// ("GitHub's", or "the code host's" for a reader whose words never name
+/// the product).
+pub fn spent_named(host_s: &str, until: i64) -> String {
     let day = until.rem_euclid(86_400);
     format!(
-        "{SPENT} until {:02}:{:02} UTC",
+        "{host_s} {} until {:02}:{:02} UTC",
+        spent_words!(),
         day / 3600,
         (day % 3600) / 60
     )
@@ -138,7 +159,13 @@ pub fn is_spent(reason: &str) -> bool {
 /// The words a reason holds when GitHub could not be reached in time
 /// (`Outcome::Unavailable`: an outage, a timeout), which a caller writes
 /// and a [`Notice`] reads as a passing failure.
-pub const UNREACHABLE: &str = "GitHub could not be reached";
+pub const UNREACHABLE: &str = concat!("GitHub ", unreachable_words!());
+
+/// [`UNREACHABLE`] with the code host named by `host` ("GitHub", or "the
+/// code host" for a reader whose words never name the product).
+pub fn unreachable_named(host: &str) -> String {
+    format!("{host} {}", unreachable_words!())
+}
 
 /// What a loop that reads GitHub over and over logs of a hold or an
 /// outage: each once when it starts and once when it ends, not on every
