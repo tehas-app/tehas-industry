@@ -346,7 +346,7 @@ impl Machine<'_> {
 /// and the outside: a cycle in one factory cannot read another's dashboard
 /// or previews, which listen without a login on the machine's address for
 /// the front proxy on the host.
-const ISOLATION: &str = "security.port_isolation=true";
+pub(crate) const ISOLATION: &str = "security.port_isolation=true";
 const ISOLATED: &str = "eth0,security.port_isolation=true";
 
 pub fn machine_steps(m: &Machine<'_>) -> Vec<Step> {
@@ -589,19 +589,19 @@ pub fn resize<R: Runner>(
 /// How long a container gets to boot. A boot takes seconds, so this is long
 /// enough for a loaded host, and short enough to tell a person soon.
 const BOOT_LIMIT: Duration = Duration::from_secs(300);
-const BOOT_PAUSE: Duration = Duration::from_secs(2);
+pub(crate) const BOOT_PAUSE: Duration = Duration::from_secs(2);
 /// The two bounds on one question about the boot, and what each covers:
 /// [`ASK_BOUND`] is industry's own, on the call to `incus` (a wedged daemon
 /// never answers it); these two are `timeout`'s, on the program `incus exec`
 /// runs inside the container, which `incus` has no limit of its own for.
 /// [`BOOT_LIMIT`] is looked at only between questions, so a question with no
 /// answer at all is ended by [`ASK_BOUND`], not by it.
-const BOOT_ASK: &str = "20s";
-const BOOT_KILL: &str = "--kill-after=2s";
+pub(crate) const BOOT_ASK: &str = "20s";
+pub(crate) const BOOT_KILL: &str = "--kill-after=2s";
 /// How long any one question waits: past what `timeout` gives the program
 /// `incus exec` runs inside the container (`BOOT_ASK`, then `BOOT_KILL` more
 /// to one that ignored the TERM), with room left for the transport.
-const ASK_BOUND: Duration = Duration::from_secs(25);
+pub(crate) const ASK_BOUND: Duration = Duration::from_secs(25);
 /// How often the wait looks to see whether the child has exited.
 const ASK_POLL: Duration = Duration::from_millis(20);
 
@@ -700,7 +700,7 @@ fn reader<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<io::R
 }
 
 /// How `timeout` exits when it ended the question, by TERM or by KILL.
-const TIMED_OUT: [i32; 2] = [124, 137];
+pub(crate) const TIMED_OUT: [i32; 2] = [124, 137];
 
 /// Wait until `container` has booted, see [`boot_state`]. `--wait` cannot do
 /// this: it blocks for as long as the boot lasts, and it returns at once

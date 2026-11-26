@@ -46,7 +46,7 @@ use provision::layout::Layout;
 use settings::bridge::concierge_address;
 
 /// The container, and the user that runs the service in it.
-pub const CONTAINER: &str = "concierge";
+pub const CONTAINER: &str = settings::CONCIERGE;
 pub const USER: &str = "concierge";
 /// The service's state: its store, the one thing it writes.
 pub const STATE: &str = "/var/lib/industry-concierge";
