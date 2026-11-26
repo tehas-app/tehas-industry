@@ -374,9 +374,27 @@ fn stopped(w: World) -> World {
 }
 
 async fn stuck(site: &Arc<dyn Site>, now: i64) -> Vec<String> {
-    let said = Said::default();
-    let f = pulls::factorys(site, &said, BOT).await.unwrap();
-    pulls::stuck(site, &said, &f, now).await
+    pulls::stuck_of(site, &Said::default(), BOT, now)
+        .await
+        .unwrap()
+}
+
+/// Nothing stuck is no line and a read that succeeded, so the verb exits
+/// 0 with nothing on stdout: not 2, which says GitHub was not read, and
+/// no line that reads as a stop.
+#[tokio::test(flavor = "current_thread")]
+async fn nothing_stuck_exits_0_with_no_output() {
+    for w in [
+        world(),
+        pull(world(), 7, 5, "a", &[RUNNING], &[]),
+        world().change(9, "feature/issue-7-c", |c| {
+            c.title("c").author("alice").closes(7)
+        }),
+    ] {
+        let got = pulls::stuck_of(&site(&w), &Said::default(), BOT, 0).await;
+        assert_eq!(got, Ok(Vec::new()));
+        assert!(w.wrote().is_empty(), "stuck writes nothing");
+    }
 }
 
 fn check(name: &str, status: CheckStatus) -> Check {

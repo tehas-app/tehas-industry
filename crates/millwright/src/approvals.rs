@@ -14,7 +14,9 @@
 //! owner approves on GitHub.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::num::NonZeroU64;
+use std::path::Path;
 use std::sync::Arc;
 
 use tehas_ports::{Act, BlueprintNo, Depth, Mark, Site, TicketKey};
@@ -188,6 +190,94 @@ pub fn parse_record(text: &str) -> Result<BTreeMap<u64, String>, String> {
         }
     }
     Ok(out)
+}
+
+/// Why `industry-millwright approvals` stopped, each with its exit code
+/// ([`Stop::code`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// The record at its path did not read or could not be written: 78.
+    Record(String, String),
+    /// The queue on standard input did not read: 3.
+    Queue(String),
+    /// GitHub was not read: 2.
+    NotRead(String),
+}
+
+impl Stop {
+    pub fn code(&self) -> u8 {
+        match self {
+            Stop::Record(..) => 78,
+            Stop::Queue(_) => 3,
+            Stop::NotRead(_) => 2,
+        }
+    }
+}
+
+impl std::fmt::Display for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Stop::Record(path, why) => write!(f, "{path}: {why}"),
+            Stop::Queue(why) => write!(f, "the queue did not read: {why}"),
+            Stop::NotRead(why) => write!(f, "GitHub not read: {why}"),
+        }
+    }
+}
+
+/// The verb: the record at `record`, the queue read from `input` (the
+/// answer of `industry-workshop queue`), the waiting issues read by
+/// `read` (none asked when none waits), and the digest's lines to print.
+/// The record is written before the lines are given: a digest the record
+/// does not hold would be asked again as if new.
+pub fn verb(
+    record: &Path,
+    input: &mut dyn Read,
+    read: impl FnOnce(&[u64]) -> Result<Vec<Waiting>, String>,
+) -> Result<Vec<String>, Stop> {
+    let shown = record.display().to_string();
+    // A record that does not read stops the verb before it reads anything:
+    // asking without it would ask again for a body that changed (rule 2).
+    let asked = match std::fs::read_to_string(record) {
+        Ok(text) => parse_record(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e.to_string()),
+    }
+    .map_err(|why| Stop::Record(shown.clone(), why))?;
+    let mut text = String::new();
+    let (order, view) = input
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())
+        .and_then(|_| queue_of(&text))
+        .map_err(Stop::Queue)?;
+    let awaiting = queue::awaiting(&order, &view);
+    let (numbers, unread) = split(&awaiting);
+    let waiting = if numbers.is_empty() {
+        Vec::new()
+    } else {
+        read(numbers).map_err(Stop::NotRead)?
+    };
+    let digest = digest(&waiting, unread, &asked);
+    write_record(record, &digest.record_text()).map_err(|why| Stop::Record(shown, why))?;
+    Ok(digest.lines())
+}
+
+/// The queue's order and view out of `industry-workshop queue`'s answer.
+fn queue_of(text: &str) -> Result<(queue::Order, queue::View), String> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let order = serde_json::from_value(v["order"].clone()).map_err(|e| format!("order: {e}"))?;
+    // Null before the workshop's first read of GitHub: nothing is known yet,
+    // which is not the same as nothing waiting.
+    let view = serde_json::from_value(v["view"].clone()).map_err(|e| format!("view: {e}"))?;
+    Ok((order, view))
+}
+
+/// Replaces `path` whole, through a file beside it, so a reader never sees
+/// half a record.
+fn write_record(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    settings::write_atomic(path, text.as_bytes(), 0o666).map_err(|e| e.to_string())
 }
 
 /// The issues to read, in queue order, at most [`READ_MAX`], and the rest.

@@ -225,6 +225,57 @@ async fn a_read_that_fails_fails_closed() {
     }
 }
 
+/// The verb over the fake site, two issues waiting in the queue's order,
+/// #7 before #4: the digest lists them in that order, #7 as changed since
+/// the record's ask, and the record is written with each as it is now.
+#[test]
+fn the_verb_lists_in_queue_order_and_keeps_its_record() {
+    let w = world().ticket(7, |t| t.title("seven"));
+    w.edit_elsewhere(&w.key(7), "A newer body.", "alice");
+    let item = |n: u64, title: &str| json!({"issue": n, "title": title, "state": "NeedsApproval"});
+    let queue = json!({
+        "order": {"priority": [], "epics": [], "loose": [7, 4]},
+        "view": {"epics": {}, "loose": {"7": item(7, "seven"), "4": item(4, "four")}}
+    });
+    let dir = TestDir::new("industry-millwright-approvals-verb");
+    let record = dir.join("mw/record");
+    std::fs::create_dir_all(dir.join("mw")).unwrap();
+    std::fs::write(&record, "7 -\n").unwrap();
+    let asked = std::cell::RefCell::new(Vec::new());
+    let lines = approvals::verb(&record, &mut queue.to_string().as_bytes(), |numbers| {
+        asked.borrow_mut().push(numbers.to_vec());
+        let rt = millwright::site_runtime()?;
+        rt.block_on(approvals::read(&site(&w), &Said::default(), numbers))
+    })
+    .unwrap();
+    assert_eq!(*asked.borrow(), [vec![7, 4]], "one read, in queue order");
+    let url = |n: u64| format!("https://fake.test/acme/web/b/{n}");
+    assert_eq!(
+        lines,
+        [
+            format!("changed #7 {} seven", url(7)),
+            format!("approve #4 {} four", url(4)),
+            "waiting 2 shown 2".to_owned(),
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&record).unwrap(),
+        "4 -\n7 2026-11-06T10:00:00Z\n"
+    );
+    // The same queue again: #7 is asked with its body now, so it is an
+    // approval, and the record holds.
+    let lines = approvals::verb(&record, &mut queue.to_string().as_bytes(), |numbers| {
+        let rt = millwright::site_runtime()?;
+        rt.block_on(approvals::read(&site(&w), &Said::default(), numbers))
+    })
+    .unwrap();
+    assert_eq!(lines[0], format!("approve #7 {} seven", url(7)));
+    assert_eq!(
+        std::fs::read_to_string(&record).unwrap(),
+        "4 -\n7 2026-11-06T10:00:00Z\n"
+    );
+}
+
 // The verb, which fails closed before GitHub is read, or exits 2 when it
 // cannot be.
 

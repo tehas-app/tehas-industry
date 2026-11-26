@@ -708,6 +708,91 @@ async fn the_factory_s_own_app_is_known_by_its_login_and_kind() {
     assert!(index.cursor("acme-web", "bot-id").unwrap().is_some());
 }
 
+/// A bot on the list, as where the factory's bot is a person's own
+/// account, never answers: carol answers, the factory's App comments after
+/// her, and the model is given carol's answer. Her standing is read once as
+/// the issue is read and once more before the write, and nobody else's.
+#[tokio::test(flavor = "current_thread")]
+async fn a_bot_on_the_allowlist_never_answers() {
+    let w = world().with_account("acme-bot", AccountKind::Bot, Standing::Write);
+    w.set_now(At::new(T0));
+    let w = w
+        .ticket(7, |t| {
+            t.title("Export")
+                .mark(facts::NEEDS_PERSON)
+                .event(
+                    Happened::Marked(facts::APPROVE),
+                    Some("alice"),
+                    Some(At::new(T0)),
+                )
+                .comment_marked("acme-bot", "Parked.", vec![park(7)])
+        })
+        .ticket(7, |t| t.mark(facts::LEFT_TO_PERSON))
+        .person("replier", "carol");
+    let ask = Decision {
+        issue: 7,
+        action: Action::Ask,
+        why: "Unclear.".into(),
+        note: None,
+        question: "Should the export include hidden columns?".into(),
+        options: vec!["Yes, all columns.".into(), "No, visible ones only.".into()],
+        precedent: Vec::new(),
+        demoted: None,
+        asked: None,
+    };
+    let fake = FakeSite::new(&w);
+    w.set_now(At::new(T0 + 720));
+    fake.ticket_writes(&millwright::BATCH, tehas_ports::Caller::new("test"))
+        .unwrap()
+        .note(
+            &key(7),
+            &millwright::comment::render(&ask, "acme/web", "m", "alice"),
+            &millwright::comment::markers(&ask).unwrap(),
+        )
+        .unwrap();
+    w.set_now(At::new(T0 + 900));
+    fake.ticket_writes(
+        &tehas_ports::Actor::Person(tehas_ports::PersonKey::new("replier")),
+        tehas_ports::Caller::new("test"),
+    )
+    .unwrap()
+    .note(&key(7), "No, visible ones only.", &[])
+    .unwrap();
+    w.set_now(At::new(T0 + 960));
+    let w = w.ticket(7, |t| t.comment("acme-bot", "Yes, all columns."));
+    let index = synced(&site(&w)).await;
+    let f = Factory {
+        bot: "acme-bot[bot]".into(),
+        // A bot on the list, as where the bot is a person's own account.
+        allowed: vec!["alice".into(), "carol".into(), "acme-bot".into()],
+        ..factory()
+    };
+    // A third standing read is refused, and would fail the run.
+    let s: Arc<dyn Site> = Arc::new(
+        Faulty::new(FakeSite::new(&w))
+            .on(Op::Identity(IdentityOp::Standing), Fault::Forbidden)
+            .after(2),
+    );
+    let model = canned(RETRY);
+    let said = Said::default();
+    let report = run::run(&s, &said, &model, &index, &f, &Host::default())
+        .await
+        .unwrap();
+    let asked = model.asked.borrow();
+    assert_eq!(asked.len(), 1);
+    // The answer is carol's comment, not the bot's after it.
+    let answer = asked[0]
+        .split_once("\"answer\": {")
+        .and_then(|(_, rest)| rest.split_once('}'))
+        .map(|(a, _)| a)
+        .unwrap_or_default();
+    assert!(answer.contains("\"by\": \"carol\""), "{answer}");
+    assert!(answer.contains("\"comment\": \"comment-4\""), "{answer}");
+    assert!(answer.contains("No, visible ones only."), "{answer}");
+    assert!(asked[0].contains(SIG), "the park is the bot's");
+    assert_eq!(report.done, [(7, Action::Retry)]);
+}
+
 /// The index is read again over passes: each delta reads on from its
 /// stored cursor, nothing twice and nothing lost.
 #[tokio::test(flavor = "current_thread")]

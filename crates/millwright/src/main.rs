@@ -508,8 +508,7 @@ fn stuck_verb(f: &Factory) -> ExitCode {
         return code;
     }
     on_operator(&f.repo, "stuck", |site, said| async move {
-        let found = pulls::factorys(&site, &said, &f.login).await?;
-        Ok(pulls::stuck(&site, &said, &found, now()).await)
+        pulls::stuck_of(&site, &said, &f.login, now()).await
     })
 }
 
@@ -629,67 +628,23 @@ fn stale_verb(s: &Stale, stdin: Option<String>) -> ExitCode {
     })
 }
 
-/// The queue's order and view out of `industry-workshop queue`'s answer.
-fn queue_of(text: &str) -> Result<(queue::Order, queue::View), String> {
-    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    let order = serde_json::from_value(v["order"].clone()).map_err(|e| format!("order: {e}"))?;
-    // Null before the workshop's first read of GitHub: nothing is known yet,
-    // which is not the same as nothing waiting.
-    let view = serde_json::from_value(v["view"].clone()).map_err(|e| format!("view: {e}"))?;
-    Ok((order, view))
-}
-
 fn approvals_verb(a: &Approvals) -> ExitCode {
-    let shown = a.record.display();
-    // A record that does not read stops the verb before it reads anything:
-    // asking without it would ask again for a body that changed (rule 2).
-    let asked = match std::fs::read_to_string(&a.record) {
-        Ok(text) => approvals::parse_record(&text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
-        Err(e) => Err(e.to_string()),
-    };
-    let asked = match asked {
-        Ok(r) => r,
-        Err(why) => {
-            eprintln!("industry-millwright: approvals: {shown}: {why}");
-            return ExitCode::from(78);
+    let got = approvals::verb(&a.record, &mut std::io::stdin(), |numbers| {
+        read_waiting(&a.repo, numbers)
+    });
+    match got {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
         }
-    };
-    let mut input = String::new();
-    let read = std::io::stdin()
-        .read_to_string(&mut input)
-        .map_err(|e| e.to_string())
-        .and_then(|_| queue_of(&input));
-    let (order, view) = match read {
-        Ok(q) => q,
-        Err(why) => {
-            eprintln!("industry-millwright: approvals: the queue did not read: {why}");
-            return ExitCode::from(3);
+        Err(approvals::Stop::NotRead(why)) => not_read(&a.repo, "approvals", &why),
+        Err(stop) => {
+            eprintln!("industry-millwright: approvals: {stop}");
+            ExitCode::from(stop.code())
         }
-    };
-    let awaiting = queue::awaiting(&order, &view);
-    let (read, unread) = approvals::split(&awaiting);
-    let numbers = read.to_vec();
-    let waiting = if numbers.is_empty() {
-        Ok(Vec::new())
-    } else {
-        read_waiting(&a.repo, &numbers)
-    };
-    let waiting = match waiting {
-        Ok(w) => w,
-        Err(why) => return not_read(&a.repo, "approvals", &why),
-    };
-    let digest = approvals::digest(&waiting, unread, &asked);
-    // Written before anything is printed: a digest the record does not hold
-    // would be asked again as if new.
-    if let Err(why) = write_record(&a.record, &digest.record_text()) {
-        eprintln!("industry-millwright: approvals: {shown}: {why}");
-        return ExitCode::from(78);
     }
-    for line in digest.lines() {
-        println!("{line}");
-    }
-    ExitCode::SUCCESS
 }
 
 /// The waiting issues `numbers` of `repo`, read as the operator; what the
@@ -703,15 +658,6 @@ fn read_waiting(repo: &str, numbers: &[u64]) -> Result<Vec<approvals::Waiting>, 
     });
     millwright::say_once(repo, &said);
     got
-}
-
-/// Replaces `path` whole, through a file beside it, so a reader never sees
-/// half a record.
-fn write_record(path: &std::path::Path, text: &str) -> Result<(), String> {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    settings::write_atomic(path, text.as_bytes(), 0o666).map_err(|e| e.to_string())
 }
 
 fn titles_verb(f: &Factory, stdin: Option<String>) -> ExitCode {
@@ -778,22 +724,16 @@ fn overlap_verb(o: &OneIssue) -> ExitCode {
         Ok(l) => l,
         Err(why) => return not_read(&o.repo, "overlap", &why),
     };
-    // Not 0: a caller that goes by the code alone must not take "nothing
-    // compared" for "no overlap" (rule 2).
-    if overlap::paths(&line.body).is_empty() {
+    let found = overlap::overlap(o.issue, &line);
+    let code = overlap::exit(&line, &found);
+    if code == 3 {
         eprintln!(
             "industry-millwright: #{} names no paths in backticks; nothing compared",
             o.issue
         );
-        return ExitCode::from(3);
     }
-    let found = overlap::overlap(o.issue, &line);
     for f in &found {
         println!("{}", f.line());
     }
-    if found.is_empty() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
-    }
+    ExitCode::from(code)
 }

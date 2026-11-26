@@ -388,6 +388,123 @@ pub fn run(args: &[String], env: &Env) -> Next {
     t.verb(verb, args)
 }
 
+/// What `status --sweep` reads, each asked when the sweep comes to it:
+/// the factory's host over SSH, and GitHub on the operator's site.
+pub trait SweepReads {
+    /// `tehas status --json`'s answer, whatever its exit: it exits 3 on
+    /// fail or stale and still prints the object.
+    fn status(&self) -> String;
+    /// The dispatcher log's last `wait` and `skip` lines.
+    fn dispatch_log(&self) -> String;
+    /// The ready issues the dispatcher could start ([`board::queued`]),
+    /// less those `held`.
+    fn queued(&self, held: &[String]) -> Result<usize, String>;
+    /// The `stopped` lines ([`board::stops`]).
+    fn stopped(&self) -> Result<Vec<String>, String>;
+    /// `tehas history --json`'s answer; empty when it did not read.
+    fn history(&self) -> String;
+    /// The disk lines of `tehas disk --json`; empty when it did not read.
+    fn disk(&self) -> String;
+}
+
+/// The sweep's lines and its exit code.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Swept {
+    pub lines: Vec<String>,
+    pub code: u8,
+}
+
+/// `status --sweep` of `factory`: the factory's status lines, the queued
+/// count and the stops from GitHub, a stop marked `refused` when its
+/// newest work run was a start the factory refused, and the disk against
+/// `floor`; 0. A status that does not read, or a count or stops GitHub
+/// did not give, ends the lines there with 1: none would read as an empty
+/// queue or no stops (rule 2).
+pub fn sweep(reads: &dyn SweepReads, factory: &str, floor: &str) -> Swept {
+    let mut lines = match read::status_lines(&reads.status()) {
+        Ok(lines) => lines,
+        Err(_) => {
+            say("no status from the factory");
+            return Swept {
+                lines: Vec::new(),
+                code: 1,
+            };
+        }
+    };
+    let failed = |lines, why: String| {
+        say(format!("{factory}: {why}"));
+        Swept { lines, code: 1 }
+    };
+    // Queued is what the dispatcher could start: demand.waiting counts
+    // issues it holds (an open planning session, a blocker still open).
+    // Ready issues that are not running or stopped, less those its last
+    // poll named with skip or wait.
+    let held = read::held(&reads.dispatch_log());
+    match reads.queued(&held) {
+        Ok(n) => lines.push(format!("queued {n}")),
+        Err(why) => return failed(lines, format!("the ready issues not read: {why}")),
+    }
+    let stops = match reads.stopped() {
+        Ok(s) => s,
+        Err(why) => return failed(lines, format!("the stops not read: {why}")),
+    };
+    if !stops.is_empty() {
+        // A stop whose newest work run was a start the factory refused
+        // before any step says `refused`: its cause is only in the park
+        // comment. The word is all the history adds, so a history that
+        // cannot be read leaves the stops as they are.
+        let refused = read::refused(&read::cycles(&reads.history()));
+        lines.extend(read::mark_refused(&stops, &refused));
+    }
+    lines.extend(disk_line(&reads.disk(), floor));
+    Swept { lines, code: 0 }
+}
+
+/// The disk lines against `floor`, or `disk unknown` when there are none:
+/// a disk not read is said, never left out.
+fn disk_line(disk: &str, floor: &str) -> Vec<String> {
+    let lines = read::disk_lines(disk, floor);
+    if lines.is_empty() {
+        vec!["disk unknown".into()]
+    } else {
+        lines
+    }
+}
+
+impl SweepReads for Tehas<'_> {
+    fn status(&self) -> String {
+        ran(self.tehas(false).status()).out
+    }
+
+    fn dispatch_log(&self) -> String {
+        // -a: one non-text byte in the log would make grep report "binary
+        // file matches" and print no lines, so the count would read as
+        // none held.
+        capture(
+            &mut self.on_host("grep -aE ' (wait|skip) #' ~/tehas/logs/dispatch.log | tail -n 200"),
+            None,
+            false,
+        )
+        .out
+    }
+
+    fn queued(&self, held: &[String]) -> Result<usize, String> {
+        self.on_site(async |site, said| board::queued(site, said, held).await)
+    }
+
+    fn stopped(&self) -> Result<Vec<String>, String> {
+        self.on_site(async |site, said| board::stops(site, said).await)
+    }
+
+    fn history(&self) -> String {
+        ran(self.tehas(true).history()).out
+    }
+
+    fn disk(&self) -> String {
+        self.disk_brief()
+    }
+}
+
 /// The tehas adapter, its settings read and checked.
 struct Tehas<'a> {
     env: &'a Env,
@@ -518,12 +635,7 @@ impl<'a> Tehas<'a> {
     }
 
     fn disk_line(&self, disk: &str) -> Vec<String> {
-        let lines = read::disk_lines(disk, self.floor());
-        if lines.is_empty() {
-            vec!["disk unknown".into()]
-        } else {
-            lines
-        }
+        disk_line(disk, self.floor())
     }
 
     fn mcp(&self, args: &[&str]) -> Command {
@@ -641,11 +753,10 @@ impl<'a> Tehas<'a> {
     /// The `stopped` lines, from GitHub (`board::stops`). Stops that cannot
     /// be read fail the sweep, since none would read as no stops (rule 2).
     fn stops(&self) -> Result<Vec<String>, Next> {
-        self.on_site(async |site, said| board::stops(site, said).await)
-            .map_err(|why| {
-                say(format!("{}: the stops not read: {why}", self.factory));
-                exit(1)
-            })
+        self.stopped().map_err(|why| {
+            say(format!("{}: the stops not read: {why}", self.factory));
+            exit(1)
+        })
     }
 
     fn mcp_sweep(&self) -> Next {
@@ -880,57 +991,9 @@ impl<'a> Tehas<'a> {
     }
 
     fn sweep(&self) -> Next {
-        // tehas status --json exits 3 on fail or stale
-        // and still prints the object, so the output decides, not the exit
-        // status.
-        let status = ran(self.tehas(false).status());
-        match read::status_lines(&status.out) {
-            Ok(lines) => print_lines(&lines),
-            Err(_) => {
-                say("no status from the factory");
-                return exit(1);
-            }
-        }
-        // Queued is what the dispatcher could start: demand.waiting counts
-        // issues it holds (an open planning session, a blocker still open).
-        // Ready issues that are not running or stopped, less those its last
-        // poll named with skip or wait. -a: one non-text byte in the log
-        // would make grep report "binary file matches" and print no lines,
-        // so the count would read as none held.
-        let log = capture(
-            &mut self.on_host("grep -aE ' (wait|skip) #' ~/tehas/logs/dispatch.log | tail -n 200"),
-            None,
-            false,
-        );
-        let held = read::held(&log.out);
-        let queued = self.on_site(async |site, said| board::queued(site, said, &held).await);
-        match queued {
-            Ok(n) => print_lines(&[format!("queued {n}")]),
-            // A count that was not read is no count: zero would read as an
-            // empty queue (rule 2).
-            Err(why) => {
-                say(format!(
-                    "{}: the ready issues not read: {why}",
-                    self.factory
-                ));
-                return exit(1);
-            }
-        }
-        let stops = match self.stops() {
-            Ok(s) => s,
-            Err(next) => return next,
-        };
-        if !stops.is_empty() {
-            // A stop whose newest work run was a start the factory refused
-            // before any step says `refused`: its cause is only in the park
-            // comment. The word is all the history adds, so a history that
-            // cannot be read leaves the stops as they are.
-            let history = ran(self.tehas(true).history());
-            let refused = read::refused(&read::cycles(&history.out));
-            print_lines(&read::mark_refused(&stops, &refused));
-        }
-        print_lines(&self.disk_line(&self.disk_brief()));
-        exit(0)
+        let swept = sweep(self, self.factory, self.floor());
+        print_lines(&swept.lines);
+        exit(swept.code)
     }
 
     fn history(&self, issue: &str) -> Next {

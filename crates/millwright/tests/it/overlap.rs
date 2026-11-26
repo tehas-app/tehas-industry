@@ -176,6 +176,27 @@ fn the_issue_itself_and_a_body_without_paths_overlap_nothing() {
     assert!(overlap(12, &l).is_empty());
 }
 
+/// The command's exit: 0 for no overlap, 1 for one, and 3, never 0, when
+/// the issue names no paths, since nothing was compared (rule 2).
+#[test]
+fn the_exit_is_0_for_none_1_for_an_overlap_and_3_when_nothing_is_compared() {
+    let l = line();
+    let found = overlap(12, &l);
+    assert_eq!(overlap::exit(&l, &found), 1);
+    assert_eq!(overlap::exit(&l, &[]), 0);
+    let mut none = l.clone();
+    none.running.clear();
+    none.ready.clear();
+    none.pulls.clear();
+    assert_eq!(overlap::exit(&none, &overlap(12, &none)), 0);
+    let mut bare = l;
+    bare.body = "No paths at all.".into();
+    assert_eq!(overlap::exit(&bare, &overlap(12, &bare)), 3);
+    // What was found does not move it off 3: nothing of the issue's own
+    // was compared.
+    assert_eq!(overlap::exit(&bare, &found), 3);
+}
+
 // `overlap::line` on tehas's fake site, as the operator.
 
 const RUNNING: Mark = Mark::State(State::Running);
@@ -192,9 +213,13 @@ fn site(w: &World) -> Arc<dyn Site> {
     Arc::new(FakeSite::new(w))
 }
 
-async fn found(w: &World) -> Vec<String> {
+/// The command's lines and exit code for issue 12, as `overlap_verb`
+/// gives them.
+async fn found(w: &World) -> (Vec<String>, u8) {
     let line = overlap::line(&site(w), &Said::default(), 12).await.unwrap();
-    overlap(12, &line).iter().map(Found::line).collect()
+    let found = overlap(12, &line);
+    let code = overlap::exit(&line, &found);
+    (found.iter().map(Found::line).collect(), code)
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -234,13 +259,23 @@ async fn no_overlap_is_no_line() {
     let w = world()
         .ticket(10, |t| t.text("Edits `docs/x.md`.").mark(RUNNING))
         .change(20, "work-20", |c| c.file("README.md", 1, 0));
-    assert!(found(&w).await.is_empty());
+    assert_eq!(found(&w).await, (Vec::new(), 0));
+}
+
+/// An issue that names no paths overlaps nothing and exits 3, even beside
+/// a running cycle whose paths would meet any.
+#[tokio::test(flavor = "current_thread")]
+async fn an_issue_without_paths_exits_3() {
+    let w = world()
+        .ticket(12, |t| t.text("Make the export faster."))
+        .ticket(10, |t| t.text("Edits `lib/config.sh`.").mark(RUNNING));
+    assert_eq!(found(&w).await, (Vec::new(), 3));
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_overlap_with_a_running_cycle() {
     let w = world().ticket(10, |t| t.text("Edits `lib/config.sh`.").mark(RUNNING));
-    assert_eq!(found(&w).await, ["running #10 lib/config.sh"]);
+    assert_eq!(found(&w).await, (v(&["running #10 lib/config.sh"]), 1));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -248,7 +283,7 @@ async fn an_overlap_with_a_ready_issue_and_not_with_itself() {
     let w = world()
         .ticket(12, |t| t.mark(READY))
         .ticket(13, |t| t.text("Edits `lib/config.sh`.").mark(READY));
-    assert_eq!(found(&w).await, ["ready #13 lib/config.sh"]);
+    assert_eq!(found(&w).await, (v(&["ready #13 lib/config.sh"]), 1));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -258,7 +293,10 @@ async fn an_overlap_with_an_open_pull_request() {
             .file("libexec/status", 1, 0)
             .file("README.md", 1, 0)
     });
-    assert_eq!(found(&w).await, ["pull #21 libexec/status libexec/work"]);
+    assert_eq!(
+        found(&w).await,
+        (v(&["pull #21 libexec/status libexec/work"]), 1)
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
