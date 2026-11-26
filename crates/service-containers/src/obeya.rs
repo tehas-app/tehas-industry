@@ -503,9 +503,10 @@ fn program<R: Runner>(
 /// directory (none is needed for one file at the top, and the release has
 /// none), no link of either kind, no device or fifo, and no path but the
 /// program's bare name: none with a `/`, so no `./`, `../` or absolute form
-/// of it. A refusal leaves no `bin`.
-pub fn unpack(data: &[u8], name: &str, bin: &Path) -> Result<(), String> {
-    let program = program_in(data, name)?;
+/// of it. Nothing may follow the tar's end but zeros, in any gzip member,
+/// and the program is at most [`PROGRAM_MAX`]. A refusal leaves no `bin`.
+pub(crate) fn unpack(data: &[u8], name: &str, bin: &Path) -> Result<(), String> {
+    let program = program_in(data, name, PROGRAM_MAX)?;
     std::fs::create_dir(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
     let written = make_private(bin).and_then(|()| write_program(bin, &program));
     if written.is_err() {
@@ -514,12 +515,26 @@ pub fn unpack(data: &[u8], name: &str, bin: &Path) -> Result<(), String> {
     written
 }
 
+/// The largest program [`unpack`] takes. tehas-obeya is one static binary
+/// of tens of MiB, so this leaves it room to grow; it is read whole before
+/// anything is written, so a tarball that inflates without end must stop
+/// short of filling memory.
+const PROGRAM_MAX: u64 = 256 * 1024 * 1024;
+
+/// The most bytes taken after the tar's end, all zeros: GNU tar pads an
+/// archive with zeros to its record, 10 KiB by default, which a release
+/// packed by tehas-obeya's `scripts/pack-release.sh` has.
+const PADDING_MAX: u64 = 1024 * 1024;
+
 /// The bytes of the one entry `data` may hold, [`unpack`]'s rules checked
-/// for every entry. Nothing is written.
-fn program_in(data: &[u8], name: &str) -> Result<Vec<u8>, String> {
+/// for every entry, the program at most `max` bytes. Nothing is written.
+/// The path checked is `path_bytes`, the one the tar crate itself would
+/// write to: a GNU long name or a PAX `path` over the header's name.
+fn program_in(data: &[u8], name: &str, max: u64) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let unreadable = |e: std::io::Error| format!("{name} does not read as a tarball: {e}");
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(data));
+    // Every gzip member, so nothing can hide in a second one.
+    let mut archive = tar::Archive::new(flate2::read::MultiGzDecoder::new(data));
     let mut program = None;
     for entry in archive.entries().map_err(unreadable)? {
         let mut entry = entry.map_err(unreadable)?;
@@ -541,11 +556,42 @@ fn program_in(data: &[u8], name: &str) -> Result<Vec<u8>, String> {
                 "{name} holds {shown:?}: its one file is {PROGRAM}, at its top"
             ));
         }
+        let too_big = || format!("{name}: {PROGRAM} is more than the {max} bytes a program may be");
+        if entry.size() > max {
+            return Err(too_big());
+        }
+        // Read past the size too, so a size that lies is caught.
         let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).map_err(unreadable)?;
+        (&mut entry)
+            .take(max + 1)
+            .read_to_end(&mut bytes)
+            .map_err(unreadable)?;
+        if bytes.len() as u64 > max {
+            return Err(too_big());
+        }
         program = Some(bytes);
     }
-    program.ok_or_else(|| format!("{name} holds no {PROGRAM}"))
+    let program = program.ok_or_else(|| format!("{name} holds no {PROGRAM}"))?;
+    // After the tar's end: zeros only, and not without end.
+    let mut rest = archive.into_inner().take(PADDING_MAX + 1);
+    let mut block = [0u8; 8192];
+    let mut padding = 0u64;
+    loop {
+        let n = rest.read(&mut block).map_err(unreadable)?;
+        if n == 0 {
+            break;
+        }
+        if block[..n].iter().any(|b| *b != 0) {
+            return Err(format!("{name} holds data after the end of its tar"));
+        }
+        padding += n as u64;
+    }
+    if padding > PADDING_MAX {
+        return Err(format!(
+            "{name} holds more than {PADDING_MAX} bytes of padding after the end of its tar"
+        ));
+    }
+    Ok(program)
 }
 
 /// What an entry that is not a regular file is, for a refusal.
@@ -946,3 +992,6 @@ pub fn obeya_units() -> Vec<(String, String)> {
         .map(|(name, text)| ((*name).to_owned(), fill(text)))
         .collect()
 }
+
+#[cfg(test)]
+mod unpack_tests;

@@ -7,6 +7,5 @@ mod common;
 mod concierge;
 mod names;
 mod obeya;
-mod obeya_unpack;
 mod wizard;
 mod workshop;
