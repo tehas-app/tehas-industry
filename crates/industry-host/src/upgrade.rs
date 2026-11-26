@@ -345,7 +345,7 @@ pub fn run<R: Runner>(
             ));
             pending.app_id.ok_or(
                 "this release cannot read the settings, and industry.toml has no [github] \
-                 app_id to read the release with",
+                 app_id to read the skills repositories with",
             )?
         }
     };
@@ -361,8 +361,9 @@ pub fn run<R: Runner>(
 
     let tag = match wanted {
         Some(t) => t.to_owned(),
-        None => provision::github::latest_release(r, provision::layout::release::REPO, &reach)
-            .map_err(|e| format!("the newest release: {e}"))?,
+        None => {
+            provision::layout::release::latest(r).map_err(|e| format!("the newest release: {e}"))?
+        }
     };
     let older = newer(&tag, current)?;
     // A change of `[[skills]]` takes effect on the next upgrade, which may
@@ -421,13 +422,11 @@ pub fn run<R: Runner>(
         say,
     )?;
     say(&format!("download {tag} for {arch}"));
-    provision::github::download_release(
+    provision::layout::release::download(
         r,
-        provision::layout::release::REPO,
         &tag,
         &provision::layout::release::files(&tag, arch),
         &work,
-        &reach,
     )
     .map_err(|e| format!("download {tag} for {arch}: {e}"))?;
     verify(&work, &tag, arch)?;

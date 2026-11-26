@@ -43,6 +43,7 @@ use crate::usage::{self, Panel};
 use crate::wizard_api;
 use net::now;
 use site::markdown::{Refs, render};
+use site::param;
 use wire::status::View as Status;
 use workshop_auth::presence::Act;
 use workshop_auth::{self as auth, Auth, Seat};
@@ -507,16 +508,6 @@ fn mover_of(header: Option<&HeaderValue>, peer: IpAddr) -> Result<Who, &'static 
         return Ok(Who::Millwright);
     }
     viewer_of(header).map(Who::Viewer)
-}
-
-/// The value of `name` in a query string. Values here are ids and numbers,
-/// so nothing is decoded.
-fn param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
-    query
-        .split('&')
-        .filter_map(|kv| kv.split_once('='))
-        .find(|(k, _)| *k == name)
-        .map(|(_, v)| v)
 }
 
 /// Whether a request is for the ticket page as the wizard's frame shows
