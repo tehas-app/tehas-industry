@@ -6,13 +6,16 @@ use std::time::Duration;
 use super::{
     Boot, Bridge, BridgeSpec, Did, Force, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids,
     Limits, MachineName, MachineSpec, NameSuffix, Nic, Note, OwnNic, Pool, Presence, ProgramName,
-    PutFile, Ran, Reach, RootUsage, Run, Secret, Size, Target, UserName, Version,
+    PutFile, Ran, Reach, RootUsage, Run, Secret, Size, Status, Target, UserName, Version,
 };
 
 /// Reads only. Fleet, millwright's reports and the doctor take this.
 pub trait MachineState {
     /// A machine that is not there is `Ok(Missing)`, never an error.
     fn state(&self, t: &Target) -> Got<Presence>;
+    /// The state with a status the port does not name kept by its word. A
+    /// state that does not read at all is `Unread`.
+    fn status(&self, t: &Target) -> Got<Status>;
 }
 
 /// The machines: made, started, stopped, changed and run in.
@@ -77,6 +80,9 @@ pub trait Machines: MachineState {
 impl<M: MachineState + ?Sized> MachineState for &M {
     fn state(&self, t: &Target) -> Got<Presence> {
         (**self).state(t)
+    }
+    fn status(&self, t: &Target) -> Got<Status> {
+        (**self).status(t)
     }
 }
 

@@ -260,7 +260,7 @@ pub fn run<R: HostRunner, P: Prompt>(
     check::run(r, l, &s, say).map_err(|lines| Stop::Failed(lines.join("\n")))?;
 
     for name in s.factories.keys() {
-        if check::found(r, name) == check::Found::Missing {
+        if check::found(r, name) == Ok(check::Found::Missing) {
             say(&format!("next: sudo industry factory create {name}"));
         }
     }

@@ -14,7 +14,7 @@ use provision::create::{self, Runner};
 use provision::layout::Layout;
 use provision::layout::units::{ENABLE, units};
 use provision::{
-    BridgeProbe, Fault, GuestPath, MachineName, MachineState, Machines, Presence, Reach, Service,
+    BridgeProbe, Fault, GuestPath, MachineName, MachineState, Machines, Reach, Service, Status,
     Target,
 };
 
@@ -52,24 +52,27 @@ fn reach(probe: &impl BridgeProbe, s: &Settings, failed: &mut Vec<String>) {
 }
 
 /// A factory's machine as init and the doctor read it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {
     /// Not there, or the host cannot be asked.
     Missing,
     Running,
-    /// Stopped, or in a state that does not read: there, and not running.
-    Idle,
+    Stopped,
+    /// There, in a status that is neither running nor stopped: its word.
+    Other(String),
 }
 
-/// What the host says of factory `name`'s machine.
-pub fn found<R: Runner>(r: &R, name: &str) -> Found {
-    let Ok(m) = MachineName::new(name) else {
-        return Found::Missing;
-    };
-    match r.machines().state(&Target::Factory(m)) {
-        Ok(Presence::Running) => Found::Running,
-        Ok(Presence::Stopped) | Err(Fault::Unread { .. }) => Found::Idle,
-        Ok(Presence::Missing) | Err(_) => Found::Missing,
+/// What the host says of factory `name`'s machine. A name no machine can
+/// have, or a state that does not read, is an error: the host answered,
+/// so it is never taken for a machine not made.
+pub fn found<R: Runner>(r: &R, name: &str) -> Result<Found, String> {
+    let m = MachineName::new(name).map_err(|e| e.to_string())?;
+    match r.machines().status(&Target::Factory(m)) {
+        Ok(Status::Running) => Ok(Found::Running),
+        Ok(Status::Stopped) => Ok(Found::Stopped),
+        Ok(Status::Other(word)) => Ok(Found::Other(word)),
+        Err(f @ Fault::Unread { .. }) => Err(f.to_string()),
+        Ok(Status::Missing) | Err(_) => Ok(Found::Missing),
     }
 }
 
@@ -223,7 +226,13 @@ pub fn sizes<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&str)) -> Vec<
             cpus: size.cpus,
             memory_gib: size.memory_gib,
         };
-        let found = found(r, name);
+        let found = match found(r, name) {
+            Ok(found) => found,
+            Err(e) => {
+                failed.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
         if found == Found::Missing {
             say(&format!("{name}: no machine yet; its size is not checked"));
             continue;
@@ -236,9 +245,14 @@ pub fn sizes<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&str)) -> Vec<
             ),
             Err(e) => failed.push(format!("{name}: {e}")),
         }
-        if found == Found::Idle {
+        let not_running = match &found {
+            Found::Stopped => Some("is stopped".to_owned()),
+            Found::Other(word) => Some(format!("is not running ({word})")),
+            Found::Missing | Found::Running => None,
+        };
+        if let Some(how) = not_running {
             say(&format!(
-                "{name}: the machine is stopped; its slice is not checked"
+                "{name}: the machine {how}; its slice is not checked"
             ));
             continue;
         }

@@ -16,7 +16,7 @@ use provision::lifecycle;
 use provision::{
     Bound, Bridge, BridgeProbe, BridgeSpec, EnvName, Force, GuestCommand, GuestFile, GuestPath,
     HostPath, Image, Keep, Kind, MachineHost, MachineName, MachineSpec, MachineState, Machines,
-    NameSuffix, Nic, Note, Reach, Run, Service, Size, Target, UserName, Who, over_runner,
+    NameSuffix, Nic, Note, Reach, Run, Service, Size, Status, Target, UserName, Who, over_runner,
 };
 
 /// One call of the runner: which method, the line, and its input.
@@ -1285,5 +1285,49 @@ fn a_gateway_on_ipv6_is_asked_as_the_check_did() {
     assert_eq!(
         asked[1],
         "incus exec industry-check -- nc -z -w 3 2001:db8::1 8480"
+    );
+}
+
+/// The doctor's status: the state's line, a status the port does not name
+/// kept by its word, and a state that does not read an error.
+#[test]
+fn a_status_asks_as_the_state_does() {
+    let line = "incus query /1.0/instances/a/state";
+    let r = Rec::answering(&[(line, 0, r#"{"status":"Frozen"}"#)]);
+    assert_eq!(
+        over_runner(&r).status(&a()),
+        Ok(Status::Other("Frozen".to_owned()))
+    );
+    assert_eq!(r.take(), asked(&[line]));
+    let r = Rec::answering(&[(line, 0, r#"{"status":"Running"}"#)]);
+    assert_eq!(over_runner(&r).status(&a()), Ok(Status::Running));
+    let r = Rec::default().with(line, 1, "", "Error: Instance not found");
+    assert_eq!(over_runner(&r).status(&a()), Ok(Status::Missing));
+    for doc in ["not json", "{}"] {
+        let r = Rec::answering(&[(line, 0, doc)]);
+        let e = over_runner(&r).status(&a()).unwrap_err();
+        assert!(matches!(e, provision::Fault::Unread { .. }), "{doc}: {e:?}");
+    }
+}
+
+/// A failure's own words are cut at the most a failure keeps.
+#[test]
+fn a_failure_past_the_most_kept_is_cut() {
+    let long = format!("Error: {}", "x".repeat(300));
+    let r = Rec::default().with("incus network create", 1, "", &long);
+    let spec = BridgeSpec {
+        at: bridge_at(),
+        prefix: 24,
+        names: None,
+    };
+    let e = over_runner(&r)
+        .create_bridge(&spec)
+        .unwrap_err()
+        .to_string();
+    let whole = format!("exit 1: {long}");
+    assert_eq!(e.chars().count(), provision::SAID_MAX);
+    assert_eq!(
+        e,
+        whole.chars().take(provision::SAID_MAX).collect::<String>()
     );
 }

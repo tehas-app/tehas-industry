@@ -9,7 +9,9 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::factory::Output;
-use crate::machines::{Fault, NameSuffix, Op, Presence, Refusal, RootUsage, Said, Sent, Version};
+use crate::machines::{
+    Fault, NameSuffix, Op, Presence, Refusal, RootUsage, Said, Sent, Status, Version,
+};
 
 /// The part of `query /1.0/instances/<n>/state` the adapter reads.
 #[derive(Debug, Default, Deserialize)]
@@ -62,16 +64,27 @@ impl State {
     /// Running or stopped; any other status does not read, so it is never
     /// taken for either.
     pub(crate) fn presence(&self) -> Result<Presence, String> {
-        match self
-            .status
-            .as_ref()
-            .and_then(Lenient::known)
-            .map(String::as_str)
-        {
+        match self.word() {
             Some("Running") => Ok(Presence::Running),
             Some("Stopped") => Ok(Presence::Stopped),
             other => Err(format!("{other:?} is neither running nor stopped")),
         }
+    }
+
+    /// The status by its word; None when the state names none that reads.
+    pub(crate) fn status(&self) -> Option<Status> {
+        Some(match self.word()? {
+            "Running" => Status::Running,
+            "Stopped" => Status::Stopped,
+            other => Status::Other(other.to_owned()),
+        })
+    }
+
+    fn word(&self) -> Option<&str> {
+        self.status
+            .as_ref()
+            .and_then(Lenient::known)
+            .map(String::as_str)
     }
 
     /// What the root disk holds: Incus's -1 is not known. None for no

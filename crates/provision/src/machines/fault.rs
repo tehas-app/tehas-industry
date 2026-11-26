@@ -214,6 +214,16 @@ pub enum Presence {
     Running,
 }
 
+/// A machine's state as the host says it. A status the port does not name
+/// is kept by the host's word, never taken for running or stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Missing,
+    Stopped,
+    Running,
+    Other(String),
+}
+
 /// How a boot ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Boot {

@@ -10,8 +10,9 @@ use industry_host::check::{extra_milestones, sizes};
 use provision::backend::Output;
 use provision::create::{Runner, SLICE_MEMORY_MAX};
 use provision::{
-    Call, CpuLimit, Ended, FakeMachines, GuestCommand, GuestPath, Limits, MachineName, Machines,
-    MemoryLimit, Op, Presence, Ran, Service, Size, Target, Times, Who, odd, times_out,
+    Call, CpuLimit, Ended, FakeMachines, Fault, GuestCommand, GuestPath, Limits, MachineName,
+    Machines, MemoryLimit, Op, Presence, Ran, Said, Service, Size, Target, Times, Who, odd,
+    times_out,
 };
 
 /// The machines in a fake world; a command on the host is kept, and
@@ -169,14 +170,60 @@ fn a_machine_not_made_or_stopped_is_said_not_failed() {
     let (failed, said) = check(&f);
     assert!(failed.is_empty(), "{failed:?}");
     assert_eq!(said, stopped, "{said:?}");
+    // In a status that is neither: said by its word.
     let f = Fake::sized();
-    f.port
-        .fail(Op::State, Times::Always, odd(Op::State, "Frozen"));
+    f.port.in_status(&acme(), "Frozen");
     let (failed, said) = check(&f);
     assert!(failed.is_empty(), "{failed:?}");
-    assert_eq!(said, stopped, "{said:?}");
+    assert_eq!(
+        said,
+        ["acme-web: the machine is not running (Frozen); its slice is not checked"],
+        "{said:?}"
+    );
     assert!(f.port.calls().contains(&Call::Limits(acme())));
     assert!(f.port.never(|c| matches!(c, Call::Exec(..))));
+}
+
+/// A state that does not read is the host's answer, not a machine not made:
+/// the doctor fails.
+#[test]
+fn a_state_that_does_not_read_fails() {
+    let f = Fake::sized();
+    f.port.fail(Op::State, Times::Always, odd(Op::State, "{"));
+    let (failed, said) = check(&f);
+    assert_eq!(failed, ["acme-web: \"{\" does not read"], "{failed:?}");
+    assert!(said.is_empty(), "{said:?}");
+}
+
+/// A running machine whose slice cannot be asked fails, never passes.
+#[test]
+fn a_running_machine_whose_slice_cannot_be_asked_fails() {
+    let f = Fake::sized();
+    f.port.fail(
+        Op::Exec,
+        Times::Always,
+        Fault::NotRunning(Said::new("Error: Instance is not running")),
+    );
+    let (failed, _) = check(&f);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0].starts_with("acme-web: read tehas.slice: Error: Instance is not running"),
+        "{failed:?}"
+    );
+}
+
+/// A factory name no machine can have fails the doctor.
+#[test]
+fn a_name_no_machine_can_have_fails() {
+    let f = Fake::sized();
+    let mut s = example();
+    let acme = s.factories["acme-web"].clone();
+    s.factories.insert("Acme".to_owned(), acme);
+    let mut said = Vec::new();
+    let failed = sizes(&f, &s, &mut |l: &str| said.push(l.to_owned()));
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(failed[0].starts_with("Acme: "), "{failed:?}");
+    assert!(!said.iter().any(|l| l.starts_with("Acme")), "{said:?}");
 }
 
 #[test]

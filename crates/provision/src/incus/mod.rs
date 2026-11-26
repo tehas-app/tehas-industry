@@ -27,7 +27,7 @@ use crate::machines::{
     GuestFile, GuestPath, HostCommand, HostPath, Ids, Keep, Limits, MachineHost, MachineName,
     MachineSpec, MachineState, Machines, MemoryLimit, NameSuffix, Nic, Note, Op, OwnNic, Pool,
     Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size,
-    Target, UserName, Version,
+    Status, Target, UserName, Version,
 };
 use argv::{Line, PROGRAM};
 use factory::Output;
@@ -251,6 +251,16 @@ impl<T: Transport> MachineState for IncusMachines<T> {
         match self.state_doc(Op::State, &what, t.name())? {
             None => Ok(Presence::Missing),
             Some(doc) => doc.presence().map_err(|e| what.unread(Op::State, &e)),
+        }
+    }
+
+    fn status(&self, t: &Target) -> Got<Status> {
+        let what = state_what();
+        match self.state_doc(Op::State, &what, t.name())? {
+            None => Ok(Status::Missing),
+            Some(doc) => doc
+                .status()
+                .ok_or_else(|| what.unread(Op::State, "the state names no status")),
         }
     }
 }

@@ -12,8 +12,8 @@ use super::{
     Boot, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got, GuestCommand, GuestFile,
     GuestPath, HostCommand, HostPath, Ids, Limits, MachineHost, MachineName, MachineSpec,
     MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool, Presence, ProgramName,
-    PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size, Target, UserName,
-    Version, Who,
+    PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size, Status, Target,
+    UserName, Version, Who,
 };
 
 /// One call the fake was asked, with what a test may assert on. A secret
@@ -151,6 +151,8 @@ pub fn odd(op: Op, text: &str) -> Fault {
 #[derive(Clone, Debug)]
 struct Machine {
     presence: Presence,
+    /// A status the port does not name, which the state does not read as.
+    other: Option<String>,
     limits: Limits,
     nic: Option<Nic>,
     notes: BTreeMap<Note, String>,
@@ -218,6 +220,7 @@ impl FakeMachines {
             .entry(t.clone())
             .or_insert_with(|| Machine {
                 presence,
+                other: None,
                 limits: Limits::of(size),
                 nic: None,
                 notes: BTreeMap::new(),
@@ -235,6 +238,12 @@ impl FakeMachines {
             f(m);
         }
         self
+    }
+
+    /// A machine there in a status the port does not name, `Frozen` say.
+    pub fn in_status(&self, t: &Target, word: &str) -> &Self {
+        self.machine(t, Presence::Stopped);
+        self.with_machine(t, |m| m.other = Some(word.to_owned()))
     }
 
     pub fn sized(&self, t: &Target, size: Size) -> &Self {
@@ -469,8 +478,23 @@ fn without_stdin(run: &Run) -> (Run, Option<usize>) {
 
 impl MachineState for FakeMachines {
     fn state(&self, t: &Target) -> Got<Presence> {
+        match self.status(t)? {
+            Status::Missing => Ok(Presence::Missing),
+            Status::Stopped => Ok(Presence::Stopped),
+            Status::Running => Ok(Presence::Running),
+            Status::Other(word) => Err(odd(Op::State, &word)),
+        }
+    }
+
+    fn status(&self, t: &Target) -> Got<Status> {
         self.call(Call::State(t.clone()))?;
-        Ok(self.presence(t))
+        let other = self.world().machines.get(t).and_then(|m| m.other.clone());
+        Ok(match (other, self.presence(t)) {
+            (Some(word), _) => Status::Other(word),
+            (None, Presence::Missing) => Status::Missing,
+            (None, Presence::Stopped) => Status::Stopped,
+            (None, Presence::Running) => Status::Running,
+        })
     }
 }
 
