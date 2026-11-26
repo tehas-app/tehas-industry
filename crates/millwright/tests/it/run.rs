@@ -538,9 +538,13 @@ async fn a_writer_is_one_of_write_standing_or_above() {
 async fn a_writer_not_on_the_allowlist_does_not_answer() {
     let w = asked_and_answered("dave");
     let index = synced(&site(&w), ANSWERED).await;
-    // A standing read would fail the run: nobody on the list replied, so
-    // nothing is asked of GitHub.
-    let s = faulty(&w, Op::Identity(IdentityOp::Standing), Fault::Forbidden);
+    // A read of the write check would fail the run: nobody on the list
+    // replied, so nothing is asked of GitHub.
+    let s: Arc<dyn Site> = Arc::new(
+        Faulty::new(FakeSite::new(&w))
+            .on(Op::Identity(IdentityOp::Standing), Fault::Forbidden)
+            .on(Op::Identity(IdentityOp::AccountByLogin), Fault::Forbidden),
+    );
     let model = canned("not called");
     let report = run(&s, &model, &index, &NoHostStart).await.0.unwrap();
     assert!(model.asked.borrow().is_empty());
@@ -663,10 +667,13 @@ async fn a_mark_that_cannot_be_taken_off_fails_the_run_after_the_start() {
     let host = Host::default();
     let e = run(&s, &model, &index, &host).await.0.unwrap_err();
     assert_eq!(host.asked.borrow().len(), 1);
-    assert!(e.starts_with("acme/web#7: the decision is posted, but tehas:millwright-escalated could not be taken off"), "{e}");
-    assert!(
-        e.ends_with(&format!(": {}", Outcome::Forbidden.line())),
-        "{e}"
+    assert_eq!(
+        e,
+        format!(
+            "acme/web#7: the decision is posted, but tehas:millwright-escalated could not be \
+             taken off, so the issue reads as waiting for a person until it is: {}",
+            Outcome::Forbidden.line()
+        )
     );
     let writes = new_writes(&w);
     assert_eq!(writes.len(), 1, "{writes:?}");
