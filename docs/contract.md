@@ -2148,10 +2148,11 @@ caller cannot reach for the old name again.
 | --- | --- | --- |
 | `factory::status_args`, `factory::status_text_args`, `order_clear`, `order_show`, `host_message_list`, `host_message_clear`, `history_issue` | `factory-api` fn | None outside factory-api: `Factory::status`, `status_text`, `order`, `host_message_list`, `host_message_clear` and `history_issue` build the same arguments, and gate-client's issue check reads `factory_api::ISSUE_MAX`. The end-to-end tests do not use them |
 | `mcp::cycle_issues`, `mcp::status_repo`, `mcp::overview` | `factory-api` fn | None: `StatusAnswer::cycle_issues`, `repo` and `overview` give each (plan I8). Not the end-to-end tests |
+| `LimitSet::args`, `HostMessageSet::args` | `factory-api` method | industry-loop's tests, which ask `Factory::limit_set` and `Factory::host_message_set` now. The end-to-end tests' allowance test moved to `Factory::limit_set` first (tehas-e2e#51), so no run breaks |
 | KEEP: `refresh_pr_args` stays public and frozen: its words are run outside a `Backend::run` by two readers, and the `Backend::refresh` default hands a number, not a line | `factory-api` fn (its value) | provision's Incus host step, which adds its own environment around it, and the end-to-end tests' refresh seam, which runs industry's own words against a real tehas |
 
-Of the builders, the end-to-end tests use `LimitSet::args` and
-`refresh_pr_args`; the rest are industry's own.
+Of the builders, the end-to-end tests use `refresh_pr_args`, and set a
+limit through `Factory::limit_set`; the rest are industry's own.
 
 ### The tickets and releases answers say what they left out
 

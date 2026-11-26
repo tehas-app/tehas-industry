@@ -729,8 +729,9 @@ pub(crate) const REASON_MAX: usize = 200;
 
 impl LimitSet {
     /// The arguments after `tehas`. None when they would be refused: no
-    /// expiry, or a reason tehas would have to change.
-    pub fn args(&self) -> Option<Vec<String>> {
+    /// expiry, or a reason tehas would have to change. Internal since 2.0:
+    /// a caller sets a limit through `factory::Factory::limit_set`.
+    pub(crate) fn args(&self) -> Option<Vec<String>> {
         if self.for_seconds == 0 {
             return None;
         }
@@ -1825,7 +1826,9 @@ pub struct HostMessageSet {
 impl HostMessageSet {
     /// The arguments after `tehas`. None when tehas would refuse a field or
     /// change the text, or the level is one industry does not know.
-    pub fn args(&self) -> Option<Vec<String>> {
+    /// Internal since 2.0: a caller sets a message through
+    /// `factory::Factory::host_message_set`.
+    pub(crate) fn args(&self) -> Option<Vec<String>> {
         let level = self.level.word()?;
         let ok = id_ok(&self.id)
             && host_message_text(&self.text).as_deref() == Some(self.text.as_str())
