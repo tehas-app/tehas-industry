@@ -1,0 +1,102 @@
+//! bootstrap's download of industry's release, from object storage with no
+//! credential (#1824): the laptop's `gh` sign-in is never asked.
+
+use std::collections::HashMap;
+use std::io;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use industry::backend::Output;
+use industry::create::Runner;
+use industry::host::bootstrap::download;
+use industry::host::release::files;
+
+const ROOT: &str = "https://downloads.example/tehas-industry";
+
+/// A laptop that downloads from `shelf`, each URL's body, and runs no
+/// program at all.
+struct Laptop {
+    shelf: HashMap<String, Vec<u8>>,
+    asked: Mutex<Vec<String>>,
+    ran: Mutex<Vec<String>>,
+}
+
+impl Laptop {
+    /// The release `tag` carrying `names`, each file's body its name.
+    fn new(tag: &str, names: &[String]) -> Laptop {
+        Laptop {
+            shelf: names
+                .iter()
+                .map(|n| (format!("{ROOT}/{tag}/{n}"), n.as_bytes().to_vec()))
+                .collect(),
+            asked: Mutex::default(),
+            ran: Mutex::default(),
+        }
+    }
+}
+
+impl Runner for Laptop {
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.ran
+            .lock()
+            .unwrap()
+            .push(format!("{program} {}", args.join(" ")));
+        Err(io::Error::new(io::ErrorKind::NotFound, "not here"))
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.ask(program, args)
+    }
+
+    fn github_api(&self) -> String {
+        // Nothing listens there: no read of GitHub's API is made.
+        "http://127.0.0.1:9".to_owned()
+    }
+
+    fn downloads_root(&self) -> String {
+        ROOT.to_owned()
+    }
+
+    fn fetch(&self, url: &str, _: u64, _: Duration) -> Result<Option<Vec<u8>>, String> {
+        self.asked.lock().unwrap().push(url.to_owned());
+        Ok(self.shelf.get(url).cloned())
+    }
+}
+
+#[test]
+fn bootstrap_downloads_the_release_with_no_credential() {
+    let names = files("v0.2.0", "x86_64").to_vec();
+    let dir = testing::TestDir::new("industry-bootstrap-download");
+    let l = Laptop::new("v0.2.0", &names);
+    download(&l, "v0.2.0", "x86_64", &dir).unwrap();
+    for n in &names {
+        assert_eq!(std::fs::read_to_string(dir.join(n)).unwrap(), *n);
+    }
+    let want: Vec<String> = names.iter().map(|n| format!("{ROOT}/v0.2.0/{n}")).collect();
+    assert_eq!(*l.asked.lock().unwrap(), want);
+    assert!(l.ran.lock().unwrap().is_empty(), "gh is never asked");
+}
+
+#[test]
+fn bootstrap_stops_when_the_release_lacks_a_file() {
+    let [tarball, sha, sig] = files("v0.2.0", "x86_64");
+    let dir = testing::TestDir::new("industry-bootstrap-download");
+    let l = Laptop::new("v0.2.0", &[tarball, sha]);
+    let e = download(&l, "v0.2.0", "x86_64", &dir).unwrap_err();
+    assert!(
+        e.contains("download v0.2.0 for x86_64") && e.contains(&format!("has no {sig}")),
+        "{e}"
+    );
+    assert!(!dir.join(&sig).exists());
+}
+
+#[test]
+fn bootstrap_refuses_a_tag_that_is_no_release_tag_before_any_download() {
+    let dir = testing::TestDir::new("industry-bootstrap-download");
+    for tag in ["../v0.2.0", "v0.2", "main", "v0.2.0-dev.1", "v01.2.0"] {
+        let l = Laptop::new(tag, &files(tag, "x86_64"));
+        let e = download(&l, tag, "x86_64", &dir).unwrap_err();
+        assert!(e.contains("is not a release tag"), "{tag}: {e}");
+        assert!(l.asked.lock().unwrap().is_empty(), "{tag}");
+    }
+}

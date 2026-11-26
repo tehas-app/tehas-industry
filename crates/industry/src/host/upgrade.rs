@@ -158,20 +158,10 @@ fn old_app_id(tokens: &str) -> Result<u64, String> {
         .filter(|id| *id > 0)
         .ok_or_else(|| {
             format!(
-                "this release cannot read the settings, and {} is not in industry's secrets to read the release with",
+                "this release cannot read the settings, and {} is not in industry's secrets to read the skills repositories with",
                 settings::GITHUB_APP_ID
             )
         })
-}
-
-/// What industry reads its own releases with: none when the release
-/// repository is public, else a token of its app's installation on the
-/// releases' owner that can read code and nothing else. `app_id` is `[github] app_id`, or
-/// the old ID secret; the key is in the shared secrets
-/// (`INDUSTRY_GITHUB_APP_KEY`, else the workshop's old name for it).
-pub fn github_token<R: Runner>(r: &R, tokens: &str, app_id: u64) -> Result<Option<String>, String> {
-    let app = github_app::App::from(app_id, &settings::app_key(tokens)?)?;
-    crate::github::release_token(r, &app, release::REPO)
 }
 
 /// Upgrade to `wanted`, or the newest release. `verify` checks the
@@ -214,7 +204,10 @@ pub fn run<R: Runner>(
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    let token = github_token(r, &tokens, app_id)?;
+    // The release needs no credential (#1824), but the skills repositories
+    // and every unit after the swap act as the app: a host without its key
+    // is refused here, before any change, as 1.0.1 refused it.
+    settings::app_key(&tokens)?;
     // Unreadable settings only mean no skills to compare, as before.
     let skills_changed = loaded
         .as_ref()
@@ -222,8 +215,7 @@ pub fn run<R: Runner>(
 
     let tag = match wanted {
         Some(t) => t.to_owned(),
-        None => crate::github::latest_release(r, release::REPO, token.as_deref())
-            .map_err(|e| format!("the newest release: {e}"))?,
+        None => crate::downloads::latest(r).map_err(|e| format!("the newest release: {e}"))?,
     };
     let current = release::version();
     let older = newer(&tag, current)?;
@@ -283,15 +275,8 @@ pub fn run<R: Runner>(
         say,
     )?;
     say(&format!("download {tag} for {arch}"));
-    crate::github::download_release(
-        r,
-        release::REPO,
-        &tag,
-        &release::files(&tag, arch),
-        &work,
-        token.as_deref(),
-    )
-    .map_err(|e| format!("download {tag} for {arch}: {e}"))?;
+    crate::downloads::download(r, &tag, &release::files(&tag, arch), &work)
+        .map_err(|e| format!("download {tag} for {arch}: {e}"))?;
     verify(&work, &tag, arch)?;
     run_steps(
         r,

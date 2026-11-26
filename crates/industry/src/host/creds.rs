@@ -405,8 +405,8 @@ pub const DEPLOY_TOKEN: &str = settings::DEPLOY_TOKEN;
 /// `<app>.env`. A missing layer, or one without the token, stops this app's
 /// deploy and nothing else, and the refusal names the app and its layer.
 ///
-/// Unlike [`super::upgrade::github_token`], this never falls back: not to
-/// the GitHub App's credentials, not to the shared layer. An app's releases
+/// This never falls back: not to the GitHub App's credentials, not to the
+/// shared layer. An app's releases
 /// are read as the app, or not at all.
 pub fn deploy_token<R: Runner>(r: &R, l: &Layout, app: &str) -> Result<String, String> {
     // `industry` would name the shared layer.

@@ -8,18 +8,21 @@ branch, so a merged change to the settings reaches the loop within five
 minutes and no branch someone works on does.
 
 ```
-gh release download -R tehas-app/tehas-industry -p install
-sudo sh install --app-id 5452597 --app-key-file ~/app.pem   # the industry's GitHub App
+curl -fsSO https://idfq4.upcloudobjects.com/tehas-releases/tehas-industry/latest
+curl -fsSO "https://idfq4.upcloudobjects.com/tehas-releases/tehas-industry/$(cat latest)/install"
+sudo sh install
 sudo industry init
 ```
 
-`install` reads the private release repository as the industry's GitHub App
-(`--app-id`, and the app's `.pem` file), the app industry acts as from then
-on. `--token-file ~/token` (a file only you can read; never the token itself)
-is for the first download of a host that has no app yet, and is the only
-use industry makes of a user's token: it keeps none.
+Industry's releases download with no credential (tehas-industry#1824): the
+release workflow copies each one to object storage that reads publicly and
+lists nothing, and `install`, `industry upgrade` and `industry bootstrap`
+read them there. Who may download does not keep a release whole; its
+signature does, checked with the key each of them carries. So no
+industry's App is installed on tehas-industry, which would give it write
+access to industry's own source.
 
-or, from a laptop with `gh` signed in, `industry bootstrap root@<host>`, which
+or, from a laptop, `industry bootstrap root@<host>`, which
 brings the programs over ssh and runs `init` there. `init` asks for the
 settings repository, makes a deploy key for it, sets up the industry's GitHub
 App (see "The industry's GitHub App"), asks for each token the settings name,
@@ -724,7 +727,7 @@ acts as industry's app, and an industry may run on one app alone.
 | | Industry's app (`[github]` in `industry.toml`) | A factory's own app (`[github]` in its `factory.toml`) |
 | --- | --- | --- |
 | Acts for | sign-in (workshop, chat, wizard), the millwright, `industry github check`, every other host task | the factory's cycles, pull requests, labels, comments and CI reads |
-| Installed on | every factory's repositories, the settings and the release repositories | the factory's repositories alone |
+| Installed on | every factory's repositories, the settings and tehas's release repository while it is private; never tehas-industry, whose releases need no credential | the factory's repositories alone |
 | Key | `INDUSTRY_GITHUB_APP_KEY` in `industry.env` | `INDUSTRY_FACTORY_APP_KEY` in `<factory>.env` |
 
 Sign-in stays on industry's app: adding a factory app never touches the

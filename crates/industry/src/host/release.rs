@@ -5,7 +5,8 @@
 
 use minisign_verify::{PublicKey, Signature};
 
-/// Where the releases are.
+/// Where the releases are published on GitHub, which the laptop's fleet
+/// checks. Hosts download them from `crate::downloads`, with no credential.
 pub const REPO: &str = "tehas-app/tehas-industry";
 
 /// The key every release is signed with.
