@@ -178,6 +178,28 @@ fn facts_of_a_moved_project_give_githubs_name() {
     p.all_asked();
 }
 
+/// A `private` that is not a bool is no answer, never a public project:
+/// read as public, a private project's words would go where anyone reads.
+#[test]
+fn facts_whose_private_is_not_a_bool_are_malformed() {
+    let repo: serde_json::Value = serde_json::from_str(sample!("repo.json")).unwrap();
+    let mut text = repo.clone();
+    text["private"] = serde_json::json!("true");
+    let mut null = repo.clone();
+    null["private"] = serde_json::Value::Null;
+    let mut missing = repo;
+    missing.as_object_mut().unwrap().remove("private");
+    for (case, body) in [("text", text), ("null", null), ("missing", missing)] {
+        let p = played(vec![facts_q().step(ok(&body.to_string()))]);
+        assert_eq!(
+            p.code_host(&ours()).facts().map(|_| ()),
+            Err(Outcome::Unread(Unread::Malformed)),
+            "{case}"
+        );
+        p.all_asked();
+    }
+}
+
 fn moved(location: &str) -> super::super::replay::Heard {
     super::super::replay::Heard::Answer {
         status: 301,

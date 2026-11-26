@@ -737,6 +737,245 @@ async fn the_factory_s_own_app_is_known_by_its_login_and_kind() {
     assert!(index.cursor("acme-web", "bot-id").unwrap().is_some());
 }
 
+/// A bot on the list, as where the factory's bot is a person's own
+/// account, never answers: carol answers, the factory's App comments after
+/// her, and the model is given carol's answer. Her standing is read once as
+/// the issue is read and once more before the write, and nobody else's.
+#[tokio::test(flavor = "current_thread")]
+async fn a_bot_on_the_allowlist_never_answers() {
+    let w = world().with_account("acme-bot", AccountKind::Bot, Standing::Write);
+    w.set_now(At::new(T0));
+    let w = w
+        .ticket(7, |t| {
+            t.title("Export")
+                .mark(facts::NEEDS_PERSON)
+                .event(
+                    Happened::Marked(facts::APPROVE),
+                    Some("alice"),
+                    Some(At::new(T0)),
+                )
+                .comment_marked("acme-bot", "Parked.", vec![park(7)])
+        })
+        .ticket(7, |t| t.mark(facts::LEFT_TO_PERSON))
+        .person("replier", "carol");
+    let ask = Decision {
+        issue: 7,
+        action: Action::Ask,
+        why: "Unclear.".into(),
+        note: None,
+        question: "Should the export include hidden columns?".into(),
+        options: vec!["Yes, all columns.".into(), "No, visible ones only.".into()],
+        precedent: Vec::new(),
+        demoted: None,
+        asked: None,
+    };
+    let fake = FakeSite::new(&w);
+    w.set_now(At::new(T0 + 720));
+    fake.ticket_writes(&millwright::BATCH, tehas_ports::Caller::new("test"))
+        .unwrap()
+        .note(
+            &key(7),
+            &millwright::comment::render(&ask, "acme/web", "m", "alice"),
+            &millwright::comment::markers(&ask).unwrap(),
+        )
+        .unwrap();
+    w.set_now(At::new(T0 + 900));
+    fake.ticket_writes(
+        &tehas_ports::Actor::Person(tehas_ports::PersonKey::new("replier")),
+        tehas_ports::Caller::new("test"),
+    )
+    .unwrap()
+    .note(&key(7), "No, visible ones only.", &[])
+    .unwrap();
+    w.set_now(At::new(T0 + 960));
+    let w = w.ticket(7, |t| t.comment("acme-bot", "Yes, all columns."));
+    let index = synced(&site(&w), (2, 5)).await;
+    let f = Factory {
+        bot: "acme-bot[bot]".into(),
+        // A bot on the list, as where the bot is a person's own account.
+        allowed: vec!["alice".into(), "carol".into(), "acme-bot".into()],
+        ..factory()
+    };
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let s: Arc<dyn Site> = Arc::new(Standings {
+        site: Arc::new(FakeSite::new(&w)),
+        seen: Arc::clone(&seen),
+    });
+    let model = canned(RETRY);
+    let said = Said::default();
+    let report = run::run(&s, &said, &model, &index, &f, &Host::default())
+        .await
+        .unwrap();
+    let asked = model.asked.borrow();
+    assert_eq!(asked.len(), 1);
+    // The answer is carol's comment, not the bot's after it.
+    let answer = asked[0]
+        .split_once("\"answer\": {")
+        .and_then(|(_, rest)| rest.split_once('}'))
+        .map(|(a, _)| a)
+        .unwrap_or_default();
+    assert!(answer.contains("\"by\": \"carol\""), "{answer}");
+    assert!(answer.contains("\"comment\": \"comment-4\""), "{answer}");
+    assert!(answer.contains("No, visible ones only."), "{answer}");
+    assert!(asked[0].contains(SIG), "the park is the bot's");
+    assert_eq!(report.done, [(7, Action::Retry)]);
+    // carol's standing, as the issue is read and again before the write;
+    // the bot's never.
+    let login = |id: &tehas_ports::AccountId| {
+        ["alice", "carol", "dave", "acme-bot"]
+            .into_iter()
+            .find(|l| w.account(l, tehas_ports::Realm::CodeHost).id.as_ref() == Some(id))
+            .unwrap_or("someone else")
+    };
+    let whose: Vec<&str> = seen.lock().unwrap().iter().map(login).collect();
+    assert_eq!(whose, ["carol", "carol"]);
+}
+
+/// A site that keeps whose standing its identity handles read.
+struct Standings {
+    site: Arc<dyn Site>,
+    seen: Arc<std::sync::Mutex<Vec<tehas_ports::AccountId>>>,
+}
+
+impl Site for Standings {
+    fn realms(&self) -> &[tehas_ports::Realm] {
+        self.site.realms()
+    }
+    fn tickets(
+        &self,
+        by: &tehas_ports::Actor,
+        c: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Tickets + Send>> {
+        self.site.tickets(by, c)
+    }
+    fn ticket_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        c: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::TicketWrites + Send>> {
+        self.site.ticket_writes(by, c)
+    }
+    fn blueprints(
+        &self,
+        by: &tehas_ports::Actor,
+        c: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Blueprints + Send>> {
+        self.site.blueprints(by, c)
+    }
+    fn blueprint_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        c: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::BlueprintWrites + Send>> {
+        self.site.blueprint_writes(by, c)
+    }
+    fn code_host(
+        &self,
+        by: &tehas_ports::Actor,
+        c: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
+        self.site.code_host(by, c)
+    }
+    fn code_host_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        c: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHostWrites + Send>> {
+        self.site.code_host_writes(by, c)
+    }
+    fn identity(
+        &self,
+        by: &tehas_ports::Actor,
+        c: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Identity + Send>> {
+        Ok(Box::new(StandingSeen {
+            inner: self.site.identity(by, c)?,
+            seen: Arc::clone(&self.seen),
+        }))
+    }
+    fn board(
+        &self,
+        by: &tehas_ports::Actor,
+        c: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
+        self.site.board(by, c)
+    }
+    fn meter(&self) -> Vec<tehas_ports::MeterRow> {
+        self.site.meter()
+    }
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.site.mark_name(mark)
+    }
+    fn marker_text(&self, marker: &Marker) -> String {
+        self.site.marker_text(marker)
+    }
+    fn until(&self, until: At) -> Arc<dyn Site> {
+        Arc::new(Standings {
+            site: self.site.until(until),
+            seen: Arc::clone(&self.seen),
+        })
+    }
+}
+
+/// An identity handle that keeps whose standing it read.
+struct StandingSeen {
+    inner: Box<dyn tehas_ports::Identity + Send>,
+    seen: Arc<std::sync::Mutex<Vec<tehas_ports::AccountId>>>,
+}
+
+impl tehas_ports::Reports for StandingSeen {
+    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+        self.inner.take_reports()
+    }
+}
+
+impl tehas_ports::Identity for StandingSeen {
+    fn me(&mut self) -> tehas_ports::Got<tehas_ports::Account> {
+        self.inner.me()
+    }
+    fn standing(&mut self, who: &tehas_ports::AccountId) -> tehas_ports::Got<Standing> {
+        self.seen.lock().unwrap().push(who.clone());
+        self.inner.standing(who)
+    }
+    fn account(&mut self, who: &tehas_ports::AccountId) -> tehas_ports::Got<tehas_ports::Account> {
+        self.inner.account(who)
+    }
+    fn account_by_login(
+        &mut self,
+        login: &tehas_ports::Login,
+    ) -> tehas_ports::Got<tehas_ports::Account> {
+        self.inner.account_by_login(login)
+    }
+    fn is_organisation(&mut self, name: &tehas_ports::Login) -> tehas_ports::Got<bool> {
+        self.inner.is_organisation(name)
+    }
+    fn assignable(&mut self, who: &tehas_ports::AccountId) -> tehas_ports::Got<bool> {
+        self.inner.assignable(who)
+    }
+    fn token(&mut self, scope: tehas_ports::Scope) -> tehas_ports::Got<tehas_ports::Token> {
+        self.inner.token(scope)
+    }
+    fn token_over(
+        &mut self,
+        scope: tehas_ports::Scope,
+        projects: &[tehas_ports::ProjectName],
+    ) -> tehas_ports::Got<tehas_ports::Token> {
+        self.inner.token_over(scope, projects)
+    }
+    fn sign_in_link(
+        &self,
+        state: &tehas_ports::SignInState,
+    ) -> tehas_ports::Got<tehas_ports::WebLink> {
+        self.inner.sign_in_link(state)
+    }
+    fn signed_in(
+        &mut self,
+        code: &tehas_ports::SignInCode,
+    ) -> tehas_ports::Got<(tehas_ports::Account, tehas_ports::Secret)> {
+        self.inner.signed_in(code)
+    }
+}
+
 /// The index is read again over passes: each delta reads on from its
 /// stored cursor, nothing twice and nothing lost.
 #[tokio::test(flavor = "current_thread")]
