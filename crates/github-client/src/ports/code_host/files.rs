@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 
 use tehas_ports::{Bound, ChangeNo, ChangedFile, Outcome, RepoPath, Unread, Whole};
 
+use super::super::issue_reads::MALFORMED;
 use super::super::rest_shapes::RestFile;
 use super::super::site::Handle;
 
@@ -46,8 +47,7 @@ impl Handle {
                 if !paths.insert(f.filename.clone()) {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
-                let path =
-                    RepoPath::new(f.filename).map_err(|_| Outcome::Unread(Unread::Malformed))?;
+                let path = RepoPath::new(f.filename).map_err(|_| MALFORMED)?;
                 let mut file = ChangedFile::new(path);
                 file.added = f.additions;
                 file.deleted = f.deletions;

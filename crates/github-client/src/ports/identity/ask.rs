@@ -9,8 +9,9 @@
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tehas_ports::{AccountId, Covers, Holder, HolderId, Outcome, Refusal, Secret, Unread};
+use tehas_ports::{AccountId, Covers, Holder, HolderId, Outcome, Refusal, Secret};
 
+use super::super::issue_reads::MALFORMED;
 use super::super::outcome;
 use super::super::pools::{Asked, GRAPHQL};
 use super::super::site::{Cred, Handle};
@@ -128,5 +129,5 @@ impl Handle {
 
 /// `body` read as `T`, or `Unread(Malformed)`.
 pub(crate) fn read<T: DeserializeOwned>(body: &[u8]) -> Result<T, Outcome> {
-    serde_json::from_slice(body).map_err(|_| Outcome::Unread(Unread::Malformed))
+    serde_json::from_slice(body).map_err(|_| MALFORMED)
 }

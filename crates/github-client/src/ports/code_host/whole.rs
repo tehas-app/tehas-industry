@@ -18,6 +18,7 @@ use serde::Deserialize;
 use tehas_ports::{Bound, CommitId, Outcome, Release, Tag, TagName, Took, Unread, Whole};
 
 use super::super::identity::read;
+use super::super::issue_reads::MALFORMED;
 use super::super::pools::Asked;
 use super::super::site::Handle;
 use super::super::wire::Ask;
@@ -47,10 +48,6 @@ struct RestTag {
 #[derive(Deserialize)]
 struct RestCommit {
     sha: String,
-}
-
-fn malformed() -> Outcome {
-    Outcome::Unread(Unread::Malformed)
 }
 
 /// A page of the newest as a whole list: one with more is past the bound.
@@ -91,8 +88,8 @@ impl Handle {
                 if !names.insert(t.name.clone()) {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
-                let tag = TagName::new(t.name).map_err(|_| malformed())?;
-                let commit = CommitId::new(t.commit.sha).map_err(|_| malformed())?;
+                let tag = TagName::new(t.name).map_err(|_| MALFORMED)?;
+                let commit = CommitId::new(t.commit.sha).map_err(|_| MALFORMED)?;
                 tags.push(Tag::new(tag, commit));
             }
             if tags.len() > want {

@@ -21,6 +21,7 @@ use tehas_ports::{
     Unread, WebLink,
 };
 
+use super::super::issue_reads::MALFORMED;
 use super::super::rest_shapes::PageInfo;
 use super::super::site::Handle;
 
@@ -147,38 +148,30 @@ pub(crate) struct Asset {
     pub(crate) size: u64,
 }
 
-fn malformed() -> Outcome {
-    Outcome::Unread(Unread::Malformed)
-}
-
 fn at(text: &str) -> Result<At, Outcome> {
     crate::app::epoch_of(text)
         .and_then(|t| i64::try_from(t).ok())
         .map(At::new)
-        .ok_or_else(malformed)
+        .ok_or(MALFORMED)
 }
 
 /// A tag in the port's words: the commit it names, an annotated tag
 /// peeled once, made when its tagger dated it; a lightweight tag has no
 /// time of its own. A tag of anything but a commit is no answer to read.
 fn tag_of(node: RefNode) -> Result<Tag, Outcome> {
-    let name = TagName::new(node.name).map_err(|_| malformed())?;
+    let name = TagName::new(node.name).map_err(|_| MALFORMED)?;
     let (commit, made, annotated) = match node.target.kind.as_str() {
         "Commit" => (node.target.oid, None, false),
         "Tag" => {
-            let made = node
-                .target
-                .tagger
-                .and_then(|t| t.date)
-                .ok_or_else(malformed)?;
+            let made = node.target.tagger.and_then(|t| t.date).ok_or(MALFORMED)?;
             match node.target.target {
                 Some(inner) if inner.kind == "Commit" => (inner.oid, Some(made), true),
-                _ => return Err(malformed()),
+                _ => return Err(MALFORMED),
             }
         }
-        _ => return Err(malformed()),
+        _ => return Err(MALFORMED),
     };
-    let mut tag = Tag::new(name, CommitId::new(commit).map_err(|_| malformed())?);
+    let mut tag = Tag::new(name, CommitId::new(commit).map_err(|_| MALFORMED)?);
     tag.at = made.as_deref().map(at).transpose()?;
     tag.annotated = annotated;
     Ok(tag)
@@ -188,8 +181,8 @@ fn tag_of(node: RefNode) -> Result<Tag, Outcome> {
 pub(crate) fn release_of(r: RestRelease) -> Result<Release, Outcome> {
     let mut release = Release::new(
         ReleaseId::new(r.id.to_string()),
-        TagName::new(r.tag_name).map_err(|_| malformed())?,
-        WebLink::new(r.html_url).map_err(|_| malformed())?,
+        TagName::new(r.tag_name).map_err(|_| MALFORMED)?,
+        WebLink::new(r.html_url).map_err(|_| MALFORMED)?,
     );
     release.title = r.name.unwrap_or_default();
     release.draft = r.draft;
@@ -198,7 +191,7 @@ pub(crate) fn release_of(r: RestRelease) -> Result<Release, Outcome> {
     release.notes = r.body.unwrap_or_default();
     let mut files = Vec::new();
     for a in r.assets {
-        let name = FileName::new(a.name).map_err(|_| malformed())?;
+        let name = FileName::new(a.name).map_err(|_| MALFORMED)?;
         files.push(ReleaseFile::new(name, a.size));
     }
     release.files = files;
@@ -241,11 +234,7 @@ impl Handle {
         let mut total = None;
         loop {
             let data: TagsData = self.graphql_read(query, &ask)?;
-            let refs = data
-                .repository
-                .ok_or_else(malformed)?
-                .refs
-                .ok_or_else(malformed)?;
+            let refs = data.repository.ok_or(MALFORMED)?.refs.ok_or(MALFORMED)?;
             if *total.get_or_insert(refs.total) != refs.total {
                 return Err(Outcome::Unread(Unread::Inconsistent));
             }

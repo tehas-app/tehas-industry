@@ -33,17 +33,14 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tehas_ports::{
     Bound, Change, ChangeNo, ChangedFile, Comment, CommentId, Outcome, RepoPath, Review,
-    ReviewNote, Unread, Verdict, WebLink,
+    ReviewNote, Verdict, WebLink,
 };
 
 use super::super::blueprints::edited;
-use super::super::issue_reads::{self, ACCOUNT, PAGE, revision};
+use super::super::issue_reads::{self, ACCOUNT, CUT, INCONSISTENT, MALFORMED, PAGE, revision};
 use super::super::marker_text;
 use super::super::site::Handle;
-use super::changes::{Connection, Node, Who, account, at, malformed, node_fields, read_node};
-
-const INCONSISTENT: Outcome = Outcome::Unread(Unread::Inconsistent);
-const CUT: Outcome = Outcome::Unread(Unread::Cut);
+use super::changes::{Connection, Node, Who, account, at, node_fields, read_node};
 
 /// The fields of a changed file.
 const FILE: &str = "path additions deletions";
@@ -319,11 +316,11 @@ pub(crate) fn verdict(state: &str) -> Verdict {
 /// The page after `page`, or None after its last. A list whose pages end
 /// short of its count, or say more with no cursor, moved or is malformed.
 fn next_of<T>(list: &Connection<T>, held: usize) -> Result<Option<String>, Outcome> {
-    let page = list.page.as_ref().ok_or_else(malformed)?;
+    let page = list.page.as_ref().ok_or(MALFORMED)?;
     match (page.more, &page.cursor) {
         (false, _) if held as u64 == list.total => Ok(None),
         (false, _) => Err(INCONSISTENT),
-        (true, None) => Err(malformed()),
+        (true, None) => Err(MALFORMED),
         (true, Some(_)) if held as u64 >= list.total => Err(INCONSISTENT),
         (true, Some(c)) => Ok(Some(c.clone())),
     }
@@ -395,11 +392,7 @@ impl Handle {
         let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
         let data: PageData<T> =
             self.graphql_read(&page_query(list), &page_vars(&owner, &name, no, after))?;
-        let pull = data
-            .repository
-            .ok_or_else(malformed)?
-            .pull
-            .ok_or(INCONSISTENT)?;
+        let pull = data.repository.ok_or(MALFORMED)?.pull.ok_or(INCONSISTENT)?;
         Ok((pull.number, pull.updated_at, pull.list))
     }
 
@@ -425,11 +418,11 @@ impl Handle {
         let bot = self.shared.bot();
         let data: Data =
             self.graphql_read(&change_query(), &change_vars(&owner, &name, no, bound))?;
-        let repo = data.repository.ok_or_else(malformed)?;
+        let repo = data.repository.ok_or(MALFORMED)?;
         // GitHub names a number it holds no pull request of in an error,
         // which `graphql_read` reads as `NotFound`; a null with none is no
         // answer.
-        let whole = repo.pull.ok_or_else(malformed)?;
+        let whole = repo.pull.ok_or(MALFORMED)?;
         if whole.node.number != no.get() {
             return Err(INCONSISTENT);
         }
@@ -470,7 +463,7 @@ impl Handle {
         change.files = files
             .into_iter()
             .map(|f| {
-                let mut file = ChangedFile::new(RepoPath::new(f.path).map_err(|_| malformed())?);
+                let mut file = ChangedFile::new(RepoPath::new(f.path).map_err(|_| MALFORMED)?);
                 file.added = f.additions;
                 file.deleted = f.deletions;
                 Ok(file)
@@ -522,7 +515,7 @@ impl Handle {
             let mut note = ReviewNote::default();
             note.by = account(n.author, bot);
             note.path = match n.path {
-                Some(p) => Some(RepoPath::new(p).map_err(|_| malformed())?),
+                Some(p) => Some(RepoPath::new(p).map_err(|_| MALFORMED)?),
                 None => None,
             };
             note.body = marker_text::read(&n.body, None).text;
@@ -541,7 +534,7 @@ fn comment(c: &CommentNode, bot: Option<u64>) -> Result<Comment, Outcome> {
         CommentId::new(c.database_id.to_string()),
         at(&c.created_at)?,
         revision(&[&c.body]),
-        WebLink::new(c.url.clone()).map_err(|_| malformed())?,
+        WebLink::new(c.url.clone()).map_err(|_| MALFORMED)?,
     );
     comment.author = c.author.as_ref().map(|a| issue_reads::account(a, bot));
     comment.editor = editor;
