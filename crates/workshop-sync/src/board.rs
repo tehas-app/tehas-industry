@@ -130,35 +130,31 @@ impl Board {
     /// one lock, so no answer sees a ticket gone from `open` and not yet
     /// left out.
     ///
-    /// Each issue whose millwright acts or logbook read other than the kept
-    /// read's, by their content, tells its streams once, after the store,
-    /// so a page re-reads the ticket (IND-B82). An issue with no kept read
-    /// (the first sync after a start, a new issue, one that was left out)
-    /// tells nothing: a page that never saw it reads it whole when opened,
-    /// and a hint for every open ticket at a start would flood the streams.
+    /// It gives back each issue whose millwright acts or logbook read other
+    /// than the kept read's, by their content, for the pass to tell
+    /// ([`crate::watch::Hub::tickets_changed`], IND-B82). An issue with no
+    /// kept read (the first sync after a start, a new issue, one that was
+    /// left out) is not among them: a page that never saw it reads it whole
+    /// when opened, and a hint for every open ticket at a start would flood
+    /// the streams.
     pub fn open_read(
         &self,
         factory: &str,
         open: BTreeMap<u64, tehas_ports::WorkItem>,
         left_out: BTreeMap<u64, String>,
-    ) {
+    ) -> Vec<u64> {
         let Some(tab) = self.tabs.get(factory) else {
-            return;
+            return Vec::new();
         };
-        let told: Vec<u64> = {
-            let mut s = lock(&tab.synced);
-            let told = open
-                .iter()
-                .filter(|(n, new)| s.open.get(n).is_some_and(|old| !tells_alike(old, new, **n)))
-                .map(|(n, _)| *n)
-                .collect();
-            s.open = open;
-            s.left_out = left_out;
-            told
-        };
-        for n in told {
-            let _ = self.changes.send(Change::Ticket(factory.to_owned(), n));
-        }
+        let mut s = lock(&tab.synced);
+        let told = open
+            .iter()
+            .filter(|(n, new)| s.open.get(n).is_some_and(|old| !tells_alike(old, new, **n)))
+            .map(|(n, _)| *n)
+            .collect();
+        s.open = open;
+        s.left_out = left_out;
+        told
     }
 
     /// What the overlap hold kept out of `factory`'s start order on its

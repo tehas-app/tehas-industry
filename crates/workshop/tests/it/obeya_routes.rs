@@ -2122,6 +2122,50 @@ async fn a_millwright_act_that_changes_the_acts_and_the_logbook_hints_the_ticket
     );
 }
 
+/// A ticket whose logbook a sync reads changed is forgotten from the kept
+/// issue reads before its hint, so the re-read the hint asks for shows the
+/// new entry, though the page read it less than `ISSUE_FRESH` before and
+/// a re-read without the sync is served the kept read (IND-B82).
+#[tokio::test]
+async fn a_ticket_a_sync_reads_changed_is_read_afresh_on_its_hint() {
+    let r = rig().await;
+    let session = r.session().await;
+    let said = "Per address, please.";
+    let shows = |v: &Value| {
+        v["logbook"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no logbook: {v}"))
+            .iter()
+            .any(|e| e["text"].as_str().unwrap_or("").contains(said))
+    };
+    let pass = || {
+        crate::watch::pass_over(
+            &r.app,
+            &r.store,
+            factory_api::NEEDED.to_vec(),
+            &r.tracker.world,
+        )
+    };
+    pass().await.unwrap();
+    let (status, before) = r.obeya(&session, "GET", "ticket/431", None).await;
+    assert_eq!(status, 200, "{before}");
+    assert!(!shows(&before), "{before}");
+
+    r.tracker.comment(431, "janit", said);
+    let (_, kept) = r.obeya(&session, "GET", "ticket/431", None).await;
+    assert!(
+        !shows(&kept),
+        "with no sync, the kept read is served: {kept}"
+    );
+
+    let mut heard = r.app.board().changes.subscribe();
+    pass().await.unwrap();
+    assert_eq!(tickets_heard(&mut heard), [431], "the sync tells #431 once");
+    let (status, after) = r.obeya(&session, "GET", "ticket/431", None).await;
+    assert_eq!(status, 200, "{after}");
+    assert!(shows(&after), "the re-read is fresh: {after}");
+}
+
 #[tokio::test]
 async fn auto_release_is_planned_then_applied_on_the_same_board_only() {
     let r = rig().await;

@@ -902,6 +902,9 @@ impl workshop_sync::watch::Hub for App {
     fn refilled(&self, f: &str, r: milestones::Refilled) {
         App::refilled(self, f, r);
     }
+    fn tickets_changed(&self, f: &str, issues: &[u64]) {
+        App::tickets_changed(self, f, issues);
+    }
 }
 
 impl App {
@@ -1221,6 +1224,23 @@ impl App {
     /// What wakes `factory`'s milestones pass, when it has one.
     pub fn milestones_wanted(&self, factory: &str) -> Option<Arc<Notify>> {
         self.milestones.get()?.wake.get(factory).cloned()
+    }
+
+    /// A sync of `f` read the millwright acts or the logbook of each of
+    /// `issues` changed. Each is forgotten from the kept issue reads first,
+    /// as a press forgets it, and then its streams are told: the re-read
+    /// the `ticket` hint asks for would otherwise be served the older kept
+    /// read for up to `ISSUE_FRESH` seconds (IND-B82). The sync's own copy
+    /// is not kept in its place: it holds only the last comments.
+    pub fn tickets_changed(&self, f: &str, issues: &[u64]) {
+        if let Some(t) = self.tickets.get() {
+            for n in issues {
+                t.read.forget(&(f.to_owned(), *n));
+            }
+        }
+        for n in issues {
+            let _ = self.board.changes.send(Change::Ticket(f.to_owned(), *n));
+        }
     }
 
     /// What `factory`'s milestones pass read last. A pass that failed (a
