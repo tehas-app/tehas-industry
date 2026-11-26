@@ -16,7 +16,7 @@
 //! # industry.toml
 //! [github]
 //! app_id = 123456        # the one GitHub App industry acts as, for every
-//!                        # factory, the workshop, millwright and the engineer.
+//!                        # factory, the workshop and millwright.
 //!                        # Its key is the secret INDUSTRY_GITHUB_APP_KEY, the
 //!                        # base64 of its .pem; the installation is looked up
 //!                        # per repository. Required once a factory is named
@@ -226,27 +226,6 @@
 //! `[obeya.release]` pins the tag and names the public key's file, a path
 //! inside the settings repository with no `..`. Both are the owner's to
 //! set: `deploy/README.md`, "Obeya", has the steps.
-//!
-//! The industrial engineer's part is optional too, and read by
-//! `industry-engineer` (spec `2026-11-09-cycle-scoring.md`, "Settings").
-//! Without it nothing is scored. It needs `[gateway]`, which its model calls
-//! go through, and `[workshop]`, whose App reads the merged pull requests.
-//! The two models must be models of industry's `models.json` and must
-//! differ, the pool must have model servers, and each factory named must be
-//! one of `factories/`. Leaving `factories` out means every factory. A
-//! factory may not be named `engineer` while the section is there: that is
-//! its caller's name at the gateway.
-//!
-//! ```toml
-//! [engineer]
-//! score_model = "arex-2"             # a model of industry's models.json
-//! check_model = "qwen3.8-flash-next" # another model of it, not score_model
-//! pool = "main"                      # the gateway pool of its model calls
-//! factories = ["acme-web"]           # optional: every factory when unset
-//!
-//! [engineer.limits]                  # optional; this is the default
-//! tokens_per_day = 2000000           # what scoring may spend in a UTC day
-//! ```
 //!
 //! No factory may be named `chat`, `industry`, `concierge`, `gateway`, `wizard`
 //! or `obeya`: those are the chat's, the landing page's, the concierge's, the
@@ -632,10 +611,6 @@ pub struct Settings {
     /// The repositories whose skills industry installs beside its release's,
     /// in the order `[[skills]]` names them.
     pub skills: Vec<SkillRepo>,
-    /// The industrial engineer, when industry runs it; the engineer reads
-    /// its part through [`view::engineer`], and any other reader asks
-    /// [`Settings::engineer_on`]. Private: the view is the only way in.
-    pub(crate) engineer: Option<view::engineer::Section>,
     /// The disk guard's lines. Always there: what `[disk]` does not set is
     /// [`view::disk::Section::default`].
     pub disk: view::disk::Section,
@@ -690,13 +665,6 @@ impl Settings {
         wizard_on(self.factories.get(factory), self.workshop.as_ref())
     }
 
-    /// Whether industry runs the engineer: `[engineer]` is there. The one
-    /// answer to that question, for the feature list and for a reader that
-    /// needs no more of the engineer's settings than that.
-    pub fn engineer_on(&self) -> bool {
-        self.engineer.is_some()
-    }
-
     /// Whether industry runs Obeya: `[obeya]` is there. The one answer to
     /// that question, for the feature list and for a reader that needs no
     /// more of Obeya's settings than that.
@@ -726,7 +694,6 @@ impl Settings {
             ("obeya", self.obeya_on()),
             ("developers", !self.developers.is_empty()),
             ("archive", self.archive.is_some()),
-            ("engineer", self.engineer_on()),
             ("om", self.factories.values().any(|f| f.om_outbox.is_some())),
         ]
         .into_iter()
@@ -1265,12 +1232,6 @@ impl Default for WizardLimits {
     }
 }
 
-/// The industrial engineer's name as the gateway's caller. No project may
-/// take it while `[engineer]` is set.
-const ENGINEER: &str = "engineer";
-/// The variable in industry's secrets that holds the engineer's gateway key.
-pub const ENGINEER_GATEWAY_KEY: &str = "INDUSTRY_ENGINEER_GATEWAY_KEY";
-
 /// The variable in industry's secrets that holds the key the wizard sends
 /// the workshop with each request.
 pub const WIZARD_KEY: &str = "INDUSTRY_WIZARD_KEY";
@@ -1749,11 +1710,6 @@ pub fn reserved_factory_name(name: &str) -> Option<String> {
             "{MILLWRIGHT} is millwright's name at the gateway; pick another project name"
         ));
     }
-    if name == ENGINEER {
-        return Some(format!(
-            "{ENGINEER} is the industrial engineer's name at the gateway; pick another project name"
-        ));
-    }
     let key = gateway_key_env(name);
     if is_unused_secret(&key) {
         return Some(format!(
@@ -2016,7 +1972,7 @@ pub struct Release {
 /// `[release] roll`: whether industry opens the version bump of a finished
 /// release on its own (spec `docs/specs/2026-11-12-release-target.md`,
 /// "The release rolls on its own"). A person still merges every bump.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Roll {
     /// `"off"`, the default: a person presses Prepare and Release.
@@ -2029,10 +1985,16 @@ pub enum Roll {
 }
 
 fn roll_of(at: &str, value: Option<&str>, problems: &mut Vec<String>) -> Option<Roll> {
-    match value {
-        None | Some("off") => Some(Roll::Off),
-        Some("prepare") => Some(Roll::Prepare),
-        Some(v) => {
+    let Some(v) = value else {
+        return Some(Roll::Off);
+    };
+    // The words are `Roll`'s, read through its `Deserialize`, so the type
+    // is their one owner. A word it does not take gets this message, never
+    // serde's.
+    let word = serde::de::value::StrDeserializer::<serde::de::value::Error>::new(v);
+    match Roll::deserialize(word) {
+        Ok(roll) => Some(roll),
+        Err(_) => {
             problems.push(format!(
                 "{at}: release roll {v:?} is not off or prepare; take it out to keep the default (off)"
             ));
@@ -2197,13 +2159,14 @@ fn ignored_notes(file: &str, text: &str, tables: &IgnoredIn) -> Vec<String> {
 }
 
 /// `IndustryFile`'s ignored keys.
-const INDUSTRY_FILE_GONE: [Ignored; 3] = [
+const INDUSTRY_FILE_GONE: [Ignored; 4] = [
     (
         "[mcp]",
         "2.0 has no MCP server of industry's own; a secret its key_env named other than \
          INDUSTRY_GATEWAY_KEY_MCP_CALLER is unset by hand",
     ),
     ("[[app]]", "industry deploys no apps"),
+    ("[engineer]", "2.0 scores no cycles"),
     ("[patrol]", PATROL_WHY),
 ];
 
@@ -2232,7 +2195,6 @@ struct IndustryFile {
     disk: Option<DiskFile>,
     warehouse: Option<WarehouseFile>,
     fleet: Option<FleetFile>,
-    engineer: Option<EngineerFile>,
     alerts: Option<AlertsFile>,
     models: Option<BTreeMap<String, String>>,
     #[serde(rename = "skills", default)]
@@ -2245,6 +2207,11 @@ struct IndustryFile {
     #[serde(rename = "app")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_app: Gone,
+    /// The industrial engineer's cycle scoring, `[engineer]` with
+    /// `[engineer.limits]`.
+    #[serde(rename = "engineer")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
+    gone_engineer: Gone,
     /// The night guard's patrol, `targets` and `toolchain`.
     #[serde(rename = "patrol")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
@@ -2409,22 +2376,6 @@ struct ObeyaReleaseFile {
 struct ObeyaLimitsFile {
     messages_per_10_minutes: Option<u32>,
     tokens_per_person_per_day: Option<u64>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EngineerFile {
-    score_model: String,
-    check_model: String,
-    pool: String,
-    factories: Option<Vec<String>>,
-    limits: Option<EngineerLimitsFile>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EngineerLimitsFile {
-    tokens_per_day: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -3748,10 +3699,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     }
 
     if github.is_none()
-        && (!factories.is_empty()
-            || workshop_file.is_some()
-            || file.millwright.is_some()
-            || file.engineer.is_some())
+        && (!factories.is_empty() || workshop_file.is_some() || file.millwright.is_some())
     {
         // Not a refusal: 1.0 loaded such settings, so 2.0 does too. A host
         // made with `industry github setup` waits for the pull request that
@@ -3875,16 +3823,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     let fleet = file
         .fleet
         .and_then(|f| fleet(f, &factories, &refused, &mut problems));
-    let engineer = file.engineer.and_then(|e| {
-        engineer(
-            e,
-            gateway.as_ref(),
-            workshop_given,
-            &factories,
-            &refused,
-            &mut problems,
-        )
-    });
 
     if let Some(g) = &gateway {
         let mut uses: Vec<(&str, &str, &str)> = Vec::new();
@@ -3906,10 +3844,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         if let Some(c) = &concierge {
             uses.push(("concierge model", &c.pool, &c.model));
         }
-        if let Some(e) = &engineer {
-            uses.push(("engineer score_model", &e.pool, &e.score_model));
-            uses.push(("engineer check_model", &e.pool, &e.check_model));
-        }
         for (what, pool, model) in uses {
             if g.has_servers(pool) && !g.serves(pool, model) {
                 problems.push(format!(
@@ -3923,7 +3857,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         workshop.as_ref(),
         concierge.as_ref(),
         warehouse.as_ref(),
-        engineer.as_ref(),
         &factories,
     ));
     let developers = developers(file.developers, &pools, &factories, &refused, &mut problems);
@@ -3957,7 +3890,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             fleet,
             developers,
             skills,
-            engineer,
             disk,
             github,
             models,
@@ -4565,7 +4497,7 @@ pub fn factory_mcp_url(millwright_env: &str, domain: Option<&str>) -> Option<Str
 /// [`safe_hosts::problem`] with the landing site's suffix: the gateway's,
 /// where every caller's key goes; each model server's that has a token; the
 /// warehouse's, where the archive key goes; each concierge factory's MCP
-/// URL; and the MCP URL of each factory the workshop or the engineer reads,
+/// URL; and the MCP URL of each factory the workshop reads,
 /// or whose `millwright.env` names one. A URL of the wrong shape was named
 /// by its own section already, so it is not named twice.
 fn key_url_problems(
@@ -4573,7 +4505,6 @@ fn key_url_problems(
     workshop: Option<&Workshop>,
     concierge: Option<&Concierge>,
     warehouse: Option<&view::archive::Warehouse>,
-    engineer: Option<&view::engineer::Section>,
     factories: &BTreeMap<String, Factory>,
 ) -> Vec<String> {
     let names = safe_hosts::Names::Under(safe_hosts::local_suffix(
@@ -4613,7 +4544,6 @@ fn key_url_problems(
         .map(|w| w.factories.iter())
         .into_iter()
         .flatten()
-        .chain(engineer.map(|e| e.factories.iter()).into_iter().flatten())
         .map(String::as_str)
         .collect();
     for (name, f) in factories {
@@ -5637,99 +5567,6 @@ fn obeya_limits(l: Option<ObeyaLimitsFile>, problems: &mut Vec<String>) -> view:
         }
     }
     limits
-}
-
-fn engineer(
-    e: EngineerFile,
-    gateway: Option<&Gateway>,
-    workshop: bool,
-    factories: &BTreeMap<String, Factory>,
-    refused: &Refused,
-    problems: &mut Vec<String>,
-) -> Option<view::engineer::Section> {
-    let start = problems.len();
-    if !workshop {
-        problems.push(
-            "industry.toml: [engineer] needs a [workshop]: its App reads the merged pull requests"
-                .to_owned(),
-        );
-    }
-    match gateway {
-        None => problems.push(
-            "industry.toml: [engineer] needs a [gateway]: its model calls go through it".to_owned(),
-        ),
-        Some(g) => {
-            if !g.has_servers(&e.pool) {
-                problems.push(format!(
-                    "industry.toml: engineer pool {:?} is not a pool with model servers",
-                    e.pool
-                ));
-            }
-            for (key, model) in [
-                ("score_model", &e.score_model),
-                ("check_model", &e.check_model),
-            ] {
-                if g.catalog.as_ref().is_some_and(|m| !m.has(model)) {
-                    problems.push(format!(
-                        "industry.toml: engineer {key} {model:?} is not a model in {MODELS}"
-                    ));
-                }
-            }
-        }
-    }
-    if e.score_model == e.check_model {
-        problems.push(format!(
-            "industry.toml: engineer check_model is score_model {:?}; a model that checks its own scores is the lenient check, name another",
-            e.score_model
-        ));
-    }
-    let names = match e.factories {
-        None => factories.keys().cloned().collect(),
-        Some(names) => {
-            if names.is_empty() {
-                problems.push(
-                    "industry.toml: engineer factories is empty and scores nothing; leave it out for every factory, or take [engineer] out"
-                        .to_owned(),
-                );
-            }
-            let mut seen = BTreeSet::new();
-            for name in &names {
-                if !seen.insert(name.as_str()) {
-                    problems.push(format!(
-                        "industry.toml: engineer factories names {name:?} twice"
-                    ));
-                } else if !factories.contains_key(name) && !refused.contains_key(name) {
-                    problems.push(format!(
-                        "industry.toml: engineer factory {name:?} is not a factory of factories/"
-                    ));
-                }
-            }
-            names
-        }
-    };
-    let d = view::engineer::Limits::default();
-    let limits = view::engineer::Limits {
-        tokens_per_day: e
-            .limits
-            .and_then(|l| l.tokens_per_day)
-            .unwrap_or(d.tokens_per_day),
-    };
-    if limits.tokens_per_day == 0 {
-        problems.push(
-            "industry.toml: engineer limit tokens_per_day 0 scores nothing; take [engineer] out instead"
-                .to_owned(),
-        );
-    }
-    if problems.len() != start {
-        return None;
-    }
-    Some(view::engineer::Section {
-        score_model: e.score_model,
-        check_model: e.check_model,
-        pool: e.pool,
-        factories: names,
-        limits,
-    })
 }
 
 fn wizard_limits(l: Option<WizardLimitsFile>, problems: &mut Vec<String>) -> WizardLimits {

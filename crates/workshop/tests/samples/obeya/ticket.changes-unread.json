@@ -1,0 +1,158 @@
+{
+  "status": 200,
+  "body": {
+    "factory": "acme-web",
+    "issue": 437,
+    "title": "Issue 437",
+    "url": "https://github.com/acme/acme-web/issues/437",
+    "you": "janit",
+    "managed": true,
+    "state": {
+      "says": "Assigned to be worked on",
+      "tone": "go",
+      "kind": "queued"
+    },
+    "lock": null,
+    "waits": null,
+    "question": null,
+    "stop": null,
+    "actions": [
+      {
+        "kind": "start",
+        "text": "Start",
+        "enabled": false,
+        "why": "It is assigned already."
+      },
+      {
+        "kind": "hold",
+        "text": "Hold",
+        "enabled": true,
+        "why": null
+      },
+      {
+        "kind": "top",
+        "text": "To the top",
+        "enabled": true,
+        "why": null
+      },
+      {
+        "kind": "retry",
+        "text": "Retry",
+        "enabled": false,
+        "why": "Only a stopped ticket can be tried again."
+      },
+      {
+        "kind": "plan",
+        "text": "Blueprint",
+        "enabled": true,
+        "why": null
+      },
+      {
+        "kind": "close",
+        "text": "Close",
+        "enabled": true,
+        "why": null,
+        "reasons": [
+          "completed",
+          "not_planned",
+          "duplicate"
+        ]
+      }
+    ],
+    "chat": [],
+    "assistant": {
+      "on": false,
+      "thinking": false
+    },
+    "logbook": [
+      {
+        "id": "opened",
+        "at": 1000000,
+        "who": "janit",
+        "kind": "opened",
+        "text": "Shaped with the ticket wizard.\n\nWhat issue 437 asks for.",
+        "url": "https://github.com/acme/acme-web/issues/437",
+        "more": 0,
+        "html": "<p>Shaped with the ticket wizard.</p><p>What issue 437 asks for.</p>"
+      }
+    ],
+    "changes_unread": true,
+    "pending": null,
+    "progress": {
+      "stages": [
+        {
+          "key": "idea",
+          "name": "Idea",
+          "mark": "done",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "line",
+          "name": "In line",
+          "mark": "now",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "plan",
+          "name": "Blueprint",
+          "mark": "todo",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "prod",
+          "name": "Production",
+          "mark": "todo",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "review",
+          "name": "Review",
+          "mark": "todo",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "ship",
+          "name": "Shipped",
+          "mark": "todo",
+          "fact": {
+            "text": ""
+          }
+        }
+      ],
+      "detail": {
+        "at": 1,
+        "tone": "line",
+        "ask": false,
+        "rows": [
+          [
+            {
+              "kind": "what",
+              "text": "In line"
+            }
+          ]
+        ],
+        "ticks": null
+      }
+    },
+    "walk": {
+      "may_withdraw": false,
+      "may_change": true
+    },
+    "text": "What issue 437 asks for.",
+    "millwright": {
+      "ask": null,
+      "acts": []
+    },
+    "preview": null
+  }
+}

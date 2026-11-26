@@ -78,10 +78,6 @@ impl crate::file_issue::Places for Operator {
         Operator::site(self, repo)
     }
 
-    fn actor(&self) -> Actor {
-        OPERATOR
-    }
-
     fn caller(&self) -> Caller {
         ports::FILE_ISSUE
     }

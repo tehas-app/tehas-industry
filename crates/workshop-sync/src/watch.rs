@@ -174,6 +174,11 @@ pub trait Hub: Send + Sync {
     fn lineup(&self, f: &str) -> Option<crate::milestones::Lineup>;
     /// The milestones pass filled `f`'s next release from the backlog.
     fn refilled(&self, f: &str, r: crate::milestones::Refilled);
+    /// A sync of `f` read the millwright acts or the logbook of each of
+    /// `issues` changed: each is forgotten from any kept read of it, then
+    /// its streams hear `Change::Ticket`, so the re-read the hint asks for
+    /// is fresh (IND-B82).
+    fn tickets_changed(&self, f: &str, issues: &[u64]);
 }
 
 /// The note for a factory whose tehas has no events tool yet.
@@ -467,7 +472,13 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
     let unsure = tickets::unsure(&r.unread, &unknown);
     let kept = r.view.clone();
     let held = held_says(&r.held, &r.skipped);
-    app.board().open_read(&f.name, r.open);
+    let left_out = r
+        .unread
+        .iter()
+        .map(|(n, o)| (*n, github::outcome_clause(o, github::Speaker::Plain)))
+        .collect();
+    let changed = app.board().open_read(&f.name, r.open, left_out);
+    app.tickets_changed(&f.name, &changed);
     app.board().held_read(&f.name, held.clone());
     app.synced(&f.name, r.view, r.next, r.read_at).await?;
     app.board().line_read(&f.name, r.created, r.running);

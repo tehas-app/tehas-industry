@@ -744,7 +744,7 @@ fn the_board_shows_each_release_with_its_cap_and_its_units() {
         .collect();
     let board = board_of(&order(), &view, &open, true, &r.slots);
     let chosen = BTreeMap::from([(431, 2)]);
-    let b = obeya::board_json(&board, &r, &view, &order(), &chosen);
+    let b = obeya::board_json(&board, &r, &view, &order(), &chosen, &BTreeMap::new());
     let slots = b["slots"].as_array().unwrap();
     assert_eq!(slots[0]["slot"], "current");
     assert_eq!(slots[0]["number"], 2);

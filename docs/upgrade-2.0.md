@@ -57,7 +57,7 @@ in the settings repository before the upgrade.
    or `fail <instance>: <reason>`. It exits 1 on any failure. A factory
    whose tehas tag is below v2.0.0-alpha.1, the lowest industry 2.0
    manages, fails its instance with `factory <f>'s tehas <tag> is below
-   the lowest industry 2.0 manages, v2.0.0-alpha.1`. Steps 3 and 4 clear
+   the lowest industry 2.0 manages, v2.0.0-alpha.1`. Steps 6 and 7 clear
    it.
 
    To see what each factory will be given, add `--render <out>`, an
@@ -74,8 +74,11 @@ in the settings repository before the upgrade.
 2. **Merge the changes there.** For each `changed` line, make that change
    in a pull request on the settings repository, and merge it. 1.0.x reads
    the 2.0 form too, so the hosts on 1.0.x keep running. The `changed`
-   lines left are the drop of a factory's `TEHAS_FIXER_*` line, which 1.0.x
-   reads nothing of. Run the check again: no `changed` line is left. Fix a
+   lines left are the drop of every `TEHAS_FIXER_<name>` line from a
+   factory's `instance.env`. Merge those here, before step 3: 1.0.x reads
+   nothing of them. tehas 2.0 refuses them, and in this order the
+   factories reach tehas 2.0 under industry 1.0.x, which rewrites nothing.
+   Run the check again: no `changed` line is left. Fix a
    `fail` line before you go on. A `note` line of a setting 2.0 ignores may
    stay ("What 2.0 ignores").
 
@@ -92,10 +95,61 @@ in the settings repository before the upgrade.
    On a host whose `industry.toml` has no `[github]`, that line means the
    `[github] app_id` pull request is still missing. On a host with it, the
    same line means a factory's tehas is still below v2.0.0-alpha.1 (steps
-   3 and 4); the config check names it. An upgrade run by 2.0 or later
+   6 and 7); the config check names it. An upgrade run by 2.0 or later
    says each line the new release's check refused for.
 
-3. **Move each factory to tehas 1.4.x, under industry 1.0.x.** tehas
+   In the same settings change that takes the host to industry 2.0, move
+   `[obeya.release] tag` to an Obeya 1.0 release, and no sooner. Then
+   `industry obeya create`, which the host's upgrade runs, installs Obeya
+   1.0 in that deploy, and the room changes once. The floor is
+   `v1.0.0-alpha.1`: the new release's settings check refuses a lower tag
+   with 78, naming the fix. Obeya 0.6.x sends an answer press industry 2.0
+   does not read, and was never tested against its answer routes.
+
+3. **Stop the workshop, inside its container.**
+
+   ```
+   sudo incus exec workshop -- systemctl stop industry-workshop.service
+   ```
+
+   The workshop and Obeya answer a question by ticking a box, and tehas
+   2.0 reads no tick of before 2.0. With the workshop stopped, a press in
+   the window gets an error, not a silent "answered": it fails loudly.
+   Obeya's press goes to the workshop's routes, so stopping the workshop
+   stops it too. `industry-workshop-relay.service` and
+   `industry-workshop-pull.timer` take no answer and can stay.
+
+4. **Turn the loop and the millwright off, and keep them off.**
+
+   ```
+   sudo systemctl disable --now industry-loop.service industry-millwright.timer
+   ```
+
+   Disable, do not just stop: 1.0.x's `industry upgrade` try-restarts an
+   enabled unit that is not running, so a unit that is only stopped fails
+   its check and the upgrade rolls back. The millwright would read tehas
+   2.0's parks with 1.x rules, and its starts only queue up behind the
+   drains. Nothing is lost while it is off: people's words stay on
+   GitHub, and it reads them on its next run. The gateway and
+   `industry-pull.timer` stay up: a cycle that is still running calls its
+   models through the gateway, and the bumps of steps 6 and 7 reach the
+   host through the pull.
+
+5. **Drain each factory by hand, first.**
+
+   ```
+   sudo industry factory drain <factory> --reason "2.0 upgrade"
+   ```
+
+   The loop is off, so drain by hand. Name no `--repo`: through the host
+   it is the host user's own drain, and its hold note names the person. `factory upgrade` ends with an
+   undrain that clears the limit it set, so a factory drained only by it
+   would run the window with no limit. A drain a person holds stays held
+   through the move, and step 11 clears it. A drain waits its running
+   cycles out; it never stops one. A drain that does not finish in its 30
+   minutes stays, with no cycle stopped: rerun it later.
+
+6. **Move each factory to tehas 1.4.x, under industry 1.0.x.** tehas
    updates to 2.0 from 1.4.x only. For each factory whose tag is below
    v1.4.0, on the host that still runs industry 1.0.x:
 
@@ -103,16 +157,21 @@ in the settings repository before the upgrade.
    sudo industry factory upgrade <factory> --tag v1.4.1
    ```
 
-   It bumps the factory's `factory.toml`. Commit the bump to the settings
-   repository, as for any factory upgrade.
+   This needs neither the loop nor the workshop: it reads the settings
+   and the secrets, and reaches the factory through Incus. It bumps the
+   factory's `factory.toml`. Commit the bump to the settings repository,
+   as for any factory upgrade. Each run ends "it was drained before, so
+   it stays drained".
 
-4. **Move each factory to tehas v2.0.0-alpha.1, still under industry
-   1.0.x.** Industry 2.0 refuses a factory below v2.0.0-alpha.1, so the
-   factories move first, while 1.0.x, which takes any tag from v1.0.0,
-   still runs the host. For each factory:
+7. **Move each factory to the tehas 2.0 tag its settings pin names,
+   still under industry 1.0.x.** Industry 2.0 refuses a factory below
+   v2.0.0-alpha.1 — that tag is the floor, and the settings' pin may
+   name a higher 2.0 tag: target what the pin names. The factories move
+   first, while 1.0.x, which takes any tag from v1.0.0, still runs the
+   host. For each factory:
 
    ```
-   sudo industry factory upgrade <factory> --tag v2.0.0-alpha.1
+   sudo industry factory upgrade <factory> --tag <the pinned 2.0 tag>
    ```
 
    tehas 1.4.x's `tehas update --to` takes a prerelease only when its tag
@@ -120,35 +179,62 @@ in the settings repository before the upgrade.
    bump to the settings repository, and run the config check again: no
    factory's tehas is below the lowest.
 
-   **Answers are lost from the first factory upgraded here until step 5
-   is done.** Industry 1.0.x's workshop and Obeya answer a question by
-   ticking a box, and tehas 2.0 reads no tick: a box ticked in that window
-   is lost without a word. Before this step, tell the people who answer to
-   answer in words on GitHub, or with `tehas answer` on the factory, until
-   the host is upgraded, or drain each factory (`tehas drain`). Run step 5
-   straight after the last factory of this step. The window ends in the
-   beta, where 2.0's own upgrade moves the factories.
+   **From here on, answers go in words.** The workshop and Obeya are
+   stopped, so a press in the window gets an error, not a silent
+   "answered". But a box ticked by hand on GitHub is still lost: tehas 2.0
+   reads no tick of before 2.0. Tell the people who answer to answer in
+   words on GitHub, or with `tehas answer` on the factory, until the host
+   is upgraded. Words wait behind the drain, and the millwright reads
+   them on its next run. Do steps 8 to 10 in one sitting: the shorter the
+   window between the last factory's move and the host's upgrade, the
+   better.
 
-5. **Upgrade the host.** Once the merge and the bumps have reached the
-   host (`sudo systemctl start industry-pull`), run:
+8. **Bring the merge and the bumps to the host.**
 
    ```
-   sudo industry upgrade
+   sudo systemctl start industry-pull
    ```
 
-   It reads GitHub's latest release, which is never a pre-release. For a
-   pre-release, name it: `sudo industry upgrade --version
-   v2.0.0-rc.1`. The upgrade runs the new release's settings check before
-   it swaps anything, and stops with nothing changed when the check fails.
+9. **Check each machine reports its tag.** Run `sudo industry factory
+   upgrade <factory>` again, with no `--tag`: it must report the factory
+   as already at the tag of step 7. Without `--tag`, 1.0.1 moves a
+   factory that is behind: if this run starts a move, that factory was
+   behind, so finish step 7 for it and check again. Do not go on while
+   one is short: 2.0 cannot finish it.
 
-6. **Check.** `sudo industry doctor` is clean, and `industry status` shows
-   every factory.
+10. **Upgrade the host.**
+
+    ```
+    sudo industry upgrade
+    ```
+
+    It reads GitHub's latest release, which is never a pre-release. For a
+    pre-release, name it: `sudo industry upgrade --version
+    v2.0.0-rc.1`. The upgrade runs the new release's settings check before
+    it swaps anything, and stops with nothing changed when the check
+    fails. It enables and starts the loop and the millwright timer of
+    step 4, and restarts the workshop of step 3.
+
+11. **Check.** `sudo industry doctor` is clean, and `industry status`
+    shows every factory. Then `sudo industry factory undrain <factory>`
+    for each factory, with 2.0: it clears the drain and the hold note of
+    step 5, written under 1.0.x. If the workshop is still down, start it:
+    `sudo incus exec workshop -- systemctl start
+    industry-workshop.service`, or `sudo industry workshop create`.
+
+If a step fails, fix the cause and rerun that step: every step is its own
+command, safe to rerun, and the state is visible in `systemctl
+is-enabled` for the two units, in the drains of `industry status`, and in
+the tags of each `factory.toml`. Keep steps 3 to 5 in force while any
+factory runs tehas 2.0: do not bring the loop, the workshop or the
+millwright back under 1.0.x then. If the host is already on 2.0 and one
+factory is still short, go back with `sudo industry upgrade --version
+v1.0.1 --force`, finish that factory under 1.0.x, and go up again.
 
 A cycle that runs through the upgrade has its `cycle.started` raised a
 second time: industry 1.x keyed it by its issue and start, and tehas 2.0
-prints its cycle id, so the start is new to 2.0. Drain the factories first
-(`tehas drain`) to avoid it, or expect one repeated start per running
-cycle.
+prints its cycle id, so the start is new to 2.0. Step 5 drains the
+factories first, which avoids it.
 
 ## What the upgrade removes
 
@@ -281,6 +367,13 @@ take them out once no host that shares the repository runs industry
 - `[[app]]` in `industry.toml`, and an empty `app = []`: "[[app]] is
   ignored, since industry deploys no apps", once however many apps it
   holds.
+- `[engineer]` and `[engineer.limits]` in `industry.toml`, the industrial
+  engineer's cycle scoring: "[engineer] is ignored, since 2.0 scores no
+  cycles", once for the table and its limits. `industry engineer scores`
+  and `industry status --engineer` went with it and exit 64, so take them
+  out of any script. The `industry-engineer` program was in no release,
+  so nothing on a host runs it, and an `INDUSTRY_ENGINEER_GATEWAY_KEY`
+  left in a layer does nothing.
 - `[disk] pause_above`, `pause_undo` and `pause_free_bytes` in
   `industry.toml`: "[disk] pause_above is ignored, since 2.0 has no pause
   step and on a low disk the factory's own cycle stop acts", one for each
@@ -338,7 +431,8 @@ industry.
 
 ## Going back
 
-To go back, `sudo industry upgrade --force --version <a 1.0.x tag>`. 2.0
-moves to no release older than v1.0.0. The settings in the 2.0 form load
+To go back, `sudo industry upgrade --version <a 1.0.x tag> --force`,
+where that tag is `v1.0.1`: 2.0 moves to no release older than v1.0.0.
+The settings in the 2.0 form load
 in 1.0.x, so nothing else needs to change. The concierge's store opens in
 1.0.x too: a draft that 2.0 made a line stays a line.
