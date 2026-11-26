@@ -532,6 +532,18 @@ pub const RELOAD_BOUND: Duration = Duration::from_secs(120);
 /// its own with [`Runner::ask_within`].
 pub(crate) const RUN_BOUND: Duration = crate::disk::STEP_BOUND;
 
+/// How long the release's installer may take: it makes the user and runs
+/// that release's `bootstrap.sh`, and tehas's own sandbox build inside it
+/// takes 1800 s on its own (tehas `host/docs/tools-update.md`), so a slow
+/// host has room for the rest.
+pub const TEHAS_INSTALL_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// How long `./bootstrap.sh user` may take, at a create from a checkout and
+/// when a release's tools are leveled with it: rustup's toolchain, the
+/// `cargo install`s, npm and pi-rukas run inside it, and tehas's sandbox
+/// build alone takes 1800 s (tehas `host/docs/tools-update.md`).
+pub const TOOLS_BUILD_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
+
 /// `cmd` as root on the machine, its output on the terminal, ended at
 /// `within`.
 fn root_run(
@@ -1085,6 +1097,8 @@ pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Vec<Step> {
                 format!("{}/var/tmp/", m.name),
             ],
         ),
+        // The installer runs that release's `bootstrap.sh` root, so it is
+        // given the installer's bound, not the bound on a run.
         Step::new(
             &format!("install tehas {tag}"),
             "incus",
@@ -1097,7 +1111,8 @@ pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Vec<Step> {
                 RELEASE_DIR,
                 m.user,
             ]),
-        ),
+        )
+        .within(TEHAS_INSTALL_BOUND),
     ]
 }
 
@@ -1760,7 +1775,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
                     .map(str::to_owned)
                     .to_vec(),
                 ),
-                user("bootstrap.sh user", &["./bootstrap.sh", "user"]),
+                user("bootstrap.sh user", &["./bootstrap.sh", "user"]).within(TOOLS_BUILD_BOUND),
                 user("bootstrap.sh check", &["./bootstrap.sh", "check"]),
                 Step {
                     last_error: true,
@@ -1805,7 +1820,8 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
             // adopter action, and the check fails on Dependencies until it
             // runs. It runs only when the check does not pass, so a machine
             // at its pins is not rebuilt.
-            let level = as_user(m, ids, &current, LEVEL_TOOLS, &["./bootstrap.sh", "user"]);
+            let level = as_user(m, ids, &current, LEVEL_TOOLS, &["./bootstrap.sh", "user"])
+                .within(TOOLS_BUILD_BOUND);
             let checks = as_user_line(m, ids, &current, &["./install.sh", "--check"]);
             finish.push(level.unless_own(checks.args));
             finish.push(check);
@@ -2087,19 +2103,40 @@ pub fn run_steps<R: Runner>(
         say(&step.what);
         let (program, args) = (line.program, &line.args);
         let out = match &step.stdin {
-            Some(text) => runner.input(program, args, text.as_bytes()),
-            None if step.last_error => runner.run_last_error(program, args, &step.env),
+            Some(text) => runner
+                .input(program, args, text.as_bytes())
+                .map_err(|e| format!("{}: {e}", step.what))?,
+            None if step.last_error => runner
+                .run_last_error(program, args, &step.env)
+                .map_err(|e| format!("{}: {e}", step.what))?,
             None => match step.within {
-                Some(bound) => runner.run_env_within(program, args, &step.env, bound),
-                None => runner.run_env(program, args, &step.env),
+                Some(bound) => runner
+                    .run_env_within(program, args, &step.env, bound)
+                    .map_err(|e| bound_failure(&step.what, e))?,
+                None => runner
+                    .run_env(program, args, &step.env)
+                    .map_err(|e| format!("{}: {e}", step.what))?,
             },
-        }
-        .map_err(|e| format!("{}: {e}", step.what))?;
+        };
         if !out.ok() {
             return Err(format!("{}: {}", step.what, out.failure()));
         }
     }
     Ok(())
+}
+
+/// How the failure of a step that carries a bound of its own is said. A
+/// command cut off at its bound is a write whose end no one saw: it may
+/// still be running, or its work may be done. The machine port carries the
+/// same truth in `Sent::Maybe`; a host step says it in its line, so a
+/// retry or a rollback after a bound starts from that reading. Any other
+/// failure keeps its own words: a command that could not start did not run.
+fn bound_failure(what: &str, e: io::Error) -> String {
+    if e.kind() == io::ErrorKind::TimedOut {
+        format!("{what}: {e}: it may still be running or done")
+    } else {
+        format!("{what}: {e}")
+    }
 }
 
 /// Whether what `probe` asks exits 0.

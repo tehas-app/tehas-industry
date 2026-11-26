@@ -34,6 +34,12 @@ pub const DRAIN_FOR: Duration = Duration::from_secs(30 * 60);
 /// How often a drain says it still waits while the same cycles run.
 pub const STILL_EVERY: Duration = Duration::from_secs(5 * 60);
 
+/// How long `tehas update` at an upgrade may take: it downloads the
+/// release with `gh` and builds tehas's sandbox, which takes 1800 s on
+/// its own (tehas `host/docs/tools-update.md`), so a slow host has room
+/// for the rest.
+pub const TEHAS_UPDATE_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
+
 /// The reason `tehas drain` gives its limit.
 const DRAINING: &str = "draining";
 
@@ -916,13 +922,16 @@ async fn move_at<R: Runner, B: Backend>(
         let home = m.home();
         let update = factory_api::factory::update_args(to).join(" ");
         let script = crate::backend::tehas_script(&home, &update);
+        // The update builds tehas's sandbox and downloads the release, so
+        // it is given the update's bound, not the bound on a run.
         let step = as_user(
             &m,
             ids,
             &home,
             &format!("tehas {update}"),
             &["bash", "-c", &script],
-        );
+        )
+        .within(TEHAS_UPDATE_BOUND);
         run_steps(runner, &[step], say).map_err(|e| format!("{e}{stays}"))?;
     }
     if !no_drain {

@@ -15,8 +15,8 @@ use provision::backend::{Backend, Output, RUN_TIMEOUT};
 use provision::create::{Runner, SLICE_MEMORY_MAX};
 use provision::hold::{self, Hold};
 use provision::lifecycle::{
-    DRAIN_FOR, DRAIN_WAIT, Machine, STILL_EVERY, Stop, Upgrade, destroy, drain, drain_held,
-    machine, start, stop, undrain, undrain_held, upgrade,
+    DRAIN_FOR, DRAIN_WAIT, Machine, STILL_EVERY, Stop, TEHAS_UPDATE_BOUND, Upgrade, destroy, drain,
+    drain_held, machine, start, stop, undrain, undrain_held, upgrade,
 };
 use provision::{
     Call, Ended, FakeMachines, Fault, Force, GuestCommand, Ids, LostAs, MachineName, Machines,
@@ -57,6 +57,9 @@ struct Fake {
     /// What each `incus file push` carried, by destination, read while the
     /// source was still there.
     pushed: Mutex<Vec<(String, String)>>,
+    /// The bound each `run_env_within` call was given: the fake has no
+    /// clock, so the fake is where a step's own bound is seen.
+    bounded: Mutex<Vec<(String, Duration)>>,
 }
 
 impl Fake {
@@ -185,6 +188,11 @@ impl Fake {
         all
     }
 
+    /// The line and bound of every run that carried one.
+    fn bounded(&self) -> Vec<(String, Duration)> {
+        self.bounded.lock().unwrap().clone()
+    }
+
     fn ran(&self, start: &str) -> bool {
         self.calls().iter().any(|c| c.starts_with(start))
     }
@@ -208,6 +216,22 @@ impl Runner for Fake {
             self.pushed.lock().unwrap().push((args[3].clone(), text));
         }
         self.ask(program, args)
+    }
+
+    /// The bound of a run that carries one is recorded; the run answers as
+    /// any other, the fake having no clock.
+    fn run_env_within(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        self.bounded
+            .lock()
+            .unwrap()
+            .push((format!("{program} {}", args.join(" ")), bound));
+        self.run_env(program, args, env)
     }
 
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
@@ -1783,6 +1807,14 @@ async fn upgrade_from_a_release_is_tehas_update_to_then_the_install_again() {
     assert!(
         update.starts_with(UPDATE),
         "as the factory's user, with its units reachable: {update}"
+    );
+    let bounded = f.bounded();
+    assert!(
+        bounded
+            .iter()
+            .any(|(line, bound)| line.contains("tehas update --to")
+                && *bound == TEHAS_UPDATE_BOUND),
+        "tehas update carries the update's own bound: {bounded:?}"
     );
     assert!(
         !calls.iter().any(|c| c.starts_with("git clone")

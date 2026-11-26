@@ -5,6 +5,7 @@
 //! programs and skills and restarts the workshop. It never touches a factory.
 
 use std::path::Path;
+use std::time::Duration;
 
 use super::check;
 use super::creds::{self, elevate_workshop};
@@ -557,10 +558,14 @@ pub fn run<R: Runner>(
             } else {
                 skill_repos::put_lines(&fetched).iter().for_each(|l| say(l));
             }
+            // A failure that ran out its bound says the bring-up may still
+            // be running or done, so the words here claim only that it did
+            // not report taking the new release; a create run again settles
+            // it either way, as it is safe to repeat.
             workshop(r, l, &s, &dir, say).map_err(|e| {
                 format!(
-                    "upgraded to {tag}, but the workshop's container did not take it: {e}\n\
-                     the workshop still runs the old release: sudo industry workshop create"
+                    "upgraded to {tag}, but the workshop's container did not report taking it: \
+                     {e}\nsudo industry workshop create brings it up to date again"
                 )
             })
         }
@@ -757,10 +762,18 @@ fn workshop<R: Runner>(
             "bring the workshop's container up to date",
             "systemd-run",
             elevate_workshop(l, dir, layer),
-        )],
+        )
+        // The wait is `systemd-run --wait`'s, and the long part is the
+        // container's apt install of the recipe's packages, which a bring-up
+        // on a fresh container runs whole.
+        .within(CONTAINER_BUILD_BOUND)],
         say,
     )
 }
+
+/// How long `workshop create` under `systemd-run --wait` may take before
+/// the host says it may still be running.
+const CONTAINER_BUILD_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// The units from the program in place, restarted, then the check. With
 /// `enabled`, a unit the host runs that is not enabled yet, such as one the

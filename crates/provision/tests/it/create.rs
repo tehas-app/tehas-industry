@@ -18,10 +18,11 @@ use provision::backend::Output;
 use provision::create::{
     Act, Boot, From, HostLine, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct,
     Probe, RELEASE_DIR, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step,
-    USER_BOUND, boot_state, check_step, create, endpoint, factory_tokens, factory_trees,
-    forget_steps, install_steps, instance_on_machine, instance_push_steps, keep_steps,
-    machine_extra_steps, machine_steps, merge_tokens, refused_tokens, release_files, release_steps,
-    restore_steps, run_steps, slice_check, tokens, upgrade_files, with_mcp,
+    TEHAS_INSTALL_BOUND, TOOLS_BUILD_BOUND, USER_BOUND, boot_state, check_step, create, endpoint,
+    factory_tokens, factory_trees, forget_steps, install_steps, instance_on_machine,
+    instance_push_steps, keep_steps, machine_extra_steps, machine_steps, merge_tokens,
+    refused_tokens, release_files, release_steps, restore_steps, run_steps, slice_check, tokens,
+    upgrade_files, with_mcp,
 };
 use provision::{GuestCommand, Run, Who};
 
@@ -4487,6 +4488,104 @@ fn a_step_with_a_bound_of_its_own_reaches_the_runner_with_it() {
     );
     assert_eq!(bounded[0].0, "timeout --kill-after=30s");
     assert_eq!(bounded[0].1, COPY_BOUND);
+}
+
+/// The host steps that mean to work past a run carry a bound of their own,
+/// named for what they bound: the installer and the tool builds run for
+/// over half an hour (tehas's sandbox build alone takes 1800 s), and the
+/// bound on a run would end a build that is going well. A step that builds
+/// nothing keeps the flat bound.
+#[test]
+fn the_long_host_steps_carry_their_own_bounds() {
+    let install = release_steps(&machine(), Path::new("/tmp/x"), "v0.10.0")
+        .into_iter()
+        .find(|s| s.what == "install tehas v0.10.0")
+        .expect("the installer");
+    assert_eq!(install.within, Some(TEHAS_INSTALL_BOUND));
+
+    let files = ["instance.env".to_owned()];
+    let setup = setup();
+    let ids = Ids {
+        uid: 1001,
+        gid: 1002,
+    };
+    let from_checkout = install_steps(&machine(), ids, &sources(&files, checkout()));
+    let within = |steps: &[Step], what: &str| {
+        steps
+            .iter()
+            .find(|s| s.what == what)
+            .unwrap_or_else(|| panic!("no step {what:?}"))
+            .within
+    };
+    assert_eq!(
+        within(&from_checkout, "bootstrap.sh user"),
+        Some(TOOLS_BUILD_BOUND)
+    );
+    assert_eq!(
+        within(&from_checkout, "install.sh"),
+        None,
+        "a plain run stays plain"
+    );
+    let release = install_steps(
+        &machine(),
+        ids,
+        &sources(&files, From::Release { setup: &setup }),
+    );
+    assert_eq!(within(&release, LEVEL_TOOLS), Some(TOOLS_BUILD_BOUND));
+}
+
+/// The runner of the test below: a bounded run gives no answer within its
+/// bound, and every other run fails the same way with no bound to name.
+#[derive(Default)]
+struct NeverAnswers;
+
+impl Runner for NeverAnswers {
+    fn ask(&self, _program: &str, _args: &[String]) -> io::Result<Output> {
+        unreachable!("these steps ask no question")
+    }
+
+    fn run(&self, program: &str, _args: &[String]) -> io::Result<Output> {
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{program}: no answer"),
+        ))
+    }
+
+    fn run_env_within(
+        &self,
+        program: &str,
+        _args: &[String],
+        _env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{program}: no answer in {bound:?}"),
+        ))
+    }
+}
+
+/// A host step cut off at its bound is a write whose end no one saw, and
+/// must say so: the machine port keeps that truth in `Sent::Maybe`, and the
+/// host step says it in its line, so a retry or a rollback after a bound
+/// starts from "it may still be running or done", never from "it did not
+/// happen". A plain run's failure keeps its plain words: the bound a step
+/// carries is what adds the truth.
+#[test]
+fn a_bounded_write_at_its_bound_says_it_may_still_be_running() {
+    let step = Step::new("install tehas v0.10.0", "sh", line(&["/x"])).within(TEHAS_INSTALL_BOUND);
+    let e = run_steps(&NeverAnswers, &[step], &mut |_| {}).unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "install tehas v0.10.0: sh: no answer in {TEHAS_INSTALL_BOUND:?}: \
+             it may still be running or done"
+        )
+    );
+
+    let plain = Step::new("make a directory", "install", line(&["-d", "/tmp/x"]));
+    let e = run_steps(&NeverAnswers, &[plain], &mut |_| {}).unwrap_err();
+    assert_eq!(e, "make a directory: install: no answer");
 }
 
 /// A step given both its input and a bound of its own runs through
