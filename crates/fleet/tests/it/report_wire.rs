@@ -6,57 +6,17 @@
 
 use std::cell::RefCell;
 use std::io;
-use std::path::Path;
 
+use super::report::NOW;
 use fleet::report::{Machine, Report, Reported, report};
 use fleet::{Output, Runner};
+use provision::backend::Incus;
+use provision::{How, IncusMachines, Line, MachineName, MachineState, Target, Transport};
 use testing::TestDir;
 
-const NOW: fleet::Seconds = 1_800_000_000;
-
-const INDUSTRY: &str = r#"
-[github]
-app_id = 123456
-
-[backend]
-kind = "incus"
-user = "tehas"
-platform = "git@github.com:acme/tehas.git"
-
-[pool.main]
-ceiling = 4
-
-[size.small]
-cpus = 4
-memory_gib = 8
-concurrency = 1
-
-[fleet.tehas]
-factories = ["beta"]
-"#;
-
-const ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice bob\"\n\
-PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n";
-const MODELS: &str = r#"{"providers":{"local":{"baseUrl":"https://models.example/main/v1","apiKey":"$TEHAS_MODEL_KEY_MAIN"}}}"#;
-
-fn write(root: &Path, path: &str, text: &str) {
-    let p = root.join(path);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    std::fs::write(p, text).unwrap();
-}
-
-/// One industry, `tehas`, with one factory, `beta`.
+/// One industry, `tehas`, with one factory of the settings, `beta`.
 fn settings() -> TestDir {
-    let dir = TestDir::new("fleet-report-wire");
-    write(&dir, "industry.toml", INDUSTRY);
-    write(
-        &dir,
-        "factories/beta/factory.toml",
-        "tag = \"v0.25.0\"\npool = \"main\"\nsize = \"small\"\n",
-    );
-    write(&dir, "factories/beta/instance.env", ENV);
-    write(&dir, "factories/beta/models.json", MODELS);
-    dir
+    super::report::settings("\n[fleet.tehas]\nfactories = [\"beta\"]\n")
 }
 
 /// An answer: what the command gave back, or the error it ended in.
@@ -145,6 +105,50 @@ fn machine(w: &Wire) -> Result<Machine, String> {
 
 fn running(w: &Wire) -> Reported {
     beta(&report(w, &settings(), NOW)).running.clone().unwrap()
+}
+
+/// Keeps the line the adapter asks, and answers that there is no machine.
+#[derive(Default)]
+struct Lines(RefCell<Vec<Line>>);
+
+impl Transport for Lines {
+    fn call(
+        &self,
+        line: &Line,
+        _: Option<&[u8]>,
+        _: How,
+    ) -> io::Result<factory_api::factory::Output> {
+        self.0.borrow_mut().push(line.clone());
+        Ok(factory_api::factory::Output {
+            status: Some(1),
+            stdout: Vec::new(),
+            stderr: "Error: Instance not found".to_owned(),
+        })
+    }
+}
+
+/// The adapter's line for the state of `name`.
+fn state_line(name: &str) -> Vec<String> {
+    let m = IncusMachines::new(Lines::default());
+    m.state(&Target::Factory(MachineName::new(name).unwrap()))
+        .unwrap();
+    m.transport().0.borrow()[0].argv()
+}
+
+/// ssh to the host, sudo, and the adapter's line whole: the state's, and
+/// the factory's command as its user, each argument quoted.
+#[test]
+fn each_line_is_the_adapter_s_after_ssh_and_sudo() {
+    let w = Wire::up();
+    report(&w, &settings(), NOW);
+    let asked = w.asked();
+    let then = |a: &[String]| [vec!["tehas".to_owned(), "sudo".to_owned()], a.to_vec()].concat();
+    assert_eq!(asked[1].1, then(&state_line("beta")));
+    let api = ["'api'".to_owned(), "'--json'".to_owned()];
+    let user = Incus {
+        user: "tehas".to_owned(),
+    };
+    assert_eq!(asked[2].1, then(&user.line("beta", &api).argv()));
 }
 
 #[test]
@@ -270,11 +274,15 @@ fn an_api_read_says_as_before() {
     );
 }
 
+/// Not kept: before IND-G1 slice 12 this said `the machine's state:
+/// expected ident at line 1 column 2`. The adapter's one reading of the
+/// state answers both this and a status industry does not know as
+/// `Fault::Unread`, and the report shows the words of neither.
 #[test]
-fn a_state_answer_that_is_not_json_says_why() {
+fn a_state_answer_that_is_not_json_is_not_shown_either() {
     let w = Wire::up().on(STATE, Answer::Out(Some(0), "not json", ""));
     assert_eq!(
         machine(&w),
-        Err("the machine's state: expected ident at line 1 column 2".to_owned())
+        Err("the machine's state is neither running nor stopped".to_owned())
     );
 }

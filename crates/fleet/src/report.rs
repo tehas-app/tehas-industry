@@ -5,8 +5,10 @@
 //! `ssh`, and makes only these reads, each through the runner:
 //!
 //! - the host's release: `industry version`
-//! - each factory's machine state: `incus query /1.0/instances/<name>/state`
-//! - each factory's api: `tehas api --json` in its machine, as its user
+//! - each factory's machine state, through the machine port's
+//!   [`MachineState`], the Incus adapter over `ssh <host> sudo`
+//! - each factory's api: `tehas api --json` in its machine, as its user,
+//!   the adapter's line of factory-api's [`Backend`] over the same ssh
 //!
 //! Nothing is written, started, stopped or launched. It asks GitHub nothing:
 //! the tag a factory moves to is the one its `factory.toml` names in the
@@ -20,6 +22,8 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use factory_api::factory::{Backend, Factory as FactoryApi, quote};
+use provision::backend::Incus;
+use provision::{Fault, How, IncusMachines, Line, MachineName, MachineState, Target, Transport};
 use settings::view::fleet::Fleet;
 
 use crate::Seconds;
@@ -88,13 +92,8 @@ pub enum Reported {
     Unread(String),
 }
 
-/// A factory's machine.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Machine {
-    Running,
-    Stopped,
-    Missing,
-}
+/// A factory's machine: the machine port's word for it.
+pub use provision::Presence as Machine;
 
 /// One factory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,8 +127,30 @@ pub fn usable(tag: &str) -> bool {
     tag.chars().count() <= REPORTED_MAX && !tag.chars().any(char::is_control)
 }
 
-/// The report for the settings checkout at `settings_dir`, at `now`.
+/// How the report reaches past a host's release: the state of its
+/// machines and its factories' own command. Over ssh in use ([`report`]);
+/// a test passes the machine port's fake and a backend of its own.
+pub trait Reach {
+    /// The machines on the host `target`. The report only reads them.
+    fn machines<'a>(&'a self, target: &'a str) -> impl MachineState + 'a;
+    /// The factories on `target`, whose command runs as `user`.
+    fn factories<'a>(&'a self, target: &'a str, user: &'a str) -> impl Backend + 'a;
+}
+
+/// The report for the settings checkout at `settings_dir`, at `now`, each
+/// host read over ssh.
 pub fn report(r: &dyn Runner, settings_dir: &Path, now: Seconds) -> Report {
+    report_with(r, &OverSsh(r), settings_dir, now)
+}
+
+/// [`report`], reaching the machines and factories through `reach`. The
+/// hosts' releases are read with `r`.
+pub fn report_with(
+    r: &dyn Runner,
+    reach: &impl Reach,
+    settings_dir: &Path,
+    now: Seconds,
+) -> Report {
     let s = match settings::load(settings_dir) {
         Ok(s) => s,
         Err(p) => return Report::Settings(p.0),
@@ -143,7 +164,7 @@ pub fn report(r: &dyn Runner, settings_dir: &Path, now: Seconds) -> Report {
         .iter()
         .map(|(name, i)| {
             let planned = |f: &String| fleet.planned.get(f).cloned();
-            industry(r, &fleet.user, name, i, &planned)
+            industry(r, reach, &fleet.user, name, i, &planned)
         })
         .collect();
     Report::Read {
@@ -154,6 +175,7 @@ pub fn report(r: &dyn Runner, settings_dir: &Path, now: Seconds) -> Report {
 
 fn industry(
     r: &dyn Runner,
+    reach: &impl Reach,
     user: &str,
     name: &str,
     fleet: &settings::view::fleet::Industry,
@@ -162,6 +184,8 @@ fn industry(
     let target = name.to_owned();
     let host = host(r, &target, fleet.tag.clone());
     let reached = matches!(host, Host::Read { .. });
+    let machines = reach.machines(name);
+    let backend = reach.factories(name, user);
     let factories = fleet
         .factories
         .iter()
@@ -175,8 +199,8 @@ fn industry(
                     running: None,
                 };
             }
-            let machine = machine(r, &target, f);
-            let running = matches!(machine, Ok(Machine::Running)).then(|| api(r, &target, user, f));
+            let machine = machine(&machines, f);
+            let running = matches!(machine, Ok(Machine::Running)).then(|| api(&backend, f));
             Factory {
                 name: f.clone(),
                 planned,
@@ -225,64 +249,97 @@ fn host(r: &dyn Runner, target: &str, planned: Option<String>) -> Host {
     Host::Read { running, planned }
 }
 
-fn machine(r: &dyn Runner, target: &str, name: &str) -> Result<Machine, String> {
-    let path = format!("/1.0/instances/{name}/state");
-    let out = ssh(r, target, &["sudo", "incus", "query", &path])?;
-    if !out.ok() {
-        if out.stderr.contains("not found") {
-            return Ok(Machine::Missing);
-        }
-        return Err(format!("the machine's state: {}", out.failure()));
-    }
-    let v: serde_json::Value =
-        serde_json::from_slice(&out.stdout).map_err(|e| format!("the machine's state: {e}"))?;
-    match v["status"].as_str() {
-        Some("Running") => Ok(Machine::Running),
-        Some("Stopped") => Ok(Machine::Stopped),
-        // What it said is not shown: it is not a state industry knows.
-        _ => Err("the machine's state is neither running nor stopped".to_owned()),
+/// What it said is not shown: it is not a state industry knows.
+const NEITHER: &str = "the machine's state is neither running nor stopped";
+
+fn machine(machines: &impl MachineState, name: &str) -> Result<Machine, String> {
+    // A name Incus could not hold has no machine, and nothing is asked.
+    let Ok(m) = MachineName::new(name) else {
+        return Ok(Machine::Missing);
+    };
+    match machines.state(&Target::Factory(m)) {
+        Err(Fault::Unread { .. }) => Err(NEITHER.to_owned()),
+        got => got.map_err(|e| e.to_string()),
     }
 }
 
-/// A factory's machine on an industry's host, reached over `ssh` and
-/// `sudo incus`: fleet's [`Backend`], so the factory's command is named by
-/// factory-api's [`factory_api::factory::Factory`] and never spelled here.
+/// The hosts over `ssh`, as the runner reaches them.
+struct OverSsh<'a>(&'a dyn Runner);
+
+impl Reach for OverSsh<'_> {
+    fn machines<'a>(&'a self, target: &'a str) -> impl MachineState + 'a {
+        IncusMachines::new(Ssh { r: self.0, target })
+    }
+
+    fn factories<'a>(&'a self, target: &'a str, user: &'a str) -> impl Backend + 'a {
+        Factories {
+            ssh: Ssh { r: self.0, target },
+            incus: Incus {
+                user: user.to_owned(),
+            },
+        }
+    }
+}
+
+/// Incus on an industry's host, asked as root: the adapter's line with
+/// `ssh <target> sudo` in front. ssh joins the words into one line for the
+/// far side's shell, so a word that may carry free text is quoted before it
+/// gets here, as the factory's arguments are.
 struct Ssh<'a> {
     r: &'a dyn Runner,
     target: &'a str,
-    user: &'a str,
 }
 
-impl Backend for Ssh<'_> {
+impl Transport for Ssh<'_> {
+    fn call(
+        &self,
+        line: &Line,
+        stdin: Option<&[u8]>,
+        how: How,
+    ) -> io::Result<factory_api::factory::Output> {
+        if stdin.is_some() || how != How::Ask {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the report only asks, with no input",
+            ));
+        }
+        let mut words = vec!["sudo", line.program()];
+        words.extend(line.args().iter().map(String::as_str));
+        let out = ssh(self.r, self.target, &words).map_err(io::Error::other)?;
+        Ok(factory_api::factory::Output {
+            status: out.status,
+            stdout: out.stdout,
+            stderr: out.stderr.trim().to_owned(),
+        })
+    }
+}
+
+/// A factory's machine on an industry's host: fleet's [`Backend`], so the
+/// factory's command is named by factory-api's
+/// [`factory_api::factory::Factory`] and its line written by the Incus
+/// adapter, never here.
+struct Factories<'a> {
+    ssh: Ssh<'a>,
+    incus: Incus,
+}
+
+impl Backend for Factories<'_> {
     /// The runner is not async: the command runs here, and the future is
-    /// ready when it is returned. ssh joins its words into one line for the
-    /// far side's shell, so each argument of `tehas` is quoted: some carry
-    /// free text (a limit's reason, a host message).
+    /// ready when it is returned. Each argument of `tehas` is quoted for
+    /// the far side's shell: some carry free text (a limit's reason, a host
+    /// message).
     fn run(
         &self,
         factory: &str,
         args: &[String],
     ) -> impl Future<Output = io::Result<factory_api::factory::Output>> + Send {
-        let home = format!("/home/{}", self.user);
-        let tehas = format!("{home}/tehas/bin/tehas");
-        let mut all = vec![
-            "sudo", "incus", "exec", factory, "--cwd", &home, "--", "runuser", "-u", self.user,
-            "--", &tehas,
-        ];
         let quoted: Vec<String> = args.iter().map(|a| quote(a)).collect();
-        all.extend(quoted.iter().map(String::as_str));
-        let out = ssh(self.r, self.target, &all)
-            .map(|o| factory_api::factory::Output {
-                status: o.status,
-                stdout: o.stdout,
-                stderr: o.stderr,
-            })
-            .map_err(io::Error::other);
-        std::future::ready(out)
+        let line = self.incus.line(factory, &quoted);
+        std::future::ready(self.ssh.call(&line, None, How::Ask))
     }
 }
 
-/// The answer of a future that is ready at once, as [`Ssh`]'s are.
+/// The answer of a future that is ready at once, as [`Factories`]' are.
 fn now<F: Future<Output = io::Result<factory_api::factory::Output>>>(
     f: F,
 ) -> io::Result<factory_api::factory::Output> {
@@ -292,9 +349,8 @@ fn now<F: Future<Output = io::Result<factory_api::factory::Output>>>(
     }
 }
 
-fn api(r: &dyn Runner, target: &str, user: &str, name: &str) -> Reported {
-    let ssh = Ssh { r, target, user };
-    let out = match now(FactoryApi::new(&ssh, name).api()) {
+fn api(backend: &impl Backend, name: &str) -> Reported {
+    let out = match now(FactoryApi::new(backend, name).api()) {
         Ok(o) => o,
         Err(e) => return Reported::Unread(e.to_string()),
     };
