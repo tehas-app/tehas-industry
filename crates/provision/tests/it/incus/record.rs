@@ -141,7 +141,7 @@ impl Guard {
                 Some(n) => named(n),
                 None => refuse("a query not of an instance's state"),
             },
-            ["exec", n, ..] => named(n),
+            ["exec", n, "--", ..] => named(n),
             ["config", "get", n, key] if note_key(key) || limit_key(key) => named(n),
             ["config", "set", n, key, _] if note_key(key) => named(n),
             ["config", "set", n, sets @ ..]
@@ -250,6 +250,10 @@ impl SshTarget {
     fn host(&self) -> &str {
         self.0.rsplit('@').next().unwrap_or(&self.0)
     }
+
+    fn user(&self) -> Option<&str> {
+        self.0.rsplit_once('@').map(|(u, _)| u)
+    }
 }
 
 /// ssh's words for one incus line: `timeout` on the host as well as the
@@ -298,11 +302,13 @@ impl Wire for SshWire {
 /// text. Each address keeps one stand-in for the whole recording.
 struct Scrub {
     words: Vec<(String, String)>,
+    /// The ssh user, replaced only as a whole word.
+    user: Option<String>,
     seen: RefCell<Vec<(String, String)>>,
 }
 
 impl Scrub {
-    fn new(names: &Names, host: Option<&str>) -> Scrub {
+    fn new(names: &Names, host: Option<&str>, user: Option<&str>) -> Scrub {
         let mut words = vec![
             (names.gone.clone(), format!("{SCRUBBED_NAME}-gone")),
             (names.name.clone(), SCRUBBED_NAME.to_owned()),
@@ -312,6 +318,7 @@ impl Scrub {
         }
         Scrub {
             words,
+            user: user.filter(|u| !u.is_empty()).map(str::to_owned),
             seen: RefCell::new(Vec::new()),
         }
     }
@@ -332,6 +339,9 @@ impl Scrub {
         for (from, to) in &self.words {
             out = out.replace(from.as_str(), to);
         }
+        if let Some(u) = &self.user {
+            out = whole_word(&out, u, "<user>");
+        }
         home(&out)
     }
 
@@ -343,7 +353,11 @@ impl Scrub {
         let kind = if let Ok(v4) = core.parse::<Ipv4Addr>() {
             (!v4.is_loopback() && !v4.is_unspecified()).then_some(0)
         } else if let Ok(v6) = core.parse::<Ipv6Addr>() {
-            (!v6.is_loopback() && !v6.is_unspecified()).then_some(1)
+            if v6.is_unicast_link_local() {
+                Some(3)
+            } else {
+                (!v6.is_loopback() && !v6.is_unspecified()).then_some(1)
+            }
         } else if is_mac(core) {
             Some(2)
         } else {
@@ -365,11 +379,29 @@ impl Scrub {
         let to = match kind {
             0 => format!("192.0.2.{}", i.min(254)),
             1 => format!("2001:db8::{i:x}"),
+            3 => format!("fe80::{i:x}"),
             _ => format!("00:16:3e:00:00:{:02x}", i.min(255)),
         };
         seen.push((core.to_owned(), to.clone()));
         format!("{to}{tail}")
     }
+}
+
+/// `s` with each `word` that stands alone, not inside a longer word, as `to`.
+fn whole_word(s: &str, word: &str, to: &str) -> String {
+    let part =
+        |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find(word) {
+        let (before, after) = (&rest[..i], &rest[i + word.len()..]);
+        let alone = !part(before.chars().next_back()) && !part(after.chars().next());
+        out.push_str(before);
+        out.push_str(if alone { to } else { word });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn is_mac(s: &str) -> bool {
@@ -407,9 +439,9 @@ struct Live<W: Wire> {
 }
 
 impl<W: Wire> Live<W> {
-    fn new(names: Names, wire: W, host: Option<&str>) -> Live<W> {
+    fn new(names: Names, wire: W, host: Option<&str>, user: Option<&str>) -> Live<W> {
         Live {
-            scrub: Scrub::new(&names, host),
+            scrub: Scrub::new(&names, host, user),
             guard: Guard::new(names),
             wire,
             step: RefCell::new(None),
@@ -708,7 +740,13 @@ fn live() {
         .and_then(|t| SshTarget::new(&t))
         .unwrap_or_else(|e| panic!("{e}"));
     let host = target.host().to_owned();
-    let live = Live::new(Names::random(), SshWire(target), Some(&host));
+    let user = target.user().map(str::to_owned);
+    let live = Live::new(
+        Names::random(),
+        SshWire(target),
+        Some(&host),
+        user.as_deref(),
+    );
     eprintln!("recording with {}", live.guard.names.name);
     live.step("incus version, the recorder's own check");
     let out = live
@@ -798,6 +836,9 @@ mod guards {
             "incus info acme-web",
             "incus exec industry-record-0a1b2c3e -- true",
             "incus exec industry-record- -- true",
+            "incus exec industry-record-0a1b2c3d --project other -- true",
+            "incus exec industry-record-0a1b2c3d --target other -- true",
+            "incus exec industry-record-0a1b2c3d true",
             "incus stop --force acme-web",
             "incus delete industry-check",
             "incus delete --force workshop",
@@ -818,7 +859,7 @@ mod guards {
     /// Guard 1, through the adapter: the refusal comes before the wire.
     #[test]
     fn the_adapter_s_line_for_another_instance_never_reaches_the_wire() {
-        let live = Live::new(names(), Fake::new(""), None);
+        let live = Live::new(names(), Fake::new(""), None, None);
         let m = machines(&live, true);
         let other = Target::Factory(MachineName::new("acme-web").unwrap());
         let r = catch_unwind(AssertUnwindSafe(|| m.state(&other)));
@@ -881,7 +922,7 @@ mod guards {
     /// Guard 4.
     #[test]
     fn the_cleanup_runs_on_a_failure_and_checks_nothing_is_left() {
-        let live = Live::new(names(), Fake::new(""), None);
+        let live = Live::new(names(), Fake::new(""), None, None);
         let r = catch_unwind(AssertUnwindSafe(|| {
             let _clean = Cleanup(&live);
             panic!("a recording that failed");
@@ -902,7 +943,7 @@ mod guards {
 
     #[test]
     fn the_cleanup_fails_loudly_when_an_instance_is_left() {
-        let live = Live::new(names(), Fake::new("industry-record-0a1b2c3d\n"), None);
+        let live = Live::new(names(), Fake::new("industry-record-0a1b2c3d\n"), None, None);
         let r = catch_unwind(AssertUnwindSafe(|| drop(Cleanup(&live))));
         let e = r.unwrap_err();
         let said = e.downcast_ref::<String>().unwrap();
@@ -972,6 +1013,8 @@ mod guards {
     fn the_ssh_target_comes_from_the_operator_and_is_one_word() {
         assert!(SshTarget::new("ops@lab-host").is_ok());
         assert_eq!(SshTarget::new("ops@lab-host").unwrap().host(), "lab-host");
+        assert_eq!(SshTarget::new("ops@lab-host").unwrap().user(), Some("ops"));
+        assert_eq!(SshTarget::new("lab-host").unwrap().user(), None);
         for bad in ["", "-oProxyCommand=x", "a b", "host;rm", "$(x)"] {
             assert!(SshTarget::new(bad).is_err(), "{bad}");
         }
@@ -979,7 +1022,7 @@ mod guards {
 
     #[test]
     fn a_sample_keeps_the_input_s_length_never_the_input() {
-        let live = Live::new(names(), Fake::new(""), None);
+        let live = Live::new(names(), Fake::new(""), None, None);
         live.step("put");
         let secret = b"the body of a secret";
         live.send(
@@ -994,13 +1037,14 @@ mod guards {
     }
 
     #[test]
-    fn addresses_paths_the_host_and_the_suffix_are_scrubbed() {
-        let s = Scrub::new(&names(), Some("lab-host"));
+    fn addresses_paths_the_host_the_user_and_the_suffix_are_scrubbed() {
+        let s = Scrub::new(&names(), Some("lab-host"), Some("ops"));
         let text = "{\"address\":\"203.0.113.40\",\"gw\":\"203.0.113.1\",\"again\":\"203.0.113.40\",\
                     \"v6\":\"2001:db8:ffff::5\",\"hwaddr\":\"10:66:6a:01:02:03\",\
                     \"lo\":\"127.0.0.1\",\"name\":\"industry-record-0a1b2c3d\",\
                     \"gone\":\"industry-record-0a1b2c3d-gone\",\"at\":\"lab-host\",\
-                    \"p\":\"/home/someone/x\",\"dial\":\"tcp 203.0.113.7:8443\",\"v\":\"7.2\",\"q\":\"/1.0/instances\"}";
+                    \"p\":\"/home/someone/x\",\"dial\":\"tcp 203.0.113.7:8443\",\"v\":\"7.2\",\"q\":\"/1.0/instances\",\
+                    \"by\":\"ops\",\"verb\":\"stops\",\"ll\":\"fe80::216:3eff:fe12:3456\"}";
         let out = s.text(text);
         for gone in [
             "203.0.113",
@@ -1009,6 +1053,8 @@ mod guards {
             "0a1b2c3d",
             "lab-host",
             "someone",
+            "\"ops\"",
+            "fe80::216",
         ] {
             assert!(!out.contains(gone), "{gone} in {out}");
         }
@@ -1026,6 +1072,9 @@ mod guards {
             "\"7.2\"",
             "/1.0/instances",
             "tcp 192.0.2.5:8443",
+            "\"by\":\"<user>\"",
+            "\"verb\":\"stops\"",
+            "\"ll\":\"fe80::6\"",
         ] {
             assert!(out.contains(kept), "{kept} not in {out}");
         }
