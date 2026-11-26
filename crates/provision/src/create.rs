@@ -2136,7 +2136,7 @@ pub fn check_mcp_keys(
 ) -> Result<(), String> {
     if mcp_readers(settings, name) {
         let all = tokens(secrets, repo, name)?;
-        with_mcp("", &all, name, true)?;
+        with_mcp("", &all, name)?;
     }
     Ok(())
 }
@@ -2147,22 +2147,16 @@ pub fn check_mcp_keys(
 /// `~/.config/tehas/env`; a line of the secrets that sets any of
 /// [`settings::MCP_SETTINGS`] is left out, so the server has industry's key
 /// alone.
-pub fn with_mcp(tokens: &str, all: &str, name: &str, chat: bool) -> Result<String, String> {
-    let full = chat
-        .then(|| mcp_key(all, name, "[workshop]", &settings::mcp_key_env(name)))
-        .transpose()?;
+pub fn with_mcp(tokens: &str, all: &str, name: &str) -> Result<String, String> {
+    let full = mcp_key(all, name, "[workshop]", &settings::mcp_key_env(name))?;
     let mut out: String = tokens
         .lines()
         .filter(|l| sets(l).is_none_or(|n| !settings::MCP_SETTINGS.contains(&n)))
         .map(|l| format!("{l}\n"))
         .collect();
-    if chat {
-        out.push_str("# Set by industry: the chat reads this factory through its MCP server.\n");
-    }
+    out.push_str("# Set by industry: the chat reads this factory through its MCP server.\n");
     out.push_str("TEHAS_MCP=1\n");
-    if let Some(key) = full {
-        out.push_str(&format!("{}={key}\n", MCP_KEYS));
-    }
+    out.push_str(&format!("{}={full}\n", MCP_KEYS));
     Ok(out)
 }
 
@@ -2310,7 +2304,7 @@ fn env_tokens(
 ) -> Result<String, String> {
     let mut tokens = factory_tokens(all, name, gateway)?;
     if mcp_readers(settings, name) {
-        tokens = with_mcp(&tokens, all, name, true)?;
+        tokens = with_mcp(&tokens, all, name)?;
     }
     Ok(with_industry_version(&tokens, industry_version))
 }

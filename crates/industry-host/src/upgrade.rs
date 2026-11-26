@@ -39,9 +39,11 @@ pub fn programs() -> Result<Vec<&'static str>, String> {
 /// refused too.
 const OLDEST: &str = "v1.0.0";
 
-/// The 1.x concierge's container. 2.0 has no concierge and looks after no
-/// such container, so no upgrade goes ahead beside it.
-const CONCIERGE_LEFT: &str = "concierge";
+/// The 1.x concierge's one name on a host: its container, and the secrets
+/// layer that held its tokens ([`crate::creds::UPGRADE_ONLY_LAYER`]). 2.0
+/// has no concierge and looks after neither, so no upgrade goes ahead
+/// beside the container.
+pub(crate) const CONCIERGE: &str = "concierge";
 
 /// Why an upgrade is refused on this host before anything is read or
 /// changed, or None: a container named `concierge`, the 1.x concierge's,
@@ -51,11 +53,11 @@ const CONCIERGE_LEFT: &str = "concierge";
 /// told it is clear on a question that was not answered, so an error is
 /// refused with 78 as well (fail closed).
 pub fn container_left<R: Runner>(r: &R) -> Result<Option<String>, String> {
-    match provision::backend::container_there(r, CONCIERGE_LEFT) {
+    match provision::backend::container_there(r, CONCIERGE) {
         Ok(true) => Ok(Some(format!(
-            "the container {CONCIERGE_LEFT}, the 1.x concierge's, is still on this host: \
-             stop and delete it first (incus stop {CONCIERGE_LEFT}; incus delete \
-             {CONCIERGE_LEFT}), as docs/upgrade-2.0.md says; nothing was changed"
+            "the container {CONCIERGE}, the 1.x concierge's, is still on this host: \
+             stop and delete it first (incus stop {CONCIERGE}; incus delete \
+             {CONCIERGE}), as docs/upgrade-2.0.md says; nothing was changed"
         ))),
         Ok(false) => Ok(None),
         Err(e) => Err(format!("{e}; nothing was changed")),

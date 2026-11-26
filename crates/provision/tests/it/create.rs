@@ -2781,7 +2781,6 @@ fn a_chat_factory_gets_the_switch_and_industrys_key_in_its_tokens() {
             "GH_TOKEN=gh\nTEHAS_MCP=0\nexport TEHAS_MCP_KEYS=\"old\"\n",
             &all,
             "acme-web",
-            true
         )
         .unwrap(),
         format!(
@@ -2794,7 +2793,7 @@ fn a_chat_factory_gets_the_switch_and_industrys_key_in_its_tokens() {
 
 #[test]
 fn a_chat_factory_needs_a_good_mcp_key() {
-    let e = with_mcp("GH_TOKEN=gh\n", "GH_TOKEN=gh\n", "acme-web", true).unwrap_err();
+    let e = with_mcp("GH_TOKEN=gh\n", "GH_TOKEN=gh\n", "acme-web").unwrap_err();
     assert!(
         e.contains("INDUSTRY_MCP_KEY_ACME_WEB") && e.contains("init"),
         "{e}"
@@ -2806,7 +2805,7 @@ fn a_chat_factory_needs_a_good_mcp_key() {
     ] {
         // Quoted, as the secrets file's grammar takes a value with a space.
         let all = format!("INDUSTRY_MCP_KEY_ACME_WEB='{bad}'\n");
-        let e = with_mcp("", &all, "acme-web", true).unwrap_err();
+        let e = with_mcp("", &all, "acme-web").unwrap_err();
         assert!(
             e.contains("INDUSTRY_MCP_KEY_ACME_WEB") && e.contains("at least 32"),
             "{bad:?}: {e}"

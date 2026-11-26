@@ -35,10 +35,12 @@ fn project_layer(f: &str) -> Result<(), String> {
 /// The layers of industry's own that are not the shared one.
 pub const OWN_LAYERS: [&str; 1] = [settings::MILLWRIGHT];
 
-/// The 1.x concierge's layer. Nothing reads or writes it now, but a 1.0.x
-/// host may hold one: `industry upgrade` reads it to unset what 2.0 does not
-/// read, and `secrets unset --factory concierge` takes a name out of it.
-pub(crate) const UPGRADE_ONLY_LAYER: &str = "concierge";
+/// The 1.x concierge's layer, named by the one owner of its name
+/// ([`crate::upgrade::CONCIERGE`]). Nothing reads or writes it now, but a
+/// 1.0.x host may hold one: `industry upgrade` reads it to unset what 2.0
+/// does not read, and `secrets unset --factory concierge` takes a name out
+/// of it.
+pub(crate) const UPGRADE_ONLY_LAYER: &str = crate::upgrade::CONCIERGE;
 
 /// Characters a value may have and stay unquoted.
 fn plain(v: &str) -> bool {

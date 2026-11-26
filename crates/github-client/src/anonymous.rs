@@ -23,15 +23,11 @@ const WAIT_SECS: i64 = 60;
 /// The anonymous allowance renews within the hour, so a later time is wrong.
 const WAIT_MAX_SECS: i64 = 3600;
 
-/// What is kept back from tokenless reads each hour for `factories`
-/// factories: six of each, and four. A read that finds GitHub's allowance at
-/// it waits for the allowance to renew.
-fn gate_reserve(factories: usize) -> i64 {
-    i64::try_from(factories)
-        .unwrap_or(i64::MAX / 6)
-        .saturating_mul(6)
-        .saturating_add(4)
-}
+/// What is kept back from tokenless reads each hour: ten, one factory's
+/// six and four from when the concierge counted its factories into the
+/// gate. A read that finds GitHub's allowance at it waits for the
+/// allowance to renew.
+const RESERVE: i64 = 10;
 
 /// Who a request to GitHub is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -148,7 +144,7 @@ impl Anonymous {
             http: Http::new(AGENT),
             base: base.trim_end_matches('/').to_owned(),
             wait: Mutex::new(0),
-            reserve: gate_reserve(1),
+            reserve: RESERVE,
         }
     }
 
