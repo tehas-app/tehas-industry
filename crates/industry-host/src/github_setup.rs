@@ -29,7 +29,6 @@ use super::settings_phase;
 use provision::create::Runner;
 use provision::github::{self, App};
 use provision::layout::Layout;
-use provision::layout::release;
 
 /// The app's repository permissions (spec, "App permissions"): the same
 /// seven a standalone factory's app holds. No workflows, no administration,
@@ -381,7 +380,10 @@ fn github_repo(url: &str) -> Option<String> {
 /// Every repository the app must reach, once each, in order: each factory's
 /// `TEHAS_REPO` and the `TEHAS_*_REPO` its `instance.env` sets (the
 /// improve, review, release and backlog repositories), the settings
-/// repository, and the release repositories of tehas and of industry.
+/// repository, and tehas's release repository. Industry's own releases are
+/// downloaded with no credential (tehas-industry#1824), so its repository
+/// is not among them: an App installed there would hold write access to
+/// industry's source.
 pub fn repos(s: &Settings, dir: &Path, settings_url: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut add = |r: &str| {
@@ -400,20 +402,17 @@ pub fn repos(s: &Settings, dir: &Path, settings_url: &str) -> Vec<String> {
         Source::Release { repo } => add(repo),
         Source::Checkout { .. } => add(settings::RELEASE_REPO_DEFAULT),
     }
-    add(release::REPO);
     out
 }
 
 /// The release repositories of `repos`: those industry only downloads
-/// releases from. A public one needs no installation.
+/// releases from, tehas's. A public one needs no installation.
 pub fn release_repos(s: &Settings) -> Vec<String> {
     let Backend::Incus { source, .. } = &s.backend;
-    let mut out = vec![release::REPO.to_owned()];
-    out.push(match source {
+    vec![match source {
         Source::Release { repo } => repo.clone(),
         Source::Checkout { .. } => settings::RELEASE_REPO_DEFAULT.to_owned(),
-    });
-    out
+    }]
 }
 
 /// The repositories a factory works on, once each, in order: its

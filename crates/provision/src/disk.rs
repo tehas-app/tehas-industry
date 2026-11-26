@@ -1153,14 +1153,7 @@ pub fn hold_beside(loop_state: &Path, now: i64) -> Hold {
 
 /// The last finding, or None when there is none.
 pub fn load(dir: &Path) -> Result<Option<Finding>, String> {
-    let path = dir.join(FINDING);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text)
-            .map(Some)
-            .map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
+    crate::analytics::read_json(&dir.join(FINDING))
 }
 
 /// Write the finding whole, or not at all.
