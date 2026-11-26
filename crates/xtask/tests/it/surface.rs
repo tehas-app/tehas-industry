@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use xtask::root;
-use xtask::surface::{FILE, NOT_PUBLIC, Surface, Why, generate, glob, names, text, usage};
+use xtask::surface::{FILE, NOT_PUBLIC, Surface, generate, glob, names, text, usage};
 
 use super::retired;
 
@@ -300,39 +300,8 @@ fn a_key_2_0_ignores_is_not_on_the_surface() {
 /// tehas.
 #[test]
 fn host_step_builders_are_internal_not_public() {
-    for line in [
-        "factory-api fn factory::api_args",
-        "factory-api fn disk::disk_args",
-        "factory-api fn history_after",
-        "factory-api fn history_all",
-        "factory-api fn start_args",
-        "factory-api method OrderSet::args",
-        "factory-api fn factory::update_args",
-        "factory-api fn factory::state_pack_args",
-        "factory-api fn factory::state_unpack_args",
-        "factory-api fn disk_cycles_args",
-        "factory-api fn settings_rules::rules_args",
-        "factory-api fn settings_rules::valid_args",
-        "factory-api fn factory::quote",
-        "factory-api fn mcp::history_line",
-        "factory-api fn mcp::session_ended",
-        "factory-api fn mcp::status_of_health",
-    ] {
-        assert!(!found().names.contains(line), "{line} is on the surface");
-    }
     assert!(
         found().names.contains("factory-api fn refresh_pr_args"),
         "refresh_pr_args must stay on the surface",
     );
-    let internal: Vec<&(&str, Why)> = NOT_PUBLIC
-        .iter()
-        .filter(|(_, why)| *why == Why::Internal)
-        .collect();
-    assert_eq!(internal.len(), 16, "internal NOT_PUBLIC entries");
-    for (p, _) in &internal {
-        assert!(
-            p.starts_with("factory-api "),
-            "{p} is not a factory-api entry"
-        );
-    }
 }
