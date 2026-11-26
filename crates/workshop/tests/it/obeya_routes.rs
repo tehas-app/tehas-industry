@@ -3725,10 +3725,9 @@ async fn a_point_is_not_added_while_the_ticket_or_its_epic_is_built() {
     assert!(person_writes(&r).is_empty());
 }
 
-/// `/change` and `/text` on ticket `n` of the rig: both refused as frozen,
-/// with the same status and sentence.
-async fn change_refused_as_text_is(n: u64, says: &str) {
-    let r = rig().await;
+/// `/change` and `/text` on ticket `n` of `r`: both refused with 409 and
+/// the same sentence, and nothing written.
+async fn change_refused_as_text_is(r: &Rig, n: u64, says: &str) {
     r.tracker.track("janit");
     let session = r.session().await;
     let text = r
@@ -3754,12 +3753,13 @@ async fn change_refused_as_text_is(n: u64, says: &str) {
         change.1
     );
     assert_eq!(change, text, "{n}");
-    assert!(person_writes(&r).is_empty());
+    assert!(person_writes(r).is_empty());
 }
 
 #[tokio::test]
 async fn a_change_to_an_epic_with_a_part_underway_is_refused_as_a_point_is() {
     change_refused_as_text_is(
+        &rig().await,
         405,
         "#406, a part of epic #405, is being blueprinted or built.",
     )
@@ -3769,6 +3769,7 @@ async fn a_change_to_an_epic_with_a_part_underway_is_refused_as_a_point_is() {
 #[tokio::test]
 async fn a_change_to_a_part_beside_one_underway_is_refused_as_a_point_is() {
     change_refused_as_text_is(
+        &rig().await,
         407,
         "#406, a part of epic #405, is being blueprinted or built.",
     )
@@ -3788,25 +3789,17 @@ async fn a_change_to_a_ticket_in_no_busy_epic_reaches_the_wizard() {
             Some(json!({"title": "T", "body": "B"})),
         )
         .await;
-    assert_ne!(status, 409, "{body}");
-    assert_eq!(body, json!({"number": 432, "changed": true}));
+    assert_eq!(body, json!({"number": 432, "changed": true}), "{status}");
 }
 
 #[tokio::test]
 async fn a_change_before_the_first_sync_is_refused_as_a_point_is() {
-    let r = rig_with(false).await;
-    let session = r.session().await;
-    let (status, body) = r
-        .obeya(
-            &session,
-            "POST",
-            "ticket/432/change",
-            Some(json!({"title": "T", "body": "B"})),
-        )
-        .await;
-    assert_eq!(status, 409, "{body}");
-    assert_eq!(body["error"], "The work order has not been read yet.");
-    assert!(person_writes(&r).is_empty());
+    change_refused_as_text_is(
+        &rig_with(false).await,
+        432,
+        "The work order has not been read yet.",
+    )
+    .await;
 }
 
 #[tokio::test]
