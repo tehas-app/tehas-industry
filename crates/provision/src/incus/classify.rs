@@ -1,0 +1,355 @@
+//! How Incus's answers read, and nothing else reads them: its state JSON,
+//! the words of its refusals, and the numbers the guest prints for a
+//! question the adapter asks.
+
+use std::io;
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::backend::Output;
+use crate::machines::{Fault, NameSuffix, Op, Presence, Refusal, Said, Sent, Version};
+
+/// The part of `query /1.0/instances/<n>/state` the adapter reads.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct State {
+    #[serde(default)]
+    status: Option<Status>,
+    #[serde(default)]
+    disk: Option<Disks>,
+}
+
+/// A status that is not text reads as none, as today's reading of it does.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Status {
+    Text(String),
+    Other(serde::de::IgnoredAny),
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Disks {
+    #[serde(default)]
+    root: Option<Disk>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Disk {
+    #[serde(default)]
+    usage: Option<u64>,
+}
+
+/// The state document, or why it does not read.
+pub(crate) fn parse_state(stdout: &[u8]) -> Result<State, String> {
+    serde_json::from_slice(stdout).map_err(|e| e.to_string())
+}
+
+impl State {
+    /// Running or stopped; any other status does not read, so it is never
+    /// taken for either.
+    pub(crate) fn presence(&self) -> Result<Presence, String> {
+        let text = match &self.status {
+            Some(Status::Text(t)) => Some(t.as_str()),
+            Some(Status::Other(_)) | None => None,
+        };
+        match text {
+            Some("Running") => Ok(Presence::Running),
+            Some("Stopped") => Ok(Presence::Stopped),
+            other => Err(format!("{other:?} is neither running nor stopped")),
+        }
+    }
+
+    /// What the root disk holds, in bytes.
+    pub(crate) fn root_usage(&self) -> Option<u64> {
+        self.disk.as_ref()?.root.as_ref()?.usage
+    }
+}
+
+/// A call that got no answer, or could not be made, about `what`. Only a
+/// program that could not be started is unreachable; an error after it
+/// started lost the answer, and a write may have happened.
+pub(crate) fn io(op: Op, e: &io::Error, bound: Duration, what: Option<&str>) -> Fault {
+    let said = Said::about(what, &e.to_string());
+    let sent = if op.writes() { Sent::Maybe } else { Sent::No };
+    match e.kind() {
+        io::ErrorKind::TimedOut => Fault::NoAnswer {
+            op,
+            bound,
+            sent,
+            said,
+        },
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => Fault::Unreachable(said),
+        io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported => {
+            Fault::Refused(Refusal::Invalid, said)
+        }
+        _ => Fault::Lost { op, sent, said },
+    }
+}
+
+/// Incus's own lines for a daemon it cannot reach, exactly as it starts them.
+fn daemon_down(e: &str) -> bool {
+    e.starts_with("Error: Failed to connect to local daemon")
+        || e.starts_with("Error: Get \"http://unix.socket/")
+        || e.starts_with("Error: Unable to connect to the local daemon")
+}
+
+/// What the local daemon says when it cannot be reached, for a command
+/// whose standard error is Incus's alone.
+fn unreachable(stderr: &str) -> bool {
+    daemon_down(stderr) || stderr.contains("unix.socket") || stderr.contains("permission denied")
+}
+
+/// An Incus command that exited non-zero, read by what it said, about
+/// `what`. Anything unknown is a refusal of the request, never a missing
+/// machine.
+pub(crate) fn failed(out: &Output, what: Option<&str>) -> Fault {
+    let said = Said::about(what, &out.failure());
+    let e = out.stderr.as_str();
+    if unreachable(e) {
+        Fault::Unreachable(said)
+    } else if e.contains("not found") {
+        Fault::NotFound(said)
+    } else if e.contains("already exists") {
+        Fault::Refused(Refusal::Exists, said)
+    } else if e.contains("is not running") {
+        Fault::NotRunning(said)
+    } else if e.contains("is currently running") || e.contains("is running") {
+        Fault::Refused(Refusal::Running, said)
+    } else if e.contains("in use") {
+        Fault::Refused(Refusal::InUse, said)
+    } else {
+        Fault::Refused(Refusal::Invalid, said)
+    }
+}
+
+/// A start of a machine that runs, or a stop of one that is stopped: what
+/// was asked for holds.
+pub(crate) fn already(out: &Output) -> bool {
+    out.stderr.contains("already running") || out.stderr.contains("already stopped")
+}
+
+/// Incus's own refusal of an `exec`, told apart from a guest command that
+/// exits 1 and prints an `Error:` line of its own: exit 1 and one of Incus's
+/// own lines, matched whole. A guest's `Error: ... permission denied` is
+/// the guest's answer.
+pub(crate) fn exec_refused(out: &Output, what: Option<&str>) -> Option<Fault> {
+    let e = out.stderr.as_str();
+    if out.status != Some(1) {
+        return None;
+    }
+    let incus =
+        e == "Error: Instance not found" || e == "Error: Instance is not running" || daemon_down(e);
+    incus.then(|| failed(out, what))
+}
+
+/// A device setting asked of a machine whose device is still its profile's,
+/// or that has no such device: Incus's own words for it. Any other failure
+/// is not "not set".
+pub(crate) fn no_device(out: &Output) -> bool {
+    out.status == Some(1)
+        && (out
+            .stderr
+            .contains("Device from profile(s) cannot be retrieved")
+            || out.stderr.contains("Device doesn't exist"))
+}
+
+/// The suffix the bridge's `raw.dnsmasq` answers for, when the rules are
+/// exactly the ones industry writes for `at`. Any other rules are none of
+/// industry's.
+pub(crate) fn names(text: &str, at: Ipv4Addr) -> Option<NameSuffix> {
+    let text = text.trim();
+    let rest = text.strip_prefix("address=/")?;
+    let (n, _) = rest.split_once('/')?;
+    let suffix = NameSuffix::new(n).ok()?;
+    (super::argv::dnsmasq(&suffix, at) == text).then_some(suffix)
+}
+
+/// A guest command that failed, once `exec_refused` has said Incus did not
+/// refuse it: its own words are never read as Incus's.
+pub(crate) fn guest_failed(out: &Output, what: Option<&str>) -> Fault {
+    Fault::Refused(Refusal::Invalid, Said::about(what, &out.failure()))
+}
+
+/// `cat`'s own word for a file that is not there. `incus exec` failing for
+/// any other reason is not a missing file.
+pub(crate) fn missing_file(out: &Output) -> bool {
+    out.status == Some(1)
+        && out.stderr.starts_with("cat:")
+        && out.stderr.ends_with("No such file or directory")
+}
+
+/// The first line of an answer, trimmed.
+pub(crate) fn line(stdout: &[u8]) -> String {
+    crate::backend::first_line(stdout)
+}
+
+pub(crate) fn number<T: std::str::FromStr>(stdout: &[u8]) -> Option<T> {
+    String::from_utf8_lossy(stdout).trim().parse().ok()
+}
+
+/// `limits.memory` in MiB: whole MiB only.
+pub(crate) fn memory_mib(value: &str) -> Option<u32> {
+    let bytes = crate::create::memory_bytes(value)?;
+    if !bytes.is_multiple_of(1 << 20) {
+        return None;
+    }
+    u32::try_from(bytes >> 20).ok()
+}
+
+/// `incus --version`: `7.2`, or the client's line of a longer answer.
+pub(crate) fn version(text: &str) -> Option<Version> {
+    let v = match text.lines().find(|l| l.starts_with("Client version:")) {
+        Some(line) => line.split(':').nth(1)?.trim(),
+        None => text.trim(),
+    };
+    let mut parts = v.split('.');
+    let major = parts.next()?.trim().parse().ok()?;
+    let minor = parts
+        .next()?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>()
+        .parse()
+        .ok()?;
+    Some(Version { major, minor })
+}
+
+/// `a.b.c.d/p`, the bridge's `ipv4.address`.
+pub(crate) fn address(text: &str) -> Option<(Ipv4Addr, u8)> {
+    let (ip, prefix) = text.trim().split_once('/')?;
+    let prefix: u8 = prefix.parse().ok()?;
+    (prefix <= 32).then_some(())?;
+    Some((ip.parse().ok()?, prefix))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn out(status: i32, stderr: &str) -> Output {
+        Output {
+            status: Some(status),
+            stdout: Vec::new(),
+            stderr: stderr.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_refusal_reads_by_its_words() {
+        let f = failed(&out(1, "Error: Instance not found"), None);
+        assert!(matches!(f, Fault::NotFound(_)));
+        assert_eq!(f.to_string(), "exit 1: Error: Instance not found");
+        assert!(matches!(
+            failed(&out(1, "Error: Failed to connect to local daemon"), None),
+            Fault::Unreachable(_)
+        ));
+        assert!(matches!(
+            failed(
+                &out(1, "Error: The instance is currently running, stop it first"),
+                None
+            ),
+            Fault::Refused(Refusal::Running, _)
+        ));
+        assert!(matches!(
+            failed(&out(1, "Error: something new"), None),
+            Fault::Refused(Refusal::Invalid, _)
+        ));
+        let f = failed(&out(1, "Error: boom"), Some("incus start"));
+        assert_eq!(f.to_string(), "incus start: exit 1: Error: boom");
+    }
+
+    #[test]
+    fn only_a_spawn_that_failed_is_unreachable() {
+        let spawn = io::Error::new(io::ErrorKind::NotFound, "incus: No such file");
+        assert!(matches!(
+            io(Op::SetNote, &spawn, Duration::from_secs(25), None),
+            Fault::Unreachable(_)
+        ));
+        let pipe = io::Error::new(io::ErrorKind::BrokenPipe, "incus: Broken pipe");
+        assert!(matches!(
+            io(Op::SetNote, &pipe, Duration::from_secs(25), None),
+            Fault::Lost {
+                sent: Sent::Maybe,
+                ..
+            }
+        ));
+        assert!(matches!(
+            io(Op::State, &pipe, Duration::from_secs(25), None),
+            Fault::Lost { sent: Sent::No, .. }
+        ));
+    }
+
+    #[test]
+    fn only_incus_s_own_words_say_no_device() {
+        assert!(no_device(&out(
+            1,
+            "Error: Device from profile(s) cannot be retrieved for individual instance"
+        )));
+        assert!(!no_device(&out(1, "Error: something new")));
+    }
+
+    #[test]
+    fn the_bridge_s_names_are_industry_s_rules_only() {
+        let at = Ipv4Addr::new(192, 0, 2, 1);
+        let ours = "address=/f.example/192.0.2.1\nlocal=/f.example/";
+        assert_eq!(
+            names(ours, at).map(|n| n.as_str().to_owned()),
+            Some("f.example".to_owned())
+        );
+        assert_eq!(names("", at), None);
+        assert_eq!(
+            names("address=/f.example/192.0.2.9\nlocal=/f.example/", at),
+            None
+        );
+        assert_eq!(names("server=/x/1.1.1.1", at), None);
+    }
+
+    #[test]
+    fn a_guest_error_line_is_the_guest_s() {
+        let refused = |status, e| exec_refused(&out(status, e), None).is_some();
+        assert!(refused(1, "Error: Instance is not running"));
+        assert!(refused(1, "Error: Failed to connect to local daemon"));
+        assert!(!refused(1, "Error: the guest's own words"));
+        assert!(!refused(1, "Error: open /x: permission denied"));
+        assert!(!refused(3, "Error: Instance not found"));
+        assert!(!refused(1, "cat: /x: No such file or directory"));
+    }
+
+    #[test]
+    fn only_cat_says_a_file_is_missing() {
+        assert!(missing_file(&out(1, "cat: /a: No such file or directory")));
+        assert!(!missing_file(&out(1, "Error: Instance not found")));
+    }
+
+    #[test]
+    fn numbers_and_versions_read_or_fail() {
+        assert_eq!(memory_mib("8GiB"), Some(8192));
+        assert_eq!(memory_mib("512MiB"), Some(512));
+        assert_eq!(memory_mib("lots"), None);
+        assert_eq!(
+            version("Client version: 7.2\nServer version: 7.2\n"),
+            Some(Version { major: 7, minor: 2 })
+        );
+        assert_eq!(version("6.0.4\n"), Some(Version { major: 6, minor: 0 }));
+        assert_eq!(version("seven"), None);
+        assert_eq!(
+            address("192.0.2.1/24"),
+            Some((Ipv4Addr::new(192, 0, 2, 1), 24))
+        );
+        assert_eq!(address("192.0.2.1/33"), None);
+    }
+
+    #[test]
+    fn a_state_reads_or_says_why() {
+        let s = parse_state(br#"{"status":"Running","disk":{"root":{"usage":7}}}"#).unwrap();
+        assert_eq!(s.presence(), Ok(Presence::Running));
+        assert_eq!(s.root_usage(), Some(7));
+        let s = parse_state(br#"{"status":"Frozen"}"#).unwrap();
+        assert_eq!(
+            s.presence(),
+            Err("Some(\"Frozen\") is neither running nor stopped".to_owned())
+        );
+        assert!(parse_state(b"not json").is_err());
+    }
+}

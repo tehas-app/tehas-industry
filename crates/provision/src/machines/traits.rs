@@ -1,0 +1,89 @@
+//! The port's traits. They are sync, like their callers.
+
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
+use super::{
+    Boot, Bridge, BridgeSpec, Did, Force, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids,
+    MachineName, MachineSpec, NameSuffix, Nic, Note, Pool, Presence, ProgramName, PutFile, Ran,
+    Reach, Run, Secret, Size, Target, UserName, Version,
+};
+
+/// Reads only. Fleet, millwright's reports and the doctor take this.
+pub trait MachineState {
+    /// A machine that is not there is `Ok(Missing)`, never an error.
+    fn state(&self, t: &Target) -> Got<Presence>;
+}
+
+/// The machines: made, started, stopped, changed and run in.
+pub trait Machines: MachineState {
+    /// `Refused(Exists)` when it is there.
+    fn launch(&self, t: &Target, spec: &MachineSpec) -> Did;
+    /// A machine that runs already is `Ok`.
+    fn start(&self, t: &Target) -> Did;
+    fn stop(&self, t: &Target) -> Did;
+    /// `Refused(Running)` without `force`.
+    fn delete(&self, t: &Target, force: Force) -> Did;
+    /// Asks until the machine has booted, for at most `limit`.
+    fn wait_booted(&self, t: &Target, limit: Duration) -> Got<Boot>;
+    fn size(&self, t: &Target) -> Got<Size>;
+    fn resize(&self, t: &Target, to: Size) -> Did;
+    /// None while the machine's device is its profile's.
+    fn nic(&self, t: &Target) -> Got<Option<Nic>>;
+    fn set_nic(&self, t: &Target, nic: &Nic) -> Did;
+    /// None when the note is not set.
+    fn note(&self, m: &MachineName, n: Note) -> Got<Option<String>>;
+    fn set_note(&self, m: &MachineName, n: Note, text: &str) -> Did;
+    fn clear_note(&self, m: &MachineName, n: Note) -> Did;
+    /// A command that exits non-zero in the machine is `Ok(Ran)`. A run that
+    /// keeps its first line tells the machine's own refusal (missing,
+    /// stopped) from the command's exit. A run that streams keeps no
+    /// standard error, so there a refusal reads as the command's exit 1, as
+    /// a step of today reads it.
+    fn exec(&self, t: &Target, run: &Run) -> Got<Ran>;
+    /// `run` with the output of `feed`, run on the host, on its standard
+    /// input. Either side failing fails it.
+    fn run_fed(&self, feed: &HostCommand, t: &Target, run: &Run) -> Got<Ran>;
+    /// The host's file, or with `tree` its directory, at `to`.
+    fn push(&self, t: &Target, from: &HostPath, to: &GuestFile, tree: bool) -> Did;
+    /// `body` written beside `to` and renamed over it, so a reader never
+    /// sees half of it.
+    fn put(&self, t: &Target, to: &PutFile, body: &Secret) -> Did;
+    /// The program at `from` as `/usr/local/bin/<name>`, put in place in
+    /// one rename.
+    fn install_program(&self, t: &Target, from: &HostPath, name: &ProgramName) -> Did;
+    /// A file that is not there is `Ok(None)`.
+    fn read(&self, t: &Target, p: &GuestPath) -> Got<Option<Vec<u8>>>;
+    /// The machine's file, or with `tree` its directory, at `to` on the host.
+    fn pull(
+        &self,
+        t: &Target,
+        from: &GuestPath,
+        to: &HostPath,
+        tree: bool,
+        within: Duration,
+    ) -> Did;
+    fn ids(&self, t: &Target, user: &UserName) -> Got<Ids>;
+    /// Bytes the machine's root disk holds.
+    fn root_disk_used(&self, m: &MachineName) -> Got<u64>;
+}
+
+/// The host's side: its tools, storage, bridge and profile.
+pub trait MachineHost {
+    /// None when the tools are not installed or do not say.
+    fn version(&self) -> Got<Option<Version>>;
+    fn pool(&self) -> Got<Option<Pool>>;
+    fn init_storage(&self) -> Did;
+    fn bridge(&self) -> Got<Option<Bridge>>;
+    fn create_bridge(&self, spec: &BridgeSpec) -> Did;
+    fn set_bridge_names(&self, suffix: &NameSuffix, at: Ipv4Addr) -> Did;
+    /// Whether the default profile puts machines on the bridge.
+    fn profile_on_bridge(&self) -> Got<bool>;
+    fn attach_profile(&self) -> Did;
+}
+
+/// From a throwaway machine on the bridge, what it can reach. The machine is
+/// removed after.
+pub trait BridgeProbe {
+    fn reach(&self, targets: &[Reach]) -> Got<Vec<(Reach, bool)>>;
+}

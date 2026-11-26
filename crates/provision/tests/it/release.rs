@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use provision::layout::release::{is_key, verify_industry, verify_obeya};
+use provision::layout::release::{is_key, sum_matches, verify_industry, verify_obeya};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
@@ -138,4 +138,50 @@ fn is_key_tells_a_public_key() {
     assert!(!is_key("a placeholder\n"));
     assert!(!is_key(""));
     assert!(!is_key(&fixture("obeya-release.txt.minisig")));
+}
+
+/// `sha256sum`'s line for `file`, of `data`.
+fn sum_line(file: &str, data: &[u8]) -> String {
+    use sha2::Digest;
+    let hex: String = sha2::Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{hex}  {file}\n")
+}
+
+#[test]
+fn sum_matches_takes_sha256sums_line_of_that_file_alone() {
+    let data = b"a tarball";
+    sum_matches(sum_line(OBEYA_FILE, data).as_bytes(), OBEYA_FILE, data).unwrap();
+    let e = sum_matches(
+        sum_line(OBEYA_FILE, b"another").as_bytes(),
+        OBEYA_FILE,
+        data,
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        format!("{OBEYA_FILE}: its SHA-256 is not the one {OBEYA_FILE}.sha256 names")
+    );
+    let good = sum_line(OBEYA_FILE, data);
+    let hex = &good[..64];
+    let malformed =
+        format!("{OBEYA_FILE}.sha256 is not the line sha256sum writes for {OBEYA_FILE}");
+    for bad in [
+        String::new(),
+        format!("{hex}\n"),
+        good.trim_end().to_owned(),
+        format!("{hex} {OBEYA_FILE}\n"),
+        format!("{hex} *{OBEYA_FILE}\n"),
+        format!("{hex}  {OBEYA_FILE}\r\n"),
+        format!("{good}{good}"),
+        format!("{}  {OBEYA_FILE}\n", hex.to_uppercase()),
+        format!("{hex}  other.tar.gz\n"),
+    ] {
+        let e = sum_matches(bad.as_bytes(), OBEYA_FILE, data).unwrap_err();
+        assert!(e.starts_with(&malformed), "{bad:?}: {e}");
+    }
+    let e = sum_matches(b"\xff\xfe\n", OBEYA_FILE, data).unwrap_err();
+    assert!(e.starts_with(&malformed), "{e}");
 }

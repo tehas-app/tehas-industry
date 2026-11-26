@@ -192,6 +192,14 @@ the label's name, with `kind` `phase` (from 2.0.0, tehas-obeya#124).
 `phase` is left out for every other kind. `says` is for a person and is
 not parsed.
 
+**An act's answer.** A 200 from `POST /obeya/f/<f>/ticket/<n>/act` is
+the ticket as `ticket/<n>` shows it after the act (with `said` for a
+close, a reply and an answer): once the press is written, the workshop
+drops its kept read of the ticket and reads it again for the answer, so
+`state` is the state the act left. A close answers `done`, and a start on
+a ticket that was not ready answers `queued` (`act.close.json`,
+`act.json`).
+
 **What an answer left out.** `GET /obeya/f/<f>/tickets` and `GET
 /obeya/f/<f>/releases` show the open tickets the last sync read. A ticket
 whose read failed in any way is no row of either (one closed by more than
@@ -2251,6 +2259,63 @@ and a failed read, send nothing.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | The `releases` hint on `GET /obeya/f/<f>/events` also comes when a milestones read changes the releases, alone, with no `queue` or `tickets` hint | stream hint | Obeya, which already reads `/releases` again on the `releases` hint, so its next move carries the new basis. No `factory-api` item changes, so the end-to-end tests are not affected |
+
+### factory-api's limit and host message builders are internal
+
+`LimitSet::args` and `HostMessageSet::args` built the arguments after
+`tehas` for a limit and a host message. From 2.0.0 they are internal: a
+caller asks the factory handle, `factory::Factory::limit_set` and
+`factory::Factory::host_message_set`, which build the same arguments and
+run them through its `Backend`.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `LimitSet::args`, `HostMessageSet::args` | `factory-api` method | industry-loop's tests, which ask the handle now. The end-to-end tests' allowance test moved to `Factory::limit_set` first, so no run breaks |
+
+### Obeya's release is checked against its `.sha256`, and holds its program alone
+
+`industry obeya create` downloaded each Obeya release's `.sha256` and did not
+read it, and unpacked the program with `tar`, which takes only the name it
+is given. From 2.0.0 the tarball's SHA-256 must be the one its `.sha256`
+names, a second check beside the signature, and the tarball must hold
+exactly one entry, a regular file at the path `tehas-obeya`, checked in
+industry before anything is written (`service_containers::obeya::unpack`).
+A release tehas-obeya's `scripts/pack-release.sh` made passes both.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| New refusals of `industry obeya create`, each `Obeya <tag>: ` and then: `<file>.sha256 is not the line sha256sum writes for <file>: ...`; `<file>: its SHA-256 is not the one <file>.sha256 names`; `<file> holds more than tehas-obeya: "<path>" too`; `<file>: "<path>" is a directory` (or a symbolic link, a hard link, a character device, a block device, a fifo) `, not a regular file`; `<file> holds "<path>": its one file is tehas-obeya, at its top`; `<file> does not read as a tarball: ...`. A release with no `.sha256` on GitHub was refused already, by the download; a kept one whose `.sha256` went is now downloaded again. The line said after the checks is now `<file>: signed with Obeya's key, and the hash its .sha256 names` | refusal, message | Operators who run `industry obeya create`. tehas-obeya's releases pass (one regular file, `sha256sum`'s line). No `factory-api` item changes, so the end-to-end tests are not affected |
+
+### An act's answer shows the ticket after the act
+
+The answer to an Obeya act was always read after the press: the workshop
+drops its kept read of the ticket and reads it again. But the samples
+were recorded against a stand-in GitHub that kept each press without
+applying it, so they showed the ticket as it was before. Since the ticket
+page went through tehas's ports (I4 slice 17), the stand-in is tehas's
+fake World, which applies the press, and the samples show the state the
+act left. No field or status changes.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `state` in the 200 of `POST /obeya/f/<f>/ticket/<n>/act` is the ticket's state after the act, as the contract now says (see "An act's answer" under "Obeya's answers"). `act.close.json` shows `done` where it showed `in_review`, and `act.json` shows `queued` where it showed `not_ready` | sample of an Obeya answer, contract text | Obeya, which copies `act.json` and `act.close.json` (in its MANIFEST): a copy taken before this change shows the state before the act, so it copies them again and reads an act's `state` as the ticket now. No `factory-api` item changes, so the end-to-end tests are not affected |
+
+### A sync that reads a ticket's acts or logbook changed says so on the stream
+
+The `ticket` hint came only from a person's press, or from a newer read
+behind a page. A millwright act or a logbook entry the factory made
+reached an open ticket page only when it was loaded again. From 2.0.0 a
+sync that reads a ticket's millwright acts or its logbook other than the
+last sync read them, by their content, hints `ticket` with `{"issue": n}`
+on `GET /obeya/f/<f>/events`: once for the ticket in that sync, even
+when both changed. The same content again, a failed sync, and a ticket
+the last sync did not read (after a start, a new issue, or one back
+from `left_out`) send nothing, so a start does not hint every open
+ticket.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The `ticket` hint on `GET /obeya/f/<f>/events` also comes when a sync reads that ticket's millwright acts or logbook changed | stream hint | Obeya, which already reads `/obeya/f/<f>/ticket/<n>` again on the `ticket` hint, so an open ticket page shows the new act or entry. No `factory-api` item changes, so the end-to-end tests are not affected |
 
 ### Decided, and not made yet
 

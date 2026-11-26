@@ -1,0 +1,18 @@
+[
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "config",
+   "set",
+   "a",
+   "user.industry.hold",
+   "x"
+  ],
+  "status": null,
+  "stdout": "",
+  "stderr": "",
+  "ms": 0,
+  "timeout": true
+ }
+]
