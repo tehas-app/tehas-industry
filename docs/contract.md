@@ -2167,6 +2167,27 @@ with the millwright-audit skill's patrol step. No `factory-api` item
 changes, so the end-to-end tests are not affected. The distinctive names
 are in `retired.names`.
 
+### factory-api's old twins are internal
+
+Each of these free builders and readers of factory-api has a `Factory`
+method or a `StatusAnswer` view that does its job, and nothing outside
+factory-api reads them: the gate's issue-number check reads
+`factory_api::ISSUE_MAX` itself. In 2.0 their `pub` becomes `pub(crate)`:
+the code stays where it is, and the `Factory` methods and `StatusAnswer`
+views build on it, so no behaviour changes. Each name leaves
+`api/surface-2.0.txt` and joins `retired.names` as a fixed string, so a
+caller cannot reach for the old name again.
+
+| Change | Kind | Readers |
+| --- | --- | --- |
+| `factory::status_args`, `factory::status_text_args`, `order_clear`, `order_show`, `host_message_list`, `host_message_clear`, `history_issue` | `factory-api` fn | None outside factory-api: `Factory::status`, `status_text`, `order`, `host_message_list`, `host_message_clear` and `history_issue` build the same arguments, and gate-client's issue check reads `factory_api::ISSUE_MAX`. The end-to-end tests do not use them |
+| `mcp::cycle_issues`, `mcp::status_repo`, `mcp::overview` | `factory-api` fn | None: `StatusAnswer::cycle_issues`, `repo` and `overview` give each (plan I8). Not the end-to-end tests |
+| `LimitSet::args`, `HostMessageSet::args` | `factory-api` method | industry-loop's tests, which ask `Factory::limit_set` and `Factory::host_message_set` now. The end-to-end tests' allowance test moved to `Factory::limit_set` first (tehas-e2e#51), so no run breaks |
+| KEEP: `refresh_pr_args` stays public and frozen: its words are run outside a `Backend::run` by two readers, and the `Backend::refresh` default hands a number, not a line | `factory-api` fn (its value) | provision's Incus host step, which adds its own environment around it, and the end-to-end tests' refresh seam, which runs industry's own words against a real tehas |
+
+Of the builders, the end-to-end tests use `refresh_pr_args`, and set a
+limit through `Factory::limit_set`; the rest are industry's own.
+
 ### The tickets and releases answers say what they left out
 
 An open ticket whose read failed was left out of Obeya's tickets and
@@ -2203,18 +2224,6 @@ and a failed read, send nothing.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | The `releases` hint on `GET /obeya/f/<f>/events` also comes when a milestones read changes the releases, alone, with no `queue` or `tickets` hint | stream hint | Obeya, which already reads `/releases` again on the `releases` hint, so its next move carries the new basis. No `factory-api` item changes, so the end-to-end tests are not affected |
-
-### factory-api's limit and host message builders are internal
-
-`LimitSet::args` and `HostMessageSet::args` built the arguments after
-`tehas` for a limit and a host message. From 2.0.0 they are internal: a
-caller asks the factory handle, `factory::Factory::limit_set` and
-`factory::Factory::host_message_set`, which build the same arguments and
-run them through its `Backend`.
-
-| Removed | Kind | Readers |
-| --- | --- | --- |
-| `LimitSet::args`, `HostMessageSet::args` | `factory-api` method | industry-loop's tests, which ask the handle now. The end-to-end tests' allowance test moved to `Factory::limit_set` first, so no run breaks |
 
 ### Decided, and not made yet
 

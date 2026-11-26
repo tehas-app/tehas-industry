@@ -297,3 +297,16 @@ async fn a_history_read_that_exits_otherwise_is_a_failed_read() {
         assert!(!err.contains("Bearer"), "{err}");
     }
 }
+
+/// A number outside the range tehas would refuse is answered before the gate
+/// is asked: the guard answers, and a gate that would fail any command is
+/// never run.
+#[tokio::test(flavor = "current_thread")]
+async fn an_issue_number_outside_the_range_is_refused_without_running_the_gate() {
+    for n in [0, 1_000_000_000_u64] {
+        let err = gate_client::factory_history_issue(&gate_running("exit 77"), "acme-web", n)
+            .await
+            .unwrap_err();
+        assert_eq!(err, format!("#{n} is not an issue number"));
+    }
+}
