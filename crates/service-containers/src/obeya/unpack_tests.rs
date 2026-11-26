@@ -12,7 +12,7 @@ use tar::EntryType;
 
 use super::{PADDING_MAX, PROGRAM_MAX, program_in, unpack};
 
-const NAME: &str = "tehas-obeya-v0.1.0-linux-x86_64.tar.gz";
+const NAME: &str = "tehas-obeya-v1.0.0-linux-x86_64.tar.gz";
 const PROGRAM: &[u8] = b"the program";
 
 /// One entry, its path written into the header as it is: `tar::Builder`
