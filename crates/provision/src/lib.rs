@@ -44,6 +44,6 @@ pub use machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, EnvName, Fault, Force, Got,
     GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Image, Invalid, Keep, Kind,
     MachineHost, MachineName, MachineSpec, MachineState, Machines, Mode, NameSuffix, Nic, Note, Op,
-    Owner, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, Run, SAID_MAX, Said, Secret,
-    Sent, Service, Size, Target, UserName, Version, Who,
+    Owner, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run, SAID_MAX,
+    Said, Secret, Sent, Service, Size, Target, UserName, Version, Who,
 };

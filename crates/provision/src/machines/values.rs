@@ -89,6 +89,17 @@ impl Size {
     }
 }
 
+/// What a machine's root disk holds, as its host reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootUsage {
+    /// Bytes held.
+    Known(u64),
+    /// The pool does not say: a dir pool without project quotas. Never 0,
+    /// which would read as an empty disk; each caller says what it does
+    /// without a figure.
+    NotKnown,
+}
+
 /// A machine's own network device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Nic {
