@@ -1492,7 +1492,9 @@ pub enum CycleKind {
 }
 
 /// One line of `tehas history --json`, with the fields the ticket page
-/// reads. Each is none when the line leaves it out or it does not read.
+/// reads. Each is none when the line leaves it out or it does not read,
+/// save `outcome` and `step`: millwright's refused-read decides by them,
+/// so one that is there and does not read fails the line.
 /// Where the step was comes under `progress` ([`hoist_progress`]).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(remote = "Self", rename_all = "camelCase")]
@@ -1512,12 +1514,12 @@ pub struct Cycle {
     /// The exit status of the cycle's unit.
     #[serde(default, deserialize_with = "readable")]
     pub status: Option<i64>,
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub outcome: Option<String>,
     #[serde(default, deserialize_with = "readable")]
     pub pr: Option<String>,
     /// The step a cycle ended in, and where it was.
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub step: Option<String>,
     #[serde(default, deserialize_with = "count")]
     pub step_number: Option<u32>,

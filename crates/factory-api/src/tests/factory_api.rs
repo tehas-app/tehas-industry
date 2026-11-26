@@ -719,6 +719,31 @@ fn history_must_say_api_1() {
     assert!(History::parse(r#"{"runs": []}"#).is_err());
 }
 
+/// The refused-read decides by `outcome` and `step`, so one that is there
+/// and does not read fails the line: left as none, a cycle that cannot say
+/// would pass as one that says nothing happened.
+#[test]
+fn a_line_whose_outcome_or_step_does_not_read_fails_the_history() {
+    for bad in [
+        // `step` comes under `progress`, where tehas gives it.
+        r#"{"api": 1, "runs": [{"kind": "work", "issue": 3, "progress": {"step": 5}}]}"#,
+        r#"{"api": 1, "runs": [{"kind": "work", "issue": 3, "progress": {"step": []}}]}"#,
+        r#"{"api": 1, "runs": [{"kind": "work", "issue": 3, "outcome": 5}]}"#,
+        r#"{"api": 1, "runs": [{"kind": "work", "issue": 3, "outcome": {"x": 1}}]}"#,
+    ] {
+        assert!(History::parse(bad).is_err(), "{bad}");
+    }
+    // Left out or null as tehas gives a field with no value is still none.
+    let h = History::parse(
+        r#"{"api": 1, "runs": [{"kind": "work", "issue": 3, "progress": {"step": null}, "outcome": null}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        (h.cycles[0].step.as_deref(), h.cycles[0].outcome.as_deref()),
+        (None, None)
+    );
+}
+
 #[test]
 fn history_lines_keep_each_line_as_it_came() {
     let h = crate::HistoryLines::parse(
