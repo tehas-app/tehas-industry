@@ -612,17 +612,48 @@ fn a_program_the_release_leaves_out_is_taken_away_with_its_prev() {
 }
 
 #[test]
-fn units_only_runs_with_the_programs_left_out_taken_away() {
+fn units_only_takes_away_the_program_left_out_with_its_prev() {
     let (_r, l, h) = ready();
     save(&l, &answers()).unwrap();
     std::fs::create_dir_all(l.bin()).unwrap();
+    std::fs::write(l.bin().join("industry-concierge"), "x").unwrap();
     std::fs::write(l.bin().join("industry-concierge.prev"), "x").unwrap();
-    units_only(&h, &l, &mut quiet()).unwrap();
+    let mut said = Vec::new();
+    units_only(&h, &l, &mut |m| said.push(m.to_owned())).unwrap();
     let listed = industry_host::release::host_programs().unwrap();
-    assert_eq!(
-        l.bin().join("industry-concierge.prev").exists(),
-        listed.contains(&"industry-concierge"),
-        "taken away once the release leaves it out"
+    assert!(
+        !listed.contains(&"industry-concierge"),
+        "this release carries no concierge program"
+    );
+    assert!(!l.bin().join("industry-concierge").exists());
+    assert!(!l.bin().join("industry-concierge.prev").exists());
+    assert!(
+        said.iter()
+            .any(|m| m.contains("/industry-concierge: taken away")),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|m| m.contains("/industry-concierge.prev: taken away")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_left_behind_program_that_cannot_be_taken_away_is_said() {
+    let (_r, l, h) = ready();
+    save(&l, &answers()).unwrap();
+    std::fs::create_dir_all(l.bin()).unwrap();
+    // Something else sits where the program was: the removal fails, and
+    // the run says it rather than pass it by.
+    std::fs::create_dir(l.bin().join("industry-concierge")).unwrap();
+    let mut said = Vec::new();
+    units_only(&h, &l, &mut |m| said.push(m.to_owned())).unwrap();
+    assert!(l.bin().join("industry-concierge").is_dir(), "still there");
+    assert!(
+        said.iter()
+            .any(|m| m.contains("bin/industry-concierge:") && !m.contains("taken away")),
+        "the failed removal was not said: {said:?}"
     );
 }
 
