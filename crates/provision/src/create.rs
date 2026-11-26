@@ -35,6 +35,7 @@ use crate::machines::{
     Boot as MachineBoot, Fault, GIB, GuestCommand, Image, Kind, Limits, MachineSpec, MachineState,
     Machines, MemoryLimit, Nic, OwnNic, Presence, Ran, Refusal, Run, Size, Target, UserName, Who,
 };
+use crate::systemd;
 use settings::envfile::{sets, value_of};
 use settings::view::push::{MAX_CYCLES, MCP_KEYS, mcp_readers, providers};
 
@@ -956,10 +957,10 @@ pub fn machine_extra_steps(
                 "close the keys file",
                 &["chmod", "600", "--", &authorized],
             ),
-            incus("offer SSH", &["systemctl", "enable", "--now", "ssh"]),
+            incus("offer SSH", &systemd::argv("enable", "ssh", &["--now"])),
             incus(
                 "start sshd with its rules",
-                &["systemctl", "restart", "ssh"],
+                &systemd::argv("restart", "ssh", &[]),
             ),
         ]);
     }

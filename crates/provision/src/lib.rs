@@ -3,7 +3,8 @@
 //! runs them on this host) or moved in (`adopt`), drained, upgraded, started
 //! and stopped (`lifecycle`), its hold, its journal lines, its disk guard,
 //! its archive, analytics and history, the Incus backend, the GitHub reads
-//! of an install, and the host's layout. The industry binary passes in its
+//! of an install, the host's layout, and systemctl's argv owner
+//! (`systemd`, IND-G5). The industry binary passes in its
 //! own version where an install writes it, so nothing here reads one of its
 //! own (plan, I7 step 10).
 //!
@@ -24,6 +25,7 @@ pub mod hold;
 pub mod journal;
 pub mod layout;
 pub mod lifecycle;
+pub mod systemd;
 
 mod incus;
 mod machines;
