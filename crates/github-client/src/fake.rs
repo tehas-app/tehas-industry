@@ -659,7 +659,7 @@ fn respond(
         );
     }
     if method == Method::GET && path == "/user" {
-        if auth != format!("Bearer {USER_TOKEN}") {
+        if !as_user(auth) {
             return reply(401, json!({"message": "Bad credentials"}));
         }
         return reply(200, json!({"login": LOGIN, "id": 4242, "type": "User"}));
@@ -925,7 +925,7 @@ fn release(
     let rest = path.strip_prefix("/repos/acme/acme-web")?;
     let who = if auth == format!("Bearer {TOKEN}") {
         "app"
-    } else if auth == format!("Bearer {USER_TOKEN}") {
+    } else if as_user(auth) {
         "user"
     } else {
         return Some(reply(401, json!({"message": "Bad credentials"})));
@@ -1091,7 +1091,7 @@ fn filing(
         .and_then(|id| id.parse::<u64>().ok())
         && matches!(*method, Method::GET | Method::PATCH)
     {
-        if auth != format!("Bearer {USER_TOKEN}") {
+        if !as_user(auth) {
             return Some(Some(reply(401, json!({"message": "Bad credentials"}))));
         }
         let Some(c) = t.comments.get_mut(&id) else {
@@ -1118,7 +1118,7 @@ fn filing(
     if !ours {
         return None;
     }
-    if auth != format!("Bearer {USER_TOKEN}") {
+    if !as_user(auth) {
         return Some(Some(reply(401, json!({"message": "Bad credentials"}))));
     }
     let r = match *method {
@@ -1218,7 +1218,7 @@ fn elsewhere(
     ) {
         return None;
     }
-    if auth != format!("Bearer {USER_TOKEN}") {
+    if !as_user(auth) {
         return Some(reply(401, json!({"message": "Bad credentials"})));
     }
     let (status, repo_body) = t.elsewhere[&repo].clone();
@@ -1276,7 +1276,7 @@ fn placing(
     if !known {
         return None;
     }
-    if auth != format!("Bearer {USER_TOKEN}") {
+    if !as_user(auth) {
         return Some(reply(401, json!({"message": "Bad credentials"})));
     }
     Some(match (method, more) {
@@ -1481,6 +1481,11 @@ fn with_links(mut page: Value) -> Value {
         fill(issue);
     }
     page
+}
+
+/// True when the bearer is the fake's user token, the one the sign-in hands out.
+fn as_user(auth: &str) -> bool {
+    auth == format!("Bearer {USER_TOKEN}")
 }
 
 fn reply(status: u16, body: Value) -> Response<Full<Bytes>> {

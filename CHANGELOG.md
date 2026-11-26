@@ -17,6 +17,11 @@ Changes since v2.0.0-alpha.1, for the first beta. Each says its readers in [docs
 - A milestones read that changes the releases hints `releases` on Obeya's stream, so a page's next move carries the new basis instead of meeting a 409. #1789 ([contract](docs/contract.md#a-milestones-read-that-changes-the-releases-says-so-on-the-stream))
 - An `/obeya/*` refusal says its class in the status; only the four obeya-sentences are read as text, and every other refusal's words are for a person. #1788, #1792 ([contract](docs/contract.md#a-refusals-words-are-for-a-person))
 
+### Releases
+
+- Industry's releases download with no credential, from object storage that reads publicly and lists nothing (`<root>/<tag>/<file>`, `<root>/latest`). `industry upgrade`, `industry bootstrap` and `deploy/install` read them there and check each signature as before, and `industry github check` no longer asks for the App on tehas-app/tehas-industry. #1824 ([contract](docs/contract.md#changed-in-20))
+  - What to do: a script that runs `deploy/install` with `--app-id`, `--app-key-file` or `--token-file` now stops with 64; drop those arguments. Once every host runs this release, uninstall the industry's App from tehas-app/tehas-industry: nothing reads industry's releases with it, and an installation there holds write access to industry's source.
+
 ### Factory machines
 
 - `industry factory create` asks the machine through the machine port (IND-G1 slice 5a). Its start is a question with a 25 s bound and its output kept, where it streamed with no bound, and a failed start says Incus's words: `start it: incus start: exit 1: Error: …` where it said `start it: exit 1`. #1823
