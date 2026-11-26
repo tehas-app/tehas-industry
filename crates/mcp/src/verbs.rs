@@ -41,13 +41,21 @@ pub fn sweep(status: &Status) -> Result<Vec<String>, String> {
 
 /// `refused <n>` for each issue whose newest work run, where it was read
 /// (`factory_sessions`), was a start the factory refused before any step.
-/// An issue whose run was not read has no line: the word is all this adds.
+/// An issue whose run was not read has no line here: [`not_read`] says it,
+/// so no silence passes for a run that was not a refusal.
 pub fn refused(newest: &BTreeMap<u64, Session>) -> Vec<String> {
     newest
         .iter()
         .filter(|(n, run)| run.refused_start(**n))
         .map(|(n, _)| format!("refused {n}"))
         .collect()
+}
+
+/// The line of an issue whose newest work run the sessions did not give:
+/// the word of a refusal is unknown for it, and it is never said as no
+/// refusal.
+pub fn not_read(issue: u64) -> String {
+    format!("not read {issue}")
 }
 
 /// The longest line `status_lines` prints, in characters.

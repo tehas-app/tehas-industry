@@ -780,15 +780,15 @@ fn an_answer_with_no_cycles_has_no_lines_rather_than_none_to_read() {
         }
         other => panic!("{other:?}"),
     }
-    match answer_of(&out(0, r#"{"api":1,"runs":null,"next":null}"#, "")) {
-        Read::Lines { lines, .. } => assert!(lines.is_empty()),
-        other => panic!("{other:?}"),
-    }
 }
 
 #[test]
 fn an_answer_whose_cycles_are_not_a_list_is_no_answer() {
+    // tehas always prints `runs`: left out, null or not a list, the window
+    // is no answer, not a window with nothing in it.
     for bad in [
+        r#"{"api":1}"#,
+        r#"{"api":1,"runs":null,"next":null}"#,
         r#"{"api":1,"runs":"x"}"#,
         r#"{"api":1,"runs":3}"#,
         r#"{"api":1,"runs":{"issue":1}}"#,

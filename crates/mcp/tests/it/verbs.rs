@@ -177,12 +177,28 @@ fn refused_leaves_other_stops_out() {
     }
 }
 
+/// A read that does not answer says the issues as not read, never that
+/// they were not refusals: a key the sessions are closed to, an answer
+/// with no list of runs, or one whose list does not read. No failure: the
+/// command still answers, with the word it does know.
 #[test]
-fn refused_without_the_sessions_says_nothing() {
-    // A key the sessions are closed to: no word, and no failure.
-    let fake = fake::start(Script::default());
-    let out = stdout(&run(&fake, "nosessions", &["refused", "12", "13"]));
-    assert_eq!(out, "");
+fn refused_says_the_issues_whose_runs_were_not_read() {
+    for (name, fake) in [
+        ("closed", fake::start(Script::default())),
+        (
+            "nolist",
+            fake::start(Script::default().tool("factory_sessions", json!({"api": 1}))),
+        ),
+        (
+            "damaged",
+            fake::start(
+                Script::default().tool("factory_sessions", json!({"api": 1, "sessions": 5})),
+            ),
+        ),
+    ] {
+        let out = stdout(&run(&fake, name, &["refused", "12", "13"]));
+        assert_eq!(out, "not read 12\nnot read 13\n", "{name}");
+    }
 }
 
 #[test]

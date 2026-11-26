@@ -227,6 +227,18 @@ fn a_refused_stop_is_one_whose_newest_work_run_was_refused_before_a_step() {
         read::mark_refused(&stops, &read::refused(&read::cycles("no history"))),
         stops
     );
+    // Over MCP the words are the lines of `industry-mcp refused`: a stop
+    // whose newest run the sessions did not give says `not read` and does
+    // not stay plain, for plain would read as a run that was not one.
+    let unread: std::collections::HashSet<String> = ["6".to_owned()].into_iter().collect();
+    assert_eq!(
+        read::mark_words(&stops, &refused, &unread),
+        ["stopped 6 U6 not read", "stopped 7 U7 refused"]
+    );
+    assert_eq!(
+        read::mark_words(&stops, &refused, &std::collections::HashSet::new()),
+        ["stopped 6 U6", "stopped 7 U7 refused"]
+    );
 }
 
 #[test]
@@ -261,8 +273,11 @@ fn history_lines_pass_through_as_tehas_printed_them() {
         read::cycle_lines(history).unwrap(),
         [r#"{"kind":"refresh","issue":3,"x":[1]}"#]
     );
-    assert_eq!(read::cycle_lines(r#"{"api": 1}"#), Ok(Vec::new()));
+    // tehas always gives `runs`: left out, null or not a list, the lines
+    // do not read, as in `History::parse`.
     for bad in [
+        r#"{"api": 1}"#,
+        r#"{"api": 1, "runs": null}"#,
         r#"{"api": 2, "runs": []}"#,
         r#"{"api": 1, "runs": 3}"#,
         "no",

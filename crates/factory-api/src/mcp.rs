@@ -314,10 +314,11 @@ fn waiting<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
 /// A page of `factory_sessions`, newest first.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Sessions {
-    /// None when the answer has no list of sessions. A session that does
-    /// not read makes the answer unreadable: the engineer scores an issue's
-    /// runs and pages back to a cursor from them, and a run left out would
-    /// be a run the factory never made.
+    /// None when the answer leaves the list out; its readers say so, never
+    /// that the factory made no run. A list that is there must be a list
+    /// (null among them) whose every run reads: the engineer scores an
+    /// issue's runs and pages back to a cursor from them, and a run left
+    /// out would be a run the factory never made.
     #[serde(default, deserialize_with = "sessions")]
     pub sessions: Option<Vec<Session>>,
     /// The last id when more remain: pass it as `before`.
@@ -332,12 +333,9 @@ impl Sessions {
 }
 
 fn sessions<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<Session>>, D::Error> {
-    match Option::<Value>::deserialize(d)? {
-        Some(v @ Value::Array(_)) => readable_items(v)
-            .map(Some)
-            .map_err(serde::de::Error::custom),
-        _ => Ok(None),
-    }
+    // The list is read whole or the answer does not; only the field left
+    // out is none, which serde's `default` gives, never this.
+    readable_items::<D, Session>(d).map(Some)
 }
 
 /// One run of `factory_sessions`. The fields its readers decide by, `id`,
@@ -423,11 +421,11 @@ impl Session {
 }
 
 /// A page of `factory_sessions` with each run kept as the server gave it,
-/// for a reader that passes the runs on. A list left out or not a list is
-/// no runs.
+/// for a reader that passes the runs on. The list is read whole, as in
+/// [`Sessions`]: left out, null or not a list, the answer does not read.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct SessionLines {
-    #[serde(default, deserialize_with = "list_or_empty")]
+    #[serde(deserialize_with = "readable_items")]
     pub sessions: Vec<Value>,
     #[serde(default, deserialize_with = "readable")]
     pub next: Option<String>,
@@ -437,13 +435,6 @@ impl SessionLines {
     pub fn read(answer: &Value) -> Result<Self, String> {
         serde_json::from_value(answer.clone()).map_err(|e| format!("factory_sessions: {e}"))
     }
-}
-
-fn list_or_empty<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Value>, D::Error> {
-    Ok(match Option::<Value>::deserialize(d)? {
-        Some(Value::Array(items)) => items,
-        _ => Vec::new(),
-    })
 }
 
 /// Whether a `factory_sessions` run kept as the server gave it has ended.
@@ -604,14 +595,24 @@ pub fn status_of_health(page: &Value, now: i64) -> Result<Value, String> {
 
 /// A page of `factory_events`, oldest first, with each event kept as the
 /// server gave it, for a reader that passes the events on. A list left out
-/// or not a list is no events.
+/// or not a list is no events: the live watch shows events as they come,
+/// and one damaged page is no events on it. The page's cursor comes from
+/// `next` alone when it is there (see [`Events::cursor`]), so a damaged
+/// list never moves the watch past events by the list's own last cursor.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Events {
-    #[serde(default, deserialize_with = "list_or_empty")]
+    #[serde(default, deserialize_with = "events_as_given")]
     pub events: Vec<Value>,
     /// Where the next read starts: pass it as `after`.
     #[serde(default, deserialize_with = "readable")]
     pub(crate) next: Option<String>,
+}
+
+fn events_as_given<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Value>, D::Error> {
+    Ok(match Option::<Value>::deserialize(d)? {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    })
 }
 
 impl Events {

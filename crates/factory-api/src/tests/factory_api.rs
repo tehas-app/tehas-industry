@@ -727,10 +727,11 @@ fn history_lines_keep_each_line_as_it_came() {
     .unwrap();
     assert_eq!(h.cycles, [json!({"kind": "refresh", "x": 1}), json!(3)]);
     assert_eq!(h.next.as_deref(), Some("1-2-3"));
-    for none in [r#"{"api": 1}"#, r#"{"api": 1, "runs": null}"#] {
-        assert!(crate::HistoryLines::parse(none).unwrap().cycles.is_empty());
-    }
+    // tehas always gives `runs`: left out, null or not a list, the lines do
+    // not read, as in `History::parse`.
     for bad in [
+        r#"{"api": 1}"#,
+        r#"{"api": 1, "runs": null}"#,
         r#"{"api": 1, "runs": "x"}"#,
         r#"{"api": 1, "runs": {"issue": 1}}"#,
         r#"{"api": 1, "runs": [], "next": 3}"#,

@@ -1407,13 +1407,13 @@ pub fn history_all() -> Vec<String> {
 pub const CAP_DISK: &str = "disk";
 
 /// `tehas history --json` with each line kept as tehas printed it, for a
-/// reader that stores or passes on the lines rather than reading them. A
-/// list left out or null is no lines; one that is not a list does not read.
-/// The list is `runs`, as in [`History`].
+/// reader that stores or passes on the lines rather than reading them.
+/// The list is `runs`, as in [`History`]: tehas always gives it, so left
+/// out, null or not a list, the answer does not read.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct HistoryLines {
     pub(crate) api: V1,
-    #[serde(default, rename = "runs", deserialize_with = "list_or_none")]
+    #[serde(rename = "runs", deserialize_with = "readable_items")]
     pub cycles: Vec<Value>,
     #[serde(default)]
     pub next: Option<String>,
@@ -1423,10 +1423,6 @@ impl HistoryLines {
     pub fn parse(json: &str) -> Result<Self, Error> {
         Ok(serde_json::from_str(json)?)
     }
-}
-
-fn list_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Value>, D::Error> {
-    Ok(Option::<Vec<Value>>::deserialize(d)?.unwrap_or_default())
 }
 
 /// When a line of [`HistoryLines`] ended: none when it leaves `ended` out

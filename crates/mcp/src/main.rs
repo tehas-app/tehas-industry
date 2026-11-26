@@ -58,7 +58,8 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
                 is read from GitHub's labels, not from the factory
   refused       `refused <n>` for each issue named whose newest work run
                 was a start the factory refused before any step; an issue
-                whose run cannot be read has no line. At most 100 issues
+                whose run cannot be read says `not read <n>`, never
+                nothing. At most 100 issues
   history       ended runs, one JSON object a line, oldest first
   decisions     the dispatcher's last n decisions (15 unless given, at most
                 200), newest last, the answer whole as one line of JSON
@@ -700,10 +701,12 @@ async fn status_sweep(client: &Client) -> Result<Vec<String>, Failure> {
 }
 
 /// The `refused` lines of `issues`. The word adds to a stop and nothing
-/// else: a key the sessions are closed to, or a read that fails, leaves the
-/// issue without a line, which a pass reads with park-evidence anyway.
+/// else. A read that fails, or an answer that does not list its sessions,
+/// says the issue as not read: a missing line could be read as a refusal
+/// the factory did not make, which no silence in its place can rule out.
 async fn refused_starts(client: &Client, issues: &[u64]) -> Vec<String> {
     let mut newest = std::collections::BTreeMap::new();
+    let mut unread = Vec::new();
     for &n in issues {
         let ask = SessionsAsk {
             issue: Some(n),
@@ -711,13 +714,23 @@ async fn refused_starts(client: &Client, issues: &[u64]) -> Vec<String> {
             limit: Some(1),
             ..SessionsAsk::default()
         };
-        if let Ok(page) = client.sessions(&ask).await
-            && let Some(run) = page.sessions.into_iter().flatten().next()
-        {
-            newest.insert(n, run);
+        match client.sessions(&ask).await {
+            Ok(page) => match page.sessions {
+                // No run at all is the factory's own answer: it started
+                // nothing, so there is no refusal to word.
+                Some(runs) => {
+                    if let Some(run) = runs.into_iter().next() {
+                        newest.insert(n, run);
+                    }
+                }
+                None => unread.push(n),
+            },
+            Err(_) => unread.push(n),
         }
     }
-    verbs::refused(&newest)
+    let mut lines = verbs::refused(&newest);
+    lines.extend(unread.into_iter().map(verbs::not_read));
+    lines
 }
 
 fn print_lines(lines: &[String]) {
