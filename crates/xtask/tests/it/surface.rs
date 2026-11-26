@@ -31,9 +31,9 @@ fn no_public_name_is_gone() {
     assert!(
         gone.is_empty(),
         "public names gone from the code, a breaking change in 2.x:\n{}\n\
-         A listed name is removed only before v2.0.0-beta.1, as docs/contract.md \
-         says, or in the next major release: then run cargo xtask surface and \
-         add it to retired.names",
+         A listed name is removed only before v2.0.0-beta.1 or in the next \
+         major release, as docs/contract.md says; such a removal runs cargo \
+         xtask surface and adds the name to retired.names",
         gone.join("\n")
     );
 }

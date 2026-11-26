@@ -84,11 +84,11 @@ is current.
   has, so the list of what is left out cannot keep a name that is gone.
 
 `retired.names` is the other half. It fails when a deleted name comes back.
-The two never hold the same name. Before the freeze, a pull request that
-deletes a public name runs `cargo xtask surface`, so the line goes, and adds
-the name to `retired.names`. After the freeze a name on the list cannot go
-in 1.x, so `retired.names` then takes only internal names and the names of
-building features.
+The two never hold the same name. The freeze is v2.0.0-beta.1: before it,
+a pull request that deletes a public name runs `cargo xtask surface`, so
+the line goes, and adds the name to `retired.names`. After it a name on
+the list cannot go in 2.x, so `retired.names` then takes only internal
+names and the names of building features.
 
 ### The kinds
 
