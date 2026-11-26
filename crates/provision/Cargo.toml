@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The fake world of the machine port and the replay of recorded Incus
+# samples, for tests. Only dev-dependencies turn it on.
+fakes = []
+
 [dependencies]
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
@@ -33,6 +38,8 @@ wire = { path = "../wire" }
 # A tokens file keeps the app's key as the base64 of its .pem.
 base64.workspace = true
 decision = { path = "../decision" }
+# This crate's own fakes, for its integration tests (tests/it).
+provision = { path = ".", features = ["fakes"] }
 testing = { path = "../testing", features = ["fakes"] }
 
 [lints]
