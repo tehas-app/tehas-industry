@@ -262,11 +262,12 @@ are. Every other refusal's `error`, on any `/obeya/*` route, is a
 sentence for a person, not a key: its text may change in any 2.x minor
 release. What a program reads of such a refusal is its status, which
 says the class: for example 401 sign in, 403 not allowed, 404 not there,
-409 not now, 502 the code host failed, 503 the factory cannot be
-reached. Within one status the kinds are not told apart for programs: a
-409 is a running cycle, a stale plan or a release not prepared, among
-others. A later 2.x may add keys beside `error` on a refusal, which a
-reader that does not know them ignores ("Readers", under "The rules").
+409 not now, 422 the code host would not, 502 the code host failed, 503
+the factory cannot be reached. Within one status the kinds are not told
+apart for programs: a 409 is a running cycle, a stale plan or a release
+not prepared, among others. A later 2.x may add keys beside `error` on a
+refusal, which a reader that does not know them ignores ("Readers",
+under "The rules").
 
 **The stream's events.** From 2.0.0 the stream of `/obeya/f/<f>/events`
 carries, beside its hints, the envelope of each event industry raises
@@ -2168,6 +2169,31 @@ words load as before, and an unknown word gets the same refusal.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `value factory.toml [release] roll off` and `value factory.toml [release] roll prepare` join `api/surface-2.0.txt`, listed from settings' `Roll` | `value` | Hosts' `factory.toml`, which holds the setting; the words themselves load and refuse exactly as before, so no reader changes |
+
+### A milestones read that changes the releases says so on the stream
+
+A release move is checked against the basis of the releases the page last
+read, and that basis reads the milestones. A milestones read that changed
+them sent nothing, so a page kept the old basis until the next sync, and
+its next move was refused with 409. From 2.0.0 such a read hints
+`releases` on `GET /obeya/f/<f>/events`. The same milestones read again,
+and a failed read, send nothing.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The `releases` hint on `GET /obeya/f/<f>/events` also comes when a milestones read changes the releases, alone, with no `queue` or `tickets` hint | stream hint | Obeya, which already reads `/releases` again on the `releases` hint, so its next move carries the new basis. No `factory-api` item changes, so the end-to-end tests are not affected |
+
+### factory-api's limit and host message builders are internal
+
+`LimitSet::args` and `HostMessageSet::args` built the arguments after
+`tehas` for a limit and a host message. From 2.0.0 they are internal: a
+caller asks the factory handle, `factory::Factory::limit_set` and
+`factory::Factory::host_message_set`, which build the same arguments and
+run them through its `Backend`.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `LimitSet::args`, `HostMessageSet::args` | `factory-api` method | industry-loop's tests, which ask the handle now. The end-to-end tests' allowance test moved to `Factory::limit_set` first, so no run breaks |
 
 ### Decided, and not made yet
 

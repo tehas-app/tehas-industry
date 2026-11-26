@@ -418,6 +418,10 @@ pub enum Change {
     /// A new answer of the gate's `usage --json`, which holds every
     /// factory's tokens: every stream hears.
     Usage,
+    /// A factory's milestones pass read a view other than the one kept:
+    /// its releases, and the basis a release move is checked against, may
+    /// have changed, while its queue and tickets did not.
+    Releases(String),
     /// The milestones pass filled a factory's next release from the
     /// backlog: the release's title and the tickets moved into it.
     Refill(String, String, Vec<u64>),
