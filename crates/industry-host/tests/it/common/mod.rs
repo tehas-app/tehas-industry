@@ -158,20 +158,27 @@ pub fn gateway() -> Reaches {
 /// reaches GitHub and the example's gateway. No machine is made.
 impl Default for Host {
     fn default() -> Host {
-        let port = FakeMachines::new();
-        port.host(Some(Version { major: 7, minor: 2 }), true, true)
-            .with_bridge(Some(BRIDGE_AT))
-            .reachable(&[Reaches::GitHub, gateway()]);
-        Host(
+        let h = Host(
             fake_host::Host::default(),
             Code::default(),
             Shelf::default(),
-            port,
-        )
+            FakeMachines::new(),
+        );
+        h.incus(true, true)
+            .with_bridge(Some(BRIDGE_AT))
+            .reachable(&[Reaches::GitHub, gateway()]);
+        h
     }
 }
 
 impl Host {
+    /// Incus 7.2, with its storage pool when `pool`, and the default
+    /// profile on the bridge when `profile`.
+    pub fn incus(&self, pool: bool, profile: bool) -> &FakeMachines {
+        self.3
+            .host(Some(Version { major: 7, minor: 2 }), pool, profile)
+    }
+
     /// The machines and the host's side of the machine port.
     pub fn port(&self) -> &FakeMachines {
         &self.3

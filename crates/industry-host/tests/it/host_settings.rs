@@ -78,9 +78,7 @@ fn answers() -> Answers {
 /// A host with Incus and its storage, and no bridge yet: the default
 /// profile is on no network.
 fn absent_bridge(h: &Host) {
-    h.port()
-        .with_bridge(None)
-        .host(Some(provision::Version { major: 7, minor: 2 }), true, false);
+    h.incus(true, false).with_bridge(None);
 }
 
 fn at() -> std::net::Ipv4Addr {
@@ -196,8 +194,7 @@ fn the_bridge_s_steps_say_and_fail_in_init_s_words() {
         ),
     ] {
         let (e, _) = fails(a, &|h: &Host| {
-            h.port()
-                .host(Some(provision::Version { major: 7, minor: 2 }), true, false);
+            h.incus(true, false);
             failing(op)(h);
         });
         assert_eq!(e, Some(format!("{want}: no answer in 25s")), "{op:?}");

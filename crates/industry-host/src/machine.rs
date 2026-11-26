@@ -9,7 +9,7 @@ use std::path::Path;
 use super::HostRunner;
 use super::preflight::{self, BRIDGE, Fix, Report};
 use provision::MachineHost;
-use provision::create::{Step, run_steps};
+use provision::create::{Step, already_done, run_steps};
 use provision::layout::units::units;
 use provision::layout::{GATE_SHELL, GATE_USER, Layout, SHELL, USER};
 
@@ -61,7 +61,7 @@ const STORAGE: &str = "Incus storage";
 /// pool. The network is the settings phase's.
 fn storage(h: &impl MachineHost, say: &mut impl FnMut(&str)) -> Result<(), String> {
     if matches!(h.pool(), Ok(Some(_))) {
-        say(&format!("{STORAGE}: already done"));
+        say(&already_done(STORAGE));
         return Ok(());
     }
     say(STORAGE);

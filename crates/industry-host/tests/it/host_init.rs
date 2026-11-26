@@ -334,8 +334,7 @@ fn the_storage_says_and_fails_in_init_s_words() {
     assert!(h.port().never(|c| matches!(c, Call::InitStorage)));
     let no_pool = || {
         let (r, l, h) = ready();
-        h.port()
-            .host(Some(Version { major: 7, minor: 2 }), false, true);
+        h.incus(false, true);
         (r, l, h)
     };
     let (_r, l, h) = no_pool();
