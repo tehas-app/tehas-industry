@@ -175,10 +175,8 @@ fn a_session_says_its_kind_and_whether_it_ended() {
     assert!(session(json!({"ended": "2026-11-08T10:00:00Z"})).has_ended());
     assert!(!session(json!({"ended": ""})).has_ended());
     assert!(!session(json!({"ended": null})).has_ended());
-    assert!(mcp::session_ended(
-        &json!({"ended": "2026-11-08T10:00:00Z"})
-    ));
-    assert!(!mcp::session_ended(&json!({"id": "work-1-1"})));
+    assert!(mcp::session_ended(&json!({"ended": "2026-11-08T10:00:00Z"})).unwrap());
+    assert!(!mcp::session_ended(&json!({"id": "work-1-1"})).unwrap());
 }
 
 #[test]
@@ -265,6 +263,36 @@ fn session_lines_keep_each_run_as_given() {
     ] {
         let err = SessionLines::read(&answer).unwrap_err();
         assert!(err.starts_with("factory_sessions: "), "{answer}: {err}");
+    }
+}
+
+/// A run that does not read as a `Session` says nothing about ending:
+/// `industry-mcp history` filters the kept runs by `session_ended`, and a
+/// bad one must fail the read, not pass as still running. The page keeps
+/// each run as the server gave it, so a reader that only passes runs on is
+/// unharmed.
+#[test]
+fn a_session_line_that_does_not_read_says_neither_ended_nor_not() {
+    let bad = json!({"id": "work-5-9", "ended": "soon"});
+    let answer = json!({
+        "sessions": [json!({"id": "work-5-2", "ended": ""}), bad.clone()],
+        "next": null,
+    });
+    let page = SessionLines::read(&answer).unwrap();
+    assert_eq!(
+        page.sessions[1], bad,
+        "the run is kept as the server gave it"
+    );
+    for run in [
+        json!(3),
+        json!("x"),
+        json!(null),
+        bad,
+        json!({"id": "work-5-9", "issue": "five", "ended": ""}),
+        json!({"id": "work-5-9", "outcome": 7, "ended": ""}),
+    ] {
+        let err = mcp::session_ended(&run).unwrap_err();
+        assert!(err.starts_with("factory_sessions: "), "{run}: {err}");
     }
 }
 

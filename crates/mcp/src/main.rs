@@ -796,8 +796,12 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
             }
             let runs = runs.runs;
             // The server gives the newest first; `tehas history` the oldest.
-            for run in runs.iter().rev().filter(|r| answers::session_ended(r)) {
-                println!("{}", answers::history_line(run, issue));
+            // A run that does not read as a session fails the command:
+            // passing it by would drop a run the factory made.
+            for run in runs.iter().rev() {
+                if answers::session_ended(run).map_err(Failure::Other)? {
+                    println!("{}", answers::history_line(run, issue));
+                }
             }
         }
         Command::FactoryDecisions { limit } => {

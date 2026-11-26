@@ -423,6 +423,9 @@ impl Session {
 /// A page of `factory_sessions` with each run kept as the server gave it,
 /// for a reader that passes the runs on. The list is read whole, as in
 /// [`Sessions`]: left out, null or not a list, the answer does not read.
+/// A reader that filters the runs does it by [`session_ended`], which does
+/// not read for a run that is not a [`Session`], so one is never dropped
+/// without a word.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct SessionLines {
     #[serde(deserialize_with = "readable_items")]
@@ -438,8 +441,13 @@ impl SessionLines {
 }
 
 /// Whether a `factory_sessions` run kept as the server gave it has ended.
-pub fn session_ended(run: &Value) -> bool {
-    serde_json::from_value::<Session>(run.clone()).is_ok_and(|s| s.has_ended())
+/// A run that does not read as a [`Session`] does not read: its deciding
+/// fields are read whole there, so a reader that filters runs by this
+/// never passes a bad one by as one still running.
+pub fn session_ended(run: &Value) -> Result<bool, String> {
+    serde_json::from_value::<Session>(run.clone())
+        .map(|s| s.has_ended())
+        .map_err(|e| format!("factory_sessions: {e}"))
 }
 
 /// One run of `factory_sessions`, kept as the server gave it, with the keys
