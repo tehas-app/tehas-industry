@@ -13,7 +13,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// GitHub's answer to a comment made, or a label made.
+/// GitHub's answer to a comment made.
 #[derive(Deserialize)]
 pub(crate) struct Made {
     pub(crate) id: u64,
