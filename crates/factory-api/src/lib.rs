@@ -569,21 +569,30 @@ fn preview_url(u: &str) -> Option<&str> {
 /// all. It costs the status nothing, as a damaged field shown to a person
 /// must not cost the loop the factory.
 fn previews<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<Preview>>, D::Error> {
-    let Some(Value::Array(items)) = Option::<Value>::deserialize(d)? else {
+    let Some(got) = whole_or_unread::<D, WholePreview>(d)? else {
         return Ok(None);
     };
+    // One pull request twice is as damaged a list as one item that does
+    // not: the same change would stand under two names.
     let mut seen = std::collections::BTreeSet::new();
-    let mut got = Vec::with_capacity(items.len());
-    for v in &items {
-        let Some(p) = Preview::read(v) else {
-            return Ok(None);
-        };
-        if !seen.insert(p.number) {
-            return Ok(None);
-        }
-        got.push(p);
+    if !got.iter().all(|p| seen.insert(p.0.number)) {
+        return Ok(None);
     }
-    Ok(Some(got))
+    Ok(Some(got.into_iter().map(|p| p.0).collect()))
+}
+
+/// A [`Preview`] read by [`Preview::read`], as an item of [`whole_or_unread`]:
+/// an item that is not a preview as tehas writes it makes the list not
+/// read, so the list is read whole or not at all.
+struct WholePreview(Preview);
+
+impl<'de> Deserialize<'de> for WholePreview {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        Preview::read(&v)
+            .map(WholePreview)
+            .ok_or_else(|| serde::de::Error::custom("not a preview as tehas writes it"))
+    }
 }
 
 /// A value that reads as `T`, or none: for a field shown to a person, where
