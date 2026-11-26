@@ -550,7 +550,7 @@ fn an_alert_is_a_warn_message_with_a_stable_id() {
     assert_eq!(m.text, "Takes no new work.");
     assert_eq!(m.link.as_deref(), Some("https://web.example.org/"));
     assert!(m.id.starts_with("industry-paused-"), "{}", m.id);
-    assert!(m.args().is_some());
+    assert!(crate::asked::message_args(&m).is_some());
     // The same alert with another text is the same message.
     assert_eq!(alerts::message(&paused_alert("Other words.")).id, m.id);
     // Two tickets holding one factory are two messages, each within tehas's
@@ -585,7 +585,7 @@ fn a_long_or_odd_alert_is_made_one_tehas_takes() {
     let long = alerts::message(&paused_alert(&format!("{}\nend", "word ".repeat(60))));
     assert_eq!(long.text.chars().count(), 200);
     assert!(long.text.ends_with('…') && !long.text.contains('\n'));
-    assert!(long.args().is_some());
+    assert!(crate::asked::message_args(&long).is_some());
     let mut bad = paused_alert("x");
     bad.link = "javascript:alert(1)".to_owned();
     assert_eq!(alerts::message(&bad).link, None);

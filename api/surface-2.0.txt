@@ -19,8 +19,6 @@ command industry developer key
 command industry disk
 command industry disk guard
 command industry doctor
-command industry engineer
-command industry engineer scores
 command industry factory
 command industry factory add
 command industry factory adopt
@@ -349,11 +347,9 @@ factory-api method DiskCycles::parse
 factory-api method Drain::parse
 factory-api method History::parse
 factory-api method HistoryLines::parse
-factory-api method HostMessageSet::args
 factory-api method HostMessageSet::shown_by
 factory-api method HostMessages::parse
 factory-api method Limit::lasts
-factory-api method LimitSet::args
 factory-api method LimitShow::parse
 factory-api method OrderSet::args
 factory-api method OrderShow::holds
@@ -624,9 +620,6 @@ flag industry concierge create --secrets
 flag industry disk guard --once
 flag industry disk guard --repo
 flag industry disk guard --state
-flag industry engineer scores --engineer
-flag industry engineer scores --factory
-flag industry engineer scores --rubric
 flag industry factory add --app-id
 flag industry factory add --app-slug
 flag industry factory add --instance
@@ -709,7 +702,6 @@ flag industry secrets set --factory
 flag industry secrets unset --factory
 flag industry settings check --repo
 flag industry settings check --secrets
-flag industry status --engineer
 flag industry status --json
 flag industry status --line
 flag industry status --records
@@ -734,7 +726,6 @@ gateway-status 503
 header x-industry-obeya
 header x-industry-session
 header x-industry-wizard
-label cross-project
 label tehas:millwright-escalated
 marker <!-- industry:hold by=<login> -->
 marker <!-- industry:hold by=<login> waited_on=<n>,<n> -->
@@ -1193,7 +1184,6 @@ route POST /wizard/take
 route POST /wizard/token
 route POST /wizard/withdraw
 secret INDUSTRY_CONCIERGE_MCP_KEY_<PROJECT>
-secret INDUSTRY_ENGINEER_GATEWAY_KEY
 secret INDUSTRY_FACTORY_APP_KEY
 secret INDUSTRY_GATEWAY_KEY_<NAME>
 secret INDUSTRY_GATEWAY_KEY_CONCIERGE
@@ -1226,8 +1216,6 @@ section industry.toml [concierge.factory.<project>]
 section industry.toml [concierge.limits]
 section industry.toml [concierge]
 section industry.toml [disk]
-section industry.toml [engineer.limits]
-section industry.toml [engineer]
 section industry.toml [fleet.<industry>]
 section industry.toml [front]
 section industry.toml [gateway]
@@ -1310,11 +1298,6 @@ setting industry.toml [disk] pool
 setting industry.toml [disk] prune_above
 setting industry.toml [disk] prune_free_bytes
 setting industry.toml [disk] prune_undo
-setting industry.toml [engineer.limits] tokens_per_day
-setting industry.toml [engineer] check_model
-setting industry.toml [engineer] factories
-setting industry.toml [engineer] pool
-setting industry.toml [engineer] score_model
 setting industry.toml [fleet.<industry>] factories
 setting industry.toml [fleet.<industry>] tag
 setting industry.toml [front] domain
