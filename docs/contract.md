@@ -2182,6 +2182,22 @@ run them through its `Backend`.
 | --- | --- | --- |
 | `LimitSet::args`, `HostMessageSet::args` | `factory-api` method | industry-loop's tests, which ask the handle now. The end-to-end tests' allowance test moved to `Factory::limit_set` first, so no run breaks |
 
+### A sync that reads a ticket's acts or logbook changed says so on the stream
+
+The `ticket` hint came only from a person's press, or from a newer read
+behind a page. A millwright act or a logbook entry the factory made
+reached an open ticket page only when it was loaded again. From 2.0.0 a
+sync that reads a ticket's millwright acts or its logbook other than the
+last sync read them, by their content, hints `ticket` with `{"issue": n}`
+on `GET /obeya/f/<f>/events`: once for the ticket in that sync, even
+when both changed. The same content again, a failed sync, and a ticket
+the workshop had not read since it started send nothing, so a start
+does not hint every open ticket.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The `ticket` hint on `GET /obeya/f/<f>/events` also comes when a sync reads that ticket's millwright acts or logbook changed | stream hint | Obeya, which already reads `/obeya/f/<f>/ticket/<n>` again on the `ticket` hint, so an open ticket page shows the new act or entry. No `factory-api` item changes, so the end-to-end tests are not affected |
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes
