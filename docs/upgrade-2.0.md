@@ -281,6 +281,13 @@ take them out once no host that shares the repository runs industry
 - `[[app]]` in `industry.toml`, and an empty `app = []`: "[[app]] is
   ignored, since industry deploys no apps", once however many apps it
   holds.
+- `[engineer]` and `[engineer.limits]` in `industry.toml`, the industrial
+  engineer's cycle scoring: "[engineer] is ignored, since 2.0 scores no
+  cycles", once for the table and its limits. `industry engineer scores`
+  and `industry status --engineer` went with it and exit 64, so take them
+  out of any script. The `industry-engineer` program was in no release,
+  so nothing on a host runs it, and an `INDUSTRY_ENGINEER_GATEWAY_KEY`
+  left in a layer does nothing.
 - `[disk] pause_above`, `pause_undo` and `pause_free_bytes` in
   `industry.toml`: "[disk] pause_above is ignored, since 2.0 has no pause
   step and on a low disk the factory's own cycle stop acts", one for each

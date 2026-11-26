@@ -2,8 +2,8 @@
 # Each factory is in factories/<project>/. This directory shows the layout;
 # an industry keeps its own in a repository of its own.
 
-# The one GitHub App industry acts as, for every factory, the workshop,
-# millwright and the engineer. Its key is the secret INDUSTRY_GITHUB_APP_KEY,
+# The one GitHub App industry acts as, for every factory, the workshop and
+# millwright. Its key is the secret INDUSTRY_GITHUB_APP_KEY,
 # the base64 of its .pem; the installation is looked up per repository.
 [github]
 app_id = 123456
