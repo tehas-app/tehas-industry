@@ -5594,21 +5594,20 @@ fn obeya_release(
     // `is_tag` is the settings' shape test, which takes any prerelease
     // word; `Tag` is the order, which takes only the stages industry
     // releases. A tag either of them cannot read is no release.
-    let order = (Tag::parse(&r.tag), Tag::parse(OBEYA_LOWEST));
-    if order.0.is_none() || !is_tag(&r.tag) {
-        problems.push(format!(
-            "industry.toml: obeya release tag {:?} is not a release tag, vX.Y.Z",
-            r.tag
-        ));
-    } else if !matches!(order, (Some(tag), Some(lowest)) if tag >= lowest) {
-        // A tag that orders, but not at or above the floor. A floor that
-        // parses is a fact of this file's const, checked by a test.
-        problems.push(format!(
+    match (Tag::parse(&r.tag), Tag::parse(OBEYA_LOWEST), is_tag(&r.tag)) {
+        // A floor that parses is a fact of this file's const, held by the
+        // unit test in this crate's tests.
+        (Some(tag), Some(lowest), true) if tag >= lowest => {}
+        (Some(_), Some(_), true) => problems.push(format!(
             "industry.toml: [obeya.release] tag {:?} is below {lowest}, the lowest \
              release of tehas-obeya industry 2.0 runs; set it to {lowest} or later",
             r.tag,
             lowest = OBEYA_LOWEST
-        ));
+        )),
+        _ => problems.push(format!(
+            "industry.toml: [obeya.release] tag {:?} is not a release tag, vX.Y.Z",
+            r.tag
+        )),
     }
     let inside = !r.key.is_empty()
         && Path::new(&r.key)

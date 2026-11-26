@@ -577,4 +577,12 @@ fn each_ignored_key_alone_gives_its_note_whatever_it_holds() {
             }
         }
     }
+
+    /// The floor of the Obeya pin is a fact of this file's const: the
+    /// check beside `obeya_release` compares through `Tag`, so a floor
+    /// that does not parse would refuse every pin as not a release tag.
+    #[test]
+    fn the_obeya_floor_is_a_tag_that_orders() {
+        assert!(Tag::parse(OBEYA_LOWEST).is_some(), "{OBEYA_LOWEST} does not order");
+    }
 }

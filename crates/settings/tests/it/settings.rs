@@ -4209,11 +4209,11 @@ fn obeya_release_is_optional_and_read_when_there() {
 fn a_bad_obeya_release_stops_loading() {
     refused(
         &obeya_release_repo("0.1.0", "obeya-minisign.pub"),
-        "obeya release tag \"0.1.0\" is not a release tag",
+        "[obeya.release] tag \"0.1.0\" is not a release tag",
     );
     refused(
         &obeya_release_repo("latest", "obeya-minisign.pub"),
-        "obeya release tag \"latest\" is not a release tag",
+        "[obeya.release] tag \"latest\" is not a release tag",
     );
     for outside in [
         "../obeya-minisign.pub",
