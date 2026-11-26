@@ -2191,8 +2191,9 @@ sync that reads a ticket's millwright acts or its logbook other than the
 last sync read them, by their content, hints `ticket` with `{"issue": n}`
 on `GET /obeya/f/<f>/events`: once for the ticket in that sync, even
 when both changed. The same content again, a failed sync, and a ticket
-the workshop had not read since it started send nothing, so a start
-does not hint every open ticket.
+the last sync did not read (after a start, a new issue, or one back
+from `left_out`) send nothing, so a start does not hint every open
+ticket.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
