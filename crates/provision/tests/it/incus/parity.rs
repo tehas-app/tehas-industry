@@ -236,17 +236,6 @@ fn delete_asks_as_lifecycle_did() {
     assert_eq!(r.take(), today);
 }
 
-#[test]
-fn ids_ask_as_create_does() {
-    let r = Rec::answering(&[("incus exec a -- id", 0, "1000\n")]);
-    create::ids(&r, &m()).unwrap();
-    let today = r.take();
-    over_runner(&r)
-        .ids(&a(), &UserName::new("tehas").unwrap())
-        .unwrap();
-    assert_eq!(r.take(), today);
-}
-
 fn factory_spec() -> MachineSpec {
     MachineSpec {
         image: Image::new("images:debian/13").unwrap(),
@@ -367,22 +356,6 @@ fn a_run_as_the_user_is_create_s_as_user() {
         guest_limit: None,
         keep: Keep::Stream,
     };
-    over_runner(&r).exec(&a(), &run).unwrap();
-    assert_eq!(r.take(), today);
-}
-
-#[test]
-fn a_question_as_root_is_create_s() {
-    let r = Rec::answering(&[("incus exec a -- systemctl show", 0, "6442450944\n")]);
-    create::check_slice(&r, &m()).unwrap();
-    let today = r.take();
-    let words = &create::slice_memory_max(&m())[3..];
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let run = Run::new(
-        Who::Root,
-        GuestCommand::new(words[0], &words[1..]).unwrap(),
-        Duration::from_secs(25),
-    );
     over_runner(&r).exec(&a(), &run).unwrap();
     assert_eq!(r.take(), today);
 }
@@ -544,28 +517,7 @@ fn the_state_and_the_verbs_fail_in_lifecycle_s_words() {
 }
 
 #[test]
-fn ids_and_the_size_fail_in_create_s_words() {
-    let tehas = UserName::new("tehas").unwrap();
-    both_say(
-        "incus exec a -- id -u tehas",
-        |r| create::ids(r, &m()).unwrap_err(),
-        |r| over_runner(r).ids(&a(), &tehas).unwrap_err().to_string(),
-        &[],
-    );
-    // Incus refusing the exec reads in the same words.
-    let refused = Rec::default().with(
-        "incus exec a -- id -u tehas",
-        1,
-        "",
-        "Error: Instance not found",
-    );
-    assert_eq!(
-        over_runner(&refused)
-            .ids(&a(), &tehas)
-            .unwrap_err()
-            .to_string(),
-        create::ids(&refused, &m()).unwrap_err()
-    );
+fn the_size_fails_in_create_s_words() {
     for key in ["limits.cpu", "limits.memory"] {
         let fine = [
             ("incus config get a limits.cpu", 0, "4\n"),
@@ -974,8 +926,28 @@ fn ids_ask_and_fail_as_at_c40758f1() {
 /// download, as at c40758f1.
 #[test]
 fn the_tag_is_asked_as_at_c40758f1() {
+    let r = Rec::default();
+    assert!(create::at_tag(&r, &m(), "v1.0.0"));
     assert_eq!(
-        create::at_tag(&m(), "v1.0.0").join(" "),
-        "exec a -- sh -c test \"$(readlink -- /home/tehas/tehas/current)\" = versions/v1.0.0"
+        r.take(),
+        by(&[(
+            "ask",
+            "incus exec a -- sh -c test \"$(readlink -- /home/tehas/tehas/current)\" = versions/v1.0.0"
+        )])
     );
+    let other = Rec::default().with("incus exec a -- sh -c test", 1, "", "");
+    assert!(!create::at_tag(&other, &m(), "v1.0.0"));
+    let gone = Rec::default().with(
+        "incus exec a -- sh -c test",
+        1,
+        "",
+        "Error: Instance not found",
+    );
+    assert!(!create::at_tag(&gone, &m(), "v1.0.0"));
+    let broken = Rec::default().failing(
+        "incus exec a -- sh",
+        io::ErrorKind::BrokenPipe,
+        "incus: broken",
+    );
+    assert!(!create::at_tag(&broken, &m(), "v1.0.0"));
 }

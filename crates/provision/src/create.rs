@@ -31,7 +31,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::backend::{Output, first_line};
-use crate::machines::Machines;
+use crate::machines::{GuestCommand, Machines, Ran, Run, Target, UserName, Who};
 use settings::envfile::{sets, value_of};
 use settings::view::push::{MAX_CYCLES, MCP_KEYS, mcp_readers, providers};
 
@@ -341,6 +341,22 @@ impl Machine<'_> {
         format!("{}/tehas/current", self.home())
     }
 
+    /// The machine on the port.
+    fn target(&self) -> Result<Target, String> {
+        crate::hold::machine(self.name).map(Target::Factory)
+    }
+
+    /// `program args` as root on the machine, asked as a question is: what
+    /// it printed, or why the machine could not run it.
+    fn ask_root<R: Runner>(&self, runner: &R, program: &str, args: &[&str]) -> Result<Ran, String> {
+        let cmd = GuestCommand::new(program, args).map_err(|e| e.to_string())?;
+        let run = Run::new(Who::Root, cmd, ASK_BOUND);
+        runner
+            .machines()
+            .exec(&self.target()?, &run)
+            .map_err(|e| e.to_string())
+    }
+
     /// `incus exec` as root.
     pub fn root(&self, args: &[&str]) -> Vec<String> {
         let mut out = vec!["exec", self.name, "--"];
@@ -495,27 +511,19 @@ pub fn slice_check(memory_max: &str, memory_gib: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// The command that answers tehas.slice's `MemoryMax` in the machine.
-pub fn slice_memory_max(m: &Machine<'_>) -> Vec<String> {
-    m.root(&[
-        "systemctl",
-        "show",
-        "tehas.slice",
-        "-p",
-        "MemoryMax",
-        "--value",
-    ])
-}
+/// The command that answers tehas.slice's `MemoryMax` in the machine:
+/// `systemctl` with these arguments.
+pub const SLICE_MEMORY_MAX: [&str; 5] = ["show", "tehas.slice", "-p", "MemoryMax", "--value"];
 
 /// Ask the machine for its slice and check it, see [`slice_check`].
 pub fn check_slice<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<(), String> {
-    let out = runner
-        .ask("incus", &slice_memory_max(m))
+    let ran = m
+        .ask_root(runner, "systemctl", &SLICE_MEMORY_MAX)
         .map_err(|e| format!("read tehas.slice: {e}"))?;
-    if !out.ok() {
-        return Err(format!("read tehas.slice: {}", out.failure()));
+    if !ran.ended.ok() {
+        return Err(format!("read tehas.slice: {}", ran.failure()));
     }
-    slice_check(&String::from_utf8_lossy(&out.stdout), m.memory_gib)
+    slice_check(&String::from_utf8_lossy(&ran.stdout), m.memory_gib)
 }
 
 /// One `limits.*` key of the machine, as `incus config get` answers it.
@@ -816,11 +824,7 @@ fn wait_for_boot<R: Runner>(
 }
 
 /// The user's numeric ids on the machine, for the files pushed to it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Ids {
-    pub uid: u32,
-    pub gid: u32,
-}
+pub use crate::machines::Ids;
 
 /// Where a machine offering SSH keeps its rules for sshd.
 pub const SSHD_RULES: &str = "/etc/ssh/sshd_config.d/10-industry.conf";
@@ -1008,14 +1012,13 @@ pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Vec<Step> {
     ]
 }
 
-/// The incus command that exits 0 when the machine runs tehas `tag` from a
-/// release: `~/tehas/current` is the installer's link to it.
-pub fn at_tag(m: &Machine<'_>, tag: &str) -> Vec<String> {
-    m.root(&[
-        "sh",
-        "-c",
-        &format!("test \"$(readlink -- {})\" = versions/{tag}", m.current()),
-    ])
+/// Whether the machine runs tehas `tag` from a release: `~/tehas/current`
+/// is the installer's link to it. A machine that is not there yet answers
+/// no.
+pub fn at_tag<R: Runner>(runner: &R, m: &Machine<'_>, tag: &str) -> bool {
+    let test = format!("test \"$(readlink -- {})\" = versions/{tag}", m.current());
+    m.ask_root(runner, "sh", &["-c", &test])
+        .is_ok_and(|ran| ran.ended.ok())
 }
 
 /// What `tehas setup` is given: the factory's required settings, from its
@@ -1985,22 +1988,11 @@ pub fn run_steps<R: Runner>(
 
 /// The user's ids on the machine.
 pub fn ids<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Ids, String> {
-    let read = |flag: &str| -> Result<u32, String> {
-        let out = runner
-            .ask("incus", &m.root(&["id", flag, m.user]))
-            .map_err(|e| e.to_string())?;
-        if !out.ok() {
-            return Err(format!("id {flag} {}: {}", m.user, out.failure()));
-        }
-        String::from_utf8_lossy(&out.stdout)
-            .trim()
-            .parse()
-            .map_err(|_| format!("id {flag} {}: not a number", m.user))
-    };
-    Ok(Ids {
-        uid: read("-u")?,
-        gid: read("-g")?,
-    })
+    let user = UserName::new(m.user).map_err(|e| e.to_string())?;
+    runner
+        .machines()
+        .ids(&m.target()?, &user)
+        .map_err(|e| e.to_string())
 }
 
 /// The tokens every factory gets, in industry's secrets.
@@ -2560,10 +2552,8 @@ pub fn install<R: Runner>(
             };
             // A machine already at the tag needs no download and no
             // installer: tehas update moved it there, or an earlier create
-            // did. A machine that is not there yet answers no.
-            let installed = runner
-                .ask("incus", &at_tag(&m, &f.tag))
-                .is_ok_and(|o| o.ok());
+            // did.
+            let installed = at_tag(runner, &m, &f.tag);
             let dir = work.0.join("tehas-release");
             if !installed {
                 std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
