@@ -192,6 +192,14 @@ the label's name, with `kind` `phase` (from 2.0.0, tehas-obeya#124).
 `phase` is left out for every other kind. `says` is for a person and is
 not parsed.
 
+**An act's answer.** A 200 from `POST /obeya/f/<f>/ticket/<n>/act` is
+the ticket as `ticket/<n>` shows it after the act (with `said` for a
+close, a reply and an answer): once the press is written, the workshop
+drops its kept read of the ticket and reads it again for the answer, so
+`state` is the state the act left. A close answers `done`, and a start on
+a ticket that was not ready answers `queued` (`act.close.json`,
+`act.json`).
+
 **What an answer left out.** `GET /obeya/f/<f>/tickets` and `GET
 /obeya/f/<f>/releases` show the open tickets the last sync read. A ticket
 whose read failed in any way is no row of either (one closed by more than
@@ -2248,6 +2256,20 @@ run them through its `Backend`.
 | Removed | Kind | Readers |
 | --- | --- | --- |
 | `LimitSet::args`, `HostMessageSet::args` | `factory-api` method | industry-loop's tests, which ask the handle now. The end-to-end tests' allowance test moved to `Factory::limit_set` first, so no run breaks |
+
+### An act's answer shows the ticket after the act
+
+The answer to an Obeya act was always read after the press: the workshop
+drops its kept read of the ticket and reads it again. But the samples
+were recorded against a stand-in GitHub that kept each press without
+applying it, so they showed the ticket as it was before. Since the ticket
+page went through tehas's ports (I4 slice 17), the stand-in is tehas's
+fake World, which applies the press, and the samples show the state the
+act left. No field or status changes.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `state` in the 200 of `POST /obeya/f/<f>/ticket/<n>/act` is the ticket's state after the act, as the contract now says (see "An act's answer" under "Obeya's answers"). `act.close.json` shows `done` where it showed `in_review`, and `act.json` shows `queued` where it showed `not_ready` | sample of an Obeya answer, contract text | Obeya, which copies `act.json` and `act.close.json` (in its MANIFEST): a copy taken before this change shows the state before the act, so it copies them again and reads an act's `state` as the ticket now. No `factory-api` item changes, so the end-to-end tests are not affected |
 
 ### A sync that reads a ticket's acts or logbook changed says so on the stream
 

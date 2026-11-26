@@ -1411,3 +1411,9 @@ answers::cycle_issues	IND-G9
 # no_name_is_both_public_and_retired fails if either becomes public again.
 LimitSet::args	factory-api internal, 2.0
 HostMessageSet::args	factory-api internal, 2.0
+
+# workshop-sync's Obeya reader of a ticket's JSON, gone in #1736 for the
+# WorkItem readers (item_ask_candidates and its neighbours). Only
+# ask_candidates was used by another crate (the workshop). The \b form,
+# since the fixed string is inside the live item_ask_candidates.
+\bask_candidates\b	obeya, 2.0

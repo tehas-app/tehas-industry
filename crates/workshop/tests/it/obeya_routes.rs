@@ -4658,8 +4658,9 @@ async fn the_samples_are_what_the_routes_answer() {
     sse.push_str(&sse_block("signed_out", &ended));
     samples::check_text("events.sse", &sse);
 
-    // A close, on a ticket in review: its pull request stays open. And one
-    // refused while the ticket is being built.
+    // A close of a ticket in review: its pull request stays open, and the
+    // answer shows the ticket after the close, done. And one refused while
+    // the ticket is being built.
     let r = rig().await;
     let session = r.session().await;
     let (status, body) = r
