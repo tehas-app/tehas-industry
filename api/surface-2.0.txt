@@ -6,21 +6,15 @@
 #
 # A placeholder is written <like-this>. ANY is a route that takes any method.
 
-bridge-menu-item concierge
 bridge-menu-item obeya
 bridge-menu-item releases
 bridge-menu-item ticket
 command industry bootstrap
-command industry concierge
-command industry concierge create
-command industry concierge status
 command industry developer
 command industry developer key
 command industry disk
 command industry disk guard
 command industry doctor
-command industry engineer
-command industry engineer scores
 command industry factory
 command industry factory add
 command industry factory adopt
@@ -63,8 +57,6 @@ command industry wizard
 command industry wizard create
 command industry workshop
 command industry workshop create
-concierge-route GET /f/<project>
-concierge-route GET /health
 exit industry 0
 exit industry 1
 exit industry 3
@@ -212,9 +204,6 @@ factory-api field Running::step
 factory-api field Running::step_number
 factory-api field Running::step_since
 factory-api field Running::step_total
-factory-api field Shaping::labels
-factory-api field Shaping::section
-factory-api field Shaping::skills
 factory-api field Status::demand
 factory-api field Status::hold
 factory-api field Status::limit
@@ -309,39 +298,14 @@ factory-api field mcp::StatusLines::repo
 factory-api field mcp::StatusLines::stale
 factory-api fn cursor_seq
 factory-api fn cursor_shaped
-factory-api fn disk::disk_args
-factory-api fn disk_cycles_args
-factory-api fn factory::api_args
-factory-api fn factory::quote
-factory-api fn factory::state_pack_args
-factory-api fn factory::state_unpack_args
-factory-api fn factory::status_args
-factory-api fn factory::status_text_args
-factory-api fn factory::update_args
-factory-api fn history_after
-factory-api fn history_all
-factory-api fn history_issue
-factory-api fn host_message_clear
 factory-api fn host_message_link_ok
-factory-api fn host_message_list
 factory-api fn host_message_text
 factory-api fn issue_list
 factory-api fn line_ended
-factory-api fn mcp::cycle_issues
-factory-api fn mcp::history_line
-factory-api fn mcp::overview
-factory-api fn mcp::session_ended
-factory-api fn mcp::status_of_health
-factory-api fn mcp::status_repo
-factory-api fn order_clear
-factory-api fn order_show
 factory-api fn refresh_pr_args
-factory-api fn settings_rules::rules_args
 factory-api fn settings_rules::valid_answers
-factory-api fn settings_rules::valid_args
 factory-api fn settings_rules::valid_input
 factory-api fn speaks_v1
-factory-api fn start_args
 factory-api method Api::check_manageable
 factory-api method Api::has
 factory-api method Api::parse
@@ -349,13 +313,10 @@ factory-api method DiskCycles::parse
 factory-api method Drain::parse
 factory-api method History::parse
 factory-api method HistoryLines::parse
-factory-api method HostMessageSet::args
 factory-api method HostMessageSet::shown_by
 factory-api method HostMessages::parse
 factory-api method Limit::lasts
-factory-api method LimitSet::args
 factory-api method LimitShow::parse
-factory-api method OrderSet::args
 factory-api method OrderShow::holds
 factory-api method OrderShow::parse
 factory-api method RefreshAsk::from_exit
@@ -470,7 +431,6 @@ factory-api struct Preview
 factory-api struct Room
 factory-api struct RukasVersion
 factory-api struct Running
-factory-api struct Shaping
 factory-api struct Start
 factory-api struct Status
 factory-api struct Versions
@@ -619,14 +579,9 @@ file settings industry.toml
 file settings models.json
 flag industry bootstrap --preseed
 flag industry bootstrap --version
-flag industry concierge create --repo
-flag industry concierge create --secrets
 flag industry disk guard --once
 flag industry disk guard --repo
 flag industry disk guard --state
-flag industry engineer scores --engineer
-flag industry engineer scores --factory
-flag industry engineer scores --rubric
 flag industry factory add --app-id
 flag industry factory add --app-slug
 flag industry factory add --instance
@@ -709,7 +664,6 @@ flag industry secrets set --factory
 flag industry secrets unset --factory
 flag industry settings check --repo
 flag industry settings check --secrets
-flag industry status --engineer
 flag industry status --json
 flag industry status --line
 flag industry status --records
@@ -723,6 +677,7 @@ flag industry workshop create --secrets
 flag industry workshop create --skills
 gateway-header authorization
 gateway-header x-tehas-issue
+gateway-passthrough model-status
 gateway-route ANY /<pool>/v1/<path>
 gateway-route GET /<pool>/v1/models
 gateway-status 400
@@ -734,7 +689,6 @@ gateway-status 503
 header x-industry-obeya
 header x-industry-session
 header x-industry-wizard
-label cross-project
 label tehas:millwright-escalated
 marker <!-- industry:hold by=<login> -->
 marker <!-- industry:hold by=<login> waited_on=<n>,<n> -->
@@ -1152,6 +1106,7 @@ obeya-sentence Your account cannot read this factory's repository.
 release-tracker section ## Parts
 release-tracker title vX.Y.Z
 route GET /api/<factory>/messages/<id>
+route GET /auth/frame
 route GET /health
 route GET /host/bridge.json
 route GET /host/obeya/ticket/<n>
@@ -1192,11 +1147,8 @@ route POST /wizard/file
 route POST /wizard/take
 route POST /wizard/token
 route POST /wizard/withdraw
-secret INDUSTRY_CONCIERGE_MCP_KEY_<PROJECT>
-secret INDUSTRY_ENGINEER_GATEWAY_KEY
 secret INDUSTRY_FACTORY_APP_KEY
 secret INDUSTRY_GATEWAY_KEY_<NAME>
-secret INDUSTRY_GATEWAY_KEY_CONCIERGE
 secret INDUSTRY_GATEWAY_KEY_DEV_<NAME>
 secret INDUSTRY_GATEWAY_KEY_MILLWRIGHT
 secret INDUSTRY_GITHUB_APP_KEY
@@ -1211,9 +1163,7 @@ secret INDUSTRY_WORKSHOP_SENDER_<NAME>
 section factory.toml [alerts]
 section factory.toml [budget]
 section factory.toml [github]
-section factory.toml [machine]
 section factory.toml [models]
-section factory.toml [patrol]
 section factory.toml [release]
 section factory.toml [remanufacture]
 section factory.toml [workshop]
@@ -1222,13 +1172,7 @@ section industry.toml [[pool.<name>.servers]]
 section industry.toml [[skills]]
 section industry.toml [alerts]
 section industry.toml [archive]
-section industry.toml [backend]
-section industry.toml [concierge.factory.<project>]
-section industry.toml [concierge.limits]
-section industry.toml [concierge]
 section industry.toml [disk]
-section industry.toml [engineer.limits]
-section industry.toml [engineer]
 section industry.toml [fleet.<industry>]
 section industry.toml [front]
 section industry.toml [gateway]
@@ -1238,7 +1182,6 @@ section industry.toml [models]
 section industry.toml [obeya.limits]
 section industry.toml [obeya.release]
 section industry.toml [obeya]
-section industry.toml [patrol]
 section industry.toml [pool.<name>.budget]
 section industry.toml [pool.<name>]
 section industry.toml [size.<name>]
@@ -1254,15 +1197,12 @@ setting factory.toml [budget] tokens_per_day
 setting factory.toml [budget] tokens_per_month
 setting factory.toml [github] app_id
 setting factory.toml [github] slug
-setting factory.toml [machine] packages
-setting factory.toml [machine] ssh_keys
 setting factory.toml [models] adversarial_developer
 setting factory.toml [models] code_review_specialist
 setting factory.toml [models] default
 setting factory.toml [models] developer
 setting factory.toml [models] explore
 setting factory.toml [models] ops
-setting factory.toml [patrol] product
 setting factory.toml [release] files
 setting factory.toml [release] pattern
 setting factory.toml [release] roll
@@ -1289,23 +1229,6 @@ setting industry.toml [[skills]] repo
 setting industry.toml [alerts] freeze_after
 setting industry.toml [alerts] pause_after
 setting industry.toml [archive] dir
-setting industry.toml [backend] image
-setting industry.toml [backend] kind
-setting industry.toml [backend] platform
-setting industry.toml [backend] release_repo
-setting industry.toml [backend] user
-setting industry.toml [concierge.factory.<project>] dashboard
-setting industry.toml [concierge.factory.<project>] mcp_url
-setting industry.toml [concierge.factory.<project>] repo
-setting industry.toml [concierge.limits] conversations_per_day
-setting industry.toml [concierge.limits] messages_per_conversation
-setting industry.toml [concierge.limits] tokens_per_day
-setting industry.toml [concierge] address_header
-setting industry.toml [concierge] label
-setting industry.toml [concierge] listen
-setting industry.toml [concierge] model
-setting industry.toml [concierge] pool
-setting industry.toml [concierge] url
 setting industry.toml [disk] hold_above
 setting industry.toml [disk] hold_free_bytes
 setting industry.toml [disk] hold_undo
@@ -1313,11 +1236,6 @@ setting industry.toml [disk] pool
 setting industry.toml [disk] prune_above
 setting industry.toml [disk] prune_free_bytes
 setting industry.toml [disk] prune_undo
-setting industry.toml [engineer.limits] tokens_per_day
-setting industry.toml [engineer] check_model
-setting industry.toml [engineer] factories
-setting industry.toml [engineer] pool
-setting industry.toml [engineer] score_model
 setting industry.toml [fleet.<industry>] factories
 setting industry.toml [fleet.<industry>] tag
 setting industry.toml [front] domain
@@ -1346,8 +1264,6 @@ setting industry.toml [obeya] memory
 setting industry.toml [obeya] model
 setting industry.toml [obeya] pool
 setting industry.toml [obeya] url
-setting industry.toml [patrol] targets
-setting industry.toml [patrol] toolchain
 setting industry.toml [pool.<name>.budget] tokens_per_day
 setting industry.toml [pool.<name>.budget] tokens_per_month
 setting industry.toml [pool.<name>] ceiling
@@ -1382,6 +1298,8 @@ setting industry.toml [workshop] vision_model
 setting industry.toml [workshop] wizard
 value factory.toml [alerts] freeze_after off
 value factory.toml [alerts] pause_after off
+value factory.toml [release] roll off
+value factory.toml [release] roll prepare
 value factory.toml [workshop] milestones hand
 value factory.toml [workshop] milestones industry
 value factory.toml [workshop] milestones none
@@ -1392,7 +1310,6 @@ value factory.toml priority low
 value factory.toml priority normal
 value industry.toml [alerts] freeze_after off
 value industry.toml [alerts] pause_after off
-value industry.toml [backend] kind incus
 value industry.toml [obeya] memory local
 value industry.toml [obeya] memory vipune
 value industry.toml [workshop] tickets labels

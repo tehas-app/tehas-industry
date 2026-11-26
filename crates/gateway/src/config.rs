@@ -15,7 +15,7 @@
 //!   { url = "http://192.0.2.7:8080/v1", token_env = "INDUSTRY_MODEL_TOKEN_LAN" },
 //! ]
 //!
-//! [[caller]]                 # a factory, millwright or the concierge
+//! [[caller]]                 # a factory or millwright
 //! name = "acme-web"
 //! pool = "main"
 //! key_env = "INDUSTRY_GATEWAY_KEY_ACME_WEB"
@@ -133,8 +133,8 @@ impl Pool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Caller {
     pub name: String,
-    /// The project a person's calls count toward. None for a factory,
-    /// millwright and the concierge, whose name says it.
+    /// The project a person's calls count toward. None for a factory and
+    /// millwright, whose name says it.
     pub project: Option<String>,
     pub pool: String,
 }
@@ -190,14 +190,10 @@ impl Config {
     /// model servers, and as callers the factories that use industry's
     /// models, each with its key in `INDUSTRY_GATEWAY_KEY_<PROJECT>`, and
     /// millwright when industry runs it or the workshop, with
-    /// `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, and the concierge when industry
-    /// runs it, with `INDUSTRY_GATEWAY_KEY_CONCIERGE`.
+    /// `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, and each person of the settings.
     ///
-    /// The concierge alone may wait for its key. `[concierge]` arrives by the
-    /// settings pull, and `init` makes the key after it. Until then no
-    /// concierge can be running, so a restart in between leaves it out and
-    /// does not stop the factories' models. Every other caller's key is
-    /// required, and so is a concierge key that is there being a good one.
+    /// A person's key may wait: `industry developer key` makes it after the
+    /// settings name the person. Every other caller's key is required.
     pub fn from_settings(
         settings: &settings::Settings,
         env: impl Fn(&str) -> Option<String>,
@@ -254,13 +250,6 @@ impl Config {
                             may_wait: false,
                         }),
                 )
-                .chain(settings.concierge.as_ref().map(|c| CallerFile {
-                    name: settings::CONCIERGE.to_owned(),
-                    project: None,
-                    pool: c.pool.clone(),
-                    key_env: settings::gateway_key_env(settings::CONCIERGE),
-                    may_wait: true,
-                }))
                 // A person's key is made by `industry developer key`, so
                 // one not made yet waits rather than stop the factories.
                 .chain(settings.developers.values().map(|d| CallerFile {

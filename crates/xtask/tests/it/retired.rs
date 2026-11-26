@@ -75,11 +75,14 @@ impl Pattern {
 
 /// The tracked files the check reads: each crate's `src`, `assets` and build
 /// files, the workspace manifest and README, the example settings, the
-/// scripts, the workflows, the skills and the deploy files.
+/// scripts, the workflows, the skills and the deploy files. The architecture
+/// script and its tests are tehas-standard's, the same bytes in every
+/// repository, so this repository's retired words do not bind them.
 fn scanned(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
         ["crates", "testing", ..] => false,
+        ["scripts", "architecture.py" | "architecture_test.py"] => false,
         ["crates", _, "src" | "assets", _, ..] => true,
         ["crates", _, "Cargo.toml" | "build.rs" | "askama.toml"] => true,
         ["Cargo.toml" | "README.md"] => true,
@@ -212,6 +215,44 @@ fn code_settings_and_scripts_are_scanned() {
     assert!(scanned(".github/workflows/verify.yml"));
     assert!(scanned("skills/millwright/SKILL.md"));
     assert!(scanned("deploy/README.md"));
+}
+
+#[test]
+fn the_standards_shared_script_is_not_scanned() {
+    assert!(!scanned("scripts/architecture.py"));
+    assert!(!scanned("scripts/architecture_test.py"));
+    assert!(scanned("scripts/architecture.sh"));
+    assert!(scanned("scripts/x/architecture.py"));
+}
+
+/// tehas-standard's v2 script, the same bytes in every repository. Its
+/// sha256s pin it, since the retired-names scan skips it: a new version
+/// changes these with the standard, in all repositories together.
+const STANDARD_SCRIPT: [(&str, &str); 2] = [
+    (
+        "scripts/architecture.py",
+        "485a7e639236c5236e542ff7fb2c9b9d815fcb7646745cbdb5c89f180cd0452b",
+    ),
+    (
+        "scripts/architecture_test.py",
+        "dc24197b1b772a5112229231af6d8cb21ebb4deae9ad58656dddd1f807e2698a",
+    ),
+];
+
+#[test]
+fn the_standards_shared_script_is_the_standards_bytes() {
+    use sha2::{Digest, Sha256};
+    for (path, want) in STANDARD_SCRIPT {
+        let bytes = std::fs::read(root().join(path)).expect("the standard's script is in the tree");
+        let got: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            got, want,
+            "{path} is not tehas-standard's bytes: take the standard's file, or change it there and in every repository together"
+        );
+    }
 }
 
 #[test]

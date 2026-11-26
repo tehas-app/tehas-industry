@@ -33,7 +33,7 @@ use tehas_ports::{
 };
 
 use super::super::identity::account_of;
-use super::super::issue_reads::{Var, body};
+use super::super::issue_reads::{MALFORMED, Var, body};
 use super::super::marker_text;
 use super::super::pools::{Asked, GRAPHQL};
 use super::super::site::Handle;
@@ -246,22 +246,7 @@ pub(super) struct Connection<T> {
     pub(super) nodes: Vec<T>,
 }
 
-#[derive(Deserialize)]
-pub(super) struct PageInfo {
-    #[serde(rename = "hasNextPage")]
-    pub(super) more: bool,
-    #[serde(rename = "endCursor")]
-    pub(super) cursor: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct Who {
-    #[serde(rename = "__typename")]
-    kind: String,
-    login: String,
-    #[serde(rename = "databaseId", default)]
-    id: Option<u64>,
-}
+pub(super) use super::super::rest_shapes::{PageInfo, Who};
 
 #[derive(Deserialize)]
 struct Oid {
@@ -433,15 +418,11 @@ pub(crate) struct Read {
     merged: Option<At>,
 }
 
-pub(super) fn malformed() -> Outcome {
-    Outcome::Unread(Unread::Malformed)
-}
-
 pub(super) fn at(text: &str) -> Result<At, Outcome> {
     crate::app::epoch_of(text)
         .and_then(|t| i64::try_from(t).ok())
         .map(At::new)
-        .ok_or_else(malformed)
+        .ok_or(MALFORMED)
 }
 
 fn at_maybe(text: Option<&str>) -> Result<Option<At>, Outcome> {
@@ -486,35 +467,35 @@ pub(crate) fn read_whole(
     project: &str,
     bot: Option<u64>,
 ) -> Result<Read, Outcome> {
-    let no = ChangeNo::new(n.number).ok_or_else(malformed)?;
+    let no = ChangeNo::new(n.number).ok_or(MALFORMED)?;
     let merged = at_maybe(n.merged_at.as_deref())?;
     let state = match n.state.as_str() {
         "OPEN" => ChangeState::Open,
         "MERGED" => ChangeState::Merged {
-            at: merged.ok_or_else(malformed)?,
+            at: merged.ok_or(MALFORMED)?,
             by: account(n.merged_by, bot),
             // A null merge commit is None; a missing one does not read.
             commit: n
                 .merge_commit
-                .ok_or_else(malformed)?
-                .map(|c| CommitId::new(c.oid).map_err(|_| malformed()))
+                .ok_or(MALFORMED)?
+                .map(|c| CommitId::new(c.oid).map_err(|_| MALFORMED))
                 .transpose()?,
         },
         "CLOSED" => ChangeState::Closed {
-            at: at_maybe(n.closed_at.as_deref())?.ok_or_else(malformed)?,
+            at: at_maybe(n.closed_at.as_deref())?.ok_or(MALFORMED)?,
         },
-        _ => return Err(malformed()),
+        _ => return Err(MALFORMED),
     };
     let mut digest = ChangeDigest::new(
         no,
         state,
-        Branch::new(n.head_ref_name).map_err(|_| malformed())?,
-        CommitId::new(n.head_ref_oid).map_err(|_| malformed())?,
-        Branch::new(n.base_ref_name).map_err(|_| malformed())?,
-        CommitId::new(n.base_ref_oid).map_err(|_| malformed())?,
+        Branch::new(n.head_ref_name).map_err(|_| MALFORMED)?,
+        CommitId::new(n.head_ref_oid).map_err(|_| MALFORMED)?,
+        Branch::new(n.base_ref_name).map_err(|_| MALFORMED)?,
+        CommitId::new(n.base_ref_oid).map_err(|_| MALFORMED)?,
         at(&n.created_at)?,
         at(&n.updated_at)?,
-        WebLink::new(n.url).map_err(|_| malformed())?,
+        WebLink::new(n.url).map_err(|_| MALFORMED)?,
     );
     let author = account(n.author, bot);
     let author_id = author.as_ref().and_then(|a| a.id.clone());
@@ -531,7 +512,7 @@ pub(crate) fn read_whole(
         .collect();
     let mut closes = Vec::new();
     for c in whole(n.closing_issues_references)? {
-        let number = BlueprintNo::new(c.number).ok_or_else(malformed)?;
+        let number = BlueprintNo::new(c.number).ok_or(MALFORMED)?;
         closes.push(if c.repository.id == here {
             Ref::Here(number)
         } else {
@@ -695,7 +676,7 @@ impl Handle {
         let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
         let (query, ask) = pulls_ask(&owner, &name, filter, page, parts)?;
         let pages = u32::try_from((PAGES_MAX as usize * PAGE).div_ceil(page.max(1)))
-            .map_err(|_| malformed())?;
+            .map_err(|_| MALFORMED)?;
         self.pulls_paged::<N>(filter, bound, &query, ask, pages)
             .map(|(repo, taken)| Some(Listed { repo, taken }))
     }
@@ -721,12 +702,12 @@ impl Handle {
             let data: Data<N> = self.graphql_read(query, &ask)?;
             let me = match (&filter.author, data.viewer) {
                 (Some(Author::Me), Some(v)) => {
-                    Some(AccountId::new(v.id.ok_or_else(malformed)?.to_string()))
+                    Some(AccountId::new(v.id.ok_or(MALFORMED)?.to_string()))
                 }
-                (Some(Author::Me), None) => return Err(malformed()),
+                (Some(Author::Me), None) => return Err(MALFORMED),
                 _ => None,
             };
-            let repo = data.repository.ok_or_else(malformed)?;
+            let repo = data.repository.ok_or(MALFORMED)?;
             if *repo_id.get_or_insert(repo.id) != repo.id {
                 return Err(Outcome::Unread(Unread::Inconsistent));
             }
@@ -734,7 +715,7 @@ impl Handle {
             if *total.get_or_insert(list.total) != list.total {
                 return Err(Outcome::Unread(Unread::Inconsistent));
             }
-            let page = list.page.ok_or_else(malformed)?;
+            let page = list.page.ok_or(MALFORMED)?;
             if page.more && list.nodes.is_empty() {
                 return Err(Outcome::Unread(Unread::Inconsistent));
             }
@@ -762,7 +743,7 @@ impl Handle {
             match (page.more, page.cursor) {
                 (false, _) if numbers.len() as u64 == list.total => break,
                 (false, _) => return Err(Outcome::Unread(Unread::Inconsistent)),
-                (true, None) => return Err(malformed()),
+                (true, None) => return Err(MALFORMED),
                 (true, Some(c)) if !cursors.insert(c.clone()) => {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
@@ -836,7 +817,7 @@ impl Handle {
             after,
         };
         let data: DeltaData = self.graphql_read(&delta_query(), &ask)?;
-        let repo = data.repository.ok_or_else(malformed)?;
+        let repo = data.repository.ok_or(MALFORMED)?;
         let changes = repo
             .pulls
             .nodes
@@ -846,7 +827,7 @@ impl Handle {
         let next = match (repo.pulls.page.more, repo.pulls.page.cursor) {
             (false, _) => None,
             (true, Some(c)) => Some(c),
-            (true, None) => return Err(malformed()),
+            (true, None) => return Err(MALFORMED),
         };
         Ok(DeltaPage { changes, next })
     }
@@ -907,11 +888,11 @@ impl Handle {
                 _ => self.judged(&answer, Asked::Query)?,
             }
             let absent = absent.unwrap_or_default();
-            let mut repo = read.data.and_then(|d| d.repository).ok_or_else(malformed)?;
+            let mut repo = read.data.and_then(|d| d.repository).ok_or(MALFORMED)?;
             for (i, no) in chunk.iter().enumerate() {
                 let a = alias(i);
                 let named = absent.contains(&a.as_str());
-                match (repo.pulls.remove(&a).ok_or_else(malformed)?, named) {
+                match (repo.pulls.remove(&a).ok_or(MALFORMED)?, named) {
                     (None, true) => {}
                     (Some(node), false) => {
                         if node.number != no.get() {
@@ -922,7 +903,7 @@ impl Handle {
                             taken.push(read.digest);
                         }
                     }
-                    (Some(_), true) | (None, false) => return Err(malformed()),
+                    (Some(_), true) | (None, false) => return Err(MALFORMED),
                 }
             }
             if taken.len() > bound.get() as usize {

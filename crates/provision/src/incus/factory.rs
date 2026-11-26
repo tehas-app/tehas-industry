@@ -1,0 +1,340 @@
+//! How industry reaches a factory: one factory API command, run as the
+//! factory's user on its machine (spec, "Backends", `run`). The trait and
+//! the handle over it are factory-api's ([`factory_api::factory`]); this is
+//! the machine's side, Incus.
+
+use std::io;
+use std::process::Stdio;
+use std::time::Duration;
+
+use factory_api::factory::REFRESH_TIMEOUT;
+use tokio::process::Command;
+
+use super::argv::{Line, PROGRAM};
+
+pub use factory_api::factory::{Backend, Factory, Output};
+
+/// The factory's disk by its own `tehas disk [--full] --json`, as the lines
+/// of [`factory_api::disk`], or why it printed no reading: a command that
+/// did not answer, failed, or printed what does not read. Asked only of a
+/// factory whose `tehas api` names every feature industry needs,
+/// [`factory_api::DISK`] among them; nothing else runs in the machine.
+pub async fn read_disk<B: Backend + Sync>(
+    backend: &B,
+    factory: &str,
+    full: bool,
+) -> Result<Vec<String>, String> {
+    let factory = Factory::new(backend, factory);
+    let api = factory.api().await.map_err(|e| format!("tehas api: {e}"))?;
+    if !api.ok() {
+        return Err(format!("tehas api: {}", api.failure()));
+    }
+    let api = std::str::from_utf8(&api.stdout)
+        .map_err(|_| "tehas api: its answer is not UTF-8".to_owned())
+        .and_then(|t| factory_api::Api::parse(t.trim()).map_err(|e| format!("tehas api: {e}")))?;
+    api.check_manageable()
+        .map_err(|e| format!("tehas api: {e}"))?;
+    let shown = format!("tehas {}", factory_api::disk::disk_args(full).join(" "));
+    let out = factory
+        .disk(full)
+        .await
+        .map_err(|e| format!("{shown}: {e}"))?;
+    if !out.ok() {
+        return Err(format!("{shown}: {}", out.failure()));
+    }
+    let text = std::str::from_utf8(&out.stdout)
+        .map_err(|_| format!("{shown}: its answer is not UTF-8"))?;
+    factory_api::disk::Disk::parse(text.trim())
+        .map(|d| d.lines())
+        .map_err(|e| format!("{shown}: {e}"))
+}
+
+/// A shell line for a host step that runs `tehas <args>` as the factory's
+/// user in `home`: its `env.sh` read first, since `runuser` is no login,
+/// then the binary of the release in use, `~/tehas/current` (a link to
+/// `versions/<tag>`). `args` is words with no shell meaning.
+pub(crate) fn tehas_script(home: &str, args: &str) -> String {
+    format!(". {home}/tehas/env.sh; exec {home}/tehas/current/bin/tehas {args}")
+}
+
+/// The system part of the `PATH` a factory command run by industry gets,
+/// after the factory's own `tehas/shim` and `tehas/bin`.
+const FACTORY_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// A command that takes longer is taken as no answer. Reading makes no
+/// network call and takes no lock, so this is generous.
+pub const RUN_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long `tehas start <issue>` may take. It reads the issue from GitHub
+/// once and writes one row of the state store.
+pub const START_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// `tehas disk --full` walks the factory's home, each outside call bounded
+/// by the factory's `TEHAS_DISK_WAIT` and each walk by twice it, so this is
+/// generous.
+pub const DISK_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The cleaner removes build output and prunes Docker, so it can run for a
+/// while on a full host.
+pub const CLEAN_TIMEOUT: Duration = Duration::from_secs(1800);
+
+/// The most of standard error kept for the log.
+const STDERR_MAX: usize = 200;
+
+/// One Incus system container per factory, named after the project, with
+/// the factory's user in `/home/<user>` (spec, "`incus`").
+#[derive(Clone)]
+pub struct Incus {
+    pub user: String,
+}
+
+impl Incus {
+    /// The arguments after `incus`. No shell is involved: each argument
+    /// reaches tehas as it is.
+    pub fn args(&self, factory: &str, args: &[String]) -> Vec<String> {
+        let home = self.home();
+        let mut out = self.as_user(factory);
+        // The factory user's own command; /usr/local/bin/tehas is only the
+        // login wrapper for other accounts.
+        out.push(format!("{home}/tehas/bin/tehas"));
+        out.extend(args.iter().cloned());
+        out
+    }
+
+    /// The line of [`Incus::args`], for a transport that carries it to
+    /// another host: fleet's, over ssh.
+    pub fn line(&self, factory: &str, args: &[String]) -> Line {
+        Line::incus(self.args(factory, args))
+    }
+
+    /// The arguments after `incus` for `cmd` as the factory's user, in its
+    /// home. No shell: each argument reaches the command as it is.
+    pub fn command_args(&self, factory: &str, cmd: &[&str]) -> Vec<String> {
+        let mut out = self.as_user(factory);
+        out.extend(cmd.iter().map(|a| (*a).to_owned()));
+        out
+    }
+
+    /// The arguments after `incus` for the read of the factory's disk,
+    /// `tehas disk [--full] --json`: the factory's own command, never one
+    /// of industry's in the machine.
+    pub fn disk_args(&self, factory: &str, full: bool) -> Vec<String> {
+        self.args(factory, &factory_api::disk::disk_args(full))
+    }
+
+    /// The arguments after `incus` for one run of the factory's cleaner.
+    pub fn clean_args(&self, factory: &str, dry_run: bool) -> Vec<String> {
+        let mut out = self.as_user(factory);
+        out.extend(self.cleaner(dry_run));
+        out
+    }
+
+    /// The factory's cleaner as the factory's user runs it, for a caller
+    /// that wraps it in a step of its own: `env HOME=<home>
+    /// <home>/tehas/bin/tehasbot clean [--dry-run]`. `runuser` keeps root's
+    /// `HOME`, and the cleaner reads its settings from under the factory
+    /// user's, so `HOME` is set.
+    pub(crate) fn cleaner(&self, dry_run: bool) -> Vec<String> {
+        let home = self.home();
+        [
+            "env".to_owned(),
+            format!("HOME={home}"),
+            format!("{home}/tehas/bin/tehasbot"),
+            "clean".to_owned(),
+        ]
+        .into_iter()
+        .chain(dry_run.then(|| "--dry-run".to_owned()))
+        .collect()
+    }
+
+    /// The arguments after `incus` for `tehas refresh --pr <pr> --json`,
+    /// with the factory user's `HOME` as for the cleaner. The ask reads the pull
+    /// request with `gh`, which in a factory is the shim under `tehas/shim`
+    /// that only a login shell puts on `PATH`, so the `PATH` is given too.
+    /// None for a number `factory_api::refresh_pr_args` refuses.
+    pub fn refresh_pr_args(&self, factory: &str, pr: u64) -> Option<Vec<String>> {
+        let home = self.home();
+        let mut out = self.as_user(factory);
+        out.extend([
+            "env".to_owned(),
+            format!("HOME={home}"),
+            format!("PATH={home}/tehas/shim:{home}/tehas/bin:{FACTORY_PATH}"),
+            format!("{home}/tehas/bin/tehas"),
+        ]);
+        out.extend(factory_api::refresh_pr_args(pr)?);
+        Some(out)
+    }
+
+    /// The arguments after `incus` for `tehas start <issue> --json`, with
+    /// the factory user's `HOME` and `PATH` as for the refresh ask: the start
+    /// reads the issue with `gh`, the shim a login shell puts on `PATH`.
+    /// None for a number `factory_api::start_args` refuses.
+    pub fn start_args(&self, factory: &str, issue: u64) -> Option<Vec<String>> {
+        let home = self.home();
+        let mut out = self.as_user(factory);
+        out.extend([
+            "env".to_owned(),
+            format!("HOME={home}"),
+            format!("PATH={home}/tehas/shim:{home}/tehas/bin:{FACTORY_PATH}"),
+            format!("{home}/tehas/bin/tehas"),
+        ]);
+        out.extend(factory_api::start_args(issue)?);
+        Some(out)
+    }
+
+    /// Run the factory's cleaner.
+    pub async fn clean(&self, factory: &str, dry_run: bool) -> io::Result<Output> {
+        incus(&self.clean_args(factory, dry_run), CLEAN_TIMEOUT).await
+    }
+
+    /// The factory user's home in its machine.
+    pub fn home(&self) -> String {
+        format!("/home/{}", self.user)
+    }
+
+    fn as_user(&self, factory: &str) -> Vec<String> {
+        let home = self.home();
+        [
+            "exec", factory, "--cwd", &home, "--", "runuser", "-u", &self.user, "--",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
+}
+
+impl Backend for Incus {
+    async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
+        incus(&self.args(factory, args), RUN_TIMEOUT).await
+    }
+
+    async fn run_input(&self, factory: &str, args: &[String], input: &[u8]) -> io::Result<Output> {
+        incus_with(&self.args(factory, args), RUN_TIMEOUT, Some(input)).await
+    }
+
+    async fn refresh(&self, factory: &str, pr: u64) -> io::Result<Output> {
+        let Some(args) = self.refresh_pr_args(factory, pr) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{pr} is not a pull request number"),
+            ));
+        };
+        incus(&args, REFRESH_TIMEOUT).await
+    }
+
+    async fn start(&self, factory: &str, issue: u64) -> io::Result<Output> {
+        let Some(args) = self.start_args(factory, issue) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{issue} is not an issue number"),
+            ));
+        };
+        incus(&args, START_TIMEOUT).await
+    }
+
+    async fn disk(&self, factory: &str, full: bool) -> io::Result<Output> {
+        incus(&self.disk_args(factory, full), DISK_TIMEOUT).await
+    }
+}
+
+impl Incus {
+    /// `args` run as root in the service container `container`, bounded as
+    /// a factory's command is. The liveness check's probe of the workshop
+    /// runs on it.
+    pub async fn exec_in(&self, container: &str, args: &[String]) -> io::Result<Output> {
+        incus(&Incus::exec_in_args(container, args), RUN_TIMEOUT).await
+    }
+
+    /// `incus exec <container> -- <args>`.
+    pub fn exec_in_args(container: &str, args: &[String]) -> Vec<String> {
+        let mut out = vec!["exec".to_owned(), container.to_owned(), "--".to_owned()];
+        out.extend(args.iter().cloned());
+        out
+    }
+}
+
+/// Whether a container named `name` is on this host: `incus list`,
+/// filtered to the name, prints it when the container is there and
+/// nothing when it is not. Only a run that answers says either: one
+/// that cannot run, or that exits non-zero, is neither yes nor no.
+/// `incus info <name>` failed a missing container and a broken daemon
+/// the same way, and a gate built on it read a down daemon as no.
+pub fn container_there<R: crate::create::Runner>(r: &R, name: &str) -> Result<bool, String> {
+    let out = r
+        .ask(
+            PROGRAM,
+            &[
+                "list".to_owned(),
+                "--format".to_owned(),
+                "csv".to_owned(),
+                "-c".to_owned(),
+                "n".to_owned(),
+                format!("^{name}$"),
+            ],
+        )
+        .map_err(|e| format!("cannot tell whether the container {name} is on this host: {e}"))?;
+    if !out.ok() {
+        let why = match out.status {
+            Some(c) => format!("exited {c}"),
+            None => "ended on a signal".to_owned(),
+        };
+        return Err(format!(
+            "cannot tell whether the container {name} is on this host: `incus list` {why}{}",
+            if out.stderr.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", out.stderr)
+            }
+        ));
+    }
+    Ok(!String::from_utf8_lossy(&out.stdout).trim().is_empty())
+}
+
+async fn incus(args: &[String], timeout: Duration) -> io::Result<Output> {
+    incus_with(args, timeout, None).await
+}
+
+/// [`incus`] with `input` on the command's standard input, which `incus
+/// exec` passes on to the factory's user. With none it is null, as for
+/// every command but an answer in words.
+async fn incus_with(
+    args: &[String],
+    timeout: Duration,
+    input: Option<&[u8]>,
+) -> io::Result<Output> {
+    use tokio::io::AsyncWriteExt as _;
+    let mut child = Command::new(PROGRAM)
+        .args(args)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| io::Error::new(e.kind(), format!("{PROGRAM}: {e}")))?;
+    let run = async {
+        if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+            stdin.write_all(input).await?;
+            // Closed, so the command reads to its end.
+            drop(stdin);
+        }
+        child.wait_with_output().await
+    };
+    let out = tokio::time::timeout(timeout, run)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no answer in time"))??;
+    Ok(Output {
+        status: out.status.code(),
+        stdout: out.stdout,
+        stderr: first_line(&out.stderr),
+    })
+}
+
+/// The first line of `bytes`, cut to `STDERR_MAX` characters.
+pub fn first_line(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    line.trim().chars().take(STDERR_MAX).collect()
+}

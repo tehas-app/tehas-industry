@@ -677,6 +677,134 @@ fn a_missing_applied_file_applies_everything() {
     );
 }
 
+/// The paths 1.x's patrol left in the workshop's container.
+const PATROL_PATHS: [&str; 6] = [
+    "/etc/sudoers.d/industry-patrol",
+    "/etc/sudoers.d/.industry-patrol.new",
+    "/usr/local/bin/industry-patrol",
+    "/var/lib/industry-patrol",
+    "/var/lib/industry-workshop/patrol-gh",
+    "/var/lib/patrol-scan",
+];
+
+/// The container's cleanup as `workshop create` ran it, and the script it
+/// gave `sh -c`.
+fn patrol_cleanup(ran: &[String]) -> (usize, String) {
+    let at = position(
+        ran,
+        "exec workshop -- sh -c rm -rf -- /etc/sudoers.d/industry-patrol",
+    );
+    let (_, script) = ran[at]
+        .split_once(" sh -c ")
+        .unwrap_or_else(|| panic!("{}", ran[at]));
+    (at, script.to_owned())
+}
+
+/// What 1.x's patrol left goes, as root: in the container its sudoers rules,
+/// `industry-patrol`, its folder, the token directory and the scan user,
+/// and on the host the program and the `.prev` an upgrade kept of it.
+/// Nothing pushes `industry-patrol` any more.
+#[test]
+fn what_the_patrol_left_is_taken_away() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let (_, script) = patrol_cleanup(&ran);
+    assert!(
+        script.starts_with(&format!("rm -rf -- {} && ", PATROL_PATHS.join(" "))),
+        "{script}"
+    );
+    assert!(
+        script.contains("userdel patrol-scan") && script.contains("groupdel patrol-scan"),
+        "{script}"
+    );
+    let bin = w.l.bin().join("industry-patrol").display().to_string();
+    assert!(
+        ran.contains(&format!("rm -f -- {bin} {bin}.prev")),
+        "{ran:#?}"
+    );
+}
+
+/// The container's cleanup comes after the workshop's restart: until then a
+/// 1.x workshop renews the patrol's token and writes its directory again.
+#[test]
+fn the_patrol_cleanup_runs_after_the_workshop_restarts() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let restart = position(&ran, "systemctl restart industry-workshop.service");
+    let (cleanup, _) = patrol_cleanup(&ran);
+    assert!(restart < cleanup, "{ran:#?}");
+    assert_eq!(
+        ran.iter().filter(|l| l.contains("patrol-gh")).count(),
+        1,
+        "{ran:#?}"
+    );
+}
+
+/// Runs the cleanup's script with stand-ins for every command it calls,
+/// `id` and `getent` answering `found`, and says what it called.
+fn cleanup_calls(root: &Path, script: &str, found: bool) -> (bool, String) {
+    let bin = root.join(if found { "bin-found" } else { "bin-absent" });
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = bin.join("calls");
+    let code = if found { 0 } else { 1 };
+    for c in ["rm", "id", "getent", "userdel", "groupdel"] {
+        let answer = if matches!(c, "id" | "getent") {
+            code
+        } else {
+            0
+        };
+        write_mode(
+            &bin.join(c),
+            &format!(
+                "#!/bin/sh\necho \"{c} $*\" >>'{}'\nexit {answer}\n",
+                log.display()
+            ),
+            0o755,
+        );
+    }
+    let ok = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .env("PATH", &bin)
+        .status()
+        .unwrap()
+        .success();
+    (ok, std::fs::read_to_string(&log).unwrap_or_default())
+}
+
+/// A container that never ran 1.x has none of it: the cleanup still
+/// passes and deletes no user or group. One that did loses both.
+#[test]
+fn the_patrol_cleanup_passes_when_nothing_is_there() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let (_, script) = patrol_cleanup(&f.ran());
+    let (ok, calls) = cleanup_calls(&w.root.join("cleanup"), &script, false);
+    assert!(ok, "{calls}");
+    assert!(
+        !calls.contains("userdel") && !calls.contains("groupdel"),
+        "{calls}"
+    );
+    assert!(calls.starts_with("rm -rf -- "), "{calls}");
+    let (ok, calls) = cleanup_calls(&w.root.join("cleanup"), &script, true);
+    assert!(ok, "{calls}");
+    assert!(
+        calls.contains("userdel patrol-scan\n") && calls.contains("groupdel patrol-scan\n"),
+        "{calls}"
+    );
+}
+
 /// A live container whose applied digest cannot be read: the run must stop
 /// before it writes anything, not take it as nothing applied.
 fn unreadable(f: &Fake, w: &World) -> String {
@@ -1220,12 +1348,6 @@ fn the_settings_clone_is_read_only_and_follows_the_prefix() {
         unit.contains("--repo /var/lib/industry-workshop/settings/industry "),
         "{unit}"
     );
-    // industry-patrol reads its settings folder from here.
-    assert_eq!(
-        f.input_of("/var/lib/industry-patrol/settings-dir")
-            .as_deref(),
-        Some("/var/lib/industry-workshop/settings/industry\n")
-    );
 }
 
 #[test]
@@ -1270,6 +1392,46 @@ fn a_missing_secret_is_78_before_any_step() {
         }
         assert!(f.ran().is_empty(), "{missing}: {:?}", f.ran());
     }
+}
+
+/// The App's key is checked before any step to be an RSA key, the one
+/// kind the App signs its JSON Web Token with: base64 of anything else is
+/// refused, naming the variable and never its value.
+#[test]
+fn an_app_key_that_cannot_sign_is_78_before_any_step() {
+    let not_a_key = base64::engine::general_purpose::STANDARD
+        .encode("-----BEGIN RSA PRIVATE KEY-----\nbm90IGEga2V5\n-----END RSA PRIVATE KEY-----\n");
+    let mut s = all_secrets();
+    s[0].1 = not_a_key.clone();
+    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let w = world(true, &pairs);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    match run(&f, &w) {
+        Err(Stop::Settings(e)) => {
+            assert!(e.contains("INDUSTRY_GITHUB_APP_KEY"), "{e}");
+            assert!(!e.contains(&not_a_key) && !e.contains("bm90"), "{e}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(f.ran().is_empty(), "{:?}", f.ran());
+}
+
+/// The key the workshop is handed is one the App signs a JSON Web Token
+/// with, as GitHub decodes it.
+#[test]
+fn the_app_key_handed_to_the_workshop_signs_a_jwt() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let pem = f
+        .input_of("/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY")
+        .unwrap();
+    let jwt = github_client::app::jwt(5452597, &pem, 1_793_000_000).unwrap();
+    assert_eq!(jwt.split('.').count(), 3, "{jwt}");
 }
 
 /// A `[workshop.senders]` entry for acme-web, added to a world's settings.
@@ -1521,9 +1683,7 @@ fn the_chat_gets_every_skill_but_release() {
         .map(|e| e.unwrap())
         .filter(|e| e.file_type().unwrap().is_dir())
         .map(|e| e.file_name().into_string().unwrap())
-        // industrial-engineer holds the cycle scoring rubrics, which the
-        // engineer reads; it is not a skill for the chat.
-        .filter(|n| n != "millwright-release" && n != "industrial-engineer")
+        .filter(|n| n != "millwright-release")
         .collect();
     found.sort();
     let mut listed: Vec<&str> = workshop::skill_names().collect();
@@ -2435,63 +2595,6 @@ fn a_secret_under_an_old_name_is_handed_to_no_one() {
             assert!(!text.contains(value), "{name}'s value: {text}");
         }
     }
-}
-
-#[test]
-fn the_patrol_scan_user_and_its_one_sudo_rule() {
-    let w = full_world();
-    let f = Fake::default();
-    fresh(&f);
-    fix_repo_answers(&f, &w);
-    run(&f, &w).unwrap();
-    let ran = f.ran();
-    let user = position(
-        &ran,
-        "useradd --system --user-group --no-create-home --home-dir /var/lib/patrol-scan \
-         --shell /usr/sbin/nologin patrol-scan",
-    );
-    let home = position(
-        &ran,
-        "install -d -m 0700 -o patrol-scan -g patrol-scan /var/lib/patrol-scan",
-    );
-    // The patrol's folder is not in the workshop's state, which the scan
-    // user cannot enter, and the scan user reads it through its group.
-    let dir = position(
-        &ran,
-        "install -d -m 2750 -o millwright -g patrol-scan /var/lib/industry-patrol",
-    );
-    assert!(user < home && home < dir, "{ran:#?}");
-
-    let new = "/etc/sudoers.d/.industry-patrol.new";
-    let put = position(&ran, &format!("put {new} root:root 0440"));
-    let check = position(&ran, &format!("visudo -cf {new}"));
-    let mv = position(&ran, &format!("mv -f {new} /etc/sudoers.d/industry-patrol"));
-    assert!(put < check && check < mv, "{ran:#?}");
-    let rule = f.input_of(&format!("put {new}")).unwrap();
-    assert!(
-        rule.contains(
-            "\nmillwright ALL = (root) NOPASSWD: /usr/local/bin/industry-patrol sandbox *\n"
-        ),
-        "{rule}"
-    );
-}
-
-#[test]
-fn a_patrol_rule_visudo_refuses_is_never_put_in_place() {
-    let w = full_world();
-    let f = Fake::default();
-    fresh(&f);
-    fix_repo_answers(&f, &w);
-    f.fails
-        .borrow_mut()
-        .push("incus exec workshop -- visudo".to_owned());
-    assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
-    let ran = f.ran();
-    assert!(
-        !ran.iter()
-            .any(|l| l.contains("/etc/sudoers.d/industry-patrol") && l.contains("mv -f")),
-        "{ran:#?}"
-    );
 }
 
 #[test]

@@ -14,7 +14,9 @@ use std::collections::BTreeMap;
 
 use factory_api::factory::quote;
 
-use crate::create::{CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, ids, run_steps, tehas_cmd};
+use crate::create::{
+    CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, as_user_line, ids, run_steps, tehas_cmd,
+};
 
 /// The feature `tehas api --json` lists on a release that has `state pack`
 /// and `state unpack`.
@@ -52,11 +54,10 @@ pub fn adopt_steps(m: &Machine<'_>, ids: Ids, from: &str, rehearse: bool) -> Vec
         "stop the factory's timers and paths",
         &[&["systemctl", "--user", "stop"], &STOPPED[..]].concat(),
     );
-    let unpack = as_user(
+    let unpack = as_user_line(
         m,
         ids,
         &home,
-        "",
         &tehas_cmd(&factory_api::factory::state_unpack_args(rehearse)),
     );
     let pack = format!(
@@ -242,7 +243,7 @@ pub fn adopt<R: Runner>(
     let ids = ids(runner, m)
         .map_err(|e| format!("no running machine (run industry factory create first): {e}"))?;
     let api = factory_api::factory::api_args();
-    let probe = as_user(m, ids, &m.home(), "", &tehas_cmd(&api));
+    let probe = as_user_line(m, ids, &m.home(), &tehas_cmd(&api));
     let out = runner
         .ask(probe.program, &probe.args)
         .map_err(|e| format!("tehas api: {e}"))?;
@@ -271,11 +272,10 @@ pub fn adopt<R: Runner>(
     run_steps(runner, &adopt_steps(m, ids, from, rehearse), say)?;
 
     let home = m.home();
-    let check = as_user(
+    let check = as_user_line(
         m,
         ids,
         &home,
-        "",
         &[
             "env",
             &format!("TEHAS_HOME={home}/tehas"),
@@ -306,7 +306,7 @@ pub fn adopt<R: Runner>(
     let (mcp, units): (Vec<String>, Vec<String>) = units.into_iter().partition(|u| u == MCP_UNIT);
     if !mcp.is_empty() {
         say(&format!(
-            "the source had {MCP_UNIT} enabled; here [workshop] and [concierge] decide it, with their keys"
+            "the source had {MCP_UNIT} enabled; here [workshop] decides it, with its keys"
         ));
     }
     run_steps(runner, &after_steps(m, ids, tree, &units), say)

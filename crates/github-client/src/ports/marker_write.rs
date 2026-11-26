@@ -26,15 +26,12 @@
 
 use tehas_ports::{BlueprintNo, Got, MarkName, Marker, MarkerEdit, MarkerKind, Outcome, Refusal};
 
+use super::issue_reads::INVALID;
 use super::marker_text::{
     ASKED, ASKED_FIELD, HOLD, OM, OM_FINGERPRINT, OM_WORD, Placed, Wrap, located, names, placed,
     read, wrap,
 };
 use super::words;
-
-fn invalid() -> Outcome {
-    Outcome::Refused(Refusal::Invalid)
-}
 
 fn unsupported() -> Outcome {
     Outcome::Refused(Refusal::Unsupported)
@@ -166,12 +163,12 @@ fn plain(s: &str, w: &Wrap) -> bool {
 /// a kind the table has no words for.
 pub(crate) fn render(marker: &Marker) -> Got<String> {
     if !marker.writable() {
-        return Err(invalid());
+        return Err(INVALID);
     }
     let w = wrap().ok_or_else(unsupported)?;
     match marker {
         Marker::Project { name, fields, .. } => project(&w, name, fields),
-        Marker::LastAttempt(l) if foreign_text(&l.note) => Err(invalid()),
+        Marker::LastAttempt(l) if foreign_text(&l.note) => Err(INVALID),
         _ => {
             let text = words::marker_text(marker);
             if text.is_empty() {
@@ -191,7 +188,7 @@ fn project(w: &Wrap, name: &MarkName, fields: &[(String, String)]) -> Got<String
         .iter()
         .all(|(k, v)| !k.is_empty() && !k.contains('=') && plain(k, w) && plain(v, w));
     if !ok {
-        return Err(invalid());
+        return Err(INVALID);
     }
     let close = w.close;
     match name.as_str() {
@@ -206,7 +203,7 @@ fn project(w: &Wrap, name: &MarkName, fields: &[(String, String)]) -> Got<String
             [(k, v)] if k == OM_FINGERPRINT => {
                 Ok(format!("{}{OM_WORD} {OM_FINGERPRINT}={v} {close}", w.open))
             }
-            _ => Err(invalid()),
+            _ => Err(INVALID),
         },
         ASKED => {
             let row = words::marker_row_of(&MarkerKind::Millwright).ok_or_else(unsupported)?;
@@ -214,7 +211,7 @@ fn project(w: &Wrap, name: &MarkName, fields: &[(String, String)]) -> Got<String
                 [(k, v)] if k == ASKED_FIELD => {
                     Ok(format!("{}{} {ASKED_FIELD}={v} {close}", w.open, row.word))
                 }
-                _ => Err(invalid()),
+                _ => Err(INVALID),
             }
         }
         _ => Err(unsupported()),
@@ -300,20 +297,20 @@ fn compose(text: &str, markers: &[Marker], lines: &[String]) -> Got<String> {
 pub(crate) fn write(text: &str, markers: &[Marker], item: Option<BlueprintNo>) -> Got<String> {
     let w = wrap().ok_or_else(unsupported)?;
     if foreign_text(text) {
-        return Err(invalid());
+        return Err(INVALID);
     }
     let lines = markers.iter().map(render).collect::<Got<Vec<String>>>()?;
     if markers.is_empty() {
         return Ok(text.to_owned());
     }
     if kept(text) != text {
-        return Err(invalid());
+        return Err(INVALID);
     }
     let body = compose(text, markers, &lines)?;
     let back = read(&body, item);
     let own: usize = lines.iter().map(|l| wrappers(l, &w)).sum();
     if back.text != text || back.markers != laid_out(markers) || wrappers(&body, &w) != own {
-        return Err(invalid());
+        return Err(INVALID);
     }
     Ok(body)
 }
@@ -404,7 +401,7 @@ pub(crate) fn edit(
 ) -> Got<Option<String>> {
     let w = wrap().ok_or_else(unsupported)?;
     if text.is_some_and(foreign_text) {
-        return Err(invalid());
+        return Err(INVALID);
     }
     let words = edit.set.iter().map(render).collect::<Got<Vec<String>>>()?;
     let (before, placed) = placed(body, item);
@@ -544,7 +541,7 @@ pub(crate) fn edit(
         .collect();
     let after = read(&out, item);
     let wanted = match text {
-        Some(t) if !after.markers.is_empty() && kept(t) != t => return Err(invalid()),
+        Some(t) if !after.markers.is_empty() && kept(t) != t => return Err(INVALID),
         Some(t) => t.to_owned(),
         None => before.text.clone(),
     };
@@ -566,7 +563,7 @@ pub(crate) fn edit(
         return Err(unsupported());
     }
     if loose(&out, item, &w) > loose(body, item, &w) {
-        return Err(invalid());
+        return Err(INVALID);
     }
     Ok(Some(out))
 }

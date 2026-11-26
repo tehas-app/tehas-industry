@@ -21,6 +21,7 @@ use github_client::ports::{self, People, WORKSHOP_WIZARD};
 use hyper::Method;
 use queue::ticket::{self, Ticket, label};
 use serde_json::{Value, json};
+use site::param;
 use tehas_ports::{
     ALL_MAX, AccountId, Actor, At, Body, Bound, CloseReason, Item, MarkerEdit, NewTicket, Outcome,
     PersonKey, Priority, Revision, Scope, Sent, Site, Standing as Rank, Step, Unread, WorkItem,
@@ -29,7 +30,7 @@ use workshop_sync::ticket_chat;
 
 use crate::web::ticket_port::{self, Pressed};
 use workshop_auth::{Person, Served};
-use workshop_sync::github::{outcome_clause, split_repo};
+use workshop_sync::github::{Speaker, outcome_clause, split_repo};
 use workshop_sync::store::{Filed, Store};
 
 /// The line a filed issue's body starts with.
@@ -179,15 +180,6 @@ fn is_draft(s: &str) -> bool {
         && s.len() <= 64
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// The query's value of `name`, plain: a factory name or a number.
-fn param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
-    query
-        .split('&')
-        .filter_map(|kv| kv.split_once('='))
-        .find(|(k, _)| *k == name)
-        .map(|(_, v)| v)
 }
 
 /// The answer to a wizard route past the key and the session, none when the
@@ -354,7 +346,10 @@ fn refused(o: &Outcome, what: &str) -> Reply {
         Outcome::Refused(_) => fail(422, &format!("GitHub would not {what}")),
         o => fail(
             502,
-            &format!("GitHub was asked to {what}: {}", outcome_clause(o)),
+            &format!(
+                "GitHub was asked to {what}: {}",
+                outcome_clause(o, Speaker::Operator)
+            ),
         ),
     }
 }

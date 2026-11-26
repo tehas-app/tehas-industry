@@ -1,0 +1,174 @@
+//! The port's traits. They are sync, like their callers.
+
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
+use super::{
+    Boot, Bridge, BridgeSpec, Did, Force, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids,
+    Limits, MachineName, MachineSpec, NameSuffix, Nic, Note, OwnNic, Pool, Presence, ProgramName,
+    PutFile, Ran, Reach, RootUsage, Run, Secret, Size, Target, UserName, Version,
+};
+
+/// Reads only. Fleet, millwright's reports and the doctor take this.
+pub trait MachineState {
+    /// A machine that is not there is `Ok(Missing)`, never an error.
+    fn state(&self, t: &Target) -> Got<Presence>;
+}
+
+/// The machines: made, started, stopped, changed and run in.
+pub trait Machines: MachineState {
+    /// `Refused(Exists)` when it is there.
+    fn launch(&self, t: &Target, spec: &MachineSpec) -> Did;
+    /// A machine that runs already is `Ok`.
+    fn start(&self, t: &Target) -> Did;
+    fn stop(&self, t: &Target) -> Did;
+    /// `Refused(Running)` without `force`.
+    fn delete(&self, t: &Target, force: Force) -> Did;
+    /// Asks until the machine has booted, for at most `limit`. Each state
+    /// it is seen in on the way is given to `seen`, once, as it changes.
+    fn wait_booted(&self, t: &Target, limit: Duration, seen: &mut dyn FnMut(&str)) -> Got<Boot>;
+    /// Its limits. A limit not set is none, never a failure.
+    fn limits(&self, t: &Target) -> Got<Limits>;
+    fn resize(&self, t: &Target, to: Size) -> Did;
+    /// None while the machine's device is its profile's.
+    fn nic(&self, t: &Target) -> Got<Option<Nic>>;
+    /// Makes the device the machine's own when it is still its profile's,
+    /// then sets it to `nic`.
+    fn set_nic(&self, t: &Target, nic: &Nic) -> Got<OwnNic>;
+    /// None when the note is not set.
+    fn note(&self, m: &MachineName, n: Note) -> Got<Option<String>>;
+    fn set_note(&self, m: &MachineName, n: Note, text: &str) -> Did;
+    fn clear_note(&self, m: &MachineName, n: Note) -> Did;
+    /// A command that exits non-zero in the machine is `Ok(Ran)`. A run that
+    /// keeps its first line tells the machine's own refusal (missing,
+    /// stopped) from the command's exit. A run that streams keeps no
+    /// standard error, so there a refusal reads as the command's exit 1, as
+    /// a step of today reads it.
+    fn exec(&self, t: &Target, run: &Run) -> Got<Ran>;
+    /// `run` with the output of `feed`, run on the host, on its standard
+    /// input. Either side failing fails it.
+    fn run_fed(&self, feed: &HostCommand, t: &Target, run: &Run) -> Got<Ran>;
+    /// The host's file, or with `tree` its directory, at `to`.
+    fn push(&self, t: &Target, from: &HostPath, to: &GuestFile, tree: bool) -> Did;
+    /// `body` written beside `to` and renamed over it, so a reader never
+    /// sees half of it.
+    fn put(&self, t: &Target, to: &PutFile, body: &Secret) -> Did;
+    /// The program at `from` as `/usr/local/bin/<name>`, put in place in
+    /// one rename.
+    fn install_program(&self, t: &Target, from: &HostPath, name: &ProgramName) -> Did;
+    /// A file that is not there is `Ok(None)`.
+    fn read(&self, t: &Target, p: &GuestPath) -> Got<Option<Vec<u8>>>;
+    /// The machine's file, or with `tree` its directory, at `to` on the host.
+    fn pull(
+        &self,
+        t: &Target,
+        from: &GuestPath,
+        to: &HostPath,
+        tree: bool,
+        within: Duration,
+    ) -> Did;
+    fn ids(&self, t: &Target, user: &UserName) -> Got<Ids>;
+    /// Bytes the machine's root disk holds.
+    fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage>;
+}
+
+/// A port borrowed answers as the port: a runner hands its machines out by
+/// reference.
+impl<M: MachineState + ?Sized> MachineState for &M {
+    fn state(&self, t: &Target) -> Got<Presence> {
+        (**self).state(t)
+    }
+}
+
+impl<M: Machines + ?Sized> Machines for &M {
+    fn launch(&self, t: &Target, spec: &MachineSpec) -> Did {
+        (**self).launch(t, spec)
+    }
+    fn start(&self, t: &Target) -> Did {
+        (**self).start(t)
+    }
+    fn stop(&self, t: &Target) -> Did {
+        (**self).stop(t)
+    }
+    fn delete(&self, t: &Target, force: Force) -> Did {
+        (**self).delete(t, force)
+    }
+    fn wait_booted(&self, t: &Target, limit: Duration, seen: &mut dyn FnMut(&str)) -> Got<Boot> {
+        (**self).wait_booted(t, limit, seen)
+    }
+    fn limits(&self, t: &Target) -> Got<Limits> {
+        (**self).limits(t)
+    }
+    fn resize(&self, t: &Target, to: Size) -> Did {
+        (**self).resize(t, to)
+    }
+    fn nic(&self, t: &Target) -> Got<Option<Nic>> {
+        (**self).nic(t)
+    }
+    fn set_nic(&self, t: &Target, nic: &Nic) -> Got<OwnNic> {
+        (**self).set_nic(t, nic)
+    }
+    fn note(&self, m: &MachineName, n: Note) -> Got<Option<String>> {
+        (**self).note(m, n)
+    }
+    fn set_note(&self, m: &MachineName, n: Note, text: &str) -> Did {
+        (**self).set_note(m, n, text)
+    }
+    fn clear_note(&self, m: &MachineName, n: Note) -> Did {
+        (**self).clear_note(m, n)
+    }
+    fn exec(&self, t: &Target, run: &Run) -> Got<Ran> {
+        (**self).exec(t, run)
+    }
+    fn run_fed(&self, feed: &HostCommand, t: &Target, run: &Run) -> Got<Ran> {
+        (**self).run_fed(feed, t, run)
+    }
+    fn push(&self, t: &Target, from: &HostPath, to: &GuestFile, tree: bool) -> Did {
+        (**self).push(t, from, to, tree)
+    }
+    fn put(&self, t: &Target, to: &PutFile, body: &Secret) -> Did {
+        (**self).put(t, to, body)
+    }
+    fn install_program(&self, t: &Target, from: &HostPath, name: &ProgramName) -> Did {
+        (**self).install_program(t, from, name)
+    }
+    fn read(&self, t: &Target, p: &GuestPath) -> Got<Option<Vec<u8>>> {
+        (**self).read(t, p)
+    }
+    fn pull(
+        &self,
+        t: &Target,
+        from: &GuestPath,
+        to: &HostPath,
+        tree: bool,
+        within: Duration,
+    ) -> Did {
+        (**self).pull(t, from, to, tree, within)
+    }
+    fn ids(&self, t: &Target, user: &UserName) -> Got<Ids> {
+        (**self).ids(t, user)
+    }
+    fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage> {
+        (**self).root_disk_used(m)
+    }
+}
+
+/// The host's side: its tools, storage, bridge and profile.
+pub trait MachineHost {
+    /// None when the tools are not installed or do not say.
+    fn version(&self) -> Got<Option<Version>>;
+    fn pool(&self) -> Got<Option<Pool>>;
+    fn init_storage(&self) -> Did;
+    fn bridge(&self) -> Got<Option<Bridge>>;
+    fn create_bridge(&self, spec: &BridgeSpec) -> Did;
+    fn set_bridge_names(&self, suffix: &NameSuffix, at: Ipv4Addr) -> Did;
+    /// Whether the default profile puts machines on the bridge.
+    fn profile_on_bridge(&self) -> Got<bool>;
+    fn attach_profile(&self) -> Did;
+}
+
+/// From a throwaway machine on the bridge, what it can reach. The machine is
+/// removed after.
+pub trait BridgeProbe {
+    fn reach(&self, targets: &[Reach]) -> Got<Vec<(Reach, bool)>>;
+}

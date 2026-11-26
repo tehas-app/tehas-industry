@@ -1,5 +1,5 @@
-# A 1.0.x industry, cleaned of real names, that holds every key the 2.0
-# rewrite takes out.
+# A 1.0.x industry, cleaned of real names, that holds every key 2.0
+# ignores.
 [github]
 app_id = 1
 
@@ -28,6 +28,8 @@ pool = "main"
 url = "https://industry.example.org"
 # The host site's label end, from 0.37.x.
 host_label = "-host"
+# The terminal chat experiment, gone in #1671.
+terminal_chat = true
 
 [disk]
 prune_above = 80
@@ -36,6 +38,7 @@ pause_above = 92
 pause_undo = 87
 pause_free_bytes = 8589934592
 
+# The concierge, which 2.0 removes, as a 1.0.x tree holds it.
 [concierge]
 listen = "0.0.0.0:8491"
 url = "https://concierge.example.org"
@@ -45,8 +48,23 @@ pool = "main"
 
 [concierge.limits]
 tokens_per_day = 500000
+# The concierge's filings, which the ticket wizard took over in #1619.
+filed_per_day = 5
 
 [concierge.factory.acme-web]
 repo = "acme/web"
 dashboard = "https://acme-web.example.org"
 mcp_url = "https://acme-web.example.org/mcp"
+
+# Industry's own MCP server, gone in #1605.
+[mcp]
+listen = "127.0.0.1:8492"
+key_env = "INDUSTRY_GATEWAY_KEY_MCP_CALLER"
+factories = ["acme-web"]
+
+# Epic #415's apps, gone in #1668.
+[[app]]
+name = "billing"
+repo = "acme/billing"
+factory = "acme-web"
+schema_floor = 3

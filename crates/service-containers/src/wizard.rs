@@ -4,9 +4,14 @@
 //! from the host bridge, which the workshop answers for each factory it
 //! serves the wizard for, so no factory is touched here.
 //!
+//! The container recipe is the shared one ([`crate::service`]); this file
+//! holds the wizard's words for it, its config, and what is the wizard's
+//! alone: the program comes from industry's tarball, and the SHIPPED check
+//! says so when it is not there; the wizard takes git with it, where Obeya
+//! takes only its trusted roots.
+//!
 //! Everything that can be refused is refused first, with nothing run: the
-//! settings and secrets, each factory's repository. Then, as `concierge
-//! create` does:
+//! settings and secrets, each factory's repository. Then:
 //!
 //! 1. With the wizard on for any factory: [`container_steps`], the container
 //!    at its fixed address on the bridge, which Caddy lets reach the workshop's
@@ -28,13 +33,10 @@ use std::path::Path;
 use serde_json::json;
 use settings::Settings;
 use settings::envfile::value_of;
-use sha2::{Digest, Sha256};
 
-use crate::workshop::{
-    PUT_SH, Put, SHIPPED, Stop, asked, dir_in, exec_in, incus, isolated_steps, push_program,
-    put_in, strings, unless, word,
-};
-use provision::create::{self, Runner, Step, run_steps};
+use crate::service::{self, Recipe};
+use crate::workshop::{Put, SHIPPED, Stop, exec_in};
+use provision::create::{self, Runner, Step};
 use provision::layout::Layout;
 use settings::bridge::wizard_address;
 
@@ -53,20 +55,10 @@ pub const SECRETS: &str = "/etc/industry-wizard/secrets";
 /// `INDUSTRY_WIZARD_KEY` for the unit's environment, which systemd reads as
 /// root before the service starts. Only root reads the file.
 pub const KEY_FILE: &str = "/etc/industry-wizard/key.env";
-/// The digest of what the last run wrote, last of all.
-const APPLIED: &str = "/var/lib/industry-wizard.applied";
 /// The program pushed in from the host.
 pub const PROGRAM: &str = "industry-wizard";
 const UNIT: &str = "industry-wizard.service";
-/// The filter that keeps the container at its address: Caddy trusts it.
-const FILTERED: &str = "security.ipv4_filtering=true";
 const DROP_INS: &str = "/etc/systemd/system/industry-wizard.service.d";
-/// See `concierge::BOOTS`: the same container without nesting needs the same
-/// two rules to boot.
-const BOOTS: &str = "raw.apparmor=signal (send) peer=**,\nptrace (read) peer=**,";
-const BOOTED_SH: &str = "until s=\"$(systemctl is-system-running 2>/dev/null)\"; \
-    [ \"$s\" = running ] || [ \"$s\" = degraded ]; do sleep 1; done";
-const BOOT_WAIT: &str = "180";
 const STATUS_SH: &str =
     "cat /proc/$(systemctl show -p MainPID --value industry-wizard.service)/status";
 /// The wizard's checkouts need git, and its trusted roots for the clone.
@@ -82,180 +74,58 @@ pub struct WizardMachine<'a> {
     pub puts: Vec<Put>,
 }
 
-/// A directory only root writes and the service's group reads.
-fn root_dir(path: &str, group: &str, mode: &str) -> Step {
-    unless(
-        incus(
-            &format!("make {path}"),
-            exec_in(
-                CONTAINER,
-                &["install", "-d", "-m", mode, "-o", "root", "-g", group, path],
-            ),
-        ),
-        exec_in(CONTAINER, &["test", "-d", path]),
-    )
-}
-
-/// The container, git, its user and its directories. As the concierge's: no
-/// shell for its user, and no setuid file left once git is in.
-pub fn container_steps(image: &str, address: Ipv4Addr) -> Vec<Step> {
-    let pinned = format!("ipv4.address={address}");
-    let mut steps = isolated_steps(
-        CONTAINER,
-        image,
-        &["limits.cpu=1", "limits.memory=1GiB", BOOTS],
-        &[pinned.clone(), FILTERED.to_owned()],
-    );
-    // Both, on every run: a filter turned off by hand would let the
-    // container take another address, and Caddy trusts this one.
-    let at_address = format!(
-        "test \"$(incus config device get {CONTAINER} eth0 ipv4.address)\" = {address} && \
-         test \"$(incus config device get {CONTAINER} eth0 security.ipv4_filtering)\" = true"
-    );
-    let mut install = strings(&[
-        "exec",
-        CONTAINER,
-        "--env",
-        "DEBIAN_FRONTEND=noninteractive",
-        "--",
-        "apt-get",
-        "install",
-        "-y",
-        "-q",
-        "--no-install-recommends",
-    ]);
-    install.extend(strings(&PACKAGES));
-    let has_git = exec_in(CONTAINER, &["sh", "-c", HAS_GIT]);
-    steps.extend([
-        incus(
-            "fix its address on the bridge",
-            strings(&[
-                "config", "device", "set", CONTAINER, "eth0", &pinned, FILTERED,
-            ]),
-        )
-        .unless_cmd("sh", &["-c", &at_address]),
-        incus(
-            "wait for the boot to end",
-            exec_in(CONTAINER, &["timeout", BOOT_WAIT, "sh", "-c", BOOTED_SH]),
-        ),
-        unless(
-            incus(
-                "refresh the package index",
-                exec_in(CONTAINER, &["apt-get", "update", "-q"]),
-            ),
-            has_git.clone(),
-        ),
-        unless(incus("install git", install), has_git),
-        incus(
-            "leave no setuid file in the container",
-            exec_in(
-                CONTAINER,
-                &[
-                    "find", "/", "-xdev", "-type", "f", "-perm", "/6000", "-exec", "chmod", "ug-s",
-                    "{}", "+",
-                ],
-            ),
-        ),
-        unless(
-            incus(
-                "make the wizard's user",
-                exec_in(
-                    CONTAINER,
-                    &[
-                        "useradd",
-                        "--system",
-                        "--home-dir",
-                        STATE,
-                        "--no-create-home",
-                        "--shell",
-                        "/usr/sbin/nologin",
-                        USER,
-                    ],
-                ),
-            ),
-            exec_in(CONTAINER, &["id", "-u", USER]),
-        ),
-        dir_in(CONTAINER, USER, STATE, "0750"),
-        root_dir(SETTINGS, USER, "0750"),
-        root_dir(SECRETS, USER, "0750"),
-    ]);
-    steps
-}
-
-/// `p`, root's, read through the service's group, or root's alone when its
-/// mode says so.
-fn put_read(p: &Put) -> Step {
-    let owner = format!("{}:{USER}", p.owner);
-    incus(
-        &format!("write {}", p.path),
-        exec_in(
-            CONTAINER,
-            &["sh", "-c", PUT_SH, "put", &p.path, &owner, p.mode],
-        ),
-    )
-    .input(p.text.clone())
-}
-
-fn secret_name(path: &str) -> Option<&str> {
-    path.strip_prefix(SECRETS)?.strip_prefix('/')
-}
-
-/// `find` over the secrets, leaving those in `puts`.
-fn drop_old_secrets(puts: &[Put]) -> Step {
-    let mut cmd = vec!["find", SECRETS, "-mindepth", "1", "-maxdepth", "1"];
-    for name in puts.iter().filter_map(|p| secret_name(&p.path)) {
-        cmd.extend(["!", "-name", name]);
+/// The wizard's words for the shared recipe: its names, its paths, and the
+/// step names and refusals it says about itself.
+fn recipe() -> Recipe<'static> {
+    Recipe {
+        container: CONTAINER,
+        user: USER,
+        state: STATE,
+        state_mode: "0750",
+        settings_dir: SETTINGS,
+        config: CONFIG,
+        secrets: SECRETS,
+        key_file: KEY_FILE,
+        key_env: settings::WIZARD_KEY,
+        key_words: "the wizard's key",
+        program: PROGRAM,
+        unit: UNIT,
+        drop_ins: DROP_INS,
+        status_sh: STATUS_SH,
+        packages: &PACKAGES,
+        has_packages: HAS_GIT,
+        install_words: "install git",
+        user_words: "make the wizard's user",
+        enable_words: "start the wizard at boot",
+        restart_words: "start the wizard with what was written",
+        answer_words: "see the wizard answer",
+        turn_off_words: "turn the wizard off",
+        container_words: "the wizard's container",
+        no_sandbox_words: "the wizard did not run under its sandbox (NoNewPrivs and no capabilities), so it is stopped, will not start at boot, and nothing is recorded as applied",
+        applied_words: "the wizard's files and program: already applied",
+        served_route: "/wizard/serves",
+        header: "x-industry-wizard",
+        workshop_calls_words: "the wizard's calls would not reach it",
+        workshop_needed_words: "the wizard",
     }
-    cmd.push("-delete");
-    incus(
-        "remove the secrets the settings dropped",
-        exec_in(CONTAINER, &cmd),
-    )
+}
+
+/// The container, git, its user and its directories: no shell for its user,
+/// and no setuid file left once git is in.
+pub fn container_steps(image: &str, address: Ipv4Addr) -> Vec<Step> {
+    service::container_steps(&recipe(), image, address)
 }
 
 /// The secrets, the key, the config, the program and the unit, up to
 /// systemd reading it, each put by a rename.
 pub fn steps(c: &WizardMachine<'_>) -> Vec<Step> {
-    let mut steps = vec![incus(
-        "forget what the last run applied",
-        exec_in(CONTAINER, &["rm", "-f", APPLIED]),
-    )];
-    let (units, files): (Vec<&Put>, Vec<&Put>) = c
-        .puts
-        .iter()
-        .partition(|p| p.path.starts_with("/etc/systemd/"));
-    steps.extend(files.into_iter().map(put_read));
-    steps.extend(push_program(CONTAINER, c.bin, PROGRAM));
-    steps.push(root_dir(DROP_INS, "root", "0755"));
-    steps.extend(units.into_iter().map(|p| put_in(CONTAINER, p)));
-    steps.push(incus(
-        "systemd: read the unit",
-        exec_in(CONTAINER, &["systemctl", "daemon-reload"]),
-    ));
-    steps
+    service::steps(&recipe(), c.bin, &c.puts)
 }
 
 /// The unit on, a restart, its answer on its port asked from the host, and
 /// only then the secrets that are no longer wanted.
 pub fn start_steps(c: &WizardMachine<'_>, address: Ipv4Addr, port: u16) -> Vec<Step> {
-    let url = format!("http://{address}:{port}/");
-    // Any status is an answer: the service is up and serving.
-    let answers = format!(
-        "test \"$(curl -q -sS --max-time 5 --retry 15 --retry-connrefused --retry-delay 2 \
-         -o /dev/null -w '%{{http_code}}' {url})\" != 000"
-    );
-    vec![
-        incus(
-            "start the wizard at boot",
-            exec_in(CONTAINER, &["systemctl", "enable", UNIT]),
-        ),
-        incus(
-            "start the wizard with what was written",
-            exec_in(CONTAINER, &["systemctl", "restart", UNIT]),
-        ),
-        Step::new("see the wizard answer", "sh", strings(&["-c", &answers])),
-        drop_old_secrets(&c.puts),
-    ]
+    service::start_steps(&recipe(), &c.puts, address, port)
 }
 
 /// The wizard's page of `factory`, which its menu item opens.
@@ -343,30 +213,21 @@ pub fn config_json(s: &Settings) -> Result<String, Stop> {
     Ok(text)
 }
 
-/// The host of an origin, without its scheme and port.
-fn host_of(origin: &str) -> &str {
-    let rest = origin.split_once("://").map_or(origin, |(_, r)| r);
-    rest.split(':').next().unwrap_or(rest)
-}
-
 /// What is wrong with the names, on a host whose Caddy serves `suffix`: the
-/// wizard sends the workshop's site the landing site's host, so `[workshop] url`
-/// must be `industry.<suffix>`, the name Caddy's door is written for, and
-/// `[wizard] url` must be `wizard.<suffix>`, the name its site has.
+/// wizard sends the workshop's site the landing site's host, so `[workshop]
+/// url` must be `industry.<suffix>`, the name Caddy's door is written for,
+/// and `[wizard] url` must be `wizard.<suffix>`, the name its site has.
 pub fn names_problems(s: &Settings, suffix: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let want = format!("{}.{suffix}", settings::INDUSTRY_NAME);
-    match s.workshop.as_ref().and_then(|f| f.url.as_deref()) {
-        Some(url) if host_of(url) == want => {}
-        Some(url) => out.push(format!(
-            "industry.toml: [workshop] url {url:?} is not on {want}, the name Caddy gives \
-             the workshop here: the wizard's calls would not reach it"
-        )),
-        None => out.push("industry.toml: [workshop] url is needed for the wizard".to_owned()),
-    }
+    service::workshop_names(
+        &recipe(),
+        &mut out,
+        s.workshop.as_ref().and_then(|f| f.url.as_deref()),
+        suffix,
+    );
     let want = format!("{}.{suffix}", settings::WIZARD_NAME);
     if let Some(w) = &s.wizard
-        && host_of(&w.url) != want
+        && service::host_of(&w.url) != want
     {
         out.push(format!(
             "industry.toml: wizard url {:?} is not on {want}, the name Caddy gives the \
@@ -378,184 +239,30 @@ pub fn names_problems(s: &Settings, suffix: &str) -> Vec<String> {
 }
 
 /// The shortest key the workshop takes from the wizard.
-pub const KEY_MIN: usize = 32;
+pub const KEY_MIN: usize = service::KEY_MIN;
 
 /// The secrets the service reads, and the key for its environment, checked.
 /// Every problem names the variable, never its value. The App's key is not
 /// one of them: the workshop mints the wizard's read tokens and keeps the key.
 fn service_secrets(tokens: &str) -> Result<(Vec<(String, String)>, String), Stop> {
-    let mut problems = Vec::new();
-    let mut out = Vec::new();
-    let missing = |name: &str| format!("{name} is not in industry's secrets");
-    let gateway = settings::gateway_key_env(settings::MILLWRIGHT);
-    match value_of(tokens, &gateway) {
-        None => problems.push(missing(&gateway)),
-        Some(k) if k.len() < settings::GATEWAY_KEY_MIN || !word(&k) => problems.push(format!(
-            "{gateway}: a gateway key is at least {} characters with no spaces",
-            settings::GATEWAY_KEY_MIN
-        )),
-        Some(k) => out.push((gateway, k)),
-    }
-    let key = match value_of(tokens, settings::WIZARD_KEY) {
-        None => {
-            problems.push(missing(settings::WIZARD_KEY));
-            String::new()
-        }
-        Some(k) if k.len() < KEY_MIN || !word(&k) => {
-            problems.push(format!(
-                "{}: the wizard's key is at least {KEY_MIN} characters with no spaces",
-                settings::WIZARD_KEY
-            ));
-            String::new()
-        }
-        Some(k) => k,
-    };
-    if problems.is_empty() {
-        Ok((out, key))
-    } else {
-        Err(Stop::Settings(problems.join("\n")))
-    }
+    service::service_secrets(&recipe(), tokens)
 }
 
 /// The files the container gets, in the order they are written.
 fn puts(config: String, secrets: Vec<(String, String)>, key: &str) -> Vec<Put> {
-    let mut out: Vec<Put> = secrets
-        .into_iter()
-        .map(|(name, value)| Put {
-            path: format!("{SECRETS}/{name}"),
-            owner: "root",
-            mode: "0640",
-            text: format!("{}\n", value.trim_end()),
-        })
-        .collect();
-    out.push(Put {
-        path: KEY_FILE.to_owned(),
-        owner: "root",
-        mode: "0600",
-        text: format!("{}={key}\n", settings::WIZARD_KEY),
-    });
-    out.push(Put {
-        path: CONFIG.to_owned(),
-        owner: "root",
-        mode: "0640",
-        text: config,
-    });
-    out.extend(wizard_units().into_iter().map(|(name, text)| Put {
-        path: format!("/etc/systemd/system/{name}"),
-        owner: "root",
-        mode: "0644",
-        text,
-    }));
-    out
+    service::puts(&recipe(), config, secrets, key, wizard_units())
 }
 
 /// The digest of everything [`steps`] writes: the files and the program.
 pub fn digest(c: &WizardMachine<'_>) -> Result<String, String> {
-    let mut h = Sha256::new();
-    let mut part = |name: &str, bytes: &[u8]| {
-        h.update(name.as_bytes());
-        h.update([0]);
-        h.update((bytes.len() as u64).to_le_bytes());
-        h.update(bytes);
-    };
-    for p in &c.puts {
-        part(
-            &format!("{} {} {}", p.path, p.owner, p.mode),
-            p.text.as_bytes(),
-        );
-    }
-    let path = c.bin.join(PROGRAM);
-    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    part(PROGRAM, &bytes);
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    service::digest(&recipe(), &c.puts, c.bin)
 }
 
-/// Refused unless the container is at `address`, filtered there: Caddy lets
-/// that one into the workshop's `/wizard/*`.
-fn check_address<R: Runner>(r: &R, address: Ipv4Addr) -> Result<(), Stop> {
-    let filtered = asked(
-        r,
-        "incus",
-        &strings(&[
-            "config",
-            "device",
-            "get",
-            CONTAINER,
-            "eth0",
-            "security.ipv4_filtering",
-        ]),
-    );
-    if filtered.as_deref() != Some("true") {
-        return Err(Stop::Failed(format!(
-            "the wizard's container has no address filter on its network device \
-             (security.ipv4_filtering), so it could take another address than the \
-             one Caddy lets into the workshop. Set it with incus config device set \
-             {CONTAINER} eth0 {FILTERED} and run this again"
-        )));
-    }
-    let has = asked(r, "incus", &exec_in(CONTAINER, &["hostname", "-I"]));
-    let want = address.to_string();
-    if has
-        .as_deref()
-        .is_some_and(|h| h.split_whitespace().any(|a| a == want))
-    {
-        return Ok(());
-    }
-    Err(Stop::Failed(format!(
-        "the wizard's container is not at {want}, the address Caddy knows it by. \
-         Nothing else on the bridge may hold it: then restart it with incus restart \
-         {CONTAINER} and run this again"
-    )))
-}
-
-fn turn_off() -> Step {
-    incus(
-        "turn the wizard off",
-        exec_in(CONTAINER, &["systemctl", "disable", "--now", UNIT]),
-    )
-}
-
-/// The wizard off for good: the unit off, and the digest gone with it, so the
-/// run that turns the wizard on again applies and starts it whatever the
-/// files say.
-fn off_steps() -> [Step; 2] {
-    [
-        incus(
-            "forget what the last run applied",
-            exec_in(CONTAINER, &["rm", "-f", APPLIED]),
-        ),
-        turn_off(),
-    ]
-}
-
-/// Whether the unit is on at boot and running now. A digest that matches is
-/// not enough to skip the apply without both.
-fn running<R: Runner>(r: &R) -> bool {
-    ["is-enabled", "is-active"].iter().all(|q| {
-        r.ask(
-            "incus",
-            &exec_in(CONTAINER, &["systemctl", q, "--quiet", UNIT]),
-        )
-        .is_ok_and(|o| o.ok())
-    })
-}
-
-/// Refused unless the running service has the sandbox the unit asks for, as
-/// the concierge's is. One that does not hold is stopped and kept off.
-fn check_sandbox<R: Runner>(r: &R, say: &mut impl FnMut(&str)) -> Result<(), String> {
-    let status = asked(r, "incus", &exec_in(CONTAINER, &["sh", "-c", STATUS_SH]));
-    if status
-        .as_deref()
-        .is_some_and(crate::concierge::sandbox_holds)
-    {
-        return Ok(());
-    }
-    run_steps(r, &[turn_off()], say)?;
-    Err(
-        "the wizard did not run under its sandbox (NoNewPrivs and no capabilities), \
-         so it is stopped, will not start at boot, and nothing is recorded as applied"
-            .to_owned(),
-    )
+/// Whether `/proc/<pid>/status` shows a process that can gain nothing:
+/// `NoNewPrivs` set, and no capability held or to be had. A missing line is
+/// a no.
+pub fn sandbox_holds(status: &str) -> bool {
+    service::sandbox_holds(status)
 }
 
 /// The wizard's container up to date: its files, its program, its unit
@@ -572,37 +279,18 @@ fn bring_up<R: Runner>(
     bin: &Path,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
-    let machine = WizardMachine {
+    service::bring_up(
+        &recipe(),
+        r,
+        l,
+        s,
         image,
+        address,
+        w.listen.port(),
+        files,
         bin,
-        puts: files,
-    };
-    let digest = digest(&machine).map_err(Stop::Failed)?;
-    run_steps(r, &container_steps(image, address), say).map_err(Stop::Failed)?;
-    check_address(r, address)?;
-    let applied = asked(r, "incus", &exec_in(CONTAINER, &["cat", APPLIED]));
-    if applied.as_deref() == Some(digest.as_str()) && running(r) {
-        say("the wizard's files and program: already applied");
-    } else {
-        run_steps(r, &steps(&machine), say).map_err(Stop::Failed)?;
-        let started = run_steps(r, &start_steps(&machine, address, w.listen.port()), say);
-        let sandbox = check_sandbox(r, say);
-        let failed: Vec<String> = [started, sandbox]
-            .into_iter()
-            .filter_map(Result::err)
-            .collect();
-        if !failed.is_empty() {
-            return Err(Stop::Failed(failed.join("; ")));
-        }
-        let done = Put {
-            path: APPLIED.to_owned(),
-            owner: "root",
-            mode: "0600",
-            text: format!("{digest}\n"),
-        };
-        run_steps(r, &[put_in(CONTAINER, &done)], say).map_err(Stop::Failed)?;
-    }
-    crate::workshop::names_again(r, l, s, say)
+        say,
+    )
 }
 
 /// The factories the running workshop serves the wizard for, asked in its
@@ -616,48 +304,7 @@ fn ask_served<R: Runner>(
 ) -> Result<std::collections::BTreeSet<String>, String> {
     let w = s.workshop.as_ref().ok_or("no [workshop]")?;
     let landing = w.url.as_deref().ok_or("no [workshop] url")?;
-    let authority = landing.split_once("://").map_or(landing, |(_, a)| a);
-    let url = format!("http://127.0.0.1:{}/wizard/serves", w.listen.port());
-    let args = exec_in(
-        crate::workshop::CONTAINER,
-        &[
-            "curl",
-            "-q",
-            "-sS",
-            "--max-time",
-            "30",
-            "-H",
-            "@-",
-            "-w",
-            "\n%{http_code}",
-            &url,
-        ],
-    );
-    let headers = format!("Host: {authority}\nx-industry-wizard: {key}\n");
-    let out = r
-        .input("incus", &args, headers.as_bytes())
-        .map_err(|e| e.to_string())?;
-    if !out.ok() {
-        return Err(format!(
-            "curl in the workshop's container: {}",
-            out.failure()
-        ));
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let (body, status) = text.rsplit_once('\n').unwrap_or(("", &text));
-    if status.trim() != "200" {
-        return Err(format!("the workshop answered {}", status.trim()));
-    }
-    let v: serde_json::Value =
-        serde_json::from_str(body).map_err(|_| "the workshop's answer does not read")?;
-    v["factories"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|f| f.as_str().map(str::to_owned))
-                .collect()
-        })
-        .ok_or_else(|| "the workshop's answer names no factories".to_owned())
+    service::ask_served(&recipe(), r, landing, w.listen.port(), key)
 }
 
 /// Make the wizard's container or bring it up to date. `repo` is the settings
@@ -738,7 +385,7 @@ pub fn create<R: Runner>(
                 .is_ok_and(|o| o.ok())
             {
                 say("the wizard is on for no factory");
-                if let Err(e) = run_steps(r, &off_steps(), say) {
+                if let Err(e) = create::run_steps(r, &service::off_steps(&recipe()), say) {
                     problems.push(e);
                 }
             }
@@ -765,14 +412,9 @@ const WIZARD: [(&str, &str); 2] = [
 /// The units inside the wizard's container, from `deploy/wizard/`, as
 /// (file name under `/etc/systemd/system`, contents).
 pub fn wizard_units() -> Vec<(String, String)> {
-    let fill = |text: &str| {
-        text.replace("@STATE@", STATE)
-            .replace("@CONFIG@", CONFIG)
-            .replace("@SECRETS@", SECRETS)
-            .replace("@KEY_FILE@", KEY_FILE)
-    };
+    let r = recipe();
     WIZARD
         .iter()
-        .map(|(name, text)| ((*name).to_owned(), fill(text)))
+        .map(|(name, text)| ((*name).to_owned(), service::fill(&r, text)))
         .collect()
 }

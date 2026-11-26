@@ -18,6 +18,7 @@ use queue::{Order, Pin};
 use super::*;
 use tehas_ports::Outcome;
 use workshop_auth::Served as _;
+use workshop_sync::github::Speaker;
 use workshop_sync::milestones::{Kind, Offer, Offers, Press, Pressed, Refused, Sites, Stage};
 use workshop_sync::obeya as rules;
 use workshop_sync::obeya::says::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
@@ -60,6 +61,8 @@ struct Plans {
     view: View,
     board: release::Board,
     chosen: BTreeMap<u64, u64>,
+    /// The open tickets the last sync could not read, with why.
+    left_out: BTreeMap<u64, String>,
     read_at: Option<i64>,
 }
 
@@ -105,6 +108,7 @@ fn hints(c: &Change, f: &str, login: &str) -> Vec<(&'static str, Value)> {
             ("tickets", json!({})),
             ("releases", json!({})),
         ],
+        Change::Releases(g) if g == f => vec![("releases", json!({}))],
         Change::Ticket(g, n) if g == f => vec![("ticket", json!({ "issue": n }))],
         Change::Chat(g, n, who) if g == f && who == login => {
             vec![("chat", json!({ "issue": n }))]
@@ -313,7 +317,7 @@ impl App {
             }
         })
         .await
-        .map_err(|o| workshop_sync::github::outcome_clause(&o))
+        .map_err(|o| workshop_sync::github::outcome_clause(&o, Speaker::Operator))
     }
 
     /// Of `logins`, those GitHub said recently may write to `repo`, and
@@ -381,7 +385,8 @@ impl App {
 
     /// `GET .../tickets`: every open ticket as the last sync read it, with
     /// its state, no GitHub call. Before the first sync the list is empty
-    /// and `generatedAt` null: unread, never guessed.
+    /// and `generatedAt` null: unread, never guessed. An open ticket the
+    /// sync could not read is no row: `left_out` lists it, with why.
     ///
     /// Whether an ask is answered takes the commenters' write access as
     /// last read; one not read yet counts as not answering, and is read in
@@ -444,16 +449,24 @@ impl App {
             Some(_) => read_of(s.read_at),
             None => (Value::Null, Value::Null),
         };
-        json_answer(
-            StatusCode::OK,
-            &json!({
-                "factory": f,
-                "managed": managed,
-                "generatedAt": generated,
-                "age": age,
-                "tickets": tickets,
-            }),
-        )
+        let mut v = json!({
+            "factory": f,
+            "managed": managed,
+            "generatedAt": generated,
+            "age": age,
+            "tickets": tickets,
+        });
+        // Before the first sync nothing is read, so nothing is left out.
+        if s.view.is_some() {
+            rules::put_left_out(
+                &s.left_out,
+                |n| s.open.contains_key(&n),
+                |key, left| {
+                    v[key] = json!(left);
+                },
+            );
+        }
+        json_answer(StatusCode::OK, &v)
     }
 
     /// `POST .../queue`: a move in the work order as the person, as a drag on
@@ -609,6 +622,7 @@ impl App {
             view,
             board,
             chosen,
+            left_out: s.left_out.clone(),
             read_at: s.read_at,
         })
     }
@@ -628,7 +642,7 @@ impl App {
             Ok(o) => queue::reconcile(&o, &p.view),
             Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
         };
-        let mut v = rules::board_json(&p.board, &p.r, &p.view, &order, &p.chosen);
+        let mut v = rules::board_json(&p.board, &p.r, &p.view, &order, &p.chosen, &p.left_out);
         v["generatedAt"] = read_of(p.read_at).0;
         v["release"] = match self.offers(f) {
             Ok(o) => self.offers_json(f, &o).await,
@@ -1303,7 +1317,7 @@ impl App {
             return error(StatusCode::SERVICE_UNAVAILABLE, UNREAD_CONSOLE);
         };
         let read = async {
-            let Some(run) = console::current_run(&c.sessions(n).await?, n) else {
+            let Some(run) = console::current_run(&c.sessions(n).await?, n)? else {
                 return Ok(json!({ "run": null }));
             };
             let logs = match run.logs.clone() {
@@ -1513,8 +1527,10 @@ impl App {
     /// `POST .../ticket/<n>/withdraw {"reason"}` and `.../change {"title",
     /// "body"}`: the wizard's own withdraw and change, with its checks and
     /// Obeya's access, written with the person's token. The text of a
-    /// change is the one the person pressed to save in their own chat. The
-    /// answer is the wizard's: `{"number","closed"}` or `{"number","changed"}`.
+    /// change is the one the person pressed to save in their own chat. A
+    /// change is refused while the ticket or its epic is being planned or
+    /// built, as "Add to the ticket" is: its text is kept (A13). The answer
+    /// is the wizard's: `{"number","closed"}` or `{"number","changed"}`.
     async fn obeya_walk(
         &self,
         f: &str,
@@ -1531,6 +1547,13 @@ impl App {
             Ok(x) => x,
             Err(r) => return *r,
         };
+        // A title or body change is a text change, as adding a point is,
+        // and the text is kept while the work is planned or built (A13).
+        if what == "/wizard/change"
+            && let Err(r) = self.unfrozen(f, number)
+        {
+            return *r;
+        }
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
@@ -1555,12 +1578,29 @@ impl App {
         }
     }
 
+    /// Refused while ticket `number` of `f`, or an epic it belongs to with
+    /// a part underway, is being planned or built, since its text is kept
+    /// (A13), and before the first sync, since that cannot be told. Read
+    /// from the synced queue view.
+    fn unfrozen(&self, f: &str, number: u64) -> Result<(), Box<Response<Out>>> {
+        let view = self
+            .board
+            .tabs
+            .get(f)
+            .and_then(|tab| lock(&tab.synced).view.clone())
+            .ok_or_else(|| refuse(StatusCode::CONFLICT, UNREAD_QUEUE))?;
+        match rules::text_frozen(&view, number) {
+            Some(why) => Err(refuse(StatusCode::CONFLICT, &why)),
+            None => Ok(()),
+        }
+    }
+
     /// `POST .../ticket/<n>/text {"append"}`: "Add to the ticket", a point
     /// agreed in the person's chat added to the ticket's text under its
     /// heading, as the person, so a later Refine reads it. Refused while
-    /// the ticket or its epic is being planned or built, as every move is
-    /// (A13), and before the first sync, since that cannot be told. The
-    /// answer is `{"ok": true, "url"}`.
+    /// the ticket or its epic is being planned or built, since its text is
+    /// kept (A13), and before the first sync, since that cannot be told.
+    /// The answer is `{"ok": true, "url"}`.
     async fn obeya_text(
         &self,
         f: &str,
@@ -1583,16 +1623,8 @@ impl App {
             Ok(x) => x,
             Err(r) => return *r,
         };
-        let Some(view) = self
-            .board
-            .tabs
-            .get(f)
-            .and_then(|tab| lock(&tab.synced).view.clone())
-        else {
-            return error(StatusCode::CONFLICT, UNREAD_QUEUE);
-        };
-        if let Some(why) = rules::text_frozen(&view, number) {
-            return error(StatusCode::CONFLICT, &why);
+        if let Err(r) = self.unfrozen(f, number) {
+            return *r;
         }
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
@@ -1721,7 +1753,7 @@ impl App {
         }
         eprintln!(
             "industry-workshop: {lost} {}",
-            workshop_sync::github::outcome_clause(o)
+            workshop_sync::github::outcome_clause(o, Speaker::Operator)
         );
         refuse(StatusCode::BAD_GATEWAY, lost)
     }
@@ -2032,6 +2064,8 @@ mod tests {
             ["queue", "tickets", "releases"]
         );
         assert!(names(Change::Queue("acme-api".into())).is_empty());
+        assert_eq!(names(Change::Releases(f.into())), ["releases"]);
+        assert!(names(Change::Releases("acme-api".into())).is_empty());
         assert_eq!(names(Change::Ticket(f.into(), 7)), ["ticket"]);
         assert!(names(Change::Ticket("acme-api".into(), 7)).is_empty());
         assert_eq!(names(Change::Chat(f.into(), 7, "janit".into())), ["chat"]);

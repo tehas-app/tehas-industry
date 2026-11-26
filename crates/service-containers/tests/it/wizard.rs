@@ -1,6 +1,6 @@
-//! `industry wizard create` against a fake runner, as `tests/it/concierge.rs`
-//! runs `concierge create`: what is refused before any machine, that no
-//! factory is touched, and that no secret is on a command line.
+//! `industry wizard create` against a fake runner: what is refused before
+//! any machine, that no factory is touched, and that no secret is on a
+//! command line.
 
 use std::cell::RefCell;
 use std::io;
@@ -12,7 +12,7 @@ use provision::backend::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
 use serde_json::json;
-use service_containers::wizard::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
+use service_containers::wizard::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS, sandbox_holds};
 use service_containers::workshop::Stop;
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
@@ -20,7 +20,7 @@ const GATEWAY_KEY: &str = "gwkey-millwright-0123456789abcdefghijklmn";
 const WIZARD_KEY: &str = "wizard-key-0123456789abcdefghijklmnopqrst";
 const SANDBOXED: &str = "Name:\tindustry-wizard\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\n\
                          CapBnd:\t0000000000000000\n";
-/// The wizard's fixed address on the example's bridge, below the concierge's.
+/// The wizard's fixed address on the example's bridge.
 const ADDRESS: &str = "192.0.2.253";
 
 const WORKSHOP: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
@@ -852,4 +852,20 @@ fn a_failed_apply_fails_the_run_and_touches_no_factory() {
     );
     assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
     assert_eq!(f.factory_lines(), Vec::<String>::new());
+}
+
+#[test]
+fn sandbox_holds_only_on_all_that_it_reads() {
+    assert!(sandbox_holds(SANDBOXED));
+    assert!(!sandbox_holds(""));
+    assert!(!sandbox_holds("NoNewPrivs:\t1\n"));
+    assert!(!sandbox_holds(
+        "NoNewPrivs:\t0\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\n"
+    ));
+    assert!(!sandbox_holds(
+        "NoNewPrivs:\t1\nCapEff:\t0000000000000400\nCapBnd:\t0000000000000000\n"
+    ));
+    assert!(!sandbox_holds(
+        "NoNewPrivs:\t1\nCapEff:\t0000000000000000\nCapBnd:\t000001ffffffffff\n"
+    ));
 }

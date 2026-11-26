@@ -134,13 +134,13 @@ impl Backend for Fake {
     }
 }
 
-/// The example tree, loaded. It has no `[engineer]`, `[fleet]` or `[obeya]`,
+/// The example tree, loaded. It has no `[fleet]` or `[obeya]`,
 /// fields only the loader sets, and stops here if it gains one; a test sets
 /// the public fields it needs.
 fn loaded() -> Settings {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let s = settings::load(&root).unwrap();
-    assert!(!s.engineer_on() && !s.obeya_on());
+    assert!(!s.obeya_on());
     assert!(settings::view::fleet::Fleet::of(&s).is_err());
     s
 }
@@ -181,6 +181,7 @@ fn settings_with(
                     size: "small".to_owned(),
                     priority: *priority,
                     wip: None,
+                    public: false,
                     machine: settings::FactoryMachine::default(),
                     budget: budget(spent.contains(name).then_some(BUDGET_TOKENS)),
                     tickets: None,
@@ -192,7 +193,6 @@ fn settings_with(
                     repo: "acme/web".to_owned(),
                     domain: None,
                     remanufacture: settings::Remanufacture::default(),
-                    patrol_product: false,
                     om_outbox: None,
                     app: None,
                 },
@@ -217,14 +217,12 @@ fn settings_with(
     s.notes = Vec::new();
     s.refused = Default::default();
     s.github = Some(settings::Github { app_id: 1 });
-    s.concierge = None;
     s.wizard = None;
     s.archive = None;
     s.warehouse = None;
     s.disk = Default::default();
     s.developers = Default::default();
     s.skills = Default::default();
-    s.patrol = None;
     s
 }
 

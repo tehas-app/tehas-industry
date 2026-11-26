@@ -6,11 +6,16 @@
 //! of an install, and the host's layout. The industry binary passes in its
 //! own version where an install writes it, so nothing here reads one of its
 //! own (plan, I7 step 10).
+//!
+//! The machine port (IND-G1) and its Incus adapter are at the root: the
+//! port's values, outcomes and traits, the adapter `IncusMachines` and its
+//! transports, and with the `fakes` feature the fake world and the replay
+//! of recorded samples. Their modules stay private, so the port adds no
+//! module a test can reach.
 
 pub mod adopt;
 pub mod analytics;
 pub mod archive;
-pub mod backend;
 pub mod create;
 pub mod disk;
 pub mod github;
@@ -19,3 +24,28 @@ pub mod hold;
 pub mod journal;
 pub mod layout;
 pub mod lifecycle;
+
+mod downloads;
+mod incus;
+mod machines;
+
+/// The factory API's backend over Incus, at its place in the adapter since
+/// IND-G1 slice 12 and named here for one release: slice 13 takes this
+/// path out.
+pub use incus::factory as backend;
+
+pub use incus::argv::{BRIDGE, Line, PRESEED, PUT_SH};
+pub use incus::transport::{How, Local, OverRunner, Transport};
+#[cfg(feature = "fakes")]
+pub use incus::transport::{Replay, Sample};
+pub use incus::{IncusMachines, over_runner};
+#[cfg(feature = "fakes")]
+pub use machines::fake::{BootStep, Call, FakeMachines, LostAs, Times, odd, refuses, times_out};
+pub use machines::{
+    Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, EnvName, Fault, Force, Got,
+    GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Image, Invalid, Keep, Kind,
+    Limits, MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, Mode,
+    NameSuffix, Nic, Note, Op, OwnNic, Owner, Pool, Presence, ProgramName, PutFile, Ran, Reach,
+    Refusal, RootUsage, Run, SAID_MAX, Said, Secret, Sent, Service, Size, Target, UserName,
+    Version, Who,
+};

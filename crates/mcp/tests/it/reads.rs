@@ -55,26 +55,6 @@ fn the_tools_have_the_servers_names() {
     );
 }
 
-#[test]
-fn a_dashboard_key_has_four_tools() {
-    let names: Vec<&str> = FactoryTool::DASHBOARD.map(FactoryTool::name).to_vec();
-    assert_eq!(
-        names,
-        [
-            "factory_status",
-            "factory_issues",
-            "factory_endings",
-            "factory_stats"
-        ]
-    );
-    for name in names {
-        assert!(FactoryTool::on_dashboard(name), "{name}");
-    }
-    for name in ["factory_log", "factory_sessions", "", "FACTORY_STATUS"] {
-        assert!(!FactoryTool::on_dashboard(name), "{name}");
-    }
-}
-
 #[tokio::test]
 async fn status_keeps_the_answer_for_each_reader() {
     let answer = json!({"status": "pass", "repo": "acme/web", "stale": false,

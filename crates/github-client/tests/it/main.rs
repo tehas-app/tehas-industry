@@ -4,6 +4,7 @@
 
 mod anonymous;
 mod app;
+mod command_site;
 mod fake;
 mod gh_login;
 mod repo_names;

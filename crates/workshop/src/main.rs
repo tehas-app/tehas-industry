@@ -438,9 +438,6 @@ struct Ready {
     /// <p>` refuses without one, so the achievements history is read only
     /// when it is there.
     archive: bool,
-    /// The night guard's targets, from industry.toml's `[patrol]`: the
-    /// patrol's own token reads them. Empty without a `[patrol]`.
-    patrol: Vec<String>,
     scrub: Scrub,
     sites: auth::Sites,
     /// The App's side of GitHub's web flow: where people sign in, and its
@@ -448,7 +445,6 @@ struct Ready {
     web_flow: WebFlow,
     wizard: Option<auth::WizardAccess>,
     obeya: Option<workshop_sync::obeya::ObeyaAccess>,
-    concierge: Option<web::ConciergeItem>,
     /// The factories whose tickets industry manages, for their milestones.
     milestones: Vec<workshop_sync::milestones::Setup>,
     /// The programs that may message the sessions, with their keys.
@@ -462,8 +458,6 @@ struct Ready {
 /// The settings pull's gh directory under the state, as
 /// `industry-workshop-pull.service` names it.
 const PULL_GH: &str = "pull-gh";
-/// The patrol's gh directory under the state, as `MW_PATROL_GH` names it.
-const PATROL_GH: &str = "patrol-gh";
 
 /// The `owner/name` the settings clone at `repo` was cloned from.
 fn settings_repo(repo: &Path) -> Result<String, String> {
@@ -581,13 +575,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
                 .with_factories(o.factories),
         )
     });
-    // The concierge's item on each factory's bridge menu, labelled as
-    // `[concierge] label` says, for the factories it serves.
-    let concierge = settings.concierge.as_ref().map(|c| web::ConciergeItem {
-        label: c.label.clone(),
-        url: c.url.clone(),
-        factories: c.factories.keys().cloned().collect(),
-    });
     let listen = config::loopback(workshop.listen).to_string();
 
     let mut known = Known {
@@ -676,7 +663,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             mcp_url: c.mcp_url.clone(),
             mcp_key_file: s.secrets.join(&mcp_key_name),
             gh_config_dir: s.state.join("gh"),
-            patrol_gh: settings.patrol.is_some().then(|| s.state.join(PATROL_GH)),
         };
         lines.insert(
             name.clone(),
@@ -742,7 +728,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         web_flow,
         wizard,
         obeya,
-        concierge,
         app,
         github_api: s.github_api.clone(),
         shift,
@@ -751,9 +736,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         factories,
         gate,
         archive: settings.archive.is_some(),
-        // What the patrol may scan, not every listed target: its read token
-        // reaches no factory product the owner has not approved.
-        patrol: settings.patrolled().unwrap_or_default(),
         scrub,
         lines,
         passed,
@@ -882,25 +864,6 @@ async fn serve(s: Serve) -> ExitCode {
             ));
         }
         Err(e) => eprintln!("industry-workshop: the settings pull gets no token: {e}"),
-    }
-    // The patrol's targets need not be factories, so it clones them with a
-    // read token of its own, minted on the installation pi's token is of.
-    if !r.patrol.is_empty() {
-        match r.factories.first() {
-            Some(f) => {
-                tokio::spawn(watch::keep_patrol_token(
-                    Arc::clone(&sites_of),
-                    s.state.join(PATROL_GH),
-                    r.scrub.clone(),
-                    f.c.repo.clone(),
-                    r.patrol.clone(),
-                    watch::TOKEN_EVERY,
-                ));
-            }
-            None => {
-                eprintln!("industry-workshop: the patrol gets no token: no factory to mint it on")
-            }
-        }
     }
     // The gate is asked for the status, the token use, the live stream and
     // each factory's history: one handle, cloned for each loop that needs it.
@@ -1051,9 +1014,6 @@ async fn serve(s: Serve) -> ExitCode {
     app.senders_with(r.senders);
     if let Some(w) = r.wizard {
         app.wizard_with(w);
-    }
-    if let Some(c) = r.concierge {
-        app.concierge_with(c);
     }
     if let Some(o) = r.obeya {
         app.obeya_with(o);

@@ -115,7 +115,7 @@ fn parse_add(mut args: &[String]) -> Result<Add, Stop> {
         "industry" => Scope::Industry,
         "factory" => Scope::Factory,
         s => match s.strip_prefix("trait:") {
-            Some(t) if rubrics::trait_ok(t) => Scope::Trait(t.into()),
+            Some(t) if super::trait_ok(t) => Scope::Trait(t.into()),
             Some(t) => return Err(Stop::bad(format!("not a trait in traits/README.md: {t}"))),
             None => return Err(Stop::usage()),
         },

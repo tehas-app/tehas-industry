@@ -183,10 +183,7 @@ impl Tracker {
     /// site that could not be reached, with nothing sent.
     fn reached(&self) -> Result<(Arc<dyn Site>, Arc<tokio::runtime::Runtime>), Failed> {
         let made = self.made.get_or_init(|| {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| format!("no runtime to read GitHub on: {e}"))?;
+            let rt = crate::site::runtime()?;
             // The site is made on the runtime that drives its requests.
             let site = {
                 let _on = rt.enter();

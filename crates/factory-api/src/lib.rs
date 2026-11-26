@@ -258,12 +258,15 @@ pub struct Status {
     /// say.
     #[serde(default)]
     pub versions: Option<Versions>,
-    /// The planning turns running now, from tehas v0.25.0. Empty from an
-    /// older tehas. An item that does not read is left out, as tehas leaves
-    /// out a field it does not know: it is shown to a person, and a damaged
-    /// one must not cost the loop the factory.
-    #[serde(default, deserialize_with = "readable_items")]
-    pub planning: Vec<Planning>,
+    /// The planning turns running now, from tehas v0.25.0. Some empty list
+    /// when the field is left out, as by an older tehas: no turn runs. None
+    /// when it is there and does not read whole (not a list, null, or one
+    /// item that does not read): the turns were not read, which a reader
+    /// says as such, never as no turn. A list with the item left out would
+    /// say fewer turns run than do. It costs the status nothing, as the
+    /// turns are shown to a person and must not cost the loop the factory.
+    #[serde(default = "nothing_listed", deserialize_with = "whole_or_unread")]
+    pub planning: Option<Vec<Planning>>,
     /// The start order the factory holds, from tehas v0.29.0 (feature
     /// `start-order`), when its health page has it; no order is `{"state":
     /// "none"}`. None from an older tehas, when the page lacks it, or when
@@ -566,21 +569,30 @@ fn preview_url(u: &str) -> Option<&str> {
 /// all. It costs the status nothing, as a damaged field shown to a person
 /// must not cost the loop the factory.
 fn previews<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<Preview>>, D::Error> {
-    let Some(Value::Array(items)) = Option::<Value>::deserialize(d)? else {
+    let Some(got) = whole_or_unread::<D, WholePreview>(d)? else {
         return Ok(None);
     };
+    // One pull request twice is as damaged a list as one item that does
+    // not: the same change would stand under two names.
     let mut seen = std::collections::BTreeSet::new();
-    let mut got = Vec::with_capacity(items.len());
-    for v in &items {
-        let Some(p) = Preview::read(v) else {
-            return Ok(None);
-        };
-        if !seen.insert(p.number) {
-            return Ok(None);
-        }
-        got.push(p);
+    if !got.iter().all(|p| seen.insert(p.0.number)) {
+        return Ok(None);
     }
-    Ok(Some(got))
+    Ok(Some(got.into_iter().map(|p| p.0).collect()))
+}
+
+/// A [`Preview`] read by [`Preview::read`], as an item of [`whole_or_unread`]:
+/// an item that is not a preview as tehas writes it makes the list not
+/// read, so the list is read whole or not at all.
+struct WholePreview(Preview);
+
+impl<'de> Deserialize<'de> for WholePreview {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        Preview::read(&v)
+            .map(WholePreview)
+            .ok_or_else(|| serde::de::Error::custom("not a preview as tehas writes it"))
+    }
 }
 
 /// A value that reads as `T`, or none: for a field shown to a person, where
@@ -588,6 +600,22 @@ fn previews<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<Preview>>, D::
 fn readable<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
     let v = Option::<Value>::deserialize(d)?;
     Ok(v.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+/// The same for a field a decision rests on, where a damaged one left out
+/// would let an older or a neighbouring value pass for it: none when the
+/// server gives no value (a null, like `count`'s), and the value when it
+/// reads; a value that is there and does not read is an error. A field
+/// left out is the caller's `default`, never this.
+fn readable_needed<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    match Option::<Value>::deserialize(d)? {
+        None => Ok(None),
+        Some(v) => serde_json::from_value(v)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+    }
 }
 
 /// A count from 1, as tehas gives a step, a round or a turn; none when it
@@ -606,18 +634,46 @@ fn count_needed<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     count(d)?.ok_or_else(|| serde::de::Error::custom("not a count from 1"))
 }
 
-/// The items of a list that read as `T`; an item that does not is left out,
-/// and a list that is not one is empty.
+/// A list whose every item reads as `T`. An item that does not, or a value
+/// that is not a list, null among them, makes the whole answer unreadable:
+/// a list with an item left out would pass for the factory's whole answer.
+/// A field left out is the caller's `#[serde(default)]`, never this.
 fn readable_items<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     d: D,
 ) -> Result<Vec<T>, D::Error> {
-    Ok(match Option::<Value>::deserialize(d)? {
-        Some(Value::Array(items)) => items
-            .into_iter()
-            .filter_map(|v| serde_json::from_value(v).ok())
-            .collect(),
-        _ => Vec::new(),
-    })
+    let Value::Array(items) = Value::deserialize(d)? else {
+        return Err(serde::de::Error::custom("not a list"));
+    };
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(i, v)| {
+            serde_json::from_value(v)
+                .map_err(|e| serde::de::Error::custom(format!("item {i} does not read: {e}")))
+        })
+        .collect()
+}
+
+/// A list a field left out stands for: nothing listed.
+pub(crate) fn nothing_listed<T>() -> Option<Vec<T>> {
+    Some(Vec::new())
+}
+
+/// A list whose every item reads as `T`, or none, for a list shown to a
+/// person: a value that is not a list, null among them, or one with an item
+/// that does not read is not read, and the rest of the answer still reads.
+/// A field left out is the caller's `default`, never this.
+pub(crate) fn whole_or_unread<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    d: D,
+) -> Result<Option<Vec<T>>, D::Error> {
+    let Value::Array(items) = Value::deserialize(d)? else {
+        return Ok(None);
+    };
+    Ok(items
+        .into_iter()
+        .map(serde_json::from_value)
+        .collect::<Result<_, _>>()
+        .ok())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -729,8 +785,9 @@ pub(crate) const REASON_MAX: usize = 200;
 
 impl LimitSet {
     /// The arguments after `tehas`. None when they would be refused: no
-    /// expiry, or a reason tehas would have to change.
-    pub fn args(&self) -> Option<Vec<String>> {
+    /// expiry, or a reason tehas would have to change. Internal since 2.0:
+    /// a caller sets a limit through `factory::Factory::limit_set`.
+    pub(crate) fn args(&self) -> Option<Vec<String>> {
         if self.for_seconds == 0 {
             return None;
         }
@@ -854,12 +911,12 @@ pub fn issue_list(list: &str) -> Option<Vec<u64>> {
 }
 
 /// The arguments after `tehas` for `tehas order clear --json`.
-pub fn order_clear() -> Vec<String> {
+pub(crate) fn order_clear() -> Vec<String> {
     [ORDER, "clear", "--json"].map(str::to_owned).to_vec()
 }
 
 /// The arguments after `tehas` for `tehas order --json`.
-pub fn order_show() -> Vec<String> {
+pub(crate) fn order_show() -> Vec<String> {
     [ORDER, "--json"].map(str::to_owned).to_vec()
 }
 
@@ -978,14 +1035,14 @@ pub fn history_after(cursor: &str) -> Option<Vec<String>> {
     None
 }
 
-/// The largest issue number `history_issue` asks for: nine digits, as the
+/// The largest issue number factory-api sends to tehas: nine digits, as the
 /// ticket pages take them.
 pub const ISSUE_MAX: u64 = 999_999_999;
 
 /// The arguments after `tehas` for `tehas history --json --issue <n>`: one
 /// issue's lines, from its cycles and its planning turns together. None for
 /// 0 or a number past [`ISSUE_MAX`].
-pub fn history_issue(n: u64) -> Option<Vec<String>> {
+pub(crate) fn history_issue(n: u64) -> Option<Vec<String>> {
     (1..=ISSUE_MAX).contains(&n).then(|| {
         vec![
             "history".to_owned(),
@@ -1333,8 +1390,9 @@ impl RefreshAsk {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct History {
     pub(crate) api: V1,
-    /// A line that does not read is left out, as tehas leaves out a line of
-    /// its store it cannot read.
+    /// tehas leaves out a line of its store it cannot read. A line it
+    /// prints that does not read here makes the history unreadable, so a
+    /// reader holding a cursor never moves it past a line it did not see.
     #[serde(rename = "runs", deserialize_with = "readable_items")]
     pub cycles: Vec<Cycle>,
     #[serde(default)]
@@ -1359,13 +1417,13 @@ pub fn history_all() -> Vec<String> {
 pub const CAP_DISK: &str = "disk";
 
 /// `tehas history --json` with each line kept as tehas printed it, for a
-/// reader that stores or passes on the lines rather than reading them. A
-/// list left out or null is no lines; one that is not a list does not read.
-/// The list is `runs`, as in [`History`].
+/// reader that stores or passes on the lines rather than reading them.
+/// The list is `runs`, as in [`History`]: tehas always gives it, so left
+/// out, null or not a list, the answer does not read.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct HistoryLines {
     pub(crate) api: V1,
-    #[serde(default, rename = "runs", deserialize_with = "list_or_none")]
+    #[serde(rename = "runs", deserialize_with = "readable_items")]
     pub cycles: Vec<Value>,
     #[serde(default)]
     pub next: Option<String>,
@@ -1375,10 +1433,6 @@ impl HistoryLines {
     pub fn parse(json: &str) -> Result<Self, Error> {
         Ok(serde_json::from_str(json)?)
     }
-}
-
-fn list_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Value>, D::Error> {
-    Ok(Option::<Vec<Value>>::deserialize(d)?.unwrap_or_default())
 }
 
 /// When a line of [`HistoryLines`] ended: none when it leaves `ended` out
@@ -1438,7 +1492,9 @@ pub enum CycleKind {
 }
 
 /// One line of `tehas history --json`, with the fields the ticket page
-/// reads. Each is none when the line leaves it out or it does not read.
+/// reads. Each is none when the line leaves it out or it does not read,
+/// save `outcome` and `step`: millwright's refused-read decides by them,
+/// so one that is there and does not read fails the line.
 /// Where the step was comes under `progress` ([`hoist_progress`]).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(remote = "Self", rename_all = "camelCase")]
@@ -1458,12 +1514,12 @@ pub struct Cycle {
     /// The exit status of the cycle's unit.
     #[serde(default, deserialize_with = "readable")]
     pub status: Option<i64>,
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub outcome: Option<String>,
     #[serde(default, deserialize_with = "readable")]
     pub pr: Option<String>,
     /// The step a cycle ended in, and where it was.
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub step: Option<String>,
     #[serde(default, deserialize_with = "count")]
     pub step_number: Option<u32>,
@@ -1744,12 +1800,12 @@ impl HostMessages {
 }
 
 /// The arguments after `tehas` for `tehas host-message list --json`.
-pub fn host_message_list() -> Vec<String> {
+pub(crate) fn host_message_list() -> Vec<String> {
     [HOST_MESSAGE, "list", "--json"].map(str::to_owned).to_vec()
 }
 
 /// `tehas host-message clear <id>`. None when `id` is not one tehas accepts.
-pub fn host_message_clear(id: &str) -> Option<Vec<String>> {
+pub(crate) fn host_message_clear(id: &str) -> Option<Vec<String>> {
     id_ok(id).then(|| [HOST_MESSAGE, "clear", id].map(str::to_owned).to_vec())
 }
 
@@ -1825,7 +1881,9 @@ pub struct HostMessageSet {
 impl HostMessageSet {
     /// The arguments after `tehas`. None when tehas would refuse a field or
     /// change the text, or the level is one industry does not know.
-    pub fn args(&self) -> Option<Vec<String>> {
+    /// Internal since 2.0: a caller sets a message through
+    /// `factory::Factory::host_message_set`.
+    pub(crate) fn args(&self) -> Option<Vec<String>> {
         let level = self.level.word()?;
         let ok = id_ok(&self.id)
             && host_message_text(&self.text).as_deref() == Some(self.text.as_str())

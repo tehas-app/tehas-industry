@@ -1,1 +1,0 @@
-[workshop] retract_links = false dropped: on acme-web's tickets the workshop now retracts each "blocked by" link its app wrote that no blocked marker names any more, which the key held off; a person's link still stands

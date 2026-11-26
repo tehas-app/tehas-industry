@@ -196,7 +196,7 @@ impl Options {
 }
 
 /// The adapter's GitHub site of `repo` (`owner/name`) for a program that
-/// acts as the App alone, as the engineer does: the App's key mints the
+/// acts as the App alone, as millwright does: the App's key mints the
 /// factory's tokens, kept in memory for the program's life; no person
 /// signs in. `api` is GitHub's API root, or a stand-in's in tests. `bot` is
 /// the user id of the App's bot account when the program's settings hold

@@ -10,11 +10,11 @@ asks for, is filed straight in tehas (`writing-issues.md`), not here.
 - The millwright's findings: `from:millwright`, `untriaged`, a `component:`
   and a `severity:` label.
 - Cycle findings: `tehas:improvement`, and `cross-project` when the text
-  names another repository of the stack. Industry's engineer files them
-  (`planning.md`, "Cycle findings"). Each names the sessions it read and
-  quotes their masked console. Older ones, from the factory's own loop, link
-  whole logs and have named test files that do not exist
-  (`test/docs_test.sh`); a docs-only change needs no test.
+  names another repository of the stack. The factory's own improvement
+  loop filed them before tehas 1.0 removed it, and industry files none
+  (`planning.md`, "Cycle findings"). They link whole logs and have named
+  test files that do not exist (`test/docs_test.sh`); a docs-only change
+  needs no test.
 
 A stuck pull request is not a backlog item. The pass takes it as work
 (`SKILL.md`, "Stuck pull requests", and `parks.md`, section 6), so do not file
@@ -94,9 +94,9 @@ it.
 
 ## Placeholders for tehas tickets
 
-Cycle findings quote masked console lines, and the factory's older loop
-quoted `console.txt` and `stream.jsonl` and linked `ticket-<cycle>.log.gz`
-from the backlog's releases. Either can hold host paths
+Cycle findings, from the factory's older loop, quoted `console.txt` and
+`stream.jsonl` and linked `ticket-<cycle>.log.gz` from the backlog's
+releases. Either can hold host paths
 (`/home/<user>/tehas/...`), the instance name, the product's repository and
 model names. None of that goes into a tehas ticket. Keep the
 cycle id (`744-261026-140929`) and the setting names (`TEHAS_*`,

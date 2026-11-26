@@ -22,7 +22,7 @@ pub struct Record {
     /// When the answer's headers arrived, or the failure, for a request with
     /// no answer.
     pub time: DateTime<Utc>,
-    /// The factory, millwright, the concierge or the person whose key it was.
+    /// The factory, millwright or the person whose key it was.
     pub caller: String,
     /// The project a person's call counts toward. Absent for every other
     /// caller, and in lines an older gateway wrote.

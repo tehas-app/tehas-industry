@@ -415,33 +415,23 @@ fn init_generates_obeyas_key() {
     );
 }
 
-/// `[concierge]` for acme-web, which is in factories/, and acme-site, which
-/// is not.
-fn with_concierge(l: &Layout, app: &str) {
-    let dir = l.settings();
-    let toml = dir.join("industry.toml");
+/// A 1.0.x `[concierge]`, which 2.0 ignores.
+fn with_concierge(l: &Layout) {
+    let toml = l.settings().join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
-    text.push_str(&format!(
+    text.push_str(
         "\n[concierge]\nlisten = \"0.0.0.0:8491\"\nurl = \"https://concierge.example.org\"\n\
-         address_header = \"cf-connecting-ip\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\
-         {app}\n\
-         [concierge.factory.acme-web]\nrepo = \"example-org/acme-web\"\n\
-         dashboard = \"https://acme-web.example.org\"\n\
-         mcp_url = \"https://acme-web.example.org/mcp\"\n\n\
+         address_header = \"cf-connecting-ip\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\n\
          [concierge.factory.acme-site]\nrepo = \"acme/site\"\n\
          dashboard = \"https://acme.example.org\"\nmcp_url = \"https://acme.example.org/mcp\"\n",
-    ));
+    );
     std::fs::write(&toml, text).unwrap();
-    let env = dir.join("factories/acme-web/instance.env");
-    let mut text = std::fs::read_to_string(&env).unwrap();
-    text.push_str("TEHAS_DOMAIN=acme-web.example.org\n");
-    std::fs::write(&env, text).unwrap();
 }
 
 #[test]
-fn init_generates_concierge_keys() {
+fn init_makes_no_key_for_a_1_0_concierge() {
     let (_root, l) = host();
-    with_concierge(&l, "");
+    with_concierge(&l);
     let h = Host::default();
     absent_bridge(&h);
     let mut said = Vec::new();
@@ -451,44 +441,13 @@ fn init_generates_concierge_keys() {
     .unwrap();
     assert!(
         !needs.secrets.iter().any(|s| s.contains("CONCIERGE")),
-        "keys are generated, not asked: {:?}",
-        needs.secrets
-    );
-    let written = h
-        .input_text("systemd-creds encrypt --name=industry.env")
-        .unwrap();
-    for name in [
-        "INDUSTRY_GATEWAY_KEY_CONCIERGE",
-        "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB",
-        "INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE",
-    ] {
-        let key = settings::envfile::value_of(&written, name)
-            .unwrap_or_else(|| panic!("no {name} in {written}"));
-        assert!(settings::is_mcp_key(&key), "{key}");
-        assert!(
-            key.len() >= settings::GATEWAY_KEY_MIN,
-            "{name} is too short"
-        );
-        assert!(said.iter().any(|m| *m == format!("generated {name}")));
-    }
-}
-
-#[test]
-fn init_never_asks_the_concierge_an_app_key() {
-    // The concierge acts as the industry's app, with no key of its own.
-    let (_root, l) = host();
-    with_concierge(&l, "");
-    let h = Host::default();
-    absent_bridge(&h);
-    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
-    assert!(
-        !needs
-            .secrets
-            .iter()
-            .any(|s| s == "INDUSTRY_CONCIERGE_APP_KEY"),
         "{:?}",
         needs.secrets
     );
+    assert!(!said.iter().any(|m| m.contains("CONCIERGE")), "{said:?}");
+    if let Some(written) = h.input_text("systemd-creds encrypt --name=industry.env") {
+        assert!(!written.contains("CONCIERGE"), "{written}");
+    }
 }
 
 #[test]

@@ -41,6 +41,7 @@ fn settings() -> Settings {
                 size: "small".to_owned(),
                 priority: decision::Priority::Normal,
                 wip: None,
+                public: false,
                 machine: settings::FactoryMachine::default(),
                 budget: settings::Budget::default(),
                 tickets: None,
@@ -52,7 +53,6 @@ fn settings() -> Settings {
                 repo: "acme/web".to_owned(),
                 domain: None,
                 remanufacture: settings::Remanufacture::default(),
-                patrol_product: false,
                 om_outbox: None,
                 app: None,
             },
@@ -76,14 +76,12 @@ fn settings() -> Settings {
     s.notes = Vec::new();
     s.refused = Default::default();
     s.github = Some(settings::Github { app_id: 1 });
-    s.concierge = None;
     s.wizard = None;
     s.archive = None;
     s.warehouse = None;
     s.disk = Disk::default();
     s.developers = Default::default();
     s.skills = Default::default();
-    s.patrol = None;
     s
 }
 
@@ -1638,5 +1636,31 @@ fn the_hold_beside_the_loop_s_state_is_the_finding_s() {
     assert!(
         h.holding && h.why.contains("no state directory above it"),
         "{h:?}"
+    );
+}
+
+/// The disk guard reads its own state answer until IND-G1 slice 7 moves it
+/// onto the port. A pool that does not count its usage answers -1, live on
+/// Incus 7.6: no figure, said as unknown, never read as 0.
+#[test]
+fn a_root_usage_incus_does_not_know_is_no_figure() {
+    let samples: serde_json::Value = serde_json::from_str(include_str!(
+        "../samples/incus/live/not-found-and-disk.json"
+    ))
+    .unwrap();
+    let state = samples
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["argv"][1] == "query" && s["status"] == 0)
+        .unwrap();
+    assert_eq!(disk::parse_usage(state["stdout"].as_str().unwrap()), None);
+    assert_eq!(
+        disk::parse_usage(r#"{"disk":{"root":{"usage":0}}}"#),
+        Some(0)
+    );
+    assert_eq!(
+        disk::parse_usage(r#"{"disk":{"root":{"usage":7340032}}}"#),
+        Some(7_340_032)
     );
 }

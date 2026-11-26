@@ -43,6 +43,7 @@ use crate::usage::{self, Panel};
 use crate::wizard_api;
 use net::now;
 use site::markdown::{Refs, render};
+use site::param;
 use wire::status::View as Status;
 use workshop_auth::presence::Act;
 use workshop_auth::{self as auth, Auth, Seat};
@@ -298,8 +299,6 @@ pub struct App {
     /// Obeya's access, once `serve` sets it. Without it Obeya's origin gets
     /// no frame page and every `/obeya/` route is 401.
     obeya: OnceLock<workshop_sync::obeya::ObeyaAccess>,
-    /// The concierge's menu item, once `serve` sets it.
-    concierge: OnceLock<ConciergeItem>,
     /// Who may write to each repository, as GitHub said and when, by
     /// (repository, login in lower case): whose comment answers the
     /// millwright's ask.
@@ -434,42 +433,17 @@ pub const WIZARD_LABEL: &str = "New ticket";
 pub const RELEASES_ITEM: &str = "releases";
 pub const RELEASES_LABEL: &str = "Releases";
 
-/// The menu item that opens the concierge, labelled with `[concierge]
-/// label`, in the dashboard's dock. It took over from the panel tehas 1.x
-/// drew from a panel (tehas#2900).
-pub const CONCIERGE_ITEM: &str = "concierge";
-
-/// The concierge, as the bridge's menu names it: its label, its origin, and
-/// the factories it serves.
-#[derive(Clone, Debug)]
-pub struct ConciergeItem {
-    pub label: String,
-    pub url: String,
-    pub factories: std::collections::BTreeSet<String>,
-}
-
-impl ConciergeItem {
-    /// The concierge's page for `factory`, when it serves that factory.
-    pub fn page(&self, factory: &str) -> Option<String> {
-        self.factories
-            .contains(factory)
-            .then(|| format!("{}/f/{factory}", self.url))
-    }
-}
-
 /// The host bridge's answer for a factory (tehas
 /// `docs/specs/2026-11-08-host-bridge.md`, "The answer"), made at `now`:
 /// `ticketLink` when the factory has ticket pages, and the menu's "New
-/// ticket" when `wizard` is the wizard's page for it, its "Releases" when
-/// `releases` is the Releases view for it, its concierge item when
-/// `concierge` is the concierge's label and page for it. Nothing in it is
+/// ticket" when `wizard` is the wizard's page for it, and its "Releases"
+/// when `releases` is the Releases view for it. Nothing in it is
 /// private, so anyone may have it. Token spend is not in it: the workshop's
 /// token page is the one place that shows it (#829).
 pub fn bridge_answer(
     tickets: bool,
     wizard: Option<&str>,
     releases: Option<&str>,
-    concierge: Option<(&str, &str)>,
     now: i64,
 ) -> Value {
     let time = chrono::DateTime::from_timestamp(now, 0)
@@ -479,15 +453,9 @@ pub fn bridge_answer(
     if tickets {
         v["ticketLink"] = json!(TICKET_LINK);
     }
-    let (concierge_label, concierge_url) = concierge.unzip();
     let menu: Vec<Value> = [
         (WIZARD_ITEM, WIZARD_LABEL, wizard),
         (RELEASES_ITEM, RELEASES_LABEL, releases),
-        (
-            CONCIERGE_ITEM,
-            concierge_label.unwrap_or_default(),
-            concierge_url,
-        ),
     ]
     .into_iter()
     .filter_map(|(id, label, url)| Some(json!({"id": id, "label": label, "url": url?})))
@@ -540,16 +508,6 @@ fn mover_of(header: Option<&HeaderValue>, peer: IpAddr) -> Result<Who, &'static 
         return Ok(Who::Millwright);
     }
     viewer_of(header).map(Who::Viewer)
-}
-
-/// The value of `name` in a query string. Values here are ids and numbers,
-/// so nothing is decoded.
-fn param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
-    query
-        .split('&')
-        .filter_map(|kv| kv.split_once('='))
-        .find(|(k, _)| *k == name)
-        .map(|(_, v)| v)
 }
 
 /// Whether a request is for the ticket page as the wizard's frame shows
@@ -902,6 +860,9 @@ impl workshop_sync::watch::Hub for App {
     fn refilled(&self, f: &str, r: milestones::Refilled) {
         App::refilled(self, f, r);
     }
+    fn tickets_changed(&self, f: &str, issues: &[u64]) {
+        App::tickets_changed(self, f, issues);
+    }
 }
 
 impl App {
@@ -929,7 +890,6 @@ impl App {
             board: Board::new(notify, tabs, book),
             auth: OnceLock::new(),
             wizard: OnceLock::new(),
-            concierge: OnceLock::new(),
             wizard_kept: wizard_api::Kept::default(),
             obeya: OnceLock::new(),
             obeya_kept: wizard_api::Kept::default(),
@@ -1169,7 +1129,10 @@ impl App {
         // A status older than ten minutes says nothing of a run now.
         let fresh = status.as_ref().filter(|s| !s.stale);
         let run = fresh.and_then(|s| s.running.iter().find(|r| r.issue == n));
-        let turn = fresh.and_then(|s| s.planning.iter().find(|p| p.issue == n));
+        let turn = fresh
+            .and_then(|s| s.planning.as_ref())
+            .and_then(|turns| turns.iter().find(|p| p.issue == n));
+        let turns_unread = fresh.is_some_and(|s| s.planning.is_none());
         let place = match now_is {
             Ticket::Queued => self.place_of(f, n),
             _ => None,
@@ -1195,6 +1158,7 @@ impl App {
             epic,
             run,
             turn,
+            turns_unread,
             history: history.as_deref(),
             pr,
             milestone: milestone.as_deref(),
@@ -1223,16 +1187,54 @@ impl App {
         self.milestones.get()?.wake.get(factory).cloned()
     }
 
+    /// A sync of `f` read the millwright acts or the logbook of each of
+    /// `issues` changed. Each is forgotten from the kept issue reads first,
+    /// as a press forgets it, and then its streams are told: the re-read
+    /// the `ticket` hint asks for would otherwise be served the older kept
+    /// read for up to `ISSUE_FRESH` seconds (IND-B82). The sync's own copy
+    /// is not kept in its place: it holds only the last comments.
+    pub fn tickets_changed(&self, f: &str, issues: &[u64]) {
+        if let Some(t) = self.tickets.get() {
+            for n in issues {
+                t.read.forget(&(f.to_owned(), *n));
+            }
+        }
+        for n in issues {
+            let _ = self.board.changes.send(Change::Ticket(f.to_owned(), *n));
+        }
+    }
+
     /// What `factory`'s milestones pass read last. A pass that failed (a
     /// spent budget, an outage) leaves the last view it read standing: its
-    /// failure is said once in the log (I4 slice 19).
+    /// failure is said once in the log (I4 slice 19). A view other than the
+    /// one kept tells the factory's streams its releases changed: the
+    /// release basis reads its slots, and a move checked against a basis
+    /// the page never saw is refused (IND-B80). The view holds no time of
+    /// its read, so the same milestones read again tell nothing.
+    /// Anything else the view shows moving, a bump's checks among them,
+    /// hints too: a re-read more than the basis needs, never one missed.
     pub fn milestones_read(&self, factory: &str, read: Result<milestones::View, String>) {
-        if let Some(m) = self.milestones.get() {
+        let Some(m) = self.milestones.get() else {
+            return;
+        };
+        let changed = {
             let mut kept = lock(&m.read);
             if read.is_err() && matches!(kept.get(factory), Some(Ok(_))) {
                 return;
             }
+            let changed = match (&read, kept.get(factory)) {
+                (Ok(v), Some(Ok(old))) => v != old,
+                (Ok(_), _) => true,
+                (Err(_), _) => false,
+            };
             kept.insert(factory.to_owned(), read);
+            changed
+        };
+        if changed {
+            let _ = self
+                .board
+                .changes
+                .send(Change::Releases(factory.to_owned()));
         }
     }
 
@@ -1340,12 +1342,6 @@ impl App {
     /// site, and the wizard's service may call the `/wizard/` routes.
     pub fn wizard_with(&self, wizard: auth::WizardAccess) {
         let _ = self.wizard.set(wizard);
-    }
-
-    /// From now on the bridge's menu has the concierge's item for each
-    /// factory it serves.
-    pub fn concierge_with(&self, concierge: ConciergeItem) {
-        let _ = self.concierge.set(concierge);
     }
 
     /// From now on Obeya may sign people in through the landing site, and
@@ -2379,15 +2375,10 @@ impl App {
                 .filter(|w| w.serves(f))
                 .map(|w| format!("{}/f/{f}", w.origin));
             let at = now();
-            let concierge = self
-                .concierge
-                .get()
-                .and_then(|c| c.page(f).map(|url| (c.label.clone(), url)));
             let answer = bridge_answer(
                 tickets,
                 wizard.as_deref(),
                 self.releases_url(f).as_deref(),
-                concierge.as_ref().map(|(l, u)| (l.as_str(), u.as_str())),
                 at,
             );
             let answer = match self.obeya.get().filter(|o| o.serves(f)) {

@@ -1,1 +1,0 @@
-[workshop] host_label dropped: every factory's host site is <factory>-host.<suffix>, as the key said

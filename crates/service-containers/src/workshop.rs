@@ -6,9 +6,8 @@
 //! order, each skipped when what it makes is there. It runs in three parts,
 //! because two of them need what the one before made:
 //!
-//! 1. [`container_steps`]: the container, its user and directories, the
-//!    patrol's scan user and folder, its tools, node, bun, pi and the
-//!    pi-rukas clone at the versions the factory pins ([`crate::toolchain`]),
+//! 1. [`container_steps`]: the container, its user and directories, its
+//!    tools, node, bun, pi and the pi-rukas clone at the versions the factory pins ([`crate::toolchain`]),
 //!    then [`rukas_release_steps`] to the pi-rukas commit the factory follows,
 //!    and, once the clone's engines are met, [`rukas_steps`]:
 //!    pi-rukas's install and the gate's key pair, made in the container so
@@ -19,8 +18,7 @@
 //!    the token serve renews in the pull's directory.
 //! 3. [`workshop_steps`]: the sudoers drop-in that lets the gate's user run the
 //!    gate as industry, the gate's public key as that user's one key, its
-//!    command forced, then the files, the patrol's sudoers rule, programs,
-//!    skills and units. Those are written as one: when the container says it
+//!    command forced, then the files, programs, skills and units. Those are written as one: when the container says it
 //!    has applied exactly them (a digest), they are left alone and the workshop
 //!    is not restarted. The digest covers the settings the workshop reads from
 //!    the clone when it starts too ([`settings::workshop_files`]), so a
@@ -81,11 +79,6 @@ pub const RELAY_HOME: &str = "/var/lib/industry-workshop-relay";
 /// The gateway key, as the relay reads it.
 pub const RELAY_KEY: &str = "/var/lib/industry-workshop-relay/gateway-key";
 
-/// The patrol's scan user and its sudoers drop-in (`crates/patrol`, the
-/// night guard's decided question 3): the scan runs as that user, which
-/// owns nothing and cannot enter [`STATE`].
-const PATROL_USER: &str = patrol::sandbox::USER;
-const PATROL_SUDOERS: &str = "/etc/sudoers.d/industry-patrol";
 /// Where the relay listens in the container.
 pub const RELAY_LISTEN: &str = "127.0.0.1:47810";
 /// The comment that marks the gate's line in `authorized_keys`.
@@ -134,14 +127,7 @@ fn container_skills() -> String {
     format!("{HOME}/.pi/agent/skills")
 }
 /// The programs pushed in from the host.
-/// `industry-patrol` is the night guard's: the sudo rule
-/// [`PATROL_SUDOERS`] names it at this place, owned by root.
-pub const PROGRAMS: [&str; 4] = [
-    "industry-workshop",
-    "industry-mcp",
-    "industry-millwright",
-    "industry-patrol",
-];
+pub const PROGRAMS: [&str; 3] = ["industry-workshop", "industry-mcp", "industry-millwright"];
 /// Whether `bun` meets what pi-rukas's `extension/package.json` asks of bun
 /// in its `engines`. Only `>=x.y.z` is read; anything else is not guessed
 /// at. `rukas` names the pi-rukas taken, for the message.
@@ -321,10 +307,8 @@ pub(crate) fn incus(what: &str, args: Vec<String>) -> Step {
 }
 
 /// Skipped when `args` exits 0 under incus.
-pub(crate) fn unless(mut step: Step, args: Vec<String>) -> Step {
-    step.check = "incus";
-    step.unless = Some(args);
-    step
+pub(crate) fn unless(step: Step, args: Vec<String>) -> Step {
+    step.unless_own(args)
 }
 
 /// A directory of `user`'s in `container`.
@@ -349,14 +333,10 @@ fn dir_of(owner: &str, path: &str, mode: &str) -> Step {
     dir_in(CONTAINER, owner, path, mode)
 }
 
-/// Writes standard input to `$1`, owned by `$2` (`user:group`) with mode `$3`: beside it
-/// first, then renamed over it. It reads fd 0 with cat because under
-/// `incus exec` fd 0 is the host's pipe, which a process in an
-/// unprivileged container may read but not open again as `/dev/stdin`.
-/// The host's own files go the same way: `install /dev/stdin` failed there
-/// too, under `industry upgrade` on a host, with "No such file or directory".
-pub const PUT_SH: &str = "umask 077 && t=\"$(dirname \"$1\")/.$(basename \"$1\").new\" \
-    && cat > \"$t\" && chown \"$2\" \"$t\" && chmod \"$3\" \"$t\" && mv -f \"$t\" \"$1\"";
+/// The Incus adapter's script that writes standard input to a file beside
+/// it, then renames it over ([`provision::PUT_SH`]). The host's own files go
+/// the same way.
+pub const PUT_SH: &str = provision::PUT_SH;
 
 /// A root file on the host, written from the step's input by [`PUT_SH`].
 fn host_put(name: &str, path: &str, mode: &str) -> Step {
@@ -556,44 +536,6 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Vec<Step> {
             exec(&["id", "-u", RELAY_USER]),
         ),
         dir_of(RELAY_USER, RELAY_HOME, "0700"),
-        unless(
-            incus(
-                "make the patrol's scan user",
-                exec(&[
-                    "useradd",
-                    "--system",
-                    "--user-group",
-                    "--no-create-home",
-                    "--home-dir",
-                    patrol::sandbox::HOME,
-                    "--shell",
-                    "/usr/sbin/nologin",
-                    PATROL_USER,
-                ]),
-            ),
-            exec(&["id", "-u", PATROL_USER]),
-        ),
-        dir_of(PATROL_USER, patrol::sandbox::HOME, "0700"),
-        // The workshop user's, and the scan user reads it through its
-        // group: the scanner, the copy and a scan's lockfiles. New files
-        // and folders in it take that group.
-        unless(
-            incus(
-                &format!("make {}", patrol::DIR),
-                exec(&[
-                    "install",
-                    "-d",
-                    "-m",
-                    "2750",
-                    "-o",
-                    USER,
-                    "-g",
-                    PATROL_USER,
-                    patrol::DIR,
-                ]),
-            ),
-            exec(&["test", "-d", patrol::DIR]),
-        ),
     ]);
     for d in [".ssh", ".config", ".config/millwright", ".pi", ".pi/agent"] {
         steps.push(dir(&format!("{HOME}/{d}"), "0700"));
@@ -934,7 +876,6 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
         .iter()
         .partition(|p| p.path.starts_with("/etc/systemd/"));
     steps.extend(files.into_iter().map(put));
-    steps.extend(patrol_sudoers_steps());
     // A run before the relay left the key where pi can read it.
     steps.push(incus(
         "take the gateway key out of workshop's secrets",
@@ -948,6 +889,7 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
             ),
         ]),
     ));
+    steps.push(patrol_left_on_host(c.bin));
     for p in PROGRAMS {
         steps.extend(push_program(CONTAINER, c.bin, p));
     }
@@ -1082,6 +1024,7 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
             "start the workshop with what was written",
             exec(&["systemctl", "restart", "industry-workshop.service"]),
         ),
+        patrol_left_in_container(),
         put(&Put {
             path: APPLIED.to_owned(),
             owner: "root",
@@ -1092,27 +1035,57 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
     steps
 }
 
-/// The patrol's sudoers drop-in: written beside, checked, then renamed
-/// into place, so sudo never reads a file visudo refused. sudo skips a
-/// name with a dot.
-fn patrol_sudoers_steps() -> Vec<Step> {
-    let new = "/etc/sudoers.d/.industry-patrol.new";
-    vec![
-        put(&Put {
-            path: new.to_owned(),
-            owner: "root",
-            mode: "0440",
-            text: patrol::sandbox::sudoers(USER),
-        }),
-        incus(
-            "check the patrol's sudoers rule",
-            exec(&["visudo", "-cf", new]),
-        ),
-        incus(
-            "put the patrol's sudoers rule in place",
-            exec(&["mv", "-f", new, PATROL_SUDOERS]),
-        ),
+/// The scan user 1.x's night guard made in the workshop's container.
+const PATROL_SCAN: &str = "patrol-scan";
+
+/// What 1.x's night guard left in the workshop's container, which 2.0 has
+/// no use for: its sudoers rule and the copy a run left beside it,
+/// `industry-patrol`, its folder, the patrol's token directory, and the scan
+/// user with its home and group. It runs after the workshop's restart:
+/// until then a 1.x workshop renews the patrol's token and writes the
+/// directory again. So the sudoers rule and the 1.x program also stay until
+/// just after the restart, a few seconds that 1.x itself already had. Each
+/// part is skipped when it is not there, so a
+/// container that never ran 1.x passes. Delete this and
+/// [`patrol_left_on_host`] once no 1.x host remains.
+fn patrol_left_in_container() -> Step {
+    let paths = [
+        "/etc/sudoers.d/industry-patrol",
+        "/etc/sudoers.d/.industry-patrol.new",
+        "/usr/local/bin/industry-patrol",
+        "/var/lib/industry-patrol",
+        &format!("{STATE}/patrol-gh"),
+        "/var/lib/patrol-scan",
     ]
+    .join(" ");
+    incus(
+        "take away what 1.x's patrol left in the container",
+        exec(&[
+            "sh",
+            "-c",
+            &format!(
+                "rm -rf -- {paths} \
+                 && if id -u {PATROL_SCAN} >/dev/null 2>&1; then userdel {PATROL_SCAN}; fi \
+                 && if getent group {PATROL_SCAN} >/dev/null; then groupdel {PATROL_SCAN}; fi"
+            ),
+        ]),
+    )
+}
+
+/// 1.x's `industry-patrol` on the host, and the `.prev` an upgrade kept of
+/// it. Delete this once no 1.x host remains.
+fn patrol_left_on_host(bin: &Path) -> Step {
+    let at = bin.join("industry-patrol");
+    Step::new(
+        "take away 1.x's industry-patrol on the host",
+        "rm",
+        strings(&[
+            "-f",
+            "--",
+            &at.display().to_string(),
+            &format!("{}.prev", at.display()),
+        ]),
+    )
 }
 
 /// The digest of everything [`workshop_steps`] writes after the gate's key: the
@@ -1136,7 +1109,6 @@ pub fn digest(c: &WorkshopMachine<'_>) -> Result<String, String> {
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         part(p, &bytes);
     }
-    part(PATROL_SUDOERS, patrol::sandbox::sudoers(USER).as_bytes());
     if let Some(url) = c.url {
         part("[workshop] url", url.as_bytes());
     }
@@ -1376,14 +1348,6 @@ fn puts(
             ),
         });
     }
-    // industry-patrol reads its settings from here: the clone, or the
-    // folder of it the settings are in.
-    out.push(Put {
-        path: patrol::SETTINGS_FILE.to_owned(),
-        owner: USER,
-        mode: "0644",
-        text: format!("{settings_dir}\n"),
-    });
     for (name, text) in workshop_units(settings_dir, gateway_url) {
         out.push(Put {
             path: format!("/etc/systemd/system/{name}"),

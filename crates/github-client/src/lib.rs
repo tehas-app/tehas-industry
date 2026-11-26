@@ -2,8 +2,8 @@
 //! ([`ports`]), the one way industry's programs reach GitHub. Beside the
 //! ports: the App's key and token words ([`app`], with the App's setup on
 //! GitHub, which is not a port), how a spent rate limit is said
-//! ([`limit`]), the stranger's reader the concierge and the ticket wizard
-//! keep until 2.1 ([`anonymous::Anonymous`]), and, for the workspace's
+//! ([`limit`]), the stranger's reader the ticket wizard keeps until 2.1
+//! ([`anonymous::Anonymous`]), and, for the workspace's
 //! tests, the fake GitHub ([`fake`], behind its feature). [`Http`] is the
 //! transport under all of them: TLS, no redirect followed but a
 //! download's, every answer bounded in time and size, and no credential of

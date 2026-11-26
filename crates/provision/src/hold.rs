@@ -8,9 +8,10 @@
 pub use wire::hold::Hold;
 
 use crate::create::Runner;
+use crate::machines::{Fault, MachineName, Machines, Note};
 
 /// The key on the factory's Incus instance that holds the note, as JSON.
-pub const KEY: &str = "user.industry.hold";
+pub const KEY: &str = crate::incus::argv::HOLD_KEY;
 
 /// Who a drain through the gate names: the chat asked for it.
 pub const CHAT: &str = "the chat";
@@ -58,59 +59,48 @@ pub fn who(login: Option<&str>) -> String {
         .to_owned()
 }
 
-fn incus<R: Runner>(runner: &R, args: &[&str]) -> Result<crate::backend::Output, String> {
-    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-    runner
-        .ask("incus", &args)
-        .map_err(|e| format!("the hold note: incus config {}: {e}", args[1]))
-}
-
-fn done<R: Runner>(runner: &R, args: &[&str]) -> Result<(), String> {
-    let out = incus(runner, args)?;
-    if out.ok() {
-        Ok(())
-    } else {
-        Err(format!(
-            "the hold note: incus config {}: {}",
-            args[1],
-            out.failure()
-        ))
-    }
+/// The machine of the factory `name`. Incus holds no machine by a name it
+/// refuses, so a read finds none there, and a write says why.
+pub(crate) fn machine(name: &str) -> Result<MachineName, String> {
+    MachineName::new(name).map_err(|e| e.to_string())
 }
 
 /// The note `name` carries, if any. A note that does not read is an error,
 /// never no note. A machine that is not there holds none: the loop asks
 /// for every factory of the settings, made or not.
 pub fn read<R: Runner>(runner: &R, name: &str) -> Result<Option<Hold>, String> {
-    let out = incus(runner, &["config", "get", name, KEY])?;
-    if !out.ok() {
-        if out.stderr.contains("not found") {
-            return Ok(None);
-        }
-        return Err(format!(
-            "the hold note: incus config get: {}",
-            out.failure()
-        ));
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let text = text.trim();
-    if text.is_empty() {
+    let Ok(m) = machine(name) else {
         return Ok(None);
-    }
-    serde_json::from_str(text)
+    };
+    let text = match runner.machines().note(&m, Note::Hold) {
+        Ok(Some(text)) => text,
+        Ok(None) | Err(Fault::NotFound(_)) => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    serde_json::from_str(&text)
         .map(Some)
         .map_err(|e| format!("the hold note on {name} does not read: {e}"))
+}
+
+fn machine_to_write(name: &str) -> Result<MachineName, String> {
+    machine(name).map_err(|e| format!("the hold note: {e}"))
 }
 
 /// Keep `hold` as `name`'s note.
 pub fn write<R: Runner>(runner: &R, name: &str, hold: &Hold) -> Result<(), String> {
     let text = serde_json::to_string(hold).map_err(|e| format!("the hold note: {e}"))?;
-    done(runner, &["config", "set", name, KEY, &text])
+    runner
+        .machines()
+        .set_note(&machine_to_write(name)?, Note::Hold, &text)
+        .map_err(|e| e.to_string())
 }
 
 /// Forget `name`'s note.
 pub fn clear<R: Runner>(runner: &R, name: &str) -> Result<(), String> {
-    done(runner, &["config", "unset", name, KEY])
+    runner
+        .machines()
+        .clear_note(&machine_to_write(name)?, Note::Hold)
+        .map_err(|e| e.to_string())
 }
 
 /// The note after a stop: the drain's, marked stopped, with the stop's

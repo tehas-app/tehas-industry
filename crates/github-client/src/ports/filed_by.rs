@@ -12,14 +12,12 @@
 use serde::Deserialize;
 use tehas_ports::{AccountId, At, Bound, Filed, Got, Outcome, Unread, Whole};
 
+use super::REST_PAGE;
 use super::identity::id_of;
 use super::issue_reads::{Items, at};
 use super::marker_text;
 use super::tickets::ticket_key;
 use crate::encoded;
-
-/// The most a page of GitHub's holds.
-const PER: usize = 100;
 
 /// The most pages read before the list is said to be cut.
 const PAGES: u32 = 10;
@@ -46,7 +44,7 @@ struct Opener {
 /// The path of page `page` of the issues `login` opened on `owner/name`.
 pub(crate) fn filed_path(owner: &str, name: &str, login: &str, page: u32) -> String {
     format!(
-        "/repos/{owner}/{name}/issues?creator={}&state=all&sort=created&direction=desc&per_page={PER}&page={page}",
+        "/repos/{owner}/{name}/issues?creator={}&state=all&sort=created&direction=desc&per_page={REST_PAGE}&page={page}",
         encoded(login)
     )
 }
@@ -66,7 +64,7 @@ impl Items {
         let mut found = Vec::new();
         for page in 1..=PAGES {
             let read: Vec<Listed> = self.h.rest_read(filed_path(&owner, &name, &login, page))?;
-            let short = read.len() < PER;
+            let short = read.len() < REST_PAGE as usize;
             let mut older = false;
             for i in read {
                 if at(&i.created_at)? < since {

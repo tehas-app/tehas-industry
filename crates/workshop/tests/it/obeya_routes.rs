@@ -35,6 +35,7 @@ use workshop::web::{page_ask, person_key};
 use workshop_auth::{Auth, Person, Sites, challenge, form};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
+use workshop_sync::board::Change;
 use workshop_sync::board::Known;
 use workshop_sync::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
 use workshop_sync::obeya::ObeyaAccess;
@@ -1345,8 +1346,11 @@ async fn rig_kept(
     if read {
         app.milestones_read(FACTORY, Ok(if release { offered() } else { milestones() }));
         app.synced(FACTORY, view(), vec![431]).await.unwrap();
-        app.board()
-            .open_read(FACTORY, crate::ports_fake::open_items(issues()));
+        app.board().open_read(
+            FACTORY,
+            crate::ports_fake::open_items(issues()),
+            BTreeMap::new(),
+        );
     }
     let id = auth
         .session_for(Person::new("janit".into(), TOKEN.into()), now())
@@ -1797,6 +1801,369 @@ async fn the_releases_board_shows_current_next_and_the_backlog() {
     assert_eq!(body["slots"][1]["units"][0]["frozen"], true);
     assert!(body["basis"].is_string());
     assert!(body["generatedAt"].is_string());
+}
+
+/// A rig whose last sync could not read two open tickets: #440, closed by
+/// more than five open pull requests (`Unread(Cut)`), and #441, whose
+/// answer did not parse. Each is kept with the sync's own words for it.
+async fn rig_left_out() -> Rig {
+    let r = rig().await;
+    let says = |o: tehas_ports::Outcome| {
+        workshop_sync::github::outcome_clause(&o, workshop_sync::github::Speaker::Plain)
+    };
+    r.app.board().open_read(
+        FACTORY,
+        crate::ports_fake::open_items(issues()),
+        BTreeMap::from([
+            (
+                440,
+                says(tehas_ports::Outcome::Unread(tehas_ports::Unread::Cut)),
+            ),
+            (
+                441,
+                says(tehas_ports::Outcome::Unread(tehas_ports::Unread::Malformed)),
+            ),
+        ]),
+    );
+    r
+}
+
+/// The issues an answer lists as `left_out`, checked: each once, ascending,
+/// with words, and none of them also a row of the same answer.
+fn left_out_of(body: &Value, rows: &BTreeSet<u64>) -> Vec<(u64, String)> {
+    let listed: Vec<(u64, String)> = body["left_out"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no left_out list: {body}"))
+        .iter()
+        .map(|u| {
+            (
+                u["issue"].as_u64().unwrap(),
+                u["why"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let numbers: Vec<u64> = listed.iter().map(|(n, _)| *n).collect();
+    assert!(numbers.windows(2).all(|w| w[0] < w[1]), "{body}");
+    for (n, why) in &listed {
+        assert!(!rows.contains(n), "#{n} is both a row and left out: {body}");
+        assert!(!why.is_empty() && !why.contains('/'), "{why}");
+    }
+    listed
+}
+
+/// Every issue an answer of the releases board shows: its units' tickets
+/// and pins.
+fn board_rows(body: &Value) -> BTreeSet<u64> {
+    let mut rows = BTreeSet::new();
+    for slot in body["slots"].as_array().unwrap() {
+        for unit in slot["units"].as_array().unwrap() {
+            for t in unit["tickets"].as_array().unwrap() {
+                rows.insert(t["issue"].as_u64().unwrap());
+            }
+            for key in ["epic", "issue"] {
+                if let Some(n) = unit["pin"][key].as_u64() {
+                    rows.insert(n);
+                }
+            }
+        }
+    }
+    rows
+}
+
+/// A ticket the sync could not read never just vanishes: the tickets and
+/// the releases answers list it under `left_out`, with the sync's words, and
+/// never also as a row. A read that left nothing out has no `left_out`.
+#[tokio::test]
+async fn a_ticket_the_sync_could_not_read_is_listed_as_left_out_on_both_answers() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (_, tickets) = r.obeya(&session, "GET", "tickets", None).await;
+    assert!(tickets.get("left_out").is_none(), "{tickets}");
+    let (_, releases) = r.obeya(&session, "GET", "releases", None).await;
+    assert!(releases.get("left_out").is_none(), "{releases}");
+
+    let r = rig_left_out().await;
+    let session = r.session().await;
+    let want = [
+        (440, "more than the read takes".to_owned()),
+        (441, "the code host's answer could not be read".to_owned()),
+    ];
+    let (status, tickets) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 200, "{tickets}");
+    let rows: BTreeSet<u64> = tickets["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["issue"].as_u64().unwrap())
+        .collect();
+    assert!(!rows.is_empty(), "{tickets}");
+    assert_eq!(left_out_of(&tickets, &rows), want);
+    let (status, releases) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(status, 200, "{releases}");
+    let rows = board_rows(&releases);
+    assert!(!rows.is_empty(), "{releases}");
+    assert_eq!(left_out_of(&releases, &rows), want);
+
+    // One that is a row is never also listed as left out.
+    let mut left = BTreeMap::from(want.clone());
+    left.insert(431, "more than the read takes".to_owned());
+    r.app
+        .board()
+        .open_read(FACTORY, crate::ports_fake::open_items(issues()), left);
+    let (_, tickets) = r.obeya(&session, "GET", "tickets", None).await;
+    let rows: BTreeSet<u64> = tickets["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["issue"].as_u64().unwrap())
+        .collect();
+    assert!(rows.contains(&431), "{tickets}");
+    assert_eq!(left_out_of(&tickets, &rows), want);
+    let (_, releases) = r.obeya(&session, "GET", "releases", None).await;
+    let rows = board_rows(&releases);
+    assert!(rows.contains(&431), "{releases}");
+    assert_eq!(left_out_of(&releases, &rows), want);
+}
+
+/// A World where #3 is ready, and #4, ready, has `closers` open pull
+/// requests closing it.
+fn closed_by(closers: u64) -> World {
+    let ready = text::mark_of(label::READY);
+    let world = World::new();
+    world
+        .clone()
+        .ticket(3, |t| t.title("Fine").mark(ready.clone()));
+    world
+        .clone()
+        .ticket(4, |t| t.title("Many closers").mark(ready));
+    for no in 10..10 + closers {
+        world
+            .clone()
+            .change(no, &format!("work-{no}"), |c| c.closes(4));
+    }
+    world
+}
+
+/// The wiring, through a real queue pass: a ticket with six open closers
+/// does not read, and both answers list it in `left_out`. Once it is down
+/// to five it reads, `left_out` is gone and it is a row again.
+#[tokio::test]
+async fn a_queue_pass_puts_a_ticket_that_did_not_read_in_left_out_and_takes_it_out() {
+    let r = rig().await;
+    let session = r.session().await;
+    let tickets_rows = |body: &Value| -> BTreeSet<u64> {
+        body["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["issue"].as_u64().unwrap())
+            .collect()
+    };
+    let cut = vec![(4, "more than the read takes".to_owned())];
+
+    crate::watch::pass_over(
+        &r.app,
+        &r.store,
+        factory_api::NEEDED.to_vec(),
+        &closed_by(6),
+    )
+    .await
+    .unwrap();
+    let (status, tickets) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 200, "{tickets}");
+    let rows = tickets_rows(&tickets);
+    assert!(rows.contains(&3), "{tickets}");
+    assert_eq!(left_out_of(&tickets, &rows), cut);
+    let (status, releases) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(status, 200, "{releases}");
+    assert_eq!(left_out_of(&releases, &board_rows(&releases)), cut);
+
+    crate::watch::pass_over(
+        &r.app,
+        &r.store,
+        factory_api::NEEDED.to_vec(),
+        &closed_by(5),
+    )
+    .await
+    .unwrap();
+    let (_, tickets) = r.obeya(&session, "GET", "tickets", None).await;
+    assert!(tickets.get("left_out").is_none(), "{tickets}");
+    assert!(tickets_rows(&tickets).contains(&4), "{tickets}");
+    let (_, releases) = r.obeya(&session, "GET", "releases", None).await;
+    assert!(releases.get("left_out").is_none(), "{releases}");
+    assert!(board_rows(&releases).contains(&4), "{releases}");
+}
+
+/// Tickets 3 and 4, ready, for the passes of IND-B82.
+fn two_tickets() -> World {
+    let ready = text::mark_of(label::READY);
+    let world = World::new();
+    world
+        .clone()
+        .ticket(3, |t| t.title("Fine").mark(ready.clone()));
+    world.clone().ticket(4, |t| t.title("Quiet").mark(ready));
+    world
+}
+
+/// A comment on `n` in `world` by `login`, its markers read out of `body`.
+fn comment_in(world: &World, n: u64, login: &str, body: &str) {
+    let (markers, body) = crate::ports_fake::read_markers(body);
+    world
+        .clone()
+        .ticket(n, |t| t.comment_marked(login, &body, markers));
+}
+
+/// The tickets of `FACTORY` that `heard` was told changed since it was
+/// last drained, in the order told.
+fn tickets_heard(heard: &mut broadcast::Receiver<Change>) -> Vec<u64> {
+    let mut told = Vec::new();
+    while let Ok(c) = heard.try_recv() {
+        if let Change::Ticket(f, n) = c
+            && f == FACTORY
+        {
+            told.push(n);
+        }
+    }
+    told
+}
+
+/// Through real queue passes: the first read of the tickets tells nothing;
+/// a pass that reads #3's logbook changed tells #3 once, and the stream
+/// hints `ticket` for it, while #4, unchanged, tells nothing; the same read
+/// again, and a pass that fails, tell nothing (IND-B82).
+#[tokio::test]
+async fn a_queue_pass_that_reads_a_tickets_logbook_changed_hints_that_ticket_once() {
+    let r = rig().await;
+    let session = r.session().await;
+    let world = two_tickets();
+    let mut heard = r.app.board().changes.subscribe();
+    let pass =
+        |features: Vec<&'static str>| crate::watch::pass_over(&r.app, &r.store, features, &world);
+    pass(factory_api::NEEDED.to_vec()).await.unwrap();
+    assert!(
+        tickets_heard(&mut heard).is_empty(),
+        "the first read of a ticket tells nothing"
+    );
+
+    let resp = r
+        .request(
+            "GET",
+            &format!("/obeya/f/{FACTORY}/events"),
+            &[
+                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-session", &session),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(resp.status(), 200);
+    let mut body = resp.into_body();
+    let mut buf = String::new();
+    next_event(&mut body, &mut buf, "queue").await;
+
+    comment_in(&world, 3, "janit", "Per address, please.");
+    pass(factory_api::NEEDED.to_vec()).await.unwrap();
+    assert_eq!(
+        tickets_heard(&mut heard),
+        [3],
+        "#3's new logbook entry tells #3 once, and #4 nothing"
+    );
+    assert_eq!(
+        next_event(&mut body, &mut buf, "ticket").await,
+        json!({"issue": 3})
+    );
+
+    pass(factory_api::NEEDED.to_vec()).await.unwrap();
+    assert!(
+        tickets_heard(&mut heard).is_empty(),
+        "the same read again tells nothing"
+    );
+
+    comment_in(&world, 3, "janit", "And per account.");
+    assert!(pass(Vec::new()).await.is_err(), "the pass fails");
+    assert!(
+        tickets_heard(&mut heard).is_empty(),
+        "a failed pass tells nothing"
+    );
+}
+
+/// A millwright act is a comment of its own, so it changes the ticket's
+/// acts and its logbook at once: the pass tells the ticket once
+/// (IND-B82).
+#[tokio::test]
+async fn a_millwright_act_that_changes_the_acts_and_the_logbook_hints_the_ticket_once() {
+    let r = rig().await;
+    let world = two_tickets();
+    let mut heard = r.app.board().changes.subscribe();
+    crate::watch::pass_over(&r.app, &r.store, factory_api::NEEDED.to_vec(), &world)
+        .await
+        .unwrap();
+    assert!(tickets_heard(&mut heard).is_empty());
+
+    comment_in(
+        &world,
+        3,
+        "acme-bot[bot]",
+        "<!-- tehas:millwright issue=3 action=retry -->\nTrying again.",
+    );
+    crate::watch::pass_over(&r.app, &r.store, factory_api::NEEDED.to_vec(), &world)
+        .await
+        .unwrap();
+    assert_eq!(
+        tickets_heard(&mut heard),
+        [3],
+        "both changed, and #3 is told once"
+    );
+    let open = r.app.board().tabs[FACTORY].synced.lock().unwrap().open[&3].clone();
+    assert_eq!(
+        workshop_sync::obeya::item_millwright_acts(&open, 3)[0]["what"],
+        "The millwright asked the factory to try again.",
+        "the act is read as one"
+    );
+}
+
+/// A ticket whose logbook a sync reads changed is forgotten from the kept
+/// issue reads before its hint, so the re-read the hint asks for shows the
+/// new entry, though the page read it less than `ISSUE_FRESH` before and
+/// a re-read without the sync is served the kept read (IND-B82).
+#[tokio::test]
+async fn a_ticket_a_sync_reads_changed_is_read_afresh_on_its_hint() {
+    let r = rig().await;
+    let session = r.session().await;
+    let said = "Per address, please.";
+    let shows = |v: &Value| {
+        v["logbook"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no logbook: {v}"))
+            .iter()
+            .any(|e| e["text"].as_str().unwrap_or("").contains(said))
+    };
+    let pass = || {
+        crate::watch::pass_over(
+            &r.app,
+            &r.store,
+            factory_api::NEEDED.to_vec(),
+            &r.tracker.world,
+        )
+    };
+    pass().await.unwrap();
+    let (status, before) = r.obeya(&session, "GET", "ticket/431", None).await;
+    assert_eq!(status, 200, "{before}");
+    assert!(!shows(&before), "{before}");
+
+    r.tracker.comment(431, "janit", said);
+    let (_, kept) = r.obeya(&session, "GET", "ticket/431", None).await;
+    assert!(
+        !shows(&kept),
+        "with no sync, the kept read is served: {kept}"
+    );
+
+    let mut heard = r.app.board().changes.subscribe();
+    pass().await.unwrap();
+    assert_eq!(tickets_heard(&mut heard), [431], "the sync tells #431 once");
+    let (status, after) = r.obeya(&session, "GET", "ticket/431", None).await;
+    assert_eq!(status, 200, "{after}");
+    assert!(shows(&after), "the re-read is fresh: {after}");
 }
 
 #[tokio::test]
@@ -2909,6 +3276,82 @@ async fn the_stream_sends_the_queue_then_hints_of_what_changed() {
     assert_eq!(next_event(&mut body, &mut buf, "releases").await, json!({}));
 }
 
+/// A milestones pass that reads other milestones hints `releases` alone,
+/// so a page re-reads its releases and the basis its next move is checked
+/// against; the same milestones read again, and a failed read, tell
+/// nothing (IND-B80).
+#[tokio::test]
+async fn a_milestones_read_that_changes_the_releases_hints_releases_alone() {
+    let r = rig().await;
+    let session = r.session().await;
+    let resp = r
+        .request(
+            "GET",
+            &format!("/obeya/f/{FACTORY}/events"),
+            &[
+                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-session", &session),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(resp.status(), 200);
+    let mut body = resp.into_body();
+    let mut buf = String::new();
+    next_event(&mut body, &mut buf, "queue").await;
+    let mut heard = r.app.board().changes.subscribe();
+    let moved = Milestones {
+        next: Some(shown(3, 11)),
+        later: vec![shown(5, 12)],
+        backlog: Some(shown(6, 13)),
+        ..milestones()
+    };
+    r.app.milestones_read(FACTORY, Ok(moved.clone()));
+    assert!(
+        matches!(heard.try_recv(), Ok(Change::Releases(f)) if f == FACTORY),
+        "a changed read says the releases changed"
+    );
+    assert!(heard.try_recv().is_err(), "and nothing else");
+    assert_eq!(next_event(&mut body, &mut buf, "releases").await, json!({}));
+    r.app.milestones_read(FACTORY, Ok(moved));
+    assert!(
+        heard.try_recv().is_err(),
+        "the same read again tells nothing"
+    );
+    r.app
+        .milestones_read(FACTORY, Err("GitHub could not be reached".into()));
+    assert!(heard.try_recv().is_err(), "a failed read tells nothing");
+}
+
+/// The first milestones read, and the first good one after a failed read,
+/// are releases the page has not seen: each hints them (IND-B80).
+#[tokio::test]
+async fn the_first_milestones_read_and_one_after_a_failure_hint_releases() {
+    let r = rig_with(false).await;
+    let mut heard = r.app.board().changes.subscribe();
+    r.app.milestones_read(FACTORY, Ok(milestones()));
+    assert!(
+        matches!(heard.try_recv(), Ok(Change::Releases(f)) if f == FACTORY),
+        "the first read, with nothing kept, says the releases changed"
+    );
+    assert!(heard.try_recv().is_err());
+
+    let r = rig_with(false).await;
+    let mut heard = r.app.board().changes.subscribe();
+    r.app
+        .milestones_read(FACTORY, Err("GitHub could not be reached".into()));
+    assert!(
+        heard.try_recv().is_err(),
+        "a failed first read tells nothing"
+    );
+    r.app.milestones_read(FACTORY, Ok(milestones()));
+    assert!(
+        matches!(heard.try_recv(), Ok(Change::Releases(f)) if f == FACTORY),
+        "a good read after a kept failure says the releases changed"
+    );
+    assert!(heard.try_recv().is_err());
+}
+
 #[tokio::test]
 async fn the_stream_ends_when_the_session_does() {
     let r = rig().await;
@@ -3280,6 +3723,83 @@ async fn a_point_is_not_added_while_the_ticket_or_its_epic_is_built() {
         .await;
     assert_eq!(status, 409, "{body}");
     assert!(person_writes(&r).is_empty());
+}
+
+/// `/change` and `/text` on ticket `n` of `r`: both refused with 409 and
+/// the same sentence, and nothing written.
+async fn change_refused_as_text_is(r: &Rig, n: u64, says: &str) {
+    r.tracker.track("janit");
+    let session = r.session().await;
+    let text = r
+        .obeya(
+            &session,
+            "POST",
+            &format!("ticket/{n}/text"),
+            Some(json!({"append": "A point."})),
+        )
+        .await;
+    let change = r
+        .obeya(
+            &session,
+            "POST",
+            &format!("ticket/{n}/change"),
+            Some(json!({"title": "T", "body": "B"})),
+        )
+        .await;
+    assert_eq!(change.0, 409, "{n}: {}", change.1);
+    assert!(
+        change.1["error"].as_str().unwrap().starts_with(says),
+        "{}",
+        change.1
+    );
+    assert_eq!(change, text, "{n}");
+    assert!(person_writes(r).is_empty());
+}
+
+#[tokio::test]
+async fn a_change_to_an_epic_with_a_part_underway_is_refused_as_a_point_is() {
+    change_refused_as_text_is(
+        &rig().await,
+        405,
+        "#406, a part of epic #405, is being blueprinted or built.",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_change_to_a_part_beside_one_underway_is_refused_as_a_point_is() {
+    change_refused_as_text_is(
+        &rig().await,
+        407,
+        "#406, a part of epic #405, is being blueprinted or built.",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_change_to_a_ticket_in_no_busy_epic_reaches_the_wizard() {
+    let r = rig().await;
+    r.tracker.track("janit");
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/change",
+            Some(json!({"title": "T", "body": "B"})),
+        )
+        .await;
+    assert_eq!(body, json!({"number": 432, "changed": true}), "{status}");
+}
+
+#[tokio::test]
+async fn a_change_before_the_first_sync_is_refused_as_a_point_is() {
+    change_refused_as_text_is(
+        &rig_with(false).await,
+        432,
+        "The work order has not been read yet.",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -4215,8 +4735,9 @@ async fn the_samples_are_what_the_routes_answer() {
     sse.push_str(&sse_block("signed_out", &ended));
     samples::check_text("events.sse", &sse);
 
-    // A close, on a ticket in review: its pull request stays open. And one
-    // refused while the ticket is being built.
+    // A close of a ticket in review: its pull request stays open, and the
+    // answer shows the ticket after the close, done. And one refused while
+    // the ticket is being built.
     let r = rig().await;
     let session = r.session().await;
     let (status, body) = r
@@ -4311,6 +4832,18 @@ async fn the_samples_are_what_the_routes_answer() {
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "ticket/435", None).await;
     samples::check("ticket.stopped.json", answer(status, body));
+    // A ticket closed by more open pull requests than the view reads (a
+    // fork's can add them): none read, so none is drawn, and it says so.
+    let r = rig().await;
+    let mut many = issue(437, &[label::READY], vec![]);
+    many["closedByPullRequestsReferences"] = json!({"nodes": (520..526)
+        .map(|n| json!({"number": n, "state": "OPEN", "mergedAt": null}))
+        .collect::<Vec<_>>()});
+    r.tracker.insert(many);
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "ticket/437", None).await;
+    assert_eq!(body["changes_unread"], true, "{body}");
+    samples::check("ticket.changes-unread.json", answer(status, body));
     // A ticket in a plugin's phase, which Obeya reads by `state.phase`.
     let r = rig().await;
     r.tracker
@@ -4322,9 +4855,11 @@ async fn the_samples_are_what_the_routes_answer() {
     let mut open = issues();
     open.insert(436, issue(436, &["tehas:p-audit-review"], vec![]));
     r.app.synced(FACTORY, phased, vec![431]).await.unwrap();
-    r.app
-        .board()
-        .open_read(FACTORY, crate::ports_fake::open_items(open));
+    r.app.board().open_read(
+        FACTORY,
+        crate::ports_fake::open_items(open),
+        BTreeMap::new(),
+    );
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "ticket/436", None).await;
     assert_eq!(body["state"]["phase"], "tehas:p-audit-review", "{body}");
@@ -4348,6 +4883,14 @@ async fn the_samples_are_what_the_routes_answer() {
     samples::check("tickets.unread.json", answer(status, body));
     let (status, body) = r.obeya(&session, "GET", "releases", None).await;
     samples::check("releases.unread.json", answer(status, body));
+
+    // The last sync could not read two open tickets: both answers say so.
+    let r = rig_left_out().await;
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+    samples::check("tickets.left-out.json", answer(status, body));
+    let (status, body) = r.obeya(&session, "GET", "releases", None).await;
+    samples::check("releases.left-out.json", answer(status, body));
 
     // A person who may not read the factory's repository.
     let r = rig().await;

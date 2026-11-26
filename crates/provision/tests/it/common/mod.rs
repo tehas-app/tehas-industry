@@ -13,13 +13,13 @@ use provision::backend::Output;
 use provision::create::Runner;
 use testing::fake_host::{self, Reply};
 
-/// The example tree, loaded. It has no `[engineer]`, `[fleet]` or `[obeya]`,
+/// The example tree, loaded. It has no `[fleet]` or `[obeya]`,
 /// fields only the loader sets, and stops here if it gains one; a test sets
 /// the public fields it needs.
 pub fn loaded() -> settings::Settings {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let s = settings::load(&root).unwrap();
-    assert!(!s.engineer_on() && !s.obeya_on());
+    assert!(!s.obeya_on());
     assert!(settings::view::fleet::Fleet::of(&s).is_err());
     s
 }
@@ -86,4 +86,9 @@ impl Runner for Host {
     fn github_api(&self) -> String {
         "http://127.0.0.1:9".to_owned()
     }
+}
+
+/// The host command a step runs.
+pub fn step_line(s: &provision::create::Step) -> &provision::create::HostLine {
+    s.line().expect("a step on the host")
 }

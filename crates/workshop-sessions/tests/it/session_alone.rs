@@ -125,36 +125,12 @@ async fn a_session_on_a_keep_that_forgets_still_answers() {
 }
 
 #[test]
-fn pi_env_names_the_patrols_gh_only_when_there_is_a_patrol() {
-    let d = dir();
-    let mut reach = Reach {
-        mcp_url: "https://acme-web.example.com/mcp".into(),
-        mcp_key_file: d.path().join("acme-web.mcp-key"),
-        gh_config_dir: d.path().join("gh"),
-        patrol_gh: None,
-    };
-    let named = |reach: &Reach| {
-        pi_env(FACTORY, reach)
-            .into_iter()
-            .find(|(n, _)| n == "MW_PATROL_GH")
-            .map(|(_, v)| v)
-    };
-    assert_eq!(named(&reach), None);
-    reach.patrol_gh = Some(d.path().join("patrol-gh"));
-    assert_eq!(
-        named(&reach),
-        Some(d.path().join("patrol-gh").display().to_string())
-    );
-}
-
-#[test]
 fn pi_env_has_the_reach_and_no_secret() {
     let d = dir();
     let reach = Reach {
         mcp_url: "https://acme-web.example.com/mcp".into(),
         mcp_key_file: d.path().join("acme-web.mcp-key"),
         gh_config_dir: d.path().join("gh"),
-        patrol_gh: None,
     };
     let env = pi_env(FACTORY, &reach);
     let get = |k: &str| {
@@ -189,7 +165,6 @@ fn the_factorys_login_is_the_apps() {
         mcp_url: "https://acme-web.example.com/mcp".into(),
         mcp_key_file: d.path().join("acme-web.mcp-key"),
         gh_config_dir: d.path().join("gh"),
-        patrol_gh: None,
     };
     let login = |env: Vec<(String, String)>| {
         env.into_iter()

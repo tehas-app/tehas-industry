@@ -46,7 +46,7 @@ pub struct Report {
 }
 
 /// The bridge init gives the factories. Its address is `[gateway] listen`.
-pub const BRIDGE: &str = "incusbr0";
+pub const BRIDGE: &str = provision::BRIDGE;
 
 const KERNEL: (u32, u32) = (6, 12);
 const SYSTEMD: u32 = 255;

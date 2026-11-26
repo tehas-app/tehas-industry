@@ -1,0 +1,194 @@
+{
+  "status": 200,
+  "body": {
+    "factory": "acme-web",
+    "managed": true,
+    "generatedAt": "2026-11-18T12:00:00Z",
+    "age": 0,
+    "tickets": [
+      {
+        "issue": 405,
+        "title": "Issue 405",
+        "url": "https://github.com/acme/acme-web/issues/405",
+        "author": "janit",
+        "createdAt": 1793781600,
+        "state": {
+          "kind": "not_ready",
+          "says": "Not assigned",
+          "tone": "idle"
+        },
+        "hold": null,
+        "waits": [],
+        "epic": null,
+        "isEpic": true,
+        "parts": [
+          406,
+          407
+        ],
+        "release": "0.11.0",
+        "queue": null,
+        "place": null,
+        "labels": [
+          "epic"
+        ],
+        "urgent": false,
+        "pinned": false,
+        "asked": false,
+        "pulls": [],
+        "preview": null
+      },
+      {
+        "issue": 406,
+        "title": "Issue 406",
+        "url": "https://github.com/acme/acme-web/issues/406",
+        "author": "janit",
+        "createdAt": 1793781600,
+        "state": {
+          "kind": "running",
+          "says": "Being worked on",
+          "tone": "run"
+        },
+        "hold": null,
+        "waits": [],
+        "epic": {
+          "epic": 405,
+          "part": 1
+        },
+        "isEpic": false,
+        "parts": [],
+        "release": "0.11.0",
+        "queue": "Running",
+        "place": null,
+        "labels": [],
+        "urgent": false,
+        "pinned": false,
+        "asked": false,
+        "pulls": [],
+        "preview": null
+      },
+      {
+        "issue": 407,
+        "title": "Issue 407",
+        "url": "https://github.com/acme/acme-web/issues/407",
+        "author": "janit",
+        "createdAt": 1793781600,
+        "state": {
+          "kind": "queued",
+          "says": "Assigned to be worked on",
+          "tone": "go"
+        },
+        "hold": null,
+        "waits": [],
+        "epic": {
+          "epic": 405,
+          "part": 2
+        },
+        "isEpic": false,
+        "parts": [],
+        "release": "0.11.0",
+        "queue": "CanStart",
+        "place": null,
+        "labels": [],
+        "urgent": false,
+        "pinned": false,
+        "asked": false,
+        "pulls": [],
+        "preview": null
+      },
+      {
+        "issue": 431,
+        "title": "Issue 431",
+        "url": "https://github.com/acme/acme-web/issues/431",
+        "author": "janit",
+        "createdAt": 1793781600,
+        "state": {
+          "kind": "needs_person",
+          "says": "Stopped, needs a person",
+          "tone": "ask"
+        },
+        "hold": null,
+        "waits": [],
+        "epic": null,
+        "isEpic": false,
+        "parts": [],
+        "release": "0.10.0",
+        "queue": "CanStart",
+        "place": 1,
+        "labels": [
+          "needs-human-attention"
+        ],
+        "urgent": true,
+        "pinned": false,
+        "asked": true,
+        "pulls": [],
+        "preview": null
+      },
+      {
+        "issue": 432,
+        "title": "Issue 432",
+        "url": "https://github.com/acme/acme-web/issues/432",
+        "author": "janit",
+        "createdAt": 1793781600,
+        "state": {
+          "kind": "not_ready",
+          "says": "Not assigned",
+          "tone": "idle"
+        },
+        "hold": null,
+        "waits": [],
+        "epic": null,
+        "isEpic": false,
+        "parts": [],
+        "release": null,
+        "queue": "NeedsApproval",
+        "place": null,
+        "labels": [
+          "bug"
+        ],
+        "urgent": true,
+        "pinned": false,
+        "asked": false,
+        "pulls": [],
+        "preview": null
+      },
+      {
+        "issue": 433,
+        "title": "Issue 433",
+        "url": "https://github.com/acme/acme-web/issues/433",
+        "author": "janit",
+        "createdAt": 1793781600,
+        "state": {
+          "kind": "in_review",
+          "says": "Waiting for a merge",
+          "tone": "wait"
+        },
+        "hold": null,
+        "waits": [],
+        "epic": null,
+        "isEpic": false,
+        "parts": [],
+        "release": null,
+        "queue": null,
+        "place": null,
+        "labels": [],
+        "urgent": false,
+        "pinned": false,
+        "asked": false,
+        "pulls": [
+          512
+        ],
+        "preview": null
+      }
+    ],
+    "left_out": [
+      {
+        "issue": 440,
+        "why": "more than the read takes"
+      },
+      {
+        "issue": 441,
+        "why": "the code host's answer could not be read"
+      }
+    ]
+  }
+}

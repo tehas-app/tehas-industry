@@ -9,19 +9,21 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::common;
+use crate::common::{self, step_line};
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{Actor, Scope, Site};
 
 use decision::Priority;
 use provision::backend::Output;
 use provision::create::{
-    Boot, From, Ids, InstancePush, LEVEL_TOOLS, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED,
-    Setup, Sources, Step, boot_state, check_step, create, endpoint, factory_tokens, factory_trees,
+    Act, Boot, From, HostLine, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct,
+    Probe, RELEASE_DIR, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step,
+    USER_BOUND, boot_state, check_step, create, endpoint, factory_tokens, factory_trees,
     forget_steps, install_steps, instance_on_machine, instance_push_steps, keep_steps,
-    machine_extra_steps, machine_steps, memory_bytes, merge_tokens, refused_tokens, release_files,
-    release_steps, restore_steps, run_steps, slice_check, tokens, upgrade_files, with_mcp,
+    machine_extra_steps, machine_steps, merge_tokens, refused_tokens, release_files, release_steps,
+    restore_steps, run_steps, slice_check, tokens, upgrade_files, with_mcp,
 };
+use provision::{GuestCommand, Run, Who};
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
 /// What tehas requires of an instance, as a factory's instance.env sets it.
@@ -287,9 +289,10 @@ impl Fake {
     }
 
     fn lookup(&self, line: &str) -> io::Result<Output> {
-        // The machine is at its size, 4 CPUs and 8 GiB, and its systemd
-        // sees it, unless a test answers otherwise.
+        // The machine is there and runs, at its size, 4 CPUs and 8 GiB,
+        // and its systemd sees it, unless a test answers otherwise.
         let sized = [
+            (STATE, r#"{"status":"Running"}"#),
             ("ask: incus config get acme-web limits.cpu", "4\n"),
             ("ask: incus config get acme-web limits.memory", "8GiB\n"),
             (
@@ -430,50 +433,72 @@ fn line(args: &[&str]) -> Vec<String> {
 }
 
 fn args(step: &Step) -> String {
-    step.args.join(" ")
+    step_line(step).args.join(" ")
 }
 
+/// The launch's line, with nesting and the size, is the adapter's: the
+/// parity tests hold it to the line of before.
 #[test]
 fn the_container_is_a_nested_system_container_of_the_factorys_size() {
-    let steps = machine_steps(&machine());
+    let steps = machine_steps(&machine()).unwrap();
+    let on = |act| Act::Machine {
+        on: "acme-web".to_owned(),
+        act,
+    };
     assert_eq!(
-        args(&steps[0]),
-        "launch images:ubuntu/26.04 acme-web -c security.nesting=true \
-         -c security.syscalls.intercept.mknod=true -c security.syscalls.intercept.setxattr=true \
-         -c limits.cpu=4 -c limits.memory=8GiB --device eth0,security.port_isolation=true"
+        steps[0].act,
+        on(MachineAct::Launch {
+            image: "images:ubuntu/26.04".to_owned(),
+            cpus: 4,
+            memory_gib: 8,
+        })
     );
-    assert_eq!(steps[0].unless.as_ref().unwrap().join(" "), "info acme-web");
+    assert_eq!(steps[0].unless, None, "the port asks first");
+    let root = |program: &str, args: &[&str]| GuestCommand::new(program, args).unwrap();
     assert_eq!(
-        args(&steps[3]),
-        "exec acme-web -- useradd --create-home --shell /bin/bash tehas"
+        steps[3].act,
+        on(MachineAct::Exec(Run::streamed(
+            Who::Root,
+            root(
+                "useradd",
+                &["--create-home", "--shell", "/bin/bash", "tehas"]
+            ),
+            USER_BOUND
+        )))
     );
     assert_eq!(
-        steps[3].unless.as_ref().unwrap().join(" "),
-        "exec acme-web -- id -u tehas"
+        steps[3].unless,
+        Some(Probe::Machine {
+            on: "acme-web".to_owned(),
+            run: Run::new(Who::Root, root("id", &["-u", "tehas"]), ASK_BOUND),
+        })
     );
-    assert_eq!(steps[2].boot_of.as_deref(), Some("acme-web"));
+    assert_eq!(steps[2].act, on(MachineAct::WaitBooted));
 }
 
 #[test]
 fn every_machine_is_isolated_from_the_others() {
-    let steps = machine_steps(&machine());
-    let find = |what: &str| steps.iter().find(|s| s.what == what).unwrap();
-    let own = find("give the machine its own network device");
+    let steps = machine_steps(&machine()).unwrap();
+    let own = steps
+        .iter()
+        .find(|s| s.what == "give the machine its own network device")
+        .unwrap();
     assert_eq!(
-        args(own),
-        "config device override acme-web eth0 security.port_isolation=true"
+        own.act,
+        Act::Machine {
+            on: "acme-web".to_owned(),
+            act: MachineAct::Isolate,
+        }
     );
+    assert!(own.unless.is_none(), "applied on every run");
     assert_eq!(
-        own.unless.as_ref().unwrap().join(" "),
-        "config device get acme-web eth0 security.port_isolation",
-        "only a device from the profile is overridden; a second override fails"
+        ISOLATED,
+        provision::Nic {
+            port_isolated: true,
+            ipv4: None,
+            ipv4_filtered: false,
+        }
     );
-    let set = find("isolate it from the other machines");
-    assert_eq!(
-        args(set),
-        "config device set acme-web eth0 security.port_isolation=true"
-    );
-    assert!(set.unless.is_none(), "applied on every run");
 }
 
 fn sources<'a>(files: &'a [String], from: From<'a>) -> Sources<'a> {
@@ -525,6 +550,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         size: "small".to_owned(),
         priority: Priority::Normal,
         wip: None,
+        public: false,
         machine: settings::FactoryMachine::default(),
         budget: settings::Budget::default(),
         tickets: None,
@@ -536,7 +562,6 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         repo: "acme/web".to_owned(),
         domain: None,
         remanufacture: settings::Remanufacture::default(),
-        patrol_product: false,
         om_outbox: None,
         app: None,
     };
@@ -570,17 +595,17 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     // in the directory the guard owns (issue 972).
     let tokens = steps.last().unwrap();
     assert_eq!(
-        tokens.args[3],
+        step_line(tokens).args[3],
         "acme-web/home/tehas/.config/tehas/env",
         "{}",
-        tokens.args.join(" ")
+        step_line(tokens).args.join(" ")
     );
     assert_eq!(
-        std::fs::read_to_string(&tokens.args[2]).unwrap(),
+        std::fs::read_to_string(&step_line(tokens).args[2]).unwrap(),
         "TEHAS_X=1\n"
     );
     assert_eq!(
-        std::fs::metadata(&tokens.args[2])
+        std::fs::metadata(&step_line(tokens).args[2])
             .unwrap()
             .permissions()
             .mode()
@@ -588,7 +613,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         0o600
     );
     assert_eq!(
-        tokens.args[4..],
+        step_line(tokens).args[4..],
         ["--uid", "1001", "--gid", "1002", "--mode", "0600"]
     );
     // The copy with the size's concurrency, in the directory the guard owns:
@@ -602,11 +627,11 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         std::env::temp_dir().display()
     );
     assert!(
-        steps[0].args[2].starts_with(&owned),
+        step_line(&steps[0]).args[2].starts_with(&owned),
         "{}",
-        steps[0].args.join(" ")
+        step_line(&steps[0]).args.join(" ")
     );
-    let sized = std::fs::read_to_string(&steps[0].args[2]).unwrap();
+    let sized = std::fs::read_to_string(&step_line(&steps[0]).args[2]).unwrap();
     assert_eq!(
         sized,
         format!(
@@ -653,6 +678,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         size: "small".to_owned(),
         priority: Priority::Normal,
         wip: None,
+        public: false,
         machine: settings::FactoryMachine::default(),
         budget: settings::Budget::default(),
         tickets: None,
@@ -664,7 +690,6 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         repo: "acme/web".to_owned(),
         domain: None,
         remanufacture: settings::Remanufacture::default(),
-        patrol_product: false,
         om_outbox: None,
         app: None,
     };
@@ -724,27 +749,38 @@ fn the_push_targets_the_instance_with_the_sized_copy_of_instance_env() {
     );
     let instance = instance_dir();
     for (step, file) in steps.iter().zip(files.iter()) {
-        assert_eq!(step.program, "incus");
-        let at = step.args.iter().position(|a| a == "push").unwrap();
+        assert_eq!(step_line(step).program, "incus");
+        let at = step_line(step)
+            .args
+            .iter()
+            .position(|a| a == "push")
+            .unwrap();
         assert!(
-            step.args[at + 2] == format!("acme-web{instance}/{file}"),
+            step_line(step).args[at + 2] == format!("acme-web{instance}/{file}"),
             "the instance directory tehas reads: {}",
-            step.args.join(" ")
+            step_line(step).args.join(" ")
         );
         assert!(
-            step.args[at + 3..] == ["--uid", "1001", "--gid", "1002", "--mode", "0600"],
+            step_line(step).args[at + 3..] == ["--uid", "1001", "--gid", "1002", "--mode", "0600"],
             "the factory's own user and mode: {}",
-            step.args.join(" ")
+            step_line(step).args.join(" ")
         );
     }
     // The pushed source of each: the sized copy for instance.env, the
     // factory's own file for the rest.
     assert_eq!(
-        steps[0].args[2], "/tmp/x/instance.env",
+        step_line(&steps[0]).args[2],
+        "/tmp/x/instance.env",
         "the copy with the size's concurrency, not the repository's"
     );
-    assert_eq!(steps[1].args[2], "/repo/factories/acme-web/models.json");
-    assert_eq!(steps[2].args[2], "/repo/factories/acme-web/settings.json");
+    assert_eq!(
+        step_line(&steps[1]).args[2],
+        "/repo/factories/acme-web/models.json"
+    );
+    assert_eq!(
+        step_line(&steps[2]).args[2],
+        "/repo/factories/acme-web/settings.json"
+    );
 }
 
 #[test]
@@ -785,7 +821,7 @@ fn a_name_that_is_not_an_instance_file_is_never_pushed() {
         "only the names the instance reads: {}",
         steps
             .iter()
-            .map(|s| s.args.join(" "))
+            .map(|s| step_line(s).args.join(" "))
             .collect::<Vec<_>>()
             .join(" | ")
     );
@@ -942,7 +978,7 @@ fn the_installer_is_checked_against_the_pinned_key() {
         Path::new("/tmp/x/tehas-release"),
         Path::new("/tmp/x/minisign.pub"),
     );
-    assert_eq!(step.program, "minisign");
+    assert_eq!(step_line(&step).program, "minisign");
     assert_eq!(
         args(&step),
         "-q -V -p /tmp/x/minisign.pub -m /tmp/x/tehas-release/install \
@@ -989,9 +1025,13 @@ fn steps_already_done_are_skipped_and_the_first_failure_stops() {
     fake.answer("ask: incus exec acme-web -- id -u", 1, "");
     fake.answer("incus exec acme-web -- useradd", 9, "");
     let mut said = Vec::new();
-    let e = run_steps(&fake, &machine_steps(&machine()), &mut |l: &str| {
-        said.push(l.to_owned());
-    })
+    let e = run_steps(
+        &fake,
+        &machine_steps(&machine()).unwrap(),
+        &mut |l: &str| {
+            said.push(l.to_owned());
+        },
+    )
     .unwrap_err();
     assert_eq!(e, "make the factory user: exit 9");
     assert_eq!(said[0], "make the container: already done");
@@ -1084,6 +1124,7 @@ impl Dirs {
                 size: "small".to_owned(),
                 priority: Priority::Normal,
                 wip: None,
+                public: false,
                 machine: settings::FactoryMachine::default(),
                 budget: settings::Budget::default(),
                 tickets: None,
@@ -1095,7 +1136,6 @@ impl Dirs {
                 repo: "acme/web".to_owned(),
                 domain: None,
                 remanufacture: settings::Remanufacture::default(),
-                patrol_product: false,
                 om_outbox: None,
                 app: None,
             },
@@ -1105,14 +1145,12 @@ impl Dirs {
         s.workshop = None;
         s.notes = Vec::new();
         s.github = Some(settings::Github { app_id: APP_ID });
-        s.concierge = None;
         s.wizard = None;
         s.archive = None;
         s.warehouse = None;
         s.disk = Default::default();
         s.developers = Default::default();
         s.skills = Default::default();
-        s.patrol = None;
         s
     }
 }
@@ -1524,7 +1562,7 @@ fn a_factory_with_a_reserved_name_gets_no_tokens() {
          INDUSTRY_GATEWAY_KEY_MCP_CALLER={GATEWAY_KEY}\nINDUSTRY_GATEWAY_KEY_CONCIERGE={GATEWAY_KEY}\n"
     );
     let via = ["fleet".to_owned()];
-    for name in ["millwright", "mcp-caller", "concierge", "engineer"] {
+    for name in ["millwright", "mcp-caller", "concierge"] {
         let e = factory_tokens(&tokens, name, Some(&via)).unwrap_err();
         assert!(e.contains(&format!("factories/{name}: ")), "{e}");
         assert!(!e.contains(GATEWAY_KEY), "{e}");
@@ -1901,7 +1939,10 @@ fn machine_with_rules(rules: &str) -> Fake {
     let fake = Fake::default();
     fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
     fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
-    let line = format!("ask: {}", Fake::line("incus", &rules_step().args));
+    let line = format!(
+        "ask: {}",
+        Fake::line("incus", &step_line(&rules_step()).args)
+    );
     fake.answer(&line, 0, rules);
     fake
 }
@@ -2287,7 +2328,10 @@ fn a_console_without_the_rules_verb_stops_the_create_before_the_push() {
     let fake = Fake::default();
     fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
     fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
-    let line = format!("ask: {}", Fake::line("incus", &rules_step().args));
+    let line = format!(
+        "ask: {}",
+        Fake::line("incus", &step_line(&rules_step()).args)
+    );
     fake.answer(&line, 64, "");
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("ask tehas for its settings rules: "), "{e}");
@@ -2302,7 +2346,10 @@ fn a_console_that_will_not_say_its_rules_stops_the_create() {
     let fake = Fake::default();
     fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
     fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
-    let line = format!("ask: {}", Fake::line("incus", &rules_step().args));
+    let line = format!(
+        "ask: {}",
+        Fake::line("incus", &step_line(&rules_step()).args)
+    );
     fake.answer_err(&line, 1, "console: cannot read");
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("ask tehas for its settings rules: "), "{e}");
@@ -2786,8 +2833,6 @@ fn a_chat_factory_gets_the_switch_and_industrys_key_in_its_tokens() {
             "GH_TOKEN=gh\nTEHAS_MCP=0\nexport TEHAS_MCP_KEYS=\"old\"\n",
             &all,
             "acme-web",
-            true,
-            false
         )
         .unwrap(),
         format!(
@@ -2800,7 +2845,7 @@ fn a_chat_factory_gets_the_switch_and_industrys_key_in_its_tokens() {
 
 #[test]
 fn a_chat_factory_needs_a_good_mcp_key() {
-    let e = with_mcp("GH_TOKEN=gh\n", "GH_TOKEN=gh\n", "acme-web", true, false).unwrap_err();
+    let e = with_mcp("GH_TOKEN=gh\n", "GH_TOKEN=gh\n", "acme-web").unwrap_err();
     assert!(
         e.contains("INDUSTRY_MCP_KEY_ACME_WEB") && e.contains("init"),
         "{e}"
@@ -2812,7 +2857,7 @@ fn a_chat_factory_needs_a_good_mcp_key() {
     ] {
         // Quoted, as the secrets file's grammar takes a value with a space.
         let all = format!("INDUSTRY_MCP_KEY_ACME_WEB='{bad}'\n");
-        let e = with_mcp("", &all, "acme-web", true, false).unwrap_err();
+        let e = with_mcp("", &all, "acme-web").unwrap_err();
         assert!(
             e.contains("INDUSTRY_MCP_KEY_ACME_WEB") && e.contains("at least 32"),
             "{bad:?}: {e}"
@@ -2875,7 +2920,7 @@ fn the_install_switches_the_mcp_server_on_last_when_asked() {
     assert!(!steps.iter().any(|s| s.what.contains("start the MCP")));
 }
 
-/// A factory that left `[workshop]` and `[concierge]` has an env with no keys, and
+/// A factory that left `[workshop]` has an env with no keys, and
 /// tehas's server stays stopped on that, but only once something restarts it.
 #[test]
 fn an_install_with_no_mcp_ends_a_running_server_and_its_old_keys() {
@@ -2952,151 +2997,8 @@ fn a_chat_factory_without_a_good_mcp_key_touches_nothing() {
     }
 }
 
-const DASHBOARD_KEY: &str = "dashkey0123456789abcdefghijklmnopqrstuv";
-
 #[test]
-fn with_mcp_concierge_alone() {
-    let all = format!("GH_TOKEN=gh\nINDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB={DASHBOARD_KEY}\n");
-    let env = with_mcp(
-        "GH_TOKEN=gh\nTEHAS_MCP_DASHBOARD_KEYS=old\n",
-        &all,
-        "acme-web",
-        false,
-        true,
-    )
-    .unwrap();
-    assert_eq!(
-        env,
-        format!(
-            "GH_TOKEN=gh\n# Set by industry: the concierge reads this factory through its MCP server.\n\
-             TEHAS_MCP=1\nTEHAS_MCP_DASHBOARD_KEYS={DASHBOARD_KEY}\n"
-        )
-    );
-    assert!(!env.contains("TEHAS_MCP_KEYS"), "no full key: {env}");
-}
-
-#[test]
-fn with_mcp_both() {
-    let all = format!(
-        "INDUSTRY_MCP_KEY_ACME_WEB={MCP_KEY}\nINDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB={DASHBOARD_KEY}\n"
-    );
-    let env = with_mcp("", &all, "acme-web", true, true).unwrap();
-    assert_eq!(env.matches("TEHAS_MCP=1\n").count(), 1, "{env}");
-    assert!(
-        env.contains(&format!("\nTEHAS_MCP_KEYS={MCP_KEY}\n")),
-        "{env}"
-    );
-    assert!(
-        env.contains(&format!("\nTEHAS_MCP_DASHBOARD_KEYS={DASHBOARD_KEY}\n")),
-        "{env}"
-    );
-}
-
-#[test]
-fn with_mcp_refuses_a_bad_key() {
-    let e = with_mcp("", "GH_TOKEN=gh\n", "acme-web", false, true).unwrap_err();
-    assert!(
-        e.contains("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB") && e.contains("init"),
-        "{e}"
-    );
-    let bad = "has a space 0123456789abcdefghijklmnop";
-    let all = format!("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB='{bad}'\n");
-    let e = with_mcp("", &all, "acme-web", false, true).unwrap_err();
-    assert!(e.contains("at least 32") && !e.contains(bad), "{e}");
-}
-
-#[test]
-fn with_mcp_refuses_one_key_in_both_lists() {
-    // tehas stops its server on it: a key's scope must not be a guess.
-    let all = format!(
-        "INDUSTRY_MCP_KEY_ACME_WEB={MCP_KEY}\nINDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB={MCP_KEY}\n"
-    );
-    let e = with_mcp("", &all, "acme-web", true, true).unwrap_err();
-    assert!(e.contains("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB"), "{e}");
-    assert!(!e.contains(MCP_KEY), "{e}");
-}
-
-fn concierge_of(name: &str, managed: bool) -> settings::Concierge {
-    settings::Concierge {
-        listen: "0.0.0.0:8491".parse().unwrap(),
-        url: "https://concierge.example.org".into(),
-        address_header: "cf-connecting-ip".into(),
-        label: settings::CONCIERGE_LABEL_DEFAULT.into(),
-        model: "qwen3.8-flash-next".into(),
-        pool: "main".into(),
-        limits: settings::Limits::default(),
-        factories: [(
-            name.to_owned(),
-            settings::ConciergeFactory {
-                repo: "acme/web".into(),
-                dashboard: "https://acme-web.example.org".into(),
-                mcp_url: "http://acme-web.example.org/mcp".into(),
-                managed,
-            },
-        )]
-        .into(),
-    }
-}
-
-impl Dirs {
-    fn dashboard_key(&self, key: &str) {
-        let shared = self.secrets.join(SHARED);
-        std::fs::write(
-            &shared,
-            format!("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB={key}\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-}
-
-#[test]
-fn create_turns_the_server_on_for_a_concierge_factory() {
-    let d = Dirs::new();
-    d.dashboard_key(DASHBOARD_KEY);
-    let mut s = d.release();
-    s.concierge = Some(concierge_of("acme-web", true));
-    let fake = fresh_release_machine();
-    run_create(&fake, &d, &s).unwrap();
-    let calls = fake.calls();
-    let env = fake.pushed.borrow()[ENV_AT].clone();
-    assert!(
-        env.contains(&format!(
-            "TEHAS_MCP=1\nTEHAS_MCP_DASHBOARD_KEYS={DASHBOARD_KEY}\n"
-        )),
-        "{env}"
-    );
-    assert!(!env.lines().any(|l| l.starts_with("INDUSTRY_")), "{env}");
-    assert!(!calls.iter().any(|c| c.contains(DASHBOARD_KEY)));
-    assert!(calls.iter().any(|c| c.ends_with(RESTART)), "{calls:#?}");
-}
-
-#[test]
-fn a_concierge_factory_without_its_key_touches_nothing() {
-    let d = Dirs::new();
-    let mut s = d.release();
-    s.concierge = Some(concierge_of("acme-web", true));
-    let fake = fresh_release_machine();
-    let e = run_create(&fake, &d, &s).unwrap_err();
-    assert!(e.contains("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB"), "{e}");
-    assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
-}
-
-#[test]
-fn a_factory_the_concierge_does_not_manage_is_left_alone() {
-    let d = Dirs::new();
-    let mut s = d.release();
-    s.concierge = Some(concierge_of("acme-web", false));
-    let fake = fresh_release_machine();
-    run_create(&fake, &d, &s).unwrap();
-    let env = fake.pushed.borrow()[ENV_AT].clone();
-    assert!(!env.contains("TEHAS_MCP"), "{env}");
-    assert!(!fake.calls().iter().any(|c| c.ends_with(ENABLE)));
-    assert!(!fake.calls().iter().any(|c| c.ends_with(RESTART)));
-}
-
-#[test]
-fn a_factory_taken_out_of_both_has_its_server_restarted_without_the_keys() {
+fn a_factory_taken_out_of_the_workshop_has_its_server_restarted_without_the_keys() {
     let d = Dirs::new();
     d.mcp_key(MCP_KEY);
     let s = d.release();
@@ -3347,12 +3249,13 @@ fn keeping_and_putting_back_carry_no_secret_in_their_args() {
     for s in &steps {
         assert!(s.env.is_empty() && s.stdin.is_none(), "{}", s.what);
         assert!(
-            s.args.iter().any(|a| a == "runuser"),
+            step_line(s).args.iter().any(|a| a == "runuser"),
             "as the factory's user: {}",
             s.what
         );
         assert!(
-            !s.args
+            !step_line(s)
+                .args
                 .iter()
                 .any(|a| a.contains("GH_TOKEN") || a.contains(TOKEN)),
             "{}",
@@ -3441,7 +3344,7 @@ fn the_edge_router_starts_only_where_its_timers_are_enabled() {
     let router = at("start the edge router where it is wanted");
     assert!(at("start the enabled timers and paths") < router);
     assert!(router < at("install.sh --check"));
-    let script = steps[router].args.last().unwrap();
+    let script = step_line(&steps[router]).args.last().unwrap();
     let (gate, start) = script.split_once("|| exit 0;").expect("a gate");
     assert!(gate.contains("is-enabled -q tehas-preview.timer"));
     assert!(start.contains(". /home/tehas/tehas/env.sh"), "{start}");
@@ -3480,7 +3383,15 @@ fn packages_are_installed_once_and_never_upgraded() {
     );
     let there = ["exec", "acme-web", "--", "dpkg", "-s", "sqlite3", "zstd"].map(str::to_owned);
     for s in &steps {
-        assert_eq!(s.unless.as_deref(), Some(&there[..]), "{}", s.what);
+        assert_eq!(
+            s.unless,
+            Some(Probe::Host(HostLine {
+                program: step_line(s).program,
+                args: there.to_vec()
+            })),
+            "{}",
+            s.what
+        );
     }
     assert!(
         args(&steps[1]).ends_with(
@@ -3647,7 +3558,7 @@ const NO_BUS: &str =
 
 /// The wait and the steps after it, none of them skipped.
 fn after_the_wait() -> Vec<Step> {
-    let mut steps = machine_steps(&machine());
+    let mut steps = machine_steps(&machine()).unwrap();
     steps.drain(..2);
     for step in &mut steps {
         step.unless = None;
@@ -3732,16 +3643,6 @@ fn only_running_and_degraded_end_a_boot() {
     assert_eq!(
         boot_state(&killed),
         Boot::Waiting("none, ended by a signal".to_owned())
-    );
-}
-
-#[test]
-fn each_question_about_the_boot_is_bounded_too() {
-    let steps = machine_steps(&machine());
-    assert_eq!(steps[2].program, "timeout");
-    assert_eq!(
-        args(&steps[2]),
-        "--kill-after=2s 20s incus exec acme-web -- systemctl is-system-running"
     );
 }
 
@@ -3972,18 +3873,6 @@ fn a_question_that_timed_out_counts_as_no_answer() {
 }
 
 #[test]
-fn incus_memory_values_are_read_as_bytes() {
-    assert_eq!(memory_bytes("8GiB"), Some(8 << 30));
-    assert_eq!(memory_bytes("8192MiB"), Some(8 << 30));
-    assert_eq!(memory_bytes("2GB"), Some(2_000_000_000));
-    assert_eq!(memory_bytes("1024"), Some(1024));
-    assert_eq!(memory_bytes(" 24GiB\n"), Some(24 << 30));
-    for unknown in ["", "50%", "GiB", "8 GiB", "8XiB"] {
-        assert_eq!(memory_bytes(unknown), None, "{unknown:?}");
-    }
-}
-
-#[test]
 fn the_slice_is_three_quarters_of_the_size() {
     // 75% of 8 GiB, and of 24 GiB, as systemd answers them.
     slice_check("6442450944\n", 8).unwrap();
@@ -4004,11 +3893,24 @@ fn the_slice_is_three_quarters_of_the_size() {
 
 #[test]
 fn every_create_lets_systemd_see_the_size() {
-    let steps = machine_steps(&machine());
+    let steps = machine_steps(&machine()).unwrap();
     let reload = steps.last().unwrap();
-    assert_eq!(args(reload), "exec acme-web -- systemctl daemon-reload");
+    assert_eq!(
+        reload.act,
+        Act::Machine {
+            on: "acme-web".to_owned(),
+            act: MachineAct::Exec(Run::streamed(
+                Who::Root,
+                GuestCommand::new("systemctl", &["daemon-reload"]).unwrap(),
+                RELOAD_BOUND
+            )),
+        }
+    );
     assert!(reload.unless.is_none(), "applied on every run");
 }
+
+/// The question the resize asks of the machine's state.
+const STATE: &str = "ask: incus query /1.0/instances/acme-web/state";
 
 /// A machine that is there and runs, with the user made.
 fn made_machine() -> Fake {
@@ -4085,6 +3987,7 @@ fn a_stopped_machine_is_given_a_smaller_size_before_it_starts() {
     let d = Dirs::new();
     let fake = made_machine();
     fake.answer("ask: incus config get acme-web limits.memory", 0, "16GiB\n");
+    fake.answer(STATE, 0, r#"{"status":"Stopped"}"#);
     fake.answer("ask: incus exec acme-web -- true", 1, "");
     run_create(&fake, &d, &d.release()).unwrap();
     let calls = fake.calls();
@@ -4094,7 +3997,7 @@ fn a_stopped_machine_is_given_a_smaller_size_before_it_starts() {
         .unwrap();
     let start = calls
         .iter()
-        .position(|c| c == "incus start acme-web")
+        .position(|c| c == "ask: incus start acme-web")
         .unwrap();
     assert!(set < start, "{calls:#?}");
 }
@@ -4400,7 +4303,7 @@ fn a_factory_app_whose_slug_is_not_its_keys_is_refused() {
 /// as `env.redacted`, are exactly those the push writes into a factory's
 /// `~/.config/tehas/env`, in its order: the push and the render's list
 /// cannot drift (tehas-backlog #1828). Read on the render's own fixture, a
-/// factory on the gateway that the chat and the concierge both read, with
+/// factory on the gateway that the chat reads, with
 /// stand-in secrets: a pushed line names a secret when its value is one.
 #[test]
 fn the_pushed_secrets_are_the_render_s_secret_names() {
@@ -4414,15 +4317,13 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
     for f in s.factories.values() {
         let gateway = format!("gk-{}", "a".repeat(32));
         let chat = format!("mcp-chat-{}", "b".repeat(32));
-        let concierge = format!("mcp-desk-{}", "c".repeat(32));
         let all = format!(
-            "{}={gateway}\n{}={chat}\n{}={concierge}\n",
+            "{}={gateway}\n{}={chat}\n",
             settings::gateway_key_env(&f.name),
             settings::mcp_key_env(&f.name),
-            settings::concierge_mcp_key_env(&f.name),
         );
         let env = provision::create::upgrade_tokens(&s, f, &all, "2.0.0").unwrap();
-        let stand_ins = [&gateway, &chat, &concierge];
+        let stand_ins = [&gateway, &chat];
         let pushed: Vec<String> = env
             .lines()
             .filter_map(|l| l.split_once('='))
@@ -4434,7 +4335,32 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
         checked += names.len();
     }
     assert!(
-        checked >= 3,
-        "a gateway key and both MCP keys were checked: {checked}"
+        checked >= 2,
+        "a gateway key and the MCP key were checked: {checked}"
     );
+}
+
+/// A step on the machine takes no environment, input or last line: one
+/// given them is refused before anything runs, never run without them.
+#[test]
+fn a_machine_step_with_a_secret_is_refused() {
+    let base = provision::create::boot_step("acme-web");
+    let with_env = {
+        let mut s = base.clone();
+        s.env = vec![("TOKEN".to_owned(), "x".to_owned())];
+        s
+    };
+    let last = Step {
+        last_error: true,
+        ..base.clone()
+    };
+    for step in [base.clone().input("secret".to_owned()), with_env, last] {
+        let fake = Fake::default();
+        let e = run_steps(&fake, &[step], &mut |_| {}).unwrap_err();
+        assert_eq!(
+            e,
+            "wait for systemd: a step on the machine takes no environment, input or last line"
+        );
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+    }
 }

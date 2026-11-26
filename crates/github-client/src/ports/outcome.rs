@@ -10,6 +10,7 @@
 use serde::Deserialize;
 use tehas_ports::{At, Lost, Outcome, Passing, Refusal, Sent, Unread};
 
+use super::issue_reads::MALFORMED;
 use super::pools::Asked;
 use super::wire::Fault;
 use crate::Answer;
@@ -46,7 +47,7 @@ pub(crate) fn of(answer: &Answer, asked: Asked, now: i64) -> Result<(), Outcome>
         }),
         // No redirect is followed, and any other status is no answer this
         // adapter knows: fail closed.
-        _ => Err(Outcome::Unread(Unread::Malformed)),
+        _ => Err(MALFORMED),
     }
 }
 
@@ -74,7 +75,7 @@ pub(crate) fn of_fault(fault: Fault) -> Outcome {
             why: Passing::Timeout,
             sent: Sent::Maybe,
         },
-        Fault::BrokeOff => Outcome::Unread(Unread::Malformed),
+        Fault::BrokeOff => MALFORMED,
         // A download past the size its caller allows: nothing of it is
         // given.
         Fault::TooLarge => Outcome::Unread(Unread::TooLarge),
@@ -103,12 +104,12 @@ struct GraphqlError {
 /// partial answer is never read as whole.
 fn graphql(body: &[u8]) -> Result<(), Outcome> {
     let Ok(answer) = serde_json::from_slice::<Graphql>(body) else {
-        return Err(Outcome::Unread(Unread::Malformed));
+        return Err(MALFORMED);
     };
     let Some(first) = answer.errors.first() else {
         return match answer.data {
             Some(_) => Ok(()),
-            None => Err(Outcome::Unread(Unread::Malformed)),
+            None => Err(MALFORMED),
         };
     };
     let message = first.message.as_deref().unwrap_or("");
@@ -123,7 +124,7 @@ fn graphql(body: &[u8]) -> Result<(), Outcome> {
         // GitHub words a validation refusal after its own words, with no
         // type, as it refuses a link that would make a cycle.
         _ if message.contains("Validation failed:") => Outcome::Refused(Refusal::Invalid),
-        _ => Outcome::Unread(Unread::Malformed),
+        _ => MALFORMED,
     })
 }
 

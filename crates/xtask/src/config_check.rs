@@ -2,7 +2,10 @@
 //! that a 1.0.x configuration loads in 2.0 once `industry upgrade` has
 //! rewritten it, apart from the one exception in `docs/upgrade-2.0.md`
 //! (tehas's old repository name as `release_repo`) (plan
-//! `docs/plans/2026-11-22-clean-house.md`, "The config check").
+//! `docs/plans/2026-11-22-clean-house.md`, "The config check"). A key that
+//! 1.0 accepted and 2.0 removes loads ignored, and the load's note for it,
+//! as each of the load's notes, is said as `note <instance>: <note>`: a
+//! note is no failure.
 //!
 //! Each instance directory under the path (`settings::is_instance`) is
 //! copied whole to a scratch folder and rewritten there with
@@ -152,9 +155,16 @@ fn run(settings: &Path, scratch: &Path, render: Option<&Path>, mut out: Checked)
         let name = instance_name(settings, dir);
         let copy = scratch.join(i.to_string());
         match check_one(dir, &copy, render.map(|r| (r, i))) {
-            Ok((changes, factories)) => {
+            Ok(Loaded {
+                changes,
+                notes,
+                factories,
+            }) => {
                 for c in changes {
                     out.lines.push(format!("changed {name}: {c}"));
+                }
+                for n in notes {
+                    out.lines.push(format!("note {name}: {n}"));
                 }
                 for f in &factories {
                     out.lines.push(format!("pass {name}/{f}"));
@@ -180,16 +190,21 @@ fn run(settings: &Path, scratch: &Path, render: Option<&Path>, mut out: Checked)
 
 type Failed = (Vec<settings::Change>, String);
 
-/// Copy `dir` to `copy` rewritten, and load it: the changes and the
-/// factories loaded, in name order, or the changes made before the reason
+/// What an instance that loads gives.
+struct Loaded {
+    changes: Vec<settings::Change>,
+    /// The load's notes, in its order.
+    notes: Vec<String>,
+    /// The factories loaded, in name order.
+    factories: Vec<String>,
+}
+
+/// Copy `dir` to `copy` rewritten, and load it: the changes, the load's
+/// notes and the factories loaded, or the changes made before the reason
 /// it fails. With `render`, the render's directory and the instance's
 /// number, each factory's pushed form is written there once every
 /// factory's is made.
-fn check_one(
-    dir: &Path,
-    copy: &Path,
-    render: Option<(&Path, usize)>,
-) -> Result<(Vec<settings::Change>, Vec<String>), Failed> {
+fn check_one(dir: &Path, copy: &Path, render: Option<(&Path, usize)>) -> Result<Loaded, Failed> {
     let changes = settings::rewritten_copy(dir, copy).map_err(|e| (Vec::new(), e))?;
     let s = match settings::load(copy) {
         Ok(s) => s,
@@ -210,7 +225,11 @@ fn check_one(
             return Err((changes, why));
         }
     }
-    Ok((changes, s.factories.into_keys().collect()))
+    Ok(Loaded {
+        changes,
+        notes: s.notes,
+        factories: s.factories.into_keys().collect(),
+    })
 }
 
 /// A factory's pushed files, each by its name with its bytes.

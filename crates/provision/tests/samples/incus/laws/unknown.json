@@ -1,0 +1,42 @@
+[
+ {
+  "from": "live, Incus 7.6 (IND-G1 slice 2's recorded.json), named a",
+  "argv": [
+   "incus",
+   "query",
+   "/1.0/instances/a/state"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: Failed to fetch instance \"a\" in project \"default\": Instance not found",
+  "ms": 0
+ },
+ {
+  "from": "live, Incus 7.6 (IND-G1 slice 2's recorded.json), named a",
+  "argv": [
+   "incus",
+   "exec",
+   "a",
+   "--",
+   "true"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: Failed to fetch instance \"a\" in project \"default\": Instance not found",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; no recording holds this line",
+  "argv": [
+   "incus",
+   "config",
+   "get",
+   "a",
+   "user.industry.hold"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: Instance not found",
+  "ms": 0
+ }
+]

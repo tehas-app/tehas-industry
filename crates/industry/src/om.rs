@@ -2,9 +2,13 @@
 //! tehas-om outbox and files each draft on the factory's repository as the
 //! industry's App. Spec `docs/specs/2026-11-21-om-intake.md`.
 //!
-//! Industry only reads the outbox. What it filed is kept in its own state,
-//! so a draft is filed once, and a pending write is looked for by its
-//! marker before it is tried again. Nothing it files carries a `tehas:`
+//! Industry only reads the outbox. What it filed is kept in its own state:
+//! every change of that state, the record of a done file included, is saved
+//! before the pass goes on and a failed save is said, so a draft is filed
+//! once and a stop files no duplicate; a write begun on an earlier pass is
+//! looked for in GitHub by its fingerprint's text, and the look of a raise
+//! by the marker, before anything is tried again. Nothing it files carries
+//! a `tehas:`
 //! label: a field report waits for a person's approval as every ticket does.
 //!
 //! It reaches GitHub through the adapter's ports alone (I4 slice 21), as
@@ -145,11 +149,7 @@ pub fn state_path(state: &Path, factory: &str) -> PathBuf {
 }
 
 pub fn load(path: &Path) -> Result<State, String> {
-    match std::fs::read_to_string(path) {
-        Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
+    Ok(provision::analytics::read_json(path)?.unwrap_or_default())
 }
 
 /// Written whole, so a crash leaves the old state or the new.
@@ -314,16 +314,28 @@ pub async fn intake<T: Tracker>(
         let s = step(&e.digest, &e.name, &d, state);
         if s == Step::Done {
             if !state.files.contains_key(&e.name) {
+                // The record of the done file is written into the state
+                // before the save that must carry it: a save that fails
+                // here loses the record and the next pass redoes the
+                // write believing none was kept, so the failure is said
+                // and the pass stops, as at every other save site.
                 state.files.insert(e.name.clone(), e.digest.clone());
-                let _ = save_state(state);
+                if let Err(why) = save_state(state) {
+                    r.problems.push(why);
+                    return r;
+                }
             }
             continue;
         }
         let (title, body) = match text(&d, repo) {
             Ok(t) => t,
             Err(why) => {
-                // Said once: this version of the file is never filed, so a
-                // later pass does not say it again.
+                // Said once: this version of the file is never filed and
+                // nothing of it is re-written; the digest is recorded so no
+                // later pass says it again. Dropping a failed save here
+                // would cost a lost record and a pass reporting itself
+                // clean while the next pass says it again. So the save
+                // below speaks its failure and the pass stops.
                 r.problems.push(format!("{}: skipped: {why}", e.name));
                 state.files.insert(e.name.clone(), e.digest.clone());
                 if let Err(why) = save_state(state) {

@@ -314,14 +314,8 @@ fn two_names_that_make_one_secret_are_refused() {
         "{clash:?}"
     );
     let folded = secret_clashes(&owners(&[
-        (
-            &concierge_mcp_key_env("mcp-key-tehas"),
-            "factory mcp-key-tehas",
-        ),
-        (
-            &concierge_mcp_key_env("mcp_key_tehas"),
-            "factory mcp_key_tehas",
-        ),
+        (&mcp_key_env("mcp-key-tehas"), "factory mcp-key-tehas"),
+        (&mcp_key_env("mcp_key_tehas"), "factory mcp_key_tehas"),
     ]));
     assert_eq!(folded.len(), 1, "{folded:?}");
     assert!(
@@ -467,4 +461,160 @@ fn a_server_takes_the_models_it_names_or_every_model() {
         !g.serves("nope", "coder"),
         "a pool without servers serves nothing"
     );
+}
+
+/// The serde name of each `Gone` field in lib.rs, by its struct, read from
+/// the source: serde cannot take the names from the tables, so this is how
+/// a test sees the fields.
+fn gone_fields() -> BTreeMap<String, BTreeSet<String>> {
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let (mut name, mut rename) = (None, None);
+    for line in include_str!("lib.rs").lines() {
+        let l = line.trim();
+        if let Some(rest) = l.strip_prefix("struct ") {
+            name = rest.split([' ', '{', '<', '(']).next().map(str::to_owned);
+        }
+        if let Some(r) = l.strip_prefix("#[serde(rename = \"") {
+            rename = r.split('"').next().map(str::to_owned);
+        } else if let Some(field) = l.strip_suffix(": Gone,") {
+            let key = rename
+                .take()
+                .unwrap_or_else(|| panic!("{field} has no serde name"));
+            assert_eq!(field, format!("gone_{key}"), "a Gone field is gone_<key>");
+            let held = name
+                .clone()
+                .unwrap_or_else(|| panic!("{field} is in no struct"));
+            out.entry(held).or_default().insert(key);
+        } else if !l.starts_with("///") && !l.starts_with("#[expect(") {
+            rename = None;
+        }
+    }
+    out
+}
+
+/// Each struct's `Gone` fields are its table's keys exactly, and each table
+/// is read for its file's notes once: a `Gone` field missing from its table
+/// would load with no note.
+#[test]
+fn each_gone_field_is_in_its_structs_table_and_back() {
+    let tables: [(&str, &[Ignored]); 5] = [
+        ("IndustryFile", &INDUSTRY_FILE_GONE),
+        ("DiskFile", &DISK_FILE_GONE),
+        ("WorkshopFile", &WORKSHOP_FILE_GONE),
+        ("FactoryFile", &FACTORY_FILE_GONE),
+        ("FactoryWorkshopFile", &FACTORY_WORKSHOP_FILE_GONE),
+    ];
+    let fields = gone_fields();
+    let named: BTreeSet<String> = tables.iter().map(|(s, _)| (*s).to_owned()).collect();
+    assert_eq!(fields.keys().cloned().collect::<BTreeSet<_>>(), named);
+    for (held, table) in tables {
+        let keys: BTreeSet<String> = table
+            .iter()
+            .map(|(k, _)| k.trim_matches(['[', ']']).to_owned())
+            .collect();
+        assert_eq!(keys.len(), table.len(), "{held}: a key twice");
+        assert_eq!(fields[held], keys, "{held}");
+        let read = INDUSTRY_IGNORED
+            .iter()
+            .chain(&FACTORY_IGNORED)
+            .filter(|(_, t)| std::ptr::eq(*t, table))
+            .count();
+        assert_eq!(read, 1, "{held}'s table is read for notes once");
+    }
+}
+
+/// Each ignored key, alone under its section, gives its one note whatever
+/// it holds, and its file struct takes it there: a struct that did not know
+/// it would refuse it as an unknown field, and a live field would refuse a
+/// value of another type. A struct that needs more than the one key says
+/// only that a field is missing.
+#[test]
+fn each_ignored_key_alone_gives_its_note_whatever_it_holds() {
+    let parse = |file: &str, text: &str| -> Result<(), String> {
+        let parsed = if file == "industry.toml" {
+            toml::from_str::<IndustryFile>(text).map(|_| ())
+        } else {
+            toml::from_str::<FactoryFile>(text).map(|_| ())
+        };
+        parsed.map_err(|e| e.to_string())
+    };
+    let files: [(&str, &IgnoredIn); 2] = [
+        ("industry.toml", &INDUSTRY_IGNORED),
+        ("factory.toml", &FACTORY_IGNORED),
+    ];
+    for (file, tables) in files {
+        for (section, keys) in tables {
+            for (key, why) in keys.iter() {
+                let name = key.trim_matches(['[', ']']);
+                for value in ["1", "\"x\"", "[]", "{ held = true }"] {
+                    let text = if section.is_empty() {
+                        format!("{name} = {value}\n")
+                    } else {
+                        format!("[{section}]\n{name} = {value}\n")
+                    };
+                    let notes = ignored_notes(file, &text, tables);
+                    let label = if section.is_empty() {
+                        (*key).to_owned()
+                    } else {
+                        format!("[{section}] {key}")
+                    };
+                    assert_eq!(notes.len(), 1, "{text}: {notes:#?}");
+                    assert!(
+                        notes[0].starts_with(&format!("{file}: {label} is ignored, since {why}; ")),
+                        "{text}: {notes:#?}"
+                    );
+                    if let Err(e) = parse(file, &text) {
+                        assert!(e.contains("missing field"), "{text}: {e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The floor of the Obeya pin is a fact of this file's const: the check
+/// beside `obeya_release` compares through `Tag`, so a floor that does not
+/// parse would refuse every pin as not a release tag.
+#[test]
+fn the_obeya_floor_is_a_tag_that_orders() {
+    assert!(
+        Tag::parse(OBEYA_LOWEST).is_some(),
+        "{OBEYA_LOWEST} does not order"
+    );
+}
+
+/// `roll_of` reads the words through `Roll`'s `Deserialize`, and nothing
+/// else is their owner: the words it takes are the enum's, `None` is off,
+/// and a word it does not take gets `roll_of`'s message, byte for byte,
+/// never serde's.
+#[test]
+fn roll_of_takes_the_rolls_words_with_its_own_error() {
+    for (value, roll) in [
+        (None, Roll::Off),
+        (Some("off"), Roll::Off),
+        (Some("prepare"), Roll::Prepare),
+    ] {
+        let mut problems = Vec::new();
+        assert_eq!(
+            roll_of("factory.toml [release]", value, &mut problems),
+            Some(roll),
+            "{value:?}"
+        );
+        assert!(problems.is_empty(), "{value:?}: {problems:?}");
+    }
+    for bad in ["merge", "on", "Prepare", ""] {
+        let mut problems = Vec::new();
+        assert_eq!(
+            roll_of("factory.toml [release]", Some(bad), &mut problems),
+            None,
+            "{bad:?}"
+        );
+        assert_eq!(
+            problems,
+            [format!(
+                "factory.toml [release]: release roll {bad:?} is not off or prepare; take it out to keep the default (off)"
+            )],
+            "{bad:?}: serde's error must not show",
+        );
+    }
 }

@@ -76,6 +76,7 @@ use tehas_ports::{
     TicketEvent, TicketKey, TicketState, Tickets, Took, WebLink, Whole, Window, WorkItem,
 };
 
+use super::REST_PAGE;
 use super::blueprints::{BlueprintNode, Take, comments_page, edited};
 use super::board_cache::{self, BoardCache, Served};
 use super::code_host::changes::{Node as PullNode, Paged, changes_query, read_whole};
@@ -85,6 +86,7 @@ use super::issue_reads::{
 };
 use super::marker_text;
 use super::pools::Asked;
+use super::rest_shapes::RestFile;
 use super::site::Cred;
 use super::tickets::{
     HistoryNode, Narrow, TicketNode, beside_fields, digest_fields, history_fields, narrow, number,
@@ -119,7 +121,7 @@ pub(crate) const OPEN_PULLS: u32 = 1000;
 const ACTIVITY_LAST_MAX: u32 = 100;
 
 /// The files one REST page of a change gives.
-pub(crate) const FILES_PAGE: u32 = 100;
+pub(crate) const FILES_PAGE: u32 = REST_PAGE;
 
 /// The open changes one page of `open_changes` asks when it asks their
 /// files or closing blueprints with them, as 1.x's reviews read: GitHub
@@ -557,14 +559,6 @@ struct HeadData {
 #[serde(rename_all = "camelCase")]
 struct HeadNode {
     head_ref_oid: String,
-}
-
-/// One file of a REST answer of a change's files.
-#[derive(Deserialize)]
-struct FileNode {
-    filename: String,
-    additions: u32,
-    deletions: u32,
 }
 
 /// The blueprints a change closes, each with its ticket's digest.
@@ -1397,7 +1391,7 @@ impl Work {
             let path = files_path(&owner, &name, no, page);
             let key = format!("{path} at {}", head.as_str());
             let body = self.rest_tagged(path, &key)?;
-            let nodes: Vec<FileNode> = serde_json::from_slice(&body).map_err(|_| MALFORMED)?;
+            let nodes: Vec<RestFile> = serde_json::from_slice(&body).map_err(|_| MALFORMED)?;
             let last = (nodes.len() as u32) < FILES_PAGE;
             for f in nodes {
                 let mut file = ChangedFile::new(RepoPath::new(f.filename).map_err(|_| MALFORMED)?);

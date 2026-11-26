@@ -103,9 +103,10 @@ impl Failed {
     /// What failed in a clause without what was asked, for a sentence of
     /// the caller's own.
     pub(super) fn clause(&self) -> String {
-        self.outcome
-            .as_ref()
-            .map_or_else(|| self.said.clone(), github::outcome_clause)
+        self.outcome.as_ref().map_or_else(
+            || self.said.clone(),
+            |o| github::outcome_clause(o, github::Speaker::Operator),
+        )
     }
 }
 
@@ -327,14 +328,12 @@ impl Reach {
             .iter()
             .filter_map(|i| {
                 let title = i.ticket.digest.title.clone();
-                let marks = &i.ticket.digest.marks;
                 Some(InRelease {
                     issue: number_of(i)?,
                     kind: sort_of(kind_of(i).as_deref(), &title),
                     title,
                     open: i.ticket.digest.state == TicketState::Open,
                     completed: done(i),
-                    held: queue::ticket::industry::held(|m| marks.contains(m)),
                     open_pull: i
                         .changes
                         .items

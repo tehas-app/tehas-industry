@@ -13,17 +13,7 @@ use provision::layout::{GATE_SHELL, GATE_USER, Layout, SHELL, USER};
 
 /// The storage and the default profile's disk. The network is the settings
 /// phase's.
-const PRESEED: &str = "storage_pools:
-- name: default
-  driver: dir
-profiles:
-- name: default
-  devices:
-    root:
-      path: /
-      pool: default
-      type: disk
-";
+const PRESEED: &str = provision::PRESEED;
 
 const TOOLS: &str = "install -d -m 0755 /etc/apt/keyrings \
 && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
