@@ -3710,11 +3710,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             .map(|c| format!("industry's secrets: {c}")),
     );
     let skills = skill_repos(file.skills, &mut problems);
-    notes.extend(renamed_notes(
-        backend.as_ref(),
-        &factories,
-        &skills,
-    ));
+    notes.extend(renamed_notes(backend.as_ref(), &factories, &skills));
 
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
