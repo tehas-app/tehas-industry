@@ -321,3 +321,27 @@ fn machine_setup_is_building_not_public() {
         assert_eq!(*why, Why::Building, "{p} is not marked building");
     }
 }
+
+/// The shaping read is building with the plugin skills it is shaped from
+/// (IND-B73): the struct and its three fields leave the surface. The name
+/// stays in the code, so no retired.names entry.
+#[test]
+fn shaping_is_building_not_public() {
+    let surface = names(&listed());
+    for line in [
+        "factory-api struct Shaping",
+        "factory-api field Shaping::labels",
+        "factory-api field Shaping::section",
+        "factory-api field Shaping::skills",
+    ] {
+        assert!(!surface.contains(line), "{line} is on the surface");
+    }
+    let shaping: Vec<&(&str, Why)> = NOT_PUBLIC
+        .iter()
+        .filter(|(p, _)| p.contains("Shaping"))
+        .collect();
+    assert_eq!(shaping.len(), 2, "Shaping NOT_PUBLIC entries");
+    for (p, why) in shaping {
+        assert_eq!(*why, Why::Building, "{p} is not marked building");
+    }
+}

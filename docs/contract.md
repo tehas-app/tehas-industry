@@ -504,7 +504,8 @@ generator's `NOT_PUBLIC` as building.
   factory.toml. Building in 2.x, so machine setup can move to tehas-infra
   before 3.0 (the owner, 2026-11-25). They work as before; a 2.x release
   may change or move them. `kind` takes `incus` only today: another kind
-  is refused, so a new one is an addition.
+  is refused, so a new one is an addition. When machine setup moves, its
+  names join tehas-infra's contract, not this list.
 
 ## Reserved for a later 2.x release
 
@@ -1226,7 +1227,7 @@ or move them without breaking this contract. They work as before.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| `[backend]` and its `image`, `kind`, `platform`, `release_repo` and `user` in industry.toml, `[machine]` and its `packages` and `ssh_keys` in factory.toml, with `value industry.toml [backend] kind incus` beside its setting | `section`, `setting`, `value`, now building | Industry's own provision code, which ships with it and reads them as today. No adopter action: the settings keep working |
+| `[backend]` and its `image`, `kind`, `platform`, `release_repo` and `user` in industry.toml, `[machine]` and its `packages` and `ssh_keys` in factory.toml, with `value industry.toml [backend] kind incus` beside its setting | `section`, `setting`, `value`, now building | Industry's own provision code, which ships with it and reads them as today; the end-to-end tests' config-render fixture sets `[backend]` `kind` and `user`, and takes this with its next pin. No adopter action: the settings keep working |
 
 ### The concierge is in the bridge's menu, not a panel
 
