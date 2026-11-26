@@ -168,7 +168,7 @@ jobs:
       - name: copy the release to object storage, where it downloads with no credential
         # tehas-industry#1824: `industry upgrade` and `bootstrap` read the
         # files here, with no credential, and check each signature. Public
-        # read, listing off. The root is provision::downloads::ROOT;
+        # read, listing off. The root is provision::layout::release::ROOT;
         # crates/provision/tests/it/downloads.rs fails when they differ.
         # Before the GitHub release, so a failed copy publishes nothing; a
         # rerun puts the same files again. `latest` goes last, and only for

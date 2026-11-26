@@ -5,7 +5,7 @@
 #
 # The release is downloaded with no credential, from the object storage the
 # release workflow copies each release to (tehas-industry#1824): public
-# read, listing off. Its root is provision::downloads::ROOT;
+# read, listing off. Its root is provision::layout::release::ROOT;
 # crates/provision/tests/it/downloads.rs checks that they match. Without
 # --version, the newest stable release, which <root>/latest names. Needs
 # curl, minisign, tar and sha256sum; on Debian and Ubuntu it installs curl

@@ -31,6 +31,10 @@ This is an alpha, a pre-release for testing industry 2.0 with tehas 2.0 and Obey
 
 ### Changes
 
+#### Releases
+
+- Industry's releases download with no credential, from object storage that reads publicly and lists nothing (`<root>/<tag>/<file>`, `<root>/latest`). `industry upgrade`, `industry bootstrap` and `deploy/install` read them there and check each signature as before. `industry github check` no longer asks for the App on tehas-app/tehas-industry, and `deploy/install` loses `--token-file`, `--app-id` and `--app-key-file`. An industry's App may be uninstalled from tehas-industry once its host runs this release. #1824 ([contract](docs/contract.md#changed-in-20))
+
 #### Factories and the tehas range
 
 - Industry 2.0 manages tehas 2.0 factories only. `factory_api::LOWEST` is v2.0.0-alpha.1, not v1.0.0: a prerelease orders before its release, so v2.0.0 would refuse every alpha and beta of 2.0. A factory below it is refused with 78 by `industry settings check`, `factory create` and `factory upgrade`, the batch millwright skips it, and `cargo xtask config-check` fails its instance with a line naming it. `factory_api::NEEDED` holds 16 feature words, `answer` and `question` among them, and `analytics` alone is optional; a factory that lacks a needed word is not managed, and the workshop's sync refuses it whole, naming the word. #1751 ([contract](docs/contract.md#tehas-20-is-the-lowest-release-industry-manages))

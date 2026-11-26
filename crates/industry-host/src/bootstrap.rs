@@ -17,7 +17,7 @@ const REMOTE_PRESEED: &str = "/tmp/industry-preseed.toml";
 /// into `dir`, from where industry's releases are published for anyone,
 /// with no credential (tehas-industry#1824).
 pub fn download<R: Runner>(r: &R, tag: &str, arch: &str, dir: &Path) -> Result<(), String> {
-    provision::downloads::download(r, tag, &provision::layout::release::files(tag, arch), dir)
+    provision::layout::release::download(r, tag, &provision::layout::release::files(tag, arch), dir)
         .map_err(|e| format!("download {tag} for {arch}: {e}"))
 }
 

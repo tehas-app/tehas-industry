@@ -18,7 +18,6 @@ pub mod analytics;
 pub mod archive;
 pub mod create;
 pub mod disk;
-pub mod downloads;
 pub mod github;
 pub mod history;
 pub mod hold;
@@ -26,6 +25,7 @@ pub mod journal;
 pub mod layout;
 pub mod lifecycle;
 
+mod downloads;
 mod incus;
 mod machines;
 

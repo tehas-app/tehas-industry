@@ -1,5 +1,5 @@
 //! Industry's releases where anyone downloads them, with no credential
-//! (tehas-industry#1824). The release workflow copies each release's files
+//! (tehas-industry#1824). Its names are `layout::release`'s. The release workflow copies each release's files
 //! to object storage that reads publicly and lists nothing:
 //! `<root>/<tag>/<file>`, and `<root>/latest`, one line naming the newest
 //! stable tag. `industry upgrade` and `industry bootstrap` read them there,
@@ -14,6 +14,8 @@
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
+
+use queue::milestone::Tag;
 
 use crate::create::Runner;
 
@@ -38,37 +40,12 @@ pub fn url(root: &str, tag: &str, file: &str) -> String {
     format!("{root}/{tag}/{file}")
 }
 
-/// A stable release's tag, `vX.Y.Z`, its numbers with no leading zero.
-fn is_stable_tag(tag: &str) -> bool {
-    let Some(rest) = tag.strip_prefix('v') else {
-        return false;
-    };
-    let parts: Vec<&str> = rest.split('.').collect();
-    parts.len() == 3
-        && parts.iter().all(|p| {
-            !p.is_empty()
-                && p.bytes().all(|b| b.is_ascii_digit())
-                && (p.len() == 1 || !p.starts_with('0'))
-        })
-}
-
-/// A release tag: stable, or a pre-release `-alpha.N`, `-beta.N`, `-rc.N`.
-/// It becomes a path in a URL, so nothing else is taken.
-fn is_tag(tag: &str) -> bool {
-    let (base, pre) = tag.split_once('-').unwrap_or((tag, ""));
-    if !is_stable_tag(base) {
-        return false;
-    }
-    if pre.is_empty() {
-        return !tag.ends_with('-');
-    }
-    let Some((kind, n)) = pre.split_once('.') else {
-        return false;
-    };
-    matches!(kind, "alpha" | "beta" | "rc")
-        && !n.is_empty()
-        && n.bytes().all(|b| b.is_ascii_digit())
-        && (n.len() == 1 || !n.starts_with('0'))
+/// `tag` as a release tag, written as industry writes one: `vX.Y.Z`, or a
+/// pre-release of it, with nothing else. It becomes a path in a URL, so
+/// the text must be the tag's own, read by `queue::milestone::Tag`.
+fn release_tag(tag: &str) -> Option<Tag> {
+    let t = Tag::parse(tag.strip_prefix('v')?)?;
+    (format!("v{t}") == tag).then_some(t)
 }
 
 /// The tag `latest` names: one stable tag, alone on its line. Anything
@@ -76,7 +53,7 @@ fn is_tag(tag: &str) -> bool {
 pub fn read_latest(body: &[u8]) -> Result<String, String> {
     let text = std::str::from_utf8(body).map_err(|_| "latest is not text".to_owned())?;
     let tag = text.strip_suffix('\n').unwrap_or(text);
-    if !is_stable_tag(tag) {
+    if !release_tag(tag).is_some_and(|t| t.pre.is_none()) {
         return Err(format!("latest names {tag:?}, not a stable release tag"));
     }
     Ok(tag.to_owned())
@@ -102,7 +79,7 @@ pub fn download<R: Runner + ?Sized>(
     names: &[String],
     dir: &Path,
 ) -> Result<(), String> {
-    if !is_tag(tag) {
+    if release_tag(tag).is_none() {
         return Err(format!("{tag:?} is not a release tag"));
     }
     for n in names {

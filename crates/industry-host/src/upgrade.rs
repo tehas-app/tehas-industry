@@ -361,7 +361,9 @@ pub fn run<R: Runner>(
 
     let tag = match wanted {
         Some(t) => t.to_owned(),
-        None => provision::downloads::latest(r).map_err(|e| format!("the newest release: {e}"))?,
+        None => {
+            provision::layout::release::latest(r).map_err(|e| format!("the newest release: {e}"))?
+        }
     };
     let older = newer(&tag, current)?;
     // A change of `[[skills]]` takes effect on the next upgrade, which may
@@ -420,7 +422,7 @@ pub fn run<R: Runner>(
         say,
     )?;
     say(&format!("download {tag} for {arch}"));
-    provision::downloads::download(
+    provision::layout::release::download(
         r,
         &tag,
         &provision::layout::release::files(&tag, arch),

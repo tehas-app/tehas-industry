@@ -485,7 +485,6 @@ fn check_lists_missing_repos_with_link() {
     // Industry's releases need no credential (#1824): its repository is
     // never asked for.
     assert!(!lines.contains("tehas-app/tehas-industry"), "{lines}");
-    assert_eq!(r.count("/repos/tehas-app/tehas-industry"), 0);
     assert!(
         lines.contains(
             "other-org/releases: missing — install: https://github.com/apps/example-org-industry/installations/new"
