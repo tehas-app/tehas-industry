@@ -41,6 +41,7 @@ use crate::toolchain::{self, Toolchain};
 use provision::backend::Output;
 use provision::create::{self, Runner, Step, boot_step, run_steps};
 use provision::layout::{GATE_USER, Layout, USER as HOST_USER};
+use provision::systemd_argv;
 
 /// The container, and the user that runs the workshop in it. The user keeps
 /// millwright's name: the sessions it runs are millwright's.
@@ -988,12 +989,11 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
         ),
         incus(
             "pull the settings every five minutes",
-            exec(&[
-                "systemctl",
+            exec(&systemd_argv(
                 "enable",
-                "--now",
+                &["--now"],
                 "industry-workshop-pull.timer",
-            ]),
+            )),
         ),
         // The workshop reads the settings from the clone when it starts, and the
         // timer can be five minutes behind what this run read. A pull that
@@ -1008,21 +1008,29 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
         ),
         incus(
             "start the relay at boot",
-            exec(&["systemctl", "enable", "industry-workshop-relay.service"]),
+            exec(&systemd_argv(
+                "enable",
+                &[],
+                "industry-workshop-relay.service",
+            )),
         ),
         incus(
             "start the relay with what was written",
-            exec(&["systemctl", "restart", "industry-workshop-relay.service"]),
+            exec(&systemd_argv(
+                "restart",
+                &[],
+                "industry-workshop-relay.service",
+            )),
         ),
         incus(
             "start the workshop at boot",
-            exec(&["systemctl", "enable", "industry-workshop.service"]),
+            exec(&systemd_argv("enable", &[], "industry-workshop.service")),
         ),
         // Restarted, not only started: a new program or secret is read
         // when serve starts. The sessions resume from the state.
         incus(
             "start the workshop with what was written",
-            exec(&["systemctl", "restart", "industry-workshop.service"]),
+            exec(&systemd_argv("restart", &[], "industry-workshop.service")),
         ),
         patrol_left_in_container(),
         put(&Put {

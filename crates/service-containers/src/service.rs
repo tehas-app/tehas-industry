@@ -19,6 +19,7 @@ use crate::workshop::{
 };
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
+use provision::systemd_argv;
 use settings::Settings;
 
 /// The shortest key the workshop takes from either service.
@@ -261,11 +262,11 @@ pub(crate) fn start_steps(r: &Recipe, puts: &[Put], address: Ipv4Addr, port: u16
     vec![
         incus(
             r.enable_words,
-            exec_in(r.container, &["systemctl", "enable", r.unit]),
+            exec_in(r.container, &systemd_argv("enable", &[], r.unit)),
         ),
         incus(
             r.restart_words,
-            exec_in(r.container, &["systemctl", "restart", r.unit]),
+            exec_in(r.container, &systemd_argv("restart", &[], r.unit)),
         ),
         Step::new(r.answer_words, "sh", strings(&["-c", &answers])),
         drop_old_secrets(r, puts),
@@ -449,7 +450,7 @@ fn check_address<R: Runner>(r: &Recipe, run: &R, address: Ipv4Addr) -> Result<()
 fn turn_off(r: &Recipe) -> Step {
     incus(
         r.turn_off_words,
-        exec_in(r.container, &["systemctl", "disable", "--now", r.unit]),
+        exec_in(r.container, &systemd_argv("disable", &["--now"], r.unit)),
     )
 }
 
@@ -473,7 +474,7 @@ fn running<R: Runner>(r: &Recipe, run: &R) -> bool {
     ["is-enabled", "is-active"].iter().all(|q| {
         run.ask(
             "incus",
-            &exec_in(r.container, &["systemctl", q, "--quiet", r.unit]),
+            &exec_in(r.container, &systemd_argv(q, &["--quiet"], r.unit)),
         )
         .is_ok_and(|o| o.ok())
     })
