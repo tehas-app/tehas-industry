@@ -307,10 +307,8 @@ pub(crate) fn incus(what: &str, args: Vec<String>) -> Step {
 }
 
 /// Skipped when `args` exits 0 under incus.
-pub(crate) fn unless(mut step: Step, args: Vec<String>) -> Step {
-    step.check = "incus";
-    step.unless = Some(args);
-    step
+pub(crate) fn unless(step: Step, args: Vec<String>) -> Step {
+    step.unless_own(args)
 }
 
 /// A directory of `user`'s in `container`.

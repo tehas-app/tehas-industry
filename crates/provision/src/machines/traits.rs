@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use super::{
     Boot, Bridge, BridgeSpec, Did, Force, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids,
-    MachineName, MachineSpec, NameSuffix, Nic, Note, Pool, Presence, ProgramName, PutFile, Ran,
-    Reach, RootUsage, Run, Secret, Size, Target, UserName, Version,
+    Limits, MachineName, MachineSpec, NameSuffix, Nic, Note, OwnNic, Pool, Presence, ProgramName,
+    PutFile, Ran, Reach, RootUsage, Run, Secret, Size, Target, UserName, Version,
 };
 
 /// Reads only. Fleet, millwright's reports and the doctor take this.
@@ -24,13 +24,17 @@ pub trait Machines: MachineState {
     fn stop(&self, t: &Target) -> Did;
     /// `Refused(Running)` without `force`.
     fn delete(&self, t: &Target, force: Force) -> Did;
-    /// Asks until the machine has booted, for at most `limit`.
-    fn wait_booted(&self, t: &Target, limit: Duration) -> Got<Boot>;
-    fn size(&self, t: &Target) -> Got<Size>;
+    /// Asks until the machine has booted, for at most `limit`. Each state
+    /// it is seen in on the way is given to `seen`, once, as it changes.
+    fn wait_booted(&self, t: &Target, limit: Duration, seen: &mut dyn FnMut(&str)) -> Got<Boot>;
+    /// Its limits. A limit not set is none, never a failure.
+    fn limits(&self, t: &Target) -> Got<Limits>;
     fn resize(&self, t: &Target, to: Size) -> Did;
     /// None while the machine's device is its profile's.
     fn nic(&self, t: &Target) -> Got<Option<Nic>>;
-    fn set_nic(&self, t: &Target, nic: &Nic) -> Did;
+    /// Makes the device the machine's own when it is still its profile's,
+    /// then sets it to `nic`.
+    fn set_nic(&self, t: &Target, nic: &Nic) -> Got<OwnNic>;
     /// None when the note is not set.
     fn note(&self, m: &MachineName, n: Note) -> Got<Option<String>>;
     fn set_note(&self, m: &MachineName, n: Note, text: &str) -> Did;
@@ -89,11 +93,11 @@ impl<M: Machines + ?Sized> Machines for &M {
     fn delete(&self, t: &Target, force: Force) -> Did {
         (**self).delete(t, force)
     }
-    fn wait_booted(&self, t: &Target, limit: Duration) -> Got<Boot> {
-        (**self).wait_booted(t, limit)
+    fn wait_booted(&self, t: &Target, limit: Duration, seen: &mut dyn FnMut(&str)) -> Got<Boot> {
+        (**self).wait_booted(t, limit, seen)
     }
-    fn size(&self, t: &Target) -> Got<Size> {
-        (**self).size(t)
+    fn limits(&self, t: &Target) -> Got<Limits> {
+        (**self).limits(t)
     }
     fn resize(&self, t: &Target, to: Size) -> Did {
         (**self).resize(t, to)
@@ -101,7 +105,7 @@ impl<M: Machines + ?Sized> Machines for &M {
     fn nic(&self, t: &Target) -> Got<Option<Nic>> {
         (**self).nic(t)
     }
-    fn set_nic(&self, t: &Target, nic: &Nic) -> Did {
+    fn set_nic(&self, t: &Target, nic: &Nic) -> Got<OwnNic> {
         (**self).set_nic(t, nic)
     }
     fn note(&self, m: &MachineName, n: Note) -> Got<Option<String>> {

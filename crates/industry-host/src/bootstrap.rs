@@ -1,5 +1,5 @@
 //! `industry bootstrap <user@host>` from a laptop: download the release for
-//! the host's architecture with the laptop's own `gh` sign-in, check its
+//! the host's architecture, with no credential, check its
 //! signature here, copy the programs and the workshop's skills over ssh and
 //! run `init` there on this terminal.
 //! The host needs no token for it, and no secret is in a command line: the
@@ -9,26 +9,16 @@ use std::path::Path;
 
 use super::release;
 use provision::create::{Runner, Step};
-use provision::github;
 use provision::layout::Layout;
 
 const REMOTE_PRESEED: &str = "/tmp/industry-preseed.toml";
 
 /// The download, on the laptop: the release's tarball, hash and signature
-/// into `dir`, through github-client's code host port as the operator, with
-/// the token the laptop's `gh` is signed in with, or as a stranger when it
-/// has none, which a public release answers. The token goes in a request's
-/// header alone.
+/// into `dir`, from where industry's releases are published for anyone,
+/// with no credential (tehas-industry#1824).
 pub fn download<R: Runner>(r: &R, tag: &str, arch: &str, dir: &Path) -> Result<(), String> {
-    github::download_release(
-        r,
-        provision::layout::release::REPO,
-        tag,
-        &provision::layout::release::files(tag, arch),
-        dir,
-        &github::ambient(r),
-    )
-    .map_err(|e| format!("download {tag} for {arch}: {e}"))
+    provision::layout::release::download(r, tag, &provision::layout::release::files(tag, arch), dir)
+        .map_err(|e| format!("download {tag} for {arch}: {e}"))
 }
 
 /// After the check: copy, unpack the programs into `/usr/local/bin` and
