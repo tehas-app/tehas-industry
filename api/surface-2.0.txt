@@ -210,9 +210,6 @@ factory-api field Running::step
 factory-api field Running::step_number
 factory-api field Running::step_since
 factory-api field Running::step_total
-factory-api field Shaping::labels
-factory-api field Shaping::section
-factory-api field Shaping::skills
 factory-api field Status::demand
 factory-api field Status::hold
 factory-api field Status::limit
@@ -313,26 +310,16 @@ factory-api fn factory::api_args
 factory-api fn factory::quote
 factory-api fn factory::state_pack_args
 factory-api fn factory::state_unpack_args
-factory-api fn factory::status_args
-factory-api fn factory::status_text_args
 factory-api fn factory::update_args
 factory-api fn history_after
 factory-api fn history_all
-factory-api fn history_issue
-factory-api fn host_message_clear
 factory-api fn host_message_link_ok
-factory-api fn host_message_list
 factory-api fn host_message_text
 factory-api fn issue_list
 factory-api fn line_ended
-factory-api fn mcp::cycle_issues
 factory-api fn mcp::history_line
-factory-api fn mcp::overview
 factory-api fn mcp::session_ended
 factory-api fn mcp::status_of_health
-factory-api fn mcp::status_repo
-factory-api fn order_clear
-factory-api fn order_show
 factory-api fn refresh_pr_args
 factory-api fn settings_rules::rules_args
 factory-api fn settings_rules::valid_answers
@@ -466,7 +453,6 @@ factory-api struct Preview
 factory-api struct Room
 factory-api struct RukasVersion
 factory-api struct Running
-factory-api struct Shaping
 factory-api struct Start
 factory-api struct Status
 factory-api struct Versions
@@ -715,6 +701,7 @@ flag industry workshop create --secrets
 flag industry workshop create --skills
 gateway-header authorization
 gateway-header x-tehas-issue
+gateway-passthrough model-status
 gateway-route ANY /<pool>/v1/<path>
 gateway-route GET /<pool>/v1/models
 gateway-status 400
@@ -1143,6 +1130,7 @@ obeya-sentence Your account cannot read this factory's repository.
 release-tracker section ## Parts
 release-tracker title vX.Y.Z
 route GET /api/<factory>/messages/<id>
+route GET /auth/frame
 route GET /health
 route GET /host/bridge.json
 route GET /host/obeya/ticket/<n>
@@ -1201,7 +1189,6 @@ secret INDUSTRY_WORKSHOP_SENDER_<NAME>
 section factory.toml [alerts]
 section factory.toml [budget]
 section factory.toml [github]
-section factory.toml [machine]
 section factory.toml [models]
 section factory.toml [release]
 section factory.toml [remanufacture]
@@ -1211,7 +1198,6 @@ section industry.toml [[pool.<name>.servers]]
 section industry.toml [[skills]]
 section industry.toml [alerts]
 section industry.toml [archive]
-section industry.toml [backend]
 section industry.toml [concierge.factory.<project>]
 section industry.toml [concierge.limits]
 section industry.toml [concierge]
@@ -1240,8 +1226,6 @@ setting factory.toml [budget] tokens_per_day
 setting factory.toml [budget] tokens_per_month
 setting factory.toml [github] app_id
 setting factory.toml [github] slug
-setting factory.toml [machine] packages
-setting factory.toml [machine] ssh_keys
 setting factory.toml [models] adversarial_developer
 setting factory.toml [models] code_review_specialist
 setting factory.toml [models] default
@@ -1274,11 +1258,6 @@ setting industry.toml [[skills]] repo
 setting industry.toml [alerts] freeze_after
 setting industry.toml [alerts] pause_after
 setting industry.toml [archive] dir
-setting industry.toml [backend] image
-setting industry.toml [backend] kind
-setting industry.toml [backend] platform
-setting industry.toml [backend] release_repo
-setting industry.toml [backend] user
 setting industry.toml [concierge.factory.<project>] dashboard
 setting industry.toml [concierge.factory.<project>] mcp_url
 setting industry.toml [concierge.factory.<project>] repo
@@ -1360,6 +1339,8 @@ setting industry.toml [workshop] vision_model
 setting industry.toml [workshop] wizard
 value factory.toml [alerts] freeze_after off
 value factory.toml [alerts] pause_after off
+value factory.toml [release] roll off
+value factory.toml [release] roll prepare
 value factory.toml [workshop] milestones hand
 value factory.toml [workshop] milestones industry
 value factory.toml [workshop] milestones none
@@ -1370,7 +1351,6 @@ value factory.toml priority low
 value factory.toml priority normal
 value industry.toml [alerts] freeze_after off
 value industry.toml [alerts] pause_after off
-value industry.toml [backend] kind incus
 value industry.toml [obeya] memory local
 value industry.toml [obeya] memory vipune
 value industry.toml [workshop] tickets labels
