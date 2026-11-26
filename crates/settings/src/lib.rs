@@ -24,7 +24,7 @@
 //! [backend]
 //! kind = "incus"         # how factories' machines are reached; incus only, so far
 //! user = "tehas"         # the factory's user on its machine
-//! release_repo = "tehas-app/tehas"  # optional, this is the default: factories are
+//! release_repo = "tehas-app/tehas-factory"  # optional, this is the default: factories are
 //!                        # installed from that repository's signed releases
 //! platform = "git@github.com:janit/tehas.git"  # instead of release_repo: the
 //!                        # development path, a checkout cloned here at the tag
@@ -2280,7 +2280,14 @@ pub enum Source {
 }
 
 /// Where tehas's releases are unless the backend names another repository.
-pub const RELEASE_REPO_DEFAULT: &str = "tehas-app/tehas";
+pub const RELEASE_REPO_DEFAULT: &str = "tehas-app/tehas-factory";
+
+/// tehas's repository before its rename to [`RELEASE_REPO_DEFAULT`]. GitHub
+/// answers a stranger's read of the old name with a redirect, not 200, so a
+/// release read there took the public repository for a private one and
+/// asked for the App's installation on it (tehas-industry#1824). A backend
+/// that names it reads the new name.
+pub const RELEASE_REPO_RENAMED: &str = "tehas-app/tehas";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pool {
@@ -3893,7 +3900,11 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
                     Some(Source::Checkout { platform })
                 }
                 (None, repo) => {
-                    let repo = repo.unwrap_or_else(|| RELEASE_REPO_DEFAULT.to_owned());
+                    let repo = match repo {
+                        None => RELEASE_REPO_DEFAULT.to_owned(),
+                        Some(r) if r == RELEASE_REPO_RENAMED => RELEASE_REPO_DEFAULT.to_owned(),
+                        Some(r) => r,
+                    };
                     if !is_repo(&repo) {
                         problems.push(format!(
                             "industry.toml: backend release_repo {repo:?} is not owner/name"

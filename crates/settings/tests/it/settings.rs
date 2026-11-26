@@ -215,9 +215,19 @@ fn factories_come_from_signed_releases_unless_a_checkout_is_named() {
     assert_eq!(
         source(&repo.load().unwrap()),
         Source::Release {
-            repo: "tehas-app/tehas".to_owned()
+            repo: "tehas-app/tehas-factory".to_owned()
         },
         "the default: tehas's own releases"
+    );
+    // The name before the rename reads as the new one (#1824): GitHub
+    // answers a stranger's read of it with a redirect, so the public
+    // repository looked private and the App was asked for there.
+    backend("release_repo = \"tehas-app/tehas\"\n");
+    assert_eq!(
+        source(&repo.load().unwrap()),
+        Source::Release {
+            repo: "tehas-app/tehas-factory".to_owned()
+        },
     );
     backend("release_repo = \"acme/tehas-fork\"\n");
     assert_eq!(

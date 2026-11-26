@@ -15,7 +15,7 @@ use crate::create::Runner;
 use crate::host::layout::Layout;
 
 /// Where tehas's releases are.
-pub const REPO: &str = "tehas-app/tehas";
+pub const REPO: &str = settings::RELEASE_REPO_DEFAULT;
 
 /// The command a person types.
 pub const PROGRAM: &str = "tehas";
