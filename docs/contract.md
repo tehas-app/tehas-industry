@@ -2157,6 +2157,18 @@ in a 2.x minor release. Nothing in an answer changes.
 | --- | --- | --- |
 | The words of an `/obeya/*` refusal other than the four `obeya-sentence`s are for a person, not a key, and may change in a 2.x minor; the status says the class | contract text | Obeya, which compares only the key, "cannot read" and "plans no releases" sentences and reads a 409 by its status, so nothing it does changes. No `factory-api` item changes, so the end-to-end tests are not affected |
 
+### `[release] roll`'s values are on the surface
+
+The words `[release] roll` takes were parsed by settings' `roll_of` from
+its own text, so the surface listed nothing for them and a word could
+join or leave with no test. From 2.0.0 settings' `Roll` parses them, and
+the surface lists each. Only added: no behaviour changes, the same two
+words load as before, and an unknown word gets the same refusal.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `value factory.toml [release] roll off` and `value factory.toml [release] roll prepare` join `api/surface-2.0.txt`, listed from settings' `Roll` | `value` | Hosts' `factory.toml`, which holds the setting; the words themselves load and refuse exactly as before, so no reader changes |
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

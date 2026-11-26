@@ -685,7 +685,7 @@ mod tests {
         for attrs in [
             "",
             "#[serde(rename_all = \"PascalCase\")]",
-            "#[serde(rename_all = \"SnakeCase\")]",
+            "#[serde(rename_all = \"snake_case\")]",
         ] {
             let body =
                 format!("#[derive(Deserialize)]\n{attrs}\npub enum Roll {{ Off, Prepare }}\n");
