@@ -2,18 +2,18 @@
 
 use crate::common;
 
-use std::io;
 use std::path::{Path, PathBuf};
 
-use common::{Host, Script};
+use common::{Host, Script, gateway};
 use industry_host::check;
 use industry_host::creds::{elevate, elevate_obeya, elevate_wizard, elevate_workshop};
 use industry_host::init::{Outcome, Stop, run, take_away_left_behind, units_only};
 use industry_host::prompt::Never;
-use provision::backend::Output;
-use provision::create::Runner;
 use provision::layout::Layout;
 use provision::layout::answers::{Answers, save};
+use provision::{
+    Call, MachineName, Op, Presence, Reach, Refusal, Target, Times, Version, refuses, times_out,
+};
 
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -72,15 +72,9 @@ fn ready() -> (testing::TestDir, Layout, Host) {
     h.answer("systemctl --version", 0, "systemd 257 (257.9)\n");
     h.answer("ip -j -4 addr", 0, "[]");
     h.answer("ip -j -4 route", 0, "[]");
-    h.answer("incus --version", 0, "7.2\n");
     h.answer("sh -c snap list lxd", 1, "");
     h.answer("systemctl is-active --quiet docker", 1, "");
     h.answer("firewall-cmd --state", 1, "");
-    h.answer(
-        "incus network get incusbr0 ipv4.address",
-        0,
-        "192.0.2.1/24\n",
-    );
     h.answer("systemd-creds decrypt", 0, SECRETS);
     (r, l, h)
 }
@@ -245,7 +239,8 @@ fn preflight_problem_stops_before_any_step() {
         }
         other => panic!("{other:?}"),
     }
-    assert!(!h.ran("useradd") && !h.ran("apt-get") && !h.ran("incus admin"));
+    assert!(!h.ran("useradd") && !h.ran("apt-get"));
+    assert!(h.port().never(|c| matches!(c, Call::InitStorage)));
     assert!(!l.units().exists(), "no unit written");
 }
 
@@ -284,18 +279,39 @@ fn units_start_once_the_secrets_are_there() {
 
 #[test]
 fn done_prints_create_lines_for_missing_factories() {
+    let next = "next: sudo industry factory create acme-web".to_owned();
+    let said_of = |h: &Host, l: &Layout| {
+        let mut said = Vec::new();
+        run(h, l, Some(answers()), &mut Never, &mut |s: &str| {
+            said.push(s.to_owned())
+        })
+        .unwrap();
+        said
+    };
     let (_r, l, h) = ready();
-    h.answer("incus query /1.0/instances/acme-web/state", 1, "");
-    let mut said = Vec::new();
-    run(&h, &l, Some(answers()), &mut Never, &mut |s: &str| {
-        said.push(s.to_owned())
-    })
-    .unwrap();
-    assert!(
-        said.iter()
-            .any(|s| s == "next: sudo industry factory create acme-web"),
-        "{said:#?}"
+    let said = said_of(&h, &l);
+    assert!(said.contains(&next), "{said:#?}");
+    // A machine that is there, running or not, has nothing next; nor has
+    // one whose state does not read, which answered.
+    let acme = Target::Factory(MachineName::new("acme-web").unwrap());
+    for p in [Presence::Running, Presence::Stopped] {
+        let (_r, l, h) = ready();
+        h.port().machine(&acme, p);
+        assert!(!said_of(&h, &l).contains(&next), "{p:?}");
+    }
+    let (_r, l, h) = ready();
+    h.port().machine(&acme, Presence::Running).fail(
+        Op::State,
+        Times::Always,
+        provision::odd(Op::State, "Frozen"),
     );
+    assert!(!said_of(&h, &l).contains(&next));
+    // One the host cannot be asked about is said to be made.
+    let (_r, l, h) = ready();
+    h.port()
+        .machine(&acme, Presence::Running)
+        .fail(Op::State, Times::Always, times_out(Op::State));
+    assert!(said_of(&h, &l).contains(&next));
 }
 
 /// The storage, in init's words at b76a24f5: done already on a host that
@@ -315,15 +331,27 @@ fn the_storage_says_and_fails_in_init_s_words() {
         said.contains(&"Incus storage: already done".to_owned()),
         "{said:#?}"
     );
-    let (_r, l, h) = ready();
-    h.answer_containing("storage show default", 1, "");
+    assert!(h.port().never(|c| matches!(c, Call::InitStorage)));
+    let no_pool = || {
+        let (r, l, h) = ready();
+        h.port()
+            .host(Some(Version { major: 7, minor: 2 }), false, true);
+        (r, l, h)
+    };
+    let (_r, l, h) = no_pool();
     let (_, said) = said_of(&h, &l);
     assert!(said.contains(&"Incus storage".to_owned()), "{said:#?}");
+    assert!(h.port().calls().contains(&Call::InitStorage));
+    // A pool the host cannot be asked about is made too.
     let (_r, l, h) = ready();
-    h.answer_containing("storage show default", 1, "");
-    h.answer_containing("admin init", 1, "");
+    h.port().fail(Op::Pool, Times::Always, times_out(Op::Pool));
+    said_of(&h, &l).0.unwrap();
+    assert!(h.port().calls().contains(&Call::InitStorage));
+    let (_r, l, h) = no_pool();
+    h.port()
+        .fail(Op::InitStorage, Times::Always, times_out(Op::InitStorage));
     match said_of(&h, &l).0 {
-        Err(Stop::Failed(e)) => assert_eq!(e, "Incus storage: exit 1: failed"),
+        Err(Stop::Failed(e)) => assert_eq!(e, "Incus storage: no answer in 25s"),
         other => panic!("{other:?}"),
     }
 }
@@ -357,14 +385,10 @@ fn check_collects_every_failure() {
         "",
     );
     h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
-    h.answer("incus exec industry-check -- sh -c", 1, "");
+    h.port().reachable(&[gateway()]);
     let s = settings::load(&l.settings()).unwrap();
     let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
     assert!(e.len() >= 3, "{e:#?}");
-    assert!(
-        h.ran("incus delete --force industry-check"),
-        "the probe is removed"
-    );
 }
 
 #[test]
@@ -372,137 +396,41 @@ fn check_probes_github_and_the_gateway_from_a_container() {
     let (_r, l, h) = ready();
     let s = settings::load(&l.settings()).unwrap();
     check::run(&h, &l, &s, &mut quiet()).unwrap();
-    let calls = h.calls.borrow().join("\n");
-    assert!(calls.contains("https://github.com"), "{calls}");
-    assert!(calls.contains("nc -z -w 3 192.0.2.1 8480"), "{calls}");
-    drop(calls);
-}
-
-/// The fake host, with the probe's launch answered by `launch`: a launch
-/// that cannot spawn, or one that exits with a message.
-struct Launch<'a> {
-    host: &'a Host,
-    launch: fn() -> io::Result<Output>,
-}
-
-impl Runner for Launch<'_> {
-    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        self.host.ask(program, args)
-    }
-
-    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        self.run_last_error(program, args, &[])
-    }
-
-    fn run_last_error(
-        &self,
-        program: &str,
-        args: &[String],
-        env: &[(String, String)],
-    ) -> io::Result<Output> {
-        if program == "incus" && args.first().is_some_and(|a| a == "launch") {
-            self.host
-                .calls
-                .borrow_mut()
-                .push(format!("{program} {}", args.join(" ")));
-            return (self.launch)();
-        }
-        self.host.run_last_error(program, args, env)
-    }
-
-    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
-        self.host.input(program, args, stdin)
-    }
-
-    fn github_api(&self) -> String {
-        self.host.github_api()
-    }
-}
-
-impl industry_host::HostRunner for Launch<'_> {}
-
-/// The check's failures with no probe container and a launch answered by
-/// `launch`.
-fn no_probe(launch: fn() -> io::Result<Output>) -> (Vec<String>, Host) {
-    let (_r, l, h) = ready();
-    h.answer("incus info industry-check", 1, "");
-    h.answer("incus exec industry-check", 1, "");
-    let s = settings::load(&l.settings()).unwrap();
-    let e = check::run(&Launch { host: &h, launch }, &l, &s, &mut quiet()).unwrap_err();
-    (e, h)
-}
-
-fn no_reach_line(failed: &[String]) {
+    let calls = h.port().calls();
     assert!(
-        !failed.iter().any(|f| f.contains("cannot reach")),
-        "no probe ran, so nothing is said of the network: {failed:#?}"
+        calls.contains(&Call::Reach(vec![Reach::GitHub, gateway()])),
+        "{calls:?}"
     );
 }
 
+/// A probe that cannot be made is the check's failure, in the probe's own
+/// words, and nothing is said of the network.
 #[test]
-fn check_says_why_the_probe_cannot_launch() {
-    let (failed, h) = no_probe(|| {
-        Ok(Output {
-            status: Some(1),
-            stdout: Vec::new(),
-            stderr: "Error: Failed instance creation: no storage pool".to_owned(),
-        })
-    });
-    let launch: Vec<&String> = failed
-        .iter()
-        .filter(|f| f.contains("cannot start a container"))
-        .collect();
-    assert_eq!(
-        launch,
-        [
-            "cannot start a container from images:alpine/3.22 on the bridge: exit 1: \
-          Error: Failed instance creation: no storage pool"
-        ],
-        "{failed:#?}"
-    );
-    no_reach_line(&failed);
-    assert!(!h.ran("incus exec industry-check"), "no probe to run in");
-    assert!(
-        h.ran("incus delete --force industry-check"),
-        "the probe is still removed"
-    );
-}
-
-#[test]
-fn check_says_incus_cannot_run_for_the_probe() {
-    let (failed, h) = no_probe(|| {
-        Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "incus: No such file or directory",
-        ))
-    });
-    let launch: Vec<&String> = failed
-        .iter()
-        .filter(|f| f.contains("cannot start a container"))
-        .collect();
-    assert_eq!(
-        launch,
-        [
-            "cannot start a container from images:alpine/3.22 on the bridge: \
-          incus: No such file or directory"
-        ],
-        "{failed:#?}"
-    );
-    no_reach_line(&failed);
-    assert!(!h.ran("incus exec industry-check"), "no probe to run in");
-}
-
-#[test]
-fn check_with_a_launched_probe_still_says_github_is_out_of_reach() {
+fn check_says_why_the_probe_cannot_be_made() {
     let (_r, l, h) = ready();
-    h.answer("incus info industry-check", 1, "");
-    h.answer("incus exec industry-check -- sh -c", 1, "");
+    h.port()
+        .fail(Op::Reach, Times::Always, refuses(Refusal::Invalid));
     let s = settings::load(&l.settings()).unwrap();
     let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
-    assert!(h.ran("incus launch images:alpine/3.22 industry-check"));
+    assert_eq!(e, ["refused"], "{e:#?}");
+}
+
+#[test]
+fn check_with_a_probe_says_github_is_out_of_reach() {
+    let (_r, l, h) = ready();
+    h.port().reachable(&[gateway()]);
+    let s = settings::load(&l.settings()).unwrap();
+    let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
     assert_eq!(
         e,
         vec!["a container on the bridge cannot reach https://github.com".to_owned()],
+    );
+    let (_r, l, h) = ready();
+    h.port().reachable(&[Reach::GitHub]);
+    let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
+    assert_eq!(
+        e,
+        vec!["a container on the bridge cannot reach the gateway at 192.0.2.1:8480".to_owned()],
     );
 }
 

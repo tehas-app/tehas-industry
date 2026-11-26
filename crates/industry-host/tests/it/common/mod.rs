@@ -1,6 +1,7 @@
 //! The fake host for the host tests, `testing::fake_host` on provision's
 //! `Runner` with tehas's fake site over one `World` per repository as its
-//! code host (I4 slice 22b), and a prompt that answers from a script.
+//! code host (I4 slice 22b) and the machine port's fake world as its
+//! machines, and a prompt that answers from a script.
 
 #![allow(dead_code)]
 
@@ -10,10 +11,14 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use industry_host::HostRunner;
 use industry_host::prompt::Prompt;
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::github::Reach;
+use provision::{
+    Bridge, BridgeProbe, FakeMachines, MachineHost, Machines, Reach as Reaches, Version,
+};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{Actor, Scope, Site};
 use testing::fake_host::{self, Reply};
@@ -136,10 +141,42 @@ impl Shelf {
     }
 }
 
-/// The fake host, with the code host its runner asks and the object
-/// storage it downloads industry's releases from.
-#[derive(Default)]
-pub struct Host(fake_host::Host, pub Code, pub Shelf);
+/// The fake host, with the code host its runner asks, the object storage
+/// it downloads industry's releases from, and its machines.
+pub struct Host(fake_host::Host, pub Code, pub Shelf, FakeMachines);
+
+/// The bridge of the example's `[gateway] listen`.
+const BRIDGE_AT: Bridge = Bridge::At(std::net::Ipv4Addr::new(192, 0, 2, 1), 24);
+
+/// The example's gateway, as a container on the bridge reaches it.
+pub fn gateway() -> Reaches {
+    Reaches::Gateway("192.0.2.1:8480".parse().unwrap())
+}
+
+/// A host that is ready for init: Incus 7.2 with its storage, the bridge
+/// at the example's address on the default profile, and a container on it
+/// reaches GitHub and the example's gateway. No machine is made.
+impl Default for Host {
+    fn default() -> Host {
+        let port = FakeMachines::new();
+        port.host(Some(Version { major: 7, minor: 2 }), true, true)
+            .with_bridge(Some(BRIDGE_AT))
+            .reachable(&[Reaches::GitHub, gateway()]);
+        Host(
+            fake_host::Host::default(),
+            Code::default(),
+            Shelf::default(),
+            port,
+        )
+    }
+}
+
+impl Host {
+    /// The machines and the host's side of the machine port.
+    pub fn port(&self) -> &FakeMachines {
+        &self.3
+    }
+}
 
 impl Deref for Host {
     type Target = fake_host::Host;
@@ -162,6 +199,10 @@ fn out(reply: Reply) -> io::Result<Output> {
 }
 
 impl Runner for Host {
+    fn machines(&self) -> impl Machines + '_ {
+        &self.3
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         out(self.call(program, args))
     }
@@ -213,7 +254,11 @@ impl Runner for Host {
     }
 }
 
-impl industry_host::HostRunner for Host {}
+impl HostRunner for Host {
+    fn host(&self) -> impl MachineHost + BridgeProbe + '_ {
+        &self.3
+    }
+}
 
 /// Answers questions from a script; a question past its end is refused, as
 /// a preseeded run refuses every one.

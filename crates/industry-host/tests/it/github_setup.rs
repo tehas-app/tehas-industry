@@ -911,10 +911,10 @@ fn setup_takes_an_existing_app() {
     assert_eq!(r.count("app-manifests"), 0);
 }
 
+/// A host with no bridge yet.
 fn init_host() -> common::Host {
     let h = common::Host::default();
-    h.answer("incus network show incusbr0", 1, "");
-    h.answer("incus profile device get default eth0", 1, "");
+    h.port().with_bridge(None);
     h
 }
 
