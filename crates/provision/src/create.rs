@@ -856,14 +856,20 @@ fn wait_within(child: &mut Child, program: &str, bound: Duration) -> io::Result<
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) if began.elapsed() < bound => thread::sleep(ASK_POLL),
-            ended => {
+            Ok(None) => {
+                // At the bound the group is ended: children outliving the
+                // child is what the bound must not leave behind.
                 kill_group(child);
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(match ended {
-                    Err(e) => io::Error::new(e.kind(), format!("{program}: {e}")),
-                    _ => no_answer(program, bound),
-                });
+                return Err(no_answer(program, bound));
+            }
+            // A try_wait that cannot answer is not the bound: no group is
+            // ended then, only the child is, as before groups were.
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::new(e.kind(), format!("{program}: {e}")));
             }
         }
     }
