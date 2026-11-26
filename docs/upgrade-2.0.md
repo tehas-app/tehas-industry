@@ -243,6 +243,11 @@ in the settings repository before the upgrade.
     step 5, written under 1.0.x. If the workshop is still down, start it:
     `sudo incus exec workshop -- systemctl start
     industry-workshop.service`, or `sudo industry workshop create`.
+    Then, once no factory will go back to tehas 1.x, remove `TEHAS_TOP`,
+    `TEHAS_SPEC_PIPE`, `TEHAS_WIKI` and `TEHAS_REVIEW` from each
+    factory's `instance.env` in the settings checkout. Industry keeps them
+    through the upgrade, because tehas 1.x still reads them (#1772), and
+    tehas 2.0 warns about each one on every command until they go (#1857).
 
 If a step fails, fix the cause and rerun that step: every step is its own
 command, safe to rerun, and the state is visible in `systemctl
