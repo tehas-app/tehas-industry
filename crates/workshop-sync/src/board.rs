@@ -129,16 +129,35 @@ impl Board {
     /// tickets and releases answers list as `left_out`. Both are set under
     /// one lock, so no answer sees a ticket gone from `open` and not yet
     /// left out.
+    ///
+    /// Each issue whose millwright acts or logbook read other than the kept
+    /// read's, by their content, tells its streams once, after the store,
+    /// so a page re-reads the ticket (IND-B82). An issue with no kept read
+    /// (the first sync after a start, a new issue, one that was left out)
+    /// tells nothing: a page that never saw it reads it whole when opened,
+    /// and a hint for every open ticket at a start would flood the streams.
     pub fn open_read(
         &self,
         factory: &str,
         open: BTreeMap<u64, tehas_ports::WorkItem>,
         left_out: BTreeMap<u64, String>,
     ) {
-        if let Some(tab) = self.tabs.get(factory) {
+        let Some(tab) = self.tabs.get(factory) else {
+            return;
+        };
+        let told: Vec<u64> = {
             let mut s = lock(&tab.synced);
+            let told = open
+                .iter()
+                .filter(|(n, new)| s.open.get(n).is_some_and(|old| !tells_alike(old, new, **n)))
+                .map(|(n, _)| *n)
+                .collect();
             s.open = open;
             s.left_out = left_out;
+            told
+        };
+        for n in told {
+            let _ = self.changes.send(Change::Ticket(factory.to_owned(), n));
         }
     }
 
@@ -327,6 +346,13 @@ impl Board {
     }
 }
 
+/// Whether two reads of ticket `n` give the same millwright acts and the
+/// same logbook, as Obeya's ticket view shows them.
+fn tells_alike(old: &tehas_ports::WorkItem, new: &tehas_ports::WorkItem, n: u64) -> bool {
+    crate::obeya::item_millwright_acts(old, n) == crate::obeya::item_millwright_acts(new, n)
+        && crate::ticket_chat::logbook(old) == crate::ticket_chat::logbook(new)
+}
+
 /// A std mutex's guard, poison or not: every value behind one here is whole
 /// between statements.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -411,7 +437,9 @@ pub enum Change {
     Queue(String),
     Presence(String),
     Waits(String),
-    /// A press on a ticket of a factory: every chat about it hears.
+    /// A press on a ticket of a factory, a newer read of it behind a page,
+    /// or a sync that read its millwright acts or logbook changed: every
+    /// chat about it hears.
     Ticket(String, u64),
     /// A message in one person's chat about a ticket: only theirs hears.
     Chat(String, u64, String),
