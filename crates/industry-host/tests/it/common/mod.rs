@@ -248,3 +248,16 @@ impl Prompt for Script {
         Ok(())
     }
 }
+
+/// The host command a step runs.
+pub fn line(s: &provision::create::Step) -> &provision::create::HostLine {
+    s.line().expect("a step on the host")
+}
+
+/// The host command a step is skipped for, and its arguments.
+pub fn unless(s: &provision::create::Step) -> (&'static str, String) {
+    match &s.unless {
+        Some(provision::create::Probe::Host(l)) => (l.program, l.args.join(" ")),
+        other => panic!("{other:?}"),
+    }
+}

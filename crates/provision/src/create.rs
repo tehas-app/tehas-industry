@@ -25,81 +25,161 @@
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::backend::{Output, first_line};
-use crate::machines::Machines;
+use crate::machines::{
+    Boot as MachineBoot, Fault, GIB, GuestCommand, Image, Kind, Limits, MachineSpec, MachineState,
+    Machines, MemoryLimit, Nic, OwnNic, Presence, Ran, Refusal, Run, Size, Target, UserName, Who,
+};
 use settings::envfile::{sets, value_of};
 use settings::view::push::{MAX_CYCLES, MCP_KEYS, mcp_readers, providers};
+
+/// A command on the host: a program and its arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostLine {
+    pub program: &'static str,
+    pub args: Vec<String>,
+}
+
+/// What a step does: a command on the host, or a change on a factory's
+/// machine through the machine port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Act {
+    Host(HostLine),
+    Machine { on: String, act: MachineAct },
+}
+
+/// A change on a factory's machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MachineAct {
+    /// Made from `image` at its size when it is not there; one that is
+    /// there is already done.
+    Launch {
+        image: String,
+        cpus: u32,
+        memory_gib: u32,
+    },
+    Start,
+    /// Asked until it has booted, each state seen said.
+    WaitBooted,
+    /// Its own network device, isolated from the other machines.
+    Isolate,
+    Exec(Run),
+}
+
+/// What a step is skipped for: a command that exits 0.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Probe {
+    Host(HostLine),
+    Machine { on: String, run: Run },
+}
 
 /// One command, with what it is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     pub what: String,
-    pub program: &'static str,
-    pub args: Vec<String>,
+    pub act: Act,
     /// Variables set for the command alone. A secret travels here, never in
-    /// `args` (AGENTS.md rule 5).
+    /// its arguments (AGENTS.md rule 5).
     pub env: Vec<(String, String)>,
-    /// Skip the step when this command of `check` exits 0: what it makes
-    /// is there already.
-    pub unless: Option<Vec<String>>,
-    /// The program `unless` runs: incus, unless a step says otherwise.
-    pub check: &'static str,
+    /// Skip the step when this exits 0: what it makes is there already.
+    pub unless: Option<Probe>,
     /// Given on its standard input, and never shown: a secret on its way
     /// into a credential or a file of the workshop's container travels here.
     pub stdin: Option<String>,
-    /// The container whose boot this step waits for: the step asks for its
-    /// state, again and again, until [`boot_state`] says it has booted.
-    pub boot_of: Option<String>,
     /// Its failure quotes the last line it printed on standard error: tehas
     /// names there what it refused.
     pub last_error: bool,
 }
 
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|a| (*a).to_owned()).collect()
+}
+
 impl Step {
+    /// `program args` on the host.
     pub fn new(what: &str, program: &'static str, args: Vec<String>) -> Step {
+        Step::of(what, Act::Host(HostLine { program, args }))
+    }
+
+    /// `act` on the machine `on`.
+    pub fn machine(what: &str, on: &str, act: MachineAct) -> Step {
+        Step::of(
+            what,
+            Act::Machine {
+                on: on.to_owned(),
+                act,
+            },
+        )
+    }
+
+    fn of(what: &str, act: Act) -> Step {
         Step {
             what: what.to_owned(),
-            program,
-            args,
+            act,
             env: Vec::new(),
             unless: None,
-            check: "incus",
             stdin: None,
-            boot_of: None,
             last_error: false,
         }
     }
 
-    /// Skip it when `program args` exits 0.
+    /// The host command it runs; none for a step on the machine port.
+    pub fn line(&self) -> Option<&HostLine> {
+        match &self.act {
+            Act::Host(line) => Some(line),
+            Act::Machine { .. } => None,
+        }
+    }
+
+    /// The host command it runs, for a caller that asks it itself.
+    pub fn host(&self) -> Result<&HostLine, String> {
+        self.line()
+            .ok_or_else(|| format!("{}: not a command on the host", self.what))
+    }
+
+    /// Skip it when `program args` exits 0 on the host.
     pub fn unless_cmd(mut self, program: &'static str, args: &[&str]) -> Step {
-        self.check = program;
-        self.unless = Some(args.iter().map(|a| (*a).to_owned()).collect());
+        self.unless = Some(Probe::Host(HostLine {
+            program,
+            args: strings(args),
+        }));
+        self
+    }
+
+    /// Skip it when its own host program exits 0 with `args`. Only for a
+    /// step on the host: a machine act has no program of its own.
+    pub fn unless_own(mut self, args: Vec<String>) -> Step {
+        match &self.act {
+            Act::Host(line) => {
+                self.unless = Some(Probe::Host(HostLine {
+                    program: line.program,
+                    args,
+                }));
+            }
+            Act::Machine { .. } => {
+                debug_assert!(false, "{}: unless_own on a machine act", self.what)
+            }
+        }
+        self
+    }
+
+    /// Skip it when `run` exits 0 on the machine `on`.
+    pub fn unless_in(mut self, on: &str, run: Run) -> Step {
+        self.unless = Some(Probe::Machine {
+            on: on.to_owned(),
+            run,
+        });
         self
     }
 
     /// Give it `text` on its standard input.
     pub fn input(mut self, text: String) -> Step {
         self.stdin = Some(text);
-        self
-    }
-
-    /// `incus` with `args`: the shape every part of industry uses to talk to
-    /// a machine.
-    pub fn incus(what: &str, args: &[&str]) -> Step {
-        Step::new(
-            what,
-            "incus",
-            args.iter().map(|a| (*a).to_owned()).collect(),
-        )
-    }
-
-    fn unless(mut self, args: &[&str]) -> Step {
-        self.unless = Some(args.iter().map(|a| (*a).to_owned()).collect());
         self
     }
 }
@@ -129,6 +209,18 @@ pub trait Runner {
         args: &[String],
         env: &[(String, String)],
     ) -> io::Result<Output> {
+        self.run_env(program, args, env)
+    }
+    /// `run_env`, ended at `bound`. A fake that has no clock keeps
+    /// `run_env`.
+    fn run_env_within(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        let _ = bound;
         self.run_env(program, args, env)
     }
     /// `ask`, with `env` set for the command: a token for a command whose
@@ -312,6 +404,27 @@ impl Runner for System {
         })
     }
 
+    fn run_env_within(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        let named = |e: io::Error| io::Error::new(e.kind(), format!("{program}: {e}"));
+        let mut child = Command::new(program)
+            .args(args)
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .stdin(Stdio::null())
+            .spawn()
+            .map_err(named)?;
+        let status = wait_within(&mut child, program, bound)?;
+        Ok(Output {
+            status: status.code(),
+            ..Output::default()
+        })
+    }
+
     fn run_env(
         &self,
         program: &str,
@@ -356,6 +469,26 @@ impl Machine<'_> {
         format!("{}/tehas/current", self.home())
     }
 
+    /// Its size as the port takes it.
+    fn size(&self) -> Result<Size, String> {
+        size_of(self.cpus, self.memory_gib)
+    }
+
+    /// The machine on the port.
+    fn target(&self) -> Result<Target, String> {
+        crate::hold::machine(self.name).map(Target::Factory)
+    }
+
+    /// `program args` as root on the machine, asked as a question is: what
+    /// it printed, or why the machine could not run it.
+    fn ask_root<R: Runner>(&self, runner: &R, program: &str, args: &[&str]) -> Result<Ran, String> {
+        let run = root_ask(program, args)?;
+        runner
+            .machines()
+            .exec(&self.target()?, &run)
+            .map_err(|e| e.to_string())
+    }
+
     /// `incus exec` as root.
     pub fn root(&self, args: &[&str]) -> Vec<String> {
         let mut out = vec!["exec", self.name, "--"];
@@ -364,86 +497,94 @@ impl Machine<'_> {
     }
 }
 
-/// Make the container and the user, and wait for systemd. Each only when
-/// missing.
 /// Machines on one bridge reach each other directly, past the host's
 /// firewall. With port isolation a factory's machine reaches only the host
 /// and the outside: a cycle in one factory cannot read another's dashboard
 /// or previews, which listen without a login on the machine's address for
-/// the front proxy on the host.
-pub(crate) const ISOLATION: &str = "security.port_isolation=true";
-const ISOLATED: &str = "eth0,security.port_isolation=true";
+/// the front proxy on the host. Its device has no pinned address.
+pub const ISOLATED: Nic = Nic {
+    port_isolated: true,
+    ipv4: None,
+    ipv4_filtered: false,
+};
 
-pub fn machine_steps(m: &Machine<'_>) -> Vec<Step> {
-    let cpus = m.cpus.to_string();
-    let memory = format!("limits.memory={}GiB", m.memory_gib);
-    let cpu = format!("limits.cpu={cpus}");
-    let id = m.root(&["id", "-u", m.user]);
-    let id: Vec<&str> = id.iter().map(String::as_str).collect();
-    vec![
+/// Said once the machine's device is isolated: the second half of
+/// [`MachineAct::Isolate`].
+pub const ISOLATE_SAID: &str = "isolate it from the other machines";
+
+/// `cmd` as root on the machine, asked as a question is.
+fn root_ask(program: &str, args: &[&str]) -> Result<Run, String> {
+    let cmd = GuestCommand::new(program, args).map_err(|e| e.to_string())?;
+    Ok(Run::new(Who::Root, cmd, ASK_BOUND))
+}
+
+/// How long making the factory user may take: `useradd` with a new home
+/// finishes in a second; this leaves room for a loaded host and a slow disk.
+pub const USER_BOUND: Duration = Duration::from_secs(120);
+
+/// How long systemd's reload may take: seconds, even with many units.
+pub const RELOAD_BOUND: Duration = Duration::from_secs(120);
+
+/// `cmd` as root on the machine, its output on the terminal, ended at
+/// `within`.
+fn root_run(
+    what: &str,
+    on: &str,
+    within: Duration,
+    program: &str,
+    args: &[&str],
+) -> Result<Step, String> {
+    let cmd = GuestCommand::new(program, args).map_err(|e| format!("{what}: {e}"))?;
+    let run = Run::streamed(Who::Root, cmd, within);
+    Ok(Step::machine(what, on, MachineAct::Exec(run)))
+}
+
+/// Make the container and the user, and wait for systemd. Each only when
+/// missing. A word no command can hold stops it before anything runs.
+pub fn machine_steps(m: &Machine<'_>) -> Result<Vec<Step>, String> {
+    let user = root_run(
+        "make the factory user",
+        m.name,
+        USER_BOUND,
+        "useradd",
+        &["--create-home", "--shell", "/bin/bash", m.user],
+    )?
+    .unless_in(m.name, root_ask("id", &["-u", m.user])?);
+    let start = Step::machine("start it", m.name, MachineAct::Start)
+        .unless_in(m.name, root_ask("true", &[])?);
+    Ok(vec![
         // Nesting, and the two system calls Docker in a container needs
         // answered by the host, give the factory its own Docker daemon.
-        Step::incus(
+        Step::machine(
             "make the container",
-            &[
-                "launch",
-                m.image,
-                m.name,
-                "-c",
-                "security.nesting=true",
-                "-c",
-                "security.syscalls.intercept.mknod=true",
-                "-c",
-                "security.syscalls.intercept.setxattr=true",
-                "-c",
-                &cpu,
-                "-c",
-                &memory,
-                "--device",
-                ISOLATED,
-            ],
-        )
-        .unless(&["info", m.name]),
-        Step::incus("start it", &["start", m.name]).unless(&["exec", m.name, "--", "true"]),
-        boot_step(m.name),
-        Step::incus(
-            "make the factory user",
-            &m.root(&["useradd", "--create-home", "--shell", "/bin/bash", m.user])
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-        )
-        .unless(&id),
-        // A machine made before isolation, or by hand, gets it too. Its
-        // network device comes from the profile until it is overridden,
-        // and only its own device can be read.
-        Step::incus(
-            "give the machine its own network device",
-            &["config", "device", "override", m.name, "eth0", ISOLATION],
-        )
-        .unless(&[
-            "config",
-            "device",
-            "get",
             m.name,
-            "eth0",
-            "security.port_isolation",
-        ]),
-        Step::incus(
-            "isolate it from the other machines",
-            &["config", "device", "set", m.name, "eth0", ISOLATION],
+            MachineAct::Launch {
+                image: m.image.to_owned(),
+                cpus: m.cpus,
+                memory_gib: m.memory_gib,
+            },
+        ),
+        start,
+        boot_step(m.name),
+        user,
+        // A machine made before isolation, or by hand, gets it too. Its
+        // network device comes from the profile until it is overridden.
+        Step::machine(
+            "give the machine its own network device",
+            m.name,
+            MachineAct::Isolate,
         ),
         // systemd works out tehas.slice's MemoryMax=75% when it loads the
         // unit, so a machine given more memory while it runs keeps the old
         // ceiling until a reload. A reload stops nothing.
-        Step::incus(
+        root_run(
             "let systemd see the machine's size",
-            &m.root(&["systemctl", "daemon-reload"])
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-        ),
-    ]
+            m.name,
+            RELOAD_BOUND,
+            "systemctl",
+            &["daemon-reload"],
+        )?,
+    ])
 }
 
 /// The cleaner's timer. tehas's cleaner (`tehasbot clean`) runs every hour
@@ -453,33 +594,6 @@ pub const CLEAN_TIMER: &str = "tehas-clean.timer";
 /// The share of the machine's memory tehas.slice may use: its
 /// `MemoryMax=75%` (tehas `host/slice/tehas.slice`).
 pub const SLICE_SHARE: u64 = 75;
-
-const GIB: u64 = 1 << 30;
-
-/// Bytes of an Incus memory value: a number with an optional unit, as
-/// `limits.memory` takes it. None for anything else, a percentage among
-/// them.
-pub fn memory_bytes(value: &str) -> Option<u64> {
-    let value = value.trim();
-    let split = value
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(value.len());
-    let (number, unit) = value.split_at(split);
-    let number: u64 = number.parse().ok()?;
-    let scale: u64 = match unit {
-        "" | "B" => 1,
-        "kB" => 1000,
-        "MB" => 1000u64.pow(2),
-        "GB" => 1000u64.pow(3),
-        "TB" => 1000u64.pow(4),
-        "KiB" => 1 << 10,
-        "MiB" => 1 << 20,
-        "GiB" => 1 << 30,
-        "TiB" => 1 << 40,
-        _ => return None,
-    };
-    number.checked_mul(scale)
-}
 
 fn gib(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / GIB as f64)
@@ -510,57 +624,50 @@ pub fn slice_check(memory_max: &str, memory_gib: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// The command that answers tehas.slice's `MemoryMax` in the machine.
-pub fn slice_memory_max(m: &Machine<'_>) -> Vec<String> {
-    m.root(&[
-        "systemctl",
-        "show",
-        "tehas.slice",
-        "-p",
-        "MemoryMax",
-        "--value",
-    ])
-}
+/// The command that answers tehas.slice's `MemoryMax` in the machine:
+/// `systemctl` with these arguments.
+pub const SLICE_MEMORY_MAX: [&str; 5] = ["show", "tehas.slice", "-p", "MemoryMax", "--value"];
 
 /// Ask the machine for its slice and check it, see [`slice_check`].
 pub fn check_slice<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<(), String> {
-    let out = runner
-        .ask("incus", &slice_memory_max(m))
+    let ran = m
+        .ask_root(runner, "systemctl", &SLICE_MEMORY_MAX)
         .map_err(|e| format!("read tehas.slice: {e}"))?;
-    if !out.ok() {
-        return Err(format!("read tehas.slice: {}", out.failure()));
+    if !ran.ended.ok() {
+        return Err(format!("read tehas.slice: {}", ran.failure()));
     }
-    slice_check(&String::from_utf8_lossy(&out.stdout), m.memory_gib)
+    slice_check(&String::from_utf8_lossy(&ran.stdout), m.memory_gib)
 }
 
-/// One `limits.*` key of the machine, as `incus config get` answers it.
-fn limit<R: Runner>(runner: &R, m: &Machine<'_>, key: &str) -> Result<String, String> {
-    let args = ["config", "get", m.name, key].map(str::to_owned);
-    let out = runner
-        .ask("incus", &args)
-        .map_err(|e| format!("read {key} of {}: {e}", m.name))?;
-    if !out.ok() {
-        return Err(format!("read {key} of {}: {}", m.name, out.failure()));
-    }
-    Ok(first_line(&out.stdout))
-}
-
-/// How a machine's limits differ from its size: a line for each key that
-/// does, naming what the machine has and what the size wants.
-pub fn limits_off<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Vec<String>, String> {
-    let cpu = limit(runner, m, "limits.cpu")?;
-    let memory = limit(runner, m, "limits.memory")?;
+/// How a machine's limits differ from `want`, the limits of its size: a
+/// line for each that does, naming what the machine has and what the size
+/// wants.
+fn off(limits: &Limits, want: &Limits, m: &Machine<'_>) -> Vec<String> {
     let mut off = Vec::new();
-    if cpu != m.cpus.to_string() {
-        off.push(format!("limits.cpu is {cpu:?}, its size has {}", m.cpus));
-    }
-    if memory_bytes(&memory) != Some(u64::from(m.memory_gib) * GIB) {
+    if limits.cpu != want.cpu {
         off.push(format!(
-            "limits.memory is {memory:?}, its size has {}GiB",
+            "limits.cpu is {:?}, its size has {}",
+            limits.cpu.to_string(),
+            m.cpus
+        ));
+    }
+    if limits.memory != want.memory {
+        off.push(format!(
+            "limits.memory is {:?}, its size has {}GiB",
+            limits.memory.to_string(),
             m.memory_gib
         ));
     }
-    Ok(off)
+    off
+}
+
+/// How a machine's limits differ from its size, see [`off`].
+pub fn limits_off<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Vec<String>, String> {
+    let limits = runner
+        .machines()
+        .limits(&m.target()?)
+        .map_err(|e| e.to_string())?;
+    Ok(off(&limits, &Limits::of(m.size()?), m))
 }
 
 /// Bring a machine that is there to its size: `limits.cpu` and
@@ -569,46 +676,47 @@ pub fn limits_off<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Vec<String>,
 ///
 /// Less memory under a running machine can kill a cycle's processes, so a
 /// running machine is only ever given more (AGENTS.md rule 3); a smaller
-/// size waits for the machine to be stopped. A limit that cannot be read
-/// stops the create (rule 2).
+/// size waits for the machine to be stopped. A memory limit not set, or a
+/// share of the host, counts as more. A limit that cannot be read stops the
+/// create (rule 2).
 pub fn resize<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    let there = |args: &[&str]| {
-        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-        runner.ask("incus", &args).is_ok_and(|o| o.ok())
+    let port = runner.machines();
+    let t = m.target()?;
+    let running = match port.state(&t) {
+        Ok(Presence::Running) => true,
+        Ok(Presence::Stopped) => false,
+        Ok(Presence::Missing) => return Ok(()),
+        Err(f) => return Err(format!("read the state of {}: {f}", m.name)),
     };
-    if !there(&["info", m.name]) {
-        return Ok(());
-    }
-    let off = limits_off(runner, m)?;
+    let size = m.size()?;
+    let want = Limits::of(size);
+    let limits = port.limits(&t).map_err(|e| e.to_string())?;
+    let off = off(&limits, &want, m);
     if off.is_empty() {
         say("the machine is at its size");
         return Ok(());
     }
-    let memory = limit(runner, m, "limits.memory")?;
-    let shrinks = memory_bytes(&memory).is_none_or(|have| have > u64::from(m.memory_gib) * GIB);
-    if shrinks && there(&["exec", m.name, "--", "true"]) {
+    let shrinks = !matches!(
+        (limits.memory, want.memory),
+        (MemoryLimit::Bytes(have), MemoryLimit::Bytes(w)) if have <= w
+    );
+    if shrinks && running {
         return Err(format!(
             "limits.memory of {name} is {memory:?} and its size has {gib}GiB: less memory under a \
              running machine can kill its cycles. Drain it (industry factory drain {name}), stop it \
              (industry factory stop {name}), then create it again",
             name = m.name,
+            memory = limits.memory.to_string(),
             gib = m.memory_gib,
         ));
     }
-    let cpu = format!("limits.cpu={}", m.cpus);
-    let memory = format!("limits.memory={}GiB", m.memory_gib);
-    run_steps(
-        runner,
-        &[Step::incus(
-            &format!("give the machine its size ({})", off.join("; ")),
-            &["config", "set", m.name, &cpu, &memory],
-        )],
-        say,
-    )
+    let what = format!("give the machine its size ({})", off.join("; "));
+    say(&what);
+    port.resize(&t, size).map_err(|f| format!("{what}: {f}"))
 }
 
 /// How long a container gets to boot. A boot takes seconds, so this is long
@@ -665,7 +773,6 @@ fn bounded(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(named)?;
-    let began = Instant::now();
     // The writer owns the only end of the input, so the child sees its end
     // when the write is done.
     let writer = match (child.stdin.take(), stdin) {
@@ -674,19 +781,11 @@ fn bounded(
     };
     let out = reader(child.stdout.take());
     let err = reader(child.stderr.take());
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if began.elapsed() < bound => thread::sleep(ASK_POLL),
-            ended => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = (out.join(), err.join());
-                return Err(match ended {
-                    Err(e) => named(e),
-                    _ => no_answer(program, bound),
-                });
-            }
+    let status = match wait_within(&mut child, program, bound) {
+        Ok(status) => status,
+        Err(e) => {
+            let _ = (out.join(), err.join());
+            return Err(e);
         }
     };
     let joined = |t: thread::JoinHandle<io::Result<Vec<u8>>>| {
@@ -714,6 +813,26 @@ fn bounded(
     })
 }
 
+/// `child`'s exit, or, at `bound`, the child killed and reaped and a
+/// question with no answer.
+fn wait_within(child: &mut Child, program: &str, bound: Duration) -> io::Result<ExitStatus> {
+    let began = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if began.elapsed() < bound => thread::sleep(ASK_POLL),
+            ended => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(match ended {
+                    Err(e) => io::Error::new(e.kind(), format!("{program}: {e}")),
+                    _ => no_answer(program, bound),
+                });
+            }
+        }
+    }
+}
+
 fn reader<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<io::Result<Vec<u8>>> {
     thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -731,24 +850,7 @@ pub(crate) const TIMED_OUT: [i32; 2] = [124, 137];
 /// this: it blocks for as long as the boot lasts, and it returns at once
 /// when the bus is not up yet.
 pub fn boot_step(container: &str) -> Step {
-    let args = [
-        BOOT_KILL,
-        BOOT_ASK,
-        "incus",
-        "exec",
-        container,
-        "--",
-        "systemctl",
-        "is-system-running",
-    ];
-    Step {
-        boot_of: Some(container.to_owned()),
-        ..Step::new(
-            "wait for systemd",
-            "timeout",
-            args.map(str::to_owned).to_vec(),
-        )
-    }
+    Step::machine("wait for systemd", container, MachineAct::WaitBooted)
 }
 
 /// Where a boot stands, from one answer of `systemctl is-system-running`.
@@ -783,59 +885,8 @@ pub fn boot_state(out: &Output) -> Boot {
     Boot::Waiting(state)
 }
 
-/// Ask until the boot is over. Stops when it does not end within
-/// [`BOOT_LIMIT`]: the steps after this one need a machine that is up.
-fn wait_for_boot<R: Runner>(
-    runner: &R,
-    step: &Step,
-    container: &str,
-    say: &mut impl FnMut(&str),
-) -> Result<(), String> {
-    let mut spent = Duration::ZERO;
-    let mut seen = String::new();
-    loop {
-        let began = Instant::now();
-        let out = runner
-            .ask(step.program, &step.args)
-            // A question the runner could not answer at all ends the wait:
-            // asking again would wait as long, and the machine is not there
-            // to say anything. The line names the step and the timeout.
-            .map_err(|e| format!("{}: {container}: {e}", step.what))?;
-        let state = match boot_state(&out) {
-            Boot::Done => return Ok(()),
-            Boot::Degraded => {
-                say(&format!(
-                    "{}: {container} is degraded, a unit failed",
-                    step.what
-                ));
-                return Ok(());
-            }
-            Boot::Waiting(state) => state,
-        };
-        if state != seen {
-            say(&format!("{}: {state}", step.what));
-            seen = state;
-        }
-        spent += began.elapsed() + BOOT_PAUSE;
-        if spent >= BOOT_LIMIT {
-            return Err(format!(
-                "{}: container {container} has not booted after {} seconds, \
-                 last state: {seen}; `incus exec {container} -- systemctl list-jobs` \
-                 shows what it waits for",
-                step.what,
-                BOOT_LIMIT.as_secs(),
-            ));
-        }
-        runner.pause(BOOT_PAUSE);
-    }
-}
-
 /// The user's numeric ids on the machine, for the files pushed to it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Ids {
-    pub uid: u32,
-    pub gid: u32,
-}
+pub use crate::machines::Ids;
 
 /// Where a machine offering SSH keeps its rules for sshd.
 pub const SSHD_RULES: &str = "/etc/ssh/sshd_config.d/10-industry.conf";
@@ -876,9 +927,12 @@ pub fn machine_extra_steps(
         ]
         .concat();
         steps.push(
-            incus("refresh the package index", &["apt-get", "update", "-q"]).unless(&installed),
+            incus("refresh the package index", &["apt-get", "update", "-q"])
+                .unless_own(strings(&installed)),
         );
-        steps.push(incus("install the factory's packages", &install).unless(&installed));
+        steps.push(
+            incus("install the factory's packages", &install).unless_own(strings(&installed)),
+        );
     }
     if ssh {
         let home = m.home();
@@ -978,21 +1032,17 @@ pub fn check_step(dir: &Path, key: &Path) -> Step {
 pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Vec<Step> {
     let install = format!("{RELEASE_DIR}/install");
     vec![
-        Step::incus(
+        Step::new(
             "clear the release directory on the machine",
-            &m.root(&["rm", "-rf", "--", RELEASE_DIR])
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
+            "incus",
+            m.root(&["rm", "-rf", "--", RELEASE_DIR]),
         ),
         // The installer apt-gets minisign before that release's bootstrap.sh
         // refreshes the package index, and a fresh image has none.
-        Step::incus(
+        Step::new(
             "refresh the package index",
-            &m.root(&["apt-get", "update", "-q"])
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
+            "incus",
+            m.root(&["apt-get", "update", "-q"]),
         ),
         Step::new(
             "push the release",
@@ -1005,9 +1055,10 @@ pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Vec<Step> {
                 format!("{}/var/tmp/", m.name),
             ],
         ),
-        Step::incus(
+        Step::new(
             &format!("install tehas {tag}"),
-            &m.root(&[
+            "incus",
+            m.root(&[
                 "sh",
                 &install,
                 "--version",
@@ -1015,22 +1066,18 @@ pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Vec<Step> {
                 "--from",
                 RELEASE_DIR,
                 m.user,
-            ])
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
+            ]),
         ),
     ]
 }
 
-/// The incus command that exits 0 when the machine runs tehas `tag` from a
-/// release: `~/tehas/current` is the installer's link to it.
-pub fn at_tag(m: &Machine<'_>, tag: &str) -> Vec<String> {
-    m.root(&[
-        "sh",
-        "-c",
-        &format!("test \"$(readlink -- {})\" = versions/{tag}", m.current()),
-    ])
+/// Whether the machine runs tehas `tag` from a release: `~/tehas/current`
+/// is the installer's link to it. A machine that is not there yet answers
+/// no.
+pub fn at_tag<R: Runner>(runner: &R, m: &Machine<'_>, tag: &str) -> bool {
+    let test = format!("test \"$(readlink -- {})\" = versions/{tag}", m.current());
+    m.ask_root(runner, "sh", &["-c", &test])
+        .is_ok_and(|ran| ran.ended.ok())
 }
 
 /// What `tehas setup` is given: the factory's required settings, from its
@@ -1197,8 +1244,9 @@ pub fn instance_on_machine(user: &str) -> String {
 /// of sending it to the terminal. `ask_as_user` is this for a step built by
 /// [`as_user`], which is the common case.
 pub fn ask_step<R: Runner>(runner: &R, step: &Step) -> Result<Vec<u8>, String> {
+    let line = step.host()?;
     let out = runner
-        .ask(step.program, &step.args)
+        .ask(line.program, &line.args)
         .map_err(|e| format!("{}: {e}", step.what))?;
     if !out.ok() {
         return Err(format!("{}: {}", step.what, out.failure()));
@@ -1233,6 +1281,11 @@ pub fn tehas_cmd(args: &[String]) -> Vec<&str> {
 /// `gh` and the pinned tools in `~/tehas/bin` and `~/.local/bin`, and the
 /// cargo that builds tehas's programs from a checkout in `~/.cargo/bin`.
 pub fn as_user(m: &Machine<'_>, ids: Ids, cwd: &str, what: &str, cmd: &[&str]) -> Step {
+    Step::of(what, Act::Host(as_user_line(m, ids, cwd, cmd)))
+}
+
+/// The command line [`as_user`] runs.
+pub fn as_user_line(m: &Machine<'_>, ids: Ids, cwd: &str, cmd: &[&str]) -> HostLine {
     let runtime = format!("/run/user/{}", ids.uid);
     let home = m.home();
     let path = format!(
@@ -1258,7 +1311,10 @@ pub fn as_user(m: &Machine<'_>, ids: Ids, cwd: &str, what: &str, cmd: &[&str]) -
     .map(str::to_owned)
     .to_vec();
     args.extend(cmd.iter().map(|a| (*a).to_owned()));
-    Step::new(what, "incus", args)
+    HostLine {
+        program: "incus",
+        args,
+    }
 }
 
 /// The install in three parts, for what a failure puts back.
@@ -1555,10 +1611,10 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
                 ),
             ]);
         } else {
-            steps.push(Step {
-                unless: Some(root(&["test", "-d", &format!("{platform}/.git")])),
-                ..push_checkout("push the platform checkout", &format!("{home}/tehas"))
-            });
+            steps.push(
+                push_checkout("push the platform checkout", &format!("{home}/tehas"))
+                    .unless_own(root(&["test", "-d", &format!("{platform}/.git")])),
+            );
         }
         steps.push(incus(
             "give the checkout to the factory user",
@@ -1658,8 +1714,10 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
         From::Checkout { .. } => {
             let user = |what: &str, cmd: &[&str]| as_user(m, ids, &platform, what, cmd);
             steps.extend([
-                Step {
-                    args: [
+                Step::new(
+                    "bootstrap.sh root",
+                    "incus",
+                    [
                         "exec",
                         m.name,
                         "--cwd",
@@ -1671,8 +1729,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
                     ]
                     .map(str::to_owned)
                     .to_vec(),
-                    ..incus("bootstrap.sh root", Vec::new())
-                },
+                ),
                 user("bootstrap.sh user", &["./bootstrap.sh", "user"]),
                 user("bootstrap.sh check", &["./bootstrap.sh", "check"]),
                 Step {
@@ -1718,10 +1775,9 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
             // adopter action, and the check fails on Dependencies until it
             // runs. It runs only when the check does not pass, so a machine
             // at its pins is not rebuilt.
-            finish.push(Step {
-                unless: Some(check.args.clone()),
-                ..as_user(m, ids, &current, LEVEL_TOOLS, &["./bootstrap.sh", "user"])
-            });
+            let level = as_user(m, ids, &current, LEVEL_TOOLS, &["./bootstrap.sh", "user"]);
+            let checks = as_user_line(m, ids, &current, &["./install.sh", "--check"]);
+            finish.push(level.unless_own(checks.args));
             finish.push(check);
         }
     }
@@ -1809,8 +1865,9 @@ pub fn previous<R: Runner>(runner: &R, m: &Machine<'_>, ids: Ids) -> Result<Vec<
             "%P\n",
         ],
     );
+    let line = list.host()?;
     let out = runner
-        .ask(list.program, &list.args)
+        .ask(line.program, &line.args)
         .map_err(|e| format!("{}: {e}", list.what))?;
     if !out.ok() {
         return Err(format!("{}: {}", list.what, out.failure()));
@@ -1973,22 +2030,31 @@ pub fn run_steps<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     for step in steps {
-        if let Some(check) = &step.unless {
-            let there = runner.ask(step.check, check).is_ok_and(|o| o.ok());
-            if there {
-                say(&format!("{}: already done", step.what));
-                continue;
-            }
-        }
-        say(&step.what);
-        if let Some(container) = &step.boot_of {
-            wait_for_boot(runner, step, container, say)?;
+        if step.unless.as_ref().is_some_and(|p| holds(runner, p)) {
+            say(&format!("{}: already done", step.what));
             continue;
         }
+        let line = match &step.act {
+            Act::Host(line) => line,
+            Act::Machine { on, act } => {
+                // The port takes none of these: a secret given here would be
+                // dropped, not sent.
+                if !step.env.is_empty() || step.stdin.is_some() || step.last_error {
+                    return Err(format!(
+                        "{}: a step on the machine takes no environment, input or last line",
+                        step.what
+                    ));
+                }
+                on_machine(&runner.machines(), &step.what, on, act, say)?;
+                continue;
+            }
+        };
+        say(&step.what);
+        let (program, args) = (line.program, &line.args);
         let out = match &step.stdin {
-            Some(text) => runner.input(step.program, &step.args, text.as_bytes()),
-            None if step.last_error => runner.run_last_error(step.program, &step.args, &step.env),
-            None => runner.run_env(step.program, &step.args, &step.env),
+            Some(text) => runner.input(program, args, text.as_bytes()),
+            None if step.last_error => runner.run_last_error(program, args, &step.env),
+            None => runner.run_env(program, args, &step.env),
         }
         .map_err(|e| format!("{}: {e}", step.what))?;
         if !out.ok() {
@@ -1998,24 +2064,115 @@ pub fn run_steps<R: Runner>(
     Ok(())
 }
 
+/// Whether what `probe` asks exits 0.
+fn holds<R: Runner>(runner: &R, probe: &Probe) -> bool {
+    match probe {
+        Probe::Host(line) => runner.ask(line.program, &line.args).is_ok_and(|o| o.ok()),
+        Probe::Machine { on, run } => crate::hold::machine(on).is_ok_and(|n| {
+            runner
+                .machines()
+                .exec(&Target::Factory(n), run)
+                .is_ok_and(|ran| ran.ended.ok())
+        }),
+    }
+}
+
+/// One change on a factory's machine, said as a step of its own is. A
+/// launch and the device say what they did once the port has answered,
+/// since the port asks first whether there is anything to do.
+fn on_machine(
+    port: &impl Machines,
+    what: &str,
+    on: &str,
+    act: &MachineAct,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let failed = |f: Fault| format!("{what}: {f}");
+    let t = crate::hold::machine(on)
+        .map(Target::Factory)
+        .map_err(|e| format!("{what}: {e}"))?;
+    let done = format!("{what}: already done");
+    match act {
+        MachineAct::Launch {
+            image,
+            cpus,
+            memory_gib,
+        } => {
+            let spec =
+                factory_spec(image, *cpus, *memory_gib).map_err(|e| format!("{what}: {e}"))?;
+            match port.launch(&t, &spec) {
+                Ok(()) => say(what),
+                Err(Fault::Refused(Refusal::Exists, _)) => say(&done),
+                Err(f) => {
+                    say(what);
+                    return Err(failed(f));
+                }
+            }
+        }
+        MachineAct::Start => {
+            say(what);
+            port.start(&t).map_err(failed)?;
+        }
+        MachineAct::WaitBooted => {
+            say(what);
+            let booted = port
+                .wait_booted(&t, BOOT_LIMIT, &mut |state| {
+                    say(&format!("{what}: {state}"))
+                })
+                .map_err(failed)?;
+            if booted == MachineBoot::Degraded {
+                say(&format!("{what}: {on} is degraded, a unit failed"));
+            }
+        }
+        MachineAct::Isolate => {
+            match port.set_nic(&t, &ISOLATED) {
+                Ok(OwnNic::Had) => say(&done),
+                Ok(OwnNic::Made) => say(what),
+                Err(f) => {
+                    say(what);
+                    return Err(failed(f));
+                }
+            }
+            say(ISOLATE_SAID);
+        }
+        MachineAct::Exec(run) => {
+            say(what);
+            let ran = port.exec(&t, run).map_err(failed)?;
+            if !ran.ended.ok() {
+                return Err(format!("{what}: {}", ran.failure()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A machine of `cpus` and `memory_gib` as the port takes it.
+fn size_of(cpus: u32, memory_gib: u32) -> Result<Size, String> {
+    let cpus = u16::try_from(cpus).map_err(|_| format!("{cpus} CPUs is too many"))?;
+    let mib = memory_gib
+        .checked_mul(1024)
+        .ok_or_else(|| format!("{memory_gib} GiB is too much"))?;
+    Size::new(cpus, mib).map_err(|e| e.to_string())
+}
+
+/// What a factory's machine is launched with.
+fn factory_spec(image: &str, cpus: u32, memory_gib: u32) -> Result<MachineSpec, String> {
+    Ok(MachineSpec {
+        image: Image::new(image).map_err(|e| e.to_string())?,
+        size: size_of(cpus, memory_gib)?,
+        apparmor: None,
+        nic: ISOLATED,
+        kind: Kind::Factory,
+    })
+}
+
 /// The user's ids on the machine.
 pub fn ids<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Ids, String> {
-    let read = |flag: &str| -> Result<u32, String> {
-        let out = runner
-            .ask("incus", &m.root(&["id", flag, m.user]))
-            .map_err(|e| e.to_string())?;
-        if !out.ok() {
-            return Err(format!("id {flag} {}: {}", m.user, out.failure()));
-        }
-        String::from_utf8_lossy(&out.stdout)
-            .trim()
-            .parse()
-            .map_err(|_| format!("id {flag} {}: not a number", m.user))
-    };
-    Ok(Ids {
-        uid: read("-u")?,
-        gid: read("-g")?,
-    })
+    let user = UserName::new(m.user).map_err(|e| e.to_string())?;
+    runner
+        .machines()
+        .ids(&m.target()?, &user)
+        .map_err(|e| e.to_string())
 }
 
 /// The tokens every factory gets, in industry's secrets.
@@ -2537,7 +2694,7 @@ pub fn install<R: Runner>(
             }
             write_instance_env()?;
             resize(runner, &m, say)?;
-            run_steps(runner, &machine_steps(&m), say)?;
+            run_steps(runner, &machine_steps(&m)?, say)?;
             let ids = ids(runner, &m)?;
             run_steps(runner, &machine_extra_steps(&m, ids, &f.machine), say)?;
             let src = Sources {
@@ -2575,10 +2732,8 @@ pub fn install<R: Runner>(
             };
             // A machine already at the tag needs no download and no
             // installer: tehas update moved it there, or an earlier create
-            // did. A machine that is not there yet answers no.
-            let installed = runner
-                .ask("incus", &at_tag(&m, &f.tag))
-                .is_ok_and(|o| o.ok());
+            // did.
+            let installed = at_tag(runner, &m, &f.tag);
             let dir = work.0.join("tehas-release");
             if !installed {
                 std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -2594,7 +2749,7 @@ pub fn install<R: Runner>(
             }
             write_instance_env()?;
             resize(runner, &m, say)?;
-            run_steps(runner, &machine_steps(&m), say)?;
+            run_steps(runner, &machine_steps(&m)?, say)?;
             if installed {
                 say(&format!("tehas {} is installed", f.tag));
             } else {
@@ -2653,8 +2808,9 @@ pub fn factory_settings_check<R: Runner>(
         as_user(m, ids, &home, what, &cmd)
     };
     let ask = step("ask tehas for its settings rules", rules_args());
+    let line = ask.host()?;
     let out = runner
-        .ask(ask.program, &ask.args)
+        .ask(line.program, &line.args)
         .map_err(|e| format!("{}: {e}", ask.what))?;
     if !out.ok() {
         return Err(format!("{}: {}", ask.what, out.failure()));
@@ -2680,10 +2836,11 @@ pub fn factory_settings_check<R: Runner>(
     let pairs = rules.to_check(&values);
     let input =
         valid_input(&pairs).ok_or("a value holds a NUL, which tehas cannot be asked about")?;
-    let mut check = step("check instance.env with tehas's rules", valid_args());
+    let check = step("check instance.env with tehas's rules", valid_args());
+    let mut line = check.host()?.clone();
     // The console checks a path against the factory's trees only when it is
     // told them, and it is told them on its own environment.
-    let at = check
+    let at = line
         .args
         .iter()
         .position(|a| a == "--")
@@ -2691,9 +2848,9 @@ pub fn factory_settings_check<R: Runner>(
     let told = trees
         .iter()
         .flat_map(|(name, path)| ["--env".to_owned(), format!("{name}={path}")]);
-    check.args.splice(at..at, told);
+    line.args.splice(at..at, told);
     let out = runner
-        .input(check.program, &check.args, &input)
+        .input(line.program, &line.args, &input)
         .map_err(|e| format!("{}: {e}", check.what))?;
     if !out.ok() {
         return Err(format!("{}: {}", check.what, out.failure()));

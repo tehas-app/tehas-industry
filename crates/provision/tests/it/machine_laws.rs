@@ -158,7 +158,7 @@ fn resize_then_size_gives_the_new_size<A: Arm>() {
     on(Scene::Running, |m: &A| {
         let to = Size::new(4, 8192).unwrap();
         m.resize(&a(), to).unwrap();
-        assert_eq!(m.size(&a()), Ok(to));
+        assert_eq!(m.limits(&a()), Ok(provision::Limits::of(to)));
     });
 }
 
@@ -272,7 +272,7 @@ fn the_fake_keeps_bodies_apart_from_its_calls() {
 fn a_read_only_pass_asks_only_reads() {
     let f = FakeMachines::arm(Scene::Running);
     f.state(&a()).unwrap();
-    f.size(&a()).unwrap();
+    f.limits(&a()).unwrap();
     f.note(&name(), Note::Drain).unwrap();
     assert!(f.calls().iter().all(Call::is_read));
     f.start(&a()).unwrap();
@@ -348,10 +348,15 @@ fn a_boot_is_scripted() {
     let f = FakeMachines::arm(Scene::Running);
     let limit = Duration::from_secs(300);
     f.boots(&a(), &[BootStep::Waiting, BootStep::Degraded]);
-    assert_eq!(f.wait_booted(&a(), limit), Ok(provision::Boot::Degraded));
+    let mut seen = Vec::new();
+    assert_eq!(
+        f.wait_booted(&a(), limit, &mut |s| seen.push(s.to_owned())),
+        Ok(provision::Boot::Degraded)
+    );
+    assert_eq!(seen, ["waiting"], "each state is said once");
     f.boots(&a(), &[BootStep::Waiting, BootStep::Waiting]);
     assert!(matches!(
-        f.wait_booted(&a(), limit),
+        f.wait_booted(&a(), limit, &mut |_| {}),
         Err(Fault::NoAnswer {
             op: Op::WaitBooted,
             ..

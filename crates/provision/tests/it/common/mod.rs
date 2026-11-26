@@ -87,3 +87,8 @@ impl Runner for Host {
         "http://127.0.0.1:9".to_owned()
     }
 }
+
+/// The host command a step runs.
+pub fn step_line(s: &provision::create::Step) -> &provision::create::HostLine {
+    s.line().expect("a step on the host")
+}

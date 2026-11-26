@@ -12,15 +12,15 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use provision::backend::{Backend, Output, RUN_TIMEOUT};
-use provision::create::Runner;
+use provision::create::{Runner, SLICE_MEMORY_MAX};
 use provision::hold::{self, Hold};
 use provision::lifecycle::{
     DRAIN_FOR, DRAIN_WAIT, Machine, STILL_EVERY, Stop, Upgrade, destroy, drain, drain_held,
     machine, start, stop, undrain, undrain_held, upgrade,
 };
 use provision::{
-    Call, FakeMachines, Fault, Force, LostAs, MachineName, Machines, Note, Op, Presence, Said,
-    Target, Times, odd,
+    Call, Ended, FakeMachines, Fault, Force, GuestCommand, Ids, LostAs, MachineName, Machines,
+    Note, Op, Presence, Ran, Said, Target, Times, UserName, Who, odd,
 };
 use serde_json::{Value, json};
 
@@ -92,12 +92,11 @@ impl Fake {
             .filter(|(k, _)| line.starts_with(k.as_str()))
             .max_by_key(|(k, _)| k.len())
         else {
-            // Machine a is at its size, 4 CPUs and 8 GiB, and its systemd
-            // sees it, unless a test answers otherwise.
+            // Machine a is at its size, 4 CPUs and 8 GiB, unless a test
+            // answers otherwise.
             let sized = [
                 ("incus config get a limits.cpu", "4\n"),
                 ("incus config get a limits.memory", "8GiB\n"),
-                ("incus exec a -- systemctl show tehas.slice", "6442450944\n"),
             ];
             // The release prints its settings rules for the install's
             // check, unless a test answers otherwise.
@@ -250,6 +249,23 @@ impl Default for Port {
     fn default() -> Port {
         let m = FakeMachines::new();
         m.machine(&a(), Presence::Running);
+        // Its factory user, and a systemd that sees its size of 8 GiB.
+        let tehas = UserName::new("tehas").unwrap();
+        m.user(
+            &a(),
+            &tehas,
+            Ids {
+                uid: 1001,
+                gid: 1001,
+            },
+        );
+        let slice = GuestCommand::new("systemctl", &SLICE_MEMORY_MAX).unwrap();
+        let seen = Ran {
+            ended: Ended::Exit(0),
+            stdout: b"6442450944\n".to_vec(),
+            said: String::new(),
+        };
+        m.answer(&a(), &Who::Root, &slice, &[seen]);
         Port(m)
     }
 }
@@ -1270,8 +1286,6 @@ fn upgradable(from: &str, to: &str) -> Fake {
     f.answer("tehas@a api --json", &[api(from), api(to)]);
     f.answer("tehas@a limit --json", &[no_limit(), no_limit(), a_drain()]);
     f.answer("tehas@a drain", &[drain_answer(&[])]);
-    f.answer("incus exec a -- id -u tehas", &[out(0, "1001\n", "")]);
-    f.answer("incus exec a -- id -g tehas", &[out(0, "1001\n", "")]);
     // Not behind, unless a test says so.
     f.answer(
         "tehas@a status --json",
@@ -1471,9 +1485,11 @@ async fn upgrade_drains_swaps_the_checkout_installs_checks_and_undrains() {
 async fn an_old_checkout_out_of_reach_is_said_not_a_failed_upgrade() {
     let d = Dirs::new("v2.31.0");
     let f = upgradable("v2.30.0", "v2.31.0");
+    // Out of reach once the machine steps and the install's slice check
+    // have asked: whether it runs, its user, the reload and the slice.
     f.port().fail(
         Op::Exec,
-        Times::Always,
+        Times::After(4),
         Fault::Unreachable(Said::new("cannot reach the machine host")),
     );
     let (r, said) = run_upgrade(&f, &d).await;

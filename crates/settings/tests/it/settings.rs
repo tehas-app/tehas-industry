@@ -1126,6 +1126,51 @@ fn the_front_needs_its_section() {
 }
 
 #[test]
+fn an_industry_toml_the_reader_cannot_read_stops_the_front_with_its_own_error() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("industry.toml", "this is not toml\n");
+    match settings::front(repo.path()) {
+        Ok(_) => panic!("a front was answered from a file the reader cannot read"),
+        Err(p) => {
+            assert_eq!(p.0.len(), 1, "not one line: {:#?}", p.0);
+            assert!(
+                p.0[0].starts_with("industry.toml: TOML parse error"),
+                "not the reader's own error: {:?}",
+                p.0[0]
+            );
+            assert!(
+                !p.0[0].contains("no [front]"),
+                "an unreadable file is no fault of [front]: {:?}",
+                p.0[0]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_malformed_factory_toml_stops_the_front_saying_its_own_refusal() {
+    let repo = front_repo();
+    repo.write("factories/acme-web/factory.toml", "tag = 3\n");
+    match settings::front(repo.path()) {
+        Ok(_) => panic!("a front was answered with a factory.toml that cannot be read"),
+        Err(p) => {
+            assert!(
+                p.0.iter()
+                    .any(|p| p.starts_with("factories/acme-web/factory.toml")),
+                "the load's own refusal is not in {:#?}",
+                p.0
+            );
+            assert!(
+                !p.0.iter().any(|p| p.contains("no [front]")),
+                "a factory's own file is no fault of [front]: {:#?}",
+                p.0
+            );
+        }
+    }
+}
+
+#[test]
 fn a_malformed_front_section_stops_every_command() {
     let repo = Repo::new();
     repo.write(

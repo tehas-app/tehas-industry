@@ -581,6 +581,10 @@ pub struct Settings {
     /// The disk guard's lines. Always there: what `[disk]` does not set is
     /// [`view::disk::Section::default`].
     pub disk: view::disk::Section,
+    /// `[front]`: the domain the front proxy serves under and the address
+    /// it binds, as this load read and checked them. The file is read for
+    /// the front once, here; [`front`] is its only reader.
+    pub(crate) front: Option<FrontSection>,
     /// `[models]`: the model of each role for every factory on industry's
     /// models; a factory's own `[models]` wins key by key.
     pub models: RoleModels,
@@ -3741,6 +3745,11 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             developers,
             skills,
             disk,
+            front: file.front.map(|f| FrontSection {
+                domain: f.domain,
+                // Checked by front_problems: this arm builds with no problems.
+                listen: f.listen.parse().expect("checked above"),
+            }),
             github,
             models,
             notes,
@@ -5468,6 +5477,15 @@ pub struct Exposed {
     pub public: bool,
 }
 
+/// `[front]` as [`load`] read and checked it: the domain the front proxy
+/// serves under and the address it binds. Carried so the file is read for
+/// the front once; [`front`] is the only reader.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FrontSection {
+    domain: String,
+    listen: std::net::SocketAddr,
+}
+
 /// A domain as industry's front proxy serves one: lowercase labels, at least
 /// two.
 pub(crate) fn is_domain(s: &str) -> bool {
@@ -5562,37 +5580,29 @@ pub(crate) fn front_env_problems(text: &str, project: &str, domain: &str) -> Vec
     problems
 }
 
-/// Read what the front proxy needs from the repository at `root`. Every
-/// other setting is checked too, as [`load`] does.
+/// Read what the front proxy needs from the repository at `root`. The
+/// `[front]` section and each factory's `public` flag come from the one
+/// read [`load`] does, which checked them too; every other setting is
+/// checked as it does.
 pub fn front(root: &Path) -> Result<Front, Problems> {
-    let settings = load(root);
-    let mut problems = match &settings {
-        Ok(_) => Vec::new(),
-        Err(p) => p.0.clone(),
+    let settings = load(root)?;
+    let Some(section) = settings.front else {
+        return Err(Problems(vec!["industry.toml: no [front]".to_owned()]));
     };
-    let file: Option<IndustryFile> = std::fs::read_to_string(root.join("industry.toml"))
-        .ok()
-        .and_then(|t| toml::from_str(&t).ok());
-    let Some(f) = file.and_then(|f| f.front) else {
-        problems.push("industry.toml: no [front]".to_owned());
-        return Err(Problems(problems));
-    };
-    let Ok(settings) = settings else {
-        return Err(Problems(problems));
-    };
+    let mut problems = Vec::new();
     let mut factories = BTreeMap::new();
     for (name, factory) in &settings.factories {
         let at = format!("factories/{name}");
         if name == LOGIN_NAME {
             problems.push(format!(
                 "{at}: {LOGIN_NAME}.{} is the sign-in service's name; pick another project name",
-                f.domain
+                section.domain
             ));
         }
         let env = std::fs::read_to_string(factory.dir.join("instance.env"))
             .map_err(|e| problems.push(format!("{at}/instance.env: {e}")))
             .unwrap_or_default();
-        for p in front_env_problems(&env, name, &f.domain) {
+        for p in front_env_problems(&env, name, &section.domain) {
             problems.push(format!("{at}/instance.env: {p}"));
         }
         factories.insert(
@@ -5607,8 +5617,8 @@ pub fn front(root: &Path) -> Result<Front, Problems> {
         return Err(Problems(problems));
     }
     Ok(Front {
-        listen: f.listen.parse().expect("checked by load"),
-        domain: f.domain,
+        listen: section.listen,
+        domain: section.domain,
         factories,
     })
 }

@@ -21,6 +21,8 @@ pub enum How {
     RunEnv,
     /// [`How::RunEnv`], keeping the last line of standard error.
     RunLastError,
+    /// [`How::RunEnv`] within a bound.
+    RunWithin(Duration),
     /// [`How::Ask`] with a standard input.
     Input,
     /// [`How::Input`] within another bound.
@@ -31,7 +33,7 @@ impl How {
     /// The bound the call is made within, for a fault that names it.
     pub fn bound(self) -> Duration {
         match self {
-            How::AskWithin(d) | How::InputWithin(d) => d,
+            How::AskWithin(d) | How::InputWithin(d) | How::RunWithin(d) => d,
             _ => ASK_BOUND,
         }
     }
@@ -65,6 +67,7 @@ impl<R: Runner + ?Sized> Transport for OverRunner<'_, R> {
             (How::AskWithin(d), None) => self.0.ask_within(p, a, d),
             (How::RunEnv, None) => self.0.run_env(p, a, &[]),
             (How::RunLastError, None) => self.0.run_last_error(p, a, &[]),
+            (How::RunWithin(d), None) => self.0.run_env_within(p, a, &[], d),
             (How::Input, Some(s)) => self.0.input(p, a, s),
             (How::InputWithin(d), Some(s)) => self.0.input_within(p, a, s, d),
             _ => Err(input_mismatch()),
@@ -99,12 +102,12 @@ mod replay {
     use std::io;
     use std::sync::Mutex;
 
-    use serde::Deserialize;
+    use serde::{Deserialize, Serialize};
 
     use super::{How, Line, Output, Transport};
 
     /// One recorded call of Incus and its answer.
-    #[derive(Clone, Debug, Deserialize)]
+    #[derive(Clone, Debug, Deserialize, Serialize)]
     pub struct Sample {
         /// Where the sample is from: the test it was lifted from, or the
         /// recording.
@@ -112,7 +115,7 @@ mod replay {
         pub argv: Vec<String>,
         /// The length of its standard input, if it had one: no record keeps
         /// more of what a call was given.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         pub stdin_len: Option<usize>,
         #[serde(default)]
         pub status: Option<i32>,
@@ -125,10 +128,10 @@ mod replay {
         #[serde(default)]
         pub ms: u64,
         /// It got no answer within its bound.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pub timeout: bool,
         /// It could not be run at all, and this is why.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         pub spawn: Option<String>,
     }
 
@@ -219,7 +222,7 @@ mod replay {
             }
             // What each way of running keeps, as the runner of today keeps it.
             let (stdout, stderr) = match how {
-                How::RunEnv => (Vec::new(), String::new()),
+                How::RunEnv | How::RunWithin(_) => (Vec::new(), String::new()),
                 How::RunLastError => (Vec::new(), s.stderr),
                 _ => (s.stdout.into_bytes(), s.stderr),
             };
@@ -251,5 +254,29 @@ mod tests {
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
         assert_eq!(e.to_string(), "sleep: no answer in 200ms");
         assert!(began.elapsed() < Duration::from_secs(4));
+    }
+
+    /// A streamed run is ended at its bound too.
+    #[test]
+    fn local_kills_a_streamed_run_at_its_bound() {
+        let line = Line {
+            program: "sleep",
+            args: vec!["5".to_owned()],
+        };
+        let began = std::time::Instant::now();
+        let e = Local
+            .call(&line, None, How::RunWithin(Duration::from_millis(200)))
+            .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(e.to_string(), "sleep: no answer in 200ms");
+        assert!(began.elapsed() < Duration::from_secs(4));
+        let done = Line {
+            program: "true",
+            args: Vec::new(),
+        };
+        let out = Local
+            .call(&done, None, How::RunWithin(Duration::from_secs(5)))
+            .unwrap();
+        assert_eq!(out.status, Some(0));
     }
 }

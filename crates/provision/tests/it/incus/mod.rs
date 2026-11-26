@@ -1,11 +1,12 @@
 //! The Incus adapter's own tests, the one place a test spells Incus's
 //! command line: the laws over recorded samples, the floor samples lifted
 //! from the string fakes of today, the lines it shares with today's callers,
-//! and that a secret never reaches a line.
+//! that a secret never reaches a line, and the live recorder (ignored).
 
 mod contract;
 mod laws;
 mod parity;
+mod record;
 mod secrecy;
 
 use provision::{Replay, Sample};
