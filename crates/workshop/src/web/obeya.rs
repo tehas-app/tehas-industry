@@ -1317,7 +1317,7 @@ impl App {
             return error(StatusCode::SERVICE_UNAVAILABLE, UNREAD_CONSOLE);
         };
         let read = async {
-            let Some(run) = console::current_run(&c.sessions(n).await?, n) else {
+            let Some(run) = console::current_run(&c.sessions(n).await?, n)? else {
                 return Ok(json!({ "run": null }));
             };
             let logs = match run.logs.clone() {

@@ -2151,6 +2151,47 @@ with the millwright-audit skill's patrol step. No `factory-api` item
 changes, so the end-to-end tests are not affected. The distinctive names
 are in `retired.names`.
 
+### A list in a factory's answer reads whole or not at all
+
+factory-api read a list in a factory's answer item by item and left out
+an item that did not read; a value that was not a list read as empty. A
+damaged answer passed for a shorter whole one. The rule now is one, and
+its exceptions are named below.
+
+The rule: a list that decides something (a history's `runs`, the cycles,
+the dispatcher's `decisions`, the sessions) fails the whole answer when
+it is not a list (null among them) or when one item that decides does not
+read, in the error its reader already has for an unreadable answer. A
+deciding item is one a reader rests a decision on, such as a decision's
+`issue` and `time` or a session's `id`: when the field is there and does
+not read, the answer fails; a field the server gives no value for (a
+null) is no value, like `count`'s. Where tehas has always given the list,
+leaving it out is damage too, and it fails.
+
+The exceptions, each deliberate:
+
+- A field an older tehas leaves out reads as none, where the reader has
+  the word to say so: `Sessions::sessions` left out is none, which the
+  readers say, and a health page with no cycles check gives no `cycles`.
+  A non-null value that does not read still fails.
+- A list shown to a person only is marked not read and the rest of the
+  answer reads: the planning turns, and the previews.
+- `factory_events`' `events` keeps its old read on purpose, named in its
+  row below.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `tehas status --json`'s `planning` | behaviour, `factory-api` field type | workshop, workshop-sync. `Status::planning` is `Option<Vec<Planning>>`, as `previews` is: some empty list when left out (a tehas before v0.25.0), the list when it reads whole, none when it is there and does not (not a list, null, or one item that does not read). The status still reads. The ticket page's progress line says "The factory's planning turns could not be read." with "not read" under Blueprint, never that no turn runs |
+| `factory_status`'s `planning`, in `StatusLines` | behaviour, `factory-api` field type | mcp. `StatusLines::planning` is `Option<Vec<mcp::Planning>>`, the same rule, and `industry-mcp status` prints `planning not read` for none |
+| `tehas history --json`'s `runs` | behaviour | the loop, `eras`, millwright. `History::parse` and `HistoryLines::parse` fail and `Factory::history_read` is `HistoryFailure::Unreadable`: the loop says the history is not read and keeps its cursor, so no line is passed over; `eras` exits 1. A left-out `runs` fails too: tehas gives `runs` even when nothing finished (`vendor/tehas/api/history.empty.json` prints `"runs": []`), so leaving it out is damage, not absence |
+| `factory_status`'s `cycles`, in `mcp::Status` and `StatusLines` | behaviour | mcp, millwright. `read` fails with `factory_status: ...`, a cycle whose `issue` or `running` is there and does not read among the failures. A health page with no cycles check gives no `cycles`, which reads as none |
+| `factory_decisions`' `decisions` | behaviour | workshop. `Decisions::read` fails with `factory_decisions: ...`, and the workshop's sync says the factory's decisions could not be read: the stall rule decides from the newest decision of each issue, so a decision whose `issue` or `time` is there and does not read fails the list rather than being skipped and letting an older one pass for the newest |
+| `factory_sessions`' `sessions` | behaviour | mcp, workshop, millwright. `Sessions::read` fails with `factory_sessions: ...` when the value is not a list (null among them) or a run's deciding field (`id`, `kind`, `issue`, `outcome`, `failed_step`, or an `ended` that is neither empty nor a time) does not read: a run left out of the page would be a run the factory never made, and the workshop's runs page and `industry-mcp refused` answer from these runs. Left out, it reads as none, which the readers say. `industry-mcp refused` answers an issue whose runs were not read with `not read <n>`, never as no refusal, and the millwright sweep marks such a stop `not read` |
+| `factory_events`' `events` | unchanged, deliberately | the watch. The list is still read as given: null or not a list reads as empty. The watch moves on by the cursor the server names (`next`), never by the list's own last line, so a damaged list cannot jump it past events |
+
+No public name of `factory-api` changes. The end-to-end tests use none of
+these types or readers.
+
 ### factory-api's old twins are internal
 
 Each of these free builders and readers of factory-api has a `Factory`

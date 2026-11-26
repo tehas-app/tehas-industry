@@ -240,8 +240,10 @@ pub fn answer_of(out: &crate::backend::Output) -> Read {
     // An object at another version, or none, is what tehas said instead of
     // an answer. One at this version whose fields do not read is no answer.
     // The lines are kept as tehas printed them, under `cycles`, the key
-    // `industry-mcp history` prints the factory's own sessions under too; a
-    // factory with no finished cycle may leave the list out.
+    // `industry-mcp history` prints the factory's own sessions under too.
+    // tehas gives `runs` even when nothing has finished (the vendored empty
+    // sample prints `"runs": []`), so a left-out list is damage, not a
+    // factory with no history: the window says it did not read.
     if !factory_api::speaks_v1(trimmed) {
         return refused(out, trimmed);
     }
