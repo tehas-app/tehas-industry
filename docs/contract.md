@@ -98,7 +98,7 @@ names and the names of building features.
 | `exit` | A status `industry` may end with | Each `ExitCode::from` of an integer or an integer const in `crates/industry/src`, and `SUCCESS` and `FAILURE`. See "Exit statuses" |
 | `file` | A file the settings directory or the secrets directory may hold | `FACTORY_FILES`, `MILLWRIGHT_FILES` and `MODELS` in the settings crate, and `creds::layer` in `crates/industry-host/src/creds.rs` |
 | `section`, `setting` | A table and a key of `industry.toml` or `factory.toml` | The structs the settings crate parses the files into, walked from `IndustryFile` and `FactoryFile`; a map's key is a placeholder |
-| `value` | A value a setting takes from a fixed set | The function or enum that parses it: `priority`, `tickets_of`, `milestones_of`, `alert_span`'s `"off"`, `view::obeya::Memory` |
+| `value` | A value a setting takes from a fixed set | The function or enum that parses it: `priority`, `tickets_of`, `milestones_of`, `alert_span`'s `"off"`, `view::obeya::Memory`, `Roll` (`[release] roll`) |
 | `secret` | A variable of the secrets | The string consts that name an `INDUSTRY_` variable, each `*_key_env` function of the settings crate, and the parts that call the gateway under a fixed name |
 | `route` | A route of the workshop another program calls | The handlers in `ROUTES` in the generator |
 | `concierge-route`, `gateway-route` | A route of the concierge or of the gateway | Their handlers |
@@ -820,11 +820,11 @@ plan's Decisions say so.
 8. **Enum values in settings.** Recommended: they count as names, since a
    value that goes breaks settings that load today. Applied: `value` lines
    for `priority`, `[workshop] tickets`, `[workshop] milestones` (added
-   when #1479 merged, by the same rule), `[obeya] memory`, and the `"off"`
-   that `[alerts] pause_after` and `freeze_after` take beside a span. A
-   span itself (`2h`) is free text in a grammar, not a value from a set,
-   so it has no line. (`[backend] kind` had `value` lines too, and is
-   building since IND-B75: see "What is building".)
+   when #1479 merged, by the same rule), `[obeya] memory`, `[release] roll`,
+   and the `"off"` that `[alerts] pause_after` and `freeze_after` take
+   beside a span. A span itself (`2h`) is free text in a grammar, not a
+   value from a set, so it has no line. (`[backend] kind` had `value`
+   lines too, and is building since IND-B75: see "What is building".)
 
 ## Changed in 2.0
 
@@ -2211,6 +2211,18 @@ in a 2.x minor release. Nothing in an answer changes.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | The words of an `/obeya/*` refusal other than the four `obeya-sentence`s are for a person, not a key, and may change in a 2.x minor; the status says the class | contract text | Obeya, which compares only the key, "cannot read" and "plans no releases" sentences and reads a 409 by its status, so nothing it does changes. No `factory-api` item changes, so the end-to-end tests are not affected |
+
+### `[release] roll`'s values are on the surface
+
+The words `[release] roll` takes were parsed by settings' `roll_of` from
+its own text, so the surface listed nothing for them and a word could
+join or leave with no test. From 2.0.0 settings' `Roll` parses them, and
+the surface lists each. Only added: no behaviour changes, the same two
+words load as before, and an unknown word gets the same refusal.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `value factory.toml [release] roll off` and `value factory.toml [release] roll prepare` join `api/surface-2.0.txt`, listed from settings' `Roll` | `value` | Hosts' `factory.toml`, which holds the setting; the words themselves load and refuse exactly as before, so no reader changes |
 
 ### A milestones read that changes the releases says so on the stream
 

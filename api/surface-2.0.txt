@@ -1339,6 +1339,8 @@ setting industry.toml [workshop] vision_model
 setting industry.toml [workshop] wizard
 value factory.toml [alerts] freeze_after off
 value factory.toml [alerts] pause_after off
+value factory.toml [release] roll off
+value factory.toml [release] roll prepare
 value factory.toml [workshop] milestones hand
 value factory.toml [workshop] milestones industry
 value factory.toml [workshop] milestones none

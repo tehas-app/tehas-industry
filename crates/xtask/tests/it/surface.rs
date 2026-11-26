@@ -315,6 +315,19 @@ fn a_key_2_0_ignores_is_not_on_the_surface() {
     );
 }
 
+/// The words `[release] roll` takes are listed from settings' `Roll`
+/// itself, so a word gone from the enum is gone from the list too.
+#[test]
+fn the_roll_values_are_on_the_surface() {
+    for v in ["off", "prepare"] {
+        let line = format!("value factory.toml [release] roll {v}");
+        assert!(
+            found().names.contains(&line),
+            "{line} is not on the surface"
+        );
+    }
+}
+
 /// Machine setup is building, not public (IND-B75): the `[backend]`
 /// settings of industry.toml and the `[machine]` settings of factory.toml
 /// leave the surface so machine setup can move to tehas-infra before 3.0.
