@@ -61,6 +61,7 @@ use tehas_ports::{
 };
 
 use super::identity::read;
+use super::issue_reads::MALFORMED;
 use super::pools::Asked;
 use super::site::{Cred, Handle};
 use super::wire::{Ask, Wire};
@@ -174,11 +175,9 @@ fn ref_of(at: &Rev) -> String {
 /// The bytes of a file or a blob in base64, held to the size GitHub gives.
 fn decoded(content: &str, size: u64) -> Result<Vec<u8>, Outcome> {
     let text: String = content.chars().filter(|c| !c.is_whitespace()).collect();
-    let bytes = STANDARD
-        .decode(text)
-        .map_err(|_| Outcome::Unread(Unread::Malformed))?;
+    let bytes = STANDARD.decode(text).map_err(|_| MALFORMED)?;
     if bytes.len() as u64 != size {
-        return Err(Outcome::Unread(Unread::Malformed));
+        return Err(MALFORMED);
     }
     Ok(bytes)
 }
@@ -186,8 +185,7 @@ fn decoded(content: &str, size: u64) -> Result<Vec<u8>, Outcome> {
 /// A download's bytes into the caller's writer; one that will not take
 /// them holds what is not whole.
 fn written(bytes: &[u8], into: &mut dyn std::io::Write) -> Result<(), Outcome> {
-    into.write_all(bytes)
-        .map_err(|_| Outcome::Unread(Unread::Malformed))
+    into.write_all(bytes).map_err(|_| MALFORMED)
 }
 
 /// Where GitHub says a renamed or moved repository is now: a 301 whose
@@ -232,8 +230,7 @@ impl Handle {
         } else {
             r.full_name
         };
-        let default =
-            Branch::new(r.default_branch).map_err(|_| Outcome::Unread(Unread::Malformed))?;
+        let default = Branch::new(r.default_branch).map_err(|_| MALFORMED)?;
         let mut facts = Facts::new(ProjectName::new(name), default);
         facts.public = !r.private;
         facts.tracker_on = r.has_issues;
@@ -247,14 +244,12 @@ impl Handle {
         let data: BranchData = self.graphql_read(query, &ask)?;
         // GitHub names a repository it cannot show in an error; one with
         // neither is no answer.
-        let repo = data.repository.ok_or(Outcome::Unread(Unread::Malformed))?;
+        let repo = data.repository.ok_or(MALFORMED)?;
         let Some(found) = repo.found else {
             return Ok(None);
         };
-        let oid = found.target.ok_or(Outcome::Unread(Unread::Malformed))?.oid;
-        CommitId::new(oid)
-            .map(Some)
-            .map_err(|_| Outcome::Unread(Unread::Malformed))
+        let oid = found.target.ok_or(MALFORMED)?.oid;
+        CommitId::new(oid).map(Some).map_err(|_| MALFORMED)
     }
 
     /// The contents read, and for a file past what GitHub gives inline,
@@ -287,7 +282,7 @@ impl Handle {
         }
         match (blob.encoding.as_deref(), &blob.content) {
             (Some("base64"), Some(content)) => decoded(content, file.size),
-            _ => Err(Outcome::Unread(Unread::Malformed)),
+            _ => Err(MALFORMED),
         }
     }
 }

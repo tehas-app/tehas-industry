@@ -38,12 +38,12 @@ use tehas_ports::{
 use super::identity::account_of;
 use super::site::Cred;
 
-use super::issue_reads::{INCONSISTENT, Items, MALFORMED, revision};
+use super::issue_reads::{INCONSISTENT, INVALID, Items, MALFORMED, revision};
 use super::link_writes::{kind_name, same_text, target_number};
 use super::marker_text::read;
 use super::marker_write::{self, restrains};
 use super::rest_shapes::{CommentBody, EditBody};
-use super::ticket_writes::{NOT_APPLIED, Name, ends_with_folded, invalid, label_of, unsent};
+use super::ticket_writes::{NOT_APPLIED, Name, ends_with_folded, label_of, unsent};
 use super::tickets::ticket_key;
 use crate::Method;
 
@@ -146,7 +146,7 @@ pub(crate) fn rewritten(
         .iter()
         .any(|m| restrains(&m.kind()) && dropped(m))
     {
-        return Err(invalid());
+        return Err(INVALID);
     }
     let mut markers: Vec<Marker> = was
         .markers
@@ -248,10 +248,10 @@ impl Items {
     /// with no number that reads is `Unread`.
     pub(crate) fn file_ticket(&mut self, new: &NewTicket) -> Got<Posted<TicketKey>> {
         let Body::Text(text) = &new.text else {
-            return Err(invalid());
+            return Err(INVALID);
         };
         if new.title.trim().is_empty() {
-            return Err(invalid());
+            return Err(INVALID);
         }
         if new.priority != Priority::Normal || new.parent.is_some() {
             return Err(Outcome::Refused(Refusal::Unsupported));
@@ -315,7 +315,7 @@ impl Items {
     ) -> Got<WebLink> {
         edit.check()?;
         if title.is_some_and(|t| t.trim().is_empty()) {
-            return Err(invalid());
+            return Err(INVALID);
         }
         let held: Held = self.before(n, EDIT_FIELDS)?;
         if revision(&[&held.title, &held.body]) != *since {
@@ -398,7 +398,7 @@ impl Items {
         let body = rewritten(&was, Some(text), edit, Some(no))?.unwrap_or_else(|| was.clone());
         // GitHub keeps no empty comment.
         if body.trim().is_empty() {
-            return Err(invalid());
+            return Err(INVALID);
         }
         if body == was {
             return Ok(link);

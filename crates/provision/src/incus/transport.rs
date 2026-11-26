@@ -99,12 +99,12 @@ mod replay {
     use std::io;
     use std::sync::Mutex;
 
-    use serde::Deserialize;
+    use serde::{Deserialize, Serialize};
 
     use super::{How, Line, Output, Transport};
 
     /// One recorded call of Incus and its answer.
-    #[derive(Clone, Debug, Deserialize)]
+    #[derive(Clone, Debug, Deserialize, Serialize)]
     pub struct Sample {
         /// Where the sample is from: the test it was lifted from, or the
         /// recording.
@@ -112,7 +112,7 @@ mod replay {
         pub argv: Vec<String>,
         /// The length of its standard input, if it had one: no record keeps
         /// more of what a call was given.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         pub stdin_len: Option<usize>,
         #[serde(default)]
         pub status: Option<i32>,
@@ -125,10 +125,10 @@ mod replay {
         #[serde(default)]
         pub ms: u64,
         /// It got no answer within its bound.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pub timeout: bool,
         /// It could not be run at all, and this is why.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         pub spawn: Option<String>,
     }
 
