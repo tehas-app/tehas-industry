@@ -1304,6 +1304,58 @@ retract_links dropped: the workshop	ignored settings
 dropped: an empty list of apps	ignored settings
 left tehas core in 2.0, and tehas no longer reads it	ignored settings
 
+# The industrial engineer, cycle scoring and rubrics, removed from 2.0
+# (owner, 2026-11-25; docs/contract.md, "The industrial engineer and cycle
+# scoring are gone"), with what served only them: industry-mcp's
+# failing-scores, the engineer's caller and its reserved factory name, and
+# file-issue's improvement and cross-project words. `[engineer]` itself
+# stays off this list: the loader names it to ignore it. The trait
+# vocabulary moved to millwright::mem.
+industry-engineer	engineer removed
+industrial-engineer	engineer removed
+failing-scores	engineer removed
+MW_ENGINEER_DB	engineer removed
+engineer scores	engineer removed
+--engineer	engineer removed
+engineer::	engineer removed
+engineer.pass	engineer removed
+crates/engineer	engineer removed
+crates/rubrics	engineer removed
+"../engineer"	engineer removed
+"../rubrics"	engineer removed
+\bengineer_on\b	engineer removed
+\bENGINEER\b	engineer removed
+\bENGINEER_GATEWAY_KEY\b	engineer removed
+INDUSTRY_ENGINEER_GATEWAY_KEY	engineer removed
+\bNO_ENGINEER\b	engineer removed
+\bEngineerFile\b	engineer removed
+\bEngineerLimitsFile\b	engineer removed
+\bEngineerScores\b	engineer removed
+\bengineer_scores\b	engineer removed
+\bscoring_lines\b	engineer removed
+\bscores_verb\b	engineer removed
+mcp::scores	engineer removed
+\bENGINEER_STORE\b	engineer removed
+Command::Scores	engineer removed
+rubrics::	engineer removed
+\bRubricSet\b	engineer removed
+\bis_rubric_file\b	engineer removed
+\bparse_traits\b	engineer removed
+industry::IMPROVEMENT	engineer removed
+
+# The queue's cross-project hold and the millwright's skip for it, removed
+# from 2.0 since nothing files a cross-project cycle finding any more.
+industry::held	cross-project hold removed
+Skip::CrossProject	cross-project hold removed
+held-cross-project	cross-project hold removed
+
+# The cross-project label, which only the cycle findings and the hold read.
+# Written as a string literal, since the skills still name the label on
+# findings left in a backlog.
+"cross-project"	cross-project label removed
+\bCROSS_PROJECT\b	cross-project label removed
+industry::ALL	cross-project label removed
+
 # The night guard's patrol, removed from 2.0 (owner, 2026-11-25): the patrol
 # crate and industry-patrol's code, its settings (ignored, not refused, so
 # bare patrol and [patrol] stay off this list), the workshop's patrol token

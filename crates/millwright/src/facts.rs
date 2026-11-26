@@ -86,10 +86,6 @@ pub enum Skip {
     Decided,
     /// A person held it on GitHub: only their `tehas:ready` releases it.
     Held,
-    /// A finding about another repository of the stack: industry's
-    /// cross-project hold keeps it from starting, so millwright grants it
-    /// nothing.
-    CrossProject,
     /// Its notes or history came back cut: an approval or a park may be
     /// missing, so nothing is decided on it.
     Cut,
@@ -106,7 +102,6 @@ impl Skip {
             Skip::Waiting => "waiting",
             Skip::Decided => "decided",
             Skip::Held => "held",
-            Skip::CrossProject => "held-cross-project",
             Skip::Cut => "cut",
         }
     }
@@ -361,9 +356,6 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
     }
     if let Some(m) = marks.iter().find(|m| BUSY.contains(m)) {
         return Read::Skip(Skip::Busy(m.clone()));
-    }
-    if queue::ticket::industry::held(|m| marks.contains(m)) {
-        return Read::Skip(Skip::CrossProject);
     }
     // A window that held more may have left out an approval or a park.
     if item.ticket.history.more || item.ticket_comments().more {

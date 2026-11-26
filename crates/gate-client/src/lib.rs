@@ -1,6 +1,6 @@
 //! How industry's own services ask industry for something: through the gate,
-//! as `<program> <args...> <words...>`. The workshop and the engineer both
-//! ask through here, so the gate's exit codes are read in one place.
+//! as `<program> <args...> <words...>`. The workshop asks through here, so
+//! the gate's exit codes are read in one place.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

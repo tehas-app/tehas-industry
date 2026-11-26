@@ -1683,9 +1683,7 @@ fn the_chat_gets_every_skill_but_release() {
         .map(|e| e.unwrap())
         .filter(|e| e.file_type().unwrap().is_dir())
         .map(|e| e.file_name().into_string().unwrap())
-        // industrial-engineer holds the cycle scoring rubrics, which the
-        // engineer reads; it is not a skill for the chat.
-        .filter(|n| n != "millwright-release" && n != "industrial-engineer")
+        .filter(|n| n != "millwright-release")
         .collect();
     found.sort();
     let mut listed: Vec<&str> = workshop::skill_names().collect();

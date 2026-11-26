@@ -7,13 +7,11 @@
 //! that reads it whole. `Settings` still names it in a public field until
 //! every consumer is on a view and the fields close. Another crate that asks
 //! only whether the section is there asks an accessor of `Settings`
-//! ([`Settings::engineer_on`](crate::Settings::engineer_on),
-//! [`Settings::obeya_on`](crate::Settings::obeya_on)), which stays when the
+//! ([`Settings::obeya_on`](crate::Settings::obeya_on)), which stays when the
 //! fields close.
 
 pub mod archive;
 pub mod disk;
-pub mod engineer;
 pub mod fleet;
 pub mod names;
 pub mod obeya;

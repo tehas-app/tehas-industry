@@ -5,7 +5,6 @@ resolver = "2"
 members = [
     "crates/concierge",
     "crates/decision",
-    "crates/engineer",
     "crates/factory-api",
     "crates/files",
     "crates/fleet",
@@ -22,7 +21,6 @@ members = [
     "crates/provision",
     "crates/queue",
     "crates/remanufacture",
-    "crates/rubrics",
     "crates/service-containers",
     "crates/settings",
     "crates/site",

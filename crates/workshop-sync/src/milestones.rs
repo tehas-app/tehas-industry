@@ -171,8 +171,6 @@ pub struct InRelease {
     pub open: bool,
     /// Closed as completed.
     pub completed: bool,
-    /// It carries industry's hold label.
-    pub held: bool,
     /// An open pull request that names it.
     pub open_pull: Option<u64>,
 }
@@ -992,7 +990,7 @@ fn as_members(
                 issue: i.issue,
                 open: i.open,
                 completed: i.completed,
-                held: i.held || store.hold(factory, i.issue)?.is_some(),
+                held: store.hold(factory, i.issue)?.is_some(),
                 open_pull: i.open_pull,
             })
         })

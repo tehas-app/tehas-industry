@@ -1,8 +1,7 @@
 //! A ticket's session console as Obeya shows it: the run the factory is on
 //! for the ticket, or its last one, and a chunk of that run's console,
 //! cleaned for a page. The console is read through the factory's MCP server
-//! (`factory_sessions`, `factory_session`, `factory_log`), the same reads
-//! the engineer makes of a cycle.
+//! (`factory_sessions`, `factory_session`, `factory_log`).
 //!
 //! Everything here but the reads is pure: which run, where a chunk is cut,
 //! and what is taken out of it. The factory masks what it knows to be

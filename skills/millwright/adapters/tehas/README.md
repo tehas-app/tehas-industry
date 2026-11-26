@@ -9,7 +9,7 @@ pull requests out, cycles run by pi-rukas in a container). Read with
 The rest of the tehas half is in files of their own, read when the work needs them:
 
 - `writing-issues.md`: what a cycle reads from an issue, how to write one it can finish, and resume notes.
-- `planning.md`: planning a split or a new issue with `tehas:plan`, and industry's cycle findings.
+- `planning.md`: planning a split or a new issue with `tehas:plan`, and the cycle findings left in the backlog.
 - `causes.md`: telling the causes of a stop apart (with `parks.md`, the caps seen).
 - `releases.md`: the eras by image, and tagging and deploying a release.
 - `triage.md`: where each verdict of the backlog's triage goes, and stuck pull requests.
@@ -230,12 +230,6 @@ says the cycle was started from the host. The factory reads nothing of
 that comment: it is industry's record of the start, and reaches no cycle.
 So the chat applies no `tehas:ready` to retry an issue and writes no marker
 comment for a start.
-
-The hold on an issue with both `tehas:improvement` and `cross-project` is
-industry's queue rule: the queue never marks such an issue to start,
-whoever readied it (`planning.md`, "Cycle findings"). tehas has no
-improvement loop of its own, and no copy of the hold
-(tehas-app/tehas-factory#1927).
 
 After a park the dispatcher holds a new `tehas:ready` while the issue
 still has the body that cycle ran on (`hold #<n>: its last cycle parked on

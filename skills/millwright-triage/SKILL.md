@@ -1,14 +1,14 @@
 ---
 name: millwright-triage
-description: Use on a schedule (daily) or when the owner asks, to review the industry's private backlog of findings - the millwright's own and industry's cycle findings - and plan what becomes of each - closed as fixed or moot, merged into a duplicate, built by the factory, built by hand, or handed to another component's team. Ends in one plan table for the owner, then carries out only the rows the owner approves. Needs the millwright skill's settings and scripts.
+description: Use on a schedule (daily) or when the owner asks, to review the industry's private backlog of findings - the millwright's own and the cycle findings left in it - and plan what becomes of each - closed as fixed or moot, merged into a duplicate, built by the factory, built by hand, or handed to another component's team. Ends in one plan table for the owner, then carries out only the rows the owner approves. Needs the millwright skill's settings and scripts.
 ---
 
 # Millwright: triage the backlog
 
 The private backlog (`MW_BACKLOG`) holds the tickets machines file: the
 millwright's findings (`file-issue new`, labelled `from:millwright` and
-`untriaged`) and, where the adapter says so, industry's cycle findings
-(`tehas:improvement`, filed by the engineer). New work and requests from people do not go there: they are filed in
+`untriaged`) and, where the adapter says so, cycle findings left from
+before (`tehas:improvement`); industry files none. New work and requests from people do not go there: they are filed in
 the component's own repository, where the owner reads them, and the passes
 shape them (`../millwright-shape/SKILL.md`). Nothing in the backlog is built
 until it is triaged.
@@ -112,45 +112,13 @@ Daily, and when the owner asks. Not in the pass: a pass keeps the line
 moving, triage decides what the line gets. A review in `millwright-improve`
 may call it when the backlog has grown.
 
-## Failing scores, beside the stopped runs
-
-Merged cycles are scored against written rubrics by the industry's
-engineer (`docs/specs/2026-11-09-cycle-scoring.md`). Its failing scores are
-programme input, read beside the backlog's findings from stopped runs:
-
-```sh
-industry-mcp failing-scores [--repo <factory>]
-```
-
-One JSON group a line: a rubric and its label, how many cycles failed it,
-the run time and tokens they cost, and the costliest cycles with their
-reasons. Groups come costliest first and only once three cycles failed the
-same way, and a disputed or unscored score is never in one. Exit 78 means
-the industry scores nothing: say so in the report, and go on.
-
-- **A score alone files nothing and merges nothing.** A group is a lead,
-  not a finding. Read the cycles it names, as a finding's evidence is read
-  in phase 1 step 2: is the cause one a person could fix (a skill, an
-  instruction, a setting), is it already in the backlog or the memory, is
-  it still true on the default branch? Only a cause that holds becomes a
-  row of the plan, with the evidence you checked, and the owner decides it
-  as he decides every row.
-- **Rank by cost.** Of two groups, the one that cost more run time and
-  tokens is read first, not the one with more cycles.
-- **The reasons stay internal.** They quote cycle records. They may go in a
-  backlog comment and the memory, never in a component's tracker, a pull
-  request, a commit or the chat's public places. A ticket made from a group
-  is written clean, as "The analysis stays private" says.
-
 ## Phase 1: review
 
 Read only, apart from labels and one comment per item on the backlog itself.
 
 1. **List the open items**, oldest first: `gh issue list -R "$MW_BACKLOG"
    --state open`. Skip one triaged since its last change (`triaged` label,
-   no newer comment or edit). Then read `industry-mcp failing-scores` as
-   the section above says, and match each group to an open item before
-   proposing a new one.
+   no newer comment or edit).
 2. **For each item, check before judging.** Read the body and its evidence.
    Then:
    - Is it still true? Check the default branch and the merged pull requests
@@ -247,6 +215,4 @@ described.
 ## Learning
 
 A verdict the owner changed is a lesson about triage: record it
-(`mw-mem lesson add`). Cycle findings that name files that
-do not exist, or repeat what the passes already learned, are a finding about
-the engineer's cycle findings: file it with `file-issue`.
+(`mw-mem lesson add`).

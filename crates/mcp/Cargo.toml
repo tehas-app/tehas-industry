@@ -13,7 +13,6 @@ path = "src/main.rs"
 
 [dependencies]
 bytes.workspace = true
-chrono.workspace = true
 factory-api = { path = "../factory-api" }
 http-body-util.workspace = true
 hyper.workspace = true
@@ -33,6 +32,8 @@ tokio.workspace = true
 tower-service.workspace = true
 
 [dev-dependencies]
+# A test writes a health page's time as tehasbot does.
+chrono.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }
 
 [lints]

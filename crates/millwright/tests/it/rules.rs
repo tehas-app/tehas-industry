@@ -277,20 +277,6 @@ fn the_control_issue_and_issues_not_parked_or_busy_are_not_millwright_s() {
 }
 
 #[test]
-fn a_cross_project_finding_gets_no_grant_and_either_label_alone_does() {
-    let mut i = parked();
-    i.labels.push("tehas:improvement".into());
-    i.labels.push("cross-project".into());
-    assert_eq!(skip(&i), Skip::CrossProject);
-    for one in ["tehas:improvement", "cross-project"] {
-        let mut i = parked();
-        i.labels.push(one.into());
-        let got = facts::read(&item::item(&i, &factory()), &factory(), &BTreeSet::new());
-        assert!(matches!(got, Read::Decide(_)), "{one}");
-    }
-}
-
-#[test]
 fn an_issue_no_allowed_person_approved_is_not_millwright_s() {
     let mut i = parked();
     i.events = vec![labeled(facts::READY, "mallory", 1)];

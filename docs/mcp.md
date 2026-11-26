@@ -23,7 +23,6 @@ revision 2025-11-25. It serves no MCP endpoint of its own.
 - `mcp::records` shapes millwright's own records for the
   `millwright-decisions` and `millwright-inbox` verbs. They read
   millwright's tickets index and ask no factory.
-- `mcp::scores` reads the engineer's store for `failing-scores`.
 
 ## The keys
 

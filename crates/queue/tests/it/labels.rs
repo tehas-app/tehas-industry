@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use queue::ticket::industry;
 use queue::ticket::label;
-use tehas_ports::{Act, Mark, MarkName, State, laws};
+use tehas_ports::{Act, Mark, MarkName, laws};
 
 /// Every label const of `queue::ticket::label`.
 const ALL: [&str; 20] = [
@@ -40,36 +40,20 @@ fn root() -> PathBuf {
 }
 
 #[test]
-fn the_cross_project_hold_needs_both_marks() {
-    let proposal = Mark::State(State::Proposal);
-    let cross = industry::mark(industry::CROSS_PROJECT);
-    let ready = Mark::Act(Act::Approve);
-    let held = |ms: &[Mark]| industry::held(|m| ms.contains(m));
-    assert!(held(&[proposal.clone(), cross.clone()]));
-    assert!(held(&[ready.clone(), proposal.clone(), cross.clone()]));
-    assert!(!held(&[proposal, ready.clone()]));
-    assert!(!held(&[cross, ready]));
-    assert!(!held(&[]));
-}
-
-#[test]
 fn industry_labels_are_project_marks() {
-    for l in industry::ALL
-        .iter()
-        .chain(&[
-            industry::CONCIERGE,
-            industry::OM,
-            industry::FROM_MILLWRIGHT,
-            industry::UNTRIAGED,
-            industry::SECURITY,
-        ])
-        .copied()
-        .chain([
-            industry::om("p1").as_str(),
-            industry::component("web").as_str(),
-            industry::severity("high").as_str(),
-        ])
-    {
+    for l in [
+        industry::CONCIERGE,
+        industry::OM,
+        industry::FROM_MILLWRIGHT,
+        industry::UNTRIAGED,
+        industry::SECURITY,
+    ]
+    .into_iter()
+    .chain([
+        industry::om("p1").as_str(),
+        industry::component("web").as_str(),
+        industry::severity("high").as_str(),
+    ]) {
         assert_eq!(
             industry::mark(l),
             Mark::Project(MarkName::new(l).unwrap()),
@@ -147,11 +131,7 @@ fn no_source_spells_a_label_out() {
             continue;
         }
         let text = fs::read_to_string(&f).unwrap();
-        for l in ALL
-            .iter()
-            .chain(&industry::ALL)
-            .filter(|l| **l != label::EPIC)
-        {
+        for l in ALL.iter().filter(|l| **l != label::EPIC) {
             let quoted = format!("\"{l}\"");
             let escaped = format!("\\\"{l}\\\"");
             if text.contains(&quoted) || text.contains(&escaped) {

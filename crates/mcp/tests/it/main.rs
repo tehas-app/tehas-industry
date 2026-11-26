@@ -5,6 +5,5 @@
 mod client;
 mod reads;
 mod records;
-mod scores;
 mod shaping;
 mod verbs;

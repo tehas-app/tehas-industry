@@ -118,44 +118,6 @@ pub fn free_port() -> u16 {
         .port()
 }
 
-/// Why [`read_files`] refused a directory. `file` names the file when one
-/// could not be read, so the caller can blame it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReadError {
-    pub file: Option<String>,
-    pub reason: String,
-}
-
-/// The files of `dir` whose names `keep` takes, as (file name, text) pairs,
-/// for a crate that parses files without reading them. A directory that
-/// cannot be read, a name that is not UTF-8 or a file that cannot be read
-/// refuses the whole directory.
-pub fn read_files(
-    dir: &Path,
-    keep: impl Fn(&str) -> bool,
-) -> Result<Vec<(String, String)>, ReadError> {
-    let in_dir = |reason: String| ReadError { file: None, reason };
-    let cannot = |e: std::io::Error| in_dir(format!("cannot read {}: {e}", dir.display()));
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(cannot)? {
-        let name = entry.map_err(cannot)?.file_name();
-        let Some(name) = name.to_str() else {
-            return Err(in_dir(format!(
-                "{}: a file name that is not UTF-8",
-                dir.display()
-            )));
-        };
-        if keep(name) {
-            let text = std::fs::read_to_string(dir.join(name)).map_err(|e| ReadError {
-                file: Some(name.to_owned()),
-                reason: format!("cannot read: {e}"),
-            })?;
-            files.push((name.to_owned(), text));
-        }
-    }
-    Ok(files)
-}
-
 /// `body` at `path`, mode 0755, ready to run.
 ///
 /// The body goes to a private temporary file beside `path`, `install` puts it
