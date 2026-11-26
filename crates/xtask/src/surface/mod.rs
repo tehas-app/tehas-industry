@@ -558,21 +558,9 @@ fn values(
                 .collect(),
         ),
     ];
-    let memory = code.enumeration(settings::OBEYA_VIEW, "Memory")?;
-    let lower = code::serde_value(&memory.attrs, "rename_all").as_deref() == Some("lowercase");
-    if !lower {
-        return Err(format!(
-            "{}: Memory is not renamed lowercase",
-            settings::OBEYA_VIEW
-        ));
-    }
     found.push((
         vec!["industry.toml [obeya] memory"],
-        memory
-            .variants
-            .iter()
-            .map(|v| v.ident.to_string().to_lowercase())
-            .collect(),
+        lowercase_variants(code, settings::OBEYA_VIEW, "Memory")?,
     ));
     found.push((
         vec!["industry.toml [backend] kind"],
@@ -594,6 +582,25 @@ fn values(
         }
     }
     Ok(())
+}
+
+/// The words `enum_name` of `file` takes, each variant's ident lowercased:
+/// the words serde's `rename_all = "lowercase"` writes for it. It stops
+/// when the enum is not renamed lowercase, so the surface cannot list words
+/// its parser would not take.
+fn lowercase_variants(
+    code: &Code,
+    file: &str,
+    enum_name: &str,
+) -> Result<BTreeSet<String>, String> {
+    let e = code.enumeration(file, enum_name)?;
+    if code::serde_value(&e.attrs, "rename_all").as_deref() != Some("lowercase") {
+        return Err(format!("{file}: {enum_name} is not renamed lowercase"));
+    }
+    Ok(e.variants
+        .iter()
+        .map(|v| v.ident.to_string().to_lowercase())
+        .collect())
 }
 
 /// The string literals compared with a field `field` (`b.kind != "incus"`).
