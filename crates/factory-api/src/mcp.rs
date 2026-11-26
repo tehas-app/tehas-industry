@@ -91,7 +91,7 @@ impl Status {
 /// has no list of cycles, or a cycle is not an object or names no issue.
 /// A reader that would take an issue for idle when no cycle names it
 /// (#1094) reads the labels instead on none.
-pub fn cycle_issues(answer: &Value) -> Option<BTreeSet<u64>> {
+pub(crate) fn cycle_issues(answer: &Value) -> Option<BTreeSet<u64>> {
     if answer["stale"].as_bool() != Some(false) {
         return None;
     }
@@ -672,7 +672,7 @@ impl Event {
 /// The repository `factory_status` names, read alone, so a damaged count
 /// elsewhere in the answer does not hide it. None when it is left out or is
 /// not a string.
-pub fn status_repo(answer: &Value) -> Option<String> {
+pub(crate) fn status_repo(answer: &Value) -> Option<String> {
     #[derive(Deserialize)]
     struct Repo {
         #[serde(default, deserialize_with = "readable")]
@@ -690,7 +690,7 @@ pub(crate) const OVERVIEW: [&str; 6] = ["paused", "planning", "queue", "stale", 
 
 /// The [`OVERVIEW`] keys of a `factory_status` answer, each as given. A key
 /// left out stays out, and an answer that is not an object gives none.
-pub fn overview(answer: &Value) -> Map<String, Value> {
+pub(crate) fn overview(answer: &Value) -> Map<String, Value> {
     OVERVIEW
         .into_iter()
         .filter_map(|k| answer.get(k).map(|v| (k.to_owned(), v.clone())))

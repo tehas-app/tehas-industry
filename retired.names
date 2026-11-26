@@ -1391,6 +1391,22 @@ industry-patrol sandbox	patrol, 2.0
 
 # A list of decisions reads whole or not at all (grade R4, IND-G11b).
 \blist_of_decisions\b	R4 IND-G11b
+
+# IND-G9: factory-api's old twins, pub(crate) before beta.1
+factory_api::factory::status_args	IND-G9
+factory_api::factory::status_text_args	IND-G9
+factory_api::order_clear	IND-G9
+factory_api::order_show	IND-G9
+factory_api::host_message_list	IND-G9
+factory_api::host_message_clear	IND-G9
+factory_api::history_issue(	IND-G9
+factory_api::mcp::cycle_issues	IND-G9
+factory_api::mcp::status_repo	IND-G9
+factory_api::mcp::overview	IND-G9
+answers::status_repo	IND-G9
+answers::overview	IND-G9
+answers::cycle_issues	IND-G9
+
 # factory-api: the limit and host message builders are internal since 2.0;
 # a caller asks Factory::limit_set and Factory::host_message_set. Here a
 # call (`.args()`) is not caught, only a doc link or path. The real guard is
