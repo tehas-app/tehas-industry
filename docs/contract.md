@@ -262,11 +262,12 @@ are. Every other refusal's `error`, on any `/obeya/*` route, is a
 sentence for a person, not a key: its text may change in any 2.x minor
 release. What a program reads of such a refusal is its status, which
 says the class: for example 401 sign in, 403 not allowed, 404 not there,
-409 not now, 502 the code host failed, 503 the factory cannot be
-reached. Within one status the kinds are not told apart for programs: a
-409 is a running cycle, a stale plan or a release not prepared, among
-others. A later 2.x may add keys beside `error` on a refusal, which a
-reader that does not know them ignores ("Readers", under "The rules").
+409 not now, 422 the code host would not, 502 the code host failed, 503
+the factory cannot be reached. Within one status the kinds are not told
+apart for programs: a 409 is a running cycle, a stale plan or a release
+not prepared, among others. A later 2.x may add keys beside `error` on a
+refusal, which a reader that does not know them ignores ("Readers",
+under "The rules").
 
 **The stream's events.** From 2.0.0 the stream of `/obeya/f/<f>/events`
 carries, beside its hints, the envelope of each event industry raises
@@ -2191,6 +2192,18 @@ ruling 2026-11-25).
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `factory::api_args`, `disk::disk_args`, `history_after`, `history_all`, `start_args`, `OrderSet::args`, `factory::update_args`, `factory::state_pack_args`, `factory::state_unpack_args`, `disk_cycles_args`, `settings_rules::rules_args`, `settings_rules::valid_args`, `factory::quote`, `mcp::history_line`, `mcp::session_ended` and `mcp::status_of_health` leave `api/surface-2.0.txt` as internal | `factory-api` fn and method | provision (its host steps, adopt and archive), fleet (its report), millwright (its backend) and gate-client (its probe); the mcp binary reads its three readers. All are industry's own crates, shipping together. No action for an adopter: nothing outside industry reads them |
+
+### factory-api's limit and host message builders are internal
+
+`LimitSet::args` and `HostMessageSet::args` built the arguments after
+`tehas` for a limit and a host message. From 2.0.0 they are internal: a
+caller asks the factory handle, `factory::Factory::limit_set` and
+`factory::Factory::host_message_set`, which build the same arguments and
+run them through its `Backend`.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `LimitSet::args`, `HostMessageSet::args` | `factory-api` method | industry-loop's tests, which ask the handle now. The end-to-end tests' allowance test moved to `Factory::limit_set` first, so no run breaks |
 
 ### Decided, and not made yet
 

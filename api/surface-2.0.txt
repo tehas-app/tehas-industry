@@ -332,11 +332,9 @@ factory-api method DiskCycles::parse
 factory-api method Drain::parse
 factory-api method History::parse
 factory-api method HistoryLines::parse
-factory-api method HostMessageSet::args
 factory-api method HostMessageSet::shown_by
 factory-api method HostMessages::parse
 factory-api method Limit::lasts
-factory-api method LimitSet::args
 factory-api method LimitShow::parse
 factory-api method OrderShow::holds
 factory-api method OrderShow::parse
