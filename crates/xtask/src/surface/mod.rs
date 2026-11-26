@@ -54,7 +54,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 15] = [
+pub const NOT_PUBLIC: [(&str, Why); 22] = [
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -73,6 +73,10 @@ pub const NOT_PUBLIC: [(&str, Why); 15] = [
     ("factory-api field Skill::*", Why::Building),
     ("factory-api enum ChatHost", Why::Building),
     ("factory-api * ChatHost::*", Why::Building),
+    // The shaping read is shaped from the skills, so it is building with
+    // them (docs/contract.md, "What is building").
+    ("factory-api struct Shaping", Why::Building),
+    ("factory-api * Shaping::*", Why::Building),
     ("factory-api fn plugin_skills_args", Why::Building),
     (
         "factory-api method factory::Factory::plugin_skills",
@@ -82,6 +86,13 @@ pub const NOT_PUBLIC: [(&str, Why); 15] = [
     // (crates/wizard/src/workshop.rs), so it is building with the skills it
     // serves. Obeya's skills route stays public (docs/contract.md).
     ("route GET /wizard/skills", Why::Building),
+    // Machine setup: the owner, 2026-11-25. Building in 2.x so it can move
+    // to tehas-infra before 3.0 (docs/contract.md, "What is building").
+    ("section industry.toml [backend]", Why::Building),
+    ("setting industry.toml [backend] *", Why::Building),
+    ("value industry.toml [backend] *", Why::Building),
+    ("section factory.toml [machine]", Why::Building),
+    ("setting factory.toml [machine] *", Why::Building),
 ];
 
 /// A handler whose routes are read, the prefix its paths go under, and the
@@ -94,7 +105,7 @@ pub struct RouteSource {
     pub public: Option<&'static [&'static str]>,
 }
 
-pub const ROUTES: [RouteSource; 7] = [
+pub const ROUTES: [RouteSource; 8] = [
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
@@ -130,6 +141,16 @@ pub const ROUTES: [RouteSource; 7] = [
         prefix: "/host/",
         public: None,
     },
+    // The landing site's `/auth/frame`: the one-use code its page posts to
+    // one named origin alone is public. The rest of the `/auth/` routes are
+    // the workshop's own.
+    RouteSource {
+        kind: "route",
+        file: "crates/workshop/src/web.rs",
+        func: "gate",
+        prefix: "/",
+        public: Some(&["GET /auth/frame"]),
+    },
     // The workshop's own pages and their scripts' routes are internal; the
     // health check and the senders' messages are another program's.
     RouteSource {
@@ -156,7 +177,12 @@ const CREDS: &str = "crates/industry-host/src/creds.rs";
 const ANALYTICS: &str = "crates/provision/src/analytics.rs";
 const WORKSHOP_RS: &str = "crates/service-containers/src/workshop.rs";
 const GATEWAY_CONFIG: &str = "crates/gateway/src/config.rs";
-const PROXY: &str = "crates/gateway/src/proxy.rs";
+/// The gateway's proxy, read for its routes, headers, statuses and
+/// pass-through. Public for the surface tests.
+pub const PROXY: &str = "crates/gateway/src/proxy.rs";
+/// The gateway's recorded answers, including the ones a model server made.
+/// Public for the surface tests.
+pub const GATEWAY_SAMPLES: &str = "crates/gateway/tests/samples";
 const WEB: &str = "crates/workshop/src/web.rs";
 const FRAGMENT: &str = "crates/workshop/src/fragment.rs";
 const OBEYA: &str = "crates/workshop-sync/src/obeya.rs";
@@ -296,7 +322,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         }
     }
     bridge(&code, &mut all)?;
-    gateway(&code, &mut all)?;
+    gateway(&code, root, &mut all)?;
     github(&code, root, &mut all)?;
     milestones(&code, &mut all)?;
     for w in code
@@ -876,9 +902,10 @@ fn assigned_keys(block: &syn::Block) -> BTreeSet<String> {
     v.0
 }
 
-/// The gateway: its routes under a pool, the headers it reads and the
-/// statuses it answers with.
-fn gateway(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
+/// The gateway: its routes under a pool, the headers it reads, the
+/// statuses it answers with and its one pass-through line. Public for the
+/// surface tests, which check the pass-through check of their own.
+pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(), String> {
     let split = code.function(PROXY, "split")?;
     let v1 = literals(split.block)
         .into_iter()
@@ -929,6 +956,32 @@ fn gateway(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
             all.insert(format!("gateway-status {n}"));
         }
     }
+    // The pass-through rule: a model server's status and body reach the
+    // caller unchanged, the exceptions docs/contract.md names aside. The
+    // relayed samples are its source: `samples.rs` asserts each one's
+    // status is the fake server's and fails when the gateway makes one
+    // up. A pass-through with no sample left has nothing that pins it.
+    // The name holds `.relayed` and the generator trusts it alone: Obeya
+    // copies these files, so none can be renamed to fit the rule.
+    let mut relayed = 0;
+    let dir = std::fs::read_dir(root.join(GATEWAY_SAMPLES))
+        .map_err(|e| format!("{GATEWAY_SAMPLES}: {e}"))?;
+    for e in dir {
+        let name = e
+            .map_err(|e| format!("{GATEWAY_SAMPLES}: {e}"))?
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        if name.ends_with(".relayed.json") {
+            relayed += 1;
+        }
+    }
+    if relayed == 0 {
+        return Err(format!(
+            "{GATEWAY_SAMPLES}: no relayed sample: the pass-through has nothing that pins it"
+        ));
+    }
+    all.insert("gateway-passthrough model-status".to_owned());
     Ok(())
 }
 
