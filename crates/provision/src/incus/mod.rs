@@ -26,7 +26,7 @@ use crate::machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got, GuestFile,
     GuestPath, HostCommand, HostPath, Ids, Keep, MachineHost, MachineName, MachineSpec,
     MachineState, Machines, NameSuffix, Nic, Note, Op, Pool, Presence, ProgramName, PutFile, Ran,
-    Reach, Refusal, Run, Said, Secret, Sent, Size, Target, UserName, Version,
+    Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size, Target, UserName, Version,
 };
 use argv::{Line, PROGRAM};
 use factory::Output;
@@ -486,7 +486,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
         })
     }
 
-    fn root_disk_used(&self, m: &MachineName) -> Got<u64> {
+    fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage> {
         let what = What::none();
         let doc = self
             .state_doc(Op::RootDiskUsed, &what, m.as_str())?
