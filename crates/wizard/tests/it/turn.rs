@@ -9,6 +9,7 @@ use wizard::decide::Kind;
 use wizard::turn::{self, Outcome};
 
 const NOW: i64 = 1_800_000_000;
+const ISSUE_12: &str = "/repos/acme/app/issues/12";
 
 #[tokio::test]
 async fn a_turn_reads_memory_before_proposing() {
@@ -226,7 +227,7 @@ async fn an_offered_issue_must_be_open_here_and_reaches_the_reply_line() {
         }
         v
     };
-    github.set("/repos/acme/app/issues/12", 200, &issue(12, "open", false));
+    github.set(ISSUE_12, 200, &issue(12, "open", false));
     github.set(
         "/repos/acme/app/issues/13",
         200,
@@ -323,6 +324,36 @@ async fn issues_are_read_with_the_workshop_s_token_once_it_gives_one() {
     assert_eq!(seen[1].headers["authorization"], "Bearer read-token");
     for s in github.seen() {
         assert!(!s.path.contains("read-token") && !s.query.contains("read-token"));
+    }
+}
+
+#[tokio::test]
+async fn what_github_gives_the_reading_tools_is_marked_untrusted() {
+    let dir = testing::TestDir::new("wizard-turn-untrusted");
+    let github = fake::start();
+    github.set(
+        "/search/issues",
+        200,
+        &json!({"items": [{"number": 3, "title": "Three", "state": "open"}]}),
+    );
+    github.set(
+        ISSUE_12,
+        200,
+        &json!({"number": 12, "title": "The chat jumps", "state": "open", "comments": 0}),
+    );
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Bug, NOW).unwrap();
+    for (tool, args) in [
+        ("search_issues", json!({"words": "chat jumps"})),
+        ("issue", json!({"number": 12})),
+    ] {
+        let read = call(tool, args);
+        let v = wizard::tools::run(&tools, &store, draft, &read, &Shaping::default(), NOW).await;
+        assert!(v.get("error").is_none(), "{tool}: {v}");
+        assert_eq!(v["untrusted"], true, "{tool}: {v}");
+        assert!(v["source"].is_string(), "{tool}: {v}");
+        assert_eq!(v["source"], "wizard", "{tool}: {v}");
     }
 }
 

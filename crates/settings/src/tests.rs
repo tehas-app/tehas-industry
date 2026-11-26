@@ -589,3 +589,39 @@ fn the_obeya_floor_is_a_tag_that_orders() {
         "{OBEYA_LOWEST} does not order"
     );
 }
+
+/// `roll_of` reads the words through `Roll`'s `Deserialize`, and nothing
+/// else is their owner: the words it takes are the enum's, `None` is off,
+/// and a word it does not take gets `roll_of`'s message, byte for byte,
+/// never serde's.
+#[test]
+fn roll_of_takes_the_rolls_words_with_its_own_error() {
+    for (value, roll) in [
+        (None, Roll::Off),
+        (Some("off"), Roll::Off),
+        (Some("prepare"), Roll::Prepare),
+    ] {
+        let mut problems = Vec::new();
+        assert_eq!(
+            roll_of("factory.toml [release]", value, &mut problems),
+            Some(roll),
+            "{value:?}"
+        );
+        assert!(problems.is_empty(), "{value:?}: {problems:?}");
+    }
+    for bad in ["merge", "on", "Prepare", ""] {
+        let mut problems = Vec::new();
+        assert_eq!(
+            roll_of("factory.toml [release]", Some(bad), &mut problems),
+            None,
+            "{bad:?}"
+        );
+        assert_eq!(
+            problems,
+            [format!(
+                "factory.toml [release]: release roll {bad:?} is not off or prepare; take it out to keep the default (off)"
+            )],
+            "{bad:?}: serde's error must not show",
+        );
+    }
+}

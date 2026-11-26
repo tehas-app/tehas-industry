@@ -1974,7 +1974,7 @@ pub struct Release {
 /// `[release] roll`: whether industry opens the version bump of a finished
 /// release on its own (spec `docs/specs/2026-11-12-release-target.md`,
 /// "The release rolls on its own"). A person still merges every bump.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Roll {
     /// `"off"`, the default: a person presses Prepare and Release.
@@ -1987,10 +1987,16 @@ pub enum Roll {
 }
 
 fn roll_of(at: &str, value: Option<&str>, problems: &mut Vec<String>) -> Option<Roll> {
-    match value {
-        None | Some("off") => Some(Roll::Off),
-        Some("prepare") => Some(Roll::Prepare),
-        Some(v) => {
+    let Some(v) = value else {
+        return Some(Roll::Off);
+    };
+    // The words are `Roll`'s, read through its `Deserialize`, so the type
+    // is their one owner. A word it does not take gets this message, never
+    // serde's.
+    let word = serde::de::value::StrDeserializer::<serde::de::value::Error>::new(v);
+    match Roll::deserialize(word) {
+        Ok(roll) => Some(roll),
+        Err(_) => {
             problems.push(format!(
                 "{at}: release roll {v:?} is not off or prepare; take it out to keep the default (off)"
             ));
