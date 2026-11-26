@@ -23,7 +23,7 @@ Changes since v2.0.0-alpha.1, for the first beta. Each says its readers in [docs
 
 ### The Rust API
 
-- `factory_api::LimitSet::args` and `HostMessageSet::args` are internal: set a limit or a host message through the factory handle. #1795 ([contract](docs/contract.md#factory-apis-limit-and-host-message-builders-are-internal))
+- `factory_api::LimitSet::args` and `HostMessageSet::args` are internal: set a limit or a host message through the factory handle. #1795 ([contract](docs/contract.md#factory-apis-old-twins-are-internal))
 
 ## v2.0.0-alpha.1 (2026-11-25)
 
