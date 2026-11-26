@@ -1269,6 +1269,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "sha2",
  "tehas-ports",
  "testing",
  "tokio",
