@@ -262,11 +262,12 @@ are. Every other refusal's `error`, on any `/obeya/*` route, is a
 sentence for a person, not a key: its text may change in any 2.x minor
 release. What a program reads of such a refusal is its status, which
 says the class: for example 401 sign in, 403 not allowed, 404 not there,
-409 not now, 502 the code host failed, 503 the factory cannot be
-reached. Within one status the kinds are not told apart for programs: a
-409 is a running cycle, a stale plan or a release not prepared, among
-others. A later 2.x may add keys beside `error` on a refusal, which a
-reader that does not know them ignores ("Readers", under "The rules").
+409 not now, 422 the code host would not, 502 the code host failed, 503
+the factory cannot be reached. Within one status the kinds are not told
+apart for programs: a 409 is a running cycle, a stale plan or a release
+not prepared, among others. A later 2.x may add keys beside `error` on a
+refusal, which a reader that does not know them ignores ("Readers",
+under "The rules").
 
 **The stream's events.** From 2.0.0 the stream of `/obeya/f/<f>/events`
 carries, beside its hints, the envelope of each event industry raises
