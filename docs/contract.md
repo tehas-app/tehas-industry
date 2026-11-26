@@ -60,11 +60,12 @@ so the names are written down and a test holds them.
   plan's "Before the freeze" lists those that will. From rc.1 on, nothing on
   the list goes in 1.x.
 - On `refactor/coding-standard-v2`, the branch industry 2.0 is made on, a
-  public name may go until v2.0.0-rc.1, the 2.0 freeze, when the owner's
+  public name may go until v2.0.0-beta.1, the 2.0 freeze, when the owner's
   2.0 decision removes the thing it names and "Changed in 2.0" below lists
   it with its readers. Such a pull request writes the list again and adds
-  the name to `retired.names`. The cases: #1550 (the owner allowed factory-api's new
-  items) and #1577 (the Protolab).
+  the name to `retired.names`. From beta.1 on, the list is only added to in
+  2.x: a name on it goes only in the next major release. The cases: #1550
+  (the owner allowed factory-api's new items) and #1577 (the Protolab).
 
 ## How the list is kept
 
@@ -83,11 +84,11 @@ is current.
   has, so the list of what is left out cannot keep a name that is gone.
 
 `retired.names` is the other half. It fails when a deleted name comes back.
-The two never hold the same name. Before the freeze, a pull request that
-deletes a public name runs `cargo xtask surface`, so the line goes, and adds
-the name to `retired.names`. After the freeze a name on the list cannot go
-in 1.x, so `retired.names` then takes only internal names and the names of
-building features.
+The two never hold the same name. The freeze is v2.0.0-beta.1: before it,
+a pull request that deletes a public name runs `cargo xtask surface`, so
+the line goes, and adds the name to `retired.names`. After it a name on
+the list cannot go in 2.x, so `retired.names` then takes only internal
+names and the names of building features.
 
 ### The kinds
 
