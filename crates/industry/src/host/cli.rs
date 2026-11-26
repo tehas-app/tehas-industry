@@ -664,16 +664,29 @@ fn secrets_refused_in(s: &settings::Settings, repo: &Path, secrets: &Path) -> Ve
 /// upgrade asks this check before it changes anything.
 fn host_secrets_refused(s: &settings::Settings, dir: &Path) -> Vec<String> {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let l = Layout::system();
-    if !is_root(&status) || !matches!(answers::load(&l), Ok(Some(_))) {
+    host_secrets_refused_on(&System, &status, s, dir, &Layout::system())
+}
+
+/// `host_secrets_refused` with the machine, the process status and the
+/// layout given, public for the wiring test: a fake host answers the
+/// concierge question, and a temporary layout and a written status stand
+/// for the root run, without one.
+pub fn host_secrets_refused_on<R: Runner>(
+    r: &R,
+    status: &str,
+    s: &settings::Settings,
+    dir: &Path,
+    l: &Layout,
+) -> Vec<String> {
+    if !is_root(status) || !matches!(answers::load(l), Ok(Some(_))) {
         return Vec::new();
     }
-    let mut out: Vec<String> = match upgrade::container_left(&System) {
+    let mut out: Vec<String> = match upgrade::container_left(r) {
         Ok(line) => line.into_iter().collect(),
         Err(e) => vec![e],
     };
     for layer in checked_layers(s) {
-        match creds::read(&System, &l, &layer) {
+        match creds::read(r, l, &layer) {
             Ok(text) => {
                 out.extend(
                     settings::envfile::problems(&text)
@@ -811,10 +824,18 @@ fn upgrade(args: &[String]) -> Option<ExitCode> {
     if let Err(c) = root() {
         return Some(c);
     }
-    match upgrade::container_left(&System) {
+    Some(upgrade_gated(&System, wanted.as_deref(), force))
+}
+
+/// `industry upgrade` after its argument parsing and the root check: the
+/// concierge gate first, then [`upgrade::run`]. The runner is a parameter,
+/// public for the wiring test, which shows the gate refusing before the
+/// run asks the host anything.
+pub fn upgrade_gated<R: Runner>(r: &R, wanted: Option<&str>, force: bool) -> ExitCode {
+    match upgrade::container_left(r) {
         Ok(Some(e)) | Err(e) => {
             say(&e);
-            return code(78);
+            return ExitCode::from(78);
         }
         Ok(None) => {}
     }
@@ -824,23 +845,21 @@ fn upgrade(args: &[String]) -> Option<ExitCode> {
         let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
         release::verify(&data, &signature, tag, &tarball)
     };
-    Some(
-        match upgrade::run(
-            &System,
-            &Layout::system(),
-            crate::version(),
-            wanted.as_deref(),
-            force,
-            verify,
-            &mut say,
-        ) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                e.lines().for_each(say);
-                ExitCode::from(1)
-            }
-        },
-    )
+    match upgrade::run(
+        r,
+        &Layout::system(),
+        crate::version(),
+        wanted,
+        force,
+        verify,
+        &mut say,
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            e.lines().for_each(say);
+            ExitCode::from(1)
+        }
+    }
 }
 
 /// `industry fleet ...`: only the forms `fleet::unlock::parse` takes, run
