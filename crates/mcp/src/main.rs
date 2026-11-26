@@ -865,13 +865,16 @@ fn decision_sql(projects: usize, folded: usize) -> String {
     )
 }
 
-/// The one SQL statement of the inbox: the tickets of `projects` that carry
-/// `label`, newest first, with the last comment written on each. Issues only:
-/// millwright parks issues, so a pull request is not the caller's inbox, as
-/// the reader of the index's own `github` filters them out.
+/// The one SQL statement of the inbox: the tickets of `projects`, newest
+/// first, with the last comment written on each. Which of them carry `label`
+/// the reader decides, from the ticket's own labels: an earlier draft counted
+/// comments whose text held the label and never read the count, and a
+/// comment's words park nothing. Issues only: millwright parks issues, so a
+/// pull request is not the caller's inbox, as the reader of the index's own
+/// `github` filters them out.
 fn inbox_sql(projects: usize) -> String {
     let marks = (0..projects)
-        .map(|i| format!("?{}", i + 3))
+        .map(|i| format!("?{}", i + 2))
         .collect::<Vec<_>>()
         .join(", ");
     format!(
@@ -884,12 +887,10 @@ fn inbox_sql(projects: usize) -> String {
            (SELECT c.created_at FROM comments c WHERE c.project = t.project AND c.number = t.number
              ORDER BY c.created_at DESC, c.id DESC LIMIT 1),
            (SELECT c.body FROM comments c WHERE c.project = t.project AND c.number = t.number
-             ORDER BY c.created_at DESC, c.id DESC LIMIT 1),
-           (SELECT count(*) FROM comments l WHERE l.project = t.project AND l.number = t.number
-             AND l.body LIKE ?1)
+             ORDER BY c.created_at DESC, c.id DESC LIMIT 1)
          FROM tickets t
          WHERE t.project IN ({marks}) AND t.pull = 0
-         ORDER BY t.updated_at DESC, t.number DESC LIMIT ?2"
+         ORDER BY t.updated_at DESC, t.number DESC LIMIT ?1"
     )
 }
 
@@ -1253,11 +1254,10 @@ impl records::Records for Store {
         limit: u64,
     ) -> Result<Vec<records::Left>, String> {
         let projects = bounded(projects)?;
-        let like = format!("%{label}%");
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = self.db.prepare_and_map(
             &inbox_sql(projects.len()),
-            Arguments::new().text(&like).with(&limit).many(&projects),
+            Arguments::new().with(&limit).many(&projects),
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
