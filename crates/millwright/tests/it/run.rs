@@ -17,8 +17,8 @@ use model_client::{Prompt, Reply};
 use serde_json::Value;
 use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, TicketsOp, World};
 use tehas_ports::{
-    AccountKind, Act, At, BlueprintNo, Body, CloseReason, Happened, Mark, Marker, ParkMarker, Pool,
-    Sha256, Site, Standing, TicketKey, Write,
+    AccountKind, Act, At, BlueprintNo, Body, CloseReason, Happened, Mark, Marker, Outcome,
+    ParkMarker, Pool, Sha256, Site, Standing, TicketKey, Write,
 };
 
 const SIG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -141,13 +141,23 @@ fn faulty(w: &World, op: Op, fault: Fault) -> Arc<dyn Site> {
     Arc::new(Faulty::new(FakeSite::new(w)).on(op, fault))
 }
 
-async fn synced(site: &Arc<dyn Site>) -> Index {
+/// What a parked `world` holds: ticket 3 and the parked one, a comment on
+/// each.
+const BASE: (usize, usize) = (2, 2);
+/// `asked_and_answered`'s: the question and the reply on ticket 7.
+const ANSWERED: (usize, usize) = (2, 4);
+/// `asked_and_answered` with ticket 8 parked as well.
+const ANSWERED_AND_8: (usize, usize) = (3, 5);
+
+/// The index of `site`, synced once, with the `(tickets, comments)` the
+/// sync read.
+async fn synced(site: &Arc<dyn Site>, want: (usize, usize)) -> Index {
     let mut index = Index::memory();
     let said = Said::default();
     let n = run::sync(site, &said, &mut index, "acme-web", run::DELTA_MAX)
         .await
         .unwrap();
-    assert!(n.tickets >= 1 && n.comments >= 1, "{n:?}");
+    assert_eq!((n.tickets, n.comments), want, "{n:?}");
     assert!(!n.more);
     // A second sync from the cursors finds nothing new.
     let again = run::sync(site, &said, &mut index, "acme-web", run::DELTA_MAX)
@@ -192,7 +202,7 @@ async fn run(
 async fn a_retry_is_commented_with_the_marker_then_started_from_the_host() {
     let w = parked(world(), 7, true);
     let s = site(&w);
-    let index = synced(&s).await;
+    let index = synced(&s, BASE).await;
     let model = canned(
         "Here it is:\n```json\n{\"decisions\": [{\"issue\": 7, \"action\": \"retry\", \"why\": \"The gate was flaky before.\", \"precedent\": [{\"issue\": 3}]}]}\n```",
     );
@@ -234,7 +244,7 @@ const RETRY: &str = r#"{"decisions": [{"issue": 7, "action": "retry", "why": "Fl
 async fn a_decision_on_an_issue_that_changed_meanwhile_is_left() {
     let w = parked(world(), 7, true);
     let s = site(&w);
-    let index = synced(&s).await;
+    let index = synced(&s, BASE).await;
     // A person readies it again while the model reads: it is busy now.
     let mut model = canned(RETRY);
     let moved = w.clone();
@@ -253,7 +263,7 @@ async fn a_decision_on_an_issue_that_changed_meanwhile_is_left() {
 async fn a_decision_whose_approver_changed_meanwhile_is_left() {
     let w = parked(world(), 7, true);
     let s = site(&w);
-    let index = synced(&s).await;
+    let index = synced(&s, BASE).await;
     let mut model = canned(RETRY);
     let moved = w.clone();
     model.meanwhile = Box::new(move || {
@@ -276,7 +286,7 @@ async fn a_decision_whose_approver_changed_meanwhile_is_left() {
 async fn a_park_without_a_marker_is_asked_about_without_the_model() {
     let w = parked(world(), 8, false);
     let s = site(&w);
-    let index = synced(&s).await;
+    let index = synced(&s, BASE).await;
     let model = canned("not called");
     let (report, _) = run(&s, &model, &index, &NoHostStart).await;
     let report = report.unwrap();
@@ -308,7 +318,7 @@ async fn a_park_without_a_marker_is_asked_about_without_the_model() {
 async fn a_model_answer_without_json_fails_the_run_and_writes_nothing() {
     let w = parked(world(), 7, true);
     let s = site(&w);
-    let index = synced(&s).await;
+    let index = synced(&s, BASE).await;
     let model = canned("I cannot decide.");
     let e = run(&s, &model, &index, &NoHostStart).await.0.unwrap_err();
     assert!(e.contains("no JSON object"), "{e}");
@@ -323,7 +333,7 @@ async fn a_model_answer_without_json_fails_the_run_and_writes_nothing() {
 async fn an_index_that_cannot_answer_fails_the_run_and_writes_nothing() {
     let w = parked(world(), 7, true);
     let s = site(&w);
-    let index = synced(&s).await;
+    let index = synced(&s, BASE).await;
     let model = canned(&format!(
         r#"{{"decisions": [{{"issue": 7, "action": "retry", "why": "x", "precedent": [{{"issue": {}}}]}}]}}"#,
         u64::MAX
@@ -341,7 +351,7 @@ async fn nothing_to_decide_asks_no_model() {
     let w =
         parked(world(), 7, true).ticket(7, |t| t.mark(Mark::State(tehas_ports::State::Running)));
     let s = site(&w);
-    let index = synced(&s).await;
+    let index = synced(&s, BASE).await;
     let model = canned("not called");
     let report = run(&s, &model, &index, &NoHostStart).await.0.unwrap();
     assert!(model.asked.borrow().is_empty());
@@ -379,7 +389,7 @@ impl run::HostStart for Host {
 async fn a_failed_host_start_fails_the_run_and_marks_nothing() {
     let w = parked(world(), 7, true);
     let s = site(&w);
-    let index = synced(&s).await;
+    let index = synced(&s, BASE).await;
     let model = canned(RETRY);
     let host = Host {
         fails: Some("tehas start 7: exit 1".into()),
@@ -395,7 +405,7 @@ async fn a_failed_host_start_fails_the_run_and_marks_nothing() {
 async fn an_escalation_is_a_mark_and_starts_nothing() {
     let w = parked(world(), 8, false);
     let s = site(&w);
-    let index = synced(&s).await;
+    let index = synced(&s, BASE).await;
     let model = canned("not called");
     let host = Host::default();
     run(&s, &model, &index, &host).await.0.unwrap();
@@ -466,7 +476,7 @@ fn new_writes(w: &World) -> Vec<Write> {
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_standing_read_fails_the_run_and_writes_nothing() {
     let w = parked(asked_and_answered("carol"), 8, false);
-    let index = synced(&site(&w)).await;
+    let index = synced(&site(&w), ANSWERED_AND_8).await;
     let spent = Fault::Spent {
         pool: Pool::Calls,
         until: At::new(T0 + 3600),
@@ -475,7 +485,12 @@ async fn a_failed_standing_read_fails_the_run_and_writes_nothing() {
     let model = canned(RETRY);
     let (got, said) = run(&s, &model, &index, &NoHostStart).await;
     let e = got.unwrap_err();
-    assert!(e.starts_with("acme/web#7: "), "{e}");
+    let words = Outcome::Spent {
+        pool: Pool::Calls,
+        until: At::new(T0 + 3600),
+    }
+    .line();
+    assert_eq!(e, format!("acme/web#7: {words}"));
     assert!(model.asked.borrow().is_empty());
     assert!(new_writes(&w).is_empty(), "{:?}", new_writes(&w));
     assert_eq!(said.len(), 1, "{said:?}");
@@ -487,7 +502,7 @@ async fn a_writer_check_that_says_no_is_not_an_error() {
     // alice is on the list, and the site says she may only read.
     let w = asked_and_answered("alice");
     let s = site(&w);
-    let index = synced(&s).await;
+    let index = synced(&s, ANSWERED).await;
     let model = canned("not called");
     let report = run(&s, &model, &index, &NoHostStart).await.0.unwrap();
     assert!(model.asked.borrow().is_empty());
@@ -505,7 +520,7 @@ async fn a_writer_is_one_of_write_standing_or_above() {
     for (standing, answers) in [(Standing::Triage, false), (Standing::Maintain, true)] {
         let w = asked_and_answered_on(world_as(standing), "carol");
         let s = site(&w);
-        let index = synced(&s).await;
+        let index = synced(&s, ANSWERED).await;
         let model = canned(RETRY);
         let report = run(&s, &model, &index, &Host::default()).await.0.unwrap();
         let asked = model.asked.borrow();
@@ -522,10 +537,17 @@ async fn a_writer_is_one_of_write_standing_or_above() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_writer_not_on_the_allowlist_does_not_answer() {
     let w = asked_and_answered("dave");
-    let s = site(&w);
-    let index = synced(&s).await;
+    let index = synced(&site(&w), ANSWERED).await;
+    // A read of the write check would fail the run: nobody on the list
+    // replied, so nothing is asked of GitHub.
+    let s: Arc<dyn Site> = Arc::new(
+        Faulty::new(FakeSite::new(&w))
+            .on(Op::Identity(IdentityOp::Standing), Fault::Forbidden)
+            .on(Op::Identity(IdentityOp::AccountByLogin), Fault::Forbidden),
+    );
     let model = canned("not called");
     let report = run(&s, &model, &index, &NoHostStart).await.0.unwrap();
+    assert!(model.asked.borrow().is_empty());
     assert!(new_writes(&w).is_empty());
     assert!(report.line("acme-web").ends_with(" waiting=1"));
 }
@@ -542,7 +564,7 @@ async fn a_label_that_cannot_be_prepared_does_not_block_an_escalation() {
         Fault::Refused(tehas_ports::Refusal::Unsupported),
     ] {
         let w = parked(world(), 8, false);
-        let index = synced(&site(&w)).await;
+        let index = synced(&site(&w), BASE).await;
         let s = faulty(&w, Op::Tickets(TicketsOp::PrepareOne), fault);
         let model = canned("not called");
         let (got, _) = run(&s, &model, &index, &NoHostStart).await;
@@ -564,7 +586,7 @@ async fn a_label_that_cannot_be_prepared_does_not_block_an_escalation() {
 #[tokio::test(flavor = "current_thread")]
 async fn the_escalations_label_is_prepared_before_the_mark() {
     let w = parked(world(), 8, false);
-    let index = synced(&site(&w)).await;
+    let index = synced(&site(&w), BASE).await;
     assert!(!marks_held(&site(&w)).await.contains(&facts::LEFT_TO_PERSON));
     let s = faulty(&w, Op::Tickets(TicketsOp::Mark), Fault::Forbidden);
     let model = canned("not called");
@@ -590,7 +612,7 @@ async fn marks_held(s: &Arc<dyn Site>) -> Vec<Mark> {
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_setup_of_every_label_does_not_block_an_escalation() {
     let w = parked(world(), 8, false);
-    let index = synced(&site(&w)).await;
+    let index = synced(&site(&w), BASE).await;
     let s = faulty(&w, Op::Tickets(TicketsOp::Prepare), Fault::Forbidden);
     let model = canned("not called");
     let (got, said) = run(&s, &model, &index, &NoHostStart).await;
@@ -612,7 +634,7 @@ async fn a_failed_setup_of_every_label_does_not_block_an_escalation() {
 async fn an_answer_takes_the_escalation_mark_off_after_the_start() {
     let w = asked_and_answered("carol");
     let s = site(&w);
-    let index = synced(&s).await;
+    let index = synced(&s, ANSWERED).await;
     let model = canned(RETRY);
     let host = Host::default();
     let report = run(&s, &model, &index, &host).await.0.unwrap();
@@ -639,13 +661,20 @@ async fn an_answer_takes_the_escalation_mark_off_after_the_start() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_mark_that_cannot_be_taken_off_fails_the_run_after_the_start() {
     let w = asked_and_answered("carol");
-    let index = synced(&site(&w)).await;
+    let index = synced(&site(&w), ANSWERED).await;
     let s = faulty(&w, Op::Tickets(TicketsOp::Unmark), Fault::Forbidden);
     let model = canned(RETRY);
     let host = Host::default();
     let e = run(&s, &model, &index, &host).await.0.unwrap_err();
     assert_eq!(host.asked.borrow().len(), 1);
-    assert!(e.starts_with("acme/web#7: the decision is posted, but tehas:millwright-escalated could not be taken off"), "{e}");
+    assert_eq!(
+        e,
+        format!(
+            "acme/web#7: the decision is posted, but tehas:millwright-escalated could not be \
+             taken off, so the issue reads as waiting for a person until it is: {}",
+            Outcome::Forbidden.line()
+        )
+    );
     let writes = new_writes(&w);
     assert_eq!(writes.len(), 1, "{writes:?}");
 }
@@ -656,7 +685,7 @@ async fn a_mark_that_cannot_be_taken_off_fails_the_run_after_the_start() {
 async fn an_answer_that_leaves_it_to_a_person_keeps_the_mark() {
     let w = asked_and_answered("carol");
     let s = site(&w);
-    let index = synced(&s).await;
+    let index = synced(&s, ANSWERED).await;
     let model =
         canned(r#"{"decisions": [{"issue": 7, "action": "person", "why": "They want to look."}]}"#);
     run(&s, &model, &index, &NoHostStart).await.0.unwrap();
@@ -692,7 +721,7 @@ async fn the_factory_s_own_app_is_known_by_its_login_and_kind() {
             .comment_marked("acme-bot", "Parked.", vec![park(7)])
     });
     let s = site(&w);
-    let index = synced(&s).await;
+    let index = synced(&s, BASE).await;
     let model = canned(RETRY);
     let f = Factory {
         bot: "acme-bot[bot]".into(),
