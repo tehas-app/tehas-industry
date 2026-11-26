@@ -4447,3 +4447,34 @@ fn a_step_with_a_bound_of_its_own_reaches_the_runner_with_it() {
     assert_eq!(bounded[0].0, "timeout --kill-after=30s");
     assert_eq!(bounded[0].1, COPY_BOUND);
 }
+
+/// A step given both its input and a bound of its own runs through
+/// `input`, which keeps the bound on a question: the bound is not passed
+/// to the runner, as the field's doc says. Nothing gives both today, so
+/// this pins the precedence for the caller that one day does: a change
+/// to it, or a step that would want its input bounded too, has to say
+/// so here as well.
+#[test]
+fn an_input_step_keeps_the_bound_on_a_question() {
+    let fake = Fake::default();
+    let step = Step::new("write the rules", "tee", line(&["/tmp/rules"]))
+        .input("a secret".to_owned())
+        .within(COPY_BOUND);
+    run_steps(&fake, &[step], &mut |_| {}).unwrap();
+    assert_eq!(
+        fake.calls(),
+        ["input: tee /tmp/rules"],
+        "the step runs through input, once"
+    );
+    let bounded = fake.bounded.borrow();
+    assert!(
+        bounded.is_empty(),
+        "an input step does not pass its bound to the runner: {bounded:?}"
+    );
+    let inputs = fake.inputs.borrow();
+    assert_eq!(
+        inputs.get("input: tee /tmp/rules").map(String::as_str),
+        Some("a secret"),
+        "the input itself still reaches the runner"
+    );
+}
