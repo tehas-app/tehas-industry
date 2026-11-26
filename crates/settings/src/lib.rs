@@ -996,11 +996,12 @@ impl Default for Schedule {
 }
 
 /// One factory's `Schedule` from its `millwright.env`. `MW_PASS_MINUTES`
-/// falls back to `pass_minutes` from `[workshop]`; the others to the
-/// `Schedule` defaults. Unset or empty takes the fallback; anything else
-/// must be a whole number in range, or it is refused. Both `industry
-/// settings check` and `industry-workshop` read it here, so a typo fails the
-/// check before it can stop the workshop.
+/// wins over `[workshop]`'s `pass_minutes` for that factory, which is its
+/// fallback; the others fall back to the `Schedule` defaults. Unset or
+/// empty takes the fallback; anything else must be a whole number in
+/// range, or it is refused. Both `industry settings check` and
+/// `industry-workshop` read it here, so a typo fails the check before it
+/// can stop the workshop.
 pub fn schedule(
     name: &str,
     millwright_env: &str,
@@ -1769,6 +1770,9 @@ pub struct Factory {
     /// Its `wip`: the most cycles running and pull requests awaiting review
     /// it may have at once. None sets no cap.
     pub wip: Option<u32>,
+    /// Its `public`: whether the front proxy serves its dashboard without
+    /// the login. Read once, like every other key of its factory.toml.
+    pub public: bool,
     pub machine: FactoryMachine,
     /// What the factory may spend, beside its pool's; [`Budget::is_none`]
     /// when it sets none.
@@ -4240,6 +4244,7 @@ fn factory(
         size: file.size,
         priority: prio,
         wip: file.wip,
+        public: file.public.unwrap_or(false),
         machine: file.machine,
         budget,
         tickets,
@@ -5590,16 +5595,11 @@ pub fn front(root: &Path) -> Result<Front, Problems> {
         for p in front_env_problems(&env, name, &f.domain) {
             problems.push(format!("{at}/instance.env: {p}"));
         }
-        let public = std::fs::read_to_string(factory.dir.join("factory.toml"))
-            .ok()
-            .and_then(|t| toml::from_str::<FactoryFile>(&t).ok())
-            .and_then(|t| t.public)
-            .unwrap_or(false);
         factories.insert(
             name.clone(),
             Exposed {
                 repo: env_value(&env, "TEHAS_REPO").unwrap_or_default(),
-                public,
+                public: factory.public,
             },
         );
     }
