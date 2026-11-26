@@ -221,7 +221,16 @@ async fn the_samples_are_what_the_gateway_answers() {
         ("gateway.429.json", "busy-429"),
         ("gateway.503.relayed.json", "busy-503"),
     ] {
-        check(name, &ask(gw, "main", KEY, model).await);
+        let v = ask(gw, "main", KEY, model).await;
+        // A relayed answer carries the server's status: the gateway
+        // passes it on, it does not make one up.
+        let (server, _) = reply(model);
+        assert_eq!(
+            v["status"].as_u64(),
+            Some(u64::from(server)),
+            "{name}: the gateway made its own {v:?}, not the server's {server}"
+        );
+        check(name, &v);
     }
     let empty = ask(gw, "empty", &format!("{KEY}-empty"), "chat").await;
     assert_eq!(

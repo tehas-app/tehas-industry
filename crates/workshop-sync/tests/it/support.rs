@@ -87,6 +87,13 @@ impl Hub for Hubbed {
     }
 
     fn refilled(&self, _f: &str, _r: milestones::Refilled) {}
+
+    // No read of an issue is kept here: the streams alone hear.
+    fn tickets_changed(&self, f: &str, issues: &[u64]) {
+        for n in issues {
+            let _ = self.board.changes.send(Change::Ticket(f.to_owned(), *n));
+        }
+    }
 }
 
 /// The gate's history of `lines`, lines of tehas history as the gate prints
