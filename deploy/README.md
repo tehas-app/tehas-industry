@@ -8,18 +8,40 @@ branch, so a merged change to the settings reaches the loop within five
 minutes and no branch someone works on does.
 
 ```
-gh release download -R tehas-app/tehas-industry -p install
-sudo sh install --app-id 5452597 --app-key-file ~/app.pem   # the industry's GitHub App
+sudo apt-get install -y curl minisign
+root=https://idfq4.upcloudobjects.com/tehas-releases/tehas-industry
+tag=$(curl -fsS "$root/latest")
+curl -fsSO "$root/$tag/install" -fsSO "$root/$tag/install.minisig"
+minisign -Vm install -P RWTyiIpr7n8pMvilZm9foZBFAh1WzqZhuKSmHvN55msS4+pNfml9KMw1 |
+  grep -qx "Trusted comment: industry $tag install" &&
+  sudo sh install --version "$tag"
 sudo industry init
 ```
 
-`install` reads the private release repository as the industry's GitHub App
-(`--app-id`, and the app's `.pem` file), the app industry acts as from then
-on. `--token-file ~/token` (a file only you can read; never the token itself)
-is for the first download of a host that has no app yet, and is the only
-use industry makes of a user's token: it keeps none.
+The installer runs only once its signature holds with industry's release
+key (`deploy/minisign.pub`) and its trusted comment names the tag it was
+downloaded as; `install` then checks the release's tarball the same way.
 
-or, from a laptop with `gh` signed in, `industry bootstrap root@<host>`, which
+Industry's releases download with no credential (tehas-industry#1824): the
+release workflow copies each one to object storage that reads publicly and
+lists nothing, and `install`, `industry upgrade` and `industry bootstrap`
+read them there. Who may download does not keep a release whole; its
+signature does, checked with the key each of them carries. So no
+industry's App is installed on tehas-industry, which would give it write
+access to industry's own source.
+
+The bucket keeps no versions and has no object lock, so the workflow's key,
+which may only put objects, can also replace a release's files. That does
+not reach a host: a replaced file fails its signature, and a signed file of
+another release or another file fails its trusted comment. What the key can
+do is point `latest` at an older signed release. `industry upgrade` refuses
+one that is not newer than the host's; a first install would take it, so
+`install --version` names the tag when that matters. The GitHub release of
+each tag holds the same files, signed, to put back. Versioning would keep
+old copies but stop no overwrite, and object lock is set only when a bucket
+is made, so neither is on.
+
+or, from a laptop, `industry bootstrap root@<host>`, which
 brings the programs over ssh and runs `init` there. `init` asks for the
 settings repository, makes a deploy key for it, sets up the industry's GitHub
 App (see "The industry's GitHub App") and waits for the pull request that adds
@@ -663,9 +685,8 @@ client ID and secret, with the callback URLs given under the workshop below.
 Every tehas industry manages (v2.0.0-alpha.1 or later) takes the app's ID and key in
 `tehas setup` and finds the rest itself. `factory create` hands them over, and
 `create` and `upgrade` stop with 78 on an older tag. The batch millwright skips
-a factory on an older tag with one line naming it and its tag. `install` and `deploy/install` download as the app with
-`--app-id` and `--app-key-file`; `--token-file` serves only the first download
-of a host with no app yet.
+a factory on an older tag with one line naming it and its tag. `industry upgrade`, `industry bootstrap` and `deploy/install` download
+industry's release with no credential, so they take no App and no token.
 
 #### What the app spends
 
@@ -731,7 +752,7 @@ acts as industry's app, and an industry may run on one app alone.
 | | Industry's app (`[github]` in `industry.toml`) | A factory's own app (`[github]` in its `factory.toml`) |
 | --- | --- | --- |
 | Acts for | sign-in (workshop, chat, wizard), the millwright, `industry github check`, every other host task | the factory's cycles, pull requests, labels, comments and CI reads |
-| Installed on | every factory's repositories, the settings and the release repositories | the factory's repositories alone |
+| Installed on | every factory's repositories, the settings and tehas's release repository while it is private; never tehas-industry, whose releases need no credential | the factory's repositories alone |
 | Key | `INDUSTRY_GITHUB_APP_KEY` in `industry.env` | `INDUSTRY_FACTORY_APP_KEY` in `<factory>.env` |
 
 Sign-in stays on industry's app: adding a factory app never touches the

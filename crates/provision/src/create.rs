@@ -272,6 +272,21 @@ pub trait Runner {
     fn github_api(&self) -> String {
         github_client::API.to_owned()
     }
+    /// Where industry's releases are downloaded from with no credential:
+    /// [`crate::downloads::ROOT`]. A test gives its own.
+    fn downloads_root(&self) -> String {
+        crate::downloads::ROOT.to_owned()
+    }
+    /// GET `url` with no credential, as [`crate::downloads::fetch`]: its
+    /// body, or None when there is nothing there. A test gives its own.
+    fn fetch(
+        &self,
+        url: &str,
+        limit: u64,
+        within: std::time::Duration,
+    ) -> Result<Option<Vec<u8>>, String> {
+        crate::downloads::fetch(url, limit, within)
+    }
     /// The code host's site of `repo` (`owner/name`) acting as `reach`,
     /// which [`crate::github`] reads releases, tags and tarballs through:
     /// the adapter's, on [`Runner::github_api`]. A fake gives tehas's fake

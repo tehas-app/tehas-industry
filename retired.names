@@ -1478,3 +1478,14 @@ HostMessageSet::args	factory-api internal, 2.0
 # ask_candidates was used by another crate (the workshop). The \b form,
 # since the fixed string is inside the live item_ask_candidates.
 \bask_candidates\b	obeya, 2.0
+
+# industry's releases no longer come from its GitHub repository.
+\bprovision::layout::release::REPO\b	#1824
+
+# Surface lines gone from the code with no line here before (B18, #1851).
+# Each is written as its surface line, so the surface test also refuses it
+# if it comes back on the list.
+command industry engineer	#1778
+label cross-project	#1778
+exit industry 69	#1751
+bridge-menu-item concierge	#1805

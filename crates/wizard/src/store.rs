@@ -279,18 +279,7 @@ impl Store {
         add_column(&db, "drafts", "shaped_with", "TEXT")?;
         // A store made before drafts had tokens gains the column, and its
         // drafts gain tokens.
-        let has_token: bool = db
-            .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('drafts') WHERE name = 'token'",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .map_err(sqlerr)?
-            != 0;
-        if !has_token {
-            db.execute_batch("ALTER TABLE drafts ADD COLUMN token TEXT")
-                .map_err(sqlerr)?;
-        }
+        add_column(&db, "drafts", "token", "TEXT")?;
         db.execute(
             &format!("UPDATE drafts SET token = {NEW_TOKEN} WHERE token IS NULL"),
             [],

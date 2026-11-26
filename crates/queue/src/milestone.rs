@@ -43,24 +43,23 @@ pub struct Version {
     pub patch: u64,
 }
 
+/// A digit run with no leading zero, parsed; None for anything else.
+fn digits_no_lead(p: &str) -> Option<u64> {
+    if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) || (p.len() > 1 && p.starts_with('0'))
+    {
+        return None;
+    }
+    p.parse().ok()
+}
+
 impl Version {
     /// `X.Y.Z` or `vX.Y.Z`, nothing else.
     pub fn parse(s: &str) -> Option<Version> {
         let mut parts = s.strip_prefix('v').unwrap_or(s).split('.');
-        let mut num = || -> Option<u64> {
-            let p = parts.next()?;
-            if p.is_empty()
-                || !p.bytes().all(|b| b.is_ascii_digit())
-                || (p.len() > 1 && p.starts_with('0'))
-            {
-                return None;
-            }
-            p.parse().ok()
-        };
         let v = Version {
-            major: num()?,
-            minor: num()?,
-            patch: num()?,
+            major: digits_no_lead(parts.next()?)?,
+            minor: digits_no_lead(parts.next()?)?,
+            patch: digits_no_lead(parts.next()?)?,
         };
         parts.next().is_none().then_some(v)
     }
@@ -141,15 +140,10 @@ impl Tag {
         let stage = [PreStage::Alpha, PreStage::Beta, PreStage::Rc]
             .into_iter()
             .find(|st| st.word() == stage)?;
-        if n.is_empty()
-            || !n.bytes().all(|b| b.is_ascii_digit())
-            || (n.len() > 1 && n.starts_with('0'))
-        {
-            return None;
-        }
+        let n = digits_no_lead(n)?;
         Some(Tag {
             version,
-            pre: Some((stage, n.parse().ok()?)),
+            pre: Some((stage, n)),
         })
     }
 }
