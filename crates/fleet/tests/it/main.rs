@@ -11,6 +11,7 @@ mod plan;
 mod plan_file;
 mod push;
 mod report;
+mod report_wire;
 mod rollout;
 mod ticket;
 mod unit;
