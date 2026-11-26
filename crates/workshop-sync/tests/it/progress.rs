@@ -31,6 +31,7 @@ fn facts(now: &Ticket) -> Facts<'_> {
         epic: None,
         run: None,
         turn: None,
+        turns_unread: false,
         history: None,
         pr: None,
         milestone: None,
@@ -314,6 +315,26 @@ fn planning_from_a_factory_that_does_not_report_the_turn() {
     assert!(part(&p, "value").is_none());
     assert!(part(&p, "since").is_none());
     assert_eq!(facts_under(&v)[2], "");
+}
+
+/// A status whose planning turns did not read says so, never that no turn
+/// runs.
+#[test]
+fn planning_turns_that_were_not_read_are_said_as_not_read() {
+    let f = Facts {
+        turns_unread: true,
+        ..facts(&Ticket::Planning)
+    };
+    let v = shown(&f);
+    assert_eq!(marks(&v), ["done", "done", "now", "todo", "todo", "todo"]);
+    assert_eq!(facts_under(&v)[2], "not read");
+    assert_eq!(what(&v), "Drafting the plan");
+    let p = parts(&v);
+    assert_eq!(
+        part(&p, "text").unwrap()["text"],
+        "The factory's planning turns could not be read."
+    );
+    assert!(part(&p, "value").is_none());
 }
 
 #[test]

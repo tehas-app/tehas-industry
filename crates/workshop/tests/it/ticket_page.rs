@@ -107,6 +107,10 @@ struct Fake {
     /// What its `tehas question` prints in place of tehas's sample of a
     /// planning question.
     asks: Mutex<Option<&'static str>>,
+    /// The `planning` of the factory's `tehas status --json`: none of its
+    /// own turns unless a test sets another shape, null among them for
+    /// turns that did not read.
+    planning: Mutex<Value>,
 }
 
 /// One press as GitHub got it: the note and its markers, the labels taken
@@ -151,6 +155,7 @@ impl Default for Fake {
             answers: Mutex::default(),
             questions: Mutex::default(),
             asks: Mutex::default(),
+            planning: Mutex::new(json!([])),
         }
     }
 }
@@ -234,6 +239,12 @@ impl Fake {
         let labels: Vec<String> = labels.iter().map(|l| (*l).to_owned()).collect();
         ports_fake::set_labels(self.world(), n, &labels);
     }
+
+    /// What `tehas status --json` gives for `planning`: the empty list by
+    /// default, or null for turns that did not read.
+    fn set_planning(&self, turns: Value) {
+        *self.planning.lock().unwrap() = turns;
+    }
 }
 
 /// The press `n`'s write belongs to: the last one, or a new one when the
@@ -268,7 +279,7 @@ impl Floor for Floors {
                     "running": [{"issue": 400, "since": since, "progress": {
                         "step": "lens-review", "stepNumber": 9, "stepTotal": 11, "round": 2,
                         "roundLimit": 3, "stepSince": since}}],
-                    "planning": [],
+                    "planning": self.0.planning.lock().unwrap().clone(),
                 })
                 .to_string(),
             )
@@ -2026,6 +2037,31 @@ async fn the_page_has_its_progress_line_from_the_factory() {
     assert_eq!(p["stages"][3]["mark"], "now");
     assert_eq!(p["detail"]["rows"][0][0]["text"], "At work");
     assert_eq!(p["detail"]["ticks"], Value::Null);
+}
+
+/// The whole-read rule for the field the progress line rests on: when the
+/// factory answers but its `planning` is not there, the page says the turns
+/// were not read rather than counting none.
+#[tokio::test]
+async fn planning_turns_that_did_not_read_are_said_as_not_read() {
+    let s = server().await;
+    s.fake
+        .put(issue(398, &["tehas:ready", "tehas:planning"], Vec::new()));
+    s.fake.set_planning(json!(null));
+    let p = &s.view(&s.janit, MANAGED, 398).await["progress"];
+    let marks: Vec<&str> = p["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["mark"].as_str().unwrap())
+        .collect();
+    assert_eq!(marks, ["done", "done", "now", "todo", "todo", "todo"]);
+    assert_eq!(p["stages"][2]["fact"]["text"], "not read");
+    assert_eq!(p["detail"]["rows"][0][0]["text"], "Drafting the plan");
+    assert_eq!(
+        p["detail"]["rows"][0][1]["text"],
+        "The factory's planning turns could not be read."
+    );
 }
 
 #[tokio::test]
