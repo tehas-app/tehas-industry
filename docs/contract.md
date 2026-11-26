@@ -2207,6 +2207,20 @@ and frozen, as its row above says.
 | --- | --- | --- |
 | `factory::api_args`, `disk::disk_args`, `history_after`, `history_all`, `start_args`, `OrderSet::args`, `factory::update_args`, `factory::state_pack_args`, `factory::state_unpack_args`, `disk_cycles_args`, `settings_rules::rules_args`, `settings_rules::valid_args`, `factory::quote`, `mcp::history_line`, `mcp::session_ended` and `mcp::status_of_health` leave `api/surface-2.0.txt` as internal | `factory-api` fn and method | provision (its host steps, adopt and archive), fleet (its report), millwright (its backend) and gate-client (its probe); the mcp binary reads its three readers. All are industry's own crates, shipping together. No action for an adopter: nothing outside industry reads them |
 
+The argument builders that make a tehas command line for a step that runs
+beside or before a `Backend`, the shell quoter, and the three free mcp
+readers the mcp binary calls are internal too, by a different road: read
+only by industry's own crates, which ship together, they leave the frozen
+list as internal (the generator's `NOT_PUBLIC`) rather than becoming
+`pub(crate)`. Their `pub` stays, so `retired.names` takes no line, and a
+later 2.x drops them once their host steps move onto the ports
+(IND-G9, tehas-5b's ruling 2026-11-25). `refresh_pr_args` stays public
+and frozen, as its row above says.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `factory::api_args`, `disk::disk_args`, `history_after`, `history_all`, `start_args`, `OrderSet::args`, `factory::update_args`, `factory::state_pack_args`, `factory::state_unpack_args`, `disk_cycles_args`, `settings_rules::rules_args`, `settings_rules::valid_args`, `factory::quote`, `mcp::history_line`, `mcp::session_ended` and `mcp::status_of_health` leave `api/surface-2.0.txt` as internal | `factory-api` fn and method | provision (its host steps, adopt and archive), fleet (its report), millwright (its backend) and gate-client (its probe); the mcp binary reads its three readers. All are industry's own crates, shipping together. No action for an adopter: nothing outside industry reads them |
+
 ### The tickets and releases answers say what they left out
 
 An open ticket whose read failed was left out of Obeya's tickets and
@@ -2243,23 +2257,6 @@ and a failed read, send nothing.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | The `releases` hint on `GET /obeya/f/<f>/events` also comes when a milestones read changes the releases, alone, with no `queue` or `tickets` hint | stream hint | Obeya, which already reads `/releases` again on the `releases` hint, so its next move carries the new basis. No `factory-api` item changes, so the end-to-end tests are not affected |
-
-### factory-api's argument builders are internal
-
-The builders that make a tehas command line for a step that runs beside or
-before a `Backend`, the shell quoter, and the three free mcp readers the
-mcp binary calls, are read only by industry's own crates, and those ship
-together. They leave the frozen list as internal (the generator's
-`NOT_PUBLIC`): the names stay `pub` in the code, so `retired.names` takes
-no line, and a later 2.x drops them once their host steps move onto the
-ports. `refresh_pr_args` stays public and frozen: provision's `Incus`
-backend adds its own environment around it, and the end-to-end tests'
-refresh seam runs its words against a real tehas (IND-G9, tehas-5b's
-ruling 2026-11-25).
-
-| Changed | Kind | Readers |
-| --- | --- | --- |
-| `factory::api_args`, `disk::disk_args`, `history_after`, `history_all`, `start_args`, `OrderSet::args`, `factory::update_args`, `factory::state_pack_args`, `factory::state_unpack_args`, `disk_cycles_args`, `settings_rules::rules_args`, `settings_rules::valid_args`, `factory::quote`, `mcp::history_line`, `mcp::session_ended` and `mcp::status_of_health` leave `api/surface-2.0.txt` as internal | `factory-api` fn and method | provision (its host steps, adopt and archive), fleet (its report), millwright (its backend) and gate-client (its probe); the mcp binary reads its three readers. All are industry's own crates, shipping together. No action for an adopter: nothing outside industry reads them |
 
 ### Decided, and not made yet
 
