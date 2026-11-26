@@ -16,10 +16,16 @@ use service_containers::workshop::Put;
 use service_containers::{obeya, wizard};
 
 const IMAGE: &str = "images:ubuntu/24.04";
+/// The whole vector, step by step, field by field: any change to an argv,
+/// a name, an env, a bound, a stdin or a probe shows here.
+fn said(steps: &[Step]) -> String {
+    format!("{steps:#?}")
+}
+
 const PORT: u16 = 8137;
 
 fn address() -> Ipv4Addr {
-    Ipv4Addr::new(10, 233, 5, 5)
+    Ipv4Addr::new(192, 0, 2, 5)
 }
 
 /// The put shapes both services use: a secret under its secrets directory
@@ -80,12 +86,6 @@ fn obeya_machine() -> obeya::ObeyaMachine<'static> {
     }
 }
 
-/// The whole vector, step by step, field by field: any change to an argv,
-/// a name, an env, a bound, a stdin or a probe shows here.
-fn said(steps: &[Step]) -> String {
-    format!("{steps:#?}")
-}
-
 #[test]
 fn the_wizard_container_is_made_by_these_steps() {
     assert_eq!(
@@ -107,7 +107,7 @@ fn the_wizard_container_is_made_by_these_steps() {
             "--device",
             "eth0,security.port_isolation=true",
             "--device",
-            "eth0,ipv4.address=10.233.5.5",
+            "eth0,ipv4.address=192.0.2.5",
             "--device",
             "eth0,security.ipv4_filtering=true",
         ],
@@ -225,14 +225,14 @@ fn the_wizard_container_is_made_by_these_steps() {
             "set",
             "wizard",
             "eth0",
-            "ipv4.address=10.233.5.5",
+            "ipv4.address=192.0.2.5",
             "security.ipv4_filtering=true",
         ],
         env: [],
         unless: Some(
             [
                 "-c",
-                "test \"$(incus config device get wizard eth0 ipv4.address)\" = 10.233.5.5 && test \"$(incus config device get wizard eth0 security.ipv4_filtering)\" = true",
+                "test \"$(incus config device get wizard eth0 ipv4.address)\" = 192.0.2.5 && test \"$(incus config device get wizard eth0 security.ipv4_filtering)\" = true",
             ],
         ),
         check: "sh",
@@ -742,7 +742,7 @@ fn the_wizard_is_started_by_these_steps() {
         program: "sh",
         args: [
             "-c",
-            "test \"$(curl -q -sS --max-time 5 --retry 15 --retry-connrefused --retry-delay 2 -o /dev/null -w '%{http_code}' http://10.233.5.5:8137/)\" != 000",
+            "test \"$(curl -q -sS --max-time 5 --retry 15 --retry-connrefused --retry-delay 2 -o /dev/null -w '%{http_code}' http://192.0.2.5:8137/)\" != 000",
         ],
         env: [],
         unless: None,
@@ -801,7 +801,7 @@ fn obeya_container_is_made_by_these_steps() {
             "--device",
             "eth0,security.port_isolation=true",
             "--device",
-            "eth0,ipv4.address=10.233.5.5",
+            "eth0,ipv4.address=192.0.2.5",
             "--device",
             "eth0,security.ipv4_filtering=true",
         ],
@@ -919,14 +919,14 @@ fn obeya_container_is_made_by_these_steps() {
             "set",
             "obeya",
             "eth0",
-            "ipv4.address=10.233.5.5",
+            "ipv4.address=192.0.2.5",
             "security.ipv4_filtering=true",
         ],
         env: [],
         unless: Some(
             [
                 "-c",
-                "test \"$(incus config device get obeya eth0 ipv4.address)\" = 10.233.5.5 && test \"$(incus config device get obeya eth0 security.ipv4_filtering)\" = true",
+                "test \"$(incus config device get obeya eth0 ipv4.address)\" = 192.0.2.5 && test \"$(incus config device get obeya eth0 security.ipv4_filtering)\" = true",
             ],
         ),
         check: "sh",
@@ -1435,7 +1435,7 @@ fn obeya_is_started_by_these_steps() {
         program: "sh",
         args: [
             "-c",
-            "test \"$(curl -q -sS --max-time 5 --retry 15 --retry-connrefused --retry-delay 2 -o /dev/null -w '%{http_code}' http://10.233.5.5:8137/)\" != 000",
+            "test \"$(curl -q -sS --max-time 5 --retry 15 --retry-connrefused --retry-delay 2 -o /dev/null -w '%{http_code}' http://192.0.2.5:8137/)\" != 000",
         ],
         env: [],
         unless: None,
