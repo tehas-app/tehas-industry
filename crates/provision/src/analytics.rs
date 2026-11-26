@@ -19,6 +19,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::create::Runner;
@@ -138,14 +139,22 @@ pub struct State {
     pub refused: Option<Refusal>,
 }
 
-/// `project`'s state, or the empty one when the job never kept any.
-pub fn read_state(dir: &Path, project: &str) -> Result<State, String> {
-    let path = state_path(dir, project);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(State::default()),
+/// The JSON in `path`, or None when the file is not there. The one way a
+/// state file is read: absent means none, and a file that does not parse,
+/// or cannot be read at all, names its path.
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
+}
+
+/// `project`'s state, or the empty one when the job never kept any.
+pub fn read_state(dir: &Path, project: &str) -> Result<State, String> {
+    Ok(read_json(&state_path(dir, project))?.unwrap_or_default())
 }
 
 /// Write `project`'s state: staged at mode 600 under a name of this process,

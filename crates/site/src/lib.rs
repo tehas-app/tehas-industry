@@ -61,6 +61,17 @@ pub fn segments(path: &str) -> Vec<&str> {
     path.strip_prefix('/').unwrap_or(path).split('/').collect()
 }
 
+/// The value of `name` in a query string: the first `k=v` pair whose key is
+/// `name`, as written. Nothing is decoded here: values are mostly ids and
+/// numbers, and a caller that wants an encoded value decodes it on its own.
+pub fn param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v)
+}
+
 /// The key of an `Authorization: Bearer <key>` header, trimmed, or None when
 /// there is no such header or the key is empty.
 pub fn bearer(headers: &HeaderMap) -> Option<&str> {

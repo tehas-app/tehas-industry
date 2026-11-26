@@ -185,6 +185,14 @@ pub use handoff::{Handoff, handoff, names_handoff};
 pub use ledger::WAIT as LEDGER_WAIT;
 pub use site::{People, Program, Reach, SignInClient, app_site, command_site, person_site};
 
+/// The most a page of GitHub's REST lists asks for.
+pub(crate) const REST_PAGE: u32 = 100;
+
+/// The query of page `page` of a REST list, `per` a page.
+pub(crate) fn per_page(per: u32, page: u32) -> String {
+    format!("?per_page={per}&page={page}")
+}
+
 /// Whether `text` may not go into a ticket's text or a note as it stands:
 /// it holds a marker of tehas's or industry's, in any form, which the
 /// adapter writes alone (`marker_write::foreign_text`). A consumer asks

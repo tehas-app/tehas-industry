@@ -32,15 +32,13 @@ use tehas_ports::{
     Account, At, ChangeEvent, ChangeHappened, ChangeNo, Outcome, Refusal, Took, Unread, Window,
 };
 
+use super::super::REST_PAGE;
 use super::super::identity::account_of;
 use super::super::issue_reads::{ACCOUNT, MALFORMED};
 use super::super::rest_shapes::Who;
 use super::super::site::Handle;
 use super::super::words;
 use super::changes::at;
-
-/// The most events one question gives.
-const PAGE: u32 = 100;
 
 /// The timeline's kinds this question asks who and when of, beside the
 /// commit, the review, the comment and the two mark events, which it asks
@@ -186,7 +184,7 @@ type Item = (ChangeHappened, Option<Account>, Option<At>, Option<At>);
 /// How many events a window asks in one question, or `Unsupported`.
 fn last_of(window: Window) -> Result<u32, Outcome> {
     match window {
-        Window::Last(n) if n.get() <= PAGE => Ok(n.get()),
+        Window::Last(n) if n.get() <= REST_PAGE => Ok(n.get()),
         _ => Err(Outcome::Refused(Refusal::Unsupported)),
     }
 }
