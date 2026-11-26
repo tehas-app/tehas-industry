@@ -1230,6 +1230,8 @@ impl App {
     /// release basis reads its slots, and a move checked against a basis
     /// the page never saw is refused (IND-B80). The view holds no time of
     /// its read, so the same milestones read again tell nothing.
+    /// Anything else the view shows moving, a bump's checks among them,
+    /// hints too: a re-read more than the basis needs, never one missed.
     pub fn milestones_read(&self, factory: &str, read: Result<milestones::View, String>) {
         let Some(m) = self.milestones.get() else {
             return;

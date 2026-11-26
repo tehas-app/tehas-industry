@@ -3151,6 +3151,35 @@ async fn a_milestones_read_that_changes_the_releases_hints_releases_alone() {
     assert!(heard.try_recv().is_err(), "a failed read tells nothing");
 }
 
+/// The first milestones read, and the first good one after a failed read,
+/// are releases the page has not seen: each hints them (IND-B80).
+#[tokio::test]
+async fn the_first_milestones_read_and_one_after_a_failure_hint_releases() {
+    let r = rig_with(false).await;
+    let mut heard = r.app.board().changes.subscribe();
+    r.app.milestones_read(FACTORY, Ok(milestones()));
+    assert!(
+        matches!(heard.try_recv(), Ok(Change::Releases(f)) if f == FACTORY),
+        "the first read, with nothing kept, says the releases changed"
+    );
+    assert!(heard.try_recv().is_err());
+
+    let r = rig_with(false).await;
+    let mut heard = r.app.board().changes.subscribe();
+    r.app
+        .milestones_read(FACTORY, Err("GitHub could not be reached".into()));
+    assert!(
+        heard.try_recv().is_err(),
+        "a failed first read tells nothing"
+    );
+    r.app.milestones_read(FACTORY, Ok(milestones()));
+    assert!(
+        matches!(heard.try_recv(), Ok(Change::Releases(f)) if f == FACTORY),
+        "a good read after a kept failure says the releases changed"
+    );
+    assert!(heard.try_recv().is_err());
+}
+
 #[tokio::test]
 async fn the_stream_ends_when_the_session_does() {
     let r = rig().await;
