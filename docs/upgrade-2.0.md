@@ -138,7 +138,7 @@ in the settings repository before the upgrade.
 
    It reads GitHub's latest release, which is never a pre-release. For a
    pre-release, name it: `sudo industry upgrade --version
-   v2.0.0-rc.1`. The upgrade runs the new release's settings check before
+   v2.0.0-beta.1`. The upgrade runs the new release's settings check before
    it swaps anything, and stops with nothing changed when the check fails.
 
 6. **Check.** `sudo industry doctor` is clean, and `industry status` shows
