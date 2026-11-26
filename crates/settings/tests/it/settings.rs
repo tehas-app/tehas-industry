@@ -1092,6 +1092,33 @@ fn good_front_settings() {
 }
 
 #[test]
+fn load_reads_public_default_private() {
+    let repo = front_repo();
+    assert!(
+        !repo.load().unwrap().factories["acme-web"].public,
+        "private by default, read by load"
+    );
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}public = true\n"),
+    );
+    assert!(
+        repo.load().unwrap().factories["acme-web"].public,
+        "load reads public, so the front can take it from the loaded settings instead of reading the file again"
+    );
+}
+
+#[test]
+fn an_unreadable_factory_toml_stops_the_front() {
+    let repo = front_repo();
+    repo.remove("factories/acme-web/factory.toml");
+    // A directory in its place is unreadable to every reader, root included.
+    std::fs::create_dir(repo.path().join("factories/acme-web/factory.toml")).unwrap();
+    refused(&repo, "factory.toml");
+    front_refused(&repo, "factory.toml");
+}
+
+#[test]
 fn the_front_needs_its_section() {
     let repo = Repo::new();
     repo.factory("acme-web");
@@ -2411,6 +2438,15 @@ fn schedule_from_millwright_env() {
             improve_hours: 4,
             triage_hours: 168,
         }
+    );
+    // The pass interval itself, pinned against a public fallback of 30:
+    // MW_PASS_MINUTES=2 is a pass every two minutes, 120 seconds, not
+    // the fallback's, as the contract's millwright.env bullet says.
+    assert_eq!(
+        schedule("acme-web", "MW_PASS_MINUTES=2\n", 30)
+            .unwrap()
+            .pass_minutes,
+        2
     );
 }
 
