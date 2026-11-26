@@ -25,10 +25,10 @@
 //!
 //! One turn reads:
 //!
-//! 1. The file system that holds the Incus storage pool, by `incus storage
-//!    get <pool> source` and `df` of that path, not of `/`: a host whose pool
+//! 1. The file system that holds the storage pool, by the pool's source on
+//!    the machine port and `df` of that path, not of `/`: a host whose pool
 //!    is on its own disk fills that disk, not the root one.
-//! 2. How much each factory holds of it, from Incus's state of its machine.
+//! 2. How much each factory holds of it, from its machine's root disk.
 //!    A dir pool without project quotas does not know, and then the finding
 //!    says the share is unknown rather than guessing it.
 //! 3. What each running cycle writes, which names the writer. Each factory
@@ -61,7 +61,7 @@
 //! The prune step's cleaner runs only when the step is on, never when it is
 //! unknown. Every run of the cleaner goes only to a factory whose `tehas api`
 //! lists the feature `clean`. It is bounded by [`STEP_TIMEOUT`] inside the
-//! factory's machine and by [`STEP_BOUND`] on the `incus` call that carries
+//! factory's machine and by [`STEP_BOUND`] on the call that carries
 //! it, not by the bound on a question. A run that fails is said, and the next
 //! factory still cleans. A clean owed for a stop that fails is tried again no
 //! sooner than [`ACT_AGAIN`] later.
@@ -100,7 +100,7 @@ pub const STEP_TIMEOUT: Duration = Duration::from_secs(1500);
 /// command that ignored the TERM.
 pub const STEP_KILL_AFTER: Duration = crate::machines::GUEST_KILL_AFTER;
 
-/// Industry's own bound on the `incus` call that carries one action: past
+/// Industry's own bound on the call that carries one action: past
 /// [`STEP_TIMEOUT`] and [`STEP_KILL_AFTER`], with room for the transport, so
 /// the clock inside the machine ends the command first and says so. A wedged
 /// daemon that never answers is ended by this one.
