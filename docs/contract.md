@@ -147,9 +147,10 @@ App. Industry's own vocabulary is not put on them.
 
 Every part that is built and deployed ships in 1.0 with its surface frozen
 (Decisions): the workshop, the wizard, Obeya's routes, the gateway and its
-token budgets, the concierge, the night guard, remanufacture, the engineer's
-scoring and achievements. The engineer's scoring is removed in 2.0: see
-"The industrial engineer and cycle scoring are gone".
+token budgets, the concierge, the night guard (removed in 2.0: see "Changed
+in 2.0"), remanufacture, the engineer's scoring and achievements. The
+engineer's scoring is removed in 2.0: see "The industrial engineer and cycle
+scoring are gone".
 
 The token budgets ship (Decisions): `[budget]` in `factory.toml`,
 `[pool.<name>.budget]`, and `--tokens-per-day`, `--tokens-per-month` and
@@ -187,6 +188,42 @@ ticket flow (a `tehas:p-<plugin>-<phase>` label, tehas 2.1) also `phase`,
 the label's name, with `kind` `phase` (from 2.0.0, tehas-obeya#124).
 `phase` is left out for every other kind. `says` is for a person and is
 not parsed.
+
+**What an answer left out.** `GET /obeya/f/<f>/tickets` and `GET
+/obeya/f/<f>/releases` show the open tickets the last sync read. A ticket
+whose read failed in any way is no row of either (one closed by more than
+five open pull requests, or one whose answer could not be read, for
+example), and from 2.0.0 both answers list it in a top-level `left_out`:
+`[{"issue": <n>, "why": "<words>"}]`. The one failed read not listed is
+a ticket gone between the list and its read (not found): it is not open.
+The key is absent when the sync left nothing out, so an answer that
+leaves nothing out is as it was. It is not a row's `unread`, which is
+reserved (see "Reserved for a later 2.x release").
+
+On `/releases`, a ticket that does not read also fails the milestones
+pass, which reads every open ticket. So `left_out` sits beside the last
+milestones view that read, and before any milestones read has worked
+`/releases` answers its `error`, `The releases have not been read yet.`,
+with no `left_out` (status 200, as `releases.unread.json` records). That
+is as before this change. Three things hold:
+
+- `why` is plain words for a person, the sync's own for how the read
+  failed in their plain form (`workshop_sync::github::outcome_clause` with
+  `Speaker::Plain`, for example `more than the read takes` or `the code
+  host's answer could not be read`). It is tracker-agnostic: it says "the
+  code host" and never names the code host's product. It carries no
+  token, path, link or code, and it is not parsed. `queue_ports.rs`
+  (`the_words_of_a_failed_read_carry_no_token_path_or_link`) holds it for
+  every way a read can fail.
+- Each `issue` is listed once, in ascending order, and never also as a
+  row of the same answer: a row of `tickets`, or a ticket or a pin of a
+  unit on the board. `obeya_routes.rs`
+  (`a_ticket_the_sync_could_not_read_is_listed_as_left_out_on_both_answers`)
+  holds it on both routes.
+- `GET /obeya/f/<f>/queue` is unchanged, `held[].unread` with it:
+  `queue.json` is byte for byte as before.
+
+The samples are `tickets.left-out.json` and `releases.left-out.json`.
 
 **Chat items.** The items of a ticket's `chat` on `/obeya/*` (the
 person's own chat with the ticket assistant among them), and the lines of
@@ -243,12 +280,15 @@ its `crates/obeya/tests/industry-samples/MANIFEST` lists, copied from
 industry at 9e2458b0 (50 `.json` files and `events.sse`), and the six it
 asked for, recorded with this rule (`report.can.json`,
 `report.can.false.json`, `report.json`, `report.refused.json`,
-`releases.unplanned.json`, `skills.missing.json`): 57 in all. Six more
+`releases.unplanned.json`, `skills.missing.json`): 57 in all. Nine more
 files in the directory are recorded only, since Obeya does not copy them:
 `debug.json`, `act.pending.refused.json`, `act.reply.json` and
-`ticket.stopped.json`, and two of a ticket in a plugin's phase,
-`ticket.phase.json` and `tickets.phase.json`. A recorded-only sample
-becomes public by the same rule, once Obeya pins it. `events.envelopes.sse`, the stream with industry's
+`ticket.stopped.json`, two of a ticket in a plugin's phase,
+`ticket.phase.json` and `tickets.phase.json`,
+`ticket.changes-unread.json`, a ticket whose closing changes did not
+read, and two of tickets the sync left out, `tickets.left-out.json`
+and `releases.left-out.json`. A recorded-only sample becomes public
+by the same rule, once Obeya pins it. `events.envelopes.sse`, the stream with industry's
 events, is public from 2.0.0, agreed in tehas-obeya#102. The five samples
 of the answer press below
 (`act.answer.*.json`) are public from 2.0.0, agreed in
@@ -296,6 +336,7 @@ lists the top-level fields; the nested ones are as the sample holds them.
 | `release.json` | 200 | `ok`, `said`, `version`, `pull` | public, in the MANIFEST |
 | `release.refused.json` | 409 | `error` | public, in the MANIFEST |
 | `releases.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public, in the MANIFEST |
+| `releases.left-out.json` | 200 | `slots`, `basis`, `left_out`, `generatedAt`, `release` | recorded only: two open tickets the last sync could not read, in `left_out` with why ("What an answer left out") |
 | `releases.prepared.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public, in the MANIFEST |
 | `releases.rolling.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public, in the MANIFEST |
 | `releases.unplanned.json` | 404 | `error` | public, recorded by this change |
@@ -313,6 +354,7 @@ lists the top-level fields; the nested ones are as the sample holds them.
 | `take.refused.json` | 401 | `error` | public, in the MANIFEST |
 | `text.frozen.json` | 409 | `error` | public, in the MANIFEST |
 | `text.json` | 200 | `ok`, `url` | public, in the MANIFEST |
+| `ticket.changes-unread.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: more open pull requests close the ticket than the view reads, none drawn, `changes_unread` true |
 | `ticket.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
 | `ticket.missing.json` | 404 | `error` | public, in the MANIFEST |
 | `ticket.ready.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
@@ -320,6 +362,7 @@ lists the top-level fields; the nested ones are as the sample holds them.
 | `ticket.phase.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: a ticket in a plugin's phase, kind `phase` and its label's name in `state.phase` (tehas-obeya#124) |
 | `ticket.stopped.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: a stopped ticket and its `stop.answers` (#1562) |
 | `tickets.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public, in the MANIFEST |
+| `tickets.left-out.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets`, `left_out` | recorded only: two open tickets the last sync could not read, in `left_out` with why ("What an answer left out") |
 | `tickets.phase.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | recorded only: a row in a plugin's phase, with `state.phase` (tehas-obeya#124) |
 | `tickets.unread.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public, in the MANIFEST |
 | `who.factory.json` | 200 | `login`, `can_read`, `can_file`, `visibility`, `allowed` | public, in the MANIFEST |
@@ -428,7 +471,7 @@ whatever uses it.
 - `industry-millwright`, the `mw-*` scripts and `skills/millwright/scripts/`.
   They are versioned with the skill (Decisions). Their medium bugs are still
   required for 1.0.
-- `industry-fleet`, `industry-patrol`, `industry-concierge`,
+- `industry-fleet`, `industry-concierge`,
   `industry-workshop`, `industry-wizard` and `industry-mcp`. The `industry` verbs of each part are public.
 - The gate's own words, what `millwright-gate` runs from
   `SSH_ORIGINAL_COMMAND` (`status --json`, `live --json`, `usage --json`,
@@ -493,6 +536,71 @@ generator's `NOT_PUBLIC` as building.
   yet, so industry 2.0 promises none of it: no command, setting, field,
   schema or grant word, and `api/surface-2.0.txt` names none. Industry
   delivers no event to a plugin, and its own events reach none.
+
+## Reserved for a later 2.x release
+
+A reserved name is not sent yet, but its name and meaning are fixed: a
+later 2.x release sends it as written here, and a reader accepts it now.
+
+- **`unread` on a ticket row.** Every ticket row of these may carry a
+  top-level boolean `unread`, absent when false:
+  - `GET /obeya/f/<f>/tickets`: each row;
+  - `GET /obeya/f/<f>/queue`: each item of `view.loose[]` and of
+    `view.epics[].parts[]` (the route sends the sync's view, not rows of
+    its own);
+  - `GET /obeya/f/<f>/releases`: each item of `slots[].units[].tickets[]`.
+
+  True means the row's other fields are last known, not current. 2.0
+  never sends it. It is planned for 2.2.
+- **`changes_unread` on a row of `tickets`.** A row of `GET
+  /obeya/f/<f>/tickets` may carry a top-level boolean `changes_unread`
+  beside its `pulls`, absent when false. True means the row's closing
+  changes did not read whole: `pulls` lists those that were read, possibly
+  none, and is not the whole list. Only `tickets` rows carry `pulls`, so the
+  rows of `queue` and `releases` carry no such flag. 2.0 sends
+  `changes_unread` on the ticket view (`ticket/<n>`), where
+  `ticket.changes-unread.json` records it.
+
+  A row of `tickets` with both, in the shape of `tickets.json`:
+
+  ```json
+  {
+    "issue": 433,
+    "title": "Issue 433",
+    "url": "https://github.com/acme/acme-web/issues/433",
+    "author": "janit",
+    "createdAt": 1793781600,
+    "state": {"kind": "in_review", "says": "Waiting for a merge", "tone": "wait"},
+    "hold": null,
+    "waits": [],
+    "epic": null,
+    "isEpic": false,
+    "parts": [],
+    "release": null,
+    "queue": null,
+    "place": null,
+    "labels": [],
+    "urgent": false,
+    "pinned": false,
+    "asked": false,
+    "pulls": [],
+    "preview": null,
+    "unread": true,
+    "changes_unread": true
+  }
+  ```
+
+  An implementation note, not contract: the three routes build their rows
+  apart today. `tickets` maps `workshop_sync::obeya::ticket_row`, `queue`
+  is the workshop's `queue_json` (its rows are the view's items), and
+  `releases` is `workshop_sync::obeya::board_json` (the tickets of each
+  unit). 2.2 needs the flags in all three, or one row builder first.
+- **`entry` on a comment.** `POST /obeya/f/<f>/ticket/<n>/comment` may take
+  an optional client id, `entry`, beside `text`. A repeat of an id is
+  answered with the first entry, and nothing new is posted, as a filing's
+  `draft` is. Planned for 2.2. 2.0 ignores `entry`; a client must not rely
+  on it to stop a repeat before 2.2. Under 2.0 a repeat with the same
+  `entry` posts a second comment.
 
 ## Exit statuses
 
@@ -665,12 +773,13 @@ plan's Decisions say so.
 5. **`industry-patrol`.** Recommended: internal, as the plan's table has it.
    Its units run it, from the same release; no person or other program
    does. The night guard's settings, `[patrol]`, are public. Applied: not on
-   the list.
+   the list. Removed in 2.0: see "Changed in 2.0".
 6. **`[fleet.<industry>]`, `[patrol]` and the `MW_*` keys.** Recommended:
    `[fleet.<industry>]` and `[patrol]` public, since a person writes them in
    `industry.toml` and a settings change that refuses them breaks a host;
    the `MW_*` keys of `millwright.env` internal, versioned with the skill as
-   its scripts are. Applied that way.
+   its scripts are. Applied that way. `[patrol]` removed in 2.0: see
+   "Changed in 2.0".
 7. **`[[app]]` and `INDUSTRY_DEPLOY_TOKEN`.** Recommended: building. The
    settings say nothing reads them yet. Applied: building. Removed in 2.0
    (#1668): see "Changed in 2.0".
@@ -1431,7 +1540,7 @@ that names it loads with a note.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `[backend] release_repo` defaults to `tehas-app/tehas-factory`. An explicit `tehas-app/tehas`, in any case, is refused with 78 by `industry settings check` and every command that loads the settings, and the line names the new name: `industry.toml: backend release_repo "tehas-app/tehas" is tehas's old name; it is "tehas-app/tehas-factory" now`. No rewrite turns it into the new name: the host's settings repository changes it in a pull request of its own | `setting` (its default, and a value refused) | Hosts' `industry.toml` |
-| A factory's `TEHAS_REPO`, `[backend] platform` (a clone of the old name), `[concierge.factory.*] repo`, `[patrol] targets` and `[[skills]] repo` that name `tehas-app/tehas`, in any case, still load, each with a note every command that loads the settings says: `factories/<name>/instance.env: TEHAS_REPO "tehas-app/tehas" names tehas's old repository; it is "tehas-app/tehas-factory" now, and GitHub redirects the old name only until it is used again`. The factory whose own project is tehas is the one most likely to name it | `setting` (a note) | Hosts' settings repositories |
+| A factory's `TEHAS_REPO`, `[backend] platform` (a clone of the old name), `[concierge.factory.*] repo` and `[[skills]] repo` that name `tehas-app/tehas`, in any case, still load, each with a note every command that loads the settings says: `factories/<name>/instance.env: TEHAS_REPO "tehas-app/tehas" names tehas's old repository; it is "tehas-app/tehas-factory" now, and GitHub redirects the old name only until it is used again`. The factory whose own project is tehas is the one most likely to name it | `setting` (a note) | Hosts' settings repositories |
 
 Not on the list, all internal: the host's front and `cargo xtask tehas`
 download from the same constant, `settings::RELEASE_REPO_DEFAULT`, in
@@ -1579,7 +1688,7 @@ through the ports changes:
 | A milestone and its rank | behaviour | People. A ticket's release is its target's title while the target is open (`TargetName.open`); a target whose openness the read does not say counts as none. A milestone kept by hand ranks by its number as the adapter reads it from the target's id (`ports::milestone_of`); the workshop never parses one |
 | The epics the milestones read | behaviour | People. Read through the board, a fresh read for a person's press and a read at most 180 s old for the background pass; a ticket that does not read fails that read, never a short list of epics |
 | A label event by another program | store, debug output | People and Obeya. 1.x read GraphQL's bare slug of another App as a person. Now an account the site types a bot that is not the factory's own is another program's: the history row's source is `Source::Bot` with its login (`read_from: "bot"` in the debug output's state events), never a person and never the factory. A mark only the factory writes stays the factory's |
-| A ticket's `pulls` and `preview` | Obeya's wire | Obeya. `pulls` on `/obeya/f/<f>/tickets` (and through it `/queue` and `/releases`) lists a ticket's open closing pull requests in ascending number order, as the board gives them, where 1.x gave GitHub's order of `closedByPullRequestsReferences`. `preview` takes the first of `pulls` the factory lists a preview for, so with two previews it may name another one than 1.x did |
+| A ticket's `pulls` and `preview` | Obeya's wire | Obeya. `pulls` on `/obeya/f/<f>/tickets` lists a ticket's open closing pull requests in ascending number order, as the board gives them, where 1.x gave GitHub's order of `closedByPullRequestsReferences`. `preview` takes the first of `pulls` the factory lists a preview for, so with two previews it may name another one than 1.x did |
 | A pull request of another repository that closes a ticket | behaviour, Obeya's wire | People and Obeya. The board reads only the factory's own repository's pull requests as a ticket's changes, so one from another repository is left out of `pulls` and does not put the ticket in review: a ticket closed only by another repository's pull request is no longer `in_review` (1.x listed it and read it as in review) |
 | A label whose name is no mark | Obeya's wire, page | People and Obeya. A label whose name is outside tehas's `MarkName` rule (ASCII letters, digits, `-`, `_`, `:`, `.`, `/` and space, 1 to 50 characters), such as `won't fix` or one with an emoji, is shown in a ticket's `labels` on `/obeya/f/<f>/tickets` and `/obeya/f/<f>/releases` and on the workshop's own pages, from the site's names (tehas's Decided 130), as 1.x showed every label. It decides nothing: `urgent` and the queue read marks alone |
 | The words of a failed read or write | log line, tab | Operators. In our words (`GitHub could not be reached`, the budget's `until`), never GitHub's |
@@ -1831,15 +1940,13 @@ sign-in (the landing site's and the chat's), each with its own callback.
 The person's token is held under their key for the ticket pages' presses
 from the sign-in on. The tokens the workshop keeps are the port's: pi's
 `token_over(Scope::Agent)` over the factories' repositories of the first
-one's owner, the settings pull's `token(Scope::Files)`, the patrol's
-`token_over(Scope::Files)` over its targets in the App's grant, and the
-ticket wizard's `token(Scope::Read)`. The App's login is read by
+one's owner, the settings pull's `token(Scope::Files)` and the ticket
+wizard's `token(Scope::Read)`. The App's login is read by
 github-client's App setup (`GET /app`), as the host's commands read it.
 What going through the ports changes:
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| A patrol target outside the App's grant | behaviour, log line | Operators. Before, one token was minted over every `[patrol] targets` repository of the first factory's owner, so one target the App is not installed on failed the patrol's token for all of them, and a target of another owner was cloned with no token whatever it was. Now the targets the grant covers get the token. A target outside it is read anonymously when GitHub says it is public, and cloned with no token, as before. A private one is `Forbidden`, never given a wider token, and the workshop says once, while it stays so: `the patrol cannot read <target>: it is private and the App's grant does not cover it (Forbidden); install the App on it, or leave it out of [patrol] targets`. The remedy is one of the two. A target GitHub has no installation for (404) is outside the grant as a refused one is, and the others keep their token. Whether a target outside the grant is public is asked again only with a new token (about hourly), not each minute, and a spent budget or a passing failure keeps the last answer |
 | The ticket wizard's read token | behaviour | The wizard. Its reach widens to pull requests on the same repository (`Scope::Read`: contents, issues, pull requests and metadata, read), where 1.x's left pull requests out: tehas's ports have no narrower scope, and narrowing it is for 2.1. It still covers the factory's one repository and writes nothing |
 | A sign-in with no factory of `[workshop]` | behaviour | Operators. The sign-in sites are built on the first watched factory's repository, since the port's site is a project's. A workshop with no factory still serves, and answers a sign-in with 503 (`no one signs in on <origin>`), where 1.x signed people in. The settings refuse an empty `[workshop] factories`, so a workshop that starts has one. The remedy is to add a factory to `[workshop] factories` |
 | A sign-in GitHub refuses | log line, page | People. The sign-in's error says `GitHub refused the sign-in`, without GitHub's error code. One GitHub could not finish says why in plain words (`GitHub's sign-in did not finish: GitHub could not be reached; try again in a minute`) |
@@ -1984,6 +2091,48 @@ are not affected. Gone with it, in `retired.names`: the rewrite's takes of
 these keys (`rewrite_industry`, `rewrite_factory` and their lists) and its
 drops of the instance.env lines tehas 2.0 tolerates (`ENERGY_SETTINGS`,
 `PLUGIN_SETTINGS`).
+
+### The night guard's patrol is gone
+
+The night guard's patrol (`industry-patrol`) scanned the locked
+dependencies of the repositories in `[patrol] targets` against published
+advisories, as the millwright's idle work before an audit. The owner
+decided to drop it, and 2.0 removes it. No patrol runs from industry 2.0
+until tehas-plugin-guard's dependency advisories in 2.1. The owner ruled
+its settings ignored, not refused ("Removed settings are ignored"). A 2.0
+release carries no `industry-patrol`, and a 1.0.0 host's `industry
+upgrade` installs every program its own release named, so it fails at the
+install and rolls back: upgrade the host to industry v1.0.1 first, which
+leaves a program the new release lacks as it is.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| The night guard's patrol: `[patrol]` (`targets`, `toolchain`) in `industry.toml`, `[patrol]` (`product`) in a factory's `factory.toml`, the program `industry-patrol` and the verb `mw-mem audit start <owner/name> patrol` | `section` and `setting` lines; an internal program and verb | Settings repository authors: a 1.0.x `[patrol]` in either file still loads, and every command that loads the settings says it is ignored, with the note `[patrol] is ignored, since 2.0 has no patrol`; take it out once no host that shares the repository runs industry 1.0.x. Operators: no patrol runs until tehas-plugin-guard's dependency advisories in 2.1. Upgrade the host to industry v1.0.1 before 2.0: a 1.0.0 host's upgrade to a release without `industry-patrol` fails at the install and rolls back. `workshop create` no longer pushes `industry-patrol` into the workshop's container or makes its scan user, folder and sudoers rule, and it removes what 1.x left, each part only where it is there: in the container, after the workshop's restart, the binary, its sudoers rule and the one a run left beside it, `/var/lib/industry-patrol`, the patrol's token directory and the `patrol-scan` user with its home and group; on the host `/usr/local/bin/industry-patrol` and its `.prev`. Millwright agents: `mw-mem audit start <owner/name> patrol` and `mw-mem audit list <owner/name>` answer 64; a memory's 1.x patrol rows are kept, the untargeted `mw-mem audit list` leaves them out, and `mw-mem audit end <id> abandoned` clears one 1.x left running |
+
+Not on the list, gone with it, all internal: the `patrol` crate,
+`settings::Patrol`, `Settings::patrol`, `Settings::patrolled`,
+`Factory::patrol_product`, the workshop's patrol token keeper
+(`watch::keep_patrol_token`, `patrol_grant`, `PatrolGrant`, `PatrolSeen`,
+`Want::Patrol`, `forbidden_line`, `token_seen` and `watch::Minted`, the
+token's wrapper, whose other field was `forbidden`),
+`Reach::patrol_gh` and `MW_PATROL_GH`, the workshop's patrol log line for a
+target outside the App's grant, and `skills/millwright-audit/patrol.md`
+with the millwright-audit skill's patrol step. No `factory-api` item
+changes, so the end-to-end tests are not affected. The distinctive names
+are in `retired.names`.
+
+### The tickets and releases answers say what they left out
+
+An open ticket whose read failed was left out of Obeya's tickets and
+releases answers with nothing said, so Obeya's board could not tell a
+ticket it did not read from one that is not there. From 2.0.0 both
+answers list such a ticket in `left_out`, with why (see "What an answer
+left out" under "Obeya's answers"). Only added: an answer that leaves
+nothing out is as it was.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `left_out` on `GET /obeya/f/<f>/tickets` and `GET /obeya/f/<f>/releases`: `[{"issue", "why"}]`, each open ticket the last sync could not read, once, by number, never also a row; absent when there is none. `GET /obeya/f/<f>/queue` and its `held[].unread` are unchanged | field of an Obeya answer | Obeya's board, which today cannot tell a ticket the sync did not read from one that is not there. A reader that does not know the field ignores it. No `factory-api` item changes, so the end-to-end tests are not affected |
 
 ### Decided, and not made yet
 

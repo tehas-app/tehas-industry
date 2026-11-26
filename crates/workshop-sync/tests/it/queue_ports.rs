@@ -10,15 +10,16 @@
 //! failed sync with the store as it was.
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
 use mcp::FactoryTool;
 use queue::ticket::Ticket;
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
-use tehas_ports::{At, Happened, Mark, Refusal, Site};
+use tehas_ports::{At, Happened, Mark, OpenWork, Outcome, Refusal, Site, TicketKey, Unread, Whole};
 use testing::fake_mcp;
-use workshop_sync::github::{self, QueueSite};
+use workshop_sync::github::{self, QueueSite, Speaker};
 use workshop_sync::store::Store;
 use workshop_sync::tickets;
 
@@ -632,4 +633,156 @@ async fn the_queue_runs_with_tickets_from_one_fake_and_changes_from_another() {
     assert_eq!(held.held[&6].with, 5, "{:?}", held.held);
     assert!(tickets.sent() > t0, "the tickets' World was asked");
     assert!(code_host.sent() > c0, "the code host's World was asked");
+}
+
+/// A ticket with more than five open closing changes does not read
+/// (`Unread(Cut)`): the sync keeps it in `unread` with how, and the words a
+/// person reads of it are the sync's own.
+#[tokio::test]
+async fn a_ticket_with_six_closers_is_unread_with_the_words_of_a_cut_read() {
+    let world = World::new();
+    unread_four(&world);
+    world.clone().ticket(3, |t| t.title("Fine").mark(ready()));
+    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
+    let report = sync_over(site, &BTreeSet::new()).await.unwrap();
+    assert_eq!(
+        report.unread.get(&4),
+        Some(&Outcome::Unread(Unread::Cut)),
+        "{:?}",
+        report.unread
+    );
+    assert!(!report.unread.contains_key(&3), "{:?}", report.unread);
+    assert!(!report.open.contains_key(&4), "no row for it either");
+    assert_eq!(
+        github::outcome_clause(&report.unread[&4], Speaker::Plain),
+        "more than the read takes"
+    );
+}
+
+/// A ticket whose read fails another way is unread too, with its own
+/// words; one gone between the list and its read is not open at all.
+#[test]
+fn a_ticket_that_fails_another_way_is_unread_and_a_gone_one_is_not() {
+    let mut work = OpenWork::default();
+    let key = |n: u64| TicketKey::Number(NonZeroU64::new(n).unwrap());
+    work.items = Whole::new(vec![
+        (key(5), Err(Outcome::Forbidden)),
+        (key(6), Err(Outcome::NotFound)),
+        (key(7), Err(Outcome::Unread(Unread::Malformed))),
+    ]);
+    let (read, unread) = github::split_work(&work);
+    assert!(read.is_empty());
+    let words: Vec<(u64, String)> = unread
+        .iter()
+        .map(|(n, o)| (*n, github::outcome_clause(o, Speaker::Plain)))
+        .collect();
+    assert_eq!(
+        words,
+        [
+            (5, "the code host does not allow it".to_owned()),
+            (7, "the code host's answer could not be read".to_owned()),
+        ]
+    );
+}
+
+/// Every way a read can fail, each variant once.
+fn every_outcome() -> Vec<Outcome> {
+    use tehas_ports::{Lost, Passing, Pool, Sent};
+    let mut every = vec![
+        Outcome::NotFound,
+        Outcome::Forbidden,
+        Outcome::SignedOut,
+        Outcome::Spent {
+            pool: Pool::Calls,
+            until: At::new(1_764_000_000),
+        },
+    ];
+    for why in [
+        Passing::Timeout,
+        Passing::Unreachable,
+        Passing::Server,
+        Passing::Broken,
+    ] {
+        for sent in [Sent::No, Sent::Maybe] {
+            every.push(Outcome::Unavailable { why, sent });
+        }
+    }
+    for lost in [Lost::Changed, Lost::Gone, Lost::HeadMoved, Lost::Elsewhere] {
+        every.push(Outcome::Conflict(lost));
+    }
+    for r in [
+        Refusal::Invalid,
+        Refusal::Cycle,
+        Refusal::NotMergeable,
+        Refusal::Exists,
+        Refusal::Unsupported,
+        Refusal::ReadOnly,
+        Refusal::Unknown,
+    ] {
+        every.push(Outcome::Refused(r));
+    }
+    for u in [
+        Unread::Cut,
+        Unread::Inconsistent,
+        Unread::TooLarge,
+        Unread::Malformed,
+        Unread::Unknown,
+    ] {
+        every.push(Outcome::Unread(u));
+    }
+    every
+}
+
+/// The words a person reads of a ticket left out (`github::outcome_clause`
+/// with `Speaker::Plain`, Obeya's `left_out[].why`) are plain: for every way
+/// a read can fail, no path, no link, nothing a token could hide in, and
+/// never the code host's product, since Obeya's words are the tracker's
+/// whatever it is.
+#[test]
+fn the_words_of_a_failed_read_carry_no_token_path_or_link() {
+    for o in &every_outcome() {
+        let words = github::outcome_clause(o, Speaker::Plain);
+        assert!(!words.to_lowercase().contains("github"), "{o:?}: {words}");
+        assert!(!words.is_empty(), "{o:?}");
+        assert!(
+            !words.contains('/') && !words.contains('\\'),
+            "{o:?}: {words}"
+        );
+        assert!(!words.to_lowercase().contains("http"), "{o:?}: {words}");
+        assert!(
+            !words.contains('`') && !words.contains('{'),
+            "{o:?}: {words}"
+        );
+        for prefix in ["ghp_", "ghs_", "gho_", "ghu_", "github_pat_", "Bearer"] {
+            assert!(!words.contains(prefix), "{o:?}: {words}");
+        }
+        let longest = words
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .map(str::len)
+            .max()
+            .unwrap_or(0);
+        assert!(longest < 20, "nothing token-like: {o:?}: {words}");
+    }
+}
+
+/// Industry's own pages, logs and debug output (`Speaker::Operator`) say
+/// what they said before `Speaker` was: each variant's words pinned.
+#[test]
+fn the_operator_words_of_a_failed_read_are_as_they_were() {
+    let said: Vec<String> = every_outcome()
+        .iter()
+        .map(|o| github::outcome_clause(o, Speaker::Operator))
+        .collect();
+    let mut want = vec![
+        "GitHub has no such project",
+        "GitHub does not allow it",
+        "GitHub no longer takes the App's token",
+        "GitHub's rate limit for this app is spent until 16:00 UTC",
+    ];
+    want.extend(["GitHub could not be reached"; 8]);
+    want.extend(["it changed meanwhile"; 4]);
+    want.extend(["GitHub refused it"; 7]);
+    want.push("more than the read takes");
+    want.extend(["GitHub's answer could not be read"; 4]);
+    assert_eq!(said, want);
 }

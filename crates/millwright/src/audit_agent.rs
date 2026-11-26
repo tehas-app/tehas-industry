@@ -46,10 +46,9 @@
 //!
 //! A host where bwrap is missing or cannot make the namespaces stops with
 //! 78 and says what to install or allow. There is no run without the
-//! sandbox. patrol's scan sandbox (crates/patrol/src/sandbox.rs) uses
-//! `unshare` as root through sudo; an audit's agent gets no root, and
-//! AppArmor on Ubuntu denies `unshare --user` to a plain user while it lets
-//! bwrap make the same namespaces.
+//! sandbox. An audit's agent gets no root, and AppArmor on Ubuntu denies
+//! `unshare --user` to a plain user while it lets bwrap make the same
+//! namespaces.
 //!
 //! The command is `MW_AUDIT_AGENT`, the harness's headless run (`pi -p`,
 //! `claude -p`), split on whitespace and run with no shell, the brief's text
@@ -103,8 +102,8 @@ pub const USAGE: &str = "usage: industry-millwright audit-agent <clone> <brief-f
   is or holds ~/.ssh, ~/.config, ~/.gnupg, a secrets folder or a path a
   forge or key variable names is refused. No forge credential: no GH_ or
   GITHUB_ variable, an empty gh configuration, a git configuration that
-  pushes nowhere and has no credential helper, no SSH agent, and none of
-  MW_MCP_KEY_FILE, MW_CHAT_KEY_FILE or MW_PATROL_GH. MW_AUDIT=1 marks it,
+  pushes nowhere and has no credential helper, no SSH agent, and neither
+  MW_MCP_KEY_FILE nor MW_CHAT_KEY_FILE. MW_AUDIT=1 marks it,
   and file-issue refuses new and comment there. What the agent prints is
   the audit's findings, for the parent to file.
 exit: the agent's own; 64 bad usage, a clone that is not a git checkout,
@@ -124,7 +123,6 @@ pub const DROPPED: &[&str] = &[
     "GIT_SSH_COMMAND",
     "MW_MCP_KEY_FILE",
     "MW_CHAT_KEY_FILE",
-    "MW_PATROL_GH",
     "DBUS_SESSION_BUS_ADDRESS",
     "XDG_RUNTIME_DIR",
     "TMPDIR",

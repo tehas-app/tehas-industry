@@ -29,7 +29,7 @@ use workshop_sync::ticket_chat;
 
 use crate::web::ticket_port::{self, Pressed};
 use workshop_auth::{Person, Served};
-use workshop_sync::github::{outcome_clause, split_repo};
+use workshop_sync::github::{Speaker, outcome_clause, split_repo};
 use workshop_sync::store::{Filed, Store};
 
 /// The line a filed issue's body starts with.
@@ -354,7 +354,10 @@ fn refused(o: &Outcome, what: &str) -> Reply {
         Outcome::Refused(_) => fail(422, &format!("GitHub would not {what}")),
         o => fail(
             502,
-            &format!("GitHub was asked to {what}: {}", outcome_clause(o)),
+            &format!(
+                "GitHub was asked to {what}: {}",
+                outcome_clause(o, Speaker::Operator)
+            ),
         ),
     }
 }

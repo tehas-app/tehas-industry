@@ -1,7 +1,8 @@
 # Names this repository retired. crates/xtask/tests/it/retired.rs fails when one
 # comes back in crates/*/src, crates/*/assets, a crate's Cargo.toml, build.rs
 # or askama.toml, the root Cargo.toml or README.md, example/, scripts/,
-# .github/workflows/, skills/ or deploy/.
+# .github/workflows/, skills/ or deploy/. The architecture script and its
+# tests are tehas-standard's and are not scanned.
 #
 # One entry per line: a pattern, a tab, then the issue or pull request that
 # retired it. A pattern is a fixed string, or a word written \bname\b that
@@ -1354,3 +1355,36 @@ held-cross-project	cross-project hold removed
 "cross-project"	cross-project label removed
 \bCROSS_PROJECT\b	cross-project label removed
 industry::ALL	cross-project label removed
+
+# The night guard's patrol, removed from 2.0 (owner, 2026-11-25): the patrol
+# crate and industry-patrol's code, its settings (ignored, not refused, so
+# bare patrol and [patrol] stay off this list), the workshop's patrol token
+# keeper, the scan user's setup and the patrol's lock in the millwright's
+# memory. industry-patrol and patrol-scan stay off: workshop create names
+# the 1.x binary and scan user to remove them. Its verbs are on, and so is
+# `[patrol] product`, the setting the factory's patrol read.
+patrol::	patrol, 2.0
+crates/patrol	patrol, 2.0
+"../patrol"	patrol, 2.0
+\bpatrolled\b	patrol, 2.0
+\bpatrol_product\b	patrol, 2.0
+\bpatrol_gh\b	patrol, 2.0
+MW_PATROL_GH	patrol, 2.0
+\bPATROL_GH\b	patrol, 2.0
+\bPATROL_USER\b	patrol, 2.0
+\bPATROL_SUDOERS\b	patrol, 2.0
+\bpatrol_sudoers_steps\b	patrol, 2.0
+\bkeep_patrol_token\b	patrol, 2.0
+\bpatrol_grant\b	patrol, 2.0
+\bPatrolGrant\b	patrol, 2.0
+\bPatrolSeen\b	patrol, 2.0
+\bpatrol_words\b	patrol, 2.0
+\bforbidden_line\b	patrol, 2.0
+\btoken_seen\b	patrol, 2.0
+\bPatrol\b	patrol, 2.0
+\bPatrolFile\b	patrol, 2.0
+\bFactoryPatrolFile\b	patrol, 2.0
+patrol.md	patrol, 2.0
+industry-patrol next	patrol, 2.0
+industry-patrol sandbox	patrol, 2.0
+[patrol] product	patrol, 2.0

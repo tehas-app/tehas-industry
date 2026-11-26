@@ -1,8 +1,7 @@
 # Upgrading a host to industry 2.0
 
-Industry 2.0 upgrades from 1.0.x only. A host on an older release moves to
-the newest 1.0.x first, and to industry v1.0.1 when it is released (step
-0). Industry 2.0 manages tehas 2.0 factories, and the
+Industry 2.0 upgrades from 1.0.x only, and a host takes industry v1.0.1
+first (step 0). Industry 2.0 manages tehas 2.0 factories, and the
 two upgrade together (plan `docs/plans/2026-11-22-clean-house.md`, "The
 owner's rule").
 
@@ -25,21 +24,21 @@ release_repo = "tehas-app/tehas-factory"  # was "tehas-app/tehas"
 The config check shows the old name as a `fail` line. Other settings that
 name the old repository still load, each with a note: a factory's
 `TEHAS_REPO` (the factory whose own project is tehas), `[backend]
-platform`, `[concierge.factory.*] repo`, `[patrol] targets` and
-`[[skills]] repo`. GitHub redirects the old name only until it is used
+platform`, `[concierge.factory.*] repo` and `[[skills]] repo`. GitHub redirects the old name only until it is used
 again, so change those too. 1.0.x reads the new name, so make every change
 in the settings repository before the upgrade.
 
 ## The order
 
-0. **Put the host on industry v1.0.1, when it is released.** 1.0.1 lets a
-   1.0.x host's `industry upgrade` and `industry bootstrap` take a 2.0
-   release that no longer ships `industry-concierge` or `industry-patrol`:
-   the host's copies stay, where 1.0.0 stops and rolls back (#1750, on
-   `release/1.0.x`). v2.0.0-alpha.1 still ships both, so a 1.0.0 host can
-   take alpha.1. From the 2.0 release that drops them, 1.0.1 is required.
-   `industry factory upgrade --tag` is the same in 1.0.0 and 1.0.1, so the
-   steps below are the same on either.
+0. **Upgrade the host to industry v1.0.1 first.** A 1.0.0 host's upgrade to
+   this release fails at the install and rolls back. This release no longer
+   ships `industry-patrol`, and 1.0.0's `industry upgrade` and `industry
+   bootstrap` install every program 1.0.0's release named. 1.0.1's leave
+   `industry-patrol`, which the new release lacks, as it is (#1750, on
+   `release/1.0.x`), and 2.0's `workshop create` then takes `industry-patrol`
+   away ("What the upgrade removes"). v2.0.0-alpha.1 still shipped it, so a
+   1.0.0 host could take alpha.1. `industry factory upgrade --tag` is the
+   same in 1.0.0 and 1.0.1, so the steps below are the same on either.
 
 1. **Check the settings.** From a checkout of industry at the 2.0 tag, run
    the config check on a checkout of the settings repository:
@@ -241,6 +240,27 @@ sudo industry secrets unset INDUSTRY_CHAT_APP_KEY --factory acme-web
 `secrets unset` refuses a name the layer does not hold, so name only what
 `secrets list` shows.
 
+The night guard's patrol. 2.0 ships no `industry-patrol`, and no patrol
+runs until tehas-plugin-guard's dependency advisories in 2.1. `workshop
+create`, which the upgrade runs, no longer pushes `industry-patrol` into
+the workshop's container or makes its scan user, folder and sudoers rule,
+and it removes what 1.x left:
+
+- In the workshop's container, after the workshop restarts:
+  `/usr/local/bin/industry-patrol`, its sudoers rule
+  `/etc/sudoers.d/industry-patrol` and the `.industry-patrol.new` a run
+  left beside it, its folder `/var/lib/industry-patrol`, the patrol's
+  token directory `/var/lib/industry-workshop/patrol-gh`, and the
+  `patrol-scan` user with its home `/var/lib/patrol-scan` and its group.
+  Each is taken away only where it is there.
+- On the host, `/usr/local/bin/industry-patrol` and the
+  `industry-patrol.prev` an upgrade kept beside it.
+
+A host without the workshop runs no `workshop create`, so its copies stay
+until you remove them: `sudo rm -f /usr/local/bin/industry-patrol
+/usr/local/bin/industry-patrol.prev`. The millwright's memory keeps its 1.x
+patrol rows, and nothing writes new ones.
+
 ### What 2.0 ignores
 
 A setting 1.0 accepted and 2.0 removes still loads, through 2.x (the
@@ -279,6 +299,10 @@ take them out once no host that shares the repository runs industry
   is ignored, since 2.0 has no terminal chat; where it was true, no
   terminal signs in to a factory's site any more". The ticket page keeps
   each person's chat.
+- `[patrol]` in `industry.toml` (`targets`, `toolchain`) and in a
+  factory's `factory.toml` (`product`), the night guard's: "[patrol] is
+  ignored, since 2.0 has no patrol", once for each file that holds it.
+  Nothing in it is checked, so a malformed one loads too.
 - `[concierge.limits] filed_per_day` in `industry.toml`: "[concierge.limits]
   filed_per_day is ignored, since the ticket wizard files issues under
   [wizard.limits]". The concierge's other limits stay.

@@ -11,9 +11,6 @@ publish.workspace = true
 # The concierge reads each factory's API for its MCP dashboards' keys.
 factory-api = { path = "../factory-api" }
 github-client = { path = "../github-client" }
-# The patrol's scan user, folder and sudoers rule, which the workshop's
-# container makes.
-patrol = { path = "../patrol" }
 # Each container's steps are provision's (`create::Step`, `Runner`), and the
 # host's layout and release names.
 provision = { path = "../provision" }

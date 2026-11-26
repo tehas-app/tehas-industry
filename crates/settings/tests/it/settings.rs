@@ -261,8 +261,8 @@ fn factories_come_from_signed_releases_unless_a_checkout_is_named() {
 
 /// Every other setting that names tehas's old repository still loads, as
 /// 1.0.x's did, with a note that names the new one: a factory whose own
-/// project is tehas, a concierge factory, a patrol target, a skills
-/// repository and a checkout to clone. Case does not matter to GitHub, so
+/// project is tehas, a concierge factory, a skills repository and a
+/// checkout to clone. Case does not matter to GitHub, so
 /// it does not here.
 #[test]
 fn other_settings_that_name_tehas_s_old_repository_load_with_a_note() {
@@ -281,9 +281,7 @@ fn other_settings_that_name_tehas_s_old_repository_load_with_a_note() {
         .replace("repo = \"acme/site\"", &format!("repo = {upper:?}"));
     repo.write(
         "industry.toml",
-        &format!(
-            "{text}\n[patrol]\ntargets = [{old:?}]\n\n[[skills]]\nrepo = {old:?}\nref = \"v1.0.0\"\n"
-        ),
+        &format!("{text}\n[[skills]]\nrepo = {old:?}\nref = \"v1.0.0\"\n"),
     );
     repo.factory("tehas-tehas");
     repo.write(
@@ -303,12 +301,11 @@ fn other_settings_that_name_tehas_s_old_repository_load_with_a_note() {
         note("industry.toml: backend platform", &platform),
         note("factories/tehas-tehas/instance.env: TEHAS_REPO", &upper),
         note("industry.toml: concierge factory acme-site repo", &upper),
-        note("industry.toml: patrol target", old),
         note("industry.toml: skills repo", old),
     ] {
         assert!(notes.contains(&want), "{want:?} not in {notes:#?}");
     }
-    assert_eq!(notes.len(), 5, "{notes:#?}");
+    assert_eq!(notes.len(), 4, "{notes:#?}");
 
     // The new name, and a name that only starts with the old one, say
     // nothing.
@@ -5311,12 +5308,13 @@ fn a_1_0_tree_with_every_removed_key_loads_with_a_note_each() {
          factories = [\"acme-web\"]\n\n\
          [[app]]\nname = \"billing\"\nschema_floor = 3\n\n[[app]]\nname = \"audit\"\n\n\
          [engineer]\nscore_model = \"arex-2\"\ncheck_model = \"qwen3.8-flash-next\"\n\
-         pool = \"main\"\n\n[engineer.limits]\ntokens_per_day = 2000000\n";
+         pool = \"main\"\n\n[engineer.limits]\ntokens_per_day = 2000000\n\n\
+         [patrol]\ntargets = [\"acme/tools\"]\ntoolchain = \"/opt/rust\"\n";
     let kept = industry.clone() + "\n[disk]\nprune_above = 80\n";
     repo.write("industry.toml", &ignored);
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{factory}\n[workshop]\nretract_links = false\n"),
+        &format!("{factory}\n[workshop]\nretract_links = false\n\n[patrol]\nproduct = true\n"),
     );
     repo.write(
         "factories/acme-api/factory.toml",
@@ -5327,12 +5325,14 @@ fn a_1_0_tree_with_every_removed_key_loads_with_a_note_each() {
         "industry.toml: [mcp] is ignored, ",
         "industry.toml: [[app]] is ignored, ",
         "industry.toml: [engineer] is ignored, ",
+        "industry.toml: [patrol] is ignored, ",
         "industry.toml: [disk] pause_above is ignored, ",
         "industry.toml: [disk] pause_undo is ignored, ",
         "industry.toml: [disk] pause_free_bytes is ignored, ",
         "industry.toml: [workshop] host_label is ignored, ",
         "industry.toml: [workshop] terminal_chat is ignored, ",
         "factories/acme-api/factory.toml: [workshop] retract_links is ignored, ",
+        "factories/acme-web/factory.toml: [patrol] is ignored, ",
         "factories/acme-web/factory.toml: [workshop] retract_links is ignored, ",
     ];
     assert_eq!(s.notes.len(), keys.len(), "{:#?}", s.notes);
@@ -5491,159 +5491,85 @@ fn disk_refuses_an_unknown_field() {
     refused(&repo, "unknown field `keep`");
 }
 
-// --- The night guard's targets ----------------------------------------------
+// --- The night guard's patrol, ignored ------------------------------------
 
-const PATROL: &str = "\n[patrol]\ntargets = [\"tehas/tools\", \"acme/web\"]\n";
-
+/// 1.0's `[patrol]`, in industry.toml and in a factory's factory.toml, loads
+/// with one note a file whatever it holds, a malformed one or one with keys
+/// 1.0 never had among them: 2.0 has no patrol and reads nothing of it.
 #[test]
-fn patrol_is_optional() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    let s = repo.load().unwrap();
-    assert_eq!(s.patrol, None);
-    assert!(!s.factories["acme-web"].patrol_product);
-}
-
-#[test]
-fn patrol_loads_its_targets_in_order() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    repo.write("industry.toml", &format!("{INDUSTRY}{PATROL}"));
-    assert_eq!(
-        repo.load().unwrap().patrol,
-        Some(settings::Patrol {
-            targets: vec!["tehas/tools".to_owned(), "acme/web".to_owned()],
-            toolchain: None,
-        })
-    );
-}
-
-#[test]
-fn patrol_names_a_toolchain_by_absolute_path() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    repo.write(
-        "industry.toml",
-        &format!("{INDUSTRY}{PATROL}toolchain = \"/opt/rust\"\n"),
-    );
-    let p = repo.load().unwrap().patrol.unwrap();
-    assert_eq!(p.toolchain, Some(std::path::PathBuf::from("/opt/rust")));
-    for bad in ["opt/rust", "", "/opt/a:/opt/b"] {
-        repo.write(
-            "industry.toml",
-            &format!("{INDUSTRY}{PATROL}toolchain = {bad:?}\n"),
-        );
-        refused(
-            &repo,
-            &format!("industry.toml: patrol toolchain {bad:?} is not an absolute path"),
-        );
-    }
-}
-
-#[test]
-fn patrol_refuses_a_target_that_is_not_owner_name() {
-    for bad in [
-        "tools",
-        "tehas/",
-        "/tools",
-        "tehas/to ols",
-        "a/b/c",
-        "tehas/..",
-    ] {
-        let repo = Repo::new();
-        repo.factory("acme-web");
-        repo.write(
-            "industry.toml",
-            &format!("{INDUSTRY}\n[patrol]\ntargets = [{bad:?}]\n"),
-        );
-        refused(
-            &repo,
-            &format!("industry.toml: patrol target {bad:?} is not owner/name"),
-        );
-    }
-}
-
-#[test]
-fn patrol_refuses_a_target_named_twice() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    repo.write(
-        "industry.toml",
-        &format!("{INDUSTRY}\n[patrol]\ntargets = [\"tehas/tools\", \"tehas/tools\"]\n"),
-    );
-    refused(
-        &repo,
-        "industry.toml: patrol target \"tehas/tools\" is named twice",
-    );
-}
-
-#[test]
-fn patrol_refuses_an_empty_list_and_unknown_keys() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    repo.write(
-        "industry.toml",
-        &format!("{INDUSTRY}\n[patrol]\ntargets = []\n"),
-    );
-    refused(&repo, "industry.toml: patrol targets is empty");
-    repo.write(
-        "industry.toml",
-        &format!("{INDUSTRY}{PATROL}every = \"day\"\n"),
-    );
-    refused(&repo, "unknown field `every`");
-    repo.write("industry.toml", &format!("{INDUSTRY}\n[patrol]\n"));
-    refused(&repo, "missing field `targets`");
-}
-
-/// The one answer to what a patrol may scan, which its read token reaches
-/// too: a factory's product is left out until it says `product = true`.
-#[test]
-fn patrolled_leaves_out_a_product_until_it_is_allowed() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    assert_eq!(repo.load().unwrap().patrolled(), None, "no [patrol]");
-    repo.write("industry.toml", &format!("{INDUSTRY}{PATROL}"));
-    assert_eq!(
-        repo.load().unwrap().patrolled(),
-        Some(vec!["tehas/tools".to_owned()]),
-        "acme/web is acme-web's product"
-    );
-    repo.write(
-        "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[patrol]\nproduct = true\n"),
-    );
-    assert_eq!(
-        repo.load().unwrap().patrolled(),
-        Some(vec!["tehas/tools".to_owned(), "acme/web".to_owned()]),
-        "in [patrol] targets' order"
-    );
-}
-
-#[test]
-fn a_factory_allows_its_product_only_by_saying_so() {
+fn a_1_0_patrol_loads_ignored_with_a_note_whatever_it_holds() {
+    let industry_note = "industry.toml: [patrol] is ignored, since 2.0 has no patrol; take it out \
+                         of the settings repository once no host that shares it runs industry \
+                         1.0.x";
+    let factory_note = |f: &str| {
+        format!(
+            "factories/{f}/factory.toml: [patrol] is ignored, since 2.0 has no patrol; take it \
+             out of the settings repository once no host that shares it runs industry 1.0.x"
+        )
+    };
     let repo = Repo::new();
     repo.factory("acme-web").factory("acme-api");
+    let without = repo.load().unwrap();
+    for held in [
+        "targets = [\"tehas/tools\", \"acme/web\"]\ntoolchain = \"/opt/rust\"\n",
+        "targets = []\n",
+        "targets = [\"tools\", \"tools\"]\ntoolchain = \"opt/rust\"\n",
+        "every = \"day\"\n",
+        "",
+        "targets = 1\n",
+        "targets = { held = true }\n",
+    ] {
+        repo.write("industry.toml", &format!("{INDUSTRY}\n[patrol]\n{held}"));
+        let mut s = repo.load().unwrap_or_else(|p| panic!("{held:?}: {p:#?}"));
+        assert_eq!(s.notes, [industry_note], "{held:?}");
+        s.notes.clear();
+        assert_eq!(s, without, "{held:?}: nothing of it is read");
+    }
+    repo.write("industry.toml", INDUSTRY);
+    for held in [
+        "product = true\n",
+        "product = \"yes\"\n",
+        "targets = []\n",
+        "",
+    ] {
+        repo.write(
+            "factories/acme-web/factory.toml",
+            &format!("{FACTORY}\n[patrol]\n{held}"),
+        );
+        let mut s = repo.load().unwrap_or_else(|p| panic!("{held:?}: {p:#?}"));
+        assert_eq!(s.notes, [factory_note("acme-web")], "{held:?}");
+        s.notes.clear();
+        assert_eq!(s, without, "{held:?}: nothing of it is read");
+    }
     repo.write(
-        "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[patrol]\nproduct = true\n"),
+        "industry.toml",
+        &format!("{INDUSTRY}\n[patrol]\ntargets = [\"tehas/tools\"]\n"),
     );
     repo.write(
         "factories/acme-api/factory.toml",
-        &format!("{FACTORY}\n[patrol]\n"),
+        &format!("{FACTORY}\n[patrol]\nproduct = false\n"),
     );
-    let s = repo.load().unwrap();
-    assert!(s.factories["acme-web"].patrol_product);
-    assert!(!s.factories["acme-api"].patrol_product);
+    assert_eq!(
+        repo.load().unwrap().notes,
+        [
+            industry_note.to_owned(),
+            factory_note("acme-api"),
+            factory_note("acme-web")
+        ]
+    );
+}
+
+/// A key like `[patrol]` is not ignored: a typo of the table is refused as
+/// any unknown table is.
+#[test]
+fn a_table_like_the_patrol_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
     repo.write(
-        "factories/acme-api/factory.toml",
-        &format!("{FACTORY}\n[patrol]\nproduct = \"yes\"\n"),
+        "industry.toml",
+        &format!("{INDUSTRY}\n[patrols]\ntargets = []\n"),
     );
-    refused(&repo, "factories/acme-api/factory.toml");
-    repo.write(
-        "factories/acme-api/factory.toml",
-        &format!("{FACTORY}\n[patrol]\ntargets = []\n"),
-    );
-    refused(&repo, "unknown field `targets`");
+    refused(&repo, "unknown field `patrols`");
 }
 
 // --- The industrial engineer's `[engineer]`, which 2.0 ignores -----------

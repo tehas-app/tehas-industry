@@ -1205,7 +1205,6 @@ section factory.toml [budget]
 section factory.toml [github]
 section factory.toml [machine]
 section factory.toml [models]
-section factory.toml [patrol]
 section factory.toml [release]
 section factory.toml [remanufacture]
 section factory.toml [workshop]
@@ -1228,7 +1227,6 @@ section industry.toml [models]
 section industry.toml [obeya.limits]
 section industry.toml [obeya.release]
 section industry.toml [obeya]
-section industry.toml [patrol]
 section industry.toml [pool.<name>.budget]
 section industry.toml [pool.<name>]
 section industry.toml [size.<name>]
@@ -1252,7 +1250,6 @@ setting factory.toml [models] default
 setting factory.toml [models] developer
 setting factory.toml [models] explore
 setting factory.toml [models] ops
-setting factory.toml [patrol] product
 setting factory.toml [release] files
 setting factory.toml [release] pattern
 setting factory.toml [release] roll
@@ -1331,8 +1328,6 @@ setting industry.toml [obeya] memory
 setting industry.toml [obeya] model
 setting industry.toml [obeya] pool
 setting industry.toml [obeya] url
-setting industry.toml [patrol] targets
-setting industry.toml [patrol] toolchain
 setting industry.toml [pool.<name>.budget] tokens_per_day
 setting industry.toml [pool.<name>.budget] tokens_per_month
 setting industry.toml [pool.<name>] ceiling

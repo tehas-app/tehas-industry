@@ -103,9 +103,10 @@ impl Failed {
     /// What failed in a clause without what was asked, for a sentence of
     /// the caller's own.
     pub(super) fn clause(&self) -> String {
-        self.outcome
-            .as_ref()
-            .map_or_else(|| self.said.clone(), github::outcome_clause)
+        self.outcome.as_ref().map_or_else(
+            || self.said.clone(),
+            |o| github::outcome_clause(o, github::Speaker::Operator),
+        )
     }
 }
 
