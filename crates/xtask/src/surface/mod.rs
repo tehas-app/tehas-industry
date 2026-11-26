@@ -166,9 +166,12 @@ const CREDS: &str = "crates/industry-host/src/creds.rs";
 const ANALYTICS: &str = "crates/provision/src/analytics.rs";
 const WORKSHOP_RS: &str = "crates/service-containers/src/workshop.rs";
 const GATEWAY_CONFIG: &str = "crates/gateway/src/config.rs";
-const PROXY: &str = "crates/gateway/src/proxy.rs";
+/// The gateway's proxy, read for its routes, headers, statuses and
+/// pass-through. Public for the surface tests.
+pub const PROXY: &str = "crates/gateway/src/proxy.rs";
 /// The gateway's recorded answers, including the ones a model server made.
-const GATEWAY_SAMPLES: &str = "crates/gateway/tests/samples";
+/// Public for the surface tests.
+pub const GATEWAY_SAMPLES: &str = "crates/gateway/tests/samples";
 const WEB: &str = "crates/workshop/src/web.rs";
 const FRAGMENT: &str = "crates/workshop/src/fragment.rs";
 const OBEYA: &str = "crates/workshop-sync/src/obeya.rs";
@@ -888,9 +891,10 @@ fn assigned_keys(block: &syn::Block) -> BTreeSet<String> {
     v.0
 }
 
-/// The gateway: its routes under a pool, the headers it reads and the
-/// statuses it answers with.
-fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(), String> {
+/// The gateway: its routes under a pool, the headers it reads, the
+/// statuses it answers with and its one pass-through line. Public for the
+/// surface tests, which check the pass-through check of their own.
+pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(), String> {
     let split = code.function(PROXY, "split")?;
     let v1 = literals(split.block)
         .into_iter()
@@ -942,9 +946,12 @@ fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(), S
         }
     }
     // The pass-through rule: a model server's status and body reach the
-    // caller unchanged. The relayed samples are its source: their statuses
-    // are the server's, and `samples.rs` fails when the gateway makes one
+    // caller unchanged, the exceptions docs/contract.md names aside. The
+    // relayed samples are its source: `samples.rs` asserts each one's
+    // status is the fake server's and fails when the gateway makes one
     // up. A pass-through with no sample left has nothing that pins it.
+    // The name holds `.relayed` and the generator trusts it alone: Obeya
+    // copies these files, so none can be renamed to fit the rule.
     let mut relayed = 0;
     let dir = std::fs::read_dir(root.join(GATEWAY_SAMPLES))
         .map_err(|e| format!("{GATEWAY_SAMPLES}: {e}"))?;
@@ -954,7 +961,7 @@ fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(), S
             .file_name()
             .to_string_lossy()
             .into_owned();
-        if name.ends_with(".relayed.json") || name == "gateway.429.json" {
+        if name.ends_with(".relayed.json") {
             relayed += 1;
         }
     }

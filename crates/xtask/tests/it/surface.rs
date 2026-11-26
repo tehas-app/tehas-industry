@@ -115,6 +115,29 @@ fn the_list_holds_every_kind() {
     }
 }
 
+/// The `gateway-passthrough` line stands only while a relayed sample pins
+/// it: a samples directory with none left stops the generator, and one
+/// puts the line back.
+#[test]
+fn the_pass_through_needs_a_relayed_sample() {
+    let code = xtask::surface::code::Code::load(&root(), &[xtask::surface::PROXY]).unwrap();
+    let dir = testing::TestDir::new("xtask-surface-passthrough");
+    let samples = dir.join(xtask::surface::GATEWAY_SAMPLES);
+    std::fs::create_dir_all(&samples).unwrap();
+    std::fs::write(samples.join("README.md"), "# samples\n").unwrap();
+
+    let err = xtask::surface::gateway(&code, &dir, &mut BTreeSet::new()).unwrap_err();
+    assert!(err.contains("no relayed sample"), "{err}");
+
+    std::fs::write(samples.join("gateway.503.relayed.json"), "{}\n").unwrap();
+    let mut all = BTreeSet::new();
+    xtask::surface::gateway(&code, &dir, &mut all).unwrap();
+    assert!(
+        all.contains("gateway-passthrough model-status"),
+        "{all:?} holds no pass-through line"
+    );
+}
+
 #[test]
 fn a_usage_text_names_its_commands_and_flags() {
     let text = "usage: tool loop --repo DIR [--once]
