@@ -2213,6 +2213,21 @@ nothing out is as it was.
 | --- | --- | --- |
 | `left_out` on `GET /obeya/f/<f>/tickets` and `GET /obeya/f/<f>/releases`: `[{"issue", "why"}]`, each open ticket the last sync could not read, once, by number, never also a row; absent when there is none. `GET /obeya/f/<f>/queue` and its `held[].unread` are unchanged | field of an Obeya answer | Obeya's board, which today cannot tell a ticket the sync did not read from one that is not there. A reader that does not know the field ignores it. No `factory-api` item changes, so the end-to-end tests are not affected |
 
+### An Obeya pin below v1.0.0-alpha.1 is refused
+
+Obeya's answer press, its routes and its words changed with its 1.0, and
+Obeya 0.6.x was never tested against industry 2.0's workshop. The settings
+check and `cargo xtask config-check` now refuse an `[obeya.release] tag`
+below `v1.0.0-alpha.1` with 78, naming the setting, its value and the floor;
+a tag at or above it loads, and one that does not order is refused as not a
+release tag. Move `[obeya.release] tag` to a 1.0 Obeya in the same settings
+change that takes the host to industry 2.0, and no sooner
+(docs/upgrade-2.0.md).
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `[obeya.release] tag` gains a floor, `v1.0.0-alpha.1`: below it the settings check refuses with 78 | `industry.toml` setting | industry obeya create and the host, which install it; the settings repository, whose check runs must set the pin when they take the host to 2.0. Obeya's lead (tehas-obeya-02) heard before this landed. No adopter runs an Obeya below the floor with industry 2.0 |
+
 ### A refusal's words are for a person
 
 From 2.0.0 the contract says what a program may read of an `/obeya/*`
