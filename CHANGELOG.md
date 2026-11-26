@@ -25,6 +25,12 @@ Changes since v2.0.0-alpha.1, for the first beta. Each says its readers in [docs
 - A machine's memory limit is said in its largest whole unit: `limits.memory is "4GiB"` where it said `"4096MiB"`. A limit not set, pinned CPUs (`0-3`, `0,2`) and a share of memory (`50%`) are resized as before. #1823
 - A limit Incus would not take, such as `limits.memory=lots`, stops the create with `read limits.memory of <name>: "lots" is not a memory limit`, where it was read as more than the size. #1823
 - Making the factory user and systemd's reload each end after 120 s with `incus: no answer in 120s`, where they had no bound. #1823
+- The long commands of `industry factory create` and `industry factory upgrade` now carry bounds of their own, each named for what it bounds: the release's installer, the tool builds (`./bootstrap.sh user`, and the bring of the tools level with the release) and `tehas update` wait 2 h each, where all of them ended at the 30-minute bound on a run and a build that was going well died there. A command that runs out its bound says it as the write it may be: `install tehas v2.31.0: sh: no answer in 7200s: it may still be running or done`, never as a thing that did not happen. The retry reads the machine again, so a create or an upgrade run again settles it either way. #1836
+- A command ended at its bound ends everything it started with it: a `timeout`'s `incus`, an `sh -c` child's program and a `systemd-run --wait` unit all ran on past the bound before. #1836
+
+### The host
+
+- `industry upgrade` brings the workshop's container up to date with a bound of its own, 2 h, where `systemd-run --wait` had the bound on a run. A bring-up that runs out its bound is said as not having reported taking the new release, not as one that did not take it, and `sudo industry workshop create` runs it again: the step is safe to repeat. #1836
 
 ### Settings
 
