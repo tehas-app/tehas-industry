@@ -144,8 +144,8 @@ impl Runner for Rec {
             None,
         )
     }
-    fn ask_within(&self, program: &str, args: &[String], _: Duration) -> io::Result<Output> {
-        self.keep("ask_within", program, args, None)
+    fn ask_within(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
+        self.keep(&format!("ask_within {bound:?}"), program, args, None)
     }
 }
 
