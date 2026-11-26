@@ -725,7 +725,11 @@ The same rules as tehas's contract:
   (tehas-obeya, the wizard and the senders) read named fields, and the
   Obeya samples and the routes' tests are the list of their shapes. A
   key there is a 2.x addition, taken when those clients learn to check
-  one.
+  one. The gateway's own answers, the merged model list and the error
+  body, carry none too: they follow OpenAI's wire, as the pass-through
+  of a model server's answer does. Nothing else industry prints for a
+  program lacks the key: `industry-mcp` answers in text lines, JSON-RPC
+  framing that is the protocol's, and tehas's answers as they came.
 - A setting 1.x accepted and 2.x removes loads ignored, with a note,
   through 2.x. Any other setting that was removed or renamed is refused
   with 78 and a message that names the fix. `industry settings check`
