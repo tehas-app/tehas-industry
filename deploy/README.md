@@ -1531,13 +1531,14 @@ the owner's steps, done once and again for each new Obeya release:
 
    ```toml
    [obeya.release]
-   tag = "v0.1.0"               # the release of tehas-obeya to run
+   tag = "v1.0.0"               # the release of tehas-obeya to run
    key = "obeya-minisign.pub"   # the file of step 1, in this repository
    ```
 
    `key` is a path inside the settings repository, with no `..`. The
-   settings check refuses a tag that is not `vX.Y.Z` and a file that is not
-   there; `obeya create` refuses a file that holds no public key.
+   settings check refuses a tag that is not `vX.Y.Z`, a tag older than
+   `v1.0.0-alpha.1` (the lowest Obeya industry 2.0 runs), and a file that
+   is not there; `obeya create` refuses a file that holds no public key.
 3. Run it:
 
    ```

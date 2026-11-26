@@ -218,7 +218,7 @@
 //! tokens_per_person_per_day = 2000000
 //!
 //! [obeya.release]                # needed by industry obeya create
-//! tag = "v1.0.0"                  # the release of tehas-obeya industry runs
+//! tag = "v1.0.0"                 # the release of tehas-obeya industry runs
 //! key = "obeya-minisign.pub"     # its minisign public key, a file in this repository
 //! ```
 //!
@@ -5577,10 +5577,10 @@ fn obeya(
 }
 
 /// The lowest release of tehas-obeya industry 2.0 runs, the Obeya kin of
-/// [`factory_api::LOWEST`]'s kind: an older Obeya does not speak to 2.0's
-/// workshop. `industry settings check` and `cargo xtask config-check`
-/// refuse a `[obeya.release]` tag below it with exit 78. Its releases are
-/// tagged alpha, beta and rc only, so [`Tag`] orders every one of them.
+/// `factory_api::LOWEST`: an older Obeya does not speak to 2.0's workshop.
+/// `industry settings check` and `cargo xtask config-check` refuse a
+/// `[obeya.release]` tag below it with exit 78. Its releases are tagged
+/// alpha, beta and rc only, so [`Tag`] orders every one of them.
 const OBEYA_LOWEST: &str = "v1.0.0-alpha.1";
 
 /// `[obeya.release]`: a release tag, and a key file that is in the settings
