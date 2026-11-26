@@ -420,41 +420,11 @@ pub fn releases(l: &Layout) -> PathBuf {
 fn checked(dir: &Path, key: &str, tag: &str, arch: &str) -> Result<Vec<u8>, String> {
     let [tarball, sum, sig] = provision::layout::release::obeya_files(tag, arch);
     let data = std::fs::read(dir.join(&tarball)).map_err(|e| format!("{tarball}: {e}"))?;
-    let line = std::fs::read_to_string(dir.join(&sum)).map_err(|e| format!("{sum}: {e}"))?;
-    let named = named_sum(&line, &tarball).ok_or_else(|| {
-        format!(
-            "{sum} is not the line sha256sum writes for {tarball}: 64 lowercase hex \
-             digits, two spaces, the file's name and a newline, alone"
-        )
-    })?;
-    if sha256_hex(&data) != named {
-        return Err(format!("{tarball}: its SHA-256 is not the one {sum} names"));
-    }
+    let line = std::fs::read(dir.join(&sum)).map_err(|e| format!("{sum}: {e}"))?;
+    provision::layout::release::sum_matches(&line, &tarball, &data)?;
     let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| format!("{sig}: {e}"))?;
     provision::layout::release::verify_obeya(key, &data, &signature, tag, &tarball)?;
     Ok(data)
-}
-
-/// The hash `line` names for `file`, read as Obeya's release writes it
-/// (`sha256sum <file> > <file>.sha256`): one line, `<hex>  <file>\n`, the hex
-/// 64 lowercase digits. Anything else names none.
-fn named_sum<'a>(line: &'a str, file: &str) -> Option<&'a str> {
-    let hex = line
-        .strip_suffix('\n')?
-        .strip_suffix(file)?
-        .strip_suffix("  ")?;
-    let is_hex = hex.len() == 64
-        && hex
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    is_hex.then_some(hex)
-}
-
-fn sha256_hex(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 /// Who Obeya's releases are read as: a stranger when its repository is
