@@ -781,8 +781,7 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
         return Err(format!("ssh {target}: {}", uname.failure()));
     }
     let arch = provision::layout::release::arch(&String::from_utf8_lossy(&uname.stdout))?;
-    let dir = std::env::temp_dir().join(format!("industry-bootstrap-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dir = staging_dir()?;
     let done = (|| {
         say(&format!("download {tag} for {arch}"));
         bootstrap::download(&r, tag, arch, &dir)?;
@@ -808,6 +807,33 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
         .map_err(|e| format!("ssh: {e}"))?;
     Ok(ExitCode::from(
         u8::try_from(status.code().unwrap_or(1)).unwrap_or(1),
+    ))
+}
+
+/// A new folder of this user's alone under the temporary directory, for
+/// bootstrap's downloads. Made with mkdir, never reused: a name someone else
+/// made first, a symlink among them, is passed over, so no download is
+/// written through it.
+fn staging_dir() -> Result<std::path::PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let base = std::env::temp_dir();
+    for _ in 0..16 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let dir = base.join(format!(
+            "industry-bootstrap-{}-{nanos:09}",
+            std::process::id()
+        ));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        }
+    }
+    Err(format!(
+        "{}: no new folder for the download",
+        base.display()
     ))
 }
 

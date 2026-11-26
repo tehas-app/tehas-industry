@@ -578,15 +578,23 @@ fn a_login_that_is_not_one_stops_the_command() {
 
 #[test]
 fn a_bad_call_exits_64() {
+    let dir = unreached::dir("industry-millwright-pulls-usage");
+    let fake = testing::fake_http::start();
     for args in [
         vec!["titles", "--repo", "o/r"],
         vec!["stuck", "--login", BOT],
         vec!["stuck", "--repo", "bad", "--login", BOT],
         vec!["stuck", "--repo", "o/r", "--login", BOT, "12"],
     ] {
-        let o = run("usage", &args, "");
+        let o = unreached::command(&dir)
+            .env(millwright::API_SETTING, &fake.url)
+            .args(&args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
         assert_eq!(o.status.code(), Some(64), "{args:?}: {o:?}");
     }
+    assert!(fake.seen().is_empty(), "GitHub was asked on a bad call");
 }
 
 /// More open pull requests than a read takes, by others: the factory's own

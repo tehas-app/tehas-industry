@@ -379,6 +379,7 @@ fn an_unreadable_line_exits_2() {
 #[test]
 fn bad_arguments_exit_64() {
     let d = unreached::dir("industry-millwright-overlap-args");
+    let fake = testing::fake_http::start();
     for args in [
         &["overlap", "12"][..],
         &["overlap", "--repo", "o/r"],
@@ -389,7 +390,12 @@ fn bad_arguments_exit_64() {
         &["nope", "--repo", "o/r", "12"],
         &[],
     ] {
-        let out = unreached::command(&d).args(args).output().unwrap();
+        let out = unreached::command(&d)
+            .env(millwright::API_SETTING, &fake.url)
+            .args(args)
+            .output()
+            .unwrap();
         assert_eq!(out.status.code(), Some(64), "{args:?}: {out:?}");
     }
+    assert!(fake.seen().is_empty(), "GitHub was asked on a bad argument");
 }

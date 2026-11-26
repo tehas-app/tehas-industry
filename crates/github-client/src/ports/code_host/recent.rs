@@ -24,9 +24,7 @@ use tehas_ports::{
 use super::super::issue_reads::MALFORMED;
 use super::super::rest_shapes::PageInfo;
 use super::super::site::Handle;
-
-/// The most a page of GitHub's asks for.
-const PAGE: u32 = 100;
+use super::super::{REST_PAGE, per_page};
 
 const TAGS: &str = "query($owner: String!, $name: String!, $first: Int!, $after: String) { repository(owner: $owner, name: $name) { refs(refPrefix: \"refs/tags/\", first: $first, after: $after, orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) { totalCount pageInfo { hasNextPage endCursor } nodes { name target { __typename oid ... on Tag { tagger { date } target { __typename oid } } } } } } }";
 
@@ -47,7 +45,7 @@ pub(crate) fn tags_ask(owner: &str, name: &str, want: u32) -> (&'static str, Tag
         TagsAsk {
             owner: owner.to_owned(),
             name: name.to_owned(),
-            first: want.min(PAGE),
+            first: want.min(REST_PAGE),
             after: None,
         },
     )
@@ -57,7 +55,7 @@ impl TagsAsk {
     /// The next page, after `cursor`, of the `left` still wanted.
     pub(crate) fn next(&mut self, cursor: &str, left: u32) {
         self.after = Some(cursor.to_owned());
-        self.first = left.min(PAGE);
+        self.first = left.min(REST_PAGE);
     }
 }
 
@@ -73,7 +71,7 @@ pub(crate) const RELEASE_PAGES_MAX: u32 = 10;
 /// The path of page `page` of releases, `per` a page, as
 /// `recent_releases` asks it.
 pub(crate) fn releases_path(owner: &str, name: &str, per: u32, page: u32) -> String {
-    format!("/repos/{owner}/{name}/releases?per_page={per}&page={page}")
+    format!("/repos/{owner}/{name}/releases{}", per_page(per, page))
 }
 
 #[derive(Deserialize)]
@@ -276,7 +274,7 @@ impl Handle {
         first: NonZeroU32,
     ) -> Result<Took<Release>, Outcome> {
         let want = first.get() as usize;
-        let per = u32::try_from(want + 1).unwrap_or(u32::MAX).min(PAGE);
+        let per = u32::try_from(want + 1).unwrap_or(u32::MAX).min(REST_PAGE);
         let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
         let mut releases = Vec::new();
         let mut ids = BTreeSet::new();
@@ -319,8 +317,8 @@ impl Handle {
         let mut ids = BTreeSet::new();
         for page in 1..=RELEASE_PAGES_MAX {
             let read: Vec<RestRelease> =
-                self.rest_read(releases_path(&owner, &name, PAGE, page))?;
-            let short = (read.len() as u32) < PAGE;
+                self.rest_read(releases_path(&owner, &name, REST_PAGE, page))?;
+            let short = (read.len() as u32) < REST_PAGE;
             for r in read {
                 if !ids.insert(r.id) {
                     return Err(Outcome::Unread(Unread::Inconsistent));
