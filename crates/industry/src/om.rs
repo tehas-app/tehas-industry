@@ -315,7 +315,10 @@ pub async fn intake<T: Tracker>(
         if s == Step::Done {
             if !state.files.contains_key(&e.name) {
                 state.files.insert(e.name.clone(), e.digest.clone());
-                let _ = save_state(state);
+                if let Err(why) = save_state(state) {
+                    r.problems.push(why);
+                    return r;
+                }
             }
             continue;
         }
