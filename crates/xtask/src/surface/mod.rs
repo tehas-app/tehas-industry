@@ -563,6 +563,10 @@ fn values(
         lowercase_variants(code, settings::OBEYA_VIEW, "Memory")?,
     ));
     found.push((
+        vec!["factory.toml [release] roll"],
+        lowercase_variants(code, src, "Roll")?,
+    ));
+    found.push((
         vec!["industry.toml [backend] kind"],
         compared_with(code.file(src)?, "kind"),
     ));
@@ -644,6 +648,52 @@ fn compared_with(file: &syn::File, field: &str) -> BTreeSet<String> {
     };
     v.visit_file(file);
     v.out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One file named `lib.rs` holding the given text, as the generator
+    /// reads settings' lib.
+    fn code_with(prefix: &str, body: &str) -> Code {
+        let dir = testing::TestDir::new(prefix);
+        std::fs::write(dir.join("lib.rs"), body).unwrap();
+        Code::load(&dir, &["lib.rs"]).unwrap()
+    }
+
+    #[test]
+    fn the_variants_of_a_lowercase_enum_are_its_words() {
+        let code = code_with(
+            "xtask-surface-lower",
+            "#[derive(Deserialize)]\n#[serde(rename_all = \"lowercase\")]\npub enum Roll { Off, Prepare }\n",
+        );
+        let words = lowercase_variants(&code, "lib.rs", "Roll").unwrap();
+        assert_eq!(
+            words,
+            ["off".to_owned(), "prepare".to_owned()]
+                .into_iter()
+                .collect::<BTreeSet<String>>()
+        );
+    }
+
+    /// The parser and the list must agree on the words, so an enum that
+    /// serde would not read lowercase stops the generator instead of
+    /// listing words no file would load.
+    #[test]
+    fn an_enum_not_renamed_lowercase_is_refused() {
+        for attrs in [
+            "",
+            "#[serde(rename_all = \"PascalCase\")]",
+            "#[serde(rename_all = \"SnakeCase\")]",
+        ] {
+            let body =
+                format!("#[derive(Deserialize)]\n{attrs}\npub enum Roll {{ Off, Prepare }}\n");
+            let code = code_with("xtask-surface-notlower", &body);
+            let err = lowercase_variants(&code, "lib.rs", "Roll").unwrap_err();
+            assert_eq!(err, "lib.rs: Roll is not renamed lowercase", "{attrs:?}");
+        }
+    }
 }
 
 /// The secrets' names: each string const that names an `INDUSTRY_`
