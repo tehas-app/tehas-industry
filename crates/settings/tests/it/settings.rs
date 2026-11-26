@@ -4,7 +4,6 @@
 use std::path::{Path, PathBuf};
 
 use decision::Priority;
-use settings::view::engineer::{Engineer, Limits};
 use settings::view::fleet::Fleet;
 use settings::view::obeya::{self, Obeya};
 use settings::view::push::model_key_env;
@@ -3716,7 +3715,6 @@ fn the_reserved_factory_names_are_refused_whatever_the_settings_hold() {
         "wizard",
         "obeya",
         "millwright",
-        "engineer",
         "mcp-caller",
     ] {
         assert!(
@@ -3724,7 +3722,14 @@ fn the_reserved_factory_names_are_refused_whatever_the_settings_hold() {
             "{name} is reserved"
         );
     }
-    for name in ["acme-web", "dev-alice", "mcp", "caller", "millwright-2"] {
+    for name in [
+        "acme-web",
+        "dev-alice",
+        "mcp",
+        "caller",
+        "millwright-2",
+        "engineer",
+    ] {
         assert_eq!(settings::reserved_factory_name(name), None, "{name}");
     }
 }
@@ -5351,6 +5356,8 @@ fn a_1_0_tree_with_every_removed_key_loads_with_a_note_each() {
          [mcp]\nlisten = \"127.0.0.1:8492\"\nkey_env = \"INDUSTRY_GATEWAY_KEY_MCP_CALLER\"\n\
          factories = [\"acme-web\"]\n\n\
          [[app]]\nname = \"billing\"\nschema_floor = 3\n\n[[app]]\nname = \"audit\"\n\n\
+         [engineer]\nscore_model = \"arex-2\"\ncheck_model = \"qwen3.8-flash-next\"\n\
+         pool = \"main\"\n\n[engineer.limits]\ntokens_per_day = 2000000\n\n\
          [patrol]\ntargets = [\"acme/tools\"]\ntoolchain = \"/opt/rust\"\n";
     let kept = industry.clone() + "\n[disk]\nprune_above = 80\n";
     repo.write("industry.toml", &ignored);
@@ -5366,6 +5373,7 @@ fn a_1_0_tree_with_every_removed_key_loads_with_a_note_each() {
     let keys = [
         "industry.toml: [mcp] is ignored, ",
         "industry.toml: [[app]] is ignored, ",
+        "industry.toml: [engineer] is ignored, ",
         "industry.toml: [patrol] is ignored, ",
         "industry.toml: [disk] pause_above is ignored, ",
         "industry.toml: [disk] pause_undo is ignored, ",
@@ -5613,226 +5621,50 @@ fn a_table_like_the_patrol_is_refused() {
     refused(&repo, "unknown field `patrols`");
 }
 
-// --- The industrial engineer: `[engineer]` (spec 2026-11-09-cycle-scoring.md)
+// --- The industrial engineer's `[engineer]`, which 2.0 ignores -----------
 
-const ENGINEER: &str = "\n[engineer]\nscore_model = \"arex-2\"\ncheck_model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
-const ENGINEER_MODELS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next","contextWindow":262144},{"id":"arex-2"}]}}}"#;
-
-/// `workshop_repo` with a second factory, both models, and `extra` after
-/// `[engineer]`.
-fn engineer_repo(extra: &str) -> Repo {
-    let repo = workshop_repo();
-    repo.factory("acme-api");
-    repo.write("models.json", ENGINEER_MODELS);
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write("industry.toml", &format!("{text}{ENGINEER}{extra}"));
-    repo
+/// A 1.0.x `[engineer]` with its limits.
+fn engineer_section(limits: &str) -> String {
+    format!(
+        "\n[engineer]\nscore_model = \"arex-2\"\ncheck_model = \"arex-2\"\npool = \"deep\"\n\
+         factories = [\"acme-shop\"]\n\n[engineer.limits]\n{limits}\n"
+    )
 }
 
+/// A 1.0.x `[engineer]` with its limits loads with one note, turns on no
+/// feature, and leaves the settings as they are without it; so does a
+/// value 1.0 would have refused, since nothing in it is checked.
 #[test]
-fn engineer_is_off_when_unset() {
-    let s = workshop_repo().load().unwrap();
-    assert_eq!(
-        Engineer::of(&s),
-        Err(settings::view::engineer::NO_ENGINEER.to_owned())
-    );
-    assert!(!s.engineer_on());
-    assert!(!s.features().contains(&"engineer"));
-}
+fn a_1_0_engineer_section_is_ignored_with_a_note() {
+    for limits in ["tokens_per_day = 2000000", "tokens_per_day = \"lots\""] {
+        let repo = workshop_repo();
+        let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+        repo.write(
+            "industry.toml",
+            &format!("{text}{}", engineer_section(limits)),
+        );
+        let mut s = repo.load().unwrap_or_else(|p| panic!("{limits}: {p:#?}"));
+        assert_eq!(s.notes.len(), 1, "{:#?}", s.notes);
+        assert!(
+            s.notes[0].starts_with(
+                "industry.toml: [engineer] is ignored, since 2.0 scores no cycles; take it out"
+            ),
+            "{:#?}",
+            s.notes
+        );
+        assert!(!s.features().contains(&"engineer"), "{:?}", s.features());
+        s.notes.clear();
+        repo.write("industry.toml", &text);
+        assert_eq!(s, repo.load().unwrap());
 
-#[test]
-fn engineer_loads_every_factory_and_the_default_limit() {
-    let s = engineer_repo("").load().unwrap();
-    let e = Engineer::of(&s).unwrap();
-    assert_eq!(e.score_model, "arex-2");
-    assert_eq!(e.check_model, "qwen3.8-flash-next");
-    assert_eq!(e.pool, "main");
-    let names: Vec<&str> = e.factories.iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(names, ["acme-api", "acme-web"]);
-    assert_eq!(
-        e.limits,
-        Limits {
-            tokens_per_day: 2_000_000
-        }
-    );
-    assert_eq!(e.limits, Limits::default());
-    assert!(s.engineer_on());
-    assert!(s.features().contains(&"engineer"));
-}
-
-/// The view holds what the engineer reads of each factory, the gateway it
-/// calls and the app it acts as, so the engineer reads nothing else.
-#[test]
-fn the_engineers_view_holds_its_factories_gateway_and_app() {
-    let repo = engineer_repo("factories = [\"acme-web\"]\n");
-    let s = repo.load().unwrap();
-    let e = Engineer::of(&s).unwrap();
-    let web = &e.factories[0];
-    assert_eq!(web.name, "acme-web");
-    assert_eq!(web.repo, "acme/web");
-    assert_eq!(web.dir, s.factories["acme-web"].dir);
-    assert_eq!(web.domain, s.factories["acme-web"].domain);
-    assert_eq!(web.login, None, "it acts as industry's app");
-    assert!(
-        e.gateway.starts_with("http://192.0.2.1:8480"),
-        "{}",
-        e.gateway
-    );
-    assert_eq!(e.app_id(), Ok(1));
-}
-
-/// Without the workshop or the gateway beside `[engineer]` nothing is
-/// scored; load refuses both, so only settings made by hand meet it.
-#[test]
-fn the_engineers_view_needs_the_workshop_and_the_gateway() {
-    let mut s = engineer_repo("").load().unwrap();
-    s.gateway = None;
-    assert_eq!(
-        Engineer::of(&s),
-        Err("industry.toml: [engineer] needs a [gateway]".to_owned())
-    );
-    s.workshop = None;
-    assert_eq!(
-        Engineer::of(&s),
-        Err("industry.toml: [engineer] needs a [workshop]".to_owned())
-    );
-}
-
-#[test]
-fn engineer_takes_its_factories_and_limit() {
-    let s =
-        engineer_repo("factories = [\"acme-web\"]\n\n[engineer.limits]\ntokens_per_day = 5000\n")
-            .load()
-            .unwrap();
-    let e = Engineer::of(&s).unwrap();
-    let names: Vec<&str> = e.factories.iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(names, ["acme-web"]);
-    assert_eq!(e.limits.tokens_per_day, 5000);
-}
-
-#[test]
-fn engineer_refuses_a_model_missing_from_models_json() {
-    let repo = engineer_repo("");
-    rewrite_industry(
-        &repo,
-        "score_model = \"arex-2\"",
-        "score_model = \"arex-3\"",
-    );
-    refused(
-        &repo,
-        "industry.toml: engineer score_model \"arex-3\" is not a model in models.json",
-    );
-    let repo = engineer_repo("");
-    rewrite_industry(
-        &repo,
-        "check_model = \"qwen3.8-flash-next\"",
-        "check_model = \"nothing\"",
-    );
-    refused(
-        &repo,
-        "industry.toml: engineer check_model \"nothing\" is not a model in models.json",
-    );
-}
-
-#[test]
-fn engineer_refuses_the_same_model_twice() {
-    let repo = engineer_repo("");
-    rewrite_industry(
-        &repo,
-        "check_model = \"qwen3.8-flash-next\"",
-        "check_model = \"arex-2\"",
-    );
-    refused(&repo, "engineer check_model is score_model \"arex-2\"");
-}
-
-#[test]
-fn engineer_refuses_an_unknown_pool() {
-    let repo = engineer_repo("");
-    rewrite_industry(
-        &repo,
-        "check_model = \"qwen3.8-flash-next\"\npool = \"main\"",
-        "check_model = \"qwen3.8-flash-next\"\npool = \"deep\"",
-    );
-    refused(
-        &repo,
-        "industry.toml: engineer pool \"deep\" is not a pool with model servers",
-    );
-}
-
-#[test]
-fn engineer_refuses_an_unknown_or_repeated_factory() {
-    refused(
-        &engineer_repo("factories = [\"acme-shop\"]\n"),
-        "industry.toml: engineer factory \"acme-shop\" is not a factory of factories/",
-    );
-    refused(
-        &engineer_repo("factories = [\"acme-web\", \"acme-web\"]\n"),
-        "industry.toml: engineer factories names \"acme-web\" twice",
-    );
-    refused(
-        &engineer_repo("factories = []\n"),
-        "industry.toml: engineer factories is empty",
-    );
-}
-
-#[test]
-fn engineer_refuses_a_bad_limit() {
-    refused(
-        &engineer_repo("\n[engineer.limits]\ntokens_per_day = 0\n"),
-        "industry.toml: engineer limit tokens_per_day 0 scores nothing",
-    );
-    refused(
-        &engineer_repo("\n[engineer.limits]\ntokens_per_day = -5\n"),
-        "industry.toml",
-    );
-    refused(
-        &engineer_repo("\n[engineer.limits]\ntokens_per_day = \"lots\"\n"),
-        "industry.toml",
-    );
-    refused(
-        &engineer_repo("\n[engineer.limits]\ntokens_per_hour = 5\n"),
-        "unknown field",
-    );
-}
-
-#[test]
-fn engineer_refuses_a_missing_model_key() {
-    let repo = engineer_repo("");
-    rewrite_industry(&repo, "score_model = \"arex-2\"\n", "");
-    refused(&repo, "missing field `score_model`");
-}
-
-#[test]
-fn engineer_needs_the_workshop_and_the_gateway() {
-    let repo = Repo::new();
-    with_gateway(&repo);
-    repo.factory("acme-web");
-    repo.write("models.json", ENGINEER_MODELS);
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write("industry.toml", &format!("{text}{ENGINEER}"));
-    refused(&repo, "[engineer] needs a [workshop]");
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    repo.write("industry.toml", &format!("{INDUSTRY}{ENGINEER}"));
-    refused(&repo, "[engineer] needs a [gateway]");
-}
-
-#[test]
-fn no_factory_may_be_called_engineer() {
-    let repo = engineer_repo("");
-    repo.factory("engineer");
-    refused(
-        &repo,
-        "engineer is the industrial engineer's name at the gateway",
-    );
-    // Without [engineer] too: turning it on later must not meet a factory
-    // that already holds the name.
-    let repo = Repo::new();
-    repo.factory("engineer");
-    refused(
-        &repo,
-        "engineer is the industrial engineer's name at the gateway",
-    );
+        // The front proxy's read of the same file takes it too.
+        let repo = front_repo();
+        repo.write(
+            "industry.toml",
+            &format!("{INDUSTRY}{FRONT}{}", engineer_section(limits)),
+        );
+        assert!(settings::front(repo.path()).is_ok(), "{limits}");
+    }
 }
 
 // --- One GitHub App: `[github]` ----------------------------------------------
@@ -6461,8 +6293,8 @@ fn a_factory_s_mcp_url_in_plain_http_is_local_only_under_the_landing_site_s_suff
     assert!(repo.load().is_err());
 }
 
-/// A factory that neither the workshop nor the engineer reads is checked only
-/// when its `millwright.env` names a URL: the millwright reads that one.
+/// A factory that the workshop does not read is checked only when its
+/// `millwright.env` names a URL: the millwright reads that one.
 #[test]
 fn a_millwright_s_mcp_url_is_checked_when_it_is_given() {
     let repo = Repo::new();

@@ -241,8 +241,8 @@ a public domain are not local.
 settings change that breaks it is refused with 78 and a line that names the
 fix: `[gateway] url`, each model server that has a `token_env`, `[warehouse]
 url`, each `[concierge.factory.*] mcp_url` (or the one made from
-`TEHAS_DOMAIN`), and the MCP URL of each factory the workshop or the
-engineer reads (`MW_MCP_URL`, or `http://<TEHAS_DOMAIN>/mcp`). A factory
+`TEHAS_DOMAIN`), and the MCP URL of each factory the workshop reads
+(`MW_MCP_URL`, or `http://<TEHAS_DOMAIN>/mcp`). A factory
 whose `TEHAS_DOMAIN` is a public name sets `MW_MCP_URL` to its local name.
 Every program that holds a key checks again where it connects: plain http
 goes out only to a local address, after the name is looked up, so a local
@@ -577,7 +577,7 @@ must reach the release repository while it is private, besides the product.
 ### The industry's GitHub App
 
 The industry has one GitHub App. Every factory, the millwright, the workshop
-(including its sign-in), the engineer, `industry upgrade`, the settings clone
+(including its sign-in), `industry upgrade`, the settings clone
 and the skills fetch act as it, so GitHub shows one `<slug>[bot]`. No user
 token is used. A factory may act as an app of its own instead (see "A
 factory's own app" below); everything else stays on industry's. The settings
@@ -600,7 +600,7 @@ client ID and secret:
 Nothing else is configured. Industry looks up the login (`GET /app`), the
 installation of each repository (`GET /repos/{owner}/{repo}/installation`) and
 the bot's user id for the git identity. Hosts that run LLM agents (the chat
-millwright, the engineer, the batch millwright) give them a token scoped to the
+millwright, the batch millwright) give them a token scoped to the
 factory's repositories with issues and pull requests write and contents read;
 a write to the settings repository uses a token scoped to that repository. The
 workshop's settings clone is pulled with a token of its own that only reads
@@ -848,8 +848,8 @@ servers = [
 
 The gateway sends a call only to the servers that take its model, in order,
 and answers `GET models` with what each server takes. The settings refuse a
-model that a factory, millwright, the workshop, the wizard, the concierge or
-the engineer runs on when no server of its pool takes it. A change reaches a
+model that a factory, millwright, the workshop, the wizard or the concierge
+runs on when no server of its pool takes it. A change reaches a
 factory with `sudo industry factory create <project>` and the gateway with
 `sudo systemctl restart industry-gateway`.
 

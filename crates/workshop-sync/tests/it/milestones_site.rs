@@ -670,17 +670,6 @@ impl Repo {
         });
     }
 
-    /// Ticket `n`, closed as done in milestone `m`, carrying industry's
-    /// hold.
-    pub fn held(&self, n: u64, title: &str, m: u64) {
-        self.ticket_with(n, title, Some(m), Some(CloseReason::Done), |t| {
-            t.mark(Mark::State(tehas_ports::State::Proposal))
-                .mark(queue::ticket::industry::mark(
-                    queue::ticket::industry::CROSS_PROJECT,
-                ))
-        });
-    }
-
     /// Ticket `n` closed now, by no one the tests name.
     pub fn close(&self, n: u64) {
         let before = self.world.wrote().len();
