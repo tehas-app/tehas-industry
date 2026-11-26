@@ -1225,14 +1225,33 @@ impl App {
 
     /// What `factory`'s milestones pass read last. A pass that failed (a
     /// spent budget, an outage) leaves the last view it read standing: its
-    /// failure is said once in the log (I4 slice 19).
+    /// failure is said once in the log (I4 slice 19). A view other than the
+    /// one kept tells the factory's streams its releases changed: the
+    /// release basis reads its slots, and a move checked against a basis
+    /// the page never saw is refused (IND-B80). The view holds no time of
+    /// its read, so the same milestones read again tell nothing.
     pub fn milestones_read(&self, factory: &str, read: Result<milestones::View, String>) {
-        if let Some(m) = self.milestones.get() {
+        let Some(m) = self.milestones.get() else {
+            return;
+        };
+        let changed = {
             let mut kept = lock(&m.read);
             if read.is_err() && matches!(kept.get(factory), Some(Ok(_))) {
                 return;
             }
+            let changed = match (&read, kept.get(factory)) {
+                (Ok(v), Some(Ok(old))) => v != old,
+                (Ok(_), _) => true,
+                (Err(_), _) => false,
+            };
             kept.insert(factory.to_owned(), read);
+            changed
+        };
+        if changed {
+            let _ = self
+                .board
+                .changes
+                .send(Change::Releases(factory.to_owned()));
         }
     }
 

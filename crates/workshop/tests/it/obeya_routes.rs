@@ -35,6 +35,7 @@ use workshop::web::{page_ask, person_key};
 use workshop_auth::{Auth, Person, Sites, challenge, form};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
+use workshop_sync::board::Change;
 use workshop_sync::board::Known;
 use workshop_sync::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
 use workshop_sync::obeya::ObeyaAccess;
@@ -3101,6 +3102,53 @@ async fn the_stream_sends_the_queue_then_hints_of_what_changed() {
     assert_eq!(q["order"]["loose"], json!([432, 431]));
     assert_eq!(next_event(&mut body, &mut buf, "tickets").await, json!({}));
     assert_eq!(next_event(&mut body, &mut buf, "releases").await, json!({}));
+}
+
+/// A milestones pass that reads other milestones hints `releases` alone,
+/// so a page re-reads its releases and the basis its next move is checked
+/// against; the same milestones read again, and a failed read, tell
+/// nothing (IND-B80).
+#[tokio::test]
+async fn a_milestones_read_that_changes_the_releases_hints_releases_alone() {
+    let r = rig().await;
+    let session = r.session().await;
+    let resp = r
+        .request(
+            "GET",
+            &format!("/obeya/f/{FACTORY}/events"),
+            &[
+                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-session", &session),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(resp.status(), 200);
+    let mut body = resp.into_body();
+    let mut buf = String::new();
+    next_event(&mut body, &mut buf, "queue").await;
+    let mut heard = r.app.board().changes.subscribe();
+    let moved = Milestones {
+        next: Some(shown(3, 11)),
+        later: vec![shown(5, 12)],
+        backlog: Some(shown(6, 13)),
+        ..milestones()
+    };
+    r.app.milestones_read(FACTORY, Ok(moved.clone()));
+    assert!(
+        matches!(heard.try_recv(), Ok(Change::Releases(f)) if f == FACTORY),
+        "a changed read says the releases changed"
+    );
+    assert!(heard.try_recv().is_err(), "and nothing else");
+    assert_eq!(next_event(&mut body, &mut buf, "releases").await, json!({}));
+    r.app.milestones_read(FACTORY, Ok(moved));
+    assert!(
+        heard.try_recv().is_err(),
+        "the same read again tells nothing"
+    );
+    r.app
+        .milestones_read(FACTORY, Err("GitHub could not be reached".into()));
+    assert!(heard.try_recv().is_err(), "a failed read tells nothing");
 }
 
 #[tokio::test]
