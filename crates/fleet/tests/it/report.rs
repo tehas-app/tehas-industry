@@ -1,20 +1,31 @@
-//! The report: each industry of `[fleet]`, its host and its factories, read
-//! over ssh through the recorded runner, with nothing changed anywhere.
-//! Every case calls `report` and asserts on what it returns and on the
-//! calls the fake host recorded.
+//! The report: each industry of `[fleet]`, its host and its factories, with
+//! nothing changed anywhere. A host's release is read over ssh through the
+//! recorded runner, its machines through the machine port's fake and its
+//! factories through a backend of the test's own. Every case calls
+//! `report_with` and asserts on what it returns and on the calls each fake
+//! recorded. report_wire.rs holds the same reads over ssh.
 
 use crate::common;
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::io;
 use std::path::Path;
 
 use common::Host;
+use factory_api::factory::{Backend, Output, api_args};
 use fleet::Seconds;
 use fleet::report::{
-    self, Factory, GATE, Host as HostRead, Industry, Machine, Report, Reported, Step, report,
+    self, Factory, GATE, Host as HostRead, HostReach, Industry, Machine, Report, Reported, Step,
+    report_with,
+};
+use provision::{
+    Call, FakeMachines, MachineName, MachineState, Op, Refusal, Target, Times, refuses,
 };
 use testing::TestDir;
 
-const NOW: Seconds = 1_800_000_000;
+pub(crate) const NOW: Seconds = 1_800_000_000;
 
 const INDUSTRY: &str = r#"
 [github]
@@ -58,7 +69,7 @@ fn factory_toml(tag: &str) -> String {
 }
 
 /// A settings checkout with three factories and `fleet` after industry.toml.
-fn settings(fleet: &str) -> TestDir {
+pub(crate) fn settings(fleet: &str) -> TestDir {
     let dir = TestDir::new("fleet-report");
     write(&dir, "industry.toml", &format!("{INDUSTRY}{fleet}"));
     for (name, tag) in [
@@ -81,38 +92,125 @@ fn version(target: &str) -> String {
     format!("ssh {target} industry version")
 }
 
-fn state(target: &str, name: &str) -> String {
-    format!("ssh {target} sudo incus query /1.0/instances/{name}/state")
-}
-
-fn api_line(target: &str, name: &str) -> String {
-    format!(
-        "ssh {target} sudo incus exec {name} --cwd /home/tehas -- runuser -u tehas -- \
-         /home/tehas/tehas/bin/tehas 'api' '--json'"
-    )
-}
-
 fn api(tag: &str) -> String {
     serde_json::json!({"api": 1, "tehas": tag, "repo": "acme/a", "features": ["status", "limit", "drain"]})
         .to_string()
 }
 
-const RUNNING: &str = r#"{"status":"Running"}"#;
+fn machine(name: &str) -> Target {
+    Target::Factory(MachineName::new(name).unwrap())
+}
+
+/// One factory's command as the backend was asked it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Asked {
+    target: String,
+    user: String,
+    factory: String,
+    args: Vec<String>,
+}
+
+/// The hosts past their release: each host's machines, the machine port's
+/// fake, and what each factory answers its command, by host and factory.
+#[derive(Default)]
+struct Hosts {
+    machines: BTreeMap<String, FakeMachines>,
+    answers: RefCell<BTreeMap<(String, String), Output>>,
+    asked: RefCell<Vec<Asked>>,
+}
+
+impl Hosts {
+    fn on(&self, target: &str) -> &FakeMachines {
+        &self.machines[target]
+    }
+
+    fn answer(&self, target: &str, factory: &str, status: i32, stdout: &str) {
+        self.answers.borrow_mut().insert(
+            (target.to_owned(), factory.to_owned()),
+            Output {
+                status: Some(status),
+                stdout: stdout.as_bytes().to_vec(),
+                stderr: String::new(),
+            },
+        );
+    }
+
+    fn asked_of(&self, target: &str, factory: &str) -> bool {
+        self.asked
+            .borrow()
+            .iter()
+            .any(|a| a.target == target && a.factory == factory)
+    }
+}
+
+/// A host's factories, as the test's backend.
+struct Factories<'a> {
+    hosts: &'a Hosts,
+    target: &'a str,
+    user: &'a str,
+}
+
+impl Backend for Factories<'_> {
+    fn run(
+        &self,
+        factory: &str,
+        args: &[String],
+    ) -> impl Future<Output = io::Result<Output>> + Send {
+        self.hosts.asked.borrow_mut().push(Asked {
+            target: self.target.to_owned(),
+            user: self.user.to_owned(),
+            factory: factory.to_owned(),
+            args: args.to_vec(),
+        });
+        let key = (self.target.to_owned(), factory.to_owned());
+        let out = self.hosts.answers.borrow().get(&key).cloned();
+        std::future::ready(out.ok_or_else(|| io::Error::other("no answer")))
+    }
+}
+
+impl HostReach for Hosts {
+    fn machines<'a>(&'a self, target: &'a str) -> impl MachineState + 'a {
+        self.on(target)
+    }
+
+    fn factories<'a>(&'a self, target: &'a str, user: &'a str) -> impl Backend + 'a {
+        Factories {
+            hosts: self,
+            target,
+            user,
+        }
+    }
+}
+
+/// The laptop's runner, for the hosts' releases, and what is past them.
+#[derive(Default)]
+struct World {
+    host: Host,
+    hosts: Hosts,
+}
+
+impl World {
+    fn report(&self, dir: &Path) -> Report {
+        report_with(&self.host, &self.hosts, dir, NOW)
+    }
+}
 
 /// Every host and factory answers: hosts at v0.10.1, factories at v0.24.0.
-fn healthy() -> Host {
-    let h = Host::default();
+fn healthy() -> World {
+    let mut w = World::default();
     for (target, factories) in [
         ("tehas", &["tehas", "beta"][..]),
         ("acme", &["acme-web"][..]),
     ] {
-        h.answer(&version(target), 0, "v0.10.1\n");
+        w.host.answer(&version(target), 0, "v0.10.1\n");
+        let m = FakeMachines::new();
         for f in factories {
-            h.answer(&state(target, f), 0, RUNNING);
-            h.answer(&api_line(target, f), 0, &api("v0.24.0"));
+            m.machine(&machine(f), Machine::Running);
+            w.hosts.answer(target, f, 0, &api("v0.24.0"));
         }
+        w.hosts.machines.insert(target.to_owned(), m);
     }
-    h
+    w
 }
 
 fn industries(r: &Report) -> &[Industry] {
@@ -136,61 +234,42 @@ fn one<'a>(r: &'a Report, industry: &str, factory: &str) -> &'a Factory {
         .unwrap()
 }
 
-/// The commands a report may never run: host/check::run's `incus launch`,
-/// any `curl` of api.github.com, and lifecycle::checkout_is_clean's
-/// `git -C`, then anything that writes,
-/// starts, stops or launches.
-const BANNED: &[&str] = &[
-    "incus launch",
-    "curl",
-    "api.github.com",
-    "git -C",
-    "git ",
-    "tee",
-    " rm ",
-    " mv ",
-    " cp ",
-    "launch",
-    " start",
-    " stop",
-    " restart",
-    " delete",
-    "systemctl",
-    "systemd-run",
-    " drain",
-    " undrain",
-    " limit",
-    " upgrade",
-    " create",
-    " init",
-    " push",
-    " config set",
-    " file push",
-];
-
-/// Every recorded call is one of the three reads, and none holds a banned
-/// command.
-fn only_reads(h: &Host) {
-    let calls = h.calls.borrow();
+/// Every call is one of the three reads: each host's release over ssh, a
+/// machine's state, and a factory's `tehas api --json` as the factories'
+/// user. Nothing was given an input.
+fn only_reads(w: &World) {
+    let calls = w.host.calls.borrow();
     assert!(!calls.is_empty());
     for c in calls.iter() {
-        for b in BANNED {
-            assert!(!c.contains(b), "{c:?} holds {b:?}");
-        }
-        let read = c.ends_with(" industry version")
-            || (c.contains(" sudo incus query /1.0/instances/") && c.ends_with("/state"))
-            || c.ends_with("/tehas/bin/tehas 'api' '--json'");
-        assert!(read, "not one of the reads: {c}");
-        assert!(c.starts_with("ssh "), "{c}");
+        let read = c.starts_with("ssh ") && c.ends_with(" industry version");
+        assert!(read, "not a host's release: {c}");
     }
-    assert!(h.inputs.borrow().is_empty(), "something was given input");
+    assert!(
+        w.host.inputs.borrow().is_empty(),
+        "something was given input"
+    );
+    for (target, m) in &w.hosts.machines {
+        for c in m.calls() {
+            assert!(c.is_read(), "{target}: {c:?}");
+            assert!(matches!(c, Call::State(_)), "{target}: {c:?}");
+        }
+    }
+    for a in w.hosts.asked.borrow().iter() {
+        assert_eq!(a.args, api_args(), "{a:?}");
+        assert_eq!(a.user, "tehas", "{a:?}");
+    }
+}
+
+/// The calls of every host's machines.
+fn machine_calls(w: &World) -> usize {
+    w.hosts.machines.values().map(|m| m.calls().len()).sum()
 }
 
 #[test]
 fn industries_in_the_settings_order_and_factories_as_fleet_lists_them() {
     let dir = settings(FLEET);
-    let h = healthy();
-    let r = report(&h, &dir, NOW);
+    let w = healthy();
+    let r = w.report(&dir);
     let names: Vec<(&str, Vec<&str>)> = industries(&r)
         .iter()
         .map(|i| {
@@ -207,14 +286,14 @@ fn industries_in_the_settings_order_and_factories_as_fleet_lists_them() {
     let fleet = settings::view::fleet::Fleet::of(&settings::load(&dir).unwrap()).unwrap();
     let order: Vec<&String> = fleet.industries.keys().collect();
     assert_eq!(order, ["acme", "tehas"]);
-    only_reads(&h);
+    only_reads(&w);
 }
 
 #[test]
 fn the_planned_tag_comes_from_the_settings_checkout() {
     let dir = settings(FLEET);
-    let h = healthy();
-    let r = report(&h, &dir, NOW);
+    let w = healthy();
+    let r = w.report(&dir);
     let f = one(&r, "tehas", "tehas");
     assert_eq!(f.planned, "v0.25.0");
     assert_eq!(
@@ -227,7 +306,7 @@ fn the_planned_tag_comes_from_the_settings_checkout() {
     let a = one(&r, "acme", "acme-web");
     assert_eq!(a.step(), Step::Stays("v0.24.0".to_owned()));
     // No call reached for GitHub or a release.
-    for c in h.calls.borrow().iter() {
+    for c in w.host.calls.borrow().iter() {
         assert!(!c.contains("github"), "{c}");
         assert!(!c.contains("release"), "{c}");
     }
@@ -241,9 +320,9 @@ fn a_tag_outside_the_bounded_shape_is_unreadable_and_not_echoed() {
         "x".repeat(report::REPORTED_MAX + 1),
         "v0.24.0\nsecond line".to_owned(),
     ] {
-        let h = healthy();
-        h.answer(&api_line("tehas", "beta"), 0, &api(&odd));
-        let r = report(&h, &dir, NOW);
+        let w = healthy();
+        w.hosts.answer("tehas", "beta", 0, &api(&odd));
+        let r = w.report(&dir);
         let f = one(&r, "tehas", "beta");
         assert_eq!(f.running, Some(Reported::Unusable));
         assert!(matches!(f.step(), Step::Blocked(_)));
@@ -257,9 +336,9 @@ fn a_tag_outside_the_bounded_shape_is_unreadable_and_not_echoed() {
 #[test]
 fn a_host_that_reports_an_odd_release_is_not_echoed() {
     let dir = settings(FLEET);
-    let h = healthy();
-    h.answer(&version("tehas"), 0, "not-a-tag\u{7}\n");
-    let r = report(&h, &dir, NOW);
+    let w = healthy();
+    w.host.answer(&version("tehas"), 0, "not-a-tag\u{7}\n");
+    let r = w.report(&dir);
     let i = &industries(&r)[1];
     assert!(matches!(
         i.host,
@@ -282,8 +361,8 @@ fn a_factory_toml_with_no_tag_or_a_malformed_one_is_a_settings_problem() {
     ] {
         let dir = settings(FLEET);
         write(&dir, "factories/beta/factory.toml", text);
-        let h = healthy();
-        let r = report(&h, &dir, NOW);
+        let w = healthy();
+        let r = w.report(&dir);
         let Report::Settings(problems) = &r else {
             panic!("not refused: {r:?}");
         };
@@ -295,7 +374,8 @@ fn a_factory_toml_with_no_tag_or_a_malformed_one_is_a_settings_problem() {
         );
         let text = r.lines().join("\n");
         assert!(!text.contains("blocked"), "{text}");
-        assert!(h.calls.borrow().is_empty());
+        assert!(w.host.calls.borrow().is_empty());
+        assert_eq!(machine_calls(&w), 0);
     }
 }
 
@@ -313,10 +393,10 @@ fn industry_version() -> String {
 #[test]
 fn the_hosts_release_is_what_the_host_says_never_this_programs_version() {
     let dir = settings(FLEET);
-    let h = healthy();
-    let r = report(&h, &dir, NOW);
-    assert!(h.ran(&version("tehas")));
-    assert!(h.ran(&version("acme")));
+    let w = healthy();
+    let r = w.report(&dir);
+    assert!(w.host.ran(&version("tehas")));
+    assert!(w.host.ran(&version("acme")));
     let i = &industries(&r)[1];
     assert_eq!(
         i.host,
@@ -348,55 +428,68 @@ fn the_hosts_release_is_what_the_host_says_never_this_programs_version() {
 #[test]
 fn a_report_makes_only_the_three_reads() {
     let dir = settings(FLEET);
-    let h = healthy();
-    report(&h, &dir, NOW);
-    only_reads(&h);
+    let w = healthy();
+    w.report(&dir);
+    only_reads(&w);
     // One release read per host and one state and api read per factory.
-    assert_eq!(h.calls.borrow().len(), 2 + 3 * 2);
-    assert_eq!(h.count("ssh tehas industry version"), 1);
-    assert_eq!(h.count("ssh acme sudo incus query"), 1);
+    assert_eq!(w.host.calls.borrow().len(), 2);
+    assert_eq!(w.host.count("ssh tehas industry version"), 1);
+    assert_eq!(machine_calls(&w), 3);
+    assert_eq!(
+        w.hosts.on("acme").calls(),
+        [Call::State(machine("acme-web"))]
+    );
+    assert_eq!(w.hosts.asked.borrow().len(), 3);
 }
 
 #[test]
 fn nothing_changes_on_any_machine_whatever_the_answers() {
     let dir = settings(FLEET);
-    let h = healthy();
-    h.answer(&state("tehas", "tehas"), 0, r#"{"status":"Stopped"}"#);
-    h.answer(&state("tehas", "beta"), 1, "");
-    h.answer(&version("acme"), 64, "");
-    let r = report(&h, &dir, NOW);
-    only_reads(&h);
-    for (program, args) in h.argvs.borrow().iter() {
+    let w = healthy();
+    let tehas = w.hosts.on("tehas");
+    tehas.machine(&machine("tehas"), Machine::Stopped);
+    // beta's state, asked after tehas's, is refused.
+    tehas.fail(Op::State, Times::After(1), refuses(Refusal::Invalid));
+    w.host.answer(&version("acme"), 64, "");
+    let r = w.report(&dir);
+    only_reads(&w);
+    for (program, args) in w.host.argvs.borrow().iter() {
         assert_eq!(program, "ssh");
         for a in args {
-            for w in [
+            for word in [
                 "tee", "rm", "mv", "start", "stop", "launch", "delete", "push",
             ] {
-                assert_ne!(a, w, "{args:?}");
+                assert_ne!(a, word, "{args:?}");
             }
         }
     }
     let f = one(&r, "tehas", "tehas");
     assert_eq!(f.machine, Some(Ok(Machine::Stopped)));
     assert_eq!(f.step(), Step::Blocked("its machine is stopped".to_owned()));
+    assert_eq!(
+        one(&r, "tehas", "beta").step(),
+        Step::Blocked("refused".to_owned())
+    );
     // A stopped machine's api is not asked: that would start nothing, but
     // it would not answer either.
-    assert!(!h.ran(&api_line("tehas", "tehas")));
+    assert!(!w.hosts.asked_of("tehas", "tehas"));
 }
 
 #[test]
 fn a_host_that_cannot_be_reached_is_unreadable_and_the_rest_go_on() {
     let dir = settings(FLEET);
-    let h = healthy();
-    h.answer_containing("ssh acme ", 255, "");
-    let r = report(&h, &dir, NOW);
+    let w = healthy();
+    w.host.answer_containing("ssh acme ", 255, "");
+    let r = w.report(&dir);
     let all = industries(&r);
     assert_eq!(all[0].name, "acme");
     assert!(matches!(all[0].host, HostRead::Unreadable(_)));
     assert!(matches!(all[0].host.step(), Step::Blocked(_)));
     assert_eq!(all[0].factories[0].machine, None);
     // The host's factories are not asked once ssh cannot reach it.
-    assert_eq!(h.count("ssh acme "), 1);
+    assert_eq!(w.host.count("ssh acme "), 1);
+    assert!(w.hosts.on("acme").calls().is_empty());
+    assert!(!w.hosts.asked_of("acme", "acme-web"));
     // The next industry is read in full.
     assert_eq!(all[1].factories.len(), 2);
     assert!(
@@ -416,9 +509,9 @@ fn a_host_that_cannot_be_reached_is_unreadable_and_the_rest_go_on() {
 #[test]
 fn an_older_host_without_the_version_command_still_reports_its_factories() {
     let dir = settings(FLEET);
-    let h = healthy();
-    h.answer(&version("tehas"), 64, "");
-    let r = report(&h, &dir, NOW);
+    let w = healthy();
+    w.host.answer(&version("tehas"), 64, "");
+    let r = w.report(&dir);
     let i = &industries(&r)[1];
     assert!(matches!(
         i.host,
@@ -434,18 +527,21 @@ fn an_older_host_without_the_version_command_still_reports_its_factories() {
 #[test]
 fn an_unreadable_machine_blocks_and_an_untagged_install_moves() {
     let dir = settings(FLEET);
-    let h = healthy();
-    h.answer_containing("/1.0/instances/beta/state", 1, "");
-    let r = report(&h, &dir, NOW);
+    let w = healthy();
+    w.hosts
+        .on("tehas")
+        .fail(Op::State, Times::After(1), refuses(Refusal::Invalid));
+    let r = w.report(&dir);
     assert!(matches!(one(&r, "tehas", "beta").step(), Step::Blocked(_)));
 
-    let h = healthy();
-    h.answer(
-        &api_line("acme", "acme-web"),
+    let w = healthy();
+    w.hosts.answer(
+        "acme",
+        "acme-web",
         0,
         r#"{"api":1,"repo":"acme/a","features":["status"]}"#,
     );
-    let r = report(&h, &dir, NOW);
+    let r = w.report(&dir);
     assert_eq!(
         one(&r, "acme", "acme-web").step(),
         Step::Moves {
@@ -456,17 +552,50 @@ fn an_unreadable_machine_blocks_and_an_untagged_install_moves() {
 }
 
 #[test]
+fn a_machine_that_is_gone_blocks_and_its_api_is_not_asked() {
+    let dir = settings(FLEET);
+    let w = healthy();
+    w.hosts
+        .on("tehas")
+        .machine(&machine("beta"), Machine::Missing);
+    let r = w.report(&dir);
+    let beta = one(&r, "tehas", "beta");
+    assert_eq!(beta.machine, Some(Ok(Machine::Missing)));
+    assert_eq!(beta.step(), Step::Blocked("it has no machine".to_owned()));
+    assert!(!w.hosts.asked_of("tehas", "beta"));
+}
+
+#[test]
+fn a_state_that_does_not_read_is_not_shown() {
+    let dir = settings(FLEET);
+    let w = healthy();
+    w.hosts.on("tehas").fail(
+        Op::State,
+        Times::After(1),
+        provision::odd(Op::State, "Thawing\u{1b}[31m"),
+    );
+    let r = w.report(&dir);
+    assert_eq!(
+        one(&r, "tehas", "beta").step(),
+        Step::Blocked("the machine's state is neither running nor stopped".to_owned())
+    );
+    let text = r.lines().join("\n");
+    assert!(!text.contains("Thawing"), "{text}");
+}
+
+#[test]
 fn a_tree_settings_refuses_is_reported_as_that_and_nothing_else() {
     let dir = settings("\n[fleet.acme]\nfactories = [\"acme-site\"]\n");
-    let h = healthy();
-    let r = report(&h, &dir, NOW);
+    let w = healthy();
+    let r = w.report(&dir);
     assert_eq!(
         r,
         Report::Settings(vec![
             "industry.toml: fleet factory \"acme-site\" is not in factories/".to_owned()
         ])
     );
-    assert!(h.calls.borrow().is_empty());
+    assert!(w.host.calls.borrow().is_empty());
+    assert_eq!(machine_calls(&w), 0);
     let lines = r.lines();
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(
@@ -476,9 +605,9 @@ fn a_tree_settings_refuses_is_reported_as_that_and_nothing_else() {
     );
 
     let dir = settings("");
-    let r = report(&h, &dir, NOW);
+    let r = w.report(&dir);
     assert!(matches!(&r, Report::Settings(p) if p[0].contains("no [fleet]")));
-    assert!(h.calls.borrow().is_empty());
+    assert!(w.host.calls.borrow().is_empty());
 }
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/report.txt");
@@ -488,9 +617,11 @@ const FIXTURE_PATH: &str = "crates/fleet/tests/fixtures/report.txt";
 /// The fixed answers the expected-output fixture was made from.
 fn fixture_report() -> Report {
     let dir = settings(FLEET);
-    let h = healthy();
-    h.answer(&state("tehas", "beta"), 0, r#"{"status":"Stopped"}"#);
-    report(&h, &dir, NOW)
+    let w = healthy();
+    w.hosts
+        .on("tehas")
+        .machine(&machine("beta"), Machine::Stopped);
+    w.report(&dir)
 }
 
 #[test]

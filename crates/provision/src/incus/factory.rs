@@ -10,6 +10,8 @@ use std::time::Duration;
 use factory_api::factory::REFRESH_TIMEOUT;
 use tokio::process::Command;
 
+use super::argv::{Line, PROGRAM};
+
 pub use factory_api::factory::{Backend, Factory, Output};
 
 /// The factory's disk by its own `tehas disk [--full] --json`, as the lines
@@ -97,6 +99,12 @@ impl Incus {
         out.push(format!("{home}/tehas/bin/tehas"));
         out.extend(args.iter().cloned());
         out
+    }
+
+    /// The line of [`Incus::args`], for a transport that carries it to
+    /// another host: fleet's, over ssh.
+    pub fn line(&self, factory: &str, args: &[String]) -> Line {
+        Line::incus(self.args(factory, args))
     }
 
     /// The arguments after `incus` for `cmd` as the factory's user, in its
@@ -253,7 +261,7 @@ impl Incus {
 pub fn container_there<R: crate::create::Runner>(r: &R, name: &str) -> Result<bool, String> {
     let out = r
         .ask(
-            "incus",
+            PROGRAM,
             &[
                 "list".to_owned(),
                 "--format".to_owned(),
@@ -294,7 +302,7 @@ async fn incus_with(
     input: Option<&[u8]>,
 ) -> io::Result<Output> {
     use tokio::io::AsyncWriteExt as _;
-    let mut child = Command::new("incus")
+    let mut child = Command::new(PROGRAM)
         .args(args)
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -305,7 +313,7 @@ async fn incus_with(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|e| io::Error::new(e.kind(), format!("incus: {e}")))?;
+        .map_err(|e| io::Error::new(e.kind(), format!("{PROGRAM}: {e}")))?;
     let run = async {
         if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
             stdin.write_all(input).await?;
