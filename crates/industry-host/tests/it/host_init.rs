@@ -12,7 +12,7 @@ use industry_host::prompt::Never;
 use provision::layout::Layout;
 use provision::layout::answers::{Answers, save};
 use provision::{
-    Call, MachineName, Op, Presence, Reach, Refusal, Target, Times, Version, refuses, times_out,
+    Call, MachineName, Op, Presence, Reach, Refusal, Target, Times, refuses, times_out,
 };
 
 fn copy(from: &Path, to: &Path) {
