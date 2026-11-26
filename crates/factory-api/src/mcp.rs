@@ -316,8 +316,8 @@ fn waiting<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
 pub struct Sessions {
     /// None when the answer leaves the list out; its readers say so, never
     /// that the factory made no run. A list that is there must be a list
-    /// (null among them) whose every run reads: the engineer scores an
-    /// issue's runs and pages back to a cursor from them, and a run left
+    /// (null among them) whose every run reads: the workshop's runs page
+    /// and `industry-mcp refused` answer from these runs, and a run left
     /// out would be a run the factory never made.
     #[serde(default, deserialize_with = "sessions")]
     pub sessions: Option<Vec<Session>>,
@@ -381,8 +381,8 @@ pub struct Session {
 
 /// `Session`'s `ended`: empty while the run runs, else a string that reads
 /// as RFC 3339. A time that is there and does not is an error: the run
-/// would pass for one still running, and `Stopped::from_session` would
-/// drop it from the findings unseen.
+/// would pass for one still running, and a refused answer would rest on
+/// that.
 fn ended_time<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     match readable_needed::<D, String>(d)? {
         Some(t) if t.is_empty() => Ok(Some(t)),

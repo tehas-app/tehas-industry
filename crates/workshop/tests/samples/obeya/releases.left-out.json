@@ -1,0 +1,161 @@
+{
+  "status": 200,
+  "body": {
+    "slots": [
+      {
+        "slot": "current",
+        "number": 2,
+        "title": "0.10 Ruskea Tunturisopuli",
+        "version": "0.10",
+        "open": 1,
+        "cap": null,
+        "units": [
+          {
+            "pin": {
+              "issue": 431
+            },
+            "title": "Issue 431",
+            "fixed": false,
+            "frozen": false,
+            "urgent": true,
+            "pinned": false,
+            "tickets": [
+              {
+                "issue": 431,
+                "title": "Issue 431",
+                "stage": "open",
+                "urgent": true,
+                "chosen": false
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "slot": "next",
+        "number": 3,
+        "title": "0.11 Yöllinen Varpuspöllö",
+        "version": "0.11",
+        "open": 2,
+        "cap": 10,
+        "units": [
+          {
+            "pin": {
+              "epic": 405
+            },
+            "title": "The epic",
+            "fixed": true,
+            "frozen": true,
+            "urgent": false,
+            "pinned": false,
+            "tickets": [
+              {
+                "issue": 406,
+                "title": "Issue 406",
+                "stage": "underway",
+                "urgent": false,
+                "chosen": false
+              },
+              {
+                "issue": 407,
+                "title": "Issue 407",
+                "stage": "open",
+                "urgent": false,
+                "chosen": false
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "slot": "backlog",
+        "number": 4,
+        "title": "0.12 Ylväs Sinisorsa",
+        "version": "0.12",
+        "open": 1,
+        "cap": null,
+        "units": [
+          {
+            "pin": {
+              "issue": 432
+            },
+            "title": "Issue 432",
+            "fixed": false,
+            "frozen": false,
+            "urgent": true,
+            "pinned": false,
+            "tickets": [
+              {
+                "issue": 432,
+                "title": "Issue 432",
+                "stage": "open",
+                "urgent": true,
+                "chosen": false
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "basis": "7a30dfff0848d8a2",
+    "left_out": [
+      {
+        "issue": 440,
+        "why": "more than the read takes"
+      },
+      {
+        "issue": 441,
+        "why": "the code host's answer could not be read"
+      }
+    ],
+    "generatedAt": "2026-11-18T12:00:00Z",
+    "release": {
+      "minor": {
+        "version": "0.11.0",
+        "state": "none",
+        "prepare": {
+          "can": false,
+          "why": "This factory has no release setting."
+        },
+        "release": {
+          "can": false,
+          "why": "Prepare the release first."
+        },
+        "pull": null,
+        "changes": [],
+        "notes": null,
+        "roll": {
+          "mode": "off",
+          "state": "off",
+          "at": null,
+          "why": "This factory has no release setting.",
+          "auto": false
+        },
+        "uat": null
+      },
+      "patch": {
+        "version": "0.10.1",
+        "state": "none",
+        "prepare": {
+          "can": false,
+          "why": "This factory has no release setting."
+        },
+        "release": {
+          "can": false,
+          "why": "Prepare the release first."
+        },
+        "pull": null,
+        "changes": [],
+        "notes": null,
+        "roll": {
+          "mode": "off",
+          "state": "off",
+          "at": null,
+          "why": "This factory has no release setting.",
+          "auto": false
+        },
+        "uat": null
+      }
+    }
+  }
+}

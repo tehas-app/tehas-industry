@@ -28,9 +28,9 @@
 //! Slice 3: `ledger`, the file `Ledger` of one trust domain; `notices`, its
 //! one-line notices; `health`, the watch over both.
 //!
-//! Slice 7, the engineer first: `blocking` and `Handles` for a consumer.
+//! Slice 7: `blocking` and `Handles` for a consumer.
 //! Slice 4b: the code host reads a change whole and a filter of bodies,
-//! and the engineer reads through `app_site`, the adapter's own site.
+//! through `app_site`, the adapter's own site.
 //! Slice 9: `board`, the joined reads (`Board`) on slices 4 and 5's
 //! handle and mappings, and `board_cache`, what it keeps between reads.
 //! The routes: `Site::board` and a pass's `board` reach `Work` on the
@@ -47,13 +47,13 @@
 //! ledger; `off_runtime`, the bridge for a consumer that holds its sites
 //! through tehas-ports alone; and `LOOP`, its caller.
 //!
-//! Slice 7, the engineer first: `blocking` and `Handles` for a consumer.
-//! Slice 4b answers `change` and a filter of bodies, so the engineer reads
-//! through the adapter's site and its interim reads went.
+//! Slice 7: `blocking` and `Handles` for a consumer.
+//! Slice 4b answers `change` and a filter of bodies through the adapter's
+//! site, and its interim reads went.
 //! Slice 12: `search`, `Tickets::search`; `Actor::Operator` on a site
 //! built by `operator_site`, the millwright's `file-issue`; and the
 //! ticket writes and identity reached from `Handles`, which the
-//! millwright's `file-issue` and the engineer's findings file through,
+//! millwright's `file-issue` files through,
 //! with `holds_marker` and `same_title` for their checks. The operator is
 //! never ours: `AccountKind::Ours` is the App's bot account, by its type
 //! and numeric id, and nothing the operator's credential reads or makes.
@@ -167,13 +167,13 @@ mod tests;
 
 pub(crate) use wire::Fault;
 
-// What a consumer outside this crate names (I4 slice 7, the engineer
-// first): the one way into the ports, the handles a pass makes, the
+// What a consumer outside this crate names (I4 slice 7): the one way into
+// the ports, the handles a pass makes, the
 // consumers' callers, and the site of a program that acts as the App.
 pub use board::KeptReads;
 pub use bridge::{Handles, blocking_on as blocking, off_runtime, on_own_runtime};
 pub use callers::{
-    ENGINEER, FILE_ISSUE, HOST, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM, WORKSHOP_ACHIEVEMENTS,
+    FILE_ISSUE, HOST, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM, WORKSHOP_ACHIEVEMENTS,
     WORKSHOP_MILESTONES, WORKSHOP_PAGE, WORKSHOP_REPORT, WORKSHOP_SIGN_IN, WORKSHOP_SYNC,
     WORKSHOP_TOKENS, WORKSHOP_WIZARD,
 };

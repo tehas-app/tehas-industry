@@ -492,28 +492,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "engineer"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "factory-api",
- "github-client",
- "mcp",
- "millwright",
- "model-client",
- "net",
- "queue",
- "rubrics",
- "rusqlite",
- "serde",
- "serde_json",
- "settings",
- "tehas-ports",
- "testing",
- "tokio",
-]
-
-[[package]]
 name = "entities"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -922,7 +900,6 @@ version = "2.0.0-alpha.1"
 dependencies = [
  "base64",
  "chrono",
- "engineer",
  "factory-api",
  "fleet",
  "futures-util",
@@ -935,7 +912,6 @@ dependencies = [
  "provision",
  "queue",
  "remanufacture",
- "rusqlite",
  "serde",
  "serde_json",
  "service-containers",
@@ -1440,13 +1416,6 @@ checksum = "9a1efe12a1469752d0e6ff5ebec0b6ef4924cc5c4c71046b0ec730040535819d"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "rubrics"
-version = "0.1.0"
-dependencies = [
- "testing",
 ]
 
 [[package]]
