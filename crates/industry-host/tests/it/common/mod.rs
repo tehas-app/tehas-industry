@@ -103,9 +103,43 @@ impl Code {
     }
 }
 
-/// The fake host, with the code host its runner asks.
+/// Where industry's releases are downloaded from on the fake host.
+pub const DOWNLOADS: &str = "https://downloads.example/tehas-industry";
+
+/// The object storage industry's releases are downloaded from with no
+/// credential (#1824): each URL's body, and every URL asked, in order.
 #[derive(Default)]
-pub struct Host(fake_host::Host, pub Code);
+pub struct Shelf {
+    files: Mutex<HashMap<String, Vec<u8>>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Shelf {
+    /// `body` at `path` under [`DOWNLOADS`].
+    pub fn put(&self, path: &str, body: &[u8]) {
+        self.files
+            .lock()
+            .unwrap()
+            .insert(format!("{DOWNLOADS}/{path}"), body.to_vec());
+    }
+
+    /// Release `tag` carrying `files`, each a name and its body.
+    pub fn release(&self, tag: &str, files: &[(&str, &str)]) {
+        for (n, b) in files {
+            self.put(&format!("{tag}/{n}"), b.as_bytes());
+        }
+    }
+
+    /// Every URL asked, in order.
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+/// The fake host, with the code host its runner asks and the object
+/// storage it downloads industry's releases from.
+#[derive(Default)]
+pub struct Host(fake_host::Host, pub Code, pub Shelf);
 
 impl Deref for Host {
     type Target = fake_host::Host;
@@ -164,6 +198,18 @@ impl Runner for Host {
 
     fn code_host_site(&self, repo: &str, reach: Reach) -> Result<Arc<dyn Site>, String> {
         Ok(self.1.site(repo, &reach))
+    }
+
+    fn downloads_root(&self) -> String {
+        DOWNLOADS.to_owned()
+    }
+
+    fn fetch(&self, url: &str, limit: u64, _: Duration) -> Result<Option<Vec<u8>>, String> {
+        self.2.asked.lock().unwrap().push(url.to_owned());
+        match self.2.files.lock().unwrap().get(url) {
+            Some(b) if b.len() as u64 > limit => Err(format!("{url}: past {limit} bytes")),
+            got => Ok(got.cloned()),
+        }
     }
 }
 
