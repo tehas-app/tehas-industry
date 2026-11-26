@@ -63,6 +63,8 @@ esac
 get() { curl -fsS --proto '=https' --tlsv1.2 --retry 3 --max-time 900 "$@"; }
 if [ -z "$version" ]; then
   version=$(get "$ROOT/latest") || die "cannot read the newest release from $ROOT/latest"
+  # latest names a stable release only, as industry upgrade reads it.
+  case $version in *-*) die "$ROOT/latest names a pre-release: $version" ;; esac
 fi
 case $version in
   v[0-9]*.[0-9]*.[0-9]* | v[0-9]*.[0-9]*.[0-9]*-alpha.[0-9]* | v[0-9]*.[0-9]*.[0-9]*-beta.[0-9]* | v[0-9]*.[0-9]*.[0-9]*-rc.[0-9]*) ;;

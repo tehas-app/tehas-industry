@@ -8,11 +8,19 @@ branch, so a merged change to the settings reaches the loop within five
 minutes and no branch someone works on does.
 
 ```
-curl -fsSO https://idfq4.upcloudobjects.com/tehas-releases/tehas-industry/latest
-curl -fsSO "https://idfq4.upcloudobjects.com/tehas-releases/tehas-industry/$(cat latest)/install"
-sudo sh install
+sudo apt-get install -y curl minisign
+root=https://idfq4.upcloudobjects.com/tehas-releases/tehas-industry
+tag=$(curl -fsS "$root/latest")
+curl -fsSO "$root/$tag/install" -fsSO "$root/$tag/install.minisig"
+minisign -Vm install -P RWTyiIpr7n8pMvilZm9foZBFAh1WzqZhuKSmHvN55msS4+pNfml9KMw1 |
+  grep -qx "Trusted comment: industry $tag install" &&
+  sudo sh install --version "$tag"
 sudo industry init
 ```
+
+The installer runs only once its signature holds with industry's release
+key (`deploy/minisign.pub`) and its trusted comment names the tag it was
+downloaded as; `install` then checks the release's tarball the same way.
 
 Industry's releases download with no credential (tehas-industry#1824): the
 release workflow copies each one to object storage that reads publicly and
@@ -21,6 +29,17 @@ read them there. Who may download does not keep a release whole; its
 signature does, checked with the key each of them carries. So no
 industry's App is installed on tehas-industry, which would give it write
 access to industry's own source.
+
+The bucket keeps no versions and has no object lock, so the workflow's key,
+which may only put objects, can also replace a release's files. That does
+not reach a host: a replaced file fails its signature, and a signed file of
+another release or another file fails its trusted comment. What the key can
+do is point `latest` at an older signed release. `industry upgrade` refuses
+one that is not newer than the host's; a first install would take it, so
+`install --version` names the tag when that matters. The GitHub release of
+each tag holds the same files, signed, to put back. Versioning would keep
+old copies but stop no overwrite, and object lock is set only when a bucket
+is made, so neither is on.
 
 or, from a laptop, `industry bootstrap root@<host>`, which
 brings the programs over ssh and runs `init` there. `init` asks for the
@@ -666,9 +685,8 @@ client ID and secret, with the callback URLs given under the workshop below.
 Every tehas industry manages (v2.0.0-alpha.1 or later) takes the app's ID and key in
 `tehas setup` and finds the rest itself. `factory create` hands them over, and
 `create` and `upgrade` stop with 78 on an older tag. The batch millwright skips
-a factory on an older tag with one line naming it and its tag. `install` and `deploy/install` download as the app with
-`--app-id` and `--app-key-file`; `--token-file` serves only the first download
-of a host with no app yet.
+a factory on an older tag with one line naming it and its tag. `industry upgrade`, `industry bootstrap` and `deploy/install` download
+industry's release with no credential, so they take no App and no token.
 
 #### What the app spends
 

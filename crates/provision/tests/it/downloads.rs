@@ -54,3 +54,20 @@ fn the_installer_downloads_from_the_root() {
         "deploy/install's ROOT is not {ROOT}"
     );
 }
+
+#[test]
+fn the_readme_checks_the_installer_from_the_root_with_the_release_key() {
+    let readme = include_str!("../../../../deploy/README.md");
+    let key = include_str!("../../../../deploy/minisign.pub")
+        .lines()
+        .nth(1)
+        .unwrap();
+    assert!(
+        readme.contains(&format!("\nroot={ROOT}\n")),
+        "deploy/README.md's root is not {ROOT}"
+    );
+    assert!(
+        readme.contains(&format!("minisign -Vm install -P {key} |")),
+        "deploy/README.md does not check install with deploy/minisign.pub"
+    );
+}

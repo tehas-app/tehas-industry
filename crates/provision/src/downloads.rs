@@ -64,7 +64,7 @@ pub fn latest<R: Runner + ?Sized>(r: &R) -> Result<String, String> {
     let at = format!("{}/{LATEST}", r.downloads_root());
     match r.fetch(&at, LATEST_MAX, Duration::from_secs(60))? {
         Some(body) => read_latest(&body),
-        None => Err(format!("{at}: not found")),
+        None => Err(format!("{at}: missing or refused (404 or 403)")),
     }
 }
 
@@ -100,9 +100,9 @@ pub fn download<R: Runner + ?Sized>(
     let mut bodies = Vec::with_capacity(names.len());
     for n in names {
         let at = url(&root, tag, n);
-        let body = r
-            .fetch(&at, FILE_MAX, FILE_TIME)?
-            .ok_or_else(|| format!("the release {tag} has no {n}"))?;
+        let body = r.fetch(&at, FILE_MAX, FILE_TIME)?.ok_or_else(|| {
+            format!("the release {tag} has no {n}: {at} is missing or refused (404 or 403)")
+        })?;
         bodies.push((n, body));
     }
     for (n, body) in bodies {
@@ -115,8 +115,18 @@ fn write_whole(path: &Path, body: &[u8]) -> Result<(), String> {
     let mut part = path.as_os_str().to_owned();
     part.push(".part");
     let part = std::path::PathBuf::from(part);
+    // A `.part` left by a download cut short is removed, and the new one is
+    // made fresh, so a symlink planted under that name is never written
+    // through. The rename replaces a symlink at `path`, never follows it.
     let wrote = (|| {
-        let mut f = std::fs::File::create(&part)?;
+        match std::fs::remove_file(&part) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part)?;
         f.write_all(body)?;
         f.sync_all()?;
         std::fs::rename(&part, path)
@@ -128,8 +138,8 @@ fn write_whole(path: &Path, body: &[u8]) -> Result<(), String> {
 }
 
 /// GET `url` over TLS with no credential and no redirect followed: its
-/// body when the answer is 200, None when it is 404 (object storage says
-/// 403 for a missing object when listing is off, so 403 is None too), held
+/// body when the answer is 200, None when it is 404 or 403 (object storage
+/// refuses a missing object with 403 when listing is off), held
 /// to `limit` bytes and `within` in time. What `Runner::fetch` does unless
 /// a test gives its own.
 pub fn fetch(url: &str, limit: u64, within: Duration) -> Result<Option<Vec<u8>>, String> {

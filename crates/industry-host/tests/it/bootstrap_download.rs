@@ -19,6 +19,8 @@ const ROOT: &str = "https://downloads.example/tehas-industry";
 /// program at all.
 struct Laptop {
     shelf: HashMap<String, Vec<u8>>,
+    /// A URL whose fetch fails, as a connection cut short does.
+    broken: Option<String>,
     asked: Mutex<Vec<String>>,
     ran: Mutex<Vec<String>>,
 }
@@ -31,6 +33,7 @@ impl Laptop {
                 .iter()
                 .map(|n| (format!("{ROOT}/{tag}/{n}"), n.as_bytes().to_vec()))
                 .collect(),
+            broken: None,
             asked: Mutex::default(),
             ran: Mutex::default(),
         }
@@ -60,6 +63,9 @@ impl Runner for Laptop {
 
     fn fetch(&self, url: &str, _: u64, _: Duration) -> Result<Option<Vec<u8>>, String> {
         self.asked.lock().unwrap().push(url.to_owned());
+        if self.broken.as_deref() == Some(url) {
+            return Err(format!("{url}: the connection was cut"));
+        }
         Ok(self.shelf.get(url).cloned())
     }
 }
@@ -100,4 +106,33 @@ fn bootstrap_refuses_a_tag_that_is_no_release_tag_before_any_download() {
         assert!(e.contains("is not a release tag"), "{tag}: {e}");
         assert!(l.asked.lock().unwrap().is_empty(), "{tag}");
     }
+}
+
+#[test]
+fn a_fetch_that_fails_midway_leaves_nothing_written() {
+    let names = files("v0.2.0", "x86_64").to_vec();
+    let dir = testing::TestDir::new("industry-bootstrap-download");
+    let mut l = Laptop::new("v0.2.0", &names);
+    l.broken = Some(format!("{ROOT}/v0.2.0/{}", names[2]));
+    let e = download(&l, "v0.2.0", "x86_64", &dir).unwrap_err();
+    assert!(e.contains("the connection was cut"), "{e}");
+    let left: Vec<_> = std::fs::read_dir(&*dir).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_symlink_left_as_a_part_file_is_not_written_through() {
+    let names = files("v0.2.0", "x86_64").to_vec();
+    let dir = testing::TestDir::new("industry-bootstrap-download");
+    let elsewhere = dir.join("elsewhere");
+    std::fs::write(&elsewhere, "kept").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.join(format!("{}.part", names[0]))).unwrap();
+    let l = Laptop::new("v0.2.0", &names);
+    download(&l, "v0.2.0", "x86_64", &dir).unwrap();
+    assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "kept");
+    assert_eq!(
+        std::fs::read_to_string(dir.join(&names[0])).unwrap(),
+        names[0]
+    );
+    assert!(!dir.join(format!("{}.part", names[0])).exists());
 }

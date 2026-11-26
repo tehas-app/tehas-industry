@@ -283,7 +283,7 @@ fn a_latest_that_names_no_stable_tag_stops_before_any_download() {
     }
     let (_r, l, h) = host();
     let e = run(&h, &l, CURRENT, None, false, signed, &mut quiet()).unwrap_err();
-    assert!(e.contains("/latest: not found"), "{e}");
+    assert!(e.contains("/latest: missing or refused"), "{e}");
 }
 
 #[test]
