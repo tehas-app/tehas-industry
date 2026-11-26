@@ -65,13 +65,13 @@ impl MachineName {
     }
 }
 
-/// The four service containers, each named by the module that owns it.
+/// The three service containers, each named by the module that owns it.
+/// 2.0 has no concierge, so the port does not name one either.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Service {
     Workshop,
     Wizard,
     Obeya,
-    Concierge,
 }
 
 impl Service {
@@ -80,7 +80,6 @@ impl Service {
             Service::Workshop => settings::WORKSHOP_CONTAINER,
             Service::Wizard => settings::WIZARD_NAME,
             Service::Obeya => settings::view::obeya::NAME,
-            Service::Concierge => settings::CONCIERGE,
         }
     }
 }

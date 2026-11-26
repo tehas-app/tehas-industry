@@ -314,14 +314,8 @@ fn two_names_that_make_one_secret_are_refused() {
         "{clash:?}"
     );
     let folded = secret_clashes(&owners(&[
-        (
-            &concierge_mcp_key_env("mcp-key-tehas"),
-            "factory mcp-key-tehas",
-        ),
-        (
-            &concierge_mcp_key_env("mcp_key_tehas"),
-            "factory mcp_key_tehas",
-        ),
+        (&mcp_key_env("mcp-key-tehas"), "factory mcp-key-tehas"),
+        (&mcp_key_env("mcp_key_tehas"), "factory mcp_key_tehas"),
     ]));
     assert_eq!(folded.len(), 1, "{folded:?}");
     assert!(
@@ -503,11 +497,10 @@ fn gone_fields() -> BTreeMap<String, BTreeSet<String>> {
 /// would load with no note.
 #[test]
 fn each_gone_field_is_in_its_structs_table_and_back() {
-    let tables: [(&str, &[Ignored]); 6] = [
+    let tables: [(&str, &[Ignored]); 5] = [
         ("IndustryFile", &INDUSTRY_FILE_GONE),
         ("DiskFile", &DISK_FILE_GONE),
         ("WorkshopFile", &WORKSHOP_FILE_GONE),
-        ("LimitsFile", &LIMITS_FILE_GONE),
         ("FactoryFile", &FACTORY_FILE_GONE),
         ("FactoryWorkshopFile", &FACTORY_WORKSHOP_FILE_GONE),
     ];

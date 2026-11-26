@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use crate::backend::{Output, first_line};
 use settings::envfile::{sets, value_of};
-use settings::view::push::{MAX_CYCLES, MCP_DASHBOARD_KEYS, MCP_KEYS, mcp_readers, providers};
+use settings::view::push::{MAX_CYCLES, MCP_KEYS, mcp_readers, providers};
 
 /// One command, with what it is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1138,8 +1138,8 @@ pub struct Sources<'a> {
     pub env: &'a Path,
     /// The private key of the factory's GitHub App, when it names one.
     pub app_key: Option<&'a Path>,
-    /// Switch the factory's MCP server on: it is in `[workshop]` or a managed
-    /// factory of `[concierge]`, and its tokens carry the switch and the keys.
+    /// Switch the factory's MCP server on: it is in `[workshop]`, and its
+    /// tokens carry the switch and the key.
     pub mcp: bool,
 }
 
@@ -1722,7 +1722,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
             ),
         ]);
     } else {
-        // A factory taken out of [workshop] and [concierge] has an env with no
+        // A factory taken out of [workshop] has an env with no
         // keys, but its server keeps the ones it started with until it is
         // restarted, and then stays stopped. One the factory's own env
         // switches on starts again on that env. Nothing that is off starts.
@@ -2134,61 +2134,29 @@ pub fn check_mcp_keys(
     secrets: &Path,
     name: &str,
 ) -> Result<(), String> {
-    let (chat, concierge) = mcp_readers(settings, name);
-    if chat || concierge {
+    if mcp_readers(settings, name) {
         let all = tokens(secrets, repo, name)?;
-        with_mcp("", &all, name, chat, concierge)?;
+        with_mcp("", &all, name)?;
     }
     Ok(())
 }
 
-/// The tokens of a factory that is in `[workshop]`, or is a managed factory of
-/// `[concierge]`: `tokens` with its MCP server switched on and given the
-/// factory's keys from industry's secrets (`all`), a full key that the chat
-/// reads with and a dashboard key that the concierge reads with. tehas reads
-/// them from `~/.config/tehas/env`; a line of the secrets that sets any of
-/// [`settings::MCP_SETTINGS`] is left out, so the server has industry's keys
+/// The tokens of a factory that is in `[workshop]`: `tokens` with its MCP
+/// server switched on and given the factory's key from industry's secrets
+/// (`all`), a full key that the chat reads with. tehas reads it from
+/// `~/.config/tehas/env`; a line of the secrets that sets any of
+/// [`settings::MCP_SETTINGS`] is left out, so the server has industry's key
 /// alone.
-pub fn with_mcp(
-    tokens: &str,
-    all: &str,
-    name: &str,
-    chat: bool,
-    concierge: bool,
-) -> Result<String, String> {
-    let full = chat
-        .then(|| mcp_key(all, name, "[workshop]", &settings::mcp_key_env(name)))
-        .transpose()?;
-    let dashboard_env = settings::concierge_mcp_key_env(name);
-    let dashboard = concierge
-        .then(|| mcp_key(all, name, "[concierge]", &dashboard_env))
-        .transpose()?;
-    // tehas stops its server on a key in both lists.
-    if dashboard.is_some() && dashboard == full {
-        return Err(format!(
-            "{dashboard_env}: this is the factory's full MCP key too; a key has one scope"
-        ));
-    }
+pub fn with_mcp(tokens: &str, all: &str, name: &str) -> Result<String, String> {
+    let full = mcp_key(all, name, "[workshop]", &settings::mcp_key_env(name))?;
     let mut out: String = tokens
         .lines()
         .filter(|l| sets(l).is_none_or(|n| !settings::MCP_SETTINGS.contains(&n)))
         .map(|l| format!("{l}\n"))
         .collect();
-    if chat {
-        out.push_str("# Set by industry: the chat reads this factory through its MCP server.\n");
-    }
-    if concierge {
-        out.push_str(
-            "# Set by industry: the concierge reads this factory through its MCP server.\n",
-        );
-    }
+    out.push_str("# Set by industry: the chat reads this factory through its MCP server.\n");
     out.push_str("TEHAS_MCP=1\n");
-    if let Some(key) = full {
-        out.push_str(&format!("{}={key}\n", MCP_KEYS));
-    }
-    if let Some(key) = dashboard {
-        out.push_str(&format!("{}={key}\n", MCP_DASHBOARD_KEYS));
-    }
+    out.push_str(&format!("{}={full}\n", MCP_KEYS));
     Ok(out)
 }
 
@@ -2325,7 +2293,7 @@ pub fn pool_has_servers(
 
 /// The factory's `~/.config/tehas/env` from industry's tokens (`all`), as
 /// `create` pushes it: [`factory_tokens`], the MCP switch and keys when
-/// `[workshop]` or `[concierge]` reads the factory, and `industry_version`,
+/// `[workshop]` reads the factory, and `industry_version`,
 /// the release industry runs.
 fn env_tokens(
     settings: &settings::Settings,
@@ -2335,9 +2303,8 @@ fn env_tokens(
     industry_version: &str,
 ) -> Result<String, String> {
     let mut tokens = factory_tokens(all, name, gateway)?;
-    let (chat, concierge) = mcp_readers(settings, name);
-    if chat || concierge {
-        tokens = with_mcp(&tokens, all, name, chat, concierge)?;
+    if mcp_readers(settings, name) {
+        tokens = with_mcp(&tokens, all, name)?;
     }
     Ok(with_industry_version(&tokens, industry_version))
 }
@@ -2463,8 +2430,7 @@ pub fn install<R: Runner>(
         gateway_providers.as_deref(),
         industry_version,
     )?;
-    let (chat, concierge) = mcp_readers(settings, name);
-    let mcp = chat || concierge;
+    let mcp = mcp_readers(settings, name);
     let instance_files = settings::view::push::files(f, true);
     let m = Machine {
         name,

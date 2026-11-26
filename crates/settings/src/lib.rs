@@ -40,8 +40,8 @@
 //!                        # longer is reported stuck
 //! servers = []           # the gateway's model servers, tried in order; empty
 //!                        # until an operator fills them in. A factory on
-//!                        # industry's models, the workshop, millwright and the
-//!                        # concierge each need at least one. A server may say
+//!                        # industry's models, the workshop and millwright
+//!                        # each need at least one. A server may say
 //!                        # which models it takes, models = ["coder"]: a call
 //!                        # for a model goes only to the servers that take it,
 //!                        # and every model a factory or service of the pool
@@ -227,43 +227,10 @@
 //! inside the settings repository with no `..`. Both are the owner's to
 //! set: `deploy/README.md`, "Obeya", has the steps.
 //!
-//! No factory may be named `chat`, `industry`, `concierge`, `gateway`, `wizard`
-//! or `obeya`: those are the chat's, the landing page's, the concierge's, the
-//! gateway's, the ticket wizard's and Obeya's names under the domain.
-//!
-//! The concierge's part is optional too: a customer service bot for anonymous
-//! visitors, read by `concierge create`. Everything in it fails closed. A
-//! factory it names need not be in `factories/`: one that is, called managed,
-//! must have the same `repo` as its `TEHAS_REPO`, takes its `mcp_url` from
-//! `TEHAS_DOMAIN` unless it names one, and leaves its MCP server to industry,
-//! so `TEHAS_MCP` is refused there too. The URL made from the domain is plain
-//! http, which carries a key only to a local name ([`net::safe_hosts`]): a factory
-//! whose domain is public names an `https://` `mcp_url`.
-//!
-//! ```toml
-//! [concierge]
-//! listen = "0.0.0.0:8491"
-//! url = "https://concierge.example.org" # an origin; a tailnet name works too
-//! address_header = "cf-connecting-ip"   # the one header that says who is asking
-//! label = "Ask the concierge"           # optional, this is the default
-//! model = "qwen3.8-flash-next"          # a model of industry's models.json
-//! pool = "main"                         # the gateway pool of its model calls
-//!
-//! [concierge.limits]                    # optional, each one; these are the defaults
-//! tokens_per_day = 500000
-//! conversations_per_day = 100
-//! messages_per_conversation = 12
-//!
-//! [concierge.factory.acme-web]          # a factory of factories/
-//! repo = "acme/web"
-//! dashboard = "https://acme-web.example.org"
-//! mcp_url = "https://acme-web.example.org/mcp"  # its domain is public
-//!
-//! [concierge.factory.acme-site]         # or one this industry does not run
-//! repo = "acme/site"
-//! dashboard = "https://acme.example.org"
-//! mcp_url = "https://acme.example.org/mcp"
-//! ```
+//! No factory may be named `chat`, `industry`, `gateway`, `wizard` or
+//! `obeya`: those are the chat's, the landing page's, the gateway's, the
+//! ticket wizard's and Obeya's names under the domain. Nor `concierge`: the
+//! 1.x concierge's container and site may still hold that name.
 //!
 //! The archive's part is optional too, and read by nothing yet. `dir` is where
 //! industry writes the export of `tehas export`: the directory a factory's
@@ -590,8 +557,6 @@ pub struct Settings {
     pub millwright: Option<Millwright>,
     /// The workshop, when industry runs it.
     pub workshop: Option<Workshop>,
-    /// The concierge, when industry runs it.
-    pub concierge: Option<Concierge>,
     /// The ticket wizard, when industry runs it.
     pub wizard: Option<Wizard>,
     /// Obeya, when industry runs it; its two consumers, Obeya's container
@@ -689,7 +654,6 @@ impl Settings {
             ("gateway", self.gateway.is_some()),
             ("millwright", self.millwright.is_some()),
             ("workshop", self.workshop.is_some()),
-            ("concierge", self.concierge.is_some()),
             ("wizard", self.wizard.is_some()),
             ("obeya", self.obeya_on()),
             ("developers", !self.developers.is_empty()),
@@ -1142,58 +1106,6 @@ pub fn command_timeout(name: &str, millwright_env: &str) -> Result<u32, String> 
 /// machine is a container of its name.
 pub const WORKSHOP_CONTAINER: &str = "workshop";
 
-/// The concierge's settings (spec `2026-10-30-concierge.md`, "Settings"):
-/// `[concierge]` in industry.toml. `concierge create` writes this struct as
-/// the service's `config.json`, so it reads back as strictly as it was read.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Concierge {
-    pub listen: std::net::SocketAddr,
-    /// How visitors reach it: an origin, see [`is_origin`].
-    pub url: String,
-    /// The one header that says who is asking.
-    pub address_header: String,
-    /// The panel's name on the dashboard.
-    pub label: String,
-    pub model: String,
-    pub pool: String,
-    pub limits: Limits,
-    pub factories: BTreeMap<String, ConciergeFactory>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ConciergeFactory {
-    /// `owner/name`.
-    pub repo: String,
-    /// The one origin that may frame its page: an origin, see [`is_origin`].
-    pub dashboard: String,
-    pub mcp_url: String,
-    /// It is in `factories/`, so `factory create` gives it its key. For one
-    /// that is not, a person does. No factory's panel is set by industry:
-    /// `concierge create` prints the line a person runs for it.
-    pub managed: bool,
-}
-
-/// What one factory's visitors may use in a UTC day, and in one conversation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Limits {
-    pub tokens_per_day: u64,
-    pub conversations_per_day: u32,
-    pub messages_per_conversation: u32,
-}
-
-impl Default for Limits {
-    fn default() -> Limits {
-        Limits {
-            tokens_per_day: 500_000,
-            conversations_per_day: 100,
-            messages_per_conversation: 12,
-        }
-    }
-}
-
 /// The ticket wizard's settings (spec `2026-11-06-ticket-wizard.md`):
 /// `[wizard]` in industry.toml.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1240,14 +1152,9 @@ pub const WIZARD_KEY: &str = "INDUSTRY_WIZARD_KEY";
 /// workshop with each request.
 pub const OBEYA_KEY: &str = "INDUSTRY_OBEYA_KEY";
 
-/// The concierge's name as the gateway's caller and under the domain. No
-/// project may take it.
-pub const CONCIERGE: &str = "concierge";
-/// The label of the concierge's panel, in the line `concierge create`
-/// prints, when `[concierge]` sets none.
-pub const CONCIERGE_LABEL_DEFAULT: &str = "Ask the concierge";
-/// The longest concierge label a dashboard's menu shows.
-const CONCIERGE_LABEL_MAX: usize = 24;
+/// The 1.x concierge's name, under the domain and of its container. No
+/// project or developer may take it while a 1.x host may still hold it.
+const CONCIERGE: &str = "concierge";
 
 /// Millwright's settings (spec, "Millwright"): `[millwright]` in industry.toml,
 /// and from each factory it decides for, the repository, the control issue
@@ -1658,16 +1565,6 @@ pub fn mcp_key_env(project: &str) -> String {
     format!("{MCP_KEY_PREFIX}{}", env_suffix(project))
 }
 
-/// The variable in industry's secrets holding the concierge's dashboard key
-/// for factory `project`'s MCP server.
-pub fn concierge_mcp_key_env(project: &str) -> String {
-    format!("{CONCIERGE_MCP_KEY_PREFIX}{}", env_suffix(project))
-}
-
-/// What every key the concierge reads a factory's MCP server with is named
-/// with: see [`concierge_mcp_key_env`].
-pub const CONCIERGE_MCP_KEY_PREFIX: &str = "INDUSTRY_CONCIERGE_MCP_KEY_";
-
 fn env_suffix(name: &str) -> String {
     name.to_ascii_uppercase().replace('-', "_")
 }
@@ -1675,11 +1572,8 @@ fn env_suffix(name: &str) -> String {
 /// The gateway keys of industry's own callers, each with whose it is. A
 /// factory whose [`gateway_key_env`] is one of these would be handed that
 /// caller's key, and be that caller at the gateway.
-fn own_gateway_keys() -> [(String, &'static str); 2] {
-    [
-        (gateway_key_env(MILLWRIGHT), "millwright and the workshop"),
-        (gateway_key_env(CONCIERGE), "the concierge"),
-    ]
+fn own_gateway_keys() -> [(String, &'static str); 1] {
+    [(gateway_key_env(MILLWRIGHT), "millwright and the workshop")]
 }
 
 /// Why a factory may not be named `name`, whatever else the settings hold;
@@ -1694,7 +1588,6 @@ pub fn reserved_factory_name(name: &str) -> Option<String> {
     if [
         CHAT_NAME,
         INDUSTRY_NAME,
-        CONCIERGE,
         GATEWAY_NAME,
         WIZARD_NAME,
         view::obeya::NAME,
@@ -1703,6 +1596,12 @@ pub fn reserved_factory_name(name: &str) -> Option<String> {
     {
         return Some(format!(
             "{name}.<domain> is industry's own name; pick another project name"
+        ));
+    }
+    if name == CONCIERGE {
+        return Some(format!(
+            "{CONCIERGE} was the 1.x concierge's name, and its container and site may still hold \
+             it; pick another project name"
         ));
     }
     if name == MILLWRIGHT {
@@ -1751,7 +1650,6 @@ pub(crate) fn secret_clashes(owners: &[(String, String)]) -> Vec<String> {
 fn secret_owners(
     factories: &BTreeMap<String, Factory>,
     developers: &BTreeMap<String, Developer>,
-    concierge: Option<&Concierge>,
 ) -> Vec<(String, String)> {
     let mut owners: Vec<(String, String)> = own_gateway_keys()
         .into_iter()
@@ -1760,11 +1658,7 @@ fn secret_owners(
     for f in factories.keys() {
         let who = format!("factory {f}");
         owners.push((gateway_key_env(f), who.clone()));
-        owners.push((mcp_key_env(f), who.clone()));
-        owners.push((concierge_mcp_key_env(f), who));
-    }
-    for p in concierge.iter().flat_map(|c| c.factories.keys()) {
-        owners.push((concierge_mcp_key_env(p), format!("factory {p}")));
+        owners.push((mcp_key_env(f), who));
     }
     for d in developers.keys() {
         owners.push((developer_key_env(d), format!("developer {d}")));
@@ -1776,7 +1670,7 @@ fn secret_owners(
 pub const GATEWAY_KEY_MIN: usize = 32;
 
 /// The settings of a factory's MCP server, which industry sets for a
-/// factory in `[workshop]` or `[concierge]` (tehas `host/docs/mcp-server.md`,
+/// factory in `[workshop]` (tehas `host/docs/mcp-server.md`,
 /// "Switching it on").
 pub const MCP_SETTINGS: [&str; 3] = ["TEHAS_MCP", "TEHAS_MCP_KEYS", "TEHAS_MCP_DASHBOARD_KEYS"];
 
@@ -2112,11 +2006,10 @@ const IGNORED_TAIL: &str =
 
 /// industry.toml's tables of ignored keys, by the section each is under, in
 /// the order of the file structs.
-const INDUSTRY_IGNORED: [(&str, &[Ignored]); 4] = [
+const INDUSTRY_IGNORED: [(&str, &[Ignored]); 3] = [
     ("", &INDUSTRY_FILE_GONE),
     ("disk", &DISK_FILE_GONE),
     ("workshop", &WORKSHOP_FILE_GONE),
-    ("concierge.limits", &LIMITS_FILE_GONE),
 ];
 
 /// A factory's factory.toml's tables of ignored keys, as
@@ -2159,7 +2052,8 @@ fn ignored_notes(file: &str, text: &str, tables: &IgnoredIn) -> Vec<String> {
 }
 
 /// `IndustryFile`'s ignored keys.
-const INDUSTRY_FILE_GONE: [Ignored; 4] = [
+const INDUSTRY_FILE_GONE: [Ignored; 5] = [
+    ("[concierge]", "2.0 has no concierge"),
     (
         "[mcp]",
         "2.0 has no MCP server of industry's own; a secret its key_env named other than \
@@ -2186,7 +2080,10 @@ struct IndustryFile {
     millwright: Option<MillwrightFile>,
     workshop: Option<WorkshopFile>,
     github: Option<GithubFile>,
-    concierge: Option<ConciergeFile>,
+    /// The concierge's table, with its limits and factories.
+    #[serde(rename = "concierge")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
+    gone_concierge: Gone,
     wizard: Option<WizardFile>,
     obeya: Option<ObeyaFile>,
     #[serde(rename = "developer", default)]
@@ -2393,46 +2290,6 @@ struct WizardLimitsFile {
 #[serde(deny_unknown_fields)]
 struct SenderFile {
     factories: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ConciergeFile {
-    listen: String,
-    url: String,
-    address_header: String,
-    label: Option<String>,
-    model: String,
-    pool: String,
-    limits: Option<LimitsFile>,
-    #[serde(default)]
-    factory: BTreeMap<String, ConciergeFactoryFile>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LimitsFile {
-    tokens_per_day: Option<u64>,
-    conversations_per_day: Option<u32>,
-    messages_per_conversation: Option<u32>,
-    /// The concierge's filings, which the ticket wizard took over (#1619).
-    #[serde(rename = "filed_per_day")]
-    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
-    gone_filed_per_day: Gone,
-}
-
-/// `LimitsFile`'s ignored keys.
-const LIMITS_FILE_GONE: [Ignored; 1] = [(
-    "filed_per_day",
-    "the ticket wizard files issues under [wizard.limits]",
-)];
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ConciergeFactoryFile {
-    repo: String,
-    dashboard: String,
-    mcp_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -3736,9 +3593,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             ));
         }
     }
-    let concierge = file
-        .concierge
-        .and_then(|c| concierge(c, gateway.as_ref(), &factories, &refused, &mut problems));
     let wizard = match file.wizard {
         Some(w) => wizard(w, gateway.as_ref(), workshop_given, &mut problems),
         None => {
@@ -3841,9 +3695,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         if let Some(o) = &obeya {
             uses.push(("obeya model", &o.pool, &o.model));
         }
-        if let Some(c) = &concierge {
-            uses.push(("concierge model", &c.pool, &c.model));
-        }
         for (what, pool, model) in uses {
             if g.has_servers(pool) && !g.serves(pool, model) {
                 problems.push(format!(
@@ -3855,23 +3706,17 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     problems.extend(key_url_problems(
         gateway.as_ref(),
         workshop.as_ref(),
-        concierge.as_ref(),
         warehouse.as_ref(),
         &factories,
     ));
     let developers = developers(file.developers, &pools, &factories, &refused, &mut problems);
     problems.extend(
-        secret_clashes(&secret_owners(&factories, &developers, concierge.as_ref()))
+        secret_clashes(&secret_owners(&factories, &developers))
             .into_iter()
             .map(|c| format!("industry's secrets: {c}")),
     );
     let skills = skill_repos(file.skills, &mut problems);
-    notes.extend(renamed_notes(
-        backend.as_ref(),
-        &factories,
-        concierge.as_ref(),
-        &skills,
-    ));
+    notes.extend(renamed_notes(backend.as_ref(), &factories, &skills));
 
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
@@ -3882,7 +3727,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             gateway,
             millwright,
             workshop,
-            concierge,
             wizard,
             obeya,
             archive,
@@ -3927,7 +3771,6 @@ fn platform_is_renamed(platform: &str) -> bool {
 fn renamed_notes(
     backend: Option<&Backend>,
     factories: &BTreeMap<String, Factory>,
-    concierge: Option<&Concierge>,
     skills: &[SkillRepo],
 ) -> Vec<String> {
     let mut named: Vec<(String, &str)> = Vec::new();
@@ -3947,17 +3790,6 @@ fn renamed_notes(
                 f.repo.as_str(),
             )
         })
-        .chain(
-            concierge
-                .iter()
-                .flat_map(|c| &c.factories)
-                .map(|(name, f)| {
-                    (
-                        format!("industry.toml: concierge factory {name} repo"),
-                        f.repo.as_str(),
-                    )
-                }),
-        )
         .chain(
             skills
                 .iter()
@@ -4349,7 +4181,7 @@ fn factory(
             }
         }
         // Industry builds its own GitHub API paths from the repository, for
-        // the loop, millwright, the workshop and the concierge, so every load
+        // the loop, millwright and the workshop, so every load
         // needs one, not only factory create. Its shape is the factory's.
         if env_value(env, "TEHAS_REPO").is_none_or(|r| r.is_empty()) {
             problems.push(format!("{at}/instance.env: TEHAS_REPO is not set"));
@@ -4496,14 +4328,13 @@ pub fn factory_mcp_url(millwright_env: &str, domain: Option<&str>) -> Option<Str
 /// Every URL of the settings that a key or a token is sent to, each held to
 /// [`safe_hosts::problem`] with the landing site's suffix: the gateway's,
 /// where every caller's key goes; each model server's that has a token; the
-/// warehouse's, where the archive key goes; each concierge factory's MCP
-/// URL; and the MCP URL of each factory the workshop reads,
+/// warehouse's, where the archive key goes; and the MCP URL of each factory
+/// the workshop reads,
 /// or whose `millwright.env` names one. A URL of the wrong shape was named
 /// by its own section already, so it is not named twice.
 fn key_url_problems(
     gateway: Option<&Gateway>,
     workshop: Option<&Workshop>,
-    concierge: Option<&Concierge>,
     warehouse: Option<&view::archive::Warehouse>,
     factories: &BTreeMap<String, Factory>,
 ) -> Vec<String> {
@@ -4529,16 +4360,6 @@ fn key_url_problems(
     }
     if let Some(w) = warehouse {
         check("industry.toml: warehouse url".to_owned(), &w.url);
-    }
-    if let Some(c) = concierge {
-        for (name, f) in &c.factories {
-            check(
-                format!(
-                    "industry.toml: concierge factory {name}: mcp_url (given, or made from TEHAS_DOMAIN)"
-                ),
-                &f.mcp_url,
-            );
-        }
     }
     let read: BTreeSet<&str> = workshop
         .map(|w| w.factories.iter())
@@ -5344,24 +5165,6 @@ pub fn dashboard_origin(url: &str, factory: &str) -> Option<String> {
     (rest.is_empty() || rest.starts_with(['.', ':'])).then(|| format!("{scheme}://{factory}{rest}"))
 }
 
-/// A header's name, in any case. Nothing that could end the name early.
-pub fn is_header_name(s: &str) -> bool {
-    (1..=64).contains(&s.len())
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        && !s.starts_with('-')
-        && !s.ends_with('-')
-}
-
-/// A label the bridge menu shows as it is: one line of 1 to 24 characters.
-/// It goes on that command's line, so it is nothing tehas would read as an
-/// option.
-pub fn is_label(s: &str) -> bool {
-    (1..=CONCIERGE_LABEL_MAX).contains(&s.chars().count())
-        && !s.chars().any(char::is_control)
-        && s.trim() == s
-        && !s.starts_with('-')
-}
-
 fn wizard(
     w: WizardFile,
     gateway: Option<&Gateway>,
@@ -5610,225 +5413,6 @@ fn wizard_limits(l: Option<WizardLimitsFile>, problems: &mut Vec<String>) -> Wiz
         }
     }
     limits
-}
-
-fn concierge_limits(l: Option<LimitsFile>, problems: &mut Vec<String>) -> Limits {
-    let d = Limits::default();
-    let Some(l) = l else { return d };
-    let limits = Limits {
-        tokens_per_day: l.tokens_per_day.unwrap_or(d.tokens_per_day),
-        conversations_per_day: l.conversations_per_day.unwrap_or(d.conversations_per_day),
-        messages_per_conversation: l
-            .messages_per_conversation
-            .unwrap_or(d.messages_per_conversation),
-    };
-    for (name, zero) in [
-        ("tokens_per_day", limits.tokens_per_day == 0),
-        ("conversations_per_day", limits.conversations_per_day == 0),
-        (
-            "messages_per_conversation",
-            limits.messages_per_conversation == 0,
-        ),
-    ] {
-        if zero {
-            problems.push(format!(
-                "industry.toml: concierge limit {name} 0 lets no one in; stop the concierge instead"
-            ));
-        }
-    }
-    limits
-}
-
-/// What `[concierge]` requires of a factory of `factories/`, from its
-/// `instance.env`. Gives the `mcp_url` its `TEHAS_DOMAIN` makes, which it
-/// needs unless `[concierge]` gave one (`has_mcp_url`).
-fn concierge_managed(
-    name: &str,
-    repo: &str,
-    url: &str,
-    has_mcp_url: bool,
-    env: &str,
-    problems: &mut Vec<String>,
-) -> Option<String> {
-    let at = format!("factories/{name}/instance.env");
-    let have = env_value(env, "TEHAS_REPO").unwrap_or_default();
-    if have != repo {
-        problems.push(format!(
-            "{at}: TEHAS_REPO is {have:?}; [concierge] says {repo:?}, and they must be one repository"
-        ));
-    }
-    for var in MCP_SETTINGS {
-        if assignments(env).iter().any(|(n, _)| n == var) {
-            problems.push(format!(
-                "{at}: {var} is set; industry sets it in the factory's ~/.config/tehas/env for the concierge, take it out"
-            ));
-        }
-    }
-    let Some(domain) = env_value(env, "TEHAS_DOMAIN") else {
-        if !has_mcp_url {
-            problems.push(format!(
-                "{at}: TEHAS_DOMAIN is not set, and [concierge] gives no mcp_url"
-            ));
-        }
-        return None;
-    };
-    // The domain's shape is the factory's to check; the address industry
-    // makes of it is industry's.
-    let mcp_url = format!("http://{domain}/mcp");
-    if !is_server_url(&mcp_url) || domain.contains('/') {
-        problems.push(format!(
-            "{at}: TEHAS_DOMAIN {domain:?} does not make an address http://<domain>/mcp"
-        ));
-        return None;
-    }
-    if origin_host(url) == Some(domain.as_str()) {
-        problems.push(format!(
-            "{at}: TEHAS_DOMAIN is the concierge's own host; tehas frames a panel only on another origin"
-        ));
-    }
-    Some(mcp_url)
-}
-
-fn concierge(
-    c: ConciergeFile,
-    gateway: Option<&Gateway>,
-    factories: &BTreeMap<String, Factory>,
-    refused: &Refused,
-    problems: &mut Vec<String>,
-) -> Option<Concierge> {
-    let start = problems.len();
-    let listen = c
-        .listen
-        .parse::<std::net::SocketAddr>()
-        .ok()
-        .filter(|a| a.port() != 0);
-    if listen.is_none() {
-        problems.push(format!(
-            "industry.toml: concierge listen {:?} is not an address and port",
-            c.listen
-        ));
-    }
-    if !is_origin(&c.url) {
-        problems.push(format!(
-            "industry.toml: concierge url {:?} is not an origin: http(s), a host, a port if any, nothing after",
-            c.url
-        ));
-    }
-    if !is_header_name(&c.address_header) {
-        problems.push(format!(
-            "industry.toml: concierge address_header {:?} is not a header's name",
-            c.address_header
-        ));
-    }
-    let label = c
-        .label
-        .unwrap_or_else(|| CONCIERGE_LABEL_DEFAULT.to_owned());
-    if !is_label(&label) {
-        problems.push(format!(
-            "industry.toml: concierge label {label:?} is not one line of 1 to {CONCIERGE_LABEL_MAX} characters"
-        ));
-    }
-    match gateway {
-        None => problems.push(
-            "industry.toml: [concierge] needs a [gateway]: its model calls go through it"
-                .to_owned(),
-        ),
-        Some(g) => {
-            if !g.has_servers(&c.pool) {
-                problems.push(format!(
-                    "industry.toml: concierge pool {:?} is not a pool with model servers",
-                    c.pool
-                ));
-            }
-            if g.catalog.as_ref().is_some_and(|m| !m.has(&c.model)) {
-                problems.push(format!(
-                    "industry.toml: concierge model {:?} is not a model in {MODELS}",
-                    c.model
-                ));
-            }
-        }
-    }
-    if c.factory.is_empty() {
-        problems.push(
-            "industry.toml: [concierge] names no factory; add a [concierge.factory.<project>]"
-                .to_owned(),
-        );
-    }
-    let mut named = BTreeMap::new();
-    for (name, f) in c.factory {
-        let at = format!("industry.toml: concierge factory {name}");
-        if !is_name(&name) {
-            problems.push(format!("{at}: not a name"));
-        }
-        if name == CONCIERGE {
-            problems.push(format!(
-                "{at}: {CONCIERGE} is the service's own name; pick another"
-            ));
-        }
-        if !is_repo(&f.repo) {
-            problems.push(format!("{at}: repo {:?} is not owner/name", f.repo));
-        }
-        if !is_origin(&f.dashboard) {
-            problems.push(format!(
-                "{at}: dashboard {:?} is not an origin: http(s), a host, a port if any, nothing after",
-                f.dashboard
-            ));
-        } else if origin_host(&f.dashboard) == origin_host(&c.url) {
-            problems.push(format!(
-                "{at}: dashboard is on the concierge's own host; tehas frames a panel only on another origin"
-            ));
-        }
-        let managed = factories.get(&name);
-        let env = managed.and_then(|m| {
-            let path = m.dir.join("instance.env");
-            std::fs::read_to_string(path)
-                .map_err(|e| problems.push(format!("factories/{name}/instance.env: {e}")))
-                .ok()
-        });
-        let default = env.as_deref().and_then(|env| {
-            let given = f.mcp_url.is_some();
-            concierge_managed(&name, &f.repo, &c.url, given, env, problems)
-        });
-        let mcp_url = match (f.mcp_url, default) {
-            (Some(url), _) if is_server_url(&url) => url,
-            (Some(url), _) => {
-                problems.push(format!(
-                    "{at}: mcp_url {url:?} is not an http(s) URL without a user or a query"
-                ));
-                continue;
-            }
-            (None, Some(url)) => url,
-            // concierge_managed said why, or the factory's refusal does.
-            (None, None) if managed.is_some() || refused.contains_key(&name) => continue,
-            (None, None) => {
-                problems.push(format!("{at}: not in factories/, so it needs an mcp_url"));
-                continue;
-            }
-        };
-        named.insert(
-            name,
-            ConciergeFactory {
-                repo: f.repo,
-                dashboard: f.dashboard,
-                mcp_url,
-                managed: managed.is_some(),
-            },
-        );
-    }
-    let limits = concierge_limits(c.limits, problems);
-    if problems.len() != start {
-        return None;
-    }
-    Some(Concierge {
-        listen: listen?,
-        url: c.url,
-        address_header: c.address_header,
-        label,
-        model: c.model,
-        pool: c.pool,
-        limits,
-        factories: named,
-    })
 }
 
 /// The name the sign-in service answers at, `login.<domain>`. No project

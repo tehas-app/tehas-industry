@@ -85,7 +85,6 @@ fn the_list_holds_every_kind() {
     for k in [
         "bridge-menu-item",
         "command",
-        "concierge-route",
         "exit",
         "factory-api",
         "feature-word",

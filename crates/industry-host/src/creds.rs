@@ -17,8 +17,8 @@ pub fn layer(factory: Option<&str>) -> String {
 /// Refused unless `f` names a layer something reads: a factory's, under a
 /// project name that is not one of industry's own, so no layer is written
 /// that no factory reads or that holds another caller's key. Millwright's
-/// and the concierge's layers are read over the shared one by their own
-/// commands (`create::tokens`), so they stay.
+/// layer is read over the shared one by its own commands (`create::tokens`),
+/// so it stays.
 fn project_layer(f: &str) -> Result<(), String> {
     if !settings::is_name(f) {
         return Err(format!("{f:?} is not a project name"));
@@ -33,7 +33,14 @@ fn project_layer(f: &str) -> Result<(), String> {
 }
 
 /// The layers of industry's own that are not the shared one.
-pub const OWN_LAYERS: [&str; 2] = [settings::MILLWRIGHT, settings::CONCIERGE];
+pub const OWN_LAYERS: [&str; 1] = [settings::MILLWRIGHT];
+
+/// The 1.x concierge's layer, named by the one owner of its name
+/// ([`crate::upgrade::CONCIERGE`]). Nothing reads or writes it now, but a
+/// 1.0.x host may hold one: `industry upgrade` reads it to unset what 2.0
+/// does not read, and `secrets unset --factory concierge` takes a name out
+/// of it.
+pub(crate) const UPGRADE_ONLY_LAYER: &str = crate::upgrade::CONCIERGE;
 
 /// Characters a value may have and stay unquoted.
 fn plain(v: &str) -> bool {
@@ -303,7 +310,9 @@ pub fn unset<R: Runner>(
     names_out: &[&str],
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    if let Some(f) = factory {
+    if let Some(f) = factory
+        && f != UPGRADE_ONLY_LAYER
+    {
         project_layer(f)?;
     }
     if names_out.is_empty() {
@@ -496,35 +505,6 @@ fn elevate_root(l: &Layout, settings: &Path, millwright_layer: bool, command: &s
     a.push("--".to_owned());
     a.push(l.bin().join("industry").display().to_string());
     a.extend([command.to_owned(), "create".to_owned(), "--repo".to_owned()]);
-    a.push(settings.display().to_string());
-    a
-}
-
-/// `systemd-run`'s arguments for `concierge create` as the industry user,
-/// with the shared layer, where init puts the concierge's keys. Unlike `workshop
-/// create` it changes nothing that is root's on the host.
-pub fn elevate_concierge(l: &Layout, settings: &Path) -> Vec<String> {
-    let mut a: Vec<String> = [
-        "--pipe",
-        "--wait",
-        "--collect",
-        "--quiet",
-        &format!("--uid={USER}"),
-        "-p",
-        "SupplementaryGroups=incus-admin",
-        "-p",
-        &format!("LoadCredentialEncrypted={}", layer(None)),
-        "--",
-    ]
-    .iter()
-    .map(|s| (*s).to_owned())
-    .collect();
-    a.push(l.bin().join("industry").display().to_string());
-    a.extend([
-        "concierge".to_owned(),
-        "create".to_owned(),
-        "--repo".to_owned(),
-    ]);
     a.push(settings.display().to_string());
     a
 }

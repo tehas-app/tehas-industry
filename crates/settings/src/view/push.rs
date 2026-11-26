@@ -113,40 +113,26 @@ pub fn providers(models: &str) -> Result<Vec<String>, String> {
 /// server takes from the workshop's chat.
 pub const MCP_KEYS: &str = "TEHAS_MCP_KEYS";
 
-/// The same for the concierge, whose keys reach the dashboard's tools alone.
-pub const MCP_DASHBOARD_KEYS: &str = "TEHAS_MCP_DASHBOARD_KEYS";
-
-/// Whether the workshop's chat and the concierge read factory `name`
-/// through its MCP server: each gets its key pushed.
-pub fn mcp_readers(s: &Settings, name: &str) -> (bool, bool) {
-    let chat = s
-        .workshop
+/// Whether the workshop's chat reads factory `name` through its MCP server,
+/// and so gets its key pushed.
+pub fn mcp_readers(s: &Settings, name: &str) -> bool {
+    s.workshop
         .as_ref()
-        .is_some_and(|c| c.factories.iter().any(|f| f == name));
-    let concierge = s
-        .concierge
-        .as_ref()
-        .and_then(|c| c.factories.get(name))
-        .is_some_and(|f| f.managed);
-    (chat, concierge)
+        .is_some_and(|c| c.factories.iter().any(|f| f == name))
 }
 
 /// The secrets industry pushes into factory `f`'s `~/.config/tehas/env`
 /// that the settings name, in the order it writes them: the gateway's key
 /// for each provider of industry's `models.json`, then the MCP keys of the
-/// chat and the concierge. The tokens a person keeps in industry's secrets
+/// chat. The tokens a person keeps in industry's secrets
 /// are not here: only a read of the secrets names them.
 pub fn secret_names(s: &Settings, f: &Factory) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     if let Some(m) = models(s, f)? {
         names.extend(providers(&m)?.iter().map(|p| model_key_env(p)));
     }
-    let (chat, concierge) = mcp_readers(s, &f.name);
-    if chat {
+    if mcp_readers(s, &f.name) {
         names.push(MCP_KEYS.to_owned());
-    }
-    if concierge {
-        names.push(MCP_DASHBOARD_KEYS.to_owned());
     }
     Ok(names)
 }

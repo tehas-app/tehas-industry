@@ -46,8 +46,8 @@ industry's models until its pool has a server, so fill them in first:
    only when it starts.
 4. `sudo industry factory create <project>`.
 
-The workshop, millwright and the concierge are refused by the settings while their
-pool has no servers.
+The workshop and millwright are refused by the settings while their pool
+has no servers.
 
 With the answer `names` (a suffix such as `tehas`), each factory has a name
 on the tailnet: `<project>.tehas` is its dashboard and any name under it its
@@ -78,16 +78,16 @@ The `403` case needs the container to resolve the name through the bridge's
 dnsmasq.
 
 With `[wizard]` the door has one exception. The wizard's container, at its
-fixed address on the bridge (the one below the concierge's, pinned and
-filtered by `industry wizard create`), may reach paths that start with
+fixed address on the bridge (the second of the bridge's top addresses,
+pinned and filtered by `industry wizard create`), may reach paths that start with
 `/wizard/`, matched with case, on this site and nothing else. The workshop
 answers those routes only with the wizard's key, and refuses with 400 any
 path that holds a `.` or `..` segment or an encoded `/`, `.` or `%`.
 `chat.<suffix>` and `industry.<suffix>` are one Caddy site with one door, so
 the exception holds on both names; the workshop serves the wizard's routes
 on the landing site's name only. Every other site, the landing page's other
-paths, the dashboards, the previews, each factory's `/mcp`, the concierge's
-and the gateway's, answers the wizard's address with 403. The check:
+paths, the dashboards, the previews, each factory's `/mcp` and the
+gateway's, answers the wizard's address with 403. The check:
 
 ```sh
 # from the wizard's container (install curl in it first if its image has none):
@@ -111,8 +111,7 @@ Each factory of `[workshop]` has the same door on `/host/*` of its own name,
 `<project>.<suffix>`: that path goes to the workshop, which serves the host
 bridge there and sends ticket links on to the host site, with no session
 (spec `2026-11-08-host-bridge.md`). The factory's own pages and `/mcp` on
-that name stay as they were. A factory only under `[concierge]` gets no
-`/host/*`. Each such factory also has a host site,
+that name stay as they were. Each such factory also has a host site,
 `<project>-host.<suffix>` (see "Ticket pages on a host site"), that
 goes to the workshop whole behind the same door.
 
@@ -175,7 +174,7 @@ does not write it; a full `init` does, and puts it back if it is missing.
 
 | Path | What |
 | --- | --- |
-| `/usr/local/bin/industry`, `industry-gateway`, `industry-workshop`, `industry-mcp`, `industry-millwright`, `industry-concierge`, `industry-wizard` | The programs, from the release; `.prev` beside each after an upgrade |
+| `/usr/local/bin/industry`, `industry-gateway`, `industry-workshop`, `industry-mcp`, `industry-millwright`, `industry-wizard` | The programs, from the release; `.prev` beside each after an upgrade |
 | `/usr/local/share/industry/skills` | The skills `industry workshop create` puts in the workshop's container, from the release and from the `[[skills]]` repositories; `skills.prev` beside it after an upgrade |
 | `/usr/local/share/industry/skills/REPOS` | Which `[[skills]]` repository put which skills there, at which commit; written by `industry upgrade` |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
@@ -240,8 +239,7 @@ a public domain are not local.
 `industry settings check` holds each URL a key goes to to this rule, and a
 settings change that breaks it is refused with 78 and a line that names the
 fix: `[gateway] url`, each model server that has a `token_env`, `[warehouse]
-url`, each `[concierge.factory.*] mcp_url` (or the one made from
-`TEHAS_DOMAIN`), and the MCP URL of each factory the workshop reads
+url`, and the MCP URL of each factory the workshop reads
 (`MW_MCP_URL`, or `http://<TEHAS_DOMAIN>/mcp`). A factory
 whose `TEHAS_DOMAIN` is a public name sets `MW_MCP_URL` to its local name.
 Every program that holds a key checks again where it connects: plain http
@@ -848,7 +846,7 @@ servers = [
 
 The gateway sends a call only to the servers that take its model, in order,
 and answers `GET models` with what each server takes. The settings refuse a
-model that a factory, millwright, the workshop, the wizard or the concierge
+model that a factory, millwright, the workshop or the wizard
 runs on when no server of its pool takes it. A change reaches a
 factory with `sudo industry factory create <project>` and the gateway with
 `sudo systemctl restart industry-gateway`.
@@ -1458,8 +1456,9 @@ with millwright's layer, makes the container `wizard`:
   under `/etc/industry-wizard`, read through its group;
 - `INDUSTRY_WIZARD_KEY` in `/etc/industry-wizard/key.env`, which only root
   reads, for the unit's environment;
-- `industry-wizard.service`, under the same sandbox as the concierge's, which
-  `wizard create` checks on the running process.
+- `industry-wizard.service`, under its sandbox (NoNewPrivs, and no
+  capability held or to be had), which `wizard create` checks on the
+  running process.
 
 The workshop reads which factories the wizard is on for when it starts.
 `wizard create` asks the running workshop (`GET /wizard/serves`, with the
@@ -1504,10 +1503,6 @@ The wizard reads no `vipune` store yet: none is installed in its container,
 and its memory search is empty by design. It matches ideas with the code, the
 docs and the issues. A read-only snapshot of the team's store comes later, as
 its own pull request.
-
-With `[concierge]`, the concierge's "Open the ticket wizard" card links to the
-wizard of the same factory, for each factory the wizard is on for. Run
-`concierge create` after turning the wizard on or off, so its links follow.
 
 ## Obeya
 
@@ -1621,123 +1616,3 @@ Obeya never holds the App's key or a tracker token. It acts as each person
 through the workshop's `/obeya/*` routes. `memory = "vipune"` is not built in
 Obeya yet, and no `vipune` is installed in its container.
 
-## Concierge
-
-A customer service bot for visitors nobody knows: it reads a factory through
-its MCP server with a dashboard key, explains why a ticket waits, and offers
-the ticket wizard's card (spec `docs/specs/2026-10-30-concierge.md`). It runs
-in one Incus system container, `concierge`, beside the factories, and shows on
-a factory's dashboard as a panel that a person sets there. Off until `industry.toml` has
-`[concierge]`; `example/industry.toml` shows every field. It serves only
-factories whose repository is public.
-
-A factory under `[concierge]` that is in `factories/` is managed: industry
-gives it its key. One that is not, a standalone factory, names its
-`mcp_url`, and a person gives it its key on that host. Industry sets no
-factory's panel, managed or not: the bridge menu carries the team's links,
-and the concierge's panel is set by hand (decision 7 of
-`docs/plans/2026-11-09-refactoring.md`). A panel set before stays and keeps
-working; industry never clears it.
-
-### The secrets
-
-In industry's secrets, all of them made by `sudo industry init` when they are
-missing:
-
-| Variable | For |
-| --- | --- |
-| `INDUSTRY_GATEWAY_KEY_CONCIERGE` | The concierge's calls to the gateway |
-| `INDUSTRY_CONCIERGE_MCP_KEY_<PROJECT>` | Each factory's dashboard key, `INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB` for `acme-web` |
-
-`concierge create` checks them and hands them to the container on standard
-input, as files of mode 640 the service cannot write. The concierge has no GitHub App of its own. The
-industry's app in `[github]` is the only one.
-
-For a factory that is not managed, the dashboard key must be the same on both
-sides. Make one, keep it in industry's secrets, and put the same value in that
-factory's `~/.config/tehas/env` as `TEHAS_MCP_DASHBOARD_KEYS`:
-
-```
-key="$(openssl rand -hex 32)"
-printf '%s' "$key" | sudo industry secrets set INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE
-```
-
-### In order
-
-1. The host runs a release with `industry-concierge` in `/usr/local/bin`
-   before `[concierge]` reaches it. The settings arrive by the settings pull,
-   and an older binary refuses an unknown table, so `industry upgrade` first.
-2. Each factory's tehas reports `mcp-dashboard-keys` in `tehas api --json`,
-   and `panels` for its panel. `concierge create` refuses a managed factory
-   without `mcp-dashboard-keys` before it touches anything.
-3. In a pull request to the settings: `[concierge]`, with `[gateway]` and a
-   pool with servers. Not `TEHAS_MCP` in a managed factory's `instance.env`,
-   and not `TEHAS_MCP_DASHBOARD_KEYS` in any: the check refuses both.
-4. Once the merge has reached the host:
-
-   ```
-   sudo industry init                        # the keys, then a gateway restart
-   sudo industry factory create acme-web     # each managed factory: its dashboard key
-   sudo industry concierge create
-   ```
-
-   The gateway reads its callers only when it starts. One restarted after the
-   settings landed and before `init` starts without the concierge and says
-   so in its log; `init` brings it in.
-5. Try it on the tailnet: `http://concierge.<suffix>/f/<project>`.
-6. Nothing to run on the factories: each factory's dashboard shows the
-   concierge in its menu, under `[concierge] label`, from the workshop's
-   bridge answer, and opens it in its dock.
-
-`concierge create` does, for each factory: the feature and public repository
-checks, the container at its fixed address on the bridge, the secrets and
-`config.json`, the program and the unit, and a restart and the service's
-answer on `/health`. It runs nothing on a factory's dashboard. A run that fails on the
-way leaves the old secrets in place, and the next run does it all again. Run
-it again after `industry upgrade`, which does not touch the concierge's
-container. For the wizard's card, see "The ticket wizard" above.
-
-### Watching it
-
-```
-sudo industry concierge status
-```
-
-prints each factory's counts for today and yesterday as JSON: conversations,
-messages, tokens, drafts, filed, refusals by word, and the gate's state. The
-gateway counts `concierge` as a caller of its own, so its spend shows on
-`industry status` too.
-
-### Stopping it
-
-There is no `concierge stop` or `remove` command.
-
-- For every visitor at once: `sudo incus stop concierge`. The panel then shows
-  a failed frame, until `tehas panel clear concierge` as each factory's user.
-- For one factory: take it out of `[concierge]` in a pull request, then once
-  the merge has reached the host, `sudo industry factory create <project>`
-  and `sudo industry concierge create`. The first writes the factory's env with
-  no dashboard key and restarts its running MCP server, so the old key stops
-  working at once. A factory in neither `[concierge]` nor `[workshop]` keeps
-  its MCP server stopped after that, unless its own env switches it on. Then
-  `tehas panel clear concierge` as the factory's user.
-- For a factory that is not managed: remove the key from its
-  `TEHAS_MCP_DASHBOARD_KEYS`, restart its MCP server, and clear the panel.
-
-### The owner's steps
-
-No pull request does these:
-
-1. Choose the first factory. It needs a public repository.
-2. Move that factory to a tehas release whose `tehas api --json` lists
-   `mcp-dashboard-keys`, and `panels` for its panel.
-3. Add `[concierge]` to the settings by a pull request, after the host runs
-   the release with `industry-concierge`.
-4. Run `industry init`, `factory create` if managed, then `concierge create`.
-5. Try it on the tailnet name.
-6. Give the public name its way in, in the machine repository: something
-   public that ends TLS at `url`'s name, forwards to the container's port, and
-   sets `address_header` itself on every request, overwriting what the client
-   sent. A Cloudflare tunnel or a proxy on a public machine both do.
-7. Nothing on the factories: their menus show the concierge. Watch
-   `concierge status`.

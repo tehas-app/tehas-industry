@@ -42,9 +42,7 @@ the work (`docs/plans/2026-11-07-workshop-rename.md`).
 `docs/upgrade-2.0.md` is the guide for moving a host from 1.0.x to 2.0:
 the config check, the settings change, then the upgrade.
 
-`deploy/README.md` says how to run industry on one machine. Its "Concierge"
-section covers the optional customer service bot for visitors: its settings,
-its secrets, the order to run it in and how to stop it.
+`deploy/README.md` says how to run industry on one machine.
 
 ## Building
 

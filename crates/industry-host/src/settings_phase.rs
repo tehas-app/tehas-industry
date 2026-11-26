@@ -358,17 +358,6 @@ fn secrets<R: Runner, P: Prompt>(
     if let Some(workshop) = &s.workshop {
         generated.extend(workshop.factories.iter().map(|f| settings::mcp_key_env(f)));
     }
-    // The concierge's keys are industry's too: factory create gives each
-    // factory its dashboard key.
-    if let Some(concierge) = &s.concierge {
-        generated.push(settings::gateway_key_env(settings::CONCIERGE));
-        generated.extend(
-            concierge
-                .factories
-                .keys()
-                .map(|f| settings::concierge_mcp_key_env(f)),
-        );
-    }
     // The key the workshop takes the wizard's calls with: both get it, from
     // `workshop create` and `wizard create`.
     if s.wizard.is_some() {

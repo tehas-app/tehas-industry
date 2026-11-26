@@ -186,8 +186,8 @@ timeout waits it once: give it a bound of its own where the code takes one,
 or wait several questions out at once. A change that goes over the budget
 says so in its pull request.
 
-The scripts and styles of the workshop, the wizard and the concierge are
-served by names that hold a hash of their bytes, from the generated
+The scripts and styles of the workshop and the wizard are served by names
+that hold a hash of their bytes, from the generated
 `src/assets.rs` in each of those crates. After changing a file in their
 `assets/` folders, run `cargo xtask web`; the gate fails while a generated
 file is stale. Pages name a script or style by its constant

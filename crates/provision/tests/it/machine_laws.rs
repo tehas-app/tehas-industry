@@ -362,7 +362,6 @@ fn a_boot_is_scripted() {
 #[test]
 fn a_service_container_is_named_by_its_owner() {
     assert_eq!(Target::Service(Service::Workshop).name(), "workshop");
-    assert_eq!(Target::Service(Service::Concierge).name(), "concierge");
     assert_eq!(
         Fault::Refused(Refusal::Invalid, Said::new("one\ntwo")).to_string(),
         "one"
