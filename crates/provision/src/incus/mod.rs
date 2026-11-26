@@ -21,7 +21,6 @@ pub(crate) mod transport;
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
-use factory::Output;
 use crate::create::{BOOT_PAUSE, Boot as BootSeen, Runner, TIMED_OUT, boot_state};
 use crate::machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got, GuestFile,
@@ -30,6 +29,7 @@ use crate::machines::{
     Reach, Refusal, Run, Said, Secret, Sent, Size, Target, UserName, Version,
 };
 use argv::{Line, PROGRAM};
+use factory::Output;
 use transport::{How, OverRunner, Transport};
 
 /// How a caller of today words a failure of one operation: in front of an
