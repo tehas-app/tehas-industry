@@ -141,10 +141,6 @@ pub(crate) async fn pass_on(
     store: &Store,
     features: Vec<&'static str>,
 ) -> Result<(), String> {
-    let fake = fake_mcp::start(fake_mcp::Script::default().tool(
-        FactoryTool::Status.name(),
-        json!({"status": "pass", "repo": "acme/acme-web", "cycles": []}),
-    ));
     let pages: Vec<Value> = serde_json::from_str(include_str!(
         "../../../workshop-sync/tests/fixtures/ticket-pages.json"
     ))
@@ -158,8 +154,22 @@ pub(crate) async fn pass_on(
             crate::ports_fake::put(&world, issue);
         }
     }
+    pass_over(app, store, features, &world).await
+}
+
+/// [`pass_on`] synced against `world`.
+pub(crate) async fn pass_over(
+    app: &App,
+    store: &Store,
+    features: Vec<&'static str>,
+    world: &tehas_ports::fake::World,
+) -> Result<(), String> {
+    let fake = fake_mcp::start(fake_mcp::Script::default().tool(
+        FactoryTool::Status.name(),
+        json!({"status": "pass", "repo": "acme/acme-web", "cycles": []}),
+    ));
     let queue = workshop_sync::github::QueueSite {
-        site: Arc::new(tehas_ports::fake::FakeSite::new(&world)),
+        site: Arc::new(tehas_ports::fake::FakeSite::new(world)),
         kept: None,
         me: workshop_sync::github::Me::known(),
     };

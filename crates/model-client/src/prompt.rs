@@ -1,6 +1,6 @@
 //! One question, no tools: the model reads what it is given and answers with
-//! text, so it has no token, repository or network. Millwright and the
-//! engineer ask this way. A schema, when given, constrains the answer.
+//! text, so it has no token, repository or network. Millwright asks this
+//! way. A schema, when given, constrains the answer.
 
 use std::future::Future;
 
