@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::backend::Output;
+use super::factory::Output;
 use crate::machines::{Fault, NameSuffix, Op, Presence, Refusal, Said, Sent, Version};
 
 /// The part of `query /1.0/instances/<n>/state` the adapter reads.
@@ -194,7 +194,7 @@ pub(crate) fn missing_file(out: &Output) -> bool {
 
 /// The first line of an answer, trimmed.
 pub(crate) fn line(stdout: &[u8]) -> String {
-    crate::backend::first_line(stdout)
+    super::factory::first_line(stdout)
 }
 
 pub(crate) fn number<T: std::str::FromStr>(stdout: &[u8]) -> Option<T> {
