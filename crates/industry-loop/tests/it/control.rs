@@ -117,7 +117,10 @@ fn a_factory_at_its_budget_is_held_with_the_spec_s_reason() {
     let l = limit_to_send(&a, None, 0).unwrap();
     assert_eq!(l.reason.as_deref(), Some("industry: token budget spent"));
     assert_eq!(reason(Why::BudgetSpent), "industry: token budget spent");
-    assert!(l.args().is_some(), "tehas would take it");
+    assert!(
+        crate::asked::limit_args(&l).is_some(),
+        "tehas would take it"
+    );
 }
 
 fn allowance(cycles: u32, plan: bool) -> Allowance {
@@ -135,7 +138,10 @@ fn a_first_limit_is_sent_with_an_expiry_of_three_periods() {
     assert_eq!((l.cycles, l.plan, l.for_seconds), (2, true, LIMIT_FOR));
     assert_eq!(LIMIT_FOR, 90);
     assert_eq!(l.reason.as_deref(), Some(reason(Why::Priority)));
-    assert!(l.args().is_some(), "tehas would take it");
+    assert!(
+        crate::asked::limit_args(&l).is_some(),
+        "tehas would take it"
+    );
 }
 
 #[test]
@@ -192,7 +198,7 @@ fn every_reason_is_one_short_line_tehas_takes() {
         let mut a = allowance(1, true);
         a.why = why;
         assert!(
-            limit_to_send(&a, None, 0).unwrap().args().is_some(),
+            crate::asked::limit_args(&limit_to_send(&a, None, 0).unwrap()).is_some(),
             "{why:?}"
         );
     }
@@ -202,7 +208,7 @@ fn every_reason_is_one_short_line_tehas_takes() {
 fn a_disk_hold_is_sent_as_a_limit_of_0_that_expires() {
     let mut a = allowance(0, false);
     a.why = Why::DiskHeld;
-    let args = limit_to_send(&a, None, 0).unwrap().args().unwrap();
+    let args = crate::asked::limit_args(&limit_to_send(&a, None, 0).unwrap()).unwrap();
     assert_eq!(
         args,
         [
