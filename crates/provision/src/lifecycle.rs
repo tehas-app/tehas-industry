@@ -512,7 +512,8 @@ async fn newest_release<B: Backend>(
 
 /// Whether release tag `a` comes after `b`. A tag that does not parse is
 /// never newer, so a lookup cannot move a factory to a value it cannot read.
-/// A prerelease comes before its release.
+/// A prerelease comes before its release, alpha before beta before rc, and
+/// a higher number of a stage is newer.
 pub fn newer(a: &str, b: &str) -> bool {
     match (tag_key(a), tag_key(b)) {
         (Some(a), Some(b)) => a > b,
@@ -521,16 +522,11 @@ pub fn newer(a: &str, b: &str) -> bool {
     }
 }
 
-/// The order of a release tag `vX.Y.Z[-pre]`, none for any other text.
-fn tag_key(t: &str) -> Option<(u64, u64, u64, bool)> {
-    let rest = t.strip_prefix('v')?;
-    let (v, pre) = match rest.split_once('-') {
-        Some((v, _)) => (v, true),
-        None => (rest, false),
-    };
-    let mut n = v.split('.').map(|p| p.parse::<u64>().ok());
-    let k = (n.next()??, n.next()??, n.next()??, !pre);
-    n.next().is_none().then_some(k)
+/// The order of a release tag `vX.Y.Z[-pre]`, none for any other text: the
+/// family's one order, [`queue::milestone::Tag`], the same the upgrade
+/// reads (B67's one owner).
+fn tag_key(t: &str) -> Option<queue::milestone::Tag> {
+    queue::milestone::Tag::parse(t)
 }
 
 /// Whether `tag` is older than [`factory_api::LOWEST`]. This is industry's

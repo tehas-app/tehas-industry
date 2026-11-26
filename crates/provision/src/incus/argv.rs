@@ -70,11 +70,19 @@ pub struct Line {
 }
 
 impl Line {
-    fn incus(args: Vec<String>) -> Line {
+    pub(crate) fn incus(args: Vec<String>) -> Line {
         Line {
             program: PROGRAM,
             args,
         }
+    }
+
+    pub fn program(&self) -> &'static str {
+        self.program
+    }
+
+    pub fn args(&self) -> &[String] {
+        &self.args
     }
 
     /// The program and its words, as a sample names them.

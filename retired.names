@@ -1447,6 +1447,9 @@ push::MCP_DASHBOARD_KEYS	concierge removed
 FactoryTool::DASHBOARD	concierge removed
 \bon_dashboard\b	concierge removed
 
+# A list of decisions reads whole or not at all (grade R4, IND-G11b).
+\blist_of_decisions\b	R4 IND-G11b
+
 # IND-G9: factory-api's old twins, pub(crate) before beta.1
 factory_api::factory::status_args	IND-G9
 factory_api::factory::status_text_args	IND-G9

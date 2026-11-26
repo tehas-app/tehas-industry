@@ -153,6 +153,9 @@ pub struct Facts<'a> {
     /// Its running cycle and its planning turn, from `tehas status --json`.
     pub run: Option<&'a Running>,
     pub turn: Option<&'a Planning>,
+    /// The status was read but its planning turns were not: `turn` is then
+    /// none because nothing could be said, not because no turn runs.
+    pub turns_unread: bool,
     /// Its lines of `tehas history --json --issue N`, oldest first.
     pub history: Option<&'a [Cycle]>,
     pub pr: Option<Change<'a>>,
@@ -575,10 +578,16 @@ fn in_line(r: &Read<'_>) -> Line {
     }
 }
 
+/// What the box says of planning turns the status did not read whole.
+const TURNS_UNREAD: &str = "The factory's planning turns could not be read.";
+
 fn planning(r: &Read<'_>) -> Line {
     let mut row = vec![what("Drafting the plan")];
     let mut under = Fact::default();
-    if let Some(t) = r.f.turn {
+    if r.f.turns_unread {
+        row.push(text(TURNS_UNREAD));
+        under = fact("not read");
+    } else if let Some(t) = r.f.turn {
         // tehas gives a turn no limit: "turn 2", never "2 of N".
         row.push(value("turn ", t.turn.to_string(), ""));
         under = fact(format!("turn {}", t.turn));
