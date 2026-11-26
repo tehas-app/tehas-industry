@@ -1,0 +1,797 @@
+//! create's install part as it asked and said at c22f742a, before IND-G1
+//! slice 5b moved it onto the port: each line, the runner method it went
+//! through, its input, each line said and each error, written out, so the
+//! caller is held to them whichever way it asks.
+
+use std::io;
+use std::path::Path;
+
+use super::parity::{Asked, BOOM, Rec, by, m, run_saying};
+use provision::create::{self, From, Ids, Setup, Sources, Step};
+
+const IDS: Ids = Ids {
+    uid: 1001,
+    gid: 1002,
+};
+const HOME: &str = "/home/tehas";
+const PLATFORM: &str = "/home/tehas/tehas/platform";
+const CURRENT: &str = "/home/tehas/tehas/current";
+const CONFIG: &str = "/home/tehas/.config/tehas";
+
+/// A command as the factory's user in `cwd`, as create's `as_user` wrote it.
+fn user(cwd: &str, cmd: &str) -> String {
+    format!(
+        "incus exec a --cwd {cwd} --env XDG_RUNTIME_DIR=/run/user/1001 \
+         --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
+         --env PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
+         /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+         -- runuser -u tehas -- {cmd}"
+    )
+}
+
+/// A file pushed to the factory's user, mode 0600.
+fn pushed(from: &str, to: &str) -> String {
+    format!("incus file push {from} a{to} --uid 1001 --gid 1002 --mode 0600")
+}
+
+/// Lines with what each was given on its standard input.
+fn with_input(lines: &[(&str, &str, Option<&str>)]) -> Vec<Asked> {
+    lines
+        .iter()
+        .map(|(how, l, i)| {
+            (
+                (*how).to_owned(),
+                (*l).to_owned(),
+                i.map(|i| i.as_bytes().to_vec()),
+            )
+        })
+        .collect()
+}
+
+/// Each line of `fails` failing, by its start, stops `steps` in the words of
+/// its step `what`, and nothing after it is asked; so does each breaking.
+fn each_fails_in_its_words(steps: &[Step], base: impl Fn() -> Rec, fails: &[(&str, &str)]) {
+    for (line, what) in fails {
+        let failed = base().with(line, 1, "", BOOM);
+        let (done, _) = run_saying(&failed, steps);
+        assert_eq!(done.unwrap_err(), format!("{what}: exit 1: {BOOM}"));
+        let asked = failed.take();
+        assert!(
+            asked.last().unwrap().1.starts_with(line),
+            "{line}: {asked:?}"
+        );
+        let broken = base().failing(line, io::ErrorKind::BrokenPipe, "incus: broken");
+        let (done, _) = run_saying(&broken, steps);
+        assert_eq!(done.unwrap_err(), format!("{what}: incus: broken"));
+    }
+}
+
+fn release_steps() -> Vec<Step> {
+    create::release_steps(&m(), Path::new("/tmp/release"), "v1.0.0")
+}
+
+#[test]
+fn the_release_steps_ask_and_say_as_at_c22f742a() {
+    let r = Rec::default();
+    let (done, said) = run_saying(&r, &release_steps());
+    done.unwrap();
+    let install = "incus exec a -- sh /var/tmp/tehas-release/install --version v1.0.0 \
+                   --from /var/tmp/tehas-release tehas";
+    assert_eq!(
+        r.take(),
+        by(&[
+            (
+                "run_env",
+                "incus exec a -- rm -rf -- /var/tmp/tehas-release"
+            ),
+            ("run_env", "incus exec a -- apt-get update -q"),
+            (
+                "run_env",
+                "incus file push --recursive /tmp/release a/var/tmp/"
+            ),
+            ("run_env", install),
+        ])
+    );
+    assert_eq!(
+        said,
+        [
+            "clear the release directory on the machine",
+            "refresh the package index",
+            "push the release",
+            "install tehas v1.0.0",
+        ]
+    );
+    each_fails_in_its_words(
+        &release_steps(),
+        Rec::default,
+        &[
+            (
+                "incus exec a -- rm",
+                "clear the release directory on the machine",
+            ),
+            ("incus exec a -- apt-get", "refresh the package index"),
+            ("incus file push", "push the release"),
+            ("incus exec a -- sh", "install tehas v1.0.0"),
+        ],
+    );
+}
+
+fn sources<'a>(from: From<'a>, files: &'a [String], mcp: bool) -> Sources<'a> {
+    Sources {
+        from,
+        instance: Path::new("/repo/factories/a"),
+        instance_files: files,
+        instance_env: Path::new("/tmp/x/instance.env"),
+        models: Some(Path::new("/tmp/x/models.json")),
+        instance_dir: Path::new("/tmp/x/instance-dir"),
+        env: Path::new("/tmp/x/env"),
+        app_key: Some(Path::new("/tmp/x/github-app.pem")),
+        mcp,
+    }
+}
+
+fn files() -> Vec<String> {
+    vec!["instance.env".to_owned(), "models.json".to_owned()]
+}
+
+/// Runs the three parts in turn, as `apply` does when nothing fails.
+fn run_parts(r: &Rec, parts: &create::Parts) -> Vec<String> {
+    let mut said = Vec::new();
+    for part in [&parts.prepare, &parts.apply, &parts.finish] {
+        let (done, s) = run_saying(r, part);
+        done.unwrap();
+        said.extend(s);
+    }
+    said
+}
+
+const NO_CHECKOUT: &str = "incus exec a -- test -d /home/tehas/tehas/platform/.git";
+const MAKE_CONFIG: &str = "incus exec a -- install -d -m 700 -o tehas -g tehas \
+                           /home/tehas/.config /home/tehas/.config/tehas \
+                           /home/tehas/.config/tehas/instance";
+const START_UNITS: &str = "bash -c systemctl --user list-unit-files --state=enabled --plain \
+                           --no-legend 'tehas-*.timer' 'tehas-*.path' | cut -d' ' -f1 \
+                           | xargs -r systemctl --user start";
+const START_ROUTER: &str = "bash -c systemctl --user is-enabled -q tehas-preview.timer || exit 0; \
+                            . /home/tehas/tehas/env.sh && \
+                            docker compose -f /home/tehas/tehas/edge/router.compose.yaml up -d";
+const RESTART_MCP: &str = "sh -c systemctl --user is-active --quiet tehas-mcp.service || exit 0; \
+                           exec systemctl --user try-restart tehas-mcp.service";
+
+/// The pushes every install makes, in order, with the app's key `to`.
+fn the_pushes(key_to: &str) -> Vec<(&'static str, String)> {
+    let instance = format!("{CONFIG}/instance");
+    vec![
+        (
+            "run_env",
+            pushed("/tmp/x/instance.env", &format!("{instance}/instance.env")),
+        ),
+        (
+            "run_env",
+            pushed("/tmp/x/models.json", &format!("{instance}/models.json")),
+        ),
+        (
+            "run_env",
+            pushed("/tmp/x/instance-dir", &format!("{CONFIG}/instance-dir")),
+        ),
+        ("run_env", pushed("/tmp/x/env", &format!("{CONFIG}/env"))),
+        ("run_env", pushed("/tmp/x/github-app.pem", key_to)),
+    ]
+}
+
+fn owned(lines: &[(&str, String)]) -> Vec<Asked> {
+    lines
+        .iter()
+        .map(|(how, l)| ((*how).to_owned(), l.clone(), None))
+        .collect()
+}
+
+#[test]
+fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
+    let files = files();
+    let parts = create::install_parts(
+        &m(),
+        IDS,
+        &sources(
+            From::Checkout {
+                platform: Path::new("/tmp/x/platform"),
+                replace: false,
+            },
+            &files,
+            false,
+        ),
+    );
+    let r = Rec::answering(&[(NO_CHECKOUT, 1, "")]);
+    let said = run_parts(&r, &parts);
+    let mut want = vec![
+        (
+            "run_env",
+            "incus exec a -- install -d -o tehas -g tehas /home/tehas/tehas".to_owned(),
+        ),
+        ("ask", NO_CHECKOUT.to_owned()),
+        (
+            "run_env",
+            "incus file push --recursive /tmp/x/platform a/home/tehas/tehas/".to_owned(),
+        ),
+        (
+            "run_env",
+            "incus exec a -- chown -R tehas:tehas /home/tehas/tehas/platform".to_owned(),
+        ),
+        ("run_env", MAKE_CONFIG.to_owned()),
+    ];
+    want.extend(the_pushes(&format!("{CONFIG}/github-app.pem")));
+    want.extend([
+        (
+            "run_env",
+            "incus exec a --cwd /home/tehas/tehas/platform -- ./bootstrap.sh root tehas".to_owned(),
+        ),
+        ("run_env", user(PLATFORM, "./bootstrap.sh user")),
+        ("run_env", user(PLATFORM, "./bootstrap.sh check")),
+        ("run_last_error", user(PLATFORM, "./install.sh")),
+        (
+            "run_env",
+            user(HOME, "systemctl --user enable tehas-clean.timer"),
+        ),
+        ("run_env", user(HOME, START_UNITS)),
+        ("run_env", user(HOME, START_ROUTER)),
+        ("run_env", user(PLATFORM, "./install.sh --check")),
+        ("run_env", user(HOME, RESTART_MCP)),
+    ]);
+    assert_eq!(r.take(), owned(&want));
+    assert_eq!(
+        said,
+        [
+            "make ~/tehas",
+            "push the platform checkout",
+            "give the checkout to the factory user",
+            "make ~/.config/tehas",
+            "push instance.env",
+            "push models.json",
+            "point tehas at the instance",
+            "push the tokens",
+            "push the app's key",
+            "bootstrap.sh root",
+            "bootstrap.sh user",
+            "bootstrap.sh check",
+            "install.sh",
+            "enable the cleaner's timer",
+            "start the enabled timers and paths",
+            "start the edge router where it is wanted",
+            "install.sh --check",
+            "restart a running MCP server on the new env",
+        ]
+    );
+    // A checkout that is there is kept.
+    let r = Rec::default();
+    let (done, said) = run_saying(&r, &parts.prepare);
+    done.unwrap();
+    assert_eq!(said[1], "push the platform checkout: already done");
+    assert!(r.take().iter().all(|(_, l, _)| !l.contains("file push")));
+
+    let all = [parts.prepare, parts.apply, parts.finish].concat();
+    let base = || Rec::answering(&[(NO_CHECKOUT, 1, "")]);
+    each_fails_in_its_words(
+        &all,
+        base,
+        &[
+            ("incus exec a -- install -d -o", "make ~/tehas"),
+            ("incus file push --recursive", "push the platform checkout"),
+            (
+                "incus exec a -- chown",
+                "give the checkout to the factory user",
+            ),
+            (MAKE_CONFIG, "make ~/.config/tehas"),
+            ("incus file push /tmp/x/env", "push the tokens"),
+            (
+                "incus file push /tmp/x/github-app.pem",
+                "push the app's key",
+            ),
+            (
+                "incus exec a --cwd /home/tehas/tehas/platform --",
+                "bootstrap.sh root",
+            ),
+            (&user(PLATFORM, "./install.sh"), "install.sh"),
+            (
+                &user(HOME, RESTART_MCP),
+                "restart a running MCP server on the new env",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn an_upgrade_from_a_checkout_stages_it_as_at_c22f742a() {
+    let files = files();
+    let parts = create::install_parts(
+        &m(),
+        IDS,
+        &sources(
+            From::Checkout {
+                platform: Path::new("/tmp/x/platform"),
+                replace: true,
+            },
+            &files,
+            false,
+        ),
+    );
+    let r = Rec::default();
+    let (done, said) = run_saying(&r, &parts.prepare);
+    done.unwrap();
+    assert_eq!(
+        r.take(),
+        by(&[
+            (
+                "run_env",
+                "incus exec a -- install -d -o tehas -g tehas /home/tehas/tehas"
+            ),
+            (
+                "run_env",
+                "incus exec a -- rm -rf -- /home/tehas/tehas-upgrade"
+            ),
+            (
+                "run_env",
+                "incus exec a -- install -d -o tehas -g tehas /home/tehas/tehas-upgrade"
+            ),
+            (
+                "run_env",
+                "incus file push --recursive /tmp/x/platform a/home/tehas/tehas-upgrade/"
+            ),
+            (
+                "run_env",
+                "incus exec a -- mv -T /home/tehas/tehas/platform /home/tehas/tehas-upgrade/old"
+            ),
+            (
+                "run_env",
+                "incus exec a -- mv -T /home/tehas/tehas-upgrade/platform /home/tehas/tehas/platform"
+            ),
+            (
+                "run_env",
+                "incus exec a -- chown -R tehas:tehas /home/tehas/tehas/platform"
+            ),
+            ("run_env", MAKE_CONFIG),
+        ])
+    );
+    assert_eq!(
+        said,
+        [
+            "make ~/tehas",
+            "clear the staging directory",
+            "make the staging directory",
+            "push the new platform checkout",
+            "set the old checkout aside",
+            "put the new checkout in place",
+            "give the checkout to the factory user",
+            "make ~/.config/tehas",
+        ]
+    );
+}
+
+fn setup() -> Setup {
+    Setup {
+        instance: settings::Instance {
+            repo: "acme/web".to_owned(),
+            control: "1".to_owned(),
+            labellers: vec!["alice".to_owned(), "bob".to_owned()],
+            provider: "local".to_owned(),
+            model: "small-model".to_owned(),
+        },
+        endpoint: "https://models.example/v1".to_owned(),
+        app_key: Some(format!("{CONFIG}/github-app.pem.setup")),
+        app_id: Some(7),
+    }
+}
+
+const SETUP: &str = "/home/tehas/tehas/current/bin/tehas setup --repo acme/web \
+                     --labelers alice bob --control-issue 1 --provider local \
+                     --model small-model --endpoint https://models.example/v1 \
+                     --app-id 7 --app-key-file /home/tehas/.config/tehas/github-app.pem.setup";
+
+#[test]
+fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
+    let files = files();
+    let setup = setup();
+    let parts = create::install_parts(
+        &m(),
+        IDS,
+        &sources(From::Release { setup: &setup }, &files, true),
+    );
+    let check = user(CURRENT, "./install.sh --check");
+    let r = Rec::default();
+    let said = run_parts(&r, &parts);
+    let mut want = vec![("run_env", MAKE_CONFIG.to_owned())];
+    want.extend(the_pushes(&format!("{CONFIG}/github-app.pem.setup")));
+    want.extend([
+        ("run_last_error", user(HOME, SETUP)),
+        (
+            "run_env",
+            "incus exec a -- rm -f -- /home/tehas/.config/tehas/github-app.pem.setup".to_owned(),
+        ),
+        (
+            "run_env",
+            user(HOME, "systemctl --user enable tehas-clean.timer"),
+        ),
+        ("run_env", user(HOME, START_UNITS)),
+        ("run_env", user(HOME, START_ROUTER)),
+        ("ask", check.clone()),
+        ("run_env", check.clone()),
+        (
+            "run_env",
+            user(HOME, "systemctl --user enable tehas-mcp.service"),
+        ),
+        (
+            "run_env",
+            user(HOME, "systemctl --user restart tehas-mcp.service"),
+        ),
+    ]);
+    assert_eq!(r.take(), owned(&want));
+    assert_eq!(
+        said,
+        [
+            "make ~/.config/tehas",
+            "push instance.env",
+            "push models.json",
+            "point tehas at the instance",
+            "push the tokens",
+            "push the app's key",
+            "tehas setup",
+            "remove the app key setup was given",
+            "enable the cleaner's timer",
+            "start the enabled timers and paths",
+            "start the edge router where it is wanted",
+            "bring the tools level with the release (bootstrap.sh user): already done",
+            "install.sh --check",
+            "switch the MCP server on",
+            "start the MCP server with the key",
+        ]
+    );
+
+    // Tools behind the release's pins are brought level, then checked.
+    let r = Rec::answering(&[(&check, 1, "")]);
+    let (done, said) = run_saying(&r, &parts.finish);
+    assert_eq!(done.unwrap_err(), "install.sh --check: exit 1");
+    assert_eq!(
+        said[4..],
+        [
+            "bring the tools level with the release (bootstrap.sh user)",
+            "install.sh --check"
+        ]
+    );
+    assert_eq!(
+        r.take()[4..],
+        owned(&[
+            ("ask", check.clone()),
+            ("run_env", user(CURRENT, "./bootstrap.sh user")),
+            ("run_env", check),
+        ])
+    );
+
+    let all = [parts.prepare, parts.apply, parts.finish].concat();
+    each_fails_in_its_words(
+        &all,
+        Rec::default,
+        &[
+            (&user(HOME, SETUP), "tehas setup"),
+            (
+                "incus exec a -- rm -f",
+                "remove the app key setup was given",
+            ),
+            (
+                &user(HOME, "systemctl --user restart tehas-mcp.service"),
+                "start the MCP server with the key",
+            ),
+        ],
+    );
+    // The last line setup said on standard error is its failure.
+    let refused = Rec::default().with(&user(HOME, SETUP), 78, "", "TEHAS_REPO: refused");
+    let (done, _) = run_saying(&refused, &all);
+    assert_eq!(
+        done.unwrap_err(),
+        "tehas setup: exit 78: TEHAS_REPO: refused"
+    );
+}
+
+#[test]
+fn the_machine_table_asks_and_says_as_at_c22f742a() {
+    let extra = settings::FactoryMachine {
+        packages: vec!["sqlite3".to_owned()],
+        ssh_keys: vec!["ssh-ed25519 AAAA k".to_owned()],
+    };
+    let steps = create::machine_extra_steps(&m(), IDS, &extra);
+    let dpkg = "incus exec a -- dpkg -s sqlite3 openssh-server";
+    let r = Rec::answering(&[(dpkg, 1, "")]);
+    let (done, said) = run_saying(&r, &steps);
+    done.unwrap();
+    let rules = "PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
+                 PermitRootLogin no\nAllowUsers tehas\n";
+    let keys_to = user(HOME, "tee -- /home/tehas/.ssh/authorized_keys");
+    assert_eq!(
+        r.take(),
+        with_input(&[
+            ("ask", dpkg, None),
+            ("run_env", "incus exec a -- apt-get update -q", None),
+            ("ask", dpkg, None),
+            (
+                "run_env",
+                "incus exec a -- env DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
+                 -- sqlite3 openssh-server",
+                None
+            ),
+            (
+                "input",
+                "incus exec a -- tee /etc/ssh/sshd_config.d/10-industry.conf",
+                Some(rules)
+            ),
+            ("run_env", "incus exec a -- sshd -t", None),
+            (
+                "run_env",
+                &user(HOME, "install -d -m 700 -- /home/tehas/.ssh"),
+                None
+            ),
+            ("input", &keys_to, Some("ssh-ed25519 AAAA k\n")),
+            (
+                "run_env",
+                &user(HOME, "chmod 600 -- /home/tehas/.ssh/authorized_keys"),
+                None
+            ),
+            (
+                "run_env",
+                "incus exec a -- systemctl enable --now ssh",
+                None
+            ),
+            ("run_env", "incus exec a -- systemctl restart ssh", None),
+        ])
+    );
+    assert_eq!(
+        said,
+        [
+            "refresh the package index",
+            "install the factory's packages",
+            "write sshd's rules",
+            "check sshd's rules",
+            "make ~/.ssh",
+            "write the keys that may log in",
+            "close the keys file",
+            "offer SSH",
+            "start sshd with its rules",
+        ]
+    );
+    // Packages that are there are left alone.
+    let r = Rec::default();
+    let (done, said) = run_saying(&r, &steps[..2]);
+    done.unwrap();
+    assert_eq!(
+        said,
+        [
+            "refresh the package index: already done",
+            "install the factory's packages: already done"
+        ]
+    );
+    assert_eq!(r.take(), by(&[("ask", dpkg), ("ask", dpkg)]));
+    each_fails_in_its_words(
+        &steps,
+        || Rec::answering(&[(dpkg, 1, "")]),
+        &[
+            ("incus exec a -- tee", "write sshd's rules"),
+            ("incus exec a -- sshd", "check sshd's rules"),
+            (&keys_to, "write the keys that may log in"),
+            (
+                "incus exec a -- systemctl restart",
+                "start sshd with its rules",
+            ),
+        ],
+    );
+}
+
+const KEPT: &str = "/home/tehas/.config/tehas/industry-kept";
+
+#[test]
+fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
+    let kept = ["instance".to_owned(), "env".to_owned()];
+    let r = Rec::default();
+    let (done, said) = run_saying(&r, &create::keep_steps(&m(), IDS, &kept));
+    done.unwrap();
+    assert_eq!(
+        r.take(),
+        owned(&[
+            ("run_env", user(HOME, &format!("mkdir -m 700 -- {KEPT}"))),
+            (
+                "run_env",
+                user(
+                    HOME,
+                    &format!("cp -a -- {CONFIG}/instance {CONFIG}/env {KEPT}/")
+                )
+            ),
+        ])
+    );
+    assert_eq!(
+        said,
+        [
+            "make the place for the previous files",
+            "keep the previous files"
+        ]
+    );
+
+    let (done, said) = run_saying(&r, &create::restore_steps(&m(), IDS, &kept));
+    done.unwrap();
+    let rm = format!(
+        "rm -rf -- {CONFIG}/instance {CONFIG}/env {CONFIG}/instance-dir \
+         {CONFIG}/github-app.pem {CONFIG}/github-app.pem.setup"
+    );
+    assert_eq!(
+        r.take(),
+        owned(&[
+            ("run_env", user(HOME, &rm)),
+            (
+                "run_env",
+                user(
+                    HOME,
+                    &format!("mv -t {CONFIG} -- {KEPT}/instance {KEPT}/env")
+                )
+            ),
+            ("run_env", user(HOME, &format!("rmdir -- {KEPT}"))),
+        ])
+    );
+    assert_eq!(
+        said,
+        [
+            "remove the files this run pushed",
+            "put the previous files back",
+            "remove the empty place they were kept",
+        ]
+    );
+    // A first create's files are removed, and nothing is put back.
+    let (done, said) = run_saying(&r, &create::restore_steps(&m(), IDS, &[]));
+    done.unwrap();
+    assert_eq!(r.take(), owned(&[("run_env", user(HOME, &rm))]));
+    assert_eq!(said, ["remove the files this run pushed"]);
+
+    let (done, said) = run_saying(&r, &create::forget_steps(&m(), IDS, &kept));
+    done.unwrap();
+    assert_eq!(
+        r.take(),
+        owned(&[("run_env", user(HOME, &format!("rm -rf -- {KEPT}")))])
+    );
+    assert_eq!(said, ["remove the copies of the previous files"]);
+    assert!(create::keep_steps(&m(), IDS, &[]).is_empty());
+    assert!(create::forget_steps(&m(), IDS, &[]).is_empty());
+
+    each_fails_in_its_words(
+        &create::keep_steps(&m(), IDS, &kept),
+        Rec::default,
+        &[("incus exec a", "make the place for the previous files")],
+    );
+    each_fails_in_its_words(
+        &create::restore_steps(&m(), IDS, &kept),
+        Rec::default,
+        &[(&user(HOME, "mv"), "put the previous files back")],
+    );
+}
+
+#[test]
+fn the_previous_files_are_listed_as_at_c22f742a() {
+    let find = user(
+        HOME,
+        "find /home/tehas/.config/tehas -mindepth 1 -maxdepth 2 -printf %P\n",
+    );
+    let r = Rec::answering(&[(
+        &find,
+        0,
+        "instance\ninstance/instance.env\nenv\ninstance-dir\n",
+    )]);
+    assert_eq!(
+        create::previous(&r, &m(), IDS).unwrap(),
+        ["instance", "env", "instance-dir"]
+    );
+    assert_eq!(r.take(), owned(&[("ask", find.clone())]));
+    // An empty instance directory is the one this run made.
+    let r = Rec::answering(&[(&find, 0, "instance\nenv\n")]);
+    assert_eq!(create::previous(&r, &m(), IDS).unwrap(), ["env"]);
+
+    let failed = Rec::default().with(&find, 1, "", BOOM);
+    assert_eq!(
+        create::previous(&failed, &m(), IDS).unwrap_err(),
+        format!("list the factory's files: exit 1: {BOOM}")
+    );
+    let broken = Rec::default().failing(&find, io::ErrorKind::BrokenPipe, "incus: broken");
+    assert_eq!(
+        create::previous(&broken, &m(), IDS).unwrap_err(),
+        "list the factory's files: incus: broken"
+    );
+    let left = Rec::answering(&[(&find, 0, "env\nindustry-kept\nindustry-kept/env\n")]);
+    assert_eq!(
+        create::previous(&left, &m(), IDS).unwrap_err(),
+        format!(
+            "{KEPT} on a holds the files a create kept and did not put back: put them \
+             back in {CONFIG} or remove {KEPT}, then create again"
+        )
+    );
+}
+
+const RULES: &str = r#"{"api":1,"required":["TEHAS_REPO","TEHAS_CONTROL_ISSUE"],"roles":["DEVELOPER"],"settings":[
+{"name":"TEHAS_REPO","rule":"repo","when":"required","default":null,"reason":"expected owner/name"}]}"#;
+
+#[test]
+fn the_settings_check_asks_and_says_as_at_c22f742a() {
+    let rules = user(
+        HOME,
+        "/home/tehas/tehas/current/libexec/console settings rules --json",
+    );
+    let valid = "incus exec a --cwd /home/tehas --env XDG_RUNTIME_DIR=/run/user/1001 \
+                 --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
+                 --env PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
+                 /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+                 --env TEHAS_HOME=/home/tehas/tehas \
+                 --env TEHAS_INSTANCE_DIR=/home/tehas/.config/tehas/instance \
+                 --env TEHAS_WORK_REPO=/home/tehas/tehas/repos/web \
+                 -- runuser -u tehas -- /home/tehas/tehas/current/libexec/console settings valid";
+    let pushed = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\n";
+    let check = |r: &Rec| {
+        let mut said = Vec::new();
+        let done =
+            create::factory_settings_check(r, &m(), IDS, "v1.0.0", pushed, &mut |l: &str| {
+                said.push(l.to_owned())
+            });
+        (done, said)
+    };
+    let fine = || Rec::answering(&[(&rules, 0, RULES), (valid, 0, "0\0\00\0\0")]);
+    let r = fine();
+    let (done, said) = check(&r);
+    done.unwrap();
+    assert_eq!(said, ["tehas v1.0.0 takes instance.env"]);
+    assert_eq!(
+        r.take(),
+        with_input(&[
+            ("ask", &rules, None),
+            (
+                "input",
+                valid,
+                Some("TEHAS_CONTROL_ISSUE\01\0TEHAS_REPO\0acme/web\0")
+            ),
+        ])
+    );
+    let refused = Rec::answering(&[
+        (&rules, 0, RULES),
+        (valid, 0, "0\0\01\0expected owner/name\0"),
+    ]);
+    assert_eq!(
+        check(&refused).0.unwrap_err(),
+        "tehas v1.0.0 refuses: TEHAS_REPO: expected owner/name"
+    );
+    for (line, what) in [
+        (rules.as_str(), "ask tehas for its settings rules"),
+        (valid, "check instance.env with tehas's rules"),
+    ] {
+        let failed = fine().with(line, 1, "", BOOM);
+        assert_eq!(
+            check(&failed).0.unwrap_err(),
+            format!("{what}: exit 1: {BOOM}")
+        );
+        let broken = fine().failing(line, io::ErrorKind::BrokenPipe, "incus: broken");
+        assert_eq!(
+            check(&broken).0.unwrap_err(),
+            format!("{what}: incus: broken")
+        );
+    }
+}
+
+#[test]
+fn a_question_as_the_user_asks_and_fails_as_at_c22f742a() {
+    let line = user("/", "tehas api");
+    let r = Rec::answering(&[(&line, 0, "{}\n")]);
+    let out = create::ask_as_user(&r, &m(), IDS, "/", "ask its api", &["tehas", "api"]).unwrap();
+    assert_eq!(out, b"{}\n");
+    assert_eq!(r.take(), owned(&[("ask", line.clone())]));
+    let failed = Rec::default().with(&line, 3, "", BOOM);
+    assert_eq!(
+        create::ask_as_user(&failed, &m(), IDS, "/", "ask its api", &["tehas", "api"]).unwrap_err(),
+        format!("ask its api: exit 3: {BOOM}")
+    );
+    let broken = Rec::default().failing(&line, io::ErrorKind::BrokenPipe, "incus: broken");
+    assert_eq!(
+        create::ask_as_user(&broken, &m(), IDS, "/", "ask its api", &["tehas", "api"]).unwrap_err(),
+        "ask its api: incus: broken"
+    );
+    // The line adopt and archive run themselves.
+    let l = create::as_user_line(&m(), IDS, "/", &["tehas", "api"]);
+    assert_eq!(format!("{} {}", l.program, l.args.join(" ")), line);
+}

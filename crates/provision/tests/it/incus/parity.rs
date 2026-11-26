@@ -20,7 +20,7 @@ use provision::{
 };
 
 /// One call of the runner: which method, the line, and its input.
-type Asked = (String, String, Option<Vec<u8>>);
+pub(super) type Asked = (String, String, Option<Vec<u8>>);
 
 /// An answer: what the command gave back, or the error it ended in.
 #[derive(Clone)]
@@ -32,13 +32,13 @@ enum Answer {
 /// Records every call, and answers each line by the longest start it was
 /// given, or exit 0 with nothing printed.
 #[derive(Default)]
-struct Rec {
+pub(super) struct Rec {
     asked: RefCell<Vec<Asked>>,
     answers: Vec<(String, Answer)>,
 }
 
 impl Rec {
-    fn answering(answers: &[(&str, i32, &str)]) -> Rec {
+    pub(super) fn answering(answers: &[(&str, i32, &str)]) -> Rec {
         let mut r = Rec::default();
         for (l, s, out) in answers {
             r = r.with(l, *s, out, "");
@@ -46,7 +46,7 @@ impl Rec {
         r
     }
 
-    fn with(mut self, line: &str, status: i32, stdout: &str, stderr: &str) -> Rec {
+    pub(super) fn with(mut self, line: &str, status: i32, stdout: &str, stderr: &str) -> Rec {
         self.answers.push((
             line.to_owned(),
             Answer::Out(Output {
@@ -58,7 +58,7 @@ impl Rec {
         self
     }
 
-    fn failing(mut self, line: &str, kind: io::ErrorKind, text: &'static str) -> Rec {
+    pub(super) fn failing(mut self, line: &str, kind: io::ErrorKind, text: &'static str) -> Rec {
         self.answers.push((line.to_owned(), Answer::Io(kind, text)));
         self
     }
@@ -90,7 +90,7 @@ impl Rec {
         }
     }
 
-    fn take(&self) -> Vec<Asked> {
+    pub(super) fn take(&self) -> Vec<Asked> {
         std::mem::take(&mut *self.asked.borrow_mut())
     }
 }
@@ -135,7 +135,7 @@ impl Runner for Rec {
     }
 }
 
-fn m() -> Machine<'static> {
+pub(super) fn m() -> Machine<'static> {
     Machine {
         name: "a",
         user: "tehas",
@@ -149,7 +149,7 @@ fn a() -> Target {
     Target::Factory(MachineName::new("a").unwrap())
 }
 
-fn quiet() -> impl FnMut(&str) {
+pub(super) fn quiet() -> impl FnMut(&str) {
     |_: &str| {}
 }
 
@@ -371,7 +371,7 @@ fn a_push_of_a_tree_is_the_release_s() {
 
 // --- What a failure says --------------------------------------------------
 
-const BOOM: &str = "Error: boom";
+pub(super) const BOOM: &str = "Error: boom";
 
 /// Today's error and the port's, for one failure of each kind: an answer
 /// that failed, and a call that ended in an error.
@@ -555,14 +555,14 @@ fn a_factory_s_line_is_fleet_s_of_before() {
 // c40758f1, so the caller is held to them whichever way it asks.
 
 /// Lines as the runner method of each asked them.
-fn by(lines: &[(&str, &str)]) -> Vec<Asked> {
+pub(super) fn by(lines: &[(&str, &str)]) -> Vec<Asked> {
     lines
         .iter()
         .map(|(how, l)| ((*how).to_owned(), (*l).to_owned(), None))
         .collect()
 }
 
-fn run_saying(r: &Rec, steps: &[create::Step]) -> (Result<(), String>, Vec<String>) {
+pub(super) fn run_saying(r: &Rec, steps: &[create::Step]) -> (Result<(), String>, Vec<String>) {
     let mut said = Vec::new();
     let done = create::run_steps(r, steps, &mut |l: &str| said.push(l.to_owned()));
     (done, said)
