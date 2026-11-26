@@ -73,7 +73,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use settings::Settings;
 use settings::view::disk::{Line as DiskLine, Section as Disk};
-pub use wire::disk::{Fs, Hold, State};
+pub use wire::disk::{Fs, Hold, State, human};
 
 use factory_api::{
     Api, CAP_DISK, CLEAN, CYCLE_WRITES, CycleKind, Cycles, DiskCycles, HISTORY, History,
@@ -457,22 +457,6 @@ pub fn writer(factories: &[Factory], previous: Option<&Finding>) -> Option<Write
         .max_by(|a, b| {
             (a.written, &a.factory, &a.container).cmp(&(b.written, &b.factory, &b.container))
         })
-}
-
-/// Bytes as a person reads them, in binary units.
-pub fn human(b: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut n = b as f64;
-    let mut unit = 0;
-    while n >= 1024.0 && unit < UNITS.len() - 1 {
-        n /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{b} B")
-    } else {
-        format!("{n:.1} {}", UNITS[unit])
-    }
 }
 
 fn state_word(s: State) -> &'static str {

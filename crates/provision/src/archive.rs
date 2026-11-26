@@ -438,7 +438,7 @@ fn fetch_analytics<R: Runner>(
         return Err(format!(
             "{what}: {}: the factory's settings are missing or malformed, or \
              its analytics are off and it did not say so as this reads; \
-             `tehas analytics report` as the factory's user says which",
+             `tehas analytics` as the factory's user says which",
             out.failure()
         ));
     }
