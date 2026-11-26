@@ -97,7 +97,7 @@ building features.
 | `exit` | A status `industry` may end with | Each `ExitCode::from` of an integer or an integer const in `crates/industry/src`, and `SUCCESS` and `FAILURE`. See "Exit statuses" |
 | `file` | A file the settings directory or the secrets directory may hold | `FACTORY_FILES`, `MILLWRIGHT_FILES` and `MODELS` in the settings crate, and `creds::layer` in `crates/industry-host/src/creds.rs` |
 | `section`, `setting` | A table and a key of `industry.toml` or `factory.toml` | The structs the settings crate parses the files into, walked from `IndustryFile` and `FactoryFile`; a map's key is a placeholder |
-| `value` | A value a setting takes from a fixed set | The function or enum that parses it: `priority`, `tickets_of`, `milestones_of`, `alert_span`'s `"off"`, `view::obeya::Memory`, the comparison of `[backend] kind` |
+| `value` | A value a setting takes from a fixed set | The function or enum that parses it: `priority`, `tickets_of`, `milestones_of`, `alert_span`'s `"off"`, `view::obeya::Memory` |
 | `secret` | A variable of the secrets | The string consts that name an `INDUSTRY_` variable, each `*_key_env` function of the settings crate, and the parts that call the gateway under a fixed name |
 | `route` | A route of the workshop another program calls | The handlers in `ROUTES` in the generator |
 | `concierge-route`, `gateway-route` | A route of the concierge or of the gateway | Their handlers |
@@ -560,6 +560,17 @@ generator's `NOT_PUBLIC` as building.
   yet, so industry 2.0 promises none of it: no command, setting, field,
   schema or grant word, and `api/surface-2.0.txt` names none. Industry
   delivers no event to a plugin, and its own events reach none.
+- The shaping read, `factory_api::Shaping` and its fields (`section`,
+  `skills`, `labels`), what a chat host appends to its system message from
+  the plugin skills. `PluginSkills::shaping` builds it, so it is building
+  in 2.x with the skills it serves.
+- Machine setup: `[backend]` (`image`, `kind`, `platform`, `release_repo`,
+  `user`) in industry.toml and `[machine]` (`packages`, `ssh_keys`) in
+  factory.toml. Building in 2.x, so machine setup can move to tehas-infra
+  before 3.0 (the owner, 2026-11-25). They work as before; a 2.x release
+  may change or move them. `kind` takes `incus` only today: another kind
+  is refused, so a new one is an addition. When machine setup moves, its
+  names join tehas-infra's contract, not this list.
 
 ## Reserved for a later 2.x release
 
@@ -677,8 +688,6 @@ usage text names some of them where it describes a command.
   and the gate go on for the others, and every other command refuses them
   all (#1308). `industry status` does not exit 0 for a sweep that read
   nothing (#1336).
-- `[backend] kind` keeps one value, `incus`. Another kind is refused today,
-  so a new one is an addition.
 
 ## Rules for readers and writers
 
@@ -810,10 +819,11 @@ plan's Decisions say so.
 8. **Enum values in settings.** Recommended: they count as names, since a
    value that goes breaks settings that load today. Applied: `value` lines
    for `priority`, `[workshop] tickets`, `[workshop] milestones` (added
-   when #1479 merged, by the same rule), `[obeya] memory`,
-   `[backend] kind`, and the `"off"` that `[alerts] pause_after` and
-   `freeze_after` take beside a span. A span itself (`2h`) is free text in
-   a grammar, not a value from a set, so it has no line.
+   when #1479 merged, by the same rule), `[obeya] memory`, and the `"off"`
+   that `[alerts] pause_after` and `freeze_after` take beside a span. A
+   span itself (`2h`) is free text in a grammar, not a value from a set,
+   so it has no line. (`[backend] kind` had `value` lines too, and is
+   building since IND-B75: see "What is building".)
 
 ## Changed in 2.0
 
@@ -1272,6 +1282,17 @@ wrappers of it leave the list and stay building, as tehas's do.
 | --- | --- | --- |
 | `PluginSkills` (with `chat`, `skills`, `from_exit`, `none`, `shaping`), `Skill` and its fields, `ChatHost` and its words, `plugin_skills_args`, `Factory::plugin_skills` | `factory-api` items, now building | The gate's `factory plugin-skills` and the wizard and Obeya skill routes, which keep working. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
 | `GET /wizard/skills` | route, now building | Industry's own wizard (`crates/wizard/src/workshop.rs`), which ships with it and keeps working. Obeya reads `GET /obeya/f/<factory>/skills`, which stays public |
+| `Shaping` and its fields `section`, `skills`, `labels` | `factory-api` items, now building | The wizard's turns (`crates/wizard/src/turn.rs`, `tools.rs`) and the workshop assistant (`crates/workshop-sync/src/assistant.rs`), which shape a chat host's system message from them. They ship with it, so nothing to do |
+
+### Machine setup is building
+
+Machine setup moves to tehas-infra before 3.0 (the owner, 2026-11-25), so
+its names leave the list and are building in 2.x: a 2.x release may change
+or move them without breaking this contract. They work as before.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `[backend]` and its `image`, `kind`, `platform`, `release_repo` and `user` in industry.toml, `[machine]` and its `packages` and `ssh_keys` in factory.toml, with `value industry.toml [backend] kind incus` beside its setting | `section`, `setting`, `value`, now building | Industry's own provision code, which ships with it and reads them as today; the end-to-end tests' config-render fixture sets `[backend]` `kind` and `user`, and takes this with its next pin. No adopter action: the settings keep working |
 
 ### The concierge is in the bridge's menu, not a panel
 
@@ -2181,6 +2202,18 @@ and a failed read, send nothing.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | The `releases` hint on `GET /obeya/f/<f>/events` also comes when a milestones read changes the releases, alone, with no `queue` or `tickets` hint | stream hint | Obeya, which already reads `/releases` again on the `releases` hint, so its next move carries the new basis. No `factory-api` item changes, so the end-to-end tests are not affected |
+
+### factory-api's limit and host message builders are internal
+
+`LimitSet::args` and `HostMessageSet::args` built the arguments after
+`tehas` for a limit and a host message. From 2.0.0 they are internal: a
+caller asks the factory handle, `factory::Factory::limit_set` and
+`factory::Factory::host_message_set`, which build the same arguments and
+run them through its `Backend`.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `LimitSet::args`, `HostMessageSet::args` | `factory-api` method | industry-loop's tests, which ask the handle now. The end-to-end tests' allowance test moved to `Factory::limit_set` first, so no run breaks |
 
 ### Decided, and not made yet
 
