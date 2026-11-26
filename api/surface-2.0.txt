@@ -711,6 +711,7 @@ flag industry workshop create --secrets
 flag industry workshop create --skills
 gateway-header authorization
 gateway-header x-tehas-issue
+gateway-passthrough model-status
 gateway-route ANY /<pool>/v1/<path>
 gateway-route GET /<pool>/v1/models
 gateway-status 400
@@ -1139,6 +1140,7 @@ obeya-sentence Your account cannot read this factory's repository.
 release-tracker section ## Parts
 release-tracker title vX.Y.Z
 route GET /api/<factory>/messages/<id>
+route GET /auth/frame
 route GET /health
 route GET /host/bridge.json
 route GET /host/obeya/ticket/<n>
