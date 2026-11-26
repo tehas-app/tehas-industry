@@ -246,22 +246,7 @@ pub(super) struct Connection<T> {
     pub(super) nodes: Vec<T>,
 }
 
-#[derive(Deserialize)]
-pub(super) struct PageInfo {
-    #[serde(rename = "hasNextPage")]
-    pub(super) more: bool,
-    #[serde(rename = "endCursor")]
-    pub(super) cursor: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct Who {
-    #[serde(rename = "__typename")]
-    kind: String,
-    login: String,
-    #[serde(rename = "databaseId", default)]
-    id: Option<u64>,
-}
+pub(super) use super::super::rest_shapes::{PageInfo, Who};
 
 #[derive(Deserialize)]
 struct Oid {

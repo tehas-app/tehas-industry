@@ -144,6 +144,8 @@ mod marker_write;
 mod outcome;
 mod pools;
 mod replay;
+// The REST and GraphQL shapes the write and read modules share (IND-B65).
+mod rest_shapes;
 // `Tickets::search` (slice 12).
 mod search;
 mod site;

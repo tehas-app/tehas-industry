@@ -16,7 +16,6 @@
 pub mod adopt;
 pub mod analytics;
 pub mod archive;
-pub mod backend;
 pub mod create;
 pub mod disk;
 pub mod github;
@@ -29,6 +28,11 @@ pub mod lifecycle;
 mod incus;
 mod machines;
 
+/// The factory API's backend over Incus, at its place in the adapter since
+/// IND-G1 slice 12 and named here for one release: slice 13 takes this
+/// path out.
+pub use incus::factory as backend;
+
 pub use incus::argv::{BRIDGE, Line, PRESEED, PUT_SH};
 pub use incus::transport::{How, Local, OverRunner, Transport};
 #[cfg(feature = "fakes")]
@@ -40,6 +44,6 @@ pub use machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, EnvName, Fault, Force, Got,
     GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Image, Invalid, Keep, Kind,
     MachineHost, MachineName, MachineSpec, MachineState, Machines, Mode, NameSuffix, Nic, Note, Op,
-    Owner, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, Run, SAID_MAX, Said, Secret,
-    Sent, Service, Size, Target, UserName, Version, Who,
+    Owner, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run, SAID_MAX,
+    Said, Secret, Sent, Service, Size, Target, UserName, Version, Who,
 };

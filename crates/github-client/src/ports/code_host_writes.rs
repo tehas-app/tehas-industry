@@ -65,6 +65,7 @@ use super::issue_reads::{INCONSISTENT, INVALID, MALFORMED, Page, Who, account};
 use super::marker_text;
 use super::marker_write;
 use super::pools::Asked;
+use super::rest_shapes::{CommentBody, EditBody, LabelsBody, Made, StateBody, StateSet};
 use super::site::{Cred, Handle};
 use super::ticket_writes::{NOT_APPLIED, Name, ends_with_folded, label_of, unsent};
 use super::wire::Ask;
@@ -180,37 +181,6 @@ impl PullHeld {
     }
 }
 
-/// The body of a pull request's state set.
-#[derive(Serialize)]
-struct StateBody<'a> {
-    state: &'a str,
-}
-
-/// GitHub's answer to a pull request's state set.
-#[derive(Deserialize)]
-struct StateSet {
-    state: String,
-}
-
-/// The body of a label put on a pull request.
-#[derive(Serialize)]
-struct LabelsBody<'a> {
-    labels: [&'a str; 1],
-}
-
-/// The body of a comment made.
-#[derive(Serialize)]
-struct CommentBody<'a> {
-    body: &'a str,
-}
-
-/// GitHub's answer to a comment made.
-#[derive(Deserialize)]
-struct Made {
-    id: u64,
-    html_url: String,
-}
-
 /// The body of a pull request opened.
 #[derive(Serialize)]
 pub(crate) struct OpenBody<'a> {
@@ -232,15 +202,6 @@ pub(crate) struct Opened {
 #[derive(Deserialize)]
 pub(crate) struct OpenedHead {
     pub(crate) sha: String,
-}
-
-/// The body of a pull request's edit: only what changes.
-#[derive(Serialize)]
-struct EditBody<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    title: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    body: Option<&'a str>,
 }
 
 /// GitHub's answer to a pull request edited.
@@ -573,7 +534,14 @@ impl Handle {
         }
         let path = self.pull_path(no);
         let sent = self
-            .judged_write(Method::PATCH, path, &StateBody { state: "closed" })
+            .judged_write(
+                Method::PATCH,
+                path,
+                &StateBody {
+                    state: "closed",
+                    state_reason: None,
+                },
+            )
             .and_then(|a| {
                 let set: StateSet = read(&a.body)?;
                 if set.state == "closed" {

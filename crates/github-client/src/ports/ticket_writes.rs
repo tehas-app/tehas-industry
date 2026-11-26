@@ -54,6 +54,7 @@ use super::issue_reads::{
 };
 use super::marker_write;
 use super::pools::Asked;
+use super::rest_shapes::{CommentBody, LabelsBody, Made, StateBody, StateSet};
 use super::site::Cred;
 use super::tickets::number;
 use super::wire::Ask;
@@ -123,44 +124,11 @@ struct LabelMade {
     description: Option<String>,
 }
 
-/// GitHub's answer to a comment made.
-#[derive(Deserialize)]
-struct Made {
-    id: u64,
-    html_url: String,
-}
-
-/// GitHub's answer to an issue's state set.
-#[derive(Deserialize)]
-struct StateSet {
-    state: String,
-}
-
 /// GitHub's message in an error's answer.
 #[derive(Deserialize)]
 struct Said {
     #[serde(default)]
     message: Option<String>,
-}
-
-/// The body of a comment made.
-#[derive(Serialize)]
-struct CommentBody<'a> {
-    body: &'a str,
-}
-
-/// The body of a label put on an issue.
-#[derive(Serialize)]
-struct LabelsBody<'a> {
-    labels: [&'a str; 1],
-}
-
-/// The body of an issue's state set, with why it closes.
-#[derive(Serialize)]
-struct StateBody<'a> {
-    state: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    state_reason: Option<&'a str>,
 }
 
 /// The body of a label made, or of what changes of one (no name).

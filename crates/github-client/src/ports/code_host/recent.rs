@@ -22,6 +22,7 @@ use tehas_ports::{
 };
 
 use super::super::issue_reads::MALFORMED;
+use super::super::rest_shapes::PageInfo;
 use super::super::site::Handle;
 
 /// The most a page of GitHub's asks for.
@@ -92,14 +93,6 @@ struct Refs {
     #[serde(rename = "pageInfo")]
     page: PageInfo,
     nodes: Vec<RefNode>,
-}
-
-#[derive(Deserialize)]
-struct PageInfo {
-    #[serde(rename = "hasNextPage")]
-    more: bool,
-    #[serde(rename = "endCursor")]
-    cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
