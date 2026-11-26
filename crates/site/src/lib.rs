@@ -62,8 +62,8 @@ pub fn segments(path: &str) -> Vec<&str> {
 }
 
 /// The value of `name` in a query string: the first `k=v` pair whose key is
-/// `name`, as written. Values here are ids and numbers, so nothing is
-/// decoded.
+/// `name`, as written. Nothing is decoded here: values are mostly ids and
+/// numbers, and a caller that wants an encoded value decodes it on its own.
 pub fn param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
     query
         .split('&')
