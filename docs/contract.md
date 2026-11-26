@@ -61,11 +61,12 @@ so the names are written down and a test holds them.
   those that will. From rc.1 on, nothing on
   the list goes in 1.x.
 - On `refactor/coding-standard-v2`, the branch industry 2.0 is made on, a
-  public name may go until v2.0.0-rc.1, the 2.0 freeze, when the owner's
+  public name may go until v2.0.0-beta.1, the 2.0 freeze, when the owner's
   2.0 decision removes the thing it names and "Changed in 2.0" below lists
   it with its readers. Such a pull request writes the list again and adds
-  the name to `retired.names`. The cases: #1550 (the owner allowed factory-api's new
-  items) and #1577 (the Protolab).
+  the name to `retired.names`. From beta.1 on, the list is only added to in
+  2.x: a name on it goes only in the next major release. The cases: #1550
+  (the owner allowed factory-api's new items) and #1577 (the Protolab).
 
 ## How the list is kept
 
@@ -84,11 +85,11 @@ is current.
   has, so the list of what is left out cannot keep a name that is gone.
 
 `retired.names` is the other half. It fails when a deleted name comes back.
-The two never hold the same name. Before the freeze, a pull request that
-deletes a public name runs `cargo xtask surface`, so the line goes, and adds
-the name to `retired.names`. After the freeze a name on the list cannot go
-in 1.x, so `retired.names` then takes only internal names and the names of
-building features.
+The two never hold the same name. The freeze is v2.0.0-beta.1: before it,
+a pull request that deletes a public name runs `cargo xtask surface`, so
+the line goes, and adds the name to `retired.names`. After it a name on
+the list cannot go in 2.x, so `retired.names` then takes only internal
+names and the names of building features.
 
 ### The kinds
 
@@ -98,7 +99,7 @@ building features.
 | `exit` | A status `industry` may end with | Each `ExitCode::from` of an integer or an integer const in `crates/industry/src`, and `SUCCESS` and `FAILURE`. See "Exit statuses" |
 | `file` | A file the settings directory or the secrets directory may hold | `FACTORY_FILES`, `MILLWRIGHT_FILES` and `MODELS` in the settings crate, and `creds::layer` in `crates/industry-host/src/creds.rs` |
 | `section`, `setting` | A table and a key of `industry.toml` or `factory.toml` | The structs the settings crate parses the files into, walked from `IndustryFile` and `FactoryFile`; a map's key is a placeholder |
-| `value` | A value a setting takes from a fixed set | The function or enum that parses it: `priority`, `tickets_of`, `milestones_of`, `alert_span`'s `"off"`, `view::obeya::Memory` |
+| `value` | A value a setting takes from a fixed set | The function or enum that parses it: `priority`, `tickets_of`, `milestones_of`, `alert_span`'s `"off"`, `view::obeya::Memory`, `Roll` (`[release] roll`) |
 | `secret` | A variable of the secrets | The string consts that name an `INDUSTRY_` variable, each `*_key_env` function of the settings crate, and the parts that call the gateway under a fixed name |
 | `route` | A route of the workshop another program calls | The handlers in `ROUTES` in the generator |
 | `concierge-route`, `gateway-route` | A route of the concierge or of the gateway | Their handlers |
@@ -191,6 +192,14 @@ ticket flow (a `tehas:p-<plugin>-<phase>` label, tehas 2.1) also `phase`,
 the label's name, with `kind` `phase` (from 2.0.0, tehas-obeya#124).
 `phase` is left out for every other kind. `says` is for a person and is
 not parsed.
+
+**An act's answer.** A 200 from `POST /obeya/f/<f>/ticket/<n>/act` is
+the ticket as `ticket/<n>` shows it after the act (with `said` for a
+close, a reply and an answer): once the press is written, the workshop
+drops its kept read of the ticket and reads it again for the answer, so
+`state` is the state the act left. A close answers `done`, and a start on
+a ticket that was not ready answers `queued` (`act.close.json`,
+`act.json`).
 
 **What an answer left out.** `GET /obeya/f/<f>/tickets` and `GET
 /obeya/f/<f>/releases` show the open tickets the last sync read. A ticket
@@ -820,11 +829,11 @@ plan's Decisions say so.
 8. **Enum values in settings.** Recommended: they count as names, since a
    value that goes breaks settings that load today. Applied: `value` lines
    for `priority`, `[workshop] tickets`, `[workshop] milestones` (added
-   when #1479 merged, by the same rule), `[obeya] memory`, and the `"off"`
-   that `[alerts] pause_after` and `freeze_after` take beside a span. A
-   span itself (`2h`) is free text in a grammar, not a value from a set,
-   so it has no line. (`[backend] kind` had `value` lines too, and is
-   building since IND-B75: see "What is building".)
+   when #1479 merged, by the same rule), `[obeya] memory`, `[release] roll`,
+   and the `"off"` that `[alerts] pause_after` and `freeze_after` take
+   beside a span. A span itself (`2h`) is free text in a grammar, not a
+   value from a set, so it has no line. (`[backend] kind` had `value`
+   lines too, and is building since IND-B75: see "What is building".)
 
 ## Changed in 2.0
 
@@ -2212,6 +2221,18 @@ in a 2.x minor release. Nothing in an answer changes.
 | --- | --- | --- |
 | The words of an `/obeya/*` refusal other than the four `obeya-sentence`s are for a person, not a key, and may change in a 2.x minor; the status says the class | contract text | Obeya, which compares only the key, "cannot read" and "plans no releases" sentences and reads a 409 by its status, so nothing it does changes. No `factory-api` item changes, so the end-to-end tests are not affected |
 
+### `[release] roll`'s values are on the surface
+
+The words `[release] roll` takes were parsed by settings' `roll_of` from
+its own text, so the surface listed nothing for them and a word could
+join or leave with no test. From 2.0.0 settings' `Roll` parses them, and
+the surface lists each. Only added: no behaviour changes, the same two
+words load as before, and an unknown word gets the same refusal.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `value factory.toml [release] roll off` and `value factory.toml [release] roll prepare` join `api/surface-2.0.txt`, listed from settings' `Roll` | `value` | Hosts' `factory.toml`, which holds the setting; the words themselves load and refuse exactly as before, so no reader changes |
+
 ### A milestones read that changes the releases says so on the stream
 
 A release move is checked against the basis of the releases the page last
@@ -2224,6 +2245,63 @@ and a failed read, send nothing.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | The `releases` hint on `GET /obeya/f/<f>/events` also comes when a milestones read changes the releases, alone, with no `queue` or `tickets` hint | stream hint | Obeya, which already reads `/releases` again on the `releases` hint, so its next move carries the new basis. No `factory-api` item changes, so the end-to-end tests are not affected |
+
+### factory-api's limit and host message builders are internal
+
+`LimitSet::args` and `HostMessageSet::args` built the arguments after
+`tehas` for a limit and a host message. From 2.0.0 they are internal: a
+caller asks the factory handle, `factory::Factory::limit_set` and
+`factory::Factory::host_message_set`, which build the same arguments and
+run them through its `Backend`.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `LimitSet::args`, `HostMessageSet::args` | `factory-api` method | industry-loop's tests, which ask the handle now. The end-to-end tests' allowance test moved to `Factory::limit_set` first, so no run breaks |
+
+### Obeya's release is checked against its `.sha256`, and holds its program alone
+
+`industry obeya create` downloaded each Obeya release's `.sha256` and did not
+read it, and unpacked the program with `tar`, which takes only the name it
+is given. From 2.0.0 the tarball's SHA-256 must be the one its `.sha256`
+names, a second check beside the signature, and the tarball must hold
+exactly one entry, a regular file at the path `tehas-obeya`, checked in
+industry before anything is written (`service_containers::obeya::unpack`).
+A release tehas-obeya's `scripts/pack-release.sh` made passes both.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| New refusals of `industry obeya create`, each `Obeya <tag>: ` and then: `<file>.sha256 is not the line sha256sum writes for <file>: ...`; `<file>: its SHA-256 is not the one <file>.sha256 names`; `<file> holds more than tehas-obeya: "<path>" too`; `<file>: "<path>" is a directory` (or a symbolic link, a hard link, a character device, a block device, a fifo) `, not a regular file`; `<file> holds "<path>": its one file is tehas-obeya, at its top`; `<file> does not read as a tarball: ...`. A release with no `.sha256` on GitHub was refused already, by the download; a kept one whose `.sha256` went is now downloaded again. The line said after the checks is now `<file>: signed with Obeya's key, and the hash its .sha256 names` | refusal, message | Operators who run `industry obeya create`. tehas-obeya's releases pass (one regular file, `sha256sum`'s line). No `factory-api` item changes, so the end-to-end tests are not affected |
+
+### An act's answer shows the ticket after the act
+
+The answer to an Obeya act was always read after the press: the workshop
+drops its kept read of the ticket and reads it again. But the samples
+were recorded against a stand-in GitHub that kept each press without
+applying it, so they showed the ticket as it was before. Since the ticket
+page went through tehas's ports (I4 slice 17), the stand-in is tehas's
+fake World, which applies the press, and the samples show the state the
+act left. No field or status changes.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `state` in the 200 of `POST /obeya/f/<f>/ticket/<n>/act` is the ticket's state after the act, as the contract now says (see "An act's answer" under "Obeya's answers"). `act.close.json` shows `done` where it showed `in_review`, and `act.json` shows `queued` where it showed `not_ready` | sample of an Obeya answer, contract text | Obeya, which copies `act.json` and `act.close.json` (in its MANIFEST): a copy taken before this change shows the state before the act, so it copies them again and reads an act's `state` as the ticket now. No `factory-api` item changes, so the end-to-end tests are not affected |
+
+### A sync that reads a ticket's acts or logbook changed says so on the stream
+
+The `ticket` hint came only from a person's press, or from a newer read
+behind a page. A millwright act or a logbook entry the factory made
+reached an open ticket page only when it was loaded again. From 2.0.0 a
+sync that reads a ticket's millwright acts or its logbook other than the
+last sync read them, by their content, hints `ticket` with `{"issue": n}`
+on `GET /obeya/f/<f>/events`: once for the ticket in that sync, even
+when both changed. The same content again, a failed sync, and a ticket
+the last sync did not read (after a start, a new issue, or one back
+from `left_out`) send nothing, so a start does not hint every open
+ticket.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The `ticket` hint on `GET /obeya/f/<f>/events` also comes when a sync reads that ticket's millwright acts or logbook changed | stream hint | Obeya, which already reads `/obeya/f/<f>/ticket/<n>` again on the `ticket` hint, so an open ticket page shows the new act or entry. No `factory-api` item changes, so the end-to-end tests are not affected |
 
 ### Decided, and not made yet
 

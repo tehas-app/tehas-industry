@@ -1765,11 +1765,15 @@ Then, once tehas 2.0.0 and tehas-obeya 1.0.0 are ready with it:
 ## Open, for the owner
 
 - Each contract change I9 lists, before it is made.
-- The upgrade's answer window, until the beta: a 1.0.x host moves its
-  factories to tehas v2.0.0-alpha.1 under industry 1.0.x before its own
-  upgrade (docs/upgrade-2.0.md, steps 3 to 5), and a box 1.0.x's workshop
-  or Obeya ticks in between is lost, since tehas 2.0 reads no tick. The
-  window ends in the beta, where 2.0's own upgrade moves the factories.
+- The upgrade's answer window, settled (tehas-5b, 2026-11-25): the
+  documented order stands through the beta. A 1.0.x host moves its
+  factories to tehas v2.0.0-alpha.1 under industry 1.0.x with 1.0.x's own
+  `factory upgrade` before its own upgrade (docs/upgrade-2.0.md).
+  Through the window the workshop is stopped inside its container, the
+  loop and the millwright are disabled, and each factory is drained by
+  hand, so a press gets an error, not a silent "answered". A box ticked
+  by hand on GitHub is still lost, since tehas 2.0 reads no tick, so
+  answers go in words.
 
 ## Log
 

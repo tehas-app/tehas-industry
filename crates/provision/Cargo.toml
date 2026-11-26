@@ -21,6 +21,8 @@ queue = { path = "../queue" }
 serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
+# A release file's hash, against the line of its `.sha256`.
+sha2.workspace = true
 # The code host's site a release is read through (I4 slice 22b).
 tehas-ports.workspace = true
 tokio.workspace = true
