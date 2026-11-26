@@ -2237,6 +2237,35 @@ and a failed read, send nothing.
 | --- | --- | --- |
 | The `releases` hint on `GET /obeya/f/<f>/events` also comes when a milestones read changes the releases, alone, with no `queue` or `tickets` hint | stream hint | Obeya, which already reads `/releases` again on the `releases` hint, so its next move carries the new basis. No `factory-api` item changes, so the end-to-end tests are not affected |
 
+### factory-api's limit and host message builders are internal
+
+`LimitSet::args` and `HostMessageSet::args` built the arguments after
+`tehas` for a limit and a host message. From 2.0.0 they are internal: a
+caller asks the factory handle, `factory::Factory::limit_set` and
+`factory::Factory::host_message_set`, which build the same arguments and
+run them through its `Backend`.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `LimitSet::args`, `HostMessageSet::args` | `factory-api` method | industry-loop's tests, which ask the handle now. The end-to-end tests' allowance test moved to `Factory::limit_set` first, so no run breaks |
+
+### A sync that reads a ticket's acts or logbook changed says so on the stream
+
+The `ticket` hint came only from a person's press, or from a newer read
+behind a page. A millwright act or a logbook entry the factory made
+reached an open ticket page only when it was loaded again. From 2.0.0 a
+sync that reads a ticket's millwright acts or its logbook other than the
+last sync read them, by their content, hints `ticket` with `{"issue": n}`
+on `GET /obeya/f/<f>/events`: once for the ticket in that sync, even
+when both changed. The same content again, a failed sync, and a ticket
+the last sync did not read (after a start, a new issue, or one back
+from `left_out`) send nothing, so a start does not hint every open
+ticket.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The `ticket` hint on `GET /obeya/f/<f>/events` also comes when a sync reads that ticket's millwright acts or logbook changed | stream hint | Obeya, which already reads `/obeya/f/<f>/ticket/<n>` again on the `ticket` hint, so an open ticket page shows the new act or entry. No `factory-api` item changes, so the end-to-end tests are not affected |
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

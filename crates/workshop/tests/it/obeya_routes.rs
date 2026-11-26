@@ -1994,6 +1994,178 @@ async fn a_queue_pass_puts_a_ticket_that_did_not_read_in_left_out_and_takes_it_o
     assert!(board_rows(&releases).contains(&4), "{releases}");
 }
 
+/// Tickets 3 and 4, ready, for the passes of IND-B82.
+fn two_tickets() -> World {
+    let ready = text::mark_of(label::READY);
+    let world = World::new();
+    world
+        .clone()
+        .ticket(3, |t| t.title("Fine").mark(ready.clone()));
+    world.clone().ticket(4, |t| t.title("Quiet").mark(ready));
+    world
+}
+
+/// A comment on `n` in `world` by `login`, its markers read out of `body`.
+fn comment_in(world: &World, n: u64, login: &str, body: &str) {
+    let (markers, body) = crate::ports_fake::read_markers(body);
+    world
+        .clone()
+        .ticket(n, |t| t.comment_marked(login, &body, markers));
+}
+
+/// The tickets of `FACTORY` that `heard` was told changed since it was
+/// last drained, in the order told.
+fn tickets_heard(heard: &mut broadcast::Receiver<Change>) -> Vec<u64> {
+    let mut told = Vec::new();
+    while let Ok(c) = heard.try_recv() {
+        if let Change::Ticket(f, n) = c
+            && f == FACTORY
+        {
+            told.push(n);
+        }
+    }
+    told
+}
+
+/// Through real queue passes: the first read of the tickets tells nothing;
+/// a pass that reads #3's logbook changed tells #3 once, and the stream
+/// hints `ticket` for it, while #4, unchanged, tells nothing; the same read
+/// again, and a pass that fails, tell nothing (IND-B82).
+#[tokio::test]
+async fn a_queue_pass_that_reads_a_tickets_logbook_changed_hints_that_ticket_once() {
+    let r = rig().await;
+    let session = r.session().await;
+    let world = two_tickets();
+    let mut heard = r.app.board().changes.subscribe();
+    let pass =
+        |features: Vec<&'static str>| crate::watch::pass_over(&r.app, &r.store, features, &world);
+    pass(factory_api::NEEDED.to_vec()).await.unwrap();
+    assert!(
+        tickets_heard(&mut heard).is_empty(),
+        "the first read of a ticket tells nothing"
+    );
+
+    let resp = r
+        .request(
+            "GET",
+            &format!("/obeya/f/{FACTORY}/events"),
+            &[
+                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-session", &session),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(resp.status(), 200);
+    let mut body = resp.into_body();
+    let mut buf = String::new();
+    next_event(&mut body, &mut buf, "queue").await;
+
+    comment_in(&world, 3, "janit", "Per address, please.");
+    pass(factory_api::NEEDED.to_vec()).await.unwrap();
+    assert_eq!(
+        tickets_heard(&mut heard),
+        [3],
+        "#3's new logbook entry tells #3 once, and #4 nothing"
+    );
+    assert_eq!(
+        next_event(&mut body, &mut buf, "ticket").await,
+        json!({"issue": 3})
+    );
+
+    pass(factory_api::NEEDED.to_vec()).await.unwrap();
+    assert!(
+        tickets_heard(&mut heard).is_empty(),
+        "the same read again tells nothing"
+    );
+
+    comment_in(&world, 3, "janit", "And per account.");
+    assert!(pass(Vec::new()).await.is_err(), "the pass fails");
+    assert!(
+        tickets_heard(&mut heard).is_empty(),
+        "a failed pass tells nothing"
+    );
+}
+
+/// A millwright act is a comment of its own, so it changes the ticket's
+/// acts and its logbook at once: the pass tells the ticket once
+/// (IND-B82).
+#[tokio::test]
+async fn a_millwright_act_that_changes_the_acts_and_the_logbook_hints_the_ticket_once() {
+    let r = rig().await;
+    let world = two_tickets();
+    let mut heard = r.app.board().changes.subscribe();
+    crate::watch::pass_over(&r.app, &r.store, factory_api::NEEDED.to_vec(), &world)
+        .await
+        .unwrap();
+    assert!(tickets_heard(&mut heard).is_empty());
+
+    comment_in(
+        &world,
+        3,
+        "acme-bot[bot]",
+        "<!-- tehas:millwright issue=3 action=retry -->\nTrying again.",
+    );
+    crate::watch::pass_over(&r.app, &r.store, factory_api::NEEDED.to_vec(), &world)
+        .await
+        .unwrap();
+    assert_eq!(
+        tickets_heard(&mut heard),
+        [3],
+        "both changed, and #3 is told once"
+    );
+    let open = r.app.board().tabs[FACTORY].synced.lock().unwrap().open[&3].clone();
+    assert_eq!(
+        workshop_sync::obeya::item_millwright_acts(&open, 3)[0]["what"],
+        "The millwright asked the factory to try again.",
+        "the act is read as one"
+    );
+}
+
+/// A ticket whose logbook a sync reads changed is forgotten from the kept
+/// issue reads before its hint, so the re-read the hint asks for shows the
+/// new entry, though the page read it less than `ISSUE_FRESH` before and
+/// a re-read without the sync is served the kept read (IND-B82).
+#[tokio::test]
+async fn a_ticket_a_sync_reads_changed_is_read_afresh_on_its_hint() {
+    let r = rig().await;
+    let session = r.session().await;
+    let said = "Per address, please.";
+    let shows = |v: &Value| {
+        v["logbook"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no logbook: {v}"))
+            .iter()
+            .any(|e| e["text"].as_str().unwrap_or("").contains(said))
+    };
+    let pass = || {
+        crate::watch::pass_over(
+            &r.app,
+            &r.store,
+            factory_api::NEEDED.to_vec(),
+            &r.tracker.world,
+        )
+    };
+    pass().await.unwrap();
+    let (status, before) = r.obeya(&session, "GET", "ticket/431", None).await;
+    assert_eq!(status, 200, "{before}");
+    assert!(!shows(&before), "{before}");
+
+    r.tracker.comment(431, "janit", said);
+    let (_, kept) = r.obeya(&session, "GET", "ticket/431", None).await;
+    assert!(
+        !shows(&kept),
+        "with no sync, the kept read is served: {kept}"
+    );
+
+    let mut heard = r.app.board().changes.subscribe();
+    pass().await.unwrap();
+    assert_eq!(tickets_heard(&mut heard), [431], "the sync tells #431 once");
+    let (status, after) = r.obeya(&session, "GET", "ticket/431", None).await;
+    assert_eq!(status, 200, "{after}");
+    assert!(shows(&after), "the re-read is fresh: {after}");
+}
+
 #[tokio::test]
 async fn auto_release_is_planned_then_applied_on_the_same_board_only() {
     let r = rig().await;
