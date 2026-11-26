@@ -2156,6 +2156,19 @@ in a 2.x minor release. Nothing in an answer changes.
 | --- | --- | --- |
 | The words of an `/obeya/*` refusal other than the four `obeya-sentence`s are for a person, not a key, and may change in a 2.x minor; the status says the class | contract text | Obeya, which compares only the key, "cannot read" and "plans no releases" sentences and reads a 409 by its status, so nothing it does changes. No `factory-api` item changes, so the end-to-end tests are not affected |
 
+### A milestones read that changes the releases says so on the stream
+
+A release move is checked against the basis of the releases the page last
+read, and that basis reads the milestones. A milestones read that changed
+them sent nothing, so a page kept the old basis until the next sync, and
+its next move was refused with 409. From 2.0.0 such a read hints
+`releases` on `GET /obeya/f/<f>/events`. The same milestones read again,
+and a failed read, send nothing.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The `releases` hint on `GET /obeya/f/<f>/events` also comes when a milestones read changes the releases, alone, with no `queue` or `tickets` hint | stream hint | Obeya, which already reads `/releases` again on the `releases` hint, so its next move carries the new basis. No `factory-api` item changes, so the end-to-end tests are not affected |
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes
