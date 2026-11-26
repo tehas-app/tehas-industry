@@ -789,7 +789,7 @@ async fn a_bot_on_the_allowlist_never_answers() {
     .unwrap();
     w.set_now(At::new(T0 + 960));
     let w = w.ticket(7, |t| t.comment("acme-bot", "Yes, all columns."));
-    let index = synced(&site(&w)).await;
+    let index = synced(&site(&w), (2, 5)).await;
     let f = Factory {
         bot: "acme-bot[bot]".into(),
         // A bot on the list, as where the bot is a person's own account.
