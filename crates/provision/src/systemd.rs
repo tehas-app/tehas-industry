@@ -2,7 +2,7 @@
 //!
 //! A caller that runs a unit verb asks this to write the words: the
 //! program, the verb, the flags, the unit. Callers that do not use it yet
-//! are named in the `systemd-argv` check's `why` in architecture.toml:
+//! are named in the `systemctl-argv` check's `why` in architecture.toml:
 //! those that hand the program to a `Runner` helper on its own, the one
 //! that embeds the words in an ssh line, the `--user` verbs and the verbs
 //! with no unit (a reload, a boot question).
@@ -32,5 +32,13 @@ mod tests {
     #[test]
     fn no_flags_keeps_three_words() {
         assert_eq!(argv("enable", &[], "ssh"), ["systemctl", "enable", "ssh"]);
+    }
+
+    #[test]
+    fn a_flag_sits_between_verb_and_unit() {
+        assert_eq!(
+            argv("enable", &["--now"], "ssh"),
+            ["systemctl", "enable", "--now", "ssh"],
+        );
     }
 }
