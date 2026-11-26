@@ -464,9 +464,7 @@ fn program<R: Runner>(
         data
     } else {
         // A file left from a broken download, or one changed since, goes.
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
-        }
+        clear(&dir).map_err(failed)?;
         make_private(&dir).map_err(failed)?;
         let reach = release_reach(r, o, tokens).map_err(failed)?;
         say(&format!("download Obeya {} for {arch}", rel.tag));
@@ -487,9 +485,7 @@ fn program<R: Runner>(
     ));
     // Unpacked again on every run, from the bytes just checked.
     let bin = dir.join("bin");
-    if bin.exists() {
-        std::fs::remove_dir_all(&bin).map_err(|e| failed(format!("{}: {e}", bin.display())))?;
-    }
+    clear(&bin).map_err(failed)?;
     say("unpack Obeya's program");
     unpack(&data, &tarball, &bin).map_err(failed)?;
     Ok(bin)
@@ -506,9 +502,13 @@ fn program<R: Runner>(
 /// of it. Nothing may follow the tar's end but zeros, in any gzip member,
 /// and the program is at most [`PROGRAM_MAX`]. A refusal leaves no `bin`.
 pub(crate) fn unpack(data: &[u8], name: &str, bin: &Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
     let program = program_in(data, name, PROGRAM_MAX)?;
-    std::fs::create_dir(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
-    let written = make_private(bin).and_then(|()| write_program(bin, &program));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(bin)
+        .map_err(|e| format!("{}: {e}", bin.display()))?;
+    let written = write_program(bin, &program);
     if written.is_err() {
         let _ = std::fs::remove_dir_all(bin);
     }
@@ -625,6 +625,19 @@ fn write_program(bin: &Path, program: &[u8]) -> Result<(), String> {
         let _ = std::fs::remove_file(&new);
         format!("{}: {e}", at.display())
     })
+}
+
+/// Nothing at `path`, whatever was there: a directory goes whole, and a
+/// file or a symbolic link goes itself, never what it points at. A dangling
+/// link is something too, which `exists` would not see.
+fn clear(path: &Path) -> Result<(), String> {
+    let gone = match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => Err(e),
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+    };
+    gone.map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// `dir` and its parents, `dir` itself readable by its owner alone.

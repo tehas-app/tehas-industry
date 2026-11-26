@@ -537,6 +537,60 @@ fn a_kept_tarball_changed_since_is_downloaded_again() {
     );
 }
 
+/// A dangling link and a plain file where the program goes are cleared,
+/// and the install goes on from the kept release.
+#[test]
+fn whatever_is_at_bin_is_cleared_and_the_install_goes_on() {
+    let w = world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let bin = w.kept().join("bin");
+    let nowhere = w.kept().join("nowhere");
+    for (what, make) in [
+        (
+            "a dangling link",
+            Box::new(|b: &Path| std::os::unix::fs::symlink(&nowhere, b).unwrap())
+                as Box<dyn Fn(&Path)>,
+        ),
+        (
+            "a file",
+            Box::new(|b: &Path| std::fs::write(b, "not a directory").unwrap()),
+        ),
+    ] {
+        std::fs::remove_dir_all(&bin).unwrap();
+        make(&bin);
+        let again = Fake::default();
+        fresh(&again);
+        run(&again, &w).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_eq!(again.downloads(), 0, "{what}");
+        let m = std::fs::symlink_metadata(&bin).unwrap();
+        assert!(m.is_dir(), "{what}");
+        assert_eq!(m.permissions().mode() & 0o777, 0o700, "{what}");
+        assert_eq!(
+            std::fs::read_to_string(bin.join("tehas-obeya")).unwrap(),
+            PROGRAM,
+            "{what}"
+        );
+        assert!(!nowhere.exists(), "{what}");
+    }
+}
+
+/// A dangling link where the release is kept is cleared, and the release
+/// downloaded again.
+#[test]
+fn a_dangling_link_for_the_kept_release_is_cleared() {
+    let w = world();
+    let kept = w.kept();
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(kept.with_file_name("nowhere"), &kept).unwrap();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(f.downloads(), 3);
+    assert!(std::fs::symlink_metadata(&kept).unwrap().is_dir());
+}
+
 #[test]
 fn a_kept_sha256_changed_since_is_downloaded_again() {
     let w = world();
