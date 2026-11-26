@@ -1,10 +1,10 @@
 //! One way to reach a factory: a [`Factory`] handle over a [`Backend`], with
 //! a named method for each command industry runs, so a caller names what it
 //! asks and never how tehas spells it. The arguments after `tehas` are built
-//! in factory-api: here, and by the older builders in lib.rs (`LimitSet::args`,
-//! `history_issue` and the rest), which move here at I9. A caller that runs a
-//! command some other way (a host step, a shell line over ssh) takes the
-//! arguments from the public builders below.
+//! in factory-api: here, and by the builders in lib.rs that each type's
+//! own method keeps, internal since 2.0 for a limit and a host message. A
+//! caller that runs a command some other way (a host step, a shell line over
+//! ssh) takes the arguments from the public builders below.
 
 use std::future::Future;
 use std::io;
