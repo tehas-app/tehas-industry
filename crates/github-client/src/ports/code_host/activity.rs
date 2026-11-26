@@ -34,6 +34,7 @@ use tehas_ports::{
 
 use super::super::identity::account_of;
 use super::super::issue_reads::ACCOUNT;
+use super::super::rest_shapes::Who;
 use super::super::site::Handle;
 use super::super::words;
 use super::changes::{at, malformed};
@@ -146,15 +147,6 @@ struct Timeline {
     #[serde(rename = "totalCount")]
     total: u64,
     nodes: Vec<Event>,
-}
-
-#[derive(Deserialize)]
-struct Who {
-    #[serde(rename = "__typename")]
-    kind: String,
-    login: String,
-    #[serde(rename = "databaseId", default)]
-    id: Option<u64>,
 }
 
 #[derive(Deserialize)]

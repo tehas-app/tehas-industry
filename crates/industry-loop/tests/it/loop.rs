@@ -181,6 +181,7 @@ fn settings_with(
                     size: "small".to_owned(),
                     priority: *priority,
                     wip: None,
+                    public: false,
                     machine: settings::FactoryMachine::default(),
                     budget: budget(spent.contains(name).then_some(BUDGET_TOKENS)),
                     tickets: None,
