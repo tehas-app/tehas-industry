@@ -78,8 +78,9 @@ fn millwright_factories(s: &Settings) -> Option<Vec<String>> {
 /// settings, read by systemd only when one changed. After every pull, so a
 /// change to `[millwright] factories` reaches its unit's credential lines.
 /// Settings that do not load stop it before any unit is written: a unit
-/// written from them could drop millwright's lines it still needs. True
-/// when a unit changed.
+/// written from them could drop millwright's lines it still needs. So does
+/// a release whose program list cannot be read, the list the removal of a
+/// left-behind program is decided from. True when a unit changed.
 pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> Result<bool, Stop> {
     let a = answers::load(l)
         .map_err(Stop::Settings)?
@@ -87,10 +88,10 @@ pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> R
     let dir = settings_phase::settings_dir(l, &a);
     let s = settings_phase::load(&dir).map_err(Stop::Settings)?;
     let millwright = millwright_factories(&s);
+    let listed = release::host_programs().map_err(Stop::Failed)?;
     let changed = machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?;
     part_link(l, say);
     front(r, l, say);
-    let listed = release::host_programs().map_err(Stop::Failed)?;
     take_away_left_behind(l, &listed, say);
     if changed {
         run_steps(
