@@ -322,6 +322,32 @@ async fn a_refused_draft_is_said_once() {
     assert!(filed(&w).is_empty());
 }
 
+/// A done draft's record of itself must reach the state file: a save that
+/// fails is said like every other, so the next pass does not redo the write
+/// believing the record was kept.
+#[tokio::test(flavor = "current_thread")]
+async fn a_state_write_that_fails_on_a_done_draft_is_said() {
+    let w = shop();
+    let mut st = State::default();
+    st.issues.insert(FP.to_owned(), 7); // the file's draft is done by fingerprint
+    let tracker = OnPorts::new(site(&w));
+    let mut save = |_: &State| Err("state: the disk is full".to_owned());
+    let r = om::intake(
+        &[entry("a.json", draft("file", "p1"))],
+        REPO,
+        &mut st,
+        &tracker,
+        "now",
+        &mut save,
+    )
+    .await;
+    assert!(
+        r.problems.iter().any(|p| p.contains("the disk is full")),
+        "the failed save is said, not dropped: {:?}",
+        r.problems
+    );
+}
+
 /// The lead's ruling: an om issue our bot wrote, its marker standing, is
 /// ours after an edit only when the last editor stands at Triage or
 /// higher. Read through om's own look (past `find_marked`'s bound, and the
