@@ -108,6 +108,7 @@ fn hints(c: &Change, f: &str, login: &str) -> Vec<(&'static str, Value)> {
             ("tickets", json!({})),
             ("releases", json!({})),
         ],
+        Change::Releases(g) if g == f => vec![("releases", json!({}))],
         Change::Ticket(g, n) if g == f => vec![("ticket", json!({ "issue": n }))],
         Change::Chat(g, n, who) if g == f && who == login => {
             vec![("chat", json!({ "issue": n }))]
@@ -2045,6 +2046,8 @@ mod tests {
             ["queue", "tickets", "releases"]
         );
         assert!(names(Change::Queue("acme-api".into())).is_empty());
+        assert_eq!(names(Change::Releases(f.into())), ["releases"]);
+        assert!(names(Change::Releases("acme-api".into())).is_empty());
         assert_eq!(names(Change::Ticket(f.into(), 7)), ["ticket"]);
         assert!(names(Change::Ticket("acme-api".into(), 7)).is_empty());
         assert_eq!(names(Change::Chat(f.into(), 7, "janit".into())), ["chat"]);
