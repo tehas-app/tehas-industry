@@ -24,6 +24,7 @@
 
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -419,6 +420,10 @@ impl Runner for System {
             .args(args)
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::null())
+            // Its own process group: the bound kills the group, and an
+            // `sh -c` child, `systemd-run --wait`'s unit or an `incus
+            // exec` client the child started ends with it.
+            .process_group(0)
             .spawn()
             .map_err(named)?;
         let status = wait_within(&mut child, program, bound)?;
@@ -773,6 +778,10 @@ fn bounded(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // The child leads a group of its own, so the end of a question
+        // that outlives its bound takes its children with it too, and the
+        // pid is not reused while the group has members.
+        .process_group(0)
         .spawn()
         .map_err(named)?;
     // The writer owns the only end of the input, so the child sees its end
@@ -815,8 +824,12 @@ fn bounded(
     })
 }
 
-/// `child`'s exit, or, at `bound`, the child killed and reaped and a
-/// question with no answer.
+/// `child`'s exit, or, at `bound`, the child's whole group killed, the
+/// child reaped and a question with no answer. Both spawn sites give the
+/// child a group of its own, so its pid names the group and a `timeout`
+/// child, an `sh -c` child, `systemd-run --wait`'s unit or an `incus exec`
+/// client ends with it: killing the child alone leaves them running, as
+/// millwright's `Kill::Group` says (crates/millwright/src/bounded.rs).
 fn wait_within(child: &mut Child, program: &str, bound: Duration) -> io::Result<ExitStatus> {
     let began = Instant::now();
     loop {
@@ -824,6 +837,7 @@ fn wait_within(child: &mut Child, program: &str, bound: Duration) -> io::Result<
             Ok(Some(status)) => return Ok(status),
             Ok(None) if began.elapsed() < bound => thread::sleep(ASK_POLL),
             ended => {
+                kill_group(child);
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(match ended {
@@ -833,6 +847,20 @@ fn wait_within(child: &mut Child, program: &str, bound: Duration) -> io::Result<
             }
         }
     }
+}
+
+/// Kills the group the child leads: the child and everything it started.
+/// bash's own `kill`, as in millwright's `end`: the group is there whether
+/// or not a `kill` program is, and the child cannot be reaped early because
+/// the caller still holds it.
+fn kill_group(child: &Child) {
+    let _ = Command::new("bash")
+        .args(["-c", "kill -KILL -- \"$1\"", "bash"])
+        .arg(format!("-{}", child.id()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 fn reader<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<io::Result<Vec<u8>>> {
