@@ -57,7 +57,8 @@ so the names are written down and a test holds them.
 - A building feature's settings, commands, routes and fields are outside the
   contract until the release that ships it. Then its names join the list.
 - Until v1.0.0-rc.1, the freeze, a public name may still go or change: the
-  plan's "Before the freeze" lists those that will. From rc.1 on, nothing on
+  1.0 plan's "Before the freeze" (`docs/plans/2026-11-19-v1.0.0.md`) lists
+  those that will. From rc.1 on, nothing on
   the list goes in 1.x.
 - On `refactor/coding-standard-v2`, the branch industry 2.0 is made on, a
   public name may go until v2.0.0-beta.1, the 2.0 freeze, when the owner's
@@ -130,7 +131,7 @@ stops the generator with its path rather than dropping names.
 | `industry status --json` | Public: a view of its own, which the gate's `status --json` prints too, `"api": 2`, with `api/status.schema.json` and the samples `api/status.sample.json` and `api/status.records.json` (`--records`). A reader refuses another version. The loop's state file stays internal (Decisions) | No: the schema is the list |
 | `industry.toml`, `factory.toml` and the files a factory's directory may hold | Public: every key, what a missing one does, and that a malformed one stops the command with 78 | `file`, `section`, `setting`, `value` |
 | The secrets' names and the secrets file's grammar | Public. The grammar is the tightened one (#1084, #1106), and `industry settings check --secrets <dir>` lists every line it refuses | `secret`, `file`, `flag` |
-| `factory-api` public items | Public under semver from 1.0. The crate carries industry's version, and a test fails when the two differ. Trimmed to what industry's other crates and the end-to-end tests use: an item only the crate itself reads is `pub(crate)`, and its tests live in the crate | `factory-api` |
+| `factory-api` public items | Public under semver from 1.0. The crate carries industry's version, and a test fails when the two differ. Trimmed to what industry's other crates and the end-to-end tests use: an item only the crate itself reads is `pub(crate)`, and its tests live in the crate. The crate holds one internal class too: the argument builders, the shell quoter and the three free mcp readers (`mcp::history_line`, `mcp::session_ended` and `mcp::status_of_health`), which only industry's own crates use, are internal and leave the list in the generator's `NOT_PUBLIC`: they may change or go in any 2.x release. They stay `pub` in the code, and a later 2.x drops them once those host steps move ("Changed in 2.0", "What is internal") | `factory-api` |
 | The tehas releases industry manages | Public: tehas 2.x, from `factory_api::LOWEST`. Industry 2.0 manages tehas 2.0 factories, with no mixed versions (the owner, 2026-11-22). `LOWEST` is v2.0.0-alpha.1, the first 2.0 prerelease: a prerelease orders before its release and every v2.0.0 prerelease orders the same, so it takes every alpha, beta and release of 2.x, where v2.0.0 would refuse the alphas and betas ("Changed in 2.0"). A factory whose tag is an older release is refused with 78 by `industry settings check`, `factory create` and `factory upgrade`, and the millwright skips it. A tag that is no release, a branch of a checkout, is the owner's to place. Within the range a capability is read from `tehas api --json`, never from the tag | `factory-api` (`LOWEST`) |
 | The host bridge's answer (`"bridge": 1`) and the routes under `/host/` | Public. tehas froze `/host/` as the host's namespace (#1400) | `route`, `field`, `bridge-menu-item` |
 | The gateway: `/<pool>/v1/<path>`, the key, the issue header, its statuses, and its pass-through of a model server's answer | Public. A model server's answer reaches the caller with its status and body as they came, 429, 503 and 504 included. Four things are excepted: a 502 while another server of the pool is left, which moves the call to that server; the usage chunk a stream carries because the gateway itself asked for it, which is read for the record and not sent on; `GET /<pool>/v1/models` of a pool whose servers name their models, which the gateway answers itself with the list merged from the servers that answer; and the hop-by-hop headers, which are not sent on. The gateway's own answers are the `gateway-status` lines. The records file's lines are internal | `gateway-route`, `gateway-header`, `gateway-status`, `gateway-passthrough` |
@@ -530,6 +531,12 @@ whatever uses it.
 - `remanufacture count --json`. Its one reader is the
   millwright-remanufacture skill, which ships in the same release, so it has
   no version key, schema or sample (Decisions).
+- factory-api's argument builders, the shell quoter and the three free mcp
+  readers (`mcp::history_line`, `mcp::session_ended` and
+  `mcp::status_of_health`). Only industry's own crates read them, and those
+  ship in the same release, so they may change or go in any 2.x release.
+  The names stay `pub` in the code (see "What is public" and "Changed in
+  2.0").
 
 ## What is building
 
@@ -2164,6 +2171,34 @@ caller cannot reach for the old name again.
 
 Of the builders, the end-to-end tests use `refresh_pr_args`, and set a
 limit through `Factory::limit_set`; the rest are industry's own.
+
+The argument builders that make a tehas command line for a step that runs
+beside or before a `Backend`, the shell quoter, and the three free mcp
+readers the mcp binary calls are internal too, by a different road: read
+only by industry's own crates, which ship together, they leave the frozen
+list as internal (the generator's `NOT_PUBLIC`) rather than becoming
+`pub(crate)`. Their `pub` stays, so `retired.names` takes no line, and a
+later 2.x drops them once their host steps move onto the ports
+(IND-G9, tehas-5b's ruling 2026-11-25). `refresh_pr_args` stays public
+and frozen, as its row above says.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `factory::api_args`, `disk::disk_args`, `history_after`, `history_all`, `start_args`, `OrderSet::args`, `factory::update_args`, `factory::state_pack_args`, `factory::state_unpack_args`, `disk_cycles_args`, `settings_rules::rules_args`, `settings_rules::valid_args`, `factory::quote`, `mcp::history_line`, `mcp::session_ended` and `mcp::status_of_health` leave `api/surface-2.0.txt` as internal | `factory-api` fn and method | provision (its host steps, adopt and archive), fleet (its report), millwright (its backend) and gate-client (its probe); the mcp binary reads its three readers. All are industry's own crates, shipping together. No action for an adopter: nothing outside industry reads them |
+
+The argument builders that make a tehas command line for a step that runs
+beside or before a `Backend`, the shell quoter, and the three free mcp
+readers the mcp binary calls are internal too, by a different road: read
+only by industry's own crates, which ship together, they leave the frozen
+list as internal (the generator's `NOT_PUBLIC`) rather than becoming
+`pub(crate)`. Their `pub` stays, so `retired.names` takes no line, and a
+later 2.x drops them once their host steps move onto the ports
+(IND-G9, tehas-5b's ruling 2026-11-25). `refresh_pr_args` stays public
+and frozen, as its row above says.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `factory::api_args`, `disk::disk_args`, `history_after`, `history_all`, `start_args`, `OrderSet::args`, `factory::update_args`, `factory::state_pack_args`, `factory::state_unpack_args`, `disk_cycles_args`, `settings_rules::rules_args`, `settings_rules::valid_args`, `factory::quote`, `mcp::history_line`, `mcp::session_ended` and `mcp::status_of_health` leave `api/surface-2.0.txt` as internal | `factory-api` fn and method | provision (its host steps, adopt and archive), fleet (its report), millwright (its backend) and gate-client (its probe); the mcp binary reads its three readers. All are industry's own crates, shipping together. No action for an adopter: nothing outside industry reads them |
 
 ### The tickets and releases answers say what they left out
 

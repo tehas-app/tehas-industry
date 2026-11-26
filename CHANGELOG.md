@@ -2,6 +2,29 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## Unreleased
+
+Changes since v2.0.0-alpha.1, for the first beta. Each says its readers in [docs/contract.md, "Changed in 2.0"](docs/contract.md#changed-in-20).
+
+### Removed
+
+- The night guard's patrol is gone: no `industry-patrol`, a 1.0.x `[patrol]` is ignored with a note, and `mw-mem audit start <owner/name> patrol` exits 64; take a 1.0.0 host to v1.0.1 first. #1776 ([contract](docs/contract.md#the-night-guards-patrol-is-gone))
+- The industrial engineer, cycle scoring and rubrics are gone, the cross-project hold and label with them; `industry engineer` exits 64 and a 1.0.x `[engineer]` is ignored with a note. #1775, #1778 ([contract](docs/contract.md#the-industrial-engineer-and-cycle-scoring-are-gone))
+
+### Obeya
+
+- Obeya's tickets and releases answers name the open tickets the last sync could not read in `left_out`; an answer that leaves nothing out is as it was. #1781 ([contract](docs/contract.md#the-tickets-and-releases-answers-say-what-they-left-out))
+- A milestones read that changes the releases hints `releases` on Obeya's stream, so a page's next move carries the new basis instead of meeting a 409. #1789 ([contract](docs/contract.md#a-milestones-read-that-changes-the-releases-says-so-on-the-stream))
+- An `/obeya/*` refusal says its class in the status; only the four obeya-sentences are read as text, and every other refusal's words are for a person. #1788, #1792 ([contract](docs/contract.md#a-refusals-words-are-for-a-person))
+
+### Settings
+
+- A setting that 2.0 removes is ignored with a note, not refused: `cargo xtask config-check` says each as a `note` line. #1772 ([contract](docs/contract.md#removed-settings-are-ignored))
+
+### The Rust API
+
+- `factory_api::LimitSet::args` and `HostMessageSet::args` are internal: set a limit or a host message through the factory handle. #1795 ([contract](docs/contract.md#factory-apis-old-twins-are-internal))
+
 ## v2.0.0-alpha.1 (2026-11-25)
 
 This is an alpha, a pre-release for testing industry 2.0 with tehas 2.0 and Obeya. It is not for production: upgrade a test host only. It is published as a pre-release, never as the latest, so `industry upgrade` moves a host to it only when it is named. Industry 2.0 is the coding standard v2 refactor of industry: it adopts tehas 2.0's ports for its GitHub reads and writes (the concierge's and the ticket wizard's stranger reads stay outside them until 2.1, see Known gaps), and it manages tehas 2.0 factories only. It upgrades from 1.0.x only. Every change a reader of industry sees is listed, with its readers, in [docs/contract.md, "Changed in 2.0"](docs/contract.md#changed-in-20); the steps to move a host are in [docs/upgrade-2.0.md](docs/upgrade-2.0.md).
