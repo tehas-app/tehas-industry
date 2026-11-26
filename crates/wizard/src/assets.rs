@@ -16,7 +16,7 @@ const CSS: &str = "text/css; charset=utf-8";
 /// `feed.js` as the pages name it.
 pub const FEED_JS: &str = "/assets/feed.7f9c4e66.js";
 /// `industry-ask.render.js` as the pages name it.
-pub const INDUSTRY_ASK_RENDER_JS: &str = "/assets/industry-ask.render.85860221.js";
+pub const INDUSTRY_ASK_RENDER_JS: &str = "/assets/industry-ask.render.f41a0d8b.js";
 /// `industry-wizard.js` as the pages name it.
 pub const INDUSTRY_WIZARD_JS: &str = "/assets/industry-wizard.bf4dd630.js";
 /// `industry-wizard.model.js` as the pages name it.
@@ -32,7 +32,7 @@ pub const ISLAND_JS: &str = "/assets/island.d131794e.js";
 /// `kit.css` as the pages name it.
 pub const KIT_CSS: &str = "/assets/kit.2c23133c.css";
 /// `kit.js` as the pages name it.
-pub const KIT_JS: &str = "/assets/kit.f86f0e8b.js";
+pub const KIT_JS: &str = "/assets/kit.6dc63d50.js";
 /// `parts.js` as the pages name it.
 pub const PARTS_JS: &str = "/assets/parts.b3737527.js";
 /// `press.js` as the pages name it.
