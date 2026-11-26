@@ -181,6 +181,9 @@ struct World {
     machines: BTreeMap<Target, Machine>,
     answers: BTreeMap<(Target, Who, GuestCommand), VecDeque<Ran>>,
     guests: Vec<Guest>,
+    /// The users a machine launched at a target has: the ones its first
+    /// steps make, for a test that launches it.
+    launch_users: BTreeMap<Target, BTreeMap<UserName, Ids>>,
     version: Option<Version>,
     pool: bool,
     bridge: Option<Bridge>,
@@ -258,6 +261,17 @@ impl FakeMachines {
         self.with_machine(t, |m| {
             m.users.insert(name.clone(), ids);
         })
+    }
+
+    /// A machine launched at `t` has the user `name`, as the steps after
+    /// its launch make it.
+    pub fn launches_with(&self, t: &Target, name: &UserName, ids: Ids) -> &Self {
+        self.world()
+            .launch_users
+            .entry(t.clone())
+            .or_default()
+            .insert(name.clone(), ids);
+        self
     }
 
     pub fn file(&self, t: &Target, path: &GuestPath, bytes: &[u8]) -> &Self {
@@ -518,9 +532,11 @@ impl Machines for FakeMachines {
                 return Err(Fault::Refused(Refusal::Exists, said(t, "exists")));
             }
             self.machine(t, Presence::Running);
+            let users = self.world().launch_users.get(t).cloned();
             self.with_machine(t, |m| {
                 m.limits = Limits::of(spec.size);
                 m.nic = Some(spec.nic);
+                m.users.extend(users.unwrap_or_default());
             });
             Ok(())
         })
