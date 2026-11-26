@@ -1173,7 +1173,7 @@ fn filing(
             t.created.insert(
                 0,
                 json!({"number": n, "html_url": url, "title": body["title"],
-                       "body": body["body"], "user": {"login": "janit"},
+                       "body": body["body"], "user": {"login": LOGIN},
                        "created_at": now_stamp()}),
             );
             if fail {

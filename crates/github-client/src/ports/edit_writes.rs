@@ -42,6 +42,7 @@ use super::issue_reads::{INCONSISTENT, Items, MALFORMED, revision};
 use super::link_writes::{kind_name, same_text, target_number};
 use super::marker_text::read;
 use super::marker_write::{self, restrains};
+use super::rest_shapes::{CommentBody, EditBody};
 use super::ticket_writes::{NOT_APPLIED, Name, ends_with_folded, invalid, label_of, unsent};
 use super::tickets::ticket_key;
 use crate::Method;
@@ -68,21 +69,6 @@ struct IssueBody<'a> {
     milestone: Option<u64>,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     kind: Option<&'a str>,
-}
-
-/// The body of an issue's edit: only what changes.
-#[derive(Serialize)]
-struct EditBody<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    title: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    body: Option<&'a str>,
-}
-
-/// The body of a comment's edit.
-#[derive(Serialize)]
-struct CommentBody<'a> {
-    body: &'a str,
 }
 
 #[derive(Deserialize)]

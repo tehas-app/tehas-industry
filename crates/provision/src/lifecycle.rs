@@ -515,18 +515,14 @@ async fn newest_release<B: Backend>(
 /// A prerelease comes before its release, alpha before beta before rc, and
 /// a higher number of a stage is newer.
 pub fn newer(a: &str, b: &str) -> bool {
-    match (tag_key(a), tag_key(b)) {
+    match (
+        queue::milestone::Tag::parse(a),
+        queue::milestone::Tag::parse(b),
+    ) {
         (Some(a), Some(b)) => a > b,
         (Some(_), None) => true,
         _ => false,
     }
-}
-
-/// The order of a release tag `vX.Y.Z[-pre]`, none for any other text: the
-/// family's one order, [`queue::milestone::Tag`], the same the upgrade
-/// reads (B67's one owner).
-fn tag_key(t: &str) -> Option<queue::milestone::Tag> {
-    queue::milestone::Tag::parse(t)
 }
 
 /// Whether `tag` is older than [`factory_api::LOWEST`]. This is industry's
@@ -534,7 +530,10 @@ fn tag_key(t: &str) -> Option<queue::milestone::Tag> {
 /// parse is taken as in range, as `settings::load` has already checked its
 /// shape. A prerelease comes before its release.
 fn below_lowest(tag: &str) -> bool {
-    match (tag_key(tag), tag_key(factory_api::LOWEST)) {
+    match (
+        queue::milestone::Tag::parse(tag),
+        queue::milestone::Tag::parse(factory_api::LOWEST),
+    ) {
         (Some(t), Some(lowest)) => t < lowest,
         _ => false,
     }

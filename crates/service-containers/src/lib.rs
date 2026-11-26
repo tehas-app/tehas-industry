@@ -9,6 +9,7 @@
 
 pub mod names;
 pub mod obeya;
+mod service;
 pub mod toolchain;
 pub mod wizard;
 pub mod workshop;

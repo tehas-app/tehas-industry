@@ -518,7 +518,11 @@ whatever uses it.
 - The workshop's pages, their scripts' routes (`/api/<factory>/ticket/*`,
   `/api/<factory>/lines` and the like), `/factory/<name>/*`, the host site's
   ticket page and its API, `/usage.json` and `/live`.
-- The keys of `millwright.env`. The file's name is public.
+- The `MW_*` keys of `millwright.env`, versioned with the skill
+  ("Borderline names" 6). The file's name is public. `[workshop]
+  pass_minutes` is the pass interval of each factory whose
+  `millwright.env` sets no `MW_PASS_MINUTES`; a factory that sets it
+  runs on its own.
 - Environment names that are not secrets: `INDUSTRY_BY`,
   `INDUSTRY_WORKSHOP_PI`, `INDUSTRY_WORKSHOP_LISTEN`, `INDUSTRY_TSC`,
   `INDUSTRY_TEST_BROWSER`, `INDUSTRY_VERSION`.
@@ -2372,6 +2376,23 @@ ticket.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | The `ticket` hint on `GET /obeya/f/<f>/events` also comes when a sync reads that ticket's millwright acts or logbook changed | stream hint | Obeya, which already reads `/obeya/f/<f>/ticket/<n>` again on the `ticket` hint, so an open ticket page shows the new act or entry. No `factory-api` item changes, so the end-to-end tests are not affected |
+
+### A change is refused while the ticket or its epic is built
+
+A13 keeps the text of a ticket, or of an epic's tickets, while one is
+planned or built; a title or body change is a text change. `POST
+/obeya/f/<f>/ticket/<n>/text` refused an added point while the text was
+kept, read from the last sync; `POST /obeya/f/<f>/ticket/<n>/change`
+checked only the ticket's own marks, so it changed a ticket whose epic
+had another part underway. From 2.0.0 `change` reads the last sync
+first, as `text` does: `409` with the same sentence as
+`text.frozen.json`, or `409` "The work order has not been read yet."
+before the first sync. `change.json`, a ticket in no busy epic, does not
+change.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A title or body change is refused while the ticket or its epic is planned or built, as adding a point is: `POST /obeya/f/<f>/ticket/<n>/change` answers `409` with `text`'s sentence, and before the first sync `409` "The work order has not been read yet." | behaviour | Obeya, whose fixture mirrors it: it reads a 409 by its status and shows the sentence. No `factory-api` item changes, so the end-to-end tests are not affected |
 
 ### Decided, and not made yet
 
