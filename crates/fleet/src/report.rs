@@ -130,7 +130,7 @@ pub fn usable(tag: &str) -> bool {
 /// How the report reaches past a host's release: the state of its
 /// machines and its factories' own command. Over ssh in use ([`report`]);
 /// a test passes the machine port's fake and a backend of its own.
-pub trait Reach {
+pub trait HostReach {
     /// The machines on the host `target`. The report only reads them.
     fn machines<'a>(&'a self, target: &'a str) -> impl MachineState + 'a;
     /// The factories on `target`, whose command runs as `user`.
@@ -147,7 +147,7 @@ pub fn report(r: &dyn Runner, settings_dir: &Path, now: Seconds) -> Report {
 /// hosts' releases are read with `r`.
 pub fn report_with(
     r: &dyn Runner,
-    reach: &impl Reach,
+    reach: &impl HostReach,
     settings_dir: &Path,
     now: Seconds,
 ) -> Report {
@@ -175,7 +175,7 @@ pub fn report_with(
 
 fn industry(
     r: &dyn Runner,
-    reach: &impl Reach,
+    reach: &impl HostReach,
     user: &str,
     name: &str,
     fleet: &settings::view::fleet::Industry,
@@ -266,7 +266,7 @@ fn machine(machines: &impl MachineState, name: &str) -> Result<Machine, String> 
 /// The hosts over `ssh`, as the runner reaches them.
 struct OverSsh<'a>(&'a dyn Runner);
 
-impl Reach for OverSsh<'_> {
+impl HostReach for OverSsh<'_> {
     fn machines<'a>(&'a self, target: &'a str) -> impl MachineState + 'a {
         IncusMachines::new(Ssh { r: self.0, target })
     }

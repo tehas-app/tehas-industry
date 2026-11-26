@@ -17,7 +17,7 @@ use common::Host;
 use factory_api::factory::{Backend, Output, api_args};
 use fleet::Seconds;
 use fleet::report::{
-    self, Factory, GATE, Host as HostRead, Industry, Machine, Reach, Report, Reported, Step,
+    self, Factory, GATE, Host as HostRead, HostReach, Industry, Machine, Report, Reported, Step,
     report_with,
 };
 use provision::{
@@ -168,7 +168,7 @@ impl Backend for Factories<'_> {
     }
 }
 
-impl Reach for Hosts {
+impl HostReach for Hosts {
     fn machines<'a>(&'a self, target: &'a str) -> impl MachineState + 'a {
         self.on(target)
     }
