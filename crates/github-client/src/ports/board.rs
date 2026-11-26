@@ -76,6 +76,7 @@ use tehas_ports::{
     TicketEvent, TicketKey, TicketState, Tickets, Took, WebLink, Whole, Window, WorkItem,
 };
 
+use super::REST_PAGE;
 use super::blueprints::{BlueprintNode, Take, comments_page, edited};
 use super::board_cache::{self, BoardCache, Served};
 use super::code_host::changes::{Node as PullNode, Paged, changes_query, read_whole};
@@ -120,7 +121,7 @@ pub(crate) const OPEN_PULLS: u32 = 1000;
 const ACTIVITY_LAST_MAX: u32 = 100;
 
 /// The files one REST page of a change gives.
-pub(crate) const FILES_PAGE: u32 = 100;
+pub(crate) const FILES_PAGE: u32 = REST_PAGE;
 
 /// The open changes one page of `open_changes` asks when it asks their
 /// files or closing blueprints with them, as 1.x's reviews read: GitHub
