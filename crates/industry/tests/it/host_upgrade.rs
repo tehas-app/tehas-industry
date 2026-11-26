@@ -200,10 +200,10 @@ fn a_dropped_program_the_host_never_had_is_not_mentioned() {
 #[test]
 fn a_1_x_release_may_drop_nothing() {
     let (_r, l, h) = host();
-    released(&h, "v1.0.2");
+    released(&h, "v1.99.0");
     without_the_dropped(&l);
     let mut said = Vec::new();
-    run(&h, &l, Some("v1.0.2"), false, signed, &mut |s: &str| {
+    run(&h, &l, Some("v1.99.0"), false, signed, &mut |s: &str| {
         said.push(s.to_owned());
     })
     .unwrap();
