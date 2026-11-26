@@ -315,6 +315,21 @@ fn a_key_2_0_ignores_is_not_on_the_surface() {
     );
 }
 
+/// The factory-api argument builders, the shell quoter and the three free
+/// mcp readers are internal, not public (IND-G9 PR C): only industry's own
+/// crates use them, and they ship together. The names stay `pub` in the
+/// code, so no retired.names entry; `each_name_left_out_is_one_the_code_has`
+/// is what fails when an entry matches no generated name. `refresh_pr_args`
+/// stays on the surface: e2e's refresh seam runs its words against a real
+/// tehas.
+#[test]
+fn host_step_builders_are_internal_not_public() {
+    assert!(
+        found().names.contains("factory-api fn refresh_pr_args"),
+        "refresh_pr_args must stay on the surface",
+    );
+}
+
 /// The words `[release] roll` takes are listed from settings' `Roll`
 /// itself, so a word gone from the enum is gone from the list too.
 #[test]

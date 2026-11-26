@@ -54,7 +54,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 22] = [
+pub const NOT_PUBLIC: [(&str, Why); 38] = [
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -86,6 +86,30 @@ pub const NOT_PUBLIC: [(&str, Why); 22] = [
     // (crates/wizard/src/workshop.rs), so it is building with the skills it
     // serves. Obeya's skills route stays public (docs/contract.md).
     ("route GET /wizard/skills", Why::Building),
+    // IND-G9 PR C: factory-api's argument builders, the shell quoter and
+    // the three free mcp readers, which only industry's own crates use.
+    // Their callers are host steps that run through `Runner`, beside or
+    // before a `Backend` (provision, fleet, millwright, gate-client), and
+    // the mcp binary. They stay `pub` in the code, so no retired.names
+    // lines; 2.x drops them once the ports land. `refresh_pr_args` stays
+    // on the surface: e2e's refresh seam runs its words against a real
+    // tehas. The plan, tehas-5b's ruling (2026-11-25).
+    ("factory-api fn factory::api_args", Why::Internal),
+    ("factory-api fn disk::disk_args", Why::Internal),
+    ("factory-api fn history_after", Why::Internal),
+    ("factory-api fn history_all", Why::Internal),
+    ("factory-api fn start_args", Why::Internal),
+    ("factory-api method OrderSet::args", Why::Internal),
+    ("factory-api fn factory::update_args", Why::Internal),
+    ("factory-api fn factory::state_pack_args", Why::Internal),
+    ("factory-api fn factory::state_unpack_args", Why::Internal),
+    ("factory-api fn disk_cycles_args", Why::Internal),
+    ("factory-api fn settings_rules::rules_args", Why::Internal),
+    ("factory-api fn settings_rules::valid_args", Why::Internal),
+    ("factory-api fn factory::quote", Why::Internal),
+    ("factory-api fn mcp::history_line", Why::Internal),
+    ("factory-api fn mcp::session_ended", Why::Internal),
+    ("factory-api fn mcp::status_of_health", Why::Internal),
     // Machine setup: the owner, 2026-11-25. Building in 2.x so it can move
     // to tehas-infra before 3.0 (docs/contract.md, "What is building").
     ("section industry.toml [backend]", Why::Building),
