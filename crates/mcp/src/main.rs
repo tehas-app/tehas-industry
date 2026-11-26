@@ -867,11 +867,10 @@ fn decision_sql(projects: usize, folded: usize) -> String {
 
 /// The one SQL statement of the inbox: the tickets of `projects`, newest
 /// first, with the last comment written on each. Which of them carry `label`
-/// the reader decides, from the ticket's own labels: an earlier draft counted
-/// comments whose text held the label and never read the count, and a
-/// comment's words park nothing. Issues only: millwright parks issues, so a
-/// pull request is not the caller's inbox, as the reader of the index's own
-/// `github` filters them out.
+/// the reader decides, from the ticket's own labels: a comment's words park
+/// nothing. Issues only: millwright parks issues, so a pull request is not
+/// the caller's inbox, as the reader of the index's own `github` filters
+/// them out.
 fn inbox_sql(projects: usize) -> String {
     let marks = (0..projects)
         .map(|i| format!("?{}", i + 2))
