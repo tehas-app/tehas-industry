@@ -216,7 +216,6 @@ fn settings_with(
     s.notes = Vec::new();
     s.refused = Default::default();
     s.github = Some(settings::Github { app_id: 1 });
-    s.concierge = None;
     s.wizard = None;
     s.archive = None;
     s.warehouse = None;

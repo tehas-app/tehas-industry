@@ -1,6 +1,6 @@
 // One read of an address through the kit's feed (kit/feed.js), for a page
-// that reads when something happens rather than on a period: the wizard's
-// and the concierge's. A feed asks as soon as it is made, so a read makes
+// that reads when something happens rather than on a period: the wizard's.
+// A feed asks as soon as it is made, so a read makes
 // one and waits for that first answer; a second read of the same address
 // and options while one is out asks once more after it, as the feed's
 // refresh does, so two reads never cross. Reads keyed as the kit keys its

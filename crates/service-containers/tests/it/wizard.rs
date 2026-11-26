@@ -1,6 +1,6 @@
-//! `industry wizard create` against a fake runner, as `tests/it/concierge.rs`
-//! runs `concierge create`: what is refused before any machine, that no
-//! factory is touched, and that no secret is on a command line.
+//! `industry wizard create` against a fake runner: what is refused before
+//! any machine, that no factory is touched, and that no secret is on a
+//! command line.
 
 use std::cell::RefCell;
 use std::io;
@@ -20,7 +20,7 @@ const GATEWAY_KEY: &str = "gwkey-millwright-0123456789abcdefghijklmn";
 const WIZARD_KEY: &str = "wizard-key-0123456789abcdefghijklmnopqrst";
 const SANDBOXED: &str = "Name:\tindustry-wizard\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\n\
                          CapBnd:\t0000000000000000\n";
-/// The wizard's fixed address on the example's bridge, below the concierge's.
+/// The wizard's fixed address on the example's bridge.
 const ADDRESS: &str = "192.0.2.253";
 
 const WORKSHOP: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\

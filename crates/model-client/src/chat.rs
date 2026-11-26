@@ -1,5 +1,5 @@
-//! A chat with tools: one chat completion, not streaming. The concierge, the
-//! wizard and the workshop's assistant ask this way.
+//! A chat with tools: one chat completion, not streaming. The wizard and the
+//! workshop's assistant ask this way.
 //!
 //! What comes back is data. It is read for its text, the names and arguments
 //! of its tool calls and a count, each kept to a small size, and nothing in it

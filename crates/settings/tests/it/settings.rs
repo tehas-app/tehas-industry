@@ -261,9 +261,8 @@ fn factories_come_from_signed_releases_unless_a_checkout_is_named() {
 
 /// Every other setting that names tehas's old repository still loads, as
 /// 1.0.x's did, with a note that names the new one: a factory whose own
-/// project is tehas, a concierge factory, a skills repository and a
-/// checkout to clone. Case does not matter to GitHub, so
-/// it does not here.
+/// project is tehas, a skills repository and a checkout to clone. Case
+/// does not matter to GitHub, so it does not here.
 #[test]
 fn other_settings_that_name_tehas_s_old_repository_load_with_a_note() {
     // The old name is the new one without its suffix, so no test writes it.
@@ -271,14 +270,13 @@ fn other_settings_that_name_tehas_s_old_repository_load_with_a_note() {
         .strip_suffix("-factory")
         .expect("the new name");
     let upper = old.to_uppercase();
-    let repo = concierge_repo();
+    let repo = Repo::new();
+    repo.factory("acme-web");
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    let text = text
-        .replace(
-            "git@github.com:janit/tehas.git",
-            &format!("git@github.com:{old}.git"),
-        )
-        .replace("repo = \"acme/site\"", &format!("repo = {upper:?}"));
+    let text = text.replace(
+        "git@github.com:janit/tehas.git",
+        &format!("git@github.com:{old}.git"),
+    );
     repo.write(
         "industry.toml",
         &format!("{text}\n[[skills]]\nrepo = {old:?}\nref = \"v1.0.0\"\n"),
@@ -300,12 +298,11 @@ fn other_settings_that_name_tehas_s_old_repository_load_with_a_note() {
     for want in [
         note("industry.toml: backend platform", &platform),
         note("factories/tehas-tehas/instance.env: TEHAS_REPO", &upper),
-        note("industry.toml: concierge factory acme-site repo", &upper),
         note("industry.toml: skills repo", old),
     ] {
         assert!(notes.contains(&want), "{want:?} not in {notes:#?}");
     }
-    assert_eq!(notes.len(), 4, "{notes:#?}");
+    assert_eq!(notes.len(), 3, "{notes:#?}");
 
     // The new name, and a name that only starts with the old one, say
     // nothing.
@@ -1350,11 +1347,10 @@ fn a_gateway_says_which_pools_have_servers() {
 }
 
 #[test]
-fn a_pool_with_no_servers_serves_no_workshop_millwright_or_concierge() {
+fn a_pool_with_no_servers_serves_no_workshop_or_millwright() {
     for (repo, who) in [
         (workshop_repo(), "workshop"),
         (millwright_repo(), "millwright"),
-        (concierge_repo(), "concierge"),
     ] {
         empty_main(&repo);
         refused(
@@ -2648,15 +2644,22 @@ fn the_wizard_shares_millwrights_pool() {
     assert!(repo.load().unwrap().wizard.is_some());
 }
 
-// --- The concierge ----------------------------------------------------------
+// --- The 1.x concierge, which 2.0 ignores --------------------------------------
 
+/// A 1.0.x `[concierge]`, with its limits, `filed_per_day` among them, and
+/// its factories.
 const CONCIERGE: &str = r#"
 [concierge]
 listen = "0.0.0.0:8491"
 url = "https://concierge.example.org"
 address_header = "cf-connecting-ip"
+label = "Ask the concierge"
 model = "qwen3.8-flash-next"
 pool = "main"
+
+[concierge.limits]
+tokens_per_day = 500000
+filed_per_day = 5
 
 [concierge.factory.acme-web]
 repo = "acme/web"
@@ -2666,497 +2669,56 @@ mcp_url = "https://acme-web.example.org/mcp"
 [concierge.factory.acme-site]
 repo = "acme/site"
 dashboard = "https://acme.example.org"
-mcp_url = "https://acme.example.org/mcp"
 "#;
-const CONCIERGE_ENV_MORE: &str = "TEHAS_DOMAIN=acme-web.example.org\n";
 
-/// A repository with a gateway and `[concierge]` for acme-web, which is in
-/// factories/, and acme-site, which is not.
-fn concierge_repo() -> Repo {
+const CONCIERGE_NOTE: &str = "industry.toml: [concierge] is ignored, since 2.0 has no concierge; \
+    take it out of the settings repository once no host that shares it runs industry 1.0.x";
+
+#[test]
+fn a_1_0_concierge_loads_ignored_with_a_note() {
     let repo = Repo::new();
     with_gateway(&repo);
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write("industry.toml", &format!("{text}{CONCIERGE}"));
-    repo.write("models.json", WORKSHOP_MODELS);
     repo.factory("acme-web");
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!("{ENV}{CONCIERGE_ENV_MORE}"),
-    );
-    repo
-}
-
-fn concierge_env(repo: &Repo, more: &str) {
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!("{ENV}{CONCIERGE_ENV_MORE}{more}"),
-    );
-}
-
-#[test]
-fn the_examples_commented_concierge_loads() {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    let read = |f: &str| std::fs::read_to_string(example.join(f)).unwrap();
-    let text = example_with_section(&example_with_servers(&read("industry.toml")), "[concierge]");
-    let repo = Repo::new();
-    repo.write("industry.toml", &text);
-    repo.write("models.json", &read("models.json"));
-    repo.write(
-        "factories/acme-web/factory.toml",
-        &read("factories/acme-web/factory.toml"),
-    );
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!(
-            "{}TEHAS_DOMAIN=acme-web.example.org\n",
-            read("factories/acme-web/instance.env")
-        ),
-    );
-    let c = repo.load().unwrap().concierge.unwrap();
-    assert_eq!(c.limits, settings::Limits::default());
-    assert!(c.factories["acme-web"].managed && !c.factories["acme-site"].managed);
-}
-
-#[test]
-fn concierge_is_optional() {
-    let repo = Repo::new();
-    with_gateway(&repo);
-    repo.factory("acme-web");
-    assert_eq!(repo.load().unwrap().concierge, None);
-}
-
-#[test]
-fn concierge_loads_with_defaults() {
-    let c = concierge_repo().load().unwrap().concierge.unwrap();
-    assert_eq!(c.listen, "0.0.0.0:8491".parse().unwrap());
-    assert_eq!(c.url, "https://concierge.example.org");
-    assert_eq!(c.address_header, "cf-connecting-ip");
-    assert_eq!(c.label, settings::CONCIERGE_LABEL_DEFAULT);
-    assert_eq!(c.model, "qwen3.8-flash-next");
-    assert_eq!(c.pool, "main");
-    assert_eq!(c.limits, settings::Limits::default());
+    let s = repo.load().unwrap();
     assert_eq!(
-        c.limits,
-        settings::Limits {
-            tokens_per_day: 500_000,
-            conversations_per_day: 100,
-            messages_per_conversation: 12,
-        }
+        s.notes.iter().filter(|n| *n == CONCIERGE_NOTE).count(),
+        1,
+        "{:#?}",
+        s.notes
     );
-    assert_eq!(
-        c.factories.keys().collect::<Vec<_>>(),
-        ["acme-site", "acme-web"]
-    );
-}
-
-#[test]
-fn concierge_takes_what_it_is_given() {
-    let repo = concierge_repo();
-    rewrite_industry(
-        &repo,
-        "address_header = \"cf-connecting-ip\"\n",
-        "address_header = \"X-Real-IP\"\nlabel = \"Ask us\"\n",
-    );
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}\n[concierge.limits]\ntokens_per_day = 1000\n"),
-    );
-    let c = repo.load().unwrap().concierge.unwrap();
-    assert_eq!(c.address_header, "X-Real-IP");
-    assert_eq!(c.label, "Ask us");
-    assert_eq!(
-        c.limits,
-        settings::Limits {
-            tokens_per_day: 1000,
-            ..settings::Limits::default()
-        }
-    );
-}
-
-#[test]
-fn concierge_managed_defaults_its_mcp_url() {
-    // The default is plain http on the factory's dashboard name, which is a
-    // local name only under the landing site's suffix.
-    let repo = concierge_repo();
-    rewrite_industry(
-        &repo,
-        "mcp_url = \"https://acme-web.example.org/mcp\"\n",
-        "",
-    );
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}{WORKSHOP}url = \"http://industry.tehas\"\n"),
-    );
-    concierge_env_domain(&repo, "acme-web.tehas");
-    repo.write(
-        "factories/acme-web/millwright.env",
-        "MW_REPO=acme/web\nMW_ADAPTER=tehas\n",
-    );
-    repo.write("factories/acme-web/millwright.md", "Notes.\n");
-    let c = repo.load().unwrap().concierge.unwrap();
-    assert_eq!(
-        c.factories["acme-web"],
-        settings::ConciergeFactory {
-            repo: "acme/web".to_owned(),
-            dashboard: "https://acme-web.example.org".to_owned(),
-            mcp_url: "http://acme-web.tehas/mcp".to_owned(),
-            managed: true,
-        }
-    );
-}
-
-#[test]
-fn concierge_refuses_a_default_mcp_url_on_a_public_name() {
-    // TEHAS_DOMAIN under a public domain would send the concierge's MCP key
-    // over the internet in plain http (#1082).
-    let repo = concierge_repo();
-    rewrite_industry(
-        &repo,
-        "mcp_url = \"https://acme-web.example.org/mcp\"\n",
-        "",
-    );
-    let e = repo.load().unwrap_err().join("\n");
     assert!(
-        e.contains("concierge factory acme-web: mcp_url")
-            && e.contains("http://acme-web.example.org/mcp")
-            && e.contains("use https"),
-        "{e}"
+        !s.notes.iter().any(|n| n.contains("filed_per_day")),
+        "one note for the whole table: {:#?}",
+        s.notes
     );
-}
-
-/// acme-web's `instance.env` with `TEHAS_DOMAIN` set to `domain`.
-fn concierge_env_domain(repo: &Repo, domain: &str) {
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!("{ENV}TEHAS_DOMAIN={domain}\n"),
-    );
+    assert!(!s.features().contains(&"concierge"), "{:?}", s.features());
 }
 
 #[test]
-fn concierge_managed_keeps_an_mcp_url_it_is_given() {
-    let repo = concierge_repo();
-    rewrite_industry(
-        &repo,
-        "mcp_url = \"https://acme-web.example.org/mcp\"\n",
-        "mcp_url = \"https://web.example.org/mcp\"\n",
-    );
-    let c = repo.load().unwrap().concierge.unwrap();
-    assert_eq!(
-        c.factories["acme-web"].mcp_url,
-        "https://web.example.org/mcp"
-    );
-    assert!(c.factories["acme-web"].managed);
-}
-
-#[test]
-fn concierge_managed_needs_a_domain_for_its_mcp_url() {
-    for (env, says) in [
-        ("", "TEHAS_DOMAIN is not set"),
-        // The domain's shape is the factory's to check; the address made
-        // of it is industry's.
-        (
-            "TEHAS_DOMAIN=me@acme.example.org\n",
-            "does not make an address",
-        ),
-        (
-            "TEHAS_DOMAIN=acme.example.org/x\n",
-            "does not make an address",
-        ),
+fn a_malformed_1_0_concierge_loads_too() {
+    for table in [
+        "\n[concierge]\nlabel = 5\n",
+        "\n[concierge]\n",
+        "\n[concierge.limits]\nfiled_per_day = 0\n",
     ] {
-        let repo = concierge_repo();
-        rewrite_industry(
-            &repo,
-            "mcp_url = \"https://acme-web.example.org/mcp\"\n",
-            "",
-        );
-        repo.write("factories/acme-web/instance.env", &format!("{ENV}{env}"));
-        let problems = repo.load().unwrap_err();
-        assert_eq!(problems.len(), 1, "{env:?}: {problems:#?}");
-        assert!(problems[0].contains("acme-web"), "{problems:#?}");
-        assert!(problems[0].contains(says), "{env:?}: {problems:#?}");
+        let repo = Repo::new();
+        repo.write("industry.toml", &format!("{INDUSTRY}{table}"));
+        repo.factory("acme-web");
+        let s = repo.load().unwrap_or_else(|p| panic!("{table:?}: {p:#?}"));
+        assert!(s.notes.iter().any(|n| n == CONCIERGE_NOTE), "{table:?}");
     }
 }
 
 #[test]
-fn concierge_not_managed_needs_mcp_url() {
-    let c = concierge_repo().load().unwrap().concierge.unwrap();
-    assert_eq!(
-        c.factories["acme-site"],
-        settings::ConciergeFactory {
-            repo: "acme/site".to_owned(),
-            dashboard: "https://acme.example.org".to_owned(),
-            mcp_url: "https://acme.example.org/mcp".to_owned(),
-            managed: false,
-        }
-    );
-
-    let repo = concierge_repo();
-    rewrite_industry(&repo, "mcp_url = \"https://acme.example.org/mcp\"\n", "");
-    let problems = repo.load().unwrap_err();
-    assert_eq!(problems.len(), 1, "{problems:#?}");
-    assert!(
-        problems[0].contains("acme-site") && problems[0].contains("mcp_url"),
-        "{problems:#?}"
-    );
-}
-
-/// `from` becomes `to` in the settings, and that one change is one problem.
-fn concierge_refuses_one(from: &str, to: &str, says: &str) {
-    let repo = concierge_repo();
-    rewrite_industry(&repo, from, to);
-    let problems = repo.load().unwrap_err();
-    assert_eq!(problems.len(), 1, "{from:?} to {to:?}: {problems:#?}");
-    assert!(problems[0].contains(says), "{to:?}: {problems:#?}");
-}
-
-#[test]
-fn concierge_refuses() {
-    for (from, to, says) in [
-        (
-            "listen = \"0.0.0.0:8491\"",
-            "listen = \"0.0.0.0\"",
-            "concierge listen",
-        ),
-        (
-            "listen = \"0.0.0.0:8491\"",
-            "listen = \"0.0.0.0:0\"",
-            "concierge listen",
-        ),
-        (
-            "url = \"https://concierge.example.org\"",
-            "url = \"https://concierge.example.org/chat\"",
-            "concierge url",
-        ),
-        (
-            "url = \"https://concierge.example.org\"",
-            "url = \"https://concierge.example.org/\"",
-            "concierge url",
-        ),
-        (
-            "dashboard = \"https://acme.example.org\"",
-            "dashboard = \"https://me@acme.example.org\"",
-            "dashboard",
-        ),
-        (
-            "dashboard = \"https://acme.example.org\"",
-            "dashboard = \"https://*.example.org\"",
-            "dashboard",
-        ),
-        (
-            "address_header = \"cf-connecting-ip\"",
-            "address_header = \"cf connecting ip\"",
-            "address_header",
-        ),
-        (
-            "address_header = \"cf-connecting-ip\"",
-            "address_header = \"\"",
-            "address_header",
-        ),
-        (
-            "address_header = \"cf-connecting-ip\"",
-            "address_header = \"cf-connecting-ip: 1\"",
-            "address_header",
-        ),
-        (
-            "pool = \"main\"",
-            "pool = \"nope\"",
-            "concierge pool \"nope\"",
-        ),
-        (
-            "model = \"qwen3.8-flash-next\"",
-            "model = \"other\"",
-            "concierge model \"other\"",
-        ),
-        ("repo = \"acme/web\"", "repo = \"acme/other\"", "TEHAS_REPO"),
-        ("repo = \"acme/site\"", "repo = \"acme\"", "not owner/name"),
-        (
-            "mcp_url = \"https://acme.example.org/mcp\"",
-            "mcp_url = \"https://me:pw@acme.example.org/mcp\"",
-            "mcp_url",
-        ),
-        (
-            "mcp_url = \"https://acme.example.org/mcp\"",
-            "mcp_url = \"https://acme.example.org/mcp?key=x\"",
-            "mcp_url",
-        ),
-        (
-            "[concierge.factory.acme-site]",
-            "[concierge.factory.Acme_Site]",
-            "not a name",
-        ),
-        (
-            "[concierge.factory.acme-site]",
-            "[concierge.factory.concierge]",
-            "the service's own name",
-        ),
-    ] {
-        concierge_refuses_one(from, to, says);
-    }
-}
-
-#[test]
-fn concierge_refuses_a_limit_of_zero() {
-    for limit in [
-        "tokens_per_day",
-        "conversations_per_day",
-        "messages_per_conversation",
-    ] {
-        let repo = concierge_repo();
-        let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-        repo.write(
-            "industry.toml",
-            &format!("{text}\n[concierge.limits]\n{limit} = 0\n"),
-        );
-        let problems = repo.load().unwrap_err();
-        assert_eq!(problems.len(), 1, "{limit}: {problems:#?}");
-        assert!(problems[0].contains(limit), "{problems:#?}");
-    }
-}
-
-/// 1.0 took `[concierge.limits] filed_per_day`; 2.0 ignores it with a note,
-/// a 0 too, which 1.0 refused, and the limits are the defaults.
-#[test]
-fn concierge_filed_per_day_is_ignored_with_a_note() {
-    for value in ["5", "0"] {
-        let repo = concierge_repo();
-        let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-        repo.write(
-            "industry.toml",
-            &format!("{text}\n[concierge.limits]\nfiled_per_day = {value}\n"),
-        );
-        let s = repo.load().unwrap();
-        assert!(
-            s.notes.iter().any(|n| n.starts_with(
-                "industry.toml: [concierge.limits] filed_per_day is ignored, since the ticket \
-                 wizard files issues under [wizard.limits]"
-            )),
-            "{:#?}",
-            s.notes
-        );
-        assert_eq!(s.concierge.unwrap().limits, settings::Limits::default());
-    }
-}
-
-#[test]
-fn concierge_refuses_a_label_a_panel_would_not_take() {
-    // `tehas panel set` takes one line of 1 to 24 characters, and the label
-    // goes on its command line.
-    for bad in [
-        "",
-        "  ",
-        " Ask",
-        "--evil",
-        "a\\nb",
-        "1234567890123456789012345",
-    ] {
-        let repo = concierge_repo();
-        rewrite_industry(
-            &repo,
-            "address_header = \"cf-connecting-ip\"\n",
-            &format!("address_header = \"cf-connecting-ip\"\nlabel = \"{bad}\"\n"),
-        );
-        let problems = repo.load().unwrap_err();
-        assert_eq!(problems.len(), 1, "{bad:?}: {problems:#?}");
-        assert!(problems[0].contains("concierge label"), "{problems:#?}");
-    }
-}
-
-#[test]
-fn concierge_needs_the_gateway() {
-    let repo = concierge_repo();
+fn the_front_reads_its_settings_beside_a_1_0_concierge() {
+    let repo = front_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    let start = text.find("[gateway]").unwrap();
-    let end = text.find("[concierge]").unwrap();
-    let mut text = text;
-    text.replace_range(start..end, "");
-    repo.write(
-        "industry.toml",
-        &text
-            .replace("servers = [\n  { url = \"https://llm.example/v1\", token_env = \"INDUSTRY_MODEL_TOKEN_MAIN\" },\n  { url = \"http://fleet.example/v1\" },\n]\n", "")
-            .replace("servers = [{ url = \"http://slow.example/v1\" }]\n", ""),
-    );
-    refused(&repo, "[concierge] needs a [gateway]");
-}
-
-#[test]
-fn concierge_needs_a_factory() {
-    let repo = Repo::new();
-    with_gateway(&repo);
-    repo.write("models.json", WORKSHOP_MODELS);
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    let head = CONCIERGE.split("[concierge.factory.").next().unwrap();
-    repo.write("industry.toml", &format!("{text}{head}"));
-    let problems = repo.load().unwrap_err();
-    assert_eq!(problems.len(), 1, "{problems:#?}");
-    assert!(problems[0].contains("no factory"), "{problems:#?}");
-}
-
-#[test]
-fn concierge_refuses_an_unknown_field() {
-    for (from, to) in [
-        ("pool = \"main\"\n", "pool = \"main\"\nsecret = \"x\"\n"),
-        (
-            "repo = \"acme/site\"\n",
-            "repo = \"acme/site\"\nmanaged = true\n",
-        ),
-    ] {
-        let repo = concierge_repo();
-        rewrite_industry(&repo, from, to);
-        refused(&repo, "unknown field");
-    }
-    let repo = concierge_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}\n[concierge.limits]\ntokens_per_week = 1\n"),
-    );
-    refused(&repo, "unknown field");
-}
-
-#[test]
-fn concierge_lists_every_problem() {
-    let repo = concierge_repo();
-    rewrite_industry(&repo, "https://concierge.example.org", "ftp://x");
-    rewrite_industry(&repo, "cf-connecting-ip", "a b");
-    rewrite_industry(&repo, "pool = \"main\"\n\n", "pool = \"nope\"\n\n");
-    rewrite_industry(&repo, "qwen3.8-flash-next", "other");
-    rewrite_industry(&repo, "repo = \"acme/web\"", "repo = \"acme/other\"");
-    rewrite_industry(&repo, "https://acme.example.org\"", "acme\"");
-    let problems = repo.load().unwrap_err();
-    for says in [
-        "concierge url",
-        "concierge address_header",
-        "concierge pool",
-        "concierge model",
-        "TEHAS_REPO",
-        "acme-site: dashboard",
-    ] {
-        assert!(
-            problems.iter().any(|p| p.contains(says)),
-            "{says:?} not in {problems:#?}"
-        );
-    }
-}
-
-#[test]
-fn concierge_is_on_another_host_than_each_dashboard() {
-    // The panel's frame is given allow-same-origin, so tehas refuses a URL on
-    // the factory's own domain and the page drops one on its own origin.
-    concierge_refuses_one(
-        "dashboard = \"https://acme.example.org\"",
-        "dashboard = \"https://concierge.example.org:8443\"",
-        "the concierge's own host",
-    );
-    let repo = concierge_repo();
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!("{ENV}TEHAS_DOMAIN=concierge.example.org\n"),
-    );
-    let problems = repo.load().unwrap_err();
-    assert_eq!(problems.len(), 1, "{problems:#?}");
-    assert!(problems[0].contains("TEHAS_DOMAIN"), "{problems:#?}");
+    repo.write("industry.toml", &format!("{text}{CONCIERGE}"));
+    let f = settings::front(repo.path()).unwrap();
+    assert_eq!(f.domain, "example.org");
+    assert!(f.factories.contains_key("acme-web"));
 }
 
 #[test]
@@ -3166,18 +2728,14 @@ fn no_factory_called_concierge() {
     let problems = repo.load().unwrap_err();
     assert_eq!(problems.len(), 1, "{problems:#?}");
     assert!(
-        problems[0].starts_with("factories/concierge:"),
+        problems[0].starts_with("factories/concierge:")
+            && problems[0].contains("the 1.x concierge's name"),
         "{problems:#?}"
     );
-
-    let repo = concierge_repo();
-    repo.factory("concierge");
-    refused(&repo, "factories/concierge:");
-    assert_eq!(settings::CONCIERGE, "concierge");
 }
 
 #[test]
-fn dashboard_keys_setting_refused_in_instance_env() {
+fn mcp_settings_are_refused_in_instance_env() {
     // tehas reads the switch and the keys from ~/.config/tehas/env, which
     // factory create writes; in instance.env they would be in a repository.
     for (line, name) in [
@@ -3195,10 +2753,11 @@ fn dashboard_keys_setting_refused_in_instance_env() {
             "TEHAS_MCP_KEYS ",
         ),
     ] {
-        let repo = concierge_repo();
-        concierge_env(&repo, line);
-        // Refused for the factory itself, and said once: the concierge does
-        // not add that the factory is not in factories/.
+        let repo = workshop_repo();
+        repo.write(
+            "factories/acme-web/instance.env",
+            &format!("{ENV}{WORKSHOP_ENV_MORE}{line}"),
+        );
         let problems = repo.load().unwrap_err();
         assert_eq!(problems.len(), 1, "{line:?}: {problems:#?}");
         let p = &problems[0];
@@ -3220,17 +2779,6 @@ fn a_workshop_factory_leaves_the_dashboard_keys_to_industry_too() {
         ),
     );
     refused(&repo, "TEHAS_MCP_DASHBOARD_KEYS is set");
-}
-
-#[test]
-fn concierge_key_names() {
-    assert_eq!(
-        settings::concierge_mcp_key_env("acme-web"),
-        "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB"
-    );
-    assert!(settings::secrets::is_industry_env(
-        &settings::concierge_mcp_key_env("acme-web")
-    ));
 }
 
 #[test]
@@ -3274,22 +2822,6 @@ fn origins() {
     ] {
         assert!(!settings::is_origin(bad), "{bad:?}");
     }
-}
-
-#[test]
-fn concierge_round_trips_as_json() {
-    // `concierge create` writes this struct as the service's config.json.
-    let repo = concierge_repo();
-    let c = repo.load().unwrap().concierge.unwrap();
-    let text = serde_json::to_string(&c).unwrap();
-    assert_eq!(
-        serde_json::from_str::<settings::Concierge>(&text).unwrap(),
-        c
-    );
-
-    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    v["extra"] = serde_json::Value::Bool(true);
-    assert!(serde_json::from_value::<settings::Concierge>(v).is_err());
 }
 
 // --- The archive ------------------------------------------------------------
@@ -4962,13 +4494,6 @@ fn workshop_is_on_while_the_workshop_field_is_some() {
 }
 
 #[test]
-fn concierge_is_on_while_the_concierge_field_is_some() {
-    feature_follows_its_field(concierge_repo().load().unwrap(), "concierge", |s| {
-        s.concierge = None
-    });
-}
-
-#[test]
 fn wizard_is_on_while_the_wizard_field_is_some() {
     let s = wizard_repo().load().unwrap();
     assert!(s.features().contains(&"workshop"), "{:?}", s.features());
@@ -5716,7 +5241,8 @@ fn settings_without_github_load_with_a_note_and_the_app_id_is_asked_at_use() {
 }
 
 /// The per-role apps' settings from before the one app are unknown fields:
-/// 1.0 refused each at load, so no 1.0.x tree holds one.
+/// 1.0 refused each at load, so no 1.0.x tree holds one. The concierge's
+/// went with `[concierge]`, which 2.0 ignores whole.
 #[test]
 fn the_per_role_apps_settings_are_unknown_fields() {
     let workshop = |key: &str| {
@@ -5734,20 +5260,10 @@ fn the_per_role_apps_settings_are_unknown_fields() {
         repo.write("industry.toml", &format!("{text}\n{table}"));
         repo
     };
-    let concierge = |key: &str| {
-        appended(&format!(
-            "[concierge]\nlisten = \"0.0.0.0:8491\"\nurl = \"https://concierge.example.org\"\n\
-             address_header = \"cf-connecting-ip\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\
-             {key} = 1\n"
-        ))
-    };
     let cases = [
         ("app_id", workshop("app_id")),
         ("installation", workshop("installation")),
         ("login", workshop("login")),
-        ("app_id", concierge("app_id")),
-        ("installation", concierge("installation")),
-        ("login", concierge("login")),
         (
             "login",
             appended(&MILLWRIGHT.replace("[millwright]\n", "[millwright]\nlogin = \"x\"\n")),
@@ -6306,13 +5822,6 @@ fn a_millwright_s_mcp_url_is_checked_when_it_is_given() {
     );
     let e = repo.load().unwrap_err().join("\n");
     assert!(e.contains("factories/acme-web: the MCP URL"), "{e}");
-}
-
-/// The concierge's label is the service's own name. queue holds the label
-/// and does not depend on settings, so this holds the two equal.
-#[test]
-fn the_concierge_label_is_the_service_name() {
-    assert_eq!(queue::ticket::industry::CONCIERGE, settings::CONCIERGE);
 }
 
 // --- The pushed form: what provision pushes into a factory -------------------

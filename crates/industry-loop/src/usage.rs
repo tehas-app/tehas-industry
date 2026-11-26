@@ -447,8 +447,8 @@ pub fn span_name(span: Span) -> &'static str {
 /// The row of each span a record adds to, the person it is for, and the
 /// issue it worked on. Tokens count when the answer ended, so a long stream
 /// is not filed under its start. A person's record goes under their project,
-/// so the key's `caller` is always the factory, millwright or the concierge
-/// whose row it is. The issue goes with the rows: a person's tokens count
+/// so the key's `caller` is always the factory or millwright whose row it
+/// is. The issue goes with the rows: a person's tokens count
 /// toward their project and no ticket, so theirs carry none whatever a
 /// header said (the gateway keeps one only for a caller that is not a
 /// person, and this is the second place that keeps it that way).

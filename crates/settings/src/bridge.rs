@@ -1,7 +1,7 @@
 //! The factories' bridge on the host and the fixed addresses on it. `init`
-//! makes the bridge at `[gateway] listen`; the concierge, the wizard and
-//! Obeya each run at an address fixed by the settings, so Caddy can be told
-//! of them before their containers exist.
+//! makes the bridge at `[gateway] listen`; the wizard and Obeya each run at
+//! an address fixed by the settings, so Caddy can be told of them before
+//! their containers exist.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
@@ -26,18 +26,11 @@ pub(crate) fn bridge_at(listen: Option<SocketAddr>) -> Result<(Ipv4Addr, u8), St
     }
 }
 
-/// The concierge's address on the bridge: the last one of the prefix, or the
-/// one before it if the bridge has that. Fixed by the settings, so `init`
-/// names it to Caddy before its container exists, and `concierge create` pins
-/// it on the container's network device.
-pub fn concierge_address(bridge: Ipv4Addr) -> Ipv4Addr {
-    fixed_addresses(bridge)[0]
-}
-
-/// The wizard's address on the bridge: the one below the concierge's, never
-/// the bridge's. Fixed as the concierge's is, and for the same reason: Caddy
-/// lets this one address reach the workshop's `/wizard/*`, and shuts every other
-/// site to it.
+/// The wizard's address on the bridge: the second of `fixed_addresses`,
+/// never the bridge's. Fixed by the settings, so `init` names it to Caddy
+/// before its container exists, and `wizard create` pins it on the
+/// container's network device. Caddy lets this one address reach the
+/// workshop's `/wizard/*`, and shuts every other site to it.
 pub fn wizard_address(bridge: Ipv4Addr) -> Ipv4Addr {
     fixed_addresses(bridge)[1]
 }
@@ -67,7 +60,9 @@ pub fn obeya_door(s: &Settings) -> Result<SocketAddr, String> {
 pub(crate) const CADDY_PORT: u16 = 80;
 
 /// The top addresses of the bridge's prefix, below its broadcast, leaving out
-/// the bridge's own: the concierge's, the wizard's, then Obeya's.
+/// the bridge's own: the 1.x concierge's, the wizard's, then Obeya's. The
+/// first stays held, so the others do not move and no new container takes
+/// the address a 1.x concierge had.
 fn fixed_addresses(bridge: Ipv4Addr) -> [Ipv4Addr; 3] {
     let host = u32::MAX >> PREFIX;
     let top = (u32::from(bridge) | host) - 1;

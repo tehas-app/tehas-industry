@@ -2,6 +2,29 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## Unreleased
+
+Changes since v2.0.0-alpha.1, for the first beta. Each says its readers in [docs/contract.md, "Changed in 2.0"](docs/contract.md#changed-in-20).
+
+### Removed
+
+- The night guard's patrol is gone: no `industry-patrol`, a 1.0.x `[patrol]` is ignored with a note, and `mw-mem audit start <owner/name> patrol` exits 64; take a 1.0.0 host to v1.0.1 first. #1776 ([contract](docs/contract.md#the-night-guards-patrol-is-gone))
+- The industrial engineer, cycle scoring and rubrics are gone, the cross-project hold and label with them; `industry engineer` exits 64 and a 1.0.x `[engineer]` is ignored with a note. #1775, #1778 ([contract](docs/contract.md#the-industrial-engineer-and-cycle-scoring-are-gone))
+
+### Obeya
+
+- Obeya's tickets and releases answers name the open tickets the last sync could not read in `left_out`; an answer that leaves nothing out is as it was. #1781 ([contract](docs/contract.md#the-tickets-and-releases-answers-say-what-they-left-out))
+- A milestones read that changes the releases hints `releases` on Obeya's stream, so a page's next move carries the new basis instead of meeting a 409. #1789 ([contract](docs/contract.md#a-milestones-read-that-changes-the-releases-says-so-on-the-stream))
+- An `/obeya/*` refusal says its class in the status; only the four obeya-sentences are read as text, and every other refusal's words are for a person. #1788, #1792 ([contract](docs/contract.md#a-refusals-words-are-for-a-person))
+
+### Settings
+
+- A setting that 2.0 removes is ignored with a note, not refused: `cargo xtask config-check` says each as a `note` line. #1772 ([contract](docs/contract.md#removed-settings-are-ignored))
+
+### The Rust API
+
+- `factory_api::LimitSet::args` and `HostMessageSet::args` are internal: set a limit or a host message through the factory handle. #1795 ([contract](docs/contract.md#factory-apis-old-twins-are-internal))
+
 ## v2.0.0-alpha.1 (2026-11-25)
 
 This is an alpha, a pre-release for testing industry 2.0 with tehas 2.0 and Obeya. It is not for production: upgrade a test host only. It is published as a pre-release, never as the latest, so `industry upgrade` moves a host to it only when it is named. Industry 2.0 is the coding standard v2 refactor of industry: it adopts tehas 2.0's ports for its GitHub reads and writes (the concierge's and the ticket wizard's stranger reads stay outside them until 2.1, see Known gaps), and it manages tehas 2.0 factories only. It upgrades from 1.0.x only. Every change a reader of industry sees is listed, with its readers, in [docs/contract.md, "Changed in 2.0"](docs/contract.md#changed-in-20); the steps to move a host are in [docs/upgrade-2.0.md](docs/upgrade-2.0.md).
@@ -29,7 +52,7 @@ This is an alpha, a pre-release for testing industry 2.0 with tehas 2.0 and Obey
 - All hands is gone, with `all_hands` of a factory's row in `industry status --json`. #1584, #1610 ([contract](docs/contract.md#all-hands-is-gone))
 - The gateway's cluster route is gone with tehas's energy use. #1597 ([contract](docs/contract.md#the-cluster-route-is-gone))
 - Text files, zips, comment links and the review loop leave tehas core, and so does outsource; `industry upgrade` drops their lines from each factory's `instance.env`. #1601, #1609 ([contract](docs/contract.md#text-files-zips-comment-links-and-the-review-loop-leave-tehas-core), [contract](docs/contract.md#outsource-leaves-tehas-core))
-- The concierge is an item of each factory's bridge menu, opened in the dashboard's dock, not a panel: `industry concierge create` no longer prints a `tehas panel set` line. #1635 ([contract](docs/contract.md#the-concierge-is-in-the-bridges-menu-not-a-panel))
+- The concierge is an item of each factory's bridge menu, opened in the dashboard's dock, not a panel: `industry concierge create` no longer prints a `tehas panel set` line. #1635 ([contract](docs/contract.md#the-concierge-is-gone))
 - A question of a kind industry does not know reads by its text. #1709 ([contract](docs/contract.md#a-question-of-a-kind-industry-does-not-know-reads-by-its-text))
 
 #### GitHub through tehas's ports
@@ -45,7 +68,7 @@ Every GitHub read and write goes through tehas's ports and one GitHub adapter, e
 - The batch millwright reads the App's login through the ports. #1717 ([contract](docs/contract.md#the-batch-millwright-reads-the-apps-login-through-tehass-ports))
 - The millwright's skill verbs go through the ports: `stale` counts every kind of a pull request's timeline as a touch, `stuck` reads a check end it does not know as `checks=unreadable`, and `history <n>` and `park-evidence <n>` past 999999999 exit 64. #1718, #1735 ([contract](docs/contract.md#the-millwrights-skill-verbs-go-through-tehass-ports))
 - The host reads releases, tags and tarballs through the ports, and a public release or skills repository with no credential. #1724 ([contract](docs/contract.md#the-hosts-releases-tags-and-tarballs-are-read-through-tehass-ports))
-- The concierge's setup and the fleet's GitHub go through the ports. #1724, #1741 ([contract](docs/contract.md#the-concierges-setup-and-the-fleets-github-go-through-tehass-ports))
+- The concierge's setup and the fleet's GitHub go through the ports. #1724, #1741 ([contract](docs/contract.md#the-concierge-is-gone))
 - The ticket page reads and presses through the ports. #1715 ([contract](docs/contract.md#the-ticket-page-reads-and-presses-through-tehass-ports))
 - The workshop's queue, fields and achievements read through the ports. A ticket whose read fails fails alone, where in 1.x any failure paused the queue; more than five open pull requests closing one ticket make that ticket unread; a label no mark can have is shown by its name. #1736, #1744, #1746, #1747 ([contract](docs/contract.md#the-queue-the-fields-and-the-achievements-read-through-tehass-ports))
 - The milestones, the bump, the merge and the tag go through the ports. #1744 ([contract](docs/contract.md#the-milestones-and-the-release-go-through-tehass-ports))
@@ -77,7 +100,7 @@ Every GitHub read and write goes through tehas's ports and one GitHub adapter, e
 - Industry's own MCP server, which no release started, is gone with `[mcp]` and `INDUSTRY_GATEWAY_KEY_MCP_CALLER`. The `industry-mcp` command and `INDUSTRY_MCP_KEY_<PROJECT>` stay. #1605 ([contract](docs/contract.md#industrys-own-mcp-server-is-gone))
 - Epic #415's deploy settings, every `[[app]]` and `INDUSTRY_DEPLOY_TOKEN`, are gone; no command read them. #1668 ([contract](docs/contract.md#epic-415s-deploy-settings-are-gone))
 - The terminal chat is gone, with `[workshop] terminal_chat` and the `/host/cli/*` routes, which now answer 404. #1671 ([contract](docs/contract.md#the-terminal-chat-is-gone))
-- The concierge's filing limit, `[concierge.limits] filed_per_day`, is gone: the ticket wizard files issues. A 1.0.x store's draft cards become lines of their chats. #1619, #1656 ([contract](docs/contract.md#the-concierges-filing-limit-is-gone))
+- The concierge's filing limit, `[concierge.limits] filed_per_day`, is gone: the ticket wizard files issues. A 1.0.x store's draft cards become lines of their chats. #1619, #1656 ([contract](docs/contract.md#the-concierge-is-gone))
 - factory-api's pre-1.0 aliases (`runs`, `time`, and the step under progress only) are gone, and so are the foreman-era and chat-era refusals. #1630, #1592
 
 #### Upgrade and stores

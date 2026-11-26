@@ -21,8 +21,8 @@ use std::time::Duration;
 
 use github_client::ports::{self, Handles};
 use tehas_ports::{
-    Actor, Caller, CodeHost, CommitId, Facts, FileName, Got, MarkSpec, Outcome, ProjectName,
-    Release, Scope as PortScope, Secret, Site, TagName, Unread,
+    Actor, Caller, CodeHost, CommitId, Facts, FileName, Got, Outcome, ProjectName, Release,
+    Scope as PortScope, Secret, Site, TagName, Unread,
 };
 
 pub use github_client::app::{App, Scope};
@@ -133,22 +133,6 @@ pub fn installation<R: Runner + ?Sized>(r: &R, a: &App, repo: &str) -> Result<u6
 /// through the runner (`Runner::app_login`), so a test answers it.
 pub fn login<R: Runner + ?Sized>(r: &R, a: &App) -> Result<String, String> {
     r.app_login(a)
-}
-
-/// A project's own mark on `repo` (`owner/name`) made, or its colour and
-/// text put back as `spec` gives them: `TicketWrites::ensure_mark` as the
-/// App, with an agent's token over that one repository.
-pub fn ensure_mark<R: Runner + ?Sized>(
-    r: &R,
-    a: &App,
-    repo: &str,
-    spec: MarkSpec,
-) -> Result<(), String> {
-    let what = format!("the label {} on {repo}", spec.name.as_str());
-    pass(r, repo, Reach::App(a.clone()), &what, move |h| {
-        h.ticket_writes(&Actor::Ours(PortScope::Agent))?
-            .ensure_mark(&spec)
-    })
 }
 
 /// The ports' scope of a 1.x scope's permissions: code read is `Files`,
