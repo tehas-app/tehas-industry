@@ -25,11 +25,13 @@ use std::fs::Permissions;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use factory_api::factory::quote;
 
 use crate::analytics;
-use crate::create::{Ids, Machine, Runner, Step, as_user_line, ask_as_user, ids, run_steps};
+use crate::create::{Ids, Machine, Runner, as_user_line, ask_as_user, ids};
+use crate::machines::{Ended, GuestPath, HostPath, Machines};
 
 /// What `tehas export` takes as the start when the archive holds no cursor
 /// yet: tehas's own start, the `0-1-1` its `cursor_shaped` in
@@ -319,55 +321,54 @@ fn remove_tmp<R: Runner>(
     }
 }
 
-/// `timeout` bounds the copy down: `incus file pull` has no limit of its
-/// own, so a pull that stalls would hold the run open with no word said, as
-/// `create`'s `BOOT_ASK` bounds its execs. Generous on purpose: what is
-/// copied is what the export just wrote, and an unfinished copy only costs
-/// the cycles of the next run. The timeout wraps `incus` itself, so the
-/// argument list after the two timeout flags is the `file pull` and nothing
-/// else.
-const COPY_ASK: &str = "4h";
-/// How `timeout` ends the copy: TERM, then KILL.
-const COPY_KILL: &str = "--kill-after=30s";
-/// The program the bounded copy runs.
-const INCUS: &str = "incus";
+/// The bound on a copy down: a pull has no limit of its own, so one that
+/// stalls would hold the run open with no word said. Generous on purpose:
+/// what is copied is what the export just wrote, and an unfinished copy
+/// only costs the cycles of the next run. A copy past it may have happened
+/// in part.
+pub const COPY_BOUND: Duration = Duration::from_secs(4 * 60 * 60);
 
-/// The copy down, once the export has arrived in `tmp`: one `incus file pull`
-/// of the whole export, so a copy that fails costs the batch again rather
-/// than resuming. The cursor is written after these steps and never before
-/// them.
-fn copy_steps(m: &Machine<'_>, tmp: &str, history: &Path) -> Vec<Step> {
-    let dest = history.join(CYCLES);
-    vec![pull_step(
-        &format!("copy the cycles to {}", history.display()),
-        m,
-        &format!("{tmp}/{CYCLES}"),
-        &dest,
-        true,
-    )]
+/// One copy down of `on_machine`, or with `tree` the directory, to `dest`,
+/// said as a step is: once, before it runs.
+fn copy_down<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    what: &str,
+    on_machine: &str,
+    dest: &Path,
+    tree: bool,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    say(what);
+    let failed = |e: String| format!("{what}: {e}");
+    let t = m.target().map_err(failed)?;
+    let from = GuestPath::new(on_machine).map_err(|e| failed(e.to_string()))?;
+    let to = HostPath::new(dest).map_err(|e| failed(e.to_string()))?;
+    runner
+        .machines()
+        .pull(&t, &from, &to, tree, COPY_BOUND)
+        .map_err(|f| failed(f.to_string()))
 }
 
-/// One bounded `incus file pull` of `on_machine` into `dest`. incus names a
-/// file of an instance as `<instance>/<path>`; `<name>:` would be a remote.
-fn pull_step(what: &str, m: &Machine<'_>, on_machine: &str, dest: &Path, recursive: bool) -> Step {
-    let src = format!("{}{on_machine}", m.name);
-    let dest = dest.display().to_string();
-    // `timeout` runs `incus`, so its flags come first and the pull follows:
-    // one argument list, built the way every other incus step is built.
-    let mut pull: Vec<&str> = vec!["file", "pull"];
-    if recursive {
-        pull.push("--recursive");
-    }
-    pull.extend([src.as_str(), dest.as_str()]);
-    let args = std::iter::once(COPY_KILL)
-        .chain(std::iter::once(COPY_ASK))
-        // The program `timeout` runs, named as the first word of what it is
-        // given: `create`'s boot step wraps `incus` the same way.
-        .chain(std::iter::once(INCUS))
-        .chain(pull)
-        .map(str::to_owned)
-        .collect();
-    Step::new(what, "timeout", args)
+/// The copy down, once the export has arrived in `tmp`: one pull of the
+/// whole export, so a copy that fails costs the batch again rather than
+/// resuming. The cursor is written after it and never before.
+fn copy_cycles<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    tmp: &str,
+    history: &Path,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    copy_down(
+        runner,
+        m,
+        &format!("copy the cycles to {}", history.display()),
+        &format!("{tmp}/{CYCLES}"),
+        &history.join(CYCLES),
+        true,
+        say,
+    )
 }
 
 /// The file the analytics copy writes, in the run's own directory.
@@ -413,25 +414,23 @@ fn fetch_analytics<R: Runner>(
     }
     let on_machine = format!("{tmp}/{ANALYTICS_FILE}");
     let what = "copy the analytics";
-    let line = as_user_line(
-        m,
-        ids,
-        &home,
-        &[
-            "bash",
-            "-c",
-            &crate::backend::tehas_script(
-                &m.home(),
-                &format!("analytics copy --to {} --json", quote(&on_machine)),
-            ),
-        ],
-    )
-    .map_err(|e| format!("{what}: {e}"))?;
-    let out = runner
-        .ask(line.program, &line.args)
+    let run = m
+        .user_run(
+            ids,
+            &home,
+            &[
+                "bash",
+                "-c",
+                &crate::backend::tehas_script(
+                    &m.home(),
+                    &format!("analytics copy --to {} --json", quote(&on_machine)),
+                ),
+            ],
+        )
         .map_err(|e| format!("{what}: {e}"))?;
-    if out.status == Some(analytics::SETTINGS) {
-        if out.stderr.contains(analytics::SAYS_OFF) {
+    let ran = m.exec(runner, &run).map_err(|e| format!("{what}: {e}"))?;
+    if ran.ended == Ended::Exit(analytics::SETTINGS) {
+        if ran.said.contains(analytics::SAYS_OFF) {
             say("analytics: off on the factory; not copied");
             return Ok(());
         }
@@ -439,25 +438,19 @@ fn fetch_analytics<R: Runner>(
             "{what}: {}: the factory's settings are missing or malformed, or \
              its analytics are off and it did not say so as this reads; \
              `tehas analytics report` as the factory's user says which",
-            out.failure()
+            ran.failure()
         ));
     }
-    if !out.ok() {
-        return Err(format!("{what}: {}", out.failure()));
+    if !ran.ended.ok() {
+        return Err(format!("{what}: {}", ran.failure()));
     }
     let pending = analytics::pending_dir(dir);
     analytics::make_dir(&pending)?;
     let name = analytics::pending_name(m.name, now);
     let part = pending.join(format!("{name}.part"));
     let whole = pending.join(&name);
-    let pull = pull_step(
-        &format!("copy the analytics to {}", whole.display()),
-        m,
-        &on_machine,
-        &part,
-        false,
-    );
-    if let Err(e) = run_steps(runner, &[pull], say) {
+    let what = format!("copy the analytics to {}", whole.display());
+    if let Err(e) = copy_down(runner, m, &what, &on_machine, &part, false, say) {
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
@@ -474,7 +467,7 @@ fn fetch_analytics<R: Runner>(
 /// down, so a caller that writes it cannot move past cycles it does not hold.
 ///
 /// What a failed pull leaves under `cycles` is not claimed to be whole:
-/// `incus file pull` has no resume and this does not check completeness
+/// a pull has no resume and this does not check completeness
 /// after it, so the guarantee is that a failure asks for the same cycles
 /// again, not that a partial tree never appears.
 fn export_and_copy<R: Runner>(
@@ -488,7 +481,7 @@ fn export_and_copy<R: Runner>(
 ) -> Result<Option<Cursor>, String> {
     let json = export(runner, m, ids, tmp, cursor)?;
     let next = next_cursor(&json)?;
-    run_steps(runner, &copy_steps(m, tmp, history), say)?;
+    copy_cycles(runner, m, tmp, history, say)?;
     Ok(next)
 }
 

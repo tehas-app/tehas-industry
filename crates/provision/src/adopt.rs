@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 use factory_api::factory::quote;
 
 use crate::create::{
-    BOOTSTRAP_BOUND, CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, as_user_line, ids,
-    run_steps, tehas_cmd,
+    BOOTSTRAP_BOUND, CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, as_user_fed, as_user_line,
+    ids, run_steps, tehas_cmd,
 };
 
 /// The feature `tehas api --json` lists on a release that has `state pack`
@@ -60,30 +60,24 @@ pub fn adopt_steps(
         "stop the factory's timers and paths",
         &[&["systemctl", "--user", "stop"], &STOPPED[..]].concat(),
     )?;
-    let unpack = as_user_line(
-        m,
-        ids,
-        &home,
-        &tehas_cmd(&factory_api::factory::state_unpack_args(rehearse)),
-    )?;
     let pack = format!(
         ". ~/tehas/env.sh && ~/tehas/bin/tehas {}",
         factory_api::factory::state_pack_args(rehearse).join(" ")
     );
-    let target: Vec<String> = unpack.args.iter().map(|a| quote(a)).collect();
-    let script = format!(
-        "set -o pipefail; ssh -o BatchMode=yes -- {} {} | {} {}",
-        quote(from),
-        quote(&pack),
-        unpack.program,
-        target.join(" ")
-    );
+    let feed = format!("ssh -o BatchMode=yes -- {} {}", quote(from), quote(&pack));
+    let unpack = as_user_fed(
+        m,
+        ids,
+        &home,
+        &feed,
+        &tehas_cmd(&factory_api::factory::state_unpack_args(rehearse)),
+    )?;
     let what = if rehearse {
         format!("rehearse moving the state of {from}")
     } else {
         format!("move the state of {from}")
     };
-    let mut pipe = Step::new(&what, "bash", vec!["-c".to_owned(), script]);
+    let mut pipe = Step::new(&what, unpack.program, unpack.args);
     pipe.last_error = true;
     Ok(vec![stop, pipe])
 }
@@ -255,14 +249,9 @@ pub fn adopt<R: Runner>(
     let ids = ids(runner, m)
         .map_err(|e| format!("no running machine (run industry factory create first): {e}"))?;
     let api = factory_api::factory::api_args();
-    let probe = as_user_line(m, ids, &m.home(), &tehas_cmd(&api))?;
-    let out = runner
-        .ask(probe.program, &probe.args)
-        .map_err(|e| format!("tehas api: {e}"))?;
-    if !out.ok() {
-        return Err(format!("tehas api: {}", out.failure()));
-    }
-    let api = factory_api::Api::parse(&String::from_utf8_lossy(&out.stdout))
+    let probe = m.user_run(ids, &m.home(), &tehas_cmd(&api))?;
+    let out = m.ask_in(runner, "tehas api", &probe)?;
+    let api = factory_api::Api::parse(&String::from_utf8_lossy(&out))
         .map_err(|e| format!("tehas api: {e}"))?;
     if !api.has(FEATURE) {
         return Err(format!(
@@ -297,7 +286,8 @@ pub fn adopt<R: Runner>(
     )?;
     let moved = "the state is on the machine";
     // A store that fails its check answers with exit 1 and a report, so the
-    // report is read either way.
+    // report is read either way: asked of the runner, since through the
+    // port Incus's own refusal is a fault, not an answer to read.
     let here = runner
         .ask(check.program, &check.args)
         .map_err(|e| format!("{moved}, but store check: {e}"))?;

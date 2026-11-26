@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use crate::create::{BOOT_ASK, BOOT_KILL};
 use crate::machines::{
-    BridgeSpec, Force, GuestFile, GuestPath, HostCommand, HostPath, Kind, MachineSpec, NameSuffix,
-    Nic, Note, Owner, ProgramName, PutFile, Reach, Run, Size, Who,
+    BridgeSpec, Force, GUEST_KILL_AFTER, GuestFile, GuestPath, HostCommand, HostPath, Kind,
+    MachineSpec, NameSuffix, Nic, Note, Owner, ProgramName, PutFile, Reach, Run, Size, Who,
 };
 
 /// The one spelling of the program.
@@ -49,9 +49,8 @@ pub(crate) const PROBE: &str = "industry-check";
 const PROBE_IMAGE: &str = "images:alpine/3.22";
 const GITHUB_LOOP: &str = "for i in $(seq 30); do wget -q -T 5 --spider https://github.com && exit 0; sleep 2; done; exit 1";
 
-/// How long `timeout` waits after a limit before it kills: in a machine for
-/// a run's `guest_limit`, and on the host for a pull.
-const GUEST_KILL_AFTER: Duration = Duration::from_secs(30);
+/// How long `timeout` waits after a limit before it kills, on the host for
+/// a pull; in a machine for a run's `guest_limit` it is [`GUEST_KILL_AFTER`].
 const PULL_KILL: &str = "--kill-after=30s";
 
 /// The factory's own Docker daemon needs nesting, and the two system calls
@@ -443,6 +442,10 @@ pub(crate) fn version() -> Line {
 
 pub(crate) fn pool_show() -> Line {
     Line::incus(words(&["storage", "show", "default"]))
+}
+
+pub(crate) fn pool_source(name: &str) -> Line {
+    Line::incus(words(&["storage", "get", name, "source"]))
 }
 
 /// Takes [`PRESEED`] on its standard input.

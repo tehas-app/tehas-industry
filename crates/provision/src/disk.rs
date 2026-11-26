@@ -81,6 +81,7 @@ use factory_api::{
 
 use crate::backend::{Incus, Output};
 use crate::create::Runner;
+use crate::machines::{Ended, MachineHost, Machines, Pool, RootUsage, Run};
 
 /// The finding, in the guard's state directory.
 pub const FINDING: &str = "disk.json";
@@ -95,9 +96,9 @@ pub const STALE_AFTER: i64 = 300;
 /// question gets.
 pub const STEP_TIMEOUT: Duration = Duration::from_secs(1500);
 
-/// How long `timeout` waits after [`STEP_TIMEOUT`] before it kills a command
-/// that ignored the TERM.
-pub const STEP_KILL_AFTER: Duration = Duration::from_secs(30);
+/// How long the machine waits after [`STEP_TIMEOUT`] before it kills a
+/// command that ignored the TERM.
+pub const STEP_KILL_AFTER: Duration = crate::machines::GUEST_KILL_AFTER;
 
 /// Industry's own bound on the `incus` call that carries one action: past
 /// [`STEP_TIMEOUT`] and [`STEP_KILL_AFTER`], with room for the transport, so
@@ -417,13 +418,6 @@ pub fn parse_df(source: &str, text: &str) -> Result<Fs, String> {
     }
 }
 
-/// `incus query /1.0/instances/<name>/state`: the root disk's usage, when
-/// the pool reports one. A dir pool without project quotas does not.
-pub fn parse_usage(text: &str) -> Option<u64> {
-    let v: serde_json::Value = serde_json::from_str(text).ok()?;
-    v.get("disk")?.get("root")?.get("usage")?.as_u64()
-}
-
 /// The container that wrote most since `previous`, or since it started when
 /// the last reading did not have it. Ties go to the name last in order, so one
 /// reading gives one answer. Nothing that wrote is no writer, and a factory
@@ -660,22 +654,31 @@ fn strings(a: &[&str]) -> Vec<String> {
 
 /// The pool's file system: its source, then `df` of it.
 fn read_fs<R: Runner>(r: &R, pool: &str) -> Result<Fs, String> {
-    let source = ask(r, "incus", &strings(&["storage", "get", pool, "source"]))
-        .map_err(|e| format!("incus storage get {pool} source: {e}"))?;
-    let source = source.trim();
-    if source.is_empty() {
-        return Err(format!("incus storage get {pool} source: no path"));
-    }
+    let pool = Pool {
+        name: pool.to_owned(),
+    };
+    let source = r
+        .machine_host()
+        .pool_source(&pool)
+        .map_err(|f| f.to_string())?;
     let text =
-        ask(r, "df", &strings(&["-Pk", "--", source])).map_err(|e| format!("df {source}: {e}"))?;
-    parse_df(source, &text)
+        ask(r, "df", &strings(&["-Pk", "--", &source])).map_err(|e| format!("df {source}: {e}"))?;
+    parse_df(&source, &text)
+}
+
+/// Bytes `name`'s machine holds of the pool, when its pool keeps a figure.
+fn held<R: Runner>(r: &R, name: &str) -> Result<Option<u64>, String> {
+    let m = crate::hold::machine(name)?;
+    match r.machines().root_disk_used(&m).map_err(|f| f.to_string())? {
+        RootUsage::Known(bytes) => Ok(Some(bytes)),
+        RootUsage::NotKnown => Ok(None),
+    }
 }
 
 /// One factory's machine, read as its user. Every failure is put in `unread`.
 fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<String>) -> Factory {
-    let query = format!("/1.0/instances/{name}/state");
-    let held = match ask(r, "incus", &strings(&["query", &query])) {
-        Ok(text) => parse_usage(&text),
+    let held = match held(r, name) {
+        Ok(held) => held,
         Err(e) => {
             unread.push(format!("{name}: its machine's state: {e}"));
             None
@@ -920,30 +923,32 @@ pub fn due(steps: &Steps, acted: Option<i64>, at: i64) -> bool {
     steps.prune == State::On && acted.is_none_or(|t| at.saturating_sub(t) >= ACT_AGAIN)
 }
 
-/// The arguments after `incus` for one action as the factory's user, with
-/// `timeout` around it at [`STEP_TIMEOUT`].
-pub fn step_args(incus: &Incus, factory: &str, cmd: &[&str]) -> Vec<String> {
-    let kill = format!("--kill-after={}s", STEP_KILL_AFTER.as_secs());
-    let limit = STEP_TIMEOUT.as_secs().to_string();
-    let mut all = vec!["timeout", kill.as_str(), limit.as_str()];
-    all.extend_from_slice(cmd);
-    incus.command_args(factory, &all)
-}
-
-/// How `timeout` exits when it ended the command, by TERM or by KILL.
-const TIMED_OUT: [i32; 2] = [124, 137];
-
 /// How `tehasbot clean` exits when another run holds the cleaner's lock,
 /// which changes nothing.
 const CLEAN_HELD: i32 = 3;
 
-/// One run of the factory's cleaner, bounded by [`STEP_BOUND`].
+/// One run of the factory's cleaner as the factory's user: ended by
+/// [`STEP_TIMEOUT`] in the machine, and the call that carries it by
+/// [`STEP_BOUND`].
+pub fn cleaner_run(incus: &Incus) -> Result<Run, String> {
+    let run = incus.run(&incus.cleaner(false), STEP_BOUND)?;
+    Ok(Run {
+        guest_limit: Some(STEP_TIMEOUT),
+        ..run
+    })
+}
+
+/// One run of the factory's cleaner.
 fn clean<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Outcome {
-    let cleaner = incus.cleaner(false);
-    let cmd: Vec<&str> = cleaner.iter().map(String::as_str).collect();
     let shown = "tehasbot clean";
-    let out = match r.ask_within("incus", &step_args(incus, factory, &cmd), STEP_BOUND) {
-        Ok(out) => out,
+    let ran = cleaner_run(incus).and_then(|run| {
+        let m = crate::hold::machine(factory)?;
+        r.machines()
+            .exec(&crate::machines::Target::Factory(m), &run)
+            .map_err(|f| f.to_string())
+    });
+    let out = match ran {
+        Ok(ran) => ran,
         Err(e) => return Outcome::Failed(format!("{shown}: {e}")),
     };
     let last = String::from_utf8_lossy(&out.stdout)
@@ -953,14 +958,14 @@ fn clean<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Outcome {
         .unwrap_or("")
         .trim()
         .to_owned();
-    match out.status {
-        Some(0) if last.is_empty() => Outcome::Done("the cleaner said nothing".to_owned()),
-        Some(0) => Outcome::Done(last),
-        Some(CLEAN_HELD) => Outcome::Done(
+    match out.ended {
+        Ended::Exit(0) if last.is_empty() => Outcome::Done("the cleaner said nothing".to_owned()),
+        Ended::Exit(0) => Outcome::Done(last),
+        Ended::Exit(CLEAN_HELD) => Outcome::Done(
             "another run of the factory's cleaner holds its lock, so this one changed nothing"
                 .to_owned(),
         ),
-        Some(c) if TIMED_OUT.contains(&c) => Outcome::Failed(format!(
+        Ended::GuestLimit => Outcome::Failed(format!(
             "{shown}: did not finish in {} s",
             STEP_TIMEOUT.as_secs()
         )),

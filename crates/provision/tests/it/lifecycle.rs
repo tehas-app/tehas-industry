@@ -19,8 +19,8 @@ use provision::lifecycle::{
     machine, start, stop, undrain, undrain_held, upgrade,
 };
 use provision::{
-    Call, Ended, FakeMachines, Fault, Force, GuestCommand, Ids, LostAs, MachineName, Machines,
-    Note, Op, Presence, Ran, Refusal, Said, Target, Times, UserName, Who, odd,
+    Call, Ended, FakeMachines, Fault, Force, GuestCommand, GuestPath, Ids, LostAs, MachineName,
+    Machines, Note, Op, Presence, Ran, Refusal, Said, Target, Times, UserName, Who, odd,
 };
 use serde_json::{Value, json};
 
@@ -48,10 +48,6 @@ struct Fake {
     port: Port,
     /// How many calls the port had been asked at each of `calls`.
     seen: Mutex<Vec<usize>>,
-    /// Answers for any line that has the text, asked before the others, the
-    /// last one registered first: a command the factory's user runs has the
-    /// working directory and the environment in front of it.
-    containing: Mutex<Vec<(String, Output)>>,
     /// The App each login was asked of, by its ID (the App's setup).
     logins: Mutex<Vec<u64>>,
 }
@@ -65,24 +61,8 @@ impl Fake {
         self
     }
 
-    /// Answer any command whose line contains `text`.
-    fn containing(&self, text: &str, o: Output) -> &Self {
-        self.containing.lock().unwrap().push((text.to_owned(), o));
-        self
-    }
-
     fn reply(&self, line: String) -> Output {
         self.keep(line.clone());
-        if let Some((_, o)) = self
-            .containing
-            .lock()
-            .unwrap()
-            .iter()
-            .rev()
-            .find(|(t, _)| line.contains(t.as_str()))
-        {
-            return o.clone();
-        }
         let mut answers = self.answers.lock().unwrap();
         let Some((_, queue)) = answers
             .iter_mut()
@@ -2597,28 +2577,43 @@ async fn no_drain_writes_no_env_so_it_needs_no_key() {
     r.unwrap();
 }
 
+/// A run of the factory's user whose command has `text` in it answers
+/// `code`, printing `stdout` and saying `said`, before any answer given
+/// earlier.
+fn user_says(f: &Fake, text: &'static str, code: i32, stdout: &'static str, said: &'static str) {
+    f.port().guest(move |_, run, _, _| {
+        let line = format!("{} {}", run.cmd.program(), run.cmd.args().join(" "));
+        (matches!(run.who, Who::User { .. }) && line.contains(text)).then(|| Ran {
+            ended: Ended::Exit(code),
+            stdout: stdout.as_bytes().to_vec(),
+            said: said.to_owned(),
+        })
+    });
+}
+
 /// Factory `a` with `[archive]` in a directory of the test's own, and its
 /// archive job's answers: `mktemp` names the export's directory, the export
-/// moves the cursor on, and the factory's tehas has no analytics.
+/// writes its cycles there and moves the cursor on, and the factory's tehas
+/// has no analytics.
 fn archived(d: &mut Dirs, f: &Fake) -> PathBuf {
     let dir = d.root.join("archive");
     std::fs::create_dir_all(&dir).unwrap();
     d.settings.archive = Some(settings::view::archive::Section { dir: dir.clone() });
-    f.containing(
-        "-- runuser -u tehas -- mktemp -d",
-        out(0, "/tmp/industry-archive.up\n", ""),
-    );
-    f.containing(
-        "tehas export --json",
-        out(0, r#"{"cycles":2,"next":"5-1-1"}"#, ""),
-    );
-    f.containing(
+    user_says(f, "mktemp -d", 0, "/tmp/industry-archive.up\n", "");
+    f.port().guest(|_, run, _, files| {
+        let line = run.cmd.args().join(" ");
+        line.contains("tehas export --json").then(|| {
+            let cycles = GuestPath::new("/tmp/industry-archive.up/cycles").unwrap();
+            files.insert(cycles, Vec::new());
+            ran(0, br#"{"cycles":2,"next":"5-1-1"}"#)
+        })
+    });
+    user_says(
+        f,
         "tehas/current/bin/tehas api --json",
-        out(
-            0,
-            r#"{"api":1,"tehas":"v2.30.0","repo":"acme/a","features":["status"]}"#,
-            "",
-        ),
+        0,
+        r#"{"api":1,"tehas":"v2.30.0","repo":"acme/a","features":["status"]}"#,
+        "",
     );
     dir
 }
@@ -2637,7 +2632,7 @@ async fn an_upgrade_archives_after_the_drain_and_before_the_move() {
             "port set note a Drain upgrade",
             "mktemp -d",
             "tehas export --json --after '0-1-1' '/tmp/industry-archive.up'",
-            "incus file pull",
+            "port Pull(",
             "rm -rf -- /tmp/industry-archive.up",
             "tehas update --to v2.31.0",
             "tehas@a limit clear",
@@ -2658,7 +2653,7 @@ async fn a_failed_export_stops_the_upgrade_before_the_move_and_keeps_the_drain()
     let mut d = Dirs::release("v2.31.0");
     let f = upgradable("v2.30.0", "v2.31.0");
     archived(&mut d, &f);
-    f.containing("tehas export --json", out(1, "", "export: disk full"));
+    user_says(&f, "tehas export --json", 1, "", "export: disk full");
     let (r, _) = run_upgrade(&f, &d).await;
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
@@ -2686,9 +2681,12 @@ async fn a_fetch_of_the_analytics_that_fails_stops_the_upgrade() {
     let mut d = Dirs::release("v2.31.0");
     let f = upgradable("v2.30.0", "v2.31.0");
     archived(&mut d, &f);
-    f.containing(
+    user_says(
+        &f,
         "tehas/current/bin/tehas api --json",
-        out(1, "", "tehas: not found"),
+        1,
+        "",
+        "tehas: not found",
     );
     let (r, _) = run_upgrade(&f, &d).await;
     let (code, e) = outcome(r);

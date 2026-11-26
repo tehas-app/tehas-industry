@@ -45,6 +45,7 @@ pub enum Call {
     RootDiskUsed(MachineName),
     Version,
     Pool,
+    PoolSource(String),
     InitStorage,
     Bridge,
     CreateBridge(BridgeSpec),
@@ -81,6 +82,7 @@ impl Call {
             Call::RootDiskUsed(_) => Op::RootDiskUsed,
             Call::Version => Op::Version,
             Call::Pool => Op::Pool,
+            Call::PoolSource(_) => Op::PoolSource,
             Call::InitStorage => Op::InitStorage,
             Call::Bridge => Op::Bridge,
             Call::CreateBridge(_) => Op::CreateBridge,
@@ -188,6 +190,8 @@ struct World {
     launch_users: BTreeMap<Target, BTreeMap<UserName, Ids>>,
     version: Option<Version>,
     pool: bool,
+    /// Where each pool keeps its data, by its name.
+    pool_sources: BTreeMap<String, String>,
     bridge: Option<Bridge>,
     profile: bool,
     reachable: Vec<Reach>,
@@ -325,6 +329,14 @@ impl FakeMachines {
         w.version = version;
         w.pool = pool;
         w.profile = profile;
+        self
+    }
+
+    /// Where the pool `name` keeps its data on the host.
+    pub fn pool_source(&self, name: &str, source: &str) -> &Self {
+        self.world()
+            .pool_sources
+            .insert(name.to_owned(), source.to_owned());
         self
     }
 
@@ -801,6 +813,18 @@ impl MachineHost for FakeMachines {
         Ok(self.world().pool.then(|| Pool {
             name: "default".to_owned(),
         }))
+    }
+
+    fn pool_source(&self, pool: &Pool) -> Got<String> {
+        self.call(Call::PoolSource(pool.name.clone()))?;
+        match self.world().pool_sources.get(&pool.name).map(|s| s.trim()) {
+            None => Err(Fault::NotFound(Said::new(&format!(
+                "{}: no such pool",
+                pool.name
+            )))),
+            Some("") => Err(odd(Op::PoolSource, "")),
+            Some(source) => Ok(source.to_owned()),
+        }
     }
 
     fn init_storage(&self) -> Did {

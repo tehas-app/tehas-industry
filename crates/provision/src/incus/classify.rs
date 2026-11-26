@@ -50,7 +50,15 @@ struct Disks {
 struct Disk {
     /// Bytes, or -1 when the pool does not say.
     #[serde(default)]
-    usage: Option<i64>,
+    usage: Option<Usage>,
+}
+
+/// A count of bytes, which may be past what an `i64` holds, or Incus's -1.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Usage {
+    Bytes(u64),
+    Signed(i64),
 }
 
 /// The state document, or why it does not read.
@@ -77,9 +85,10 @@ impl State {
     /// What the root disk holds: Incus's -1 is not known. None for no
     /// figure at all, or one that does not read.
     pub(crate) fn root_usage(&self) -> Option<RootUsage> {
-        match self.disk.as_ref()?.known()?.root.as_ref()?.usage? {
-            -1 => Some(RootUsage::NotKnown),
-            n => u64::try_from(n).ok().map(RootUsage::Known),
+        match self.disk.as_ref()?.known()?.root.as_ref()?.usage.as_ref()? {
+            Usage::Bytes(n) => Some(RootUsage::Known(*n)),
+            Usage::Signed(-1) => Some(RootUsage::NotKnown),
+            Usage::Signed(_) => None,
         }
     }
 }
@@ -408,6 +417,11 @@ mod tests {
         assert_eq!(usage("-1"), Some(RootUsage::NotKnown));
         assert_eq!(usage("0"), Some(RootUsage::Known(0)));
         assert_eq!(usage("7340032"), Some(RootUsage::Known(7_340_032)));
+        // Past an i64, as the guard read it before the port.
+        assert_eq!(
+            usage(&u64::MAX.to_string()),
+            Some(RootUsage::Known(u64::MAX))
+        );
     }
 
     #[test]

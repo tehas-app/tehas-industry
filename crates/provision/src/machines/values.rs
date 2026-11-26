@@ -234,9 +234,9 @@ pub enum OwnNic {
 pub enum RootUsage {
     /// Bytes held.
     Known(u64),
-    /// The pool does not say: a dir pool without project quotas. Never 0,
-    /// which would read as an empty disk; each caller says what it does
-    /// without a figure.
+    /// The pool does not say, as a dir pool without project quotas, or the
+    /// state names no figure that reads. Never 0, which would read as an
+    /// empty disk; each caller says what it does without a figure.
     NotKnown,
 }
 
@@ -345,6 +345,10 @@ pub enum Keep {
     Stream,
 }
 
+/// How long after a run's `guest_limit` the machine kills a command that
+/// ignored the TERM it was sent at the limit.
+pub const GUEST_KILL_AFTER: Duration = Duration::from_secs(30);
+
 /// One command in a machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
@@ -355,7 +359,8 @@ pub struct Run {
     pub stdin: Option<Secret>,
     pub within: Bound,
     /// A limit in the machine, kept by `timeout` there, past which the run
-    /// is ended and reads as [`super::Ended::GuestLimit`].
+    /// is sent a TERM, then killed [`GUEST_KILL_AFTER`] later, and reads as
+    /// [`super::Ended::GuestLimit`].
     pub guest_limit: Option<Duration>,
     pub keep: Keep,
 }

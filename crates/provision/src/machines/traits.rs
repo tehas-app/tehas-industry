@@ -68,7 +68,8 @@ pub trait Machines: MachineState {
         within: Duration,
     ) -> Did;
     fn ids(&self, t: &Target, user: &UserName) -> Got<Ids>;
-    /// Bytes the machine's root disk holds.
+    /// Bytes the machine's root disk holds. A state that names no figure
+    /// that reads is [`RootUsage::NotKnown`], as one whose pool keeps none.
     fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage>;
 }
 
@@ -158,6 +159,8 @@ pub trait MachineHost {
     /// None when the tools are not installed or do not say.
     fn version(&self) -> Got<Option<Version>>;
     fn pool(&self) -> Got<Option<Pool>>;
+    /// Where on the host `pool` keeps its data: a path, never empty.
+    fn pool_source(&self, pool: &Pool) -> Got<String>;
     fn init_storage(&self) -> Did;
     fn bridge(&self) -> Got<Option<Bridge>>;
     fn create_bridge(&self, spec: &BridgeSpec) -> Did;
@@ -165,6 +168,36 @@ pub trait MachineHost {
     /// Whether the default profile puts machines on the bridge.
     fn profile_on_bridge(&self) -> Got<bool>;
     fn attach_profile(&self) -> Did;
+}
+
+impl<H: MachineHost + ?Sized> MachineHost for &H {
+    fn version(&self) -> Got<Option<Version>> {
+        (**self).version()
+    }
+    fn pool(&self) -> Got<Option<Pool>> {
+        (**self).pool()
+    }
+    fn pool_source(&self, pool: &Pool) -> Got<String> {
+        (**self).pool_source(pool)
+    }
+    fn init_storage(&self) -> Did {
+        (**self).init_storage()
+    }
+    fn bridge(&self) -> Got<Option<Bridge>> {
+        (**self).bridge()
+    }
+    fn create_bridge(&self, spec: &BridgeSpec) -> Did {
+        (**self).create_bridge(spec)
+    }
+    fn set_bridge_names(&self, suffix: &NameSuffix, at: Ipv4Addr) -> Did {
+        (**self).set_bridge_names(suffix, at)
+    }
+    fn profile_on_bridge(&self) -> Got<bool> {
+        (**self).profile_on_bridge()
+    }
+    fn attach_profile(&self) -> Did {
+        (**self).attach_profile()
+    }
 }
 
 /// From a throwaway machine on the bridge, what it can reach. The machine is
