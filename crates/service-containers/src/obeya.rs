@@ -11,8 +11,9 @@
 //! settings, the secrets and the release key. Then:
 //!
 //! 1. With Obeya on for any factory: the pinned release, downloaded once
-//!    into industry's home and checked against Obeya's key on every run, and
-//!    its program unpacked from it; [`container_steps`], the container at
+//!    into industry's home and checked on every run against its `.sha256`
+//!    and Obeya's key, and its program unpacked from it, the one file it may
+//!    hold ([`unpack`]); [`container_steps`], the container at
 //!    its fixed address on the bridge, which Caddy lets reach the workshop's
 //!    `/obeya/*` and nothing else; then [`steps`] and [`start_steps`] unless
 //!    the container says it has applied exactly them (a digest); Caddy's
@@ -412,13 +413,48 @@ pub fn releases(l: &Layout) -> PathBuf {
     l.home().join("obeya")
 }
 
-/// Whether the release files of `tag` for `arch` in `dir` are there and
-/// signed with Obeya's `key`.
-fn signed(dir: &Path, key: &str, tag: &str, arch: &str) -> Result<(), String> {
-    let [tarball, _, sig] = provision::layout::release::obeya_files(tag, arch);
+/// The tarball of `tag` for `arch` in `dir`, once two checks hold, each on
+/// its own: its SHA-256 is the one its `.sha256` names, and it is signed with
+/// Obeya's `key`. Its bytes are what is unpacked, so what is unpacked is what
+/// was checked.
+fn checked(dir: &Path, key: &str, tag: &str, arch: &str) -> Result<Vec<u8>, String> {
+    let [tarball, sum, sig] = provision::layout::release::obeya_files(tag, arch);
     let data = std::fs::read(dir.join(&tarball)).map_err(|e| format!("{tarball}: {e}"))?;
+    let line = std::fs::read_to_string(dir.join(&sum)).map_err(|e| format!("{sum}: {e}"))?;
+    let named = named_sum(&line, &tarball).ok_or_else(|| {
+        format!(
+            "{sum} is not the line sha256sum writes for {tarball}: 64 lowercase hex \
+             digits, two spaces, the file's name and a newline, alone"
+        )
+    })?;
+    if sha256_hex(&data) != named {
+        return Err(format!("{tarball}: its SHA-256 is not the one {sum} names"));
+    }
     let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| format!("{sig}: {e}"))?;
-    provision::layout::release::verify_obeya(key, &data, &signature, tag, &tarball)
+    provision::layout::release::verify_obeya(key, &data, &signature, tag, &tarball)?;
+    Ok(data)
+}
+
+/// The hash `line` names for `file`, read as Obeya's release writes it
+/// (`sha256sum <file> > <file>.sha256`): one line, `<hex>  <file>\n`, the hex
+/// 64 lowercase digits. Anything else names none.
+fn named_sum<'a>(line: &'a str, file: &str) -> Option<&'a str> {
+    let hex = line
+        .strip_suffix('\n')?
+        .strip_suffix(file)?
+        .strip_suffix("  ")?;
+    let is_hex = hex.len() == 64
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    is_hex.then_some(hex)
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Who Obeya's releases are read as: a stranger when its repository is
@@ -438,8 +474,9 @@ fn release_reach<R: Runner>(
 }
 
 /// The program of the pinned release, unpacked into a directory of its own
-/// from a tarball that is signed with Obeya's key. The tarball is downloaded
-/// only when it is not there, or not as signed; it is checked on every run.
+/// from a tarball that is signed with Obeya's key and has the hash its
+/// `.sha256` names. The tarball is downloaded only when it is not there, or
+/// not as checked; it is checked on every run.
 fn program<R: Runner>(
     r: &R,
     l: &Layout,
@@ -453,7 +490,9 @@ fn program<R: Runner>(
     let machine = asked(r, "uname", &strings(&["-m"])).unwrap_or_default();
     let arch = provision::layout::release::arch(&machine).map_err(failed)?;
     let dir = releases(l).join(&rel.tag);
-    if signed(&dir, key, &rel.tag, arch).is_err() {
+    let data = if let Ok(data) = checked(&dir, key, &rel.tag, arch) {
+        data
+    } else {
         // A file left from a broken download, or one changed since, goes.
         if dir.exists() {
             std::fs::remove_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
@@ -470,40 +509,106 @@ fn program<R: Runner>(
             &reach,
         )
         .map_err(failed)?;
-        signed(&dir, key, &rel.tag, arch).map_err(failed)?;
-    }
+        checked(&dir, key, &rel.tag, arch).map_err(failed)?
+    };
+    let tarball = provision::layout::release::obeya_tarball(&rel.tag, arch);
     say(&format!(
-        "{}: signed with Obeya's key",
-        provision::layout::release::obeya_tarball(&rel.tag, arch)
+        "{tarball}: signed with Obeya's key, and the hash its .sha256 names"
     ));
-    // Unpacked again on every run, from the tarball just checked.
+    // Unpacked again on every run, from the bytes just checked.
     let bin = dir.join("bin");
     if bin.exists() {
         std::fs::remove_dir_all(&bin).map_err(|e| failed(format!("{}: {e}", bin.display())))?;
     }
-    make_private(&bin).map_err(failed)?;
-    let tarball = dir.join(provision::layout::release::obeya_tarball(&rel.tag, arch));
-    run_steps(
-        r,
-        &[Step::new(
-            "unpack Obeya's program",
-            "tar",
-            vec![
-                "-xzf".into(),
-                tarball.display().to_string(),
-                "-C".into(),
-                bin.display().to_string(),
-                "--no-same-owner".into(),
-                PROGRAM.into(),
-            ],
-        )],
-        say,
-    )
-    .map_err(failed)?;
-    if !bin.join(PROGRAM).is_file() {
-        return Err(failed(format!("{} holds no {PROGRAM}", tarball.display())));
-    }
+    say("unpack Obeya's program");
+    unpack(&data, &tarball, &bin).map_err(failed)?;
     Ok(bin)
+}
+
+/// Obeya's program from its release tarball `data`, named `name`, written
+/// to `bin`, a directory made here, private, that must not be there yet.
+/// Every entry is read and checked before anything is written, and the
+/// tarball must hold exactly one: a regular file whose path is exactly
+/// `tehas-obeya`, as Obeya's release packs it. So no other member, no
+/// directory (none is needed for one file at the top, and the release has
+/// none), no link of either kind, no device or fifo, and no path but the
+/// program's bare name: none with a `/`, so no `./`, `../` or absolute form
+/// of it. A refusal leaves no `bin`.
+pub fn unpack(data: &[u8], name: &str, bin: &Path) -> Result<(), String> {
+    let program = program_in(data, name)?;
+    std::fs::create_dir(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    let written = make_private(bin).and_then(|()| write_program(bin, &program));
+    if written.is_err() {
+        let _ = std::fs::remove_dir_all(bin);
+    }
+    written
+}
+
+/// The bytes of the one entry `data` may hold, [`unpack`]'s rules checked
+/// for every entry. Nothing is written.
+fn program_in(data: &[u8], name: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let unreadable = |e: std::io::Error| format!("{name} does not read as a tarball: {e}");
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(data));
+    let mut program = None;
+    for entry in archive.entries().map_err(unreadable)? {
+        let mut entry = entry.map_err(unreadable)?;
+        let path = entry.path_bytes();
+        let shown = String::from_utf8_lossy(&path).into_owned();
+        let named = *path == *PROGRAM.as_bytes();
+        if program.is_some() {
+            return Err(format!("{name} holds more than {PROGRAM}: {shown:?} too"));
+        }
+        let kind = entry.header().entry_type();
+        if kind != tar::EntryType::Regular {
+            return Err(format!(
+                "{name}: {shown:?} is {}, not a regular file",
+                kind_of(kind)
+            ));
+        }
+        if !named {
+            return Err(format!(
+                "{name} holds {shown:?}: its one file is {PROGRAM}, at its top"
+            ));
+        }
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).map_err(unreadable)?;
+        program = Some(bytes);
+    }
+    program.ok_or_else(|| format!("{name} holds no {PROGRAM}"))
+}
+
+/// What an entry that is not a regular file is, for a refusal.
+fn kind_of(kind: tar::EntryType) -> String {
+    match kind {
+        tar::EntryType::Directory => "a directory".to_owned(),
+        tar::EntryType::Symlink => "a symbolic link".to_owned(),
+        tar::EntryType::Link => "a hard link".to_owned(),
+        tar::EntryType::Char => "a character device".to_owned(),
+        tar::EntryType::Block => "a block device".to_owned(),
+        tar::EntryType::Fifo => "a fifo".to_owned(),
+        other => format!("an entry of type {:?}", char::from(other.as_byte())),
+    }
+}
+
+/// `bin/tehas-obeya`, 0755, by a rename from a file made new, which goes
+/// again when the write fails.
+fn write_program(bin: &Path, program: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let at = bin.join(PROGRAM);
+    let new = bin.join(format!(".{PROGRAM}.new"));
+    let wrote = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o755)
+        .open(&new)
+        .and_then(|mut f| f.write_all(program).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&new, &at));
+    wrote.map_err(|e| {
+        let _ = std::fs::remove_file(&new);
+        format!("{}: {e}", at.display())
+    })
 }
 
 /// `dir` and its parents, `dir` itself readable by its owner alone.

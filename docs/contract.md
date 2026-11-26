@@ -2182,6 +2182,20 @@ run them through its `Backend`.
 | --- | --- | --- |
 | `LimitSet::args`, `HostMessageSet::args` | `factory-api` method | industry-loop's tests, which ask the handle now. The end-to-end tests' allowance test moved to `Factory::limit_set` first, so no run breaks |
 
+### Obeya's release is checked against its `.sha256`, and holds its program alone
+
+`industry obeya create` downloaded each Obeya release's `.sha256` and did not
+read it, and unpacked the program with `tar`, which takes only the name it
+is given. From 2.0.0 the tarball's SHA-256 must be the one its `.sha256`
+names, a second check beside the signature, and the tarball must hold
+exactly one entry, a regular file at the path `tehas-obeya`, checked in
+industry before anything is written (`service_containers::obeya::unpack`).
+A release tehas-obeya's `scripts/pack-release.sh` made passes both.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| New refusals of `industry obeya create`, each `Obeya <tag>: ` and then: `<file>.sha256 is not the line sha256sum writes for <file>: ...`; `<file>: its SHA-256 is not the one <file>.sha256 names`; `<file> holds more than tehas-obeya: "<path>" too`; `<file>: "<path>" is a directory` (or a symbolic link, a hard link, a character device, a block device, a fifo) `, not a regular file`; `<file> holds "<path>": its one file is tehas-obeya, at its top`; `<file> does not read as a tarball: ...`. A release with no `.sha256` on GitHub was refused already, by the download; a kept one whose `.sha256` went is now downloaded again. The line said after the checks is now `<file>: signed with Obeya's key, and the hash its .sha256 names` | refusal, message | Operators who run `industry obeya create`. tehas-obeya's releases pass (one regular file, `sha256sum`'s line). No `factory-api` item changes, so the end-to-end tests are not affected |
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes
