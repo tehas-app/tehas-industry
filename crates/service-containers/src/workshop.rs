@@ -335,14 +335,10 @@ fn dir_of(owner: &str, path: &str, mode: &str) -> Step {
     dir_in(CONTAINER, owner, path, mode)
 }
 
-/// Writes standard input to `$1`, owned by `$2` (`user:group`) with mode `$3`: beside it
-/// first, then renamed over it. It reads fd 0 with cat because under
-/// `incus exec` fd 0 is the host's pipe, which a process in an
-/// unprivileged container may read but not open again as `/dev/stdin`.
-/// The host's own files go the same way: `install /dev/stdin` failed there
-/// too, under `industry upgrade` on a host, with "No such file or directory".
-pub const PUT_SH: &str = "umask 077 && t=\"$(dirname \"$1\")/.$(basename \"$1\").new\" \
-    && cat > \"$t\" && chown \"$2\" \"$t\" && chmod \"$3\" \"$t\" && mv -f \"$t\" \"$1\"";
+/// The Incus adapter's script that writes standard input to a file beside
+/// it, then renames it over ([`provision::PUT_SH`]). The host's own files go
+/// the same way.
+pub const PUT_SH: &str = provision::PUT_SH;
 
 /// A root file on the host, written from the step's input by [`PUT_SH`].
 fn host_put(name: &str, path: &str, mode: &str) -> Step {

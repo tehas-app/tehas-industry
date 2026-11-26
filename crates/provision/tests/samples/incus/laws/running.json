@@ -1,0 +1,218 @@
+[
+ {
+  "from": "provision/tests/it/lifecycle.rs: the_machine_state_comes_from_incus",
+  "argv": [
+   "incus",
+   "query",
+   "/1.0/instances/a/state"
+  ],
+  "status": 0,
+  "stdout": "{\"status\":\"Running\"}",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "info",
+   "a"
+  ],
+  "status": 0,
+  "stdout": "Name: a\n",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "provision/tests/it/lifecycle.rs: Fake::note",
+  "argv": [
+   "incus",
+   "config",
+   "get",
+   "a",
+   "user.industry.hold"
+  ],
+  "status": 0,
+  "stdout": "\n",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "provision/tests/it/lifecycle.rs: Fake::note",
+  "argv": [
+   "incus",
+   "config",
+   "set",
+   "a",
+   "user.industry.hold",
+   "x"
+  ],
+  "status": 0,
+  "stdout": "",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "provision/tests/it/lifecycle.rs: Fake::note",
+  "argv": [
+   "incus",
+   "config",
+   "get",
+   "a",
+   "user.industry.hold"
+  ],
+  "status": 0,
+  "stdout": "x\n",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "provision/tests/it/lifecycle.rs: Fake::note",
+  "argv": [
+   "incus",
+   "config",
+   "unset",
+   "a",
+   "user.industry.hold"
+  ],
+  "status": 0,
+  "stdout": "",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "provision/tests/it/lifecycle.rs: Fake::note",
+  "argv": [
+   "incus",
+   "config",
+   "get",
+   "a",
+   "user.industry.hold"
+  ],
+  "status": 0,
+  "stdout": "\n",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "config",
+   "set",
+   "a",
+   "limits.cpu=4",
+   "limits.memory=8GiB"
+  ],
+  "status": 0,
+  "stdout": "",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "provision/tests/it/lifecycle.rs: Fake::reply's sized machine",
+  "argv": [
+   "incus",
+   "config",
+   "get",
+   "a",
+   "limits.cpu"
+  ],
+  "status": 0,
+  "stdout": "4\n",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "provision/tests/it/lifecycle.rs: Fake::reply's sized machine",
+  "argv": [
+   "incus",
+   "config",
+   "get",
+   "a",
+   "limits.memory"
+  ],
+  "status": 0,
+  "stdout": "8GiB\n",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "delete",
+   "a"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: The instance is currently running, stop it first or use --force",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "exec",
+   "a",
+   "--",
+   "sh",
+   "-c",
+   "exit 3"
+  ],
+  "status": 3,
+  "stdout": "",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "exec",
+   "a",
+   "--",
+   "false"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: the guest's own words",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "exec",
+   "a",
+   "--",
+   "sh",
+   "-c",
+   "umask 077 && t=\"$(dirname \"$1\")/.$(basename \"$1\").new\" && cat > \"$t\" && chown \"$2\" \"$t\" && chmod \"$3\" \"$t\" && mv -f \"$t\" \"$1\"",
+   "put",
+   "/home/tehas/.config/x",
+   "tehas:tehas",
+   "0600"
+  ],
+  "status": 0,
+  "stdout": "",
+  "stderr": "",
+  "ms": 0,
+  "stdin_len": 14
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "exec",
+   "a",
+   "--",
+   "cat",
+   "/home/tehas/.config/x"
+  ],
+  "status": 0,
+  "stdout": "a secret line\n",
+  "stderr": "",
+  "ms": 0
+ }
+]
