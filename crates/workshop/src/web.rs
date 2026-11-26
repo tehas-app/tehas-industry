@@ -1138,7 +1138,10 @@ impl App {
         // A status older than ten minutes says nothing of a run now.
         let fresh = status.as_ref().filter(|s| !s.stale);
         let run = fresh.and_then(|s| s.running.iter().find(|r| r.issue == n));
-        let turn = fresh.and_then(|s| s.planning.iter().find(|p| p.issue == n));
+        let turn = fresh
+            .and_then(|s| s.planning.as_ref())
+            .and_then(|turns| turns.iter().find(|p| p.issue == n));
+        let turns_unread = fresh.is_some_and(|s| s.planning.is_none());
         let place = match now_is {
             Ticket::Queued => self.place_of(f, n),
             _ => None,
@@ -1164,6 +1167,7 @@ impl App {
             epic,
             run,
             turn,
+            turns_unread,
             history: history.as_deref(),
             pr,
             milestone: milestone.as_deref(),
