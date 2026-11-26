@@ -8,6 +8,7 @@ mod archive;
 mod backend;
 mod create;
 mod disk;
+mod downloads;
 mod factory_disk;
 mod github;
 mod history;
