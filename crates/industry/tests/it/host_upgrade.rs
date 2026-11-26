@@ -267,19 +267,20 @@ fn another_missing_program_fails_its_install_and_rolls_back() {
     drop(calls);
 }
 
-/// The release `tag` on the fake GitHub, carrying the files for x86_64.
+/// The release `tag` on the fake object storage, carrying the files for
+/// x86_64.
 fn released(h: &Host, tag: &str) {
     let files = release::files(tag, "x86_64");
     let bodies: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), "a file")).collect();
-    h.1.release(release::REPO, tag, &bodies);
+    h.2.release(tag, &bodies);
 }
 
-/// The `METHOD path` lines of the downloads of `tag`'s files.
-fn downloads(h: &Host, tag: &str) -> Vec<String> {
-    h.1.stored()
-        .iter()
-        .map(testing::fake_http::Seen::line)
-        .filter(|l| l.starts_with(&format!("GET /{tag}/")))
+/// The files of `tag`'s release for x86_64 the upgrade downloaded.
+fn downloads(l: &Layout, tag: &str) -> Vec<String> {
+    let work = l.home().join("upgrade");
+    release::files(tag, "x86_64")
+        .into_iter()
+        .filter(|f| work.join(f).is_file())
         .collect()
 }
 
@@ -353,7 +354,7 @@ fn downgrade_needs_force() {
     let (_r, l, h) = host();
     let e = run(&h, &l, Some("v0.0.1"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("--force"), "{e}");
-    assert!(downloads(&h, "v0.0.1").is_empty());
+    assert!(downloads(&l, "v0.0.1").is_empty());
 }
 
 #[test]
@@ -373,28 +374,48 @@ fn a_forced_downgrade_below_the_oldest_release_is_refused_before_any_download() 
     let e = run(&h, &l, Some("v0.0.1"), true, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("older than v0.37.0"), "{e}");
     assert!(e.contains("nothing was changed"), "{e}");
-    assert!(downloads(&h, "v0.0.1").is_empty());
+    assert!(downloads(&l, "v0.0.1").is_empty());
 }
 
 #[test]
 fn the_newest_release_is_asked_for_when_none_is_given() {
     let (_r, l, h) = host();
-    h.1.set(
-        "GET /repos/tehas-app/tehas-industry/releases/latest",
-        200,
-        r#"{"tag_name":"v0.0.1"}"#,
-    );
+    h.2.put("latest", b"v0.0.1\n");
     let e = run(&h, &l, None, false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("v0.0.1"), "{e}");
-    let seen = h.1.seen();
-    let latest = seen
-        .iter()
-        .find(|s| s.line() == "GET /repos/tehas-app/tehas-industry/releases/latest")
-        .expect("the latest release is asked of GitHub");
     assert_eq!(
-        latest.header("authorization"),
-        Some(format!("Bearer {}", common::MINTED).as_str())
+        h.2.asked(),
+        [format!("{}/latest", common::DOWNLOADS)],
+        "the newest release is read from latest, with no credential"
     );
+    assert!(
+        !h.1.lines().iter().any(|l| l.contains("tehas-industry")),
+        "{:#?}",
+        h.1.lines()
+    );
+}
+
+#[test]
+fn a_latest_that_names_no_stable_tag_stops_before_any_download() {
+    for body in [
+        "",
+        "v9.0.0-rc.1\n",
+        "v9.0.0\nv9.1.0\n",
+        "9.0.0\n",
+        "../v9.0.0\n",
+    ] {
+        let (_r, l, h) = host();
+        h.2.put("latest", body.as_bytes());
+        let e = run(&h, &l, None, false, signed, &mut quiet()).unwrap_err();
+        assert!(
+            e.starts_with("the newest release: latest names"),
+            "{body:?}: {e}"
+        );
+        assert_eq!(h.2.asked().len(), 1, "{body:?}");
+    }
+    let (_r, l, h) = host();
+    let e = run(&h, &l, None, false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("/latest: not found"), "{e}");
 }
 
 #[test]
@@ -554,39 +575,25 @@ fn a_clean_rollback_gives_only_the_first_failure() {
     );
 }
 
-/// The bearer each request for a file of the release carried, and whether
-/// any request to the storage it redirects to carried one.
-fn download_bearers(h: &Host) -> (Vec<Option<String>>, bool) {
-    let seen = h.1.seen();
-    let api = seen
-        .iter()
-        .filter(|s| {
-            s.path
-                .starts_with("/repos/tehas-app/tehas-industry/releases/assets/")
-        })
-        .map(|s| s.header("authorization").map(str::to_owned))
-        .collect();
-    let storage =
-        h.1.stored()
-            .iter()
-            .any(|s| s.header("authorization").is_some());
-    (api, storage)
-}
-
+/// Industry's release is downloaded from object storage with no
+/// credential (#1824): nothing about it is asked of GitHub, and no token is
+/// minted for it.
 #[test]
-fn the_token_travels_in_a_header_to_github_alone() {
+fn the_release_is_downloaded_with_no_credential() {
     let (_r, l, h) = host();
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    assert!(h.calls.borrow().iter().all(|c| !c.contains(common::MINTED)));
-    let (api, storage) = download_bearers(&h);
-    assert_eq!(
-        api,
-        vec![Some(format!("Bearer {}", common::MINTED)); 3],
+    assert!(
+        !h.1.lines().iter().any(|l| l.contains("tehas-industry")
+            || l.starts_with("POST /app/installations/174742089/access_tokens")),
         "{:#?}",
         h.1.lines()
     );
-    assert!(!storage, "no token goes to the storage host");
-    assert_eq!(downloads(&h, "v9.0.0").len(), 3);
+    assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
+    let want: Vec<String> = release::files("v9.0.0", "x86_64")
+        .iter()
+        .map(|f| format!("{}/v9.0.0/{f}", common::DOWNLOADS))
+        .collect();
+    assert_eq!(h.2.asked(), want);
     let work = l.home().join("upgrade");
     for f in release::files("v9.0.0", "x86_64") {
         assert_eq!(std::fs::read_to_string(work.join(&f)).unwrap(), "a file");
@@ -597,13 +604,13 @@ fn the_token_travels_in_a_header_to_github_alone() {
 fn a_release_missing_a_file_stops_before_any_change() {
     let (_r, l, h) = host();
     let files = release::files("v9.1.0", "x86_64");
-    h.1.release(release::REPO, "v9.1.0", &[(files[0].as_str(), "a file")]);
+    h.2.release("v9.1.0", &[(files[0].as_str(), "a file")]);
     let e = run(&h, &l, Some("v9.1.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(
         e.contains(&format!("the release v9.1.0 has no {}", files[1])),
         "{e}"
     );
-    assert!(downloads(&h, "v9.1.0").is_empty());
+    assert!(downloads(&l, "v9.1.0").is_empty());
     assert!(!h.ran("tar -xzf"));
 }
 
@@ -631,37 +638,6 @@ fn app_secrets() -> String {
         "INDUSTRY_GITHUB_APP_KEY={}\n",
         base64::engine::general_purpose::STANDARD.encode(key)
     )
-}
-
-#[test]
-fn upgrade_mints_for_the_release_repo() {
-    let (_r, l, h) = host();
-    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    let seen = h.1.seen();
-    assert!(
-        seen.iter()
-            .any(|s| s.line() == "GET /repos/tehas-app/tehas-industry/installation"),
-        "the installation is looked up on the release repository's owner: {:#?}",
-        h.1.lines()
-    );
-    let mint = seen
-        .iter()
-        .find(|s| s.line() == "POST /app/installations/174742089/access_tokens")
-        .expect("a token of industry's installation is asked for");
-    assert!(
-        mint.header("authorization")
-            .and_then(|a| a.strip_prefix("Bearer "))
-            .is_some_and(|jwt| jwt.split('.').count() == 3),
-        "the app's JSON Web Token travels as a bearer"
-    );
-    let (api, storage) = download_bearers(&h);
-    assert_eq!(
-        api,
-        vec![Some(format!("Bearer {}", common::MINTED)); 3],
-        "the app's token, not the user token beside it"
-    );
-    assert!(!storage);
-    assert!(h.calls.borrow().iter().all(|c| !c.contains(common::MINTED)));
 }
 
 #[test]
@@ -735,12 +711,10 @@ fn without_github_the_old_app_id_secret_stands_in_and_warns_once() {
         said.push(s.to_owned());
     })
     .unwrap();
-    assert!(
-        h.1.lines()
-            .iter()
-            .any(|l| l == "POST /app/installations/174742089/access_tokens"),
-        "a token was minted: {:#?}",
-        h.1.lines()
+    assert_eq!(
+        downloads(&l, "v9.0.0").len(),
+        3,
+        "the release was downloaded"
     );
     let line = "INDUSTRY_GITHUB_APP_ID stands in until industry.toml has [github] app_id: add [github] app_id = 123456 in a pull request";
     assert_eq!(said.iter().filter(|l| *l == line).count(), 1, "{said:#?}");
@@ -1571,16 +1545,13 @@ fn settings_this_release_cannot_read_are_judged_by_the_new_release() {
         said.push(s.to_owned());
     })
     .unwrap_err();
-    // The release was read with the old ID secret and the key, and the new
-    // release's check was asked: its answer is what stops the upgrade.
-    assert!(
-        h.1.lines()
-            .iter()
-            .any(|l| l == "POST /app/installations/174742089/access_tokens"),
-        "a token was minted: {:#?}",
-        h.1.lines()
+    // The release was downloaded, and the new release's check was asked: its answer is what stops the upgrade.
+    assert_eq!(
+        downloads(&l, "v9.0.0").len(),
+        3,
+        "the release was downloaded"
     );
-    assert_eq!(downloads(&h, "v9.0.0").len(), 3, "{:#?}", h.1.lines());
+    assert_eq!(downloads(&l, "v9.0.0").len(), 3, "{:#?}", h.1.lines());
     assert!(e.contains("v9.0.0 refuses the settings"), "{e}");
     assert!(
         said.iter()

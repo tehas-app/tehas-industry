@@ -38,6 +38,11 @@ rpassword.workspace = true
 minisign-verify.workspace = true
 github-app = { path = "../github-app" }
 github-client = { path = "../github-client" }
+# The download of industry's releases from object storage, with no
+# credential (tehas-industry#1824).
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 rusqlite.workspace = true
 sha2.workspace = true
 web-kit = { path = "../web-kit" }
