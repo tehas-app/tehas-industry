@@ -518,7 +518,11 @@ whatever uses it.
 - The workshop's pages, their scripts' routes (`/api/<factory>/ticket/*`,
   `/api/<factory>/lines` and the like), `/factory/<name>/*`, the host site's
   ticket page and its API, `/usage.json` and `/live`.
-- The keys of `millwright.env`. The file's name is public.
+- The `MW_*` keys of `millwright.env`, versioned with the skill
+  ("Borderline names" 6). The file's name is public. `[workshop]
+  pass_minutes` is the pass interval of each factory whose
+  `millwright.env` sets no `MW_PASS_MINUTES`; a factory that sets it
+  runs on its own.
 - Environment names that are not secrets: `INDUSTRY_BY`,
   `INDUSTRY_WORKSHOP_PI`, `INDUSTRY_WORKSHOP_LISTEN`, `INDUSTRY_TSC`,
   `INDUSTRY_TEST_BROWSER`, `INDUSTRY_VERSION`.
