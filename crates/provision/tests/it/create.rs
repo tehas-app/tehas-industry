@@ -441,7 +441,7 @@ const ASK_BOUND: Duration = Duration::from_secs(25);
 const ASK_SLOP: Duration = Duration::from_secs(30);
 /// The bound the export's copy step carries, as `archive` sets it: the test
 /// reads the same number so a change there shows up here. It is past what
-/// the copy's `timeout` can take, four hours and the kill.
+/// the copy's `timeout` can take, four hours and the kill, and 30 s more.
 const COPY_BOUND: Duration = Duration::from_secs(4 * 60 * 60 + 30 + 30);
 /// The environment of one `ask_env`: a value the command reads, never one of
 /// its arguments.
