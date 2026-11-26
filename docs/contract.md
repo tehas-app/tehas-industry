@@ -2102,15 +2102,13 @@ views build on it, so no behaviour changes. Each name leaves
 `api/surface-2.0.txt` and joins `retired.names` as a fixed string, so a
 caller cannot reach for the old name again.
 
-| Removed | Kind | Readers |
+| Change | Kind | Readers |
 | --- | --- | --- |
 | `factory::status_args`, `factory::status_text_args`, `order_clear`, `order_show`, `host_message_list`, `host_message_clear`, `history_issue` | `factory-api` fn | None outside factory-api: `Factory::status`, `status_text`, `order`, `host_message_list`, `host_message_clear` and `history_issue` build the same arguments, and gate-client's issue check reads `factory_api::ISSUE_MAX`. The end-to-end tests do not use them |
 | `mcp::cycle_issues`, `mcp::status_repo`, `mcp::overview` | `factory-api` fn | None: `StatusAnswer::cycle_issues`, `repo` and `overview` give each (plan I8). Not the end-to-end tests |
+| KEEP: `refresh_pr_args` stays public and frozen: its words are run outside a `Backend::run` by two readers, and the `Backend::refresh` default hands a number, not a line | `factory-api` fn (its value) | provision's Incus host step, which adds its own environment around it, and the end-to-end tests' refresh seam, which runs industry's own words against a real tehas |
 
-`refresh_pr_args` stays public and frozen: its words are run outside a
-`Backend::run` by two readers, provision's Incus host step and the
-end-to-end tests' refresh seam, which runs industry's own words against a
-real tehas. Of the builders, the end-to-end tests use `LimitSet::args` and
+Of the builders, the end-to-end tests use `LimitSet::args` and
 `refresh_pr_args`; the rest are industry's own.
 
 ### Decided, and not made yet
