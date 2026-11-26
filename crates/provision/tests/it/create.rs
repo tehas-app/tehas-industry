@@ -9,19 +9,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::common::{self, step_line};
+use crate::common::{self, args_of, argv_of};
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{Actor, Scope, Site};
 
 use decision::Priority;
 use provision::backend::Output;
 use provision::create::{
-    Act, Boot, From, HostLine, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct,
-    Probe, RELEASE_DIR, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step,
-    USER_BOUND, boot_state, check_step, create, endpoint, factory_tokens, factory_trees,
-    forget_steps, install_steps, instance_on_machine, instance_push_steps, keep_steps,
-    machine_extra_steps, machine_steps, merge_tokens, refused_tokens, release_files, release_steps,
-    restore_steps, run_steps, slice_check, tokens, upgrade_files, with_mcp,
+    Act, Boot, From, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct, Probe,
+    RELEASE_DIR, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step, USER_BOUND,
+    boot_state, check_step, create, endpoint, factory_tokens, factory_trees, forget_steps,
+    install_steps, instance_on_machine, instance_push_steps, keep_steps, machine_extra_steps,
+    machine_steps, merge_tokens, refused_tokens, release_files, release_steps, restore_steps,
+    run_steps, slice_check, tokens, upgrade_files, with_mcp,
 };
 use provision::{GuestCommand, Run, Who};
 
@@ -433,7 +433,7 @@ fn line(args: &[&str]) -> Vec<String> {
 }
 
 fn args(step: &Step) -> String {
-    step_line(step).args.join(" ")
+    args_of(step).join(" ")
 }
 
 /// The launch's line, with nesting and the size, is the adapter's: the
@@ -572,13 +572,15 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     };
     let models = [("PI_ENSEMBLE_MODEL_DEVELOPER".to_owned(), "coder".to_owned())];
     let src = upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &models).unwrap();
-    let steps = src.push_steps(
-        &machine(),
-        Ids {
-            uid: 1001,
-            gid: 1002,
-        },
-    );
+    let steps = src
+        .push_steps(
+            &machine(),
+            Ids {
+                uid: 1001,
+                gid: 1002,
+            },
+        )
+        .unwrap();
     let what: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
     assert_eq!(
         what,
@@ -595,17 +597,17 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     // in the directory the guard owns (issue 972).
     let tokens = steps.last().unwrap();
     assert_eq!(
-        step_line(tokens).args[3],
+        args_of(tokens)[3],
         "acme-web/home/tehas/.config/tehas/env",
         "{}",
-        step_line(tokens).args.join(" ")
+        args_of(tokens).join(" ")
     );
     assert_eq!(
-        std::fs::read_to_string(&step_line(tokens).args[2]).unwrap(),
+        std::fs::read_to_string(&args_of(tokens)[2]).unwrap(),
         "TEHAS_X=1\n"
     );
     assert_eq!(
-        std::fs::metadata(&step_line(tokens).args[2])
+        std::fs::metadata(&args_of(tokens)[2])
             .unwrap()
             .permissions()
             .mode()
@@ -613,7 +615,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         0o600
     );
     assert_eq!(
-        step_line(tokens).args[4..],
+        args_of(tokens)[4..],
         ["--uid", "1001", "--gid", "1002", "--mode", "0600"]
     );
     // The copy with the size's concurrency, in the directory the guard owns:
@@ -627,11 +629,11 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         std::env::temp_dir().display()
     );
     assert!(
-        step_line(&steps[0]).args[2].starts_with(&owned),
+        args_of(&steps[0])[2].starts_with(&owned),
         "{}",
-        step_line(&steps[0]).args.join(" ")
+        args_of(&steps[0]).join(" ")
     );
-    let sized = std::fs::read_to_string(&step_line(&steps[0]).args[2]).unwrap();
+    let sized = std::fs::read_to_string(&args_of(&steps[0])[2]).unwrap();
     assert_eq!(
         sized,
         format!(
@@ -647,6 +649,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     let what: Vec<String> = upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[])
         .unwrap()
         .push_steps(&machine(), Ids { uid: 1, gid: 1 })
+        .unwrap()
         .iter()
         .map(|s| s.what.clone())
         .collect();
@@ -737,7 +740,8 @@ fn the_push_targets_the_instance_with_the_sized_copy_of_instance_env() {
             instance_env: Path::new("/tmp/x/instance.env"),
             models: None,
         },
-    );
+    )
+    .unwrap();
     let what: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
     assert_eq!(
         what,
@@ -749,36 +753,32 @@ fn the_push_targets_the_instance_with_the_sized_copy_of_instance_env() {
     );
     let instance = instance_dir();
     for (step, file) in steps.iter().zip(files.iter()) {
-        assert_eq!(step_line(step).program, "incus");
-        let at = step_line(step)
-            .args
-            .iter()
-            .position(|a| a == "push")
-            .unwrap();
+        assert_eq!(argv_of(step).0, "incus");
+        let at = args_of(step).iter().position(|a| a == "push").unwrap();
         assert!(
-            step_line(step).args[at + 2] == format!("acme-web{instance}/{file}"),
+            args_of(step)[at + 2] == format!("acme-web{instance}/{file}"),
             "the instance directory tehas reads: {}",
-            step_line(step).args.join(" ")
+            args_of(step).join(" ")
         );
         assert!(
-            step_line(step).args[at + 3..] == ["--uid", "1001", "--gid", "1002", "--mode", "0600"],
+            args_of(step)[at + 3..] == ["--uid", "1001", "--gid", "1002", "--mode", "0600"],
             "the factory's own user and mode: {}",
-            step_line(step).args.join(" ")
+            args_of(step).join(" ")
         );
     }
     // The pushed source of each: the sized copy for instance.env, the
     // factory's own file for the rest.
     assert_eq!(
-        step_line(&steps[0]).args[2],
+        args_of(&steps[0])[2],
         "/tmp/x/instance.env",
         "the copy with the size's concurrency, not the repository's"
     );
     assert_eq!(
-        step_line(&steps[1]).args[2],
+        args_of(&steps[1])[2],
         "/repo/factories/acme-web/models.json"
     );
     assert_eq!(
-        step_line(&steps[2]).args[2],
+        args_of(&steps[2])[2],
         "/repo/factories/acme-web/settings.json"
     );
 }
@@ -813,7 +813,8 @@ fn a_name_that_is_not_an_instance_file_is_never_pushed() {
             instance_env: Path::new("/tmp/x/instance.env"),
             models: None,
         },
-    );
+    )
+    .unwrap();
     let what: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
     assert_eq!(
         what,
@@ -821,7 +822,7 @@ fn a_name_that_is_not_an_instance_file_is_never_pushed() {
         "only the names the instance reads: {}",
         steps
             .iter()
-            .map(|s| step_line(s).args.join(" "))
+            .map(|s| args_of(s).join(" "))
             .collect::<Vec<_>>()
             .join(" | ")
     );
@@ -852,7 +853,8 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
             gid: 1002,
         },
         &sources(&files, checkout()),
-    );
+    )
+    .unwrap();
     let lines: Vec<String> = steps.iter().map(args).collect();
     let find = |what: &str| {
         lines[steps
@@ -930,7 +932,8 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
             gid: 1002,
         },
         &sources(&files, From::Release { setup: &setup }),
-    );
+    )
+    .unwrap();
     let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
     assert_eq!(
         order,
@@ -978,7 +981,7 @@ fn the_installer_is_checked_against_the_pinned_key() {
         Path::new("/tmp/x/tehas-release"),
         Path::new("/tmp/x/minisign.pub"),
     );
-    assert_eq!(step_line(&step).program, "minisign");
+    assert_eq!(argv_of(&step).0, "minisign");
     assert_eq!(
         args(&step),
         "-q -V -p /tmp/x/minisign.pub -m /tmp/x/tehas-release/install \
@@ -1002,7 +1005,7 @@ fn the_release_key_from_the_pull_step_is_pinned() {
 
 #[test]
 fn the_release_is_pushed_in_and_its_installer_run_as_root() {
-    let steps = release_steps(&machine(), Path::new("/tmp/x/tehas-release"), "v0.10.0");
+    let steps = release_steps(&machine(), Path::new("/tmp/x/tehas-release"), "v0.10.0").unwrap();
     let lines: Vec<String> = steps.iter().map(args).collect();
     assert_eq!(
         lines,
@@ -1939,10 +1942,7 @@ fn machine_with_rules(rules: &str) -> Fake {
     let fake = Fake::default();
     fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
     fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
-    let line = format!(
-        "ask: {}",
-        Fake::line("incus", &step_line(&rules_step()).args)
-    );
+    let line = format!("ask: {}", Fake::line("incus", &args_of(&rules_step())));
     fake.answer(&line, 0, rules);
     fake
 }
@@ -1964,6 +1964,7 @@ fn rules_step() -> Step {
             "--json",
         ],
     )
+    .unwrap()
 }
 
 /// The pairs of a `settings valid` input.
@@ -2328,10 +2329,7 @@ fn a_console_without_the_rules_verb_stops_the_create_before_the_push() {
     let fake = Fake::default();
     fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
     fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
-    let line = format!(
-        "ask: {}",
-        Fake::line("incus", &step_line(&rules_step()).args)
-    );
+    let line = format!("ask: {}", Fake::line("incus", &args_of(&rules_step())));
     fake.answer(&line, 64, "");
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("ask tehas for its settings rules: "), "{e}");
@@ -2346,10 +2344,7 @@ fn a_console_that_will_not_say_its_rules_stops_the_create() {
     let fake = Fake::default();
     fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
     fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
-    let line = format!(
-        "ask: {}",
-        Fake::line("incus", &step_line(&rules_step()).args)
-    );
+    let line = format!("ask: {}", Fake::line("incus", &args_of(&rules_step())));
     fake.answer_err(&line, 1, "console: cannot read");
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("ask tehas for its settings rules: "), "{e}");
@@ -2519,7 +2514,8 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
             gid: 1002,
         },
         &src,
-    );
+    )
+    .unwrap();
     let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
     assert_eq!(
         order,
@@ -2570,7 +2566,8 @@ fn from_a_checkout_the_apps_key_goes_where_tehas_reads_it() {
             gid: 1002,
         },
         &src,
-    );
+    )
+    .unwrap();
     let push = steps
         .iter()
         .find(|s| s.what == "push the app's key")
@@ -2882,7 +2879,8 @@ fn the_install_switches_the_mcp_server_on_last_when_asked() {
                 gid: 1002,
             },
             &src,
-        );
+        )
+        .unwrap();
         let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
         assert_eq!(
             order[order.len() - 3..],
@@ -2915,7 +2913,8 @@ fn the_install_switches_the_mcp_server_on_last_when_asked() {
             gid: 1002,
         },
         &sources(&files, checkout()),
-    );
+    )
+    .unwrap();
     assert!(!steps.iter().any(|s| s.what.contains("switch the MCP")));
     assert!(!steps.iter().any(|s| s.what.contains("start the MCP")));
 }
@@ -2934,7 +2933,8 @@ fn an_install_with_no_mcp_ends_a_running_server_and_its_old_keys() {
                 gid: 1002,
             },
             &sources(&files, from),
-        );
+        )
+        .unwrap();
         let last = steps.last().unwrap();
         assert_eq!(last.what, "restart a running MCP server on the new env");
         assert!(
@@ -3241,21 +3241,21 @@ fn keeping_and_putting_back_carry_no_secret_in_their_args() {
         gid: 1002,
     };
     let steps: Vec<Step> = keep_steps(&machine(), ids, &kept)
+        .unwrap()
         .into_iter()
-        .chain(restore_steps(&machine(), ids, &kept))
-        .chain(forget_steps(&machine(), ids, &kept))
+        .chain(restore_steps(&machine(), ids, &kept).unwrap())
+        .chain(forget_steps(&machine(), ids, &kept).unwrap())
         .collect();
     assert!(!steps.is_empty());
     for s in &steps {
         assert!(s.env.is_empty() && s.stdin.is_none(), "{}", s.what);
         assert!(
-            step_line(s).args.iter().any(|a| a == "runuser"),
+            args_of(s).iter().any(|a| a == "runuser"),
             "as the factory's user: {}",
             s.what
         );
         assert!(
-            !step_line(s)
-                .args
+            !args_of(s)
                 .iter()
                 .any(|a| a.contains("GH_TOKEN") || a.contains(TOKEN)),
             "{}",
@@ -3279,7 +3279,7 @@ fn create_starts_the_enabled_timers_and_paths_before_the_check() {
     ] {
         let mut src = sources(&files, from);
         src.mcp = mcp;
-        let steps = install_steps(&machine(), ids, &src);
+        let steps = install_steps(&machine(), ids, &src).unwrap();
         let start = steps
             .iter()
             .position(|s| s.what == "start the enabled timers and paths")
@@ -3314,7 +3314,7 @@ fn create_enables_the_cleaners_timer_before_the_start() {
     };
     for from in [checkout(), From::Release { setup: &setup }] {
         let src = sources(&files, from);
-        let steps = install_steps(&machine(), ids, &src);
+        let steps = install_steps(&machine(), ids, &src).unwrap();
         let at = |what: &str| steps.iter().position(|s| s.what == what).unwrap();
         let enable = at("enable the cleaner's timer");
         assert!(enable < at("start the enabled timers and paths"));
@@ -3339,12 +3339,14 @@ fn the_edge_router_starts_only_where_its_timers_are_enabled() {
         &machine(),
         ids,
         &sources(&files, From::Release { setup: &setup }),
-    );
+    )
+    .unwrap();
     let at = |what: &str| steps.iter().position(|s| s.what == what).unwrap();
     let router = at("start the edge router where it is wanted");
     assert!(at("start the enabled timers and paths") < router);
     assert!(router < at("install.sh --check"));
-    let script = step_line(&steps[router]).args.last().unwrap();
+    let router = args_of(&steps[router]);
+    let script = router.last().unwrap();
     let (gate, start) = script.split_once("|| exit 0;").expect("a gate");
     assert!(gate.contains("is-enabled -q tehas-preview.timer"));
     assert!(start.contains(". /home/tehas/tehas/env.sh"), "{start}");
@@ -3363,7 +3365,11 @@ const IDS: Ids = Ids {
 #[test]
 fn an_empty_machine_table_adds_nothing() {
     let none = settings::FactoryMachine::default();
-    assert!(machine_extra_steps(&machine(), IDS, &none).is_empty());
+    assert!(
+        machine_extra_steps(&machine(), IDS, &none)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -3372,7 +3378,7 @@ fn packages_are_installed_once_and_never_upgraded() {
         packages: vec!["sqlite3".into(), "zstd".into()],
         ssh_keys: Vec::new(),
     };
-    let steps = machine_extra_steps(&machine(), IDS, &extra);
+    let steps = machine_extra_steps(&machine(), IDS, &extra).unwrap();
     let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
     assert_eq!(
         order,
@@ -3381,14 +3387,18 @@ fn packages_are_installed_once_and_never_upgraded() {
             "install the factory's packages"
         ]
     );
-    let there = ["exec", "acme-web", "--", "dpkg", "-s", "sqlite3", "zstd"].map(str::to_owned);
+    let there = Run::new(
+        Who::Root,
+        GuestCommand::new("dpkg", &["-s", "sqlite3", "zstd"]).unwrap(),
+        ASK_BOUND,
+    );
     for s in &steps {
         assert_eq!(
             s.unless,
-            Some(Probe::Host(HostLine {
-                program: step_line(s).program,
-                args: there.to_vec()
-            })),
+            Some(Probe::Machine {
+                on: "acme-web".to_owned(),
+                run: there.clone(),
+            }),
             "{}",
             s.what
         );
@@ -3410,13 +3420,13 @@ fn keys_make_the_machine_offer_ssh_for_the_factory_user_alone() {
         packages: vec!["sqlite3".into()],
         ssh_keys: vec![key.into()],
     };
-    let steps = machine_extra_steps(&machine(), IDS, &extra);
+    let steps = machine_extra_steps(&machine(), IDS, &extra).unwrap();
     let step = |what: &str| steps.iter().find(|s| s.what == what).unwrap();
     assert!(
         args(step("install the factory's packages")).ends_with("-- sqlite3 openssh-server"),
         "sshd comes with the keys"
     );
-    let rules = step("write sshd's rules").stdin.as_deref().unwrap();
+    let rules = common::input_of(step("write sshd's rules")).unwrap();
     for line in [
         "PasswordAuthentication no",
         "KbdInteractiveAuthentication no",
@@ -3426,7 +3436,10 @@ fn keys_make_the_machine_offer_ssh_for_the_factory_user_alone() {
         assert!(rules.lines().any(|l| l == line), "{line} in {rules}");
     }
     let keys = step("write the keys that may log in");
-    assert_eq!(keys.stdin.as_deref(), Some("ssh-ed25519 AAAA millwright\n"));
+    assert_eq!(
+        common::input_of(keys).as_deref(),
+        Some("ssh-ed25519 AAAA millwright\n")
+    );
     assert!(!args(keys).contains(key), "the keys go on standard input");
     for what in [
         "make ~/.ssh",
@@ -3453,7 +3466,7 @@ fn openssh_named_in_packages_is_not_named_twice() {
         packages: vec!["openssh-server".into()],
         ssh_keys: vec!["ssh-ed25519 AAAA".into()],
     };
-    let steps = machine_extra_steps(&machine(), IDS, &extra);
+    let steps = machine_extra_steps(&machine(), IDS, &extra).unwrap();
     assert_eq!(args(&steps[1]).matches("openssh-server").count(), 1);
 }
 

@@ -40,7 +40,9 @@ pub use incus::transport::{How, Local, OverRunner, Transport};
 pub use incus::transport::{Replay, Sample};
 pub use incus::{IncusMachines, over_runner};
 #[cfg(feature = "fakes")]
-pub use machines::fake::{BootStep, Call, FakeMachines, LostAs, Times, odd, refuses, times_out};
+pub use machines::fake::{
+    BootStep, Call, FakeMachines, Files, LostAs, Times, odd, refuses, times_out,
+};
 pub use machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, EnvName, Fault, Force, Got,
     GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Image, Invalid, Keep, Kind,

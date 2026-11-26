@@ -67,7 +67,7 @@ fn each_fails_in_its_words(steps: &[Step], base: impl Fn() -> Rec, fails: &[(&st
 }
 
 fn release_steps() -> Vec<Step> {
-    create::release_steps(&m(), Path::new("/tmp/release"), "v1.0.0")
+    create::release_steps(&m(), Path::new("/tmp/release"), "v1.0.0").unwrap()
 }
 
 #[test]
@@ -200,7 +200,8 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
             &files,
             false,
         ),
-    );
+    )
+    .unwrap();
     let r = Rec::answering(&[(NO_CHECKOUT, 1, "")]);
     let said = run_parts(&r, &parts);
     let mut want = vec![
@@ -313,7 +314,8 @@ fn an_upgrade_from_a_checkout_stages_it_as_at_c22f742a() {
             &files,
             false,
         ),
-    );
+    )
+    .unwrap();
     let r = Rec::default();
     let (done, said) = run_saying(&r, &parts.prepare);
     done.unwrap();
@@ -394,8 +396,11 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
         &m(),
         IDS,
         &sources(From::Release { setup: &setup }, &files, true),
-    );
+    )
+    .unwrap();
     let check = user(CURRENT, "./install.sh --check");
+    // The setup step's name is pinned by create's own tests.
+    let setup_step = parts.apply.last().unwrap().what.clone();
     let r = Rec::default();
     let said = run_parts(&r, &parts);
     let mut want = vec![("run_env", MAKE_CONFIG.to_owned())];
@@ -433,7 +438,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
             "point tehas at the instance",
             "push the tokens",
             "push the app's key",
-            "tehas setup",
+            &setup_step,
             "remove the app key setup was given",
             "enable the cleaner's timer",
             "start the enabled timers and paths",
@@ -470,7 +475,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
         &all,
         Rec::default,
         &[
-            (&user(HOME, SETUP), "tehas setup"),
+            (&user(HOME, SETUP), &setup_step),
             (
                 "incus exec a -- rm -f",
                 "remove the app key setup was given",
@@ -496,7 +501,7 @@ fn the_machine_table_asks_and_says_as_at_c22f742a() {
         packages: vec!["sqlite3".to_owned()],
         ssh_keys: vec!["ssh-ed25519 AAAA k".to_owned()],
     };
-    let steps = create::machine_extra_steps(&m(), IDS, &extra);
+    let steps = create::machine_extra_steps(&m(), IDS, &extra).unwrap();
     let dpkg = "incus exec a -- dpkg -s sqlite3 openssh-server";
     let r = Rec::answering(&[(dpkg, 1, "")]);
     let (done, said) = run_saying(&r, &steps);
@@ -588,7 +593,7 @@ const KEPT: &str = "/home/tehas/.config/tehas/industry-kept";
 fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
     let kept = ["instance".to_owned(), "env".to_owned()];
     let r = Rec::default();
-    let (done, said) = run_saying(&r, &create::keep_steps(&m(), IDS, &kept));
+    let (done, said) = run_saying(&r, &create::keep_steps(&m(), IDS, &kept).unwrap());
     done.unwrap();
     assert_eq!(
         r.take(),
@@ -611,7 +616,7 @@ fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
         ]
     );
 
-    let (done, said) = run_saying(&r, &create::restore_steps(&m(), IDS, &kept));
+    let (done, said) = run_saying(&r, &create::restore_steps(&m(), IDS, &kept).unwrap());
     done.unwrap();
     let rm = format!(
         "rm -rf -- {CONFIG}/instance {CONFIG}/env {CONFIG}/instance-dir \
@@ -640,28 +645,28 @@ fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
         ]
     );
     // A first create's files are removed, and nothing is put back.
-    let (done, said) = run_saying(&r, &create::restore_steps(&m(), IDS, &[]));
+    let (done, said) = run_saying(&r, &create::restore_steps(&m(), IDS, &[]).unwrap());
     done.unwrap();
     assert_eq!(r.take(), owned(&[("run_env", user(HOME, &rm))]));
     assert_eq!(said, ["remove the files this run pushed"]);
 
-    let (done, said) = run_saying(&r, &create::forget_steps(&m(), IDS, &kept));
+    let (done, said) = run_saying(&r, &create::forget_steps(&m(), IDS, &kept).unwrap());
     done.unwrap();
     assert_eq!(
         r.take(),
         owned(&[("run_env", user(HOME, &format!("rm -rf -- {KEPT}")))])
     );
     assert_eq!(said, ["remove the copies of the previous files"]);
-    assert!(create::keep_steps(&m(), IDS, &[]).is_empty());
-    assert!(create::forget_steps(&m(), IDS, &[]).is_empty());
+    assert!(create::keep_steps(&m(), IDS, &[]).unwrap().is_empty());
+    assert!(create::forget_steps(&m(), IDS, &[]).unwrap().is_empty());
 
     each_fails_in_its_words(
-        &create::keep_steps(&m(), IDS, &kept),
+        &create::keep_steps(&m(), IDS, &kept).unwrap(),
         Rec::default,
         &[("incus exec a", "make the place for the previous files")],
     );
     each_fails_in_its_words(
-        &create::restore_steps(&m(), IDS, &kept),
+        &create::restore_steps(&m(), IDS, &kept).unwrap(),
         Rec::default,
         &[(&user(HOME, "mv"), "put the previous files back")],
     );
@@ -733,7 +738,7 @@ fn the_settings_check_asks_and_says_as_at_c22f742a() {
             });
         (done, said)
     };
-    let fine = || Rec::answering(&[(&rules, 0, RULES), (valid, 0, "0\0\00\0\0")]);
+    let fine = || Rec::answering(&[(&rules, 0, RULES), (valid, 0, "0\0\0\x30\0\0")]);
     let r = fine();
     let (done, said) = check(&r);
     done.unwrap();
@@ -745,13 +750,13 @@ fn the_settings_check_asks_and_says_as_at_c22f742a() {
             (
                 "input",
                 valid,
-                Some("TEHAS_CONTROL_ISSUE\01\0TEHAS_REPO\0acme/web\0")
+                Some("TEHAS_CONTROL_ISSUE\0\x31\0TEHAS_REPO\0acme/web\0")
             ),
         ])
     );
     let refused = Rec::answering(&[
         (&rules, 0, RULES),
-        (valid, 0, "0\0\01\0expected owner/name\0"),
+        (valid, 0, "0\0\0\x31\0expected owner/name\0"),
     ]);
     assert_eq!(
         check(&refused).0.unwrap_err(),
@@ -776,22 +781,22 @@ fn the_settings_check_asks_and_says_as_at_c22f742a() {
 
 #[test]
 fn a_question_as_the_user_asks_and_fails_as_at_c22f742a() {
-    let line = user("/", "tehas api");
+    let line = user("/", "id -u");
     let r = Rec::answering(&[(&line, 0, "{}\n")]);
-    let out = create::ask_as_user(&r, &m(), IDS, "/", "ask its api", &["tehas", "api"]).unwrap();
+    let out = create::ask_as_user(&r, &m(), IDS, "/", "ask its uid", &["id", "-u"]).unwrap();
     assert_eq!(out, b"{}\n");
     assert_eq!(r.take(), owned(&[("ask", line.clone())]));
     let failed = Rec::default().with(&line, 3, "", BOOM);
     assert_eq!(
-        create::ask_as_user(&failed, &m(), IDS, "/", "ask its api", &["tehas", "api"]).unwrap_err(),
-        format!("ask its api: exit 3: {BOOM}")
+        create::ask_as_user(&failed, &m(), IDS, "/", "ask its uid", &["id", "-u"]).unwrap_err(),
+        format!("ask its uid: exit 3: {BOOM}")
     );
     let broken = Rec::default().failing(&line, io::ErrorKind::BrokenPipe, "incus: broken");
     assert_eq!(
-        create::ask_as_user(&broken, &m(), IDS, "/", "ask its api", &["tehas", "api"]).unwrap_err(),
-        "ask its api: incus: broken"
+        create::ask_as_user(&broken, &m(), IDS, "/", "ask its uid", &["id", "-u"]).unwrap_err(),
+        "ask its uid: incus: broken"
     );
     // The line adopt and archive run themselves.
-    let l = create::as_user_line(&m(), IDS, "/", &["tehas", "api"]);
+    let l = create::as_user_line(&m(), IDS, "/", &["id", "-u"]).unwrap();
     assert_eq!(format!("{} {}", l.program, l.args.join(" ")), line);
 }

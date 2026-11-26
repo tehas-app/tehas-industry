@@ -308,7 +308,10 @@ fn remove_tmp<R: Runner>(
     say: &mut impl FnMut(&str),
 ) {
     let what = "remove the export's directory";
-    let line = as_user_line(m, ids, "/", &["rm", "-rf", "--", tmp]);
+    let line = match as_user_line(m, ids, "/", &["rm", "-rf", "--", tmp]) {
+        Ok(line) => line,
+        Err(e) => return say(&format!("{what}: {e}")),
+    };
     match runner.run(line.program, &line.args) {
         Ok(out) if out.ok() => {}
         Ok(out) => say(&format!("{what}: {}", out.failure())),
@@ -422,7 +425,8 @@ fn fetch_analytics<R: Runner>(
                 &format!("analytics copy --to {} --json", quote(&on_machine)),
             ),
         ],
-    );
+    )
+    .map_err(|e| format!("{what}: {e}"))?;
     let out = runner
         .ask(line.program, &line.args)
         .map_err(|e| format!("{what}: {e}"))?;

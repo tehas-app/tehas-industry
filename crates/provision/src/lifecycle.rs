@@ -922,7 +922,8 @@ async fn move_at<R: Runner, B: Backend>(
             &home,
             &format!("tehas {update}"),
             &["bash", "-c", &script],
-        );
+        )
+        .map_err(|e| format!("{e}{stays}"))?;
         run_steps(runner, &[step], say).map_err(|e| format!("{e}{stays}"))?;
     }
     if !no_drain {

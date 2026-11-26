@@ -153,7 +153,7 @@ struct Machine {
     nic: Option<Nic>,
     notes: BTreeMap<Note, String>,
     users: BTreeMap<UserName, Ids>,
-    files: BTreeMap<GuestPath, Vec<u8>>,
+    files: Files,
     disk_used: RootUsage,
     boots: VecDeque<BootStep>,
 }
@@ -167,10 +167,20 @@ struct Failing {
     applied: bool,
 }
 
+/// A machine's files by path, as pushes, puts and a test's guest commands
+/// leave them.
+pub type Files = BTreeMap<GuestPath, Vec<u8>>;
+
+/// How a test's machine answers a run no answer was given for: from the
+/// run, what it was given on its standard input and the machine's files,
+/// which it may change. None leaves the run to the next, or to exit 0.
+type Guest = Box<dyn Fn(&Target, &Run, &[u8], &mut Files) -> Option<Ran> + Send>;
+
 #[derive(Default)]
 struct World {
     machines: BTreeMap<Target, Machine>,
     answers: BTreeMap<(Target, Who, GuestCommand), VecDeque<Ran>>,
+    guests: Vec<Guest>,
     version: Option<Version>,
     pool: bool,
     bridge: Option<Bridge>,
@@ -185,6 +195,7 @@ pub struct FakeMachines {
     world: Mutex<World>,
     calls: Mutex<Vec<Call>>,
     bodies: Mutex<Vec<(Target, GuestPath, Vec<u8>)>>,
+    pushed: Mutex<Vec<(Target, GuestPath, Vec<u8>)>>,
     lost: Mutex<Option<Fault>>,
 }
 
@@ -274,6 +285,25 @@ impl FakeMachines {
         self
     }
 
+    /// Runs with no answer of their own are answered by `guest`, the last
+    /// given first.
+    pub fn guest(
+        &self,
+        guest: impl Fn(&Target, &Run, &[u8], &mut Files) -> Option<Ran> + Send + 'static,
+    ) -> &Self {
+        self.world().guests.push(Box::new(guest));
+        self
+    }
+
+    /// A machine's files now, without a call being kept.
+    pub fn files(&self, t: &Target) -> Files {
+        self.world()
+            .machines
+            .get(t)
+            .map(|m| m.files.clone())
+            .unwrap_or_default()
+    }
+
     pub fn host(&self, version: Option<Version>, pool: bool, profile: bool) -> &Self {
         let mut w = self.world();
         w.version = version;
@@ -352,6 +382,14 @@ impl FakeMachines {
     /// The bodies put in machines, apart from the calls.
     pub fn bodies(&self) -> Vec<(Target, GuestPath, Vec<u8>)> {
         self.bodies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// What each push of a file carried, in turn, read as it was pushed.
+    pub fn pushed(&self) -> Vec<(Target, GuestPath, Vec<u8>)> {
+        self.pushed
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -442,6 +480,14 @@ impl FakeMachines {
             Some(q) => q.front().cloned(),
             None => None,
         };
+        let World {
+            machines, guests, ..
+        } = &mut *w;
+        let ran = ran.or_else(|| {
+            let files = &mut machines.get_mut(t)?.files;
+            let stdin = run.stdin.as_ref().map_or(&[][..], Secret::bytes);
+            guests.iter().rev().find_map(|g| g(t, run, stdin, files))
+        });
         Ok(ran.unwrap_or(Ran {
             ended: Ended::Exit(0),
             stdout: Vec::new(),
@@ -628,9 +674,17 @@ impl Machines for FakeMachines {
                 std::fs::read(from.as_path()).unwrap_or_default()
             };
             self.there(t, |m| {
-                m.files.insert(to.path.clone(), bytes);
+                m.files.insert(to.path.clone(), bytes.clone());
                 Ok(())
-            })
+            })?;
+            if !tree {
+                self.pushed.lock().unwrap_or_else(|e| e.into_inner()).push((
+                    t.clone(),
+                    to.path.clone(),
+                    bytes,
+                ));
+            }
+            Ok(())
         })
     }
 

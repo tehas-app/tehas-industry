@@ -325,7 +325,8 @@ fn a_run_as_the_user_is_create_s_as_user() {
         "/home/tehas",
         "set up tehas",
         &["tehas", "setup"],
-    );
+    )
+    .unwrap();
     let r = Rec::default();
     create::run_steps(&r, &[step], &mut quiet()).unwrap();
     let today = r.take();
@@ -352,6 +353,7 @@ fn a_run_as_the_user_is_create_s_as_user() {
 fn a_push_of_a_tree_is_the_release_s() {
     let dir = Path::new("/tmp/release");
     let push: Vec<create::Step> = create::release_steps(&m(), dir, "v1.0.0")
+        .unwrap()
         .into_iter()
         .filter(|s| s.what == "push the release")
         .collect();

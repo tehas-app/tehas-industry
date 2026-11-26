@@ -92,3 +92,42 @@ impl Runner for Host {
 pub fn step_line(s: &provision::create::Step) -> &provision::create::HostLine {
     s.line().expect("a step on the host")
 }
+
+/// The command line a step runs, as its runner is asked it: a step on the
+/// host as it is, a step on a machine as the machine port writes it. Its
+/// `unless` is not asked.
+pub fn line_of(s: &provision::create::Step) -> String {
+    let (program, args) = argv_of(s);
+    format!("{program} {}", args.join(" "))
+}
+
+/// [`line_of`], as the program and its arguments.
+pub fn argv_of(s: &provision::create::Step) -> (String, Vec<String>) {
+    let host = ran(s);
+    host.argvs.borrow().last().cloned().expect("a call")
+}
+
+/// What a step gives its command on standard input, as text.
+pub fn input_of(s: &provision::create::Step) -> Option<String> {
+    let host = ran(s);
+    host.inputs
+        .borrow()
+        .last()
+        .map(|(_, i)| String::from_utf8_lossy(i).into_owned())
+}
+
+/// The host a step ran on, its `unless` not asked.
+fn ran(s: &provision::create::Step) -> Host {
+    let host = Host::default();
+    let step = provision::create::Step {
+        unless: None,
+        ..s.clone()
+    };
+    provision::create::run_steps(&host, &[step], &mut |_: &str| {}).expect("the step runs");
+    host
+}
+
+/// The arguments of [`line_of`].
+pub fn args_of(s: &provision::create::Step) -> Vec<String> {
+    argv_of(s).1
+}
