@@ -54,7 +54,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 15] = [
+pub const NOT_PUBLIC: [(&str, Why); 22] = [
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -73,6 +73,10 @@ pub const NOT_PUBLIC: [(&str, Why); 15] = [
     ("factory-api field Skill::*", Why::Building),
     ("factory-api enum ChatHost", Why::Building),
     ("factory-api * ChatHost::*", Why::Building),
+    // The shaping read is shaped from the skills, so it is building with
+    // them (docs/contract.md, "What is building").
+    ("factory-api struct Shaping", Why::Building),
+    ("factory-api * Shaping::*", Why::Building),
     ("factory-api fn plugin_skills_args", Why::Building),
     (
         "factory-api method factory::Factory::plugin_skills",
@@ -82,6 +86,13 @@ pub const NOT_PUBLIC: [(&str, Why); 15] = [
     // (crates/wizard/src/workshop.rs), so it is building with the skills it
     // serves. Obeya's skills route stays public (docs/contract.md).
     ("route GET /wizard/skills", Why::Building),
+    // Machine setup: the owner, 2026-11-25. Building in 2.x so it can move
+    // to tehas-infra before 3.0 (docs/contract.md, "What is building").
+    ("section industry.toml [backend]", Why::Building),
+    ("setting industry.toml [backend] *", Why::Building),
+    ("value industry.toml [backend] *", Why::Building),
+    ("section factory.toml [machine]", Why::Building),
+    ("setting factory.toml [machine] *", Why::Building),
 ];
 
 /// A handler whose routes are read, the prefix its paths go under, and the

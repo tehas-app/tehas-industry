@@ -210,9 +210,6 @@ factory-api field Running::step
 factory-api field Running::step_number
 factory-api field Running::step_since
 factory-api field Running::step_total
-factory-api field Shaping::labels
-factory-api field Shaping::section
-factory-api field Shaping::skills
 factory-api field Status::demand
 factory-api field Status::hold
 factory-api field Status::limit
@@ -466,7 +463,6 @@ factory-api struct Preview
 factory-api struct Room
 factory-api struct RukasVersion
 factory-api struct Running
-factory-api struct Shaping
 factory-api struct Start
 factory-api struct Status
 factory-api struct Versions
@@ -1201,7 +1197,6 @@ secret INDUSTRY_WORKSHOP_SENDER_<NAME>
 section factory.toml [alerts]
 section factory.toml [budget]
 section factory.toml [github]
-section factory.toml [machine]
 section factory.toml [models]
 section factory.toml [release]
 section factory.toml [remanufacture]
@@ -1211,7 +1206,6 @@ section industry.toml [[pool.<name>.servers]]
 section industry.toml [[skills]]
 section industry.toml [alerts]
 section industry.toml [archive]
-section industry.toml [backend]
 section industry.toml [concierge.factory.<project>]
 section industry.toml [concierge.limits]
 section industry.toml [concierge]
@@ -1240,8 +1234,6 @@ setting factory.toml [budget] tokens_per_day
 setting factory.toml [budget] tokens_per_month
 setting factory.toml [github] app_id
 setting factory.toml [github] slug
-setting factory.toml [machine] packages
-setting factory.toml [machine] ssh_keys
 setting factory.toml [models] adversarial_developer
 setting factory.toml [models] code_review_specialist
 setting factory.toml [models] default
@@ -1274,11 +1266,6 @@ setting industry.toml [[skills]] repo
 setting industry.toml [alerts] freeze_after
 setting industry.toml [alerts] pause_after
 setting industry.toml [archive] dir
-setting industry.toml [backend] image
-setting industry.toml [backend] kind
-setting industry.toml [backend] platform
-setting industry.toml [backend] release_repo
-setting industry.toml [backend] user
 setting industry.toml [concierge.factory.<project>] dashboard
 setting industry.toml [concierge.factory.<project>] mcp_url
 setting industry.toml [concierge.factory.<project>] repo
@@ -1370,7 +1357,6 @@ value factory.toml priority low
 value factory.toml priority normal
 value industry.toml [alerts] freeze_after off
 value industry.toml [alerts] pause_after off
-value industry.toml [backend] kind incus
 value industry.toml [obeya] memory local
 value industry.toml [obeya] memory vipune
 value industry.toml [workshop] tickets labels
