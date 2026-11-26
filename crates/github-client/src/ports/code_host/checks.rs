@@ -26,14 +26,12 @@ use tehas_ports::{
     ALL_MAX, Check, CheckStatus, Checks, CommitId, Conclusion, Outcome, Overall, Unread,
 };
 
+use super::super::REST_PAGE;
 use super::super::identity::read;
 use super::super::pools::Asked;
 use super::super::site::Handle;
 use super::super::wire::Ask;
 use crate::{Answer, Method, encoded};
-
-/// How many runs or statuses one page asks for.
-const PAGE: u32 = 100;
 
 #[derive(Deserialize)]
 struct RunsPage {
@@ -90,7 +88,7 @@ pub(crate) fn runs_path(
         .map(|n| format!("&check_name={}", encoded(n)))
         .unwrap_or_default();
     format!(
-        "/repos/{owner}/{name}/commits/{}/check-runs?filter=all&per_page={PAGE}&page={page}{named}",
+        "/repos/{owner}/{name}/commits/{}/check-runs?filter=all&per_page={REST_PAGE}&page={page}{named}",
         at.as_str()
     )
 }
@@ -99,7 +97,7 @@ pub(crate) fn runs_path(
 /// `owner/name`, as `checks` asks it.
 pub(crate) fn statuses_path(owner: &str, name: &str, at: &CommitId, page: u32) -> String {
     format!(
-        "/repos/{owner}/{name}/commits/{}/status?per_page={PAGE}&page={page}",
+        "/repos/{owner}/{name}/commits/{}/status?per_page={REST_PAGE}&page={page}",
         at.as_str()
     )
 }

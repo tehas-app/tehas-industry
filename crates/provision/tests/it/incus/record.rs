@@ -639,7 +639,7 @@ fn record<W: Wire>(live: &Live<W>) {
     live.step("config unset of a note");
     say("clear note", &m.clear_note(&mn, Note::Hold));
     live.step("config get of the limits");
-    say("size", &m.size(&n));
+    say("limits", &m.limits(&n));
     live.step("config set of the limits");
     say("resize", &m.resize(&n, Size::new(1, 256).unwrap()));
     live.step("config device get of the instance's own nic");

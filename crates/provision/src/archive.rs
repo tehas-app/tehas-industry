@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use factory_api::factory::quote;
 
 use crate::analytics;
-use crate::create::{Ids, Machine, Runner, Step, as_user, ask_as_user, ids, run_steps};
+use crate::create::{Ids, Machine, Runner, Step, as_user_line, ask_as_user, ids, run_steps};
 
 /// What `tehas export` takes as the start when the archive holds no cursor
 /// yet: tehas's own start, the `0-1-1` its `cursor_shaped` in
@@ -307,17 +307,12 @@ fn remove_tmp<R: Runner>(
     tmp: &str,
     say: &mut impl FnMut(&str),
 ) {
-    let step = as_user(
-        m,
-        ids,
-        "/",
-        "remove the export's directory",
-        &["rm", "-rf", "--", tmp],
-    );
-    match runner.run(step.program, &step.args) {
+    let what = "remove the export's directory";
+    let line = as_user_line(m, ids, "/", &["rm", "-rf", "--", tmp]);
+    match runner.run(line.program, &line.args) {
         Ok(out) if out.ok() => {}
-        Ok(out) => say(&format!("{}: {}", step.what, out.failure())),
-        Err(e) => say(&format!("{}: {e}", step.what)),
+        Ok(out) => say(&format!("{what}: {}", out.failure())),
+        Err(e) => say(&format!("{what}: {e}")),
     }
 }
 
@@ -414,11 +409,11 @@ fn fetch_analytics<R: Runner>(
         return Ok(());
     }
     let on_machine = format!("{tmp}/{ANALYTICS_FILE}");
-    let step = as_user(
+    let what = "copy the analytics";
+    let line = as_user_line(
         m,
         ids,
         &home,
-        "copy the analytics",
         &[
             "bash",
             "-c",
@@ -428,9 +423,8 @@ fn fetch_analytics<R: Runner>(
             ),
         ],
     );
-    let what = step.what;
     let out = runner
-        .ask(step.program, &step.args)
+        .ask(line.program, &line.args)
         .map_err(|e| format!("{what}: {e}"))?;
     if out.status == Some(analytics::SETTINGS) {
         if out.stderr.contains(analytics::SAYS_OFF) {
