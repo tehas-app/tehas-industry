@@ -94,6 +94,11 @@ pub struct Step {
     /// Its failure quotes the last line it printed on standard error: tehas
     /// names there what it refused.
     pub last_error: bool,
+    /// End the command at this bound: for a host command that means to do
+    /// work past the bound on a run, such as the export's copy. A step
+    /// given its input on standard input keeps the bound on a question,
+    /// and a step on the machine carries its limit in its `Run`.
+    pub within: Option<Duration>,
 }
 
 fn strings(args: &[&str]) -> Vec<String> {
@@ -125,6 +130,7 @@ impl Step {
             unless: None,
             stdin: None,
             last_error: false,
+            within: None,
         }
     }
 
@@ -182,6 +188,14 @@ impl Step {
         self.stdin = Some(text);
         self
     }
+
+    /// End the host command at `bound`, past the bound on a run: for a
+    /// command that means to do work, the way the export's copy is given
+    /// more than a question gets.
+    pub fn within(mut self, bound: Duration) -> Step {
+        self.within = Some(bound);
+        self
+    }
 }
 
 /// Runs a program. Real, or a fake in the tests.
@@ -191,7 +205,9 @@ pub trait Runner {
     /// Run with its output on the terminal, for the long steps.
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output>;
     /// `run`, with `env` set for the command. A runner that does not care
-    /// about the environment keeps `run`.
+    /// about the environment keeps `run`. The real runner ends a command
+    /// that outlives the bound on a run; one that means to do more work
+    /// takes [`Runner::run_env_within`].
     fn run_env(
         &self,
         program: &str,
@@ -416,16 +432,7 @@ impl Runner for System {
         args: &[String],
         env: &[(String, String)],
     ) -> io::Result<Output> {
-        let status = Command::new(program)
-            .args(args)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .stdin(Stdio::null())
-            .status()
-            .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
-        Ok(Output {
-            status: status.code(),
-            ..Output::default()
-        })
+        self.run_env_within(program, args, env, RUN_BOUND)
     }
 }
 
@@ -509,6 +516,14 @@ pub const USER_BOUND: Duration = Duration::from_secs(120);
 
 /// How long systemd's reload may take: seconds, even with many units.
 pub const RELOAD_BOUND: Duration = Duration::from_secs(120);
+
+/// How long any one run without a bound of its own waits: the bound the
+/// crate already gives the `incus` call that carries one action
+/// ([`crate::disk::STEP_BOUND`]), a wedged daemon being what ends it. A
+/// command that means to run past it carries a bound of its own, the way
+/// a step does with [`Step::within`] and a command with a question of
+/// its own with [`Runner::ask_within`].
+pub(crate) const RUN_BOUND: Duration = crate::disk::STEP_BOUND;
 
 /// `cmd` as root on the machine, its output on the terminal, ended at
 /// `within`.
@@ -2023,10 +2038,15 @@ pub fn run_steps<R: Runner>(
             Act::Host(line) => line,
             Act::Machine { on, act } => {
                 // The port takes none of these: a secret given here would be
-                // dropped, not sent.
-                if !step.env.is_empty() || step.stdin.is_some() || step.last_error {
+                // dropped, not sent, and a bound belongs to the `Run` the
+                // act carries.
+                if !step.env.is_empty()
+                    || step.stdin.is_some()
+                    || step.last_error
+                    || step.within.is_some()
+                {
                     return Err(format!(
-                        "{}: a step on the machine takes no environment, input or last line",
+                        "{}: a step on the machine takes no environment, input, last line or bound",
                         step.what
                     ));
                 }
@@ -2039,7 +2059,10 @@ pub fn run_steps<R: Runner>(
         let out = match &step.stdin {
             Some(text) => runner.input(program, args, text.as_bytes()),
             None if step.last_error => runner.run_last_error(program, args, &step.env),
-            None => runner.run_env(program, args, &step.env),
+            None => match step.within {
+                Some(bound) => runner.run_env_within(program, args, &step.env, bound),
+                None => runner.run_env(program, args, &step.env),
+            },
         }
         .map_err(|e| format!("{}: {e}", step.what))?;
         if !out.ok() {

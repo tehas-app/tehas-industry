@@ -61,6 +61,9 @@ struct Fake {
     calls: RefCell<Vec<String>>,
     /// The environment each `run_env` call was given, by its line.
     envs: RefCell<BTreeMap<String, Vec<(String, String)>>>,
+    /// The bound each `run_env_within` call was given, by its line: the
+    /// fake has no clock, so a test reads what the real runner would wait.
+    bounded: RefCell<Vec<(String, Duration)>>,
     /// What each `input` call was given on stdin, by its line.
     inputs: RefCell<BTreeMap<String, String>>,
     /// Answers to `input` calls made from what they were given: (the line's
@@ -381,6 +384,19 @@ impl Runner for Fake {
         self.run(program, args)
     }
 
+    fn run_env_within(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        self.bounded
+            .borrow_mut()
+            .push((Fake::line(program, args), bound));
+        self.run_env(program, args, env)
+    }
+
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         let line = format!("input: {}", Fake::line(program, args));
         self.calls.borrow_mut().push(line.clone());
@@ -423,6 +439,10 @@ fn machine() -> Machine<'static> {
 /// wait may take before the test calls it too long.
 const ASK_BOUND: Duration = Duration::from_secs(25);
 const ASK_SLOP: Duration = Duration::from_secs(30);
+/// The bound the export's copy step carries, as `archive` sets it: the test
+/// reads the same number so a change there shows up here. It is past what
+/// the copy's `timeout` can take, four hours and the kill.
+const COPY_BOUND: Duration = Duration::from_secs(4 * 60 * 60 + 30 + 30);
 /// The environment of one `ask_env`: a value the command reads, never one of
 /// its arguments.
 const ANSWER: (&str, &str) = ("ANSWER", "the answer");
@@ -3778,6 +3798,33 @@ fn a_question_of_the_real_runner_is_still_answered() {
     assert_eq!(out.stderr, "no good");
 }
 
+/// A run of the real runner is answered as before: its exit status is the
+/// answer, and a command that answers at once is not ended by the bound on
+/// a run. The wait is the one a streamed run already takes
+/// (`local_kills_a_streamed_run_at_its_bound` ends it at a bound of its
+/// own); what this pins is that the plain `run` and `run_env` of the real
+/// runner go through it, since a command that never answers can no longer
+/// run on for ever.
+#[test]
+fn a_run_of_the_real_runner_is_still_answered() {
+    let out = provision::create::System.run("true", &line(&[])).unwrap();
+    assert_eq!(out.status, Some(0));
+
+    let out = provision::create::System
+        .run_env("sh", &line(&["-c", "exit 3"]), &[])
+        .unwrap();
+    assert_eq!(out.status, Some(3));
+
+    let out = provision::create::System
+        .run_env(
+            "sh",
+            &line(&["-c", "printf '%s' \"$ANSWER\""]),
+            &[(ANSWER.0.to_owned(), ANSWER.1.to_owned())],
+        )
+        .unwrap();
+    assert_eq!(out.status, Some(0));
+}
+
 /// `input_within` waits its own bound, not [`ASK_BOUND`]: a shorter one ends
 /// the command sooner, and a longer one lets it run past the bound on a
 /// question. The warehouse post is the command that needs the longer one.
@@ -4340,8 +4387,9 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
     );
 }
 
-/// A step on the machine takes no environment, input or last line: one
-/// given them is refused before anything runs, never run without them.
+/// A step on the machine takes no environment, input, last line or bound:
+/// one given them is refused before anything runs, never run without them.
+/// The bound a machine step waits belongs to the `Run` its act carries.
 #[test]
 fn a_machine_step_with_a_secret_is_refused() {
     let base = provision::create::boot_step("acme-web");
@@ -4354,13 +4402,48 @@ fn a_machine_step_with_a_secret_is_refused() {
         last_error: true,
         ..base.clone()
     };
-    for step in [base.clone().input("secret".to_owned()), with_env, last] {
+    let steps = [
+        base.clone().input("secret".to_owned()),
+        with_env,
+        last,
+        base.within(Duration::from_secs(60)),
+    ];
+    for step in steps {
         let fake = Fake::default();
         let e = run_steps(&fake, &[step], &mut |_| {}).unwrap_err();
         assert_eq!(
             e,
-            "wait for systemd: a step on the machine takes no environment, input or last line"
+            "wait for systemd: a step on the machine takes no environment, input, last line or bound"
         );
         assert!(fake.calls().is_empty(), "{:?}", fake.calls());
     }
+}
+
+/// A host step that carries a bound of its own reaches the runner through
+/// `run_env_within` with it, the way a step on the machine carries its
+/// limit in its `Run`: the fake has no clock, so the fake is where the
+/// bound is seen. A step without one stays a plain run.
+#[test]
+fn a_step_with_a_bound_of_its_own_reaches_the_runner_with_it() {
+    let fake = Fake::default();
+    let plain = Step::new(
+        "make a directory",
+        "install",
+        vec!["-d".into(), "/tmp/x".into()],
+    );
+    let copy = Step::new(
+        "copy the export",
+        "timeout",
+        vec!["--kill-after=30s".into()],
+    )
+    .within(COPY_BOUND);
+    run_steps(&fake, &[plain, copy], &mut |_| {}).unwrap();
+    let bounded = fake.bounded.borrow();
+    assert_eq!(
+        bounded.len(),
+        1,
+        "only the step that carries one is bounded: {bounded:?}"
+    );
+    assert_eq!(bounded[0].0, "timeout --kill-after=30s");
+    assert_eq!(bounded[0].1, COPY_BOUND);
 }

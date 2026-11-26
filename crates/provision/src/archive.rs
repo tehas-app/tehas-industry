@@ -25,6 +25,7 @@ use std::fs::Permissions;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use factory_api::factory::quote;
 
@@ -326,6 +327,13 @@ fn remove_tmp<R: Runner>(
 const COPY_ASK: &str = "4h";
 /// How `timeout` ends the copy: TERM, then KILL.
 const COPY_KILL: &str = "--kill-after=30s";
+/// The bound the step carries for the copy: what [`COPY_ASK`] and
+/// [`COPY_KILL`] can take, and 30 s more, so the runner ends the
+/// `timeout` only after `timeout` has ended the copy, the way a post
+/// waits past curl's `--max-time` ([`crate::analytics::POST_MAX_TIME`]).
+/// A run without a bound of its own waits the bound on a run, which a
+/// copy this size outruns: keep this past `COPY_ASK` and `COPY_KILL`.
+const COPY_BOUND: Duration = Duration::from_secs(4 * 60 * 60 + 30 + 30);
 /// The program the bounded copy runs.
 const INCUS: &str = "incus";
 
@@ -364,7 +372,10 @@ fn pull_step(what: &str, m: &Machine<'_>, on_machine: &str, dest: &Path, recursi
         .chain(pull)
         .map(str::to_owned)
         .collect();
-    Step::new(what, "timeout", args)
+    // The step carries a bound of its own: the copy is one of the runs
+    // that mean to outlast the bound on a run, and the runner should end
+    // `timeout` only after `timeout` has ended the copy.
+    Step::new(what, "timeout", args).within(COPY_BOUND)
 }
 
 /// The file the analytics copy writes, in the run's own directory.

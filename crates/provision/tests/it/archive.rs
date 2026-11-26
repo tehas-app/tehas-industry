@@ -51,6 +51,9 @@ struct Fake {
     /// The bound each `input_within` call was given: the fake has no clock,
     /// so a test reads what the real runner would wait.
     bounds: RefCell<Vec<Duration>>,
+    /// The bound each `run_env_within` call was given, kept apart from the
+    /// bounds of the posts so each says one thing.
+    run_bounds: RefCell<Vec<Duration>>,
 }
 
 impl Fake {
@@ -221,6 +224,17 @@ impl Runner for Fake {
         self.bounds.borrow_mut().push(bound);
         self.input(program, args, stdin)
     }
+
+    fn run_env_within(
+        &self,
+        program: &str,
+        args: &[String],
+        _env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        self.run_bounds.borrow_mut().push(bound);
+        self.run(program, args)
+    }
 }
 
 fn machine() -> Machine<'static> {
@@ -248,6 +262,11 @@ fn run_archive(f: &Fake, dir: &Path) -> Result<(), String> {
 const NOW: u64 = 1_792_800_000;
 /// The key of the tests' warehouse: a test asserts it is never printed.
 const KEY: &str = "whk-SECRET-archive-key";
+/// The bound the copy step carries, as `archive` sets it: the test reads the
+/// same number so a change there shows up here. It is past what the copy's
+/// `timeout` can take, four hours plus the kill, so `timeout` ends the copy
+/// first.
+const COPY_BOUND: Duration = Duration::from_secs(4 * 60 * 60 + 30 + 30);
 
 /// A run at `now`, posting to `post` when it is given.
 fn run_archive_at(
@@ -683,6 +702,33 @@ fn the_copy_lands_in_the_archive_by_factory() {
         "into the factory's history: {pull}"
     );
     assert!(f.ran("file pull --recursive"), "{:?}", f.calls());
+}
+
+/// The copy is a run that means to outlast the bound on a run: the step
+/// carries a bound of its own, past what its `timeout` can take, and the
+/// fake sees it. A run without one waits the bound on a run, which would
+/// read a copy this size as a stall; only the copy carries one, so every
+/// other run of the archive goes the plain way.
+#[test]
+fn the_copy_carries_a_bound_past_the_bound_on_a_run() {
+    let d = dir();
+    let f = Fake::new();
+    steps(&f, "/tmp/industry-archive.exp", "7-1-1");
+    run_archive(&f, d.path()).unwrap();
+    let bounds = f.run_bounds.borrow();
+    assert_eq!(
+        bounds.len(),
+        1,
+        "the copy is the one run with a bound of its own: {bounds:?}"
+    );
+    assert_eq!(bounds[0], COPY_BOUND);
+    // Past what `timeout` gives the copy (4h) and the kill after it, so
+    // the runner ends `timeout` only after `timeout` has ended the copy.
+    assert!(
+        bounds[0] > Duration::from_secs(4 * 60 * 60),
+        "{:?}",
+        bounds[0]
+    );
 }
 
 /// The point of the cursor: a copy that did not arrive must be copied again.
