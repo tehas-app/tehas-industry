@@ -4,6 +4,7 @@
 //! place of the fake's archive, so what is listed is what a real unpack
 //! leaves.
 
+use crate::common::line;
 use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -310,7 +311,7 @@ fn the_steps_copy_each_skill_then_the_record() {
     );
     let lines: Vec<String> = steps
         .iter()
-        .map(|s| format!("{} {}", s.program, s.args.join(" ")))
+        .map(|s| format!("{} {}", line(s).program, line(s).args.join(" ")))
         .collect();
     assert_eq!(
         lines,
