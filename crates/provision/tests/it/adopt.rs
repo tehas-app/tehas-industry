@@ -32,7 +32,11 @@ const API: &str =
 const API_OLD: &str = r#"{"api":1,"tehas":"v0.17.0","repo":"acme/web","features":["status"]}"#;
 
 fn line(step: &Step) -> String {
-    format!("{} {}", step.program, step.args.join(" "))
+    format!(
+        "{} {}",
+        step_line(step).program,
+        step_line(step).args.join(" ")
+    )
 }
 
 fn host(api: &str) -> Host {
@@ -128,9 +132,9 @@ fn steps_stop_the_units_then_pipe() {
         ),
         "{stop}"
     );
-    assert_eq!(steps[1].program, "bash");
-    assert_eq!(steps[1].args[0], "-c");
-    let script = &steps[1].args[1];
+    assert_eq!(step_line(&steps[1]).program, "bash");
+    assert_eq!(step_line(&steps[1]).args[0], "-c");
+    let script = &step_line(&steps[1]).args[1];
     let (pack, unpack) = script.split_once(" | ").expect("one pipe");
     assert!(
         pack.contains("ssh -o BatchMode=yes -- 'boss@192.0.2.7' '. ~/tehas/env.sh && ~/tehas/bin/tehas state pack -'"),
@@ -146,7 +150,8 @@ fn steps_stop_the_units_then_pipe() {
 #[test]
 fn the_pipe_fails_when_pack_fails() {
     let dir = testing::TestDir::new("industry-adopt-pipe");
-    let script = &adopt_steps(&machine(), IDS, "boss@192.0.2.7", false)[1].args[1];
+    let steps = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false);
+    let script = &step_line(&steps[1]).args[1];
     let run = |ssh: i32, incus: i32| {
         for (name, code) in [("ssh", ssh), ("incus", incus)] {
             // Replacing the name each round: `install` puts a new inode there,
@@ -172,7 +177,10 @@ fn rehearse_passes_the_flag() {
     let plain = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false);
     let rehearsal = adopt_steps(&machine(), IDS, "boss@192.0.2.7", true);
     assert_eq!(rehearsal[0], plain[0]);
-    let (a, b) = (&plain[1].args[1], &rehearsal[1].args[1]);
+    let (a, b) = (
+        &step_line(&plain[1]).args[1],
+        &step_line(&rehearsal[1]).args[1],
+    );
     assert!(b.contains("state pack --rehearse -'"), "{b}");
     assert!(b.contains("'unpack' '--rehearse' '-'"), "{b}");
     assert!(!a.contains("--rehearse"), "{a}");
@@ -202,7 +210,7 @@ fn no_step_starts_a_unit() {
 #[test]
 fn the_source_is_quoted_in_the_script() {
     let steps = adopt_steps(&machine(), IDS, "o'brien@host", false);
-    assert!(steps[1].args[1].contains(r"'o'\''brien@host'"));
+    assert!(step_line(&steps[1]).args[1].contains(r"'o'\''brien@host'"));
 }
 
 #[test]
@@ -400,4 +408,9 @@ fn the_report_holds_the_store_to_the_source() {
             .contains("schema 8")
     );
     assert!(store_report(None, "").unwrap_err().contains("no report"));
+}
+
+/// The host command a step runs.
+fn step_line(s: &provision::create::Step) -> &provision::create::HostLine {
+    s.line().expect("a step on the host")
 }

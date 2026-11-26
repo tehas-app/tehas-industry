@@ -19,7 +19,7 @@ pub use names::{
 };
 pub use traits::{BridgeProbe, MachineHost, MachineState, Machines};
 pub use values::{
-    Bound, Bridge, BridgeSpec, Force, GuestCommand, GuestFile, HostCommand, Ids, Keep, Kind,
-    MachineSpec, Mode, Nic, Note, Owner, Pool, PutFile, Ran, Reach, RootUsage, Run, Secret, Size,
-    Version, Who,
+    Bound, Bridge, BridgeSpec, CpuLimit, Force, GuestCommand, GuestFile, HostCommand, Ids, Keep,
+    Kind, Limits, MachineSpec, MemoryLimit, Mode, Nic, Note, OwnNic, Owner, Pool, PutFile, Ran,
+    Reach, RootUsage, Run, Secret, Size, Version, Who,
 };

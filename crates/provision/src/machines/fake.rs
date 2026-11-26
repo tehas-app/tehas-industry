@@ -10,9 +10,10 @@ use std::time::Duration;
 
 use super::{
     Boot, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got, GuestCommand, GuestFile,
-    GuestPath, HostCommand, HostPath, Ids, MachineHost, MachineName, MachineSpec, MachineState,
-    Machines, NameSuffix, Nic, Note, Op, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal,
-    RootUsage, Run, Said, Secret, Sent, Size, Target, UserName, Version, Who,
+    GuestPath, HostCommand, HostPath, Ids, Limits, MachineHost, MachineName, MachineSpec,
+    MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool, Presence, ProgramName,
+    PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size, Target, UserName,
+    Version, Who,
 };
 
 /// One call the fake was asked, with what a test may assert on. A secret
@@ -25,7 +26,7 @@ pub enum Call {
     Stop(Target),
     Delete(Target, Force),
     WaitBooted(Target, Duration),
-    Size(Target),
+    Limits(Target),
     Resize(Target, Size),
     Nic(Target),
     SetNic(Target, Nic),
@@ -62,7 +63,7 @@ impl Call {
             Call::Stop(_) => Op::Stop,
             Call::Delete(..) => Op::Delete,
             Call::WaitBooted(..) => Op::WaitBooted,
-            Call::Size(_) => Op::Size,
+            Call::Limits(_) => Op::Size,
             Call::Resize(..) => Op::Resize,
             Call::Nic(_) => Op::Nic,
             Call::SetNic(..) => Op::SetNic,
@@ -148,7 +149,7 @@ pub fn odd(op: Op, text: &str) -> Fault {
 #[derive(Clone, Debug)]
 struct Machine {
     presence: Presence,
-    size: Size,
+    limits: Limits,
     nic: Option<Nic>,
     notes: BTreeMap<Note, String>,
     users: BTreeMap<UserName, Ids>,
@@ -213,7 +214,7 @@ impl FakeMachines {
             .entry(t.clone())
             .or_insert_with(|| Machine {
                 presence,
-                size,
+                limits: Limits::of(size),
                 nic: None,
                 notes: BTreeMap::new(),
                 users: BTreeMap::new(),
@@ -233,7 +234,13 @@ impl FakeMachines {
     }
 
     pub fn sized(&self, t: &Target, size: Size) -> &Self {
-        self.with_machine(t, |m| m.size = size)
+        self.with_machine(t, |m| m.limits = Limits::of(size))
+    }
+
+    /// Limits as a host may have them that no size gives: none, pinned or
+    /// a share.
+    pub fn limited(&self, t: &Target, limits: Limits) -> &Self {
+        self.with_machine(t, |m| m.limits = limits)
     }
 
     pub fn user(&self, t: &Target, name: &UserName, ids: Ids) -> &Self {
@@ -466,7 +473,7 @@ impl Machines for FakeMachines {
             }
             self.machine(t, Presence::Running);
             self.with_machine(t, |m| {
-                m.size = spec.size;
+                m.limits = Limits::of(spec.size);
                 m.nic = Some(spec.nic);
             });
             Ok(())
@@ -507,14 +514,20 @@ impl Machines for FakeMachines {
         })
     }
 
-    fn wait_booted(&self, t: &Target, limit: Duration) -> Got<Boot> {
+    fn wait_booted(&self, t: &Target, limit: Duration, seen: &mut dyn FnMut(&str)) -> Got<Boot> {
         self.call(Call::WaitBooted(t.clone(), limit))?;
         self.running(t, |m| {
             if m.boots.is_empty() {
                 return Ok(Boot::Running);
             }
+            let mut told = false;
             while let Some(step) = m.boots.pop_front() {
                 match step {
+                    // Said once, as the adapter says a state once.
+                    BootStep::Waiting if !told => {
+                        told = true;
+                        seen("waiting");
+                    }
                     BootStep::Waiting => {}
                     BootStep::Degraded => return Ok(Boot::Degraded),
                     BootStep::Running => return Ok(Boot::Running),
@@ -529,16 +542,16 @@ impl Machines for FakeMachines {
         })
     }
 
-    fn size(&self, t: &Target) -> Got<Size> {
-        self.call(Call::Size(t.clone()))?;
-        self.there(t, |m| Ok(m.size))
+    fn limits(&self, t: &Target) -> Got<Limits> {
+        self.call(Call::Limits(t.clone()))?;
+        self.there(t, |m| Ok(m.limits.clone()))
     }
 
     fn resize(&self, t: &Target, to: Size) -> Did {
         self.apply(|| -> Did {
             self.call(Call::Resize(t.clone(), to))?;
             self.there(t, |m| {
-                m.size = to;
+                m.limits = Limits::of(to);
                 Ok(())
             })
         })
@@ -549,12 +562,17 @@ impl Machines for FakeMachines {
         self.there(t, |m| Ok(m.nic))
     }
 
-    fn set_nic(&self, t: &Target, nic: &Nic) -> Did {
-        self.apply(|| -> Did {
+    fn set_nic(&self, t: &Target, nic: &Nic) -> Got<OwnNic> {
+        self.apply(|| -> Got<OwnNic> {
             self.call(Call::SetNic(t.clone(), *nic))?;
             self.there(t, |m| {
+                let was = if m.nic.is_some() {
+                    OwnNic::Had
+                } else {
+                    OwnNic::Made
+                };
                 m.nic = Some(*nic);
-                Ok(())
+                Ok(was)
             })
         })
     }

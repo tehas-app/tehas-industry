@@ -17,6 +17,13 @@ Changes since v2.0.0-alpha.1, for the first beta. Each says its readers in [docs
 - A milestones read that changes the releases hints `releases` on Obeya's stream, so a page's next move carries the new basis instead of meeting a 409. #1789 ([contract](docs/contract.md#a-milestones-read-that-changes-the-releases-says-so-on-the-stream))
 - An `/obeya/*` refusal says its class in the status; only the four obeya-sentences are read as text, and every other refusal's words are for a person. #1788, #1792 ([contract](docs/contract.md#a-refusals-words-are-for-a-person))
 
+### Factory machines
+
+- `industry factory create` asks the machine through the machine port (IND-G1 slice 5a). A start that fails says Incus's words: `start it: incus start: exit 1: Error: …` where it said `start it: exit 1`.
+- A machine's memory limit is said in its largest whole unit: `limits.memory is "4GiB"` where it said `"4096MiB"`. A limit not set, pinned CPUs (`0-3`, `0,2`) and a share of memory (`50%`) are resized as before.
+- A limit Incus would not take, such as `limits.memory=lots`, stops the create with `read limits.memory of <name>: "lots" is not a memory limit`, where it was read as more than the size.
+- Making the factory user and systemd's reload each end after 120 s with `incus: no answer in 120s`, where they had no bound.
+
 ### Settings
 
 - A setting that 2.0 removes is ignored with a note, not refused: `cargo xtask config-check` says each as a `note` line. #1772 ([contract](docs/contract.md#removed-settings-are-ignored))

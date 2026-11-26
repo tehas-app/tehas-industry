@@ -41,9 +41,10 @@ pub use incus::{IncusMachines, over_runner};
 #[cfg(feature = "fakes")]
 pub use machines::fake::{BootStep, Call, FakeMachines, LostAs, Times, odd, refuses, times_out};
 pub use machines::{
-    Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, EnvName, Fault, Force, Got,
+    Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, EnvName, Fault, Force, Got,
     GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Image, Invalid, Keep, Kind,
-    MachineHost, MachineName, MachineSpec, MachineState, Machines, Mode, NameSuffix, Nic, Note, Op,
-    Owner, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run, SAID_MAX,
-    Said, Secret, Sent, Service, Size, Target, UserName, Version, Who,
+    Limits, MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, Mode,
+    NameSuffix, Nic, Note, Op, OwnNic, Owner, Pool, Presence, ProgramName, PutFile, Ran, Reach,
+    Refusal, RootUsage, Run, SAID_MAX, Said, Secret, Sent, Service, Size, Target, UserName,
+    Version, Who,
 };

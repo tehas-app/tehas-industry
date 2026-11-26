@@ -1484,10 +1484,11 @@ async fn upgrade_drains_swaps_the_checkout_installs_checks_and_undrains() {
 async fn an_old_checkout_out_of_reach_is_said_not_a_failed_upgrade() {
     let d = Dirs::new("v2.31.0");
     let f = upgradable("v2.30.0", "v2.31.0");
-    // Out of reach once the install's slice check has asked.
+    // Out of reach once the machine steps and the install's slice check
+    // have asked: whether it runs, its user, the reload and the slice.
     f.port().fail(
         Op::Exec,
-        Times::After(1),
+        Times::After(4),
         Fault::Unreachable(Said::new("cannot reach the machine host")),
     );
     let (r, said) = run_upgrade(&f, &d).await;

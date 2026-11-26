@@ -78,11 +78,15 @@ fn bootstrap_never_puts_a_secret_in_argv() {
     .unwrap();
     for s in &steps {
         assert!(s.env.is_empty() && s.stdin.is_none(), "{}", s.what);
-        assert!(!s.args.iter().any(|a| a.contains("TOKEN")), "{}", s.what);
+        assert!(
+            !line(s).args.iter().any(|a| a.contains("TOKEN")),
+            "{}",
+            s.what
+        );
     }
     let lines: Vec<String> = steps
         .iter()
-        .map(|s| format!("{} {}", s.program, s.args.join(" ")))
+        .map(|s| format!("{} {}", line(s).program, line(s).args.join(" ")))
         .collect();
     assert_eq!(
         lines,
@@ -117,9 +121,8 @@ fn bootstrap_runs_init_on_a_terminal() {
         Some(Path::new("answers.toml")),
     )
     .unwrap();
-    assert!(with.iter().any(
-        |s| s.args.join(" ") == "-q answers.toml root@factory-host:/tmp/industry-preseed.toml"
-    ));
+    assert!(with.iter().any(|s| line(s).args.join(" ")
+        == "-q answers.toml root@factory-host:/tmp/industry-preseed.toml"));
 }
 
 /// A file of the repository, from this crate.
@@ -209,4 +212,9 @@ fn the_programs_the_host_runs_are_in_the_list() {
     {
         assert!(host.contains(p), "{p} is not a host program of the list");
     }
+}
+
+/// The host command a step runs.
+fn line(s: &provision::create::Step) -> &provision::create::HostLine {
+    s.line().expect("a step on the host")
 }

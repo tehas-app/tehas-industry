@@ -160,7 +160,7 @@ fn docker_fix_never_restarts_docker() {
         Fix::InstallIncus,
     ] {
         for step in fix_steps(fix, "incusbr0") {
-            let line = step.args.join(" ");
+            let line = line(&step).args.join(" ");
             assert!(
                 !(line.contains("restart") && line.contains("docker")),
                 "{fix:?}: {line}"
@@ -178,7 +178,7 @@ fn docker_fix_never_restarts_docker() {
 fn ufw_and_firewalld_rules_name_the_bridge() {
     let ufw: Vec<String> = fix_steps(Fix::Ufw, "incusbr0")
         .iter()
-        .map(|s| format!("{} {}", s.program, s.args.join(" ")))
+        .map(|s| format!("{} {}", line(s).program, line(s).args.join(" ")))
         .collect();
     assert_eq!(
         ufw,
@@ -190,7 +190,7 @@ fn ufw_and_firewalld_rules_name_the_bridge() {
     );
     let fw: Vec<String> = fix_steps(Fix::Firewalld, "incusbr0")
         .iter()
-        .map(|s| s.args.join(" "))
+        .map(|s| line(s).args.join(" "))
         .collect();
     assert_eq!(
         fw,
@@ -204,10 +204,12 @@ fn ufw_and_firewalld_rules_name_the_bridge() {
 #[test]
 fn docker_fix_is_skipped_when_enabled() {
     let s = &fix_steps(Fix::DockerForward, "incusbr0")[0];
-    assert_eq!(s.check, "systemctl");
     assert_eq!(
-        s.unless.as_ref().unwrap().join(" "),
-        "is-enabled --quiet industry-forward.service"
+        unless(s),
+        (
+            "systemctl",
+            "is-enabled --quiet industry-forward.service".to_owned()
+        )
     );
 }
 
@@ -263,4 +265,17 @@ fn own_bridge_route_is_not_a_clash() {
         "{:?}",
         check(&f, BRIDGE).problems
     );
+}
+
+/// The host command a step runs.
+fn line(s: &provision::create::Step) -> &provision::create::HostLine {
+    s.line().expect("a step on the host")
+}
+
+/// The command a step is skipped for, and its arguments.
+fn unless(s: &provision::create::Step) -> (&'static str, String) {
+    match &s.unless {
+        Some(provision::create::Probe::Host(l)) => (l.program, l.args.join(" ")),
+        other => panic!("{other:?}"),
+    }
 }

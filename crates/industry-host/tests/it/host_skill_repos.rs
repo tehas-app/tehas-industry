@@ -310,7 +310,7 @@ fn the_steps_copy_each_skill_then_the_record() {
     );
     let lines: Vec<String> = steps
         .iter()
-        .map(|s| format!("{} {}", s.program, s.args.join(" ")))
+        .map(|s| format!("{} {}", line(s).program, line(s).args.join(" ")))
         .collect();
     assert_eq!(
         lines,
@@ -362,4 +362,9 @@ fn installed_reads_the_record_beside_the_skills() {
         }]
     );
     assert!(installed(&d.join("elsewhere")).is_empty());
+}
+
+/// The host command a step runs.
+fn line(s: &provision::create::Step) -> &provision::create::HostLine {
+    s.line().expect("a step on the host")
 }

@@ -218,15 +218,6 @@ pub(crate) fn number<T: std::str::FromStr>(stdout: &[u8]) -> Option<T> {
     String::from_utf8_lossy(stdout).trim().parse().ok()
 }
 
-/// `limits.memory` in MiB: whole MiB only.
-pub(crate) fn memory_mib(value: &str) -> Option<u32> {
-    let bytes = crate::create::memory_bytes(value)?;
-    if !bytes.is_multiple_of(1 << 20) {
-        return None;
-    }
-    u32::try_from(bytes >> 20).ok()
-}
-
 /// `incus --version`: `7.2`, or the client's line of a longer answer.
 pub(crate) fn version(text: &str) -> Option<Version> {
     let v = match text.lines().find(|l| l.starts_with("Client version:")) {
@@ -377,9 +368,6 @@ mod tests {
 
     #[test]
     fn numbers_and_versions_read_or_fail() {
-        assert_eq!(memory_mib("8GiB"), Some(8192));
-        assert_eq!(memory_mib("512MiB"), Some(512));
-        assert_eq!(memory_mib("lots"), None);
         assert_eq!(
             version("Client version: 7.2\nServer version: 7.2\n"),
             Some(Version { major: 7, minor: 2 })

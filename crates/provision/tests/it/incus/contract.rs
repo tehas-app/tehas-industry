@@ -80,7 +80,7 @@ fn the_host_reads_as_init_reads_it() {
 fn a_degraded_boot_has_booted() {
     let m = floor();
     assert_eq!(
-        m.wait_booted(&factory("acme-web"), Duration::from_secs(300)),
+        m.wait_booted(&factory("acme-web"), Duration::from_secs(300), &mut |_| {}),
         Ok(Boot::Degraded)
     );
     no_misses(&m);
@@ -219,7 +219,7 @@ fn a_failed_read_in_the_guest_is_the_guest_s() {
 #[test]
 fn a_zero_memory_names_limits_memory() {
     let m = floor();
-    let e = m.size(&factory("zero")).unwrap_err();
+    let e = m.limits(&factory("zero")).unwrap_err();
     assert!(
         e.to_string().starts_with("read limits.memory of zero: "),
         "{e}"
@@ -360,7 +360,10 @@ fn a_live_read_reads_as_the_floor_s() {
 #[test]
 fn a_live_size_reads_as_the_floor_s() {
     let m = live(&["config get of the limits"]);
-    assert_eq!(m.size(&recorded()), Ok(Size::new(1, 512).unwrap()));
+    assert_eq!(
+        m.limits(&recorded()),
+        Ok(provision::Limits::of(Size::new(1, 512).unwrap()))
+    );
     no_misses(&m);
 }
 
@@ -414,4 +417,17 @@ fn a_live_root_usage_of_minus_one_is_not_known() {
     }]));
     let e = MachineName::new("e").unwrap();
     assert_eq!(empty.root_disk_used(&e), Ok(RootUsage::Known(0)));
+}
+
+/// A device that is the machine's own already is set and said so.
+#[test]
+fn a_live_own_device_is_set_and_had_already() {
+    let m = live(&["config device get, then set, of the instance's own nic"]);
+    let nic = Nic {
+        port_isolated: false,
+        ipv4: None,
+        ipv4_filtered: false,
+    };
+    assert_eq!(m.set_nic(&recorded(), &nic), Ok(provision::OwnNic::Had));
+    no_misses(&m);
 }

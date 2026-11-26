@@ -23,10 +23,11 @@ use std::time::{Duration, Instant};
 
 use crate::create::{BOOT_PAUSE, Boot as BootSeen, Runner, TIMED_OUT, boot_state};
 use crate::machines::{
-    Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got, GuestFile,
-    GuestPath, HostCommand, HostPath, Ids, Keep, MachineHost, MachineName, MachineSpec,
-    MachineState, Machines, NameSuffix, Nic, Note, Op, Pool, Presence, ProgramName, PutFile, Ran,
-    Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size, Target, UserName, Version,
+    Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, Fault, Force, Got,
+    GuestFile, GuestPath, HostCommand, HostPath, Ids, Keep, Limits, MachineHost, MachineName,
+    MachineSpec, MachineState, Machines, MemoryLimit, NameSuffix, Nic, Note, Op, OwnNic, Pool,
+    Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size,
+    Target, UserName, Version,
 };
 use argv::{Line, PROGRAM};
 use factory::Output;
@@ -103,6 +104,7 @@ fn how(run: &Run) -> Result<How, Fault> {
         (false, Keep::FirstLine, Bound::Within(d)) => Ok(ask(d, How::AskWithin(d), How::Ask)),
         (false, Keep::LastLine, Bound::Unbounded) => Ok(How::RunLastError),
         (false, Keep::Stream, Bound::Unbounded) => Ok(How::RunEnv),
+        (false, Keep::Stream, Bound::Within(d)) => Ok(How::RunWithin(d)),
         _ => Err(invalid(
             "a run that streams or keeps its last line takes no input and no bound yet",
         )),
@@ -279,7 +281,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
         self.done(Op::Delete, &what, &argv::delete(t.name(), force), How::Ask)
     }
 
-    fn wait_booted(&self, t: &Target, limit: Duration) -> Got<Boot> {
+    fn wait_booted(&self, t: &Target, limit: Duration, seen: &mut dyn FnMut(&str)) -> Got<Boot> {
         let n = t.name();
         let line = argv::boot(n);
         // An ask that could not be answered at all ends the wait: asking
@@ -289,14 +291,19 @@ impl<T: Transport> Machines for IncusMachines<T> {
             exit: None,
         };
         let mut spent = Duration::ZERO;
+        let mut last = String::new();
         loop {
             let began = Instant::now();
             let out = self.ask(Op::WaitBooted, &what, &line)?;
-            let seen = match boot_state(&out) {
+            let state = match boot_state(&out) {
                 BootSeen::Done => return Ok(Boot::Running),
                 BootSeen::Degraded => return Ok(Boot::Degraded),
                 BootSeen::Waiting(state) => state,
             };
+            if state != last {
+                seen(&state);
+                last = state;
+            }
             spent += began.elapsed() + BOOT_PAUSE;
             if spent >= limit {
                 return Err(Fault::NoAnswer {
@@ -304,7 +311,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
                     bound: limit,
                     sent: Sent::No,
                     said: Said::new(&format!(
-                        "container {n} has not booted after {} seconds, last state: {seen}; \
+                        "container {n} has not booted after {} seconds, last state: {last}; \
                          `{PROGRAM} exec {n} -- systemctl list-jobs` shows what it waits for",
                         limit.as_secs(),
                     )),
@@ -314,7 +321,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
         }
     }
 
-    fn size(&self, t: &Target) -> Got<Size> {
+    fn limits(&self, t: &Target) -> Got<Limits> {
         let n = t.name();
         let read = |key: &str| -> Got<(String, What)> {
             let what = What::both(format!("read {key} of {n}"));
@@ -323,14 +330,12 @@ impl<T: Transport> Machines for IncusMachines<T> {
         };
         let (cpu, cpu_what) = read(argv::CPU_KEY)?;
         let (memory, memory_what) = read(argv::MEMORY_KEY)?;
-        let cpus: u16 = cpu
-            .parse()
-            .map_err(|_| cpu_what.unread(Op::Size, &format!("{cpu:?} is not a number")))?;
-        let mib = classify::memory_mib(&memory).ok_or_else(|| {
-            memory_what.unread(Op::Size, &format!("{memory:?} is not a size in MiB"))
+        let cpu = CpuLimit::parse(&cpu)
+            .ok_or_else(|| cpu_what.unread(Op::Size, &format!("{cpu:?} is not a CPU limit")))?;
+        let memory = MemoryLimit::parse(&memory).ok_or_else(|| {
+            memory_what.unread(Op::Size, &format!("{memory:?} is not a memory limit"))
         })?;
-        let what = if cpus == 0 { &cpu_what } else { &memory_what };
-        Size::new(cpus, mib).map_err(|e| what.unread(Op::Size, &e.to_string()))
+        Ok(Limits { cpu, memory })
     }
 
     fn resize(&self, t: &Target, to: Size) -> Did {
@@ -358,18 +363,22 @@ impl<T: Transport> Machines for IncusMachines<T> {
         }))
     }
 
-    fn set_nic(&self, t: &Target, nic: &Nic) -> Did {
+    fn set_nic(&self, t: &Target, nic: &Nic) -> Got<OwnNic> {
         let n = t.name();
         let what = What::none();
         // As today's step: a machine made before isolation, or by hand, has
         // its profile's device until it is overridden; any failure of the
         // ask overrides, and the override says what is wrong.
         let line = argv::device_get(n, argv::ISOLATION_KEY);
-        if !self.ask(Op::SetNic, &what, &line)?.ok() {
+        let was = if self.ask(Op::SetNic, &what, &line)?.ok() {
+            OwnNic::Had
+        } else {
             let line = argv::device_override(n, nic);
             self.done(Op::SetNic, &what, &line, How::RunEnv)?;
-        }
-        self.done(Op::SetNic, &what, &argv::device_set(n, nic), How::RunEnv)
+            OwnNic::Made
+        };
+        self.done(Op::SetNic, &what, &argv::device_set(n, nic), How::RunEnv)?;
+        Ok(was)
     }
 
     fn note(&self, m: &MachineName, n: Note) -> Got<Option<String>> {

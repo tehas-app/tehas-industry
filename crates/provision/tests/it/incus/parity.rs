@@ -252,6 +252,7 @@ fn factory_spec() -> MachineSpec {
 
 fn steps_named(whats: &[&str]) -> Vec<create::Step> {
     create::machine_steps(&m())
+        .unwrap()
         .into_iter()
         .filter(|s| whats.contains(&s.what.as_str()))
         .collect()
@@ -285,31 +286,9 @@ fn the_boot_asks_as_the_boot_step_does() {
     create::run_steps(&r, &[create::boot_step("a")], &mut quiet()).unwrap();
     let today = r.take();
     over_runner(&r)
-        .wait_booted(&a(), Duration::from_secs(300))
+        .wait_booted(&a(), Duration::from_secs(300), &mut |_| {})
         .unwrap();
     assert_eq!(r.take(), today);
-}
-
-/// `create::resize` reads the machine first in its own way (an `info`, and
-/// `limits.memory` twice), which stays the caller's until slice 5a; every
-/// write it makes is the port's resize, whole.
-#[test]
-fn a_resize_sets_as_create_does() {
-    let r = Rec::answering(&[
-        ("incus config get a limits.cpu", 0, "2\n"),
-        ("incus config get a limits.memory", 0, "8GiB\n"),
-    ]);
-    create::resize(&r, &m(), &mut quiet()).unwrap();
-    let writes: Vec<Asked> = r
-        .take()
-        .into_iter()
-        .filter(|(how, ..)| *how != "ask")
-        .collect();
-    over_runner(&r)
-        .resize(&a(), Size::new(4, 8192).unwrap())
-        .unwrap();
-    assert_eq!(r.take(), writes);
-    assert_eq!(writes.len(), 1);
 }
 
 #[test]
@@ -320,9 +299,9 @@ fn a_size_reads_as_create_does() {
     ]);
     create::limits_off(&r, &m()).unwrap();
     let today = r.take();
-    let size = over_runner(&r).size(&a()).unwrap();
+    let size = over_runner(&r).limits(&a()).unwrap();
     assert_eq!(r.take(), today);
-    assert_eq!((size.cpus(), size.memory_mib()), (4, 8192));
+    assert_eq!(size, provision::Limits::of(Size::new(4, 8192).unwrap()));
 }
 
 #[test]
@@ -526,7 +505,7 @@ fn the_size_fails_in_create_s_words() {
         both_say(
             &format!("incus config get a {key}"),
             |r| create::limits_off(r, &m()).unwrap_err(),
-            |r| over_runner(r).size(&a()).unwrap_err().to_string(),
+            |r| over_runner(r).limits(&a()).unwrap_err().to_string(),
             &fine,
         );
     }
@@ -602,7 +581,7 @@ fn fresh() -> Rec {
 #[test]
 fn the_machine_steps_ask_and_say_as_at_c40758f1() {
     let r = fresh();
-    let (done, said) = run_saying(&r, &create::machine_steps(&m()));
+    let (done, said) = run_saying(&r, &create::machine_steps(&m()).unwrap());
     done.unwrap();
     assert_eq!(
         r.take(),
@@ -610,7 +589,8 @@ fn the_machine_steps_ask_and_say_as_at_c40758f1() {
             ("ask", "incus info a"),
             ("run_env", LAUNCH),
             ("ask", "incus exec a -- true"),
-            ("run_env", "incus start a"),
+            // IND-G1 slice 5a: the port's start, asked within its bound.
+            ("ask", "incus start a"),
             ("ask", BOOT),
             ("ask", "incus exec a -- id -u tehas"),
             (
@@ -647,7 +627,7 @@ fn the_machine_steps_ask_and_say_as_at_c40758f1() {
 
     // A machine made before: what is there is said and skipped.
     let r = Rec::default();
-    let (done, said) = run_saying(&r, &create::machine_steps(&m()));
+    let (done, said) = run_saying(&r, &create::machine_steps(&m()).unwrap());
     done.unwrap();
     assert_eq!(
         r.take(),
@@ -683,28 +663,29 @@ fn the_machine_steps_ask_and_say_as_at_c40758f1() {
 
 #[test]
 fn each_machine_step_fails_in_its_words_as_at_c40758f1() {
-    for (line, what) in [
-        ("incus launch", "make the container"),
-        ("incus start a", "start it"),
-        ("incus exec a -- useradd", "make the factory user"),
-        (
-            "incus config device override",
-            "give the machine its own network device",
-        ),
-        (
-            "incus config device set",
-            "isolate it from the other machines",
-        ),
+    // IND-G1 slice 5a: the start fails in the port's fuller words, and the
+    // device's two writes in the first step's name, both one port call.
+    let device = "give the machine its own network device";
+    for (line, what, failed_as) in [
+        ("incus launch", "make the container", ""),
+        ("incus start a", "start it", "incus start: "),
+        ("incus exec a -- useradd", "make the factory user", ""),
+        ("incus config device override", device, ""),
+        ("incus config device set", device, ""),
         (
             "incus exec a -- systemctl daemon-reload",
             "let systemd see the machine's size",
+            "",
         ),
     ] {
         let failed = fresh().with(line, 1, "", BOOM);
-        let (done, _) = run_saying(&failed, &create::machine_steps(&m()));
-        assert_eq!(done.unwrap_err(), format!("{what}: exit 1: {BOOM}"));
+        let (done, _) = run_saying(&failed, &create::machine_steps(&m()).unwrap());
+        assert_eq!(
+            done.unwrap_err(),
+            format!("{what}: {failed_as}exit 1: {BOOM}")
+        );
         let broken = fresh().failing(line, io::ErrorKind::BrokenPipe, "incus: broken");
-        let (done, _) = run_saying(&broken, &create::machine_steps(&m()));
+        let (done, _) = run_saying(&broken, &create::machine_steps(&m()).unwrap());
         assert_eq!(done.unwrap_err(), format!("{what}: incus: broken"));
     }
 }
@@ -741,9 +722,17 @@ fn the_boot_says_and_fails_as_at_c40758f1() {
 
 const CPU: &str = "incus config get a limits.cpu";
 const MEMORY: &str = "incus config get a limits.memory";
+const STATE: &str = "incus query /1.0/instances/a/state";
+const RUNNING: &str = r#"{"status":"Running"}"#;
+const STOPPED: &str = r#"{"status":"Stopped"}"#;
+
+/// A machine in `state` with these limits.
+fn sized_in(state: &str, cpu: &str, memory: &str) -> Rec {
+    Rec::answering(&[(STATE, 0, state), (CPU, 0, cpu), (MEMORY, 0, memory)])
+}
 
 fn sized(cpu: &str, memory: &str) -> Rec {
-    Rec::answering(&[(CPU, 0, cpu), (MEMORY, 0, memory)])
+    sized_in(RUNNING, cpu, memory)
 }
 
 fn resize(r: &Rec) -> (Result<(), String>, Vec<String>) {
@@ -752,12 +741,17 @@ fn resize(r: &Rec) -> (Result<(), String>, Vec<String>) {
     (done, said)
 }
 
+// IND-G1 slice 5a: resize asks the machine's state once, in place of
+// c40758f1's `info` and `exec -- true`, and reads the limits once; a memory
+// limit is said in its largest whole unit. What it changes, and when it
+// refuses, are as at c40758f1.
+
 #[test]
 fn a_resize_asks_and_says_as_at_c40758f1() {
     // Not made yet: left to the launch.
-    let r = Rec::answering(&[("incus info a", 1, "")]);
+    let r = Rec::default().with(STATE, 1, "", "Error: Instance not found");
     assert_eq!(resize(&r), (Ok(()), vec![]));
-    assert_eq!(r.take(), by(&[("ask", "incus info a")]));
+    assert_eq!(r.take(), by(&[("ask", STATE)]));
 
     let r = sized("4\n", "8GiB\n");
     assert_eq!(
@@ -766,7 +760,7 @@ fn a_resize_asks_and_says_as_at_c40758f1() {
     );
     assert_eq!(
         r.take(),
-        by(&[("ask", "incus info a"), ("ask", CPU), ("ask", MEMORY)])
+        by(&[("ask", STATE), ("ask", CPU), ("ask", MEMORY)])
     );
 
     // More for a running machine: given at once.
@@ -777,7 +771,7 @@ fn a_resize_asks_and_says_as_at_c40758f1() {
             Ok(()),
             vec![
                 "give the machine its size (limits.cpu is \"2\", its size has 4; \
-                 limits.memory is \"4096MiB\", its size has 8GiB)"
+                 limits.memory is \"4GiB\", its size has 8GiB)"
                     .to_owned()
             ]
         )
@@ -785,9 +779,8 @@ fn a_resize_asks_and_says_as_at_c40758f1() {
     assert_eq!(
         r.take(),
         by(&[
-            ("ask", "incus info a"),
+            ("ask", STATE),
             ("ask", CPU),
-            ("ask", MEMORY),
             ("ask", MEMORY),
             (
                 "run_env",
@@ -811,19 +804,14 @@ fn a_resize_refuses_and_fails_as_at_c40758f1() {
     assert_eq!(resize(&r).0, Err(refused("16GiB")));
     assert_eq!(
         r.take(),
-        by(&[
-            ("ask", "incus info a"),
-            ("ask", CPU),
-            ("ask", MEMORY),
-            ("ask", MEMORY),
-            ("ask", "incus exec a -- true"),
-        ])
+        by(&[("ask", STATE), ("ask", CPU), ("ask", MEMORY)])
     );
-    // A limit that is not set, or not a size, reads as more than the size.
-    for (cpu, memory) in [("", ""), ("0-3", "lots")] {
+    // A limit that is not set, pinned or a share reads as more than the
+    // size: refused while it runs, given once it is stopped.
+    for (cpu, memory) in [("", ""), ("0-3", "50%"), ("0,2", "")] {
         let r = sized(cpu, memory);
         assert_eq!(resize(&r).0, Err(refused(memory)));
-        let r = sized(cpu, memory).with("incus exec a -- true", 1, "", "");
+        let r = sized_in(STOPPED, cpu, memory);
         let (done, said) = resize(&r);
         done.unwrap();
         assert_eq!(
@@ -834,6 +822,12 @@ fn a_resize_refuses_and_fails_as_at_c40758f1() {
             )]
         );
     }
+    // A limit the host would not take stops it.
+    let r = sized("4\n", "lots\n");
+    assert_eq!(
+        resize(&r).0,
+        Err("read limits.memory of a: \"lots\" is not a memory limit".to_owned())
+    );
     for line in [CPU, MEMORY] {
         let key = &line["incus config get a ".len()..];
         let failed = sized("2\n", "8GiB\n").with(line, 1, "", BOOM);
