@@ -27,9 +27,9 @@ const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-a
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../provision/tests/fixtures");
 /// Obeya's releases for these tests, made as its `scripts/pack-release.sh`
 /// makes them and signed with a key made for them, whose secret half was
-/// thrown away: `key.pub`; v0.1.0's tarball, which holds [`PROGRAM`] as
+/// thrown away: `key.pub`; v1.0.0's tarball, which holds [`PROGRAM`] as
 /// `tehas-obeya` alone, signed as Obeya's and, in `as-industry.minisig`, as
-/// industry's; and v0.2.0's, signed as Obeya's, which holds a `README` too.
+/// industry's; and v1.0.1's, signed as Obeya's, which holds a `README` too.
 const OBEYA_FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/obeya");
 const GATEWAY_KEY: &str = "gwkey-millwright-0123456789abcdefghijklmn";
 const OBEYA_KEY: &str = "obeya-key-0123456789abcdefghijklmnopqrstu";
@@ -655,6 +655,35 @@ fn a_release_not_on_github_is_refused_before_any_container() {
     assert!(e.contains("Obeya v2.0.0"), "{e}");
 }
 
+/// v1.0.0's tarball and signature, released as v1.0.1 with a `.sha256` that
+/// holds: the signature names its own tag, so it does not stand for another.
+#[test]
+fn a_release_signed_for_another_tag_is_refused_before_anything_is_unpacked() {
+    let w = world();
+    w.industry_toml("tag = \"v1.0.0\"", "tag = \"v1.0.1\"");
+    let f = Fake::default();
+    let [old_tarball, _, old_sig] = provision::layout::release::obeya_files(TAG, "x86_64");
+    let [tarball, sum, sig] = provision::layout::release::obeya_files("v1.0.1", "x86_64");
+    let data = obeya_fixture(&old_tarball);
+    let line = sum_line(&tarball, &data);
+    let signature = obeya_fixture(&old_sig);
+    let _ = f.code.0.clone().release(
+        "v1.0.1",
+        &[
+            (tarball.as_str(), data.as_slice()),
+            (sig.as_str(), signature.as_slice()),
+            (sum.as_str(), line.as_bytes()),
+        ],
+    );
+    fresh(&f);
+    let e = refused_before_any_container(&f, &w);
+    assert!(
+        e.contains(&format!("not as \"tehas-obeya v1.0.1 {tarball}\"")),
+        "{e}"
+    );
+    assert!(!obeya::releases(&w.l).join("v1.0.1").join("bin").exists());
+}
+
 /// Refused before any container, with nothing unpacked.
 fn refused_unpacked_nothing(f: &Fake, w: &World) -> String {
     let e = refused_before_any_container(f, w);
@@ -669,7 +698,7 @@ fn refused_for_sum(sum: Option<&str>, want: &str) {
     let [_, _, sig] = provision::layout::release::obeya_files(TAG, "x86_64");
     fresh_with(&f, &obeya_fixture(&sig), sum.map(str::as_bytes));
     let e = refused_unpacked_nothing(&f, &w);
-    assert!(e.starts_with("Obeya v0.1.0: "), "{e}");
+    assert!(e.starts_with("Obeya v1.0.0: "), "{e}");
     assert!(e.contains(want), "{sum:?}: {e}");
 }
 
@@ -687,7 +716,7 @@ fn a_sha256_that_does_not_match_the_tarball_is_refused_before_anything_is_unpack
 #[test]
 fn a_release_with_no_sha256_is_refused_before_anything_is_unpacked() {
     let [_, sum, _] = provision::layout::release::obeya_files(TAG, "x86_64");
-    refused_for_sum(None, &format!("the release v0.1.0 has no {sum}"));
+    refused_for_sum(None, &format!("the release v1.0.0 has no {sum}"));
 }
 
 #[test]
@@ -712,7 +741,7 @@ fn a_malformed_sha256_is_refused_before_anything_is_unpacked() {
         format!("{}  {tarball}\n", &hex[1..]),
         format!("{hex}0  {tarball}\n"),
         format!("{}g  {tarball}\n", &hex[1..]),
-        format!("{hex}  tehas-obeya-v0.2.0-linux-x86_64.tar.gz\n"),
+        format!("{hex}  tehas-obeya-v1.0.1-linux-x86_64.tar.gz\n"),
         format!("SHA256 ({tarball}) = {hex}\n"),
     ] {
         refused_for_sum(Some(&bad), &want);
@@ -724,11 +753,11 @@ fn a_malformed_sha256_is_refused_before_anything_is_unpacked() {
 #[test]
 fn a_signed_tarball_that_holds_more_than_the_program_is_refused_before_any_container() {
     let w = world();
-    w.industry_toml("tag = \"v0.1.0\"", "tag = \"v0.2.0\"");
+    w.industry_toml("tag = \"v1.0.0\"", "tag = \"v1.0.1\"");
     let f = Fake::default();
-    let [tarball, _, sig] = provision::layout::release::obeya_files("v0.2.0", "x86_64");
+    let [tarball, _, sig] = provision::layout::release::obeya_files("v1.0.1", "x86_64");
     let sum = sum_line(&tarball, &obeya_fixture(&tarball));
-    released(&f, "v0.2.0", &obeya_fixture(&sig), Some(sum.as_bytes()));
+    released(&f, "v1.0.1", &obeya_fixture(&sig), Some(sum.as_bytes()));
     fresh(&f);
     let e = refused_before_any_container(&f, &w);
     assert!(
@@ -737,7 +766,7 @@ fn a_signed_tarball_that_holds_more_than_the_program_is_refused_before_any_conta
         )),
         "{e}"
     );
-    let kept = obeya::releases(&w.l).join("v0.2.0");
+    let kept = obeya::releases(&w.l).join("v1.0.1");
     assert!(kept.join(&tarball).is_file());
     assert!(!kept.join("bin").exists());
 }
