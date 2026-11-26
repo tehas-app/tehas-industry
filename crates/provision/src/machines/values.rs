@@ -142,13 +142,14 @@ pub enum MemoryLimit {
     Percent(u8),
 }
 
-const MIB: u64 = 1 << 20;
-const GIB: u64 = 1 << 30;
+pub(crate) const MIB: u64 = 1 << 20;
+pub(crate) const GIB: u64 = 1 << 30;
 
 impl MemoryLimit {
     /// The limit as the host's tools write it: a number with a unit of B,
-    /// kB, MB, GB, TB, KiB, MiB, GiB or TiB, or a percentage; empty for
-    /// none. A limit of nothing is no limit the host takes.
+    /// kB, MB, GB, TB, PB, EB, KiB, MiB, GiB, TiB, PiB or EiB, or ` bytes`,
+    /// or a percentage; empty for none. A limit of nothing is no limit the
+    /// host takes.
     pub fn parse(text: &str) -> Option<MemoryLimit> {
         let text = text.trim();
         if text.is_empty() {
@@ -158,6 +159,7 @@ impl MemoryLimit {
             let p: u8 = p.parse().ok()?;
             return (1..=100).contains(&p).then_some(MemoryLimit::Percent(p));
         }
+        let text = text.strip_suffix(" bytes").unwrap_or(text);
         let split = text
             .find(|c: char| !c.is_ascii_digit())
             .unwrap_or(text.len());
@@ -169,10 +171,14 @@ impl MemoryLimit {
             "MB" => 1000u64.pow(2),
             "GB" => 1000u64.pow(3),
             "TB" => 1000u64.pow(4),
+            "PB" => 1000u64.pow(5),
+            "EB" => 1000u64.pow(6),
             "KiB" => 1 << 10,
             "MiB" => MIB,
             "GiB" => GIB,
             "TiB" => 1 << 40,
+            "PiB" => 1 << 50,
+            "EiB" => 1 << 60,
             _ => return None,
         };
         let bytes = number.checked_mul(scale)?;
@@ -588,6 +594,11 @@ mod tests {
             ("5kB", 5_000),
             ("1024B", 1024),
             ("1024", 1024),
+            ("1024 bytes", 1024),
+            ("2PB", 2_000_000_000_000_000),
+            ("1EB", 1_000_000_000_000_000_000),
+            ("3PiB", 3 << 50),
+            ("1EiB", 1 << 60),
         ] {
             assert_eq!(
                 MemoryLimit::parse(text),
@@ -596,7 +607,9 @@ mod tests {
             );
         }
         assert_eq!(MemoryLimit::parse("50%"), Some(MemoryLimit::Percent(50)));
-        for bad in ["lots", "8gib", "0MiB", "0%", "101%", "8 GiB", "-1GiB"] {
+        for bad in [
+            "lots", "8gib", "0MiB", "0%", "101%", "8 GiB", "-1GiB", "20EiB", "bytes",
+        ] {
             assert_eq!(MemoryLimit::parse(bad), None, "{bad}");
         }
     }

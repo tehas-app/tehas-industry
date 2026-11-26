@@ -20,7 +20,7 @@ use provision::{
 };
 
 /// One call of the runner: which method, the line, and its input.
-type Asked = (&'static str, String, Option<Vec<u8>>);
+type Asked = (String, String, Option<Vec<u8>>);
 
 /// An answer: what the command gave back, or the error it ended in.
 #[derive(Clone)]
@@ -65,7 +65,7 @@ impl Rec {
 
     fn keep(
         &self,
-        how: &'static str,
+        how: &str,
         program: &str,
         args: &[String],
         stdin: Option<&[u8]>,
@@ -79,7 +79,7 @@ impl Rec {
             .map(|(_, a)| a.clone());
         self.asked
             .borrow_mut()
-            .push((how, line, stdin.map(<[u8]>::to_vec)));
+            .push((how.to_owned(), line, stdin.map(<[u8]>::to_vec)));
         match answer {
             None => Ok(Output {
                 status: Some(0),
@@ -109,6 +109,15 @@ impl Runner for Rec {
         _: &[(String, String)],
     ) -> io::Result<Output> {
         self.keep("run_env", program, args, None)
+    }
+    fn run_env_within(
+        &self,
+        program: &str,
+        args: &[String],
+        _: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        self.keep(&format!("run_env_within {bound:?}"), program, args, None)
     }
     fn run_last_error(
         &self,
@@ -158,7 +167,7 @@ fn stopped() -> Rec {
 fn asked(lines: &[&str]) -> Vec<Asked> {
     lines
         .iter()
-        .map(|l| ("ask", (*l).to_owned(), None))
+        .map(|l| ("ask".to_owned(), (*l).to_owned(), None))
         .collect()
 }
 
@@ -546,10 +555,10 @@ fn a_factory_s_line_is_fleet_s_of_before() {
 // c40758f1, so the caller is held to them whichever way it asks.
 
 /// Lines as the runner method of each asked them.
-fn by(lines: &[(&'static str, &str)]) -> Vec<Asked> {
+fn by(lines: &[(&str, &str)]) -> Vec<Asked> {
     lines
         .iter()
-        .map(|(how, l)| (*how, (*l).to_owned(), None))
+        .map(|(how, l)| ((*how).to_owned(), (*l).to_owned(), None))
         .collect()
 }
 
@@ -593,8 +602,9 @@ fn the_machine_steps_ask_and_say_as_at_c40758f1() {
             ("ask", "incus start a"),
             ("ask", BOOT),
             ("ask", "incus exec a -- id -u tehas"),
+            // IND-G1 slice 5a: streamed, and ended at USER_BOUND.
             (
-                "run_env",
+                "run_env_within 120s",
                 "incus exec a -- useradd --create-home --shell /bin/bash tehas"
             ),
             (
@@ -609,7 +619,11 @@ fn the_machine_steps_ask_and_say_as_at_c40758f1() {
                 "run_env",
                 "incus config device set a eth0 security.port_isolation=true"
             ),
-            ("run_env", "incus exec a -- systemctl daemon-reload"),
+            // Ended at RELOAD_BOUND.
+            (
+                "run_env_within 120s",
+                "incus exec a -- systemctl daemon-reload"
+            ),
         ])
     );
     assert_eq!(
@@ -644,7 +658,11 @@ fn the_machine_steps_ask_and_say_as_at_c40758f1() {
                 "run_env",
                 "incus config device set a eth0 security.port_isolation=true"
             ),
-            ("run_env", "incus exec a -- systemctl daemon-reload"),
+            // Ended at RELOAD_BOUND.
+            (
+                "run_env_within 120s",
+                "incus exec a -- systemctl daemon-reload"
+            ),
         ])
     );
     assert_eq!(
@@ -842,6 +860,25 @@ fn a_resize_refuses_and_fails_as_at_c40758f1() {
             Err(format!("read {key} of a: incus: broken"))
         );
     }
+    // A state that cannot be read stops it: a machine that is there may
+    // not be left at its old size.
+    let failed = Rec::default().with(STATE, 1, "", BOOM);
+    assert_eq!(
+        resize(&failed).0,
+        Err(format!(
+            "read the state of a: the machine's state: exit 1: {BOOM}"
+        ))
+    );
+    assert_eq!(failed.take(), by(&[("ask", STATE)]));
+    let frozen = sized_in(r#"{"status":"Frozen"}"#, "2\n", "8GiB\n");
+    assert_eq!(
+        resize(&frozen).0,
+        Err(
+            "read the state of a: the machine's state: Some(\"Frozen\") is neither \
+             running nor stopped"
+                .to_owned()
+        )
+    );
     let failed = sized("2\n", "8GiB\n").with("incus config set", 1, "", BOOM);
     assert_eq!(
         resize(&failed).0,

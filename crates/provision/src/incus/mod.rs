@@ -89,8 +89,9 @@ fn invalid(text: &str) -> Fault {
     Fault::Refused(Refusal::Invalid, Said::new(text))
 }
 
-/// How a run is carried, from what it keeps, its input and its bound: the
-/// ways of running there are today. A streamed run has no bound yet.
+/// How a run is carried, from what it keeps, its input and its bound. A
+/// run that keeps its last line has no bound yet; a streamed one may have
+/// one.
 fn how(run: &Run) -> Result<How, Fault> {
     let ask = |d: Duration, within: How, plain: How| {
         if d == crate::create::ASK_BOUND {
@@ -106,7 +107,7 @@ fn how(run: &Run) -> Result<How, Fault> {
         (false, Keep::Stream, Bound::Unbounded) => Ok(How::RunEnv),
         (false, Keep::Stream, Bound::Within(d)) => Ok(How::RunWithin(d)),
         _ => Err(invalid(
-            "a run that streams or keeps its last line takes no input and no bound yet",
+            "a run that streams takes no input, and one that keeps its last line no input and no bound yet",
         )),
     }
 }

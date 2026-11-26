@@ -1,7 +1,7 @@
 //! `industry factory adopt`: which commands it runs, in what order, and what
 //! it refuses before it runs any.
 
-use crate::common;
+use crate::common::{self, step_line};
 
 use std::process;
 
@@ -408,9 +408,4 @@ fn the_report_holds_the_store_to_the_source() {
             .contains("schema 8")
     );
     assert!(store_report(None, "").unwrap_err().contains("no report"));
-}
-
-/// The host command a step runs.
-fn step_line(s: &provision::create::Step) -> &provision::create::HostLine {
-    s.line().expect("a step on the host")
 }

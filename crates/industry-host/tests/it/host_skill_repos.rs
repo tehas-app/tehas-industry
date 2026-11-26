@@ -4,6 +4,7 @@
 //! place of the fake's archive, so what is listed is what a real unpack
 //! leaves.
 
+use crate::common::line;
 use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -362,9 +363,4 @@ fn installed_reads_the_record_beside_the_skills() {
         }]
     );
     assert!(installed(&d.join("elsewhere")).is_empty());
-}
-
-/// The host command a step runs.
-fn line(s: &provision::create::Step) -> &provision::create::HostLine {
-    s.line().expect("a step on the host")
 }

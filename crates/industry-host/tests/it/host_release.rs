@@ -2,6 +2,7 @@
 //! The check of a signature with a given key is provision's, and its tests
 //! are there (provision's tests/it/release.rs).
 
+use crate::common::line;
 use std::path::Path;
 
 use industry_host::bootstrap::{init_command, install_steps};
@@ -212,9 +213,4 @@ fn the_programs_the_host_runs_are_in_the_list() {
     {
         assert!(host.contains(p), "{p} is not a host program of the list");
     }
-}
-
-/// The host command a step runs.
-fn line(s: &provision::create::Step) -> &provision::create::HostLine {
-    s.line().expect("a step on the host")
 }

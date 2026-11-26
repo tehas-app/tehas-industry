@@ -1,6 +1,7 @@
 //! init's preflight: what stops it before it changes the host, and what it
 //! fixes.
 
+use crate::common::{line, unless};
 use std::net::Ipv4Addr;
 
 use industry_host::preflight::{
@@ -265,17 +266,4 @@ fn own_bridge_route_is_not_a_clash() {
         "{:?}",
         check(&f, BRIDGE).problems
     );
-}
-
-/// The host command a step runs.
-fn line(s: &provision::create::Step) -> &provision::create::HostLine {
-    s.line().expect("a step on the host")
-}
-
-/// The command a step is skipped for, and its arguments.
-fn unless(s: &provision::create::Step) -> (&'static str, String) {
-    match &s.unless {
-        Some(provision::create::Probe::Host(l)) => (l.program, l.args.join(" ")),
-        other => panic!("{other:?}"),
-    }
 }

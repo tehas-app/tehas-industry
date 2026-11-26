@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::common;
+use crate::common::{self, step_line};
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{Actor, Scope, Site};
 
@@ -289,9 +289,10 @@ impl Fake {
     }
 
     fn lookup(&self, line: &str) -> io::Result<Output> {
-        // The machine is at its size, 4 CPUs and 8 GiB, and its systemd
-        // sees it, unless a test answers otherwise.
+        // The machine is there and runs, at its size, 4 CPUs and 8 GiB,
+        // and its systemd sees it, unless a test answers otherwise.
         let sized = [
+            (STATE, r#"{"status":"Running"}"#),
             ("ask: incus config get acme-web limits.cpu", "4\n"),
             ("ask: incus config get acme-web limits.memory", "8GiB\n"),
             (
@@ -432,7 +433,7 @@ fn line(args: &[&str]) -> Vec<String> {
 }
 
 fn args(step: &Step) -> String {
-    host(step).args.join(" ")
+    step_line(step).args.join(" ")
 }
 
 /// The launch's line, with nesting and the size, is the adapter's: the
@@ -593,17 +594,17 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     // in the directory the guard owns (issue 972).
     let tokens = steps.last().unwrap();
     assert_eq!(
-        host(tokens).args[3],
+        step_line(tokens).args[3],
         "acme-web/home/tehas/.config/tehas/env",
         "{}",
-        host(tokens).args.join(" ")
+        step_line(tokens).args.join(" ")
     );
     assert_eq!(
-        std::fs::read_to_string(&host(tokens).args[2]).unwrap(),
+        std::fs::read_to_string(&step_line(tokens).args[2]).unwrap(),
         "TEHAS_X=1\n"
     );
     assert_eq!(
-        std::fs::metadata(&host(tokens).args[2])
+        std::fs::metadata(&step_line(tokens).args[2])
             .unwrap()
             .permissions()
             .mode()
@@ -611,7 +612,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         0o600
     );
     assert_eq!(
-        host(tokens).args[4..],
+        step_line(tokens).args[4..],
         ["--uid", "1001", "--gid", "1002", "--mode", "0600"]
     );
     // The copy with the size's concurrency, in the directory the guard owns:
@@ -625,11 +626,11 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         std::env::temp_dir().display()
     );
     assert!(
-        host(&steps[0]).args[2].starts_with(&owned),
+        step_line(&steps[0]).args[2].starts_with(&owned),
         "{}",
-        host(&steps[0]).args.join(" ")
+        step_line(&steps[0]).args.join(" ")
     );
-    let sized = std::fs::read_to_string(&host(&steps[0]).args[2]).unwrap();
+    let sized = std::fs::read_to_string(&step_line(&steps[0]).args[2]).unwrap();
     assert_eq!(
         sized,
         format!(
@@ -746,32 +747,36 @@ fn the_push_targets_the_instance_with_the_sized_copy_of_instance_env() {
     );
     let instance = instance_dir();
     for (step, file) in steps.iter().zip(files.iter()) {
-        assert_eq!(host(step).program, "incus");
-        let at = host(step).args.iter().position(|a| a == "push").unwrap();
+        assert_eq!(step_line(step).program, "incus");
+        let at = step_line(step)
+            .args
+            .iter()
+            .position(|a| a == "push")
+            .unwrap();
         assert!(
-            host(step).args[at + 2] == format!("acme-web{instance}/{file}"),
+            step_line(step).args[at + 2] == format!("acme-web{instance}/{file}"),
             "the instance directory tehas reads: {}",
-            host(step).args.join(" ")
+            step_line(step).args.join(" ")
         );
         assert!(
-            host(step).args[at + 3..] == ["--uid", "1001", "--gid", "1002", "--mode", "0600"],
+            step_line(step).args[at + 3..] == ["--uid", "1001", "--gid", "1002", "--mode", "0600"],
             "the factory's own user and mode: {}",
-            host(step).args.join(" ")
+            step_line(step).args.join(" ")
         );
     }
     // The pushed source of each: the sized copy for instance.env, the
     // factory's own file for the rest.
     assert_eq!(
-        host(&steps[0]).args[2],
+        step_line(&steps[0]).args[2],
         "/tmp/x/instance.env",
         "the copy with the size's concurrency, not the repository's"
     );
     assert_eq!(
-        host(&steps[1]).args[2],
+        step_line(&steps[1]).args[2],
         "/repo/factories/acme-web/models.json"
     );
     assert_eq!(
-        host(&steps[2]).args[2],
+        step_line(&steps[2]).args[2],
         "/repo/factories/acme-web/settings.json"
     );
 }
@@ -814,7 +819,7 @@ fn a_name_that_is_not_an_instance_file_is_never_pushed() {
         "only the names the instance reads: {}",
         steps
             .iter()
-            .map(|s| host(s).args.join(" "))
+            .map(|s| step_line(s).args.join(" "))
             .collect::<Vec<_>>()
             .join(" | ")
     );
@@ -971,7 +976,7 @@ fn the_installer_is_checked_against_the_pinned_key() {
         Path::new("/tmp/x/tehas-release"),
         Path::new("/tmp/x/minisign.pub"),
     );
-    assert_eq!(host(&step).program, "minisign");
+    assert_eq!(step_line(&step).program, "minisign");
     assert_eq!(
         args(&step),
         "-q -V -p /tmp/x/minisign.pub -m /tmp/x/tehas-release/install \
@@ -1931,7 +1936,10 @@ fn machine_with_rules(rules: &str) -> Fake {
     let fake = Fake::default();
     fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
     fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
-    let line = format!("ask: {}", Fake::line("incus", &host(&rules_step()).args));
+    let line = format!(
+        "ask: {}",
+        Fake::line("incus", &step_line(&rules_step()).args)
+    );
     fake.answer(&line, 0, rules);
     fake
 }
@@ -2317,7 +2325,10 @@ fn a_console_without_the_rules_verb_stops_the_create_before_the_push() {
     let fake = Fake::default();
     fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
     fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
-    let line = format!("ask: {}", Fake::line("incus", &host(&rules_step()).args));
+    let line = format!(
+        "ask: {}",
+        Fake::line("incus", &step_line(&rules_step()).args)
+    );
     fake.answer(&line, 64, "");
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("ask tehas for its settings rules: "), "{e}");
@@ -2332,7 +2343,10 @@ fn a_console_that_will_not_say_its_rules_stops_the_create() {
     let fake = Fake::default();
     fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
     fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
-    let line = format!("ask: {}", Fake::line("incus", &host(&rules_step()).args));
+    let line = format!(
+        "ask: {}",
+        Fake::line("incus", &step_line(&rules_step()).args)
+    );
     fake.answer_err(&line, 1, "console: cannot read");
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("ask tehas for its settings rules: "), "{e}");
@@ -3232,12 +3246,12 @@ fn keeping_and_putting_back_carry_no_secret_in_their_args() {
     for s in &steps {
         assert!(s.env.is_empty() && s.stdin.is_none(), "{}", s.what);
         assert!(
-            host(s).args.iter().any(|a| a == "runuser"),
+            step_line(s).args.iter().any(|a| a == "runuser"),
             "as the factory's user: {}",
             s.what
         );
         assert!(
-            !host(s)
+            !step_line(s)
                 .args
                 .iter()
                 .any(|a| a.contains("GH_TOKEN") || a.contains(TOKEN)),
@@ -3327,7 +3341,7 @@ fn the_edge_router_starts_only_where_its_timers_are_enabled() {
     let router = at("start the edge router where it is wanted");
     assert!(at("start the enabled timers and paths") < router);
     assert!(router < at("install.sh --check"));
-    let script = host(&steps[router]).args.last().unwrap();
+    let script = step_line(&steps[router]).args.last().unwrap();
     let (gate, start) = script.split_once("|| exit 0;").expect("a gate");
     assert!(gate.contains("is-enabled -q tehas-preview.timer"));
     assert!(start.contains(". /home/tehas/tehas/env.sh"), "{start}");
@@ -3369,7 +3383,7 @@ fn packages_are_installed_once_and_never_upgraded() {
         assert_eq!(
             s.unless,
             Some(Probe::Host(HostLine {
-                program: host(s).program,
+                program: step_line(s).program,
                 args: there.to_vec()
             })),
             "{}",
@@ -3898,7 +3912,6 @@ const STATE: &str = "ask: incus query /1.0/instances/acme-web/state";
 /// A machine that is there and runs, with the user made.
 fn made_machine() -> Fake {
     let fake = Fake::default();
-    fake.answer(STATE, 0, r#"{"status":"Running"}"#);
     fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
     fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
     fake
@@ -4324,7 +4337,27 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
     );
 }
 
-/// The host command a step runs.
-fn host(s: &provision::create::Step) -> &provision::create::HostLine {
-    s.line().expect("a step on the host")
+/// A step on the machine takes no environment, input or last line: one
+/// given them is refused before anything runs, never run without them.
+#[test]
+fn a_machine_step_with_a_secret_is_refused() {
+    let base = provision::create::boot_step("acme-web");
+    let with_env = {
+        let mut s = base.clone();
+        s.env = vec![("TOKEN".to_owned(), "x".to_owned())];
+        s
+    };
+    let last = Step {
+        last_error: true,
+        ..base.clone()
+    };
+    for step in [base.clone().input("secret".to_owned()), with_env, last] {
+        let fake = Fake::default();
+        let e = run_steps(&fake, &[step], &mut |_| {}).unwrap_err();
+        assert_eq!(
+            e,
+            "wait for systemd: a step on the machine takes no environment, input or last line"
+        );
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+    }
 }

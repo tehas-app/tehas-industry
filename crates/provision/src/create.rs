@@ -25,16 +25,15 @@
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::backend::{Output, first_line};
 use crate::machines::{
-    Boot as MachineBoot, CpuLimit, Fault, GuestCommand, Image, Kind, Limits, MachineSpec,
-    MachineState, Machines, MemoryLimit, Nic, OwnNic, Presence, Ran, Refusal, Run, Size, Target,
-    UserName, Who,
+    Boot as MachineBoot, Fault, GIB, GuestCommand, Image, Kind, Limits, MachineSpec, MachineState,
+    Machines, MemoryLimit, Nic, OwnNic, Presence, Ran, Refusal, Run, Size, Target, UserName, Who,
 };
 use settings::envfile::{sets, value_of};
 use settings::view::push::{MAX_CYCLES, MCP_KEYS, mcp_readers, providers};
@@ -152,13 +151,19 @@ impl Step {
         self
     }
 
-    /// Skip it when its own program exits 0 with `args`.
+    /// Skip it when its own host program exits 0 with `args`. Only for a
+    /// step on the host: a machine act has no program of its own.
     pub fn unless_own(mut self, args: Vec<String>) -> Step {
-        if let Act::Host(line) = &self.act {
-            self.unless = Some(Probe::Host(HostLine {
-                program: line.program,
-                args,
-            }));
+        match &self.act {
+            Act::Host(line) => {
+                self.unless = Some(Probe::Host(HostLine {
+                    program: line.program,
+                    args,
+                }));
+            }
+            Act::Machine { .. } => {
+                debug_assert!(false, "{}: unless_own on a machine act", self.what)
+            }
         }
         self
     }
@@ -398,21 +403,7 @@ impl Runner for System {
             .stdin(Stdio::null())
             .spawn()
             .map_err(named)?;
-        let began = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if began.elapsed() < bound => thread::sleep(ASK_POLL),
-                ended => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(match ended {
-                        Err(e) => named(e),
-                        _ => no_answer(program, bound),
-                    });
-                }
-            }
-        };
+        let status = wait_within(&mut child, program, bound)?;
         Ok(Output {
             status: status.code(),
             ..Output::default()
@@ -463,6 +454,11 @@ impl Machine<'_> {
         format!("{}/tehas/current", self.home())
     }
 
+    /// Its size as the port takes it.
+    fn size(&self) -> Result<Size, String> {
+        size_of(self.cpus, self.memory_gib)
+    }
+
     /// The machine on the port.
     fn target(&self) -> Result<Target, String> {
         crate::hold::machine(self.name).map(Target::Factory)
@@ -471,8 +467,7 @@ impl Machine<'_> {
     /// `program args` as root on the machine, asked as a question is: what
     /// it printed, or why the machine could not run it.
     fn ask_root<R: Runner>(&self, runner: &R, program: &str, args: &[&str]) -> Result<Ran, String> {
-        let cmd = GuestCommand::new(program, args).map_err(|e| e.to_string())?;
-        let run = Run::new(Who::Root, cmd, ASK_BOUND);
+        let run = root_ask(program, args)?;
         runner
             .machines()
             .exec(&self.target()?, &run)
@@ -585,8 +580,6 @@ pub const CLEAN_TIMER: &str = "tehas-clean.timer";
 /// `MemoryMax=75%` (tehas `host/slice/tehas.slice`).
 pub const SLICE_SHARE: u64 = 75;
 
-const GIB: u64 = 1 << 30;
-
 fn gib(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / GIB as f64)
 }
@@ -631,18 +624,19 @@ pub fn check_slice<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<(), String>
     slice_check(&String::from_utf8_lossy(&ran.stdout), m.memory_gib)
 }
 
-/// How a machine's limits differ from its size: a line for each that
-/// does, naming what the machine has and what the size wants.
-fn off(limits: &Limits, m: &Machine<'_>) -> Vec<String> {
+/// How a machine's limits differ from `want`, the limits of its size: a
+/// line for each that does, naming what the machine has and what the size
+/// wants.
+fn off(limits: &Limits, want: &Limits, m: &Machine<'_>) -> Vec<String> {
     let mut off = Vec::new();
-    if !matches!(limits.cpu, CpuLimit::Count(n) if u32::from(n) == m.cpus) {
+    if limits.cpu != want.cpu {
         off.push(format!(
             "limits.cpu is {:?}, its size has {}",
             limits.cpu.to_string(),
             m.cpus
         ));
     }
-    if limits.memory != MemoryLimit::Bytes(u64::from(m.memory_gib) * GIB) {
+    if limits.memory != want.memory {
         off.push(format!(
             "limits.memory is {:?}, its size has {}GiB",
             limits.memory.to_string(),
@@ -658,7 +652,7 @@ pub fn limits_off<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Vec<String>,
         .machines()
         .limits(&m.target()?)
         .map_err(|e| e.to_string())?;
-    Ok(off(&limits, m))
+    Ok(off(&limits, &Limits::of(m.size()?), m))
 }
 
 /// Bring a machine that is there to its size: `limits.cpu` and
@@ -680,16 +674,21 @@ pub fn resize<R: Runner>(
     let running = match port.state(&t) {
         Ok(Presence::Running) => true,
         Ok(Presence::Stopped) => false,
-        Ok(Presence::Missing) | Err(_) => return Ok(()),
+        Ok(Presence::Missing) => return Ok(()),
+        Err(f) => return Err(format!("read the state of {}: {f}", m.name)),
     };
+    let size = m.size()?;
+    let want = Limits::of(size);
     let limits = port.limits(&t).map_err(|e| e.to_string())?;
-    let off = off(&limits, m);
+    let off = off(&limits, &want, m);
     if off.is_empty() {
         say("the machine is at its size");
         return Ok(());
     }
-    let want = u64::from(m.memory_gib) * GIB;
-    let shrinks = !matches!(limits.memory, MemoryLimit::Bytes(have) if have <= want);
+    let shrinks = !matches!(
+        (limits.memory, want.memory),
+        (MemoryLimit::Bytes(have), MemoryLimit::Bytes(w)) if have <= w
+    );
     if shrinks && running {
         return Err(format!(
             "limits.memory of {name} is {memory:?} and its size has {gib}GiB: less memory under a \
@@ -702,9 +701,6 @@ pub fn resize<R: Runner>(
     }
     let what = format!("give the machine its size ({})", off.join("; "));
     say(&what);
-    let size = factory_spec(m.image, m.cpus, m.memory_gib)
-        .map_err(|e| format!("{what}: {e}"))?
-        .size;
     port.resize(&t, size).map_err(|f| format!("{what}: {f}"))
 }
 
@@ -762,7 +758,6 @@ fn bounded(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(named)?;
-    let began = Instant::now();
     // The writer owns the only end of the input, so the child sees its end
     // when the write is done.
     let writer = match (child.stdin.take(), stdin) {
@@ -771,19 +766,11 @@ fn bounded(
     };
     let out = reader(child.stdout.take());
     let err = reader(child.stderr.take());
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if began.elapsed() < bound => thread::sleep(ASK_POLL),
-            ended => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = (out.join(), err.join());
-                return Err(match ended {
-                    Err(e) => named(e),
-                    _ => no_answer(program, bound),
-                });
-            }
+    let status = match wait_within(&mut child, program, bound) {
+        Ok(status) => status,
+        Err(e) => {
+            let _ = (out.join(), err.join());
+            return Err(e);
         }
     };
     let joined = |t: thread::JoinHandle<io::Result<Vec<u8>>>| {
@@ -809,6 +796,26 @@ fn bounded(
         stdout,
         stderr: first_line(&stderr),
     })
+}
+
+/// `child`'s exit, or, at `bound`, the child killed and reaped and a
+/// question with no answer.
+fn wait_within(child: &mut Child, program: &str, bound: Duration) -> io::Result<ExitStatus> {
+    let began = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if began.elapsed() < bound => thread::sleep(ASK_POLL),
+            ended => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(match ended {
+                    Err(e) => io::Error::new(e.kind(), format!("{program}: {e}")),
+                    _ => no_answer(program, bound),
+                });
+            }
+        }
+    }
 }
 
 fn reader<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<io::Result<Vec<u8>>> {
@@ -2015,6 +2022,14 @@ pub fn run_steps<R: Runner>(
         let line = match &step.act {
             Act::Host(line) => line,
             Act::Machine { on, act } => {
+                // The port takes none of these: a secret given here would be
+                // dropped, not sent.
+                if !step.env.is_empty() || step.stdin.is_some() || step.last_error {
+                    return Err(format!(
+                        "{}: a step on the machine takes no environment, input or last line",
+                        step.what
+                    ));
+                }
                 on_machine(&runner.machines(), &step.what, on, act, say)?;
                 continue;
             }
@@ -2116,15 +2131,20 @@ fn on_machine(
     Ok(())
 }
 
-/// What a factory's machine is launched with.
-fn factory_spec(image: &str, cpus: u32, memory_gib: u32) -> Result<MachineSpec, String> {
+/// A machine of `cpus` and `memory_gib` as the port takes it.
+fn size_of(cpus: u32, memory_gib: u32) -> Result<Size, String> {
     let cpus = u16::try_from(cpus).map_err(|_| format!("{cpus} CPUs is too many"))?;
     let mib = memory_gib
         .checked_mul(1024)
         .ok_or_else(|| format!("{memory_gib} GiB is too much"))?;
+    Size::new(cpus, mib).map_err(|e| e.to_string())
+}
+
+/// What a factory's machine is launched with.
+fn factory_spec(image: &str, cpus: u32, memory_gib: u32) -> Result<MachineSpec, String> {
     Ok(MachineSpec {
         image: Image::new(image).map_err(|e| e.to_string())?,
-        size: Size::new(cpus, mib).map_err(|e| e.to_string())?,
+        size: size_of(cpus, memory_gib)?,
         apparmor: None,
         nic: ISOLATED,
         kind: Kind::Factory,

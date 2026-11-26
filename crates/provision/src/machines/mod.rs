@@ -18,6 +18,7 @@ pub use names::{
     Target, UserName,
 };
 pub use traits::{BridgeProbe, MachineHost, MachineState, Machines};
+pub(crate) use values::GIB;
 pub use values::{
     Bound, Bridge, BridgeSpec, CpuLimit, Force, GuestCommand, GuestFile, HostCommand, Ids, Keep,
     Kind, Limits, MachineSpec, MemoryLimit, Mode, Nic, Note, OwnNic, Owner, Pool, PutFile, Ran,

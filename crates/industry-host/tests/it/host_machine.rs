@@ -1,6 +1,7 @@
 //! init's machine phase: what it installs and makes, in order, and that a
 //! second run finds it done.
 
+use crate::common::{line, unless};
 use industry_host::machine::{PART_PROGRAM, steps, write_fix_files, write_part_link, write_units};
 use industry_host::preflight::{Fix, Report};
 use provision::layout::Layout;
@@ -274,17 +275,4 @@ fn a_link_elsewhere_is_pointed_at_industry_and_a_file_is_left() {
     let e = write_part_link(&l).unwrap_err();
     assert!(e.contains("is not a link to industry"), "{e}");
     assert_eq!(std::fs::read_to_string(&link).unwrap(), "#!/bin/sh\n");
-}
-
-/// The host command a step runs.
-fn line(s: &provision::create::Step) -> &provision::create::HostLine {
-    s.line().expect("a step on the host")
-}
-
-/// The command a step is skipped for, and its arguments.
-fn unless(s: &provision::create::Step) -> (&'static str, String) {
-    match &s.unless {
-        Some(provision::create::Probe::Host(l)) => (l.program, l.args.join(" ")),
-        other => panic!("{other:?}"),
-    }
 }
