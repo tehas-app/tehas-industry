@@ -52,7 +52,18 @@ fn a_status_reads_its_fields() {
 #[test]
 fn a_status_whose_cycles_do_not_read_is_unreadable() {
     let cycle = json!({"issue": 7, "running": true});
-    for cycles in [json!([cycle, 5]), json!(null), json!(cycle), json!("x")] {
+    for cycles in [
+        json!([cycle.clone(), 5]),
+        json!(null),
+        json!(cycle.clone()),
+        json!("x"),
+        // What the answer is read by must read when it is there: a cycle
+        // of issue "7", or one whose running is not a bool, would pass for
+        // a cycle that does not run.
+        json!([cycle.clone(), {"issue": "7"}]),
+        json!([cycle.clone(), {"running": "yes"}]),
+        json!([cycle, {"issue": 7, "running": 1}]),
+    ] {
         let answer = json!({"status": "pass", "cycles": cycles});
         let err = Status::read(&answer).unwrap_err();
         assert!(err.starts_with("factory_status: "), "{answer}: {err}");
@@ -61,6 +72,11 @@ fn a_status_whose_cycles_do_not_read_is_unreadable() {
     }
     let s = Status::read(&json!({"status": "pass"})).unwrap();
     assert!(s.cycles.is_empty());
+    // A field tehas gives as null says it has no value, as left out.
+    let s = Status::read(&json!({"status": "pass", "cycles": [{"issue": null, "running": null}]}))
+        .unwrap();
+    assert_eq!((s.cycles[0].issue, s.cycles[0].running), (None, None));
+    assert_eq!(s.running(), 0);
 }
 
 /// The planning turns of [`StatusLines`] read as [`crate::Status`]'s do:
@@ -190,6 +206,41 @@ fn a_page_with_a_run_that_does_not_read_is_unreadable() {
         let err = Sessions::read(&answer).unwrap_err();
         assert!(err.starts_with("factory_sessions: "), "{answer}: {err}");
     }
+}
+
+/// The fields a reader decides by must read when they are there: a run
+/// of issue "5", a kind that is not a word (a plan run would pass for a
+/// work one), a failed step that is not a word (a refusal would pass for
+/// a start refused before any step) or an ended that does not read (the
+/// run would pass for one still running, or be dropped from the stops)
+/// makes the page unreadable. Left out, or null as tehas gives a field
+/// with no value, they are none, as before.
+#[test]
+fn a_session_row_whose_deciding_field_does_not_read_makes_the_page_unreadable() {
+    let good = json!({"id": "work-5-2", "kind": "work", "issue": 5,
+                      "outcome": "pr", "ended": "2026-11-08T10:00:00Z"});
+    for bad in [
+        json!({"id": 5}),
+        json!({"id": "work-5-3", "kind": 3}),
+        json!({"id": "work-5-3", "issue": "5"}),
+        json!({"id": "work-5-3", "outcome": true}),
+        json!({"id": "work-5-3", "failedStep": ["build"]}),
+        json!({"id": "work-5-3", "ended": "soon"}),
+        json!({"id": "work-5-3", "ended": 17}),
+    ] {
+        let answer = json!({"sessions": [good.clone(), bad]});
+        let err = Sessions::read(&answer).unwrap_err();
+        assert!(err.starts_with("factory_sessions: "), "{answer}: {err}");
+    }
+    let page = Sessions::read(&json!({"sessions": [
+        json!({"id": "work-5-2", "kind": null, "issue": null, "outcome": null,
+               "failedStep": null, "ended": null}),
+        json!({"id": "work-5-3", "ended": ""}),
+    ]}))
+    .unwrap();
+    let runs = page.sessions.unwrap();
+    assert!(runs[0].is_work(), "a kind with no value says no other kind");
+    assert!(!runs[1].has_ended(), "empty while it runs, as tehas says");
 }
 
 #[test]
@@ -388,7 +439,7 @@ fn decisions_read_in_the_servers_shape_newest_last() {
              "reason": "its last cycle parked on unknown and the body has not changed since"},
             {"time": "2026-11-09T06:39:00Z", "decision": "skip", "issue": 1703, "reason": "x"},
             {"time": "2026-11-09T06:39:30Z", "decision": "pause", "issue": 1704, "reason": "new word"},
-            {"time": "soon", "decision": "skip", "issue": 1705},
+            {"decision": "skip", "issue": 1705},
             {"time": "2026-11-09T06:40:00Z", "decision": 3, "issue": 1706},
         ],
         "whole": false,
@@ -403,7 +454,10 @@ fn decisions_read_in_the_servers_shape_newest_last() {
     assert_eq!(newest[&1703].decision, DecisionKind::Skip);
     assert_eq!(newest[&1704].decision, DecisionKind::Unknown);
     assert_eq!(newest[&1706].decision, DecisionKind::Unknown);
-    assert!(!newest.contains_key(&1705), "a time that does not read");
+    assert!(
+        !newest.contains_key(&1705),
+        "a decision with no time says nothing"
+    );
 }
 
 /// The stall rule decides from the newest decision of each issue, so one
@@ -417,11 +471,28 @@ fn decisions_without_their_list_or_with_one_that_does_not_read_do_not_read() {
         json!({"decisions": "x"}),
         json!({"decisions": null}),
         json!([1]),
-        json!({"decisions": [good, 7]}),
-        json!({"decisions": [good, "start"]}),
+        json!({"decisions": [good.clone(), 7]}),
+        json!({"decisions": [good.clone(), "start"]}),
+        // The fields the rule reads by must read when they are there: a
+        // decision of issue "12", or a bad time, would otherwise read and
+        // be skipped by `newest`, leaving an older one to stand for it.
+        json!({"decisions": [good.clone(), {"issue": "12", "decision": "start"}]}),
+        json!({"decisions": [good.clone(), {"issue": 12, "decision": "start", "time": "soon"}]}),
+        json!({"decisions": [good.clone(), {"issue": 12, "decision": "start", "time": 7}]}),
     ] {
-        assert!(mcp::Decisions::read(&bad).is_err(), "{bad}");
+        let err = mcp::Decisions::read(&bad).unwrap_err();
+        assert!(err.starts_with("factory_decisions: "), "{bad}: {err}");
     }
+    // The fields left out, or null as tehas gives a field with no value,
+    // are still none: the answer reads and `newest` passes them by.
+    let d = mcp::Decisions::read(&json!({
+        "decisions": [
+            {"decision": "start", "issue": null, "time": null},
+            {"decision": "hold", "time": "2026-11-09T06:38:00Z"},
+        ],
+    }))
+    .unwrap();
+    assert!(d.newest().is_empty());
 }
 
 #[test]

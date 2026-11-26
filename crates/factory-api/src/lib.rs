@@ -593,6 +593,22 @@ fn readable<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Opti
     Ok(v.and_then(|v| serde_json::from_value(v).ok()))
 }
 
+/// The same for a field a decision rests on, where a damaged one left out
+/// would let an older or a neighbouring value pass for it: none when the
+/// server gives no value (a null, like `count`'s), and the value when it
+/// reads; a value that is there and does not read is an error. A field
+/// left out is the caller's `default`, never this.
+fn readable_needed<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    match Option::<Value>::deserialize(d)? {
+        None => Ok(None),
+        Some(v) => serde_json::from_value(v)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+    }
+}
+
 /// A count from 1, as tehas gives a step, a round or a turn; none when it
 /// is not one.
 fn count<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {

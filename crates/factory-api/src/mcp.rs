@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
-use crate::{nothing_listed, readable, readable_items, whole_or_unread};
+use crate::{nothing_listed, readable, readable_items, readable_needed, whole_or_unread};
 
 /// `factory_status`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -117,16 +117,19 @@ pub struct Decisions {
     pub(crate) whole: Option<bool>,
 }
 
-/// One of `factory_decisions` `decisions`. Each field is none when it is
-/// left out or does not read.
+/// One of `factory_decisions` `decisions`. `issue` and `time` are what the
+/// stall rule reads a decision by, so one that is there and does not read
+/// (an issue of `"12"`, a time of "soon") makes the decision, and with it
+/// the answer, unreadable: left out of the newest, an older one would pass
+/// for it. Each other field is none when it is left out or does not read.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Decision {
     /// RFC 3339, as the server gives it.
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "decision_time")]
     pub(crate) time: Option<String>,
     #[serde(default = "unknown_decision", deserialize_with = "decision_kind")]
     pub decision: DecisionKind,
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub(crate) issue: Option<u64>,
     /// The dispatcher's reason, masked and cut by the server.
     #[serde(default, deserialize_with = "readable")]
@@ -159,9 +162,23 @@ fn decision_kind<'de, D: Deserializer<'de>>(d: D) -> Result<DecisionKind, D::Err
     Ok(readable::<D, DecisionKind>(d)?.unwrap_or(DecisionKind::Unknown))
 }
 
+/// `Decision`'s `time`: a string that reads as RFC 3339. One that is
+/// there and does not is an error, as the newest decision of an issue is
+/// chosen by it.
+fn decision_time<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    match readable_needed::<D, String>(d)? {
+        Some(t) => {
+            DateTime::parse_from_rfc3339(&t).map_err(serde::de::Error::custom)?;
+            Ok(Some(t))
+        }
+        None => Ok(None),
+    }
+}
+
 impl Decision {
-    /// When, in seconds since the epoch, or none when the time does not
-    /// read.
+    /// When, in seconds since the epoch, or none when the answer gave no
+    /// time. A time that is there always reads: the field fails the
+    /// answer when it does not.
     pub fn at(&self) -> Option<i64> {
         DateTime::parse_from_rfc3339(self.time.as_deref()?)
             .ok()
@@ -227,14 +244,17 @@ pub struct StatusDemand {
     pub waiting: Option<u64>,
 }
 
-/// One of `factory_status` `cycles`. Each field is none when it is left out
-/// or does not read.
+/// One of `factory_status` `cycles`. `issue` and `running` are what the
+/// answer is read by, so one that is there and does not read makes the
+/// answer unreadable: a cycle counted as not running would show a busy
+/// factory as idle. Each other field is none when it is left out or does
+/// not read, as it is shown to a person.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusCycle {
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub issue: Option<u64>,
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub running: Option<bool>,
     #[serde(default, deserialize_with = "readable")]
     pub status: Option<String>,
@@ -320,23 +340,27 @@ fn sessions<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<Session>>, D::
     }
 }
 
-/// One run of `factory_sessions`. Each field is none when it is left out or
-/// does not read.
+/// One run of `factory_sessions`. The fields its readers decide by, `id`,
+/// `kind`, `issue`, `outcome`, `failed_step` and `ended`, fail the page
+/// when they are there and do not read: a run left out of the page would
+/// be a run the factory never made, and a run whose time does not read
+/// would pass for one still running. Each other field is none when it is
+/// left out or does not read, as it is shown to a person.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     /// The factory's session id.
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub id: Option<String>,
     /// `work` or `plan`.
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub(crate) kind: Option<String>,
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub issue: Option<u64>,
     /// How it ended, as a word: `pr`, `refused` and so on.
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub(crate) outcome: Option<String>,
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub(crate) failed_step: Option<String>,
     /// The kind of failure, in tehas's words.
     #[serde(default, deserialize_with = "readable")]
@@ -350,11 +374,26 @@ pub struct Session {
     #[serde(default, deserialize_with = "readable")]
     pub pr_url: Option<String>,
     /// When it ended, RFC 3339; none or empty while it runs.
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "ended_time")]
     pub ended: Option<String>,
     /// Its logs, when the page lists them; none when it does not.
     #[serde(default, deserialize_with = "items_or_none")]
     pub logs: Option<Vec<SessionLog>>,
+}
+
+/// `Session`'s `ended`: empty while the run runs, else a string that reads
+/// as RFC 3339. A time that is there and does not is an error: the run
+/// would pass for one still running, and `Stopped::from_session` would
+/// drop it from the findings unseen.
+fn ended_time<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    match readable_needed::<D, String>(d)? {
+        Some(t) if t.is_empty() => Ok(Some(t)),
+        Some(t) => {
+            DateTime::parse_from_rfc3339(&t).map_err(serde::de::Error::custom)?;
+            Ok(Some(t))
+        }
+        None => Ok(None),
+    }
 }
 
 impl Session {
