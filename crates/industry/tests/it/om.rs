@@ -322,6 +322,91 @@ async fn a_refused_draft_is_said_once() {
     assert!(filed(&w).is_empty());
 }
 
+/// A done draft's record of itself must reach the state file: a save that
+/// fails is said like every other, so the next pass does not redo the write
+/// believing the record was kept.
+#[tokio::test(flavor = "current_thread")]
+async fn a_state_write_that_fails_on_a_done_draft_is_said() {
+    let w = shop();
+    let mut st = State::default();
+    st.issues.insert(FP.to_owned(), 7); // the file's draft is done by fingerprint
+    let tracker = OnPorts::new(site(&w));
+    let mut save = |_: &State| Err("state: the disk is full".to_owned());
+    // A second, unfiling draft follows a.json: the pass must stop at the
+    // failed save, so this one is neither filed nor spoken of.
+    let other = serde_json::json!({"om": 1, "draft": {
+        "action": "file", "fingerprint": "66e9e1dd33558317", "priority": "p1", "alert": false,
+        "title": "shop: TimeoutError in charge", "body": "## What the live product shows\n\n- Kind: `TimeoutError`\n",
+        "signal": {}, "analysis": {}
+    }})
+    .to_string();
+    let r = om::intake(
+        &[entry("a.json", draft("file", "p1")), entry("b.json", other)],
+        REPO,
+        &mut st,
+        &tracker,
+        "now",
+        &mut save,
+    )
+    .await;
+    assert!(
+        r.problems.iter().any(|p| p.contains("the disk is full")),
+        "the failed save is said, not dropped: {:?}",
+        r.problems
+    );
+    assert!(
+        r.opened.is_empty(),
+        "the pass stops at the failure: {:?}",
+        r.opened
+    );
+    assert_eq!(
+        r.problems.len(),
+        1,
+        "the failure is said once, and the draft after it says nothing: {:?}",
+        r.problems
+    );
+}
+
+/// A done file whose digest changed is not done: the pass files the new
+/// version, and the state write on that path says its failure like every
+/// other: a lost record there would make the next pass file it again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_done_file_whose_digest_changed_is_filed_again_and_a_failed_write_said() {
+    let w = shop();
+    let mut st = State::default();
+    st.issues.insert(FP.to_owned(), 7); // done by fingerprint...
+    st.files
+        .insert("a.json".to_owned(), "the-earlier-digest".to_owned()); // ...but the file moved on
+    let tracker = OnPorts::new(site(&w));
+    let mut save = |_: &State| Err("state: the disk is full".to_owned());
+    // The new version of the file: new text, new digest, new fingerprint.
+    let newer = serde_json::json!({"om": 1, "draft": {
+        "action": "file", "fingerprint": "66e9e1dd33558317", "priority": "p1", "alert": false,
+        "title": "shop: TimeoutError in charge", "body": "## What the live product shows\n\n- Kind: `TimeoutError`\n",
+        "signal": {}, "analysis": {}
+    }})
+    .to_string();
+    let r = om::intake(
+        &[entry("a.json", newer)],
+        REPO,
+        &mut st,
+        &tracker,
+        "now",
+        &mut save,
+    )
+    .await;
+    assert!(
+        r.problems.iter().any(|p| p.contains("the disk is full")),
+        "the changed digest is not Done: the filing path ran, and its save said: {:?}",
+        r.problems
+    );
+    assert!(
+        r.opened.is_empty(),
+        "the pass stops at the failure: {:?}",
+        r.opened
+    );
+}
+
 /// The lead's ruling: an om issue our bot wrote, its marker standing, is
 /// ours after an edit only when the last editor stands at Triage or
 /// higher. Read through om's own look (past `find_marked`'s bound, and the
