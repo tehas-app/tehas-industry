@@ -57,7 +57,8 @@ so the names are written down and a test holds them.
 - A building feature's settings, commands, routes and fields are outside the
   contract until the release that ships it. Then its names join the list.
 - Until v1.0.0-rc.1, the freeze, a public name may still go or change: the
-  plan's "Before the freeze" lists those that will. From rc.1 on, nothing on
+  1.0 plan's "Before the freeze" (`docs/plans/2026-11-19-v1.0.0.md`) lists
+  those that will. From rc.1 on, nothing on
   the list goes in 1.x.
 - On `refactor/coding-standard-v2`, the branch industry 2.0 is made on, a
   public name may go until v2.0.0-beta.1, the 2.0 freeze, when the owner's
