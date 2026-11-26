@@ -18,11 +18,10 @@ use provision::backend::Output;
 use provision::create::{
     Act, BOOTSTRAP_ROOT_BOUND, Boot, From, HostLine, ISOLATED, Ids, InstancePush, LEVEL_TOOLS,
     Machine, MachineAct, Probe, RELEASE_DIR, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup,
-    Sources, Step, TEHAS_INSTALL_BOUND, TOOLS_BUILD_BOUND, USER_BOUND, boot_state, check_step,
-    create, endpoint, factory_tokens, factory_trees, forget_steps, install_steps,
-    instance_on_machine, instance_push_steps, keep_steps, machine_extra_steps, machine_steps,
-    merge_tokens, refused_tokens, release_files, release_steps, restore_steps, run_steps,
-    slice_check, tokens, upgrade_files, with_mcp,
+    Sources, Step, USER_BOUND, boot_state, check_step, create, endpoint, factory_tokens,
+    factory_trees, forget_steps, install_steps, instance_on_machine, instance_push_steps,
+    keep_steps, machine_extra_steps, machine_steps, merge_tokens, refused_tokens, release_files,
+    release_steps, restore_steps, run_steps, slice_check, tokens, upgrade_files, with_mcp,
 };
 use provision::{GuestCommand, Run, Who};
 
@@ -4490,18 +4489,21 @@ fn a_step_with_a_bound_of_its_own_reaches_the_runner_with_it() {
     assert_eq!(bounded[0].1, COPY_BOUND);
 }
 
-/// The host steps that mean to work past a run carry a bound of their own,
-/// named for what they bound: the installer, the bootstrap halves and the
-/// tool builds run for over half an hour (tehas's sandbox build alone takes
-/// 1800 s), and the bound on a run would end a build that is going well. A
-/// step that builds nothing keeps the flat bound.
+/// The host step that means to work past a run carries a bound of its own,
+/// named for what it bounds: the checkout's bootstrap.sh root apt-gets the
+/// guest's system packages (tehas's own builds take over half an hour,
+/// 1800 s for the sandbox alone), and the bound on a run would end a build
+/// that is going well. The install halves the machine port already ends,
+/// the release's installer, the user's bootstrap and the tool level, carry
+/// none: one owner for the figure. A step that builds nothing keeps the
+/// flat bound.
 #[test]
 fn the_long_host_steps_carry_their_own_bounds() {
     let install = release_steps(&machine(), Path::new("/tmp/x"), "v0.10.0")
         .into_iter()
         .find(|s| s.what == "install tehas v0.10.0")
         .expect("the installer");
-    assert_eq!(install.within, Some(TEHAS_INSTALL_BOUND));
+    assert_eq!(install.within, None, "the machine port ends this run");
 
     let files = ["instance.env".to_owned()];
     let setup = setup();
@@ -4523,7 +4525,8 @@ fn the_long_host_steps_carry_their_own_bounds() {
     );
     assert_eq!(
         within(&from_checkout, "bootstrap.sh user"),
-        Some(TOOLS_BUILD_BOUND)
+        None,
+        "the machine port ends this run"
     );
     assert_eq!(
         within(&from_checkout, "install.sh"),
@@ -4535,7 +4538,11 @@ fn the_long_host_steps_carry_their_own_bounds() {
         ids,
         &sources(&files, From::Release { setup: &setup }),
     );
-    assert_eq!(within(&release, LEVEL_TOOLS), Some(TOOLS_BUILD_BOUND));
+    assert_eq!(
+        within(&release, LEVEL_TOOLS),
+        None,
+        "the machine port ends this run"
+    );
 }
 
 /// The runner of the test below: a bounded run gives no answer within its
@@ -4577,12 +4584,12 @@ impl Runner for NeverAnswers {
 /// carries is what adds the truth.
 #[test]
 fn a_bounded_write_at_its_bound_says_it_may_still_be_running() {
-    let step = Step::new("install tehas v0.10.0", "sh", line(&["/x"])).within(TEHAS_INSTALL_BOUND);
+    let step = Step::new("bootstrap.sh root", "sh", line(&["/x"])).within(BOOTSTRAP_ROOT_BOUND);
     let e = run_steps(&NeverAnswers, &[step], &mut |_| {}).unwrap_err();
     assert_eq!(
         e,
         format!(
-            "install tehas v0.10.0: sh: no answer in {TEHAS_INSTALL_BOUND:?}: \
+            "bootstrap.sh root: sh: no answer in {BOOTSTRAP_ROOT_BOUND:?}: \
              it may still be running or done"
         )
     );

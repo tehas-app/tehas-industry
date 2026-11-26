@@ -534,22 +534,13 @@ pub const RELOAD_BOUND: Duration = Duration::from_secs(120);
 /// its own with [`Runner::ask_within`].
 pub(crate) const RUN_BOUND: Duration = crate::disk::STEP_BOUND;
 
-/// How long the release's installer may take: it makes the user and runs
-/// that release's `bootstrap.sh`, and tehas's own sandbox build inside it
-/// takes 1800 s on its own (tehas `host/docs/tools-update.md`), so a slow
-/// host has room for the rest.
-pub const TEHAS_INSTALL_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
-
-/// How long `./bootstrap.sh user` may take, at a create from a checkout and
-/// when a release's tools are leveled with it: rustup's toolchain, the
-/// `cargo install`s, npm and pi-rukas run inside it, and tehas's sandbox
-/// build alone takes 1800 s (tehas `host/docs/tools-update.md`).
-pub const TOOLS_BUILD_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
-
 /// How long `./bootstrap.sh root` may take at a create from a checkout: it
-/// apt-gets the system packages tehas needs in the guest, the same work the
-/// release installer carries under [`TEHAS_INSTALL_BOUND`] when it runs the
-/// script. A fresh image has no package index, so a slow mirror has room.
+/// apt-gets the system packages tehas needs in the guest, and a fresh image
+/// has no package index, so a slow mirror has room. Its two kin of the
+/// install part, the release's `install tehas` and `./bootstrap.sh user`
+/// with its tool builds, are bounded by the machine port, whose
+/// `INSTALL_BOUND` and `BOOTSTRAP_BOUND` the host runner leaves to it
+/// (IND-G1 slice 5b): a step the port already ends carries no host bound.
 pub const BOOTSTRAP_ROOT_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// `cmd` as root on the machine, its output on the terminal, ended at
@@ -1111,8 +1102,8 @@ pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Vec<Step> {
                 format!("{}/var/tmp/", m.name),
             ],
         ),
-        // The installer runs that release's `bootstrap.sh` root, so it is
-        // given the installer's bound, not the bound on a run.
+        // The installer of that release: the machine port ends this run at
+        // its own bound (IND-G1 slice 5b), so it carries no host bound.
         Step::new(
             &format!("install tehas {tag}"),
             "incus",
@@ -1125,8 +1116,7 @@ pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Vec<Step> {
                 RELEASE_DIR,
                 m.user,
             ]),
-        )
-        .within(TEHAS_INSTALL_BOUND),
+        ),
     ]
 }
 
@@ -1790,7 +1780,8 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
                     .to_vec(),
                 )
                 .within(BOOTSTRAP_ROOT_BOUND),
-                user("bootstrap.sh user", &["./bootstrap.sh", "user"]).within(TOOLS_BUILD_BOUND),
+                // Bounded by the machine port (IND-G1 slice 5b), not here.
+                user("bootstrap.sh user", &["./bootstrap.sh", "user"]),
                 user("bootstrap.sh check", &["./bootstrap.sh", "check"]),
                 Step {
                     last_error: true,
@@ -1835,8 +1826,8 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
             // adopter action, and the check fails on Dependencies until it
             // runs. It runs only when the check does not pass, so a machine
             // at its pins is not rebuilt.
-            let level = as_user(m, ids, &current, LEVEL_TOOLS, &["./bootstrap.sh", "user"])
-                .within(TOOLS_BUILD_BOUND);
+            // Bounded by the machine port (IND-G1 slice 5b), not here.
+            let level = as_user(m, ids, &current, LEVEL_TOOLS, &["./bootstrap.sh", "user"]);
             let checks = as_user_line(m, ids, &current, &["./install.sh", "--check"]);
             finish.push(level.unless_own(checks.args));
             finish.push(check);
