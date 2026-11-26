@@ -152,21 +152,33 @@ fn stopped() -> Rec {
     )])
 }
 
+/// Lines asked quietly, as hold and lifecycle asked them at add4c791,
+/// before they moved onto the port: written out, so the callers and the
+/// port are both held to them.
+fn asked(lines: &[&str]) -> Vec<Asked> {
+    lines
+        .iter()
+        .map(|l| ("ask", (*l).to_owned(), None))
+        .collect()
+}
+
 #[test]
-fn state_asks_as_lifecycle_does() {
+fn state_asks_as_lifecycle_did() {
+    let today = asked(&["incus query /1.0/instances/a/state"]);
     let r = stopped();
     lifecycle::machine(&r, "a").unwrap();
-    let today = r.take();
+    assert_eq!(r.take(), today);
     over_runner(&r).state(&a()).unwrap();
     assert_eq!(r.take(), today);
 }
 
 #[test]
-fn notes_ask_as_the_hold_does() {
+fn notes_ask_as_the_hold_did() {
     let r = Rec::default();
     let name = MachineName::new("a").unwrap();
+    let today = asked(&["incus config get a user.industry.hold"]);
     hold::read(&r, "a").unwrap();
-    let today = r.take();
+    assert_eq!(r.take(), today);
     over_runner(&r).note(&name, Note::Hold).unwrap();
     assert_eq!(r.take(), today);
 
@@ -176,25 +188,33 @@ fn notes_ask_as_the_hold_does() {
         reason: None,
         stopped: false,
     };
-    hold::write(&r, "a", &h).unwrap();
-    let today = r.take();
     let text = serde_json::to_string(&h).unwrap();
+    let set = format!("incus config set a user.industry.hold {text}");
+    let today = asked(&[&set]);
+    hold::write(&r, "a", &h).unwrap();
+    assert_eq!(r.take(), today);
     over_runner(&r).set_note(&name, Note::Hold, &text).unwrap();
     assert_eq!(r.take(), today);
 
+    let today = asked(&["incus config unset a user.industry.hold"]);
     hold::clear(&r, "a").unwrap();
-    let today = r.take();
+    assert_eq!(r.take(), today);
     over_runner(&r).clear_note(&name, Note::Hold).unwrap();
     assert_eq!(r.take(), today);
 }
 
-/// The whole of what `lifecycle::start` asks: the state, the start and the
+/// The whole of what `lifecycle::start` asked: the state, the start and the
 /// hold note, as the port's three calls.
 #[test]
-fn start_asks_as_lifecycle_does() {
+fn start_asks_as_lifecycle_did() {
+    let today = asked(&[
+        "incus query /1.0/instances/a/state",
+        "incus start a",
+        "incus config get a user.industry.hold",
+    ]);
     let r = stopped();
     lifecycle::start(&r, "a", &mut quiet()).unwrap();
-    let today = r.take();
+    assert_eq!(r.take(), today);
     let port = over_runner(&r);
     port.state(&a()).unwrap();
     port.start(&a()).unwrap();
@@ -203,12 +223,13 @@ fn start_asks_as_lifecycle_does() {
     assert_eq!(r.take(), today);
 }
 
-/// The whole of what `lifecycle::destroy` asks: the state, then the delete.
+/// The whole of what `lifecycle::destroy` asked: the state, then the delete.
 #[test]
-fn delete_asks_as_lifecycle_does() {
+fn delete_asks_as_lifecycle_did() {
+    let today = asked(&["incus query /1.0/instances/a/state", "incus delete a"]);
     let r = stopped();
     lifecycle::destroy(&r, "a", true, &mut quiet()).unwrap();
-    let today = r.take();
+    assert_eq!(r.take(), today);
     let port = over_runner(&r);
     port.state(&a()).unwrap();
     port.delete(&a(), Force::No).unwrap();
@@ -405,49 +426,68 @@ fn both_say(
     assert_eq!(port(&broken), today(&broken), "{line} broke");
 }
 
+/// What a failure of `line` said at add4c791, before hold and lifecycle
+/// moved onto the port, written out: the caller and the port must still
+/// say it, so a change of wording fails here. `what` was in front of an
+/// answer that failed, and `io` in front of a call that broke.
+fn said_as_before(
+    line: &str,
+    what: &str,
+    io: Option<&str>,
+    say: impl Fn(&Rec) -> Vec<String>,
+    before: &[(&str, i32, &str)],
+) {
+    let failed = Rec::answering(before).with(line, 1, "", BOOM);
+    let want = format!("{what}: exit 1: {BOOM}");
+    for got in say(&failed) {
+        assert_eq!(got, want, "{line} failed");
+    }
+    let broken = Rec::answering(before).failing(line, io::ErrorKind::BrokenPipe, "incus: broken");
+    let want = io.map_or("incus: broken".to_owned(), |w| {
+        format!("{w}: incus: broken")
+    });
+    for got in say(&broken) {
+        assert_eq!(got, want, "{line} broke");
+    }
+}
+
 #[test]
 fn the_hold_note_fails_in_the_hold_s_words() {
     let name = MachineName::new("a").unwrap();
-    both_say(
-        "incus config get a user.industry.hold",
-        |r| hold::read(r, "a").unwrap_err(),
-        |r| {
-            over_runner(r)
-                .note(&name, Note::Hold)
-                .unwrap_err()
-                .to_string()
-        },
-        &[],
-    );
-    let h = Hold {
-        since: "2026-11-25T00:00:00Z".to_owned(),
-        by: "someone".to_owned(),
-        reason: None,
-        stopped: false,
-    };
-    let text = serde_json::to_string(&h).unwrap();
-    both_say(
-        "incus config set a user.industry.hold",
-        |r| hold::write(r, "a", &h).unwrap_err(),
-        |r| {
-            over_runner(r)
-                .set_note(&name, Note::Hold, &text)
-                .unwrap_err()
-                .to_string()
-        },
-        &[],
-    );
-    both_say(
-        "incus config unset a user.industry.hold",
-        |r| hold::clear(r, "a").unwrap_err(),
-        |r| {
-            over_runner(r)
-                .clear_note(&name, Note::Hold)
-                .unwrap_err()
-                .to_string()
-        },
-        &[],
-    );
+    for verb in ["get", "set", "unset"] {
+        let what = format!("the hold note: incus config {verb}");
+        said_as_before(
+            &format!("incus config {verb} a user.industry.hold"),
+            &what,
+            Some(&what),
+            |r| {
+                let port = over_runner(r);
+                let h = Hold {
+                    since: "2026-11-25T00:00:00Z".to_owned(),
+                    by: "someone".to_owned(),
+                    reason: None,
+                    stopped: false,
+                };
+                let text = serde_json::to_string(&h).unwrap();
+                let (caller, by_port) = match verb {
+                    "get" => (
+                        hold::read(r, "a").unwrap_err(),
+                        port.note(&name, Note::Hold).unwrap_err(),
+                    ),
+                    "set" => (
+                        hold::write(r, "a", &h).unwrap_err(),
+                        port.set_note(&name, Note::Hold, &text).unwrap_err(),
+                    ),
+                    _ => (
+                        hold::clear(r, "a").unwrap_err(),
+                        port.clear_note(&name, Note::Hold).unwrap_err(),
+                    ),
+                };
+                vec![caller, by_port.to_string()]
+            },
+            &[],
+        );
+    }
 }
 
 #[test]
@@ -457,36 +497,47 @@ fn the_state_and_the_verbs_fail_in_lifecycle_s_words() {
         0,
         r#"{"status":"Stopped"}"#,
     )];
-    both_say(
+    said_as_before(
         "incus query /1.0/instances/a/state",
-        |r| lifecycle::machine(r, "a").unwrap_err(),
-        |r| over_runner(r).state(&a()).unwrap_err().to_string(),
+        "the machine's state",
+        None,
+        |r| {
+            vec![
+                lifecycle::machine(r, "a").unwrap_err(),
+                over_runner(r).state(&a()).unwrap_err().to_string(),
+            ]
+        },
         &[],
     );
-    // A status that is not text reads as none, in today's words.
+    // A status that is not text reads as none, in the words of before.
     let odd = Rec::answering(&[("incus query /1.0/instances/a/state", 0, r#"{"status":5}"#)]);
-    assert_eq!(
-        over_runner(&odd).state(&a()).unwrap_err().to_string(),
-        lifecycle::machine(&odd, "a").unwrap_err()
-    );
-    assert_eq!(
-        lifecycle::machine(&odd, "a").unwrap_err(),
-        "the machine's state: None is neither running nor stopped"
-    );
-    both_say(
+    let want = "the machine's state: None is neither running nor stopped";
+    assert_eq!(over_runner(&odd).state(&a()).unwrap_err().to_string(), want);
+    assert_eq!(lifecycle::machine(&odd, "a").unwrap_err(), want);
+    said_as_before(
         "incus start a",
-        |r| lifecycle::start(r, "a", &mut quiet()).unwrap_err(),
-        |r| over_runner(r).start(&a()).unwrap_err().to_string(),
+        "incus start",
+        None,
+        |r| {
+            vec![
+                lifecycle::start(r, "a", &mut quiet()).unwrap_err(),
+                over_runner(r).start(&a()).unwrap_err().to_string(),
+            ]
+        },
         &stopped,
     );
-    both_say(
+    said_as_before(
         "incus delete a",
-        |r| lifecycle::destroy(r, "a", true, &mut quiet()).unwrap_err(),
+        "incus delete",
+        None,
         |r| {
-            over_runner(r)
-                .delete(&a(), Force::No)
-                .unwrap_err()
-                .to_string()
+            vec![
+                lifecycle::destroy(r, "a", true, &mut quiet()).unwrap_err(),
+                over_runner(r)
+                    .delete(&a(), Force::No)
+                    .unwrap_err()
+                    .to_string(),
+            ]
         },
         &stopped,
     );
@@ -527,4 +578,32 @@ fn ids_and_the_size_fail_in_create_s_words() {
             &fine,
         );
     }
+}
+
+/// fleet carries this line to a host over ssh: the factory's own command
+/// as its user, the line fleet's `Ssh` backend wrote itself before.
+#[test]
+fn a_factory_s_line_is_fleet_s_of_before() {
+    let incus = provision::backend::Incus {
+        user: "tehas".to_owned(),
+    };
+    let args = ["'api'".to_owned(), "'--json'".to_owned()];
+    assert_eq!(
+        incus.line("beta", &args).argv(),
+        [
+            "incus",
+            "exec",
+            "beta",
+            "--cwd",
+            "/home/tehas",
+            "--",
+            "runuser",
+            "-u",
+            "tehas",
+            "--",
+            "/home/tehas/tehas/bin/tehas",
+            "'api'",
+            "'--json'",
+        ]
+    );
 }

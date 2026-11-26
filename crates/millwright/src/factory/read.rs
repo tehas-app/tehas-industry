@@ -165,10 +165,22 @@ pub fn refused(cycles: &[Cycle]) -> HashSet<String> {
 
 /// The stops with ` refused` after those [`refused`] names.
 pub fn mark_refused(stops: &[String], refused: &HashSet<String>) -> Vec<String> {
+    mark_words(stops, refused, &HashSet::new())
+}
+
+/// The stops with ` refused` after the `refused` names and ` not read`
+/// after the `unread` ones: a stop whose newest run was not read says so,
+/// for a stop plain would read as one whose run was not a refusal.
+pub fn mark_words(
+    stops: &[String],
+    refused: &HashSet<String>,
+    unread: &HashSet<String>,
+) -> Vec<String> {
     stops
         .iter()
         .map(|l| match l.split(' ').nth(1) {
             Some(n) if refused.contains(n) => format!("{l} refused"),
+            Some(n) if unread.contains(n) => format!("{l} not read"),
             _ => l.clone(),
         })
         .collect()

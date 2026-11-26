@@ -8,24 +8,36 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::backend::Output;
+use super::factory::Output;
 use crate::machines::{Fault, NameSuffix, Op, Presence, Refusal, Said, Sent, Version};
 
 /// The part of `query /1.0/instances/<n>/state` the adapter reads.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct State {
     #[serde(default)]
-    status: Option<Status>,
+    status: Option<Lenient<String>>,
+    /// Read for the root disk's usage alone: a shape it does not know is
+    /// none, so the machine's state never hinges on it.
     #[serde(default)]
-    disk: Option<Disks>,
+    disk: Option<Lenient<Disks>>,
 }
 
-/// A status that is not text reads as none, as today's reading of it does.
+/// A part of the state that reads as `T`, or does not and reads as none: a
+/// status that is not text, as today's reading of it does.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
-enum Status {
-    Text(String),
+enum Lenient<T> {
+    Known(T),
     Other(serde::de::IgnoredAny),
+}
+
+impl<T> Lenient<T> {
+    fn known(&self) -> Option<&T> {
+        match self {
+            Lenient::Known(t) => Some(t),
+            Lenient::Other(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -49,11 +61,12 @@ impl State {
     /// Running or stopped; any other status does not read, so it is never
     /// taken for either.
     pub(crate) fn presence(&self) -> Result<Presence, String> {
-        let text = match &self.status {
-            Some(Status::Text(t)) => Some(t.as_str()),
-            Some(Status::Other(_)) | None => None,
-        };
-        match text {
+        match self
+            .status
+            .as_ref()
+            .and_then(Lenient::known)
+            .map(String::as_str)
+        {
             Some("Running") => Ok(Presence::Running),
             Some("Stopped") => Ok(Presence::Stopped),
             other => Err(format!("{other:?} is neither running nor stopped")),
@@ -62,7 +75,7 @@ impl State {
 
     /// What the root disk holds, in bytes.
     pub(crate) fn root_usage(&self) -> Option<u64> {
-        self.disk.as_ref()?.root.as_ref()?.usage
+        self.disk.as_ref()?.known()?.root.as_ref()?.usage
     }
 }
 
@@ -181,7 +194,7 @@ pub(crate) fn missing_file(out: &Output) -> bool {
 
 /// The first line of an answer, trimmed.
 pub(crate) fn line(stdout: &[u8]) -> String {
-    crate::backend::first_line(stdout)
+    super::factory::first_line(stdout)
 }
 
 pub(crate) fn number<T: std::str::FromStr>(stdout: &[u8]) -> Option<T> {
@@ -351,5 +364,19 @@ mod tests {
             Err("Some(\"Frozen\") is neither running nor stopped".to_owned())
         );
         assert!(parse_state(b"not json").is_err());
+    }
+
+    #[test]
+    fn a_disk_it_does_not_know_leaves_the_state_alone() {
+        for doc in [
+            r#"{"status":"Stopped","disk":{"root":{"usage":-1}}}"#,
+            r#"{"status":"Stopped","disk":{"root":{"usage":1.5}}}"#,
+            r#"{"status":"Stopped","disk":"none"}"#,
+            r#"{"status":"Stopped","disk":null}"#,
+        ] {
+            let s = parse_state(doc.as_bytes()).unwrap();
+            assert_eq!(s.presence(), Ok(Presence::Stopped), "{doc}");
+            assert_eq!(s.root_usage(), None, "{doc}");
+        }
     }
 }
