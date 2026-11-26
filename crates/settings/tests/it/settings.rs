@@ -2412,6 +2412,15 @@ fn schedule_from_millwright_env() {
             triage_hours: 168,
         }
     );
+    // The pass interval itself, pinned against a public fallback of 30:
+    // MW_PASS_MINUTES=2 is a pass every two minutes, 120 seconds, not
+    // the fallback's, as the contract's millwright.env bullet says.
+    assert_eq!(
+        schedule("acme-web", "MW_PASS_MINUTES=2\n", 30)
+            .unwrap()
+            .pass_minutes,
+        2
+    );
 }
 
 #[test]

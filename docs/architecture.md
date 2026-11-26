@@ -826,14 +826,14 @@ generator's walk of industry's exit statuses stays whole as I7 carves it.
 Not refactoring. Each changes behaviour, so each is the owner's before a
 step takes it:
 
-- provision/src/lifecycle.rs:540: `tag_key` gives every pre-release one rank, so `newer` (lifecycle.rs:531) cannot order v1.1.0-rc.9 against v1.1.0-rc.10; industry-host/src/upgrade.rs orders them. `below_lowest` is unaffected while `LOWEST` is a release (v1.0.0).
-- industry/src/om.rs:318: a failed state write is dropped.
-- settings/src/lib.rs:5982: an unreadable factory.toml reads as not public.
-- mcp/src/main.rs:989: the tickets index is opened read-write and created if missing, beside a doc comment that says read.
-- mcp/src/main.rs:872,888: the inbox query selects a 14th column, a comment count, that no reader takes.
-- `MW_PASS_MINUTES` (internal) overrides `[workshop] pass_minutes` (public), settings/src/lib.rs:130,1038-1067.
+- ~~provision/src/lifecycle.rs:540: `tag_key` gives every pre-release one rank, so `newer` (lifecycle.rs:531) cannot order v1.1.0-rc.9 against v1.1.0-rc.10; industry-host/src/upgrade.rs orders them.~~ Fixed at #1807 (IND-B83 a, beta.1): the lifecycle reads the family's one order, `queue::milestone::Tag`.
+- ~~industry/src/om.rs:318: a failed state write is dropped.~~ Fixed at #1809 (IND-B83 c, beta.1): the last save site that dropped its answer now says it and stops, as the other four.
+- ~~settings/src/lib.rs:5982: an unreadable factory.toml reads as not public.~~ Fixed at #1808 (IND-B83 b, beta.1): `public` rides the loaded `Factory`; the front's second, guessing reader is gone and load's refusal stops the command.
+- ~~mcp/src/main.rs:989: the tickets index is opened read-write and created if missing, beside a doc comment that says read.~~ Fixed at #1810 (IND-B83 d, beta.1): opened read-only, never created; a wrong path is refused by name.
+- ~~mcp/src/main.rs:872,888: the inbox query selects a 14th column, a comment count, that no reader takes.~~ Fixed at #1813 (IND-B83 e, beta.1): the unread count and its argument are gone; the reader decides the label, as it always did.
+- ~~`MW_PASS_MINUTES` (internal) overrides `[workshop] pass_minutes` (public), settings/src/lib.rs:130,1038-1067.~~ Settled at this pull request (tehas-5b 2026-11-26): no contradiction, the keys are internal, the file's name public, the internal key wins, and the contract says so.
 - The gateway's records path has two sources: industry-loop/src/usage.rs:920 and deploy/system/industry-gateway.service.
-- A real person's login is the fake's filer of a made issue (github-client/src/fake.rs:1176) and a test's sample text (workshop-sync/src/flow.rs:467-470); the shared fake's copy went with testing/src/fake_github.rs at I4 slice 23, and the sign-in login is `signed-in-person` since (fake.rs:29).
+- ~~A real person's login is the fake's filer of a made issue (github-client/src/fake.rs:1176) and a test's sample text (workshop-sync/src/flow.rs:467-470)~~ Fixed at #1812 (IND-B83 g, beta.1): the fake's own `LOGIN` and a test `PERSON` const name the made-up people; the wider sweep of the remaining test data goes as IND-B83 i.
 
 ## Grades
 
