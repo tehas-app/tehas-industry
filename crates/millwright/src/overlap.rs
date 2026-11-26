@@ -142,6 +142,21 @@ pub fn overlap(issue: u64, line: &Line) -> Vec<Found> {
     found
 }
 
+/// The exit code of `industry-millwright overlap` for the issue's `line`
+/// and what [`overlap`] `found` in it: 0 no overlap, 1 an overlap, and 3
+/// when the issue names no paths, since nothing was compared. A caller
+/// that goes by the code alone must not take "nothing compared" for "no
+/// overlap" (rule 2).
+pub fn exit(line: &Line, found: &[Found]) -> u8 {
+    if paths(&line.body).is_empty() {
+        3
+    } else if found.is_empty() {
+        0
+    } else {
+        1
+    }
+}
+
 fn bound(n: u32) -> Bound {
     Bound::from(NonZeroU32::new(n).unwrap_or(NonZeroU32::MIN))
 }

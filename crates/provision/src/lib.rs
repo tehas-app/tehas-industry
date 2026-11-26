@@ -26,6 +26,7 @@ pub mod journal;
 pub mod layout;
 pub mod lifecycle;
 
+mod downloads;
 mod incus;
 mod machines;
 mod systemd;

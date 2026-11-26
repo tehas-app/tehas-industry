@@ -37,6 +37,7 @@ use tehas_ports::{
     TicketState, WebLink,
 };
 
+use super::REST_PAGE;
 use super::board::stamp;
 use super::code_host::changes::DeltaPage;
 use super::identity::{account_of, read};
@@ -422,16 +423,13 @@ fn next_page(answer: &crate::Answer, root: &str) -> Got<Option<String>> {
 /// updated first.
 fn comments_path(owner: &str, name: &str, since: Option<&str>) -> String {
     let mut path = format!(
-        "/repos/{owner}/{name}/issues/comments?sort=updated&direction=asc&per_page={PER_PAGE}"
+        "/repos/{owner}/{name}/issues/comments?sort=updated&direction=asc&per_page={REST_PAGE}"
     );
     if let Some(t) = since {
         path.push_str(&format!("&since={t}"));
     }
     path
 }
-
-/// The comments one page of the REST list holds at most.
-const PER_PAGE: usize = 100;
 
 impl Handle {
     /// The comments of the REST list past `mark`, oldest first: `issues`
@@ -459,7 +457,7 @@ impl Handle {
         for _ in 0..PAGES_MAX {
             let answer = self.rest_get(path.clone())?;
             let page: Vec<RestComment> = read(&answer.body)?;
-            let full = page.len() >= PER_PAGE;
+            let full = page.len() >= REST_PAGE as usize;
             let first = match page.first() {
                 Some(c) => Some(at(&c.updated_at)?.secs()),
                 None => None,

@@ -46,12 +46,9 @@ fn all_failed(numbers: &[u64], why: &str) -> Read {
 
 impl Subjects for SiteSubjects {
     fn subjects(&self, repo: &str, numbers: &[u64]) -> Read {
-        let rt = match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
+        let rt = match crate::site::runtime() {
             Ok(rt) => rt,
-            Err(e) => return all_failed(numbers, &format!("no runtime to read GitHub on: {e}")),
+            Err(e) => return all_failed(numbers, &e),
         };
         // The site is made on the runtime that drives its requests.
         let made = {

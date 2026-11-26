@@ -64,8 +64,14 @@ so the names are written down and a test holds them.
   public name may go until v2.0.0-beta.1, the 2.0 freeze, when the owner's
   2.0 decision removes the thing it names and "Changed in 2.0" below lists
   it with its readers. Such a pull request writes the list again and adds
-  the name to `retired.names`. From beta.1 on, the list is only added to in
-  2.x: a name on it goes only in the next major release. The cases: #1550
+  the name to `retired.names`, with exceptions by design. These leave the
+  list with no `retired.names` line:
+  - a setting that 2.0 ignores, which a load notes and goes past, and a
+    secret that `industry upgrade` unsets;
+  - a name that moved to building or internal and is still in the code,
+    since `retired.names` would then match it where it stays.
+  "Changed in 2.0" lists them all the same. From beta.1 on, the list is
+  only added to in 2.x: a name on it goes only in the next major release. The cases: #1550
   (the owner allowed factory-api's new items) and #1577 (the Protolab).
 
 ## How the list is kept
@@ -856,6 +862,19 @@ plan's Decisions say so.
    beside a span. A span itself (`2h`) is free text in a grammar, not a
    value from a set, so it has no line. (`[backend] kind` had `value`
    lines too, and is building since IND-B75: see "What is building".)
+
+## A factory without industry
+
+Industry is a soft requirement of tehas 2.0. A factory with an industry is
+the standard setup, but a tehas factory runs on its own, and nothing in
+industry 2.0 is needed for a factory to work: all practical work stays in
+the factory, which makes the product and records its data, while industry
+manages the work and reads that data. This is the owner's decision of
+2026-11-24. tehas says the same in its own terms: "A factory that runs on
+its own has no `checks.manager`, and its status is decided as before"
+(`host/docs/tools-health.md` at v2.0.0-beta.1). The rule that follows from
+it: each surface here that a factory or a plugin reaches has an answer for
+the case with no industry, and none is one a factory needs to run.
 
 ## Changed in 2.0
 
@@ -1917,6 +1936,7 @@ ports changes:
 | --- | --- | --- |
 | A skills repository that is public | behaviour | Operators. `industry upgrade` reads a public `[[skills]]` repository with no credential, where it minted the App's read token for every one; a private one is read with the App's token over that one repository, as before |
 | A tehas release `industry factory create` downloads | behaviour | Operators. A public release repository is read with no credential, where the token of the operator's `gh` sign-in on the host went with it when there was one. A private one is read with the App's token over that one repository, as before |
+| Industry's own release `industry upgrade`, `industry bootstrap` and `deploy/install` download | behaviour | Operators. Read with no credential from object storage, public read and listing off: `<root>/<tag>/<file>`, and `<root>/latest` naming the newest stable tag, the root `provision::layout::release::ROOT` (tehas-industry#1824). Each tarball's signature is checked as before. `industry github check` no longer asks for the App on tehas-industry. `deploy/install` takes no `--app-id`, `--app-key-file` or `--token-file` (64), and refuses a `latest` that names a pre-release. The release workflow never moves `latest` to a tag older than the one it names |
 | A token of the App with no scope | behaviour | Operators. `industry github check`'s test token reads code alone, over the one repository it was made for, where it had every permission of the installation over every repository. A token of permissions industry does not mint (other than code read, or an agent's) is refused before any request |
 | The words of a failed read or token | log line | Operators. A refused or failed release, tag, tarball or token read says the ports' outcome in our words after what was read (`the release v1.2.0 of tehas-app/tehas-industry: not found, or not visible to this actor`), where it said GitHub's status (`GitHub answered 404 to ...`) |
 | A tag of a skills repository | behaviour | Operators. An annotated tag is followed to its commit by the code host's own read. It follows a tag of a tag of a commit, two annotated tags deep, and refuses a deeper chain as an answer that does not read, where industry followed three annotated tags deep itself; a tag of anything but a commit is still refused |
@@ -2227,20 +2247,6 @@ caller cannot reach for the old name again.
 
 Of the builders, the end-to-end tests use `refresh_pr_args`, and set a
 limit through `Factory::limit_set`; the rest are industry's own.
-
-The argument builders that make a tehas command line for a step that runs
-beside or before a `Backend`, the shell quoter, and the three free mcp
-readers the mcp binary calls are internal too, by a different road: read
-only by industry's own crates, which ship together, they leave the frozen
-list as internal (the generator's `NOT_PUBLIC`) rather than becoming
-`pub(crate)`. Their `pub` stays, so `retired.names` takes no line, and a
-later 2.x drops them once their host steps move onto the ports
-(IND-G9, tehas-5b's ruling 2026-11-25). `refresh_pr_args` stays public
-and frozen, as its row above says.
-
-| Changed | Kind | Readers |
-| --- | --- | --- |
-| `factory::api_args`, `disk::disk_args`, `history_after`, `history_all`, `start_args`, `OrderSet::args`, `factory::update_args`, `factory::state_pack_args`, `factory::state_unpack_args`, `disk_cycles_args`, `settings_rules::rules_args`, `settings_rules::valid_args`, `factory::quote`, `mcp::history_line`, `mcp::session_ended` and `mcp::status_of_health` leave `api/surface-2.0.txt` as internal | `factory-api` fn and method | provision (its host steps, adopt and archive), fleet (its report), millwright (its backend) and gate-client (its probe); the mcp binary reads its three readers. All are industry's own crates, shipping together. No action for an adopter: nothing outside industry reads them |
 
 The argument builders that make a tehas command line for a step that runs
 beside or before a `Backend`, the shell quoter, and the three free mcp

@@ -171,15 +171,7 @@ pub fn repo_of_url(url: &str) -> Option<String> {
         .or_else(|| url.strip_prefix("git@github.com:"))?;
     let rest = rest.trim_end_matches('/');
     let rest = rest.strip_suffix(".git").unwrap_or(rest);
-    let (owner, name) = rest.split_once('/')?;
-    let ok = |p: &str| {
-        !p.is_empty()
-            && p != "."
-            && p != ".."
-            && p.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
-    };
-    (ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
+    queue::login::is_repo(rest).then(|| rest.to_owned())
 }
 
 /// One commit of `git log -z --format=%x01%ct --name-only`: its time and the
