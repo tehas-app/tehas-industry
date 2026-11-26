@@ -199,8 +199,9 @@ fn a_page_of_sessions_reads_its_runs_and_its_cursor() {
     }
 }
 
-/// A run that does not read makes the page unreadable: the engineer scores
-/// an issue's runs from it, and a run left out is one the factory never made.
+/// A run that does not read makes the page unreadable: a run left out of the
+/// page would be a run the factory never made, and the workshop's runs page
+/// and `industry-mcp refused` answer from these runs.
 #[test]
 fn a_page_with_a_run_that_does_not_read_is_unreadable() {
     for bad in [json!(3), json!("x"), json!(null)] {
