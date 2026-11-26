@@ -767,12 +767,11 @@ async fn a_bot_on_the_allowlist_never_answers() {
         allowed: vec!["alice".into(), "carol".into(), "acme-bot".into()],
         ..factory()
     };
-    // A third standing read is refused, and would fail the run.
-    let s: Arc<dyn Site> = Arc::new(
-        Faulty::new(FakeSite::new(&w))
-            .on(Op::Identity(IdentityOp::Standing), Fault::Forbidden)
-            .after(2),
-    );
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let s: Arc<dyn Site> = Arc::new(Standings {
+        site: Arc::new(FakeSite::new(&w)),
+        seen: Arc::clone(&seen),
+    });
     let model = canned(RETRY);
     let said = Said::default();
     let report = run::run(&s, &said, &model, &index, &f, &Host::default())
@@ -791,6 +790,161 @@ async fn a_bot_on_the_allowlist_never_answers() {
     assert!(answer.contains("No, visible ones only."), "{answer}");
     assert!(asked[0].contains(SIG), "the park is the bot's");
     assert_eq!(report.done, [(7, Action::Retry)]);
+    // carol's standing, as the issue is read and again before the write;
+    // the bot's never.
+    let login = |id: &tehas_ports::AccountId| {
+        ["alice", "carol", "dave", "acme-bot"]
+            .into_iter()
+            .find(|l| w.account(l, tehas_ports::Realm::CodeHost).id.as_ref() == Some(id))
+            .unwrap_or("someone else")
+    };
+    let whose: Vec<&str> = seen.lock().unwrap().iter().map(login).collect();
+    assert_eq!(whose, ["carol", "carol"]);
+}
+
+/// A site that keeps whose standing its identity handles read.
+struct Standings {
+    site: Arc<dyn Site>,
+    seen: Arc<std::sync::Mutex<Vec<tehas_ports::AccountId>>>,
+}
+
+impl Site for Standings {
+    fn realms(&self) -> &[tehas_ports::Realm] {
+        self.site.realms()
+    }
+    fn tickets(
+        &self,
+        by: &tehas_ports::Actor,
+        c: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Tickets + Send>> {
+        self.site.tickets(by, c)
+    }
+    fn ticket_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        c: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::TicketWrites + Send>> {
+        self.site.ticket_writes(by, c)
+    }
+    fn blueprints(
+        &self,
+        by: &tehas_ports::Actor,
+        c: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Blueprints + Send>> {
+        self.site.blueprints(by, c)
+    }
+    fn blueprint_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        c: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::BlueprintWrites + Send>> {
+        self.site.blueprint_writes(by, c)
+    }
+    fn code_host(
+        &self,
+        by: &tehas_ports::Actor,
+        c: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
+        self.site.code_host(by, c)
+    }
+    fn code_host_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        c: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHostWrites + Send>> {
+        self.site.code_host_writes(by, c)
+    }
+    fn identity(
+        &self,
+        by: &tehas_ports::Actor,
+        c: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Identity + Send>> {
+        Ok(Box::new(StandingSeen {
+            inner: self.site.identity(by, c)?,
+            seen: Arc::clone(&self.seen),
+        }))
+    }
+    fn board(
+        &self,
+        by: &tehas_ports::Actor,
+        c: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
+        self.site.board(by, c)
+    }
+    fn meter(&self) -> Vec<tehas_ports::MeterRow> {
+        self.site.meter()
+    }
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.site.mark_name(mark)
+    }
+    fn marker_text(&self, marker: &Marker) -> String {
+        self.site.marker_text(marker)
+    }
+    fn until(&self, until: At) -> Arc<dyn Site> {
+        Arc::new(Standings {
+            site: self.site.until(until),
+            seen: Arc::clone(&self.seen),
+        })
+    }
+}
+
+/// An identity handle that keeps whose standing it read.
+struct StandingSeen {
+    inner: Box<dyn tehas_ports::Identity + Send>,
+    seen: Arc<std::sync::Mutex<Vec<tehas_ports::AccountId>>>,
+}
+
+impl tehas_ports::Reports for StandingSeen {
+    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+        self.inner.take_reports()
+    }
+}
+
+impl tehas_ports::Identity for StandingSeen {
+    fn me(&mut self) -> tehas_ports::Got<tehas_ports::Account> {
+        self.inner.me()
+    }
+    fn standing(&mut self, who: &tehas_ports::AccountId) -> tehas_ports::Got<Standing> {
+        self.seen.lock().unwrap().push(who.clone());
+        self.inner.standing(who)
+    }
+    fn account(&mut self, who: &tehas_ports::AccountId) -> tehas_ports::Got<tehas_ports::Account> {
+        self.inner.account(who)
+    }
+    fn account_by_login(
+        &mut self,
+        login: &tehas_ports::Login,
+    ) -> tehas_ports::Got<tehas_ports::Account> {
+        self.inner.account_by_login(login)
+    }
+    fn is_organisation(&mut self, name: &tehas_ports::Login) -> tehas_ports::Got<bool> {
+        self.inner.is_organisation(name)
+    }
+    fn assignable(&mut self, who: &tehas_ports::AccountId) -> tehas_ports::Got<bool> {
+        self.inner.assignable(who)
+    }
+    fn token(&mut self, scope: tehas_ports::Scope) -> tehas_ports::Got<tehas_ports::Token> {
+        self.inner.token(scope)
+    }
+    fn token_over(
+        &mut self,
+        scope: tehas_ports::Scope,
+        projects: &[tehas_ports::ProjectName],
+    ) -> tehas_ports::Got<tehas_ports::Token> {
+        self.inner.token_over(scope, projects)
+    }
+    fn sign_in_link(
+        &self,
+        state: &tehas_ports::SignInState,
+    ) -> tehas_ports::Got<tehas_ports::WebLink> {
+        self.inner.sign_in_link(state)
+    }
+    fn signed_in(
+        &mut self,
+        code: &tehas_ports::SignInCode,
+    ) -> tehas_ports::Got<(tehas_ports::Account, tehas_ports::Secret)> {
+        self.inner.signed_in(code)
+    }
 }
 
 /// The index is read again over passes: each delta reads on from its

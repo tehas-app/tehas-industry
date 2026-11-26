@@ -225,55 +225,56 @@ async fn a_read_that_fails_fails_closed() {
     }
 }
 
-/// The verb over the fake site, two issues waiting in the queue's order,
-/// #7 before #4: the digest lists them in that order, #7 as changed since
-/// the record's ask, and the record is written with each as it is now.
+/// The verb over the fake site: #7 first, as the queue's priority puts
+/// it before the loose issues; #6 left out, as it can start; #5 left out,
+/// as GitHub shows it carries tehas:ready by now. #7 is changed since the
+/// record's ask, and the record is what to write, each issue as it is now.
 #[test]
 fn the_verb_lists_in_queue_order_and_keeps_its_record() {
-    let w = world().ticket(7, |t| t.title("seven"));
+    let w = world()
+        .ticket(7, |t| t.title("seven"))
+        .ticket(5, |t| t.title("five").mark(Mark::Act(Act::Approve)))
+        .ticket(8, |t| t.title("eight"));
     w.edit_elsewhere(&w.key(7), "A newer body.", "alice");
-    let item = |n: u64, title: &str| json!({"issue": n, "title": title, "state": "NeedsApproval"});
+    let item =
+        |n: u64, state: &str| json!({"issue": n, "title": format!("issue {n}"), "state": state});
     let queue = json!({
-        "order": {"priority": [], "epics": [], "loose": [7, 4]},
-        "view": {"epics": {}, "loose": {"7": item(7, "seven"), "4": item(4, "four")}}
-    });
-    let dir = TestDir::new("industry-millwright-approvals-verb");
-    let record = dir.join("mw/record");
-    std::fs::create_dir_all(dir.join("mw")).unwrap();
-    std::fs::write(&record, "7 -\n").unwrap();
+        "order": {"priority": [{"issue": 7}], "epics": [], "loose": [5, 6, 7, 8]},
+        "view": {"epics": {}, "loose": {
+            "5": item(5, "NeedsApproval"), "6": item(6, "CanStart"),
+            "7": item(7, "NeedsApproval"), "8": item(8, "NeedsApproval")}}
+    })
+    .to_string();
     let asked = std::cell::RefCell::new(Vec::new());
-    let lines = approvals::verb(&record, &mut queue.to_string().as_bytes(), |numbers| {
+    let read = |numbers: &[u64]| {
         asked.borrow_mut().push(numbers.to_vec());
         let rt = millwright::site_runtime()?;
         rt.block_on(approvals::read(&site(&w), &Said::default(), numbers))
-    })
-    .unwrap();
-    assert_eq!(*asked.borrow(), [vec![7, 4]], "one read, in queue order");
+    };
+    let done = approvals::verb("7 -\n", &queue, read).unwrap();
+    assert_eq!(*asked.borrow(), [vec![7, 5, 8]], "one read, in queue order");
     let url = |n: u64| format!("https://fake.test/acme/web/b/{n}");
     assert_eq!(
-        lines,
+        done.lines,
         [
             format!("changed #7 {} seven", url(7)),
-            format!("approve #4 {} four", url(4)),
+            format!("approve #8 {} eight", url(8)),
             "waiting 2 shown 2".to_owned(),
         ]
     );
-    assert_eq!(
-        std::fs::read_to_string(&record).unwrap(),
-        "4 -\n7 2026-11-06T10:00:00Z\n"
-    );
-    // The same queue again: #7 is asked with its body now, so it is an
-    // approval, and the record holds.
-    let lines = approvals::verb(&record, &mut queue.to_string().as_bytes(), |numbers| {
+    assert_eq!(done.record, "7 2026-11-06T10:00:00Z\n8 -\n");
+    // The same queue against that record: #7 is asked with its body now,
+    // so it is an approval, and the record holds.
+    let again = approvals::verb(&done.record, &queue, |numbers| {
         let rt = millwright::site_runtime()?;
         rt.block_on(approvals::read(&site(&w), &Said::default(), numbers))
     })
     .unwrap();
-    assert_eq!(lines[0], format!("approve #7 {} seven", url(7)));
-    assert_eq!(
-        std::fs::read_to_string(&record).unwrap(),
-        "4 -\n7 2026-11-06T10:00:00Z\n"
-    );
+    assert_eq!(again.lines[0], format!("approve #7 {} seven", url(7)));
+    assert_eq!(again.record, done.record);
+    // A record that does not read stops it before anything is read.
+    let got = approvals::verb("not a record\n", &queue, |_| panic!("read"));
+    assert!(matches!(got, Err(approvals::Stop::Record(_))), "{got:?}");
 }
 
 // The verb, which fails closed before GitHub is read, or exits 2 when it

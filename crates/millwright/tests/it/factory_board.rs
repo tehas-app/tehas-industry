@@ -179,7 +179,8 @@ async fn queued_leaves_out_running_stopped_and_held() {
 }
 
 /// The sweep's reads: the host's answers as given, and GitHub's from the
-/// site, each named in `asked` as the sweep comes to it.
+/// site, each named in `asked` as the sweep comes to it, and each line the
+/// sweep gives out after the read it came from.
 struct Reads {
     site: Arc<dyn Site>,
     rt: tokio::runtime::Runtime,
@@ -199,6 +200,18 @@ impl Reads {
 
     fn ask(&self, what: &'static str) {
         self.asked.borrow_mut().push(what);
+    }
+
+    /// The sweep's exit code, and its lines as given out joined by `|`,
+    /// each after `>` and the read it came after, so a line held to the
+    /// end shows.
+    fn sweep(&self) -> (u8, String) {
+        let mut lines = Vec::new();
+        let code = factory::sweep(self, "t1", "30", &mut |l| {
+            let after = self.asked.borrow().last().copied().unwrap_or("");
+            lines.push(format!("{after}>{l}"));
+        });
+        (code, lines.join("|"))
     }
 }
 
@@ -277,14 +290,16 @@ fn refused_6() -> serde_json::Value {
 fn the_sweep_prints_health_room_demand_queue_stops_and_disk_and_exits_0() {
     let w = swept();
     let reads = Reads::new(site(&w), refused_6());
-    let got = factory::sweep(&reads, "t1", "30");
     assert_eq!(
-        got.lines.join("|"),
-        "health warn a; b|free 2|waiting 1|queued 1|\
-         stopped 5 2026-01-01T01:00:00Z|stopped 6 2026-01-01T00:00:00Z refused|\
-         disk / 1024 9216 30"
+        reads.sweep(),
+        (
+            0,
+            "status>health warn a; b|status>free 2|status>waiting 1|queued>queued 1|\
+             history>stopped 5 2026-01-01T01:00:00Z|history>stopped 6 2026-01-01T00:00:00Z refused|\
+             disk>disk / 1024 9216 30"
+                .into()
+        )
     );
-    assert_eq!(got.code, 0);
     assert_eq!(
         *reads.asked.borrow(),
         ["status", "log", "queued", "stopped", "history", "disk"]
@@ -293,12 +308,15 @@ fn the_sweep_prints_health_room_demand_queue_stops_and_disk_and_exits_0() {
     // No stops: the history is not asked, and the disk still comes last.
     let w = world().ticket(1, |t| t.mark(APPROVE));
     let reads = Reads::new(site(&w), refused_6());
-    let got = factory::sweep(&reads, "t1", "30");
     assert_eq!(
-        got.lines.join("|"),
-        "health warn a; b|free 2|waiting 1|queued 1|disk / 1024 9216 30"
+        reads.sweep(),
+        (
+            0,
+            "status>health warn a; b|status>free 2|status>waiting 1|queued>queued 1|\
+             disk>disk / 1024 9216 30"
+                .into()
+        )
     );
-    assert_eq!(got.code, 0);
     assert!(!reads.asked.borrow().contains(&"history"));
 }
 
@@ -309,12 +327,13 @@ fn the_sweep_ends_at_stops_not_read_with_1() {
     let w = swept();
     let s = faulty(&w, Op::Board(BoardOp::OpenWork), Fault::Cut);
     let reads = Reads::new(s, refused_6());
-    let got = factory::sweep(&reads, "t1", "30");
     assert_eq!(
-        got.lines.join("|"),
-        "health warn a; b|free 2|waiting 1|queued 1"
+        reads.sweep(),
+        (
+            1,
+            "status>health warn a; b|status>free 2|status>waiting 1|queued>queued 1".into()
+        )
     );
-    assert_eq!(got.code, 1);
     assert_eq!(
         *reads.asked.borrow(),
         ["status", "log", "queued", "stopped"]
