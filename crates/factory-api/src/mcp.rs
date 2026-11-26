@@ -193,16 +193,21 @@ impl Decisions {
         serde_json::from_value(answer.clone()).map_err(|e| format!("factory_decisions: {e}"))
     }
 
-    /// The newest decision of each issue, of those that name an issue and a
-    /// time that reads.
+    /// The newest decision of each issue: the last one in the list that
+    /// names it, the list running old to new. A newest one that carries no
+    /// time leaves the issue unknown: an older decision does not stand for
+    /// it, as the rule that reads by it would decide on a stale word.
     pub fn newest(&self) -> BTreeMap<u64, &Decision> {
-        let mut out = BTreeMap::new();
+        let mut newest: BTreeMap<u64, Option<&Decision>> = BTreeMap::new();
         for d in &self.decisions {
-            if let (Some(n), Some(_)) = (d.issue, d.at()) {
-                out.insert(n, d);
+            if let Some(n) = d.issue {
+                newest.insert(n, d.at().is_some().then_some(d));
             }
         }
-        out
+        newest
+            .into_iter()
+            .filter_map(|(n, d)| d.map(|d| (n, d)))
+            .collect()
     }
 }
 

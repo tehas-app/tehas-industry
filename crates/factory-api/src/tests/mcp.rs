@@ -534,6 +534,38 @@ fn decisions_without_their_list_or_with_one_that_does_not_read_do_not_read() {
     assert!(d.newest().is_empty());
 }
 
+/// The list runs old to new, so the last one naming an issue is its newest.
+/// A newest one with no time leaves the issue unknown: an older timed
+/// decision does not stand for it, as the rule that reads by it would
+/// decide on a stale word.
+#[test]
+fn an_issue_whose_newest_decision_has_no_time_is_unknown() {
+    let d = mcp::Decisions::read(&json!({
+        "decisions": [
+            {"time": "2026-11-09T06:38:00Z", "decision": "start", "issue": 12},
+            {"decision": "hold", "issue": 12, "time": null},
+        ],
+    }))
+    .unwrap();
+    assert!(
+        !d.newest().contains_key(&12),
+        "an older decision does not stand for a newest one with no time",
+    );
+    // The newest one reading puts the issue back, timed.
+    let d = mcp::Decisions::read(&json!({
+        "decisions": [
+            {"decision": "hold", "issue": 12, "time": null},
+            {"time": "2026-11-09T06:38:00Z", "decision": "start", "issue": 12},
+        ],
+    }))
+    .unwrap();
+    assert_eq!(
+        d.newest()[&12].decision,
+        mcp::DecisionKind::Start,
+        "a timed newest one still answers",
+    );
+}
+
 #[test]
 fn cycle_issues_are_none_when_any_cycle_cannot_say() {
     let fresh = |cycles: serde_json::Value| json!({"stale": false, "cycles": cycles});
