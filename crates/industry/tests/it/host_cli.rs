@@ -80,6 +80,8 @@ impl Runner for Fake {
     }
 }
 
+impl industry_host::HostRunner for Fake {}
+
 #[test]
 fn the_upgrade_refuses_beside_the_concierge_before_it_runs() {
     let f = Fake::default();

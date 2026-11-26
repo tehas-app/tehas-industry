@@ -285,7 +285,7 @@ fn units_start_once_the_secrets_are_there() {
 #[test]
 fn done_prints_create_lines_for_missing_factories() {
     let (_r, l, h) = ready();
-    h.answer("incus info acme-web", 1, "");
+    h.answer("incus query /1.0/instances/acme-web/state", 1, "");
     let mut said = Vec::new();
     run(&h, &l, Some(answers()), &mut Never, &mut |s: &str| {
         said.push(s.to_owned())
@@ -418,6 +418,8 @@ impl Runner for Launch<'_> {
         self.host.github_api()
     }
 }
+
+impl industry_host::HostRunner for Launch<'_> {}
 
 /// The check's failures with no probe container and a launch answered by
 /// `launch`.

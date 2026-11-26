@@ -6,6 +6,7 @@
 
 use std::path::Path;
 
+use super::HostRunner;
 use super::check;
 use super::creds::{self, elevate_workshop};
 use super::release;
@@ -301,7 +302,7 @@ fn apply_rewrite<R: Runner>(
 /// program's version, the binary's (`industry::version`), which a release
 /// is compared with. `verify` checks the downloaded files of a tag and an
 /// architecture in a directory: the release key in use, a stub in the tests.
-pub fn run<R: Runner>(
+pub fn run<R: HostRunner>(
     r: &R,
     l: &Layout,
     current: &str,
@@ -766,7 +767,7 @@ fn workshop<R: Runner>(
 /// release adds, is enabled and started as `init` does, and named there so
 /// a rollback can turn it off again. Without it, as in a rollback, nothing
 /// is turned on.
-fn settle<R: Runner>(
+fn settle<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &settings::Settings,

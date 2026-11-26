@@ -213,6 +213,8 @@ impl Runner for Host {
     }
 }
 
+impl industry_host::HostRunner for Host {}
+
 /// Answers questions from a script; a question past its end is refused, as
 /// a preseeded run refuses every one.
 #[derive(Default)]

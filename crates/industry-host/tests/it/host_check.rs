@@ -10,6 +10,8 @@ use industry_host::check::{extra_milestones, sizes};
 use provision::backend::Output;
 use provision::create::Runner;
 
+const STATE: &str = "incus query /1.0/instances/acme-web/state";
+
 /// Answers by the start of the command line, the longest that matches;
 /// anything else exits 0 with nothing printed.
 #[derive(Default)]
@@ -26,10 +28,11 @@ impl Fake {
         self
     }
 
-    /// A machine at its size whose systemd sees it.
+    /// A running machine at its size whose systemd sees it.
     fn sized() -> Fake {
         let f = Fake::default();
-        f.answer("incus config get acme-web limits.cpu", 0, "4\n")
+        f.answer(STATE, 0, r#"{"status":"Running"}"#)
+            .answer("incus config get acme-web limits.cpu", 0, "4\n")
             .answer("incus config get acme-web limits.memory", 0, "16GiB\n")
             .answer(
                 "incus exec acme-web -- systemctl show tehas.slice -p MemoryMax --value",
@@ -129,7 +132,7 @@ fn a_slice_behind_the_size_is_reported() {
 #[test]
 fn a_machine_not_made_or_stopped_is_said_not_failed() {
     let f = Fake::sized();
-    f.answer("incus info acme-web", 1, "");
+    f.answer(STATE, 1, "");
     let (failed, said) = check(&f);
     assert!(failed.is_empty(), "{failed:?}");
     assert_eq!(
@@ -139,7 +142,7 @@ fn a_machine_not_made_or_stopped_is_said_not_failed() {
     );
 
     let f = Fake::sized();
-    f.answer("incus exec acme-web -- true", 1, "");
+    f.answer(STATE, 0, r#"{"status":"Stopped"}"#);
     let (failed, said) = check(&f);
     assert!(failed.is_empty(), "{failed:?}");
     assert_eq!(

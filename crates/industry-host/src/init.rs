@@ -4,6 +4,7 @@
 
 use settings::Settings;
 
+use super::HostRunner;
 use super::check;
 use super::creds;
 use super::front;
@@ -155,7 +156,7 @@ fn front<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) {
     }
 }
 
-pub fn run<R: Runner, P: Prompt>(
+pub fn run<R: HostRunner, P: Prompt>(
     r: &R,
     l: &Layout,
     preseed: Option<Answers>,
@@ -176,7 +177,7 @@ pub fn run<R: Runner, P: Prompt>(
     changed |= machine::write_units(l, &dir, None).map_err(Stop::Failed)?;
     part_link(l, say);
     front(r, l, say);
-    run_steps(r, &machine::steps(l, &report, changed), say).map_err(Stop::Failed)?;
+    machine::run(r, &machine::steps(l, &report, changed), say).map_err(Stop::Failed)?;
 
     let needs = settings_phase::run(r, l, &a, &facts, p, say).map_err(Stop::Settings)?;
     if needs.deploy_key.is_some() {
@@ -259,10 +260,7 @@ pub fn run<R: Runner, P: Prompt>(
     check::run(r, l, &s, say).map_err(|lines| Stop::Failed(lines.join("\n")))?;
 
     for name in s.factories.keys() {
-        let there = r
-            .ask("incus", &["info".to_owned(), name.clone()])
-            .is_ok_and(|o| o.ok());
-        if !there {
+        if check::found(r, name) == check::Found::Missing {
             say(&format!("next: sudo industry factory create {name}"));
         }
     }
