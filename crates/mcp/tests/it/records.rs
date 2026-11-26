@@ -704,6 +704,15 @@ fn an_index_that_is_not_there_is_refused_and_not_made() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert_eq!(out.stdout, Vec::<u8>::new());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(&db.display().to_string()),
+        "the refusal names the path it could not open: {err}"
+    );
+    assert!(
+        err.to_lowercase().contains("unable to open"),
+        "the refusal says why: {err}"
+    );
     assert!(
         !db.exists(),
         "the read of the index made one: an open that cannot write cannot make a file"
