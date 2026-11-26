@@ -2,8 +2,9 @@
 //! `argv` writes its command lines, `classify` reads its answers, and
 //! `transport` carries them. `factory` runs a factory's own command as its
 //! user: the factory API's `Backend` over Incus. The bounds of today are
-//! kept here (R6): the bound on a question for asks and inputs, and none
-//! yet for a launch, a push or a step that streams, each counted by
+//! kept here (R6): the bound on a question for asks and inputs, and the
+//! bound on a run for a launch, a push or a step that streams; none yet
+//! for the one way that keeps the last line it printed, counted by
 //! `incus-unbounded` until it has one.
 //!
 //! A fault is worded as today's caller words it: the operation in front
@@ -463,7 +464,17 @@ impl<T: Transport> Machines for IncusMachines<T> {
         let line = argv::pull(t.name(), from, to, tree, within)
             .ok_or_else(|| invalid("a pull's bound is at least one second"))?;
         let what = What::none();
-        let out = self.answer(Op::Pull, &what, &line, None, How::RunEnv)?;
+        // `timeout` on the host ends the call at `within`, so the run's
+        // bound is the backstop behind it: `timeout`'s own TERM-to-KILL
+        // grace (`PULL_KILL`, 30 s) plus room for the transport, or the
+        // bound would end the run before its timeout says its word.
+        let out = self.answer(
+            Op::Pull,
+            &what,
+            &line,
+            None,
+            How::RunWithin(within + argv::PULL_SLACK),
+        )?;
         match out.status {
             Some(0) => Ok(()),
             Some(c) if TIMED_OUT.contains(&c) => Err(Fault::NoAnswer {

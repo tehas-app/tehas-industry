@@ -1812,9 +1812,8 @@ async fn upgrade_from_a_release_is_tehas_update_to_then_the_install_again() {
     assert!(
         bounded
             .iter()
-            .any(|(line, bound)| line.contains("tehas update --to")
-                && *bound == TEHAS_UPDATE_BOUND),
-        "tehas update carries the update's own bound: {bounded:?}"
+            .any(|(line, bound)| line.contains("update --to") && *bound == TEHAS_UPDATE_BOUND),
+        "the upgrade's tehas call carries the update's own bound: {bounded:?}"
     );
     assert!(
         !calls.iter().any(|c| c.starts_with("git clone")

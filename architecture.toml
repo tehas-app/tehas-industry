@@ -202,13 +202,13 @@ why = "123 at IND-G1 slice 5a on the tip after the B65 fold 1 (138): create.rs 4
 [[check]]
 id = "incus-unbounded"
 rule = "R6"
-what = "every call of Incus has a bound: a run with `Bound::Unbounded`, and an adapter call made the unbounded ways of today (`How::RunEnv`, `How::RunLastError`)"
-pattern = '\bBound::Unbounded\b|\bHow::(RunEnv|RunLastError)\b'
+what = "every call of Incus has a bound: a run made to carry none of its own (`Bound::Unbounded`, ended at the bound on a run), and an adapter call made the one unbounded way left (`How::RunLastError`)"
+pattern = '\bBound::Unbounded\b|\bHow::RunLastError\b'
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/provision/src/incus/transport.rs"]
 comment = "//"
-max = 11
-why = "11 at IND-G1 slice 0, added at the count IND-G1 slice 1 leaves: the adapter keeps today's bounds while callers move, and today a launch, a push, a resize, a device change, a program's install, a pull (bounded by `timeout` on the host, not by the call) and a run that streams or keeps its last line have none. All 11 are in crates/provision/src/incus/mod.rs: how() 2, launch 1, resize 1, set_nic 2, push 1, install_program 2, pull 1, the bridge probe's launch 1. The transport that carries each way is allowed. The aim is 0: IND-G1 B1 gives each operation a bound and each caller's run one."
+max = 3
+why = "3 at the beta host bounds, for good: `How::RunEnv` keeps the bound on a run (create RUN_BOUND) and a pull is carried within its own `timeout` plus slack, so both leave the unbounded ways: a launch, a push, a resize, a device change and a program's install now end at the bound on a run, and the run that keeps the last line it printed is the way with none. All 3 are in crates/provision/src/incus/mod.rs: how() 2, the bridge probe's launch 1. The transport that carries each way is allowed. The aim is 0: IND-G1 B1 gives each operation a bound and each caller's run one. Before: 11 at IND-G1 slice 0, added at the count IND-G1 slice 1 leaves: the adapter keeps today's bounds while callers move, and today a launch, a push, a resize, a device change, a program's install, a pull (bounded by `timeout` on the host, not by the call) and a run that streams or keeps its last line have none. All 11 are in crates/provision/src/incus/mod.rs: how() 2, launch 1, resize 1, set_nic 2, push 1, install_program 2, pull 1, the bridge probe's launch 1. The transport that carries each way is allowed. The aim is 0: IND-G1 B1 gives each operation a bound and each caller's run one."
 
 [[check]]
 id = "incus-stderr-text"

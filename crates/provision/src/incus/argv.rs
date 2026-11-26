@@ -54,6 +54,12 @@ const GITHUB_LOOP: &str = "for i in $(seq 30); do wget -q -T 5 --spider https://
 const GUEST_KILL_AFTER: Duration = Duration::from_secs(30);
 const PULL_KILL: &str = "--kill-after=30s";
 
+/// What the port's backstop bound adds to a pull's own: `timeout` needs
+/// the 30 s of [`PULL_KILL`] to end an `incus` that ignored TERM, and the
+/// answer needs its way back through the transport. Past this the bound,
+/// not `timeout`, says the last word.
+pub(crate) const PULL_SLACK: Duration = Duration::from_secs(60);
+
 /// The factory's own Docker daemon needs nesting, and the two system calls
 /// Docker in a container needs answered by the host.
 const FACTORY_CONFIG: [&str; 3] = [
