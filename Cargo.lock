@@ -290,31 +290,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "concierge"
-version = "0.1.0"
-dependencies = [
- "askama",
- "bytes",
- "factory-api",
- "github-client",
- "http-body-util",
- "hyper",
- "hyper-util",
- "mcp",
- "model-client",
- "net",
- "queue",
- "ring",
- "rusqlite",
- "serde",
- "serde_json",
- "settings",
- "site",
- "testing",
- "tokio",
-]
-
-[[package]]
 name = "constant_time_eq"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1265,10 +1240,12 @@ dependencies = [
  "industry-loop",
  "minisign-verify",
  "net",
+ "provision",
  "queue",
  "serde",
  "serde_json",
  "settings",
+ "sha2",
  "tehas-ports",
  "testing",
  "tokio",
@@ -1544,14 +1521,14 @@ name = "service-containers"
 version = "0.1.0"
 dependencies = [
  "base64",
- "concierge",
- "factory-api",
+ "flate2",
  "github-client",
  "provision",
  "queue",
  "serde_json",
  "settings",
  "sha2",
+ "tar",
  "tehas-ports",
  "testing",
  "wizard",

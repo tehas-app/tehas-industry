@@ -1,0 +1,369 @@
+//! The laws of the machine port, one suite that every implementation keeps:
+//! the fake world here, and the Incus adapter over recorded samples in
+//! `incus::laws`. A scene arms each implementation's world the same way.
+
+use std::time::Duration;
+
+use provision::{
+    BootStep, Call, Ended, FakeMachines, Fault, Force, GuestCommand, GuestPath, Image, Kind,
+    LostAs, MachineName, MachineSpec, MachineState, Machines, Mode, Nic, Note, Op, Owner, Presence,
+    PutFile, Ran, Refusal, Run, Said, Secret, Sent, Service, Size, Target, Times, UserName, Who,
+    odd, refuses, times_out,
+};
+
+/// What a law needs the world to hold before it asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scene {
+    /// No machine `a`.
+    Unknown,
+    /// `a` runs.
+    Running,
+    /// `a` is stopped.
+    Stopped,
+    /// `a` runs, and a write of its hold note gets no answer.
+    NoteWriteTimesOut,
+    /// The host's machine tools cannot be reached.
+    Unreachable,
+}
+
+/// An implementation of the port, armed for a scene.
+pub trait Arm: Machines + Sized {
+    fn arm(scene: Scene) -> Self;
+    /// Nothing reached the machine: no write was carried out.
+    fn untouched(&self) -> bool;
+    /// No record of the calls holds `needle`.
+    fn never_holds(&self, needle: &[u8]) -> bool;
+    /// Fails the law when it asked anything its world could not answer, so
+    /// a law cannot pass on an answer that was never there.
+    fn settle(&self);
+}
+
+/// `law` on a world armed for `scene`, settled after.
+fn on<A: Arm>(scene: Scene, law: impl FnOnce(&A)) {
+    let m = A::arm(scene);
+    law(&m);
+    m.settle();
+}
+
+pub fn a() -> Target {
+    Target::Factory(name())
+}
+
+fn name() -> MachineName {
+    MachineName::new("a").unwrap()
+}
+
+pub fn spec() -> MachineSpec {
+    MachineSpec {
+        image: Image::new("images:debian/13").unwrap(),
+        size: Size::new(4, 8192).unwrap(),
+        apparmor: None,
+        nic: Nic {
+            port_isolated: true,
+            ipv4: None,
+            ipv4_filtered: false,
+        },
+        kind: Kind::Factory,
+    }
+}
+
+pub fn cmd(program: &str, args: &[&str]) -> GuestCommand {
+    GuestCommand::new(program, args).unwrap()
+}
+
+pub fn root(c: GuestCommand) -> Run {
+    Run::new(Who::Root, c, Duration::from_secs(25))
+}
+
+pub const BODY: &[u8] = b"a secret line\n";
+
+pub fn secret_file() -> PutFile {
+    PutFile {
+        path: GuestPath::new("/home/tehas/.config/x").unwrap(),
+        owner: Owner::User(UserName::new("tehas").unwrap()),
+        mode: Mode::new(0o600).unwrap(),
+    }
+}
+
+/// Every law, on one implementation.
+pub fn keeps_the_laws<A: Arm>() {
+    an_unknown_machine_is_missing::<A>();
+    a_second_launch_is_refused_and_changes_nothing::<A>();
+    exec_needs_a_running_machine::<A>();
+    put_then_read_gives_the_bytes_and_hides_them::<A>();
+    a_note_round_trips::<A>();
+    a_note_of_a_missing_machine_is_not_found::<A>();
+    resize_then_size_gives_the_new_size::<A>();
+    a_running_machine_is_not_deleted_without_force::<A>();
+    a_write_that_timed_out_may_have_happened::<A>();
+    nothing_changes_while_unreachable::<A>();
+    a_guest_s_exit_is_an_answer::<A>();
+}
+
+fn an_unknown_machine_is_missing<A: Arm>() {
+    on(Scene::Unknown, |m: &A| {
+        assert_eq!(m.state(&a()), Ok(Presence::Missing));
+    });
+}
+
+fn a_second_launch_is_refused_and_changes_nothing<A: Arm>() {
+    on(Scene::Running, |m: &A| {
+        assert!(matches!(
+            m.launch(&a(), &spec()),
+            Err(Fault::Refused(Refusal::Exists, _))
+        ));
+        assert_eq!(m.state(&a()), Ok(Presence::Running));
+    });
+}
+
+fn exec_needs_a_running_machine<A: Arm>() {
+    let run = root(cmd("true", &[]));
+    on(Scene::Stopped, |m: &A| {
+        assert!(matches!(m.exec(&a(), &run), Err(Fault::NotRunning(_))));
+    });
+    on(Scene::Unknown, |m: &A| {
+        assert!(matches!(m.exec(&a(), &run), Err(Fault::NotFound(_))));
+    });
+}
+
+fn put_then_read_gives_the_bytes_and_hides_them<A: Arm>() {
+    on(Scene::Running, |m: &A| {
+        let file = secret_file();
+        m.put(&a(), &file, &Secret::new(BODY)).unwrap();
+        assert_eq!(m.read(&a(), &file.path), Ok(Some(BODY.to_vec())));
+        assert!(m.never_holds(b"a secret line"));
+    });
+}
+
+fn a_note_round_trips<A: Arm>() {
+    on(Scene::Running, |m: &A| {
+        assert_eq!(m.note(&name(), Note::Hold), Ok(None));
+        m.set_note(&name(), Note::Hold, "x").unwrap();
+        assert_eq!(m.note(&name(), Note::Hold), Ok(Some("x".to_owned())));
+        m.clear_note(&name(), Note::Hold).unwrap();
+        assert_eq!(m.note(&name(), Note::Hold), Ok(None));
+    });
+}
+
+fn a_note_of_a_missing_machine_is_not_found<A: Arm>() {
+    on(Scene::Unknown, |m: &A| {
+        assert!(matches!(
+            m.note(&name(), Note::Hold),
+            Err(Fault::NotFound(_))
+        ));
+    });
+}
+
+fn resize_then_size_gives_the_new_size<A: Arm>() {
+    on(Scene::Running, |m: &A| {
+        let to = Size::new(4, 8192).unwrap();
+        m.resize(&a(), to).unwrap();
+        assert_eq!(m.size(&a()), Ok(to));
+    });
+}
+
+fn a_running_machine_is_not_deleted_without_force<A: Arm>() {
+    on(Scene::Running, |m: &A| {
+        assert!(matches!(
+            m.delete(&a(), Force::No),
+            Err(Fault::Refused(Refusal::Running, _))
+        ));
+        assert_eq!(m.state(&a()), Ok(Presence::Running));
+    });
+}
+
+fn a_write_that_timed_out_may_have_happened<A: Arm>() {
+    on(Scene::NoteWriteTimesOut, |m: &A| {
+        match m.set_note(&name(), Note::Hold, "x") {
+            Err(Fault::NoAnswer { op, sent, .. }) => {
+                assert_eq!(op, Op::SetNote);
+                assert_eq!(sent, Sent::Maybe);
+            }
+            other => panic!("{other:?}"),
+        }
+    });
+}
+
+fn nothing_changes_while_unreachable<A: Arm>() {
+    on(Scene::Unreachable, |m: &A| {
+        assert!(matches!(m.state(&a()), Err(Fault::Unreachable(_))));
+        assert!(matches!(
+            m.launch(&a(), &spec()),
+            Err(Fault::Unreachable(_))
+        ));
+        assert!(matches!(m.state(&a()), Err(Fault::Unreachable(_))));
+        assert!(m.untouched());
+    });
+}
+
+fn a_guest_s_exit_is_an_answer<A: Arm>() {
+    on(Scene::Running, |m: &A| {
+        let ran = m.exec(&a(), &root(cmd("sh", &["-c", "exit 3"]))).unwrap();
+        assert_eq!(ran.ended, Ended::Exit(3));
+        // A guest's own `Error:` line is the guest's, not Incus refusing.
+        let ran = m.exec(&a(), &root(cmd("false", &[]))).unwrap();
+        assert_eq!(ran.ended, Ended::Exit(1));
+    });
+}
+
+impl Arm for FakeMachines {
+    fn arm(scene: Scene) -> FakeMachines {
+        let f = FakeMachines::new();
+        match scene {
+            Scene::Unknown => {}
+            Scene::Running => {
+                f.machine(&a(), Presence::Running);
+            }
+            Scene::Stopped => {
+                f.machine(&a(), Presence::Stopped);
+            }
+            Scene::NoteWriteTimesOut => {
+                f.machine(&a(), Presence::Running).fail(
+                    Op::SetNote,
+                    Times::Always,
+                    times_out(Op::SetNote),
+                );
+            }
+            Scene::Unreachable => {
+                f.unreachable();
+            }
+        }
+        let exit = |c| Ran {
+            ended: Ended::Exit(c),
+            stdout: Vec::new(),
+            said: String::new(),
+        };
+        f.answer(&a(), &Who::Root, &cmd("sh", &["-c", "exit 3"]), &[exit(3)]);
+        f.answer(&a(), &Who::Root, &cmd("false", &[]), &[exit(1)]);
+        f
+    }
+
+    fn untouched(&self) -> bool {
+        self.presence(&a()) == Presence::Missing
+    }
+
+    fn settle(&self) {}
+
+    fn never_holds(&self, needle: &[u8]) -> bool {
+        let needle = String::from_utf8_lossy(needle).into_owned();
+        !format!("{:?}", self.calls()).contains(&needle)
+    }
+}
+
+#[test]
+fn the_fake_keeps_the_laws() {
+    keeps_the_laws::<FakeMachines>();
+}
+
+#[test]
+fn the_fake_keeps_bodies_apart_from_its_calls() {
+    let f = FakeMachines::arm(Scene::Running);
+    let body = Secret::new(BODY);
+    f.put(&a(), &secret_file(), &body).unwrap();
+    assert!(
+        f.calls()
+            .iter()
+            .any(|c| matches!(c, Call::Put(_, _, n) if *n == body.len()))
+    );
+    assert_eq!(f.bodies(), [(a(), secret_file().path, BODY.to_vec())]);
+}
+
+#[test]
+fn a_read_only_pass_asks_only_reads() {
+    let f = FakeMachines::arm(Scene::Running);
+    f.state(&a()).unwrap();
+    f.size(&a()).unwrap();
+    f.note(&name(), Note::Drain).unwrap();
+    assert!(f.calls().iter().all(Call::is_read));
+    f.start(&a()).unwrap();
+    assert!(!f.calls().iter().all(Call::is_read));
+    assert!(f.never(|c| matches!(c, Call::Delete(..))));
+}
+
+#[test]
+fn a_failure_is_armed_once_or_after_some_calls() {
+    let f = FakeMachines::arm(Scene::Running);
+    f.fail(Op::Start, Times::Once, refuses(Refusal::InUse));
+    assert!(matches!(
+        f.start(&a()),
+        Err(Fault::Refused(Refusal::InUse, _))
+    ));
+    assert_eq!(f.start(&a()), Ok(()));
+
+    let f = FakeMachines::arm(Scene::Running);
+    f.fail(Op::State, Times::After(1), odd(Op::State, "Thawing"));
+    assert_eq!(f.state(&a()), Ok(Presence::Running));
+    assert!(matches!(
+        f.state(&a()),
+        Err(Fault::Unread { op: Op::State, .. })
+    ));
+}
+
+#[test]
+fn a_launch_that_timed_out_may_have_happened() {
+    let f = FakeMachines::new();
+    f.fail(Op::Launch, Times::Once, times_out(Op::Launch));
+    assert!(matches!(
+        f.launch(&a(), &spec()),
+        Err(Fault::NoAnswer {
+            sent: Sent::Maybe,
+            ..
+        })
+    ));
+    assert_eq!(f.presence(&a()), Presence::Missing);
+}
+
+#[test]
+fn a_write_can_happen_and_lose_its_answer() {
+    let f = FakeMachines::arm(Scene::Running);
+    f.lose_answer(Op::SetNote, Times::Once, LostAs::NoAnswer);
+    assert!(matches!(
+        f.set_note(&name(), Note::Hold, "x"),
+        Err(Fault::NoAnswer {
+            sent: Sent::Maybe,
+            ..
+        })
+    ));
+    assert_eq!(f.note(&name(), Note::Hold), Ok(Some("x".to_owned())));
+
+    f.lose_answer(Op::ClearNote, Times::Once, LostAs::Lost);
+    assert!(matches!(
+        f.clear_note(&name(), Note::Hold),
+        Err(Fault::Lost {
+            sent: Sent::Maybe,
+            ..
+        })
+    ));
+    assert_eq!(f.note(&name(), Note::Hold), Ok(None));
+    // A read that loses its answer changed nothing.
+    f.lose_answer(Op::State, Times::Once, LostAs::NoAnswer);
+    assert!(matches!(
+        f.state(&a()),
+        Err(Fault::NoAnswer { sent: Sent::No, .. })
+    ));
+}
+
+#[test]
+fn a_boot_is_scripted() {
+    let f = FakeMachines::arm(Scene::Running);
+    let limit = Duration::from_secs(300);
+    f.boots(&a(), &[BootStep::Waiting, BootStep::Degraded]);
+    assert_eq!(f.wait_booted(&a(), limit), Ok(provision::Boot::Degraded));
+    f.boots(&a(), &[BootStep::Waiting, BootStep::Waiting]);
+    assert!(matches!(
+        f.wait_booted(&a(), limit),
+        Err(Fault::NoAnswer {
+            op: Op::WaitBooted,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_service_container_is_named_by_its_owner() {
+    assert_eq!(Target::Service(Service::Workshop).name(), "workshop");
+    assert_eq!(
+        Fault::Refused(Refusal::Invalid, Said::new("one\ntwo")).to_string(),
+        "one"
+    );
+}

@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The fake world of the machine port and the replay of recorded Incus
+# samples, for tests. Only dev-dependencies turn it on.
+fakes = []
+
 [dependencies]
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
@@ -21,6 +26,8 @@ queue = { path = "../queue" }
 serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
+# A release file's hash, against the line of its `.sha256`.
+sha2.workspace = true
 # The code host's site a release is read through (I4 slice 22b).
 tehas-ports.workspace = true
 tokio.workspace = true
@@ -31,6 +38,8 @@ wire = { path = "../wire" }
 # A tokens file keeps the app's key as the base64 of its .pem.
 base64.workspace = true
 decision = { path = "../decision" }
+# This crate's own fakes, for its integration tests (tests/it).
+provision = { path = ".", features = ["fakes"] }
 testing = { path = "../testing", features = ["fakes"] }
 
 [lints]

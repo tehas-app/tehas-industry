@@ -17,8 +17,7 @@ pub const ARCHIVE_VIEW: &str = "crates/settings/src/view/archive.rs";
 
 /// The name a map's key stands for in a section's header, by the section it
 /// is under; `<name>` when it is not here.
-const PLACEHOLDERS: [(&str, &str); 2] =
-    [("concierge.factory", "<project>"), ("fleet", "<industry>")];
+const PLACEHOLDERS: [(&str, &str); 1] = [("fleet", "<industry>")];
 
 /// A map of plain values whose keys the settings crate lists in consts:
 /// `[models]` takes a model per role.

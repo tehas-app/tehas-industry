@@ -15,8 +15,8 @@
 //! the commit named, until a tag ships it; the check fails while it does.
 //! `cargo xtask tehas front <tag>` pins the front of that tehas release,
 //! checked with the vendored release key, in `vendor/tehas-front.pin`.
-//! `cargo xtask web` writes the `assets.rs` of the workshop, the wizard and
-//! the concierge, naming each script and style by a hash of its bytes;
+//! `cargo xtask web` writes the `assets.rs` of the workshop and the wizard,
+//! naming each script and style by a hash of its bytes;
 //! `cargo xtask web check` fails when one is not the one it would write.
 //! Both then check the scripts' types with the pinned `tsc`, when it is
 //! there.

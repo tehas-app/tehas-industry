@@ -248,11 +248,6 @@ pub mod label {
 pub mod industry {
     use tehas_ports::{Mark, MarkName};
 
-    /// An issue the concierge filed for an anonymous visitor. It is the
-    /// service's own name, `settings::CONCIERGE`; queue does not depend on
-    /// settings, so a settings test holds the two equal.
-    pub const CONCIERGE: &str = "concierge";
-
     /// A field report of tehas-om. Its priority goes beside it, as [`om`].
     pub const OM: &str = "om";
 

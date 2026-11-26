@@ -5,8 +5,7 @@
 //! serves the wizard for, so no factory is touched here.
 //!
 //! Everything that can be refused is refused first, with nothing run: the
-//! settings and secrets, each factory's repository. Then, as `concierge
-//! create` does:
+//! settings and secrets, each factory's repository. Then:
 //!
 //! 1. With the wizard on for any factory: [`container_steps`], the container
 //!    at its fixed address on the bridge, which Caddy lets reach the workshop's
@@ -61,8 +60,13 @@ const UNIT: &str = "industry-wizard.service";
 /// The filter that keeps the container at its address: Caddy trusts it.
 const FILTERED: &str = "security.ipv4_filtering=true";
 const DROP_INS: &str = "/etc/systemd/system/industry-wizard.service.d";
-/// See `concierge::BOOTS`: the same container without nesting needs the same
-/// two rules to boot.
+/// A host with `kernel.apparmor_restrict_unprivileged_userns` gives systemd's
+/// helpers a stacked label, and the profile Incus writes for a container
+/// without nesting denies its own processes signals and reads across it. The
+/// boot then never ends: PID 1's helpers cannot be killed, and the image's
+/// generator cannot read PID 1's environment. These two rules are all it
+/// needs, and they reach no further than what the container's processes can
+/// see. Nesting boots it too, but gives far more.
 const BOOTS: &str = "raw.apparmor=signal (send) peer=**,\nptrace (read) peer=**,";
 const BOOTED_SH: &str = "until s=\"$(systemctl is-system-running 2>/dev/null)\"; \
     [ \"$s\" = running ] || [ \"$s\" = degraded ]; do sleep 1; done";
@@ -96,8 +100,8 @@ fn root_dir(path: &str, group: &str, mode: &str) -> Step {
     )
 }
 
-/// The container, git, its user and its directories. As the concierge's: no
-/// shell for its user, and no setuid file left once git is in.
+/// The container, git, its user and its directories: no shell for its user,
+/// and no setuid file left once git is in.
 pub fn container_steps(image: &str, address: Ipv4Addr) -> Vec<Step> {
     let pinned = format!("ipv4.address={address}");
     let mut steps = isolated_steps(
@@ -555,8 +559,8 @@ pub fn sandbox_holds(status: &str) -> bool {
     field("NoNewPrivs") == Some("1") && none("CapEff") && none("CapBnd")
 }
 
-/// Refused unless the running service has the sandbox the unit asks for, as
-/// the concierge's is. One that does not hold is stopped and kept off.
+/// Refused unless the running service has the sandbox the unit asks for. One
+/// that does not hold is stopped and kept off.
 fn check_sandbox<R: Runner>(r: &R, say: &mut impl FnMut(&str)) -> Result<(), String> {
     let status = asked(r, "incus", &exec_in(CONTAINER, &["sh", "-c", STATUS_SH]));
     if status.as_deref().is_some_and(sandbox_holds) {

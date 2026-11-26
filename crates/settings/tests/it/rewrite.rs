@@ -289,6 +289,27 @@ fn the_mcp_caller_key_is_unset() {
     );
 }
 
+/// The concierge's keys: its gateway key and its key to each factory's MCP
+/// server, which 1.0's init made in the shared layer.
+#[test]
+fn the_concierges_keys_are_unset() {
+    let case =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/unused-secrets/concierge");
+    let layer = read(&case.join("layer.env"));
+    let unset = settings::unused_secrets(&layer);
+    let names: Vec<&str> = unset.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        read(&case.join("unset.txt")).lines().collect::<Vec<_>>()
+    );
+    for (name, why) in &unset {
+        assert_eq!(
+            why,
+            &format!("{name} unset: a key of the concierge, which 2.0 removes")
+        );
+    }
+}
+
 /// An app's deploy token: 1.0 told an operator to set it by hand in the
 /// app's own layer, so a 1.0.x layer may hold it.
 #[test]

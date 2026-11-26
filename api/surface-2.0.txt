@@ -6,14 +6,10 @@
 #
 # A placeholder is written <like-this>. ANY is a route that takes any method.
 
-bridge-menu-item concierge
 bridge-menu-item obeya
 bridge-menu-item releases
 bridge-menu-item ticket
 command industry bootstrap
-command industry concierge
-command industry concierge create
-command industry concierge status
 command industry developer
 command industry developer key
 command industry disk
@@ -61,8 +57,6 @@ command industry wizard
 command industry wizard create
 command industry workshop
 command industry workshop create
-concierge-route GET /f/<project>
-concierge-route GET /health
 exit industry 0
 exit industry 1
 exit industry 3
@@ -304,29 +298,14 @@ factory-api field mcp::StatusLines::repo
 factory-api field mcp::StatusLines::stale
 factory-api fn cursor_seq
 factory-api fn cursor_shaped
-factory-api fn disk::disk_args
-factory-api fn disk_cycles_args
-factory-api fn factory::api_args
-factory-api fn factory::quote
-factory-api fn factory::state_pack_args
-factory-api fn factory::state_unpack_args
-factory-api fn factory::update_args
-factory-api fn history_after
-factory-api fn history_all
 factory-api fn host_message_link_ok
 factory-api fn host_message_text
 factory-api fn issue_list
 factory-api fn line_ended
-factory-api fn mcp::history_line
-factory-api fn mcp::session_ended
-factory-api fn mcp::status_of_health
 factory-api fn refresh_pr_args
-factory-api fn settings_rules::rules_args
 factory-api fn settings_rules::valid_answers
-factory-api fn settings_rules::valid_args
 factory-api fn settings_rules::valid_input
 factory-api fn speaks_v1
-factory-api fn start_args
 factory-api method Api::check_manageable
 factory-api method Api::has
 factory-api method Api::parse
@@ -338,7 +317,6 @@ factory-api method HostMessageSet::shown_by
 factory-api method HostMessages::parse
 factory-api method Limit::lasts
 factory-api method LimitShow::parse
-factory-api method OrderSet::args
 factory-api method OrderShow::holds
 factory-api method OrderShow::parse
 factory-api method RefreshAsk::from_exit
@@ -601,8 +579,6 @@ file settings industry.toml
 file settings models.json
 flag industry bootstrap --preseed
 flag industry bootstrap --version
-flag industry concierge create --repo
-flag industry concierge create --secrets
 flag industry disk guard --once
 flag industry disk guard --repo
 flag industry disk guard --state
@@ -1171,10 +1147,8 @@ route POST /wizard/file
 route POST /wizard/take
 route POST /wizard/token
 route POST /wizard/withdraw
-secret INDUSTRY_CONCIERGE_MCP_KEY_<PROJECT>
 secret INDUSTRY_FACTORY_APP_KEY
 secret INDUSTRY_GATEWAY_KEY_<NAME>
-secret INDUSTRY_GATEWAY_KEY_CONCIERGE
 secret INDUSTRY_GATEWAY_KEY_DEV_<NAME>
 secret INDUSTRY_GATEWAY_KEY_MILLWRIGHT
 secret INDUSTRY_GITHUB_APP_KEY
@@ -1198,9 +1172,6 @@ section industry.toml [[pool.<name>.servers]]
 section industry.toml [[skills]]
 section industry.toml [alerts]
 section industry.toml [archive]
-section industry.toml [concierge.factory.<project>]
-section industry.toml [concierge.limits]
-section industry.toml [concierge]
 section industry.toml [disk]
 section industry.toml [fleet.<industry>]
 section industry.toml [front]
@@ -1258,18 +1229,6 @@ setting industry.toml [[skills]] repo
 setting industry.toml [alerts] freeze_after
 setting industry.toml [alerts] pause_after
 setting industry.toml [archive] dir
-setting industry.toml [concierge.factory.<project>] dashboard
-setting industry.toml [concierge.factory.<project>] mcp_url
-setting industry.toml [concierge.factory.<project>] repo
-setting industry.toml [concierge.limits] conversations_per_day
-setting industry.toml [concierge.limits] messages_per_conversation
-setting industry.toml [concierge.limits] tokens_per_day
-setting industry.toml [concierge] address_header
-setting industry.toml [concierge] label
-setting industry.toml [concierge] listen
-setting industry.toml [concierge] model
-setting industry.toml [concierge] pool
-setting industry.toml [concierge] url
 setting industry.toml [disk] hold_above
 setting industry.toml [disk] hold_free_bytes
 setting industry.toml [disk] hold_undo
@@ -1339,6 +1298,8 @@ setting industry.toml [workshop] vision_model
 setting industry.toml [workshop] wizard
 value factory.toml [alerts] freeze_after off
 value factory.toml [alerts] pause_after off
+value factory.toml [release] roll off
+value factory.toml [release] roll prepare
 value factory.toml [workshop] milestones hand
 value factory.toml [workshop] milestones industry
 value factory.toml [workshop] milestones none

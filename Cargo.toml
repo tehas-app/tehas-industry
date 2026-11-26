@@ -3,7 +3,6 @@ resolver = "2"
 # Listed by name, not by glob: an untracked folder under crates/ must not
 # change what cargo builds.
 members = [
-    "crates/concierge",
     "crates/decision",
     "crates/factory-api",
     "crates/files",

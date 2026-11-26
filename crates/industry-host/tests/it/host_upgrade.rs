@@ -3,10 +3,13 @@
 
 use crate::common;
 
+use std::io;
 use std::path::Path;
 
 use common::Host;
-use industry_host::upgrade::{newer, run};
+use industry_host::upgrade::{container_left, newer, run};
+use provision::backend::Output;
+use provision::create::Runner;
 use provision::layout::Layout;
 use provision::layout::answers::{Answers, save};
 use provision::layout::release;
@@ -89,6 +92,55 @@ fn signed(_: &Path, _: &str, _: &str) -> Result<(), String> {
 
 fn quiet() -> impl FnMut(&str) {
     |_: &str| {}
+}
+
+#[test]
+fn a_container_named_concierge_refuses_the_upgrade() {
+    let h = Host::default();
+    // The machine's own answers: the list names the container when it is
+    // there, and prints nothing when it is not.
+    h.answer("incus list --format csv -c n ^concierge$", 0, "concierge\n");
+    let e = container_left(&h)
+        .unwrap()
+        .unwrap_or_else(|| panic!("refused"));
+    assert!(e.contains("stop and delete it first"), "{e}");
+    assert!(e.contains("nothing was changed"), "{e}");
+    h.answer("incus list --format csv -c n ^concierge$", 0, "");
+    assert_eq!(container_left(&h).unwrap(), None);
+}
+
+#[test]
+fn a_concierge_check_that_cannot_answer_refuses_the_upgrade() {
+    // Neither a command that cannot run nor a non-zero answer is a no:
+    // both are the check failing to answer, and the upgrade is refused.
+    let e = container_left(&NoIncus).unwrap_err();
+    assert!(
+        e.starts_with("cannot tell whether the container concierge is on this host"),
+        "{e}"
+    );
+    assert!(e.contains("nothing was changed"), "{e}");
+    let h = Host::default();
+    h.answer("incus list --format csv -c n ^concierge$", 1, "");
+    let e = container_left(&h).unwrap_err();
+    assert!(
+        e.starts_with("cannot tell whether the container concierge is on this host"),
+        "{e}"
+    );
+    assert!(e.contains("exited 1"), "{e}");
+    assert!(e.contains("nothing was changed"), "{e}");
+}
+
+/// A host with no `incus` to ask: the command itself does not run.
+struct NoIncus;
+
+impl Runner for NoIncus {
+    fn ask(&self, _: &str, _: &[String]) -> io::Result<Output> {
+        Err(io::Error::other("exec: No such file or directory"))
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.ask(program, args)
+    }
 }
 
 #[test]
@@ -687,12 +739,7 @@ fn the_app_key_under_the_workshops_old_name_alone_stops_the_upgrade_before_any_c
     assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
 }
 
-const CHAT: [&str; 4] = [
-    "industry-workshop",
-    "industry-mcp",
-    "industry-millwright",
-    "industry-concierge",
-];
+const CHAT: [&str; 3] = ["industry-workshop", "industry-mcp", "industry-millwright"];
 
 /// A host where an earlier release put the chat's programs and skills.
 fn with_the_chat(l: &Layout) {
@@ -723,7 +770,6 @@ fn an_upgrade_puts_the_chats_programs_and_skills_in_place() {
         "industry-workshop",
         "industry-mcp",
         "industry-millwright",
-        "industry-concierge",
     ] {
         assert!(
             h.ran(&format!("install -m 0755 {new}/{p} {bin}/{p}")),
@@ -833,7 +879,6 @@ fn a_release_without_the_skills_puts_the_old_one_back() {
         "industry-workshop",
         "industry-mcp",
         "industry-millwright",
-        "industry-concierge",
     ] {
         assert!(
             h.ran(&format!("install -m 0755 {bin}/{p}.prev {bin}/{p}")),

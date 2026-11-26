@@ -54,7 +54,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 22] = [
+pub const NOT_PUBLIC: [(&str, Why); 38] = [
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -86,6 +86,30 @@ pub const NOT_PUBLIC: [(&str, Why); 22] = [
     // (crates/wizard/src/workshop.rs), so it is building with the skills it
     // serves. Obeya's skills route stays public (docs/contract.md).
     ("route GET /wizard/skills", Why::Building),
+    // IND-G9 PR C: factory-api's argument builders, the shell quoter and
+    // the three free mcp readers, which only industry's own crates use.
+    // Their callers are host steps that run through `Runner`, beside or
+    // before a `Backend` (provision, fleet, millwright, gate-client), and
+    // the mcp binary. They stay `pub` in the code, so no retired.names
+    // lines; 2.x drops them once the ports land. `refresh_pr_args` stays
+    // on the surface: e2e's refresh seam runs its words against a real
+    // tehas. The plan, tehas-5b's ruling (2026-11-25).
+    ("factory-api fn factory::api_args", Why::Internal),
+    ("factory-api fn disk::disk_args", Why::Internal),
+    ("factory-api fn history_after", Why::Internal),
+    ("factory-api fn history_all", Why::Internal),
+    ("factory-api fn start_args", Why::Internal),
+    ("factory-api method OrderSet::args", Why::Internal),
+    ("factory-api fn factory::update_args", Why::Internal),
+    ("factory-api fn factory::state_pack_args", Why::Internal),
+    ("factory-api fn factory::state_unpack_args", Why::Internal),
+    ("factory-api fn disk_cycles_args", Why::Internal),
+    ("factory-api fn settings_rules::rules_args", Why::Internal),
+    ("factory-api fn settings_rules::valid_args", Why::Internal),
+    ("factory-api fn factory::quote", Why::Internal),
+    ("factory-api fn mcp::history_line", Why::Internal),
+    ("factory-api fn mcp::session_ended", Why::Internal),
+    ("factory-api fn mcp::status_of_health", Why::Internal),
     // Machine setup: the owner, 2026-11-25. Building in 2.x so it can move
     // to tehas-infra before 3.0 (docs/contract.md, "What is building").
     ("section industry.toml [backend]", Why::Building),
@@ -105,7 +129,7 @@ pub struct RouteSource {
     pub public: Option<&'static [&'static str]>,
 }
 
-pub const ROUTES: [RouteSource; 8] = [
+pub const ROUTES: [RouteSource; 7] = [
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
@@ -159,15 +183,6 @@ pub const ROUTES: [RouteSource; 8] = [
         func: "handle",
         prefix: "/",
         public: Some(&["GET /health", "* /api/<factory>/messages*"]),
-    },
-    // The concierge's page and its script's routes are internal; the page
-    // the bridge menu links for a factory, and the health check, are not.
-    RouteSource {
-        kind: "concierge-route",
-        file: "crates/concierge/src/web.rs",
-        func: "handle",
-        prefix: "/",
-        public: Some(&["GET /health", "GET /f/<project>"]),
     },
 ];
 
@@ -584,21 +599,13 @@ fn values(
                 .collect(),
         ),
     ];
-    let memory = code.enumeration(settings::OBEYA_VIEW, "Memory")?;
-    let lower = code::serde_value(&memory.attrs, "rename_all").as_deref() == Some("lowercase");
-    if !lower {
-        return Err(format!(
-            "{}: Memory is not renamed lowercase",
-            settings::OBEYA_VIEW
-        ));
-    }
     found.push((
         vec!["industry.toml [obeya] memory"],
-        memory
-            .variants
-            .iter()
-            .map(|v| v.ident.to_string().to_lowercase())
-            .collect(),
+        lowercase_variants(code, settings::OBEYA_VIEW, "Memory")?,
+    ));
+    found.push((
+        vec!["factory.toml [release] roll"],
+        lowercase_variants(code, src, "Roll")?,
     ));
     found.push((
         vec!["industry.toml [backend] kind"],
@@ -620,6 +627,25 @@ fn values(
         }
     }
     Ok(())
+}
+
+/// The words `enum_name` of `file` takes, each variant's ident lowercased:
+/// the words serde's `rename_all = "lowercase"` writes for it. It stops
+/// when the enum is not renamed lowercase, so the surface cannot list words
+/// its parser would not take.
+fn lowercase_variants(
+    code: &Code,
+    file: &str,
+    enum_name: &str,
+) -> Result<BTreeSet<String>, String> {
+    let e = code.enumeration(file, enum_name)?;
+    if code::serde_value(&e.attrs, "rename_all").as_deref() != Some("lowercase") {
+        return Err(format!("{file}: {enum_name} is not renamed lowercase"));
+    }
+    Ok(e.variants
+        .iter()
+        .map(|v| v.ident.to_string().to_lowercase())
+        .collect())
 }
 
 /// The string literals compared with a field `field` (`b.kind != "incus"`).
@@ -663,6 +689,52 @@ fn compared_with(file: &syn::File, field: &str) -> BTreeSet<String> {
     };
     v.visit_file(file);
     v.out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One file named `lib.rs` holding the given text, as the generator
+    /// reads settings' lib.
+    fn code_with(prefix: &str, body: &str) -> Code {
+        let dir = testing::TestDir::new(prefix);
+        std::fs::write(dir.join("lib.rs"), body).unwrap();
+        Code::load(&dir, &["lib.rs"]).unwrap()
+    }
+
+    #[test]
+    fn the_variants_of_a_lowercase_enum_are_its_words() {
+        let code = code_with(
+            "xtask-surface-lower",
+            "#[derive(Deserialize)]\n#[serde(rename_all = \"lowercase\")]\npub enum Roll { Off, Prepare }\n",
+        );
+        let words = lowercase_variants(&code, "lib.rs", "Roll").unwrap();
+        assert_eq!(
+            words,
+            ["off".to_owned(), "prepare".to_owned()]
+                .into_iter()
+                .collect::<BTreeSet<String>>()
+        );
+    }
+
+    /// The parser and the list must agree on the words, so an enum that
+    /// serde would not read lowercase stops the generator instead of
+    /// listing words no file would load.
+    #[test]
+    fn an_enum_not_renamed_lowercase_is_refused() {
+        for attrs in [
+            "",
+            "#[serde(rename_all = \"PascalCase\")]",
+            "#[serde(rename_all = \"snake_case\")]",
+        ] {
+            let body =
+                format!("#[derive(Deserialize)]\n{attrs}\npub enum Roll {{ Off, Prepare }}\n");
+            let code = code_with("xtask-surface-notlower", &body);
+            let err = lowercase_variants(&code, "lib.rs", "Roll").unwrap_err();
+            assert_eq!(err, "lib.rs: Roll is not renamed lowercase", "{attrs:?}");
+        }
+    }
 }
 
 /// The secrets' names: each string const that names an `INDUSTRY_`
@@ -774,7 +846,6 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     for (rel, name) in [
         (WEB, "WIZARD_ITEM"),
         (WEB, "RELEASES_ITEM"),
-        (WEB, "CONCIERGE_ITEM"),
         (FRAGMENT, "ITEM"),
     ] {
         all.insert(format!("bridge-menu-item {}", code.str_const(rel, name)?));

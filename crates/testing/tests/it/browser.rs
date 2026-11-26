@@ -68,7 +68,7 @@ fn every_test_page_is_run_by_a_test() {
         .into_iter()
         .filter(|p| !p.starts_with("crates/testing/tests/fixtures/"))
         .collect();
-    assert!(pages.len() >= 4, "too few test pages: {pages:?}");
+    assert!(pages.len() >= 3, "too few test pages: {pages:?}");
     let tests: String = listed("crates/*/tests/**/*.rs")
         .iter()
         .filter_map(|f| std::fs::read_to_string(root.join(f)).ok())
