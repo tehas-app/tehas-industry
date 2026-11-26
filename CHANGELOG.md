@@ -19,10 +19,12 @@ Changes since v2.0.0-alpha.1, for the first beta. Each says its readers in [docs
 
 ### Factory machines
 
-- `industry factory create` asks the machine through the machine port (IND-G1 slice 5a). A start that fails says Incus's words: `start it: incus start: exit 1: Error: …` where it said `start it: exit 1`.
-- A machine's memory limit is said in its largest whole unit: `limits.memory is "4GiB"` where it said `"4096MiB"`. A limit not set, pinned CPUs (`0-3`, `0,2`) and a share of memory (`50%`) are resized as before.
-- A limit Incus would not take, such as `limits.memory=lots`, stops the create with `read limits.memory of <name>: "lots" is not a memory limit`, where it was read as more than the size.
-- Making the factory user and systemd's reload each end after 120 s with `incus: no answer in 120s`, where they had no bound.
+- `industry factory create` asks the machine through the machine port (IND-G1 slice 5a). Its start is a question with a 25 s bound and its output kept, where it streamed with no bound, and a failed start says Incus's words: `start it: incus start: exit 1: Error: …` where it said `start it: exit 1`. #1823
+- A failed write of the machine's network device, the override or the setting, is named `give the machine its own network device: …`; the setting's failure was `isolate it from the other machines: …`. #1823
+- A machine whose state cannot be read stops the create with `read the state of <name>: …`, where its resize was skipped and the create went on with the old limits. #1823
+- A machine's memory limit is said in its largest whole unit: `limits.memory is "4GiB"` where it said `"4096MiB"`. A limit not set, pinned CPUs (`0-3`, `0,2`) and a share of memory (`50%`) are resized as before. #1823
+- A limit Incus would not take, such as `limits.memory=lots`, stops the create with `read limits.memory of <name>: "lots" is not a memory limit`, where it was read as more than the size. #1823
+- Making the factory user and systemd's reload each end after 120 s with `incus: no answer in 120s`, where they had no bound. #1823
 
 ### Settings
 
