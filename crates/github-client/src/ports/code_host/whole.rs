@@ -22,15 +22,13 @@ use super::super::issue_reads::MALFORMED;
 use super::super::pools::Asked;
 use super::super::site::Handle;
 use super::super::wire::Ask;
+use super::super::{REST_PAGE, per_page};
 use super::recent::{RestRelease, release_of};
 use crate::Method;
 
-/// The most a page of GitHub's asks for.
-const PAGE: u32 = 100;
-
 /// The path of page `page` of the project's tags, `per` a page.
 pub(crate) fn tags_path(owner: &str, name: &str, per: u32, page: u32) -> String {
-    format!("/repos/{owner}/{name}/tags?per_page={per}&page={page}")
+    format!("/repos/{owner}/{name}/tags{}", per_page(per, page))
 }
 
 /// The path of the project's newest published release.
@@ -77,7 +75,7 @@ impl Handle {
     /// `Unread(Inconsistent)`.
     fn rest_tags(&mut self, bound: Bound) -> Result<Whole<Tag>, Outcome> {
         let want = bound.get() as usize;
-        let per = u32::try_from(want + 1).unwrap_or(u32::MAX).min(PAGE);
+        let per = u32::try_from(want + 1).unwrap_or(u32::MAX).min(REST_PAGE);
         let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
         let mut tags = Vec::new();
         let mut names = BTreeSet::new();

@@ -89,6 +89,146 @@ impl Size {
     }
 }
 
+/// A machine's CPU limit, as its host has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CpuLimit {
+    /// None set: every CPU of the host.
+    None,
+    /// At most this many CPUs.
+    Count(u16),
+    /// Pinned to these CPUs: a range (`0-3`) or a list (`0,2`), as written.
+    Pinned(String),
+}
+
+impl CpuLimit {
+    /// The limit as the host's tools write it; empty for none.
+    pub fn parse(text: &str) -> Option<CpuLimit> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Some(CpuLimit::None);
+        }
+        if text.bytes().all(|b| b.is_ascii_digit()) {
+            let n: u16 = text.parse().ok()?;
+            return (n > 0).then_some(CpuLimit::Count(n));
+        }
+        let cpu = |c: &str| !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit());
+        let part = |p: &str| match p.split_once('-') {
+            Some((a, b)) => cpu(a) && cpu(b),
+            None => cpu(p),
+        };
+        text.split(',')
+            .all(part)
+            .then(|| CpuLimit::Pinned(text.to_owned()))
+    }
+}
+
+impl fmt::Display for CpuLimit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CpuLimit::None => Ok(()),
+            CpuLimit::Count(n) => write!(f, "{n}"),
+            CpuLimit::Pinned(s) => f.write_str(s),
+        }
+    }
+}
+
+/// A machine's memory limit, as its host has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryLimit {
+    /// None set: all of the host's memory.
+    None,
+    Bytes(u64),
+    /// A share of the host's memory.
+    Percent(u8),
+}
+
+pub(crate) const MIB: u64 = 1 << 20;
+pub(crate) const GIB: u64 = 1 << 30;
+
+impl MemoryLimit {
+    /// The limit as the host's tools write it: a number with a unit of B,
+    /// kB, MB, GB, TB, PB, EB, KiB, MiB, GiB, TiB, PiB or EiB, or ` bytes`,
+    /// or a percentage; empty for none. A limit of nothing is no limit the
+    /// host takes.
+    pub fn parse(text: &str) -> Option<MemoryLimit> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Some(MemoryLimit::None);
+        }
+        if let Some(p) = text.strip_suffix('%') {
+            let p: u8 = p.parse().ok()?;
+            return (1..=100).contains(&p).then_some(MemoryLimit::Percent(p));
+        }
+        let text = text.strip_suffix(" bytes").unwrap_or(text);
+        let split = text
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(text.len());
+        let (number, unit) = text.split_at(split);
+        let number: u64 = number.parse().ok()?;
+        let scale: u64 = match unit {
+            "" | "B" => 1,
+            "kB" => 1000,
+            "MB" => 1000u64.pow(2),
+            "GB" => 1000u64.pow(3),
+            "TB" => 1000u64.pow(4),
+            "PB" => 1000u64.pow(5),
+            "EB" => 1000u64.pow(6),
+            "KiB" => 1 << 10,
+            "MiB" => MIB,
+            "GiB" => GIB,
+            "TiB" => 1 << 40,
+            "PiB" => 1 << 50,
+            "EiB" => 1 << 60,
+            _ => return None,
+        };
+        let bytes = number.checked_mul(scale)?;
+        (bytes > 0).then_some(MemoryLimit::Bytes(bytes))
+    }
+
+    /// A limit of `size`'s memory.
+    pub fn of(size: Size) -> MemoryLimit {
+        MemoryLimit::Bytes(u64::from(size.memory_mib) * MIB)
+    }
+}
+
+/// In the largest of GiB, MiB and bytes that it is a whole number of.
+impl fmt::Display for MemoryLimit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            MemoryLimit::None => Ok(()),
+            MemoryLimit::Bytes(b) if b % GIB == 0 => write!(f, "{}GiB", b / GIB),
+            MemoryLimit::Bytes(b) if b % MIB == 0 => write!(f, "{}MiB", b / MIB),
+            MemoryLimit::Bytes(b) => write!(f, "{b}B"),
+            MemoryLimit::Percent(p) => write!(f, "{p}%"),
+        }
+    }
+}
+
+/// A machine's limits: what it may use of the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub cpu: CpuLimit,
+    pub memory: MemoryLimit,
+}
+
+impl Limits {
+    /// The limits a machine of `size` is given.
+    pub fn of(size: Size) -> Limits {
+        Limits {
+            cpu: CpuLimit::Count(size.cpus),
+            memory: MemoryLimit::of(size),
+        }
+    }
+}
+
+/// Whether a machine's network device was its own before it was set, or
+/// still its profile's and made its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnNic {
+    Had,
+    Made,
+}
+
 /// What a machine's root disk holds, as its host reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RootUsage {
@@ -233,6 +373,15 @@ impl Run {
             within: Bound::Within(within),
             guest_limit: None,
             keep: Keep::FirstLine,
+        }
+    }
+
+    /// `cmd` as `who`, its output on the terminal and nothing kept, ended
+    /// at `within`.
+    pub fn streamed(who: Who, cmd: GuestCommand, within: Duration) -> Run {
+        Run {
+            keep: Keep::Stream,
+            ..Run::new(who, cmd, within)
         }
     }
 }
@@ -417,5 +566,62 @@ mod tests {
     fn a_secret_shows_only_its_length() {
         let s = Secret::new("hunter2");
         assert_eq!(format!("{s:?}"), "Secret(7 bytes)");
+    }
+
+    /// Incus's own forms of a limit read; a limit not set is none; only a
+    /// value Incus would not take fails.
+    #[test]
+    fn limits_read_in_incus_s_forms() {
+        assert_eq!(CpuLimit::parse(""), Some(CpuLimit::None));
+        assert_eq!(CpuLimit::parse("4\n"), Some(CpuLimit::Count(4)));
+        assert_eq!(CpuLimit::parse("0-3"), Some(CpuLimit::Pinned("0-3".into())));
+        assert_eq!(CpuLimit::parse("0,2"), Some(CpuLimit::Pinned("0,2".into())));
+        assert_eq!(
+            CpuLimit::parse("0-1,4"),
+            Some(CpuLimit::Pinned("0-1,4".into()))
+        );
+        for bad in ["0", "lots", "1-", ",2", "99999", "-1"] {
+            assert_eq!(CpuLimit::parse(bad), None, "{bad}");
+        }
+        assert_eq!(MemoryLimit::parse(""), Some(MemoryLimit::None));
+        for (text, bytes) in [
+            ("8GiB", 8u64 << 30),
+            ("512MiB", 512 << 20),
+            ("4KiB", 4 << 10),
+            ("1TiB", 1 << 40),
+            ("2GB", 2_000_000_000),
+            ("3MB", 3_000_000),
+            ("5kB", 5_000),
+            ("1024B", 1024),
+            ("1024", 1024),
+            ("1024 bytes", 1024),
+            ("2PB", 2_000_000_000_000_000),
+            ("1EB", 1_000_000_000_000_000_000),
+            ("3PiB", 3 << 50),
+            ("1EiB", 1 << 60),
+        ] {
+            assert_eq!(
+                MemoryLimit::parse(text),
+                Some(MemoryLimit::Bytes(bytes)),
+                "{text}"
+            );
+        }
+        assert_eq!(MemoryLimit::parse("50%"), Some(MemoryLimit::Percent(50)));
+        for bad in [
+            "lots", "8gib", "0MiB", "0%", "101%", "8 GiB", "-1GiB", "20EiB", "bytes",
+        ] {
+            assert_eq!(MemoryLimit::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_memory_limit_says_its_largest_whole_unit() {
+        let said = |t: &str| MemoryLimit::parse(t).unwrap().to_string();
+        assert_eq!(said("4096MiB"), "4GiB");
+        assert_eq!(said("1536MiB"), "1536MiB");
+        assert_eq!(said("2GB"), "2000000000B");
+        assert_eq!(said("50%"), "50%");
+        assert_eq!(said(""), "");
+        assert_eq!(CpuLimit::parse("0-3").unwrap().to_string(), "0-3");
     }
 }

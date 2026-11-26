@@ -1478,3 +1478,6 @@ HostMessageSet::args	factory-api internal, 2.0
 # ask_candidates was used by another crate (the workshop). The \b form,
 # since the fixed string is inside the live item_ask_candidates.
 \bask_candidates\b	obeya, 2.0
+
+# industry's releases no longer come from its GitHub repository.
+\bprovision::layout::release::REPO\b	#1824
