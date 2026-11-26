@@ -4,7 +4,13 @@ use github_client::anonymous::{Anonymous, clean_words, last_page};
 use serde_json::json;
 use testing::fake_http as fake;
 
-const REPO_PATH: &str = "/repos/acme/web";
+macro_rules! repo_path {
+    () => {
+        "/repos/acme/web"
+    };
+}
+
+const REPO_PATH: &str = repo_path!();
 
 #[test]
 fn clean_words_keeps_letters_digits_and_spaces() {
@@ -73,10 +79,22 @@ fn an_issue(n: u64) -> serde_json::Value {
 
 /// An issue at `n` whose answer says `left` calls remain, renewing at `reset`.
 fn set_low(github: &fake::Fake, n: u64, left: &str, reset: &str) {
-    github.set_raw(
+    set_low_at(
+        github,
         &format!("{REPO_PATH}/issues/{n}"),
+        &an_issue(n),
+        left,
+        reset,
+    );
+}
+
+/// `body` at `path`, with an answer that says `left` calls remain, renewing
+/// at `reset`.
+fn set_low_at(github: &fake::Fake, path: &str, body: &serde_json::Value, left: &str, reset: &str) {
+    github.set_raw(
+        path,
         200,
-        &an_issue(n).to_string(),
+        &body.to_string(),
         &[
             ("x-ratelimit-remaining", left),
             ("x-ratelimit-reset", reset),
@@ -103,6 +121,7 @@ async fn a_tokenless_read_stops_at_the_reserve() {
     let seen = github.seen().len();
     github.set(&format!("{REPO_PATH}/issues/14"), 200, &an_issue(14));
     assert!(a.issue_as("acme/web", 14, None).await.is_err());
+    assert!(a.search_as("acme/web", "some words", None).await.is_err());
     assert_eq!(github.seen().len(), seen, "nothing was asked");
 }
 
@@ -138,4 +157,135 @@ async fn a_read_with_a_token_neither_honours_nor_sets_the_reserve() {
         seen + 1,
         "the token's read still asked"
     );
+}
+
+const ISSUE: &str = concat!(repo_path!(), "/issues/12");
+const SEARCH: &str = "/search/issues";
+
+#[tokio::test]
+async fn a_refusal_waits_for_the_reset() {
+    for status in [403, 429] {
+        let github = fake::start();
+        let a = Anonymous::new_at(&github.url);
+        let reset = reset_in(60);
+        github.set_raw(
+            ISSUE,
+            status,
+            "{\"message\": \"rate limited\"}",
+            &[("x-ratelimit-reset", &reset)],
+        );
+        assert!(a.issue_as("acme/web", 12, None).await.is_err());
+        let seen = github.seen().len();
+        github.set(ISSUE, 200, &an_issue(12));
+        assert!(a.issue_as("acme/web", 12, None).await.is_err());
+        assert!(a.search_as("acme/web", "some words", None).await.is_err());
+        assert_eq!(github.seen().len(), seen);
+    }
+}
+
+#[tokio::test]
+async fn searches_have_an_allowance_of_their_own() {
+    // GitHub counts 10 searches a minute apart from the 60 calls an hour, so
+    // a figure from a search says nothing of what the gate has left.
+    let github = fake::start();
+    let a = Anonymous::new_at(&github.url);
+    let reset = reset_in(60);
+    set_low_at(&github, SEARCH, &json!({"items": []}), "3", &reset);
+    assert!(a.search_as("acme/web", "some words", None).await.is_ok());
+    github.set(ISSUE, 200, &an_issue(12));
+    assert!(a.issue_as("acme/web", 12, None).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_refusal_with_a_reset_gone_by_does_not_wait() {
+    let github = fake::start();
+    let a = Anonymous::new_at(&github.url);
+    let reset = reset_in(-10);
+    github.set_raw(ISSUE, 403, "{}", &[("x-ratelimit-reset", &reset)]);
+    assert!(a.issue_as("acme/web", 12, None).await.is_err());
+    github.set(ISSUE, 200, &an_issue(12));
+    assert!(a.issue_as("acme/web", 12, None).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_403_without_a_reset_still_waits() {
+    let github = fake::start();
+    let a = Anonymous::new_at(&github.url);
+    github.set_raw(ISSUE, 403, "{}", &[]);
+    assert!(a.issue_as("acme/web", 12, None).await.is_err());
+    let seen = github.seen().len();
+    assert!(a.search_as("acme/web", "some words", None).await.is_err());
+    assert_eq!(github.seen().len(), seen);
+}
+
+#[tokio::test]
+async fn the_search_query_names_the_repository_once() {
+    let github = fake::start();
+    let a = Anonymous::new_at(&github.url);
+    github.set(
+        SEARCH,
+        200,
+        &json!({"items": [
+            {"number": 3, "title": "Three", "state": "open", "body": "not given"},
+            {"number": 4, "title": "Four", "state": "closed"},
+        ]}),
+    );
+    let v = a
+        .search_as("acme/web", "repo:other/private x", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        v["results"],
+        json!([
+            {"number": 3, "title": "Three", "state": "open"},
+            {"number": 4, "title": "Four", "state": "closed"},
+        ])
+    );
+    let seen = github
+        .seen()
+        .into_iter()
+        .find(|c| c.path == SEARCH)
+        .unwrap();
+    let q = seen
+        .query
+        .split('&')
+        .find_map(|p| p.strip_prefix("q="))
+        .unwrap();
+    assert_eq!(decode(q), "repo:acme/web is:issue repoother private x");
+}
+
+#[tokio::test]
+async fn a_search_gives_at_most_five() {
+    let github = fake::start();
+    let a = Anonymous::new_at(&github.url);
+    let items: Vec<serde_json::Value> = (1..=9)
+        .map(|n| json!({"number": n, "title": "t", "state": "open"}))
+        .collect();
+    github.set(SEARCH, 200, &json!({"items": items}));
+    let v = a.search_as("acme/web", "some words", None).await.unwrap();
+    assert_eq!(v["results"].as_array().unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn a_search_with_nothing_left_of_its_words_asks_nothing() {
+    let github = fake::start();
+    let a = Anonymous::new_at(&github.url);
+    assert!(a.search_as("acme/web", "::", None).await.is_err());
+    assert_eq!(github.asked(SEARCH), 0);
+}
+
+fn decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap());
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap()
 }

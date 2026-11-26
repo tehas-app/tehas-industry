@@ -657,9 +657,11 @@ The counts whose max is above their fork value at fork-era paths, each
 with what raised it and the step that brings it back. The trio's gate
 fails any count left above its fork value at the end, so each must be
 cleared before readiness. `provision-loop` (0 at the fork, 1 now) is no
-rise but a floor, the owner's D3 (see Floors). The six other counts above
-their fork value at today's paths are at or below it at fork-era paths:
-the moves raised the count, not the code.
+rise but a floor, the owner's D3 (see Floors). The one other count above
+its fork value at today's paths is `fake-github-shapes` (24): its 0 at the
+fork is a measure of the file then living elsewhere, and it is 31 at
+fork-era paths, so the number is the fake's own shape, not code added
+since.
 
 None since #1671: `tests-chat-wire` (63 at the fork, 64 since #1562's answer press) fell to 56 when the terminal chat's tests went, under its fork value, so the table that listed it is empty. A pull request that raises a count above its fork value adds a row here with the step that takes it back.
 
@@ -768,7 +770,7 @@ pages' and Obeya's JSON). R4 stays partial.
 - Retries outside adapters: workshop-sync/src/assistant.rs:119-163 (the model, 10 tries); industry-host/src/settings_phase.rs:130-154, github_setup.rs:406-433, creds.rs:331-375, check.rs:49,318 (shell loops).
 - No time limit: provision/src/create.rs:234-289 (`run` for launch, clone, apt, setup; industry's before I7 step 12); workshop-sessions relay.rs:136; fleet run.rs:87-163; remanufacture read.rs:291-305; xtask lib.rs:723-740.
 - The factory port gives callers a raw `Output` (an exit status, bytes, a line of stderr) and each caller reads the exit itself (`ok`, `not_yet`, `answered`): factory-api/src/factory.rs. Named outcomes come with the typed `Backend` at I9.
-- Errors swallowed: industry/src/om.rs:269 (`let _ = save_state`), reviews.rs:549; settings front at lib.rs:7003 (an unreadable factory.toml is `public = false`).
+- Errors swallowed: industry/src/om.rs:318 (`let _ = save_state`); settings front at lib.rs:5982 (an unreadable factory.toml is `public = false`).
 - No one owns the GitHub points budget (the plan's I4).
 - `session::Keep` (since I7's workshop prep) returns `Result<_, String>` from each of its ten calls, the store's error text, and the session writes each failure to its log and goes on. It stays so until the named outcomes come with the ports (I4), as for the other ports below.
 - Almost every port returns `Result<_, String>`; the named outcomes are few (github-client Failure and WriteFailure, mcp's `McpError`, which gains `Unreadable` for an answer that does not read at I8's first part, factory-api StartAsk and RefreshAsk, milestones Merge, analytics Answer, disk Outcome, lifecycle Stop).
@@ -777,11 +779,10 @@ pages' and Obeya's JSON). R4 stays partial.
 
 - Tests name GitHub paths in 9 files (`tests-github-paths` 28 since the concierge went in 2.0; 185 in 36 files when #1552 counted the fakes, by crate below). The fakes in `crates/testing` count in the GitHub and R4 checks since #1552: a fake shaped by the supplier's wire is an R7 break, as tehas-obeya counts its fixture: industry 77, millwright 54, workshop 37, wizard 5, testing 5, fleet 4 (engineer 1 until it went in 2.0).
 - The fake GitHub answers by path and query text, and its pages are hand-written JSON (github-client/src/fake.rs, testing/src/fake_github.rs before I4 slice 23), as are the workshop fixtures issues-pages.json, closed-issues-pages.json and ticket-pages.json.
-- A live bug the fixtures hide: workshop-sync/src/achievements.rs:796 counts a PR's lines only when `merged == true`, but CLOSED_QUERY (workshop-sync/src/github.rs:149) never asks for `merged`, so the cards' lines and throughput are never shown with real answers. It changes behaviour, so it is the owner's call.
-- Tests pin Incus's command line (`tests-incus-argv` 302 since the concierge went, five fewer since #1592 took out the old workshop containers' tests and one fewer since #1776 took the patrol's), tehas's (`tests-tehas-argv` 63 when the concierge went), the chat wire (`tests-chat-wire` 32, 48 before the concierge went, 56 before the engineer went in 2.0, 64 before the terminal chat went) and GraphQL text (`tests-graphql-text` 1), all added by #1552 at their counts.
+- Tests pin Incus's command line (`tests-incus-argv` 302 since the concierge went, five fewer since #1592 took out the old workshop containers' tests and one fewer since #1776 took the patrol's), tehas's (`tests-tehas-argv` 63 when the concierge went, 66 added at that count; 68 before I6 (#1550) took gate.rs's two order-argument asserts), the chat wire (`tests-chat-wire` 32 since the concierge went, 48 before that, 56 before the engineer went in 2.0, 64 before the terminal chat went) and GraphQL text (`tests-graphql-text` 1, 25 when #1552 added it: I4's slices 14 to 18 took the documents into the adapter, 20 to 11 to 1), all added by #1552 at their counts.
 - Hand-copied tehas samples (`hand-copied-tehas-fixtures` 24), and about 60 vendored samples no test reads.
 - Fakes in supplier terms: Backend fakes dispatch on tehas argv (industry-loop/tests/it/loop.rs:113-131, industry's before I7 step 14, rewritten in 8 files), about 20 Runner fakes match argv, container tests match `incus exec` strings, the wizard tests drive the workshop's `/wizard/*` paths (49 literals).
-- No contract tests on recorded samples for the GitHub adapters, the Incus answers, `store check`, or the om tracker.
+- The code host has recorded contract tests: `github-client` `src/ports/tests/recorded.rs` plays five live read-only recordings of a public repository (`src/ports/tests/samples/recorded/`) through the real `Site`, and its `#[ignore]`d recorder regenerates them. Its GraphQL and token reads wait for a recording an operator runs with the factory's credential. None yet for the other GitHub adapters (workshop-sync's and industry-host's pages are hand-written), the Incus answers, `store check` (provision's adopt tests answer it with a hand-written const), or the om tracker (industry's om tests run on tehas's fake site).
 - Test layout: gate-client/tests/gate.rs, decision/tests/decision.rs and ticket-text/tests/neutral.rs are outside `tests/it/main.rs` (github-app's went into github-client's at I7).
 - A workspace lint lives in a crate's test: queue/tests/it/labels.rs:79-131 scans every crate; testing/tests/it/one_of_each.rs and workspace_members.rs likewise. These move into `architecture.toml` (`label-words`) or xtask.
 - The release workflow runs the gate with no browser or tsc, so it skips the page and type checks (testing/src/browser.rs:29-31).
@@ -825,15 +826,14 @@ generator's walk of industry's exit statuses stays whole as I7 carves it.
 Not refactoring. Each changes behaviour, so each is the owner's before a
 step takes it:
 
-- workshop-sync/src/achievements.rs:796 and github.rs:149: the `merged` field the query never asks for (above, R7).
-- provision/src/lifecycle.rs:544: `tag_key` gives every pre-release one rank, so `newer` (lifecycle.rs:535) cannot order v1.1.0-rc.9 against v1.1.0-rc.10; industry-host/src/upgrade.rs orders them. `below_lowest` is unaffected while `LOWEST` is a release (v1.0.0).
-- industry/src/om.rs:269: a failed state write is dropped.
-- settings/src/lib.rs:7003: an unreadable factory.toml reads as not public.
-- mcp/src/main.rs:958: the tickets index is opened read-write and created if missing.
-- mcp/src/main.rs:855-856: the inbox query selects a 14th column no one reads.
-- `MW_PASS_MINUTES` (internal) overrides `[workshop] pass_minutes` (public), settings/src/lib.rs:129,1245-1280.
+- provision/src/lifecycle.rs:540: `tag_key` gives every pre-release one rank, so `newer` (lifecycle.rs:531) cannot order v1.1.0-rc.9 against v1.1.0-rc.10; industry-host/src/upgrade.rs orders them. `below_lowest` is unaffected while `LOWEST` is a release (v1.0.0).
+- industry/src/om.rs:318: a failed state write is dropped.
+- settings/src/lib.rs:5982: an unreadable factory.toml reads as not public.
+- mcp/src/main.rs:989: the tickets index is opened read-write and created if missing, beside a doc comment that says read.
+- mcp/src/main.rs:872,888: the inbox query selects a 14th column, a comment count, that no reader takes.
+- `MW_PASS_MINUTES` (internal) overrides `[workshop] pass_minutes` (public), settings/src/lib.rs:130,1038-1067.
 - The gateway's records path has two sources: industry-loop/src/usage.rs:920 and deploy/system/industry-gateway.service.
-- A real person's login is the fake's filer and a test's sample text (github-client/src/fake.rs, testing/src/fake_github.rs:1112 before I4 slice 23, workshop-sync/src/flow.rs:469).
+- A real person's login is the fake's filer of a made issue (github-client/src/fake.rs:1176) and a test's sample text (workshop-sync/src/flow.rs:467-470); the shared fake's copy went with testing/src/fake_github.rs at I4 slice 23, and the sign-in login is `signed-in-person` since (fake.rs:29).
 
 ## Grades
 

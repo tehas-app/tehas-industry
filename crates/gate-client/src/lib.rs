@@ -197,6 +197,12 @@ pub async fn plugin_skills(
         .map_err(|_| "the gate's factory plugin-skills is not a list of skills".to_owned())
 }
 
+/// The issue numbers the gate may be asked for: tehas refuses the rest, so
+/// industry never sends them. One guard for every caller here.
+fn issue_ok(n: u64) -> bool {
+    (1..=factory_api::ISSUE_MAX).contains(&n)
+}
+
 /// A factory's `tehas history --json --issue <n>`, as the gate's `factory
 /// history <p> --issue <n>` prints it. A number tehas would refuse is not
 /// sent.
@@ -205,7 +211,7 @@ pub async fn factory_history_issue(
     project: &str,
     n: u64,
 ) -> Result<factory_api::History, String> {
-    if factory_api::history_issue(n).is_none() {
+    if !issue_ok(n) {
         return Err(format!("#{n} is not an issue number"));
     }
     let n = n.to_string();
@@ -404,7 +410,7 @@ pub async fn factory_question(
     project: &str,
     n: u64,
 ) -> Result<factory_api::factory::QuestionOutcome, String> {
-    if !(1..=factory_api::ISSUE_MAX).contains(&n) {
+    if !issue_ok(n) {
         return Err(format!("#{n} is not an issue number"));
     }
     let n = n.to_string();
