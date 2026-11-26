@@ -193,7 +193,11 @@ fn a_page_of_sessions_reads_its_runs_and_its_cursor() {
     assert_eq!(Sessions::read(&json!({})).unwrap().sessions, None);
     // A list that is there must be a list, null among them: none of these
     // reads as a page with no runs.
-    for bad in [json!({"sessions": "x"}), json!({"sessions": null}), json!({"sessions": 5})] {
+    for bad in [
+        json!({"sessions": "x"}),
+        json!({"sessions": null}),
+        json!({"sessions": 5}),
+    ] {
         let err = Sessions::read(&bad).unwrap_err();
         assert!(err.starts_with("factory_sessions: "), "{bad}: {err}");
     }
@@ -254,7 +258,11 @@ fn session_lines_keep_each_run_as_given() {
     assert_eq!(page.next, None);
     // The list is read whole, as in a page of Sessions: left out, null or
     // not a list, the answer does not read as a page with no runs.
-    for answer in [json!({"next": null}), json!({"sessions": null}), json!({"sessions": 5})] {
+    for answer in [
+        json!({"next": null}),
+        json!({"sessions": null}),
+        json!({"sessions": 5}),
+    ] {
         let err = SessionLines::read(&answer).unwrap_err();
         assert!(err.starts_with("factory_sessions: "), "{answer}: {err}");
     }
