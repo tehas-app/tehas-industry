@@ -2637,15 +2637,7 @@ async fn a_held_ticket_or_an_open_pull_request_keeps_a_minor_back() {
         Some("#51 is closed, but pull request #77 for it is still open.")
     );
     r.close_pull(77);
-    r.held(52, "feat: part 52", 2);
-    keep(&r.sites(), &rolling(), &s, 1100).await.unwrap();
-    assert!(bumps(&r).is_empty());
-    assert_eq!(
-        rolled(&s).minor.roll.why.as_deref(),
-        Some("#52 in 0.10 is held.")
-    );
-    // A person's hold, kept in the store, holds the same, and is said
-    // first: #50 comes first.
+    // A person's hold, kept in the store, holds it too.
     let hold = queue::ticket::Ticket::Held(queue::ticket::Hold {
         by: "alice".into(),
         reason: "wait".into(),

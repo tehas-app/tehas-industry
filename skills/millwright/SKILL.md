@@ -30,8 +30,8 @@ hold the slower work:
 - `../millwright-improve/SKILL.md`: eras, and improving this skill from what
   the passes recorded.
 - `../millwright-shape/SKILL.md`: writing an issue a run can finish: resume
-  and scope notes, splits through the planner, new issues, and industry's
-  cycle findings.
+  and scope notes, splits through the planner, new issues, and cycle
+  findings (`tehas:improvement`).
 - `../millwright-release/SKILL.md`: a patch or minor release: what is in it,
   tracked in one issue, through tag, deploy and checks. While one is open,
   each pass runs its steps first.

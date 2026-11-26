@@ -124,10 +124,21 @@ impl Board {
     }
 
     /// The open issues the last sync of `factory` read, by number, for the
-    /// first view of a ticket page.
-    pub fn open_read(&self, factory: &str, open: BTreeMap<u64, tehas_ports::WorkItem>) {
+    /// first view of a ticket page, and those it could not read
+    /// (`left_out`), each with why in a person's words, which Obeya's
+    /// tickets and releases answers list as `left_out`. Both are set under
+    /// one lock, so no answer sees a ticket gone from `open` and not yet
+    /// left out.
+    pub fn open_read(
+        &self,
+        factory: &str,
+        open: BTreeMap<u64, tehas_ports::WorkItem>,
+        left_out: BTreeMap<u64, String>,
+    ) {
         if let Some(tab) = self.tabs.get(factory) {
-            lock(&tab.synced).open = open;
+            let mut s = lock(&tab.synced);
+            s.open = open;
+            s.left_out = left_out;
         }
     }
 
@@ -361,6 +372,10 @@ pub struct Synced {
     /// Each open issue as the last sync read it: a ticket page's first view
     /// is built from it with no call to GitHub.
     pub open: BTreeMap<u64, tehas_ports::WorkItem>,
+    /// Each open issue the last sync could not read, with why in a
+    /// person's words (`github::outcome_clause`, `Speaker::Plain`): in no
+    /// view and not in `open`. Obeya's answers list them as `left_out`.
+    pub left_out: BTreeMap<u64, String>,
     /// When the sync under way began its read, and when the one that gave
     /// `view` began: what the milestones pass changed after it is not in
     /// `view`.
@@ -403,6 +418,10 @@ pub enum Change {
     /// A new answer of the gate's `usage --json`, which holds every
     /// factory's tokens: every stream hears.
     Usage,
+    /// A factory's milestones pass read a view other than the one kept:
+    /// its releases, and the basis a release move is checked against, may
+    /// have changed, while its queue and tickets did not.
+    Releases(String),
     /// The milestones pass filled a factory's next release from the
     /// backlog: the release's title and the tickets moved into it.
     Refill(String, String, Vec<u64>),
