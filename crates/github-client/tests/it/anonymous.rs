@@ -4,7 +4,13 @@ use github_client::anonymous::{Anonymous, Seen, clean_words, gate_reserve, last_
 use serde_json::json;
 use testing::fake_http as fake;
 
-const REPO_PATH: &str = "/repos/acme/web";
+macro_rules! repo_path {
+    () => {
+        "/repos/acme/web"
+    };
+}
+
+const REPO_PATH: &str = repo_path!();
 
 #[test]
 fn clean_words_keeps_letters_digits_and_spaces() {
@@ -122,10 +128,22 @@ fn an_issue(n: u64) -> serde_json::Value {
 
 /// An issue at `n` whose answer says `left` calls remain, renewing at `reset`.
 fn set_low(github: &fake::Fake, n: u64, left: &str, reset: &str) {
-    github.set_raw(
+    set_low_at(
+        github,
         &format!("{REPO_PATH}/issues/{n}"),
+        &an_issue(n),
+        left,
+        reset,
+    );
+}
+
+/// `body` at `path`, with an answer that says `left` calls remain, renewing
+/// at `reset`.
+fn set_low_at(github: &fake::Fake, path: &str, body: &serde_json::Value, left: &str, reset: &str) {
+    github.set_raw(
+        path,
         200,
-        &an_issue(n).to_string(),
+        &body.to_string(),
         &[
             ("x-ratelimit-remaining", left),
             ("x-ratelimit-reset", reset),
@@ -190,7 +208,7 @@ async fn a_read_with_a_token_neither_honours_nor_sets_the_reserve() {
     );
 }
 
-const ISSUE: &str = "/repos/acme/web/issues/12";
+const ISSUE: &str = concat!(repo_path!(), "/issues/12");
 const SEARCH: &str = "/search/issues";
 
 #[tokio::test]
@@ -221,15 +239,7 @@ async fn searches_have_an_allowance_of_their_own() {
     let github = fake::start();
     let a = Anonymous::new_at(&github.url);
     let reset = reset_in(60);
-    github.set_raw(
-        SEARCH,
-        200,
-        &json!({"items": []}).to_string(),
-        &[
-            ("x-ratelimit-remaining", "3"),
-            ("x-ratelimit-reset", &reset),
-        ],
-    );
+    set_low_at(&github, SEARCH, &json!({"items": []}), "3", &reset);
     assert!(a.search_as("acme/web", "some words", None).await.is_ok());
     github.set(ISSUE, 200, &an_issue(12));
     assert!(a.issue_as("acme/web", 12, None).await.is_ok());
