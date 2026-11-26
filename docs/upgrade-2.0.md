@@ -138,10 +138,11 @@ in the settings repository before the upgrade.
 5. **Drain each factory by hand, first.**
 
    ```
-   sudo industry factory drain <factory> --repo <settings> --reason "2.0 upgrade"
+   sudo industry factory drain <factory> --reason "2.0 upgrade"
    ```
 
-   The loop is off, so drain by hand. `factory upgrade` ends with an
+   The loop is off, so drain by hand. Name no `--repo`: through the host
+   it is the host user's own drain, and its hold note names the person. `factory upgrade` ends with an
    undrain that clears the limit it set, so a factory drained only by it
    would run the window with no limit. A drain a person holds stays held
    through the move, and step 11 clears it. A drain waits its running
@@ -162,13 +163,15 @@ in the settings repository before the upgrade.
    as for any factory upgrade. Each run ends "it was drained before, so
    it stays drained".
 
-7. **Move each factory to tehas v2.0.0-alpha.1, still under industry
-   1.0.x.** Industry 2.0 refuses a factory below v2.0.0-alpha.1, so the
-   factories move first, while 1.0.x, which takes any tag from v1.0.0,
-   still runs the host. For each factory:
+7. **Move each factory to the tehas 2.0 tag its settings pin names,
+   still under industry 1.0.x.** Industry 2.0 refuses a factory below
+   v2.0.0-alpha.1 — that tag is the floor, and the settings' pin may
+   name a higher 2.0 tag: target what the pin names. The factories move
+   first, while 1.0.x, which takes any tag from v1.0.0, still runs the
+   host. For each factory:
 
    ```
-   sudo industry factory upgrade <factory> --tag v2.0.0-alpha.1
+   sudo industry factory upgrade <factory> --tag <the pinned 2.0 tag>
    ```
 
    tehas 1.4.x's `tehas update --to` takes a prerelease only when its tag
@@ -193,8 +196,11 @@ in the settings repository before the upgrade.
    ```
 
 9. **Check each machine reports its tag.** Run `sudo industry factory
-   upgrade <factory>` again, with no `--tag`: it says the factory is
-   already at it. Do not go on while one is short: 2.0 cannot finish it.
+   upgrade <factory>` again, with no `--tag`: it must report the factory
+   as already at the tag of step 7. Without `--tag`, 1.0.1 moves a
+   factory that is behind: if this run starts a move, that factory was
+   behind, so finish step 7 for it and check again. Do not go on while
+   one is short: 2.0 cannot finish it.
 
 10. **Upgrade the host.**
 
