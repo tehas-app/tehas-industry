@@ -226,3 +226,140 @@ fn a_zero_memory_names_limits_memory() {
     );
     no_misses(&m);
 }
+
+// --- The live samples beside the floor ---------------------------------------
+//
+// Each floor case above whose answer was recorded live on Incus 7.6
+// (`live/recorded.json`, IND-G1 slice 2) and reads the same in the words the
+// adapter reads, replayed from the recording. The live instance is alpine,
+// so its names and values are the recorder's, not the floor's.
+
+/// The live samples recorded under each step named in `froms`, in the
+/// order they were recorded.
+fn live(froms: &[&str]) -> IncusMachines<Replay> {
+    let all = super::samples("live/recorded.json");
+    let picked: Vec<_> = all
+        .into_iter()
+        .filter(|s| froms.contains(&s.from.as_str()))
+        .collect();
+    assert!(!picked.is_empty(), "no live sample for {froms:?}");
+    IncusMachines::new(Replay::new(&picked))
+}
+
+fn recorded() -> Target {
+    factory("industry-record-x")
+}
+
+fn sh(script: &str) -> Run {
+    Run::new(
+        Who::Root,
+        GuestCommand::new("sh", &["-c", script]).unwrap(),
+        Duration::from_secs(25),
+    )
+}
+
+#[test]
+fn a_live_state_reads_as_the_floor_s() {
+    let m = live(&["the state JSON of a running instance"]);
+    assert_eq!(m.state(&recorded()), Ok(Presence::Running));
+    no_misses(&m);
+    let m = live(&["the state JSON of a stopped instance"]);
+    assert_eq!(m.state(&recorded()), Ok(Presence::Stopped));
+    no_misses(&m);
+    let m = live(&["query of an instance that is not there: not found"]);
+    assert_eq!(
+        m.state(&factory("industry-record-x-gone")),
+        Ok(Presence::Missing)
+    );
+    no_misses(&m);
+}
+
+#[test]
+fn live_ids_read_as_the_floor_s() {
+    let m = live(&["id of a user"]);
+    let ids = m.ids(&recorded(), &UserName::new("root").unwrap()).unwrap();
+    assert_eq!((ids.uid, ids.gid), (0, 0));
+    no_misses(&m);
+}
+
+#[test]
+fn the_live_version_reads_as_the_floor_s() {
+    let m = live(&["--version"]);
+    assert_eq!(m.version(), Ok(Some(Version { major: 7, minor: 6 })));
+    no_misses(&m);
+}
+
+/// The instance's own device, with no address and no filtering set: Incus
+/// answers an empty line for each, which reads as not set.
+#[test]
+fn a_live_own_device_reads_as_the_floor_s() {
+    let m = live(&["config device get of the instance's own nic"]);
+    assert_eq!(
+        m.nic(&recorded()),
+        Ok(Some(Nic {
+            port_isolated: false,
+            ipv4: None,
+            ipv4_filtered: false,
+        }))
+    );
+    no_misses(&m);
+}
+
+#[test]
+fn a_live_launch_asks_first_as_the_floor_s() {
+    let m = live(&["info of an instance not there yet, then its launch"]);
+    let spec = MachineSpec {
+        image: provision::Image::new("images:alpine/3.22").unwrap(),
+        size: Size::new(1, 512).unwrap(),
+        apparmor: None,
+        nic: Nic {
+            port_isolated: false,
+            ipv4: None,
+            ipv4_filtered: false,
+        },
+        kind: Kind::Service,
+    };
+    assert_eq!(m.launch(&recorded(), &spec), Ok(()));
+    no_misses(&m);
+}
+
+/// Streamed, a run in a stopped machine is its exit 1, as the floor's; kept
+/// as a question, Incus's own refusal reads as not running.
+#[test]
+fn a_live_run_in_a_stopped_machine_reads_as_the_floor_s() {
+    let stopped = ["exec in a stopped instance: not running"];
+    let m = live(&stopped);
+    let run = Run {
+        keep: Keep::Stream,
+        within: Bound::Unbounded,
+        ..sh("true")
+    };
+    assert_eq!(m.exec(&recorded(), &run).unwrap().ended, Ended::Exit(1));
+    no_misses(&m);
+    let m = live(&stopped);
+    assert!(matches!(
+        m.exec(&recorded(), &sh("true")),
+        Err(Fault::NotRunning(_))
+    ));
+    no_misses(&m);
+}
+
+#[test]
+fn a_live_read_reads_as_the_floor_s() {
+    let m = live(&["cat of a file there", "cat of a file not there"]);
+    let there = GuestPath::new("/root/recorded").unwrap();
+    assert_eq!(
+        m.read(&recorded(), &there),
+        Ok(Some(b"recorded\n".to_vec()))
+    );
+    let gone = GuestPath::new("/root/not-there").unwrap();
+    assert_eq!(m.read(&recorded(), &gone), Ok(None));
+    no_misses(&m);
+}
+
+#[test]
+fn a_live_size_reads_as_the_floor_s() {
+    let m = live(&["config get of the limits"]);
+    assert_eq!(m.size(&recorded()), Ok(Size::new(1, 512).unwrap()));
+    no_misses(&m);
+}
