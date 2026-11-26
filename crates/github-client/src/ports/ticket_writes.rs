@@ -50,7 +50,7 @@ use tehas_ports::{
 
 use super::board_cache::around;
 use super::issue_reads::{
-    self, ByNumber, INCONSISTENT, Items, MALFORMED, Page, Var, of_item, project_vars,
+    self, ByNumber, INCONSISTENT, INVALID, Items, MALFORMED, Page, Var, of_item, project_vars,
 };
 use super::marker_write;
 use super::pools::Asked;
@@ -185,10 +185,6 @@ pub(crate) fn unsent(o: Outcome) -> Outcome {
     }
 }
 
-pub(crate) fn invalid() -> Outcome {
-    Outcome::Refused(Refusal::Invalid)
-}
-
 /// `text` ends with `tail`, ASCII case folded: GitHub names a project in
 /// any case.
 pub(crate) fn ends_with_folded(text: &str, tail: &str) -> bool {
@@ -201,7 +197,7 @@ pub(crate) fn ends_with_folded(text: &str, tail: &str) -> bool {
 pub(crate) fn label_of(mark: &Mark) -> Got<String> {
     let label = words::mark_name(mark);
     if label.is_empty() {
-        return Err(invalid());
+        return Err(INVALID);
     }
     Ok(label)
 }
@@ -386,7 +382,7 @@ impl Items {
         ask.body = body
             .map(serde_json::to_string)
             .transpose()
-            .map_err(|_| invalid())?;
+            .map_err(|_| INVALID)?;
         let project = self.project();
         let h = &mut self.h;
         around(self.cache.as_deref(), &project, || {
@@ -420,7 +416,7 @@ impl Items {
         let body = marker_write::write(text, markers, item)?;
         // GitHub takes no empty comment.
         if body.trim().is_empty() {
-            return Err(invalid());
+            return Err(INVALID);
         }
         self.there(n)?;
         let path = format!("{}/comments", self.issue_path(n));
@@ -540,7 +536,7 @@ impl Items {
     fn ensure(&mut self, spec: &MarkSpec) -> Did {
         let name = spec.name.as_str();
         if !matches!(words::mark_of(name), Some(Mark::Project(_))) {
-            return Err(invalid());
+            return Err(INVALID);
         }
         let read = |me: &mut Items| {
             let mut vars = project_vars(me, None);
@@ -586,10 +582,10 @@ impl Items {
     /// before any request: a project's own is `ensure`'s.
     fn prepare_label(&mut self, mark: &Mark) -> Did {
         if matches!(mark, Mark::Project(_)) {
-            return Err(invalid());
+            return Err(INVALID);
         }
         let name = label_of(mark)?;
-        let colour = words::label_colour(&name).ok_or_else(invalid)?;
+        let colour = words::label_colour(&name).ok_or(INVALID)?;
         let about = words::label_about(&name).unwrap_or_default();
         let read = |me: &mut Items| {
             let mut vars = project_vars(me, None);

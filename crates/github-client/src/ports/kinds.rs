@@ -14,7 +14,7 @@
 use serde::Deserialize;
 use tehas_ports::{ALL_MAX, Got, Kind, Outcome, Unread, Whole};
 
-use super::issue_reads::{Items, Page};
+use super::issue_reads::{Items, MALFORMED, Page};
 
 /// The question of a page of the project's types. A project that cannot
 /// be seen is answered as any read of it is.
@@ -62,7 +62,7 @@ impl Items {
             }
         }
         if left_out {
-            self.h.report(&Outcome::Unread(Unread::Malformed));
+            self.h.report(&MALFORMED);
         }
         Ok(Whole::new(kinds))
     }

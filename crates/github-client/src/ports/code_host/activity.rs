@@ -33,10 +33,10 @@ use tehas_ports::{
 };
 
 use super::super::identity::account_of;
-use super::super::issue_reads::ACCOUNT;
+use super::super::issue_reads::{ACCOUNT, MALFORMED};
 use super::super::site::Handle;
 use super::super::words;
-use super::changes::{at, malformed};
+use super::changes::at;
 
 /// The most events one question gives.
 const PAGE: u32 = 100;
@@ -214,11 +214,7 @@ impl Handle {
         // GitHub names a number it holds no pull request of in an error,
         // which `graphql_read` reads as `NotFound`; a null with none is no
         // answer.
-        let pull = data
-            .repository
-            .ok_or_else(malformed)?
-            .pull
-            .ok_or_else(malformed)?;
+        let pull = data.repository.ok_or(MALFORMED)?.pull.ok_or(MALFORMED)?;
         if pull.number != no.get() {
             return Err(Outcome::Unread(Unread::Inconsistent));
         }
@@ -232,7 +228,7 @@ impl Handle {
         for e in &pull.timeline.nodes {
             match e.kind.as_str() {
                 "PullRequestCommit" => {
-                    let c = e.commit.as_ref().ok_or_else(malformed)?;
+                    let c = e.commit.as_ref().ok_or(MALFORMED)?;
                     let when = c.committed_date.as_deref().map(at).transpose()?;
                     let by = account(c.author.as_ref().and_then(|a| a.user.as_ref()));
                     read.push((ChangeHappened::Pushed, by, when, when));
@@ -301,7 +297,7 @@ pub(crate) fn dated(times: &[Option<At>]) -> Result<Vec<At>, Outcome> {
     let mut before = None;
     let mut out = Vec::with_capacity(times.len());
     for (i, t) in times.iter().enumerate() {
-        let when = t.or(next[i]).or(before).ok_or_else(malformed)?;
+        let when = t.or(next[i]).or(before).ok_or(MALFORMED)?;
         if t.is_some() {
             before = *t;
         }

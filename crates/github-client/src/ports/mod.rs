@@ -200,7 +200,8 @@ pub async fn bot_id(
     site: &std::sync::Arc<dyn tehas_ports::Site>,
     caller: tehas_ports::Caller,
 ) -> tehas_ports::Got<u64> {
-    use tehas_ports::{AccountKind, Actor, Outcome, Scope, Unread};
+    use self::issue_reads::MALFORMED;
+    use tehas_ports::{AccountKind, Actor, Scope};
     let me = blocking(site, caller, |h| {
         h.identity(&Actor::Ours(Scope::Read))?.me()
     })
@@ -212,7 +213,7 @@ pub async fn bot_id(
         .filter(|id| *id != 0);
     match (me.kind, id) {
         (AccountKind::Ours, Some(id)) => Ok(id),
-        _ => Err(Outcome::Unread(Unread::Malformed)),
+        _ => Err(MALFORMED),
     }
 }
 
