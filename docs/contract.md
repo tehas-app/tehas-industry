@@ -257,6 +257,17 @@ and `skills`); "not on" and "cannot read" on the 24 factory routes, and
 "not on" on `who?factory=`; "plans no releases" on `GET releases` for
 milestones `none` and `hand`.
 
+**Every other refusal's words.** Only these four are compared as they
+are. Every other refusal's `error`, on any `/obeya/*` route, is a
+sentence for a person, not a key: its text may change in any 2.x minor
+release. What a program reads of such a refusal is its status, which
+says the class: for example 401 sign in, 403 not allowed, 404 not there,
+409 not now, 502 the code host failed, 503 the factory cannot be
+reached. Within one status the kinds are not told apart for programs: a
+409 is a running cycle, a stale plan or a release not prepared, among
+others. A later 2.x may add keys beside `error` on a refusal, which a
+reader that does not know them ignores ("Readers", under "The rules").
+
 **The stream's events.** From 2.0.0 the stream of `/obeya/f/<f>/events`
 carries, beside its hints, the envelope of each event industry raises
 about `f` (tehas-obeya#102): `id: <source> <name> <key>`, `event:
@@ -2133,6 +2144,17 @@ nothing out is as it was.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `left_out` on `GET /obeya/f/<f>/tickets` and `GET /obeya/f/<f>/releases`: `[{"issue", "why"}]`, each open ticket the last sync could not read, once, by number, never also a row; absent when there is none. `GET /obeya/f/<f>/queue` and its `held[].unread` are unchanged | field of an Obeya answer | Obeya's board, which today cannot tell a ticket the sync did not read from one that is not there. A reader that does not know the field ignores it. No `factory-api` item changes, so the end-to-end tests are not affected |
+
+### A refusal's words are for a person
+
+From 2.0.0 the contract says what a program may read of an `/obeya/*`
+refusal: its status, and the four sentences listed under "Obeya's
+answers". Every other refusal's `error` is for a person and may change
+in a 2.x minor release. Nothing in an answer changes.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The words of an `/obeya/*` refusal other than the four `obeya-sentence`s are for a person, not a key, and may change in a 2.x minor; the status says the class | contract text | Obeya, which compares only the key, "cannot read" and "plans no releases" sentences and reads a 409 by its status, so nothing it does changes. No `factory-api` item changes, so the end-to-end tests are not affected |
 
 ### Decided, and not made yet
 
