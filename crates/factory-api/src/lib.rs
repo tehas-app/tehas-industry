@@ -978,7 +978,7 @@ pub fn history_after(cursor: &str) -> Option<Vec<String>> {
     None
 }
 
-/// The largest issue number `history_issue` asks for: nine digits, as the
+/// The largest issue number factory-api sends to tehas: nine digits, as the
 /// ticket pages take them.
 pub const ISSUE_MAX: u64 = 999_999_999;
 
