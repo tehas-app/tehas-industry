@@ -579,3 +579,31 @@ fn ids_and_the_size_fail_in_create_s_words() {
         );
     }
 }
+
+/// fleet carries this line to a host over ssh: the factory's own command
+/// as its user, the line fleet's `Ssh` backend wrote itself before.
+#[test]
+fn a_factory_s_line_is_fleet_s_of_before() {
+    let incus = provision::backend::Incus {
+        user: "tehas".to_owned(),
+    };
+    let args = ["'api'".to_owned(), "'--json'".to_owned()];
+    assert_eq!(
+        incus.line("beta", &args).argv(),
+        [
+            "incus",
+            "exec",
+            "beta",
+            "--cwd",
+            "/home/tehas",
+            "--",
+            "runuser",
+            "-u",
+            "tehas",
+            "--",
+            "/home/tehas/tehas/bin/tehas",
+            "'api'",
+            "'--json'",
+        ]
+    );
+}

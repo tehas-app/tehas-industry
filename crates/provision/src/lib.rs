@@ -16,7 +16,6 @@
 pub mod adopt;
 pub mod analytics;
 pub mod archive;
-pub mod backend;
 pub mod create;
 pub mod disk;
 pub mod github;
@@ -28,6 +27,11 @@ pub mod lifecycle;
 
 mod incus;
 mod machines;
+
+/// The factory API's backend over Incus, at its place in the adapter since
+/// IND-G1 slice 12 and named here for one release: slice 13 takes this
+/// path out.
+pub use incus::factory as backend;
 
 pub use incus::argv::{BRIDGE, Line, PRESEED, PUT_SH};
 pub use incus::transport::{How, Local, OverRunner, Transport};
