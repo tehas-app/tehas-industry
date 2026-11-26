@@ -162,7 +162,8 @@ pub enum Fault {
         said: Said,
     },
     /// The call was made and its answer lost on the way back: a pipe or a
-    /// wait that failed. A write may have happened.
+    /// wait that failed, or an answer that is not text. A write may have
+    /// happened.
     Lost {
         op: Op,
         sent: Sent,

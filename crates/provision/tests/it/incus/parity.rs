@@ -58,6 +58,19 @@ impl Rec {
         self
     }
 
+    /// An answer whose output is `stdout`'s bytes, which need not be text.
+    pub(super) fn with_bytes(mut self, line: &str, status: i32, stdout: &[u8]) -> Rec {
+        self.answers.push((
+            line.to_owned(),
+            Answer::Out(Output {
+                status: Some(status),
+                stdout: stdout.to_vec(),
+                stderr: String::new(),
+            }),
+        ));
+        self
+    }
+
     pub(super) fn failing(mut self, line: &str, kind: io::ErrorKind, text: &'static str) -> Rec {
         self.answers.push((line.to_owned(), Answer::Io(kind, text)));
         self

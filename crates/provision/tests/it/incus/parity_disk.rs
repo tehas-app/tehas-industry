@@ -158,6 +158,10 @@ fn the_root_disk_reads_and_fails_as_at_a5044f55() {
     }
     for (r, said) in [
         (
+            host(50).with_bytes(STATE, 0, b"{\"disk\":\xff}"),
+            "a: its machine's state: not UTF-8".to_owned(),
+        ),
+        (
             host(50).with(STATE, 1, "", "Error: not found"),
             "a: its machine's state: exit 1: Error: not found".to_owned(),
         ),
@@ -232,6 +236,13 @@ fn a_malformed_root_figure_does_not_read() {
             (got, _) => panic!("{stdout}: {got:?}"),
         }
     }
+    // An answer that is not text is no figure that does not read: it broke
+    // on its way back.
+    let r = Rec::default().with_bytes(STATE, 0, b"\xff");
+    assert!(matches!(
+        over_runner(&r).root_disk_used(&a),
+        Err(Fault::Lost { .. })
+    ));
 }
 
 /// A turn with the prune step on runs the cleaner as at a5044f55: within

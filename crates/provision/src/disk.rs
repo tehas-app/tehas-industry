@@ -671,7 +671,8 @@ fn read_fs<R: Runner>(r: &R, pool: &str) -> Result<Fs, String> {
 
 /// Bytes `name`'s machine holds of the pool, when its pool keeps a figure.
 /// A figure that does not read is none, said as an unknown share as the
-/// guard has always read it: never room.
+/// guard has always read it: never room. Any other failure, an answer that
+/// is not text among them, is said.
 fn held<R: Runner>(r: &R, name: &str) -> Result<Option<u64>, String> {
     let m = crate::hold::machine(name)?;
     match r.machines().root_disk_used(&m) {

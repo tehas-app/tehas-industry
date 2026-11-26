@@ -504,8 +504,14 @@ impl<T: Transport> Machines for IncusMachines<T> {
         };
         let line = argv::state(m.as_str());
         let out = self.must(Op::RootDiskUsed, &what, &line, None, How::Ask)?;
+        // An answer that is not text broke on its way back, as the guard has
+        // always said it; a figure that does not read is the figure's.
         if std::str::from_utf8(&out.stdout).is_err() {
-            return Err(what.unread(Op::RootDiskUsed, "not UTF-8"));
+            return Err(Fault::Lost {
+                op: Op::RootDiskUsed,
+                sent: Sent::No,
+                said: Said::new("not UTF-8"),
+            });
         }
         classify::root_usage(&out.stdout).map_err(|e| what.unread(Op::RootDiskUsed, &e))
     }

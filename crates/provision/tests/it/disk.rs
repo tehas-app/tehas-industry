@@ -472,6 +472,41 @@ fn a_machine_whose_state_cannot_be_read_is_said() {
     );
 }
 
+/// A state answer that is not text is said in the finding; a figure that
+/// does not read is none, and nothing is said.
+#[test]
+fn a_state_answer_that_is_not_text_is_said() {
+    let h = at(50);
+    h.port.fail(
+        Op::RootDiskUsed,
+        Times::Once,
+        provision::Fault::Lost {
+            op: Op::RootDiskUsed,
+            sent: provision::Sent::No,
+            said: provision::Said::new("not UTF-8"),
+        },
+    );
+    let f = disk::read(&h, &settings(), T, None);
+    assert_eq!(f.factories[0].held, None);
+    assert!(
+        f.unread
+            .iter()
+            .any(|u| u.ends_with(": its machine's state: not UTF-8")),
+        "{:?}",
+        f.unread
+    );
+
+    let h = at(50);
+    h.port.fail(
+        Op::RootDiskUsed,
+        Times::Always,
+        provision::odd(Op::RootDiskUsed, "1.5"),
+    );
+    let f = disk::read(&h, &settings(), T, None);
+    assert!(f.factories.iter().all(|x| x.held.is_none()));
+    assert!(f.unread.is_empty(), "{:?}", f.unread);
+}
+
 /// The reading acts on nothing: every call it makes is a read, whatever the
 /// lines call for. The actions are [`disk::act`]'s, and below the prune line
 /// it takes none either.
