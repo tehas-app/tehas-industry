@@ -149,8 +149,9 @@ pub(crate) fn already(out: &Output) -> bool {
 
 /// Incus's own refusal of an `exec`, told apart from a guest command that
 /// exits 1 and prints an `Error:` line of its own: exit 1 and one of Incus's
-/// own lines, matched whole. A guest's `Error: ... permission denied` is
-/// the guest's answer.
+/// own lines as the first line of standard error (all the runner keeps),
+/// matched whole. A guest's `Error: ... permission denied` is the guest's
+/// answer.
 pub(crate) fn exec_refused(out: &Output, what: Option<&str>) -> Option<Fault> {
     let e = out.stderr.as_str();
     if out.status != Some(1) {
