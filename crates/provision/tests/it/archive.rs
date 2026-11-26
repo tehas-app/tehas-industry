@@ -671,7 +671,7 @@ fn the_cursor_moves_only_after_the_copy_has_arrived() {
     };
     let export = at("tehas export --json --after '0-1-1' '/tmp/industry-archive.abc'");
     let pull = at("pull: --recursive acme-web/tmp/industry-archive.abc/cycles");
-    let rm = at("runuser -u tehas -- rm -rf -- /tmp/industry-archive.abc");
+    let rm = at("rm -rf -- /tmp/industry-archive.abc");
     assert!(export < pull, "the copy follows the export: {calls:#?}");
     assert!(pull < rm, "the copy is removed after it: {calls:#?}");
     assert_eq!(
@@ -981,7 +981,7 @@ fn a_temporary_directory_left_on_the_machine_is_said_and_not_fatal() {
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.exp", "8-1-1");
     f.refuse(
-        "runuser -u tehas -- rm -rf -- /tmp/industry-archive.exp",
+        "rm -rf -- /tmp/industry-archive.exp",
         "rm: Permission denied",
     );
 
@@ -1076,7 +1076,7 @@ fn the_analytics_are_fetched_into_pending_after_the_export() {
         "/home/tehas/tehas/current/bin/tehas analytics copy --to '/tmp/industry-archive.exp/analytics.db' --json",
     );
     let pull = at("pull: acme-web/tmp/industry-archive.exp/analytics.db");
-    let rm = at("runuser -u tehas -- rm -rf -- /tmp/industry-archive.exp");
+    let rm = at("rm -rf -- /tmp/industry-archive.exp");
     assert!(
         export < api && api < fetch && fetch < pull && pull < rm,
         "{calls:#?}"

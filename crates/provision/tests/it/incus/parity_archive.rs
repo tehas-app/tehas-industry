@@ -2,7 +2,8 @@
 //! slice 7 moved their questions to the machine and their copies down onto
 //! the port: each line, the runner method it went through, each line said
 //! and each error, written out, so the callers are held to them whichever
-//! way they ask.
+//! way they ask. One change, on purpose: the removal of the export's
+//! directory, unbounded at a5044f55, is ended at 1800 s (`STEP_BOUND`).
 
 use std::io;
 use std::path::Path;
@@ -123,7 +124,7 @@ fn the_run(d: &Path) -> Vec<Asked> {
         ("ask", &api()),
         ("ask", &copy()),
         ("run_env", &pull_analytics(d)),
-        ("run", &remove()),
+        ("run_env_within 1800s", &remove()),
     ])
 }
 
@@ -184,7 +185,10 @@ fn the_copy_of_the_cycles_fails_as_at_a5044f55() {
         assert_eq!(said, [format!("copy the cycles to {to}")]);
         let asked = r.take();
         assert_eq!(asked[4], ("run_env".to_owned(), pull.clone(), None));
-        assert_eq!(asked[5], ("run".to_owned(), remove(), None));
+        assert_eq!(
+            asked[5],
+            ("run_env_within 1800s".to_owned(), remove(), None)
+        );
         assert_eq!(asked.len(), 6);
         assert!(!archive::cursor_path(d.path(), "a").exists());
     }

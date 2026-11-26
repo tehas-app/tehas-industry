@@ -68,8 +68,9 @@ pub trait Machines: MachineState {
         within: Duration,
     ) -> Did;
     fn ids(&self, t: &Target, user: &UserName) -> Got<Ids>;
-    /// Bytes the machine's root disk holds. A state that names no figure
-    /// that reads is [`RootUsage::NotKnown`], as one whose pool keeps none.
+    /// Bytes the machine's root disk holds. A state that names no figure is
+    /// [`RootUsage::NotKnown`], as one whose pool keeps none; a figure that
+    /// does not read is `Unread`.
     fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage>;
 }
 

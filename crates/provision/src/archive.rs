@@ -30,7 +30,7 @@ use std::time::Duration;
 use factory_api::factory::quote;
 
 use crate::analytics;
-use crate::create::{Ids, Machine, Runner, as_user_line, ask_as_user, ids};
+use crate::create::{Ids, Machine, Runner, STEP_BOUND, ask_as_user, ids, streamed};
 use crate::machines::{Ended, GuestPath, HostPath, Machines};
 
 /// What `tehas export` takes as the start when the archive holds no cursor
@@ -300,8 +300,9 @@ fn export<R: Runner>(
 /// Remove the export's directory from the machine. Said, and not fatal: the
 /// name came from `mktemp -d` in this run and [`make_tmp`] refused any other,
 /// so nothing else writes there and a leftover costs only the space. Run
-/// rather than asked: its answer is not wanted, and `rm` of a tree this run
-/// copied down should not be buffered.
+/// rather than asked, its output on the terminal, within [`STEP_BOUND`]: its
+/// answer is not wanted, and `rm` of a tree this run copied down should not
+/// be buffered.
 fn remove_tmp<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -310,13 +311,13 @@ fn remove_tmp<R: Runner>(
     say: &mut impl FnMut(&str),
 ) {
     let what = "remove the export's directory";
-    let line = match as_user_line(m, ids, "/", &["rm", "-rf", "--", tmp]) {
-        Ok(line) => line,
+    let run = match m.user_run(ids, "/", &["rm", "-rf", "--", tmp]) {
+        Ok(run) => streamed(run, STEP_BOUND),
         Err(e) => return say(&format!("{what}: {e}")),
     };
-    match runner.run(line.program, &line.args) {
-        Ok(out) if out.ok() => {}
-        Ok(out) => say(&format!("{what}: {}", out.failure())),
+    match m.exec(runner, &run) {
+        Ok(ran) if ran.ended.ok() => {}
+        Ok(ran) => say(&format!("{what}: {}", ran.failure())),
         Err(e) => say(&format!("{what}: {e}")),
     }
 }

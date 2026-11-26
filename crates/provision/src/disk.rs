@@ -81,7 +81,7 @@ use factory_api::{
 
 use crate::backend::{Incus, Output};
 use crate::create::Runner;
-use crate::machines::{Ended, MachineHost, Machines, Pool, RootUsage, Run};
+use crate::machines::{Ended, Fault, MachineHost, Machines, Pool, RootUsage, Run, Target};
 
 /// The finding, in the guard's state directory.
 pub const FINDING: &str = "disk.json";
@@ -113,10 +113,15 @@ pub const STEP_BOUND: Duration = Duration::from_secs(1800);
 /// this window.
 pub const ACT_AGAIN: i64 = 3600;
 
-/// What `tehas disk --cycles --json` is given. tehas bounds each of its own
-/// calls by `TEHAS_DISK_WAIT`, 10 s unless set: up to four `df` and three
-/// Docker calls, 70 s at worst, with room for the transport.
-pub const CYCLES_BOUND: Duration = Duration::from_secs(90);
+/// What `tehas disk --cycles --json` is given in its machine. tehas bounds
+/// each of its own calls by `TEHAS_DISK_WAIT`, 10 s unless set: up to four
+/// `df` and three Docker calls, 70 s at worst.
+pub const CYCLES_LIMIT: Duration = Duration::from_secs(75);
+
+/// The bound on the call that carries the read: past [`CYCLES_LIMIT`] and
+/// [`STEP_KILL_AFTER`], with room for the transport, so the clock in the
+/// machine ends the read first.
+pub const CYCLES_BOUND: Duration = Duration::from_secs(120);
 
 /// The two steps, each as its lines call it. A finding written before #828
 /// also has `pause`, which is read past.
@@ -632,20 +637,18 @@ fn ask<R: Runner>(r: &R, program: &str, args: &[String]) -> Result<String, Strin
     String::from_utf8(out.stdout).map_err(|_| "not UTF-8".to_owned())
 }
 
-/// [`ask`] at `bound` rather than the bound on a question.
-fn ask_within<R: Runner>(
-    r: &R,
-    program: &str,
-    args: &[String],
-    bound: Duration,
-) -> Result<String, String> {
-    let out: Output = r
-        .ask_within(program, args, bound)
-        .map_err(|e| format!("{program}: {e}"))?;
-    if !out.ok() {
-        return Err(out.failure());
+/// `run` in `factory`'s machine: what it printed when it exits 0, or why
+/// not.
+fn ask_in<R: Runner>(r: &R, factory: &str, run: &Run) -> Result<String, String> {
+    let m = crate::hold::machine(factory)?;
+    let ran = r
+        .machines()
+        .exec(&Target::Factory(m), run)
+        .map_err(|f| f.to_string())?;
+    if !ran.ended.ok() {
+        return Err(ran.failure());
     }
-    String::from_utf8(out.stdout).map_err(|_| "not UTF-8".to_owned())
+    String::from_utf8(ran.stdout).map_err(|_| "not UTF-8".to_owned())
 }
 
 fn strings(a: &[&str]) -> Vec<String> {
@@ -667,11 +670,14 @@ fn read_fs<R: Runner>(r: &R, pool: &str) -> Result<Fs, String> {
 }
 
 /// Bytes `name`'s machine holds of the pool, when its pool keeps a figure.
+/// A figure that does not read is none, said as an unknown share as the
+/// guard has always read it: never room.
 fn held<R: Runner>(r: &R, name: &str) -> Result<Option<u64>, String> {
     let m = crate::hold::machine(name)?;
-    match r.machines().root_disk_used(&m).map_err(|f| f.to_string())? {
-        RootUsage::Known(bytes) => Ok(Some(bytes)),
-        RootUsage::NotKnown => Ok(None),
+    match r.machines().root_disk_used(&m) {
+        Ok(RootUsage::Known(bytes)) => Ok(Some(bytes)),
+        Ok(RootUsage::NotKnown) | Err(Fault::Unread { .. }) => Ok(None),
+        Err(f) => Err(f.to_string()),
     }
 }
 
@@ -713,7 +719,13 @@ fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<St
 fn read_cycles<R: Runner>(r: &R, incus: &Incus, f: &mut Factory, unread: &mut Vec<String>) {
     let args = factory_api::disk_cycles_args();
     let shown = format!("tehas {}", args.join(" "));
-    let answer = ask_within(r, "incus", &incus.args(&f.name, &args), CYCLES_BOUND)
+    let answer = incus
+        .tehas_run(&args, CYCLES_BOUND)
+        .map(|run| Run {
+            guest_limit: Some(CYCLES_LIMIT),
+            ..run
+        })
+        .and_then(|run| ask_in(r, &f.name, &run))
         .map_err(|e| format!("{shown}: {e}"))
         .and_then(|t| DiskCycles::parse(&t).map_err(|e| format!("{shown}: {e}")));
     match answer.map(|d| d.cycles) {
@@ -944,7 +956,7 @@ fn clean<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Outcome {
     let ran = cleaner_run(incus).and_then(|run| {
         let m = crate::hold::machine(factory)?;
         r.machines()
-            .exec(&crate::machines::Target::Factory(m), &run)
+            .exec(&Target::Factory(m), &run)
             .map_err(|f| f.to_string())
     });
     let out = match ran {
@@ -1057,7 +1069,10 @@ fn tehas<R: Runner>(
     args: &[String],
 ) -> Result<String, String> {
     let shown = format!("tehas {}", args.join(" "));
-    ask(r, "incus", &incus.args(factory, args)).map_err(|e| format!("{shown}: {e}"))
+    incus
+        .tehas_run(args, crate::create::ASK_BOUND)
+        .and_then(|run| ask_in(r, factory, &run))
+        .map_err(|e| format!("{shown}: {e}"))
 }
 
 /// `tehas api --json` as the factory's user, or the line that says why it

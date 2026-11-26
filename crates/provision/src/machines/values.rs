@@ -235,7 +235,7 @@ pub enum RootUsage {
     /// Bytes held.
     Known(u64),
     /// The pool does not say, as a dir pool without project quotas, or the
-    /// state names no figure that reads. Never 0, which would read as an
+    /// state names no figure. Never 0, which would read as an
     /// empty disk; each caller says what it does without a figure.
     NotKnown,
 }

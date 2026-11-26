@@ -497,8 +497,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
 
     fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage> {
         // As the disk guard words it: the program in front of an error that
-        // kept it from answering, a failed answer as it is, and a state that
-        // does not read, or names no figure, as no figure.
+        // kept it from answering, and a failed answer as it is.
         let what = What {
             io: Some(PROGRAM.to_owned()),
             exit: None,
@@ -508,10 +507,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
         if std::str::from_utf8(&out.stdout).is_err() {
             return Err(what.unread(Op::RootDiskUsed, "not UTF-8"));
         }
-        Ok(classify::parse_state(&out.stdout)
-            .ok()
-            .and_then(|doc| doc.root_usage())
-            .unwrap_or(RootUsage::NotKnown))
+        classify::root_usage(&out.stdout).map_err(|e| what.unread(Op::RootDiskUsed, &e))
     }
 }
 

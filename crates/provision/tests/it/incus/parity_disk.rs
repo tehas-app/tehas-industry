@@ -1,8 +1,11 @@
 //! The disk guard as it asked and said at a5044f55, before IND-G1 slice 7
-//! moved its reads of the pool and the machines, and the factory's cleaner,
-//! onto the port: each line, the runner method it went through, and each
-//! line it put in the finding, written out, so the guard is held to them
-//! whichever way it asks.
+//! moved its reads of the pool and the machines, the factory's commands and
+//! its cleaner onto the port: each line, the runner method it went through,
+//! and each line it put in the finding, written out, so the guard is held to
+//! them whichever way it asks. Two changes, on purpose: the cycles read is
+//! ended in the machine at 75 s, within 120 s; and an error that kept a
+//! factory command from running reads `incus: no answer`, no longer the
+//! doubled `incus: incus: no answer`.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -30,6 +33,11 @@ const HISTORY: &str = r#"{"api": 1, "runs": [], "next": null}"#;
 
 fn tehas(args: &str) -> String {
     format!("{USER} /home/tehas/tehas/bin/tehas {args}")
+}
+
+/// The cycles read, ended in the machine at 75 s.
+fn cycles() -> String {
+    format!("{USER} timeout --kill-after=30s 75 /home/tehas/tehas/bin/tehas disk --cycles --json")
 }
 
 /// One factory, `a`, on the incus backend with the user `tehas`.
@@ -74,7 +82,7 @@ fn host(percent: u64) -> Rec {
             "",
         )
         .with(&tehas("api --json"), 0, API, "")
-        .with(&tehas("disk --cycles --json"), 0, CYCLES, "")
+        .with(&cycles(), 0, CYCLES, "")
         .with(&tehas("history --json"), 0, HISTORY, "")
 }
 
@@ -88,7 +96,7 @@ fn the_read() -> Vec<Asked> {
         ("ask", DF),
         ("ask", STATE),
         ("ask", &tehas("api --json")),
-        ("ask_within 90s", &tehas("disk --cycles --json")),
+        ("ask_within 120s", &cycles()),
         ("ask", &tehas("history --json")),
     ])
 }
@@ -165,31 +173,65 @@ fn the_root_disk_reads_and_fails_as_at_a5044f55() {
     }
 }
 
-/// The factory's commands, which this slice leaves on the runner, read and
-/// fail as at a5044f55: an error that kept the command from running has
-/// `incus: ` in front of it.
+/// The factory's commands fail as at a5044f55, but for an error that kept
+/// the command from running: its words are the transport's alone, with no
+/// second `incus: ` in front.
 #[test]
-fn the_factory_s_commands_fail_as_at_a5044f55() {
+fn the_factory_s_commands_fail_in_their_words() {
     let broken = host(50).failing(
         &tehas("api --json"),
         io::ErrorKind::BrokenPipe,
         "incus: broken",
     );
     let f = read(&broken);
-    assert_eq!(
-        f.unread,
-        ["a: tehas api --json: incus: incus: broken".to_owned()]
-    );
+    assert_eq!(f.unread, ["a: tehas api --json: incus: broken".to_owned()]);
     let r = host(50).failing(
-        &tehas("disk --cycles --json"),
+        &cycles(),
         io::ErrorKind::TimedOut,
-        "incus: no answer in 90s",
+        "incus: no answer in 120s",
     );
     let f = read(&r);
     assert_eq!(
         f.unread,
-        ["a: tehas disk --cycles --json: incus: incus: no answer in 90s".to_owned()]
+        ["a: tehas disk --cycles --json: incus: no answer in 120s".to_owned()]
     );
+    let r = host(50).with(&tehas("history --json"), 1, "", BOOM);
+    let f = read(&r);
+    assert_eq!(
+        f.unread,
+        [format!("a: tehas history --json: exit 1: {BOOM}")]
+    );
+}
+
+/// The adapter reads a figure that is not a whole number, or is below -1,
+/// as not read, never as none; -1 and a figure not there are not known.
+#[test]
+fn a_malformed_root_figure_does_not_read() {
+    use provision::{Fault, MachineName, Machines, RootUsage, over_runner};
+    let a = MachineName::new("a").unwrap();
+    for (stdout, want) in [
+        (
+            r#"{"disk":{"root":{"usage":-1}}}"#,
+            Some(RootUsage::NotKnown),
+        ),
+        (r#"{"disk":{"root":{}}}"#, Some(RootUsage::NotKnown)),
+        (r#"{"status":"Running"}"#, Some(RootUsage::NotKnown)),
+        (
+            r#"{"disk":{"root":{"usage":5}}}"#,
+            Some(RootUsage::Known(5)),
+        ),
+        (r#"{"disk":{"root":{"usage":-2}}}"#, None),
+        (r#"{"disk":{"root":{"usage":1.5}}}"#, None),
+        (r#"{"disk":{"root":{"usage":"5"}}}"#, None),
+        ("not json", None),
+    ] {
+        let r = Rec::default().with(STATE, 0, stdout, "");
+        match (over_runner(&r).root_disk_used(&a), want) {
+            (Ok(got), Some(want)) => assert_eq!(got, want, "{stdout}"),
+            (Err(Fault::Unread { .. }), None) => {}
+            (got, _) => panic!("{stdout}: {got:?}"),
+        }
+    }
 }
 
 /// A turn with the prune step on runs the cleaner as at a5044f55: within

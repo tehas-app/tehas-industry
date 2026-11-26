@@ -16,10 +16,6 @@ use crate::machines::{Fault, NameSuffix, Op, Presence, Refusal, RootUsage, Said,
 pub(crate) struct State {
     #[serde(default)]
     status: Option<Lenient<String>>,
-    /// Read for the root disk's usage alone: a shape it does not know is
-    /// none, so the machine's state never hinges on it.
-    #[serde(default)]
-    disk: Option<Lenient<Disks>>,
 }
 
 /// A part of the state that reads as `T`, or does not and reads as none: a
@@ -40,6 +36,15 @@ impl<T> Lenient<T> {
     }
 }
 
+/// The part of the state the root disk's usage is read from. Read apart
+/// from [`State`], and strictly: a part that is not there is no figure, one
+/// of another shape does not read.
+#[derive(Debug, Default, Deserialize)]
+struct Usage {
+    #[serde(default)]
+    disk: Option<Disks>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct Disks {
     #[serde(default)]
@@ -50,15 +55,28 @@ struct Disks {
 struct Disk {
     /// Bytes, or -1 when the pool does not say.
     #[serde(default)]
-    usage: Option<Usage>,
+    usage: Option<Figure>,
 }
 
 /// A count of bytes, which may be past what an `i64` holds, or Incus's -1.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
-enum Usage {
+enum Figure {
     Bytes(u64),
     Signed(i64),
+}
+
+/// What the root disk holds, from the state document: Incus's -1 and a
+/// figure that is not there are not known. A document or a figure that does
+/// not read, a figure that is not a whole number or one below -1, is why.
+pub(crate) fn root_usage(stdout: &[u8]) -> Result<RootUsage, String> {
+    let doc: Usage = serde_json::from_slice(stdout).map_err(|e| e.to_string())?;
+    match doc.disk.and_then(|d| d.root).and_then(|r| r.usage) {
+        None => Ok(RootUsage::NotKnown),
+        Some(Figure::Bytes(n)) => Ok(RootUsage::Known(n)),
+        Some(Figure::Signed(-1)) => Ok(RootUsage::NotKnown),
+        Some(Figure::Signed(n)) => Err(format!("a root disk usage of {n}")),
+    }
 }
 
 /// The state document, or why it does not read.
@@ -79,16 +97,6 @@ impl State {
             Some("Running") => Ok(Presence::Running),
             Some("Stopped") => Ok(Presence::Stopped),
             other => Err(format!("{other:?} is neither running nor stopped")),
-        }
-    }
-
-    /// What the root disk holds: Incus's -1 is not known. None for no
-    /// figure at all, or one that does not read.
-    pub(crate) fn root_usage(&self) -> Option<RootUsage> {
-        match self.disk.as_ref()?.known()?.root.as_ref()?.usage.as_ref()? {
-            Usage::Bytes(n) => Some(RootUsage::Known(*n)),
-            Usage::Signed(-1) => Some(RootUsage::NotKnown),
-            Usage::Signed(_) => None,
         }
     }
 }
@@ -395,7 +403,10 @@ mod tests {
     fn a_state_reads_or_says_why() {
         let s = parse_state(br#"{"status":"Running","disk":{"root":{"usage":7}}}"#).unwrap();
         assert_eq!(s.presence(), Ok(Presence::Running));
-        assert_eq!(s.root_usage(), Some(RootUsage::Known(7)));
+        assert_eq!(
+            root_usage(br#"{"status":"Running","disk":{"root":{"usage":7}}}"#),
+            Ok(RootUsage::Known(7))
+        );
         let s = parse_state(br#"{"status":"Frozen"}"#).unwrap();
         assert_eq!(
             s.presence(),
@@ -405,23 +416,44 @@ mod tests {
     }
 
     /// Incus's -1 is a figure it does not have, never 0; 0 is an empty disk.
+    /// A figure that is not there is not known either; one that does not
+    /// read is never taken for none.
     #[test]
     fn a_root_usage_of_minus_one_is_not_known() {
         let usage = |n: &str| {
-            parse_state(
+            root_usage(
                 format!(r#"{{"status":"Running","disk":{{"root":{{"usage":{n}}}}}}}"#).as_bytes(),
             )
-            .unwrap()
-            .root_usage()
         };
-        assert_eq!(usage("-1"), Some(RootUsage::NotKnown));
-        assert_eq!(usage("0"), Some(RootUsage::Known(0)));
-        assert_eq!(usage("7340032"), Some(RootUsage::Known(7_340_032)));
-        // Past an i64, as the guard read it before the port.
-        assert_eq!(
-            usage(&u64::MAX.to_string()),
-            Some(RootUsage::Known(u64::MAX))
-        );
+        assert_eq!(usage("-1"), Ok(RootUsage::NotKnown));
+        assert_eq!(usage("0"), Ok(RootUsage::Known(0)));
+        assert_eq!(usage("7340032"), Ok(RootUsage::Known(7_340_032)));
+        assert_eq!(usage(&u64::MAX.to_string()), Ok(RootUsage::Known(u64::MAX)));
+        assert_eq!(usage("null"), Ok(RootUsage::NotKnown));
+        for absent in [
+            r#"{"status":"Running"}"#,
+            r#"{"disk":null}"#,
+            r#"{"disk":{}}"#,
+            r#"{"disk":{"root":null}}"#,
+            r#"{"disk":{"root":{}}}"#,
+        ] {
+            assert_eq!(
+                root_usage(absent.as_bytes()),
+                Ok(RootUsage::NotKnown),
+                "{absent}"
+            );
+        }
+        for bad in ["-2", "1.5", r#""7""#, "true", "[1]"] {
+            assert!(usage(bad).is_err(), "{bad}");
+        }
+        for bad in [
+            r#"{"disk":"none"}"#,
+            r#"{"disk":{"root":5}}"#,
+            "[1]",
+            "not json",
+        ] {
+            assert!(root_usage(bad.as_bytes()).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -434,7 +466,6 @@ mod tests {
         ] {
             let s = parse_state(doc.as_bytes()).unwrap();
             assert_eq!(s.presence(), Ok(Presence::Stopped), "{doc}");
-            assert_eq!(s.root_usage(), None, "{doc}");
         }
     }
 }

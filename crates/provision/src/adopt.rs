@@ -286,8 +286,9 @@ pub fn adopt<R: Runner>(
     )?;
     let moved = "the state is on the machine";
     // A store that fails its check answers with exit 1 and a report, so the
-    // report is read either way: asked of the runner, since through the
-    // port Incus's own refusal is a fault, not an answer to read.
+    // report is read either way. Asked of the runner: through the port
+    // Incus's own refusal is a fault, not an answer to read, and that
+    // reading changes the words. Its home is IND-G1 slice 13.
     let here = runner
         .ask(check.program, &check.args)
         .map_err(|e| format!("{moved}, but store check: {e}"))?;

@@ -204,6 +204,15 @@ impl Incus {
         })
     }
 
+    /// `tehas <args>` as the factory's user in its home, its own binary as
+    /// [`Incus::args`] names it, within `within`.
+    pub fn tehas_run(&self, args: &[String], within: Duration) -> Result<Run, String> {
+        let cmd: Vec<String> = std::iter::once(format!("{}/tehas/bin/tehas", self.home()))
+            .chain(args.iter().cloned())
+            .collect();
+        self.run(&cmd, within)
+    }
+
     /// The factory user's home in its machine.
     pub fn home(&self) -> String {
         format!("/home/{}", self.user)

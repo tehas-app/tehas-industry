@@ -115,9 +115,9 @@ fn host(total: u64, free: u64, held: u64) -> OnPort {
         } else {
             cycles_answer(&[])
         };
-        h.answer(&disk_cycles(f), 0, &cycles);
-        h.answer(&tehas(f, "api --json"), 0, API_CYCLES);
-        h.answer(&tehas(f, "history --json"), 0, NO_HISTORY);
+        says(&h, &disk_cycles(f), 0, &cycles);
+        says(&h, &tehas(f, "api --json"), 0, API_CYCLES);
+        says(&h, &tehas(f, "history --json"), 0, NO_HISTORY);
     }
     h
 }
@@ -129,7 +129,7 @@ fn asked_more(h: &OnPort, factory: &str) -> bool {
         tehas(factory, "api --json"),
         tehas(factory, "disk --cycles --json"),
     ];
-    h.calls.borrow().iter().any(|c| {
+    h.all().iter().any(|c| {
         c.starts_with(&tehas(factory, ""))
             && !reads.contains(c)
             && !c.starts_with(&tehas(factory, "history --json"))
@@ -354,7 +354,8 @@ fn a_last_finding_that_does_not_read_is_said_and_not_off() {
 #[test]
 fn nothing_written_with_everything_read_says_no_container_wrote() {
     let h = at(50);
-    h.answer(
+    says(
+        &h,
         &disk_cycles("acme-web"),
         0,
         &cycles_answer(&[
@@ -389,7 +390,8 @@ fn the_writer_is_the_container_that_wrote_most() {
 
     // A minute later #13 wrote 1 GB more, #12 nothing.
     let h = at(50);
-    h.answer(
+    says(
+        &h,
         &disk_cycles("acme-web"),
         0,
         &cycles_answer(&[
@@ -483,7 +485,13 @@ fn nothing_is_acted_on() {
     assert!(disk::act(&h2, &settings(), &mut quiet));
     assert!(quiet.actions.is_empty());
     for port in [&h.port, &h2.port] {
-        assert!(port.calls().iter().all(Call::is_read), "{:?}", port.calls());
+        assert!(
+            port.calls()
+                .iter()
+                .all(|c| c.is_read() || matches!(c, Call::Exec(..))),
+            "{:?}",
+            port.calls()
+        );
     }
     let reads = [
         &format!("df -Pk -- {SOURCE}"),
@@ -494,7 +502,13 @@ fn nothing_is_acted_on() {
         &tehas("acme-web", "history --json"),
         &tehas("acme-docs", "history --json"),
     ];
-    for call in h.calls.borrow().iter().chain(h2.calls.borrow().iter()) {
+    let runs = |h: &OnPort| -> Vec<String> {
+        h.all()
+            .into_iter()
+            .filter(|c| !c.starts_with("port ") || c.starts_with("port exec "))
+            .collect()
+    };
+    for call in runs(&h).iter().chain(runs(&h2).iter()) {
         assert!(
             reads.iter().any(|r| call.starts_with(r.as_str())),
             "not a read: {call}"
@@ -568,7 +582,7 @@ fn each_action_is_bounded_by_its_documented_constant() {
         .calls()
         .into_iter()
         .filter_map(|c| match c {
-            Call::Exec(_, run, _) => Some(run),
+            Call::Exec(_, run, _) if run.cmd == cleaner().cmd => Some(run),
             _ => None,
         })
         .collect();
@@ -580,11 +594,8 @@ fn each_action_is_bounded_by_its_documented_constant() {
     assert!(cleaned(&h, "acme-web") > 0);
     assert!(cleaned(&h, "acme-docs") > 0);
     assert!(
-        h.bounds
-            .borrow()
-            .iter()
-            .all(|(line, _)| line.ends_with("disk --cycles --json")),
-        "the cleaner is not a host command"
+        h.bounds.borrow().is_empty(),
+        "the guard runs nothing on the host"
     );
 }
 
@@ -717,9 +728,9 @@ fn a_clean_that_outlives_its_bound_says_so() {
     );
 
     let h = at(80);
+    let mut f = disk::read(&h, &s, T, None);
     h.port
         .lose_answer(Op::Exec, Times::Once, provision::LostAs::NoAnswer);
-    let mut f = disk::read(&h, &s, T, None);
     assert!(!disk::act(&h, &s, &mut f));
     let failed = f
         .actions
@@ -750,7 +761,7 @@ fn a_cleaner_already_running_is_no_failure() {
 fn only_a_factory_with_the_cleaner_is_cleaned() {
     let s = settings();
     let h = at(80);
-    h.answer(&tehas("acme-web", "api --json"), 0, API_OLD);
+    says(&h, &tehas("acme-web", "api --json"), 0, API_OLD);
     let mut f = disk::read(&h, &s, T, None);
     assert!(disk::act(&h, &s, &mut f), "{:#?}", f.lines);
     assert!(!(cleaned(&h, "acme-web") > 0));
@@ -765,7 +776,7 @@ fn only_a_factory_with_the_cleaner_is_cleaned() {
     );
 
     let h = at(80);
-    h.answer(&tehas("acme-web", "api --json"), 1, "");
+    says(&h, &tehas("acme-web", "api --json"), 1, "");
     let mut f = disk::read(&h, &s, T, None);
     assert!(!disk::act(&h, &s, &mut f));
     assert!(!(cleaned(&h, "acme-web") > 0));
@@ -796,12 +807,7 @@ fn the_actions_wait_for_the_step_and_the_hour() {
     let mut f = disk::read(&h, &s, T, None);
     assert!(disk::act(&h, &s, &mut f));
     assert!(f.actions.is_empty());
-    assert!(
-        h.bounds
-            .borrow()
-            .iter()
-            .all(|(line, _)| line.ends_with("disk --cycles --json"))
-    );
+    assert_eq!(cleaned(&h, "acme-web") + cleaned(&h, "acme-docs"), 0);
 
     let h = at(80);
     let mut first = disk::read(&h, &s, T, None);
@@ -968,9 +974,36 @@ fn the_finding_is_found_beside_the_loop_s_state() {
 // Nothing is frozen.
 
 /// `tehas <args>` as `factory`'s user, as the guard runs it.
+/// `tehas <args>` as `factory`'s user, as the guard runs it and
+/// [`OnPort::all`] shows it.
 fn tehas(factory: &str, args: &str) -> String {
     let args: Vec<String> = args.split_whitespace().map(str::to_owned).collect();
-    incus().line(factory, &args).argv().join(" ")
+    let run = incus().tehas_run(&args, Duration::ZERO).unwrap();
+    told(&Call::Exec(machine(factory), run, None))
+}
+
+/// A run whose line, as [`tehas`] writes it, starts with `line` exits
+/// `code` printing `stdout`, before any answer given earlier.
+fn says(h: &OnPort, line: &str, code: i32, stdout: &str) {
+    let (line, stdout) = (line.to_owned(), stdout.to_owned());
+    h.port.guest(move |t, run, _, _| {
+        told(&Call::Exec(t.clone(), run.clone(), None))
+            .starts_with(&line)
+            .then(|| Ran {
+                ended: Ended::Exit(code),
+                stdout: stdout.as_bytes().to_vec(),
+                said: String::new(),
+            })
+    });
+}
+
+/// Whether a command of the host or a run on the port started with `line`.
+fn ran(h: &OnPort, line: &str) -> bool {
+    count(h, line) > 0
+}
+
+fn count(h: &OnPort, line: &str) -> usize {
+    h.all().iter().filter(|c| c.starts_with(line)).count()
 }
 
 /// `cycle-writes` and `history` without `clean`.
@@ -1088,7 +1121,8 @@ fn with_cursors(s: &Settings) -> Finding {
 fn a_disk_stop_cleans_its_factory_on_the_same_turn() {
     let s = settings();
     let h = at(50);
-    h.answer(
+    says(
+        &h,
         &tehas("acme-web", "history --json --after 1-1-1"),
         0,
         &history(
@@ -1137,7 +1171,7 @@ fn a_disk_stop_cleans_its_factory_on_the_same_turn() {
     // The next turn reads from the new cursor and cleans nothing more.
     let (g, ok) = turn(&h, &s, T + 60, Some(&f));
     assert!(ok, "{:#?}", g.lines);
-    assert!(h.ran(&tehas("acme-web", "history --json --after 5-12-9")));
+    assert!(ran(&h, &tehas("acme-web", "history --json --after 5-12-9")));
     assert_eq!(cleaned(&h, "acme-web"), 1);
     assert!(g.stops.is_empty());
 }
@@ -1148,7 +1182,8 @@ fn a_disk_stop_cleans_its_factory_on_the_same_turn() {
 fn a_disk_stop_with_the_prune_step_cleans_once() {
     let s = settings();
     let h = at(80);
-    h.answer(
+    says(
+        &h,
         &tehas("acme-web", "history --json --after 1-1-1"),
         0,
         &history(&[line(12, T - 30, "disk")], "5-12-9"),
@@ -1168,7 +1203,8 @@ fn a_disk_stop_with_the_prune_step_cleans_once() {
 fn a_first_read_counts_only_the_last_hour() {
     let s = settings();
     let h = at(50);
-    h.answer(
+    says(
+        &h,
         &tehas("acme-web", "history --json"),
         0,
         &history(&[line(3, T - 2 * disk::ACT_AGAIN, "disk")], "7-3-2"),
@@ -1180,7 +1216,8 @@ fn a_first_read_counts_only_the_last_hour() {
     assert_eq!(f.cursors["acme-web"], "7-3-2");
 
     let h = at(50);
-    h.answer(
+    says(
+        &h,
         &tehas("acme-web", "history --json"),
         0,
         &history(&[line(3, T - 600, "disk")], "7-3-2"),
@@ -1196,7 +1233,8 @@ fn a_first_read_counts_only_the_last_hour() {
 fn a_failed_clean_after_a_stop_is_tried_again_in_an_hour() {
     let s = settings();
     let h = at(50);
-    h.answer(
+    says(
+        &h,
         &tehas("acme-web", "history --json --after 1-1-1"),
         0,
         &history(&[line(12, T - 30, "disk")], "5-12-9"),
@@ -1236,7 +1274,8 @@ fn a_failed_clean_after_a_stop_is_tried_again_in_an_hour() {
 fn a_prune_clean_settles_an_owed_run_not_yet_ready() {
     let s = settings();
     let h = at(50);
-    h.answer(
+    says(
+        &h,
         &tehas("acme-web", "history --json --after 1-1-1"),
         0,
         &history(&[line(12, T - 30, "disk")], "5-12-9"),
@@ -1259,8 +1298,9 @@ fn a_prune_clean_settles_an_owed_run_not_yet_ready() {
 fn a_disk_stop_without_the_cleaner_is_settled() {
     let s = settings();
     let h = at(50);
-    h.answer(&tehas("acme-web", "api --json"), 0, API_NO_CLEAN);
-    h.answer(
+    says(&h, &tehas("acme-web", "api --json"), 0, API_NO_CLEAN);
+    says(
+        &h,
         &tehas("acme-web", "history --json --after 1-1-1"),
         0,
         &history(&[line(12, T - 30, "disk")], "5-12-9"),
@@ -1285,7 +1325,12 @@ fn a_disk_stop_without_the_cleaner_is_settled() {
 fn an_unread_history_keeps_its_cursor() {
     let s = settings();
     let h = at(50);
-    h.answer(&tehas("acme-web", "history --json --after 1-1-1"), 1, "");
+    says(
+        &h,
+        &tehas("acme-web", "history --json --after 1-1-1"),
+        1,
+        "",
+    );
     let (f, ok) = turn(&h, &s, T, Some(&with_cursors(&s)));
     assert!(ok, "the actions did not fail");
     assert_eq!(f.cursors["acme-web"], "1-1-1");
@@ -1298,7 +1343,7 @@ fn an_unread_history_keeps_its_cursor() {
     );
 
     let h = at(50);
-    h.answer(&tehas("acme-docs", "api --json"), 0, API_OLD);
+    says(&h, &tehas("acme-docs", "api --json"), 0, API_OLD);
     let (f, _) = turn(&h, &s, T, None);
     assert!(
         f.unread
@@ -1307,7 +1352,7 @@ fn an_unread_history_keeps_its_cursor() {
         "{:#?}",
         f.unread
     );
-    assert!(!h.ran(&tehas("acme-docs", "history")));
+    assert!(!ran(&h, &tehas("acme-docs", "history")));
 }
 
 /// The pure parts: only work lines at the cap `disk` are stops, and a
@@ -1377,8 +1422,8 @@ fn cycles_answer(list: &[Cycle]) -> String {
 /// [`at`], with acme-web answering `web` and acme-docs `docs`.
 fn all_on_cycles(percent: u64, web: &str, docs: &str) -> OnPort {
     let h = at(percent);
-    h.answer(&disk_cycles("acme-web"), 0, web);
-    h.answer(&disk_cycles("acme-docs"), 0, docs);
+    says(&h, &disk_cycles("acme-web"), 0, web);
+    says(&h, &disk_cycles("acme-docs"), 0, docs);
     h
 }
 
@@ -1401,7 +1446,7 @@ fn a_cycle_writes_factory_is_read_through_tehas_disk() {
     let f = disk::read(&h, &settings(), T, None);
     assert_eq!(docker_calls_in(&h, "acme-web"), Vec::<String>::new());
     assert_eq!(docker_calls_in(&h, "acme-docs"), Vec::<String>::new());
-    for call in h.calls.borrow().iter() {
+    for call in h.all().iter() {
         assert!(!call.contains("--publish"), "{call}");
     }
     let web = f.factories.iter().find(|x| x.name == "acme-web").unwrap();
@@ -1420,15 +1465,39 @@ fn a_cycle_writes_factory_is_read_through_tehas_disk() {
 /// calls, and it is the only bounded call of a read.
 #[test]
 fn the_cycles_read_has_its_own_bound() {
-    assert_eq!(disk::CYCLES_BOUND, Duration::from_secs(90));
+    assert_eq!(disk::CYCLES_LIMIT, Duration::from_secs(75));
+    assert_eq!(disk::CYCLES_BOUND, Duration::from_secs(120));
+    assert!(disk::CYCLES_BOUND > disk::CYCLES_LIMIT + disk::STEP_KILL_AFTER);
     let h = all_on_cycles(50, DISK_CYCLES, &cycles_answer(&[]));
     disk::read(&h, &settings(), T, None);
-    let bounds = h.bounds.borrow();
-    assert_eq!(bounds.len(), 2, "{bounds:?}");
-    for (line, bound) in bounds.iter() {
-        assert!(line.ends_with("disk --cycles --json"), "{line}");
-        assert_eq!(*bound, disk::CYCLES_BOUND, "{line}");
+    let reads: Vec<provision::Run> = h
+        .port
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            Call::Exec(_, run, _)
+                if run
+                    .cmd
+                    .args()
+                    .ends_with(&["--cycles".to_owned(), "--json".to_owned()]) =>
+            {
+                Some(run)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reads.len(), 2, "{reads:#?}");
+    for run in &reads {
+        assert_eq!(run.within, Bound::Within(disk::CYCLES_BOUND));
+        assert_eq!(run.guest_limit, Some(disk::CYCLES_LIMIT));
     }
+    let others = h
+        .port
+        .calls()
+        .into_iter()
+        .filter(|c| matches!(c, Call::Exec(_, run, _) if !reads.contains(run) && run.guest_limit.is_some()))
+        .count();
+    assert_eq!(others, 0, "only the cycles read is limited in a read");
 }
 
 /// A factory whose tehas does not list `cycle-writes` is asked nothing more,
@@ -1441,10 +1510,10 @@ fn a_factory_without_cycle_writes_is_asked_nothing_more() {
         &cycles_answer(&[(12, Some(GIB), Some(3 * GIB), None)]),
         &cycles_answer(&[]),
     );
-    h.answer(&tehas("acme-docs", "api --json"), 0, API_OLD);
+    says(&h, &tehas("acme-docs", "api --json"), 0, API_OLD);
     let f = disk::read(&h, &settings(), T, None);
     assert_eq!(docker_calls_in(&h, "acme-docs"), Vec::<String>::new());
-    assert!(!h.ran(&disk_cycles("acme-docs")));
+    assert!(!ran(&h, &disk_cycles("acme-docs")));
     let via: Vec<(&str, Via)> = f
         .factories
         .iter()
@@ -1489,7 +1558,7 @@ fn tehas_api_is_asked_once_per_factory_per_turn() {
     assert_eq!(f.steps, steps(On, On));
     assert!(disk::act(&h, &s, &mut f), "{:#?}", f.lines);
     for factory in ["acme-web", "acme-docs"] {
-        assert_eq!(h.count(&tehas(factory, "api --json")), 1, "{factory}");
+        assert_eq!(count(&h, &tehas(factory, "api --json")), 1, "{factory}");
     }
 }
 
@@ -1498,10 +1567,10 @@ fn tehas_api_is_asked_once_per_factory_per_turn() {
 #[test]
 fn an_unreadable_tehas_api_reads_nothing_more() {
     let h = all_on_cycles(50, DISK_CYCLES, &cycles_answer(&[]));
-    h.answer(&tehas("acme-web", "api --json"), 1, "");
+    says(&h, &tehas("acme-web", "api --json"), 1, "");
     let f = disk::read(&h, &settings(), T, None);
     assert_eq!(docker_calls_in(&h, "acme-web"), Vec::<String>::new());
-    assert!(!h.ran(&disk_cycles("acme-web")));
+    assert!(!ran(&h, &disk_cycles("acme-web")));
     let web = f.factories.iter().find(|x| x.name == "acme-web").unwrap();
     assert_eq!(web.via, Via::Api);
     assert!(!web.read && web.containers.is_empty());
@@ -1541,7 +1610,7 @@ fn unreadable_cycles_give_no_writer() {
         ("", 1, "tehas disk --cycles --json: exit 1"),
     ] {
         let h = all_on_cycles(93, &cycles_answer(&[]), &cycles_answer(&[]));
-        h.answer(&disk_cycles("acme-web"), status, answer);
+        says(&h, &disk_cycles("acme-web"), status, answer);
         let (f, _) = turn(&h, &settings(), T, None);
         assert_eq!(docker_calls_in(&h, "acme-web"), Vec::<String>::new());
         assert_eq!(f.writer, None, "{line}");

@@ -671,7 +671,7 @@ pub const APT_BOUND: Duration = Duration::from_secs(30 * 60);
 pub const STEP_BOUND: Duration = Duration::from_secs(30 * 60);
 
 /// `run` with its output on the terminal, ended at `within`.
-fn streamed(run: Run, within: Duration) -> Run {
+pub(crate) fn streamed(run: Run, within: Duration) -> Run {
     Run {
         keep: Keep::Stream,
         within: Bound::Within(within),
@@ -1480,10 +1480,10 @@ pub fn as_user(
     ))
 }
 
-/// The command line of a question as the factory's user, for the calls of
-/// archive and adopt that read a command's answer whatever its exit, or run
-/// it with no bound, which the machine port does not yet (IND-G1). The
-/// adapter writes it.
+/// The command line of a question as the factory's user, for adopt's store
+/// check, which reads the command's answer whatever its exit: through the
+/// machine port Incus's own refusal is a fault, not an answer to read, so it
+/// stays here until IND-G1 slice 13. The adapter writes it.
 pub fn as_user_line(
     m: &Machine<'_>,
     ids: Ids,
