@@ -4,10 +4,11 @@
 //! from the host bridge, which the workshop answers for each factory it
 //! serves the wizard for, so no factory is touched here.
 //!
-//! The container recipe is the workshop service's, shared with Obeya
-//! ([`crate::service`]); this file holds the wizard's words for it, its
-//! config, and the one difference: the program comes from industry's
-//! tarball, and the SHIPPED check says so when it is not there.
+//! The container recipe is the shared one ([`crate::service`]); this file
+//! holds the wizard's words for it, its config, and what is the wizard's
+//! alone: the program comes from industry's tarball, and the SHIPPED check
+//! says so when it is not there; the wizard takes git with it, where Obeya
+//! takes only its trusted roots.
 //!
 //! Everything that can be refused is refused first, with nothing run: the
 //! settings and secrets, each factory's repository. Then:
