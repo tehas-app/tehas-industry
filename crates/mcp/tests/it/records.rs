@@ -688,6 +688,29 @@ fn a_missing_or_malformed_setting_stops_the_verb() {
 }
 
 #[test]
+fn an_index_that_is_not_there_is_refused_and_not_made() {
+    // The verbs read the index; they never make one. A wrong path says so
+    // and leaves the directory as it was: a read that creates an empty
+    // database would answer "not millwright's index" to every later run too.
+    let dir = settings_dir("noindex");
+    let db = dir.join("tickets.db");
+    let out = Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
+        .args(["millwright-inbox"])
+        .env_remove("MW_MCP_URL")
+        .env_remove("MW_MCP_KEY_FILE")
+        .env("MW_SETTINGS_DIR", &dir)
+        .env("MW_MILLWRIGHT_LOGIN", MILLWRIGHT)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(out.stdout, Vec::<u8>::new());
+    assert!(
+        !db.exists(),
+        "the read of the index made one: an open that cannot write cannot make a file"
+    );
+}
+
+#[test]
 fn a_decision_of_an_issue_that_started_no_cycle_is_still_answered() {
     // `Index::past` keeps only retry and change. `person` and `ask` are
     // millwright's own actions and the records answer for them too.
