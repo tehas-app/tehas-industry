@@ -202,7 +202,9 @@ impl Step {
 pub trait Runner {
     /// Run quietly and return what it printed.
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output>;
-    /// Run with its output on the terminal, for the long steps.
+    /// Run with its output on the terminal, for the long steps. The real
+    /// runner ends a command that outlives the bound on a run, the way its
+    /// [`Runner::run_env`] does.
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output>;
     /// `run`, with `env` set for the command. A runner that does not care
     /// about the environment keeps `run`. The real runner ends a command
