@@ -9,7 +9,7 @@ use std::time::Duration;
 use provision::{
     Boot, Bound, Ended, Fault, GuestCommand, GuestPath, HostPath, IncusMachines, Keep, Kind,
     MachineHost, MachineName, MachineSpec, MachineState, Machines, Nic, Presence, Refusal, Replay,
-    Run, Size, Target, UserName, Version, Who,
+    RootUsage, Run, Size, Target, UserName, Version, Who,
 };
 
 fn floor() -> IncusMachines<Replay> {
@@ -46,7 +46,7 @@ fn a_state_reads_as_lifecycle_and_fleet_read_it() {
 fn the_root_disk_reads_as_the_disk_guard_reads_it() {
     let m = floor();
     let acme = MachineName::new("acme-web").unwrap();
-    assert_eq!(m.root_disk_used(&acme), Ok(7_340_032));
+    assert_eq!(m.root_disk_used(&acme), Ok(RootUsage::Known(7_340_032)));
     no_misses(&m);
 }
 
@@ -225,4 +225,56 @@ fn a_zero_memory_names_limits_memory() {
         "{e}"
     );
     no_misses(&m);
+}
+
+// --- Live answers the floor had wrong ------------------------------------------
+
+fn live() -> IncusMachines<Replay> {
+    IncusMachines::new(Replay::new(&super::samples("live/not-found-and-disk.json")))
+}
+
+/// Incus 7.6 names the instance and its project when it is not there: an
+/// exec in it is not found, never the guest's exit 1.
+#[test]
+fn a_live_exec_in_a_missing_machine_is_not_found() {
+    let m = live();
+    let run = Run::new(
+        Who::Root,
+        GuestCommand::new("sh", &["-c", "true"]).unwrap(),
+        Duration::from_secs(25),
+    );
+    let e = m
+        .exec(&factory("industry-record-x-gone"), &run)
+        .unwrap_err();
+    assert!(matches!(e, Fault::NotFound(_)), "{e:?}");
+    assert_eq!(
+        m.state(&factory("industry-record-x-gone")),
+        Ok(Presence::Missing)
+    );
+    no_misses(&m);
+}
+
+/// A pool that does not count its usage answers -1: not known, never 0 and
+/// never a failure.
+#[test]
+fn a_live_root_usage_of_minus_one_is_not_known() {
+    let m = live();
+    let x = MachineName::new("industry-record-x").unwrap();
+    assert_eq!(m.root_disk_used(&x), Ok(RootUsage::NotKnown));
+    no_misses(&m);
+    let empty = IncusMachines::new(Replay::new(&[provision::Sample {
+        from: "written: an empty root disk".to_owned(),
+        argv: ["incus", "query", "/1.0/instances/e/state"]
+            .map(str::to_owned)
+            .to_vec(),
+        stdin_len: None,
+        status: Some(0),
+        stdout: r#"{"status":"Running","disk":{"root":{"usage":0}}}"#.to_owned(),
+        stderr: String::new(),
+        ms: 0,
+        timeout: false,
+        spawn: None,
+    }]));
+    let e = MachineName::new("e").unwrap();
+    assert_eq!(empty.root_disk_used(&e), Ok(RootUsage::Known(0)));
 }

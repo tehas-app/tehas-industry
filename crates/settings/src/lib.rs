@@ -1000,11 +1000,12 @@ impl Default for Schedule {
 }
 
 /// One factory's `Schedule` from its `millwright.env`. `MW_PASS_MINUTES`
-/// falls back to `pass_minutes` from `[workshop]`; the others to the
-/// `Schedule` defaults. Unset or empty takes the fallback; anything else
-/// must be a whole number in range, or it is refused. Both `industry
-/// settings check` and `industry-workshop` read it here, so a typo fails the
-/// check before it can stop the workshop.
+/// wins over `[workshop]`'s `pass_minutes` for that factory, which is its
+/// fallback; the others fall back to the `Schedule` defaults. Unset or
+/// empty takes the fallback; anything else must be a whole number in
+/// range, or it is refused. Both `industry settings check` and
+/// `industry-workshop` read it here, so a typo fails the check before it
+/// can stop the workshop.
 pub fn schedule(
     name: &str,
     millwright_env: &str,

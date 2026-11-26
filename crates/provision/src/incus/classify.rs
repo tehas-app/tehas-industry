@@ -8,24 +8,36 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::backend::Output;
-use crate::machines::{Fault, NameSuffix, Op, Presence, Refusal, Said, Sent, Version};
+use super::factory::Output;
+use crate::machines::{Fault, NameSuffix, Op, Presence, Refusal, RootUsage, Said, Sent, Version};
 
 /// The part of `query /1.0/instances/<n>/state` the adapter reads.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct State {
     #[serde(default)]
-    status: Option<Status>,
+    status: Option<Lenient<String>>,
+    /// Read for the root disk's usage alone: a shape it does not know is
+    /// none, so the machine's state never hinges on it.
     #[serde(default)]
-    disk: Option<Disks>,
+    disk: Option<Lenient<Disks>>,
 }
 
-/// A status that is not text reads as none, as today's reading of it does.
+/// A part of the state that reads as `T`, or does not and reads as none: a
+/// status that is not text, as today's reading of it does.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
-enum Status {
-    Text(String),
+enum Lenient<T> {
+    Known(T),
     Other(serde::de::IgnoredAny),
+}
+
+impl<T> Lenient<T> {
+    fn known(&self) -> Option<&T> {
+        match self {
+            Lenient::Known(t) => Some(t),
+            Lenient::Other(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -36,8 +48,9 @@ struct Disks {
 
 #[derive(Debug, Default, Deserialize)]
 struct Disk {
+    /// Bytes, or -1 when the pool does not say.
     #[serde(default)]
-    usage: Option<u64>,
+    usage: Option<i64>,
 }
 
 /// The state document, or why it does not read.
@@ -49,20 +62,25 @@ impl State {
     /// Running or stopped; any other status does not read, so it is never
     /// taken for either.
     pub(crate) fn presence(&self) -> Result<Presence, String> {
-        let text = match &self.status {
-            Some(Status::Text(t)) => Some(t.as_str()),
-            Some(Status::Other(_)) | None => None,
-        };
-        match text {
+        match self
+            .status
+            .as_ref()
+            .and_then(Lenient::known)
+            .map(String::as_str)
+        {
             Some("Running") => Ok(Presence::Running),
             Some("Stopped") => Ok(Presence::Stopped),
             other => Err(format!("{other:?} is neither running nor stopped")),
         }
     }
 
-    /// What the root disk holds, in bytes.
-    pub(crate) fn root_usage(&self) -> Option<u64> {
-        self.disk.as_ref()?.root.as_ref()?.usage
+    /// What the root disk holds: Incus's -1 is not known. None for no
+    /// figure at all, or one that does not read.
+    pub(crate) fn root_usage(&self) -> Option<RootUsage> {
+        match self.disk.as_ref()?.known()?.root.as_ref()?.usage? {
+            -1 => Some(RootUsage::NotKnown),
+            n => u64::try_from(n).ok().map(RootUsage::Known),
+        }
     }
 }
 
@@ -131,16 +149,29 @@ pub(crate) fn already(out: &Output) -> bool {
 
 /// Incus's own refusal of an `exec`, told apart from a guest command that
 /// exits 1 and prints an `Error:` line of its own: exit 1 and one of Incus's
-/// own lines, matched whole. A guest's `Error: ... permission denied` is
-/// the guest's answer.
+/// own lines as the first line of standard error (all the runner keeps),
+/// matched whole. A guest's `Error: ... permission denied` is the guest's
+/// answer.
 pub(crate) fn exec_refused(out: &Output, what: Option<&str>) -> Option<Fault> {
     let e = out.stderr.as_str();
     if out.status != Some(1) {
         return None;
     }
-    let incus =
-        e == "Error: Instance not found" || e == "Error: Instance is not running" || daemon_down(e);
+    let incus = instance_not_found(e) || e == "Error: Instance is not running" || daemon_down(e);
     incus.then(|| failed(out, what))
+}
+
+/// Incus's own line for an instance that is not there, whole: the short
+/// form, and the one Incus 7.6 says, which names the instance and its
+/// project.
+fn instance_not_found(e: &str) -> bool {
+    e == "Error: Instance not found"
+        || e.strip_prefix("Error: Failed to fetch instance \"")
+            .and_then(|rest| rest.strip_suffix("\": Instance not found"))
+            .and_then(|named| named.split_once("\" in project \""))
+            .is_some_and(|(n, p)| {
+                !n.is_empty() && !p.is_empty() && !n.contains('"') && !p.contains('"')
+            })
 }
 
 /// A device setting asked of a machine whose device is still its profile's,
@@ -181,7 +212,7 @@ pub(crate) fn missing_file(out: &Output) -> bool {
 
 /// The first line of an answer, trimmed.
 pub(crate) fn line(stdout: &[u8]) -> String {
-    crate::backend::first_line(stdout)
+    super::factory::first_line(stdout)
 }
 
 pub(crate) fn number<T: std::str::FromStr>(stdout: &[u8]) -> Option<T> {
@@ -311,6 +342,29 @@ mod tests {
         assert!(refused(1, "Error: Instance is not running"));
         assert!(refused(1, "Error: Failed to connect to local daemon"));
         assert!(!refused(1, "Error: the guest's own words"));
+        // Incus 7.6's words for an instance that is not there, recorded live.
+        assert!(matches!(
+            exec_refused(
+                &out(
+                    1,
+                    "Error: Failed to fetch instance \"industry-record-x-gone\" in project \"default\": Instance not found"
+                ),
+                None
+            ),
+            Some(Fault::NotFound(_))
+        ));
+        assert!(!refused(
+            1,
+            "Error: Failed to fetch instance \"\" in project \"default\": Instance not found"
+        ));
+        assert!(!refused(
+            1,
+            "Error: Failed to fetch instance x: Instance not found"
+        ));
+        assert!(!refused(
+            1,
+            "Error: Failed to fetch instance \"a\" in project \"p\": Instance not found, said the guest"
+        ));
         assert!(!refused(1, "Error: open /x: permission denied"));
         assert!(!refused(3, "Error: Instance not found"));
         assert!(!refused(1, "cat: /x: No such file or directory"));
@@ -344,12 +398,41 @@ mod tests {
     fn a_state_reads_or_says_why() {
         let s = parse_state(br#"{"status":"Running","disk":{"root":{"usage":7}}}"#).unwrap();
         assert_eq!(s.presence(), Ok(Presence::Running));
-        assert_eq!(s.root_usage(), Some(7));
+        assert_eq!(s.root_usage(), Some(RootUsage::Known(7)));
         let s = parse_state(br#"{"status":"Frozen"}"#).unwrap();
         assert_eq!(
             s.presence(),
             Err("Some(\"Frozen\") is neither running nor stopped".to_owned())
         );
         assert!(parse_state(b"not json").is_err());
+    }
+
+    /// Incus's -1 is a figure it does not have, never 0; 0 is an empty disk.
+    #[test]
+    fn a_root_usage_of_minus_one_is_not_known() {
+        let usage = |n: &str| {
+            parse_state(
+                format!(r#"{{"status":"Running","disk":{{"root":{{"usage":{n}}}}}}}"#).as_bytes(),
+            )
+            .unwrap()
+            .root_usage()
+        };
+        assert_eq!(usage("-1"), Some(RootUsage::NotKnown));
+        assert_eq!(usage("0"), Some(RootUsage::Known(0)));
+        assert_eq!(usage("7340032"), Some(RootUsage::Known(7_340_032)));
+    }
+
+    #[test]
+    fn a_disk_it_does_not_know_leaves_the_state_alone() {
+        for doc in [
+            r#"{"status":"Stopped","disk":{"root":{"usage":-2}}}"#,
+            r#"{"status":"Stopped","disk":{"root":{"usage":1.5}}}"#,
+            r#"{"status":"Stopped","disk":"none"}"#,
+            r#"{"status":"Stopped","disk":null}"#,
+        ] {
+            let s = parse_state(doc.as_bytes()).unwrap();
+            assert_eq!(s.presence(), Ok(Presence::Stopped), "{doc}");
+            assert_eq!(s.root_usage(), None, "{doc}");
+        }
     }
 }

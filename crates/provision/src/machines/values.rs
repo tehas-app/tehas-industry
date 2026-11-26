@@ -89,6 +89,17 @@ impl Size {
     }
 }
 
+/// What a machine's root disk holds, as its host reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootUsage {
+    /// Bytes held.
+    Known(u64),
+    /// The pool does not say: a dir pool without project quotas. Never 0,
+    /// which would read as an empty disk; each caller says what it does
+    /// without a figure.
+    NotKnown,
+}
+
 /// A machine's own network device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Nic {
@@ -235,6 +246,23 @@ pub struct Ran {
     pub said: String,
 }
 
+impl Ran {
+    /// Why it did not succeed, in a few words for the log: worded as the
+    /// failure of a command run on the host is.
+    pub fn failure(&self) -> String {
+        let ended = match self.ended {
+            super::Ended::Exit(c) => format!("exit {c}"),
+            super::Ended::GuestLimit => "ended by its limit".to_owned(),
+            super::Ended::Signal => "ended by a signal".to_owned(),
+        };
+        if self.said.is_empty() {
+            ended
+        } else {
+            format!("{ended}: {}", self.said)
+        }
+    }
+}
+
 /// A note industry keeps on a factory's machine, its own record of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Note {
@@ -334,6 +362,21 @@ mod tests {
     use std::path::Path;
 
     use crate::machines::*;
+
+    #[test]
+    fn a_run_s_failure_is_worded_as_a_command_s() {
+        let ran = |ended, said: &str| Ran {
+            ended,
+            stdout: Vec::new(),
+            said: said.to_owned(),
+        };
+        assert_eq!(
+            ran(Ended::Exit(1), "rm: busy").failure(),
+            "exit 1: rm: busy"
+        );
+        assert_eq!(ran(Ended::Exit(2), "").failure(), "exit 2");
+        assert_eq!(ran(Ended::Signal, "").failure(), "ended by a signal");
+    }
 
     #[test]
     fn names_fail_closed() {

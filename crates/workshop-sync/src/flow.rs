@@ -326,6 +326,10 @@ mod tests {
         Site, TicketEvent, WebLink,
     };
 
+    /// The person the flow's story is told about: one name, said once,
+    /// not fifteen spellings of whoever signs in.
+    const PERSON: &str = "signed-in-person";
+
     fn machine() -> Machine {
         Machine {
             millwright: "acme-bot[bot]".into(),
@@ -385,17 +389,17 @@ mod tests {
             vec![
                 event(
                     Happened::Marked(ready.clone()),
-                    "janit",
+                    PERSON,
                     Some("2026-11-20T10:00:00Z"),
                 ),
                 event(
                     Happened::Unmarked(ready.clone()),
-                    "janit",
+                    PERSON,
                     Some("2026-11-20T10:06:00Z"),
                 ),
-                event(Happened::Reopened, "janit", Some("2026-11-20T10:08:00Z")),
+                event(Happened::Reopened, PERSON, Some("2026-11-20T10:08:00Z")),
                 // An event with no time is left out.
-                event(Happened::Marked(ready.clone()), "janit", None),
+                event(Happened::Marked(ready.clone()), PERSON, None),
             ],
             vec![
                 comment(
@@ -407,7 +411,7 @@ mod tests {
                 ),
                 comment(
                     "8",
-                    account("janit", AccountKind::Person),
+                    account(PERSON, AccountKind::Person),
                     "2026-11-20T10:07:00Z",
                     "fine",
                     vec![Marker::HoldCleared],
@@ -431,14 +435,14 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                json!({"at": "2026-11-20T10:00:00Z", "who": "janit", "kind": "label",
+                json!({"at": "2026-11-20T10:00:00Z", "who": PERSON, "kind": "label",
                        "action": "added", "label": label}),
-                json!({"at": "2026-11-20T10:06:00Z", "who": "janit", "kind": "label",
+                json!({"at": "2026-11-20T10:06:00Z", "who": PERSON, "kind": "label",
                        "action": "removed", "label": label}),
                 json!({"at": "2026-11-20T10:05:00Z", "who": "acme-bot", "kind": "comment",
                        "id": 7, "url": "https://example.org/c/7", "body": QUESTION,
                        "by_bot": true}),
-                json!({"at": "2026-11-20T10:07:00Z", "who": "janit", "kind": "comment",
+                json!({"at": "2026-11-20T10:07:00Z", "who": PERSON, "kind": "comment",
                        "id": 8, "url": "https://example.org/c/8",
                        "body": format!("fine\n\n{}", text(&Marker::HoldCleared)), "by_bot": false}),
                 json!({"at": "2026-11-20T10:09:00Z", "who": "other-app[bot]", "kind": "comment",
@@ -453,28 +457,28 @@ mod tests {
             at: 100,
             before: "Waiting".into(),
             after: "Ready".into(),
-            source: queue::ticket::Source::Person("janit".into()),
-            what: format!("janit added {READY}"),
+            source: queue::ticket::Source::Person(PERSON.into()),
+            what: format!("{PERSON} added {READY}"),
         }]);
         assert_eq!(
             states[0].to_json(),
-            json!({"at": "1970-01-01T00:01:40Z", "who": "janit", "kind": "state",
-                   "from": "Waiting", "to": "Ready", "says": format!("janit added {READY}"),
+            json!({"at": "1970-01-01T00:01:40Z", "who": PERSON, "kind": "state",
+                   "from": "Waiting", "to": "Ready", "says": format!("{PERSON} added {READY}"),
                    "read_from": "person"})
         );
         let presses = press_events(&[ChatRow {
             id: 1,
-            login: "janit".into(),
+            login: "signed-in-person".into(),
             at: 200,
             kind: ChatKind::Press,
-            text: "janit answered: Per address".into(),
+            text: format!("{PERSON} answered: Per address"),
             logged: Some("https://example.org/c/1".into()),
             shaped: false,
         }]);
         assert_eq!(
             presses[0].to_json(),
-            json!({"at": "1970-01-01T00:03:20Z", "who": "janit", "kind": "press",
-                   "press_kind": null, "choice": null, "words": "janit answered: Per address",
+            json!({"at": "1970-01-01T00:03:20Z", "who": PERSON, "kind": "press",
+                   "press_kind": null, "choice": null, "words": format!("{PERSON} answered: Per address"),
                    "wrote": {"what": "comment", "url": "https://example.org/c/1"},
                    "refused": null})
         );
@@ -535,7 +539,7 @@ mod tests {
         let ghp = format!("ghp_{}", "a".repeat(36));
         let e = Event::new(
             0,
-            Some("janit"),
+            Some(PERSON),
             "comment",
             json!({"body": format!("GITHUB_TOKEN={ghp}\nfine"),
                    "plan_line": {"input": format!("Authorization: Bearer {ghp}")}}),

@@ -1,6 +1,6 @@
 [
  {
-  "from": "provision/tests/it/lifecycle.rs: the_machine_state_comes_from_incus",
+  "from": "live, Incus 7.6 (IND-G1 slice 2's recorded.json), named a",
   "argv": [
    "incus",
    "query",
@@ -8,11 +8,11 @@
   ],
   "status": 1,
   "stdout": "",
-  "stderr": "Error: Instance not found",
+  "stderr": "Error: Failed to fetch instance \"a\" in project \"default\": Instance not found",
   "ms": 0
  },
  {
-  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "from": "live, Incus 7.6 (IND-G1 slice 2's recorded.json), named a",
   "argv": [
    "incus",
    "exec",
@@ -22,11 +22,11 @@
   ],
   "status": 1,
   "stdout": "",
-  "stderr": "Error: Instance not found",
+  "stderr": "Error: Failed to fetch instance \"a\" in project \"default\": Instance not found",
   "ms": 0
  },
  {
-  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "from": "written in Incus's words; no recording holds this line",
   "argv": [
    "incus",
    "config",

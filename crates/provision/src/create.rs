@@ -31,6 +31,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::backend::{Output, first_line};
+use crate::machines::Machines;
 use settings::envfile::{sets, value_of};
 use settings::view::push::{MAX_CYCLES, MCP_KEYS, mcp_readers, providers};
 
@@ -194,6 +195,15 @@ pub trait Runner {
     /// App setup on [`Runner::github_api`]. A fake answers it instead.
     fn app_login(&self, app: &crate::github::App) -> Result<String, String> {
         github_client::app::login(&self.github_api(), crate::github::AGENT, app)
+    }
+    /// The machine port this runner reaches. Until IND-G1's contract it is
+    /// the Incus adapter over this runner, so each call is made as before;
+    /// a fake gives a fake world instead.
+    fn machines(&self) -> impl Machines + '_
+    where
+        Self: Sized,
+    {
+        crate::incus::over_runner(self)
     }
 }
 

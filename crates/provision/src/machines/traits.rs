@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::{
     Boot, Bridge, BridgeSpec, Did, Force, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids,
     MachineName, MachineSpec, NameSuffix, Nic, Note, Pool, Presence, ProgramName, PutFile, Ran,
-    Reach, Run, Secret, Size, Target, UserName, Version,
+    Reach, RootUsage, Run, Secret, Size, Target, UserName, Version,
 };
 
 /// Reads only. Fleet, millwright's reports and the doctor take this.
@@ -65,7 +65,88 @@ pub trait Machines: MachineState {
     ) -> Did;
     fn ids(&self, t: &Target, user: &UserName) -> Got<Ids>;
     /// Bytes the machine's root disk holds.
-    fn root_disk_used(&self, m: &MachineName) -> Got<u64>;
+    fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage>;
+}
+
+/// A port borrowed answers as the port: a runner hands its machines out by
+/// reference.
+impl<M: MachineState + ?Sized> MachineState for &M {
+    fn state(&self, t: &Target) -> Got<Presence> {
+        (**self).state(t)
+    }
+}
+
+impl<M: Machines + ?Sized> Machines for &M {
+    fn launch(&self, t: &Target, spec: &MachineSpec) -> Did {
+        (**self).launch(t, spec)
+    }
+    fn start(&self, t: &Target) -> Did {
+        (**self).start(t)
+    }
+    fn stop(&self, t: &Target) -> Did {
+        (**self).stop(t)
+    }
+    fn delete(&self, t: &Target, force: Force) -> Did {
+        (**self).delete(t, force)
+    }
+    fn wait_booted(&self, t: &Target, limit: Duration) -> Got<Boot> {
+        (**self).wait_booted(t, limit)
+    }
+    fn size(&self, t: &Target) -> Got<Size> {
+        (**self).size(t)
+    }
+    fn resize(&self, t: &Target, to: Size) -> Did {
+        (**self).resize(t, to)
+    }
+    fn nic(&self, t: &Target) -> Got<Option<Nic>> {
+        (**self).nic(t)
+    }
+    fn set_nic(&self, t: &Target, nic: &Nic) -> Did {
+        (**self).set_nic(t, nic)
+    }
+    fn note(&self, m: &MachineName, n: Note) -> Got<Option<String>> {
+        (**self).note(m, n)
+    }
+    fn set_note(&self, m: &MachineName, n: Note, text: &str) -> Did {
+        (**self).set_note(m, n, text)
+    }
+    fn clear_note(&self, m: &MachineName, n: Note) -> Did {
+        (**self).clear_note(m, n)
+    }
+    fn exec(&self, t: &Target, run: &Run) -> Got<Ran> {
+        (**self).exec(t, run)
+    }
+    fn run_fed(&self, feed: &HostCommand, t: &Target, run: &Run) -> Got<Ran> {
+        (**self).run_fed(feed, t, run)
+    }
+    fn push(&self, t: &Target, from: &HostPath, to: &GuestFile, tree: bool) -> Did {
+        (**self).push(t, from, to, tree)
+    }
+    fn put(&self, t: &Target, to: &PutFile, body: &Secret) -> Did {
+        (**self).put(t, to, body)
+    }
+    fn install_program(&self, t: &Target, from: &HostPath, name: &ProgramName) -> Did {
+        (**self).install_program(t, from, name)
+    }
+    fn read(&self, t: &Target, p: &GuestPath) -> Got<Option<Vec<u8>>> {
+        (**self).read(t, p)
+    }
+    fn pull(
+        &self,
+        t: &Target,
+        from: &GuestPath,
+        to: &HostPath,
+        tree: bool,
+        within: Duration,
+    ) -> Did {
+        (**self).pull(t, from, to, tree, within)
+    }
+    fn ids(&self, t: &Target, user: &UserName) -> Got<Ids> {
+        (**self).ids(t, user)
+    }
+    fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage> {
+        (**self).root_disk_used(m)
+    }
 }
 
 /// The host's side: its tools, storage, bridge and profile.

@@ -1317,7 +1317,7 @@ impl App {
             return error(StatusCode::SERVICE_UNAVAILABLE, UNREAD_CONSOLE);
         };
         let read = async {
-            let Some(run) = console::current_run(&c.sessions(n).await?, n) else {
+            let Some(run) = console::current_run(&c.sessions(n).await?, n)? else {
                 return Ok(json!({ "run": null }));
             };
             let logs = match run.logs.clone() {
@@ -1527,8 +1527,10 @@ impl App {
     /// `POST .../ticket/<n>/withdraw {"reason"}` and `.../change {"title",
     /// "body"}`: the wizard's own withdraw and change, with its checks and
     /// Obeya's access, written with the person's token. The text of a
-    /// change is the one the person pressed to save in their own chat. The
-    /// answer is the wizard's: `{"number","closed"}` or `{"number","changed"}`.
+    /// change is the one the person pressed to save in their own chat. A
+    /// change is refused while the ticket or its epic is being planned or
+    /// built, as "Add to the ticket" is: its text is kept (A13). The answer
+    /// is the wizard's: `{"number","closed"}` or `{"number","changed"}`.
     async fn obeya_walk(
         &self,
         f: &str,
@@ -1545,6 +1547,13 @@ impl App {
             Ok(x) => x,
             Err(r) => return *r,
         };
+        // A title or body change is a text change, as adding a point is,
+        // and the text is kept while the work is planned or built (A13).
+        if what == "/wizard/change"
+            && let Err(r) = self.unfrozen(f, number)
+        {
+            return *r;
+        }
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
@@ -1569,12 +1578,29 @@ impl App {
         }
     }
 
+    /// Refused while ticket `number` of `f`, or an epic it belongs to with
+    /// a part underway, is being planned or built, since its text is kept
+    /// (A13), and before the first sync, since that cannot be told. Read
+    /// from the synced queue view.
+    fn unfrozen(&self, f: &str, number: u64) -> Result<(), Box<Response<Out>>> {
+        let view = self
+            .board
+            .tabs
+            .get(f)
+            .and_then(|tab| lock(&tab.synced).view.clone())
+            .ok_or_else(|| refuse(StatusCode::CONFLICT, UNREAD_QUEUE))?;
+        match rules::text_frozen(&view, number) {
+            Some(why) => Err(refuse(StatusCode::CONFLICT, &why)),
+            None => Ok(()),
+        }
+    }
+
     /// `POST .../ticket/<n>/text {"append"}`: "Add to the ticket", a point
     /// agreed in the person's chat added to the ticket's text under its
     /// heading, as the person, so a later Refine reads it. Refused while
-    /// the ticket or its epic is being planned or built, as every move is
-    /// (A13), and before the first sync, since that cannot be told. The
-    /// answer is `{"ok": true, "url"}`.
+    /// the ticket or its epic is being planned or built, since its text is
+    /// kept (A13), and before the first sync, since that cannot be told.
+    /// The answer is `{"ok": true, "url"}`.
     async fn obeya_text(
         &self,
         f: &str,
@@ -1597,16 +1623,8 @@ impl App {
             Ok(x) => x,
             Err(r) => return *r,
         };
-        let Some(view) = self
-            .board
-            .tabs
-            .get(f)
-            .and_then(|tab| lock(&tab.synced).view.clone())
-        else {
-            return error(StatusCode::CONFLICT, UNREAD_QUEUE);
-        };
-        if let Some(why) = rules::text_frozen(&view, number) {
-            return error(StatusCode::CONFLICT, &why);
+        if let Err(r) = self.unfrozen(f, number) {
+            return *r;
         }
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
