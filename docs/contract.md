@@ -103,7 +103,7 @@ building features.
 | `concierge-route`, `gateway-route` | A route of the concierge or of the gateway | Their handlers |
 | `header`, `gateway-header` | A request header a route reads | The `x-industry-` literals of the workshop's web code; the gateway's `*_HEADER` consts and its bearer key |
 | `gateway-status` | A status the gateway answers with, 400 and up | Each `StatusCode` of `crates/gateway/src/proxy.rs` |
-| `gateway-passthrough` | A kind of answer the gateway sends on as it came | The relayed samples of `crates/gateway/tests/samples/`, whose statuses are a model server's; `samples.rs` fails when the gateway makes one up |
+| `gateway-passthrough` | A model server's answer the gateway sends on as it came; its exceptions are named under "Obeya's answers" | The relayed samples of `crates/gateway/tests/samples/`, whose statuses are a model server's; `samples.rs` fails when the gateway makes one up |
 | `field` | A field of the host bridge's answer | `bridge_answer` and Obeya's `fragment::merge_as` |
 | `bridge-menu-item` | A menu item the bridge adds to a dashboard | `WIZARD_ITEM`, `RELEASES_ITEM`, `CONCIERGE_ITEM` and the fragment's `ITEM` |
 | `label`, `marker`, `marker-action` | What industry writes on GitHub | `queue::ticket`, `queue::blocked` and `millwright::marker` |
@@ -132,9 +132,9 @@ stops the generator with its path rather than dropping names.
 | `factory-api` public items | Public under semver from 1.0. The crate carries industry's version, and a test fails when the two differ. Trimmed to what industry's other crates and the end-to-end tests use: an item only the crate itself reads is `pub(crate)`, and its tests live in the crate | `factory-api` |
 | The tehas releases industry manages | Public: tehas 2.x, from `factory_api::LOWEST`. Industry 2.0 manages tehas 2.0 factories, with no mixed versions (the owner, 2026-11-22). `LOWEST` is v2.0.0-alpha.1, the first 2.0 prerelease: a prerelease orders before its release and every v2.0.0 prerelease orders the same, so it takes every alpha, beta and release of 2.x, where v2.0.0 would refuse the alphas and betas ("Changed in 2.0"). A factory whose tag is an older release is refused with 78 by `industry settings check`, `factory create` and `factory upgrade`, and the millwright skips it. A tag that is no release, a branch of a checkout, is the owner's to place. Within the range a capability is read from `tehas api --json`, never from the tag | `factory-api` (`LOWEST`) |
 | The host bridge's answer (`"bridge": 1`) and the routes under `/host/` | Public. tehas froze `/host/` as the host's namespace (#1400) | `route`, `field`, `bridge-menu-item` |
-| The gateway: `/<pool>/v1/<path>`, the key, the issue header, its statuses, and its pass-through of a model server's answer | Public. A model server's status and body reach the caller unchanged (a 429 or 503 from the server as it came); the gateway never makes one up; its own statuses are the `gateway-status` lines. The records file's lines are internal | `gateway-route`, `gateway-header`, `gateway-status`, `gateway-passthrough` |
+| The gateway: `/<pool>/v1/<path>`, the key, the issue header, its statuses, and its pass-through of a model server's answer | Public. A model server's answer reaches the caller with its status and body as they came, 429, 503 and 504 included. Four things are excepted: a 502 while another server of the pool is left, which moves the call to that server; the usage chunk a stream carries because the gateway itself asked for it, which is read for the record and not sent on; `GET /<pool>/v1/models` of a pool whose servers name their models, which the gateway answers itself with the list merged from the servers that answer; and the hop-by-hop headers, which are not sent on. The gateway's own answers are the `gateway-status` lines. The records file's lines are internal | `gateway-route`, `gateway-header`, `gateway-status`, `gateway-passthrough` |
 | The routes Obeya and the wizard call on the workshop (`/obeya/*`, `/wizard/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
-| The landing site's `GET /auth/frame` | Public from industry 2.0.0. It takes `origin`, the URI-encoded origin of the wizard's or Obeya's page, and `challenge`, the base64url (no padding) of a SHA-256 over a base64url 32-byte verifier, and answers with a page that posts a `postMessage` to EXACTLY the named origin, never `*`, with data `{code: <non-empty string>}`. The code is one-use and traded at `POST /wizard/take` or `POST /obeya/take`. The answer is HTML, so there is no sample; the workshop's tests pin the posting and the one-use | `route` |
+| The landing site's `GET /auth/frame` | Public from industry 2.0.0. It takes `origin`, the URI-encoded origin of the wizard's or Obeya's page, and `challenge`, the base64url (no padding) of the SHA-256 over a verifier of 43 to 128 of RFC 7636's unreserved characters. With a landing session it answers with a page that posts a `postMessage` to EXACTLY the named origin, never `*`, with data `{code: <non-empty string>}`. The code is one-use and traded at `POST /wizard/take` or `POST /obeya/take` with the verifier. It answers 404 when neither the wizard nor Obeya is configured, 400 when `origin` is neither program's, 400 when the challenge is not a challenge, and 503 when no code can be made. With no landing session it answers with the sign-in page instead, which signs in and comes back here with the same `origin` and `challenge`, so the sign-in round trip works with no session. The answer is HTML, so there is no sample; the workshop's tests pin the posting and the one-use | `route` |
 | What Obeya reads in the answers of `/obeya/*`: each pinned sample's status and field names, and the four sentences it matches | Public from industry 2.0.0. See "Obeya's answers" | `obeya-sentence`; the samples are the list of the shapes |
 | The senders' messages to the chat, `POST /api/<factory>/messages` and its answer | Public, with `[workshop.senders.<name>]` and `INDUSTRY_WORKSHOP_SENDER_<NAME>`. Decided, see "Borderline names" | `route`, `section`, `secret` |
 | The concierge's page `/f/<project>` and its `/health` | Public: the workshop's bridge menu links the page, as its `concierge` item | `concierge-route` |
@@ -420,11 +420,19 @@ The gateway's answers to Obeya are recorded in
 `crates/gateway/tests/samples/` (`crates/gateway/tests/it/samples.rs`):
 stop, tool calls with their arguments as text and as an object, `length`,
 no usage, a 429 and a 503 passed on, and the gateway's own 503. They are
-recorded only. A model server's status and body reach the caller unchanged
-(a 429 or 503 from the server as it came); the gateway never makes one up;
-its own statuses are the `gateway-status` lines. The line
-`gateway-passthrough model-status` names the rule, and the relayed samples
-are what pins it.
+recorded only. A model server's answer reaches the caller with its status
+and body as they came, 429, 503 and 504 included. Four things are excepted:
+a 502 while another server of the pool is left, which moves the call to
+that server; the usage chunk a stream carries because the gateway itself
+asked for it, which is read for the record and not sent on;
+`GET /<pool>/v1/models` of a pool whose servers name their models, which
+the gateway answers itself with the list merged from the servers that
+answer; and the hop-by-hop headers, which are not sent on. The gateway's
+own answers are the `gateway-status` lines. The line
+`gateway-passthrough model-status` names the pass-through, and the relayed
+samples are what pins it: `samples.rs` answers with a fake server's status
+and fails when a relayed sample's differs from it, which is the gateway
+making one up.
 
 ## What is internal
 
