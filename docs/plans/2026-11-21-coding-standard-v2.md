@@ -1245,10 +1245,9 @@ are typed (I4 to I6). What is left is moved or written down as a floor.
   flow.rs's notes, the workshop's debug output, and millwright, which asks
   through `industry-mcp call factory_decisions` and `factory_park` and needs
   verbs of industry-mcp for them. The server's 2 go with the server. The
-  free `factory_api::mcp::status_repo` and `overview`, which `StatusAnswer`
-  covers, go at the contract step (I9); until the free readers fold in,
-  `StatusAnswer` still wraps the untyped answer, as gate-client's `Answer`
-  does.
+  free `factory_api::mcp::status_repo` and `overview` are covered by
+  `StatusAnswer`; at the time `StatusAnswer` still wrapped the untyped
+  answer, as gate-client's `Answer` did.
   *Second part done (#1602, 2026-11-22):* the workshop's `console::Consoles`
   gives factory-api's `Sessions`, `SessionLines`, `SessionDetail`,
   `LogChunk` and `StatusAnswer` over the named reads; the debug output and
@@ -1260,8 +1259,8 @@ are typed (I4 to I6). What is left is moved or written down as a floor.
   factory_park`. `StatusAnswer` no longer wraps the answer: each typed view
   is read once, when the answer is, and only what a reader passes on is
   kept as given (the overview's keys, an issue's lines, the answer whole).
-  No caller outside factory-api uses the free readers now; they stay public
-  until I9. `mcp-tool-names` is 2, the server's.
+  No caller outside factory-api uses the free readers now.
+  `mcp-tool-names` is 2, the server's.
 - gate-client's `Answer` stops holding a `Value`: industry's own gate
   reads (status, usage, the gate's history) are named and typed like the
   factory's (from I6, second part).
@@ -1766,11 +1765,15 @@ Then, once tehas 2.0.0 and tehas-obeya 1.0.0 are ready with it:
 ## Open, for the owner
 
 - Each contract change I9 lists, before it is made.
-- The upgrade's answer window, until the beta: a 1.0.x host moves its
-  factories to tehas v2.0.0-alpha.1 under industry 1.0.x before its own
-  upgrade (docs/upgrade-2.0.md, steps 3 to 5), and a box 1.0.x's workshop
-  or Obeya ticks in between is lost, since tehas 2.0 reads no tick. The
-  window ends in the beta, where 2.0's own upgrade moves the factories.
+- The upgrade's answer window, settled (tehas-5b, 2026-11-25): the
+  documented order stands through the beta. A 1.0.x host moves its
+  factories to tehas v2.0.0-alpha.1 under industry 1.0.x with 1.0.x's own
+  `factory upgrade` before its own upgrade (docs/upgrade-2.0.md).
+  Through the window the workshop is stopped inside its container, the
+  loop and the millwright are disabled, and each factory is drained by
+  hand, so a press gets an error, not a silent "answered". A box ticked
+  by hand on GitHub is still lost, since tehas 2.0 reads no tick, so
+  answers go in words.
 
 ## Log
 
@@ -1936,4 +1939,6 @@ are read with it, by date.
 | 2026-11-24 | I12, the annex's item 19, the docs sweep but for I9's contract.md and api/surface-2.0.txt: spec status lines (skills-evolve first: part 1, the recording, built; its merges with no person, parts 4 and 6 and the AGENTS rule 6 exception, not adopted; chat-messages, token-dashboard, night-guard and the concierge built, the concierge's note saying the old app settings are refused at load); github-reads and change-feed retargeted from v1.1.0 to after 2.0, the first renamed `2026-11-19-github-reads.md` with its three citing paths; solid-ui's status (0.41 and tehas v1.1.0's kit gone; its no-import-map design is what `cargo xtask web` does, so AGENTS.md's import-map paragraph is the owner's to update); a "names as of" note in fifteen built specs that use the chat's or foreman's names, and the install spec's program table from `release-programs`; the README's "Building" points at the contract and docs/upgrade-2.0.md; the serde default comments (wire status, the loop's tick, liveness and usage, queue's line, the gateway's records, wire usage) give the reason they stay. Comments and docs only | v2/i12-annex-19 |
 | 2026-11-25 | Alpha grade and beta grade (owner, 2026-11-25): How the work runs says what each grade takes (the fast lane for alpha grade, the standing rules for beta grade, the seams full at both); this branch is alpha grade until v2.0.0-alpha.1 |
 | 2026-11-25 | I9, re-vendor: tehas at 491a63264 (tehas-68's green pin, train 80; unsigned, NOT A RELEASE), from ae1e5baae. It brings Decided 130: `TicketDigest.labels`, the site's label names in site order, display only and never a decision input, `#[serde(default)]`, with the law `every_label_is_in_labels_in_order`; tehas's surface list is now `api/surface-2.0.txt` in the vendored tree. github-client's ticket digest fills `labels` from the same read as `marks`, so a label outside the mark-name rule ("won't fix", "c++", an emoji) is in `labels` and not in `marks`. The law runs over a replay in `laws_items` (two tickets, one unlabelled, site order kept), with a unit test of the split. The workshop and Obeya still show marks: moving their display onto `labels`, which ends slice 18's labels departure, goes on chain industry-i4c after slice 19. No `factory-api` item or `tehas` argument changes | this PR |
+| 2026-11-25 | IND-G9 PR A, factory-api's old twins go `pub(crate)` (the builders' step, the narrowing half; tehas-5b's ruling of 2026-11-25): `factory::status_args` and `status_text_args`, `order_clear`, `order_show`, `host_message_list`, `host_message_clear`, `history_issue`, and the free `mcp::cycle_issues`, `status_repo` and `overview` shed their `pub`. A `Factory` method or a `StatusAnswer` view does each job and builds on the same code, so nothing moves and no behaviour changes; gate-client's issue-number check now reads `factory_api::ISSUE_MAX` itself. The ten names leave `api/surface-2.0.txt` (`cargo xtask surface`) and join `retired.names` as fixed strings. contract.md's "factory-api's old twins are internal" says so, with the KEEP row for `refresh_pr_args` (its words run outside a `Backend::run`: provision's Incus host step and the end-to-end tests' refresh seam). factory.rs's header drops the "move here at I9" wording and this plan drops the free readers' "go at I9" promise: a max whose why promises a later step is an open break. No count moves: `tehas-argv` 0, `factory-one-way` 1, `tests-tehas-argv` 66, `untyped-signatures` 293. The end-to-end tests use none of the ten | beta/ind-g9a-twins |
 | 2026-11-25 | I4, the labels departure ends (chain industry-i4c, after slice 19). Obeya's ticket rows (`/obeya/f/<f>/tickets`, `/releases`) and the workshop's pages show a ticket's labels as before, from its marks, and also every site name no mark can have (`TicketDigest::labels`, tehas's Decided 130, vendored in #1745; a name `MarkName::new` refuses), so a label like `won't fix` or one with an emoji is shown again, as 1.x showed it, and no sample changes (`obeya::labels_shown_of`). tehas's World makes `labels` from marks in its own words, so the obeya tests' rows take the fixture's names as GitHub's adapter does; `World::label` (tehas-68, before the freeze) will let a World hold such a name. Decisions keep reading marks alone: `urgent`, the queue's state, the overlap paths and `carries`. contract.md's row now says the label is shown and decides nothing; #1736's departure row is gone. Test: the row with `won't fix` shows it. No count moved | this PR |
+| 2026-11-26 | Merge trains, a record: #1772 (car 0, removed settings ignored) was landed by the beta train of 2026-11-25 at 591d76fb before that head's own CI had finished, since the train then waited for CI on its last member only. It is covered by #1770's CI on the tree-equal tip 8a9f5989 and by the train's local gate on the same tree. The train now waits for green CI on each member's own landing head, and stops if a head moves under it. | this PR |

@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use github_client::ports::text;
 use queue::ticket::{self, Hold, Source, Ticket};
+use tehas_ports::Outcome;
 
+use crate::github;
 use crate::store::{HistoryRow, Store};
 
 /// One label event of an issue's timeline, as GitHub gave it.
@@ -274,10 +276,18 @@ pub fn record(
 }
 
 /// The tickets a sync could not read whole, by number, with what the log
-/// says of each: those whose read failed (`unread`, with why) and those
+/// says of each: those whose read failed (`unread`, with how) and those
 /// whose history is cut past what was kept (`unknown`).
-pub fn unsure(unread: &BTreeMap<u64, String>, unknown: &[u64]) -> BTreeMap<u64, String> {
-    let mut out = unread.clone();
+pub fn unsure(unread: &BTreeMap<u64, Outcome>, unknown: &[u64]) -> BTreeMap<u64, String> {
+    let mut out: BTreeMap<u64, String> = unread
+        .iter()
+        .map(|(n, o)| {
+            (
+                *n,
+                github::outcome_says(&format!("#{n} could not be read"), o),
+            )
+        })
+        .collect();
     for n in unknown {
         out.entry(*n).or_insert_with(|| {
             "its label history is longer than the read takes, so its state is kept as it was"

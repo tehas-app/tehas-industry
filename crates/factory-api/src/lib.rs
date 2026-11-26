@@ -729,8 +729,9 @@ pub(crate) const REASON_MAX: usize = 200;
 
 impl LimitSet {
     /// The arguments after `tehas`. None when they would be refused: no
-    /// expiry, or a reason tehas would have to change.
-    pub fn args(&self) -> Option<Vec<String>> {
+    /// expiry, or a reason tehas would have to change. Internal since 2.0:
+    /// a caller sets a limit through `factory::Factory::limit_set`.
+    pub(crate) fn args(&self) -> Option<Vec<String>> {
         if self.for_seconds == 0 {
             return None;
         }
@@ -854,12 +855,12 @@ pub fn issue_list(list: &str) -> Option<Vec<u64>> {
 }
 
 /// The arguments after `tehas` for `tehas order clear --json`.
-pub fn order_clear() -> Vec<String> {
+pub(crate) fn order_clear() -> Vec<String> {
     [ORDER, "clear", "--json"].map(str::to_owned).to_vec()
 }
 
 /// The arguments after `tehas` for `tehas order --json`.
-pub fn order_show() -> Vec<String> {
+pub(crate) fn order_show() -> Vec<String> {
     [ORDER, "--json"].map(str::to_owned).to_vec()
 }
 
@@ -978,14 +979,14 @@ pub fn history_after(cursor: &str) -> Option<Vec<String>> {
     None
 }
 
-/// The largest issue number `history_issue` asks for: nine digits, as the
+/// The largest issue number factory-api sends to tehas: nine digits, as the
 /// ticket pages take them.
 pub const ISSUE_MAX: u64 = 999_999_999;
 
 /// The arguments after `tehas` for `tehas history --json --issue <n>`: one
 /// issue's lines, from its cycles and its planning turns together. None for
 /// 0 or a number past [`ISSUE_MAX`].
-pub fn history_issue(n: u64) -> Option<Vec<String>> {
+pub(crate) fn history_issue(n: u64) -> Option<Vec<String>> {
     (1..=ISSUE_MAX).contains(&n).then(|| {
         vec![
             "history".to_owned(),
@@ -1744,12 +1745,12 @@ impl HostMessages {
 }
 
 /// The arguments after `tehas` for `tehas host-message list --json`.
-pub fn host_message_list() -> Vec<String> {
+pub(crate) fn host_message_list() -> Vec<String> {
     [HOST_MESSAGE, "list", "--json"].map(str::to_owned).to_vec()
 }
 
 /// `tehas host-message clear <id>`. None when `id` is not one tehas accepts.
-pub fn host_message_clear(id: &str) -> Option<Vec<String>> {
+pub(crate) fn host_message_clear(id: &str) -> Option<Vec<String>> {
     id_ok(id).then(|| [HOST_MESSAGE, "clear", id].map(str::to_owned).to_vec())
 }
 
@@ -1825,7 +1826,9 @@ pub struct HostMessageSet {
 impl HostMessageSet {
     /// The arguments after `tehas`. None when tehas would refuse a field or
     /// change the text, or the level is one industry does not know.
-    pub fn args(&self) -> Option<Vec<String>> {
+    /// Internal since 2.0: a caller sets a message through
+    /// `factory::Factory::host_message_set`.
+    pub(crate) fn args(&self) -> Option<Vec<String>> {
         let level = self.level.word()?;
         let ok = id_ok(&self.id)
             && host_message_text(&self.text).as_deref() == Some(self.text.as_str())

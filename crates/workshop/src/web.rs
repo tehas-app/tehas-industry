@@ -902,6 +902,9 @@ impl workshop_sync::watch::Hub for App {
     fn refilled(&self, f: &str, r: milestones::Refilled) {
         App::refilled(self, f, r);
     }
+    fn tickets_changed(&self, f: &str, issues: &[u64]) {
+        App::tickets_changed(self, f, issues);
+    }
 }
 
 impl App {
@@ -1223,16 +1226,54 @@ impl App {
         self.milestones.get()?.wake.get(factory).cloned()
     }
 
+    /// A sync of `f` read the millwright acts or the logbook of each of
+    /// `issues` changed. Each is forgotten from the kept issue reads first,
+    /// as a press forgets it, and then its streams are told: the re-read
+    /// the `ticket` hint asks for would otherwise be served the older kept
+    /// read for up to `ISSUE_FRESH` seconds (IND-B82). The sync's own copy
+    /// is not kept in its place: it holds only the last comments.
+    pub fn tickets_changed(&self, f: &str, issues: &[u64]) {
+        if let Some(t) = self.tickets.get() {
+            for n in issues {
+                t.read.forget(&(f.to_owned(), *n));
+            }
+        }
+        for n in issues {
+            let _ = self.board.changes.send(Change::Ticket(f.to_owned(), *n));
+        }
+    }
+
     /// What `factory`'s milestones pass read last. A pass that failed (a
     /// spent budget, an outage) leaves the last view it read standing: its
-    /// failure is said once in the log (I4 slice 19).
+    /// failure is said once in the log (I4 slice 19). A view other than the
+    /// one kept tells the factory's streams its releases changed: the
+    /// release basis reads its slots, and a move checked against a basis
+    /// the page never saw is refused (IND-B80). The view holds no time of
+    /// its read, so the same milestones read again tell nothing.
+    /// Anything else the view shows moving, a bump's checks among them,
+    /// hints too: a re-read more than the basis needs, never one missed.
     pub fn milestones_read(&self, factory: &str, read: Result<milestones::View, String>) {
-        if let Some(m) = self.milestones.get() {
+        let Some(m) = self.milestones.get() else {
+            return;
+        };
+        let changed = {
             let mut kept = lock(&m.read);
             if read.is_err() && matches!(kept.get(factory), Some(Ok(_))) {
                 return;
             }
+            let changed = match (&read, kept.get(factory)) {
+                (Ok(v), Some(Ok(old))) => v != old,
+                (Ok(_), _) => true,
+                (Err(_), _) => false,
+            };
             kept.insert(factory.to_owned(), read);
+            changed
+        };
+        if changed {
+            let _ = self
+                .board
+                .changes
+                .send(Change::Releases(factory.to_owned()));
         }
     }
 

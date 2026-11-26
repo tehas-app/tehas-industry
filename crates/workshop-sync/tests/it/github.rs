@@ -155,23 +155,6 @@ fn state_a_pull_request_is_in_review() {
     );
 }
 
-#[test]
-fn a_cross_project_finding_never_starts_and_either_label_alone_does() {
-    let with = |labels: &[&str]| {
-        let names: Value = labels.iter().map(|n| json!({"name": n})).collect();
-        json!({"number": 40, "labels": {"nodes": names}, "comments": {"nodes": []}})
-    };
-    let both = with(&["tehas:ready", "tehas:improvement", "cross-project"]);
-    assert_eq!(state(&both, &none(), &none(), &markers()), State::Held);
-    for one in ["tehas:improvement", "cross-project"] {
-        assert_eq!(
-            state(&with(&["tehas:ready", one]), &none(), &none(), &markers()),
-            State::CanStart,
-            "{one}"
-        );
-    }
-}
-
 /// An issue in review: `labels` on it, one open pull request from `head`
 /// with `pull_labels`.
 fn in_review(number: u64, labels: &[&str], head: &str, pull_labels: &[&str]) -> Value {
@@ -2418,12 +2401,6 @@ fn the_queue_and_the_ticket_agree_on_a_plugins_phase() {
         (vec![phase, "tehas:ready"], false, named(), queued()),
         // What only the queue sees does not start a phase.
         (vec![phase], true, named(), queued()),
-        (
-            vec![phase, "tehas:improvement", "cross-project"],
-            false,
-            named(),
-            queued(),
-        ),
         // tehas's own flow says more.
         (
             vec![phase, "tehas:planning"],

@@ -1,10 +1,11 @@
 //! The names of industry's releases and their files, and Obeya's: where
-//! each is released, and what a tag's files are called for an
-//! architecture, and the signature each file carries: industry's made with
-//! industry's own key, Obeya's with Obeya's. This program's own version and
-//! industry's key are `host::release`'s.
+//! each is released, what a tag's files are called for an architecture,
+//! the line of a file's `.sha256`, and the signature each file carries:
+//! industry's made with industry's own key, Obeya's with Obeya's. This
+//! program's own version and industry's key are `host::release`'s.
 
 use minisign_verify::{PublicKey, Signature};
+use sha2::{Digest, Sha256};
 
 /// Where the releases are.
 pub const REPO: &str = "tehas-app/tehas-industry";
@@ -44,6 +45,42 @@ pub fn obeya_tarball(tag: &str, arch: &str) -> String {
 pub fn obeya_files(tag: &str, arch: &str) -> [String; 3] {
     let t = obeya_tarball(tag, arch);
     [t.clone(), format!("{t}.sha256"), format!("{t}.minisig")]
+}
+
+/// `data` has the SHA-256 that `line`, the release's `<file>.sha256`, names.
+/// The line must be exactly the one `sha256sum <file> > <file>.sha256`
+/// writes, as industry's and Obeya's releases do: `<hex>  <file>\n`, the hex
+/// 64 lowercase digits, alone. Anything else is refused, never read loosely.
+pub fn sum_matches(line: &[u8], file: &str, data: &[u8]) -> Result<(), String> {
+    let named = named_sum(line, file).ok_or_else(|| {
+        format!(
+            "{file}.sha256 is not the line sha256sum writes for {file}: 64 lowercase hex \
+             digits, two spaces, the file's name and a newline, alone"
+        )
+    })?;
+    let hex: String = Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if hex.as_bytes() != named {
+        return Err(format!(
+            "{file}: its SHA-256 is not the one {file}.sha256 names"
+        ));
+    }
+    Ok(())
+}
+
+/// The hex `line` names for `file`, if it is `sha256sum`'s line for it.
+fn named_sum<'a>(line: &'a [u8], file: &str) -> Option<&'a [u8]> {
+    let hex = line
+        .strip_suffix(b"\n")?
+        .strip_suffix(file.as_bytes())?
+        .strip_suffix(b"  ")?;
+    let is_hex = hex.len() == 64
+        && hex
+            .iter()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b));
+    is_hex.then_some(hex)
 }
 
 /// `data` is `product`'s release `file` of `tag`, signed with `key`, its
