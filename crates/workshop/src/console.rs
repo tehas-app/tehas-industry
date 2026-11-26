@@ -124,22 +124,31 @@ pub struct Run {
 }
 
 /// The run of issue `n` in a page of its runs: the newest one still
-/// running, else the newest that ended. None when there is none.
-pub fn current_run(page: &Sessions, n: u64) -> Option<Run> {
-    let runs: Vec<_> = page
-        .sessions
-        .as_ref()?
+/// running, else the newest that ended. None when the page lists runs and
+/// none of them is this issue's. A page that lists no runs at all is an
+/// error: it says nothing about the runs, and "no run" would be a claim
+/// the answer never made.
+pub fn current_run(page: &Sessions, n: u64) -> Result<Option<Run>, String> {
+    let Some(runs) = page.sessions.as_ref() else {
+        return Err("the page of runs does not list its runs".to_owned());
+    };
+    let runs: Vec<_> = runs
         .iter()
         .filter(|s| s.id.as_deref().is_some_and(|id| !id.is_empty()))
         .filter(|s| s.issue.is_none_or(|i| i == n))
         .collect();
     let ended = |s: &&factory_api::mcp::Session| s.ended.as_deref().is_some_and(|e| !e.is_empty());
-    let chosen = runs.iter().find(|s| !ended(s)).or_else(|| runs.first())?;
-    Some(Run {
-        id: chosen.id.clone()?,
+    let Some(chosen) = runs.iter().find(|s| !ended(s)).or_else(|| runs.first()) else {
+        return Ok(None);
+    };
+    let Some(id) = chosen.id.clone() else {
+        return Err("the chosen run has no id".to_owned());
+    };
+    Ok(Some(Run {
+        id,
         live: !ended(chosen),
         logs: chosen.logs.clone(),
-    })
+    }))
 }
 
 /// Whether a run's logs have the log `file`.
@@ -331,18 +340,20 @@ mod tests {
             {"id": "work-5-2", "issue": 5, "ended": ""},
             {"id": "work-5-1", "issue": 5, "ended": "2026-11-20T10:00:00Z"},
         ]}));
-        let run = current_run(&answer, 5).unwrap();
+        let run = current_run(&answer, 5).unwrap().unwrap();
         assert_eq!((run.id.as_str(), run.live), ("work-5-2", true));
         let answer = page(json!({"sessions": [
             {"id": "work-5-3", "issue": 5, "ended": "2026-11-21T10:00:00Z",
              "logs": [{"file": "console"}]},
             {"id": "work-9-1", "issue": 9},
         ]}));
-        let run = current_run(&answer, 5).unwrap();
+        let run = current_run(&answer, 5).unwrap().unwrap();
         assert_eq!((run.id.as_str(), run.live), ("work-5-3", false));
         assert!(has_log(run.logs.as_ref().unwrap(), LOG));
-        assert_eq!(current_run(&page(json!({"sessions": []})), 5), None);
-        assert_eq!(current_run(&page(json!({})), 5), None);
+        assert_eq!(current_run(&page(json!({"sessions": []})), 5), Ok(None));
+        // A page that does not list its runs says nothing about them: "no
+        // run" would be a claim the answer never made.
+        assert!(current_run(&page(json!({})), 5).is_err());
         let agent = SessionLog {
             file: Some("agent".into()),
         };

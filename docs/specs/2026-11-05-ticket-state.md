@@ -478,6 +478,7 @@ last stage, has one too.
 | Prototype | "A prototype is up", a link to it, and when it was built |
 | In line | Its place in foreman's order ("3rd in line") and the tickets ahead, as links |
 | Planning, a turn runs | The turn ("turn 2") and how long this turn has run |
+| Planning, the turns not read | "The factory's planning turns could not be read." and "not read" under the stage, when the status read but its `planning` did not read whole |
 | Planning, a question waits | "Waiting on an answer. The plan has one open question, in the chat below." |
 | Production | The step in plain words ("Reviewing through lenses"); the round as "round 2 of 3" with one segment per round; how long this step has run; a row of one tick per step, the current one strong ("step 9 of 11") |
 | Review | "Waiting for a person to merge" and the pull request, as a link. No tick row |
