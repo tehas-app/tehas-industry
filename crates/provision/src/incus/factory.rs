@@ -11,6 +11,7 @@ use factory_api::factory::REFRESH_TIMEOUT;
 use tokio::process::Command;
 
 use super::argv::{Line, PROGRAM};
+use crate::machines::{GuestCommand, GuestPath, Invalid, Run, UserName, Who};
 
 pub use factory_api::factory::{Backend, Factory, Output};
 
@@ -185,6 +186,31 @@ impl Incus {
     /// Run the factory's cleaner.
     pub async fn clean(&self, factory: &str, dry_run: bool) -> io::Result<Output> {
         incus(&self.clean_args(factory, dry_run), CLEAN_TIMEOUT).await
+    }
+
+    /// `cmd` as the factory's user in its home, as [`Incus::command_args`]
+    /// writes it, kept as a question is, within `within`.
+    pub fn run(&self, cmd: &[String], within: Duration) -> Result<Run, String> {
+        let bad = |e: Invalid| e.to_string();
+        let (program, args) = cmd.split_first().ok_or("an empty command")?;
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let who = Who::User {
+            name: UserName::new(&self.user).map_err(bad)?,
+            session: None,
+        };
+        Ok(Run {
+            cwd: Some(GuestPath::new(&self.home()).map_err(bad)?),
+            ..Run::new(who, GuestCommand::new(program, &args).map_err(bad)?, within)
+        })
+    }
+
+    /// `tehas <args>` as the factory's user in its home, its own binary as
+    /// [`Incus::args`] names it, within `within`.
+    pub fn tehas_run(&self, args: &[String], within: Duration) -> Result<Run, String> {
+        let cmd: Vec<String> = std::iter::once(format!("{}/tehas/bin/tehas", self.home()))
+            .chain(args.iter().cloned())
+            .collect();
+        self.run(&cmd, within)
     }
 
     /// The factory user's home in its machine.

@@ -25,10 +25,10 @@
 //!
 //! One turn reads:
 //!
-//! 1. The file system that holds the Incus storage pool, by `incus storage
-//!    get <pool> source` and `df` of that path, not of `/`: a host whose pool
+//! 1. The file system that holds the storage pool, by the pool's source on
+//!    the machine port and `df` of that path, not of `/`: a host whose pool
 //!    is on its own disk fills that disk, not the root one.
-//! 2. How much each factory holds of it, from Incus's state of its machine.
+//! 2. How much each factory holds of it, from its machine's root disk.
 //!    A dir pool without project quotas does not know, and then the finding
 //!    says the share is unknown rather than guessing it.
 //! 3. What each running cycle writes, which names the writer. Each factory
@@ -61,7 +61,7 @@
 //! The prune step's cleaner runs only when the step is on, never when it is
 //! unknown. Every run of the cleaner goes only to a factory whose `tehas api`
 //! lists the feature `clean`. It is bounded by [`STEP_TIMEOUT`] inside the
-//! factory's machine and by [`STEP_BOUND`] on the `incus` call that carries
+//! factory's machine and by [`STEP_BOUND`] on the call that carries
 //! it, not by the bound on a question. A run that fails is said, and the next
 //! factory still cleans. A clean owed for a stop that fails is tried again no
 //! sooner than [`ACT_AGAIN`] later.
@@ -80,7 +80,12 @@ use factory_api::{
 };
 
 use crate::backend::{Incus, Output};
+// The bound on the call that carries one action is the step bound of
+// create's install steps: past STEP_TIMEOUT and STEP_KILL_AFTER, with room
+// for the transport, so the clock in the machine ends the command first.
+use crate::bounds::STEP_BOUND;
 use crate::create::Runner;
+use crate::machines::{Ended, MachineHost, Machines, Pool, Ran, RootUsage, Run, Target};
 
 /// The finding, in the guard's state directory.
 pub const FINDING: &str = "disk.json";
@@ -95,15 +100,9 @@ pub const STALE_AFTER: i64 = 300;
 /// question gets.
 pub const STEP_TIMEOUT: Duration = Duration::from_secs(1500);
 
-/// How long `timeout` waits after [`STEP_TIMEOUT`] before it kills a command
-/// that ignored the TERM.
-pub const STEP_KILL_AFTER: Duration = Duration::from_secs(30);
-
-/// Industry's own bound on the `incus` call that carries one action: past
-/// [`STEP_TIMEOUT`] and [`STEP_KILL_AFTER`], with room for the transport, so
-/// the clock inside the machine ends the command first and says so. A wedged
-/// daemon that never answers is ended by this one.
-pub const STEP_BOUND: Duration = Duration::from_secs(1800);
+/// How long the machine waits after [`STEP_TIMEOUT`] before it kills a
+/// command that ignored the TERM.
+pub const STEP_KILL_AFTER: Duration = crate::machines::GUEST_KILL_AFTER;
 
 /// The cleaner runs again no sooner than this while the prune step stays on.
 /// The timer runs every minute, and a disk another tenant fills stays over the
@@ -112,10 +111,15 @@ pub const STEP_BOUND: Duration = Duration::from_secs(1800);
 /// this window.
 pub const ACT_AGAIN: i64 = 3600;
 
-/// What `tehas disk --cycles --json` is given. tehas bounds each of its own
-/// calls by `TEHAS_DISK_WAIT`, 10 s unless set: up to four `df` and three
-/// Docker calls, 70 s at worst, with room for the transport.
-pub const CYCLES_BOUND: Duration = Duration::from_secs(90);
+/// What `tehas disk --cycles --json` is given in its machine. tehas bounds
+/// each of its own calls by `TEHAS_DISK_WAIT`, 10 s unless set: up to four
+/// `df` and three Docker calls, 70 s at worst.
+pub const CYCLES_LIMIT: Duration = Duration::from_secs(75);
+
+/// The bound on the call that carries the read: past [`CYCLES_LIMIT`] and
+/// [`STEP_KILL_AFTER`], with room for the transport, so the clock in the
+/// machine ends the read first.
+pub const CYCLES_BOUND: Duration = Duration::from_secs(120);
 
 /// The two steps, each as its lines call it. A finding written before #828
 /// also has `pause`, which is read past.
@@ -417,13 +421,6 @@ pub fn parse_df(source: &str, text: &str) -> Result<Fs, String> {
     }
 }
 
-/// `incus query /1.0/instances/<name>/state`: the root disk's usage, when
-/// the pool reports one. A dir pool without project quotas does not.
-pub fn parse_usage(text: &str) -> Option<u64> {
-    let v: serde_json::Value = serde_json::from_str(text).ok()?;
-    v.get("disk")?.get("root")?.get("usage")?.as_u64()
-}
-
 /// The container that wrote most since `previous`, or since it started when
 /// the last reading did not have it. Ties go to the name last in order, so one
 /// reading gives one answer. Nothing that wrote is no writer, and a factory
@@ -622,20 +619,23 @@ fn ask<R: Runner>(r: &R, program: &str, args: &[String]) -> Result<String, Strin
     String::from_utf8(out.stdout).map_err(|_| "not UTF-8".to_owned())
 }
 
-/// [`ask`] at `bound` rather than the bound on a question.
-fn ask_within<R: Runner>(
-    r: &R,
-    program: &str,
-    args: &[String],
-    bound: Duration,
-) -> Result<String, String> {
-    let out: Output = r
-        .ask_within(program, args, bound)
-        .map_err(|e| format!("{program}: {e}"))?;
-    if !out.ok() {
-        return Err(out.failure());
+/// `run` in `factory`'s machine, however it ended, or why it could not be
+/// had.
+fn exec_in<R: Runner>(r: &R, factory: &str, run: &Run) -> Result<Ran, String> {
+    let m = crate::hold::machine(factory)?;
+    r.machines()
+        .exec(&Target::Factory(m), run)
+        .map_err(|f| f.to_string())
+}
+
+/// `run` in `factory`'s machine: what it printed when it exits 0, or why
+/// not.
+fn ask_in<R: Runner>(r: &R, factory: &str, run: &Run) -> Result<String, String> {
+    let ran = exec_in(r, factory, run)?;
+    if !ran.ended.ok() {
+        return Err(ran.failure());
     }
-    String::from_utf8(out.stdout).map_err(|_| "not UTF-8".to_owned())
+    String::from_utf8(ran.stdout).map_err(|_| "not UTF-8".to_owned())
 }
 
 fn strings(a: &[&str]) -> Vec<String> {
@@ -644,27 +644,38 @@ fn strings(a: &[&str]) -> Vec<String> {
 
 /// The pool's file system: its source, then `df` of it.
 fn read_fs<R: Runner>(r: &R, pool: &str) -> Result<Fs, String> {
-    let source = ask(r, "incus", &strings(&["storage", "get", pool, "source"]))
-        .map_err(|e| format!("incus storage get {pool} source: {e}"))?;
-    let source = source.trim();
-    if source.is_empty() {
-        return Err(format!("incus storage get {pool} source: no path"));
-    }
+    let pool = Pool {
+        name: pool.to_owned(),
+    };
+    let source = r
+        .machine_host()
+        .pool_source(&pool)
+        .map_err(|f| f.to_string())?;
     let text =
-        ask(r, "df", &strings(&["-Pk", "--", source])).map_err(|e| format!("df {source}: {e}"))?;
-    parse_df(source, &text)
+        ask(r, "df", &strings(&["-Pk", "--", &source])).map_err(|e| format!("df {source}: {e}"))?;
+    parse_df(&source, &text)
+}
+
+/// Bytes `name`'s machine holds of the pool, when its pool keeps a figure.
+/// A state that names no figure is none, an unknown share as the guard has
+/// always read it: never room. A figure that does not read is none too, and
+/// is said, so a malformed state is kept apart from an absent one. Any other
+/// failure, an answer that is not text among them, is said.
+fn held<R: Runner>(r: &R, name: &str, unread: &mut Vec<String>) -> Option<u64> {
+    let got = crate::hold::machine(name).and_then(|m| match r.machines().root_disk_used(&m) {
+        Ok(RootUsage::Known(bytes)) => Ok(Some(bytes)),
+        Ok(RootUsage::NotKnown) => Ok(None),
+        Err(f) => Err(f.to_string()),
+    });
+    got.unwrap_or_else(|e| {
+        unread.push(format!("{name}: its machine's state: {e}"));
+        None
+    })
 }
 
 /// One factory's machine, read as its user. Every failure is put in `unread`.
 fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<String>) -> Factory {
-    let query = format!("/1.0/instances/{name}/state");
-    let held = match ask(r, "incus", &strings(&["query", &query])) {
-        Ok(text) => parse_usage(&text),
-        Err(e) => {
-            unread.push(format!("{name}: its machine's state: {e}"));
-            None
-        }
-    };
+    let held = held(r, name, unread);
     let api = api_of(r, incus, name);
     let mut f = Factory {
         name: name.to_owned(),
@@ -694,7 +705,12 @@ fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<St
 fn read_cycles<R: Runner>(r: &R, incus: &Incus, f: &mut Factory, unread: &mut Vec<String>) {
     let args = factory_api::disk_cycles_args();
     let shown = format!("tehas {}", args.join(" "));
-    let answer = ask_within(r, "incus", &incus.args(&f.name, &args), CYCLES_BOUND)
+    let answer = incus
+        .tehas_run(&args, CYCLES_BOUND)
+        // Not guest_limit(CYCLES_BOUND): that gives 30 s, under tehas's own
+        // 70 s worst case for this read.
+        .map(|run| run.limited(CYCLES_LIMIT))
+        .and_then(|run| ask_in(r, &f.name, &run))
         .map_err(|e| format!("{shown}: {e}"))
         .and_then(|t| DiskCycles::parse(&t).map_err(|e| format!("{shown}: {e}")));
     match answer.map(|d| d.cycles) {
@@ -904,30 +920,27 @@ pub fn due(steps: &Steps, acted: Option<i64>, at: i64) -> bool {
     steps.prune == State::On && acted.is_none_or(|t| at.saturating_sub(t) >= ACT_AGAIN)
 }
 
-/// The arguments after `incus` for one action as the factory's user, with
-/// `timeout` around it at [`STEP_TIMEOUT`].
-pub fn step_args(incus: &Incus, factory: &str, cmd: &[&str]) -> Vec<String> {
-    let kill = format!("--kill-after={}s", STEP_KILL_AFTER.as_secs());
-    let limit = STEP_TIMEOUT.as_secs().to_string();
-    let mut all = vec!["timeout", kill.as_str(), limit.as_str()];
-    all.extend_from_slice(cmd);
-    incus.command_args(factory, &all)
-}
-
-/// How `timeout` exits when it ended the command, by TERM or by KILL.
-const TIMED_OUT: [i32; 2] = [124, 137];
-
 /// How `tehasbot clean` exits when another run holds the cleaner's lock,
 /// which changes nothing.
 const CLEAN_HELD: i32 = 3;
 
-/// One run of the factory's cleaner, bounded by [`STEP_BOUND`].
+/// One run of the factory's cleaner as the factory's user: ended by
+/// [`STEP_TIMEOUT`] in the machine, and the call that carries it by
+/// [`STEP_BOUND`].
+pub fn cleaner_run(incus: &Incus) -> Result<Run, String> {
+    Ok(incus
+        .run(&incus.cleaner(false), STEP_BOUND)?
+        // Not guest_limit(STEP_BOUND), 1710 s: the cleaner keeps its own
+        // 1500 s, the limit its pinned words have always said.
+        .limited(STEP_TIMEOUT))
+}
+
+/// One run of the factory's cleaner.
 fn clean<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Outcome {
-    let cleaner = incus.cleaner(false);
-    let cmd: Vec<&str> = cleaner.iter().map(String::as_str).collect();
     let shown = "tehasbot clean";
-    let out = match r.ask_within("incus", &step_args(incus, factory, &cmd), STEP_BOUND) {
-        Ok(out) => out,
+    let ran = cleaner_run(incus).and_then(|run| exec_in(r, factory, &run));
+    let out = match ran {
+        Ok(ran) => ran,
         Err(e) => return Outcome::Failed(format!("{shown}: {e}")),
     };
     let last = String::from_utf8_lossy(&out.stdout)
@@ -937,14 +950,14 @@ fn clean<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Outcome {
         .unwrap_or("")
         .trim()
         .to_owned();
-    match out.status {
-        Some(0) if last.is_empty() => Outcome::Done("the cleaner said nothing".to_owned()),
-        Some(0) => Outcome::Done(last),
-        Some(CLEAN_HELD) => Outcome::Done(
+    match out.ended {
+        Ended::Exit(0) if last.is_empty() => Outcome::Done("the cleaner said nothing".to_owned()),
+        Ended::Exit(0) => Outcome::Done(last),
+        Ended::Exit(CLEAN_HELD) => Outcome::Done(
             "another run of the factory's cleaner holds its lock, so this one changed nothing"
                 .to_owned(),
         ),
-        Some(c) if TIMED_OUT.contains(&c) => Outcome::Failed(format!(
+        Ended::GuestLimit => Outcome::Failed(format!(
             "{shown}: did not finish in {} s",
             STEP_TIMEOUT.as_secs()
         )),
@@ -1036,7 +1049,10 @@ fn tehas<R: Runner>(
     args: &[String],
 ) -> Result<String, String> {
     let shown = format!("tehas {}", args.join(" "));
-    ask(r, "incus", &incus.args(factory, args)).map_err(|e| format!("{shown}: {e}"))
+    incus
+        .tehas_run(args, crate::create::ASK_BOUND)
+        .and_then(|run| ask_in(r, factory, &run))
+        .map_err(|e| format!("{shown}: {e}"))
 }
 
 /// `tehas api --json` as the factory's user, or the line that says why it

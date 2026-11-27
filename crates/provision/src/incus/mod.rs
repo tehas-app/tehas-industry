@@ -506,12 +506,24 @@ impl<T: Transport> Machines for IncusMachines<T> {
     }
 
     fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage> {
-        let what = What::none();
-        let doc = self
-            .state_doc(Op::RootDiskUsed, &what, m.as_str())?
-            .ok_or_else(|| Fault::NotFound(Said::new(&format!("{} not found", m.as_str()))))?;
-        doc.root_usage()
-            .ok_or_else(|| what.unread(Op::RootDiskUsed, "the state names no root disk usage"))
+        // As the disk guard words it: the program in front of an error that
+        // kept it from answering, and a failed answer as it is.
+        let what = What {
+            io: Some(PROGRAM.to_owned()),
+            exit: None,
+        };
+        let line = argv::state(m.as_str());
+        let out = self.must(Op::RootDiskUsed, &what, &line, None, How::Ask)?;
+        // An answer that is not text broke on its way back, as the guard has
+        // always said it; a figure that does not read is the figure's.
+        if std::str::from_utf8(&out.stdout).is_err() {
+            return Err(Fault::Lost {
+                op: Op::RootDiskUsed,
+                sent: Sent::No,
+                said: Said::new("not UTF-8"),
+            });
+        }
+        classify::root_usage(&out.stdout).map_err(|e| what.unread(Op::RootDiskUsed, &e))
     }
 }
 
@@ -530,6 +542,25 @@ impl<T: Transport> MachineHost for IncusMachines<T> {
         Ok(out.ok().then(|| Pool {
             name: "default".to_owned(),
         }))
+    }
+
+    fn pool_source(&self, pool: &Pool) -> Got<String> {
+        // As the disk guard words it: what it asked in front of each
+        // failure, and the program again in front of an error that kept it
+        // from answering.
+        let asked = format!("{PROGRAM} storage get {} source", pool.name);
+        let what = What {
+            io: Some(format!("{asked}: {PROGRAM}")),
+            exit: Some(asked),
+        };
+        let line = argv::pool_source(&pool.name);
+        let out = self.must(Op::PoolSource, &what, &line, None, How::Ask)?;
+        let text =
+            String::from_utf8(out.stdout).map_err(|_| what.unread(Op::PoolSource, "not UTF-8"))?;
+        match text.trim() {
+            "" => Err(what.unread(Op::PoolSource, "no path")),
+            source => Ok(source.to_owned()),
+        }
     }
 
     fn init_storage(&self) -> Did {

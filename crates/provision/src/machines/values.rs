@@ -235,9 +235,9 @@ pub enum OwnNic {
 pub enum RootUsage {
     /// Bytes held.
     Known(u64),
-    /// The pool does not say: a dir pool without project quotas. Never 0,
-    /// which would read as an empty disk; each caller says what it does
-    /// without a figure.
+    /// The pool does not say, as a dir pool without project quotas, or the
+    /// state names no figure. Never 0, which would read as an
+    /// empty disk; each caller says what it does without a figure.
     NotKnown,
 }
 
@@ -370,7 +370,8 @@ pub struct Run {
     pub stdin: Option<Secret>,
     pub within: Bound,
     /// A limit in the machine, kept by `timeout` there, past which the run
-    /// is ended and reads as [`super::Ended::GuestLimit`].
+    /// is sent a TERM, then killed [`GUEST_KILL_AFTER`] later, and reads as
+    /// [`super::Ended::GuestLimit`].
     pub guest_limit: Option<Duration>,
     pub keep: Keep,
 }
@@ -388,6 +389,15 @@ impl Run {
             within: Bound::Within(within),
             guest_limit: None,
             keep: Keep::FirstLine,
+        }
+    }
+
+    /// This run, ended in the machine at `limit`, a limit of its own rather
+    /// than one [`crate::guest_limit`] derives from its bound.
+    pub fn limited(self, limit: Duration) -> Run {
+        Run {
+            guest_limit: Some(limit),
+            ..self
         }
     }
 
