@@ -504,6 +504,119 @@ impl SweepReads for Tehas<'_> {
     }
 }
 
+/// What `park-evidence <n>` reads, each asked when the verb comes to it:
+/// the factory's host over SSH, and GitHub on the operator's site.
+pub trait ParkReads {
+    /// The disk lines of `tehas disk --json`; empty when it did not read.
+    fn disk(&self) -> String;
+    /// `tehas history --json --issue <n>`'s answer, whatever its exit.
+    fn runs(&self, n: u64) -> String;
+    /// Issue `n`'s label changes since `end` and its park comment
+    /// ([`board::park`]).
+    fn park(&self, n: u64, end: Option<tehas_ports::At>) -> Result<Park, String>;
+    /// The failing gate lines of issue `n`'s newest run, and the read's exit.
+    /// The host's own lines go to `out`, or straight to our stdout.
+    fn failing(&self, n: u64, out: &mut dyn FnMut(&str)) -> u8;
+    /// The run's branch against main in its kept workspace, as
+    /// [`failing`](ParkReads::failing).
+    fn branch(&self, n: u64, out: &mut dyn FnMut(&str)) -> u8;
+    /// The uncommitted work in the kept worktree, as
+    /// [`failing`](ParkReads::failing).
+    fn uncommitted(&self, n: u64, out: &mut dyn FnMut(&str)) -> u8;
+}
+
+/// `park-evidence <n>` of `factory`, each line given to `out` as it is
+/// read: the disk against `floor`, the last runs, a person's label changes
+/// since the last end, the park comment, then the host's sections: the
+/// failing checks, the branch and the uncommitted work. The exit is the
+/// last host section's; 2 when GitHub did not give the label changes and
+/// the comment, which are then never printed as none (rule 2).
+pub fn park_evidence(
+    reads: &dyn ParkReads,
+    factory: &str,
+    n: u64,
+    floor: &str,
+    out: &mut dyn FnMut(&str),
+) -> u8 {
+    // GAP: the failing checks of a parked run are only in its workspace
+    // and logs; the API gives the cap, not the assertion.
+    // A build that ran out of room fails like a bad change: read this
+    // first.
+    out("== disk now (bytes: mount, free, total, floor)");
+    disk_line(&reads.disk(), floor).iter().for_each(|l| out(l));
+    out("== last runs");
+    let history = read::cycles(&reads.runs(n));
+    read::last_runs(&history).iter().for_each(|l| out(l));
+    // A person who took tehas:ready off after the run ended took the
+    // issue out of the queue on purpose (a hand build, a hold): do not
+    // requeue it.
+    out("== label changes by a person since the last end");
+    let end = read::last_end(&history)
+        .as_deref()
+        .and_then(read::epoch)
+        .map(tehas_ports::At::new);
+    let park = match reads.park(n, end) {
+        Ok(p) => {
+            p.label_changes.iter().for_each(|l| out(l));
+            out("== park comment");
+            out(&p.comment);
+            true
+        }
+        Err(why) => {
+            say(format!("{factory}: #{n} not read: {why}"));
+            out("== park comment");
+            false
+        }
+    };
+    // The newest run only: an older run's failures under a new park
+    // mislead.
+    out("== failing checks (gate lines from the newest run)");
+    reads.failing(n, out);
+    out("== the run's branch against main");
+    reads.branch(n, out);
+    // Work a developer left uncommitted sits in the workspace's own
+    // worktree, whose git link names the container's path: read it
+    // against main with a scratch index, so nothing in the workspace
+    // changes.
+    out("== uncommitted work in the kept worktree");
+    let rc = reads.uncommitted(n, out);
+    // The host's sections are printed all the same; a label change or a
+    // park comment not read is never taken for none.
+    if park { rc } else { 2 }
+}
+
+// The host's sections inherit our stdout, so a long one shows as it comes
+// and is not cut to a bound; `out` is not theirs.
+impl ParkReads for Tehas<'_> {
+    fn disk(&self) -> String {
+        self.disk_brief()
+    }
+
+    fn runs(&self, n: u64) -> String {
+        // park_evidence checked the number before any section.
+        self.tehas(false)
+            .history_issue(n)
+            .map(|asked| ran(asked.run()).out)
+            .unwrap_or_default()
+    }
+
+    fn park(&self, n: u64, end: Option<tehas_ports::At>) -> Result<Park, String> {
+        self.on_site(async |site, said| board::park(site, said, n, end).await)
+    }
+
+    fn failing(&self, n: u64, _: &mut dyn FnMut(&str)) -> u8 {
+        inherit(&mut self.on_host(&FAILING.replace("@N@", &n.to_string())))
+    }
+
+    fn branch(&self, n: u64, _: &mut dyn FnMut(&str)) -> u8 {
+        inherit(&mut self.on_host(&BRANCH.replace("@N@", &n.to_string())))
+    }
+
+    fn uncommitted(&self, n: u64, _: &mut dyn FnMut(&str)) -> u8 {
+        inherit(&mut self.on_host(&UNCOMMITTED.replace("@N@", &n.to_string())))
+    }
+}
+
 /// The tehas adapter, its settings read and checked.
 struct Tehas<'a> {
     env: &'a Env,
@@ -1015,56 +1128,18 @@ impl<'a> Tehas<'a> {
 
     fn park_evidence(&self, n: u64) -> Next {
         // Refused before any section, as a number that is not one.
-        let history = match self.history_issue(n) {
-            Ok(asked) => asked,
-            Err(next) => return next,
-        };
-        // GAP: the failing checks of a parked run are only in its workspace
-        // and logs; the API gives the cap, not the assertion.
-        // A build that ran out of room fails like a bad change: read this
-        // first.
-        print_lines(&["== disk now (bytes: mount, free, total, floor)"]);
-        print_lines(&disk_line(&self.disk_brief(), self.floor()));
-        print_lines(&["== last runs"]);
-        let history = read::cycles(&ran(history.run()).out);
-        print_lines(&read::last_runs(&history));
-        // A person who took tehas:ready off after the run ended took the
-        // issue out of the queue on purpose (a hand build, a hold): do not
-        // requeue it.
-        print_lines(&["== label changes by a person since the last end"]);
-        let end = read::last_end(&history)
-            .as_deref()
-            .and_then(read::epoch)
-            .map(tehas_ports::At::new);
-        let park = self.on_site(async |site, said| board::park(site, said, n, end).await);
-        let park = match park {
-            Ok(p) => {
-                print_lines(&p.label_changes);
-                print_lines(&["== park comment"]);
-                print_lines(&[p.comment]);
-                true
-            }
-            Err(why) => {
-                say(format!("{}: #{n} not read: {why}", self.factory));
-                print_lines(&["== park comment"]);
-                false
-            }
-        };
-        // The newest run only: an older run's failures under a new park
-        // mislead.
-        print_lines(&["== failing checks (gate lines from the newest run)"]);
-        inherit(&mut self.on_host(&FAILING.replace("@N@", &n.to_string())));
-        print_lines(&["== the run's branch against main"]);
-        inherit(&mut self.on_host(&BRANCH.replace("@N@", &n.to_string())));
-        // Work a developer left uncommitted sits in the workspace's own
-        // worktree, whose git link names the container's path: read it
-        // against main with a scratch index, so nothing in the workspace
-        // changes.
-        print_lines(&["== uncommitted work in the kept worktree"]);
-        let rc = inherit(&mut self.on_host(&UNCOMMITTED.replace("@N@", &n.to_string())));
-        // The host's sections are printed all the same; a label change or a
-        // park comment not read is never taken for none.
-        exit(if park { rc } else { 2 })
+        if let Err(next) = self.history_issue(n) {
+            return next;
+        }
+        exit(park_evidence(
+            self,
+            self.factory,
+            n,
+            self.floor(),
+            &mut |l| {
+                print_lines(&[l]);
+            },
+        ))
     }
 
     fn chain(&self, n: u64) -> Next {
