@@ -14,6 +14,7 @@ use std::fmt::Write as _;
 
 use askama::Template;
 
+use wire::disk::human;
 use wire::status::{Factory, Pool, View};
 use workshop_sync::board::Known;
 
@@ -571,22 +572,6 @@ pub fn tabs(body: &str) -> String {
     out
 }
 
-/// Bytes as a person reads them, in binary units, as the guard says them.
-fn human_bytes(b: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut n = b as f64;
-    let mut unit = 0;
-    while n >= 1024.0 && unit < UNITS.len() - 1 {
-        n /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{b} B")
-    } else {
-        format!("{n:.1} {}", UNITS[unit])
-    }
-}
-
 /// The disk guard's panel: whether a hold is in force on the host, and why.
 /// Nothing when the status says nothing of the disk, as from a loop older
 /// than the hold. Every value from the status is escaped, the host's name
@@ -610,8 +595,8 @@ fn disk_panel(status: &View) -> String {
         format!(
             " <code>{}</code>: {} free of {}.",
             escape(&f.mount),
-            human_bytes(f.free),
-            human_bytes(f.total)
+            human(f.free),
+            human(f.total)
         )
     });
     let stale = if h.stale {

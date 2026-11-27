@@ -122,6 +122,10 @@ source. Two more:
   140 characters with no control character. The first refusal ends the
   round: the step does not happen, and the refusal is a hold, in `held` of
   `tehas status --json` with why `gate` and the plugin's reason.
+- **The answer's values are only added to** (V21): a later tehas may give
+  `answer` a value it has not now, and tehas holds the act on a value it
+  does not know, as on a refusal. Industry reads no gate answer's values
+  as a closed list.
 - **The time limit** is the manifest's, 30 to 300 seconds for a `before`
   hook. Each gate listener has its own and they run one after another, so a
   gate waits at most their sum. `tehas plugin review` shows each and the

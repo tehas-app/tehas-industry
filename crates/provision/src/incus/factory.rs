@@ -11,6 +11,7 @@ use factory_api::factory::REFRESH_TIMEOUT;
 use tokio::process::Command;
 
 use super::argv::{Line, PROGRAM};
+use crate::machines::{GuestCommand, GuestPath, Invalid, Run, UserName, Who};
 
 pub use factory_api::factory::{Backend, Factory, Output};
 
@@ -187,6 +188,31 @@ impl Incus {
         incus(&self.clean_args(factory, dry_run), CLEAN_TIMEOUT).await
     }
 
+    /// `cmd` as the factory's user in its home, as [`Incus::command_args`]
+    /// writes it, kept as a question is, within `within`.
+    pub fn run(&self, cmd: &[String], within: Duration) -> Result<Run, String> {
+        let bad = |e: Invalid| e.to_string();
+        let (program, args) = cmd.split_first().ok_or("an empty command")?;
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let who = Who::User {
+            name: UserName::new(&self.user).map_err(bad)?,
+            session: None,
+        };
+        Ok(Run {
+            cwd: Some(GuestPath::new(&self.home()).map_err(bad)?),
+            ..Run::new(who, GuestCommand::new(program, &args).map_err(bad)?, within)
+        })
+    }
+
+    /// `tehas <args>` as the factory's user in its home, its own binary as
+    /// [`Incus::args`] names it, within `within`.
+    pub fn tehas_run(&self, args: &[String], within: Duration) -> Result<Run, String> {
+        let cmd: Vec<String> = std::iter::once(format!("{}/tehas/bin/tehas", self.home()))
+            .chain(args.iter().cloned())
+            .collect();
+        self.run(&cmd, within)
+    }
+
     /// The factory user's home in its machine.
     pub fn home(&self) -> String {
         format!("/home/{}", self.user)
@@ -250,43 +276,6 @@ impl Incus {
         out.extend(args.iter().cloned());
         out
     }
-}
-
-/// Whether a container named `name` is on this host: `incus list`,
-/// filtered to the name, prints it when the container is there and
-/// nothing when it is not. Only a run that answers says either: one
-/// that cannot run, or that exits non-zero, is neither yes nor no.
-/// `incus info <name>` failed a missing container and a broken daemon
-/// the same way, and a gate built on it read a down daemon as no.
-pub fn container_there<R: crate::create::Runner>(r: &R, name: &str) -> Result<bool, String> {
-    let out = r
-        .ask(
-            PROGRAM,
-            &[
-                "list".to_owned(),
-                "--format".to_owned(),
-                "csv".to_owned(),
-                "-c".to_owned(),
-                "n".to_owned(),
-                format!("^{name}$"),
-            ],
-        )
-        .map_err(|e| format!("cannot tell whether the container {name} is on this host: {e}"))?;
-    if !out.ok() {
-        let why = match out.status {
-            Some(c) => format!("exited {c}"),
-            None => "ended on a signal".to_owned(),
-        };
-        return Err(format!(
-            "cannot tell whether the container {name} is on this host: `incus list` {why}{}",
-            if out.stderr.is_empty() {
-                String::new()
-            } else {
-                format!(": {}", out.stderr)
-            }
-        ));
-    }
-    Ok(!String::from_utf8_lossy(&out.stdout).trim().is_empty())
 }
 
 async fn incus(args: &[String], timeout: Duration) -> io::Result<Output> {

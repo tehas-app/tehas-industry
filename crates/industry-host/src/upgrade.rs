@@ -7,6 +7,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use super::HostRunner;
 use super::check;
 use super::creds::{self, elevate_workshop};
 use super::release;
@@ -15,6 +16,7 @@ use super::skill_repos;
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
 use provision::layout::answers;
+use provision::{MachineState, Target};
 
 /// The programs every release has had, there on any host `init` set up.
 const PROGRAMS: [&str; 2] = ["industry", "industry-gateway"];
@@ -54,14 +56,21 @@ pub(crate) const CONCIERGE: &str = "concierge";
 /// told it is clear on a question that was not answered, so an error is
 /// refused with 78 as well (fail closed).
 pub fn container_left<R: Runner>(r: &R) -> Result<Option<String>, String> {
-    match provision::backend::container_there(r, CONCIERGE) {
+    let unanswered = |e: &dyn std::fmt::Display| {
+        format!(
+            "cannot tell whether the container {CONCIERGE} is on this host: {e}; \
+             nothing was changed"
+        )
+    };
+    let t = Target::of(CONCIERGE).map_err(|e| unanswered(&e))?;
+    match r.machines().exists(&t) {
         Ok(true) => Ok(Some(format!(
             "the container {CONCIERGE}, the 1.x concierge's, is still on this host: \
              stop and delete it first (incus stop {CONCIERGE}; incus delete \
              {CONCIERGE}), as docs/upgrade-2.0.md says; nothing was changed"
         ))),
         Ok(false) => Ok(None),
-        Err(e) => Err(format!("{e}; nothing was changed")),
+        Err(e) => Err(unanswered(&e)),
     }
 }
 
@@ -302,7 +311,7 @@ fn apply_rewrite<R: Runner>(
 /// program's version, the binary's (`industry::version`), which a release
 /// is compared with. `verify` checks the downloaded files of a tag and an
 /// architecture in a directory: the release key in use, a stub in the tests.
-pub fn run<R: Runner>(
+pub fn run<R: HostRunner>(
     r: &R,
     l: &Layout,
     current: &str,
@@ -346,7 +355,7 @@ pub fn run<R: Runner>(
             ));
             pending.app_id.ok_or(
                 "this release cannot read the settings, and industry.toml has no [github] \
-                 app_id to read the release with",
+                 app_id to read the skills repositories with",
             )?
         }
     };
@@ -362,8 +371,9 @@ pub fn run<R: Runner>(
 
     let tag = match wanted {
         Some(t) => t.to_owned(),
-        None => provision::github::latest_release(r, provision::layout::release::REPO, &reach)
-            .map_err(|e| format!("the newest release: {e}"))?,
+        None => {
+            provision::layout::release::latest(r).map_err(|e| format!("the newest release: {e}"))?
+        }
     };
     let older = newer(&tag, current)?;
     // A change of `[[skills]]` takes effect on the next upgrade, which may
@@ -422,13 +432,11 @@ pub fn run<R: Runner>(
         say,
     )?;
     say(&format!("download {tag} for {arch}"));
-    provision::github::download_release(
+    provision::layout::release::download(
         r,
-        provision::layout::release::REPO,
         &tag,
         &provision::layout::release::files(&tag, arch),
         &work,
-        &reach,
     )
     .map_err(|e| format!("download {tag} for {arch}: {e}"))?;
     verify(&work, &tag, arch)?;
@@ -756,19 +764,16 @@ fn workshop<R: Runner>(
         .credstore()
         .join(creds::layer(Some(settings::MILLWRIGHT)))
         .is_file();
-    run_steps(
-        r,
-        &[Step::new(
-            "bring the workshop's container up to date",
-            "systemd-run",
-            elevate_workshop(l, dir, layer),
-        )
-        // The wait is `systemd-run --wait`'s, and the long part is the
-        // container's apt install of the recipe's packages, which a bring-up
-        // on a fresh container runs whole.
-        .within(CONTAINER_BUILD_BOUND)],
-        say,
+    // The wait is `systemd-run --wait`'s, and the long part is the
+    // container's apt install of the recipe's packages, which a bring-up on
+    // a fresh container runs whole.
+    let step = Step::new(
+        "bring the workshop's container up to date",
+        "systemd-run",
+        elevate_workshop(l, dir, layer),
     )
+    .within(CONTAINER_BUILD_BOUND)?;
+    run_steps(r, &[step], say)
 }
 
 /// How long `workshop create` under `systemd-run --wait` may take before
@@ -780,7 +785,7 @@ const CONTAINER_BUILD_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
 /// release adds, is enabled and started as `init` does, and named there so
 /// a rollback can turn it off again. Without it, as in a rollback, nothing
 /// is turned on.
-fn settle<R: Runner>(
+fn settle<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &settings::Settings,

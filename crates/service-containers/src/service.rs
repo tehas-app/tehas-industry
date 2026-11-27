@@ -13,12 +13,13 @@ use std::path::Path;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::workshop::{
-    PUT_SH, Put, Stop, asked, dir_in, exec_in, incus, isolated_steps, push_program, put_in,
-    strings, unless, word,
-};
-use provision::create::{Runner, Step, run_steps};
+use crate::machine::{self, Built, in_root, root, unless};
+use crate::workshop::{Put, Stop, strings, word};
+use provision::create::{MachineAct, Runner, Step, run_steps};
 use provision::layout::Layout;
+use provision::{
+    Image, Kind, MachineSpec, Machines, Run, Secret, Service, Size, Target, systemd_argv,
+};
 use settings::Settings;
 
 /// The shortest key the workshop takes from either service.
@@ -31,18 +32,19 @@ pub(crate) const KEY_MIN: usize = 32;
 /// generator cannot read PID 1's environment. These two rules are all it
 /// needs, and they reach no further than what the container's processes can
 /// see. Nesting boots it too, but gives far more.
-const BOOTS: &str = "raw.apparmor=signal (send) peer=**,\nptrace (read) peer=**,";
+const BOOTS: &str = "signal (send) peer=**,\nptrace (read) peer=**,";
 const BOOTED_SH: &str = "until s=\"$(systemctl is-system-running 2>/dev/null)\"; \
     [ \"$s\" = running ] || [ \"$s\" = degraded ]; do sleep 1; done";
 const BOOT_WAIT: &str = "180";
-/// The filter that keeps the container at its address: Caddy trusts it.
+/// The filter that keeps the container at its address, as a refusal names
+/// it to set by hand: Caddy trusts it.
 const FILTERED: &str = "security.ipv4_filtering=true";
 
 /// What the two services differ on, passed whole: names, paths, words and
 /// the units table. Every message the recipe completes says the words as
 /// this service's own file gives them, so nothing here rewords a refusal.
 pub(crate) struct Recipe<'a> {
-    pub container: &'a str,
+    pub service: Service,
     pub user: &'a str,
     /// The service's state directory, and the mode it is made with: the
     /// wizard's is read through its group, and Obeya keeps its own 0700.
@@ -90,124 +92,80 @@ pub(crate) struct Recipe<'a> {
 }
 
 /// A directory only root writes and the service's group reads.
-fn root_dir(r: &Recipe, path: &str, group: &str, mode: &str) -> Step {
-    unless(
-        incus(
-            &format!("make {path}"),
-            exec_in(
-                r.container,
-                &["install", "-d", "-m", mode, "-o", "root", "-g", group, path],
-            ),
-        ),
-        exec_in(r.container, &["test", "-d", path]),
-    )
+fn root_dir(r: &Recipe, path: &str, group: &str, mode: &str) -> Built<Step> {
+    machine::dir_of(r.service, "root", group, path, mode)
 }
 
 /// The container, its packages, its user and its directories: no shell for
 /// its user, and no setuid file left.
-pub(crate) fn container_steps(r: &Recipe, image: &str, address: Ipv4Addr) -> Vec<Step> {
-    let pinned = format!("ipv4.address={address}");
-    let mut steps = isolated_steps(
-        r.container,
-        image,
-        &["limits.cpu=1", "limits.memory=1GiB", BOOTS],
-        &[pinned.clone(), FILTERED.to_owned()],
-    );
-    // Both, on every run: a filter turned off by hand would let the
-    // container take another address, and Caddy trusts this one.
-    let at_address = format!(
-        "test \"$(incus config device get {} eth0 ipv4.address)\" = {address} && \
-         test \"$(incus config device get {} eth0 security.ipv4_filtering)\" = true",
-        r.container, r.container
-    );
-    let mut install = strings(&[
-        "exec",
-        r.container,
-        "--env",
-        "DEBIAN_FRONTEND=noninteractive",
-        "--",
-        "apt-get",
-        "install",
-        "-y",
-        "-q",
-        "--no-install-recommends",
-    ]);
-    install.extend(strings(r.packages));
-    let has = exec_in(r.container, &["sh", "-c", r.has_packages]);
+pub(crate) fn container_steps(r: &Recipe, image: &str, address: Ipv4Addr) -> Built<Vec<Step>> {
+    let on = r.service;
+    let pinned = machine::pinned(address);
+    let spec = MachineSpec {
+        image: Image::new(image).map_err(|e| e.to_string())?,
+        size: Size::new(1, 1024).map_err(|e| e.to_string())?,
+        apparmor: Some(BOOTS.to_owned()),
+        nic: pinned,
+        kind: Kind::Service,
+    };
+    let mut steps = machine::isolated_steps(on, spec)?;
+    let has = root(&["sh", "-c", r.has_packages])?;
     steps.extend([
-        incus(
+        // Both, on every run: a filter turned off by hand would let the
+        // container take another address, and Caddy trusts this one.
+        Step::machine(
             "fix its address on the bridge",
-            strings(&[
-                "config",
-                "device",
-                "set",
-                r.container,
-                "eth0",
-                &pinned,
-                FILTERED,
-            ]),
+            on.name(),
+            MachineAct::SetNic(pinned),
         )
-        .unless_cmd("sh", &["-c", &at_address]),
-        incus(
+        .unless_nic(on.name(), Some(pinned)),
+        in_root(
             "wait for the boot to end",
-            exec_in(r.container, &["timeout", BOOT_WAIT, "sh", "-c", BOOTED_SH]),
-        ),
+            on,
+            &["timeout", BOOT_WAIT, "sh", "-c", BOOTED_SH],
+        )?,
+        unless(machine::apt_update(on)?, on, has.clone()),
         unless(
-            incus(
-                "refresh the package index",
-                exec_in(r.container, &["apt-get", "update", "-q"]),
-            ),
-            has.clone(),
+            machine::apt_install(r.install_words, on, r.packages)?,
+            on,
+            has,
         ),
-        unless(incus(r.install_words, install), has),
-        incus(
+        in_root(
             "leave no setuid file in the container",
-            exec_in(
-                r.container,
-                &[
-                    "find", "/", "-xdev", "-type", "f", "-perm", "/6000", "-exec", "chmod", "ug-s",
-                    "{}", "+",
-                ],
-            ),
-        ),
+            on,
+            &[
+                "find", "/", "-xdev", "-type", "f", "-perm", "/6000", "-exec", "chmod", "ug-s",
+                "{}", "+",
+            ],
+        )?,
         unless(
-            incus(
+            in_root(
                 r.user_words,
-                exec_in(
-                    r.container,
-                    &[
-                        "useradd",
-                        "--system",
-                        "--home-dir",
-                        r.state,
-                        "--no-create-home",
-                        "--shell",
-                        "/usr/sbin/nologin",
-                        r.user,
-                    ],
-                ),
-            ),
-            exec_in(r.container, &["id", "-u", r.user]),
+                on,
+                &[
+                    "useradd",
+                    "--system",
+                    "--home-dir",
+                    r.state,
+                    "--no-create-home",
+                    "--shell",
+                    "/usr/sbin/nologin",
+                    r.user,
+                ],
+            )?,
+            on,
+            root(&["id", "-u", r.user])?,
         ),
-        dir_in(r.container, r.user, r.state, r.state_mode),
-        root_dir(r, r.settings_dir, r.user, "0750"),
-        root_dir(r, r.secrets, r.user, "0750"),
+        machine::dir_in(on, r.user, r.state, r.state_mode)?,
+        root_dir(r, r.settings_dir, r.user, "0750")?,
+        root_dir(r, r.secrets, r.user, "0750")?,
     ]);
-    steps
+    Ok(steps)
 }
 
-/// `p`, root's, read through the service's group, or root's alone when its
-/// mode says so.
-fn put_read(r: &Recipe, p: &Put) -> Step {
-    let owner = format!("{}:{}", p.owner, r.user);
-    incus(
-        &format!("write {}", p.path),
-        exec_in(
-            r.container,
-            &["sh", "-c", PUT_SH, "put", &p.path, &owner, p.mode],
-        ),
-    )
-    .input(p.text.clone())
+/// `p`, root's, read through the service's group.
+fn put_read(r: &Recipe, p: &Put) -> Built<Step> {
+    machine::put_read(r.service, p, r.user)
 }
 
 fn secret_name<'a>(r: &Recipe, path: &'a str) -> Option<&'a str> {
@@ -215,61 +173,72 @@ fn secret_name<'a>(r: &Recipe, path: &'a str) -> Option<&'a str> {
 }
 
 /// `find` over the secrets, leaving those in `puts`.
-fn drop_old_secrets(r: &Recipe, puts: &[Put]) -> Step {
+fn drop_old_secrets(r: &Recipe, puts: &[Put]) -> Built<Step> {
     let mut cmd = vec!["find", r.secrets, "-mindepth", "1", "-maxdepth", "1"];
     for name in puts.iter().filter_map(|p| secret_name(r, &p.path)) {
         cmd.extend(["!", "-name", name]);
     }
     cmd.push("-delete");
-    incus(
-        "remove the secrets the settings dropped",
-        exec_in(r.container, &cmd),
-    )
+    in_root("remove the secrets the settings dropped", r.service, &cmd)
 }
 
 /// The secrets, the key, the config, the program and the unit, up to
 /// systemd reading it, each put by a rename.
-pub(crate) fn steps(r: &Recipe, bin: &Path, puts: &[Put]) -> Vec<Step> {
+pub(crate) fn steps(r: &Recipe, bin: &Path, puts: &[Put]) -> Built<Vec<Step>> {
+    let on = r.service;
     let ap = applied(r);
-    let mut steps = vec![incus(
+    let mut steps = vec![in_root(
         "forget what the last run applied",
-        exec_in(r.container, &["rm", "-f", &ap]),
-    )];
+        on,
+        &["rm", "-f", &ap],
+    )?];
     let (units, files): (Vec<&Put>, Vec<&Put>) = puts
         .iter()
         .partition(|p| p.path.starts_with("/etc/systemd/"));
-    steps.extend(files.into_iter().map(|p| put_read(r, p)));
-    steps.extend(push_program(r.container, bin, r.program));
-    steps.push(root_dir(r, r.drop_ins, "root", "0755"));
-    steps.extend(units.into_iter().map(|p| put_in(r.container, p)));
-    steps.push(incus(
+    for p in files {
+        steps.push(put_read(r, p)?);
+    }
+    steps.push(machine::install(on, bin, r.program)?);
+    steps.push(root_dir(r, r.drop_ins, "root", "0755")?);
+    for p in units {
+        steps.push(machine::put_in(on, p)?);
+    }
+    steps.push(in_root(
         "systemd: read the unit",
-        exec_in(r.container, &["systemctl", "daemon-reload"]),
-    ));
-    steps
+        on,
+        &["systemctl", "daemon-reload"],
+    )?);
+    Ok(steps)
 }
 
 /// The unit on, a restart, its answer on its port asked from the host, and
 /// only then the secrets that are no longer wanted.
-pub(crate) fn start_steps(r: &Recipe, puts: &[Put], address: Ipv4Addr, port: u16) -> Vec<Step> {
+pub(crate) fn start_steps(
+    r: &Recipe,
+    puts: &[Put],
+    address: Ipv4Addr,
+    port: u16,
+) -> Built<Vec<Step>> {
     let url = format!("http://{address}:{port}/");
     // Any status is an answer: the service is up and serving.
     let answers = format!(
         "test \"$(curl -q -sS --max-time 5 --retry 15 --retry-connrefused --retry-delay 2 \
          -o /dev/null -w '%{{http_code}}' {url})\" != 000"
     );
-    vec![
-        incus(
+    Ok(vec![
+        in_root(
             r.enable_words,
-            exec_in(r.container, &["systemctl", "enable", r.unit]),
-        ),
-        incus(
+            r.service,
+            &systemd_argv("enable", &[], r.unit),
+        )?,
+        in_root(
             r.restart_words,
-            exec_in(r.container, &["systemctl", "restart", r.unit]),
-        ),
+            r.service,
+            &systemd_argv("restart", &[], r.unit),
+        )?,
         Step::new(r.answer_words, "sh", strings(&["-c", &answers])),
-        drop_old_secrets(r, puts),
-    ]
+        drop_old_secrets(r, puts)?,
+    ])
 }
 
 /// The host of an origin, without its scheme and port.
@@ -409,28 +378,24 @@ fn applied(r: &Recipe) -> String {
 /// Refused unless the container is at `address`, filtered there: Caddy lets
 /// that one into the workshop, and nothing else.
 fn check_address<R: Runner>(r: &Recipe, run: &R, address: Ipv4Addr) -> Result<(), Stop> {
-    let filtered = asked(
-        run,
-        "incus",
-        &strings(&[
-            "config",
-            "device",
-            "get",
-            r.container,
-            "eth0",
-            "security.ipv4_filtering",
-        ]),
-    );
-    if filtered.as_deref() != Some("true") {
+    let n = r.service.name();
+    let filtered = run
+        .machines()
+        .nic(&Target::Service(r.service))
+        .ok()
+        .flatten()
+        .is_some_and(|nic| nic.ipv4_filtered);
+    if !filtered {
         return Err(Stop::Failed(format!(
             "{} has no address filter on its network device \
              (security.ipv4_filtering), so it could take another address than the \
              one Caddy lets into the workshop. Set it with incus config device set \
-             {} eth0 {} and run this again",
-            r.container_words, r.container, FILTERED
+             {n} eth0 {FILTERED} and run this again",
+            r.container_words
         )));
     }
-    let has = asked(run, "incus", &exec_in(r.container, &["hostname", "-I"]));
+    let hostname = root(&["hostname", "-I"]).map_err(Stop::Failed)?;
+    let has = machine::asked(run, r.service, &hostname);
     let want = address.to_string();
     if has
         .as_deref()
@@ -441,41 +406,40 @@ fn check_address<R: Runner>(r: &Recipe, run: &R, address: Ipv4Addr) -> Result<()
     Err(Stop::Failed(format!(
         "{} is not at {want}, the address Caddy knows it by. \
          Nothing else on the bridge may hold it: then restart it with incus restart \
-         {} and run this again",
-        r.container_words, r.container
+         {n} and run this again",
+        r.container_words
     )))
 }
 
-fn turn_off(r: &Recipe) -> Step {
-    incus(
+fn turn_off(r: &Recipe) -> Built<Step> {
+    in_root(
         r.turn_off_words,
-        exec_in(r.container, &["systemctl", "disable", "--now", r.unit]),
+        r.service,
+        &systemd_argv("disable", &["--now"], r.unit),
     )
 }
 
 /// The service off for good: the unit off, and the digest gone with it, so
 /// the run that turns it on again applies and starts it whatever the files
 /// say.
-pub(crate) fn off_steps(r: &Recipe) -> [Step; 2] {
+pub(crate) fn off_steps(r: &Recipe) -> Built<Vec<Step>> {
     let ap = applied(r);
-    [
-        incus(
+    Ok(vec![
+        in_root(
             "forget what the last run applied",
-            exec_in(r.container, &["rm", "-f", &ap]),
-        ),
-        turn_off(r),
-    ]
+            r.service,
+            &["rm", "-f", &ap],
+        )?,
+        turn_off(r)?,
+    ])
 }
 
 /// Whether the unit is on at boot and running now. A digest that matches is
 /// not enough to skip the apply without both.
 fn running<R: Runner>(r: &Recipe, run: &R) -> bool {
     ["is-enabled", "is-active"].iter().all(|q| {
-        run.ask(
-            "incus",
-            &exec_in(r.container, &["systemctl", q, "--quiet", r.unit]),
-        )
-        .is_ok_and(|o| o.ok())
+        root(&systemd_argv(q, &["--quiet"], r.unit))
+            .is_ok_and(|probe| machine::holds(run, r.service, &probe))
     })
 }
 
@@ -497,15 +461,11 @@ pub(crate) fn sandbox_holds(status: &str) -> bool {
 /// Refused unless the running service has the sandbox the unit asks for. One
 /// that does not hold is stopped and kept off.
 fn check_sandbox<R: Runner>(r: &Recipe, run: &R, say: &mut impl FnMut(&str)) -> Result<(), String> {
-    let status = asked(
-        run,
-        "incus",
-        &exec_in(r.container, &["sh", "-c", r.status_sh]),
-    );
+    let status = machine::asked(run, r.service, &root(&["sh", "-c", r.status_sh])?);
     if status.as_deref().is_some_and(sandbox_holds) {
         return Ok(());
     }
-    run_steps(run, &[turn_off(r)], say)?;
+    run_steps(run, &[turn_off(r)?], say)?;
     Err(r.no_sandbox_words.to_owned())
 }
 
@@ -525,15 +485,17 @@ pub(crate) fn bring_up<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let digest = digest(r, &files, bin).map_err(Stop::Failed)?;
-    run_steps(run, &container_steps(r, image, address), say).map_err(Stop::Failed)?;
+    let made = container_steps(r, image, address).map_err(Stop::Failed)?;
+    run_steps(run, &made, say).map_err(Stop::Failed)?;
     check_address(r, run, address)?;
-    let ap = applied(r);
-    let was = asked(run, "incus", &exec_in(r.container, &["cat", &ap]));
+    let was = machine::read(run, r.service, &applied(r)).ok().flatten();
     if was.as_deref() == Some(digest.as_str()) && running(r, run) {
         say(r.applied_words);
     } else {
-        run_steps(run, &steps(r, bin, &files), say).map_err(Stop::Failed)?;
-        let started = run_steps(run, &start_steps(r, &files, address, port), say);
+        let put = steps(r, bin, &files).map_err(Stop::Failed)?;
+        run_steps(run, &put, say).map_err(Stop::Failed)?;
+        let started =
+            start_steps(r, &files, address, port).and_then(|start| run_steps(run, &start, say));
         let sandbox = check_sandbox(r, run, say);
         let failed: Vec<String> = [started, sandbox]
             .into_iter()
@@ -548,7 +510,8 @@ pub(crate) fn bring_up<R: Runner>(
             mode: "0600",
             text: format!("{digest}\n"),
         };
-        run_steps(run, &[put_in(r.container, &done)], say).map_err(Stop::Failed)?;
+        let done = machine::put_in(r.service, &done).map_err(Stop::Failed)?;
+        run_steps(run, &[done], say).map_err(Stop::Failed)?;
     }
     crate::workshop::names_again(run, l, s, say)
 }
@@ -566,30 +529,30 @@ pub(crate) fn ask_served<R: Runner>(
 ) -> Result<std::collections::BTreeSet<String>, String> {
     let authority = landing.split_once("://").map_or(landing, |(_, a)| a);
     let url = format!("http://127.0.0.1:{port}{}", r.served_route);
-    let args = exec_in(
-        crate::workshop::CONTAINER,
-        &[
-            "curl",
-            "-q",
-            "-sS",
-            "--max-time",
-            "30",
-            "-H",
-            "@-",
-            "-w",
-            "\n%{http_code}",
-            &url,
-        ],
-    );
     let headers = format!("Host: {authority}\n{}: {key}\n", r.header);
+    let curl = root(&[
+        "curl",
+        "-q",
+        "-sS",
+        "--max-time",
+        "30",
+        "-H",
+        "@-",
+        "-w",
+        "\n%{http_code}",
+        &url,
+    ])?;
+    let ask = Run {
+        stdin: Some(Secret::new(headers)),
+        ..curl
+    };
+    let failed = |why: String| format!("curl in the workshop's container: {why}");
     let out = run
-        .input("incus", &args, headers.as_bytes())
-        .map_err(|e| e.to_string())?;
-    if !out.ok() {
-        return Err(format!(
-            "curl in the workshop's container: {}",
-            out.failure()
-        ));
+        .machines()
+        .exec(&Target::Service(Service::Workshop), &ask)
+        .map_err(|f| failed(f.to_string()))?;
+    if !out.ended.ok() {
+        return Err(failed(out.failure()));
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let (body, status) = text.rsplit_once('\n').unwrap_or(("", &text));

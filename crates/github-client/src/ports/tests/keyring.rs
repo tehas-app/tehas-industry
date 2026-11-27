@@ -113,17 +113,17 @@ fn one_mint_of_a_token_at_a_time() {
 #[test]
 fn a_refused_token_held_again_stays_refused_and_a_new_one_is_held() {
     let people = super::super::site::People::new();
-    let key = PersonKey::new("workshop:janit");
-    people.hold(&key, "janit", "gho_one");
+    let key = PersonKey::new("workshop:jules");
+    people.hold(&key, "jules", "gho_one");
     let ring = people.keyring();
     assert_eq!(
         ring.secret(&key).map(|s| s.expose().to_owned()),
         Some("gho_one".into())
     );
     ring.signed_out(&key);
-    people.hold(&key, "janit", "gho_one");
+    people.hold(&key, "jules", "gho_one");
     assert!(ring.secret(&key).is_none(), "the refused token stays out");
-    people.hold(&key, "janit", "gho_two");
+    people.hold(&key, "jules", "gho_two");
     assert_eq!(
         ring.secret(&key).map(|s| s.expose().to_owned()),
         Some("gho_two".into())

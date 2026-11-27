@@ -43,6 +43,7 @@ use crate::tools::Tools;
 use crate::turn;
 use crate::workshop::{self, Workshop};
 use net::now;
+use site::param;
 
 pub type Out = BoxBody<Bytes, Infallible>;
 
@@ -310,15 +311,6 @@ fn draft_json(d: &DraftRow, now: i64) -> Value {
         "version": d.version,
         "expiry": decide::expiry(d.touched, now),
     })
-}
-
-/// The query's value of `name`.
-fn param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
-    query
-        .split('&')
-        .filter_map(|kv| kv.split_once('='))
-        .find(|(k, _)| *k == name)
-        .map(|(_, v)| v)
 }
 
 async fn read_body<B>(body: B) -> Result<Value, Box<Response<Out>>>

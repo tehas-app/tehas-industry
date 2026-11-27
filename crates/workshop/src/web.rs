@@ -43,6 +43,7 @@ use crate::usage::{self, Panel};
 use crate::wizard_api;
 use net::now;
 use site::markdown::{Refs, render};
+use site::param;
 use wire::status::View as Status;
 use workshop_auth::presence::Act;
 use workshop_auth::{self as auth, Auth, Seat};
@@ -507,16 +508,6 @@ fn mover_of(header: Option<&HeaderValue>, peer: IpAddr) -> Result<Who, &'static 
         return Ok(Who::Millwright);
     }
     viewer_of(header).map(Who::Viewer)
-}
-
-/// The value of `name` in a query string. Values here are ids and numbers,
-/// so nothing is decoded.
-fn param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
-    query
-        .split('&')
-        .filter_map(|kv| kv.split_once('='))
-        .find(|(k, _)| *k == name)
-        .map(|(_, v)| v)
 }
 
 /// Whether a request is for the ticket page as the wizard's frame shows
@@ -5276,7 +5267,7 @@ mod tests {
     #[tokio::test]
     async fn a_ticket_too_large_or_closed_by_too_many_changes_is_read_with_less() {
         use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op, World};
-        let world = World::new().ticket(1, |t| t.comment("janit", "words"));
+        let world = World::new().ticket(1, |t| t.comment("jules", "words"));
         for fault in [Fault::TooLarge, Fault::Cut] {
             let site: Arc<dyn tehas_ports::Site> = Arc::new(
                 Faulty::new(FakeSite::new(&world))

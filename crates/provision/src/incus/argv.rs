@@ -3,13 +3,13 @@
 //! is the one the caller runs today, word for word, so the old string fakes
 //! still pin it.
 
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use crate::create::{BOOT_ASK, BOOT_KILL};
 use crate::machines::{
-    BridgeSpec, Force, GuestFile, GuestPath, HostCommand, HostPath, Kind, MachineSpec, NameSuffix,
-    Nic, Note, Owner, ProgramName, PutFile, Reach, Run, Size, Who,
+    BridgeSpec, Force, GUEST_KILL_AFTER, GuestFile, GuestPath, HostCommand, HostPath, Kind,
+    MachineSpec, NameSuffix, Nic, Note, Owner, ProgramName, PutFile, Reach, Run, Size, Who,
 };
 
 /// The one spelling of the program.
@@ -49,16 +49,11 @@ pub(crate) const PROBE: &str = "industry-check";
 const PROBE_IMAGE: &str = "images:alpine/3.22";
 const GITHUB_LOOP: &str = "for i in $(seq 30); do wget -q -T 5 --spider https://github.com && exit 0; sleep 2; done; exit 1";
 
-/// How long `timeout` waits after a limit before it kills: in a machine for
-/// a run's `guest_limit`, and on the host for a pull.
-const GUEST_KILL_AFTER: Duration = Duration::from_secs(30);
-const PULL_KILL: &str = "--kill-after=30s";
-
-/// What the port's backstop bound adds to a pull's own: `timeout` needs
-/// the 30 s of [`PULL_KILL`] to end an `incus` that ignored TERM, and the
-/// answer needs its way back through the transport. Past this the bound,
-/// not `timeout`, says the last word.
-pub(crate) const PULL_SLACK: Duration = Duration::from_secs(60);
+/// How long `timeout` waits after a limit before it kills: on the host for
+/// a pull, as in a machine for a run's `guest_limit` ([`GUEST_KILL_AFTER`]).
+fn kill_after() -> String {
+    format!("--kill-after={}s", GUEST_KILL_AFTER.as_secs())
+}
 
 /// The factory's own Docker daemon needs nesting, and the two system calls
 /// Docker in a container needs answered by the host.
@@ -128,6 +123,19 @@ pub(crate) fn state(n: &str) -> Line {
     Line::incus(vec![
         "query".to_owned(),
         format!("/1.0/instances/{n}/state"),
+    ])
+}
+
+/// `incus list`, filtered to the name `n`: it prints the name when the
+/// machine is there and nothing when it is not.
+pub(crate) fn exists(n: &str) -> Line {
+    Line::incus(vec![
+        "list".to_owned(),
+        "--format".to_owned(),
+        "csv".to_owned(),
+        "-c".to_owned(),
+        "n".to_owned(),
+        format!("^{n}$"),
     ])
 }
 
@@ -298,7 +306,7 @@ pub(crate) fn exec(n: &str, run: &Run) -> Option<Line> {
     if let Some(limit) = run.guest_limit {
         out.extend([
             "timeout".to_owned(),
-            format!("--kill-after={}s", GUEST_KILL_AFTER.as_secs()),
+            kill_after(),
             whole_secs(limit)?.to_string(),
         ]);
     }
@@ -367,6 +375,7 @@ pub(crate) fn put(n: &str, to: &PutFile) -> Line {
         Owner::Root => "root:root".to_owned(),
         Owner::Ids(ids) => format!("{}:{}", ids.uid, ids.gid),
         Owner::User(u) => format!("{0}:{0}", u.as_str()),
+        Owner::Group(g) => format!("root:{}", g.as_str()),
     };
     root(
         n,
@@ -421,7 +430,7 @@ pub(crate) fn pull(
     within: Duration,
 ) -> Option<Line> {
     let mut args = vec![
-        PULL_KILL.to_owned(),
+        kill_after(),
         span(whole_secs(within)?),
         PROGRAM.to_owned(),
         "file".to_owned(),
@@ -449,6 +458,10 @@ pub(crate) fn version() -> Line {
 
 pub(crate) fn pool_show() -> Line {
     Line::incus(words(&["storage", "show", "default"]))
+}
+
+pub(crate) fn pool_source(name: &str) -> Line {
+    Line::incus(words(&["storage", "get", name, "source"]))
 }
 
 /// Takes [`PRESEED`] on its standard input.
@@ -547,7 +560,7 @@ pub(crate) fn probe_reach(target: Reach) -> Line {
     }
 }
 
-fn gateway(at: SocketAddrV4) -> (String, String) {
+fn gateway(at: SocketAddr) -> (String, String) {
     (at.ip().to_string(), at.port().to_string())
 }
 

@@ -6,13 +6,20 @@ use std::time::Duration;
 use super::{
     Boot, Bridge, BridgeSpec, Did, Force, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids,
     Limits, MachineName, MachineSpec, NameSuffix, Nic, Note, OwnNic, Pool, Presence, ProgramName,
-    PutFile, Ran, Reach, RootUsage, Run, Secret, Size, Target, UserName, Version,
+    PutFile, Ran, Reach, RootUsage, Run, Secret, Size, Status, Target, UserName, Version,
 };
 
 /// Reads only. Fleet, millwright's reports and the doctor take this.
 pub trait MachineState {
     /// A machine that is not there is `Ok(Missing)`, never an error.
     fn state(&self, t: &Target) -> Got<Presence>;
+    /// The state with a status the port does not name kept by its word. A
+    /// state that does not read at all is `Unread`.
+    fn status(&self, t: &Target) -> Got<Status>;
+    /// Whether a machine of the name is on the host, in any state. Strict:
+    /// only an answer says yes or no, and a read that fails is a fault,
+    /// never "not there", whatever words the failure has.
+    fn exists(&self, t: &Target) -> Got<bool>;
 }
 
 /// The machines: made, started, stopped, changed and run in.
@@ -68,7 +75,9 @@ pub trait Machines: MachineState {
         within: Duration,
     ) -> Did;
     fn ids(&self, t: &Target, user: &UserName) -> Got<Ids>;
-    /// Bytes the machine's root disk holds.
+    /// Bytes the machine's root disk holds. A state that names no figure is
+    /// [`RootUsage::NotKnown`], as one whose pool keeps none; a figure that
+    /// does not read is `Unread`.
     fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage>;
 }
 
@@ -77,6 +86,12 @@ pub trait Machines: MachineState {
 impl<M: MachineState + ?Sized> MachineState for &M {
     fn state(&self, t: &Target) -> Got<Presence> {
         (**self).state(t)
+    }
+    fn status(&self, t: &Target) -> Got<Status> {
+        (**self).status(t)
+    }
+    fn exists(&self, t: &Target) -> Got<bool> {
+        (**self).exists(t)
     }
 }
 
@@ -158,8 +173,15 @@ pub trait MachineHost {
     /// None when the tools are not installed or do not say.
     fn version(&self) -> Got<Option<Version>>;
     fn pool(&self) -> Got<Option<Pool>>;
+    /// Where on the host `pool` keeps its data: a path, never empty.
+    fn pool_source(&self, pool: &Pool) -> Got<String>;
     fn init_storage(&self) -> Did;
+    /// None when the host cannot show it.
     fn bridge(&self) -> Got<Option<Bridge>>;
+    /// The suffix whose names the bridge at `at` answers with its own
+    /// address, when its rules are the ones industry writes for one; None
+    /// for no rules or any others.
+    fn bridge_names(&self, at: Ipv4Addr) -> Got<Option<NameSuffix>>;
     fn create_bridge(&self, spec: &BridgeSpec) -> Did;
     fn set_bridge_names(&self, suffix: &NameSuffix, at: Ipv4Addr) -> Did;
     /// Whether the default profile puts machines on the bridge.
@@ -171,4 +193,43 @@ pub trait MachineHost {
 /// removed after.
 pub trait BridgeProbe {
     fn reach(&self, targets: &[Reach]) -> Got<Vec<(Reach, bool)>>;
+}
+
+impl<M: MachineHost + ?Sized> MachineHost for &M {
+    fn version(&self) -> Got<Option<Version>> {
+        (**self).version()
+    }
+    fn pool(&self) -> Got<Option<Pool>> {
+        (**self).pool()
+    }
+    fn pool_source(&self, pool: &Pool) -> Got<String> {
+        (**self).pool_source(pool)
+    }
+    fn init_storage(&self) -> Did {
+        (**self).init_storage()
+    }
+    fn bridge(&self) -> Got<Option<Bridge>> {
+        (**self).bridge()
+    }
+    fn bridge_names(&self, at: Ipv4Addr) -> Got<Option<NameSuffix>> {
+        (**self).bridge_names(at)
+    }
+    fn create_bridge(&self, spec: &BridgeSpec) -> Did {
+        (**self).create_bridge(spec)
+    }
+    fn set_bridge_names(&self, suffix: &NameSuffix, at: Ipv4Addr) -> Did {
+        (**self).set_bridge_names(suffix, at)
+    }
+    fn profile_on_bridge(&self) -> Got<bool> {
+        (**self).profile_on_bridge()
+    }
+    fn attach_profile(&self) -> Did {
+        (**self).attach_profile()
+    }
+}
+
+impl<P: BridgeProbe + ?Sized> BridgeProbe for &P {
+    fn reach(&self, targets: &[Reach]) -> Got<Vec<(Reach, bool)>> {
+        (**self).reach(targets)
+    }
 }

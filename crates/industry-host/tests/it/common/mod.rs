@@ -1,6 +1,7 @@
 //! The fake host for the host tests, `testing::fake_host` on provision's
 //! `Runner` with tehas's fake site over one `World` per repository as its
-//! code host (I4 slice 22b), and a prompt that answers from a script.
+//! code host (I4 slice 22b) and the machine port's fake world as its
+//! machines, and a prompt that answers from a script.
 
 #![allow(dead_code)]
 
@@ -10,10 +11,14 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use industry_host::HostRunner;
 use industry_host::prompt::Prompt;
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::github::Reach;
+use provision::{
+    Bridge, BridgeProbe, FakeMachines, MachineHost, Machines, Reach as Reaches, Version,
+};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{Actor, Scope, Site};
 use testing::fake_host::{self, Reply};
@@ -103,9 +108,82 @@ impl Code {
     }
 }
 
-/// The fake host, with the code host its runner asks.
+/// Where industry's releases are downloaded from on the fake host.
+pub const DOWNLOADS: &str = "https://downloads.example/tehas-industry";
+
+/// The object storage industry's releases are downloaded from with no
+/// credential (#1824): each URL's body, and every URL asked, in order.
 #[derive(Default)]
-pub struct Host(fake_host::Host, pub Code);
+pub struct Shelf {
+    files: Mutex<HashMap<String, Vec<u8>>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Shelf {
+    /// `body` at `path` under [`DOWNLOADS`].
+    pub fn put(&self, path: &str, body: &[u8]) {
+        self.files
+            .lock()
+            .unwrap()
+            .insert(format!("{DOWNLOADS}/{path}"), body.to_vec());
+    }
+
+    /// Release `tag` carrying `files`, each a name and its body.
+    pub fn release(&self, tag: &str, files: &[(&str, &str)]) {
+        for (n, b) in files {
+            self.put(&format!("{tag}/{n}"), b.as_bytes());
+        }
+    }
+
+    /// Every URL asked, in order.
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+/// The fake host, with the code host its runner asks, the object storage
+/// it downloads industry's releases from, and its machines.
+pub struct Host(fake_host::Host, pub Code, pub Shelf, FakeMachines);
+
+/// The bridge of the example's `[gateway] listen`.
+const BRIDGE_AT: Bridge = Bridge::At(std::net::Ipv4Addr::new(192, 0, 2, 1), 24);
+
+/// The example's gateway, as a container on the bridge reaches it.
+pub fn gateway() -> Reaches {
+    Reaches::Gateway("192.0.2.1:8480".parse().unwrap())
+}
+
+/// A host that is ready for init: Incus 7.2 with its storage, the bridge
+/// at the example's address on the default profile, and a container on it
+/// reaches GitHub and the example's gateway. No machine is made.
+impl Default for Host {
+    fn default() -> Host {
+        let h = Host(
+            fake_host::Host::default(),
+            Code::default(),
+            Shelf::default(),
+            FakeMachines::new(),
+        );
+        h.incus(true, true)
+            .with_bridge(Some(BRIDGE_AT))
+            .reachable(&[Reaches::GitHub, gateway()]);
+        h
+    }
+}
+
+impl Host {
+    /// Incus 7.2, with its storage pool when `pool`, and the default
+    /// profile on the bridge when `profile`.
+    pub fn incus(&self, pool: bool, profile: bool) -> &FakeMachines {
+        self.3
+            .host(Some(Version { major: 7, minor: 2 }), pool, profile)
+    }
+
+    /// The machines and the host's side of the machine port.
+    pub fn port(&self) -> &FakeMachines {
+        &self.3
+    }
+}
 
 impl Deref for Host {
     type Target = fake_host::Host;
@@ -128,6 +206,14 @@ fn out(reply: Reply) -> io::Result<Output> {
 }
 
 impl Runner for Host {
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machines(&self) -> impl Machines + '_ {
+        &self.3
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         out(self.call(program, args))
     }
@@ -164,6 +250,24 @@ impl Runner for Host {
 
     fn code_host_site(&self, repo: &str, reach: Reach) -> Result<Arc<dyn Site>, String> {
         Ok(self.1.site(repo, &reach))
+    }
+
+    fn downloads_root(&self) -> String {
+        DOWNLOADS.to_owned()
+    }
+
+    fn fetch(&self, url: &str, limit: u64, _: Duration) -> Result<Option<Vec<u8>>, String> {
+        self.2.asked.lock().unwrap().push(url.to_owned());
+        match self.2.files.lock().unwrap().get(url) {
+            Some(b) if b.len() as u64 > limit => Err(format!("{url}: past {limit} bytes")),
+            got => Ok(got.cloned()),
+        }
+    }
+}
+
+impl HostRunner for Host {
+    fn host(&self) -> impl MachineHost + BridgeProbe + '_ {
+        &self.3
     }
 }
 

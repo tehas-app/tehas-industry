@@ -7,9 +7,9 @@
 use std::time::Duration;
 
 use provision::{
-    Boot, Bound, Ended, Fault, GuestCommand, GuestPath, HostPath, IncusMachines, Keep, Kind,
-    MachineHost, MachineName, MachineSpec, MachineState, Machines, Nic, Presence, Refusal, Replay,
-    RootUsage, Run, Size, Target, UserName, Version, Who,
+    Boot, Bound, Bridge, Ended, Fault, GuestCommand, GuestPath, HostPath, IncusMachines, Keep,
+    Kind, MachineHost, MachineName, MachineSpec, MachineState, Machines, Nic, Presence, Refusal,
+    Replay, RootUsage, Run, Size, Target, UserName, Version, Who,
 };
 
 fn floor() -> IncusMachines<Replay> {
@@ -69,9 +69,9 @@ fn ids_read_as_create_reads_them() {
 fn the_host_reads_as_init_reads_it() {
     let m = floor();
     assert_eq!(m.version(), Ok(Some(Version { major: 7, minor: 2 })));
-    let b = m.bridge().unwrap().unwrap();
-    assert_eq!((b.at.to_string(), b.prefix), ("192.0.2.1".to_owned(), 24));
-    assert_eq!(b.names, None);
+    let at = "192.0.2.1".parse().unwrap();
+    assert_eq!(m.bridge(), Ok(Some(Bridge::At(at, 24))));
+    assert_eq!(m.bridge_names(at), Ok(None));
     assert_eq!(m.profile_on_bridge(), Ok(false));
     no_misses(&m);
 }
@@ -173,10 +173,11 @@ fn a_limit_under_a_second_is_refused_not_disabled() {
 }
 
 /// A pull ends at its own `timeout` on the host: the run is carried within
-/// the bound behind it, `within` plus the slack for `timeout`'s kill-after
-/// and the transport. The sample answers the pull line as one that never
-/// answers, and the fault names the backstop's bound, not the flat one a
-/// run without one would carry.
+/// the bound behind it, `within` plus `timeout`'s kill-after (30 s) and the
+/// margin a run's answer is given to come back (60 s), the figures
+/// `provision::bounds` keeps. The sample answers the pull line as one that
+/// never answers, and the fault names the backstop's bound, not the flat
+/// one a run without one would carry.
 #[test]
 fn a_pull_is_bounded_behind_its_own_timeout() {
     let m = IncusMachines::new(Replay::new(&[provision::Sample {
@@ -208,7 +209,7 @@ fn a_pull_is_bounded_behind_its_own_timeout() {
         matches!(
             &e,
             Fault::NoAnswer { bound, sent: provision::Sent::Maybe, .. }
-                if *bound == Duration::from_secs(120)
+                if *bound == Duration::from_secs(60 + 30 + 60)
         ),
         "{e:?}: {e}"
     );

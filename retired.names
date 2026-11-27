@@ -1478,3 +1478,52 @@ HostMessageSet::args	factory-api internal, 2.0
 # ask_candidates was used by another crate (the workshop). The \b form,
 # since the fixed string is inside the live item_ask_candidates.
 \bask_candidates\b	obeya, 2.0
+
+# industry's releases no longer come from its GitHub repository.
+\bprovision::layout::release::REPO\b	#1824
+
+# Surface lines gone from the code with no line here before (B18, #1851).
+# Each is written as its surface line, so the surface test also refuses it
+# if it comes back on the list.
+command industry engineer	#1778
+label cross-project	#1778
+exit industry 69	#1751
+bridge-menu-item concierge	#1805
+
+# IND-G1 slice 10: industry-host asks Incus through the machine port. The
+# version reads in the adapter, and the probe container is the adapter's.
+\bparse_incus\b	IND-G1 slice 10
+\bcheck::PROBE\b	IND-G1 slice 10
+
+# IND-G1 slices 5a, 5b and 13: the names the moves onto the machine
+# port took out. A step is an act on the machine or a host command; the
+# boot poll, the sizes and the factory user's runs are the port's; and the
+# hold note's key is the adapter's alone.
+\bStep::incus\b	IND-G1 slice 5a
+\bboot_of\b	IND-G1 slice 5a
+\bwait_for_boot\b	IND-G1 slice 5a
+\bmemory_bytes\b	IND-G1 slice 5a
+\bslice_memory_max\b	IND-G1 slice 5a
+\bMachines::size\b	IND-G1 slice 5a
+\bMachine::root\b	IND-G1 slice 5b
+\bask_step\b	IND-G1 slice 5b
+\bStep::host\b	IND-G1 slice 5b
+\bunless_own\b	IND-G1 slice 13
+\bhold::KEY\b	IND-G1 slice 13
+
+# IND-G1 slice 13: root paths of provision that nothing outside the crate
+# used. Only the path is caught, not a name in a `use provision::{..}` list.
+provision::OverRunner	IND-G1 slice 13
+provision::PRESEED	IND-G1 slice 13
+provision::BOOTSTRAP_BOUND	IND-G1 slice 13
+provision::GUEST_MARGIN	IND-G1 slice 13
+provision::INSTALL_BOUND	IND-G1 slice 13
+provision::create::APT_BOUND	IND-G1 slice 13
+provision::create::BOOTSTRAP_BOUND	IND-G1 slice 13
+provision::create::INSTALL_BOUND	IND-G1 slice 13
+provision::create::SETUP_BOUND	IND-G1 slice 13
+provision::create::STEP_BOUND	IND-G1 slice 13
+
+# The concierge check asked `incus list` itself. It asks the machine
+# port's strict presence read, `MachineState::exists`, since #1868.
+\bcontainer_there\b	#1868

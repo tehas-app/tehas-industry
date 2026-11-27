@@ -1,7 +1,8 @@
-//! How a line reaches Incus. `OverRunner` calls the `create::Runner`
-//! method each caller calls today, so moving a caller onto the port changes
-//! no command and no reading of it (IND-G1, R10). `Local` is today's host.
-//! `Replay` answers from recorded samples, for the contract tests.
+//! How a line reaches Incus. `Local` is this host, the binaries' transport.
+//! `OverRunner` calls the `create::Runner` method each caller called before
+//! the port, so a test's runner that answers command lines answers the
+//! adapter's (IND-G1, R10). `Replay` answers from recorded samples, for the
+//! contract tests.
 
 use std::io;
 use std::time::Duration;
@@ -24,6 +25,8 @@ pub enum How {
     RunLastError,
     /// [`How::RunEnv`] within a bound.
     RunWithin(Duration),
+    /// The last line of standard error kept, within a bound.
+    RunLastErrorWithin(Duration),
     /// [`How::Ask`] with a standard input.
     Input,
     /// [`How::Input`] within another bound.
@@ -34,7 +37,10 @@ impl How {
     /// The bound the call is made within, for a fault that names it.
     pub fn bound(self) -> Duration {
         match self {
-            How::AskWithin(d) | How::InputWithin(d) | How::RunWithin(d) => d,
+            How::AskWithin(d)
+            | How::InputWithin(d)
+            | How::RunWithin(d)
+            | How::RunLastErrorWithin(d) => d,
             _ => ASK_BOUND,
         }
     }
@@ -69,6 +75,7 @@ impl<R: Runner + ?Sized> Transport for OverRunner<'_, R> {
             (How::RunEnv, None) => self.0.run_env(p, a, &[]),
             (How::RunLastError, None) => self.0.run_last_error(p, a, &[]),
             (How::RunWithin(d), None) => self.0.run_env_within(p, a, &[], d),
+            (How::RunLastErrorWithin(d), None) => self.0.run_last_error_within(p, a, &[], d),
             (How::Input, Some(s)) => self.0.input(p, a, s),
             (How::InputWithin(d), Some(s)) => self.0.input_within(p, a, s, d),
             _ => Err(input_mismatch()),
@@ -224,7 +231,7 @@ mod replay {
             // What each way of running keeps, as the runner of today keeps it.
             let (stdout, stderr) = match how {
                 How::RunEnv | How::RunWithin(_) => (Vec::new(), String::new()),
-                How::RunLastError => (Vec::new(), s.stderr),
+                How::RunLastError | How::RunLastErrorWithin(_) => (Vec::new(), s.stderr),
                 _ => (s.stdout.into_bytes(), s.stderr),
             };
             Ok(Output {
@@ -254,6 +261,30 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
         assert_eq!(e.to_string(), "sleep: no answer in 200ms");
+        assert!(began.elapsed() < Duration::from_secs(4));
+    }
+
+    /// A run that keeps its last line is ended at its bound, and says what
+    /// it said last.
+    #[test]
+    fn local_ends_a_last_line_run_at_its_bound_with_its_last_words() {
+        let line = Line {
+            program: "sh",
+            args: vec![
+                "-c".to_owned(),
+                "echo building >&2; exec sleep 5".to_owned(),
+            ],
+        };
+        let began = std::time::Instant::now();
+        let e = Local
+            .call(
+                &line,
+                None,
+                How::RunLastErrorWithin(Duration::from_millis(500)),
+            )
+            .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(e.to_string(), "sh: no answer in 500ms: building");
         assert!(began.elapsed() < Duration::from_secs(4));
     }
 

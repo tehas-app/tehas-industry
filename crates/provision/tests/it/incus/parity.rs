@@ -14,13 +14,13 @@ use provision::create::{self, Machine, Runner};
 use provision::hold::{self, Hold};
 use provision::lifecycle;
 use provision::{
-    Bound, EnvName, Force, GuestCommand, GuestFile, GuestPath, HostPath, Image, Keep, Kind,
-    MachineName, MachineSpec, MachineState, Machines, Nic, Note, Run, Size, Target, UserName, Who,
-    over_runner,
+    Bound, Bridge, BridgeProbe, BridgeSpec, EnvName, Force, GuestCommand, GuestFile, GuestPath,
+    HostPath, Image, Keep, Kind, MachineHost, MachineName, MachineSpec, MachineState, Machines,
+    NameSuffix, Nic, Note, Reach, Run, Service, Size, Status, Target, UserName, Who, over_runner,
 };
 
 /// One call of the runner: which method, the line, and its input.
-type Asked = (String, String, Option<Vec<u8>>);
+pub(super) type Asked = (String, String, Option<Vec<u8>>);
 
 /// An answer: what the command gave back, or the error it ended in.
 #[derive(Clone)]
@@ -32,13 +32,13 @@ enum Answer {
 /// Records every call, and answers each line by the longest start it was
 /// given, or exit 0 with nothing printed.
 #[derive(Default)]
-struct Rec {
+pub(super) struct Rec {
     asked: RefCell<Vec<Asked>>,
     answers: Vec<(String, Answer)>,
 }
 
 impl Rec {
-    fn answering(answers: &[(&str, i32, &str)]) -> Rec {
+    pub(super) fn answering(answers: &[(&str, i32, &str)]) -> Rec {
         let mut r = Rec::default();
         for (l, s, out) in answers {
             r = r.with(l, *s, out, "");
@@ -46,7 +46,7 @@ impl Rec {
         r
     }
 
-    fn with(mut self, line: &str, status: i32, stdout: &str, stderr: &str) -> Rec {
+    pub(super) fn with(mut self, line: &str, status: i32, stdout: &str, stderr: &str) -> Rec {
         self.answers.push((
             line.to_owned(),
             Answer::Out(Output {
@@ -58,7 +58,20 @@ impl Rec {
         self
     }
 
-    fn failing(mut self, line: &str, kind: io::ErrorKind, text: &'static str) -> Rec {
+    /// An answer whose output is `stdout`'s bytes, which need not be text.
+    pub(super) fn with_bytes(mut self, line: &str, status: i32, stdout: &[u8]) -> Rec {
+        self.answers.push((
+            line.to_owned(),
+            Answer::Out(Output {
+                status: Some(status),
+                stdout: stdout.to_vec(),
+                stderr: String::new(),
+            }),
+        ));
+        self
+    }
+
+    pub(super) fn failing(mut self, line: &str, kind: io::ErrorKind, text: &'static str) -> Rec {
         self.answers.push((line.to_owned(), Answer::Io(kind, text)));
         self
     }
@@ -90,12 +103,20 @@ impl Rec {
         }
     }
 
-    fn take(&self) -> Vec<Asked> {
+    pub(super) fn take(&self) -> Vec<Asked> {
         std::mem::take(&mut *self.asked.borrow_mut())
     }
 }
 
 impl Runner for Rec {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         self.keep("ask", program, args, None)
     }
@@ -130,12 +151,26 @@ impl Runner for Rec {
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         self.keep("input", program, args, Some(stdin))
     }
-    fn ask_within(&self, program: &str, args: &[String], _: Duration) -> io::Result<Output> {
-        self.keep("ask_within", program, args, None)
+    fn run_last_error_within(
+        &self,
+        program: &str,
+        args: &[String],
+        _: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        self.keep(
+            &format!("run_last_error_within {bound:?}"),
+            program,
+            args,
+            None,
+        )
+    }
+    fn ask_within(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
+        self.keep(&format!("ask_within {bound:?}"), program, args, None)
     }
 }
 
-fn m() -> Machine<'static> {
+pub(super) fn m() -> Machine<'static> {
     Machine {
         name: "a",
         user: "tehas",
@@ -149,7 +184,7 @@ fn a() -> Target {
     Target::Factory(MachineName::new("a").unwrap())
 }
 
-fn quiet() -> impl FnMut(&str) {
+pub(super) fn quiet() -> impl FnMut(&str) {
     |_: &str| {}
 }
 
@@ -325,7 +360,8 @@ fn a_run_as_the_user_is_create_s_as_user() {
         "/home/tehas",
         "set up tehas",
         &["tehas", "setup"],
-    );
+    )
+    .unwrap();
     let r = Rec::default();
     create::run_steps(&r, &[step], &mut quiet()).unwrap();
     let today = r.take();
@@ -340,8 +376,8 @@ fn a_run_as_the_user_is_create_s_as_user() {
         env: vec![(EnvName::new("PATH").unwrap(), path.to_owned())],
         cmd: GuestCommand::new("tehas", &["setup"]).unwrap(),
         stdin: None,
-        within: Bound::Unbounded,
-        guest_limit: None,
+        within: Bound::Within(provision::STEP_BOUND),
+        guest_limit: provision::guest_limit(provision::STEP_BOUND),
         keep: Keep::Stream,
     };
     over_runner(&r).exec(&a(), &run).unwrap();
@@ -352,6 +388,7 @@ fn a_run_as_the_user_is_create_s_as_user() {
 fn a_push_of_a_tree_is_the_release_s() {
     let dir = Path::new("/tmp/release");
     let push: Vec<create::Step> = create::release_steps(&m(), dir, "v1.0.0")
+        .unwrap()
         .into_iter()
         .filter(|s| s.what == "push the release")
         .collect();
@@ -371,7 +408,7 @@ fn a_push_of_a_tree_is_the_release_s() {
 
 // --- What a failure says --------------------------------------------------
 
-const BOOM: &str = "Error: boom";
+pub(super) const BOOM: &str = "Error: boom";
 
 /// Today's error and the port's, for one failure of each kind: an answer
 /// that failed, and a call that ended in an error.
@@ -555,14 +592,14 @@ fn a_factory_s_line_is_fleet_s_of_before() {
 // c40758f1, so the caller is held to them whichever way it asks.
 
 /// Lines as the runner method of each asked them.
-fn by(lines: &[(&str, &str)]) -> Vec<Asked> {
+pub(super) fn by(lines: &[(&str, &str)]) -> Vec<Asked> {
     lines
         .iter()
         .map(|(how, l)| ((*how).to_owned(), (*l).to_owned(), None))
         .collect()
 }
 
-fn run_saying(r: &Rec, steps: &[create::Step]) -> (Result<(), String>, Vec<String>) {
+pub(super) fn run_saying(r: &Rec, steps: &[create::Step]) -> (Result<(), String>, Vec<String>) {
     let mut said = Vec::new();
     let done = create::run_steps(r, steps, &mut |l: &str| said.push(l.to_owned()));
     (done, said)
@@ -981,4 +1018,386 @@ fn the_tag_is_asked_as_at_c40758f1() {
         "incus: broken",
     );
     assert!(!create::at_tag(&broken, &m(), "v1.0.0"));
+}
+
+// --- The host's side, as industry-host asked it at b76a24f5 ---------------
+//
+// Before industry-host moved onto the port (IND-G1 slice 10), init's
+// preflight, its storage, its bridge and profile, the check's probe on the
+// bridge and the doctor's read of a workshop file ran these lines, written
+// out here so the port is held to them.
+
+const PRESEED_AT_BASE: &str = "storage_pools:
+- name: default
+  driver: dir
+profiles:
+- name: default
+  devices:
+    root:
+      path: /
+      pool: default
+      type: disk
+";
+
+const GITHUB_LOOP: &str = "for i in $(seq 30); do wget -q -T 5 --spider https://github.com && exit 0; sleep 2; done; exit 1";
+
+fn suffix() -> NameSuffix {
+    NameSuffix::new("tehas").unwrap()
+}
+
+fn bridge_at() -> std::net::Ipv4Addr {
+    "192.0.2.1".parse().unwrap()
+}
+
+#[test]
+fn the_host_s_tools_and_storage_ask_as_init_did() {
+    let r = Rec::default();
+    let port = over_runner(&r);
+    port.version().unwrap();
+    port.pool().unwrap();
+    assert_eq!(
+        r.take(),
+        asked(&["incus --version", "incus storage show default"])
+    );
+    port.init_storage().unwrap();
+    assert_eq!(
+        r.take(),
+        vec![(
+            "input".to_owned(),
+            "incus admin init --preseed".to_owned(),
+            Some(PRESEED_AT_BASE.as_bytes().to_vec()),
+        )]
+    );
+}
+
+#[test]
+fn the_bridge_s_changes_ask_as_init_did() {
+    let r = Rec::default();
+    let port = over_runner(&r);
+    let spec = |names| BridgeSpec {
+        at: bridge_at(),
+        prefix: 24,
+        names,
+    };
+    port.create_bridge(&spec(None)).unwrap();
+    port.create_bridge(&spec(Some(suffix()))).unwrap();
+    port.set_bridge_names(&suffix(), bridge_at()).unwrap();
+    assert!(port.profile_on_bridge().unwrap());
+    port.attach_profile().unwrap();
+    assert_eq!(
+        r.take(),
+        asked(&[
+            "incus network create incusbr0 ipv4.address=192.0.2.1/24 ipv4.nat=true ipv6.address=none",
+            "incus network create incusbr0 ipv4.address=192.0.2.1/24 ipv4.nat=true ipv6.address=none \
+             raw.dnsmasq=address=/tehas/192.0.2.1\nlocal=/tehas/",
+            "incus network set incusbr0 raw.dnsmasq=address=/tehas/192.0.2.1\nlocal=/tehas/",
+            "incus profile device get default eth0 network",
+            "incus profile device add default eth0 nic network=incusbr0 name=eth0",
+        ])
+    );
+    let off = Rec::answering(&[("incus profile device get", 1, "")]);
+    assert!(!over_runner(&off).profile_on_bridge().unwrap());
+}
+
+/// What the port says of a failure of `line`: the answer that failed, and
+/// the call that broke, as init's `must` gave them. What init said in front
+/// is its own.
+fn port_says(line: &str, port: impl Fn(&Rec) -> String) {
+    let failed = Rec::default().with(line, 1, "", BOOM);
+    assert_eq!(port(&failed), format!("exit 1: {BOOM}"), "{line} failed");
+    let broken = Rec::default().failing(line, io::ErrorKind::BrokenPipe, "incus: broken");
+    assert_eq!(port(&broken), "incus: broken", "{line} broke");
+}
+
+#[test]
+fn the_host_s_changes_fail_as_init_s_must_did() {
+    let spec = BridgeSpec {
+        at: bridge_at(),
+        prefix: 24,
+        names: None,
+    };
+    port_says("incus network create", |r| {
+        over_runner(r).create_bridge(&spec).unwrap_err().to_string()
+    });
+    port_says("incus network set", |r| {
+        over_runner(r)
+            .set_bridge_names(&suffix(), bridge_at())
+            .unwrap_err()
+            .to_string()
+    });
+    port_says("incus profile device add", |r| {
+        over_runner(r).attach_profile().unwrap_err().to_string()
+    });
+    port_says("incus admin init", |r| {
+        over_runner(r).init_storage().unwrap_err().to_string()
+    });
+}
+
+fn gateway() -> Reach {
+    Reach::Gateway("192.0.2.1:8480".parse().unwrap())
+}
+
+#[test]
+fn the_probe_asks_as_the_check_did() {
+    let nc = "incus exec industry-check -- nc -z -w 3 192.0.2.1 8480";
+    let sh = format!("incus exec industry-check -- sh -c {GITHUB_LOOP}");
+    let delete = "incus delete --force industry-check";
+    // There already, and everything in reach.
+    let r = Rec::default();
+    let reached = over_runner(&r).reach(&[Reach::GitHub, gateway()]).unwrap();
+    assert_eq!(reached, vec![(Reach::GitHub, true), (gateway(), true)]);
+    assert_eq!(
+        r.take(),
+        asked(&["incus info industry-check", &sh, nc, delete])
+    );
+    // Launched for the check, and GitHub out of reach.
+    let r = Rec::answering(&[
+        ("incus info industry-check", 1, ""),
+        ("incus exec industry-check -- sh", 1, ""),
+    ]);
+    let reached = over_runner(&r).reach(&[Reach::GitHub]).unwrap();
+    assert_eq!(reached, vec![(Reach::GitHub, false)]);
+    assert_eq!(
+        r.take(),
+        by(&[
+            ("ask", "incus info industry-check"),
+            (
+                "run_last_error",
+                "incus launch images:alpine/3.22 industry-check --ephemeral --quiet"
+            ),
+            ("ask", &sh),
+            ("ask", delete),
+        ])
+    );
+}
+
+#[test]
+fn a_probe_that_cannot_launch_fails_as_the_check_did() {
+    let start = "cannot start a container from images:alpine/3.22 on the bridge";
+    let r = Rec::answering(&[("incus info industry-check", 1, "")]).with(
+        "incus launch",
+        1,
+        "",
+        "Error: Failed instance creation: no storage pool",
+    );
+    let e = over_runner(&r).reach(&[Reach::GitHub]).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        format!("{start}: exit 1: Error: Failed instance creation: no storage pool")
+    );
+    assert_eq!(
+        r.take(),
+        by(&[
+            ("ask", "incus info industry-check"),
+            (
+                "run_last_error",
+                "incus launch images:alpine/3.22 industry-check --ephemeral --quiet"
+            ),
+            ("ask", "incus delete --force industry-check"),
+        ])
+    );
+    let r = Rec::answering(&[("incus info industry-check", 1, "")]).failing(
+        "incus launch",
+        io::ErrorKind::NotFound,
+        "incus: No such file or directory",
+    );
+    let e = over_runner(&r).reach(&[Reach::GitHub]).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        format!("{start}: incus: No such file or directory")
+    );
+}
+
+#[test]
+fn a_workshop_file_is_read_as_the_doctor_did() {
+    let path = "/var/lib/industry-workshop/milestones/acme-web.extra";
+    let r = Rec::answering(&[("incus exec workshop -- cat", 0, "0.11 Ruskea Ilves\n")]);
+    let got = over_runner(&r)
+        .read(
+            &Target::Service(Service::Workshop),
+            &GuestPath::new(path).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(got.as_deref(), Some(&b"0.11 Ruskea Ilves\n"[..]));
+    assert_eq!(
+        r.take(),
+        asked(&[&format!("incus exec workshop -- cat {path}")])
+    );
+}
+
+#[test]
+fn the_bridge_reads_as_init_read_it() {
+    let at = "incus network get incusbr0 ipv4.address";
+    let r = Rec::answering(&[(at, 0, "192.0.2.1/24\n")]);
+    let port = over_runner(&r);
+    assert_eq!(port.bridge(), Ok(Some(Bridge::At(bridge_at(), 24))));
+    assert_eq!(r.take(), asked(&["incus network show incusbr0", at]));
+    // An address that is no IPv4 one is said as the host says it.
+    let r = Rec::answering(&[(at, 0, "none\n")]);
+    let b = over_runner(&r).bridge().unwrap().unwrap();
+    assert_eq!(b, Bridge::Other("none".to_owned()));
+    assert_eq!(b.to_string(), "none");
+    // Any failure to show it is no bridge: the create says why.
+    for r in [
+        Rec::answering(&[("incus network show", 1, "")]),
+        Rec::default().failing(
+            "incus network show",
+            io::ErrorKind::NotFound,
+            "incus: No such file or directory",
+        ),
+    ] {
+        assert_eq!(over_runner(&r).bridge(), Ok(None));
+        assert_eq!(r.take(), asked(&["incus network show incusbr0"]));
+    }
+    port_says(at, |r| over_runner(r).bridge().unwrap_err().to_string());
+}
+
+#[test]
+fn the_bridge_s_names_read_as_init_read_them() {
+    let get = "incus network get incusbr0 raw.dnsmasq";
+    let r = Rec::answering(&[(get, 0, "address=/tehas/192.0.2.1\nlocal=/tehas/\n")]);
+    assert_eq!(
+        over_runner(&r).bridge_names(bridge_at()),
+        Ok(Some(suffix()))
+    );
+    assert_eq!(r.take(), asked(&[get]));
+    for other in [
+        "\n",
+        "address=/tehas/192.0.2.1\n",
+        "address=/tehas/192.0.2.9\nlocal=/tehas/\n",
+    ] {
+        let r = Rec::answering(&[(get, 0, other)]);
+        assert_eq!(
+            over_runner(&r).bridge_names(bridge_at()),
+            Ok(None),
+            "{other:?}"
+        );
+    }
+    port_says(get, |r| {
+        over_runner(r)
+            .bridge_names(bridge_at())
+            .unwrap_err()
+            .to_string()
+    });
+}
+
+/// A probe the host could not be asked about is launched, as the check did:
+/// the launch says what is wrong.
+#[test]
+fn a_probe_that_cannot_be_asked_about_is_launched() {
+    let r = Rec::default().failing(
+        "incus info industry-check",
+        io::ErrorKind::TimedOut,
+        "incus: no answer in 25s",
+    );
+    over_runner(&r).reach(&[Reach::GitHub]).unwrap();
+    let asked: Vec<String> = r.take().into_iter().map(|(_, l, _)| l).collect();
+    assert_eq!(
+        asked[1],
+        "incus launch images:alpine/3.22 industry-check --ephemeral --quiet"
+    );
+}
+
+/// A launch's own words are kept whole behind what the check says, up to
+/// the most a failure keeps.
+#[test]
+fn a_long_launch_failure_is_kept_behind_the_check_s_words() {
+    let long = format!("Error: {}", "x".repeat(240));
+    let r =
+        Rec::answering(&[("incus info industry-check", 1, "")]).with("incus launch", 1, "", &long);
+    let e = over_runner(&r).reach(&[Reach::GitHub]).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        format!("cannot start a container from images:alpine/3.22 on the bridge: exit 1: {long}")
+    );
+}
+
+/// A gateway on any address is asked as the check asked it.
+#[test]
+fn a_gateway_on_ipv6_is_asked_as_the_check_did() {
+    let r = Rec::default();
+    let v6 = Reach::Gateway("[2001:db8::1]:8480".parse().unwrap());
+    over_runner(&r).reach(&[v6]).unwrap();
+    let asked: Vec<String> = r.take().into_iter().map(|(_, l, _)| l).collect();
+    assert_eq!(
+        asked[1],
+        "incus exec industry-check -- nc -z -w 3 2001:db8::1 8480"
+    );
+}
+
+/// The doctor's status: the state's line, a status the port does not name
+/// kept by its word, and a state that does not read an error.
+#[test]
+fn a_status_asks_as_the_state_does() {
+    let line = "incus query /1.0/instances/a/state";
+    let r = Rec::answering(&[(line, 0, r#"{"status":"Frozen"}"#)]);
+    assert_eq!(
+        over_runner(&r).status(&a()),
+        Ok(Status::Other("Frozen".to_owned()))
+    );
+    assert_eq!(r.take(), asked(&[line]));
+    let r = Rec::answering(&[(line, 0, r#"{"status":"Running"}"#)]);
+    assert_eq!(over_runner(&r).status(&a()), Ok(Status::Running));
+    let r = Rec::default().with(line, 1, "", "Error: Instance not found");
+    assert_eq!(over_runner(&r).status(&a()), Ok(Status::Missing));
+    for doc in ["not json", "{}"] {
+        let r = Rec::answering(&[(line, 0, doc)]);
+        let e = over_runner(&r).status(&a()).unwrap_err();
+        assert!(matches!(e, provision::Fault::Unread { .. }), "{doc}: {e:?}");
+    }
+}
+
+/// A failure's own words are cut at the most a failure keeps.
+#[test]
+fn a_failure_past_the_most_kept_is_cut() {
+    let long = format!("Error: {}", "x".repeat(300));
+    let r = Rec::default().with("incus network create", 1, "", &long);
+    let spec = BridgeSpec {
+        at: bridge_at(),
+        prefix: 24,
+        names: None,
+    };
+    let e = over_runner(&r)
+        .create_bridge(&spec)
+        .unwrap_err()
+        .to_string();
+    let whole = format!("exit 1: {long}");
+    assert_eq!(e.chars().count(), provision::SAID_MAX);
+    assert_eq!(
+        e,
+        whole.chars().take(provision::SAID_MAX).collect::<String>()
+    );
+}
+
+#[test]
+fn exists_asks_and_fails_as_the_concierge_check_did() {
+    // The line and the words of `backend::container_there`, before the
+    // check moved onto the port, written out: the upgrade's refusal quotes
+    // them.
+    let line = "incus list --format csv -c n ^concierge$";
+    let concierge = Target::of("concierge").unwrap();
+    let there = Rec::answering(&[(line, 0, "concierge\n")]);
+    assert!(over_runner(&there).exists(&concierge).unwrap());
+    assert_eq!(there.take(), asked(&[line]));
+    let gone = Rec::answering(&[(line, 0, "")]);
+    assert!(!over_runner(&gone).exists(&concierge).unwrap());
+    let said = |r: &Rec| over_runner(r).exists(&concierge).unwrap_err().to_string();
+    assert_eq!(
+        said(&Rec::default().with(line, 1, "", BOOM)),
+        "`incus list` exited 1: Error: boom"
+    );
+    assert_eq!(
+        said(&Rec::default().with(line, 2, "", "")),
+        "`incus list` exited 2"
+    );
+    assert_eq!(
+        said(&Rec::default().failing(line, io::ErrorKind::NotFound, "exec: No such file")),
+        "exec: No such file"
+    );
+    // A daemon that is down is unreachable, never a container not there.
+    let down = Rec::default().with(line, 1, "", "Error: Failed to connect to local daemon");
+    assert!(matches!(
+        over_runner(&down).exists(&concierge),
+        Err(provision::Fault::Unreachable(_))
+    ));
 }

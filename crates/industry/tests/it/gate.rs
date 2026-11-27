@@ -258,41 +258,41 @@ fn gate_allows_an_answer_to_a_question_of_a_factory_of_workshop_only() {
         ("end", Choice::End),
     ] {
         assert_eq!(
-            parse(&format!("factory answer acme-web 12 {word} --by janit"), &c),
+            parse(&format!("factory answer acme-web 12 {word} --by jules"), &c),
             Ok(Gated::Answer {
                 name: "acme-web".to_owned(),
-                ask: AnswerAsk::new(12, choice, "janit").unwrap(),
+                ask: AnswerAsk::new(12, choice, "jules").unwrap(),
             })
         );
     }
     assert_eq!(
-        parse("factory answer acme-web 12 --text - --by janit", &c),
+        parse("factory answer acme-web 12 --text - --by jules", &c),
         Ok(Gated::AnswerWords {
             name: "acme-web".to_owned(),
             issue: 12,
-            by: "janit".to_owned(),
+            by: "jules".to_owned(),
         })
     );
     for command in [
-        "factory answer other 12 retry --by janit",
-        "factory answer acme-web 0 retry --by janit",
-        "factory answer acme-web 012 retry --by janit",
-        "factory answer acme-web 12 Retry --by janit",
-        "factory answer acme-web 12 option:0 --by janit",
-        "factory answer acme-web 12 option:21 --by janit",
-        "factory answer acme-web 12 text --by janit",
-        "factory answer acme-web 12 --text /tmp/a --by janit",
-        "factory answer acme-web 12 --text - --by -janit",
-        "factory answer acme-web 12 --text - --by janit --json",
-        "factory answer acme-web 12 update --text - --by janit",
-        "factory answer acme-web 0 --text - --by janit",
-        "factory answer acme-web 12 retry --by -janit",
+        "factory answer other 12 retry --by jules",
+        "factory answer acme-web 0 retry --by jules",
+        "factory answer acme-web 012 retry --by jules",
+        "factory answer acme-web 12 Retry --by jules",
+        "factory answer acme-web 12 option:0 --by jules",
+        "factory answer acme-web 12 option:21 --by jules",
+        "factory answer acme-web 12 text --by jules",
+        "factory answer acme-web 12 --text /tmp/a --by jules",
+        "factory answer acme-web 12 --text - --by -jules",
+        "factory answer acme-web 12 --text - --by jules --json",
+        "factory answer acme-web 12 update --text - --by jules",
+        "factory answer acme-web 0 --text - --by jules",
+        "factory answer acme-web 12 retry --by -jules",
         "factory answer acme-web 12 retry --by jan;it",
         "factory answer acme-web 12 retry --by",
-        "factory answer acme-web 12 retry --by janit --json",
+        "factory answer acme-web 12 retry --by jules --json",
         "factory answer acme-web 12 retry",
-        "factory answer acme-web 12 retry --by  janit",
-        "factory answer acme-web retry --by janit",
+        "factory answer acme-web 12 retry --by  jules",
+        "factory answer acme-web retry --by jules",
     ] {
         assert!(parse(command, &c).is_err(), "{command:?} was taken");
     }

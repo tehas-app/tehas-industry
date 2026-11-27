@@ -62,7 +62,7 @@ fn logins() {
 
 #[test]
 fn repos() {
-    for good in ["janit/tehas", "a/b", "o_x/n.y-z", "a/.b", "A1/b..c"] {
+    for good in ["acme/tehas", "a/b", "o_x/n.y-z", "a/.b", "A1/b..c"] {
         assert!(is_repo(good), "{good}");
     }
     for bad in [

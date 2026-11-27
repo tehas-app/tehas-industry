@@ -4,17 +4,22 @@
 //! machine is touched.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::common::words;
 use provision::analytics;
 use provision::archive::{self, FIRST_CURSOR, archive, check_dir};
 use provision::backend::Output;
 use provision::create::{Machine, Runner};
+use provision::{
+    Bound, Call, Ended, FakeMachines, Fault as MachineFault, GuestPath, HostPath, Ids, Keep,
+    MachineName, Machines, Op, Presence, Ran, Refusal, Run, Said, Target, Times, UserName, Who,
+};
 use testing::TestDir;
 
 /// The answers a run of the export step gives: `next` is the cursor it
@@ -35,55 +40,112 @@ fn out(status: i32, stdout: &str, stderr: &str) -> Output {
     }
 }
 
-/// Answers by the start of the command line, or anywhere in it for the
-/// answers registered with [`Fake::containing`]; anything else exits 0.
+/// The answers, by text anywhere in a command, the last registered first,
+/// the way `tests/common`'s `Host` does it, so a test can answer one command
+/// specially after registering it generally: the host's commands and the
+/// runs on the machine alike, a run read as its command's words. Anything
+/// else exits 0.
 #[derive(Default)]
+struct Answers {
+    containing: Vec<(String, Output)>,
+}
+
+impl Answers {
+    fn reply(&self, command: &str) -> Output {
+        self.containing
+            .iter()
+            .rev()
+            .find(|(t, _)| command.contains(t.as_str()))
+            .map_or_else(|| out(0, "", ""), |(_, o)| o.clone())
+    }
+}
+
+/// The host, answered by [`Answers`], and the machine port's fake, whose
+/// machine acme-web runs with its user and answers its runs from the same
+/// table. What the export and the analytics copy write is left in the
+/// machine's files for the copy down to take.
 struct Fake {
-    answers: RefCell<BTreeMap<String, Output>>,
-    /// Answers for any line that has the text, asked before the others, the
-    /// way `tests/common`'s `Host` does it. Last registered wins, so a test
-    /// can answer one command specially after registering it generally.
-    containing: RefCell<Vec<(String, Output)>>,
-    calls: RefCell<Vec<String>>,
+    answers: Arc<Mutex<Answers>>,
+    port: FakeMachines,
+    /// The host's commands, each with how many calls the port had been
+    /// asked before it.
+    host: RefCell<Vec<(String, usize)>>,
     said: RefCell<Vec<String>>,
     /// What each `input` call was given on its standard input.
     stdin: RefCell<Vec<Vec<u8>>>,
     /// The bound each `input_within` call was given: the fake has no clock,
     /// so a test reads what the real runner would wait.
     bounds: RefCell<Vec<Duration>>,
-    /// The bound each `run_env_within` call was given, kept apart from the
-    /// bounds of the posts so each says one thing.
-    run_bounds: RefCell<Vec<Duration>>,
+}
+
+fn acme() -> Target {
+    Target::Factory(MachineName::new("acme-web").unwrap())
+}
+
+/// Where a run of the export or of the analytics copy writes, from its
+/// words: the last quoted word of the export, the quoted word after `--to`.
+fn written(words: &str) -> Option<String> {
+    let quoted = |w: &str| w.strip_prefix('\'')?.strip_suffix('\'').map(str::to_owned);
+    if words.contains("tehas export") {
+        return Some(format!("{}/cycles", quoted(words.split(' ').next_back()?)?));
+    }
+    let (_, rest) = words.split_once("analytics copy --to ")?;
+    quoted(rest.split(' ').next()?)
 }
 
 impl Fake {
     /// A machine whose factory user has uid and gid 1000, so the steps that
     /// run as that user can be built.
     fn new() -> Self {
-        let f = Self::default();
-        // What `ids` asks the machine for: a plain `incus exec`, answered by
-        // the start of the command.
-        f.answer("incus exec acme-web -- id -u tehas", out(0, "1000", ""));
-        f.answer("incus exec acme-web -- id -g tehas", out(0, "1000", ""));
-        f
+        let answers = Arc::new(Mutex::new(Answers::default()));
+        let port = FakeMachines::new();
+        port.machine(&acme(), Presence::Running).user(
+            &acme(),
+            &UserName::new("tehas").unwrap(),
+            Ids {
+                uid: 1000,
+                gid: 1000,
+            },
+        );
+        let table = Arc::clone(&answers);
+        port.guest(move |_, run, _, files| {
+            let words = words(run);
+            let o = table.lock().unwrap().reply(&words);
+            if o.ok()
+                && let Some(at) = written(&words)
+            {
+                files.insert(GuestPath::new(&at).unwrap(), b"SQLite format 3\0".to_vec());
+            }
+            Some(Ran {
+                ended: o.status.map_or(Ended::Signal, Ended::Exit),
+                stdout: o.stdout,
+                said: o.stderr,
+            })
+        });
+        Fake {
+            answers,
+            port,
+            host: RefCell::default(),
+            said: RefCell::default(),
+            stdin: RefCell::default(),
+            bounds: RefCell::default(),
+        }
     }
 
-    /// What the machine answers when it is not there at all: `ids` stops the
-    /// run before its archive directory is made ready.
+    /// The machine is not there at all: `ids` stops the run before its
+    /// archive directory is made ready.
     fn no_machine(&self) -> &Self {
-        self.refuse("-- id -", "incus: Instance not found")
-    }
-
-    /// Answer a command whose line starts with `starts`.
-    fn answer(&self, starts: &str, o: Output) -> &Self {
-        self.answers.borrow_mut().insert(starts.to_owned(), o);
+        self.port.machine(&acme(), Presence::Missing);
         self
     }
 
-    /// Answer any command whose line contains `text`, before the answers by
-    /// the start of the line.
+    /// Answer any command whose line contains `text`.
     fn containing(&self, text: &str, o: Output) -> &Self {
-        self.containing.borrow_mut().push((text.to_owned(), o));
+        self.answers
+            .lock()
+            .unwrap()
+            .containing
+            .push((text.to_owned(), o));
         self
     }
 
@@ -92,73 +154,63 @@ impl Fake {
         self.containing(text, out(1, "", stderr))
     }
 
-    /// A key for a command the factory's user runs: `as_user` puts the
-    /// working directory and the runtime environment in front of it, so the
-    /// part a test cares about is found by matching anywhere in the line
-    /// (see `containing`), not at its start.
-    fn as_user(cmd: &[&str]) -> String {
-        format!("runuser -u tehas -- {}", cmd.join(" "))
-    }
-
-    /// Answer a command the factory's user runs, whatever `as_user` puts in
-    /// front of it.
+    /// Answer a command the factory's user runs.
     fn as_user_answer(&self, cmd: &[&str], o: Output) -> &Self {
-        self.containing(&Fake::as_user(cmd), o)
+        self.containing(&cmd.join(" "), o)
     }
 
-    /// The `ask:` or `run:` a recorded line starts with.
+    /// Copies down fail as the port says a failed one, `times` over.
+    fn refuse_pull(&self, times: Times) -> &Self {
+        self.port.fail(
+            Op::Pull,
+            times,
+            MachineFault::Refused(Refusal::Invalid, Said::new("exit 1: no such file")),
+        );
+        self
+    }
+
+    /// The `ask:`, `run:` or `pull:` a recorded line starts with.
     fn how(line: &str) -> Option<&str> {
         match line.split_once(": ") {
-            Some((how, _)) if how == "ask" || how == "run" => Some(how),
+            Some((how, _)) if ["ask", "run", "pull"].contains(&how) => Some(how),
             _ => None,
         }
     }
 
-    /// Whether the removal of the export's directory was asked of the
-    /// machine. Named rather than spelled out in a test: what `as_user` puts
-    /// in front of the command is its own business.
+    /// Whether the removal of the export's directory was asked.
     fn removed(&self, tmp: &str) -> bool {
-        self.ran(&format!("runuser -u tehas -- rm -rf -- {tmp}"))
+        self.ran(&format!("rm -rf -- {tmp}"))
     }
 
-    /// The command, with the `ask:` or `run:` a recorded line starts with
-    /// taken off: answers are keyed on the command, not on how it was asked.
-    fn command(line: &str) -> &str {
-        match Fake::how(line) {
-            Some(_) => &line[5..],
-            None => line,
+    /// A call of the port as [`Fake::calls`] shows it: a run, asked for its
+    /// answer, as its words, and a copy down as what it copies to where.
+    fn told(c: &Call) -> Option<String> {
+        match c {
+            Call::Exec(_, run, _) => Some(format!("ask: {}", words(run))),
+            Call::Pull(t, from, to, tree, _) => Some(format!(
+                "pull: {}{}{} to {}",
+                if *tree { "--recursive " } else { "" },
+                t.name(),
+                from.as_str(),
+                to.as_str()
+            )),
+            _ => None,
         }
     }
 
-    fn reply(&self, line: &str) -> Output {
-        let command = Fake::command(line);
-        // A substring answer first, the last one registered: `as_user` puts
-        // the working directory and the runtime environment in front of a
-        // command the factory's user runs, so those are answered by what is
-        // anywhere in the line.
-        if let Some((_, o)) = self
-            .containing
-            .borrow()
-            .iter()
-            .rev()
-            .find(|(t, _)| command.contains(t.as_str()))
-        {
-            return o.clone();
-        }
-        // Then the longest key that the command contains: a key naming the
-        // command the factory's user runs is more exact than one naming the
-        // machine it is execed on.
-        self.answers
-            .borrow()
-            .iter()
-            .filter(|(k, _)| command.contains(k.as_str()))
-            .max_by_key(|(k, _)| k.len())
-            .map(|(_, o)| o.clone())
-            .unwrap_or_else(|| out(0, "", ""))
-    }
-
+    /// Every command of the host and every run and copy of the port, in
+    /// the order asked.
     fn calls(&self) -> Vec<String> {
-        self.calls.borrow().clone()
+        let port: Vec<Option<String>> = self.port.calls().iter().map(Fake::told).collect();
+        let mut all = Vec::new();
+        let mut at = 0;
+        for (line, n) in self.host.borrow().iter() {
+            all.extend(port[at..*n].iter().flatten().cloned());
+            at = *n;
+            all.push(line.clone());
+        }
+        all.extend(port[at..].iter().flatten().cloned());
+        all
     }
 
     fn ran(&self, start: &str) -> bool {
@@ -168,8 +220,7 @@ impl Fake {
             .any(|c| c.contains(start))
     }
 
-    /// The lines with `text` in them, in the order they ran, with the lines
-    /// `run_steps` said filtered out.
+    /// The lines with `text` in them, in the order they ran.
     fn lines(&self, text: &str) -> Vec<String> {
         self.calls()
             .into_iter()
@@ -182,25 +233,35 @@ impl Fake {
         self.said.borrow().clone()
     }
 
-    /// Every call is recorded with how it was asked, so a test can tell a
-    /// quiet call from one whose output goes to the terminal.
+    /// The runs on the machine, as the port was asked them.
+    fn runs(&self) -> Vec<Run> {
+        self.port
+            .calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                Call::Exec(_, run, _) => Some(run),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every call of the host is recorded with how it was asked, so a test
+    /// can tell a quiet call from one whose output goes to the terminal.
     fn record(&self, how: &str, program: &str, args: &[String]) -> io::Result<Output> {
-        let line = format!("{how}: {program} {}", args.join(" "));
-        let o = self.reply(&line);
-        // What a pull of one file makes, so the run can rename it whole: the
-        // fake runs no `incus`.
-        if o.ok()
-            && line.contains("incus file pull ")
-            && let Some(dest) = args.last().filter(|d| d.ends_with(".part"))
-        {
-            std::fs::write(dest, b"SQLite format 3\0").unwrap();
-        }
-        self.calls.borrow_mut().push(line);
+        let command = format!("{program} {}", args.join(" "));
+        let o = self.answers.lock().unwrap().reply(&command);
+        self.host
+            .borrow_mut()
+            .push((format!("{how}: {command}"), self.port.calls().len()));
         Ok(o)
     }
 }
 
 impl Runner for Fake {
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         self.record("ask", program, args)
     }
@@ -225,15 +286,8 @@ impl Runner for Fake {
         self.input(program, args, stdin)
     }
 
-    fn run_env_within(
-        &self,
-        program: &str,
-        args: &[String],
-        _env: &[(String, String)],
-        bound: Duration,
-    ) -> io::Result<Output> {
-        self.run_bounds.borrow_mut().push(bound);
-        self.run(program, args)
+    fn machines(&self) -> impl Machines + '_ {
+        &self.port
     }
 }
 
@@ -262,11 +316,6 @@ fn run_archive(f: &Fake, dir: &Path) -> Result<(), String> {
 const NOW: u64 = 1_792_800_000;
 /// The key of the tests' warehouse: a test asserts it is never printed.
 const KEY: &str = "whk-SECRET-archive-key";
-/// The bound the copy step carries, as `archive` sets it: the test reads the
-/// same number so a change there shows up here. It is past what the copy's
-/// `timeout` can take, four hours plus the kill, so `timeout` ends the copy
-/// first.
-const COPY_BOUND: Duration = Duration::from_secs(4 * 60 * 60 + 30 + 30);
 
 /// A run at `now`, posting to `post` when it is given.
 fn run_archive_at(
@@ -320,11 +369,12 @@ fn no_analytics(f: &Fake) {
 /// last one registered wins, which is what lets a test answer the one
 /// `mktemp` command of the run however `Fake::new` answered before it.
 fn mktemp_answers(f: &Fake, stdout: &str) {
-    f.containing("-- runuser -u tehas -- mktemp", out(0, stdout, ""));
+    f.containing("mktemp -d", out(0, stdout, ""));
 }
 
-/// What the copy makes of the export: the fake runs no `incus`, so the
-/// directory the copy names is made here for the tests that read it back.
+/// What the copy makes of the export: the port's fake makes no tree on
+/// the host, so the directory the copy names is made here for the tests that
+/// read it back.
 fn copied(d: &Path) {
     std::fs::create_dir_all(d.join("history/acme-web/cycles")).unwrap();
 }
@@ -551,7 +601,7 @@ fn the_next_of_an_export_is_a_cursor_or_nothing() {
             Err(e) => e,
         };
         assert!(e.contains("tehas export"), "{bad}: {e}");
-        assert!(!f.ran("file pull"), "{bad}: {:?}", f.calls());
+        assert!(!f.ran("pull: "), "{bad}: {:?}", f.calls());
         assert_eq!(cursor_file(d.path(), "acme-web"), None, "{bad}");
     }
 }
@@ -624,8 +674,8 @@ fn the_cursor_moves_only_after_the_copy_has_arrived() {
             .unwrap_or_else(|| panic!("no line with {t:?}: {calls:#?}"))
     };
     let export = at("tehas export --json --after '0-1-1' '/tmp/industry-archive.abc'");
-    let pull = at("file pull --recursive acme-web/tmp/industry-archive.abc/cycles");
-    let rm = at("runuser -u tehas -- rm -rf -- /tmp/industry-archive.abc");
+    let pull = at("pull: --recursive acme-web/tmp/industry-archive.abc/cycles");
+    let rm = at("rm -rf -- /tmp/industry-archive.abc");
     assert!(export < pull, "the copy follows the export: {calls:#?}");
     assert!(pull < rm, "the copy is removed after it: {calls:#?}");
     assert_eq!(
@@ -647,30 +697,35 @@ fn the_export_runs_as_the_factorys_user_outside_its_home() {
     run_archive(&f, d.path()).unwrap();
 
     let export = f
-        .lines("tehas export")
+        .runs()
         .into_iter()
-        .next()
+        .find(|r| words(r).contains("tehas export"))
         .expect("the export ran");
+    let said = words(&export);
     assert!(
-        export.contains(
+        said.contains(
             "/home/tehas/tehas/current/bin/tehas export --json --after '0-1-1' '/tmp/industry-archive.exp'"
         ),
-        "{export}"
+        "{said}"
     );
-    assert!(export.contains(". /home/tehas/tehas/env.sh"), "{export}");
+    assert!(said.contains(". /home/tehas/tehas/env.sh"), "{said}");
     assert!(
-        export.contains("runuser -u tehas"),
-        "as the factory's user: {export}"
+        matches!(&export.who, Who::User { name, .. } if name.as_str() == "tehas"),
+        "as the factory's user: {export:?}"
     );
+    assert_eq!(export.cwd.as_ref().map(|c| c.as_str()), Some("/home/tehas"));
     assert!(
-        export.contains("incus exec acme-web"),
-        "on the machine: {export}"
+        f.port
+            .calls()
+            .iter()
+            .any(|c| matches!(c, Call::Exec(t, r, _) if *t == acme() && *r == export)),
+        "on the machine"
     );
     // tehas never writes an export under the factory's home, and industry
     // asks for it outside: nothing of the factory is left in /tmp by this.
     assert!(
-        !export.contains("/home/tehas/industry-archive"),
-        "the export is outside the factory's home: {export}"
+        !said.contains("/home/tehas/industry-archive"),
+        "the export is outside the factory's home: {said}"
     );
 }
 
@@ -681,54 +736,44 @@ fn the_copy_lands_in_the_archive_by_factory() {
     steps(&f, "/tmp/industry-archive.exp", "7-1-1");
     run_archive(&f, d.path()).unwrap();
 
-    // The whole step: `timeout` bounds `incus`, so the line names the
-    // wrapper, its two flags and then the pull, which is what it costs to
-    // read a bounded step back.
-    let pull = f
-        .lines("file pull")
+    // The whole export, from its cycles into the factory's history, bounded.
+    let pulls: Vec<Call> = f
+        .port
+        .calls()
         .into_iter()
-        .next()
-        .expect("the copy ran");
-    assert!(
-        pull.starts_with("run: timeout --kill-after=30s 4h incus file pull --recursive"),
-        "the copy is bounded by timeout, as create bounds its execs: {pull}"
+        .filter(|c| matches!(c, Call::Pull(..)))
+        .collect();
+    let to = HostPath::new(&d.path().join("history/acme-web/cycles")).unwrap();
+    assert_eq!(
+        pulls,
+        [Call::Pull(
+            acme(),
+            GuestPath::new("/tmp/industry-archive.exp/cycles").unwrap(),
+            to,
+            true,
+            archive::COPY_BOUND,
+        )]
     );
-    assert!(
-        pull.contains("acme-web/tmp/industry-archive.exp/cycles"),
-        "from the export's cycles: {pull}"
-    );
-    assert!(
-        pull.ends_with(&format!("{}/history/acme-web/cycles", d.path().display())),
-        "into the factory's history: {pull}"
-    );
-    assert!(f.ran("file pull --recursive"), "{:?}", f.calls());
+    assert_eq!(archive::COPY_BOUND, Duration::from_secs(4 * 60 * 60));
 }
 
-/// The copy is a run that means to outlast the bound on a run: the step
-/// carries a bound of its own, past what its `timeout` can take, and the
-/// fake sees it. A run without one waits the bound on a run, which would
-/// read a copy this size as a stall; only the copy carries one, so every
-/// other run of the archive goes the plain way.
+/// A copy down past its bound may have happened in part: the cursor stays,
+/// so those cycles are copied again.
 #[test]
-fn the_copy_carries_a_bound_past_the_bound_on_a_run() {
+fn a_copy_past_its_bound_leaves_the_cursor_as_it_was() {
     let d = dir();
+    put_cursor(d.path(), "acme-web", "10-1-1");
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.exp", "7-1-1");
-    run_archive(&f, d.path()).unwrap();
-    let bounds = f.run_bounds.borrow();
-    assert_eq!(
-        bounds.len(),
-        1,
-        "the copy is the one run with a bound of its own: {bounds:?}"
-    );
-    assert_eq!(bounds[0], COPY_BOUND);
-    // Past what `timeout` gives the copy (4h) and the kill after it, so
-    // the runner ends `timeout` only after `timeout` has ended the copy.
+    steps(&f, "/tmp/industry-archive.exp", "99-1-1");
+    f.port
+        .lose_answer(Op::Pull, Times::Always, provision::LostAs::NoAnswer);
+    let e = run_archive(&f, d.path()).unwrap_err();
     assert!(
-        bounds[0] > Duration::from_secs(4 * 60 * 60),
-        "{:?}",
-        bounds[0]
+        e.starts_with("copy the cycles to ") && e.ends_with(": no answer in 25s"),
+        "{e}"
     );
+    assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "10-1-1");
+    assert!(f.removed("/tmp/industry-archive.exp"), "{:?}", f.calls());
 }
 
 /// The point of the cursor: a copy that did not arrive must be copied again.
@@ -738,7 +783,7 @@ fn a_failed_copy_leaves_the_cursor_as_it_was() {
     put_cursor(d.path(), "acme-web", "10-1-1");
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.exp", "99-1-1");
-    f.refuse("file pull", "incus: no such file");
+    f.refuse_pull(Times::Always);
 
     let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("copy the cycles"), "{e}");
@@ -768,7 +813,7 @@ fn a_failed_export_leaves_the_cursor_and_removes_its_directory() {
     assert!(e.contains("export the cycles"), "{e}");
     assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "10-1-1");
     assert!(
-        !f.ran("file pull"),
+        !f.ran("pull: "),
         "nothing is copied from a failed export: {:?}",
         f.calls()
     );
@@ -842,14 +887,11 @@ fn a_machine_that_is_not_up_is_said_before_the_archive_is_written() {
 fn a_directory_that_mktemp_cannot_name_stops_the_run() {
     let d = dir();
     let f = Fake::new();
-    f.refuse(
-        "runuser -u tehas -- mktemp -d",
-        "mktemp: No space left on device",
-    );
+    f.refuse("mktemp -d", "mktemp: No space left on device");
 
     let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("make a directory for the export"), "{e}");
-    assert!(!f.ran("file pull"), "{:?}", f.calls());
+    assert!(!f.ran("pull: "), "{:?}", f.calls());
     assert_eq!(
         cursor_file(d.path(), "acme-web"),
         None,
@@ -882,7 +924,7 @@ fn an_answer_of_mktemp_that_is_not_its_own_name_stops_the_run() {
             Err(e) => e,
         };
         assert!(e.contains("make a directory for the export"), "{why}: {e}");
-        assert!(!f.ran("file pull"), "{why}: {:?}", f.calls());
+        assert!(!f.ran("pull: "), "{why}: {:?}", f.calls());
         assert!(
             !f.calls().iter().any(|c| c.contains("rm -rf")),
             "{why}: nothing is removed: {:?}",
@@ -904,7 +946,7 @@ fn the_export_directory_mktemp_named_is_the_one_used_and_removed() {
 
     run_archive(&f, d.path()).unwrap();
     assert!(
-        f.ran("file pull --recursive acme-web/tmp/industry-archive.AbCdEfGh/cycles"),
+        f.ran("pull: --recursive acme-web/tmp/industry-archive.AbCdEfGh/cycles"),
         "{:?}",
         f.calls()
     );
@@ -924,7 +966,7 @@ fn an_answer_that_is_not_json_stops_the_run_before_the_copy() {
     let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("tehas export"), "{e}");
     assert!(
-        !f.ran("file pull"),
+        !f.ran("pull: "),
         "nothing is copied on an answer that cannot be read: {:?}",
         f.calls()
     );
@@ -943,7 +985,7 @@ fn a_temporary_directory_left_on_the_machine_is_said_and_not_fatal() {
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.exp", "8-1-1");
     f.refuse(
-        "runuser -u tehas -- rm -rf -- /tmp/industry-archive.exp",
+        "rm -rf -- /tmp/industry-archive.exp",
         "rm: Permission denied",
     );
 
@@ -965,22 +1007,16 @@ fn the_export_is_asked_and_not_run_to_the_terminal() {
     steps(&f, "/tmp/industry-archive.exp", "8-1-1");
     run_archive(&f, d.path()).unwrap();
 
-    // The export is asked for its answer, so its line is recorded as a quiet
-    // call; the copy's steps are the ones run_steps reports.
-    assert!(
-        f.lines("ask: incus exec acme-web --cwd /home/tehas")
-            .iter()
-            .any(|c| c.contains("tehas export")),
-        "the export is asked quietly, for its answer: {:?}",
-        f.calls()
-    );
-    assert!(
-        f.lines("run: timeout")
-            .iter()
-            .any(|c| c.contains("incus file pull --recursive")),
-        "the copy is run, not asked: {:?}",
-        f.calls()
-    );
+    // The export is asked for its answer, within the bound on a question;
+    // the copy is a copy down, not a run.
+    let export = f
+        .runs()
+        .into_iter()
+        .find(|r| words(r).contains("tehas export"))
+        .expect("the export ran");
+    assert_eq!(export.keep, Keep::FirstLine);
+    assert_eq!(export.within, Bound::Within(Duration::from_secs(25)));
+    assert!(f.ran("pull: --recursive"), "{:?}", f.calls());
 }
 
 // --- The analytics copy -----------------------------------------------------
@@ -1043,18 +1079,21 @@ fn the_analytics_are_fetched_into_pending_after_the_export() {
     let fetch = at(
         "/home/tehas/tehas/current/bin/tehas analytics copy --to '/tmp/industry-archive.exp/analytics.db' --json",
     );
-    let pull = at("incus file pull acme-web/tmp/industry-archive.exp/analytics.db");
-    let rm = at("runuser -u tehas -- rm -rf -- /tmp/industry-archive.exp");
+    let pull = at("pull: acme-web/tmp/industry-archive.exp/analytics.db");
+    let rm = at("rm -rf -- /tmp/industry-archive.exp");
     assert!(
         export < api && api < fetch && fetch < pull && pull < rm,
         "{calls:#?}"
     );
     let line = &calls[pull];
+    assert!(!line.contains("--recursive"), "one file: {line}");
     assert!(
-        line.starts_with("run: timeout --kill-after=30s 4h incus file pull acme-web/"),
-        "bounded, one file: {line}"
+        f.port
+            .calls()
+            .iter()
+            .all(|c| !matches!(c, Call::Pull(.., within) if *within != archive::COPY_BOUND)),
+        "bounded"
     );
-    assert!(!line.contains("--recursive"), "{line}");
     assert!(
         !f.ran("analytics export"),
         "the old form only on usage: {calls:#?}"
@@ -1112,7 +1151,7 @@ fn analytics_switched_off_is_not_a_failure() {
     f.containing("tehas analytics copy", out(78, "", SAYS_OFF));
     run_archive(&f, d.path()).unwrap();
     assert!(
-        !f.ran("analytics.db /"),
+        !f.ran("analytics.db to /"),
         "nothing is pulled: {:?}",
         f.calls()
     );
@@ -1138,9 +1177,9 @@ fn another_settings_exit_from_the_copy_fails_the_run() {
         "{e}"
     );
     assert!(e.contains("analytics are off"), "{e}");
-    assert!(e.contains("tehas analytics report"), "{e}");
+    assert!(e.contains("`tehas analytics` as the factory"), "{e}");
     assert!(
-        !f.ran("analytics.db /"),
+        !f.ran("analytics.db to /"),
         "nothing is pulled: {:?}",
         f.calls()
     );
@@ -1212,7 +1251,8 @@ fn a_failed_analytics_pull_leaves_no_copy() {
     let d = dir();
     let f = Fake::new();
     analytics_steps(&f, "/tmp/industry-archive.exp");
-    f.refuse("analytics.db /", "incus: no such file");
+    // The copy of the cycles comes down; the analytics' does not.
+    f.refuse_pull(Times::After(1));
     let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("copy the analytics"), "{e}");
     let left: Vec<_> = std::fs::read_dir(analytics::pending_dir(d.path()))

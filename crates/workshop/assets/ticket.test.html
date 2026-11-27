@@ -25,7 +25,7 @@
 <body>
 <header class="topbar">
   <a class="mark" href="/"><img src="favicon.svg" alt="" width="26" height="26"><img class="wordmark" src="tehas-logotype.svg" alt="tehas" width="92" height="26"><small>acme-web</small></a>
-  <nav class="links tk-links"><span class="who">janit</span><form class="signout"><button type="button">Sign out</button></form></nav>
+  <nav class="links tk-links"><span class="who">jules</span><form class="signout"><button type="button">Sign out</button></form></nav>
 </header>
 <div id="stage"></div>
 <pre id="report"></pre>
@@ -137,7 +137,7 @@ function memoryStorage() {
 async function page(name, routes, local, stream) {
   const stage = document.getElementById("stage");
   stage.replaceChildren();
-  const root = main({ factory: "acme-web", issue: "398", login: "janit" });
+  const root = main({ factory: "acme-web", issue: "398", login: "jules" });
   stage.append(root);
   const same = name ? answer(name) : [500, { error: "no view" }];
   const server = fakeServer(Object.assign({ ["POST " + BASE + "/act"]: same, ["POST " + BASE + "/say"]: same }, routes || {}));
@@ -255,7 +255,7 @@ check("add_to_logbook_posts_the_row", async () => {
   assert(posts[0].body === JSON.stringify({ kind: "log", row: 7, text: SAID }), posts[0].body);
   assert(!dialog(), "the dialog stayed open");
   const pressed = root.querySelectorAll(".tk-filed");
-  assert(pressed.length === 1 && pressed[0].textContent === "In the logbook as janit", "the logged bubble does not say so");
+  assert(pressed.length === 1 && pressed[0].textContent === "In the logbook as jules", "the logged bubble does not say so");
 });
 
 check("an_answer_is_edited_in_the_dialog_before_it_posts", async () => {
@@ -284,7 +284,7 @@ check("an_answer_is_edited_in_the_dialog_before_it_posts", async () => {
   assert(posts[0].body === JSON.stringify({ kind: "log", row: 9, text: "Asked what is missing:\n\n" + MD }), posts[0].body);
   assert(!dialog(), "the dialog stayed open");
   const filed = root.querySelector(".tk-msg.them .tk-filed");
-  assert(filed && filed.textContent === "In the logbook as janit", "the posted answer does not say so");
+  assert(filed && filed.textContent === "In the logbook as jules", "the posted answer does not say so");
 });
 
 check("a_cancelled_dialog_posts_nothing", async () => {
@@ -502,7 +502,7 @@ check("a_question_is_answered_by_its_buttons", async () => {
   buttons[0].click();
   await settle();
   const posts = server.posts(BASE + "/act");
-  assert(posts.length === 1 && posts[0].body === JSON.stringify({ issue: 398, choice: "update", by: "janit" }), JSON.stringify(posts));
+  assert(posts.length === 1 && posts[0].body === JSON.stringify({ issue: 398, choice: "update", by: "jules" }), JSON.stringify(posts));
   const barred = await page("question_barred");
   assert(barred.root.querySelector(".tk-question .tk-choice").disabled, "a barred answer can be pressed");
 });
@@ -1022,7 +1022,7 @@ check("shipped_and_review_say_who_and_link_out", async () => {
   const { root } = await page("shipped");
   const box = root.querySelector(".tk-detail");
   assert(box.querySelector('a[href="https://github.com/acme/acme-web/pull/461"]'), "no pull request link");
-  assert(box.textContent.includes("merged #461 by janit") && box.textContent.includes("0.9 Ripeä Ilves"), box.textContent);
+  assert(box.textContent.includes("merged #461 by jules") && box.textContent.includes("0.9 Ripeä Ilves"), box.textContent);
   assert(box.textContent.includes("blueprint 41 min") && box.textContent.includes("production 2 h 26 min") && box.textContent.includes("tokens 1.8 M"), box.textContent);
   const { root: r2 } = await page("review");
   const ask = r2.querySelector(".tk-detail .tk-ask");

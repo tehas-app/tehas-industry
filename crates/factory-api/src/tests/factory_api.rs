@@ -36,7 +36,7 @@ fn api_parses_the_spec_example() {
     let api = Api::parse(API_JSON).unwrap();
     assert_eq!(api.tehas.as_deref(), Some("v0.8.0"));
     assert_eq!(api.commit.as_deref(), Some("cb6912a"));
-    assert_eq!(api.repo, "janit/tehas");
+    assert_eq!(api.repo, "acme/tehas");
     assert_eq!(api.millwright.as_deref(), Some("tehas-millwright"));
     assert!(api.has("host-start"));
     api.check_manageable().unwrap();
@@ -106,7 +106,7 @@ fn a_factory_without_limit_or_status_is_not_managed() {
 #[test]
 fn unknown_fields_are_ignored() {
     let api = Api::parse(&changed(API_JSON, |v| v["later"] = json!({"x": 1}))).unwrap();
-    assert_eq!(api.repo, "janit/tehas");
+    assert_eq!(api.repo, "acme/tehas");
     status_with(|v| v["later"] = json!([1])).unwrap();
 }
 

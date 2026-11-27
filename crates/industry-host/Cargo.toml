@@ -28,6 +28,8 @@ site = { path = "../site" }
 toml.workspace = true
 
 [dev-dependencies]
+# The machine port's fake world.
+provision = { path = "../provision", features = ["fakes"] }
 # tehas's fake site over a World, the code host the tests read from.
 tehas-ports.workspace = true
 testing = { path = "../testing", features = ["fakes"] }

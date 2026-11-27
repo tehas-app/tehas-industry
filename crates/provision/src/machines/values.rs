@@ -2,7 +2,7 @@
 //! checked when it is built and refuses what it cannot hold.
 
 use std::fmt;
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use super::names::{EnvName, GuestPath, Image, Invalid, NameSuffix, UserName, no_nul};
@@ -14,13 +14,14 @@ pub struct Ids {
     pub gid: u32,
 }
 
-/// Who owns a file put in a machine: root, numeric ids, or a user and its
-/// group of the same name.
+/// Who owns a file put in a machine: root, numeric ids, a user and its
+/// group of the same name, or root with a group that reads it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Owner {
     Root,
     Ids(Ids),
     User(UserName),
+    Group(UserName),
 }
 
 /// A file's mode, at most `0o7777`.
@@ -234,14 +235,14 @@ pub enum OwnNic {
 pub enum RootUsage {
     /// Bytes held.
     Known(u64),
-    /// The pool does not say: a dir pool without project quotas. Never 0,
-    /// which would read as an empty disk; each caller says what it does
-    /// without a figure.
+    /// The pool does not say, as a dir pool without project quotas, or the
+    /// state names no figure. Never 0, which would read as an
+    /// empty disk; each caller says what it does without a figure.
     NotKnown,
 }
 
 /// A machine's own network device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Nic {
     /// It reaches only the host and the outside, never another machine.
     pub port_isolated: bool,
@@ -249,6 +250,16 @@ pub struct Nic {
     pub ipv4: Option<Ipv4Addr>,
     /// It may not take another address.
     pub ipv4_filtered: bool,
+}
+
+impl Nic {
+    /// Whether it has each setting `want` asks for: isolation when asked,
+    /// the address when one is named, and the filter when asked.
+    pub fn covers(&self, want: &Nic) -> bool {
+        (!want.port_isolated || self.port_isolated)
+            && want.ipv4.is_none_or(|a| self.ipv4 == Some(a))
+            && (!want.ipv4_filtered || self.ipv4_filtered)
+    }
 }
 
 /// A secret on its way into a machine: never on a command line, and its
@@ -280,6 +291,10 @@ impl fmt::Debug for Secret {
         write!(f, "Secret({} bytes)", self.0.len())
     }
 }
+
+/// How long a run past its limit in the machine has to end once told to,
+/// before the machine kills it.
+pub const GUEST_KILL_AFTER: Duration = Duration::from_secs(30);
 
 /// How long a call may take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -355,7 +370,8 @@ pub struct Run {
     pub stdin: Option<Secret>,
     pub within: Bound,
     /// A limit in the machine, kept by `timeout` there, past which the run
-    /// is ended and reads as [`super::Ended::GuestLimit`].
+    /// is sent a TERM, then killed [`GUEST_KILL_AFTER`] later, and reads as
+    /// [`super::Ended::GuestLimit`].
     pub guest_limit: Option<Duration>,
     pub keep: Keep,
 }
@@ -373,6 +389,15 @@ impl Run {
             within: Bound::Within(within),
             guest_limit: None,
             keep: Keep::FirstLine,
+        }
+    }
+
+    /// This run, ended in the machine at `limit`, a limit of its own rather
+    /// than one [`crate::guest_limit`] derives from its bound.
+    pub fn limited(self, limit: Duration) -> Run {
+        Run {
+            guest_limit: Some(limit),
+            ..self
         }
     }
 
@@ -480,15 +505,22 @@ pub struct Pool {
     pub name: String,
 }
 
-/// The bridge the machines are on, as the host has it.
+/// The bridge the machines are on, by its address as the host has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Bridge {
-    pub at: Ipv4Addr,
-    pub prefix: u8,
-    /// The suffix whose names it answers with its own address, when its
-    /// rules are the ones industry writes for one; None for no rules or
-    /// any others.
-    pub names: Option<NameSuffix>,
+pub enum Bridge {
+    At(Ipv4Addr, u8),
+    /// An address that is no IPv4 one written as the port writes one,
+    /// `none` say: the host's words, to show.
+    Other(String),
+}
+
+impl fmt::Display for Bridge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Bridge::At(ip, prefix) => write!(f, "{ip}/{prefix}"),
+            Bridge::Other(text) => f.write_str(text),
+        }
+    }
 }
 
 /// The bridge to make.
@@ -503,7 +535,7 @@ pub struct BridgeSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
     GitHub,
-    Gateway(SocketAddrV4),
+    Gateway(SocketAddr),
 }
 
 #[cfg(test)]

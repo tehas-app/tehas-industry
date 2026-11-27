@@ -9,11 +9,11 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use super::{
-    Boot, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got, GuestCommand, GuestFile,
-    GuestPath, HostCommand, HostPath, Ids, Limits, MachineHost, MachineName, MachineSpec,
-    MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool, Presence, ProgramName,
-    PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size, Target, UserName,
-    Version, Who,
+    Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got, GuestCommand,
+    GuestFile, GuestPath, HostCommand, HostPath, Ids, Limits, MachineHost, MachineName,
+    MachineSpec, MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool, Presence,
+    ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size, Status,
+    Target, UserName, Version, Who,
 };
 
 /// One call the fake was asked, with what a test may assert on. A secret
@@ -21,6 +21,7 @@ use super::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Call {
     State(Target),
+    Exists(Target),
     Launch(Target, MachineSpec),
     Start(Target),
     Stop(Target),
@@ -45,8 +46,10 @@ pub enum Call {
     RootDiskUsed(MachineName),
     Version,
     Pool,
+    PoolSource(String),
     InitStorage,
     Bridge,
+    BridgeNames(Ipv4Addr),
     CreateBridge(BridgeSpec),
     SetBridgeNames(NameSuffix, Ipv4Addr),
     ProfileOnBridge,
@@ -57,7 +60,7 @@ pub enum Call {
 impl Call {
     pub fn op(&self) -> Op {
         match self {
-            Call::State(_) => Op::State,
+            Call::State(_) | Call::Exists(_) => Op::State,
             Call::Launch(..) => Op::Launch,
             Call::Start(_) => Op::Start,
             Call::Stop(_) => Op::Stop,
@@ -81,8 +84,10 @@ impl Call {
             Call::RootDiskUsed(_) => Op::RootDiskUsed,
             Call::Version => Op::Version,
             Call::Pool => Op::Pool,
+            Call::PoolSource(_) => Op::PoolSource,
             Call::InitStorage => Op::InitStorage,
             Call::Bridge => Op::Bridge,
+            Call::BridgeNames(_) => Op::BridgeNames,
             Call::CreateBridge(_) => Op::CreateBridge,
             Call::SetBridgeNames(..) => Op::SetBridgeNames,
             Call::ProfileOnBridge => Op::ProfileOnBridge,
@@ -105,6 +110,8 @@ pub enum Times {
     Once,
     /// After `n` calls of the operation that worked, on every call.
     After(usize),
+    /// The call after `n` that worked, alone.
+    Nth(usize),
 }
 
 /// How a call that was carried out loses its answer.
@@ -124,13 +131,27 @@ pub enum BootStep {
     Running,
 }
 
-/// No answer: for a write, it may have happened.
+/// No answer within the bound on a question, in the words the Incus
+/// adapter says it with: for a write, it may have happened.
 pub fn times_out(op: Op) -> Fault {
+    no_answer(op, Duration::from_secs(25))
+}
+
+fn no_answer(op: Op, bound: Duration) -> Fault {
     Fault::NoAnswer {
         op,
-        bound: Duration::from_secs(25),
+        bound,
         sent: if op.writes() { Sent::Maybe } else { Sent::No },
-        said: Said::new("no answer in 25s"),
+        said: Said::new(&format!("incus: no answer in {bound:?}")),
+    }
+}
+
+/// A run's lack of an answer names the run's own bound, as the adapter's
+/// does.
+fn at_its_bound(f: Fault, run: &Run) -> Fault {
+    match (f, run.within) {
+        (Fault::NoAnswer { op, .. }, Bound::Within(d)) => no_answer(op, d),
+        (f, _) => f,
     }
 }
 
@@ -149,11 +170,13 @@ pub fn odd(op: Op, text: &str) -> Fault {
 #[derive(Clone, Debug)]
 struct Machine {
     presence: Presence,
+    /// A status the port does not name, which the state does not read as.
+    other: Option<String>,
     limits: Limits,
     nic: Option<Nic>,
     notes: BTreeMap<Note, String>,
     users: BTreeMap<UserName, Ids>,
-    files: BTreeMap<GuestPath, Vec<u8>>,
+    files: Files,
     disk_used: RootUsage,
     boots: VecDeque<BootStep>,
 }
@@ -167,13 +190,30 @@ struct Failing {
     applied: bool,
 }
 
+/// A machine's files by path, as pushes, puts and a test's guest commands
+/// leave them.
+pub type Files = BTreeMap<GuestPath, Vec<u8>>;
+
+/// How a test's machine answers a run no answer was given for: from the
+/// run, what it was given on its standard input and the machine's files,
+/// which it may change. None leaves the run to the next, or to exit 0.
+type Guest = Box<dyn Fn(&Target, &Run, &[u8], &mut Files) -> Option<Ran> + Send>;
+
 #[derive(Default)]
 struct World {
     machines: BTreeMap<Target, Machine>,
     answers: BTreeMap<(Target, Who, GuestCommand), VecDeque<Ran>>,
+    guests: Vec<Guest>,
+    /// The users a machine launched at a target has: the ones its first
+    /// steps make, for a test that launches it.
+    launch_users: BTreeMap<Target, BTreeMap<UserName, Ids>>,
     version: Option<Version>,
     pool: bool,
+    /// Where each pool keeps its data, by its name.
+    pool_sources: BTreeMap<String, String>,
     bridge: Option<Bridge>,
+    /// The suffix the bridge's rules answer for, and the address they give.
+    names: Option<(NameSuffix, Ipv4Addr)>,
     profile: bool,
     reachable: Vec<Reach>,
     failing: Vec<Failing>,
@@ -185,6 +225,7 @@ pub struct FakeMachines {
     world: Mutex<World>,
     calls: Mutex<Vec<Call>>,
     bodies: Mutex<Vec<(Target, GuestPath, Vec<u8>)>>,
+    pushed: Mutex<Vec<(Target, GuestPath, Vec<u8>)>>,
     lost: Mutex<Option<Fault>>,
 }
 
@@ -214,6 +255,7 @@ impl FakeMachines {
             .entry(t.clone())
             .or_insert_with(|| Machine {
                 presence,
+                other: None,
                 limits: Limits::of(size),
                 nic: None,
                 notes: BTreeMap::new(),
@@ -233,6 +275,18 @@ impl FakeMachines {
         self
     }
 
+    /// A machine there in a status the port does not name, `Frozen` say.
+    pub fn in_status(&self, t: &Target, word: &str) -> &Self {
+        self.machine(t, Presence::Stopped);
+        self.with_machine(t, |m| m.other = Some(word.to_owned()))
+    }
+
+    /// The machine's network device: its own with `nic`'s settings, or
+    /// none while it is its profile's.
+    pub fn with_nic(&self, t: &Target, nic: Option<Nic>) -> &Self {
+        self.with_machine(t, |m| m.nic = nic)
+    }
+
     pub fn sized(&self, t: &Target, size: Size) -> &Self {
         self.with_machine(t, |m| m.limits = Limits::of(size))
     }
@@ -247,6 +301,17 @@ impl FakeMachines {
         self.with_machine(t, |m| {
             m.users.insert(name.clone(), ids);
         })
+    }
+
+    /// A machine launched at `t` has the user `name`, as the steps after
+    /// its launch make it.
+    pub fn launches_with(&self, t: &Target, name: &UserName, ids: Ids) -> &Self {
+        self.world()
+            .launch_users
+            .entry(t.clone())
+            .or_default()
+            .insert(name.clone(), ids);
+        self
     }
 
     pub fn file(&self, t: &Target, path: &GuestPath, bytes: &[u8]) -> &Self {
@@ -274,6 +339,25 @@ impl FakeMachines {
         self
     }
 
+    /// Runs with no answer of their own are answered by `guest`, the last
+    /// given first.
+    pub fn guest(
+        &self,
+        guest: impl Fn(&Target, &Run, &[u8], &mut Files) -> Option<Ran> + Send + 'static,
+    ) -> &Self {
+        self.world().guests.push(Box::new(guest));
+        self
+    }
+
+    /// A machine's files now, without a call being kept.
+    pub fn files(&self, t: &Target) -> Files {
+        self.world()
+            .machines
+            .get(t)
+            .map(|m| m.files.clone())
+            .unwrap_or_default()
+    }
+
     pub fn host(&self, version: Option<Version>, pool: bool, profile: bool) -> &Self {
         let mut w = self.world();
         w.version = version;
@@ -282,8 +366,22 @@ impl FakeMachines {
         self
     }
 
+    /// Where the pool `name` keeps its data on the host.
+    pub fn pool_source(&self, name: &str, source: &str) -> &Self {
+        self.world()
+            .pool_sources
+            .insert(name.to_owned(), source.to_owned());
+        self
+    }
+
     pub fn with_bridge(&self, bridge: Option<Bridge>) -> &Self {
         self.world().bridge = bridge;
+        self
+    }
+
+    /// The bridge's rules answer `suffix` with `at`.
+    pub fn with_bridge_names(&self, suffix: &NameSuffix, at: Ipv4Addr) -> &Self {
+        self.world().names = Some((suffix.clone(), at));
         self
     }
 
@@ -357,6 +455,14 @@ impl FakeMachines {
             .clone()
     }
 
+    /// What each push of a file carried, in turn, read as it was pushed.
+    pub fn pushed(&self) -> Vec<(Target, GuestPath, Vec<u8>)> {
+        self.pushed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     /// A machine's presence now, without a call being kept.
     pub fn presence(&self, t: &Target) -> Presence {
         self.world()
@@ -381,10 +487,12 @@ impl FakeMachines {
             let fails = match f.times {
                 Times::Always | Times::Once => true,
                 Times::After(n) => f.seen >= n,
+                Times::Nth(n) => f.seen == n,
             };
             f.seen += 1;
             if fails {
-                hit = Some((i, f.fault.clone(), f.times == Times::Once, f.applied));
+                let once = matches!(f.times, Times::Once | Times::Nth(_));
+                hit = Some((i, f.fault.clone(), once, f.applied));
                 break;
             }
         }
@@ -442,6 +550,14 @@ impl FakeMachines {
             Some(q) => q.front().cloned(),
             None => None,
         };
+        let World {
+            machines, guests, ..
+        } = &mut *w;
+        let ran = ran.or_else(|| {
+            let files = &mut machines.get_mut(t)?.files;
+            let stdin = run.stdin.as_ref().map_or(&[][..], Secret::bytes);
+            guests.iter().rev().find_map(|g| g(t, run, stdin, files))
+        });
         Ok(ran.unwrap_or(Ran {
             ended: Ended::Exit(0),
             stdout: Vec::new(),
@@ -459,8 +575,30 @@ fn without_stdin(run: &Run) -> (Run, Option<usize>) {
 
 impl MachineState for FakeMachines {
     fn state(&self, t: &Target) -> Got<Presence> {
+        match self.status(t)? {
+            Status::Missing => Ok(Presence::Missing),
+            Status::Stopped => Ok(Presence::Stopped),
+            Status::Running => Ok(Presence::Running),
+            Status::Other(word) => Err(odd(Op::State, &word)),
+        }
+    }
+
+    fn status(&self, t: &Target) -> Got<Status> {
         self.call(Call::State(t.clone()))?;
-        Ok(self.presence(t))
+        let other = self.world().machines.get(t).and_then(|m| m.other.clone());
+        Ok(match (other, self.presence(t)) {
+            (Some(word), _) => Status::Other(word),
+            (None, Presence::Missing) => Status::Missing,
+            (None, Presence::Stopped) => Status::Stopped,
+            (None, Presence::Running) => Status::Running,
+        })
+    }
+
+    /// A call of its own, of the state's operation, so a failure armed for
+    /// `Op::State` fails it.
+    fn exists(&self, t: &Target) -> Got<bool> {
+        self.call(Call::Exists(t.clone()))?;
+        Ok(self.presence(t) != Presence::Missing)
     }
 }
 
@@ -472,9 +610,11 @@ impl Machines for FakeMachines {
                 return Err(Fault::Refused(Refusal::Exists, said(t, "exists")));
             }
             self.machine(t, Presence::Running);
+            let users = self.world().launch_users.get(t).cloned();
             self.with_machine(t, |m| {
                 m.limits = Limits::of(spec.size);
                 m.nic = Some(spec.nic);
+                m.users.extend(users.unwrap_or_default());
             });
             Ok(())
         })
@@ -566,12 +706,17 @@ impl Machines for FakeMachines {
         self.apply(|| -> Got<OwnNic> {
             self.call(Call::SetNic(t.clone(), *nic))?;
             self.there(t, |m| {
-                let was = if m.nic.is_some() {
-                    OwnNic::Had
-                } else {
-                    OwnNic::Made
+                let (was, had) = match m.nic {
+                    Some(had) => (OwnNic::Had, had),
+                    None => (OwnNic::Made, Nic::default()),
                 };
-                m.nic = Some(*nic);
+                // As `device set` does: isolation is always written, an
+                // address and the filter only when given.
+                m.nic = Some(Nic {
+                    port_isolated: nic.port_isolated,
+                    ipv4: nic.ipv4.or(had.ipv4),
+                    ipv4_filtered: nic.ipv4_filtered || had.ipv4_filtered,
+                });
                 Ok(was)
             })
         })
@@ -608,6 +753,7 @@ impl Machines for FakeMachines {
             self.call(Call::Exec(t.clone(), kept, len))?;
             self.ran(t, run)
         })
+        .map_err(|f| at_its_bound(f, run))
     }
 
     fn run_fed(&self, feed: &HostCommand, t: &Target, run: &Run) -> Got<Ran> {
@@ -616,6 +762,7 @@ impl Machines for FakeMachines {
             self.call(Call::RunFed(feed.clone(), t.clone(), kept, len))?;
             self.ran(t, run)
         })
+        .map_err(|f| at_its_bound(f, run))
     }
 
     fn push(&self, t: &Target, from: &HostPath, to: &GuestFile, tree: bool) -> Did {
@@ -628,9 +775,17 @@ impl Machines for FakeMachines {
                 std::fs::read(from.as_path()).unwrap_or_default()
             };
             self.there(t, |m| {
-                m.files.insert(to.path.clone(), bytes);
+                m.files.insert(to.path.clone(), bytes.clone());
                 Ok(())
-            })
+            })?;
+            if !tree {
+                self.pushed.lock().unwrap_or_else(|e| e.into_inner()).push((
+                    t.clone(),
+                    to.path.clone(),
+                    bytes,
+                ));
+            }
+            Ok(())
         })
     }
 
@@ -729,6 +884,18 @@ impl MachineHost for FakeMachines {
         }))
     }
 
+    fn pool_source(&self, pool: &Pool) -> Got<String> {
+        self.call(Call::PoolSource(pool.name.clone()))?;
+        match self.world().pool_sources.get(&pool.name).map(|s| s.trim()) {
+            None => Err(Fault::NotFound(Said::new(&format!(
+                "{}: no such pool",
+                pool.name
+            )))),
+            Some("") => Err(odd(Op::PoolSource, "")),
+            Some(source) => Ok(source.to_owned()),
+        }
+    }
+
     fn init_storage(&self) -> Did {
         self.apply(|| -> Did {
             self.call(Call::InitStorage)?;
@@ -742,6 +909,16 @@ impl MachineHost for FakeMachines {
         Ok(self.world().bridge.clone())
     }
 
+    fn bridge_names(&self, at: Ipv4Addr) -> Got<Option<NameSuffix>> {
+        self.call(Call::BridgeNames(at))?;
+        Ok(self
+            .world()
+            .names
+            .clone()
+            .filter(|(_, a)| *a == at)
+            .map(|(n, _)| n))
+    }
+
     fn create_bridge(&self, spec: &BridgeSpec) -> Did {
         self.apply(|| -> Did {
             self.call(Call::CreateBridge(spec.clone()))?;
@@ -752,11 +929,8 @@ impl MachineHost for FakeMachines {
                     Said::new("the bridge exists"),
                 ));
             }
-            w.bridge = Some(Bridge {
-                at: spec.at,
-                prefix: spec.prefix,
-                names: spec.names.clone(),
-            });
+            w.bridge = Some(Bridge::At(spec.at, spec.prefix));
+            w.names = spec.names.clone().map(|n| (n, spec.at));
             Ok(())
         })
     }
@@ -764,13 +938,12 @@ impl MachineHost for FakeMachines {
     fn set_bridge_names(&self, suffix: &NameSuffix, at: Ipv4Addr) -> Did {
         self.apply(|| -> Did {
             self.call(Call::SetBridgeNames(suffix.clone(), at))?;
-            match self.world().bridge.as_mut() {
-                Some(b) => {
-                    b.names = Some(suffix.clone());
-                    Ok(())
-                }
-                None => Err(Fault::NotFound(Said::new("no bridge"))),
+            let mut w = self.world();
+            if w.bridge.is_none() {
+                return Err(Fault::NotFound(Said::new("no bridge")));
             }
+            w.names = Some((suffix.clone(), at));
+            Ok(())
         })
     }
 

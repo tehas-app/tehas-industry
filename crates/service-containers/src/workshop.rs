@@ -37,10 +37,14 @@ use std::path::{Path, PathBuf};
 use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
+use crate::machine::{self, Built, dir_in, in_root, root, step, unless};
 use crate::toolchain::{self, Toolchain};
-use provision::backend::Output;
-use provision::create::{self, Runner, Step, boot_step, run_steps};
+use provision::create::{self, ISOLATED, Runner, Step, run_steps};
 use provision::layout::{GATE_USER, Layout, USER as HOST_USER};
+use provision::{
+    Image, Kind, MachineSpec, MachineState, Run, STEP_BOUND, Service, Size, Status, Target,
+    systemd_argv,
+};
 
 /// The container, and the user that runs the workshop in it. The user keeps
 /// millwright's name: the sessions it runs are millwright's.
@@ -173,11 +177,10 @@ const TOOLS: &str = "command -v git && command -v gh && command -v jq && command
                      && command -v ssh && command -v curl && command -v xz && command -v unzip \
                      && command -v tesseract";
 
-/// With port isolation the workshop reaches the host and the outside, never a
-/// factory's machine directly: it reads a factory only through its MCP
-/// name on the host.
-const ISOLATION: &str = "security.port_isolation=true";
-const ISOLATED: &str = "eth0,security.port_isolation=true";
+/// The workshop's container on the machine port. With port isolation the
+/// workshop reaches the host and the outside, never a factory's machine
+/// directly: it reads a factory only through its MCP name on the host.
+const ON: Service = Service::Workshop;
 
 /// What a run says when the host lacks a program or skill of a release. An
 /// upgrade runs the program already on the host, and one from an older
@@ -268,69 +271,30 @@ pub(crate) fn strings(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| (*s).to_owned()).collect()
 }
 
-/// `incus exec` in `container`, as root.
-pub(crate) fn exec_in(container: &str, args: &[&str]) -> Vec<String> {
-    let mut out = strings(&["exec", container, "--"]);
-    out.extend(strings(args));
-    out
+/// `cmd` in the workshop's container as root, a step of [`STEP_BOUND`].
+fn exec(what: &str, cmd: &[&str]) -> Built<Step> {
+    in_root(what, ON, cmd)
 }
 
-/// `incus exec` in the workshop's container, as root.
-fn exec(args: &[&str]) -> Vec<String> {
-    exec_in(CONTAINER, args)
+/// `cmd` in the container as its user, in `cwd`, with `env`, asked as a
+/// question is. runuser is no login, so the home is named here.
+fn as_user(cwd: &str, env: &[(&str, &str)], cmd: &[&str]) -> Built<Run> {
+    let mut all = vec![("HOME", HOME), ("USER", USER)];
+    all.extend_from_slice(env);
+    machine::as_user(USER, cwd, &all, cmd)
 }
 
-/// `incus exec` in the container as its user, in `cwd`, with `env`.
-/// runuser is no login, so the home is named here.
-fn as_user(cwd: &str, env: &[&str], args: &[&str]) -> Vec<String> {
-    let mut out = strings(&[
-        "exec",
-        CONTAINER,
-        "--cwd",
-        cwd,
-        "--env",
-        "HOME=/home/millwright",
-        "--env",
-        "USER=millwright",
-    ]);
-    for e in env {
-        out.push("--env".to_owned());
-        out.push((*e).to_owned());
-    }
-    out.extend(strings(&["--", "runuser", "-u", USER, "--"]));
-    out.extend(strings(args));
-    out
+/// `cmd` as the container's user in `cwd`, a step of [`STEP_BOUND`].
+fn user_step(what: &str, cwd: &str, env: &[(&str, &str)], cmd: &[&str]) -> Built<Step> {
+    step(what, ON, as_user(cwd, env, cmd)?, STEP_BOUND)
 }
 
-pub(crate) fn incus(what: &str, args: Vec<String>) -> Step {
-    Step::new(what, "incus", args)
+fn dir(path: &str, mode: &str) -> Built<Step> {
+    dir_in(ON, USER, path, mode)
 }
 
-/// Skipped when `args` exits 0 under incus.
-pub(crate) fn unless(step: Step, args: Vec<String>) -> Step {
-    step.unless_own(args)
-}
-
-/// A directory of `user`'s in `container`.
-pub(crate) fn dir_in(container: &str, user: &str, path: &str, mode: &str) -> Step {
-    unless(
-        incus(
-            &format!("make {path}"),
-            exec_in(
-                container,
-                &["install", "-d", "-m", mode, "-o", user, "-g", user, path],
-            ),
-        ),
-        exec_in(container, &["test", "-d", path]),
-    )
-}
-
-fn dir(path: &str, mode: &str) -> Step {
-    dir_in(CONTAINER, USER, path, mode)
-}
-
-fn dir_of(owner: &str, path: &str, mode: &str) -> Step {
-    dir_in(CONTAINER, owner, path, mode)
+fn dir_of(owner: &str, path: &str, mode: &str) -> Built<Step> {
+    dir_in(ON, owner, path, mode)
 }
 
 /// The Incus adapter's script that writes standard input to a file beside
@@ -347,117 +311,13 @@ fn host_put(name: &str, path: &str, mode: &str) -> Step {
     )
 }
 
-/// `p` written in `container`.
-pub(crate) fn put_in(container: &str, p: &Put) -> Step {
-    incus(
-        &format!("write {}", p.path),
-        exec_in(
-            container,
-            &[
-                "sh",
-                "-c",
-                PUT_SH,
-                "put",
-                &p.path,
-                &format!("{0}:{0}", p.owner),
-                p.mode,
-            ],
-        ),
-    )
-    .input(p.text.clone())
-}
-
-fn put(p: &Put) -> Step {
-    put_in(CONTAINER, p)
-}
-
-/// `container` from `image`, port isolated, running, and booted as
-/// [`boot_step`] tells it. `limits` are its `-c` settings, `nic` more
-/// settings of its network device. No nesting: nothing in it runs a
-/// container.
-pub(crate) fn isolated_steps(
-    container: &str,
-    image: &str,
-    limits: &[&str],
-    nic: &[String],
-) -> Vec<Step> {
-    let isolation_on = format!(
-        "test \"$(incus config device get {container} eth0 security.port_isolation)\" = true"
-    );
-    let mut launch = strings(&["launch", image, container]);
-    for l in limits {
-        launch.extend(strings(&["-c", l]));
-    }
-    launch.extend(strings(&["--device", ISOLATED]));
-    // incus takes one setting to a --device.
-    for setting in nic {
-        launch.extend(strings(&["--device", &format!("eth0,{setting}")]));
-    }
-    vec![
-        unless(
-            incus(&format!("make the container {container}"), launch),
-            strings(&["info", container]),
-        ),
-        unless(
-            incus("start it", strings(&["start", container])),
-            exec_in(container, &["true"]),
-        ),
-        boot_step(container),
-        // A container made by hand, or before isolation, gets it too.
-        unless(
-            incus(
-                "give the container its own network device",
-                strings(&["config", "device", "override", container, "eth0", ISOLATION]),
-            ),
-            strings(&[
-                "config",
-                "device",
-                "get",
-                container,
-                "eth0",
-                "security.port_isolation",
-            ]),
-        ),
-        incus(
-            "isolate it from the factories",
-            strings(&["config", "device", "set", container, "eth0", ISOLATION]),
-        )
-        .unless_cmd("sh", &["-c", &isolation_on]),
-    ]
-}
-
-/// `program` from `bin`, beside itself in `container`, then renamed over
-/// itself: the service may be running it, and a rename leaves either the
-/// old program or the new one.
-pub(crate) fn push_program(container: &str, bin: &Path, program: &str) -> [Step; 2] {
-    let at = format!("/usr/local/bin/{program}");
-    let new = format!("/usr/local/bin/.{program}.new");
-    [
-        incus(
-            &format!("push {program}"),
-            vec![
-                "file".into(),
-                "push".into(),
-                bin.join(program).display().to_string(),
-                format!("{container}{new}"),
-                "--uid".into(),
-                "0".into(),
-                "--gid".into(),
-                "0".into(),
-                "--mode".into(),
-                "0755".into(),
-            ],
-        ),
-        incus(
-            &format!("put {program} in place"),
-            exec_in(container, &["mv", "-f", &new, &at]),
-        ),
-    ]
+fn put(p: &Put) -> Built<Step> {
+    machine::put_in(ON, p)
 }
 
 /// The container, its user, its directories and tools, pi and pi-rukas,
 /// and the gate's key pair.
-pub fn container_steps(c: &WorkshopMachine<'_>) -> Vec<Step> {
+pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<Vec<Step>> {
     let t = c.tools;
     let pi_at = format!("test \"$(pi --version)\" = {}", t.pi);
     let node_at = format!("test \"$(node --version)\" = v{}", t.node);
@@ -486,44 +346,34 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Vec<Step> {
          && install -m 0755 /tmp/bun/bun /usr/local/bin/bun && rm -rf /tmp/bun /tmp/bun.zip \
          && {bun_at}"
     );
-    let mut apt_install = strings(&[
-        "exec",
-        CONTAINER,
-        "--env",
-        "DEBIAN_FRONTEND=noninteractive",
-        "--",
-        "apt-get",
-        "install",
-        "-y",
-        "-q",
-        "--no-install-recommends",
-    ]);
-    apt_install.extend(strings(&PACKAGES));
     // No Docker runs here, so pi-rukas has no sandbox image and nothing in
-    // the container can start one.
-    let mut steps = isolated_steps(
-        CONTAINER,
-        c.image,
-        &["limits.cpu=2", "limits.memory=4GiB"],
-        &[],
-    );
+    // the container can start one: no nesting.
+    let spec = MachineSpec {
+        image: Image::new(c.image).map_err(|e| e.to_string())?,
+        size: Size::new(2, 4 * 1024).map_err(|e| e.to_string())?,
+        apparmor: None,
+        nic: ISOLATED,
+        kind: Kind::Service,
+    };
+    let mut steps = machine::isolated_steps(ON, spec)?;
     steps.extend([
         unless(
-            incus(
+            exec(
                 "make the workshop's user",
-                exec(&["useradd", "--create-home", "--shell", "/bin/bash", USER]),
-            ),
-            exec(&["id", "-u", USER]),
+                &["useradd", "--create-home", "--shell", "/bin/bash", USER],
+            )?,
+            ON,
+            root(&["id", "-u", USER])?,
         ),
-        dir(STATE, "0750"),
-        dir(SECRETS, "0700"),
-        dir(GH, "0700"),
-        dir(PULL_GH, "0700"),
-        dir(SCRATCH, "0700"),
+        dir(STATE, "0750")?,
+        dir(SECRETS, "0700")?,
+        dir(GH, "0700")?,
+        dir(PULL_GH, "0700")?,
+        dir(SCRATCH, "0700")?,
         unless(
-            incus(
+            exec(
                 "make the relay's user",
-                exec(&[
+                &[
                     "useradd",
                     "--system",
                     "--user-group",
@@ -531,107 +381,107 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Vec<Step> {
                     "--shell",
                     "/usr/sbin/nologin",
                     RELAY_USER,
-                ]),
-            ),
-            exec(&["id", "-u", RELAY_USER]),
+                ],
+            )?,
+            ON,
+            root(&["id", "-u", RELAY_USER])?,
         ),
-        dir_of(RELAY_USER, RELAY_HOME, "0700"),
+        dir_of(RELAY_USER, RELAY_HOME, "0700")?,
     ]);
     for d in [".ssh", ".config", ".config/millwright", ".pi", ".pi/agent"] {
-        steps.push(dir(&format!("{HOME}/{d}"), "0700"));
+        steps.push(dir(&format!("{HOME}/{d}"), "0700")?);
     }
-    steps.push(dir(&format!("{HOME}/.pi/agent/skills"), "0755"));
-    let tools = exec(&["sh", "-c", TOOLS]);
+    steps.push(dir(&format!("{HOME}/.pi/agent/skills"), "0755")?);
+    let tools = root(&["sh", "-c", TOOLS])?;
     steps.extend([
+        unless(machine::apt_update(ON)?, ON, tools.clone()),
         unless(
-            incus(
-                "refresh the package index",
-                exec(&["apt-get", "update", "-q"]),
-            ),
-            tools.clone(),
+            machine::apt_install("install the tools", ON, &PACKAGES)?,
+            ON,
+            tools,
         ),
-        unless(incus("install the tools", apt_install), tools),
         unless(
-            incus(
+            exec(
                 &format!("install node {}", t.node),
-                exec(&["sh", "-c", &node_install]),
-            ),
-            exec(&["sh", "-c", &node_at]),
+                &["sh", "-c", &node_install],
+            )?,
+            ON,
+            root(&["sh", "-c", &node_at])?,
         ),
         unless(
-            incus(
+            exec(
                 &format!("install bun {}", t.bun),
-                exec(&["sh", "-c", &bun_install]),
-            ),
-            exec(&["sh", "-c", &bun_at]),
+                &["sh", "-c", &bun_install],
+            )?,
+            ON,
+            root(&["sh", "-c", &bun_at])?,
         ),
         // --ignore-scripts as pi's own instructions have it: pi needs no
         // lifecycle script, and none of its dependencies runs one here.
         unless(
-            incus(
+            exec(
                 &format!("install pi {}", t.pi),
-                exec(&[
+                &[
                     "npm",
                     "install",
                     "-g",
                     "--ignore-scripts",
                     &format!("{PI_PACKAGE}@{}", t.pi),
-                ]),
-            ),
-            exec(&["sh", "-c", &pi_at]),
+                ],
+            )?,
+            ON,
+            root(&["sh", "-c", &pi_at])?,
         ),
         unless(
-            incus(
+            user_step(
                 "clone pi-rukas",
-                as_user(
-                    HOME,
-                    &[],
-                    &["git", "clone", "--quiet", &t.rukas_repo, PI_RUKAS],
-                ),
-            ),
-            exec(&["test", "-d", &format!("{PI_RUKAS}/.git")]),
+                HOME,
+                &[],
+                &["git", "clone", "--quiet", &t.rukas_repo, PI_RUKAS],
+            )?,
+            ON,
+            root(&["test", "-d", &format!("{PI_RUKAS}/.git")])?,
         ),
     ]);
-    steps
+    Ok(steps)
 }
 
 /// The `git ls-remote --tags` of pi-rukas, as the container's user, which
 /// [`Toolchain::rukas_target`] reads.
-pub fn rukas_tags(t: &Toolchain) -> Vec<String> {
+pub fn rukas_tags(t: &Toolchain) -> Built<Run> {
     as_user(HOME, &[], &["git", "ls-remote", "--tags", &t.rukas_repo])
 }
 
 /// The pi-rukas clone moved to `commit`, the one the factory follows. A
 /// clone already at it is left alone; a re-pointed tag or a newer release
 /// is fetched and checked out.
-pub fn rukas_release_steps(commit: &str) -> Vec<Step> {
+pub fn rukas_release_steps(commit: &str) -> Built<Vec<Step>> {
     let rukas_at = format!("test \"$(git -C {PI_RUKAS} rev-parse HEAD)\" = {commit}");
-    vec![
+    let at = as_user(HOME, &[], &["sh", "-c", &rukas_at])?;
+    Ok(vec![
         unless(
-            incus(
+            user_step(
                 "fetch pi-rukas",
-                as_user(
-                    HOME,
-                    &[],
-                    &[
-                        "git", "-C", PI_RUKAS, "fetch", "--quiet", "--tags", "--force", "origin",
-                    ],
-                ),
-            ),
-            as_user(HOME, &[], &["sh", "-c", &rukas_at]),
+                HOME,
+                &[],
+                &[
+                    "git", "-C", PI_RUKAS, "fetch", "--quiet", "--tags", "--force", "origin",
+                ],
+            )?,
+            ON,
+            at.clone(),
         ),
         unless(
-            incus(
+            user_step(
                 "move pi-rukas to the commit the factory follows",
-                as_user(
-                    HOME,
-                    &[],
-                    &["git", "-C", PI_RUKAS, "checkout", "-q", "--detach", commit],
-                ),
-            ),
-            as_user(HOME, &[], &["sh", "-c", &rukas_at]),
+                HOME,
+                &[],
+                &["git", "-C", PI_RUKAS, "checkout", "-q", "--detach", commit],
+            )?,
+            ON,
+            at,
         ),
-    ]
+    ])
 }
 
 /// The toolchain of the text of a factory's versions.env. A value industry
@@ -647,7 +497,8 @@ pub fn toolchain_of(versions: &str) -> Result<Toolchain, Stop> {
 /// nothing, and a commit the fetch does not bring stops at the checkout.
 pub fn rukas<R: Runner>(r: &R, tools: &Toolchain, say: &mut impl FnMut(&str)) -> Result<(), Stop> {
     let refs = if tools.rukas_needs_tags() {
-        asked(r, "incus", &rukas_tags(tools)).ok_or_else(|| {
+        let tags = rukas_tags(tools).map_err(Stop::Failed)?;
+        machine::asked(r, ON, &tags).ok_or_else(|| {
             Stop::Failed(format!(
                 "{}: no answer to git ls-remote --tags",
                 tools.rukas_repo
@@ -663,109 +514,104 @@ pub fn rukas<R: Runner>(r: &R, tools: &Toolchain, say: &mut impl FnMut(&str)) ->
         ))
     })?;
     say(&format!("pi-rukas: {what} ({commit})"));
-    run_steps(r, &rukas_release_steps(&commit), say).map_err(Stop::Failed)?;
-    let package = asked(
-        r,
-        "incus",
-        &exec(&["cat", &format!("{PI_RUKAS}/extension/package.json")]),
-    )
-    .ok_or_else(|| Stop::Failed("pi-rukas's extension/package.json: not there".to_owned()))?;
+    let moved = rukas_release_steps(&commit).map_err(Stop::Failed)?;
+    run_steps(r, &moved, say).map_err(Stop::Failed)?;
+    let package = machine::read(r, ON, &format!("{PI_RUKAS}/extension/package.json"))
+        .ok()
+        .flatten()
+        .ok_or_else(|| Stop::Failed("pi-rukas's extension/package.json: not there".to_owned()))?;
     bun_engine_met(&package, &tools.bun, &format!("{what} ({commit})")).map_err(Stop::Failed)?;
-    run_steps(r, &rukas_steps(), say).map_err(Stop::Failed)
+    run_steps(r, &rukas_steps().map_err(Stop::Failed)?, say).map_err(Stop::Failed)
 }
 
 /// pi-rukas's own install, once [`bun_engine_met`] has read the clone, and
 /// the gate's key pair.
-pub fn rukas_steps() -> Vec<Step> {
+pub fn rukas_steps() -> Built<Vec<Step>> {
     let rukas_installed =
         format!("test \"$(cat {PI_RUKAS_INSTALLED})\" = \"$(git -C {PI_RUKAS} rev-parse HEAD)\"");
     let gate_key = format!("{SECRETS}/{GATE_KEY}");
-    vec![
+    Ok(vec![
         // Its installer skips the sandbox image where there is no Docker,
         // as here. The mark says which commit was installed, so a moved
         // clone is installed again.
         unless(
-            incus(
+            user_step(
                 "install pi-rukas",
-                as_user(
-                    PI_RUKAS,
-                    &[],
-                    &[
-                        "sh",
-                        "-c",
-                        &format!("./install.sh && git rev-parse HEAD > {PI_RUKAS_INSTALLED}"),
-                    ],
-                ),
-            ),
-            as_user(HOME, &[], &["sh", "-c", &rukas_installed]),
+                PI_RUKAS,
+                &[],
+                &[
+                    "sh",
+                    "-c",
+                    &format!("./install.sh && git rev-parse HEAD > {PI_RUKAS_INSTALLED}"),
+                ],
+            )?,
+            ON,
+            as_user(HOME, &[], &["sh", "-c", &rukas_installed])?,
         ),
         unless(
-            incus(
+            user_step(
                 "make the gate's key pair",
-                as_user(
-                    HOME,
-                    &[],
-                    &[
-                        "ssh-keygen",
-                        "-q",
-                        "-t",
-                        "ed25519",
-                        "-N",
-                        "",
-                        "-C",
-                        GATE_COMMENT,
-                        "-f",
-                        &gate_key,
-                    ],
-                ),
-            ),
-            exec(&["test", "-s", &gate_key]),
+                HOME,
+                &[],
+                &[
+                    "ssh-keygen",
+                    "-q",
+                    "-t",
+                    "ed25519",
+                    "-N",
+                    "",
+                    "-C",
+                    GATE_COMMENT,
+                    "-f",
+                    &gate_key,
+                ],
+            )?,
+            ON,
+            root(&["test", "-s", &gate_key])?,
         ),
-    ]
+    ])
 }
 
 /// The settings pull's gh files with `token`, the app's token that only
 /// reads the settings repository, and the clone of the settings. git asks gh
 /// for the token, so it is in no URL and no config. pi's gh directory is not
 /// touched: its token covers the factories only.
-pub fn clone_steps(c: &WorkshopMachine<'_>, token: &str) -> Vec<Step> {
-    let gh_env = format!("GH_CONFIG_DIR={PULL_GH}");
-    vec![
+pub fn clone_steps(c: &WorkshopMachine<'_>, token: &str) -> Built<Vec<Step>> {
+    Ok(vec![
         put(&Put {
             path: format!("{PULL_GH}/config.yml"),
             owner: USER,
             mode: "0600",
             text: "version: \"1\"\n".to_owned(),
-        }),
+        })?,
         put(&Put {
             path: format!("{PULL_GH}/hosts.yml"),
             owner: USER,
             mode: "0600",
             text: format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n"),
-        }),
+        })?,
         // A push URL that is no repository: the workshop only reads the clone.
         unless(
-            incus(
+            user_step(
                 "clone the settings",
-                as_user(
-                    HOME,
-                    &[&gh_env],
-                    &[
-                        "git",
-                        "clone",
-                        "--quiet",
-                        "--config",
-                        "credential.helper=!gh auth git-credential",
-                        "--config",
-                        "remote.origin.pushurl=read-only",
-                        &c.settings_url,
-                        CLONE,
-                    ],
-                ),
-            ),
-            exec(&["test", "-d", &format!("{CLONE}/.git")]),
+                HOME,
+                &[("GH_CONFIG_DIR", PULL_GH)],
+                &[
+                    "git",
+                    "clone",
+                    "--quiet",
+                    "--config",
+                    "credential.helper=!gh auth git-credential",
+                    "--config",
+                    "remote.origin.pushurl=read-only",
+                    &c.settings_url,
+                    CLONE,
+                ],
+            )?,
+            ON,
+            root(&["test", "-d", &format!("{CLONE}/.git")])?,
         ),
-    ]
+    ])
 }
 
 /// The gate user's `authorized_keys`: the gate's key, and only it. sshd
@@ -787,8 +633,9 @@ pub fn sudoers(command: &str) -> String {
 
 /// Whether the workshop's container, [`CONTAINER`], is here yet.
 pub fn has_container<R: Runner>(r: &R) -> bool {
-    r.ask("incus", &strings(&["info", CONTAINER]))
-        .is_ok_and(|o| o.ok())
+    r.machines()
+        .status(&Target::Service(ON))
+        .is_ok_and(|s| s != Status::Missing)
 }
 
 fn is_gate_line(l: &str) -> bool {
@@ -798,7 +645,7 @@ fn is_gate_line(l: &str) -> bool {
 
 /// The gate on the host, then, unless the container has applied them
 /// already, the files, programs, skills and units, and a restart.
-pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
+pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
     let mut steps = Vec::new();
     let rules = sudoers(&c.gate_command);
     if f.sudoers != rules {
@@ -869,17 +716,19 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
         ));
     }
     if f.applied.as_deref() == Some(f.digest.as_str()) {
-        return steps;
+        return Ok(steps);
     }
     let (units, files): (Vec<&Put>, Vec<&Put>) = c
         .puts
         .iter()
         .partition(|p| p.path.starts_with("/etc/systemd/"));
-    steps.extend(files.into_iter().map(put));
+    for p in files {
+        steps.push(put(p)?);
+    }
     // A run before the relay left the key where pi can read it.
-    steps.push(incus(
+    steps.push(exec(
         "take the gateway key out of workshop's secrets",
-        exec(&[
+        &[
             "rm",
             "-f",
             "--",
@@ -887,11 +736,11 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
                 "{SECRETS}/{}",
                 settings::gateway_key_env(settings::MILLWRIGHT)
             ),
-        ]),
-    ));
+        ],
+    )?);
     steps.push(patrol_left_on_host(c.bin));
     for p in PROGRAMS {
-        steps.extend(push_program(CONTAINER, c.bin, p));
+        steps.push(machine::install(ON, c.bin, p)?);
     }
     let skills = container_skills();
     // Those a repository put there before go first, so one it dropped, or
@@ -901,10 +750,10 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
         .iter()
         .filter(|s| !skill_names().any(|n| n == *s))
     {
-        steps.push(incus(
+        steps.push(exec(
             &format!("clear the skill {s} of before"),
-            exec(&["rm", "-rf", "--", &format!("{skills}/{s}")]),
-        ));
+            &["rm", "-rf", "--", &format!("{skills}/{s}")],
+        )?);
     }
     let repo_skill = |s: &str| c.repo_skills.iter().any(|r| r == s);
     for s in skill_names()
@@ -915,40 +764,34 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
         let at = format!("{skills}/{s}");
         // Cleared first, so a file a release removed does not stay.
         steps.extend([
-            incus(
-                &format!("clear the skill {s}"),
-                exec(&["rm", "-rf", "--", &at]),
-            ),
-            incus(
+            exec(&format!("clear the skill {s}"), &["rm", "-rf", "--", &at])?,
+            machine::push(
                 &format!("push the skill {s}"),
-                vec![
-                    "file".into(),
-                    "push".into(),
-                    "--recursive".into(),
-                    c.skills.join(s).display().to_string(),
-                    format!("{CONTAINER}{skills}/"),
-                ],
-            ),
+                ON,
+                &c.skills.join(s),
+                &format!("{skills}/"),
+                true,
+            )?,
         ]);
         if repo_skill(s) {
             // Read only to industry: root's, and no one may write it, so
             // nothing the millwright runs, an evolving skill's writer among
             // them, changes another repository's skill.
             steps.extend([
-                incus(
+                exec(
                     &format!("keep the skill {s} root's"),
-                    exec(&["chown", "-R", "root:root", &at]),
-                ),
-                incus(
+                    &["chown", "-R", "root:root", &at],
+                )?,
+                exec(
                     &format!("keep the skill {s} read only"),
-                    exec(&["chmod", "-R", "a-w", &at]),
-                ),
+                    &["chmod", "-R", "a-w", &at],
+                )?,
             ]);
         } else {
-            steps.push(incus(
+            steps.push(exec(
                 &format!("give the skill {s} to {USER}"),
-                exec(&["chown", "-R", &format!("{USER}:{USER}"), &at]),
-            ));
+                &["chown", "-R", &format!("{USER}:{USER}"), &at],
+            )?);
         }
     }
     // Cleared first, so a release with none leaves no other release's
@@ -958,81 +801,70 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
         (settings::SKILL_REPOS_FILE, "the skills repositories"),
     ] {
         let at = format!("{skills}/{file}");
-        steps.push(incus(
-            &format!("clear {what}"),
-            exec(&["rm", "-f", "--", &at]),
-        ));
+        steps.push(exec(&format!("clear {what}"), &["rm", "-f", "--", &at])?);
         if c.skills.join(file).is_file() {
             steps.extend([
-                incus(
+                machine::push(
                     &format!("push {what}"),
-                    vec![
-                        "file".into(),
-                        "push".into(),
-                        c.skills.join(file).display().to_string(),
-                        format!("{CONTAINER}{at}"),
-                    ],
-                ),
-                incus(
+                    ON,
+                    &c.skills.join(file),
+                    &at,
+                    false,
+                )?,
+                exec(
                     &format!("give {what} to {USER}"),
-                    exec(&["chown", &format!("{USER}:{USER}"), &at]),
-                ),
+                    &["chown", &format!("{USER}:{USER}"), &at],
+                )?,
             ]);
         }
     }
-    steps.extend(units.into_iter().map(put));
+    for p in units {
+        steps.push(put(p)?);
+    }
     steps.extend([
-        incus(
-            "systemd: read the units",
-            exec(&["systemctl", "daemon-reload"]),
-        ),
-        incus(
+        exec("systemd: read the units", &["systemctl", "daemon-reload"])?,
+        exec(
             "pull the settings every five minutes",
-            exec(&[
-                "systemctl",
-                "enable",
-                "--now",
-                "industry-workshop-pull.timer",
-            ]),
-        ),
+            &systemd_argv("enable", &["--now"], "industry-workshop-pull.timer"),
+        )?,
         // The workshop reads the settings from the clone when it starts, and the
         // timer can be five minutes behind what this run read. A pull that
         // fails is left to the timer: it is no reason to keep the workshop down.
-        incus(
+        exec(
             "bring the settings clone up to date",
-            exec(&[
+            &[
                 "sh",
                 "-c",
                 "systemctl start industry-workshop-pull.service || true",
-            ]),
-        ),
-        incus(
+            ],
+        )?,
+        exec(
             "start the relay at boot",
-            exec(&["systemctl", "enable", "industry-workshop-relay.service"]),
-        ),
-        incus(
+            &systemd_argv("enable", &[], "industry-workshop-relay.service"),
+        )?,
+        exec(
             "start the relay with what was written",
-            exec(&["systemctl", "restart", "industry-workshop-relay.service"]),
-        ),
-        incus(
+            &systemd_argv("restart", &[], "industry-workshop-relay.service"),
+        )?,
+        exec(
             "start the workshop at boot",
-            exec(&["systemctl", "enable", "industry-workshop.service"]),
-        ),
+            &systemd_argv("enable", &[], "industry-workshop.service"),
+        )?,
         // Restarted, not only started: a new program or secret is read
         // when serve starts. The sessions resume from the state.
-        incus(
+        exec(
             "start the workshop with what was written",
-            exec(&["systemctl", "restart", "industry-workshop.service"]),
-        ),
-        patrol_left_in_container(),
+            &systemd_argv("restart", &[], "industry-workshop.service"),
+        )?,
+        patrol_left_in_container()?,
         put(&Put {
             path: APPLIED.to_owned(),
             owner: "root",
             mode: "0600",
             text: format!("{}\n", f.digest),
-        }),
+        })?,
     ]);
-    steps
+    Ok(steps)
 }
 
 /// The scan user 1.x's night guard made in the workshop's container.
@@ -1048,7 +880,7 @@ const PATROL_SCAN: &str = "patrol-scan";
 /// part is skipped when it is not there, so a
 /// container that never ran 1.x passes. Delete this and
 /// [`patrol_left_on_host`] once no 1.x host remains.
-fn patrol_left_in_container() -> Step {
+fn patrol_left_in_container() -> Built<Step> {
     let paths = [
         "/etc/sudoers.d/industry-patrol",
         "/etc/sudoers.d/.industry-patrol.new",
@@ -1058,9 +890,9 @@ fn patrol_left_in_container() -> Step {
         "/var/lib/patrol-scan",
     ]
     .join(" ");
-    incus(
+    exec(
         "take away what 1.x's patrol left in the container",
-        exec(&[
+        &[
             "sh",
             "-c",
             &format!(
@@ -1068,7 +900,7 @@ fn patrol_left_in_container() -> Step {
                  && if id -u {PATROL_SCAN} >/dev/null 2>&1; then userdel {PATROL_SCAN}; fi \
                  && if getent group {PATROL_SCAN} >/dev/null; then groupdel {PATROL_SCAN}; fi"
             ),
-        ]),
+        ],
     )
 }
 
@@ -1359,6 +1191,7 @@ fn puts(
     out
 }
 
+/// What a command on the host printed, trimmed, when it exited 0.
 pub(crate) fn asked<R: Runner>(r: &R, program: &str, args: &[String]) -> Option<String> {
     r.ask(program, args)
         .ok()
@@ -1366,45 +1199,31 @@ pub(crate) fn asked<R: Runner>(r: &R, program: &str, args: &[String]) -> Option<
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
 }
 
-/// The digest the container has applied: `None` when it has applied
-/// nothing yet. A read that fails for any other reason stops the verb,
-/// since taking it as "nothing applied" would push every file again to a
-/// container that may well be live.
 /// The skills from other repositories the container's own record names.
 /// A container that does not answer has none to clear: the worst left is a
 /// skill a repository dropped, never a skill lost.
 fn repo_skills_before<R: Runner>(r: &R) -> Vec<String> {
     let at = format!("{}/{}", container_skills(), settings::SKILL_REPOS_FILE);
-    r.ask("incus", &exec(&["cat", &at]))
+    machine::read(r, ON, &at)
         .ok()
-        .filter(Output::ok)
-        .map(|o| settings::installed_skill_repos(&String::from_utf8_lossy(&o.stdout)))
+        .flatten()
+        .map(|text| settings::installed_skill_repos(&text))
         .unwrap_or_default()
         .into_iter()
         .flat_map(|r| r.skills)
         .collect()
 }
 
+/// The digest the container has applied: `None` when it has applied
+/// nothing yet. A read that fails for any other reason stops the verb,
+/// since taking it as "nothing applied" would push every file again to a
+/// container that may well be live.
 fn applied<R: Runner>(r: &R) -> Result<Option<String>, Stop> {
-    applied_of(r.ask("incus", &exec(&["cat", APPLIED]))).map_err(|e| {
+    machine::read(r, ON, APPLIED).map_err(|e| {
         Stop::Failed(format!(
             "workshop's container did not answer what it has applied ({APPLIED}): {e}"
         ))
     })
-}
-
-/// [`applied`]'s answer from `cat`'s: the digest, no file, or why not.
-/// Only `cat`'s own "No such file or directory" is a missing file; `incus
-/// exec` also exits non-zero when the container is not running.
-fn applied_of(got: std::io::Result<Output>) -> Result<Option<String>, String> {
-    let o = got.map_err(|e| e.to_string())?;
-    if o.ok() {
-        Ok(Some(String::from_utf8_lossy(&o.stdout).trim().to_owned()))
-    } else if o.stderr.starts_with("cat:") && o.stderr.ends_with("No such file or directory") {
-        Ok(None)
-    } else {
-        Err(o.failure())
-    }
 }
 
 /// A path that can stand in the gate's command: absolute, with nothing that
@@ -1649,11 +1468,13 @@ pub fn create<R: Runner>(
     let digest = digest(&c).map_err(Stop::Failed)?;
 
     names_again(r, l, s, say)?;
-    run_steps(r, &container_steps(&c), say).map_err(Stop::Failed)?;
+    run_steps(r, &container_steps(&c).map_err(Stop::Failed)?, say).map_err(Stop::Failed)?;
     rukas(r, &tools, say)?;
-    let cloned = r
-        .ask("incus", &exec(&["test", "-d", &format!("{CLONE}/.git")]))
-        .is_ok_and(|o| o.ok());
+    let cloned = machine::holds(
+        r,
+        ON,
+        &root(&["test", "-d", &format!("{CLONE}/.git")]).map_err(Stop::Failed)?,
+    );
     if cloned {
         say("the settings clone: already there");
     } else {
@@ -1666,17 +1487,15 @@ pub fn create<R: Runner>(
         // The workshop's setup is a host command's: a token that reads the
         // settings' code alone, over that one repository.
         let token = provision::github::mint_read(r, &app, settings_repo).map_err(Stop::Failed)?;
-        run_steps(r, &clone_steps(&c, &token), say).map_err(Stop::Failed)?;
+        run_steps(r, &clone_steps(&c, &token).map_err(Stop::Failed)?, say).map_err(Stop::Failed)?;
     }
-    let public = asked(
-        r,
-        "incus",
-        &exec(&["cat", &format!("{SECRETS}/{GATE_KEY}.pub")]),
-    )
-    .and_then(|t| ed25519(&t))
-    .ok_or_else(|| {
-        Stop::Failed("the gate's public key in the container is not an ed25519 key".to_owned())
-    })?;
+    let public = machine::read(r, ON, &format!("{SECRETS}/{GATE_KEY}.pub"))
+        .ok()
+        .flatten()
+        .and_then(|t| ed25519(&t))
+        .ok_or_else(|| {
+            Stop::Failed("the gate's public key in the container is not an ed25519 key".to_owned())
+        })?;
     let found = Found {
         gate_public: public,
         gate_keys: gate_keys_now,
@@ -1693,7 +1512,7 @@ pub fn create<R: Runner>(
         Some(_) => say("workshop's files, programs and skills: changed, applying them again"),
         None => say("workshop's files, programs and skills: none applied yet, applying them"),
     }
-    run_steps(r, &workshop_steps(&c, &found), say).map_err(Stop::Failed)?;
+    run_steps(r, &workshop_steps(&c, &found).map_err(Stop::Failed)?, say).map_err(Stop::Failed)?;
     Ok(())
 }
 

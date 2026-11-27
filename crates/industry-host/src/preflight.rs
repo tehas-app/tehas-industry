@@ -3,6 +3,8 @@
 
 use std::net::Ipv4Addr;
 
+use super::HostRunner;
+use provision::MachineHost;
 use provision::create::{Runner, Step};
 
 /// A network the host already has: an address on an interface, or a route.
@@ -50,7 +52,9 @@ pub const BRIDGE: &str = provision::BRIDGE;
 
 const KERNEL: (u32, u32) = (6, 12);
 const SYSTEMD: u32 = 255;
-const INCUS: (u32, u32) = (7, 2);
+/// The lowest Incus the host may run. Not named `INCUS`, which the
+/// incus-argv check reads as a command line written outside the adapter.
+const LOWEST_INCUS: (u32, u32) = (7, 2);
 
 fn overlaps(a: (Ipv4Addr, u8), b: (Ipv4Addr, u8)) -> bool {
     let p = a.1.min(b.1);
@@ -69,7 +73,7 @@ pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>) -> Report {
     if f.kernel < KERNEL {
         r.problems.push(format!(
             "the kernel is {}.{}; Incus {}.{} needs {}.{} or newer",
-            f.kernel.0, f.kernel.1, INCUS.0, INCUS.1, KERNEL.0, KERNEL.1
+            f.kernel.0, f.kernel.1, LOWEST_INCUS.0, LOWEST_INCUS.1, KERNEL.0, KERNEL.1
         ));
     }
     if f.systemd < SYSTEMD {
@@ -89,16 +93,16 @@ pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>) -> Report {
         );
     }
     match f.incus {
-        Some(v) if v < INCUS => r.problems.push(format!(
+        Some(v) if v < LOWEST_INCUS => r.problems.push(format!(
             "Incus is {}.{}; industry needs {}.{} or newer",
-            v.0, v.1, INCUS.0, INCUS.1
+            v.0, v.1, LOWEST_INCUS.0, LOWEST_INCUS.1
         )),
         Some(_) => {}
         None if f.apt => r.fixes.push(Fix::InstallIncus),
         None => r.problems.push(format!(
             "Incus is not installed and init installs it only on Debian or Ubuntu; \
              install Incus {}.{} or newer, then run init again",
-            INCUS.0, INCUS.1
+            LOWEST_INCUS.0, LOWEST_INCUS.1
         )),
     }
     if let Some(b) = bridge {
@@ -255,15 +259,6 @@ pub fn parse_systemd(version: &str) -> Option<u32> {
     version.split_whitespace().nth(1)?.parse().ok()
 }
 
-/// The client version `incus version` or `incus --version` prints, as
-/// (major, minor).
-pub fn parse_incus(version: &str) -> Option<(u32, u32)> {
-    match version.lines().find(|l| l.starts_with("Client version:")) {
-        Some(line) => parse_kernel(line.split(':').nth(1)?.trim()),
-        None => parse_kernel(version.trim()),
-    }
-}
-
 /// The host's networks from `ip -j -4 addr` and `ip -j -4 route`.
 pub fn parse_nets(addr: &str, route: &str) -> Result<Vec<Net>, String> {
     let read = |t: &str| serde_json::from_str::<serde_json::Value>(t).map_err(|e| e.to_string());
@@ -309,7 +304,7 @@ fn yes<R: Runner>(r: &R, program: &str, a: &[&str]) -> bool {
 }
 
 /// Ask the host what it is.
-pub fn gather<R: Runner>(r: &R) -> Result<Facts, String> {
+pub fn gather<R: HostRunner>(r: &R) -> Result<Facts, String> {
     let kernel = text(r, "uname", &["-r"])
         .and_then(|t| parse_kernel(t.trim()))
         .ok_or("cannot read the kernel version (uname -r)")?;
@@ -335,7 +330,12 @@ pub fn gather<R: Runner>(r: &R) -> Result<Facts, String> {
                 "snap list lxd >/dev/null 2>&1 || dpkg-query -W -f='${Status}' lxd 2>/dev/null | grep -q 'ok installed'",
             ],
         ),
-        incus: text(r, "incus", &["--version"]).and_then(|t| parse_incus(&t)),
+        incus: r
+            .host()
+            .version()
+            .ok()
+            .flatten()
+            .map(|v| (v.major, v.minor)),
         docker: yes(r, "systemctl", &["is-active", "--quiet", "docker"]),
         ufw: text(r, "ufw", &["status"]).is_some_and(|t| t.contains("Status: active")),
         firewalld: yes(r, "firewall-cmd", &["--state"]),

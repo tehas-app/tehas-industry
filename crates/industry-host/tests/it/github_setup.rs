@@ -147,6 +147,14 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         self.input(program, args, b"")
     }
@@ -482,7 +490,9 @@ fn check_lists_missing_repos_with_link() {
     assert!(lines.contains("example-org/acme-web: ok"), "{lines}");
     assert!(lines.contains("example-org/settings: ok"), "{lines}");
     assert!(lines.contains("tehas-app/tehas-factory: ok"), "{lines}");
-    assert!(lines.contains("tehas-app/tehas-industry: ok"), "{lines}");
+    // Industry's releases need no credential (#1824): its repository is
+    // never asked for.
+    assert!(!lines.contains("tehas-app/tehas-industry"), "{lines}");
     assert!(
         lines.contains(
             "other-org/releases: missing — install: https://github.com/apps/example-org-industry/installations/new"
@@ -543,8 +553,8 @@ fn check_lists_a_public_release_repository_as_needing_no_installation() {
         lines.contains("tehas-app/tehas-factory: ok (public, no installation needed)"),
         "{lines}"
     );
-    // Industry's own repository is private on the fake: still looked up.
-    assert!(lines.contains("tehas-app/tehas-industry: ok"), "{lines}");
+    // Industry's own repository is not asked for at all (#1824).
+    assert!(!lines.contains("tehas-app/tehas-industry"), "{lines}");
     assert!(report.ok(), "{lines}");
 }
 
@@ -909,10 +919,10 @@ fn setup_takes_an_existing_app() {
     assert_eq!(r.count("app-manifests"), 0);
 }
 
+/// A host with no bridge yet.
 fn init_host() -> common::Host {
     let h = common::Host::default();
-    h.answer("incus network show incusbr0", 1, "");
-    h.answer("incus profile device get default eth0", 1, "");
+    h.port().with_bridge(None);
     h
 }
 

@@ -225,7 +225,7 @@ fn a_mixed_case_person_s_own_change_does_not_move_their_press() {
     let p = Pending {
         kind: "hold".into(),
         choice: None,
-        by: "janit".into(),
+        by: "jules".into(),
         at: 100,
     };
     let row = |who: &str| HistoryRow {
@@ -235,6 +235,6 @@ fn a_mixed_case_person_s_own_change_does_not_move_their_press() {
         source: Source::Person(who.into()),
         what: "this left tehas:ready".into(),
     };
-    assert!(!moved(&p, &[row("JaniT")]));
+    assert!(!moved(&p, &[row("JuleS")]));
     assert!(moved(&p, &[row("mallory")]));
 }

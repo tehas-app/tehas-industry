@@ -64,8 +64,14 @@ so the names are written down and a test holds them.
   public name may go until v2.0.0-beta.1, the 2.0 freeze, when the owner's
   2.0 decision removes the thing it names and "Changed in 2.0" below lists
   it with its readers. Such a pull request writes the list again and adds
-  the name to `retired.names`. From beta.1 on, the list is only added to in
-  2.x: a name on it goes only in the next major release. The cases: #1550
+  the name to `retired.names`, with exceptions by design. These leave the
+  list with no `retired.names` line:
+  - a setting that 2.0 ignores, which a load notes and goes past, and a
+    secret that `industry upgrade` unsets;
+  - a name that moved to building or internal and is still in the code,
+    since `retired.names` would then match it where it stays.
+  "Changed in 2.0" lists them all the same. From beta.1 on, the list is
+  only added to in 2.x: a name on it goes only in the next major release. The cases: #1550
   (the owner allowed factory-api's new items) and #1577 (the Protolab).
 
 ## How the list is kept
@@ -400,7 +406,7 @@ its verb `tehas answer`. The answer action of `POST
 /obeya/f/<factory>/ticket/<n>/act` takes the press:
 
 ```json
-{"issue": 434, "choice": "option:2", "by": "janit"}
+{"issue": 434, "choice": "option:2", "by": "jules"}
 ```
 
 - `issue` is the route's ticket.
@@ -535,6 +541,11 @@ whatever uses it.
 - `remanufacture count --json`. Its one reader is the
   millwright-remanufacture skill, which ships in the same release, so it has
   no version key, schema or sample (Decisions).
+- provision's machine port and its Incus adapter: `Machines`,
+  `MachineState`, `MachineHost`, `BridgeProbe`, their values and `Fault`,
+  `IncusMachines` and its transports, and the fake world behind the
+  `fakes` feature. Only industry's own crates call them ("Changed in
+  2.0", "Incus goes through the machine port").
 - factory-api's argument builders, the shell quoter and the three free mcp
   readers (`mcp::history_line`, `mcp::session_ended` and
   `mcp::status_of_health`). Only industry's own crates read them, and those
@@ -624,7 +635,7 @@ later 2.x release sends it as written here, and a reader accepts it now.
     "issue": 433,
     "title": "Issue 433",
     "url": "https://github.com/acme/acme-web/issues/433",
-    "author": "janit",
+    "author": "jules",
     "createdAt": 1793781600,
     "state": {"kind": "in_review", "says": "Waiting for a merge", "tone": "wait"},
     "hold": null,
@@ -856,6 +867,19 @@ plan's Decisions say so.
    beside a span. A span itself (`2h`) is free text in a grammar, not a
    value from a set, so it has no line. (`[backend] kind` had `value`
    lines too, and is building since IND-B75: see "What is building".)
+
+## A factory without industry
+
+Industry is a soft requirement of tehas 2.0. A factory with an industry is
+the standard setup, but a tehas factory runs on its own, and nothing in
+industry 2.0 is needed for a factory to work: all practical work stays in
+the factory, which makes the product and records its data, while industry
+manages the work and reads that data. This is the owner's decision of
+2026-11-24. tehas says the same in its own terms: "A factory that runs on
+its own has no `checks.manager`, and its status is decided as before"
+(`host/docs/tools-health.md` at v2.0.0-beta.1). The rule that follows from
+it: each surface here that a factory or a plugin reaches has an answer for
+the case with no industry, and none is one a factory needs to run.
 
 ## Changed in 2.0
 
@@ -1917,6 +1941,7 @@ ports changes:
 | --- | --- | --- |
 | A skills repository that is public | behaviour | Operators. `industry upgrade` reads a public `[[skills]]` repository with no credential, where it minted the App's read token for every one; a private one is read with the App's token over that one repository, as before |
 | A tehas release `industry factory create` downloads | behaviour | Operators. A public release repository is read with no credential, where the token of the operator's `gh` sign-in on the host went with it when there was one. A private one is read with the App's token over that one repository, as before |
+| Industry's own release `industry upgrade`, `industry bootstrap` and `deploy/install` download | behaviour | Operators. Read with no credential from object storage, public read and listing off: `<root>/<tag>/<file>`, and `<root>/latest` naming the newest stable tag, the root `provision::layout::release::ROOT` (tehas-industry#1824). Each tarball's signature is checked as before. `industry github check` no longer asks for the App on tehas-industry. `deploy/install` takes no `--app-id`, `--app-key-file` or `--token-file` (64), and refuses a `latest` that names a pre-release. The release workflow never moves `latest` to a tag older than the one it names |
 | A token of the App with no scope | behaviour | Operators. `industry github check`'s test token reads code alone, over the one repository it was made for, where it had every permission of the installation over every repository. A token of permissions industry does not mint (other than code read, or an agent's) is refused before any request |
 | The words of a failed read or token | log line | Operators. A refused or failed release, tag, tarball or token read says the ports' outcome in our words after what was read (`the release v1.2.0 of tehas-app/tehas-industry: not found, or not visible to this actor`), where it said GitHub's status (`GitHub answered 404 to ...`) |
 | A tag of a skills repository | behaviour | Operators. An annotated tag is followed to its commit by the code host's own read. It follows a tag of a tag of a commit, two annotated tags deep, and refuses a deeper chain as an answer that does not read, where industry followed three annotated tags deep itself; a tag of anything but a commit is still refused |
@@ -2242,20 +2267,6 @@ and frozen, as its row above says.
 | --- | --- | --- |
 | `factory::api_args`, `disk::disk_args`, `history_after`, `history_all`, `start_args`, `OrderSet::args`, `factory::update_args`, `factory::state_pack_args`, `factory::state_unpack_args`, `disk_cycles_args`, `settings_rules::rules_args`, `settings_rules::valid_args`, `factory::quote`, `mcp::history_line`, `mcp::session_ended` and `mcp::status_of_health` leave `api/surface-2.0.txt` as internal | `factory-api` fn and method | provision (its host steps, adopt and archive), fleet (its report), millwright (its backend) and gate-client (its probe); the mcp binary reads its three readers. All are industry's own crates, shipping together. No action for an adopter: nothing outside industry reads them |
 
-The argument builders that make a tehas command line for a step that runs
-beside or before a `Backend`, the shell quoter, and the three free mcp
-readers the mcp binary calls are internal too, by a different road: read
-only by industry's own crates, which ship together, they leave the frozen
-list as internal (the generator's `NOT_PUBLIC`) rather than becoming
-`pub(crate)`. Their `pub` stays, so `retired.names` takes no line, and a
-later 2.x drops them once their host steps move onto the ports
-(IND-G9, tehas-5b's ruling 2026-11-25). `refresh_pr_args` stays public
-and frozen, as its row above says.
-
-| Changed | Kind | Readers |
-| --- | --- | --- |
-| `factory::api_args`, `disk::disk_args`, `history_after`, `history_all`, `start_args`, `OrderSet::args`, `factory::update_args`, `factory::state_pack_args`, `factory::state_unpack_args`, `disk_cycles_args`, `settings_rules::rules_args`, `settings_rules::valid_args`, `factory::quote`, `mcp::history_line`, `mcp::session_ended` and `mcp::status_of_health` leave `api/surface-2.0.txt` as internal | `factory-api` fn and method | provision (its host steps, adopt and archive), fleet (its report), millwright (its backend) and gate-client (its probe); the mcp binary reads its three readers. All are industry's own crates, shipping together. No action for an adopter: nothing outside industry reads them |
-
 ### The tickets and releases answers say what they left out
 
 An open ticket whose read failed was left out of Obeya's tickets and
@@ -2393,6 +2404,30 @@ change.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | A title or body change is refused while the ticket or its epic is planned or built, as adding a point is: `POST /obeya/f/<f>/ticket/<n>/change` answers `409` with `text`'s sentence, and before the first sync `409` "The work order has not been read yet." | behaviour | Obeya, whose fixture mirrors it: it reads a 409 by its status and shows the sentence. No `factory-api` item changes, so the end-to-end tests are not affected |
+
+### Incus goes through the machine port
+
+Industry acts on a factory's machine, the service containers and the
+host's Incus through one port (IND-G1): provision's `Machines`, with the
+reads alone in `MachineState`, the host's side in `MachineHost` and the
+probe on the bridge in `BridgeProbe`. One adapter, provision's
+`IncusMachines`, writes Incus's command lines and reads its answers; no
+other code spells either. The binaries pass it in, and the tests drive
+the port's fake world, or the adapter over recorded samples. What it
+changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A run on a machine has a bound | behaviour | Operators. The install's runs, a service container's runs, `useradd` and `daemon-reload`, a start, the disk guard's cycles read and archive's removal of its export each end at a bound, where they had none or the host's alone; the machine ends a run a little before the host does. A launch, a push, a resize, a device change and a copy down keep the bounds they had until IND-B1. The figures are in CHANGELOG.md |
+| The words of a failed machine step | log line | Operators. A call with no answer says `<what>: incus: no answer in <bound>`, a run ended in the machine `<what>: ended by its limit: <its last line>`, and a failed start quotes Incus's own words. A limit Incus would not take stops `factory create` |
+| What is asked of Incus | behaviour | Operators reading Incus's log. The doctor, init's next lines and the workshop's container check ask an instance's state (`query /1.0/instances/<n>/state`), where they asked `incus info`; the network device step runs a `device set` after an override |
+
+No public name of the surface changes. provision's own names that went
+on the way (the old step forms, the boot poll and the sizes of create,
+the hold note's key and the root paths nothing outside provision used)
+are in `retired.names`. `provision::backend`, the factory API's `Backend`
+over Incus, keeps its path. No `factory-api` item changes, so the
+end-to-end tests are not affected.
 
 ### Decided, and not made yet
 

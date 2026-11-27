@@ -544,14 +544,14 @@ async fn serves_a_factory_end_to_end() {
                 json!({"events": [], "next": "c1"}),
             ),
     );
-    let page = json!({"data": {"repository": {"issues": {
-        "pageInfo": {"hasNextPage": false, "endCursor": null},
-        "nodes": [{"__typename": "Issue", "number": 9, "title": "Fix <b>map</b>",
-                   "state": "OPEN", "body": "", "labels": {"nodes": [{"name": "tehas:ready"}]},
-                   "subIssues": {"nodes": []}, "comments": {"nodes": []},
-                   "closedByPullRequestsReferences": {"nodes": []}}]}}}});
+    // Issue 9, open and ready, as the board's question of the open work
+    // reads it. GitHub answers no GraphQL question anonymously, so the fake
+    // writes the node in the question's shape (tickets::digest_fields,
+    // beside_fields and board::item_fields), not from a recording.
+    let mut nine = fake::OpenIssue::new(9, "Fix <b>map</b>");
+    nine.labels = vec!["tehas:ready".to_owned()];
     let gh = fake::start(fake::Script {
-        pages: vec![page],
+        open_work: Some(vec![nine]),
         ..Default::default()
     });
     let s = setup(&mcp.url);
@@ -588,28 +588,20 @@ async fn serves_a_factory_end_to_end() {
     );
     assert!(headers.get("set-cookie").is_none(), "{headers:?}");
 
-    // The queue is read through tehas's ports (I4 slice 18): the board's
-    // question is the adapter's, which the shared stand-in does not answer,
-    // so the sync pauses in our words and sends the factory no order. The
-    // queue's sync itself is tested on tehas's fake World (workshop-sync's
-    // queue_ports and github tests), and the board's questions on the
-    // adapter's replays.
+    // The queue is read from GitHub, and the rule's ranking goes to the
+    // factory as its start order.
     let mut q = Value::Null;
     for _ in 0..200 {
         q = serde_json::from_str(&s.ask("GET", "/api/acme-web/queue", None).await.1).unwrap();
-        if !q["paused"].is_null() {
+        if !q["view"].is_null() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let paused = q["paused"].as_str().unwrap_or_default();
-    assert!(paused.starts_with("the open tickets' read: "), "{q}");
+    assert_eq!(q["view"]["loose"]["9"]["title"], "Fix <b>map</b>", "{q}");
+    assert_eq!(q["next"], json!([9]));
     assert!(
-        !paused.contains("GraphQL"),
-        "our words, never GitHub's: {q}"
-    );
-    assert!(
-        !gate_asked(&s).contains("factory order acme-web --issues"),
+        gate_asked(&s).contains("factory order acme-web --issues 9 --only"),
         "{}",
         gate_asked(&s)
     );

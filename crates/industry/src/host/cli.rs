@@ -6,6 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use industry_host::HostRunner;
 use industry_host::bootstrap;
 use industry_host::check;
 use industry_host::creds::{self, elevate, elevate_obeya, elevate_wizard, elevate_workshop};
@@ -781,8 +782,7 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
         return Err(format!("ssh {target}: {}", uname.failure()));
     }
     let arch = provision::layout::release::arch(&String::from_utf8_lossy(&uname.stdout))?;
-    let dir = std::env::temp_dir().join(format!("industry-bootstrap-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dir = staging_dir()?;
     let done = (|| {
         say(&format!("download {tag} for {arch}"));
         bootstrap::download(&r, tag, arch, &dir)?;
@@ -811,6 +811,33 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
     ))
 }
 
+/// A new folder of this user's alone under the temporary directory, for
+/// bootstrap's downloads. Made with mkdir, never reused: a name someone else
+/// made first, a symlink among them, is passed over, so no download is
+/// written through it.
+fn staging_dir() -> Result<std::path::PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let base = std::env::temp_dir();
+    for _ in 0..16 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let dir = base.join(format!(
+            "industry-bootstrap-{}-{nanos:09}",
+            std::process::id()
+        ));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        }
+    }
+    Err(format!(
+        "{}: no new folder for the download",
+        base.display()
+    ))
+}
+
 fn upgrade(args: &[String]) -> Option<ExitCode> {
     let (mut wanted, mut force) = (None, false);
     let mut it = args.iter();
@@ -831,7 +858,7 @@ fn upgrade(args: &[String]) -> Option<ExitCode> {
 /// concierge gate first, then [`upgrade::run`]. The runner is a parameter,
 /// public for the wiring test, which shows the gate refusing before the
 /// run asks the host anything.
-pub fn upgrade_gated<R: Runner>(r: &R, wanted: Option<&str>, force: bool) -> Option<ExitCode> {
+pub fn upgrade_gated<R: HostRunner>(r: &R, wanted: Option<&str>, force: bool) -> Option<ExitCode> {
     match upgrade::container_left(r) {
         Ok(Some(e)) | Err(e) => {
             say(&e);

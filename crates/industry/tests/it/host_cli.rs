@@ -13,6 +13,7 @@ use provision::backend::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
 use provision::layout::answers::{self, Answers};
+use provision::{FakeMachines, Machines, Presence, Target};
 use testing::TestDir;
 use testing::fake_host::{self, Reply};
 
@@ -43,13 +44,20 @@ fn archive_is_a_command_of_the_host() {
     assert!(factory_ops().contains(&"archive"));
 }
 
-/// The real machine, faked: the concierge gate asks it one question.
+/// The real machine, faked: the concierge gate asks the machine port's
+/// fake world one question, and the host's commands are kept.
 #[derive(Default)]
-struct Fake(fake_host::Host);
+struct Fake(fake_host::Host, FakeMachines);
 
 impl Fake {
-    fn answer(&self, starts: &str, status: i32, stdout: &str) {
-        self.0.answer(starts, status, stdout);
+    /// The 1.x concierge's container there, stopped, or gone.
+    fn concierge(&self, there: bool) {
+        let p = if there {
+            Presence::Stopped
+        } else {
+            Presence::Missing
+        };
+        self.1.machine(&Target::of("concierge").unwrap(), p);
     }
 
     fn ran(&self, starts: &str) -> bool {
@@ -71,6 +79,14 @@ fn out(reply: Reply) -> Output {
 }
 
 impl Runner for Fake {
+    fn machines(&self) -> impl Machines + '_ {
+        &self.1
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        &self.1
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         Ok(out(self.0.call(program, args)))
     }
@@ -80,13 +96,49 @@ impl Runner for Fake {
     }
 }
 
+impl industry_host::HostRunner for Fake {
+    fn host(&self) -> impl provision::MachineHost + provision::BridgeProbe + '_ {
+        provision::over_runner(self)
+    }
+}
+
 #[test]
 fn the_upgrade_refuses_beside_the_concierge_before_it_runs() {
     let f = Fake::default();
-    f.answer("incus list --format csv -c n ^concierge$", 0, "concierge\n");
+    f.concierge(true);
     assert_eq!(upgrade_gated(&f, None, false), Some(ExitCode::from(78)));
     // None of the run's own asking happened: the gate stopped it.
     assert!(!f.ran("uname"), "upgrade::run was reached");
+}
+
+#[test]
+fn a_concierge_question_not_answered_refuses_both_gates() {
+    // A host whose machine tools do not answer is not a host without the
+    // container: both gates refuse, as they do beside it.
+    let f = Fake::default();
+    f.1.unreachable();
+    assert_eq!(upgrade_gated(&f, None, false), Some(ExitCode::from(78)));
+    assert!(!f.ran("uname"), "upgrade::run was reached");
+    let d = TestDir::new("industry-concierge-unanswered");
+    let l = Layout::under(&d);
+    answers::save(
+        &l,
+        &Answers {
+            settings_url: "git@github.com:acme/settings.git".into(),
+            settings_dir: None,
+            names: None,
+        },
+    )
+    .unwrap();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let s = settings::load(&example).unwrap();
+    let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l);
+    assert!(
+        refused.iter().any(|line| line
+            == "cannot tell whether the container concierge is on this host: \
+                cannot reach the machine host; nothing was changed"),
+        "{refused:?}"
+    );
 }
 
 #[test]
@@ -105,7 +157,7 @@ fn the_root_settings_check_refuses_with_the_concierge_container() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let s = settings::load(&example).unwrap();
     let f = Fake::default();
-    f.answer("incus list --format csv -c n ^concierge$", 0, "concierge\n");
+    f.concierge(true);
     let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l);
     assert!(
         refused
@@ -115,7 +167,7 @@ fn the_root_settings_check_refuses_with_the_concierge_container() {
     );
     // The container gone: the same check no longer names it.
     let f = Fake::default();
-    f.answer("incus list --format csv -c n ^concierge$", 0, "");
+    f.concierge(false);
     let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l);
     assert!(
         !refused.iter().any(|line| line.contains("concierge")),
