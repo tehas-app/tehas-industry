@@ -2,13 +2,14 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
-## Unreleased
+## v2.0.0-beta.3 (2026-11-27)
 
-Changes since v2.0.0-beta.2.
+The third beta, since v2.0.0-beta.2. Incus projects come to the machine port here (#1869): industry reads and runs its machines in a named project of its own, and a host whose client selected another says so. The bounded run has one owner too (#1872). It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release.
 
 ### Factory machines
 
 - A machine is read as missing only on Incus's own absence lines. An `Error: Project not found` answer faults the state read now, naming the question and quoting Incus's line, where it reported every machine as `Missing`: on a host whose selected Incus project is the wrong one, the fleet report, the destroy question and the resize check say so. The hold read and the upgrade's removal fault too where silence meant gone. #1869
+- The bounded rule (start a program, feed it, wait to a bound, end it the way the caller says, keep what came out) is one crate now, where millwright and provision each kept a copy (#1872). Nothing changes for its readers: `<name>: ended by its limit: <line>` and `<name>: no answer in <bound>` say the same bytes. It converged two copies in passing: a millwright group run honours the terminal rule now, a reap no longer lets a reused pid be killed as a group, and a millwright capture timeout takes the readers' 1 s grace as provision's always did.
 
 ### The host
 
