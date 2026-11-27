@@ -938,6 +938,7 @@ fn facts() -> industry_host::preflight::Facts {
         ufw: false,
         firewalld: false,
         nets: Vec::new(),
+        project: None,
     }
 }
 

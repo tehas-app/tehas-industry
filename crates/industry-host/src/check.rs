@@ -14,8 +14,7 @@ use provision::create::{self, Runner};
 use provision::layout::Layout;
 use provision::layout::units::{ENABLE, units};
 use provision::{
-    BridgeProbe, Fault, GuestPath, MachineName, MachineState, Machines, Reach, Service, Status,
-    Target,
+    BridgeProbe, GuestPath, MachineName, MachineState, Machines, Reach, Service, Status, Target,
 };
 
 use super::HostRunner;
@@ -51,10 +50,14 @@ fn reach(probe: &impl BridgeProbe, s: &Settings, failed: &mut Vec<String>) {
     }
 }
 
+/// One read says the machine is gone and the strict read says it is there:
+/// nothing is guessed from a pair that disagrees.
+const GONE_AND_THERE: &str = "its state says it is not there and the host's list says it is";
+
 /// A factory's machine as init and the doctor read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {
-    /// Not there, or the host cannot be asked.
+    /// The port's strict read answered, and the machine is not there.
     Missing,
     Running,
     Stopped,
@@ -63,16 +66,25 @@ pub enum Found {
 }
 
 /// What the host says of factory `name`'s machine. A name no machine can
-/// have, or a state that does not read, is an error: the host answered,
-/// so it is never taken for a machine not made.
+/// have, or a read that cannot answer, is an error: whether a machine is
+/// there is the port's strict read's answer, so a broken read never passes
+/// as a machine not made.
 pub fn found<R: Runner>(r: &R, name: &str) -> Result<Found, String> {
     let m = MachineName::new(name).map_err(|e| e.to_string())?;
-    match r.machines().status(&Target::Factory(m)) {
-        Ok(Status::Running) => Ok(Found::Running),
-        Ok(Status::Stopped) => Ok(Found::Stopped),
-        Ok(Status::Other(word)) => Ok(Found::Other(word)),
-        Err(f @ Fault::Unread { .. }) => Err(f.to_string()),
-        Ok(Status::Missing) | Err(_) => Ok(Found::Missing),
+    let t = Target::Factory(m);
+    match r.machines().exists(&t) {
+        Ok(false) => Ok(Found::Missing),
+        Err(f) => Err(f.to_string()),
+        // The machine is there; only its word is still unknown. A state
+        // that still says it is not, or that does not read, is an error:
+        // the two reads disagree, and nothing is guessed from that.
+        Ok(true) => match r.machines().status(&t) {
+            Ok(Status::Running) => Ok(Found::Running),
+            Ok(Status::Stopped) => Ok(Found::Stopped),
+            Ok(Status::Other(word)) => Ok(Found::Other(word)),
+            Ok(Status::Missing) => Err(GONE_AND_THERE.to_owned()),
+            Err(f) => Err(f.to_string()),
+        },
     }
 }
 

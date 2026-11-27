@@ -49,6 +49,7 @@ fn settings() -> Settings {
         source: settings::Source::Checkout {
             platform: "/srv/tehas".to_owned(),
         },
+        project: None,
     };
     let mut f = s.factories.values().next().cloned().expect("a factory");
     f.name = "a".to_owned();
