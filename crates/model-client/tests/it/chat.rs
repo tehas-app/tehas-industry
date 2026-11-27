@@ -72,6 +72,18 @@ fn hello() -> Vec<Message> {
             id: "a".to_owned(),
             content: "{\"exists\": true}".to_owned(),
         },
+        // An assistant turn with no calls: the wire carries no `tool_calls`,
+        // as some upstreams refuse an empty list there.
+        Message::Assistant {
+            text: Some("nothing to add.".to_owned()),
+            calls: vec![],
+        },
+        // An assistant turn with neither text nor calls: `content` is null
+        // and `tool_calls` is absent.
+        Message::Assistant {
+            text: None,
+            calls: vec![],
+        },
     ]
 }
 
@@ -90,6 +102,8 @@ fn hello_on_the_wire() -> Value {
             "function": {"name": "issue", "arguments": "{\"number\":12}"},
         }]},
         {"role": "tool", "tool_call_id": "a", "content": "{\"exists\": true}"},
+        {"role": "assistant", "content": "nothing to add."},
+        {"role": "assistant", "content": null},
     ])
 }
 
