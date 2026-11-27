@@ -778,6 +778,7 @@ fn the_boot_says_and_fails_as_at_c40758f1() {
 const CPU: &str = "incus config get a limits.cpu";
 const MEMORY: &str = "incus config get a limits.memory";
 const STATE: &str = "incus query /1.0/instances/a/state";
+const LIST: &str = "incus list --format csv -c n ^a$";
 const RUNNING: &str = r#"{"status":"Running"}"#;
 const STOPPED: &str = r#"{"status":"Stopped"}"#;
 
@@ -803,10 +804,37 @@ fn resize(r: &Rec) -> (Result<(), String>, Vec<String>) {
 
 #[test]
 fn a_resize_asks_and_says_as_at_c40758f1() {
-    // Not made yet: left to the launch.
-    let r = Rec::default().with(STATE, 1, "", "Error: Instance not found");
+    // Not made yet: left to the launch. The state says it is gone and the
+    // strict read says the host's list has it not.
+    let r = Rec::default()
+        .with(STATE, 1, "", "Error: Instance not found")
+        .with(LIST, 0, "", "");
     assert_eq!(resize(&r), (Ok(()), vec![]));
-    assert_eq!(r.take(), by(&[("ask", STATE)]));
+    assert_eq!(r.take(), by(&[("ask", STATE), ("ask", LIST)]));
+
+    // The state says it is gone and the list says it is there: the size
+    // check is not skipped on a pair that disagrees.
+    let r = Rec::default()
+        .with(STATE, 1, "", "Error: Instance not found")
+        .with(LIST, 0, "a\n", "");
+    assert_eq!(
+        resize(&r).0,
+        Err(
+            "read the state of a: its state says it is not there and the host's list says it is"
+                .to_owned()
+        )
+    );
+    assert_eq!(r.take(), by(&[("ask", STATE), ("ask", LIST)]));
+
+    // A strict read that cannot answer does not skip the check either.
+    let r = Rec::default()
+        .with(STATE, 1, "", "Error: Instance not found")
+        .with(LIST, 1, "", BOOM);
+    assert_eq!(
+        resize(&r).0,
+        Err("read the state of a: `incus list` exited 1: Error: boom".to_owned())
+    );
+    assert_eq!(r.take(), by(&[("ask", STATE), ("ask", LIST)]));
 
     let r = sized("4\n", "8GiB\n");
     assert_eq!(
