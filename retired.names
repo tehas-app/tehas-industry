@@ -1523,3 +1523,7 @@ provision::create::BOOTSTRAP_BOUND	IND-G1 slice 13
 provision::create::INSTALL_BOUND	IND-G1 slice 13
 provision::create::SETUP_BOUND	IND-G1 slice 13
 provision::create::STEP_BOUND	IND-G1 slice 13
+
+# The concierge check asked `incus list` itself. It asks the machine
+# port's strict presence read, `MachineState::exists`, since #1868.
+\bcontainer_there\b	#1868

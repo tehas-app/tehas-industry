@@ -1370,17 +1370,18 @@ fn a_failure_past_the_most_kept_is_cut() {
 }
 
 #[test]
-fn listed_asks_and_fails_as_the_concierge_check_did() {
-    // The line and the words of `backend::container_there` at 44644fa1,
-    // written out: the upgrade's refusal quotes them.
+fn exists_asks_and_fails_as_the_concierge_check_did() {
+    // The line and the words of `backend::container_there`, before the
+    // check moved onto the port, written out: the upgrade's refusal quotes
+    // them.
     let line = "incus list --format csv -c n ^concierge$";
     let concierge = Target::of("concierge").unwrap();
     let there = Rec::answering(&[(line, 0, "concierge\n")]);
-    assert!(over_runner(&there).listed(&concierge).unwrap());
+    assert!(over_runner(&there).exists(&concierge).unwrap());
     assert_eq!(there.take(), asked(&[line]));
     let gone = Rec::answering(&[(line, 0, "")]);
-    assert!(!over_runner(&gone).listed(&concierge).unwrap());
-    let said = |r: &Rec| over_runner(r).listed(&concierge).unwrap_err().to_string();
+    assert!(!over_runner(&gone).exists(&concierge).unwrap());
+    let said = |r: &Rec| over_runner(r).exists(&concierge).unwrap_err().to_string();
     assert_eq!(
         said(&Rec::default().with(line, 1, "", BOOM)),
         "`incus list` exited 1: Error: boom"
@@ -1396,7 +1397,7 @@ fn listed_asks_and_fails_as_the_concierge_check_did() {
     // A daemon that is down is unreachable, never a container not there.
     let down = Rec::default().with(line, 1, "", "Error: Failed to connect to local daemon");
     assert!(matches!(
-        over_runner(&down).listed(&concierge),
+        over_runner(&down).exists(&concierge),
         Err(provision::Fault::Unreachable(_))
     ));
 }

@@ -46,6 +46,8 @@ decision = { path = "../decision" }
 # This crate's own fakes, for its integration tests (tests/it).
 provision = { path = ".", features = ["fakes"] }
 testing = { path = "../testing", features = ["fakes"] }
+# A paused clock for lifecycle.rs's `start_paused` tests.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

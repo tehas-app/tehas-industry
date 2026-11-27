@@ -254,8 +254,8 @@ impl<T: Transport> MachineState for IncusMachines<T> {
         }
     }
 
-    fn listed(&self, t: &Target) -> Got<bool> {
-        let out = self.ask(Op::State, &What::none(), &argv::listed(t.name()))?;
+    fn exists(&self, t: &Target) -> Got<bool> {
+        let out = self.ask(Op::State, &What::none(), &argv::exists(t.name()))?;
         if !out.ok() {
             return Err(classify::list_failed(&out));
         }

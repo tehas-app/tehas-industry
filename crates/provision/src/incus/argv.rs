@@ -128,7 +128,7 @@ pub(crate) fn state(n: &str) -> Line {
 
 /// `incus list`, filtered to the name `n`: it prints the name when the
 /// machine is there and nothing when it is not.
-pub(crate) fn listed(n: &str) -> Line {
+pub(crate) fn exists(n: &str) -> Line {
     Line::incus(vec![
         "list".to_owned(),
         "--format".to_owned(),

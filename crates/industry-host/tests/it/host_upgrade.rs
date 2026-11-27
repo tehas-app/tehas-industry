@@ -109,10 +109,11 @@ fn a_container_named_concierge_refuses_the_upgrade() {
     );
     h.port().machine(&concierge(), Presence::Missing);
     assert_eq!(container_left(&h).unwrap(), None);
-    // One question each time, and only that one.
+    // The strict presence read each time, and nothing else: not the
+    // state, which reads any "not found" as gone.
     assert_eq!(
         h.port().calls(),
-        vec![Call::State(concierge()), Call::State(concierge())]
+        vec![Call::Exists(concierge()), Call::Exists(concierge())]
     );
 }
 

@@ -38,5 +38,21 @@
   "stdout": "",
   "stderr": "Error: Instance not found",
   "ms": 0
+ },
+ {
+  "from": "written in Incus's words, as the concierge check read them; no recording holds this line",
+  "argv": [
+   "incus",
+   "list",
+   "--format",
+   "csv",
+   "-c",
+   "n",
+   "^a$"
+  ],
+  "status": 0,
+  "stdout": "",
+  "stderr": "",
+  "ms": 0
  }
 ]

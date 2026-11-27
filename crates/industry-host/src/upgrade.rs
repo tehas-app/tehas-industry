@@ -62,7 +62,7 @@ pub fn container_left<R: Runner>(r: &R) -> Result<Option<String>, String> {
         )
     };
     let t = Target::of(CONCIERGE).map_err(|e| unanswered(&e))?;
-    match r.machines().listed(&t) {
+    match r.machines().exists(&t) {
         Ok(true) => Ok(Some(format!(
             "the container {CONCIERGE}, the 1.x concierge's, is still on this host: \
              stop and delete it first (incus stop {CONCIERGE}; incus delete \
