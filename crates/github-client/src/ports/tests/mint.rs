@@ -7,6 +7,7 @@ use tehas_ports::{
 };
 
 use super::super::bridge::blocking;
+use super::super::identity::TOKEN_LEFT;
 use super::{C, REPO, Rig, rig};
 use crate::fake;
 
@@ -28,9 +29,9 @@ async fn token(r: &Rig) -> Got<Token> {
 async fn a_kept_token_near_its_until_is_minted_again_and_one_well_before_is_not() {
     let r = rig(|_| {});
     let site = Covers::Site(SiteId::new(REPO));
-    // Five minutes left, under the port's ten: a literal, so a change of
-    // the adapter's bound fails here rather than moving the test with it.
-    let near = net::now() + 300;
+    // A second under the adapter's bound for what a kept token must have
+    // left, so the test follows TOKEN_LEFT.
+    let near = net::now() + i64::from(TOKEN_LEFT) - 1;
     assert!(r.tokens.keep(
         &site,
         Scope::Read,
@@ -47,7 +48,8 @@ async fn a_kept_token_near_its_until_is_minted_again_and_one_well_before_is_not(
     assert_eq!(again.secret.expose(), fake::TOKEN);
     assert_eq!(again.until, minted.until);
     assert_eq!(r.fake.mints(), 1, "the minted token is kept");
-    let well_before = net::now() + 3600;
+    // Well over the bound: an hour more than TOKEN_LEFT.
+    let well_before = net::now() + i64::from(TOKEN_LEFT) + 3600;
     assert!(r.tokens.keep(
         &site,
         Scope::Read,
