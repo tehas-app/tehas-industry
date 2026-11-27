@@ -2,9 +2,9 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
-## Unreleased
+## v2.0.0-beta.2 (2026-11-29)
 
-Changes since v2.0.0-beta.1.
+The second beta, since v2.0.0-beta.1. G1 is complete here: every run on a factory's machine ends at a bound, and G7a brings the host's own commands under bounds too. It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release.
 
 ### Factory machines
 
@@ -16,6 +16,10 @@ Changes since v2.0.0-beta.1.
 ### The host
 
 - `industry upgrade` brings the workshop's container up to date in a unit of its own, `industry-upgrade-workshop.service`, which systemd ends after 7110 s, and waits for it 2 h, where `systemd-run --wait` had no bound. A bring-up that runs out its bound is told to stop, and says so as the write it may be: `bring the workshop's container up to date: systemd-run: no answer in 7200s: it may still be running or done; industry-upgrade-workshop.service was told to stop`. Any failure of the bring-up then says `if industry-upgrade-workshop.service is still running, wait for it or systemctl stop it first; then sudo industry workshop create brings it up to date again`: the step is safe to repeat. #1836
+
+### Tests
+
+- industry's tests no longer write to the user's pi settings. Check `~/.pi/agent/settings.json` for a `shellPath` pointing at a cargo target, which an older test run may have left, and remove that line if one is there. (#1873)
 
 ## v2.0.0-beta.1 (2026-11-27)
 
