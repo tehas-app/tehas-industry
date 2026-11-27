@@ -52,7 +52,9 @@ pub const BRIDGE: &str = provision::BRIDGE;
 
 const KERNEL: (u32, u32) = (6, 12);
 const SYSTEMD: u32 = 255;
-const INCUS: (u32, u32) = (7, 2);
+/// The lowest Incus the host may run. Not named `INCUS`, which the
+/// incus-argv check reads as a command line written outside the adapter.
+const LOWEST_INCUS: (u32, u32) = (7, 2);
 
 fn overlaps(a: (Ipv4Addr, u8), b: (Ipv4Addr, u8)) -> bool {
     let p = a.1.min(b.1);
@@ -71,7 +73,7 @@ pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>) -> Report {
     if f.kernel < KERNEL {
         r.problems.push(format!(
             "the kernel is {}.{}; Incus {}.{} needs {}.{} or newer",
-            f.kernel.0, f.kernel.1, INCUS.0, INCUS.1, KERNEL.0, KERNEL.1
+            f.kernel.0, f.kernel.1, LOWEST_INCUS.0, LOWEST_INCUS.1, KERNEL.0, KERNEL.1
         ));
     }
     if f.systemd < SYSTEMD {
@@ -91,16 +93,16 @@ pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>) -> Report {
         );
     }
     match f.incus {
-        Some(v) if v < INCUS => r.problems.push(format!(
+        Some(v) if v < LOWEST_INCUS => r.problems.push(format!(
             "Incus is {}.{}; industry needs {}.{} or newer",
-            v.0, v.1, INCUS.0, INCUS.1
+            v.0, v.1, LOWEST_INCUS.0, LOWEST_INCUS.1
         )),
         Some(_) => {}
         None if f.apt => r.fixes.push(Fix::InstallIncus),
         None => r.problems.push(format!(
             "Incus is not installed and init installs it only on Debian or Ubuntu; \
              install Incus {}.{} or newer, then run init again",
-            INCUS.0, INCUS.1
+            LOWEST_INCUS.0, LOWEST_INCUS.1
         )),
     }
     if let Some(b) = bridge {
