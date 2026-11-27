@@ -50,6 +50,10 @@ fn reach(probe: &impl BridgeProbe, s: &Settings, failed: &mut Vec<String>) {
     }
 }
 
+/// One read says the machine is gone and the strict read says it is there:
+/// nothing is guessed from a pair that disagrees.
+const GONE_AND_THERE: &str = "its state says it is not there and the host's list says it is";
+
 /// A factory's machine as init and the doctor read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {
@@ -78,9 +82,7 @@ pub fn found<R: Runner>(r: &R, name: &str) -> Result<Found, String> {
             Ok(Status::Running) => Ok(Found::Running),
             Ok(Status::Stopped) => Ok(Found::Stopped),
             Ok(Status::Other(word)) => Ok(Found::Other(word)),
-            Ok(Status::Missing) => {
-                Err("its state says it is not there and the host's list says it is".to_owned())
-            }
+            Ok(Status::Missing) => Err(GONE_AND_THERE.to_owned()),
             Err(f) => Err(f.to_string()),
         },
     }
