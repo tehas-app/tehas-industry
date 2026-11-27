@@ -41,17 +41,11 @@ fn at_budget(mut f: Factory) -> Factory {
     f
 }
 
-/// A factory that did not answer.
+/// A factory that did not answer: like `up`, with no report.
 fn down(name: &str, priority: Priority, running: u32) -> Factory {
     Factory {
-        name: name.into(),
-        priority,
-        running,
         report: None,
-        budget_spent: false,
-        disk_held: false,
-        wip: None,
-        waiting_review: None,
+        ..up(name, priority, running, 0)
     }
 }
 
