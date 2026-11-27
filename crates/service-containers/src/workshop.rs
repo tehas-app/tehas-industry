@@ -42,8 +42,8 @@ use crate::toolchain::{self, Toolchain};
 use provision::create::{self, ISOLATED, Runner, Step, run_steps};
 use provision::layout::{GATE_USER, Layout, USER as HOST_USER};
 use provision::{
-    Got, Image, Kind, MachineSpec, MachineState, Run, STEP_BOUND, Service, Size, Target,
-    git_argv, systemd_argv,
+    Got, Image, Kind, MachineSpec, MachineState, Run, STEP_BOUND, Service, Size, Target, git_argv,
+    systemd_argv,
 };
 
 /// The container, and the user that runs the workshop in it. The user keeps
