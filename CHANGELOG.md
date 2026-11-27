@@ -4,7 +4,15 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
-Changes since v2.0.0-beta.1.
+Changes since v2.0.0-beta.2.
+
+### Factory machines
+
+- A machine is read as missing only on Incus's own absence lines. An `Error: Project not found` answer faults the state read now, naming the question and quoting Incus's line, where it reported every machine as `Missing`: on a host whose selected Incus project is the wrong one, the fleet report, the destroy question and the resize check say so. The hold read and the upgrade's removal fault too where silence meant gone. #1869
+
+## v2.0.0-beta.2 (2026-11-29)
+
+The second beta, since v2.0.0-beta.1. G1 is complete here: every run on a factory's machine ends at a bound, and G7a brings the host's own commands under bounds too. It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release.
 
 ### Factory machines
 
@@ -12,11 +20,14 @@ Changes since v2.0.0-beta.1.
 - The disk guard's read of a factory's cycles, `tehas disk --cycles --json`, is ended in the machine at 75 s, and its call at 120 s, where it was 90 s on the host alone (IND-G1 slice 7). A factory command the guard could not run is said `<command>: incus: no answer in <bound>`, where it said `incus: incus: …`. archive's removal of its export directory on the machine ends after 30 min, where it had no bound. A machine state whose disk figure does not read is said, `<factory>: its machine's state: <why>`, where the guard said nothing, as for a state with no figure. #1854
 - A command the host runner starts with no bound of its own, such as the `incus` call of a launch, a push or a resize, or one that keeps its last line, ends after 30 min with `<program>: no answer in 1800s`, where it had no bound. `industry factory adopt`'s move of the state over ssh ends after 2 h. #1836
 - A command ended at its bound, when industry runs with no terminal, as its services do, ends what it started in its process group with it: a `timeout`'s `incus` and an `sh -c` child's program ran on past the bound before. On a terminal the command stays in industry's group, so it can ask there, for a host key or a password, and hears Ctrl-C; its bound ends it alone. What runs outside the group does not end with it: for `incus exec` only the client ends, not what it runs in the machine. #1836
-- A machine is read as missing only on Incus's own absence lines. An `Error: Project not found` answer faults the state read now, naming the question and quoting Incus's line, where it reported every machine as `Missing`: on a host whose selected Incus project is the wrong one, the fleet report, the destroy question and the resize check say so. The hold read and the upgrade's removal fault too where silence meant gone. #1869
 
 ### The host
 
 - `industry upgrade` brings the workshop's container up to date in a unit of its own, `industry-upgrade-workshop.service`, which systemd ends after 7110 s, and waits for it 2 h, where `systemd-run --wait` had no bound. A bring-up that runs out its bound is told to stop, and says so as the write it may be: `bring the workshop's container up to date: systemd-run: no answer in 7200s: it may still be running or done; industry-upgrade-workshop.service was told to stop`. Any failure of the bring-up then says `if industry-upgrade-workshop.service is still running, wait for it or systemctl stop it first; then sudo industry workshop create brings it up to date again`: the step is safe to repeat. #1836
+
+### Tests
+
+- industry's tests no longer write to the user's pi settings. Check `~/.pi/agent/settings.json` for a `shellPath` pointing at a cargo target, which an older test run may have left, and remove that line if one is there. (#1873)
 
 ## v2.0.0-beta.1 (2026-11-27)
 
