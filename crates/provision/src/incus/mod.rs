@@ -124,7 +124,9 @@ pub struct IncusMachines<T: Transport> {
 /// caller asked before the port, so a test's runner that answers command
 /// lines answers the adapter's. A binary passes [`transport::Local`] in.
 pub fn over_runner<R: Runner + ?Sized>(r: &R) -> IncusMachines<OverRunner<'_, R>> {
-    IncusMachines::new(OverRunner(r))
+    // The runner's project comes along: a run reads one project and not
+    // two, the port's lines and the two host lines agree.
+    IncusMachines::new(OverRunner(r)).with_project(r.project().map(str::to_owned))
 }
 
 impl<T: Transport> IncusMachines<T> {

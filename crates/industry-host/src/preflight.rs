@@ -78,11 +78,22 @@ fn overlaps(a: (Ipv4Addr, u8), b: (Ipv4Addr, u8)) -> bool {
     u32::from(a.0) & mask == u32::from(b.0) & mask
 }
 
+/// Where the project a run wants came from, so the warning can name its
+/// own source and not borrow the settings' name for a flag's value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Want {
+    /// `[backend] project` in the settings.
+    Setting,
+    /// a `--project` of the run.
+    Flag,
+}
+
 /// The problems and fixes of a host, for a bridge at `bridge` when the
-/// settings are known. `want` is the project the settings name (`[backend]
-/// project`), or the `--project` of the run: the warning says so when the
-/// client has selected another. None leaves the question at `default`.
-pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>, want: Option<&str>) -> Report {
+/// settings are known. `want` is the project the run names and where it
+/// came from (`[backend] project` or `--project`): the warning says so
+/// when the client has selected another. None leaves the question at
+/// `default`.
+pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>, want: Option<(&str, Want)>) -> Report {
     let mut r = Report::default();
     if f.kernel < KERNEL {
         r.problems.push(format!(
@@ -132,15 +143,27 @@ pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>, want: Option<&str>) -> R
         r.fixes.push(Fix::Firewalld);
     }
     if let Some(p) = &f.project {
-        let wanted = want.unwrap_or(CLIENT_PROJECT);
+        let wanted = want.map(|(w, _)| w).unwrap_or(CLIENT_PROJECT);
         if p != wanted {
-            let (not, setting) = match want {
-                Some(w) => (format!("industry's {w:?}"), " ([backend] project)"),
-                None => (format!("{CLIENT_PROJECT:?}"), ""),
+            // A named want may live ahead of the client, not behind it:
+            // "back" fits the default the client wandered off, and "to it"
+            // fits the project industry asks the client to move to.
+            let (not, source, move_to) = match want {
+                Some((_, Want::Setting)) => (
+                    format!("industry's {wanted:?}"),
+                    " ([backend] project)",
+                    "switch to it",
+                ),
+                Some((_, Want::Flag)) => (
+                    format!("industry's {wanted:?}"),
+                    " (the run's --project)",
+                    "switch to it",
+                ),
+                None => (format!("{CLIENT_PROJECT:?}"), "", "switch it back"),
             };
             r.warnings.push(format!(
-                "the incus client's selected project is {p:?}, not {not}{setting}: \
-                 switch it back with incus project switch {wanted}"
+                "the incus client's selected project is {p:?}, not {not}{source}: \
+                 {move_to} with incus project switch {wanted}"
             ));
         }
     }

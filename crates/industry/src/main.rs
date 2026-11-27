@@ -995,8 +995,12 @@ fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
     // steps count as unknown rather than off.
     let last = provision::disk::load(state);
     let at = Utc::now().timestamp();
+    // The guard reads the pool's figures through the machine port: the run
+    // asks the same project the settings name, as the steps inside disk.rs do.
+    let Backend::Incus { project, .. } = &s.backend;
+    let runner = provision::create::OnProject::new(project.clone());
     let mut finding = provision::disk::read_after(
-        &provision::create::System,
+        &runner,
         &s,
         at,
         last.as_ref().map(Option::as_ref).map_err(String::as_str),
@@ -1016,7 +1020,7 @@ fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
         return code;
     }
     let before = finding.lines.clone();
-    let acted = provision::disk::act(&provision::create::System, &s, &mut finding);
+    let acted = provision::disk::act(&runner, &s, &mut finding);
     finding
         .lines
         .iter()
@@ -1061,6 +1065,12 @@ async fn factory(
         reason,
         project: want,
     } = flags;
+    // A `--project` that is not a name stops the command before it loads
+    // the settings or asks the host anything.
+    if let Err(e) = industry::check_project(want) {
+        log(&e);
+        return ExitCode::from(EX_USAGE);
+    }
     // Checked before anything touches a machine.
     if let Some(r) = reason
         && let Err(e) = provision::hold::check_reason(r)
@@ -1100,13 +1110,13 @@ async fn factory(
         user,
         image,
         source,
-        project,
+        ..
     } = &s.backend;
-    // The project of this run: the flag over the settings. Every machine
-    // line of the runner and of the factory backend carries it, so a host
-    // whose client selected another project still reads and makes
-    // industry's machines.
-    let project = want.map(str::to_owned).or_else(|| project.clone());
+    // The project of this run: the flag over the settings, as the host's
+    // doctor and upgrade resolve it. Every machine line of the runner and
+    // of the factory backend carries it, so a host whose client selected
+    // another project still reads and makes industry's machines.
+    let project = industry::host::cli::want_project(want, Some(&s));
     let backend = Incus {
         user: user.clone(),
         project: project.clone(),
@@ -1557,7 +1567,10 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         user: user.clone(),
         project: project.clone(),
     };
-    let runner = provision::create::System;
+    // The drain and hold notes are machine config too: the gate asks the
+    // port for the same project the backend does, so a note the gate set
+    // is a note the factory commands read back.
+    let runner = provision::create::OnProject::new(project.clone());
     let mut said = String::new();
     let mut say = |line: &str| {
         println!("{line}");
@@ -2397,8 +2410,14 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             log(&format!("{}: {e}", state.display()));
         }
         let mut snapshot = industry_loop::status::snapshot(&current, &memory, t);
+        // Holds are machine notes: the loop reads them in the project the
+        // settings name, as the factory commands do. The loop's other
+        // machine reads ask no project yet.
+        let holds = provision::create::OnProject::new(match &current.backend {
+            Backend::Incus { project, .. } => project.clone(),
+        });
         snapshot.set_holds(|name| {
-            provision::hold::read(&provision::create::System, name).unwrap_or_else(|e| {
+            provision::hold::read(&holds, name).unwrap_or_else(|e| {
                 log(&e);
                 None
             })

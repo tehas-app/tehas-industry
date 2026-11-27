@@ -5,7 +5,7 @@ use crate::common::{line, unless};
 use std::net::Ipv4Addr;
 
 use industry_host::preflight::{
-    Facts, Fix, Net, check, fix_steps, forward_unit, gather, parse_kernel, parse_nets,
+    Facts, Fix, Net, Want, check, fix_steps, forward_unit, gather, parse_kernel, parse_nets,
     parse_systemd,
 };
 use provision::Call;
@@ -86,10 +86,10 @@ fn the_settings_project_moves_the_warning() {
     };
     // The client on the settings' project: the question is answered, said
     // nothing of.
-    let r = check(&lab, BRIDGE, Some("tehas-lab"));
+    let r = check(&lab, BRIDGE, Some(("tehas-lab", Want::Setting)));
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     // The client on another: warned, and warned of the setting.
-    let r = check(&lab, BRIDGE, Some("default"));
+    let r = check(&lab, BRIDGE, Some(("default", Want::Setting)));
     assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
     let w = &r.warnings[0];
     assert!(
@@ -98,17 +98,37 @@ fn the_settings_project_moves_the_warning() {
     );
     assert!(w.contains("with incus project switch default"), "{w}");
     // The setting names its own project: the client on `default` is the
-    // stranger now, and the words say where to switch.
-    let r = check(&good(), BRIDGE, Some("tehas-lab"));
+    // stranger now, and the words say where to switch, and not "back":
+    // the client never was there.
+    let r = check(&good(), BRIDGE, Some(("tehas-lab", Want::Setting)));
     assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
     assert!(
-        r.warnings[0].contains("switch tehas-lab"),
+        r.warnings[0].contains("switch to it with incus project switch tehas-lab"),
         "{}",
         r.warnings[0]
     );
     // A warning still stops nothing.
     assert!(r.problems.is_empty(), "{:?}", r.problems);
     assert_eq!(w.lines().count(), 1, "one line: {w}");
+}
+
+/// A run's `--project` names its own source: the words say the flag, not
+/// the setting, so a person finds the value where it was given.
+#[test]
+fn a_flag_project_names_the_flag_not_the_setting() {
+    let r = check(&good(), BRIDGE, Some(("tehas-lab", Want::Flag)));
+    assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+    let w = &r.warnings[0];
+    assert!(
+        w.contains("(the run's --project)")
+            && w.contains("switch to it with incus project switch tehas-lab"),
+        "{w}"
+    );
+    assert!(
+        !w.contains("[backend] project"),
+        "a flag run does not blame the setting: {w}"
+    );
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
 }
 
 /// Gather asks the machine port, not the command line: the fake answers with

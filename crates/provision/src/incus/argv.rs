@@ -721,8 +721,8 @@ mod tests {
         // The flag sits after the `incus` word inside `timeout`; the rest
         // of the line is the one of today, which the boot pins keep.
         let argv = boot(&p, "a").argv();
-        assert_eq!(&argv[0..2], [BOOT_KILL, BOOT_ASK]);
-        assert_eq!(&argv[2..6], ["incus", "--project=tehas-lab", "exec", "a"]);
+        assert_eq!(&argv[0..3], ["timeout", BOOT_KILL, BOOT_ASK]);
+        assert_eq!(&argv[3..7], ["incus", "--project=tehas-lab", "exec", "a"]);
         let at = GuestPath::new("/home/tehas/x").unwrap();
         let to = HostPath::new(std::path::Path::new("/tmp/x")).unwrap();
         let line = pull(&p, "a", &at, &to, false, Duration::from_secs(60)).unwrap();
@@ -758,7 +758,10 @@ mod tests {
             ["incus", "query", "/1.0/instances/a/state"]
         );
         let argv = boot(&p, "a").argv();
-        assert_eq!(&argv[0..5], [BOOT_KILL, BOOT_ASK, "incus", "exec", "a"]);
+        assert_eq!(
+            &argv[0..6],
+            ["timeout", BOOT_KILL, BOOT_ASK, "incus", "exec", "a"]
+        );
         assert!(!argv.iter().any(|a| a.starts_with("--project")));
         assert!(
             !profile_get(&p)
