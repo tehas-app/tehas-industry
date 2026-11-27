@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -3982,6 +3983,250 @@ fn a_question_of_the_real_runner_is_still_answered() {
     assert_eq!(out.stderr, "no good");
 }
 
+/// A run of the real runner is answered as before: its exit status is the
+/// answer, and a command that answers at once is not ended by the bound on
+/// a run. The wait is the one a streamed run already takes
+/// (`local_kills_a_streamed_run_at_its_bound` ends it at a bound of its
+/// own); what this pins is that the plain `run` and `run_env` of the real
+/// runner go through it, since a command that never answers can no longer
+/// run on for ever.
+#[test]
+fn a_run_of_the_real_runner_is_still_answered() {
+    let out = provision::create::System.run("true", &line(&[])).unwrap();
+    assert_eq!(out.status, Some(0));
+
+    let out = provision::create::System
+        .run_env("sh", &line(&["-c", "exit 3"]), &[])
+        .unwrap();
+    assert_eq!(out.status, Some(3));
+
+    let out = provision::create::System
+        .run_env(
+            "sh",
+            &line(&["-c", "printf '%s' \"$ANSWER\""]),
+            &[(ANSWER.0.to_owned(), ANSWER.1.to_owned())],
+        )
+        .unwrap();
+    assert_eq!(out.status, Some(0));
+}
+
+/// The bound ends the child's whole group, not the child alone, when no
+/// terminal is there: a shell that starts a `sleep` does not live on past
+/// the bound, and neither does the `sleep`. Killing the child alone was
+/// what a bound did first, and a grandchild (an `sh -c` child's program, a
+/// `timeout`'s child) ran on past it, which is what millwright's
+/// `Kill::Group` is for (crates/millwright/src/bounded.rs). The runs are
+/// made by this test binary again under `setsid`, in a session with no
+/// terminal, whichever terminal the tests have.
+#[test]
+fn a_bounded_run_ends_the_whole_group_at_the_bound() {
+    let out = Command::new("setsid")
+        .arg("-w")
+        .args(again())
+        .env(SESSION, "group")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "the runs were made: {said}");
+}
+
+/// A child on a terminal keeps the caller's group, so it is in the
+/// terminal's foreground group: it reads the terminal, as ssh asks for a
+/// host key or a password there, where a group of its own would be stopped
+/// at that read; and the Ctrl-C the terminal sends reaches it. Both are
+/// made under `script`, which gives this test binary run again a terminal
+/// of its own.
+#[test]
+fn a_child_on_a_terminal_reads_it_and_hears_its_ctrl_c() {
+    let mut read = Pty::start("tty-read", &[]);
+    read.type_in(b"hello\n");
+    assert!(
+        read.saw("got:hello", Duration::from_secs(8)),
+        "the child read the terminal: {}",
+        read.said()
+    );
+    drop(read);
+
+    let dir = testing::TestDir::new("provision-ctrl-c");
+    let mark = dir.join("heard");
+    let mut int = Pty::start("tty-int", &[(MARK, &mark.display().to_string())]);
+    assert!(
+        int.saw("ready", Duration::from_secs(8)),
+        "the child started: {}",
+        int.said()
+    );
+    int.type_in(b"\x03");
+    let began = Instant::now();
+    while !mark.exists() && began.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(mark.exists(), "the child heard the Ctrl-C: {}", int.said());
+}
+
+/// Names what [`in_a_session_of_its_own`] does when it is run again.
+const SESSION: &str = "PROVISION_SESSION_TEST";
+/// The file the child that hears a Ctrl-C makes.
+const MARK: &str = "PROVISION_SESSION_MARK";
+
+/// This test binary's line to run [`in_a_session_of_its_own`] alone.
+fn again() -> Vec<String> {
+    vec![
+        std::env::current_exe().unwrap().display().to_string(),
+        "--exact".to_owned(),
+        "create::in_a_session_of_its_own".to_owned(),
+        "--nocapture".to_owned(),
+        "--test-threads=1".to_owned(),
+    ]
+}
+
+/// This test binary run again under `script`, on a terminal of its own:
+/// what it prints is kept, and what is typed reaches the terminal.
+struct Pty {
+    child: std::process::Child,
+    out: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Pty {
+    fn start(mode: &str, env: &[(&str, &str)]) -> Pty {
+        let line = again()
+            .iter()
+            .map(|w| format!("'{w}'"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut child = Command::new("script")
+            .args(["-q", "-e", "-c", &line, "/dev/null"])
+            .env(SESSION, mode)
+            .envs(env.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let out: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let (mut pipe, kept) = (child.stdout.take().unwrap(), Arc::clone(&out));
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 1024];
+            while let Ok(n) = io::Read::read(&mut pipe, &mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                kept.lock().unwrap().extend_from_slice(&chunk[..n]);
+            }
+        });
+        Pty { child, out }
+    }
+
+    fn type_in(&mut self, bytes: &[u8]) {
+        let stdin = self.child.stdin.as_mut().unwrap();
+        io::Write::write_all(stdin, bytes).unwrap();
+        io::Write::flush(stdin).unwrap();
+    }
+
+    fn said(&self) -> String {
+        String::from_utf8_lossy(&self.out.lock().unwrap()).into_owned()
+    }
+
+    /// Whether the terminal showed `text` within `bound`.
+    fn saw(&self, text: &str, bound: Duration) -> bool {
+        let began = Instant::now();
+        while began.elapsed() < bound {
+            if self.said().contains(text) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+}
+
+impl Drop for Pty {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The side of the tests above that runs in a session of its own, under
+/// `setsid` or `script`: it does what [`SESSION`] names. Run as one of the
+/// tests, with no [`SESSION`], it does nothing.
+#[test]
+fn in_a_session_of_its_own() {
+    let bound = Duration::from_secs(1);
+    match std::env::var(SESSION).as_deref() {
+        Ok("group") => {
+            // Each sleep is named for this run alone, a length no other
+            // test asks for and this process's id, so a count of them on
+            // the whole host sees no other worktree's.
+            let me = std::process::id();
+            let system = provision::create::System;
+            let run = |length: &str, cmd: &str| {
+                let cmd = line(&["-c", cmd]);
+                match length {
+                    "77" => system.run_env_within("sh", &cmd, &[], bound),
+                    "78" => system.ask_within("sh", &cmd, bound),
+                    _ => system.run_last_error_within("sh", &cmd, &[], bound),
+                }
+                .unwrap_err()
+            };
+            for length in ["77", "78", "79"] {
+                let sleep = format!("sleep {length}.{me}");
+                let e = run(length, &format!("{sleep} & wait"));
+                assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
+                std::thread::sleep(Duration::from_millis(200));
+                assert_eq!(running_anywhere(&sleep), 0, "a grandchild ran on: {sleep}");
+            }
+        }
+        Ok("tty-read") => {
+            let out = provision::create::System
+                .run_env_within(
+                    "sh",
+                    &line(&["-c", "read x </dev/tty; echo got:$x >/dev/tty"]),
+                    &[],
+                    Duration::from_secs(10),
+                )
+                .unwrap();
+            assert_eq!(out.status, Some(0));
+        }
+        Ok("tty-int") => {
+            // The Ctrl-C ends this process too, and the terminal hangs up
+            // after it: the child keeps out of the hangup, so its mark says
+            // whether the Ctrl-C reached it, not who went first.
+            let script = "trap 'touch \"$PROVISION_SESSION_MARK\"; exit 0' INT; \
+                          trap '' HUP; echo ready >/dev/tty; i=0; \
+                          while [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done";
+            let _ = provision::create::System.run_env_within(
+                "sh",
+                &line(&["-c", script]),
+                &[],
+                Duration::from_secs(20),
+            );
+        }
+        _ => {}
+    }
+}
+
+/// How many processes answer to exactly `args`, read from `ps`. This counts
+/// beyond this test's own children: the grandchild is the child of a
+/// child, and the group is what the bound must end. The first letter in
+/// brackets keeps the probe's own `grep` line from matching itself.
+fn running_anywhere(args: &str) -> usize {
+    let (head, tail) = args.split_at(1);
+    let probe = format!("ps -eo args= | grep -c '^[{head}]{tail}$'");
+    let out = provision::create::System
+        .ask("sh", &line(&["-c", &probe]))
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .unwrap_or(usize::MAX)
+}
+
 /// `input_within` waits its own bound, not [`ASK_BOUND`]: a shorter one ends
 /// the command sooner, and a longer one lets it run past the bound on a
 /// question. The warehouse post is the command that needs the longer one.
@@ -4545,8 +4790,10 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
     );
 }
 
-/// A step on the machine takes no environment, input or last line: one
-/// given them is refused before anything runs, never run without them.
+/// A step on the machine takes no environment, input, last line or host
+/// bound: one given them is refused before anything runs, never run without
+/// them. The bound a machine step waits belongs to the `Run` its act
+/// carries.
 #[test]
 fn a_machine_step_with_a_secret_is_refused() {
     let base = provision::create::boot_step("acme-web");
@@ -4559,13 +4806,229 @@ fn a_machine_step_with_a_secret_is_refused() {
         last_error: true,
         ..base.clone()
     };
-    for step in [base.clone().input("secret".to_owned()), with_env, last] {
+    let bounded = Step {
+        within: Some(Duration::from_secs(60)),
+        ..base.clone()
+    };
+    for step in [
+        base.clone().input("secret".to_owned()),
+        with_env,
+        last,
+        bounded,
+    ] {
         let fake = Fake::default();
         let e = run_steps(&fake, &[step], &mut |_| {}).unwrap_err();
         assert_eq!(
             e,
-            "wait for systemd: a step on the machine takes no environment, input or last line"
+            "wait for systemd: a step on the machine takes no environment, input, last line or bound"
         );
         assert!(fake.calls().is_empty(), "{:?}", fake.calls());
     }
+}
+
+/// The bound a host step's own test gives it: past the bound on a run, as a
+/// step that means to do work is given.
+const OWN_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// A bound is given to a run: a host command keeps it for the runner, a run
+/// on the machine in its `Run`. A step on the machine that is no run, here
+/// the wait for systemd, has none to give, and is refused.
+#[test]
+fn a_bound_is_given_to_a_run_and_refused_elsewhere() {
+    let host = Step::new("build the image", "sh", line(&["/x"]))
+        .within(OWN_BOUND)
+        .unwrap();
+    assert_eq!(host.within, Some(OWN_BOUND));
+
+    let e = provision::create::boot_step("acme-web")
+        .within(OWN_BOUND)
+        .unwrap_err();
+    assert_eq!(e, "wait for systemd: only a run takes a bound");
+}
+
+/// What the runner was given, for the tests of a host step's own bound:
+/// the fake has no clock, so this is where the bound is seen.
+#[derive(Default)]
+struct Bounds {
+    plain: RefCell<Vec<String>>,
+    bounded: RefCell<Vec<(String, Duration)>>,
+    /// The runs that keep their last line, with the bound each was given.
+    last_line: RefCell<Vec<(String, Duration)>>,
+}
+
+impl Runner for Bounds {
+    fn machines(&self) -> impl Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
+    fn ask(&self, _program: &str, _args: &[String]) -> io::Result<Output> {
+        unreachable!("these steps ask no question")
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.plain.borrow_mut().push(Fake::line(program, args));
+        Ok(Output {
+            status: Some(0),
+            ..Output::default()
+        })
+    }
+
+    fn run_env_within(
+        &self,
+        program: &str,
+        args: &[String],
+        _env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        self.bounded
+            .borrow_mut()
+            .push((Fake::line(program, args), bound));
+        Ok(Output {
+            status: Some(0),
+            ..Output::default()
+        })
+    }
+
+    fn run_last_error_within(
+        &self,
+        program: &str,
+        args: &[String],
+        _env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        self.last_line
+            .borrow_mut()
+            .push((Fake::line(program, args), bound));
+        Ok(Output {
+            status: Some(0),
+            ..Output::default()
+        })
+    }
+}
+
+/// A host step that carries a bound of its own reaches the runner through
+/// `run_env_within` with it, the way a step on the machine carries its
+/// limit in its `Run`. A step without one stays a plain run.
+#[test]
+fn a_step_with_a_bound_of_its_own_reaches_the_runner_with_it() {
+    let runner = Bounds::default();
+    let plain = Step::new("make a directory", "install", line(&["-d", "/tmp/x"]));
+    let build = Step::new("build the image", "sh", line(&["/x"]))
+        .within(OWN_BOUND)
+        .unwrap();
+    run_steps(&runner, &[plain, build], &mut |_| {}).unwrap();
+    assert_eq!(*runner.plain.borrow(), ["install -d /tmp/x"]);
+    assert_eq!(
+        *runner.bounded.borrow(),
+        [("sh /x".to_owned(), OWN_BOUND)],
+        "only the step that carries one is bounded"
+    );
+}
+
+/// The runner of the test below: a bounded run gives no answer within its
+/// bound, and every other run fails the same way with no bound to name.
+#[derive(Default)]
+struct NeverAnswers;
+
+impl Runner for NeverAnswers {
+    fn machines(&self) -> impl Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
+    fn ask(&self, _program: &str, _args: &[String]) -> io::Result<Output> {
+        unreachable!("these steps ask no question")
+    }
+
+    fn run(&self, program: &str, _args: &[String]) -> io::Result<Output> {
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{program}: no answer"),
+        ))
+    }
+
+    fn run_env_within(
+        &self,
+        program: &str,
+        _args: &[String],
+        _env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{program}: no answer in {bound:?}"),
+        ))
+    }
+}
+
+/// A host step cut off at its bound is a write whose end no one saw, and
+/// must say so: the machine port keeps that truth in `Sent::Maybe`, and the
+/// host step says it in its line, so a retry or a rollback after a bound
+/// starts from "it may still be running or done", never from "it did not
+/// happen". A plain run's failure keeps its plain words: the bound a step
+/// carries is what adds the truth.
+#[test]
+fn a_bounded_write_at_its_bound_says_it_may_still_be_running() {
+    let step = Step::new("build the image", "sh", line(&["/x"]))
+        .within(OWN_BOUND)
+        .unwrap();
+    let e = run_steps(&NeverAnswers, &[step], &mut |_| {}).unwrap_err();
+    assert_eq!(
+        e,
+        format!("build the image: sh: no answer in {OWN_BOUND:?}: it may still be running or done")
+    );
+
+    let plain = Step::new("make a directory", "install", line(&["-d", "/tmp/x"]));
+    let e = run_steps(&NeverAnswers, &[plain], &mut |_| {}).unwrap_err();
+    assert_eq!(e, "make a directory: install: no answer");
+}
+
+/// A step given both its input and a bound of its own is refused before
+/// anything runs: the steps' runner gives `input` no bound, so the pair
+/// would run with the bound silently dropped. A caller that wants both
+/// says which one it means. The refusal reads as the one for a step on the
+/// machine does.
+#[test]
+fn a_bound_given_with_input_is_refused() {
+    let step = Step::new("write the rules", "tee", line(&["/tmp/rules"]))
+        .input("a secret".to_owned())
+        .within(OWN_BOUND)
+        .unwrap();
+    let fake = Bounds::default();
+    let e = run_steps(&fake, &[step], &mut |_| {}).unwrap_err();
+    assert_eq!(
+        e,
+        "write the rules: a step with a bound of its own takes no input"
+    );
+    assert!(fake.plain.borrow().is_empty() && fake.bounded.borrow().is_empty());
+    assert!(fake.last_line.borrow().is_empty());
+}
+
+/// A step that keeps its last line is ended at its own bound, or at the
+/// bound on a run, 30 minutes, when it has none: no way of running a host
+/// step goes on for ever.
+#[test]
+fn a_last_line_step_is_bounded_with_or_without_a_bound_of_its_own() {
+    let fake = Bounds::default();
+    let own = Step::new("move the state", "sh", line(&["/x"]))
+        .within(OWN_BOUND)
+        .unwrap()
+        .last_line();
+    let flat = Step::new("unpack", "sh", line(&["/y"])).last_line();
+    run_steps(&fake, &[own, flat], &mut |_| {}).unwrap();
+    assert_eq!(
+        *fake.last_line.borrow(),
+        [
+            ("sh /x".to_owned(), OWN_BOUND),
+            ("sh /y".to_owned(), Duration::from_secs(30 * 60)),
+        ]
+    );
+    assert!(fake.plain.borrow().is_empty() && fake.bounded.borrow().is_empty());
 }

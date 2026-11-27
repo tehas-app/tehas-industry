@@ -172,6 +172,49 @@ fn a_limit_under_a_second_is_refused_not_disabled() {
     assert!(m.transport().asked().is_empty(), "nothing is run");
 }
 
+/// A pull ends at its own `timeout` on the host: the run is carried within
+/// the bound behind it, `within` plus `timeout`'s kill-after (30 s) and the
+/// margin a run's answer is given to come back (60 s), the figures
+/// `provision::bounds` keeps. The sample answers the pull line as one that
+/// never answers, and the fault names the backstop's bound, not the flat
+/// one a run without one would carry.
+#[test]
+fn a_pull_is_bounded_behind_its_own_timeout() {
+    let m = IncusMachines::new(Replay::new(&[provision::Sample {
+        from: "written in the port's words; a recording of a wedged timeout".to_owned(),
+        argv: vec![
+            "timeout".to_owned(),
+            "--kill-after=30s".to_owned(),
+            "1m".to_owned(),
+            "incus".to_owned(),
+            "file".to_owned(),
+            "pull".to_owned(),
+            "beta/var/tmp/x".to_owned(),
+            "/tmp/x".to_owned(),
+        ],
+        stdin_len: None,
+        status: None,
+        stdout: String::new(),
+        stderr: String::new(),
+        ms: 0,
+        timeout: true,
+        spawn: None,
+    }]));
+    let from = GuestPath::new("/var/tmp/x").unwrap();
+    let to = HostPath::new(std::path::Path::new("/tmp/x")).unwrap();
+    let e = m
+        .pull(&factory("beta"), &from, &to, false, Duration::from_secs(60))
+        .unwrap_err();
+    assert!(
+        matches!(
+            &e,
+            Fault::NoAnswer { bound, sent: provision::Sent::Maybe, .. }
+                if *bound == Duration::from_secs(60 + 30 + 60)
+        ),
+        "{e:?}: {e}"
+    );
+}
+
 #[test]
 fn a_note_that_reads_as_a_flag_is_refused() {
     let m = floor();

@@ -2,9 +2,10 @@
 //! `argv` writes its command lines, `classify` reads its answers, and
 //! `transport` carries them. `factory` runs a factory's own command as its
 //! user: the factory API's `Backend` over Incus. The bounds of today are
-//! kept here (R6): the bound on a question for asks and inputs, and none
-//! yet for a launch, a push or a step that streams, each counted by
-//! `incus-unbounded` until it has one.
+//! kept here (R6): the bound on a question for asks and inputs, and the
+//! runner's bound on a run for a launch, a push and a step that streams or
+//! keeps its last line with no bound of its own, each counted by
+//! `incus-unbounded` until its caller gives it one.
 //!
 //! A fault is worded as today's caller words it: the operation in front
 //! (`the hold note: incus config set`, `incus start`, `read limits.cpu of
@@ -23,11 +24,11 @@ use std::time::{Duration, Instant};
 
 use crate::create::{BOOT_PAUSE, Boot as BootSeen, Runner, TIMED_OUT, boot_state};
 use crate::machines::{
-    Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, Fault, Force, Got,
-    GuestFile, GuestPath, HostCommand, HostPath, Ids, Keep, Limits, MachineHost, MachineName,
-    MachineSpec, MachineState, Machines, MemoryLimit, NameSuffix, Nic, Note, Op, OwnNic, Pool,
-    Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size,
-    Status, Target, UserName, Version,
+    Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, Fault, Force,
+    GUEST_KILL_AFTER, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids, Keep, Limits,
+    MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, NameSuffix, Nic,
+    Note, Op, OwnNic, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run,
+    Said, Secret, Sent, Size, Status, Target, UserName, Version,
 };
 use argv::{Line, PROGRAM};
 use factory::Output;
@@ -481,7 +482,16 @@ impl<T: Transport> Machines for IncusMachines<T> {
         let line = argv::pull(t.name(), from, to, tree, within)
             .ok_or_else(|| invalid("a pull's bound is at least one second"))?;
         let what = What::none();
-        let out = self.answer(Op::Pull, &what, &line, None, How::RunEnv)?;
+        // `timeout` on the host ends the call at `within`, so the run's
+        // bound is the backstop behind it: `timeout`'s own TERM-to-KILL
+        // grace (`GUEST_KILL_AFTER`) and the margin a run's answer is given
+        // to come back (`bounds::GUEST_MARGIN`), the same two figures
+        // `bounds::guest_limit` leaves between a run's limit and its bound,
+        // or the bound would end the run before its timeout says its word.
+        let backstop = within
+            .checked_add(GUEST_KILL_AFTER + crate::bounds::GUEST_MARGIN)
+            .ok_or_else(|| invalid("a pull's bound leaves no room for its kill"))?;
+        let out = self.answer(Op::Pull, &what, &line, None, How::RunWithin(backstop))?;
         match out.status {
             Some(0) => Ok(()),
             Some(c) if TIMED_OUT.contains(&c) => Err(Fault::NoAnswer {

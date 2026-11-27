@@ -24,6 +24,7 @@
 
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -129,6 +130,13 @@ pub struct Step {
     /// Its failure quotes the last line it printed on standard error: tehas
     /// names there what it refused.
     pub last_error: bool,
+    /// End the command at this bound: for a host command that means to do
+    /// work past the bound on a run, such as adopt's move of a factory's
+    /// state. A step given its input on standard input takes no bound:
+    /// [`run_steps`] carries none through that way, and refuses the
+    /// combination before anything runs. A step on the machine carries its
+    /// limit in its `Run`.
+    pub within: Option<Duration>,
 }
 
 pub(crate) fn strings(args: &[&str]) -> Vec<String> {
@@ -160,6 +168,7 @@ impl Step {
             unless: None,
             stdin: None,
             last_error: false,
+            within: None,
         }
     }
 
@@ -216,7 +225,9 @@ impl Step {
     }
 
     /// A run on the machine ended at `bound`, and in the machine a little
-    /// before. Refused for any other step: a push or a host command has no
+    /// before; a host command ended at `bound`, past the bound on a run, for
+    /// one that means to do work, such as adopt's move of a factory's state.
+    /// Refused for any other step: a push or a put on the machine has no
     /// bound to give.
     pub fn within(mut self, bound: Duration) -> Result<Step, String> {
         match &mut self.act {
@@ -227,10 +238,11 @@ impl Step {
                 *run = ended_at(run.clone(), bound);
                 Ok(self)
             }
-            _ => Err(format!(
-                "{}: only a run on the machine takes a bound",
-                self.what
-            )),
+            Act::Host(_) => {
+                self.within = Some(bound);
+                Ok(self)
+            }
+            Act::Machine { .. } => Err(format!("{}: only a run takes a bound", self.what)),
         }
     }
 
@@ -251,10 +263,14 @@ impl Step {
 pub trait Runner {
     /// Run quietly and return what it printed.
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output>;
-    /// Run with its output on the terminal, for the long steps.
+    /// Run with its output on the terminal, for the long steps. The real
+    /// runner ends a command that outlives the bound on a run, the way its
+    /// [`Runner::run_env`] does.
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output>;
     /// `run`, with `env` set for the command. A runner that does not care
-    /// about the environment keeps `run`.
+    /// about the environment keeps `run`. The real runner ends a command
+    /// that outlives the bound on a run; one that means to do more work
+    /// takes [`Runner::run_env_within`].
     fn run_env(
         &self,
         program: &str,
@@ -452,13 +468,16 @@ impl Runner for System {
         self.run_env(program, args, &[])
     }
 
+    /// Ended at the bound on a run, [`crate::bounds::STEP_BOUND`], as a
+    /// streamed run is: a run that keeps its last line has no way of its
+    /// own to go on for ever.
     fn run_last_error(
         &self,
         program: &str,
         args: &[String],
         env: &[(String, String)],
     ) -> io::Result<Output> {
-        last_error(program, args, env, None)
+        last_error(program, args, env, STEP_BOUND)
     }
 
     fn run_last_error_within(
@@ -468,7 +487,7 @@ impl Runner for System {
         env: &[(String, String)],
         bound: Duration,
     ) -> io::Result<Output> {
-        last_error(program, args, env, Some(bound))
+        last_error(program, args, env, bound)
     }
 
     fn run_env_within(
@@ -479,51 +498,87 @@ impl Runner for System {
         bound: Duration,
     ) -> io::Result<Output> {
         let named = |e: io::Error| io::Error::new(e.kind(), format!("{program}: {e}"));
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(args)
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .stdin(Stdio::null())
-            .spawn()
-            .map_err(named)?;
-        let status = wait_within(&mut child, program, bound)?;
+            .stdin(Stdio::null());
+        let group = own_group(&mut command);
+        let mut child = command.spawn().map_err(named)?;
+        let status = wait_within(&mut child, program, bound, group)?;
         Ok(Output {
             status: status.code(),
             ..Output::default()
         })
     }
 
+    /// Ended at the bound on a run, [`crate::bounds::STEP_BOUND`]: a wedged
+    /// daemon is what ends it. A command that means to run past it carries
+    /// a bound of its own ([`Step::within`]).
     fn run_env(
         &self,
         program: &str,
         args: &[String],
         env: &[(String, String)],
     ) -> io::Result<Output> {
-        let status = Command::new(program)
-            .args(args)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .stdin(Stdio::null())
-            .status()
-            .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
-        Ok(Output {
-            status: status.code(),
-            ..Output::default()
-        })
+        self.run_env_within(program, args, env, STEP_BOUND)
     }
 }
 
+/// Whether this process has a terminal: a child opens `/dev/tty` for a host
+/// key, a passphrase or a password, even with no standard input.
+fn on_a_terminal() -> bool {
+    std::fs::File::open("/dev/tty").is_ok()
+}
+
+/// Puts the child of `command` in a group of its own when there is no
+/// terminal, so its bound can end the group, and says whether it did. With
+/// a terminal the child stays in the caller's group: a group of its own
+/// would be a background job there, stopped at its first read of the
+/// terminal, and out of reach of the Ctrl-C the terminal sends its
+/// foreground group. Its bound then ends the child alone, as it did before
+/// groups were.
+fn own_group(command: &mut Command) -> bool {
+    let own = !on_a_terminal();
+    if own {
+        command.process_group(0);
+    }
+    own
+}
+
+/// How long the readers of a child ended at its bound are given to see its
+/// pipes close: something it started outside its group can hold them open.
+const READER_GRACE: Duration = Duration::from_secs(1);
+
+/// What the thread `h` returned, if it ends by `until`; past that it is left
+/// to end on its own.
+fn finished_by<T>(h: thread::JoinHandle<T>, until: Instant) -> Option<thread::Result<T>> {
+    while !h.is_finished() {
+        if Instant::now() >= until {
+            return None;
+        }
+        thread::sleep(ASK_POLL);
+    }
+    Some(h.join())
+}
+
 /// `program args` with its standard error on the terminal as it comes, its
-/// last line kept for the failure; with a bound, killed and reaped there.
+/// last line kept for the failure, killed and reaped at `bound`.
 fn last_error(
     program: &str,
     args: &[String],
     env: &[(String, String)],
-    bound: Option<Duration>,
+    bound: Duration,
 ) -> io::Result<Output> {
-    let mut child = Command::new(program)
+    let began = Instant::now();
+    let mut command = Command::new(program);
+    command
         .args(args)
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    let group = own_group(&mut command);
+    let mut child = command
         .spawn()
         .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
     // The reader has its own thread, so this one is free to watch the clock;
@@ -545,13 +600,20 @@ fn last_error(
         }
         Ok(last)
     });
-    let status = match bound {
-        Some(bound) => wait_within(&mut child, program, bound),
-        None => child.wait(),
+    let status = wait_within(&mut child, program, bound, group);
+    // At the bound the readers get a grace; an exit leaves them the rest of
+    // the bound, and something the child started that still holds the pipe
+    // past it makes the run one with no answer. The child is reaped by
+    // then, so its group is not killed: its id may name another group now.
+    let until = match &status {
+        Ok(_) => began + bound,
+        Err(_) => Instant::now() + READER_GRACE,
     };
-    let last = reader
-        .join()
-        .unwrap_or_else(|_| Err(io::Error::other("the reader panicked")));
+    let last = match finished_by(reader, until) {
+        Some(joined) => joined.unwrap_or_else(|_| Err(io::Error::other("the reader panicked"))),
+        None if status.is_ok() => return Err(no_answer(program, bound)),
+        None => Ok(String::new()),
+    };
     // What it said last is the likeliest reason it did not finish.
     let status = status.map_err(|e| match &last {
         Ok(said) if !said.is_empty() => io::Error::new(e.kind(), format!("{e}: {said}")),
@@ -995,7 +1057,8 @@ fn no_answer(program: &str, bound: Duration) -> io::Error {
 /// The input and both outputs each have a thread: a child that prints more
 /// than a pipe holds, or takes none of its input, still leaves this thread
 /// free to watch the clock. Killing the child closes its pipes, which ends
-/// those threads.
+/// those threads; one that something the child started still holds open is
+/// waited for no later than the bound, and a short grace after a kill.
 fn bounded(
     program: &str,
     mut command: Command,
@@ -1003,16 +1066,17 @@ fn bounded(
     bound: Duration,
 ) -> io::Result<Output> {
     let named = |e: io::Error| io::Error::new(e.kind(), format!("{program}: {e}"));
-    let mut child = command
+    let began = Instant::now();
+    command
         .stdin(if stdin.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(named)?;
+        .stderr(Stdio::piped());
+    let group = own_group(&mut command);
+    let mut child = command.spawn().map_err(named)?;
     // The writer owns the only end of the input, so the child sees its end
     // when the write is done.
     let writer = match (child.stdin.take(), stdin) {
@@ -1021,17 +1085,24 @@ fn bounded(
     };
     let out = reader(child.stdout.take());
     let err = reader(child.stderr.take());
-    let status = match wait_within(&mut child, program, bound) {
+    let status = match wait_within(&mut child, program, bound, group) {
         Ok(status) => status,
         Err(e) => {
-            let _ = (out.join(), err.join());
+            let grace = Instant::now() + READER_GRACE;
+            let _ = (finished_by(out, grace), finished_by(err, grace));
             return Err(e);
         }
     };
-    let joined = |t: thread::JoinHandle<io::Result<Vec<u8>>>| {
-        t.join()
+    // Something the child started can still hold its output open: it has
+    // what is left of the bound, then the question has no answer. The child
+    // is reaped by then, so its group is not killed: its id may name
+    // another group now.
+    let until = began + bound;
+    let joined = |t: thread::JoinHandle<io::Result<Vec<u8>>>| match finished_by(t, until) {
+        Some(got) => got
             .unwrap_or_else(|_| Err(io::Error::other("the reader panicked")))
-            .map_err(named)
+            .map_err(named),
+        None => Err(no_answer(program, bound)),
     };
     let stdout = joined(out)?;
     let stderr = joined(err)?;
@@ -1039,8 +1110,8 @@ fn bounded(
     // its exit status is the answer to report. A broken write counts only when
     // the child says it succeeded.
     if let Some(writer) = writer {
-        let wrote = writer
-            .join()
+        let wrote = finished_by(writer, until)
+            .unwrap_or(Ok(Err(io::Error::other("the write did not end"))))
             .unwrap_or_else(|_| Err(io::Error::other("the writer panicked")));
         if status.success() {
             wrote.map_err(named)?;
@@ -1053,24 +1124,59 @@ fn bounded(
     })
 }
 
-/// `child`'s exit, or, at `bound`, the child killed and reaped and a
-/// question with no answer.
-fn wait_within(child: &mut Child, program: &str, bound: Duration) -> io::Result<ExitStatus> {
+/// `child`'s exit, or, at `bound`, the child ended and reaped and a
+/// question with no answer. With `group`, the child leads a group of its
+/// own ([`own_group`]), its pid names the group, and the bound kills the
+/// group: a `timeout` child or an `sh -c` child's program ends with it,
+/// where killing the child alone leaves them running, as millwright's
+/// `Kill::Group` says (crates/millwright/src/bounded.rs). What lives
+/// outside the group does not end: a `systemd-run --wait` unit is in PID
+/// 1's cgroup, and for `incus exec` only the client ends, not what it runs
+/// in the machine. Their callers end those themselves.
+fn wait_within(
+    child: &mut Child,
+    program: &str,
+    bound: Duration,
+    group: bool,
+) -> io::Result<ExitStatus> {
     let began = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) if began.elapsed() < bound => thread::sleep(ASK_POLL),
-            ended => {
+            Ok(None) => {
+                // At the bound the group is ended: children outliving the
+                // child is what the bound must not leave behind.
+                if group {
+                    kill_group(child);
+                }
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(match ended {
-                    Err(e) => io::Error::new(e.kind(), format!("{program}: {e}")),
-                    _ => no_answer(program, bound),
-                });
+                return Err(no_answer(program, bound));
+            }
+            // A try_wait that cannot answer is not the bound: no group is
+            // ended then, only the child is, as before groups were.
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::new(e.kind(), format!("{program}: {e}")));
             }
         }
     }
+}
+
+/// Kills the group the child leads: the child and everything it started.
+/// bash's own `kill`, as in millwright's `end`: the group is there whether
+/// or not a `kill` program is, and the child cannot be reaped early because
+/// the caller still holds it.
+fn kill_group(child: &Child) {
+    let _ = Command::new("bash")
+        .args(["-c", "kill -KILL -- \"$1\"", "bash"])
+        .arg(format!("-{}", child.id()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 fn reader<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<io::Result<Vec<u8>>> {
@@ -2201,10 +2307,15 @@ pub fn run_steps<R: Runner>(
             Act::Host(line) => line,
             Act::Machine { on, act } => {
                 // The port takes none of these: a secret given here would be
-                // dropped, not sent.
-                if !step.env.is_empty() || step.stdin.is_some() || step.last_error {
+                // dropped, not sent, and a bound belongs to the `Run` the
+                // act carries.
+                if !step.env.is_empty()
+                    || step.stdin.is_some()
+                    || step.last_error
+                    || step.within.is_some()
+                {
                     return Err(format!(
-                        "{}: a step on the machine takes no environment, input or last line",
+                        "{}: a step on the machine takes no environment, input, last line or bound",
                         step.what
                     ));
                 }
@@ -2212,19 +2323,59 @@ pub fn run_steps<R: Runner>(
                 continue;
             }
         };
+        // A bound is not kept with an input: the step runs through `input`,
+        // which this loop gives no bound, and the bound would go unheard.
+        // Refused like the machine guard above: a caller that wants both
+        // says which one it means.
+        if step.within.is_some() && step.stdin.is_some() {
+            return Err(format!(
+                "{}: a step with a bound of its own takes no input",
+                step.what
+            ));
+        }
         say(&step.what);
         let (program, args) = (line.program, &line.args);
         let out = match &step.stdin {
-            Some(text) => runner.input(program, args, text.as_bytes()),
-            None if step.last_error => runner.run_last_error(program, args, &step.env),
-            None => runner.run_env(program, args, &step.env),
-        }
-        .map_err(|e| format!("{}: {e}", step.what))?;
+            Some(text) => runner
+                .input(program, args, text.as_bytes())
+                .map_err(|e| format!("{}: {e}", step.what))?,
+            // A run that keeps its last line waits its own bound, or the
+            // bound on a run: it is asked with one either way, so a runner
+            // without a clock of its own still sees it.
+            None if step.last_error => runner
+                .run_last_error_within(program, args, &step.env, step.within.unwrap_or(STEP_BOUND))
+                .map_err(|e| match step.within {
+                    Some(_) => bound_failure(&step.what, e),
+                    None => format!("{}: {e}", step.what),
+                })?,
+            None => match step.within {
+                Some(bound) => runner
+                    .run_env_within(program, args, &step.env, bound)
+                    .map_err(|e| bound_failure(&step.what, e))?,
+                None => runner
+                    .run_env(program, args, &step.env)
+                    .map_err(|e| format!("{}: {e}", step.what))?,
+            },
+        };
         if !out.ok() {
             return Err(format!("{}: {}", step.what, out.failure()));
         }
     }
     Ok(())
+}
+
+/// How the failure of a step that carries a bound of its own is said. A
+/// command cut off at its bound is a write whose end no one saw: it may
+/// still be running, or its work may be done. The machine port carries the
+/// same truth in `Sent::Maybe`; a host step says it in its line, so a
+/// retry or a rollback after a bound starts from that reading. Any other
+/// failure keeps its own words: a command that could not start did not run.
+fn bound_failure(what: &str, e: io::Error) -> String {
+    if e.kind() == io::ErrorKind::TimedOut {
+        format!("{what}: {e}: it may still be running or done")
+    } else {
+        format!("{what}: {e}")
+    }
 }
 
 /// Whether what `probe` asks holds.
