@@ -836,8 +836,11 @@ pub fn read_after<R: Runner>(
     at: i64,
     last: Result<Option<&Finding>, &str>,
 ) -> Finding {
-    let settings::Backend::Incus { user, .. } = &s.backend;
-    let incus = Incus { user: user.clone() };
+    let settings::Backend::Incus { user, project, .. } = &s.backend;
+    let incus = Incus {
+        user: user.clone(),
+        project: project.clone(),
+    };
     let mut unread = Vec::new();
     let lost = Steps {
         prune: State::Unknown,
@@ -975,8 +978,11 @@ pub fn act<R: Runner>(r: &R, s: &Settings, finding: &mut Finding) -> bool {
     if !all && owed.is_empty() {
         return true;
     }
-    let settings::Backend::Incus { user, .. } = &s.backend;
-    let incus = Incus { user: user.clone() };
+    let settings::Backend::Incus { user, project, .. } = &s.backend;
+    let incus = Incus {
+        user: user.clone(),
+        project: project.clone(),
+    };
     let mut ok = true;
     let mut actions = Vec::new();
     for f in &finding.factories {

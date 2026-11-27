@@ -4,10 +4,9 @@
 use std::collections::BTreeMap;
 
 use remanufacture::sent::{Record, Sent, backlog_number, is_module_path, mark, unchanged};
-use remanufacture::{At, Module, Report, Rule, rank, table};
+use remanufacture::{At, Report, Rule, rank, table};
 
-const DAY: i64 = 86_400;
-const NOW: i64 = 1_800_000_000;
+use crate::common::{DAY, NOW, module};
 
 fn sent(tree: &str, backlog: u64) -> Sent {
     Sent {
@@ -26,17 +25,6 @@ fn record(entries: &[(&str, Sent)]) -> Record {
             .iter()
             .map(|(m, s)| ((*m).to_owned(), s.clone()))
             .collect(),
-    }
-}
-
-fn module(path: &str, lines: u64, idle_days: i64) -> Module {
-    Module {
-        path: path.into(),
-        files: 1,
-        lines,
-        last_commit: Some(NOW - idle_days * DAY),
-        recent_commits: 0,
-        referenced_by: 1,
     }
 }
 
@@ -73,9 +61,9 @@ fn a_module_never_sent_may_be_sent() {
 fn mark_names_the_backlog_issue_of_each_module_sent_and_unchanged() {
     let mut ranked = rank(
         &[
-            module("crates/old", 100, 300),
-            module("crates/changed", 90, 300),
-            module("crates/fresh", 10, 1),
+            module("crates/old", 100, 300, 1),
+            module("crates/changed", 90, 300, 1),
+            module("crates/fresh", 10, 1, 1),
         ],
         NOW,
         Rule::default(),
@@ -105,7 +93,7 @@ fn mark_names_the_backlog_issue_of_each_module_sent_and_unchanged() {
 
 #[test]
 fn a_module_with_no_tree_now_is_not_called_sent() {
-    let mut ranked = rank(&[module("crates/old", 100, 300)], NOW, Rule::default());
+    let mut ranked = rank(&[module("crates/old", 100, 300, 1)], NOW, Rule::default());
     let r = record(&[("crates/old", sent("aaa", 12))]);
     mark(&mut ranked, &r, &BTreeMap::new());
     assert_eq!(ranked[0].sent, None);
@@ -114,7 +102,10 @@ fn a_module_with_no_tree_now_is_not_called_sent() {
 #[test]
 fn the_table_and_json_show_what_was_sent() {
     let mut modules = rank(
-        &[module("crates/old", 100, 300), module("crates/new", 10, 2)],
+        &[
+            module("crates/old", 100, 300, 1),
+            module("crates/new", 10, 2, 1),
+        ],
         NOW,
         Rule::default(),
     );

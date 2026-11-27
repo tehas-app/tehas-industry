@@ -563,6 +563,7 @@ fn the_size_fails_in_create_s_words() {
 fn a_factory_s_line_is_fleet_s_of_before() {
     let incus = provision::backend::Incus {
         user: "tehas".to_owned(),
+        project: None,
     };
     let args = ["'api'".to_owned(), "'--json'".to_owned()];
     assert_eq!(
@@ -778,6 +779,7 @@ fn the_boot_says_and_fails_as_at_c40758f1() {
 const CPU: &str = "incus config get a limits.cpu";
 const MEMORY: &str = "incus config get a limits.memory";
 const STATE: &str = "incus query /1.0/instances/a/state";
+const LIST: &str = "incus list --format csv -c n ^a$";
 const RUNNING: &str = r#"{"status":"Running"}"#;
 const STOPPED: &str = r#"{"status":"Stopped"}"#;
 
@@ -803,10 +805,37 @@ fn resize(r: &Rec) -> (Result<(), String>, Vec<String>) {
 
 #[test]
 fn a_resize_asks_and_says_as_at_c40758f1() {
-    // Not made yet: left to the launch.
-    let r = Rec::default().with(STATE, 1, "", "Error: Instance not found");
+    // Not made yet: left to the launch. The state says it is gone and the
+    // strict read says the host's list has it not.
+    let r = Rec::default()
+        .with(STATE, 1, "", "Error: Instance not found")
+        .with(LIST, 0, "", "");
     assert_eq!(resize(&r), (Ok(()), vec![]));
-    assert_eq!(r.take(), by(&[("ask", STATE)]));
+    assert_eq!(r.take(), by(&[("ask", STATE), ("ask", LIST)]));
+
+    // The state says it is gone and the list says it is there: the size
+    // check is not skipped on a pair that disagrees.
+    let r = Rec::default()
+        .with(STATE, 1, "", "Error: Instance not found")
+        .with(LIST, 0, "a\n", "");
+    assert_eq!(
+        resize(&r).0,
+        Err(
+            "read the state of a: its state says it is not there and the host's list says it is"
+                .to_owned()
+        )
+    );
+    assert_eq!(r.take(), by(&[("ask", STATE), ("ask", LIST)]));
+
+    // A strict read that cannot answer does not skip the check either.
+    let r = Rec::default()
+        .with(STATE, 1, "", "Error: Instance not found")
+        .with(LIST, 1, "", BOOM);
+    assert_eq!(
+        resize(&r).0,
+        Err("read the state of a: `incus list` exited 1: Error: boom".to_owned())
+    );
+    assert_eq!(r.take(), by(&[("ask", STATE), ("ask", LIST)]));
 
     let r = sized("4\n", "8GiB\n");
     assert_eq!(
@@ -1345,6 +1374,32 @@ fn a_status_asks_as_the_state_does() {
         let e = over_runner(&r).status(&a()).unwrap_err();
         assert!(matches!(e, provision::Fault::Unread { .. }), "{doc}: {e:?}");
     }
+}
+
+/// A "not found" that is another thing's, such as a project that is not
+/// there, is a fault and not an absence: the query is the same line, both
+/// reads fault, and the wording is the port's, one line with the operation
+/// in front and Incus's own line quoted behind it.
+#[test]
+fn a_project_not_found_faults_the_state_reads() {
+    let line = "incus query /1.0/instances/a/state";
+    let words = "the machine's state: exit 1: Error: Project not found";
+    let r = Rec::default().with(line, 1, "", "Error: Project not found");
+    let e = over_runner(&r).state(&a()).unwrap_err();
+    assert!(
+        matches!(e, provision::Fault::Refused(provision::Refusal::Invalid, _)),
+        "{e:?}"
+    );
+    assert_eq!(e.to_string(), words);
+    assert_eq!(r.take(), asked(&[line]));
+    let r = Rec::default().with(line, 1, "", "Error: Project not found");
+    let e = over_runner(&r).status(&a()).unwrap_err();
+    assert!(
+        matches!(e, provision::Fault::Refused(provision::Refusal::Invalid, _)),
+        "{e:?}"
+    );
+    assert_eq!(e.to_string(), words);
+    assert_eq!(r.take(), asked(&[line]));
 }
 
 /// A failure's own words are cut at the most a failure keeps.
