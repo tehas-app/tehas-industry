@@ -159,12 +159,13 @@ fn a_machine_not_made_or_stopped_is_said_not_failed() {
     let (failed, said) = check(&f);
     assert!(failed.is_empty(), "{failed:?}");
     assert_eq!(said, no_machine, "{said:?}");
-    // A host that cannot be asked has no machine to check either.
+    // A host that cannot be asked fails the doctor: whether a machine is
+    // there is the strict read's answer, never a machine not made.
     let f = Fake::sized();
     f.port.fail(Op::State, Times::Always, times_out(Op::State));
     let (failed, said) = check(&f);
-    assert!(failed.is_empty(), "{failed:?}");
-    assert_eq!(said, no_machine, "{said:?}");
+    assert_eq!(failed, ["acme-web: incus: no answer in 25s"], "{failed:?}");
+    assert!(said.is_empty(), "{said:?}");
 
     // Stopped, or in a state that does not read: its limits are checked,
     // its slice is not.
@@ -196,6 +197,23 @@ fn a_state_that_does_not_read_fails() {
     f.port.fail(Op::State, Times::Always, odd(Op::State, "{"));
     let (failed, said) = check(&f);
     assert_eq!(failed, ["acme-web: \"{\" does not read"], "{failed:?}");
+    assert!(said.is_empty(), "{said:?}");
+}
+
+/// The state says the machine is not there and the host's list says it is:
+/// nothing is guessed from the pair, and the doctor fails.
+#[test]
+fn a_state_and_a_list_that_disagree_fail() {
+    let f = Fake::sized();
+    f.port
+        .machine(&acme(), Presence::Missing)
+        .exists_as(&acme(), Ok(true));
+    let (failed, said) = check(&f);
+    assert_eq!(
+        failed,
+        ["acme-web: its state says it is not there and the host's list says it is"],
+        "{failed:?}"
+    );
     assert!(said.is_empty(), "{said:?}");
 }
 

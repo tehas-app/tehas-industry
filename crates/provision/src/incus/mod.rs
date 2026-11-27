@@ -222,9 +222,14 @@ impl<T: Transport> IncusMachines<T> {
     fn state_doc(&self, op: Op, what: &What, n: &str) -> Got<Option<classify::State>> {
         let out = self.ask(op, what, &argv::state(n))?;
         if !out.ok() {
-            return match what.failed(&out) {
-                Fault::NotFound(_) => Ok(None),
-                fault => Err(fault),
+            // Only Incus's own line for the instance's absence says the
+            // machine is not there. Any other failure faults, so a foreign
+            // "not found" such as a missing project is never read as
+            // Missing.
+            return if classify::state_absent(&out) {
+                Ok(None)
+            } else {
+                Err(what.failed(&out))
             };
         }
         classify::parse_state(&out.stdout)
@@ -552,6 +557,18 @@ impl<T: Transport> MachineHost for IncusMachines<T> {
         // them, is no version, and the preflight says what to install.
         match self.ask(Op::Version, &What::none(), &argv::version()) {
             Ok(out) if out.ok() => Ok(classify::version(&String::from_utf8_lossy(&out.stdout))),
+            _ => Ok(None),
+        }
+    }
+
+    fn project(&self) -> Got<Option<String>> {
+        // As the version reads it: what the host cannot answer or show is no
+        // project, and the preflight says nothing rather than guess. It can
+        // refuse nothing for this: a host on a foreign project keeps working.
+        match self.ask(Op::Project, &What::none(), &argv::project_list()) {
+            Ok(out) if out.ok() => Ok(classify::current_project(&String::from_utf8_lossy(
+                &out.stdout,
+            ))),
             _ => Ok(None),
         }
     }

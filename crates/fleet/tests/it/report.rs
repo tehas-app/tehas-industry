@@ -563,6 +563,52 @@ fn a_machine_that_is_gone_blocks_and_its_api_is_not_asked() {
     assert_eq!(beta.machine, Some(Ok(Machine::Missing)));
     assert_eq!(beta.step(), Step::Blocked("it has no machine".to_owned()));
     assert!(!w.hosts.asked_of("tehas", "beta"));
+    // The state says beta is gone, and the strict read says the host's
+    // list has it not: the report says the machine is gone.
+    assert_eq!(
+        w.hosts.on("tehas").calls(),
+        [
+            Call::State(machine("tehas")),
+            Call::State(machine("beta")),
+            Call::Exists(machine("beta")),
+        ]
+    );
+}
+
+/// The answer that a machine is gone is the strict read's: a pair that
+/// disagrees blocks the line, and so does a strict read that cannot
+/// answer, where the report said the machine was gone.
+#[test]
+fn a_machine_the_reads_disagree_about_is_blocked() {
+    let dir = settings(FLEET);
+    let w = healthy();
+    w.hosts
+        .on("tehas")
+        .machine(&machine("beta"), Machine::Missing)
+        .exists_as(&machine("beta"), Ok(true));
+    let r = w.report(&dir);
+    let beta = one(&r, "tehas", "beta");
+    let word = "its state says it is not there and the host's list says it is";
+    assert_eq!(beta.machine, Some(Err(word.to_owned())));
+    assert_eq!(beta.step(), Step::Blocked(word.to_owned()));
+    assert!(!w.hosts.asked_of("tehas", "beta"));
+
+    let w = healthy();
+    w.hosts
+        .on("tehas")
+        .machine(&machine("beta"), Machine::Missing)
+        .exists_as(
+            &machine("beta"),
+            Err(provision::Fault::Unreachable(provision::Said::new(
+                "cannot reach the machine host",
+            ))),
+        );
+    let r = w.report(&dir);
+    assert_eq!(
+        one(&r, "tehas", "beta").step(),
+        Step::Blocked("cannot reach the machine host".to_owned())
+    );
+    assert!(!w.hosts.asked_of("tehas", "beta"));
 }
 
 #[test]
