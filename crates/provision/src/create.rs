@@ -991,7 +991,19 @@ pub fn resize<R: Runner>(
     let running = match port.state(&t) {
         Ok(Presence::Running) => true,
         Ok(Presence::Stopped) => false,
-        Ok(Presence::Missing) => return Ok(()),
+        // The answer that the machine is not there is the port's strict
+        // read's: the size check is not skipped on a read that cannot
+        // answer (rule 2).
+        Ok(Presence::Missing) => match port.exists(&t) {
+            Ok(false) => return Ok(()),
+            Ok(true) => {
+                return Err(format!(
+                    "read the state of {}: its state says it is not there and the host's list says it is",
+                    m.name
+                ));
+            }
+            Err(f) => return Err(format!("read the state of {}: {f}", m.name)),
+        },
         Err(f) => return Err(format!("read the state of {}: {f}", m.name)),
     };
     let size = m.size()?;
