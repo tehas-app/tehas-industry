@@ -18,31 +18,18 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::App;
-use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge, form};
-use workshop_sessions::pacer::Input;
+use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
 use workshop_sessions::session::Sink;
 use workshop_sync::board::Known;
 use workshop_sync::obeya::ObeyaAccess;
 use workshop_sync::store::Store;
 
-const FACTORY: &str = "acme-web";
-const REPO: &str = "acme/acme-web";
-/// A factory the workshop knows, which Obeya is not on for.
-const OFF: &str = "acme-api";
-const LANDING: &str = "industry.example.org";
-const OBEYA: &str = "http://obeya.tehas";
-const OBEYA_KEY: &str = "obeya-key-not-real";
-const WIZARD: &str = "http://wizard.tehas";
-const WIZARD_KEY: &str = "wizard-key-not-real";
+use crate::support::{
+    FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, Quiet, REPO, WIZARD, WIZARD_KEY, code_in, frame_path,
+};
+
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const PERSON_TOKEN: &str = fake::USER_TOKEN;
-
-#[derive(Default)]
-struct Quiet;
-
-impl Sink for Quiet {
-    fn input(&self, _: Input) {}
-}
 
 struct Rig {
     _dir: TestDir,
@@ -208,16 +195,6 @@ impl Rig {
         let v: Value = serde_json::from_str(&body).unwrap();
         v["session"].as_str().unwrap().to_owned()
     }
-}
-
-fn frame_path(origin: &str, challenge: &str) -> String {
-    format!("/auth/frame?origin={}&challenge={challenge}", form(origin))
-}
-
-/// The code in the frame page's script.
-fn code_in(page: &str) -> String {
-    let at = page.find("{code:\"").expect("a code in the page") + "{code:\"".len();
-    page[at..at + 64].to_owned()
 }
 
 #[tokio::test]

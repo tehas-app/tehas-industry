@@ -28,6 +28,7 @@ mod record;
 mod samples;
 mod serve;
 mod shell_command;
+mod support;
 mod ticket_page;
 mod ticket_parts;
 mod usage;
