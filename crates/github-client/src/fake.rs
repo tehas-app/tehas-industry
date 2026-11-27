@@ -117,6 +117,12 @@ pub struct Script {
     /// The issues of any milestone, as the GraphQL read of one gives its
     /// nodes, all on one page.
     pub members: Vec<Value>,
+    /// The open issues the board's question of the open work gives
+    /// (github-client's ports, `Board::open_work`, the question
+    /// `ports::board::list_question` writes), as GraphQL nodes with every
+    /// field that question asks, all on one page; none is closed by an open
+    /// pull request. None: that question is answered as before.
+    pub open_work: Option<Vec<Value>>,
 }
 
 /// A spent budget of the installation.
@@ -196,6 +202,7 @@ impl Default for Script {
             milestone_closed: Vec::new(),
             merge_status: None,
             members: Vec::new(),
+            open_work: None,
         }
     }
 }
@@ -770,6 +777,30 @@ fn respond(
         }
         if query.contains("issueTypes(") {
             return reply(200, json!({"data": script.options}));
+        }
+        // The board's question of the open work asks the type events too,
+        // so it is told apart from the fields read first, by its filter. Its
+        // keys are each node's number, filing and close, closed by no open
+        // pull request.
+        if let Some(nodes) = &script.open_work
+            && query.contains("filterBy: {states: [OPEN]}")
+        {
+            let keys = nodes
+                .iter()
+                .map(|n| {
+                    json!({"number": n["number"], "createdAt": n["createdAt"],
+                           "closedAt": n["closedAt"],
+                           "closedByPullRequestsReferences": {"totalCount": 0}})
+                })
+                .collect::<Vec<_>>();
+            return reply(
+                200,
+                json!({"data": {"repository": {
+                    "list": {"totalCount": nodes.len(),
+                             "pageInfo": {"hasNextPage": false, "endCursor": null},
+                             "nodes": nodes},
+                    "keys": {"nodes": keys}}}}),
+            );
         }
         // The queue's reads ask for the links and the type too, so the
         // fields read is told apart by its type events.

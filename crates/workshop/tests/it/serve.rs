@@ -544,14 +544,32 @@ async fn serves_a_factory_end_to_end() {
                 json!({"events": [], "next": "c1"}),
             ),
     );
-    let page = json!({"data": {"repository": {"issues": {
-        "pageInfo": {"hasNextPage": false, "endCursor": null},
-        "nodes": [{"__typename": "Issue", "number": 9, "title": "Fix <b>map</b>",
-                   "state": "OPEN", "body": "", "labels": {"nodes": [{"name": "tehas:ready"}]},
-                   "subIssues": {"nodes": []}, "comments": {"nodes": []},
-                   "closedByPullRequestsReferences": {"nodes": []}}]}}}});
+    // Issue 9, open and ready, as GitHub answers the board's question of
+    // the open work (github-client's `ports::board::list_question`): every
+    // field it asks, its histories (h0 to h3, one per kind the sync reads)
+    // empty. Written by hand in that question's shape: GitHub answers no
+    // GraphQL question without a token, so none is recorded.
+    let account = json!({"__typename": "User", "login": "filer", "databaseId": 11});
+    let none = json!({"totalCount": 0, "nodes": []});
+    let no_events = json!({"pageInfo": {"hasNextPage": false, "endCursor": null,
+                                        "hasPreviousPage": false, "startCursor": null},
+                           "nodes": []});
+    let nine = json!({"__typename": "Issue", "number": 9,
+        "repository": {"nameWithOwner": "acme/acme-web", "databaseId": 1},
+        "title": "Fix <b>map</b>", "body": "", "state": "OPEN", "stateReason": null,
+        "url": "https://github.com/acme/acme-web/issues/9",
+        "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-02T00:00:00Z",
+        "closedAt": null, "lastEditedAt": null, "authorAssociation": "MEMBER",
+        "author": account, "editor": null, "issueType": null, "milestone": null, "parent": null,
+        "labels": {"totalCount": 1, "nodes": [{"id": "LA_ready", "name": "tehas:ready"}]},
+        "assignees": none, "closes": {"nodes": []}, "blockedBy": none, "subIssues": none,
+        "mentions": {"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []},
+        "comments": {"totalCount": 0, "pageInfo": {"hasNextPage": false, "endCursor": null,
+                                                   "hasPreviousPage": false, "startCursor": null},
+                     "nodes": []},
+        "h0": no_events, "h1": no_events, "h2": no_events, "h3": no_events});
     let gh = fake::start(fake::Script {
-        pages: vec![page],
+        open_work: Some(vec![nine]),
         ..Default::default()
     });
     let s = setup(&mcp.url);
@@ -588,28 +606,20 @@ async fn serves_a_factory_end_to_end() {
     );
     assert!(headers.get("set-cookie").is_none(), "{headers:?}");
 
-    // The queue is read through tehas's ports (I4 slice 18): the board's
-    // question is the adapter's, which the shared stand-in does not answer,
-    // so the sync pauses in our words and sends the factory no order. The
-    // queue's sync itself is tested on tehas's fake World (workshop-sync's
-    // queue_ports and github tests), and the board's questions on the
-    // adapter's replays.
+    // The queue is read from GitHub, and the rule's ranking goes to the
+    // factory as its start order.
     let mut q = Value::Null;
     for _ in 0..200 {
         q = serde_json::from_str(&s.ask("GET", "/api/acme-web/queue", None).await.1).unwrap();
-        if !q["paused"].is_null() {
+        if !q["view"].is_null() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let paused = q["paused"].as_str().unwrap_or_default();
-    assert!(paused.starts_with("the open tickets' read: "), "{q}");
+    assert_eq!(q["view"]["loose"]["9"]["title"], "Fix <b>map</b>", "{q}");
+    assert_eq!(q["next"], json!([9]));
     assert!(
-        !paused.contains("GraphQL"),
-        "our words, never GitHub's: {q}"
-    );
-    assert!(
-        !gate_asked(&s).contains("factory order acme-web --issues"),
+        gate_asked(&s).contains("factory order acme-web --issues 9 --only"),
         "{}",
         gate_asked(&s)
     );
