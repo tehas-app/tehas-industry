@@ -78,3 +78,6 @@ impl Runner for Host {
         "http://127.0.0.1:9".to_owned()
     }
 }
+
+pub mod fake;
+pub use fake::Fake;

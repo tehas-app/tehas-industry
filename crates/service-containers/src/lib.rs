@@ -7,6 +7,7 @@
 //! version are read by the caller and passed in, so nothing here reads one
 //! of its own.
 
+mod machine;
 pub mod names;
 pub mod obeya;
 mod service;
