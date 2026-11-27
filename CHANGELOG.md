@@ -2,6 +2,14 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## Unreleased
+
+Changes since v2.0.0-beta.1.
+
+### Factory machines
+
+- Each run on the machine of `industry factory create` and of an upgrade's install has a bound (IND-G1 slice 5b): 2 h for tehas's installer, `install.sh` and its check, `bootstrap.sh`, `tehas setup` and `tehas update`, 30 min for `apt-get` and every other run. They ran with no bound before. The pushes and the questions that skip a step stay as they were until IND-B1. The machine ends a run 90 s before its bound (`timeout` in it), and the step fails with `tehas setup: ended by its limit: <its last line>`; a run the host stops waiting for fails with `tehas setup: incus: no answer in 7200s`, followed by its last line when it said one. Either way the install puts the factory's previous files back, as for any failure there. A run given an input, such as the SSH rules, keeps its step's bound, where it was a question of 25 s. The figures are provisional: IND-B1 measures them again. #1850
+
 ## v2.0.0-beta.1 (2026-11-27)
 
 This is the 2.0 freeze. From this release industry's public names (`api/surface-2.0.txt`) are only added to in 2.x. Three features leave 2.0 here: the concierge, the industrial engineer and the night guard's patrol (IND-B60, IND-B61, IND-B62). It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release. Each change below says its readers in [docs/contract.md, "Changed in 2.0"](docs/contract.md#changed-in-20).

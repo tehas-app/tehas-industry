@@ -17,6 +17,7 @@
 pub mod adopt;
 pub mod analytics;
 pub mod archive;
+mod bounds;
 pub mod create;
 pub mod disk;
 pub mod github;
@@ -34,6 +35,9 @@ mod systemd;
 /// The factory API's backend over Incus, at its place in the adapter since
 /// IND-G1 slice 12 and named here for one release: slice 13 takes this
 /// path out.
+pub use bounds::{
+    APT_BOUND, BOOTSTRAP_BOUND, GUEST_MARGIN, INSTALL_BOUND, SETUP_BOUND, STEP_BOUND, guest_limit,
+};
 pub use incus::factory as backend;
 
 pub use incus::argv::{BRIDGE, Line, PRESEED, PUT_SH};
@@ -42,7 +46,9 @@ pub use incus::transport::{How, Local, OverRunner, Transport};
 pub use incus::transport::{Replay, Sample};
 pub use incus::{IncusMachines, over_runner};
 #[cfg(feature = "fakes")]
-pub use machines::fake::{BootStep, Call, FakeMachines, LostAs, Times, odd, refuses, times_out};
+pub use machines::fake::{
+    BootStep, Call, FakeMachines, Files, LostAs, Times, odd, refuses, times_out,
+};
 pub use machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, EnvName, Fault, Force, Got,
     GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Image, Invalid, Keep, Kind,

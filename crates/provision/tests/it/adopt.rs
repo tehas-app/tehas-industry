@@ -32,11 +32,7 @@ const API: &str =
 const API_OLD: &str = r#"{"api":1,"tehas":"v0.17.0","repo":"acme/web","features":["status"]}"#;
 
 fn line(step: &Step) -> String {
-    format!(
-        "{} {}",
-        step_line(step).program,
-        step_line(step).args.join(" ")
-    )
+    common::line_of(step)
 }
 
 fn host(api: &str) -> Host {
@@ -121,13 +117,14 @@ fn a_failed_pipe_fails_the_adopt() {
 
 #[test]
 fn steps_stop_the_units_then_pipe() {
-    let steps = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false);
+    let steps = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false).unwrap();
     assert_eq!(steps.len(), 2);
     let stop = line(&steps[0]);
     assert!(stop.starts_with("incus exec acme-web"), "{stop}");
     assert!(
         stop.ends_with(
-            "runuser -u tehas -- systemctl --user stop tehas-*.timer tehas-*.path \
+            "runuser -u tehas -- timeout --kill-after=30s 1710 systemctl --user stop \
+             tehas-*.timer tehas-*.path \
              tehas-mcp.service"
         ),
         "{stop}"
@@ -150,7 +147,7 @@ fn steps_stop_the_units_then_pipe() {
 #[test]
 fn the_pipe_fails_when_pack_fails() {
     let dir = testing::TestDir::new("industry-adopt-pipe");
-    let steps = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false);
+    let steps = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false).unwrap();
     let script = &step_line(&steps[1]).args[1];
     let run = |ssh: i32, incus: i32| {
         for (name, code) in [("ssh", ssh), ("incus", incus)] {
@@ -174,8 +171,8 @@ fn the_pipe_fails_when_pack_fails() {
 
 #[test]
 fn rehearse_passes_the_flag() {
-    let plain = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false);
-    let rehearsal = adopt_steps(&machine(), IDS, "boss@192.0.2.7", true);
+    let plain = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false).unwrap();
+    let rehearsal = adopt_steps(&machine(), IDS, "boss@192.0.2.7", true).unwrap();
     assert_eq!(rehearsal[0], plain[0]);
     let (a, b) = (
         &step_line(&plain[1]).args[1],
@@ -195,7 +192,7 @@ fn rehearse_passes_the_flag() {
 #[test]
 fn no_step_starts_a_unit() {
     for rehearse in [false, true] {
-        for step in adopt_steps(&machine(), IDS, "boss@192.0.2.7", rehearse) {
+        for step in adopt_steps(&machine(), IDS, "boss@192.0.2.7", rehearse).unwrap() {
             let l = line(&step);
             for word in ["start", "enable", "restart", "reload", "--now"] {
                 assert!(
@@ -209,13 +206,13 @@ fn no_step_starts_a_unit() {
 
 #[test]
 fn the_source_is_quoted_in_the_script() {
-    let steps = adopt_steps(&machine(), IDS, "o'brien@host", false);
+    let steps = adopt_steps(&machine(), IDS, "o'brien@host", false).unwrap();
     assert!(step_line(&steps[1]).args[1].contains(r"'o'\''brien@host'"));
 }
 
 #[test]
 fn the_stop_step_names_no_glob_that_matches_a_cycle() {
-    let steps = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false);
+    let steps = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false).unwrap();
     let stop = line(&steps[0]);
     assert!(
         !stop
@@ -310,7 +307,7 @@ fn after_the_move_the_tools_docs_and_units_follow() {
 fn the_cleaners_timer_is_enabled_once_whether_the_source_had_it_or_not() {
     let enable = |units: &[&str]| {
         let units: Vec<String> = units.iter().map(|u| (*u).to_owned()).collect();
-        let steps = after_steps(&machine(), IDS, TREE, &units);
+        let steps = after_steps(&machine(), IDS, TREE, &units).unwrap();
         line(steps.last().unwrap())
     };
     let l = enable(&["tehas-refresh.timer"]);
@@ -328,7 +325,7 @@ fn the_cleaners_timer_is_enabled_once_whether_the_source_had_it_or_not() {
 #[test]
 fn nothing_after_the_move_starts_a_unit() {
     let units = ["tehas-refresh.timer".to_owned()];
-    for step in after_steps(&machine(), IDS, TREE, &units) {
+    for step in after_steps(&machine(), IDS, TREE, &units).unwrap() {
         let l = line(&step);
         assert!(!l.contains("--now"), "{l}");
         assert!(!l.contains("systemctl --user start"), "{l}");

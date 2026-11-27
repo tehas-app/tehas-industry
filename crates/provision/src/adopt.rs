@@ -15,7 +15,8 @@ use std::collections::BTreeMap;
 use factory_api::factory::quote;
 
 use crate::create::{
-    CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, as_user_line, ids, run_steps, tehas_cmd,
+    BOOTSTRAP_BOUND, CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, as_user_line, ids,
+    run_steps, tehas_cmd,
 };
 
 /// The feature `tehas api --json` lists on a release that has `state pack`
@@ -45,7 +46,12 @@ pub const STOPPED: [&str; 3] = ["tehas-*.timer", "tehas-*.path", "tehas-mcp.serv
 
 /// Stop the factory's timers and paths, then pipe the source's state into
 /// the machine. Nothing starts or enables a unit.
-pub fn adopt_steps(m: &Machine<'_>, ids: Ids, from: &str, rehearse: bool) -> Vec<Step> {
+pub fn adopt_steps(
+    m: &Machine<'_>,
+    ids: Ids,
+    from: &str,
+    rehearse: bool,
+) -> Result<Vec<Step>, String> {
     let home = m.home();
     let stop = as_user(
         m,
@@ -53,13 +59,13 @@ pub fn adopt_steps(m: &Machine<'_>, ids: Ids, from: &str, rehearse: bool) -> Vec
         &home,
         "stop the factory's timers and paths",
         &[&["systemctl", "--user", "stop"], &STOPPED[..]].concat(),
-    );
+    )?;
     let unpack = as_user_line(
         m,
         ids,
         &home,
         &tehas_cmd(&factory_api::factory::state_unpack_args(rehearse)),
-    );
+    )?;
     let pack = format!(
         ". ~/tehas/env.sh && ~/tehas/bin/tehas {}",
         factory_api::factory::state_pack_args(rehearse).join(" ")
@@ -79,7 +85,7 @@ pub fn adopt_steps(m: &Machine<'_>, ids: Ids, from: &str, rehearse: bool) -> Vec
     };
     let mut pipe = Step::new(&what, "bash", vec!["-c".to_owned(), script]);
     pipe.last_error = true;
-    vec![stop, pipe]
+    Ok(vec![stop, pipe])
 }
 
 /// `create` decides this unit from `[workshop]`, with the key it holds.
@@ -174,7 +180,12 @@ pub fn store_report(source: Option<&str>, machine: &str) -> Result<String, Strin
 /// on the machine, where `bootstrap.sh` is. No unit starts: `enable` alone,
 /// so `create` still starts them. The router is `create`'s too, once the
 /// last settings are pushed, since the address it binds comes from them.
-pub fn after_steps(m: &Machine<'_>, ids: Ids, tree: &str, units: &[String]) -> Vec<Step> {
+pub fn after_steps(
+    m: &Machine<'_>,
+    ids: Ids,
+    tree: &str,
+    units: &[String],
+) -> Result<Vec<Step>, String> {
     let home = m.home();
     let docs = format!(
         ". {home}/tehas/env.sh && \
@@ -188,7 +199,7 @@ pub fn after_steps(m: &Machine<'_>, ids: Ids, tree: &str, units: &[String]) -> V
         .chain(units.iter().map(String::as_str))
         .chain(cleaner)
         .collect();
-    vec![
+    Ok(vec![
         // The clone of pi-rukas came over; what is built from it did not.
         as_user(
             m,
@@ -196,7 +207,8 @@ pub fn after_steps(m: &Machine<'_>, ids: Ids, tree: &str, units: &[String]) -> V
             tree,
             "bring the tools level with the clones (bootstrap.sh user)",
             &["./bootstrap.sh", "user"],
-        ),
+        )?
+        .within(BOOTSTRAP_BOUND)?,
         // live/ is a bind mount, and unpack put another directory there
         // (tehas host/docs/api.md, "tehas state").
         as_user(
@@ -205,9 +217,9 @@ pub fn after_steps(m: &Machine<'_>, ids: Ids, tree: &str, units: &[String]) -> V
             &home,
             "recreate the docs server on the new live/",
             &["bash", "-c", &docs],
-        ),
-        as_user(m, ids, &home, "enable the units the source had", &enable),
-    ]
+        )?,
+        as_user(m, ids, &home, "enable the units the source had", &enable)?,
+    ])
 }
 
 /// Ask the source something: it is read over ssh, as the pack is.
@@ -243,7 +255,7 @@ pub fn adopt<R: Runner>(
     let ids = ids(runner, m)
         .map_err(|e| format!("no running machine (run industry factory create first): {e}"))?;
     let api = factory_api::factory::api_args();
-    let probe = as_user_line(m, ids, &m.home(), &tehas_cmd(&api));
+    let probe = as_user_line(m, ids, &m.home(), &tehas_cmd(&api))?;
     let out = runner
         .ask(probe.program, &probe.args)
         .map_err(|e| format!("tehas api: {e}"))?;
@@ -269,7 +281,7 @@ pub fn adopt<R: Runner>(
              --plain --no-legend 'tehas-*'",
         )?)?
     };
-    run_steps(runner, &adopt_steps(m, ids, from, rehearse), say)?;
+    run_steps(runner, &adopt_steps(m, ids, from, rehearse)?, say)?;
 
     let home = m.home();
     let check = as_user_line(
@@ -282,7 +294,7 @@ pub fn adopt<R: Runner>(
             &format!("{home}/tehas/libexec/store"),
             "check",
         ],
-    );
+    )?;
     let moved = "the state is on the machine";
     // A store that fails its check answers with exit 1 and a report, so the
     // report is read either way.
@@ -309,5 +321,5 @@ pub fn adopt<R: Runner>(
             "the source had {MCP_UNIT} enabled; here [workshop] decides it, with its keys"
         ));
     }
-    run_steps(runner, &after_steps(m, ids, tree, &units), say)
+    run_steps(runner, &after_steps(m, ids, tree, &units)?, say)
 }
