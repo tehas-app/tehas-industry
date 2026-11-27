@@ -178,7 +178,7 @@ pub(crate) fn failed(out: &Output, what: Option<&str>) -> Fault {
     let e = out.stderr.as_str();
     if unreachable(e) {
         Fault::Unreachable(said)
-    } else if e.contains("not found") {
+    } else if instance_not_found(e) {
         Fault::NotFound(said)
     } else if e.contains("already exists") {
         Fault::Refused(Refusal::Exists, said)
@@ -211,6 +211,15 @@ pub(crate) fn exec_refused(out: &Output, what: Option<&str>) -> Option<Fault> {
     }
     let incus = instance_not_found(e) || e == "Error: Instance is not running" || daemon_down(e);
     incus.then(|| failed(out, what))
+}
+
+/// The state query's answer for a machine that is not there: exit 1 and
+/// one of Incus's own whole lines for the instance's absence. A line that
+/// only holds the words, such as `Error: Project not found`, is not the
+/// machine's own absence: the question faults on it, and the machine is
+/// never called missing on it.
+pub(crate) fn state_absent(out: &Output) -> bool {
+    out.status == Some(1) && instance_not_found(&out.stderr)
 }
 
 /// Incus's own line for an instance that is not there, whole: the short
@@ -285,6 +294,27 @@ pub(crate) fn version(text: &str) -> Option<Version> {
     })
 }
 
+/// The project the client has selected, from the table of
+/// `incus project list`: the row whose name cell carries the `*` that marks
+/// the selected one, its name without the mark. None when no row is marked
+/// or the table does not read; a project name is never guessed.
+pub(crate) fn current_project(text: &str) -> Option<String> {
+    for line in text.lines().filter(|l| l.trim_start().starts_with('|')) {
+        let Some(cell) = line.split('|').nth(1) else {
+            continue;
+        };
+        let cell = cell.trim();
+        if !cell.contains('*') {
+            continue;
+        }
+        let name = cell.trim_matches(|c| c == '*' || c == ' ');
+        if !name.is_empty() {
+            return Some(name.to_owned());
+        }
+    }
+    None
+}
+
 /// `a.b.c.d/p`, the bridge's `ipv4.address`, only when it is written as it
 /// reads: init compared the text.
 pub(crate) fn address(text: &str) -> Option<(Ipv4Addr, u8)> {
@@ -329,6 +359,28 @@ mod tests {
         ));
         let f = failed(&out(1, "Error: boom"), Some("incus start"));
         assert_eq!(f.to_string(), "incus start: exit 1: Error: boom");
+    }
+
+    /// Only Incus's own line for the instance's absence says the machine
+    /// is not there. A "not found" that is another thing's, such as a
+    /// project's, is a fault, never a machine that is gone.
+    #[test]
+    fn only_the_machine_s_own_absence_reads_as_gone() {
+        let named = "Error: Failed to fetch instance \"a\" in project \"default\": \
+                     Instance not found";
+        assert!(state_absent(&out(1, "Error: Instance not found")));
+        assert!(state_absent(&out(1, named)));
+        assert!(!state_absent(&out(1, "Error: Project not found")));
+        assert!(!state_absent(&out(
+            1,
+            "Error: not found, said something else"
+        )));
+        assert!(!state_absent(&out(0, "Error: Instance not found")));
+        assert!(matches!(
+            failed(&out(1, "Error: Project not found"), None),
+            Fault::Refused(Refusal::Invalid, _)
+        ));
+        assert!(matches!(failed(&out(1, named), None), Fault::NotFound(_)));
     }
 
     #[test]
@@ -442,6 +494,26 @@ mod tests {
         assert_eq!(version("7.2rc1\n"), None);
         assert_eq!(version("Client version: 6.0.4\n"), v(6, 0));
         assert_eq!(version("7\n"), None);
+    }
+
+    /// The marked row of a `project list` table: its name, and nothing else.
+    #[test]
+    fn the_selected_project_reads_from_the_marked_row() {
+        let table = "+------------+-------------+---------+\n\
+             |    NAME    | DESCRIPTION | USED BY |\n\
+             +------------+-------------+---------+\n\
+             |* default   |             |    10   |\n\
+             |  lab       | a tenant    |     2   |\n\
+             +------------+-------------+---------+\n";
+        assert_eq!(current_project(table), Some("default".to_owned()));
+        let two = table
+            .replace("|* default", "|  default")
+            .replace("|  lab", "|* lab");
+        assert_eq!(current_project(&two), Some("lab".to_owned()));
+        // No mark, no answer: the preflight says nothing rather than guess.
+        assert_eq!(current_project(&two.replace('*', " ")), None);
+        assert_eq!(current_project(""), None);
+        assert_eq!(current_project("|  |\n"), None);
     }
 
     /// An address that is written otherwise than it reads is none of

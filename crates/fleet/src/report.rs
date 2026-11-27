@@ -252,12 +252,25 @@ fn host(r: &dyn Runner, target: &str, planned: Option<String>) -> Host {
 /// What it said is not shown: it is not a state industry knows.
 const NEITHER: &str = "the machine's state is neither running nor stopped";
 
+/// One read says the machine is gone and the strict read says it is there:
+/// the report does not guess a state from a pair that disagrees.
+const GONE_AND_THERE: &str = "its state says it is not there and the host's list says it is";
+
 fn machine(machines: &impl MachineState, name: &str) -> Result<Machine, String> {
     // A name Incus could not hold has no machine, and nothing is asked.
     let Ok(m) = MachineName::new(name) else {
         return Ok(Machine::Missing);
     };
-    match machines.state(&Target::Factory(m)) {
+    let t = Target::Factory(m);
+    match machines.state(&t) {
+        // The answer that a machine is not there is the port's strict
+        // read's: a read that cannot answer blocks the line, where the
+        // report said the machine was gone.
+        Ok(Machine::Missing) => match machines.exists(&t) {
+            Ok(false) => Ok(Machine::Missing),
+            Ok(true) => Err(GONE_AND_THERE.to_owned()),
+            Err(e) => Err(e.to_string()),
+        },
         Err(Fault::Unread { .. }) => Err(NEITHER.to_owned()),
         got => got.map_err(|e| e.to_string()),
     }

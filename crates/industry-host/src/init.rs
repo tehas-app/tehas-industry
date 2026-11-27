@@ -165,6 +165,9 @@ pub fn run<R: HostRunner, P: Prompt>(
 ) -> Result<Outcome, Stop> {
     let facts = preflight::gather(r).map_err(Stop::Settings)?;
     let report = preflight::check(&facts, None);
+    for w in &report.warnings {
+        say(w);
+    }
     if !report.problems.is_empty() {
         return Err(Stop::Settings(report.problems.join("\n")));
     }

@@ -306,12 +306,13 @@ fn done_prints_create_lines_for_missing_factories() {
         provision::odd(Op::State, "Frozen"),
     );
     assert!(!said_of(&h, &l).contains(&next));
-    // One the host cannot be asked about is said to be made.
+    // One whose presence the host cannot tell is not said to be made
+    // either: only the strict read's answer says a machine is not there.
     let (_r, l, h) = ready();
     h.port()
         .machine(&acme, Presence::Running)
         .fail(Op::State, Times::Always, times_out(Op::State));
-    assert!(said_of(&h, &l).contains(&next));
+    assert!(!said_of(&h, &l).contains(&next));
 }
 
 /// The storage, in init's words at b76a24f5: done already on a host that

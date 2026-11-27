@@ -96,11 +96,25 @@ fn found(name: &str) -> Result<Target, String> {
     target(name).ok_or_else(|| "no machine".to_owned())
 }
 
-/// The state of `name`'s machine.
+/// One read says the machine is gone and the strict read says it is there:
+/// nothing is guessed from a pair that disagrees.
+const GONE_AND_THERE: &str = "its state says it is not there and the host's list says it is";
+
+/// The state of `name`'s machine. The answer that a machine is not there
+/// is the port's strict read's: a person is not told "no machine" on a
+/// read that cannot answer.
 pub fn machine<R: Runner>(runner: &R, name: &str) -> Result<Machine, String> {
-    match target(name) {
-        None => Ok(Machine::Missing),
-        Some(t) => runner.machines().state(&t).map_err(|e| e.to_string()),
+    let Some(t) = target(name) else {
+        return Ok(Machine::Missing);
+    };
+    let port = runner.machines();
+    match port.state(&t) {
+        Ok(Machine::Missing) => match port.exists(&t) {
+            Ok(false) => Ok(Machine::Missing),
+            Ok(true) => Err(GONE_AND_THERE.to_owned()),
+            Err(e) => Err(e.to_string()),
+        },
+        got => got.map_err(|e| e.to_string()),
     }
 }
 

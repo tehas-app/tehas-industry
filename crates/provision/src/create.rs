@@ -972,6 +972,10 @@ pub fn limits_off<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Vec<String>,
     Ok(off(&limits, &Limits::of(m.size()?), m))
 }
 
+/// One read says the machine is gone and the strict read says it is there:
+/// nothing is guessed from a pair that disagrees.
+const GONE_AND_THERE: &str = "its state says it is not there and the host's list says it is";
+
 /// Bring a machine that is there to its size: `limits.cpu` and
 /// `limits.memory`, which Incus applies to a running machine at once. A
 /// machine not made yet is left to the launch, which gives it the size.
@@ -991,7 +995,16 @@ pub fn resize<R: Runner>(
     let running = match port.state(&t) {
         Ok(Presence::Running) => true,
         Ok(Presence::Stopped) => false,
-        Ok(Presence::Missing) => return Ok(()),
+        // The answer that the machine is not there is the port's strict
+        // read's: the size check is not skipped on a read that cannot
+        // answer (rule 2).
+        Ok(Presence::Missing) => match port.exists(&t) {
+            Ok(false) => return Ok(()),
+            Ok(true) => {
+                return Err(format!("read the state of {}: {GONE_AND_THERE}", m.name));
+            }
+            Err(f) => return Err(format!("read the state of {}: {f}", m.name)),
+        },
         Err(f) => return Err(format!("read the state of {}: {f}", m.name)),
     };
     let size = m.size()?;
