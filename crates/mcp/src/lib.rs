@@ -832,6 +832,33 @@ mod tests {
         assert!(why.contains("no answer in 4 seconds"), "{why}");
     }
 
+    #[tokio::test]
+    async fn a_name_that_does_not_exist_names_the_lookup() {
+        // A name nothing answers for is the lookup's failure, not the
+        // connect's (#166). The stand-in answers as glibc's resolver does for
+        // a name that does not exist, at once, so the test does not wait on
+        // the runner's resolver, which once ran out first (#1861).
+        let host = "no-such-factory.tehas.invalid";
+        let no_such: Find = Arc::new(|_| {
+            Box::pin(async {
+                Err(io::Error::other(
+                    "failed to lookup address information: Name or service not known",
+                ))
+            })
+        });
+        let client =
+            Client::with_lookup(&format!("http://{host}/mcp"), "k".into(), no_such).unwrap();
+        let why = client.status().await.unwrap_err().to_string();
+        assert!(
+            why.contains(&format!("the name lookup of {host}:80 failed")),
+            "{why}"
+        );
+        assert!(why.contains("Name or service not known"), "{why}");
+        // A lookup that came back with "no such name" is not one that ran out.
+        assert!(!why.contains("no answer in"), "{why}");
+        assert!(!why.contains("the connect"), "{why}");
+    }
+
     #[test]
     fn a_failure_with_no_host_names_no_host() {
         // `poll_ready` is the only caller that has no host to give, and the

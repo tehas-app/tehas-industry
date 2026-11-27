@@ -310,25 +310,6 @@ async fn a_closed_port_fails_well_under_the_whole_bound() {
 }
 
 #[tokio::test]
-async fn a_name_that_does_not_exist_names_the_lookup() {
-    // A name nothing answers for is the lookup's failure, not the connect's
-    // (#166). `.invalid` is reserved by RFC 6761, so no server of the world
-    // answers for it, and the words of the operating system's resolver say so.
-    let host = "no-such-factory.tehas.invalid";
-    let client = Client::new(&format!("http://{host}/mcp"), KEY.to_owned()).unwrap();
-    let began = Instant::now();
-    let err = client.call("factory_status", json!({})).await.unwrap_err();
-    let spent = began.elapsed();
-    assert!(spent < CONNECT_TIMEOUT, "took {spent:?}");
-    let why = err.to_string();
-    assert!(why.contains("the name lookup"), "{why}");
-    assert!(why.contains(host), "{why}");
-    // A lookup that came back with "no such name" is not one that ran out.
-    assert!(!why.contains("no answer in"), "{why}");
-    assert!(!why.contains("the connect"), "{why}");
-}
-
-#[tokio::test]
 async fn a_whole_bound_of_twenty_seconds_still_bounds_the_call() {
     // The other bound, which #169 must not shorten. A peer that takes the
     // connection and then answers nothing is not a connect that ran out — the

@@ -1162,6 +1162,10 @@ async fn a_spent_budget_fails_the_sync_in_words_said_once() {
     }
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("the open tickets' read: "), "{lines:?}");
+    // No count of the requests here: the fake site counts none. That a spent
+    // pool sends no request until its reset, and then reads again, is
+    // github-client's `a_spent_pool_holds_its_calls_until_it_resets`, in
+    // `crates/github-client/src/ports/health.rs`.
     queue_pass(&s).await;
     assert_eq!(notice.worked(), Some(limit::RENEWED));
     assert_eq!(notice.worked(), None);

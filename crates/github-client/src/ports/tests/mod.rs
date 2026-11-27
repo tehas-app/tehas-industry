@@ -42,6 +42,7 @@ mod ledger_holds;
 mod marker_text;
 mod marker_write;
 mod markers_oracle;
+mod mint;
 mod operator_writes;
 mod ours;
 mod outcome;
