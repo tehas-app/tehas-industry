@@ -78,6 +78,16 @@ fn a_foreign_project_is_warned_of_and_still_passes() {
 fn gather_reads_the_selected_project_from_the_port() {
     let h = crate::common::Host::default();
     h.port().with_project(Some("tehas-lab"));
+    h.answer("uname -r", 0, "6.18.0-1-amd64\n");
+    h.answer("systemctl --version", 0, "systemd 257 (257.9)\n");
+    h.answer("test -e /sys/fs/cgroup/cgroup.controllers", 0, "yes\n");
+    h.answer(
+        "ip -j -4 addr",
+        0,
+        "[{\"ifname\":\"eth0\",\"addr_info\":[{\"local\":\"198.51.100.7\",\"prefixlen\":24}]}]",
+    );
+    h.answer("ip -j -4 route", 0, "[]");
+    h.answer("sh -c snap list lxd", 1, "");
     let f = gather(&h).expect("a host that answers the preflight");
     assert_eq!(f.project.as_deref(), Some("tehas-lab"));
     assert!(
