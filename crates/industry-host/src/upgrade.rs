@@ -4,6 +4,7 @@
 //! when the workshop's container is there, `workshop create` gives it the new
 //! programs and skills and restarts the workshop. It never touches a factory.
 
+use std::io;
 use std::path::Path;
 use std::time::Duration;
 
@@ -567,8 +568,9 @@ pub fn run<R: HostRunner>(
                 skill_repos::put_lines(&fetched).iter().for_each(|l| say(l));
             }
             // A failure that ran out its bound says the bring-up may still
-            // be running or done, so the words here claim only that it did
-            // not report taking the new release; a create run again settles
+            // be running or done, and names its unit to wait for or stop,
+            // so the words here claim only that it did not report taking
+            // the new release; a create run once the unit is gone settles
             // it either way, as it is safe to repeat.
             workshop(r, l, &s, &dir, say).map_err(|e| {
                 format!(
@@ -764,20 +766,60 @@ fn workshop<R: Runner>(
         .credstore()
         .join(creds::layer(Some(settings::MILLWRIGHT)))
         .is_file();
-    // The wait is `systemd-run --wait`'s, and the long part is the
-    // container's apt install of the recipe's packages, which a bring-up on
-    // a fresh container runs whole.
-    let step = Step::new(
-        "bring the workshop's container up to date",
-        "systemd-run",
-        elevate_workshop(l, dir, layer),
-    )
-    .within(CONTAINER_BUILD_BOUND)?;
-    run_steps(r, &[step], say)
+    let what = "bring the workshop's container up to date";
+    // The unit is named, so it can be stopped and told apart, and it has a
+    // bound of its own: what `systemd-run --wait` runs lives in PID 1's
+    // cgroup, which the end of the wait does not reach. systemd ends it a
+    // little before the host stops waiting, as a machine ends a run
+    // (`guest_limit`).
+    let limit = provision::guest_limit(CONTAINER_BUILD_BOUND)
+        .ok_or("the bring-up's bound leaves no limit for its unit")?;
+    let mut args = vec![
+        format!("--unit={BRING_UP_UNIT}"),
+        "-p".to_owned(),
+        format!("RuntimeMaxSec={}", limit.as_secs()),
+    ];
+    args.extend(elevate_workshop(l, dir, layer));
+    say(what);
+    match r.run_env_within("systemd-run", &args, &[], CONTAINER_BUILD_BOUND) {
+        Ok(out) if out.ok() => Ok(()),
+        Ok(out) => Err(format!("{what}: {}", out.failure())),
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+            // The wait is over and the unit may still run: it is told to
+            // stop, and the words say which unit, since a create run while
+            // it still runs would race it.
+            let stop = provision::systemd_argv("stop", &["--no-block"], BRING_UP_UNIT);
+            let told = r
+                .ask(stop[0], &strs(&stop[1..]))
+                .is_ok_and(|o| o.ok());
+            let asked = if told {
+                format!("{BRING_UP_UNIT} was told to stop")
+            } else {
+                format!("{BRING_UP_UNIT} could not be told to stop")
+            };
+            Err(format!(
+                "{what}: {e}: it may still be running or done; {asked}: wait for it to end, \
+                 or sudo systemctl stop {BRING_UP_UNIT}, before running it again"
+            ))
+        }
+        Err(e) => Err(format!("{what}: {e}")),
+    }
 }
 
+/// The unit `systemd-run` runs the bring-up as, named so that it can be
+/// stopped at the bound and so that a second bring-up refuses to start
+/// beside one still running.
+const BRING_UP_UNIT: &str = "industry-upgrade-workshop.service";
+
 /// How long `workshop create` under `systemd-run --wait` may take before
-/// the host says it may still be running.
+/// the host says it may still be running. What it runs is the workshop's
+/// container steps on the machine port, each ended at its own bound: the
+/// package index and the tool packages (`APT_BOUND`, 30 min each), then
+/// node, bun, pi and pi-rukas's clone (`STEP_BOUND`, 30 min each). On the
+/// container an upgrade brings up to date those are there and skipped,
+/// and the rest is files, units and a restart; 2 h is for a container
+/// that has lost its tools and runs both apt steps and an install or two
+/// whole.
 const CONTAINER_BUILD_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// The units from the program in place, restarted, then the check. With

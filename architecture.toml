@@ -202,13 +202,13 @@ why = "0 since the pattern was widened (tehas-5b, 2026-11-27, after #1868): it a
 [[check]]
 id = "incus-unbounded"
 rule = "R6"
-what = "every call of Incus has a bound: a run made to carry none of its own (`Bound::Unbounded`, ended at the bound on a run), and an adapter call made the one unbounded way left (`How::RunLastError`)"
-pattern = '\bBound::Unbounded\b|\bHow::RunLastError\b'
+what = "every call of Incus has a bound of its own: a run made with `Bound::Unbounded` ends only at the host runner's bound on a run (`bounds::STEP_BOUND`), the way a launch, a push and the other adapter calls of `How::RunEnv` and `How::RunLastError` do"
+pattern = '\bBound::Unbounded\b'
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/provision/src/incus/transport.rs"]
 comment = "//"
-max = 3
-why = "3 at the beta host bounds, for good: `How::RunEnv` keeps the bound on a run (create RUN_BOUND) and a pull is carried within its own `timeout` plus slack, so both leave the unbounded ways: a launch, a push, a resize, a device change and a program's install now end at the bound on a run, and the run that keeps the last line it printed is the way with none. All 3 are in crates/provision/src/incus/mod.rs: how() 2, the bridge probe's launch 1. The transport that carries each way is allowed. The aim is 0: IND-G1 B1 gives each operation a bound and each caller's run one. Before: 11 at IND-G1 slice 0, added at the count IND-G1 slice 1 leaves: the adapter keeps today's bounds while callers move, and today a launch, a push, a resize, a device change, a program's install, a pull (bounded by `timeout` on the host, not by the call) and a run that streams or keeps its last line have none. All 11 are in crates/provision/src/incus/mod.rs: how() 2, launch 1, resize 1, set_nic 2, push 1, install_program 2, pull 1, the bridge probe's launch 1. The transport that carries each way is allowed. The aim is 0: IND-G1 B1 gives each operation a bound and each caller's run one."
+max = 2
+why = "2 at IND-G7a (#1836): the host runner ends every run at the bound on a run, one that keeps its last line too, so what is left is a run whose caller gave it no bound of its own, in how() in crates/provision/src/incus/mod.rs, 2 lines. The aim is 0: IND-G1 B1 gives each caller's run its own. Before: 11 at IND-G1 slice 0, when a launch, a push, a resize, a device change, a program's install, a pull and a run that streams or keeps its last line had no bound."
 
 [[check]]
 id = "incus-stderr-text"

@@ -5,6 +5,7 @@
 
 #![allow(dead_code)]
 
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::ops::Deref;
@@ -143,7 +144,15 @@ impl Shelf {
 
 /// The fake host, with the code host its runner asks, the object storage
 /// it downloads industry's releases from, and its machines.
-pub struct Host(fake_host::Host, pub Code, pub Shelf, FakeMachines);
+pub struct Host(
+    fake_host::Host,
+    pub Code,
+    pub Shelf,
+    FakeMachines,
+    /// The starts of the lines a bounded run gives no answer to in its
+    /// bound, as the real runner says it.
+    RefCell<Vec<String>>,
+);
 
 /// The bridge of the example's `[gateway] listen`.
 const BRIDGE_AT: Bridge = Bridge::At(std::net::Ipv4Addr::new(192, 0, 2, 1), 24);
@@ -163,6 +172,7 @@ impl Default for Host {
             Code::default(),
             Shelf::default(),
             FakeMachines::new(),
+            RefCell::default(),
         );
         h.incus(true, true)
             .with_bridge(Some(BRIDGE_AT))
@@ -182,6 +192,12 @@ impl Host {
     /// The machines and the host's side of the machine port.
     pub fn port(&self) -> &FakeMachines {
         &self.3
+    }
+
+    /// A bounded run of a line starting with `starts` runs out its bound:
+    /// it is recorded, and answers as the real runner does at the bound.
+    pub fn times_out(&self, starts: &str) {
+        self.4.borrow_mut().push(starts.to_owned());
     }
 }
 
@@ -233,6 +249,27 @@ impl Runner for Host {
         env: &[(String, String)],
     ) -> io::Result<Output> {
         out(self.call_env(program, args, env))
+    }
+
+    /// Its bound is recorded with the line, as `ask_within`'s is; the run
+    /// answers as any other unless the test made it run out its bound.
+    fn run_env_within(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        let line = format!("{program} {}", args.join(" "));
+        self.bounds.borrow_mut().push((line.clone(), bound));
+        let reply = self.call_env(program, args, env);
+        if self.4.borrow().iter().any(|s| line.starts_with(s.as_str())) {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("{program}: no answer in {bound:?}"),
+            ));
+        }
+        out(reply)
     }
 
     fn ask_env(

@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use factory_api::factory::quote;
 
-use crate::bounds::BOOTSTRAP_BOUND;
+use crate::bounds::{BOOTSTRAP_BOUND, INSTALL_BOUND};
 use crate::create::{
     CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, as_user_fed, as_user_line, ids, run_steps,
     tehas_cmd,
@@ -78,8 +78,13 @@ pub fn adopt_steps(
     } else {
         format!("move the state of {from}")
     };
-    let mut pipe = Step::new(&what, unpack.program, unpack.args);
-    pipe.last_error = true;
+    // The move carries a factory's whole state, its history among it, from
+    // another host over ssh, and unpacks it: as long as an install may take
+    // ([`INSTALL_BOUND`]), past the bound on a run, since a big state on a
+    // slow link outlasts that. Less is not known to be enough.
+    let pipe = Step::new(&what, unpack.program, unpack.args)
+        .within(INSTALL_BOUND)?
+        .last_line();
     Ok(vec![stop, pipe])
 }
 

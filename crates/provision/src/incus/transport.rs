@@ -19,7 +19,7 @@ pub enum How {
     /// [`How::Ask`] within another bound.
     AskWithin(Duration),
     /// Its output on the terminal, nothing kept, within the bound on a run
-    /// (`create::RUN_BOUND`): a wedged daemon is what ends it.
+    /// (`bounds::STEP_BOUND`): a wedged daemon is what ends it.
     RunEnv,
     /// [`How::RunEnv`], keeping the last line of standard error.
     RunLastError,

@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -4009,37 +4010,207 @@ fn a_run_of_the_real_runner_is_still_answered() {
     assert_eq!(out.status, Some(0));
 }
 
-/// The bound ends the child's whole group, not the child alone: a shell
-/// that starts a `sleep` does not live on past the bound, and neither does
-/// the `sleep`. Killing the child alone was what a bound did first, and a
-/// grandchild (an `sh -c` child's program, a `timeout`'s child,
-/// `systemd-run --wait`'s unit) ran on past it, which is what millwright's
-/// `Kill::Group` is for (crates/millwright/src/bounded.rs). The three bounds
-/// are waited out once each; the sleep lengths are ones no other test asks for,
-/// so the counts below see only this test's grandchildren.
+/// The bound ends the child's whole group, not the child alone, when no
+/// terminal is there: a shell that starts a `sleep` does not live on past
+/// the bound, and neither does the `sleep`. Killing the child alone was
+/// what a bound did first, and a grandchild (an `sh -c` child's program, a
+/// `timeout`'s child) ran on past it, which is what millwright's
+/// `Kill::Group` is for (crates/millwright/src/bounded.rs). The runs are
+/// made by this test binary again under `setsid`, in a session with no
+/// terminal, whichever terminal the tests have.
 #[test]
 fn a_bounded_run_ends_the_whole_group_at_the_bound() {
+    let out = Command::new("setsid")
+        .arg("-w")
+        .args(again())
+        .env(SESSION, "group")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "the runs were made: {said}");
+}
+
+/// A child on a terminal keeps the caller's group, so it is in the
+/// terminal's foreground group: it reads the terminal, as ssh asks for a
+/// host key or a password there, where a group of its own would be stopped
+/// at that read; and the Ctrl-C the terminal sends reaches it. Both are
+/// made under `script`, which gives this test binary run again a terminal
+/// of its own.
+#[test]
+fn a_child_on_a_terminal_reads_it_and_hears_its_ctrl_c() {
+    let mut read = Pty::start("tty-read", &[]);
+    read.type_in(b"hello\n");
+    assert!(
+        read.saw("got:hello", Duration::from_secs(8)),
+        "the child read the terminal: {}",
+        read.said()
+    );
+    drop(read);
+
+    let mark = std::env::temp_dir().join(format!("provision-ctrl-c-{}", std::process::id()));
+    let _ = std::fs::remove_file(&mark);
+    let mut int = Pty::start("tty-int", &[(MARK, &mark.display().to_string())]);
+    assert!(
+        int.saw("ready", Duration::from_secs(8)),
+        "the child started: {}",
+        int.said()
+    );
+    int.type_in(b"\x03");
+    let began = Instant::now();
+    while !mark.exists() && began.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let heard = mark.exists();
+    let _ = std::fs::remove_file(&mark);
+    assert!(heard, "the child heard the Ctrl-C: {}", int.said());
+}
+
+/// Names what [`in_a_session_of_its_own`] does when it is run again.
+const SESSION: &str = "PROVISION_SESSION_TEST";
+/// The file the child that hears a Ctrl-C makes.
+const MARK: &str = "PROVISION_SESSION_MARK";
+
+/// This test binary's line to run [`in_a_session_of_its_own`] alone.
+fn again() -> Vec<String> {
+    vec![
+        std::env::current_exe().unwrap().display().to_string(),
+        "--exact".to_owned(),
+        "create::in_a_session_of_its_own".to_owned(),
+        "--nocapture".to_owned(),
+        "--test-threads=1".to_owned(),
+    ]
+}
+
+/// This test binary run again under `script`, on a terminal of its own:
+/// what it prints is kept, and what is typed reaches the terminal.
+struct Pty {
+    child: std::process::Child,
+    out: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Pty {
+    fn start(mode: &str, env: &[(&str, &str)]) -> Pty {
+        let line = again()
+            .iter()
+            .map(|w| format!("'{w}'"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut child = Command::new("script")
+            .args(["-q", "-e", "-c", &line, "/dev/null"])
+            .env(SESSION, mode)
+            .envs(env.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let out: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let (mut pipe, kept) = (child.stdout.take().unwrap(), Arc::clone(&out));
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 1024];
+            while let Ok(n) = io::Read::read(&mut pipe, &mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                kept.lock().unwrap().extend_from_slice(&chunk[..n]);
+            }
+        });
+        Pty { child, out }
+    }
+
+    fn type_in(&mut self, bytes: &[u8]) {
+        let stdin = self.child.stdin.as_mut().unwrap();
+        io::Write::write_all(stdin, bytes).unwrap();
+        io::Write::flush(stdin).unwrap();
+    }
+
+    fn said(&self) -> String {
+        String::from_utf8_lossy(&self.out.lock().unwrap()).into_owned()
+    }
+
+    /// Whether the terminal showed `text` within `bound`.
+    fn saw(&self, text: &str, bound: Duration) -> bool {
+        let began = Instant::now();
+        while began.elapsed() < bound {
+            if self.said().contains(text) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+}
+
+impl Drop for Pty {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The side of the tests above that runs in a session of its own, under
+/// `setsid` or `script`: it does what [`SESSION`] names. Run as one of the
+/// tests, with no [`SESSION`], it does nothing.
+#[test]
+fn in_a_session_of_its_own() {
     let bound = Duration::from_secs(1);
-    let e = provision::create::System
-        .run_env_within("sh", &line(&["-c", "sleep 77 & wait"]), &[], bound)
-        .unwrap_err();
-    assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(running_anywhere("sleep 77"), 0, "a grandchild ran on");
-
-    let e = provision::create::System
-        .ask_within("sh", &line(&["-c", "sleep 78 & wait"]), bound)
-        .unwrap_err();
-    assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(running_anywhere("sleep 78"), 0, "a grandchild ran on");
-
-    let e = provision::create::System
-        .run_last_error_within("sh", &line(&["-c", "sleep 79 & wait"]), &[], bound)
-        .unwrap_err();
-    assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(running_anywhere("sleep 79"), 0, "a grandchild ran on");
+    match std::env::var(SESSION).as_deref() {
+        Ok("group") => {
+            // Each sleep is named for this run alone, a length no other
+            // test asks for and this process's id, so a count of them on
+            // the whole host sees no other worktree's.
+            let me = std::process::id();
+            let system = provision::create::System;
+            let run = |length: &str, cmd: &str| {
+                let cmd = line(&["-c", cmd]);
+                match length {
+                    "77" => system.run_env_within("sh", &cmd, &[], bound),
+                    "78" => system.ask_within("sh", &cmd, bound),
+                    _ => system.run_last_error_within("sh", &cmd, &[], bound),
+                }
+                .unwrap_err()
+            };
+            for length in ["77", "78", "79"] {
+                let sleep = format!("sleep {length}.{me}");
+                let e = run(length, &format!("{sleep} & wait"));
+                assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
+                std::thread::sleep(Duration::from_millis(200));
+                assert_eq!(running_anywhere(&sleep), 0, "a grandchild ran on: {sleep}");
+            }
+        }
+        Ok("tty-read") => {
+            let out = provision::create::System
+                .run_env_within(
+                    "sh",
+                    &line(&["-c", "read x </dev/tty; echo got:$x >/dev/tty"]),
+                    &[],
+                    Duration::from_secs(10),
+                )
+                .unwrap();
+            assert_eq!(out.status, Some(0));
+        }
+        Ok("tty-int") => {
+            // The Ctrl-C ends this process too, and the terminal hangs up
+            // after it: the child keeps out of the hangup, so its mark says
+            // whether the Ctrl-C reached it, not who went first.
+            let script = "trap 'touch \"$PROVISION_SESSION_MARK\"; exit 0' INT; \
+                          trap '' HUP; echo ready >/dev/tty; i=0; \
+                          while [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done";
+            let _ = provision::create::System.run_env_within(
+                "sh",
+                &line(&["-c", script]),
+                &[],
+                Duration::from_secs(20),
+            );
+        }
+        _ => {}
+    }
 }
 
 /// How many processes answer to exactly `args`, read from `ps`. This counts
@@ -4683,6 +4854,8 @@ fn a_bound_is_given_to_a_run_and_refused_elsewhere() {
 struct Bounds {
     plain: RefCell<Vec<String>>,
     bounded: RefCell<Vec<(String, Duration)>>,
+    /// The runs that keep their last line, with the bound each was given.
+    last_line: RefCell<Vec<(String, Duration)>>,
 }
 
 impl Runner for Bounds {
@@ -4714,6 +4887,22 @@ impl Runner for Bounds {
         bound: Duration,
     ) -> io::Result<Output> {
         self.bounded
+            .borrow_mut()
+            .push((Fake::line(program, args), bound));
+        Ok(Output {
+            status: Some(0),
+            ..Output::default()
+        })
+    }
+
+    fn run_last_error_within(
+        &self,
+        program: &str,
+        args: &[String],
+        _env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        self.last_line
             .borrow_mut()
             .push((Fake::line(program, args), bound));
         Ok(Output {
@@ -4803,28 +4992,45 @@ fn a_bounded_write_at_its_bound_says_it_may_still_be_running() {
     assert_eq!(e, "make a directory: install: no answer");
 }
 
-/// A step given both its input and a bound of its own, or its last line
-/// and one, is refused before anything runs: the steps' runner gives
-/// `input` and `run_last_error` no bound, so the pair would run with the
-/// bound silently dropped. A caller that wants both says which one it
-/// means. The refusal reads as the one for a step on the machine does.
+/// A step given both its input and a bound of its own is refused before
+/// anything runs: the steps' runner gives `input` no bound, so the pair
+/// would run with the bound silently dropped. A caller that wants both
+/// says which one it means. The refusal reads as the one for a step on the
+/// machine does.
 #[test]
-fn a_bound_given_with_input_or_the_last_line_is_refused() {
-    let base = Step::new("write the rules", "tee", line(&["/tmp/rules"]));
-    let steps = [
-        base.clone()
-            .input("a secret".to_owned())
-            .within(OWN_BOUND)
-            .unwrap(),
-        base.clone().last_line().within(OWN_BOUND).unwrap(),
-    ];
-    for step in steps {
-        let fake = Bounds::default();
-        let e = run_steps(&fake, &[step], &mut |_| {}).unwrap_err();
-        assert_eq!(
-            e,
-            "write the rules: a step with a bound of its own takes no input and no last line"
-        );
-        assert!(fake.plain.borrow().is_empty() && fake.bounded.borrow().is_empty());
-    }
+fn a_bound_given_with_input_is_refused() {
+    let step = Step::new("write the rules", "tee", line(&["/tmp/rules"]))
+        .input("a secret".to_owned())
+        .within(OWN_BOUND)
+        .unwrap();
+    let fake = Bounds::default();
+    let e = run_steps(&fake, &[step], &mut |_| {}).unwrap_err();
+    assert_eq!(
+        e,
+        "write the rules: a step with a bound of its own takes no input"
+    );
+    assert!(fake.plain.borrow().is_empty() && fake.bounded.borrow().is_empty());
+    assert!(fake.last_line.borrow().is_empty());
+}
+
+/// A step that keeps its last line is ended at its own bound, or at the
+/// bound on a run, 30 minutes, when it has none: no way of running a host
+/// step goes on for ever.
+#[test]
+fn a_last_line_step_is_bounded_with_or_without_a_bound_of_its_own() {
+    let fake = Bounds::default();
+    let own = Step::new("move the state", "sh", line(&["/x"]))
+        .within(OWN_BOUND)
+        .unwrap()
+        .last_line();
+    let flat = Step::new("unpack", "sh", line(&["/y"])).last_line();
+    run_steps(&fake, &[own, flat], &mut |_| {}).unwrap();
+    assert_eq!(
+        *fake.last_line.borrow(),
+        [
+            ("sh /x".to_owned(), OWN_BOUND),
+            ("sh /y".to_owned(), Duration::from_secs(30 * 60)),
+        ]
+    );
+    assert!(fake.plain.borrow().is_empty() && fake.bounded.borrow().is_empty());
 }

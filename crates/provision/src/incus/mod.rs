@@ -3,9 +3,9 @@
 //! `transport` carries them. `factory` runs a factory's own command as its
 //! user: the factory API's `Backend` over Incus. The bounds of today are
 //! kept here (R6): the bound on a question for asks and inputs, and the
-//! bound on a run for a launch, a push or a step that streams; none yet
-//! for the one way that keeps the last line it printed, counted by
-//! `incus-unbounded` until it has one.
+//! runner's bound on a run for a launch, a push and a step that streams or
+//! keeps its last line with no bound of its own, each counted by
+//! `incus-unbounded` until its caller gives it one.
 //!
 //! A fault is worded as today's caller words it: the operation in front
 //! (`the hold note: incus config set`, `incus start`, `read limits.cpu of

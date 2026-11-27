@@ -9,7 +9,9 @@
 //! those lines carry that prefix. And since #1836 the host ends a copy's
 //! pull 90 s past its own `timeout` of 4 h (`GUEST_KILL_AFTER` and
 //! `GUEST_MARGIN`), where it waited with no bound of its own: those lines
-//! go through `run_env_within` ([`PULL`]).
+//! go through `run_env_within` ([`PULL`]). adopt's move of the state, which
+//! had no bound, ends at 7200 s (`INSTALL_BOUND`) through
+//! `run_last_error_within`.
 
 use std::io;
 use std::path::Path;
@@ -390,7 +392,7 @@ fn an_adopt_asks_and_says_as_at_a5044f55() {
                     1800
                 )
             ),
-            ("run_last_error", &pipe()),
+            ("run_last_error_within 7200s", &pipe()),
             ("ask", &store_check()),
             ("ask", SOURCE_STORE),
             (

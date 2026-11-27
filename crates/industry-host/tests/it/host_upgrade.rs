@@ -4,6 +4,7 @@
 use crate::common;
 
 use std::path::Path;
+use std::time::Duration;
 
 use common::Host;
 use industry_host::upgrade::{container_left, newer, run};
@@ -1020,6 +1021,58 @@ fn an_upgrade_brings_the_workshops_container_up_to_date_after_the_check() {
     drop(calls);
     assert!(asked_for_the_workshop(&h));
     assert!(said.iter().any(|s| s == "upgraded to v9.0.0"), "{said:#?}");
+    // A unit of its own, ended by systemd a little before the host stops
+    // waiting, and the host's wait is the bring-up's bound.
+    assert!(
+        line.starts_with(&format!(
+            "systemd-run --unit={BRING_UP_UNIT} -p RuntimeMaxSec=7110 --pipe --wait "
+        )),
+        "{line}"
+    );
+    let bounds = h.bounds.borrow();
+    assert_eq!(
+        bounds
+            .iter()
+            .filter(|(l, _)| l.starts_with("systemd-run"))
+            .map(|(_, b)| *b)
+            .collect::<Vec<_>>(),
+        [BRING_UP_BOUND],
+        "{bounds:#?}"
+    );
+}
+
+/// The unit the upgrade's bring-up runs as.
+const BRING_UP_UNIT: &str = "industry-upgrade-workshop.service";
+/// How long the upgrade waits for the bring-up: two hours.
+const BRING_UP_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// A bring-up that runs out its bound may still be running or done: the
+/// unit is told to stop, the words name it to wait for or stop, and the
+/// host's upgrade stays, since it passed its check.
+#[test]
+fn a_bring_up_past_its_bound_stops_its_unit_and_names_it() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    h.times_out("systemd-run");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "upgraded to v9.0.0, but the workshop's container did not report taking it: \
+             bring the workshop's container up to date: systemd-run: no answer in 7200s: \
+             it may still be running or done; {BRING_UP_UNIT} was told to stop: wait for it \
+             to end, or sudo systemctl stop {BRING_UP_UNIT}, before running it again\n\
+             sudo industry workshop create brings it up to date again"
+        )
+    );
+    assert!(
+        h.ran(&format!("systemctl stop --no-block {BRING_UP_UNIT}")),
+        "{:#?}",
+        h.calls.borrow()
+    );
+    let bin = l.bin().display().to_string();
+    assert!(!h.ran(&format!("install -m 0755 {bin}/industry.prev")));
 }
 
 #[test]
