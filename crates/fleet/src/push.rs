@@ -18,6 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::github::{is_token, token_read};
 use crate::run::Runner;
+use provision::git_argv;
 use settings::edit::Retag;
 
 /// One factory as the rollout left it.
@@ -209,8 +210,9 @@ impl<R: Runner> Checkout<'_, R> {
     /// A git command on the checkout alone.
     fn ask(&self, args: &[&str]) -> Result<crate::run::Output, String> {
         let line = format!("git {}", args.join(" "));
+        let words = git_argv(args);
         self.runner
-            .ask("git", &self.git_args(args))
+            .ask(words[0], &self.git_args(&words[1..]))
             .map_err(|e| format!("{line}: {e}"))
     }
 
@@ -218,14 +220,10 @@ impl<R: Runner> Checkout<'_, R> {
     /// credential: the helpers the laptop has configured are cleared.
     fn remote(&self, args: &[&str]) -> Result<crate::run::Output, String> {
         let line = format!("git {}", args.join(" "));
-        let mut all = strings(&["-c", "credential.helper="]);
-        all.extend(strings(args));
+        let mut words = git_argv(&["-c", "credential.helper="]);
+        words.extend_from_slice(args);
         self.runner
-            .ask_env(
-                "git",
-                &self.git_args(&all.iter().map(String::as_str).collect::<Vec<_>>()),
-                &self.remote,
-            )
+            .ask_env(words[0], &self.git_args(&words[1..]), &self.remote)
             .map_err(|e| format!("{line}: {e}"))
     }
 
