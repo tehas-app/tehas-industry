@@ -16,17 +16,41 @@ import { SHOWN_MAX, lineView, lineWaits, localNote, thinkingAfter } from "./indu
 const PAGE = 100;
 
 /**
+ * What the chat page gives its islands to work with: the page's
+ * environment, the one the controller builds from the browser (chat.js),
+ * and the viewer id as the header the workshop reads. `root` is the
+ * element the page is laid out in; `session` and `local` are storages that
+ * keep nothing when blocked (chat.js, `chatStorage`); `every`, `later` and
+ * `frame` are the browser's timers; `fetch` is its fetch, so a read sends
+ * the cookie as the browser sends it.
+ * @typedef {{
+ *   root: HTMLElement,
+ *   fetch: typeof fetch,
+ *   session: { getItem(k: string): string | null, setItem(k: string, v: string): void },
+ *   local: { getItem(k: string): string | null, setItem(k: string, v: string): void },
+ *   location: Location,
+ *   confirm: (message: string) => boolean,
+ *   every: (fn: () => void, ms: number) => number,
+ *   later: (fn: () => void, ms: number) => number,
+ *   clipboard: { writeText(text: string): Promise<void> },
+ *   onHash: (fn: () => void) => void,
+ *   frame: (fn: () => void) => number,
+ * }} Env
+ * @typedef {{ env: Env, me: string }} Provided
+ */
+
+/**
  * What the islands talk to the server with: the page's environment (its
  * fetch for reads, storage, location, confirm, timers and clipboard) and
  * the viewer id. The controller provides it once per page.
- * @param {{ env: any, me: string }} value
+ * @param {Provided} value
  */
 export function provide(value) {
   release("chat:env");
   shared("chat:env", () => value);
 }
 
-/** @returns {{ env: any, me: string }} */
+/** @returns {Provided} */
 export function useEnv() {
   return shared("chat:env", () => {
     throw new Error("the chat's environment is not provided");
@@ -169,7 +193,7 @@ export const useChat = pageStore("chat", {
       },
       // One event of the open tab's stream, by its name, its data read as
       // JSON by the kit.
-      /** @param {{ type: string, data: any }} e */
+      /** @param {import("../../../vendor/tehas/host/fun/kit/stream.js").StreamEvent} e */
       event(e) {
         const d = e.data;
         if (e.type === "line") actions.line(Number(d.seq), d.line || {}, d.html, Date.now());
@@ -189,7 +213,7 @@ export const useChat = pageStore("chat", {
  * events of a tab left behind are dropped. The kit connects again when it
  * ends or breaks, as an EventSource would (the options).
  * @param {string} src
- * @param {object} options
+ * @param {Omit<import("../../../vendor/tehas/host/fun/kit/stream.js").StreamOptions, "on">} options
  */
 export function follow(src, options) {
   release("chat:live");
