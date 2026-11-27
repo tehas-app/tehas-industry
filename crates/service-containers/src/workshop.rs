@@ -42,7 +42,7 @@ use crate::toolchain::{self, Toolchain};
 use provision::create::{self, ISOLATED, Runner, Step, run_steps};
 use provision::layout::{GATE_USER, Layout, USER as HOST_USER};
 use provision::{
-    Image, Kind, MachineSpec, MachineState, Run, STEP_BOUND, Service, Size, Status, Target,
+    Got, Image, Kind, MachineSpec, MachineState, Run, STEP_BOUND, Service, Size, Target, git_argv,
     systemd_argv,
 };
 
@@ -437,7 +437,7 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<Vec<Step>> {
                 "clone pi-rukas",
                 HOME,
                 &[],
-                &["git", "clone", "--quiet", &t.rukas_repo, PI_RUKAS],
+                &git_argv(&["clone", "--quiet", &t.rukas_repo, PI_RUKAS]),
             )?,
             ON,
             root(&["test", "-d", &format!("{PI_RUKAS}/.git")])?,
@@ -449,7 +449,11 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<Vec<Step>> {
 /// The `git ls-remote --tags` of pi-rukas, as the container's user, which
 /// [`Toolchain::rukas_target`] reads.
 pub fn rukas_tags(t: &Toolchain) -> Built<Run> {
-    as_user(HOME, &[], &["git", "ls-remote", "--tags", &t.rukas_repo])
+    as_user(
+        HOME,
+        &[],
+        &git_argv(&["ls-remote", "--tags", &t.rukas_repo]),
+    )
 }
 
 /// The pi-rukas clone moved to `commit`, the one the factory follows. A
@@ -464,9 +468,9 @@ pub fn rukas_release_steps(commit: &str) -> Built<Vec<Step>> {
                 "fetch pi-rukas",
                 HOME,
                 &[],
-                &[
-                    "git", "-C", PI_RUKAS, "fetch", "--quiet", "--tags", "--force", "origin",
-                ],
+                &git_argv(&[
+                    "-C", PI_RUKAS, "fetch", "--quiet", "--tags", "--force", "origin",
+                ]),
             )?,
             ON,
             at.clone(),
@@ -476,7 +480,7 @@ pub fn rukas_release_steps(commit: &str) -> Built<Vec<Step>> {
                 "move pi-rukas to the commit the factory follows",
                 HOME,
                 &[],
-                &["git", "-C", PI_RUKAS, "checkout", "-q", "--detach", commit],
+                &git_argv(&["-C", PI_RUKAS, "checkout", "-q", "--detach", commit]),
             )?,
             ON,
             at,
@@ -596,8 +600,7 @@ pub fn clone_steps(c: &WorkshopMachine<'_>, token: &str) -> Built<Vec<Step>> {
                 "clone the settings",
                 HOME,
                 &[("GH_CONFIG_DIR", PULL_GH)],
-                &[
-                    "git",
+                &git_argv(&[
                     "clone",
                     "--quiet",
                     "--config",
@@ -606,7 +609,7 @@ pub fn clone_steps(c: &WorkshopMachine<'_>, token: &str) -> Built<Vec<Step>> {
                     "remote.origin.pushurl=read-only",
                     &c.settings_url,
                     CLONE,
-                ],
+                ]),
             )?,
             ON,
             root(&["test", "-d", &format!("{CLONE}/.git")])?,
@@ -631,11 +634,11 @@ pub fn sudoers(command: &str) -> String {
     )
 }
 
-/// Whether the workshop's container, [`CONTAINER`], is here yet.
-pub fn has_container<R: Runner>(r: &R) -> bool {
-    r.machines()
-        .status(&Target::Service(ON))
-        .is_ok_and(|s| s != Status::Missing)
+/// Whether the workshop's container, [`CONTAINER`], is here yet. The port's
+/// strict read answers: a read that cannot answer is an error, never a
+/// container that is not there.
+pub fn has_container<R: Runner>(r: &R) -> Got<bool> {
+    r.machines().exists(&Target::Service(ON))
 }
 
 fn is_gate_line(l: &str) -> bool {

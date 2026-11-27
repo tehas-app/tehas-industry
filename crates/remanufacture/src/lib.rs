@@ -18,7 +18,7 @@ use serde::Serialize;
 /// Unix time in seconds.
 pub type Seconds = i64;
 
-const DAY: Seconds = 86_400;
+pub(crate) const DAY: Seconds = 86_400;
 
 /// The root module: files that sit at the top of the repository.
 pub const ROOT: &str = ".";

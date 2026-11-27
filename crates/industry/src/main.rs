@@ -21,7 +21,7 @@ use settings::{Backend, Settings};
 // are filled where it is printed.
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR] [--once]
        industry status --state DIR [--records FILE] [--json | --line]
-       industry factory create <project> --repo DIR --secrets DIR
+       industry factory create <project> --repo DIR --secrets DIR [--project NAME]
        industry factory upgrade <project> --repo DIR --secrets DIR [--tag vX.Y.Z] [--no-drain]
        industry factory adopt <project> --repo DIR --from USER@HOST [--rehearse]
        industry factory drain|stop <project> --repo DIR [--reason TEXT]
@@ -315,6 +315,23 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   (api/status.schema.json), with the same totals under
                   \"usage\"";
 
+// The statuses this command ends with, named. docs/contract.md's "Exit
+// statuses" holds the meanings; these are the numbers sysexits and tehas
+// have for the cases. They live in the file that ends with them: the
+// surface generator reads the consts of a file only when its text names
+// `ExitCode::`, and api/surface-2.0.txt freezes what it finds.
+/// It failed: something could not be read, run or written.
+pub const EX_FAILED: u8 = 1;
+/// `remanufacture sent`: the module was sent before and is unchanged since.
+pub const EX_SENT: u8 = 3;
+/// The command line is not one the usage text names, as in tehas.
+pub const EX_USAGE: u8 = 64;
+/// Busy: another run holds the lock. Try again later.
+pub const EX_BUSY: u8 = 75;
+/// The settings or the secrets are missing or malformed, checked before
+/// anything is touched, as tehas ends with 78 for these too.
+pub const EX_CONFIG: u8 = 78;
+
 enum Edit {
     Add {
         name: String,
@@ -409,6 +426,7 @@ enum Args {
         no_drain: bool,
         tag: Option<String>,
         reason: Option<String>,
+        project: Option<String>,
     },
 }
 
@@ -600,6 +618,7 @@ fn args() -> Option<Args> {
     let (mut repo, mut state, mut secrets, mut once, mut delete_disk) =
         (None, None, None, false, false);
     let (mut from, mut rehearse, mut no_drain, mut tag) = (None, false, false, None);
+    let mut project = None;
     let mut reason = None;
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -614,6 +633,7 @@ fn args() -> Option<Args> {
             "--no-drain" if op == Some(Op::Upgrade) => no_drain = true,
             "--tag" if op == Some(Op::Upgrade) => tag = Some(it.next()?),
             "--delete-disk" if op == Some(Op::Destroy) => delete_disk = true,
+            "--project" if op == Some(Op::Create) => project = Some(it.next()?),
             "--reason" if matches!(op, Some(Op::Drain | Op::Stop)) => reason = Some(it.next()?),
             _ => return None,
         }
@@ -644,6 +664,7 @@ fn args() -> Option<Args> {
                 no_drain,
                 tag,
                 reason,
+                project,
             }
         }
     })
@@ -768,8 +789,7 @@ async fn main() -> ExitCode {
     }
     let Some(args) = args() else {
         eprintln!("{}\n{}", queue::fill!(USAGE), industry::host::cli::USAGE);
-        // 64: a bad argument, as in tehas.
-        return ExitCode::from(64);
+        return ExitCode::from(EX_USAGE);
     };
     match args {
         Args::Loop {
@@ -833,6 +853,7 @@ async fn main() -> ExitCode {
             no_drain,
             tag,
             reason,
+            project,
         } => {
             let adopt = from.as_deref().map(|f| (f, rehearse));
             factory(
@@ -846,6 +867,7 @@ async fn main() -> ExitCode {
                     no_drain,
                     tag: tag.as_deref(),
                     reason: reason.as_deref(),
+                    project: project.as_deref(),
                 },
             )
             .await
@@ -883,7 +905,7 @@ fn remanufacture_count(
         }
         Err(remanufacture::read::Stop::Refused(why)) => {
             log(&format!("remanufacture: {why}"));
-            ExitCode::from(78)
+            ExitCode::from(EX_CONFIG)
         }
         Err(remanufacture::read::Stop::Failed(why)) => {
             log(&format!("remanufacture: {why}"));
@@ -934,11 +956,11 @@ fn remanufacture_sent(
                 "remanufacture: {name} {module}: sent as #{} at {}, unchanged since",
                 was.backlog, was.at
             ));
-            ExitCode::from(3)
+            ExitCode::from(EX_SENT)
         }
         Err(NotSent::Stop(Stop::Refused(why))) => {
             log(&format!("remanufacture: {why}"));
-            ExitCode::from(78)
+            ExitCode::from(EX_CONFIG)
         }
         Err(NotSent::Stop(Stop::Failed(why))) => {
             log(&format!("remanufacture: {why}"));
@@ -954,7 +976,7 @@ fn first_settings(repo: &Path) -> Result<Settings, ExitCode> {
         for p in problems.lines() {
             log(p);
         }
-        ExitCode::from(78)
+        ExitCode::from(EX_CONFIG)
     })?;
     s.notes.iter().for_each(|n| log(n));
     Ok(s)
@@ -973,8 +995,12 @@ fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
     // steps count as unknown rather than off.
     let last = provision::disk::load(state);
     let at = Utc::now().timestamp();
+    // The guard reads the pool's figures through the machine port: the run
+    // asks the same project the settings name, as the steps inside disk.rs do.
+    let Backend::Incus { project, .. } = &s.backend;
+    let runner = provision::create::OnProject::new(project.clone());
     let mut finding = provision::disk::read_after(
-        &provision::create::System,
+        &runner,
         &s,
         at,
         last.as_ref().map(Option::as_ref).map_err(String::as_str),
@@ -986,7 +1012,7 @@ fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
                 "the finding could not be written to {}: {e}",
                 state.join(provision::disk::FINDING).display()
             ));
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         })
     };
     // The reading is written before the actions, which can take minutes.
@@ -994,7 +1020,7 @@ fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
         return code;
     }
     let before = finding.lines.clone();
-    let acted = provision::disk::act(&provision::create::System, &s, &mut finding);
+    let acted = provision::disk::act(&runner, &s, &mut finding);
     finding
         .lines
         .iter()
@@ -1006,7 +1032,7 @@ fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
     if finding.unread.is_empty() && acted {
         ExitCode::SUCCESS
     } else {
-        ExitCode::from(1)
+        ExitCode::from(EX_FAILED)
     }
 }
 
@@ -1017,6 +1043,11 @@ struct Flags<'a> {
     no_drain: bool,
     tag: Option<&'a str>,
     reason: Option<&'a str>,
+    /// `--project <name>` on `factory create`: the Incus project of the
+    /// run, over `[backend] project`. The only factory command that takes
+    /// it: it is the one that reads and makes machines from a person's
+    /// command line.
+    project: Option<&'a str>,
 }
 
 async fn factory(
@@ -1032,13 +1063,20 @@ async fn factory(
         no_drain,
         tag,
         reason,
+        project: want,
     } = flags;
+    // A `--project` that is not a name stops the command before it loads
+    // the settings or asks the host anything.
+    if let Err(e) = industry::check_project(want) {
+        log(&e);
+        return ExitCode::from(EX_USAGE);
+    }
     // Checked before anything touches a machine.
     if let Some(r) = reason
         && let Err(e) = provision::hold::check_reason(r)
     {
         log(&e);
-        return ExitCode::from(64);
+        return ExitCode::from(EX_USAGE);
     }
     let s = match first_settings(repo) {
         Ok(s) => s,
@@ -1049,7 +1087,7 @@ async fn factory(
             "no factory {name} in {}/factories",
             repo.display()
         ));
-        return ExitCode::from(78);
+        return ExitCode::from(EX_CONFIG);
     }
     // A tokens line the grammar does not take, or a token industry refuses,
     // is a setting: 78, before anything touches a machine.
@@ -1059,22 +1097,31 @@ async fn factory(
         let refused = provision::create::refused_tokens(secrets, repo, name);
         if !refused.is_empty() {
             refused.iter().for_each(|e| log(&format!("{name}: {e}")));
-            return ExitCode::from(78);
+            return ExitCode::from(EX_CONFIG);
         }
     }
     if let Some((from, _)) = adopt
         && !provision::adopt::valid_source(from)
     {
         log(&format!("--from {from:?} is not user@host"));
-        return ExitCode::from(78);
+        return ExitCode::from(EX_CONFIG);
     }
     let Backend::Incus {
         user,
         image,
         source,
+        ..
     } = &s.backend;
-    let backend = Incus { user: user.clone() };
-    let runner = provision::create::System;
+    // The project of this run: the flag over the settings, as the host's
+    // doctor and upgrade resolve it. Every machine line of the runner and
+    // of the factory backend carries it, so a host whose client selected
+    // another project still reads and makes industry's machines.
+    let project = industry::host::cli::want_project(want, Some(&s));
+    let backend = Incus {
+        user: user.clone(),
+        project: project.clone(),
+    };
+    let runner = provision::create::OnProject::new(project);
     // The note a drain or stop keeps: who asked, as the host command passes
     // it through systemd-run, or as sudo or the login says.
     let hold = provision::hold::Hold {
@@ -1117,7 +1164,7 @@ async fn factory(
             let (from, rehearse) = adopt.unwrap_or_default();
             let Some(size) = s.factories.get(name).and_then(|f| s.sizes.get(&f.size)) else {
                 log(&format!("{name}: no size in the settings"));
-                return ExitCode::from(78);
+                return ExitCode::from(EX_CONFIG);
             };
             let m = provision::create::Machine {
                 name,
@@ -1222,15 +1269,15 @@ async fn factory(
                     log(&format!(
                         "{name}: no [archive] dir in industry.toml: the archive has nowhere to be copied"
                     ));
-                    return ExitCode::from(78);
+                    return ExitCode::from(EX_CONFIG);
                 }
                 Err(provision::archive::Unready::Settings(e)) => {
                     log(&format!("{name}: stopped: {e}"));
-                    return ExitCode::from(78);
+                    return ExitCode::from(EX_CONFIG);
                 }
                 Err(provision::archive::Unready::Failed(e)) => {
                     log(&format!("{name}: stopped: {e}"));
-                    return ExitCode::from(1);
+                    return ExitCode::from(EX_FAILED);
                 }
             };
             let dir = &job.dir;
@@ -1238,7 +1285,7 @@ async fn factory(
                 Some(size) => size,
                 None => {
                     log(&format!("{name}: no size in the settings"));
-                    return ExitCode::from(1);
+                    return ExitCode::from(EX_FAILED);
                 }
             };
             let m = provision::create::Machine {
@@ -1259,11 +1306,11 @@ async fn factory(
                     log(&format!(
                         "{name}: another archive holds {path}; only one may copy {name}'s history"
                     ));
-                    return ExitCode::from(75);
+                    return ExitCode::from(EX_BUSY);
                 }
                 Err(settings::Locked::Failed(e)) => {
                     log(&format!("{name}: stopped: {e}"));
-                    return ExitCode::from(1);
+                    return ExitCode::from(EX_FAILED);
                 }
             };
             // The export of a factory's history takes longer than a command:
@@ -1283,11 +1330,11 @@ async fn factory(
         // refused before it wrote anything or touched a machine.
         Err(lifecycle::Stop::Settings(e)) => {
             log(&format!("{name}: stopped: {e}"));
-            ExitCode::from(78)
+            ExitCode::from(EX_CONFIG)
         }
         Err(lifecycle::Stop::Failed(e)) => {
             log(&format!("{name}: stopped: {e}"));
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         }
     }
 }
@@ -1303,7 +1350,7 @@ async fn om_intake(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
     };
     if let Err(e) = std::fs::create_dir_all(state) {
         log(&format!("{}: {e}", state.display()));
-        return ExitCode::from(78);
+        return ExitCode::from(EX_CONFIG);
     }
     let _lock = match settings::lock_as(state, industry::om::LOCK) {
         Ok(l) => l,
@@ -1315,7 +1362,7 @@ async fn om_intake(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
         }
         Err(settings::Locked::Failed(e)) => {
             log(&e);
-            return ExitCode::from(1);
+            return ExitCode::from(EX_FAILED);
         }
     };
     let mut say = |line: &str| log(&format!("om: {line}"));
@@ -1324,10 +1371,10 @@ async fn om_intake(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
     let program = github_client::ports::Program::new(state_root(state));
     match industry::om::once(&s, repo, state, secrets, &program, &mut say).await {
         Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::from(1),
+        Ok(false) => ExitCode::from(EX_FAILED),
         Err(industry::om::Stop::Settings(e)) => {
             say(&e);
-            ExitCode::from(78)
+            ExitCode::from(EX_CONFIG)
         }
     }
 }
@@ -1339,7 +1386,7 @@ async fn millwright(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
     };
     if let Err(e) = std::fs::create_dir_all(state) {
         log(&format!("{}: {e}", state.display()));
-        return ExitCode::from(78);
+        return ExitCode::from(EX_CONFIG);
     }
     let _lock = match settings::lock_as(state, industry::millwright::LOCK) {
         Ok(l) => l,
@@ -1351,20 +1398,20 @@ async fn millwright(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
         }
         Err(settings::Locked::Failed(e)) => {
             log(&e);
-            return ExitCode::from(1);
+            return ExitCode::from(EX_FAILED);
         }
     };
     let mut say = |line: &str| log(&format!("millwright: {line}"));
     match industry::millwright::once(&s, repo, secrets, &mut say).await {
         Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::from(1),
+        Ok(false) => ExitCode::from(EX_FAILED),
         Err(industry::millwright::Stop::Settings(e)) => {
             say(&e);
-            ExitCode::from(78)
+            ExitCode::from(EX_CONFIG)
         }
         Err(industry::millwright::Stop::Failed(e)) => {
             say(&format!("failed: {e}"));
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         }
     }
 }
@@ -1380,7 +1427,7 @@ fn workshop_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
         Ok(r) => r,
         Err(e) => {
             log(&format!("{}: {e}", repo.display()));
-            return ExitCode::from(78);
+            return ExitCode::from(EX_CONFIG);
         }
     };
     let l = provision::layout::Layout::system();
@@ -1399,11 +1446,11 @@ fn workshop_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
         }
         Err(service_containers::workshop::Stop::Settings(e)) => {
             e.lines().for_each(&mut say);
-            ExitCode::from(78)
+            ExitCode::from(EX_CONFIG)
         }
         Err(service_containers::workshop::Stop::Failed(e)) => {
             say(&format!("stopped: {e}"));
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         }
     }
 }
@@ -1424,11 +1471,11 @@ fn wizard_create(repo: &Path, secrets: &Path) -> ExitCode {
         }
         Err(service_containers::workshop::Stop::Settings(e)) => {
             e.lines().for_each(&mut say);
-            ExitCode::from(78)
+            ExitCode::from(EX_CONFIG)
         }
         Err(service_containers::workshop::Stop::Failed(e)) => {
             say(&format!("stopped: {e}"));
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         }
     }
 }
@@ -1458,11 +1505,11 @@ fn obeya_create(repo: &Path, secrets: &Path) -> ExitCode {
         }
         Err(service_containers::workshop::Stop::Settings(e)) => {
             e.lines().for_each(&mut say);
-            ExitCode::from(78)
+            ExitCode::from(EX_CONFIG)
         }
         Err(service_containers::workshop::Stop::Failed(e)) => {
             say(&format!("stopped: {e}"));
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         }
     }
 }
@@ -1486,7 +1533,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
                 "stopped: the settings are malformed: {}",
                 problems.0.join("; ")
             ));
-            return ExitCode::from(78);
+            return ExitCode::from(EX_CONFIG);
         }
     };
     let Some(workshop) = &s.workshop else {
@@ -1494,7 +1541,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             "stopped: no [workshop] in {}/industry.toml",
             repo.display()
         ));
-        return ExitCode::from(78);
+        return ExitCode::from(EX_CONFIG);
     };
     // A missing variable is a request for nothing, refused like any other.
     let command = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
@@ -1513,11 +1560,17 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             "{asked}: stopped: factories/{name} is refused: {}",
             problems.join("; ")
         ));
-        return ExitCode::from(78);
+        return ExitCode::from(EX_CONFIG);
     }
-    let Backend::Incus { user, .. } = &s.backend;
-    let backend = Incus { user: user.clone() };
-    let runner = provision::create::System;
+    let Backend::Incus { user, project, .. } = &s.backend;
+    let backend = Incus {
+        user: user.clone(),
+        project: project.clone(),
+    };
+    // The drain and hold notes are machine config too: the gate asks the
+    // port for the same project the backend does, so a note the gate set
+    // is a note the factory commands read back.
+    let runner = provision::create::OnProject::new(project.clone());
     let mut said = String::new();
     let mut say = |line: &str| {
         println!("{line}");
@@ -1527,7 +1580,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         Gated::Status => {
             let Some(state) = state else {
                 record(&format!("{asked}: stopped: status needs --state"));
-                return ExitCode::from(78);
+                return ExitCode::from(EX_CONFIG);
             };
             return match status_json(state) {
                 Ok(text) => {
@@ -1537,7 +1590,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
                 }
                 Err(e) => {
                     record(&format!("{asked}: failed: {e}"));
-                    ExitCode::from(1)
+                    ExitCode::from(EX_FAILED)
                 }
             };
         }
@@ -1554,7 +1607,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
                 }
                 Err(e) => {
                     record(&format!("{asked}: stopped: {e}"));
-                    ExitCode::from(78)
+                    ExitCode::from(EX_CONFIG)
                 }
             };
         }
@@ -1563,7 +1616,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
                 Ok(path) => path,
                 Err(e) => {
                     record(&format!("{asked}: stopped: {e}"));
-                    return ExitCode::from(78);
+                    return ExitCode::from(EX_CONFIG);
                 }
             };
             record(&format!("{asked}: started"));
@@ -1607,7 +1660,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
                 }
                 Err(e) => {
                     record(&format!("{asked}: failed: {e}"));
-                    ExitCode::from(1)
+                    ExitCode::from(EX_FAILED)
                 }
             };
         }
@@ -1627,7 +1680,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
                 }
                 Err(e) => {
                     record(&format!("{asked}: failed: {e}"));
-                    ExitCode::from(1)
+                    ExitCode::from(EX_FAILED)
                 }
             };
         }
@@ -1686,7 +1739,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         }
         Err(e) => {
             record(&format!("{asked}: failed: {e}"));
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         }
     }
 }
@@ -1708,12 +1761,12 @@ async fn gate_history<B: provision::backend::Backend>(
     // have nowhere to be kept, so the command does not read the factory.
     let Some(archive) = s.archive.as_ref() else {
         record(&format!("{asked}: stopped: no [archive] in industry.toml"));
-        return ExitCode::from(78);
+        return ExitCode::from(EX_CONFIG);
     };
     let dir = &archive.dir;
     if let Err(e) = provision::archive::check_dir(dir) {
         record(&format!("{asked}: stopped: {e}"));
-        return ExitCode::from(78);
+        return ExitCode::from(EX_CONFIG);
     }
     // One read per project, the way `factory archive` holds its lock: the
     // cursor is read, moved and written by this command alone. 75, as there:
@@ -1724,18 +1777,18 @@ async fn gate_history<B: provision::backend::Backend>(
             record(&format!(
                 "{asked}: another read holds {path}; only one may read {name}'s history"
             ));
-            return ExitCode::from(75);
+            return ExitCode::from(EX_BUSY);
         }
         Err(settings::Locked::Failed(e)) => {
             record(&format!("{asked}: stopped: {e}"));
-            return ExitCode::from(78);
+            return ExitCode::from(EX_CONFIG);
         }
     };
     let now = match utc_of(now()) {
         Ok(stamp) => stamp,
         Err(_) => {
             record(&format!("{asked}: stopped: the clock is out of range"));
-            return ExitCode::from(78);
+            return ExitCode::from(EX_CONFIG);
         }
     };
     match history::read(backend, name, dir, now).await {
@@ -1757,7 +1810,7 @@ async fn gate_history<B: provision::backend::Backend>(
         Err(e) => {
             println!("{}", history::no_answer());
             record(&format!("{asked}: stopped: {e}"));
-            ExitCode::from(78)
+            ExitCode::from(EX_CONFIG)
         }
     }
 }
@@ -1781,7 +1834,7 @@ fn pass_through(
         }
         Err(e) => {
             record(&format!("{asked}: failed: {e}"));
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         }
     }
 }
@@ -1802,7 +1855,7 @@ async fn gate_plugin_skills(
         Ok(out) => out,
         Err(e) => {
             record(&format!("{asked}: failed: {e}"));
-            return ExitCode::from(1);
+            return ExitCode::from(EX_FAILED);
         }
     };
     let code = out.status.unwrap_or(-1);
@@ -1815,7 +1868,7 @@ async fn gate_plugin_skills(
         Err(e) => {
             let why = if code == 0 { e } else { out.failure() };
             record(&format!("{asked}: failed: {why}"));
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         }
     }
 }
@@ -2016,7 +2069,7 @@ fn edit_settings(edit: &Edit, repo: &Path, change: &settings::edit::FactoryChang
                 log(line);
             }
             // 78, as for any malformed setting: nothing was changed.
-            ExitCode::from(78)
+            ExitCode::from(EX_CONFIG)
         }
     }
 }
@@ -2031,7 +2084,7 @@ fn status(state: &Path, records: Option<&Path>, json: bool) -> ExitCode {
         Ok(s) => s,
         Err(e) => {
             log(&e);
-            return ExitCode::from(1);
+            return ExitCode::from(EX_FAILED);
         }
     };
     // The host's own record of what is installed, which the loop does not
@@ -2051,7 +2104,7 @@ fn status(state: &Path, records: Option<&Path>, json: bool) -> ExitCode {
                 log(&e);
                 // 78, as for a setting industry cannot use: the snapshot is
                 // there and fine, the records are what did not read.
-                return ExitCode::from(78);
+                return ExitCode::from(EX_CONFIG);
             }
         },
         None => None,
@@ -2072,12 +2125,12 @@ fn status_line(state: &Path) -> ExitCode {
         Ok(s) => s,
         Err(e) => {
             log(&e);
-            return ExitCode::from(1);
+            return ExitCode::from(EX_FAILED);
         }
     };
     if snapshot.lines.is_empty() {
         log("the status holds no line records: the loop reads them only with [workshop]");
-        return ExitCode::from(1);
+        return ExitCode::from(EX_FAILED);
     }
     let columns = industry_loop::line::columns(&snapshot.lines);
     print!("{}", queue::line::table(&columns, now()));
@@ -2102,7 +2155,7 @@ fn json_value(view: &industry_loop::status::View, totals: Option<&usage::Totals>
 fn utc_of(t: i64) -> Result<DateTime<Utc>, ExitCode> {
     Utc.timestamp_opt(t, 0).single().ok_or_else(|| {
         log("the clock is out of range: no day or hour to total");
-        ExitCode::from(78)
+        ExitCode::from(EX_CONFIG)
     })
 }
 
@@ -2160,18 +2213,18 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             for p in &problems.0 {
                 log(p);
             }
-            return ExitCode::from(78);
+            return ExitCode::from(EX_CONFIG);
         }
     }
     if let Err(e) = std::fs::create_dir_all(state) {
         log(&format!("{}: {e}", state.display()));
-        return ExitCode::from(78);
+        return ExitCode::from(EX_CONFIG);
     }
     let _lock = match industry_loop::lock(state) {
         Ok(l) => l,
         Err(e) => {
             log(&e);
-            return ExitCode::from(1);
+            return ExitCode::from(EX_FAILED);
         }
     };
     let mut memory = match industry_loop::load(state) {
@@ -2182,7 +2235,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         }
         Err(e) => {
             log(&e);
-            return ExitCode::from(78);
+            return ExitCode::from(EX_CONFIG);
         }
     };
 
@@ -2242,7 +2295,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
                     log(p);
                 }
                 if once {
-                    return ExitCode::from(78);
+                    return ExitCode::from(EX_CONFIG);
                 }
                 continue;
             }
@@ -2259,13 +2312,16 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
                 missing.join(", ")
             ));
             if once {
-                return ExitCode::from(78);
+                return ExitCode::from(EX_CONFIG);
             }
             continue;
         }
         last = Some(current.clone());
-        let Backend::Incus { user, .. } = &current.backend;
-        let backend = Incus { user: user.clone() };
+        let Backend::Incus { user, project, .. } = &current.backend;
+        let backend = Incus {
+            user: user.clone(),
+            project: project.clone(),
+        };
         let t = now();
         if reader.is_err()
             && let Some(dir) = secrets
@@ -2354,8 +2410,14 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             log(&format!("{}: {e}", state.display()));
         }
         let mut snapshot = industry_loop::status::snapshot(&current, &memory, t);
+        // Holds are machine notes: the loop reads them in the project the
+        // settings name, as the factory commands do. The loop's other
+        // machine reads ask no project yet.
+        let holds = provision::create::OnProject::new(match &current.backend {
+            Backend::Incus { project, .. } => project.clone(),
+        });
         snapshot.set_holds(|name| {
-            provision::hold::read(&provision::create::System, name).unwrap_or_else(|e| {
+            provision::hold::read(&holds, name).unwrap_or_else(|e| {
                 log(&e);
                 None
             })
