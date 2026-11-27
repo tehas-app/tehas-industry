@@ -1527,3 +1527,10 @@ provision::create::STEP_BOUND	IND-G1 slice 13
 # The concierge check asked `incus list` itself. It asks the machine
 # port's strict presence read, `MachineState::exists`, since #1868.
 \bcontainer_there\b	#1868
+
+# The second copy of the bounded run: the helper moved to crates/bounded, and these names went
+# with their copies (#1872).
+\bwait_within\b	#1872
+\bkill_group\b	#1872
+millwright::bounded	#1872
+crate::bounded	#1872

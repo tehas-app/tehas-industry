@@ -550,12 +550,13 @@ impl release::Memory for MwMem {
         let mut cmd = std::process::Command::new(&self.0);
         cmd.args(["act", &n.to_string(), kind, note]);
         let bound = std::time::Duration::from_secs(60);
-        let stderr = match millwright::bounded::run(
+        let stderr = match bounded::run(
             "mw-mem act",
             &mut cmd,
             None,
             bound,
-            millwright::bounded::Kill::Group,
+            bounded::Kill::Group,
+            bounded::Out::Capture,
         ) {
             Ok(ran) => ran.stderr,
             Err(f) => {
