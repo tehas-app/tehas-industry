@@ -94,6 +94,16 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
   run as industry with that factory's secrets, workshop create, wizard
   create and obeya create as root with millwright's";
 
+// The statuses the host commands end with, named: 1, 64, 77 and 78, the
+// same statuses as the binary's own in main.rs, with the meanings
+// docs/contract.md gives in "Exit statuses". They live in this file, not in
+// a file of their own: the surface generator reads the consts of a file
+// only when its text names `ExitCode::`.
+pub const EX_FAILED: u8 = 1;
+pub const EX_USAGE: u8 = 64;
+pub const EX_REFUSED: u8 = 77;
+pub const EX_CONFIG: u8 = 78;
+
 fn say(line: &str) {
     // The GitHub wizard's link is pasted into a browser whole: no prefix.
     if line.starts_with("data:text/html;base64,") {
@@ -118,8 +128,7 @@ fn root() -> Result<(), ExitCode> {
         Ok(())
     } else {
         say("run it with sudo");
-        // 77: no permission, as sysexits has it.
-        Err(ExitCode::from(77))
+        Err(ExitCode::from(EX_REFUSED))
     }
 }
 
@@ -160,7 +169,7 @@ fn as_root(rest: &[String], elevate: fn(&Layout, &Path, bool) -> Vec<String>) ->
         Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
         Err(e) => {
             say(&format!("systemd-run: {e}"));
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         }
     })
 }
@@ -301,11 +310,11 @@ fn units(l: &Layout) -> ExitCode {
         Ok(_) => ExitCode::SUCCESS,
         Err(Stop::Settings(e)) => {
             e.lines().for_each(say);
-            ExitCode::from(78)
+            ExitCode::from(EX_CONFIG)
         }
         Err(Stop::Failed(e)) => {
             e.lines().for_each(say);
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         }
     }
 }
@@ -317,7 +326,7 @@ fn doctor() -> ExitCode {
         Ok(f) => f,
         Err(e) => {
             say(&e);
-            return ExitCode::from(78);
+            return ExitCode::from(EX_CONFIG);
         }
     };
     let report = preflight::check(&facts, None);
@@ -346,7 +355,7 @@ fn doctor() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         bad.iter().for_each(|b| say(b));
-        ExitCode::from(1)
+        ExitCode::from(EX_FAILED)
     }
 }
 
@@ -749,7 +758,7 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
         Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
         Err(e) => {
             say(&format!("systemd-run: {e}"));
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         }
     })
 }
@@ -769,7 +778,7 @@ fn bootstrap(args: &[String]) -> Option<ExitCode> {
         Ok(code) => code,
         Err(e) => {
             say(&e);
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         }
     })
 }
@@ -888,7 +897,7 @@ pub fn upgrade_gated<R: HostRunner>(r: &R, wanted: Option<&str>, force: bool) ->
         Ok(()) => Some(ExitCode::SUCCESS),
         Err(e) => {
             e.lines().for_each(say);
-            Some(ExitCode::from(1))
+            Some(ExitCode::from(EX_FAILED))
         }
     }
 }
@@ -912,7 +921,7 @@ fn fleet_command(rest: &[String]) -> ExitCode {
         }
         Err(e) => {
             say(&e);
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         }
     }
 }
@@ -950,6 +959,6 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
     // A command of the host's with arguments it does not take.
     done.or_else(|| {
         eprintln!("usage:\n{USAGE}");
-        Some(ExitCode::from(64))
+        Some(ExitCode::from(EX_USAGE))
     })
 }
