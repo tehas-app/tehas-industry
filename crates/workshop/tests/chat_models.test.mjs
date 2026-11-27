@@ -21,14 +21,14 @@ const queue = (order) => ({
 const web = { name: "acme-web", repo: "acme/acme-web", origin: "https://acme-web.example.org" };
 
 test("the bar has a tab per factory and the open one's dashboard", () => {
-  const m = barView([{ name: "a", waiting: true }, { name: "b" }], "b", "example.org", "janit");
+  const m = barView([{ name: "a", waiting: true }, { name: "b" }], "b", "example.org", "jules");
   assert.deepEqual(m.tabs, [
     { name: "a", on: false, waiting: true },
     { name: "b", on: true, waiting: false },
   ]);
   assert.equal(m.landing, "//industry.example.org/");
   assert.deepEqual(m.dashboard, { href: "//b.example.org/", text: "b dashboard ↗" });
-  assert.equal(m.login, "janit");
+  assert.equal(m.login, "jules");
   const bare = barView([], null, "", "");
   assert.equal(bare.landing, null);
   assert.deepEqual(bare.dashboard, { href: null, text: "" });

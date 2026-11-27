@@ -24,5 +24,21 @@
   "stdout": "",
   "stderr": "Error: Instance is not running",
   "ms": 0
+ },
+ {
+  "from": "written in Incus's words, as the concierge check read them; no recording holds this line",
+  "argv": [
+   "incus",
+   "list",
+   "--format",
+   "csv",
+   "-c",
+   "n",
+   "^a$"
+  ],
+  "status": 0,
+  "stdout": "a\n",
+  "stderr": "",
+  "ms": 0
  }
 ]

@@ -232,7 +232,7 @@ in the settings repository before the upgrade.
 
     It reads the release that `latest` names, which is never a
     pre-release. For a pre-release, name it: `sudo industry upgrade
-    --version v2.0.0-beta.1`. The upgrade runs the new release's settings check before
+    --version v2.0.0-beta.2`. The upgrade runs the new release's settings check before
     it swaps anything, and stops with nothing changed when the check
     fails. It enables and starts the loop and the millwright timer of
     step 4, and restarts the workshop of step 3.
@@ -243,6 +243,11 @@ in the settings repository before the upgrade.
     step 5, written under 1.0.x. If the workshop is still down, start it:
     `sudo incus exec workshop -- systemctl start
     industry-workshop.service`, or `sudo industry workshop create`.
+    Then, once no factory will go back to tehas 1.x, remove `TEHAS_TOP`,
+    `TEHAS_SPEC_PIPE`, `TEHAS_WIKI` and `TEHAS_REVIEW` from each
+    factory's `instance.env` in the settings checkout. Industry keeps them
+    through the upgrade, because tehas 1.x still reads them (#1772), and
+    tehas 2.0 warns about each one on every command until they go (#1857).
 
 If a step fails, fix the cause and rerun that step: every step is its own
 command, safe to rerun, and the state is visible in `systemctl

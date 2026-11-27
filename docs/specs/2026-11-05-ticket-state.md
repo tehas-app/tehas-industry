@@ -373,9 +373,9 @@ wide screen: side by side on a wide one, a Chat and Logbook switch on a phone.
   line goes and the buttons open. The server checks this again when a press
   arrives.
 - **No label names on the page.** The chat and the logbook say what a label
-  change means, in plain words, never the label: "janit assigned this to be
-  worked on" for `tehas:ready`, "janit asked for a blueprint" for `tehas:plan`,
-  "janit held this" for a hold, "the factory started work" for
+  change means, in plain words, never the label: "jules assigned this to be
+  worked on" for `tehas:ready`, "jules asked for a blueprint" for `tehas:plan`,
+  "jules held this" for a hold, "the factory started work" for
   `tehas:running`, "waiting on an answer" for `tehas:question`. The words for
   each label live in one table in the code, so the page and the assistant say
   the same thing. A hold comment on GitHub still names `tehas:ready`, since
@@ -503,7 +503,7 @@ last stage, has one too.
 **States outside the table** (builder's call, 2026-11-05, for the owner to
 check):
 
-- Held: In line is current, and the box says "Held by janit" and the reason.
+- Held: In line is current, and the box says "Held by jules" and the reason.
 - Waiting on other tickets (`State::Waits`): In
   line is current, and the box names what it waits on, as links, as the
   chat's waits line does.

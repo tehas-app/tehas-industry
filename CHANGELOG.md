@@ -2,6 +2,25 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## v2.0.0-beta.2 (2026-11-29)
+
+The second beta, since v2.0.0-beta.1. G1 is complete here: every run on a factory's machine ends at a bound, and G7a brings the host's own commands under bounds too. It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release.
+
+### Factory machines
+
+- Each run on the machine of `industry factory create` and of an upgrade's install has a bound (IND-G1 slice 5b): 2 h for tehas's installer, `install.sh` and its check, `bootstrap.sh`, `tehas setup` and `tehas update`, 30 min for `apt-get` and every other run. They ran with no bound before. The pushes and the questions that skip a step stay as they were until IND-B1. The machine ends a run 90 s before its bound (`timeout` in it), and the step fails with `tehas setup: ended by its limit: <its last line>`; a run the host stops waiting for fails with `tehas setup: incus: no answer in 7200s`, followed by its last line when it said one. Either way the install puts the factory's previous files back, as for any failure there. A run given an input, such as the SSH rules, keeps its step's bound, where it was a question of 25 s. The figures are provisional: IND-B1 measures them again. #1850
+- The disk guard's read of a factory's cycles, `tehas disk --cycles --json`, is ended in the machine at 75 s, and its call at 120 s, where it was 90 s on the host alone (IND-G1 slice 7). A factory command the guard could not run is said `<command>: incus: no answer in <bound>`, where it said `incus: incus: …`. archive's removal of its export directory on the machine ends after 30 min, where it had no bound. A machine state whose disk figure does not read is said, `<factory>: its machine's state: <why>`, where the guard said nothing, as for a state with no figure. #1854
+- A command the host runner starts with no bound of its own, such as the `incus` call of a launch, a push or a resize, or one that keeps its last line, ends after 30 min with `<program>: no answer in 1800s`, where it had no bound. `industry factory adopt`'s move of the state over ssh ends after 2 h. #1836
+- A command ended at its bound, when industry runs with no terminal, as its services do, ends what it started in its process group with it: a `timeout`'s `incus` and an `sh -c` child's program ran on past the bound before. On a terminal the command stays in industry's group, so it can ask there, for a host key or a password, and hears Ctrl-C; its bound ends it alone. What runs outside the group does not end with it: for `incus exec` only the client ends, not what it runs in the machine. #1836
+
+### The host
+
+- `industry upgrade` brings the workshop's container up to date in a unit of its own, `industry-upgrade-workshop.service`, which systemd ends after 7110 s, and waits for it 2 h, where `systemd-run --wait` had no bound. A bring-up that runs out its bound is told to stop, and says so as the write it may be: `bring the workshop's container up to date: systemd-run: no answer in 7200s: it may still be running or done; industry-upgrade-workshop.service was told to stop`. Any failure of the bring-up then says `if industry-upgrade-workshop.service is still running, wait for it or systemctl stop it first; then sudo industry workshop create brings it up to date again`: the step is safe to repeat. #1836
+
+### Tests
+
+- industry's tests no longer write to the user's pi settings. Check `~/.pi/agent/settings.json` for a `shellPath` pointing at a cargo target, which an older test run may have left, and remove that line if one is there. (#1873)
+
 ## v2.0.0-beta.1 (2026-11-27)
 
 This is the 2.0 freeze. From this release industry's public names (`api/surface-2.0.txt`) are only added to in 2.x. Three features leave 2.0 here: the concierge, the industrial engineer and the night guard's patrol (IND-B60, IND-B61, IND-B62). It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release. Each change below says its readers in [docs/contract.md, "Changed in 2.0"](docs/contract.md#changed-in-20).

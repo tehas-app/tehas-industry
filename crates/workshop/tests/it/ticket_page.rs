@@ -84,7 +84,7 @@ fn issue(n: u64, labels: &[&str], comments: Vec<Value>) -> Value {
         "url": format!("https://github.com/acme/acme-web/issues/{n}"),
         "createdAt": "2026-11-04T08:40:00Z",
         "body": format!("What issue {n} asks for."),
-        "author": {"login": "janit"},
+        "author": {"login": "jules"},
         "labels": {"nodes": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
         "comments": {"nodes": comments},
         "timelineItems": {"nodes": []},
@@ -134,11 +134,11 @@ impl Default for Fake {
         let world = tehas_ports::fake::World::new();
         // GitHub's clock is ours, as a press's time is read against it.
         world.set_now(tehas_ports::At::new(seconds()));
-        // The people signed in: janit may set marks, the teammate too, and
+        // The people signed in: jules may set marks, the teammate too, and
         // a reader may only comment. `ghost` is signed in to the workshop,
         // and GitHub no longer takes their token: the World holds no key.
         for (login, standing) in [
-            ("janit", tehas_ports::Standing::Write),
+            ("jules", tehas_ports::Standing::Write),
             ("teammate", tehas_ports::Standing::Write),
             ("reader", tehas_ports::Standing::Read),
         ] {
@@ -411,7 +411,7 @@ struct Server {
     addr: SocketAddr,
     store: Arc<Store>,
     fake: Arc<Fake>,
-    janit: String,
+    jules: String,
     mate: String,
     /// Signed in, and may only comment on GitHub.
     reader: String,
@@ -436,12 +436,12 @@ async fn server_on(
     landing: &str,
     host_sites: bool,
 ) -> Server {
-    server_read(assistant, landing, host_sites, Some(true), "janit").await
+    server_read(assistant, landing, host_sites, Some(true), "jules").await
 }
 
 /// [`server_on`], with the factory's features read as `answer` says:
 /// whether they list `answer`, or None for a sync that has not read them;
-/// and janit written in `TEHAS_ALLOWED_LABELERS` as `labeller`.
+/// and jules written in `TEHAS_ALLOWED_LABELERS` as `labeller`.
 async fn server_read(
     assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>,
     landing: &str,
@@ -471,8 +471,8 @@ async fn server_read(
         .with_host_sites(host_sites),
     );
     let at = seconds();
-    let janit = auth
-        .open_session(Person::new("janit".into(), "tok-janit".into()), at)
+    let jules = auth
+        .open_session(Person::new("jules".into(), "tok-jules".into()), at)
         .unwrap();
     let mate = auth
         .open_session(Person::new("teammate".into(), "tok-mate".into()), at)
@@ -533,7 +533,7 @@ async fn server_read(
         addr,
         store,
         fake,
-        janit,
+        jules,
         mate,
         reader,
         ghost,
@@ -771,7 +771,7 @@ async fn not_found_means_no_ticket() {
         .ask(
             "GET",
             &format!("/api/{MANAGED}/ticket/9999"),
-            Some(&s.janit),
+            Some(&s.jules),
             None,
         )
         .await;
@@ -782,7 +782,7 @@ async fn not_found_means_no_ticket() {
         .change(500, "work-500", |c| c.state(tehas_ports::ChangeState::Open));
     let (status, why) = s
         .act(
-            &s.janit,
+            &s.jules,
             MANAGED,
             398,
             json!({"kind": "close", "reason": "duplicate", "of": 500}),
@@ -796,7 +796,7 @@ async fn not_found_means_no_ticket() {
 #[tokio::test]
 async fn a_cold_open_reads_the_issue_once() {
     let s = server().await;
-    let mut stream = s.stream(&s.janit, 398).await;
+    let mut stream = s.stream(&s.jules, 398).await;
     assert!(stream.part("head").await.contains("#398</a>"));
     assert_eq!(s.fake.reads(398), 1);
 }
@@ -805,7 +805,7 @@ async fn a_cold_open_reads_the_issue_once() {
 async fn two_streams_opened_together_read_the_issue_once() {
     let s = server().await;
     s.fake.hold(true);
-    let mut first = s.stream(&s.janit, 398).await;
+    let mut first = s.stream(&s.jules, 398).await;
     let mut second = s.stream(&s.mate, 398).await;
     s.fake.read_times(398, 1).await;
     // Room for the second stream to reach the read the first holds.
@@ -819,7 +819,7 @@ async fn two_streams_opened_together_read_the_issue_once() {
 #[tokio::test]
 async fn a_stream_that_cannot_read_the_ticket_says_why() {
     let s = server().await;
-    let mut stream = s.stream(&s.janit, 9999).await;
+    let mut stream = s.stream(&s.jules, 9999).await;
     let (name, data) = stream.event().await;
     assert_eq!(name, "failed");
     assert_eq!(data["status"], 404, "{data}");
@@ -846,8 +846,8 @@ fn action<'a>(view: &'a Value, kind: &str) -> &'a Value {
 
 /// `TEHAS_ALLOWED_LABELERS` keeps the spelling it was written in, GitHub's,
 /// while a person's login is the identity port's, folded to lower case:
-/// janit, listed as `JaniT`, still presses, and their chat from before 2.0,
-/// kept under `JaniT`, is still theirs.
+/// jules, listed as `JuleS`, still presses, and their chat from before 2.0,
+/// kept under `JuleS`, is still theirs.
 #[tokio::test]
 async fn a_labeller_listed_in_another_case_presses_and_keeps_their_chat() {
     let s = server_read(
@@ -855,15 +855,15 @@ async fn a_labeller_listed_in_another_case_presses_and_keeps_their_chat() {
         "http://industry.example.org",
         false,
         Some(true),
-        "JaniT",
+        "JuleS",
     )
     .await;
     s.store
-        .chat_answer(MANAGED, 398, "JaniT", seconds(), "Kept before 2.0.", false)
+        .chat_answer(MANAGED, 398, "JuleS", seconds(), "Kept before 2.0.", false)
         .unwrap();
-    let v = s.view(&s.janit, MANAGED, 398).await;
+    let v = s.view(&s.jules, MANAGED, 398).await;
     assert_eq!(texts(&v), ["Kept before 2.0."], "{v}");
-    // Held by someone else, Release assigns work, so it is janit's alone.
+    // Held by someone else, Release assigns work, so it is jules's alone.
     let (status, v) = s
         .act(
             &s.mate,
@@ -879,25 +879,25 @@ async fn a_labeller_listed_in_another_case_presses_and_keeps_their_chat() {
         .await;
     assert_eq!(status, 409, "{v}");
     assert_eq!(v["error"], ticket_chat::NOT_ALLOWED);
-    let v = s.view(&s.janit, MANAGED, 398).await;
+    let v = s.view(&s.jules, MANAGED, 398).await;
     assert_eq!(action(&v, "release")["enabled"], true, "{v}");
     let (status, v) = s
-        .act(&s.janit, MANAGED, 398, json!({"kind": "release"}))
+        .act(&s.jules, MANAGED, 398, json!({"kind": "release"}))
         .await;
     assert_eq!(status, 200, "{v}");
     let (_, _, token) = s.fake.writes().last().cloned().unwrap();
-    assert_eq!(token, "tok-janit");
+    assert_eq!(token, "tok-jules");
 }
 
 #[tokio::test]
 async fn a_chat_is_seen_only_by_its_person() {
     let s = server().await;
-    let mine = s.say(&s.janit, 398, "Only for me to read").await;
+    let mine = s.say(&s.jules, 398, "Only for me to read").await;
     assert_eq!(texts(&mine), ["Only for me to read"]);
     assert_eq!(mine["chat"][0]["kind"], "say");
     let theirs = s.view(&s.mate, MANAGED, 398).await;
     assert!(!theirs.to_string().contains("Only for me"), "{theirs}");
-    let other_ticket = s.view(&s.janit, MANAGED, 399).await;
+    let other_ticket = s.view(&s.jules, MANAGED, 399).await;
     assert!(!other_ticket.to_string().contains("Only for me"));
     // Their stream starts from their own view too.
     let mut stream = s.stream(&s.mate, 398).await;
@@ -914,10 +914,10 @@ async fn a_chat_is_seen_only_by_its_person() {
 #[tokio::test]
 async fn a_stream_for_398_carries_nothing_of_399() {
     let s = server().await;
-    let mut stream = s.stream(&s.janit, 398).await;
+    let mut stream = s.stream(&s.jules, 398).await;
     let first = stream.part("chat").await;
     assert!(first.contains("Your chat about #398"), "{first}");
-    s.say(&s.janit, 399, "about the other one").await;
+    s.say(&s.jules, 399, "about the other one").await;
     s.act(
         &s.mate,
         MANAGED,
@@ -925,7 +925,7 @@ async fn a_stream_for_398_carries_nothing_of_399() {
         json!({"kind": "hold", "reason": "not yet"}),
     )
     .await;
-    s.say(&s.janit, 398, "about this one").await;
+    s.say(&s.jules, 398, "about this one").await;
     loop {
         let (name, data) = stream.event().await;
         let text = data.as_str().unwrap().to_owned();
@@ -969,9 +969,9 @@ async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
     // The first view paints from the ticket as a page last read it, else
     // as the sync read it (the board's WorkItem since slice 18): this say
     // reads it.
-    s.say(&s.janit, 398, "Kept in the workshop").await;
+    s.say(&s.jules, 398, "Kept in the workshop").await;
     s.fake.hold(true);
-    let mut stream = s.stream(&s.janit, 398).await;
+    let mut stream = s.stream(&s.jules, 398).await;
     let parts = stream.view().await;
     let head = &parts["head"];
     assert!(
@@ -983,10 +983,10 @@ async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
         book.contains("data-partial") && book.contains("data-count=\"2\""),
         "{book}"
     );
-    let janit = book.find("<b>janit</b> opened the issue").unwrap();
+    let jules = book.find("<b>jules</b> opened the issue").unwrap();
     let asks = book.find("<p>What issue 398 asks for.</p>").unwrap();
     let comment = book.find("<p>A comment from GitHub.</p>").unwrap();
-    assert!(janit < asks && asks < comment, "{book}");
+    assert!(jules < asks && asks < comment, "{book}");
     let chat = &parts["chat"];
     assert!(
         chat.contains("data-partial") && chat.contains("<p>Kept in the workshop</p>"),
@@ -1013,9 +1013,9 @@ fn without_answers(chat: &str) -> String {
 #[tokio::test]
 async fn the_first_and_the_full_view_agree_on_state() {
     let s = server().await;
-    let hold = hold_comment("janit", "not now", &[]);
+    let hold = hold_comment("jules", "not now", &[]);
     s.fake
-        .put(issue(399, &["tehas:ready"], vec![comment("janit", &hold)]));
+        .put(issue(399, &["tehas:ready"], vec![comment("jules", &hold)]));
     let ask = "Which one, the first or the second?";
     s.fake.put(issue(
         423,
@@ -1028,8 +1028,8 @@ async fn the_first_and_the_full_view_agree_on_state() {
     for n in numbers {
         // A page read first: the first view paints from what a page last
         // read, not from the sync's copy (no board read until slice 18).
-        s.view(&s.janit, MANAGED, n).await;
-        let mut stream = s.stream(&s.janit, n).await;
+        s.view(&s.jules, MANAGED, n).await;
+        let mut stream = s.stream(&s.jules, n).await;
         let first_parts = stream.view().await;
         let full_parts = stream.view().await;
         // The head, the chat and the logbook are the same but for the first
@@ -1072,7 +1072,7 @@ async fn the_first_and_the_full_view_agree_on_state() {
 async fn a_ticket_the_sync_does_not_hold_waits_for_the_full_view() {
     let s = server().await;
     synced_as_github(&s, &[399]);
-    let mut stream = s.stream(&s.janit, 398).await;
+    let mut stream = s.stream(&s.jules, 398).await;
     let parts = stream.view().await;
     assert!(
         parts.values().all(|p| !p.contains("data-partial")),
@@ -1091,13 +1091,13 @@ async fn a_ticket_the_sync_does_not_hold_waits_for_the_full_view() {
 #[tokio::test]
 async fn a_message_re_sends_the_chat_alone() {
     let s = server().await;
-    let mut stream = s.stream(&s.janit, 398).await;
+    let mut stream = s.stream(&s.jules, 398).await;
     let parts = stream.view().await;
     assert_eq!(
         parts.keys().map(String::as_str).collect::<Vec<_>>(),
         ["chat", "head", "logbook", "progress"]
     );
-    s.say(&s.janit, 398, "only the chat moves").await;
+    s.say(&s.jules, 398, "only the chat moves").await;
     loop {
         let (name, data) = stream.event().await;
         assert_eq!(name, "chat", "{data}");
@@ -1114,16 +1114,16 @@ async fn a_message_re_sends_the_chat_alone() {
 #[tokio::test]
 async fn add_to_logbook_posts_one_comment_as_the_person() {
     let s = server().await;
-    let v = s.say(&s.janit, 398, "Hold it until the spec merges.").await;
+    let v = s.say(&s.jules, 398, "Hold it until the spec merges.").await;
     let id = v["chat"][0]["id"].as_i64().unwrap();
     let (status, after) = s
-        .act(&s.janit, MANAGED, 398, json!({"kind": "log", "row": id}))
+        .act(&s.jules, MANAGED, 398, json!({"kind": "log", "row": id}))
         .await;
     assert_eq!(status, 200, "{after}");
     let writes = s.fake.writes();
     assert_eq!(writes.len(), 1);
     let (n, step, token) = &writes[0];
-    assert_eq!((*n, token.as_str()), (398, "tok-janit"));
+    assert_eq!((*n, token.as_str()), (398, "tok-jules"));
     assert_eq!(step.comment, "Hold it until the spec merges.");
     assert!(step.add.is_empty() && step.remove.is_empty());
     let row = &after["chat"][0];
@@ -1133,24 +1133,24 @@ async fn add_to_logbook_posts_one_comment_as_the_person() {
     let chat = after["parts"]["chat"].as_str().unwrap();
     // The World's link to the note is not GitHub's, so the page links no
     // way out to it; the words are there.
-    assert!(chat.contains("In the logbook as janit"), "{chat}");
+    assert!(chat.contains("In the logbook as jules"), "{chat}");
     for part in ticket_parts::PARTS {
         assert!(after["parts"][part].is_string(), "{part}");
     }
-    // The logbook has it, as janit's.
+    // The logbook has it, as jules's.
     let last = after["logbook"].as_array().unwrap().last().unwrap().clone();
-    assert_eq!(last["who"], "janit");
+    assert_eq!(last["who"], "jules");
     assert_eq!(last["text"], "Hold it until the spec merges.");
     // Pressed again, nothing more is posted.
     let (again, _) = s
-        .act(&s.janit, MANAGED, 398, json!({"kind": "log", "row": id}))
+        .act(&s.jules, MANAGED, 398, json!({"kind": "log", "row": id}))
         .await;
     assert_eq!(again, 409);
     assert_eq!(s.fake.writes().len(), 1);
     // A press names a row of the person's chat; text alone posts nothing.
     let (status, _) = s
         .act(
-            &s.janit,
+            &s.jules,
             MANAGED,
             398,
             json!({"kind": "log", "text": "made up"}),
@@ -1168,13 +1168,13 @@ async fn an_answer_goes_to_the_logbook_as_the_person_left_it_in_the_dialog() {
         .chat_add(
             MANAGED,
             398,
-            "janit",
+            "jules",
             1,
             ChatKind::Assistant,
             "Four things are missing.",
         )
         .unwrap();
-    let v = s.view(&s.janit, MANAGED, 398).await;
+    let v = s.view(&s.jules, MANAGED, 398).await;
     let row = v["chat"]
         .as_array()
         .unwrap()
@@ -1189,7 +1189,7 @@ async fn an_answer_goes_to_the_logbook_as_the_person_left_it_in_the_dialog() {
     let text = "Asked the assistant what is missing:\n\nFour things are missing.";
     let (status, after) = s
         .act(
-            &s.janit,
+            &s.jules,
             MANAGED,
             398,
             json!({"kind": "log", "row": id, "text": text}),
@@ -1204,7 +1204,7 @@ async fn an_answer_goes_to_the_logbook_as_the_person_left_it_in_the_dialog() {
             writes[0].1.comment.as_str(),
             writes[0].2.as_str()
         ),
-        (398, text, "tok-janit")
+        (398, text, "tok-jules")
     );
     let row = after["chat"]
         .as_array()
@@ -1220,7 +1220,7 @@ async fn an_answer_goes_to_the_logbook_as_the_person_left_it_in_the_dialog() {
     // Once posted it is not posted again, edited or not.
     let (again, _) = s
         .act(
-            &s.janit,
+            &s.jules,
             MANAGED,
             398,
             json!({"kind": "log", "row": id, "text": "again"}),
@@ -1233,7 +1233,7 @@ async fn an_answer_goes_to_the_logbook_as_the_person_left_it_in_the_dialog() {
         .chat_add(
             MANAGED,
             398,
-            "janit",
+            "jules",
             2,
             ChatKind::Assistant,
             "Another answer.",
@@ -1257,7 +1257,7 @@ async fn an_answer_goes_to_the_logbook_as_the_person_left_it_in_the_dialog() {
         ),
         (json!({"kind": "log", "row": other, "text": 7}), 400),
     ] {
-        let (status, _) = s.act(&s.janit, MANAGED, 398, body.clone()).await;
+        let (status, _) = s.act(&s.jules, MANAGED, 398, body.clone()).await;
         assert_eq!(status, want, "{body}");
     }
     assert_eq!(s.fake.writes().len(), 1);
@@ -1271,13 +1271,13 @@ async fn a_failed_turn_is_not_offered_for_the_logbook() {
         .chat_add(
             MANAGED,
             398,
-            "janit",
+            "jules",
             1,
             ChatKind::Assistant,
             assistant::NO_ANSWER,
         )
         .unwrap();
-    let v = s.view(&s.janit, MANAGED, 398).await;
+    let v = s.view(&s.jules, MANAGED, 398).await;
     let row = v["chat"]
         .as_array()
         .unwrap()
@@ -1288,7 +1288,7 @@ async fn a_failed_turn_is_not_offered_for_the_logbook() {
     assert_eq!(row["may_log"], false);
     let (status, _) = s
         .act(
-            &s.janit,
+            &s.jules,
             MANAGED,
             398,
             json!({"kind": "log", "row": id, "text": "posted anyway"}),
@@ -1301,14 +1301,14 @@ async fn a_failed_turn_is_not_offered_for_the_logbook() {
 #[tokio::test]
 async fn a_press_on_a_locked_ticket_is_refused() {
     let s = server().await;
-    let v = s.view(&s.janit, MANAGED, 400).await;
+    let v = s.view(&s.jules, MANAGED, 400).await;
     assert!(v["lock"].as_str().unwrap().contains("A cycle runs on it"));
     for a in v["actions"].as_array().unwrap() {
         assert_eq!(a["enabled"], false, "{a}");
     }
     let (status, why) = s
         .act(
-            &s.janit,
+            &s.jules,
             MANAGED,
             400,
             json!({"kind": "hold", "reason": "wait"}),
@@ -1319,19 +1319,19 @@ async fn a_press_on_a_locked_ticket_is_refused() {
         why["error"].as_str().unwrap().contains("until it stops"),
         "{why}"
     );
-    let row = s.say(&s.janit, 400, "Is it going well?").await["chat"][0]["id"].clone();
+    let row = s.say(&s.jules, 400, "Is it going well?").await["chat"][0]["id"].clone();
     let (status, _) = s
-        .act(&s.janit, MANAGED, 400, json!({"kind": "log", "row": row}))
+        .act(&s.jules, MANAGED, 400, json!({"kind": "log", "row": row}))
         .await;
     assert_eq!(status, 409);
     // A page drawn before the cycle started still offers Hold; the server
     // reads the ticket again when the press comes.
-    let before = s.view(&s.janit, MANAGED, 398).await;
+    let before = s.view(&s.jules, MANAGED, 398).await;
     assert_eq!(action(&before, "hold")["enabled"], true);
     s.fake.set_labels(398, &["tehas:ready", "tehas:running"]);
     let (status, _) = s
         .act(
-            &s.janit,
+            &s.jules,
             MANAGED,
             398,
             json!({"kind": "hold", "reason": "wait"}),
@@ -1345,7 +1345,7 @@ async fn a_press_on_a_locked_ticket_is_refused() {
 async fn a_waiting_part_cannot_be_started() {
     let s = server().await;
     s.fake.set_labels(425, &[]);
-    let v = s.view(&s.janit, MANAGED, 425).await;
+    let v = s.view(&s.jules, MANAGED, 425).await;
     let line = v["waits"]["text"].as_str().unwrap();
     // It waits on what its marker names, not on #424 before it.
     assert_eq!(
@@ -1359,22 +1359,22 @@ async fn a_waiting_part_cannot_be_started() {
     assert_eq!(action(&v, "hold")["enabled"], true);
     assert_eq!(action(&v, "top")["enabled"], true);
     for kind in ["start", "plan", "refine", "retry"] {
-        let (status, why) = s.act(&s.janit, MANAGED, 425, json!({"kind": kind})).await;
+        let (status, why) = s.act(&s.jules, MANAGED, 425, json!({"kind": kind})).await;
         assert_eq!(status, 409, "{kind}");
         assert!(why["error"].as_str().unwrap().contains("#423"), "{why}");
     }
     assert!(s.fake.writes().is_empty());
     // The logbook stays open.
-    let row = s.say(&s.janit, 425, "Noted.").await["chat"][0]["id"].clone();
+    let row = s.say(&s.jules, 425, "Noted.").await["chat"][0]["id"].clone();
     let (status, _) = s
-        .act(&s.janit, MANAGED, 425, json!({"kind": "log", "row": row}))
+        .act(&s.jules, MANAGED, 425, json!({"kind": "log", "row": row}))
         .await;
     assert_eq!(status, 200);
     // The first part waits on nothing, and nor does the second: an epic's
     // order only ranks.
-    let first = s.view(&s.janit, MANAGED, 423).await;
+    let first = s.view(&s.jules, MANAGED, 423).await;
     assert!(first["waits"].is_null());
-    let second = s.view(&s.janit, MANAGED, 424).await;
+    let second = s.view(&s.jules, MANAGED, 424).await;
     assert!(second["waits"].is_null(), "{second}");
 }
 
@@ -1395,13 +1395,13 @@ async fn a_decision_by_anyone_shows_in_every_chat() {
     assert_eq!(step.remove, ["tehas:ready"]);
     assert_eq!(v["state"]["says"], "Held: waits for the spec");
     assert_eq!(v["chat"][0]["kind"], "press");
-    let janit = s.view(&s.janit, MANAGED, 398).await;
-    let line = &janit["chat"][0];
+    let jules = s.view(&s.jules, MANAGED, 398).await;
+    let line = &jules["chat"][0];
     assert_eq!(line["kind"], "line");
     assert_eq!(line["text"], "teammate held this: waits for the spec");
     assert!(line["logged"].is_string());
-    // Held, the button is Release, which assigns work, so it is janit's.
-    assert_eq!(action(&janit, "release")["enabled"], true);
+    // Held, the button is Release, which assigns work, so it is jules's.
+    assert_eq!(action(&jules, "release")["enabled"], true);
     assert_eq!(action(&v, "release")["enabled"], false);
     assert_eq!(
         action(&v, "release")["why"],
@@ -1429,7 +1429,7 @@ async fn the_logbook_marks_the_comment_tehas_question_names() {
             at(4002, "The plan has one open point."),
         ],
     ));
-    let v = s.view(&s.janit, MANAGED, 398).await;
+    let v = s.view(&s.jules, MANAGED, 398).await;
     let kinds: Vec<(&str, &str)> = v["logbook"]
         .as_array()
         .unwrap()
@@ -1474,7 +1474,7 @@ async fn a_question_of_an_unknown_kind_is_drawn_by_its_text_with_no_press() {
         .chat_turn(
             MANAGED,
             398,
-            "janit",
+            "jules",
             seconds(),
             ChatKind::Propose,
             &proposed.to_string(),
@@ -1483,7 +1483,7 @@ async fn a_question_of_an_unknown_kind_is_drawn_by_its_text_with_no_press() {
         .unwrap();
     let none = json!({"answers": [], "why": ticket_chat::UNKNOWN_KIND});
     for (n, block) in [(398, "question"), (399, "stop")] {
-        let v = s.view(&s.janit, MANAGED, n).await;
+        let v = s.view(&s.jules, MANAGED, n).await;
         assert_eq!(v[block], none, "#{n}");
         let question = v["logbook"]
             .as_array()
@@ -1502,7 +1502,7 @@ async fn a_question_of_an_unknown_kind_is_drawn_by_its_text_with_no_press() {
         );
         assert!(chat.contains(&drawn), "#{n}: {chat}");
     }
-    let v = s.view(&s.janit, MANAGED, 398).await;
+    let v = s.view(&s.jules, MANAGED, 398).await;
     let row = v["chat"]
         .as_array()
         .unwrap()
@@ -1518,13 +1518,13 @@ async fn a_question_of_an_unknown_kind_is_drawn_by_its_text_with_no_press() {
     // answer is sent, whatever page or proposal the press came from: a
     // word of either kind, and words.
     for press in [
-        json!({"issue": 398, "choice": "end", "by": "janit"}),
-        json!({"issue": 399, "choice": "retry", "by": "janit"}),
-        json!({"issue": 398, "choice": "text", "text": "Five stars.", "by": "janit"}),
+        json!({"issue": 398, "choice": "end", "by": "jules"}),
+        json!({"issue": 399, "choice": "retry", "by": "jules"}),
+        json!({"issue": 398, "choice": "text", "text": "Five stars.", "by": "jules"}),
     ] {
         let n = press["issue"].as_u64().unwrap();
         let asked = s.fake.questions.lock().unwrap().len();
-        let (status, v) = s.act(&s.janit, MANAGED, n, press.clone()).await;
+        let (status, v) = s.act(&s.jules, MANAGED, n, press.clone()).await;
         assert_eq!(status, 409, "{press}: {v}");
         assert_eq!(v["error"], ticket_chat::UNKNOWN_KIND, "{press}");
         assert!(s.fake.questions.lock().unwrap().len() > asked, "{press}");
@@ -1556,17 +1556,17 @@ async fn the_choices_are_tehas_question_s_and_press_their_words() {
         json!(ticket_chat::NOT_ALLOWED),
         "an account the factory takes no work from"
     );
-    let mine = s.view(&s.janit, MANAGED, 398).await;
+    let mine = s.view(&s.jules, MANAGED, 398).await;
     assert_eq!(mine["question"], json!({"answers": offered, "why": null}));
     assert!(s.fake.questions.lock().unwrap().iter().all(|n| *n == 398));
     // The button's press is the new press of its word.
     let chat = ticket_parts::chat(&mine);
-    let press = json!({"issue": 398, "choice": "update", "by": "janit"}).to_string();
+    let press = json!({"issue": 398, "choice": "update", "by": "jules"}).to_string();
     let escaped = press.replace('"', "&quot;");
     assert!(chat.contains(&escaped), "{chat}");
     let (status, v) = s
         .act(
-            &s.janit,
+            &s.jules,
             MANAGED,
             398,
             serde_json::from_str(&press).unwrap(),
@@ -1575,10 +1575,10 @@ async fn the_choices_are_tehas_question_s_and_press_their_words() {
     assert_eq!(status, 200, "{v}");
     assert_eq!(
         *s.fake.answers.lock().unwrap(),
-        [AnswerAsk::new(398, Choice::Update, "janit").unwrap()]
+        [AnswerAsk::new(398, Choice::Update, "jules").unwrap()]
     );
     // The old press, a box's label, is no press for anyone.
-    for who in [&s.mate, &s.janit] {
+    for who in [&s.mate, &s.jules] {
         let (status, v) = s
             .act(
                 who,
@@ -1603,14 +1603,14 @@ async fn a_proposed_answer_with_no_question_says_none_waits() {
         .chat_turn(
             MANAGED,
             398,
-            "janit",
+            "jules",
             seconds(),
             ChatKind::Propose,
             &json!({"kind": "answer", "choice": "end"}).to_string(),
             false,
         )
         .unwrap();
-    let v = s.view(&s.janit, MANAGED, 398).await;
+    let v = s.view(&s.jules, MANAGED, 398).await;
     let row = v["chat"]
         .as_array()
         .unwrap()
@@ -1633,7 +1633,7 @@ async fn a_stop_offers_its_choices_from_tehas_question() {
     *s.fake.asks.lock().unwrap() = Some(QUESTION_PARK);
     s.fake
         .put(issue(398, &[queue::ticket::label::NEEDS_PERSON], vec![]));
-    let v = s.view(&s.janit, MANAGED, 398).await;
+    let v = s.view(&s.jules, MANAGED, 398).await;
     assert_eq!(v["question"], Value::Null);
     assert_eq!(
         v["stop"],
@@ -1644,13 +1644,13 @@ async fn a_stop_offers_its_choices_from_tehas_question() {
         ], "why": null})
     );
     let chat = ticket_parts::chat(&v);
-    let press = json!({"issue": 398, "choice": "park", "by": "janit"})
+    let press = json!({"issue": 398, "choice": "park", "by": "jules"})
         .to_string()
         .replace('"', "&quot;");
     assert!(chat.contains(&press), "{chat}");
     // A planning question's choices are no stop's.
     *s.fake.asks.lock().unwrap() = Some(QUESTION_PLAN);
-    let v = s.view(&s.janit, MANAGED, 398).await;
+    let v = s.view(&s.jules, MANAGED, 398).await;
     assert_eq!(
         v["stop"],
         json!({"answers": [], "why": ticket_chat::ANSWERED})
@@ -1665,7 +1665,7 @@ async fn a_stop_offers_its_choices_from_tehas_question() {
 /// them.
 #[tokio::test]
 async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
-    let s = server_read(None, "http://industry.example.org", false, None, "janit").await;
+    let s = server_read(None, "http://industry.example.org", false, None, "jules").await;
     let body = "The plan has one open point.\n\n1. Update this issue\n2. End this planning session\n\n<!-- tehas:question kind=plan issue=398 turn=1 -->";
     s.fake.put(issue(
         398,
@@ -1677,14 +1677,14 @@ async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
         .chat_turn(
             MANAGED,
             398,
-            "janit",
+            "jules",
             seconds(),
             ChatKind::Propose,
             &proposed.to_string(),
             false,
         )
         .unwrap();
-    let press = json!({"issue": 398, "choice": "update", "by": "janit"});
+    let press = json!({"issue": 398, "choice": "update", "by": "jules"});
     let says = |v: &Value| {
         let row = v["chat"]
             .as_array()
@@ -1700,11 +1700,11 @@ async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
             row["why"].clone(),
         )
     };
-    let v = s.view(&s.janit, MANAGED, 398).await;
+    let v = s.view(&s.jules, MANAGED, 398).await;
     let why = json!(ticket_chat::ANSWERS_UNREAD);
     assert_eq!(says(&v), (why.clone(), json!(false), why), "{v}");
     assert!(s.fake.questions.lock().unwrap().is_empty(), "asked nothing");
-    let (status, v) = s.act(&s.janit, MANAGED, 398, press.clone()).await;
+    let (status, v) = s.act(&s.jules, MANAGED, 398, press.clone()).await;
     assert_eq!(
         (status, &v["error"]),
         (503, &json!(ticket_chat::ANSWERS_UNREAD))
@@ -1723,11 +1723,11 @@ async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
         assert!(e.contains(&format!("lacks {lacks:?}")), "{e}");
         // The features were read: the view and the press say which one it
         // lacks, never that they were not read.
-        let v = s.view(&s.janit, MANAGED, 398).await;
+        let v = s.view(&s.jules, MANAGED, 398).await;
         let why = json!(ticket_chat::lacks(lacks));
         assert_eq!(says(&v), (why.clone(), json!(false), why.clone()), "{v}");
         assert_eq!(v["question"]["answers"], json!([]));
-        let (status, v) = s.act(&s.janit, MANAGED, 398, press.clone()).await;
+        let (status, v) = s.act(&s.jules, MANAGED, 398, press.clone()).await;
         assert_eq!((status, &v["error"]), (503, &why));
     }
     assert!(s.fake.answers.lock().unwrap().is_empty());
@@ -1736,7 +1736,7 @@ async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
     crate::watch::pass_on(&s.app, &s.store, factory_api::NEEDED.to_vec())
         .await
         .unwrap();
-    let v = s.view(&s.janit, MANAGED, 398).await;
+    let v = s.view(&s.jules, MANAGED, 398).await;
     assert_eq!(says(&v), (Value::Null, json!(true), Value::Null), "{v}");
     let row = v["chat"]
         .as_array()
@@ -1745,7 +1745,7 @@ async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
         .find(|r| r["kind"] == "propose")
         .unwrap();
     assert_eq!(row["text"], "Answer: Update this issue");
-    let (status, v) = s.act(&s.janit, MANAGED, 398, press).await;
+    let (status, v) = s.act(&s.jules, MANAGED, 398, press).await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(s.fake.answers.lock().unwrap().len(), 1);
     assert!(s.fake.writes().is_empty());
@@ -1770,7 +1770,7 @@ async fn the_answer_press_goes_to_tehas_answer_from_the_ticket_page() {
     assert_eq!(v["error"], ticket_chat::NOT_ALLOWED);
     let (status, v) = s
         .act(
-            &s.janit,
+            &s.jules,
             MANAGED,
             398,
             json!({"issue": 398, "choice": "retry", "by": "teammate"}),
@@ -1780,16 +1780,16 @@ async fn the_answer_press_goes_to_tehas_answer_from_the_ticket_page() {
     assert!(s.fake.answers.lock().unwrap().is_empty());
     let (status, v) = s
         .act(
-            &s.janit,
+            &s.jules,
             MANAGED,
             398,
-            json!({"issue": 398, "choice": "retry", "by": "janit"}),
+            json!({"issue": 398, "choice": "retry", "by": "jules"}),
         )
         .await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(
         *s.fake.answers.lock().unwrap(),
-        [AnswerAsk::new(398, Choice::Retry, "janit").unwrap()]
+        [AnswerAsk::new(398, Choice::Retry, "jules").unwrap()]
     );
     assert!(s.fake.writes().is_empty());
     assert_eq!(v["pending"]["kind"], "answer");
@@ -1797,10 +1797,10 @@ async fn the_answer_press_goes_to_tehas_answer_from_the_ticket_page() {
     // A factory kept by labels has no answer press.
     let (status, v) = s
         .act(
-            &s.janit,
+            &s.jules,
             LABELS,
             398,
-            json!({"issue": 398, "choice": "retry", "by": "janit"}),
+            json!({"issue": 398, "choice": "retry", "by": "jules"}),
         )
         .await;
     assert_eq!(status, 409, "{v}");
@@ -1823,7 +1823,7 @@ async fn the_logbook_has_no_box_and_no_buttons() {
         &["tehas:ready"],
         vec![comment("teammate", "Decided: the chat stays in industry.")],
     ));
-    let v = s.view(&s.janit, MANAGED, 398).await;
+    let v = s.view(&s.jules, MANAGED, 398).await;
     let book = v["logbook"].as_array().unwrap();
     assert_eq!(book.len(), 2);
     assert_eq!(book[0]["kind"], "opened");
@@ -1859,20 +1859,20 @@ async fn markdown_comes_rendered_by_the_server() {
     ));
     let said = s
         .store
-        .chat_add(MANAGED, 398, "janit", 1, ChatKind::Say, "**mine**")
+        .chat_add(MANAGED, 398, "jules", 1, ChatKind::Say, "**mine**")
         .unwrap();
     let answer = s
         .store
         .chat_add(
             MANAGED,
             398,
-            "janit",
+            "jules",
             2,
             ChatKind::Assistant,
             "It waits on `#12`.",
         )
         .unwrap();
-    let v = s.view(&s.janit, MANAGED, 398).await;
+    let v = s.view(&s.jules, MANAGED, 398).await;
     let book = v["logbook"].as_array().unwrap();
     assert_eq!(book[0]["html"], "<p>What issue 398 asks for.</p>");
     assert_eq!(
@@ -1901,13 +1901,13 @@ async fn a_shaped_answers_links_are_text() {
     let text = "See [the docs](https://docs.example.org/a) or https://x.example.org/b, #12.";
     let shaped = s
         .store
-        .chat_answer(MANAGED, 398, "janit", 1, text, true)
+        .chat_answer(MANAGED, 398, "jules", 1, text, true)
         .unwrap();
     let plain = s
         .store
-        .chat_answer(MANAGED, 398, "janit", 2, text, false)
+        .chat_answer(MANAGED, 398, "jules", 2, text, false)
         .unwrap();
-    let v = s.view(&s.janit, MANAGED, 398).await;
+    let v = s.view(&s.jules, MANAGED, 398).await;
     let row = |id: i64| {
         v["chat"]
             .as_array()
@@ -1937,22 +1937,22 @@ async fn a_shaped_answer_never_goes_to_the_logbook() {
     let s = server().await;
     let shaped = s
         .store
-        .chat_answer(MANAGED, 398, "janit", 1, "Shaped words.", true)
+        .chat_answer(MANAGED, 398, "jules", 1, "Shaped words.", true)
         .unwrap();
     let plain = s
         .store
-        .chat_answer(MANAGED, 398, "janit", 2, "Plain words.", false)
+        .chat_answer(MANAGED, 398, "jules", 2, "Plain words.", false)
         .unwrap();
     for press in [
         json!({"kind": "log", "row": shaped}),
         json!({"kind": "log", "row": shaped, "text": "my own words"}),
     ] {
-        let (status, said) = s.act(&s.janit, MANAGED, 398, press).await;
+        let (status, said) = s.act(&s.jules, MANAGED, 398, press).await;
         assert_eq!(status, 409, "{said}");
     }
     assert!(s.fake.writes().is_empty());
     let (status, after) = s
-        .act(&s.janit, MANAGED, 398, json!({"kind": "log", "row": plain}))
+        .act(&s.jules, MANAGED, 398, json!({"kind": "log", "row": plain}))
         .await;
     assert_eq!(status, 200, "{after}");
     assert_eq!(s.fake.writes().len(), 1);
@@ -1977,15 +1977,15 @@ fn a_store_from_before_shaped_answers_gains_the_column() {
                 issue INTEGER NOT NULL, login TEXT NOT NULL, at INTEGER NOT NULL,
                 kind TEXT NOT NULL, text TEXT NOT NULL, logged TEXT);
              INSERT INTO ticket_chat (factory, issue, login, at, kind, text)
-             VALUES ('acme', 398, 'janit', 1, 'assistant', 'Old.');",
+             VALUES ('acme', 398, 'jules', 1, 'assistant', 'Old.');",
         )
         .unwrap();
     }
     let store = workshop_sync::store::Store::open(&path).unwrap();
     store
-        .chat_answer("acme", 398, "janit", 2, "New.", true)
+        .chat_answer("acme", 398, "jules", 2, "New.", true)
         .unwrap();
-    let rows = store.chat("acme", 398, "janit").unwrap();
+    let rows = store.chat("acme", 398, "jules").unwrap();
     let got: Vec<(&str, bool)> = rows.iter().map(|r| (r.text.as_str(), r.shaped)).collect();
     assert_eq!(got, [("Old.", false), ("New.", true)]);
 }
@@ -1993,7 +1993,7 @@ fn a_store_from_before_shaped_answers_gains_the_column() {
 #[tokio::test]
 async fn the_page_has_its_progress_line_from_the_factory() {
     let s = server().await;
-    let running = s.view(&s.janit, MANAGED, 400).await;
+    let running = s.view(&s.jules, MANAGED, 400).await;
     let p = &running["progress"];
     let marks: Vec<&str> = p["stages"]
         .as_array()
@@ -2016,7 +2016,7 @@ async fn the_page_has_its_progress_line_from_the_factory() {
 
     // #398 is first in line: the queue rule keeps a lane for the first
     // loose ticket, and nothing is ahead of it.
-    let queued = s.view(&s.janit, MANAGED, 398).await;
+    let queued = s.view(&s.jules, MANAGED, 398).await;
     let p = &queued["progress"];
     assert_eq!(p["detail"]["at"], 1);
     assert_eq!(
@@ -2032,7 +2032,7 @@ async fn the_page_has_its_progress_line_from_the_factory() {
     // state alone.
     s.fake
         .put(issue(400, &["tehas:ready", "tehas:running"], Vec::new()));
-    let labels = s.view(&s.janit, LABELS, 400).await;
+    let labels = s.view(&s.jules, LABELS, 400).await;
     let p = &labels["progress"];
     assert_eq!(p["stages"][3]["mark"], "now");
     assert_eq!(p["detail"]["rows"][0][0]["text"], "At work");
@@ -2048,7 +2048,7 @@ async fn planning_turns_that_did_not_read_are_said_as_not_read() {
     s.fake
         .put(issue(398, &["tehas:ready", "tehas:planning"], Vec::new()));
     s.fake.set_planning(json!(null));
-    let p = &s.view(&s.janit, MANAGED, 398).await["progress"];
+    let p = &s.view(&s.jules, MANAGED, 398).await["progress"];
     let marks: Vec<&str> = p["stages"]
         .as_array()
         .unwrap()
@@ -2067,8 +2067,8 @@ async fn planning_turns_that_did_not_read_are_said_as_not_read() {
 #[tokio::test]
 async fn the_page_names_no_label() {
     let s = server().await;
-    let hold = hold_comment("janit", "waits for #423", &[]);
-    s.fake.put(issue(398, &[], vec![comment("janit", &hold)]));
+    let hold = hold_comment("jules", "waits for #423", &[]);
+    s.fake.put(issue(398, &[], vec![comment("jules", &hold)]));
     s.fake.put(issue(
         399,
         &["tehas:question", "needs-human-attention", "tehas:blocked"],
@@ -2087,8 +2087,8 @@ async fn the_page_names_no_label() {
                 at: 1,
                 before: "Not assigned".into(),
                 after: "Assigned to be worked on".into(),
-                source: Source::Person("janit".into()),
-                what: queue::ticket::words("tehas:ready", true, Some("janit")),
+                source: Source::Person("jules".into()),
+                what: queue::ticket::words("tehas:ready", true, Some("jules")),
             }],
             1,
         )
@@ -2099,24 +2099,24 @@ async fn the_page_names_no_label() {
         (MANAGED, 400),
         (LABELS, 398),
     ] {
-        let v = s.view(&s.janit, f, n).await.to_string();
+        let v = s.view(&s.jules, f, n).await.to_string();
         assert!(
             !v.contains("tehas:") && !v.contains("needs-human"),
             "{f} #{n}: {v}"
         );
     }
-    let held = s.view(&s.janit, MANAGED, 398).await;
+    let held = s.view(&s.jules, MANAGED, 398).await;
     assert_eq!(held["state"]["says"], "Held: waits for #423");
     assert_eq!(held["logbook"][1]["kind"], "hold");
     assert_eq!(
         held["logbook"][1]["text"],
-        "janit held this: waits for #423"
+        "jules held this: waits for #423"
     );
     let (status, page) = s
         .ask(
             "GET",
             &format!("/{MANAGED}/ticket/398"),
-            Some(&s.janit),
+            Some(&s.jules),
             None,
         )
         .await;
@@ -2135,7 +2135,7 @@ async fn an_issue_number_out_of_range_is_400_and_unknown_is_404() {
             .ask(
                 "GET",
                 &format!("/api/{MANAGED}/ticket/{bad}"),
-                Some(&s.janit),
+                Some(&s.jules),
                 None,
             )
             .await;
@@ -2144,7 +2144,7 @@ async fn an_issue_number_out_of_range_is_400_and_unknown_is_404() {
             .ask(
                 "GET",
                 &format!("/{MANAGED}/ticket/{bad}"),
-                Some(&s.janit),
+                Some(&s.jules),
                 None,
             )
             .await;
@@ -2154,7 +2154,7 @@ async fn an_issue_number_out_of_range_is_400_and_unknown_is_404() {
         .ask(
             "GET",
             &format!("/api/{MANAGED}/ticket/777"),
-            Some(&s.janit),
+            Some(&s.jules),
             None,
         )
         .await;
@@ -2163,52 +2163,52 @@ async fn an_issue_number_out_of_range_is_400_and_unknown_is_404() {
         .ask(
             "POST",
             &format!("/api/{MANAGED}/ticket/777/say"),
-            Some(&s.janit),
+            Some(&s.jules),
             Some(json!({"text": "hello"})),
         )
         .await;
     assert_eq!(status, 404);
     let (status, _) = s
-        .ask("GET", "/api/elsewhere/ticket/398", Some(&s.janit), None)
+        .ask("GET", "/api/elsewhere/ticket/398", Some(&s.jules), None)
         .await;
     assert_eq!(status, 404);
     let (status, page) = s
         .ask(
             "GET",
             &format!("/{MANAGED}/ticket/398"),
-            Some(&s.janit),
+            Some(&s.jules),
             None,
         )
         .await;
     assert_eq!(status, 200);
     assert!(page.contains("data-issue=\"398\""), "{page}");
-    assert!(page.contains("<span class=\"who\">janit</span>"));
+    assert!(page.contains("<span class=\"who\">jules</span>"));
 }
 
 #[tokio::test]
 async fn a_labels_factory_shows_the_page_without_actions() {
     let s = server().await;
-    let hold = hold_comment("janit", "not now", &[]);
-    s.fake.put(issue(398, &[], vec![comment("janit", &hold)]));
-    let v = s.view(&s.janit, LABELS, 398).await;
+    let hold = hold_comment("jules", "not now", &[]);
+    s.fake.put(issue(398, &[], vec![comment("jules", &hold)]));
+    let v = s.view(&s.jules, LABELS, 398).await;
     assert_eq!(v["managed"], false);
     assert_eq!(v["actions"], json!([]));
     // No holds under labels: the labels alone say where it stands.
     assert_eq!(v["state"]["says"], "Not assigned");
-    let (status, why) = s.act(&s.janit, LABELS, 398, json!({"kind": "start"})).await;
+    let (status, why) = s.act(&s.jules, LABELS, 398, json!({"kind": "start"})).await;
     assert_eq!(status, 409);
     assert_eq!(why["error"], ticket_chat::LABELS_ONLY);
     assert!(s.fake.writes().is_empty());
-    let running = s.view(&s.janit, LABELS, 400).await;
+    let running = s.view(&s.jules, LABELS, 400).await;
     assert!(running["lock"].is_string());
 }
 
 #[tokio::test]
 async fn a_kept_issue_is_served_at_once_and_its_stream_gets_the_newer_read() {
     let s = server().await;
-    let first = s.view(&s.janit, MANAGED, 398).await;
+    let first = s.view(&s.jules, MANAGED, 398).await;
     let ready = first["state"]["says"].clone();
-    let mut stream = s.stream(&s.janit, 398).await;
+    let mut stream = s.stream(&s.jules, 398).await;
     let says = |head: &str| {
         let s = head
             .split("class=\"tk-state\" data-tone=\"")
@@ -2232,7 +2232,7 @@ async fn a_kept_issue_is_served_at_once_and_its_stream_gets_the_newer_read() {
     s.fake.site.set_slow(SLOW);
     s.app.issues_fresh_for(0);
     let start = tokio::time::Instant::now();
-    let kept = s.view(&s.janit, MANAGED, 398).await;
+    let kept = s.view(&s.jules, MANAGED, 398).await;
     let took = start.elapsed();
     assert!(took < SLOW / 2, "the kept issue took {took:?}");
     assert_eq!(kept["state"]["says"], ready, "{kept}");
@@ -2267,7 +2267,7 @@ async fn a_ticket_without_a_sign_in_is_401() {
 #[tokio::test]
 async fn a_press_from_another_site_is_403_and_writes_nothing() {
     let s = server().await;
-    let before = s.store.chat(MANAGED, 398, "janit").unwrap().len();
+    let before = s.store.chat(MANAGED, 398, "jules").unwrap().len();
     let order = s.store.order(MANAGED).unwrap().priority;
     for origin in [
         None,
@@ -2284,7 +2284,7 @@ async fn a_press_from_another_site_is_403_and_writes_nothing() {
                 .send_from(
                     "POST",
                     &format!("/api/{MANAGED}/ticket/398/{what}"),
-                    Some(&s.janit),
+                    Some(&s.jules),
                     Some(body),
                     origin,
                 )
@@ -2293,10 +2293,10 @@ async fn a_press_from_another_site_is_403_and_writes_nothing() {
         }
     }
     assert!(s.fake.writes().is_empty());
-    assert_eq!(s.store.chat(MANAGED, 398, "janit").unwrap().len(), before);
+    assert_eq!(s.store.chat(MANAGED, 398, "jules").unwrap().len(), before);
     assert_eq!(s.store.order(MANAGED).unwrap().priority, order);
     // The same press from the chat site itself goes through.
-    let (status, _) = s.act(&s.janit, MANAGED, 398, json!({"kind": "top"})).await;
+    let (status, _) = s.act(&s.jules, MANAGED, 398, json!({"kind": "top"})).await;
     assert_eq!(status, 200);
     assert_eq!(s.fake.writes().len(), 1);
 }
@@ -2356,8 +2356,8 @@ fn history(at: i64, what: &str) -> HistoryRow {
 #[test]
 fn the_thread_shows_a_press_once_and_others_as_lines() {
     let own = [
-        row(1, "janit", 100, ChatKind::Say, "Should it wait?"),
-        row(3, "janit", 300, ChatKind::Press, "janit held this: waits"),
+        row(1, "jules", 100, ChatKind::Say, "Should it wait?"),
+        row(3, "jules", 300, ChatKind::Press, "jules held this: waits"),
     ];
     let presses = [
         row(
@@ -2372,10 +2372,10 @@ fn the_thread_shows_a_press_once_and_others_as_lines() {
     let rows = [
         history(50, "the factory started the blueprint"),
         history(250, "teammate asked for a blueprint"),
-        history(320, "janit held this"),
-        history(5000, "janit held this"),
+        history(320, "jules held this"),
+        history(5000, "jules held this"),
     ];
-    let t = ticket_chat::thread(&own, &presses, &rows, "janit");
+    let t = ticket_chat::thread(&own, &presses, &rows, "jules");
     let shown: Vec<(&str, &str)> = t
         .iter()
         .map(|r| (r["kind"].as_str().unwrap(), r["text"].as_str().unwrap()))
@@ -2386,8 +2386,8 @@ fn the_thread_shows_a_press_once_and_others_as_lines() {
             ("line", "the factory started the blueprint"),
             ("say", "Should it wait?"),
             ("line", "teammate asked for a blueprint"),
-            ("press", "janit held this: waits"),
-            ("line", "janit held this"),
+            ("press", "jules held this: waits"),
+            ("line", "jules held this"),
         ]
     );
 }
@@ -2397,22 +2397,22 @@ fn a_store_keeps_each_person_s_chat_apart() {
     let d = dir();
     let store = Store::open(&d.path().join("chat.db")).unwrap();
     let a = store
-        .chat_add("f", 398, "janit", 1, ChatKind::Say, "mine")
+        .chat_add("f", 398, "jules", 1, ChatKind::Say, "mine")
         .unwrap();
     store
         .chat_add("f", 398, "teammate", 2, ChatKind::Say, "theirs")
         .unwrap();
     store
-        .chat_add("f", 399, "janit", 3, ChatKind::Say, "elsewhere")
+        .chat_add("f", 399, "jules", 3, ChatKind::Say, "elsewhere")
         .unwrap();
     store
         .chat_add("f", 398, "teammate", 4, ChatKind::Press, "pressed")
         .unwrap();
-    let mine = store.chat("f", 398, "janit").unwrap();
+    let mine = store.chat("f", 398, "jules").unwrap();
     assert_eq!(mine.len(), 1);
     assert_eq!(mine[0].text, "mine");
     assert!(store.chat_row("f", 398, "teammate", a).unwrap().is_none());
-    assert!(store.chat_row("f", 399, "janit", a).unwrap().is_none());
+    assert!(store.chat_row("f", 399, "jules", a).unwrap().is_none());
     let presses = store.presses("f", 398).unwrap();
     assert_eq!(presses.len(), 1);
     assert_eq!(presses[0].login, "teammate");
@@ -2421,7 +2421,7 @@ fn a_store_keeps_each_person_s_chat_apart() {
         .unwrap();
     assert_eq!(
         store
-            .chat_row("f", 398, "janit", a)
+            .chat_row("f", 398, "jules", a)
             .unwrap()
             .unwrap()
             .logged
@@ -2431,7 +2431,7 @@ fn a_store_keeps_each_person_s_chat_apart() {
     // An older store opens again and keeps them.
     drop(store);
     let again = Store::open(&d.path().join("chat.db")).unwrap();
-    assert_eq!(again.chat("f", 398, "janit").unwrap().len(), 1);
+    assert_eq!(again.chat("f", 398, "jules").unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -2452,7 +2452,7 @@ async fn the_page_and_its_files_are_served_and_cannot_be_framed() {
         .send(
             "GET",
             &format!("/{MANAGED}/ticket/398"),
-            Some(&s.janit),
+            Some(&s.jules),
             None,
         )
         .await;
@@ -2615,7 +2615,7 @@ fn status() -> Arc<dyn Runs> {
 /// The rows of `login`'s chat about `n` once the assistant has written
 /// `count` of them and let the chat go: waited for, never a fixed time.
 async fn answered(s: &Server, n: u64, login: &str, count: usize) -> Vec<ChatRow> {
-    let session = if login == "janit" { &s.janit } else { &s.mate };
+    let session = if login == "jules" { &s.jules } else { &s.mate };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let rows = s.store.chat(MANAGED, n, login).unwrap();
@@ -2663,8 +2663,8 @@ async fn the_assistant_has_no_tool_that_writes() {
         says("It is assigned. A plan could come first."),
     ]);
     let s = server_with(Some((model.clone(), status()))).await;
-    s.say(&s.janit, 398, "What should happen next?").await;
-    let rows = answered(&s, 398, "janit", 2).await;
+    s.say(&s.jules, 398, "What should happen next?").await;
+    let rows = answered(&s, 398, "jules", 2).await;
     // Every tool ran, and none of them wrote: not to GitHub, not to the
     // queue, not to anyone's chat but this one's answer and proposal.
     assert!(s.fake.writes().is_empty(), "{:?}", s.fake.writes());
@@ -2678,7 +2678,7 @@ async fn the_assistant_has_no_tool_that_writes() {
     );
     assert!(s.store.presses(MANAGED, 398).unwrap().is_empty());
     assert!(s.store.chat(MANAGED, 398, "teammate").unwrap().is_empty());
-    assert!(s.store.chat(MANAGED, 399, "janit").unwrap().is_empty());
+    assert!(s.store.chat(MANAGED, 399, "jules").unwrap().is_empty());
     // The model was offered the five tools until the last round, which is
     // its answer.
     let seen = model.seen.lock().unwrap().clone();
@@ -2687,7 +2687,7 @@ async fn the_assistant_has_no_tool_that_writes() {
         assert_eq!(names(tools), names(&assistant::schemas()));
     }
     // The page shows the answer and the proposal, and only to its person.
-    let view = s.view(&s.janit, MANAGED, 398).await;
+    let view = s.view(&s.jules, MANAGED, 398).await;
     let chat = view["chat"].as_array().unwrap();
     assert_eq!(chat[1]["kind"], "assistant");
     assert_eq!(chat[1]["text"], "It is assigned. A plan could come first.");
@@ -2726,15 +2726,15 @@ async fn a_clipped_logbook_entry_says_so_and_reads_whole() {
         &[],
         vec![
             long_comment("teammate", 77, &long),
-            long_comment("janit", 79, "Short and whole."),
+            long_comment("jules", 79, "Short and whole."),
         ],
     ));
-    s.say(&s.janit, 398, "What does the long comment say?")
+    s.say(&s.jules, 398, "What does the long comment say?")
         .await;
-    answered(&s, 398, "janit", 1).await;
+    answered(&s, 398, "jules", 1).await;
 
     // The page shows the cut entry and how much it left out.
-    let view = s.view(&s.janit, MANAGED, 398).await;
+    let view = s.view(&s.jules, MANAGED, 398).await;
     let book = view["logbook"].as_array().unwrap();
     assert_eq!(book[1]["id"], "77");
     assert_eq!(book[1]["more"], 3000);
@@ -2815,8 +2815,8 @@ async fn the_assistant_reads_another_ticket_but_acts_only_on_this_one() {
     ]);
     let s = server_with(Some((model.clone(), status()))).await;
     s.fake.put(issue(398, &[], Vec::new()));
-    s.say(&s.janit, 398, "Is #399 like this one?").await;
-    answered(&s, 398, "janit", 2).await;
+    s.say(&s.jules, 398, "Is #399 like this one?").await;
+    answered(&s, 398, "jules", 2).await;
     let results = model.results();
     assert_eq!(results[0]["number"], 399);
     assert_eq!(results[0]["title"], "Issue 399");
@@ -2838,7 +2838,7 @@ async fn the_assistant_reads_another_ticket_but_acts_only_on_this_one() {
     );
     assert_eq!(results[2]["on"], 398);
     // The one proposal is on this ticket's page, as a press it may take.
-    let view = s.view(&s.janit, MANAGED, 398).await;
+    let view = s.view(&s.jules, MANAGED, 398).await;
     let proposed: Vec<&Value> = view["chat"]
         .as_array()
         .unwrap()
@@ -2848,17 +2848,17 @@ async fn the_assistant_reads_another_ticket_but_acts_only_on_this_one() {
     assert_eq!(proposed.len(), 1, "{view}");
     assert_eq!(proposed[0]["press"], json!({"kind": "start"}));
     assert_eq!(proposed[0]["enabled"], true, "{view}");
-    assert!(s.store.chat(MANAGED, 399, "janit").unwrap().is_empty());
+    assert!(s.store.chat(MANAGED, 399, "jules").unwrap().is_empty());
     assert!(s.fake.writes().is_empty());
     // Pressing it is the page's own press, on this ticket, as the person.
     let (status, _) = s
-        .act(&s.janit, MANAGED, 398, proposed[0]["press"].clone())
+        .act(&s.jules, MANAGED, 398, proposed[0]["press"].clone())
         .await;
     assert_eq!(status, 200);
     let writes = s.fake.writes();
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].0, 398);
-    assert_eq!(writes[0].2, "tok-janit");
+    assert_eq!(writes[0].2, "tok-jules");
 }
 
 /// A hold's reason posts with one press, so a turn plugin skills shaped
@@ -2884,11 +2884,11 @@ async fn a_shaped_turn_proposes_no_hold() {
             );
         }
         s.fake.put(issue(398, &[], Vec::new()));
-        s.say(&s.janit, 398, "Should we wait?").await;
+        s.say(&s.jules, 398, "Should we wait?").await;
         // The answer, and the proposal when there is one.
-        answered(&s, 398, "janit", if shaped { 1 } else { 2 }).await;
+        answered(&s, 398, "jules", if shaped { 1 } else { 2 }).await;
         let result = &model.results()[0];
-        let view = s.view(&s.janit, MANAGED, 398).await;
+        let view = s.view(&s.jules, MANAGED, 398).await;
         let holds = view["chat"]
             .as_array()
             .unwrap()
@@ -2933,8 +2933,8 @@ async fn a_turn_after_a_shaped_one_is_shaped_without_its_skills() {
             );
         }
         s1.fake.put(issue(398, &[], Vec::new()));
-        s1.say(&s1.janit, 398, "Write it up.").await;
-        let rows = answered(&s1, 398, "janit", 2).await;
+        s1.say(&s1.jules, 398, "Write it up.").await;
+        let rows = answered(&s1, 398, "jules", 2).await;
         *s1.fake.skills.lock().unwrap() = None;
         let model = Script::new(vec![
             calls(&[
@@ -2949,19 +2949,19 @@ async fn a_turn_after_a_shaped_one_is_shaped_without_its_skills() {
         let s = server_with(Some((model.clone(), status()))).await;
         for r in &rows {
             s.store
-                .chat_turn(MANAGED, 398, "janit", r.at, r.kind, &r.text, r.shaped)
+                .chat_turn(MANAGED, 398, "jules", r.at, r.kind, &r.text, r.shaped)
                 .unwrap();
         }
         s.fake.put(issue(398, &[], Vec::new()));
-        s.say(&s.janit, 398, "Should we wait?").await;
-        let rows = answered(&s, 398, "janit", if earlier { 4 } else { 5 }).await;
+        s.say(&s.jules, 398, "Should we wait?").await;
+        let rows = answered(&s, 398, "jules", if earlier { 4 } else { 5 }).await;
         let result = &model.results()[0];
         let answer = rows
             .iter()
             .rfind(|r| r.kind == ChatKind::Assistant)
             .unwrap();
         assert_eq!(answer.shaped, earlier, "{rows:?}");
-        let view = s.view(&s.janit, MANAGED, 398).await;
+        let view = s.view(&s.jules, MANAGED, 398).await;
         let chat = view["chat"].as_array().unwrap();
         let holds = chat.iter().filter(|r| r["kind"] == "propose").count();
         let edit = chat.iter().rfind(|r| r["kind"] == "edit").unwrap();
@@ -2971,7 +2971,7 @@ async fn a_turn_after_a_shaped_one_is_shaped_without_its_skills() {
             .to_owned();
         let (status, said) = s
             .act(
-                &s.janit,
+                &s.jules,
                 MANAGED,
                 398,
                 json!({"kind": "log", "row": answer.id}),
@@ -3001,7 +3001,7 @@ async fn a_turn_after_a_shaped_one_is_shaped_without_its_skills() {
 fn shaping_is_sticky_in_a_chat() {
     let row = |kind, text: &str, shaped| ChatRow {
         id: 1,
-        login: "janit".into(),
+        login: "jules".into(),
         at: 1,
         kind,
         text: text.into(),
@@ -3033,9 +3033,9 @@ async fn a_proposal_is_greyed_out_as_its_quick_action_is() {
     ]);
     let s = server_with(Some((model, status()))).await;
     // #400 is worked on: the person can still talk, nothing can be pressed.
-    s.say(&s.janit, 400, "How is it going?").await;
-    answered(&s, 400, "janit", 2).await;
-    let view = s.view(&s.janit, MANAGED, 400).await;
+    s.say(&s.jules, 400, "How is it going?").await;
+    answered(&s, 400, "jules", 2).await;
+    let view = s.view(&s.jules, MANAGED, 400).await;
     let proposed = view["chat"]
         .as_array()
         .unwrap()
@@ -3045,7 +3045,7 @@ async fn a_proposal_is_greyed_out_as_its_quick_action_is() {
     assert_eq!(proposed["enabled"], false, "{view}");
     assert_eq!(proposed["why"], action(&view, "start")["why"]);
     let (status, _) = s
-        .act(&s.janit, MANAGED, 400, json!({"kind": "start"}))
+        .act(&s.jules, MANAGED, 400, json!({"kind": "start"}))
         .await;
     assert_eq!(status, 409);
     assert!(s.fake.writes().is_empty());
@@ -3059,7 +3059,7 @@ async fn the_chat_shows_the_assistant_answering_and_a_message_meanwhile_is_answe
         ..Script::default()
     });
     let s = server_with(Some((model.clone(), status()))).await;
-    let first = s.say(&s.janit, 398, "One").await;
+    let first = s.say(&s.jules, 398, "One").await;
     assert_eq!(first["assistant"], json!({"on": true, "thinking": true}));
     // Sent while the model is on the first: the same run answers it next.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -3070,11 +3070,11 @@ async fn the_chat_shows_the_assistant_answering_and_a_message_meanwhile_is_answe
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let second = s.say(&s.janit, 398, "Two").await;
+    let second = s.say(&s.jules, 398, "Two").await;
     assert_eq!(second["assistant"]["thinking"], true);
     assert!(s.view(&s.mate, MANAGED, 398).await["assistant"]["thinking"] == false);
     model.gate.as_ref().unwrap().add_permits(2);
-    let rows = answered(&s, 398, "janit", 2).await;
+    let rows = answered(&s, 398, "jules", 2).await;
     let texts: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
     assert_eq!(texts, ["One", "Two", "First answer.", "Second answer."]);
     // The second turn was told both messages.
@@ -3086,8 +3086,8 @@ async fn the_chat_shows_the_assistant_answering_and_a_message_meanwhile_is_answe
 #[tokio::test]
 async fn a_model_that_does_not_answer_leaves_a_note_and_writes_nothing() {
     let s = server_with(Some((Script::new(Vec::new()), status()))).await;
-    s.say(&s.janit, 398, "Hello?").await;
-    let rows = answered(&s, 398, "janit", 1).await;
+    s.say(&s.jules, 398, "Hello?").await;
+    let rows = answered(&s, 398, "jules", 1).await;
     assert_eq!(rows.last().unwrap().text, assistant::NO_ANSWER);
     assert!(s.fake.writes().is_empty());
 }
@@ -3095,9 +3095,9 @@ async fn a_model_that_does_not_answer_leaves_a_note_and_writes_nothing() {
 #[tokio::test]
 async fn without_the_assistant_a_chat_answers_nothing() {
     let s = server().await;
-    let view = s.say(&s.janit, 398, "Anyone?").await;
+    let view = s.say(&s.jules, 398, "Anyone?").await;
     assert_eq!(view["assistant"], json!({"on": false, "thinking": false}));
-    assert_eq!(s.store.chat(MANAGED, 398, "janit").unwrap().len(), 1);
+    assert_eq!(s.store.chat(MANAGED, 398, "jules").unwrap().len(), 1);
 }
 
 #[test]
@@ -3203,7 +3203,7 @@ fn a_proposed_change_is_a_whole_title_and_text_of_this_ticket() {
 
 #[test]
 fn the_plugin_skills_come_after_the_rules_and_before_the_ticket() {
-    let view = json!({"issue": 398, "title": "T", "you": "janit", "chat": [], "logbook": []});
+    let view = json!({"issue": 398, "title": "T", "you": "jules", "chat": [], "logbook": []});
     let skills: factory_api::PluginSkills = serde_json::from_str(include_str!(
         "../../../factory-api/tests/fixtures/plugin-skills.json"
     ))
@@ -3234,7 +3234,7 @@ fn the_plugin_skills_come_after_the_rules_and_before_the_ticket() {
 #[test]
 fn the_model_is_told_the_page_as_its_person_sees_it() {
     let view = json!({
-        "issue": 398, "title": "The ticket page", "you": "janit",
+        "issue": 398, "title": "The ticket page", "you": "jules",
         "state": {"says": "Being worked on"}, "lock": "A cycle runs on it.",
         "waits": null, "question": null, "actions": [],
         "chat": [
@@ -3244,7 +3244,7 @@ fn the_model_is_told_the_page_as_its_person_sees_it() {
             {"kind": "propose", "text": "Ask for a blueprint"},
             {"kind": "say", "text": "And now?"},
         ],
-        "logbook": [{"who": "janit", "at": 1, "kind": "opened", "text": "What it asks for."}],
+        "logbook": [{"who": "jules", "at": 1, "kind": "opened", "text": "What it asks for."}],
     });
     let m = assistant::messages(&view, "");
     // One system message, and only first: a chat template may refuse any
@@ -3269,7 +3269,7 @@ fn the_model_is_told_the_page_as_its_person_sees_it() {
 #[test]
 fn a_failed_turn_is_not_sent_back_as_the_assistants_words() {
     let view = json!({
-        "issue": 683, "title": "An epic", "you": "janit",
+        "issue": 683, "title": "An epic", "you": "jules",
         "state": {"says": "Open"}, "lock": null,
         "waits": null, "question": null, "actions": [],
         "chat": [
@@ -3342,7 +3342,7 @@ async fn the_page_names_its_home_on_each_site() {
         .ask(
             "GET",
             &format!("/{MANAGED}/ticket/398"),
-            Some(&s.janit),
+            Some(&s.jules),
             None,
         )
         .await;
@@ -3360,7 +3360,7 @@ async fn the_page_names_its_home_on_each_site() {
 
     // The host site's page has its files and sign-out at the root, and its
     // API without the factory in the path.
-    let page = pages::ticket_at(pages::TicketHome::Host, MANAGED, 398, Some("janit"));
+    let page = pages::ticket_at(pages::TicketHome::Host, MANAGED, 398, Some("jules"));
     for want in [
         "data-api=\"/api/ticket/398\"",
         &format!("src=\"{TICKET_JS}\""),
@@ -3436,7 +3436,7 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
 #[tokio::test]
 async fn a_factory_without_ticket_pages_has_no_site() {
     let s = server().await;
-    let cookie = format!("{COOKIE}={}", s.janit);
+    let cookie = format!("{COOKIE}={}", s.jules);
     for host in ["acme-other.example.org", "example.org"] {
         let (status, _, body) = s
             .on(
@@ -3531,7 +3531,7 @@ async fn host_session(s: &Server, landing: &str) -> String {
 #[tokio::test]
 async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
     let s = host_server().await;
-    let session = host_session(&s, &s.janit).await;
+    let session = host_session(&s, &s.jules).await;
     // What a browser takes only from this origin: Secure, Path=/, no Domain.
     for want in ["Path=/;", "HttpOnly", "SameSite=Lax", "Secure"] {
         assert!(session.contains(want), "{want}: {session}");
@@ -3547,7 +3547,7 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
         &format!("src=\"{TICKET_JS}\""),
         &format!("href=\"{THEME_BEESKNEES26_CSS}\""),
         "action=\"/auth/signout\"",
-        "<span class=\"who\">janit</span>",
+        "<span class=\"who\">jules</span>",
     ] {
         assert!(page.contains(want), "{want}: {page}");
     }
@@ -3557,7 +3557,7 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
         .await;
     assert_eq!(status, 200, "{body}");
     let v: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(v, s.view(&s.janit, MANAGED, 398).await);
+    assert_eq!(v, s.view(&s.jules, MANAGED, 398).await);
     // The page's files need no session, the theme names its fonts at the
     // root, and nothing else of the workshop's is here.
     for path in [
@@ -3655,7 +3655,7 @@ async fn a_cookie_another_name_could_set_is_not_a_host_site_s_session() {
     // more than one label, can set a cookie without the prefix for the whole
     // suffix. Even one that holds a live session id is nothing here.
     let s = host_server().await;
-    let tossed = format!("{COOKIE}={}", s.janit);
+    let tossed = format!("{COOKIE}={}", s.jules);
     let (status, _, _) = s
         .on(HOST, "GET", "/api/ticket/398", &[("cookie", &tossed)], None)
         .await;
@@ -3757,7 +3757,7 @@ async fn a_host_site_takes_a_press_and_lends_a_read_to_no_other_origin() {
 async fn with_host_sites_a_factory_site_holds_no_session_and_links_on() {
     let s = host_server().await;
     // The landing session, as a script on the factory's site could carry it.
-    let cookie = format!("{COOKIE}={}", s.janit);
+    let cookie = format!("{COOKIE}={}", s.jules);
     let (status, h, body) = s
         .on(
             HTTPS_SITE,
@@ -3817,7 +3817,7 @@ async fn with_host_sites_a_factory_site_holds_no_session_and_links_on() {
     // the terminal chat's routes are not found, with a session cookie or
     // without.
     let s = server_on(None, "https://industry.example.org", true).await;
-    let cookie = format!("{COOKIE}={}", s.janit);
+    let cookie = format!("{COOKIE}={}", s.jules);
     for (method, path, want) in [
         ("GET", "/host/bridge.json", 200),
         ("GET", "/host/ticket/1", 303),
@@ -3845,7 +3845,7 @@ async fn with_host_sites_a_factory_site_holds_no_session_and_links_on() {
         .ask(
             "GET",
             &format!("/api/{MANAGED}/ticket/398"),
-            Some(&s.janit),
+            Some(&s.jules),
             None,
         )
         .await;
@@ -3874,7 +3874,7 @@ async fn over_http_a_host_site_s_cookie_has_no_prefix() {
         .strip_prefix("http://industry.tehas")
         .unwrap()
         .to_owned();
-    let landing = format!("{COOKIE}={}", s.janit);
+    let landing = format!("{COOKIE}={}", s.jules);
     let (_, h, _) = s
         .on(
             "industry.tehas",
@@ -3954,7 +3954,7 @@ async fn say_files(s: &Server, text: &str, files: Vec<Value>) -> (u16, Value) {
         .ask(
             "POST",
             &format!("/api/{MANAGED}/ticket/398/say"),
-            Some(&s.janit),
+            Some(&s.jules),
             Some(json!({"text": text, "files": files})),
         )
         .await;
@@ -3980,7 +3980,7 @@ async fn files_are_read_into_the_chat_and_the_assistant_reads_them_with_the_mess
     )
     .await;
     assert_eq!(status, 200, "{body}");
-    let rows = answered(&s, 398, "janit", 1).await;
+    let rows = answered(&s, 398, "jules", 1).await;
     let kinds: Vec<ChatKind> = rows.iter().map(|r| r.kind).collect();
     assert_eq!(
         kinds,
@@ -4015,7 +4015,7 @@ async fn files_are_read_into_the_chat_and_the_assistant_reads_them_with_the_mess
     );
     assert!(content.ends_with("\n\nWhat do these say?"), "{content}");
     // The page shows chips, not the text.
-    let chat = ticket_parts::chat(&s.view(&s.janit, MANAGED, 398).await);
+    let chat = ticket_parts::chat(&s.view(&s.jules, MANAGED, 398).await);
     assert!(
         chat.contains("<b>data.csv</b>") && !chat.contains("runner,42"),
         "{chat}"
@@ -4055,7 +4055,7 @@ async fn a_file_that_cannot_be_read_keeps_nothing_of_the_message() {
         assert_eq!(status, 400, "{body}");
         assert_eq!(body["error"], says);
     }
-    assert!(s.store.chat(MANAGED, 398, "janit").unwrap().is_empty());
+    assert!(s.store.chat(MANAGED, 398, "jules").unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -4074,7 +4074,7 @@ async fn files_alone_are_a_message() {
     let s = server_with(Some((Script::new(vec![says("Read it.")]), status()))).await;
     let (status, body) = say_files(&s, "  ", vec![file("notes.md", b"# Notes")]).await;
     assert_eq!(status, 200, "{body}");
-    let rows = answered(&s, 398, "janit", 1).await;
+    let rows = answered(&s, 398, "jules", 1).await;
     let kinds: Vec<ChatKind> = rows.iter().map(|r| r.kind).collect();
     assert_eq!(kinds, [ChatKind::File, ChatKind::Assistant]);
 }
@@ -4098,7 +4098,7 @@ async fn a_label_with_odd_spacing_is_offered_as_tehas_gives_it() {
     let s = server().await;
     *s.fake.asks.lock().unwrap() = Some(ODD);
     s.fake.put(issue(398, &["tehas:question"], vec![]));
-    let v = s.view(&s.janit, MANAGED, 398).await;
+    let v = s.view(&s.jules, MANAGED, 398).await;
     assert_eq!(
         v["question"]["answers"][0],
         json!({"label": " Draw  it by hand ", "choice": "option:1"})
@@ -4139,7 +4139,7 @@ fn a_pending_press_holds_back_its_repeat_until_it_is_stale() {
     let end = Action::Answer {
         choice: "end".into(),
     };
-    let p = ticket_chat::pending_of(&end, "janit", 1000).unwrap();
+    let p = ticket_chat::pending_of(&end, "jules", 1000).unwrap();
     assert_eq!(p.kind, "answer");
     assert_eq!(p.choice.as_deref(), Some("end"));
     assert!(ticket_chat::repeats(&p, &end, 1000 + 60));
@@ -4164,13 +4164,13 @@ fn a_pending_press_holds_back_its_repeat_until_it_is_stale() {
             note: None,
         },
     ] {
-        assert_eq!(ticket_chat::pending_of(&a, "janit", 1), None, "{a:?}");
+        assert_eq!(ticket_chat::pending_of(&a, "jules", 1), None, "{a:?}");
     }
 }
 
 #[test]
 fn a_pending_press_clears_when_someone_else_moves_the_ticket() {
-    let p = ticket_chat::pending_of(&queue::ticket::Action::Start, "janit", 1000).unwrap();
+    let p = ticket_chat::pending_of(&queue::ticket::Action::Start, "jules", 1000).unwrap();
     let row = |at: i64, source: Source| HistoryRow {
         at,
         before: String::new(),
@@ -4180,7 +4180,7 @@ fn a_pending_press_clears_when_someone_else_moves_the_ticket() {
     };
     assert!(!ticket_chat::moved(
         &p,
-        &[row(1001, Source::Person("janit".into()))]
+        &[row(1001, Source::Person("jules".into()))]
     ));
     assert!(!ticket_chat::moved(&p, &[row(999, Source::Factory)]));
     assert!(ticket_chat::moved(&p, &[row(1001, Source::Factory)]));
@@ -4290,11 +4290,11 @@ async fn too_many_open_pull_requests_leave_the_ticket_drawn_and_pressable() {
         .map(|n| json!({"number": n, "state": "OPEN", "mergedAt": null}))
         .collect::<Vec<_>>()});
     s.fake.put(many);
-    let v = s.view(&s.janit, MANAGED, 398).await;
+    let v = s.view(&s.jules, MANAGED, 398).await;
     assert_eq!(v["changes_unread"], true, "{v}");
     let (status, why) = s
         .act(
-            &s.janit,
+            &s.jules,
             MANAGED,
             398,
             json!({"kind": "hold", "reason": "wait"}),
@@ -4317,7 +4317,7 @@ async fn a_reply_to_a_question_of_an_unknown_kind_is_one_note_and_no_answer() {
     ));
     let (status, why) = s
         .act(
-            &s.janit,
+            &s.jules,
             MANAGED,
             398,
             json!({"kind": "reply", "text": "Draw it round."}),
@@ -4363,7 +4363,7 @@ fn in_process(
         project: MANAGED.into(),
         lanes: 2,
         reserved: Default::default(),
-        markers: ["janit".to_owned()].into(),
+        markers: ["jules".to_owned()].into(),
         tickets: settings::Tickets::Managed,
         milestones: settings::Milestones::Industry,
         login: "tehas-app[bot]".into(),
@@ -4408,7 +4408,7 @@ async fn a_sync_through_the_queue_site_reaches_the_view_the_gate_and_the_first_v
         .ask(
             "GET",
             &format!("/api/{MANAGED}/queue"),
-            Some(&s.janit),
+            Some(&s.jules),
             None,
         )
         .await;
@@ -4428,7 +4428,7 @@ async fn a_sync_through_the_queue_site_reaches_the_view_the_gate_and_the_first_v
     // A ticket's first view, from the sync's WorkItem: no page has read
     // #398, and the page's read of GitHub is held.
     s.fake.hold(true);
-    let mut stream = s.stream(&s.janit, 398).await;
+    let mut stream = s.stream(&s.jules, 398).await;
     let parts = tokio::time::timeout(Duration::from_secs(20), stream.view()).await;
     s.fake.hold(false);
     let parts = parts.expect("a first view, from the sync's WorkItem");

@@ -147,6 +147,14 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         self.input(program, args, b"")
     }
@@ -911,10 +919,10 @@ fn setup_takes_an_existing_app() {
     assert_eq!(r.count("app-manifests"), 0);
 }
 
+/// A host with no bridge yet.
 fn init_host() -> common::Host {
     let h = common::Host::default();
-    h.answer("incus network show incusbr0", 1, "");
-    h.answer("incus profile device get default eth0", 1, "");
+    h.port().with_bridge(None);
     h
 }
 

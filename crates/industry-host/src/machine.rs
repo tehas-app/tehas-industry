@@ -6,14 +6,12 @@
 
 use std::path::Path;
 
+use super::HostRunner;
 use super::preflight::{self, BRIDGE, Fix, Report};
-use provision::create::Step;
+use provision::MachineHost;
+use provision::create::{Step, already_done, run_steps};
 use provision::layout::units::units;
 use provision::layout::{GATE_SHELL, GATE_USER, Layout, SHELL, USER};
-
-/// The storage and the default profile's disk. The network is the settings
-/// phase's.
-const PRESEED: &str = provision::PRESEED;
 
 const TOOLS: &str = "install -d -m 0755 /etc/apt/keyrings \
 && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
@@ -43,15 +41,50 @@ fn dir(what: &str, path: &Path, owner: &str, mode: &str) -> Step {
     .unless_cmd("test", &["-d", &at])
 }
 
+/// The machine phase's commands, in order, on either side of the storage,
+/// which the machine port makes ([`run`]).
+pub struct Steps {
+    pub before_storage: Vec<Step>,
+    pub after_storage: Vec<Step>,
+}
+
+impl Steps {
+    /// Every command, in order, the storage left out.
+    pub fn iter(&self) -> impl Iterator<Item = &Step> {
+        self.before_storage.iter().chain(&self.after_storage)
+    }
+}
+
+const STORAGE: &str = "Incus storage";
+
+/// The storage pool and the default profile's disk, when the host has no
+/// pool. The network is the settings phase's.
+fn storage(h: &impl MachineHost, say: &mut impl FnMut(&str)) -> Result<(), String> {
+    if matches!(h.pool(), Ok(Some(_))) {
+        say(&already_done(STORAGE));
+        return Ok(());
+    }
+    say(STORAGE);
+    h.init_storage().map_err(|f| format!("{STORAGE}: {f}"))
+}
+
+/// The machine phase: the commands before the storage, the storage, then
+/// the rest.
+pub fn run<R: HostRunner>(r: &R, s: &Steps, say: &mut impl FnMut(&str)) -> Result<(), String> {
+    run_steps(r, &s.before_storage, say)?;
+    storage(&r.host(), say)?;
+    run_steps(r, &s.after_storage, say)
+}
+
 /// The machine phase's commands, in order. The files `write_units` and
 /// `write_fix_files` write come first: the reload and the fixes need them.
 /// `reload` when either changed a file.
-pub fn steps(l: &Layout, r: &Report, reload: bool) -> Vec<Step> {
-    let mut out = Vec::new();
+pub fn steps(l: &Layout, r: &Report, reload: bool) -> Steps {
+    let mut before = Vec::new();
     if r.fixes.contains(&Fix::InstallIncus) {
-        out.extend(preflight::fix_steps(Fix::InstallIncus, BRIDGE));
+        before.extend(preflight::fix_steps(Fix::InstallIncus, BRIDGE));
     }
-    out.push(
+    before.push(
         Step::new("git, gh and minisign", "sh", args(&["-c", TOOLS])).unless_cmd(
             "sh",
             &[
@@ -60,15 +93,7 @@ pub fn steps(l: &Layout, r: &Report, reload: bool) -> Vec<Step> {
             ],
         ),
     );
-    out.push(
-        Step::new(
-            "Incus storage",
-            "incus",
-            args(&["admin", "init", "--preseed"]),
-        )
-        .input(PRESEED.to_owned())
-        .unless_cmd("incus", &["storage", "show", "default"]),
-    );
+    let mut out = Vec::new();
     out.push(
         Step::new(
             "the industry user",
@@ -147,7 +172,10 @@ pub fn steps(l: &Layout, r: &Report, reload: bool) -> Vec<Step> {
             out.extend(preflight::fix_steps(*fix, BRIDGE));
         }
     }
-    out
+    Steps {
+        before_storage: before,
+        after_storage: out,
+    }
 }
 
 /// Write `path` when its contents differ. True when it changed.

@@ -8,18 +8,17 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use super::argv::PROGRAM;
 use super::factory::Output;
-use crate::machines::{Fault, NameSuffix, Op, Presence, Refusal, RootUsage, Said, Sent, Version};
+use crate::machines::{
+    Fault, NameSuffix, Op, Presence, Refusal, RootUsage, Said, Sent, Status, Version,
+};
 
 /// The part of `query /1.0/instances/<n>/state` the adapter reads.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct State {
     #[serde(default)]
     status: Option<Lenient<String>>,
-    /// Read for the root disk's usage alone: a shape it does not know is
-    /// none, so the machine's state never hinges on it.
-    #[serde(default)]
-    disk: Option<Lenient<Disks>>,
 }
 
 /// A part of the state that reads as `T`, or does not and reads as none: a
@@ -40,6 +39,15 @@ impl<T> Lenient<T> {
     }
 }
 
+/// The part of the state the root disk's usage is read from. Read apart
+/// from [`State`], and strictly: a part that is not there is no figure, one
+/// of another shape does not read.
+#[derive(Debug, Default, Deserialize)]
+struct Usage {
+    #[serde(default)]
+    disk: Option<Disks>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct Disks {
     #[serde(default)]
@@ -50,7 +58,28 @@ struct Disks {
 struct Disk {
     /// Bytes, or -1 when the pool does not say.
     #[serde(default)]
-    usage: Option<i64>,
+    usage: Option<Figure>,
+}
+
+/// A count of bytes, which may be past what an `i64` holds, or Incus's -1.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Figure {
+    Bytes(u64),
+    Signed(i64),
+}
+
+/// What the root disk holds, from the state document: Incus's -1 and a
+/// figure that is not there are not known. A document or a figure that does
+/// not read, a figure that is not a whole number or one below -1, is why.
+pub(crate) fn root_usage(stdout: &[u8]) -> Result<RootUsage, String> {
+    let doc: Usage = serde_json::from_slice(stdout).map_err(|e| e.to_string())?;
+    match doc.disk.and_then(|d| d.root).and_then(|r| r.usage) {
+        None => Ok(RootUsage::NotKnown),
+        Some(Figure::Bytes(n)) => Ok(RootUsage::Known(n)),
+        Some(Figure::Signed(-1)) => Ok(RootUsage::NotKnown),
+        Some(Figure::Signed(n)) => Err(format!("a root disk usage of {n}")),
+    }
 }
 
 /// The state document, or why it does not read.
@@ -62,25 +91,27 @@ impl State {
     /// Running or stopped; any other status does not read, so it is never
     /// taken for either.
     pub(crate) fn presence(&self) -> Result<Presence, String> {
-        match self
-            .status
-            .as_ref()
-            .and_then(Lenient::known)
-            .map(String::as_str)
-        {
+        match self.word() {
             Some("Running") => Ok(Presence::Running),
             Some("Stopped") => Ok(Presence::Stopped),
             other => Err(format!("{other:?} is neither running nor stopped")),
         }
     }
 
-    /// What the root disk holds: Incus's -1 is not known. None for no
-    /// figure at all, or one that does not read.
-    pub(crate) fn root_usage(&self) -> Option<RootUsage> {
-        match self.disk.as_ref()?.known()?.root.as_ref()?.usage? {
-            -1 => Some(RootUsage::NotKnown),
-            n => u64::try_from(n).ok().map(RootUsage::Known),
-        }
+    /// The status by its word; None when the state names none that reads.
+    pub(crate) fn status(&self) -> Option<Status> {
+        Some(match self.word()? {
+            "Running" => Status::Running,
+            "Stopped" => Status::Stopped,
+            other => Status::Other(other.to_owned()),
+        })
+    }
+
+    fn word(&self) -> Option<&str> {
+        self.status
+            .as_ref()
+            .and_then(Lenient::known)
+            .map(String::as_str)
     }
 }
 
@@ -116,6 +147,27 @@ fn daemon_down(e: &str) -> bool {
 /// whose standard error is Incus's alone.
 fn unreachable(stderr: &str) -> bool {
     daemon_down(stderr) || stderr.contains("unix.socket") || stderr.contains("permission denied")
+}
+
+/// `incus list` that exited non-zero, in the words the 1.x concierge check
+/// said it in: only a daemon it cannot reach is told apart, and anything
+/// else is a refusal, never a machine that is not there.
+pub(crate) fn list_failed(out: &Output) -> Fault {
+    let why = match out.status {
+        Some(c) => format!("exited {c}"),
+        None => "ended on a signal".to_owned(),
+    };
+    let text = if out.stderr.is_empty() {
+        format!("`{PROGRAM} list` {why}")
+    } else {
+        format!("`{PROGRAM} list` {why}: {}", out.stderr)
+    };
+    let said = Said::new(&text);
+    if unreachable(&out.stderr) {
+        Fault::Unreachable(said)
+    } else {
+        Fault::Refused(Refusal::Invalid, said)
+    }
 }
 
 /// An Incus command that exited non-zero, read by what it said, about
@@ -219,30 +271,28 @@ pub(crate) fn number<T: std::str::FromStr>(stdout: &[u8]) -> Option<T> {
     String::from_utf8_lossy(stdout).trim().parse().ok()
 }
 
-/// `incus --version`: `7.2`, or the client's line of a longer answer.
+/// `incus --version`: `7.2`, or the client's line of a longer answer. The
+/// first two numbers between dots and dashes, as the preflight read it.
 pub(crate) fn version(text: &str) -> Option<Version> {
     let v = match text.lines().find(|l| l.starts_with("Client version:")) {
         Some(line) => line.split(':').nth(1)?.trim(),
         None => text.trim(),
     };
-    let mut parts = v.split('.');
-    let major = parts.next()?.trim().parse().ok()?;
-    let minor = parts
-        .next()?
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect::<String>()
-        .parse()
-        .ok()?;
-    Some(Version { major, minor })
+    let mut parts = v.split(['.', '-']);
+    Some(Version {
+        major: parts.next()?.parse().ok()?,
+        minor: parts.next()?.parse().ok()?,
+    })
 }
 
-/// `a.b.c.d/p`, the bridge's `ipv4.address`.
+/// `a.b.c.d/p`, the bridge's `ipv4.address`, only when it is written as it
+/// reads: init compared the text.
 pub(crate) fn address(text: &str) -> Option<(Ipv4Addr, u8)> {
-    let (ip, prefix) = text.trim().split_once('/')?;
+    let text = text.trim();
+    let (ip, prefix) = text.split_once('/')?;
+    let ip: Ipv4Addr = ip.parse().ok()?;
     let prefix: u8 = prefix.parse().ok()?;
-    (prefix <= 32).then_some(())?;
-    Some((ip.parse().ok()?, prefix))
+    (prefix <= 32 && format!("{ip}/{prefix}") == text).then_some((ip, prefix))
 }
 
 #[cfg(test)]
@@ -382,11 +432,38 @@ mod tests {
         assert_eq!(address("192.0.2.1/33"), None);
     }
 
+    /// As industry-host's preflight read `incus --version` at b76a24f5:
+    /// the first two numbers between dots and dashes.
+    #[test]
+    fn a_version_reads_as_the_preflight_read_it() {
+        let v = |major, minor| Some(Version { major, minor });
+        assert_eq!(version("7.3-rc1\n"), v(7, 3));
+        assert_eq!(version("7-2\n"), v(7, 2));
+        assert_eq!(version("7.2rc1\n"), None);
+        assert_eq!(version("Client version: 6.0.4\n"), v(6, 0));
+        assert_eq!(version("7\n"), None);
+    }
+
+    /// An address that is written otherwise than it reads is none of
+    /// industry's: init compared the text.
+    #[test]
+    fn an_address_reads_only_as_it_is_written() {
+        assert_eq!(address("192.0.2.1/024"), None);
+        assert_eq!(
+            address(" 192.0.2.1/24\n"),
+            Some((Ipv4Addr::new(192, 0, 2, 1), 24))
+        );
+        assert_eq!(address("none"), None);
+    }
+
     #[test]
     fn a_state_reads_or_says_why() {
         let s = parse_state(br#"{"status":"Running","disk":{"root":{"usage":7}}}"#).unwrap();
         assert_eq!(s.presence(), Ok(Presence::Running));
-        assert_eq!(s.root_usage(), Some(RootUsage::Known(7)));
+        assert_eq!(
+            root_usage(br#"{"status":"Running","disk":{"root":{"usage":7}}}"#),
+            Ok(RootUsage::Known(7))
+        );
         let s = parse_state(br#"{"status":"Frozen"}"#).unwrap();
         assert_eq!(
             s.presence(),
@@ -396,18 +473,44 @@ mod tests {
     }
 
     /// Incus's -1 is a figure it does not have, never 0; 0 is an empty disk.
+    /// A figure that is not there is not known either; one that does not
+    /// read is never taken for none.
     #[test]
     fn a_root_usage_of_minus_one_is_not_known() {
         let usage = |n: &str| {
-            parse_state(
+            root_usage(
                 format!(r#"{{"status":"Running","disk":{{"root":{{"usage":{n}}}}}}}"#).as_bytes(),
             )
-            .unwrap()
-            .root_usage()
         };
-        assert_eq!(usage("-1"), Some(RootUsage::NotKnown));
-        assert_eq!(usage("0"), Some(RootUsage::Known(0)));
-        assert_eq!(usage("7340032"), Some(RootUsage::Known(7_340_032)));
+        assert_eq!(usage("-1"), Ok(RootUsage::NotKnown));
+        assert_eq!(usage("0"), Ok(RootUsage::Known(0)));
+        assert_eq!(usage("7340032"), Ok(RootUsage::Known(7_340_032)));
+        assert_eq!(usage(&u64::MAX.to_string()), Ok(RootUsage::Known(u64::MAX)));
+        assert_eq!(usage("null"), Ok(RootUsage::NotKnown));
+        for absent in [
+            r#"{"status":"Running"}"#,
+            r#"{"disk":null}"#,
+            r#"{"disk":{}}"#,
+            r#"{"disk":{"root":null}}"#,
+            r#"{"disk":{"root":{}}}"#,
+        ] {
+            assert_eq!(
+                root_usage(absent.as_bytes()),
+                Ok(RootUsage::NotKnown),
+                "{absent}"
+            );
+        }
+        for bad in ["-2", "1.5", r#""7""#, "true", "[1]"] {
+            assert!(usage(bad).is_err(), "{bad}");
+        }
+        for bad in [
+            r#"{"disk":"none"}"#,
+            r#"{"disk":{"root":5}}"#,
+            "[1]",
+            "not json",
+        ] {
+            assert!(root_usage(bad.as_bytes()).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -420,7 +523,6 @@ mod tests {
         ] {
             let s = parse_state(doc.as_bytes()).unwrap();
             assert_eq!(s.presence(), Ok(Presence::Stopped), "{doc}");
-            assert_eq!(s.root_usage(), None, "{doc}");
         }
     }
 }

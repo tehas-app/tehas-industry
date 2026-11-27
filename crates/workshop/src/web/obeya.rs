@@ -2057,7 +2057,7 @@ mod tests {
     fn a_stream_hears_its_factory_and_its_own_chat_alone() {
         let f = "acme-web";
         let names = |c: Change| -> Vec<&'static str> {
-            hints(&c, f, "janit").into_iter().map(|(n, _)| n).collect()
+            hints(&c, f, "jules").into_iter().map(|(n, _)| n).collect()
         };
         assert_eq!(
             names(Change::Queue(f.into())),
@@ -2068,12 +2068,12 @@ mod tests {
         assert!(names(Change::Releases("acme-api".into())).is_empty());
         assert_eq!(names(Change::Ticket(f.into(), 7)), ["ticket"]);
         assert!(names(Change::Ticket("acme-api".into(), 7)).is_empty());
-        assert_eq!(names(Change::Chat(f.into(), 7, "janit".into())), ["chat"]);
+        assert_eq!(names(Change::Chat(f.into(), 7, "jules".into())), ["chat"]);
         assert!(
             names(Change::Chat(f.into(), 7, "teammate".into())).is_empty(),
             "another person's chat is never heard"
         );
-        assert!(names(Change::Chat(f.into(), 7, "Janit".into())).is_empty());
+        assert!(names(Change::Chat(f.into(), 7, "Jules".into())).is_empty());
         assert!(names(Change::Presence(f.into())).is_empty());
         assert!(names(Change::Waits(f.into())).is_empty());
         assert!(names(Change::Usage).is_empty());
@@ -2105,7 +2105,7 @@ mod tests {
         );
         assert_eq!(told(&env, "acme-api"), None);
         assert_eq!(told(&bare, "acme-web"), None, "no source, no stream");
-        assert!(hints(&Change::Event(Box::new(env)), "acme-web", "janit").is_empty());
+        assert!(hints(&Change::Event(Box::new(env)), "acme-web", "jules").is_empty());
         assert_eq!(
             super::told(&Change::Queue("acme-web".into()), "acme-web"),
             None
@@ -2114,7 +2114,7 @@ mod tests {
 
     #[test]
     fn a_ticket_hint_names_the_ticket_and_nothing_else() {
-        let got = hints(&Change::Ticket("acme-web".into(), 431), "acme-web", "janit");
+        let got = hints(&Change::Ticket("acme-web".into(), 431), "acme-web", "jules");
         assert_eq!(got, vec![("ticket", json!({ "issue": 431 }))]);
     }
 }

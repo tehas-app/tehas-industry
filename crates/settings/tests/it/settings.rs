@@ -18,7 +18,7 @@ app_id = 1
 [backend]
 kind = "incus"
 user = "tehas"
-platform = "git@github.com:janit/tehas.git"
+platform = "git@github.com:acme/tehas.git"
 
 [pool.main]
 ceiling = 4
@@ -113,7 +113,7 @@ fn good_settings() {
             user: "tehas".to_owned(),
             image: "images:ubuntu/26.04".to_owned(),
             source: Source::Checkout {
-                platform: "git@github.com:janit/tehas.git".to_owned(),
+                platform: "git@github.com:acme/tehas.git".to_owned(),
             },
         }
     );
@@ -188,7 +188,7 @@ fn the_backend_is_required_and_checked() {
     refused(&repo, "missing field `user`");
     repo.write(
         "industry.toml",
-        "[backend]\nkind = \"incus\"\nuser = \"tehas\"\nplatform = \"https://bot:ghp_x@github.com/janit/tehas.git\"\n",
+        "[backend]\nkind = \"incus\"\nuser = \"tehas\"\nplatform = \"https://bot:ghp_x@github.com/acme/tehas.git\"\n",
     );
     refused(&repo, "without a password");
     repo.write(
@@ -274,7 +274,7 @@ fn other_settings_that_name_tehas_s_old_repository_load_with_a_note() {
     repo.factory("acme-web");
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     let text = text.replace(
-        "git@github.com:janit/tehas.git",
+        "git@github.com:acme/tehas.git",
         &format!("git@github.com:{old}.git"),
     );
     repo.write(
@@ -322,7 +322,7 @@ fn other_settings_that_name_tehas_s_old_repository_load_with_a_note() {
     ] {
         repo.write(
             "industry.toml",
-            &INDUSTRY.replace("git@github.com:janit/tehas.git", &platform),
+            &INDUSTRY.replace("git@github.com:acme/tehas.git", &platform),
         );
         assert!(repo.load().unwrap().notes.is_empty(), "{platform}");
     }
@@ -1066,7 +1066,7 @@ fn good_front_settings() {
         "factories/tehas-tehas/instance.env",
         &format!(
             "{}TEHAS_DOMAIN=\"tehas-tehas.example.org\"\nTEHAS_HOST_ADDR=0.0.0.0\n",
-            ENV.replace("acme/web", "janit/tehas")
+            ENV.replace("acme/web", "acme/tehas")
         ),
     );
     repo.write(
@@ -3229,7 +3229,7 @@ fn developers_are_optional() {
 fn a_developer_is_checked() {
     for (entry, says) in [
         (
-            "name = \"Jani\"\nproject = \"acme-web\"\npool = \"main\"\n",
+            "name = \"Jules\"\nproject = \"acme-web\"\npool = \"main\"\n",
             "not a name",
         ),
         (

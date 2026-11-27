@@ -1,29 +1,36 @@
-//! `industry factory create` on incus, against a fake runner: which
-//! commands it runs, what it skips on a second run and where it stops.
+//! `industry factory create` against a fake runner and the machine port's
+//! fake: what it runs and pushes, what it skips on a second run and where it
+//! stops.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::common::{self, step_line};
+use crate::common;
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{Actor, Scope, Site};
 
 use decision::Priority;
 use provision::backend::Output;
+use provision::create::SLICE_MEMORY_MAX;
 use provision::create::{
-    Act, Boot, From, HostLine, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct,
-    Probe, RELEASE_DIR, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step,
-    USER_BOUND, boot_state, check_step, create, endpoint, factory_tokens, factory_trees,
-    forget_steps, install_steps, instance_on_machine, instance_push_steps, keep_steps,
-    machine_extra_steps, machine_steps, merge_tokens, refused_tokens, release_files, release_steps,
-    restore_steps, run_steps, slice_check, tokens, upgrade_files, with_mcp,
+    Act, Boot, From, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct, Probe,
+    RELEASE_DIR, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step, USER_BOUND,
+    boot_state, check_step, create, endpoint, factory_tokens, factory_trees, forget_steps,
+    install_steps, instance_on_machine, instance_push_steps, keep_steps, machine_extra_steps,
+    machine_steps, merge_tokens, refused_tokens, release_files, release_steps, restore_steps,
+    run_steps, slice_check, tokens, upgrade_files, with_mcp,
 };
-use provision::{GuestCommand, Run, Who};
+use provision::{
+    Call, Ended, FakeMachines, Fault as MachineFault, Files, GuestCommand, GuestFile, GuestPath,
+    HostPath, Keep, LostAs, MachineName, Machines, Op as MachineOp, Presence, Ran, Refusal, Run,
+    Said, Size, Target, Times, UserName, Who, odd,
+};
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
 /// What tehas requires of an instance, as a factory's instance.env sets it.
@@ -48,33 +55,36 @@ const MODELS: &str = r#"{"providers":{"local":{"api":"openai-completions","baseU
 /// its settings rules.
 const RULES_ASKED: &str = "/home/tehas/tehas/current/libexec/console settings rules --json";
 
-/// What answers an `input` call from what it was given.
+/// What answers the console's `settings valid` from what it was given.
 type Responder = fn(&[u8]) -> Output;
 
-/// Answers by the command line's start; anything else exits 0.
-#[derive(Default)]
+/// Answers the host's commands by the start of their line, anything else
+/// exiting 0, and holds the machine port's fake world: factory acme-web's
+/// machine, there and running at its size, 4 CPUs and 8 GiB, with its user
+/// and a systemd that sees the size, unless a test says otherwise.
 struct Fake {
     answers: RefCell<BTreeMap<String, Output>>,
-    /// Answers that change once a command has run: (that command's
-    /// start, the answer's start, the answer).
-    after: RefCell<Vec<(String, String, Output)>>,
     calls: RefCell<Vec<String>>,
-    /// The environment each `run_env` call was given, by its line.
-    envs: RefCell<BTreeMap<String, Vec<(String, String)>>>,
-    /// What each `input` call was given on stdin, by its line.
-    inputs: RefCell<BTreeMap<String, String>>,
-    /// Answers to `input` calls made from what they were given: (the line's
-    /// end, the answer).
-    responders: RefCell<Vec<(String, Responder)>>,
-    /// What each single-file push carried, by where it went on the machine.
-    pushed: RefCell<BTreeMap<String, String>>,
-    /// The machine's files by path, a directory as None: what the pushes
-    /// and the factory user's file commands leave there.
-    files: RefCell<BTreeMap<String, Option<String>>>,
+    /// How many calls the port had been asked at each of `calls`.
+    seen: RefCell<Vec<usize>>,
     /// The App each login was asked of, by its ID (the App's setup).
     logins: RefCell<Vec<u64>>,
     /// The code host tehas's releases are read from (I4 slice 22b).
     code: Code,
+    port: FakeMachines,
+    /// What the machine's commands share with the test.
+    guest: Arc<Mutex<Guest>>,
+}
+
+/// The machine's side of a test: the directories, which the port's file map
+/// does not hold, what each run given an input was given, the answers given
+/// to commands by their start, and how the release's console checks values.
+#[derive(Default)]
+struct Guest {
+    dirs: BTreeSet<String>,
+    inputs: Vec<(String, Vec<u8>)>,
+    exits: Vec<(String, Ran)>,
+    valid: Option<Responder>,
 }
 
 /// `tehas-app/tehas-factory` on tehas's fake site, private to a stranger as the
@@ -94,125 +104,265 @@ impl Default for Code {
     }
 }
 
-impl Fake {
-    fn answer_err(&self, starts: &str, status: i32, stderr: &str) {
-        self.answers.borrow_mut().insert(
-            starts.to_owned(),
-            Output {
-                status: Some(status),
-                stdout: Vec::new(),
-                stderr: stderr.to_owned(),
-            },
-        );
-    }
+fn target() -> Target {
+    Target::Factory(MachineName::new("acme-web").unwrap())
+}
 
-    /// Put a file on the machine, as an earlier create left it.
-    fn file(&self, path: &str, text: &str) {
-        self.files
-            .borrow_mut()
-            .insert(path.to_owned(), Some(text.to_owned()));
-    }
+fn tehas() -> UserName {
+    UserName::new("tehas").unwrap()
+}
 
-    /// The machine's files under `dir`, as (path, text).
-    fn files_under(&self, dir: &str) -> Vec<(String, String)> {
-        let prefix = format!("{dir}/");
-        self.files
-            .borrow()
-            .iter()
-            .filter(|(p, _)| p.starts_with(&prefix))
-            .filter_map(|(p, t)| t.clone().map(|t| (p.clone(), t)))
-            .collect()
-    }
+const USER_IDS: Ids = Ids {
+    uid: 1001,
+    gid: 1001,
+};
 
-    /// The factory user's file commands on the machine, run on `files`.
-    fn as_user(&self, cmd: &[String]) -> Option<Output> {
-        let mut files = self.files.borrow_mut();
-        let under = |files: &BTreeMap<String, Option<String>>, p: &str| -> Vec<String> {
-            let prefix = format!("{p}/");
-            files
-                .keys()
-                .filter(|k| k.as_str() == p || k.starts_with(&prefix))
-                .cloned()
-                .collect()
-        };
-        let base = |p: &str| p.rsplit('/').next().unwrap().to_owned();
-        let done = |status: i32, stdout: String| {
-            Some(Output {
-                status: Some(status),
-                stdout: stdout.into_bytes(),
-                stderr: String::new(),
-            })
-        };
-        let rest: Vec<&str> = cmd[1..]
-            .iter()
-            .map(String::as_str)
-            .filter(|a| *a != "--")
-            .collect();
-        match cmd[0].as_str() {
-            "find" => {
-                let dir = rest[0];
-                let mut seen = std::collections::BTreeSet::new();
-                for k in files.keys() {
-                    let Some(rel) = k.strip_prefix(&format!("{dir}/")) else {
-                        continue;
-                    };
-                    let parts: Vec<&str> = rel.split('/').collect();
-                    for n in 1..=parts.len().min(2) {
-                        seen.insert(parts[..n].join("/"));
-                    }
-                }
-                done(0, seen.into_iter().map(|l| format!("{l}\n")).collect())
+fn ran(code: i32, stdout: &[u8], said: &str) -> Ran {
+    Ran {
+        ended: Ended::Exit(code),
+        stdout: stdout.to_vec(),
+        said: said.to_owned(),
+    }
+}
+
+impl Default for Fake {
+    fn default() -> Fake {
+        let port = FakeMachines::new();
+        let t = target();
+        port.machine(&t, Presence::Running)
+            .sized(&t, Size::new(4, 8192).unwrap())
+            .user(&t, &tehas(), USER_IDS)
+            .launches_with(&t, &tehas(), USER_IDS);
+        let slice = GuestCommand::new("systemctl", &SLICE_MEMORY_MAX).unwrap();
+        port.answer(&t, &Who::Root, &slice, &[ran(0, b"6442450944\n", "")]);
+        let guest = Arc::new(Mutex::new(Guest::default()));
+        let shared = Arc::clone(&guest);
+        port.guest(move |_, run, stdin, files| {
+            let mut g = shared.lock().unwrap();
+            let line = command_line(run);
+            if run.stdin.is_some() {
+                g.inputs.push((line.clone(), stdin.to_vec()));
             }
-            "mkdir" => {
-                let dir = *rest.last().unwrap();
-                if !under(&files, dir).is_empty() {
-                    return done(1, String::new());
-                }
-                files.insert(dir.to_owned(), None);
-                done(0, String::new())
+            if let Some((_, r)) = g
+                .exits
+                .iter()
+                .filter(|(start, _)| line.starts_with(start.as_str()))
+                .max_by_key(|(start, _)| start.len())
+            {
+                return Some(r.clone());
             }
-            "cp" => {
-                let (to, from) = rest[1..].split_last().unwrap();
-                for f in from {
-                    for k in under(&files, f) {
-                        let v = files[&k].clone();
-                        let rel = &k[f.len()..];
-                        files.insert(format!("{to}{}{rel}", base(f)), v);
-                    }
-                }
-                done(0, String::new())
+            // The release prints its settings rules and takes every value,
+            // unless a test answers otherwise.
+            if line.ends_with(RULES_ASKED) {
+                return Some(ran(0, RULES.as_bytes(), ""));
             }
-            "mv" => {
-                let to = rest[1];
-                for f in &rest[2..] {
-                    for k in under(&files, f) {
-                        let v = files.remove(&k).unwrap();
-                        let rel = &k[f.len()..];
-                        files.insert(format!("{to}/{}{rel}", base(f)), v);
-                    }
-                }
-                done(0, String::new())
+            if line.ends_with(VALID_ASKED) {
+                let out = g.valid.unwrap_or(takes_all)(stdin);
+                return Some(ran(out.status.unwrap_or(1), &out.stdout, &out.stderr));
             }
-            "rm" => {
-                for f in &rest[1..] {
-                    for k in under(&files, f) {
-                        files.remove(&k);
-                    }
-                }
-                done(0, String::new())
+            match run.who {
+                Who::User { .. } => file_command(&mut g.dirs, files, run),
+                Who::Root => None,
             }
-            "rmdir" => {
-                let dir = rest[0];
-                if under(&files, dir).len() > 1 {
-                    return done(1, String::new());
-                }
-                files.remove(dir);
-                done(0, String::new())
-            }
-            _ => None,
+        });
+        Fake {
+            answers: RefCell::default(),
+            calls: RefCell::default(),
+            seen: RefCell::default(),
+            logins: RefCell::default(),
+            code: Code::default(),
+            port,
+            guest,
         }
     }
+}
 
+/// A run's command, its program and arguments joined by spaces.
+fn command_line(run: &Run) -> String {
+    std::iter::once(run.cmd.program())
+        .chain(run.cmd.args().iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The factory user's file commands on the machine, run on its files and
+/// the test's directories: what the steps that keep and restore its files
+/// run.
+fn file_command(dirs: &mut BTreeSet<String>, files: &mut Files, run: &Run) -> Option<Ran> {
+    // One map of the machine's paths, a directory as None, as the commands
+    // see it; written back after.
+    let mut all: BTreeMap<String, Option<Vec<u8>>> = files
+        .iter()
+        .map(|(p, b)| (p.as_str().to_owned(), Some(b.clone())))
+        .chain(dirs.iter().map(|d| (d.clone(), None)))
+        .collect();
+    let under = |all: &BTreeMap<String, Option<Vec<u8>>>, p: &str| -> Vec<String> {
+        let prefix = format!("{p}/");
+        all.keys()
+            .filter(|k| k.as_str() == p || k.starts_with(&prefix))
+            .cloned()
+            .collect()
+    };
+    let base = |p: &str| p.rsplit('/').next().unwrap().to_owned();
+    let rest: Vec<&str> = run
+        .cmd
+        .args()
+        .iter()
+        .map(String::as_str)
+        .filter(|a| *a != "--")
+        .collect();
+    let answer = match run.cmd.program() {
+        "find" => {
+            let dir = rest[0];
+            let mut seen = BTreeSet::new();
+            for k in all.keys() {
+                let Some(rel) = k.strip_prefix(&format!("{dir}/")) else {
+                    continue;
+                };
+                let parts: Vec<&str> = rel.split('/').collect();
+                for n in 1..=parts.len().min(2) {
+                    seen.insert(parts[..n].join("/"));
+                }
+            }
+            let listed: String = seen.into_iter().map(|l| format!("{l}\n")).collect();
+            ran(0, listed.as_bytes(), "")
+        }
+        "mkdir" => {
+            let dir = *rest.last().unwrap();
+            if !under(&all, dir).is_empty() {
+                return Some(ran(1, b"", ""));
+            }
+            all.insert(dir.to_owned(), None);
+            ran(0, b"", "")
+        }
+        "cp" => {
+            let (to, from) = rest[1..].split_last().unwrap();
+            for f in from {
+                for k in under(&all, f) {
+                    let v = all[&k].clone();
+                    let rel = &k[f.len()..];
+                    all.insert(format!("{to}{}{rel}", base(f)), v);
+                }
+            }
+            ran(0, b"", "")
+        }
+        "mv" => {
+            let to = rest[1];
+            for f in &rest[2..] {
+                for k in under(&all, f) {
+                    let v = all.remove(&k).unwrap();
+                    let rel = &k[f.len()..];
+                    all.insert(format!("{to}/{}{rel}", base(f)), v);
+                }
+            }
+            ran(0, b"", "")
+        }
+        "rm" => {
+            for f in &rest[1..] {
+                for k in under(&all, f) {
+                    all.remove(&k);
+                }
+            }
+            ran(0, b"", "")
+        }
+        "rmdir" => {
+            let dir = rest[0];
+            if under(&all, dir).len() > 1 {
+                return Some(ran(1, b"", ""));
+            }
+            all.remove(dir);
+            ran(0, b"", "")
+        }
+        _ => return None,
+    };
+    files.clear();
+    dirs.clear();
+    for (p, v) in all {
+        match v {
+            Some(bytes) => {
+                files.insert(GuestPath::new(&p).unwrap(), bytes);
+            }
+            None => {
+                dirs.insert(p);
+            }
+        }
+    }
+    Some(answer)
+}
+
+/// A run on machine `on` as these tests show it: `port exec <on>[ in
+/// <cwd>][ as <user>][ with input]: <command>`.
+fn exec_text(on: &str, run: &Run) -> String {
+    let mut at = format!("port exec {on}");
+    if let Some(cwd) = &run.cwd {
+        at.push_str(&format!(" in {}", cwd.as_str()));
+    }
+    if let Who::User { name, .. } = &run.who {
+        at.push_str(&format!(" as {}", name.as_str()));
+    }
+    if run.stdin.is_some() {
+        at.push_str(" with input");
+    }
+    format!("{at}: {}", command_line(run))
+}
+
+/// A push to machine `on` as these tests show it: `port push[ --recursive]
+/// <from> <on><to>[ as <uid>:<gid> mode <mode>]`.
+fn push_text(on: &str, from: &HostPath, to: &GuestFile, tree: bool) -> String {
+    let owned = match (to.owner, to.mode) {
+        (Some(ids), Some(mode)) => format!(" as {}:{} mode {:04o}", ids.uid, ids.gid, mode.bits()),
+        _ => String::new(),
+    };
+    format!(
+        "port push{} {} {on}{}{owned}",
+        if tree { " --recursive" } else { "" },
+        from.as_str(),
+        to.path.as_str()
+    )
+}
+
+/// What a step does, shown as `calls` shows it: a command on the host as
+/// its line, a run or a push on the machine as the port is asked it.
+fn shown(step: &Step) -> String {
+    match &step.act {
+        Act::Host(line) => format!("{} {}", line.program, line.args.join(" ")),
+        Act::Machine {
+            on,
+            act: MachineAct::Exec(run),
+        } => exec_text(on, run),
+        Act::Machine {
+            on,
+            act: MachineAct::Push { from, to, tree },
+        } => push_text(on, from, to, *tree),
+        Act::Machine { on, act } => format!("port {act:?} {on}"),
+    }
+}
+
+/// A call of the port as `calls` shows it among the host's command lines.
+fn told(c: &Call) -> String {
+    match c {
+        Call::Exec(t, run, input) => {
+            // The fake keeps a run's input apart, as its length.
+            let mut shown = run.clone();
+            if input.is_some() {
+                shown.stdin = Some(provision::Secret::new(""));
+            }
+            exec_text(t.name(), &shown)
+        }
+        Call::Push(t, from, to, tree) => push_text(t.name(), from, to, *tree),
+        Call::Launch(t, _) => format!("port launch {}", t.name()),
+        Call::Start(t) => format!("port start {}", t.name()),
+        Call::Resize(t, to) => format!(
+            "port resize {} {} {}MiB",
+            t.name(),
+            to.cpus(),
+            to.memory_mib()
+        ),
+        other => format!("port {other:?}"),
+    }
+}
+
+impl Fake {
     fn answer(&self, starts: &str, status: i32, stdout: &str) {
         self.answers.borrow_mut().insert(
             starts.to_owned(),
@@ -224,110 +374,132 @@ impl Fake {
         );
     }
 
-    fn answer_after(&self, ran: &str, starts: &str, status: i32, stdout: &str) {
-        self.after.borrow_mut().push((
-            ran.to_owned(),
-            starts.to_owned(),
-            Output {
-                status: Some(status),
-                stdout: stdout.as_bytes().to_vec(),
-                stderr: String::new(),
-            },
-        ));
+    /// A command on the machine whose program and arguments start so exits
+    /// `status` and says `said`. The longest start wins.
+    fn exits(&self, starts: &str, status: i32, said: &str) {
+        self.answers_with(starts, ran(status, b"", said));
+    }
+
+    /// A command on the machine whose program and arguments start so
+    /// answers `answer`. The longest start wins.
+    fn answers_with(&self, starts: &str, answer: Ran) {
+        self.guest
+            .lock()
+            .unwrap()
+            .exits
+            .push((starts.to_owned(), answer));
+    }
+
+    /// The release's console answers `settings valid` so.
+    fn valid(&self, responder: Responder) {
+        self.guest.lock().unwrap().valid = Some(responder);
+    }
+
+    /// What the run whose line has `part` was given on its standard input.
+    fn input_of(&self, part: &str) -> Option<Vec<u8>> {
+        self.guest
+            .lock()
+            .unwrap()
+            .inputs
+            .iter()
+            .find(|(l, _)| l.contains(part))
+            .map(|(_, i)| i.clone())
+    }
+
+    /// Put a file on the machine, as an earlier create left it.
+    fn file(&self, path: &str, text: &str) {
+        self.port
+            .file(&target(), &GuestPath::new(path).unwrap(), text.as_bytes());
+    }
+
+    /// The machine's files under `dir`, as (path, text).
+    fn files_under(&self, dir: &str) -> Vec<(String, String)> {
+        let prefix = format!("{dir}/");
+        self.port
+            .files(&target())
+            .into_iter()
+            .map(|(p, b)| (p.as_str().to_owned(), String::from_utf8(b).unwrap()))
+            .filter(|(p, _)| p.starts_with(&prefix))
+            .collect()
+    }
+
+    /// What the last push to each file carried, by where it went, the
+    /// machine's name in front.
+    fn pushed(&self) -> BTreeMap<String, String> {
+        self.port
+            .pushed()
+            .into_iter()
+            .map(|(t, p, b)| {
+                (
+                    format!("{}{}", t.name(), p.as_str()),
+                    String::from_utf8(b).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// Every path on the machine, its directories among them.
+    fn paths(&self) -> BTreeSet<String> {
+        let dirs = self.guest.lock().unwrap().dirs.clone();
+        self.port
+            .files(&target())
+            .into_keys()
+            .map(|p| p.as_str().to_owned())
+            .chain(dirs)
+            .collect()
     }
 
     fn line(program: &str, args: &[String]) -> String {
         format!("{program} {}", args.join(" "))
     }
 
-    fn reply(&self, line: &str, args: &[String]) -> io::Result<Output> {
+    fn reply(&self, line: String, args: &[String]) -> io::Result<Output> {
         // The clone makes the checkout, as git would.
         if line.starts_with("git clone") {
             std::fs::create_dir_all(args.last().unwrap())?;
         }
-        // A file pushed is read now: the scratch directory is gone after.
-        if line.starts_with("incus file push /") {
-            let text = std::fs::read_to_string(&args[2]).unwrap_or_default();
-            self.pushed
-                .borrow_mut()
-                .insert(args[3].clone(), text.clone());
-            let path = args[3].strip_prefix("acme-web").unwrap_or(&args[3]);
-            self.files.borrow_mut().insert(path.to_owned(), Some(text));
-        }
-        let now: Vec<(String, Output)> = self
-            .after
+        let answer = self
+            .answers
             .borrow()
-            .iter()
-            .filter(|(ran, _, _)| line.starts_with(ran.as_str()))
-            .map(|(_, starts, out)| (starts.clone(), out.clone()))
-            .collect();
-        let reply = match self.answered(line) {
-            Some(out) => Ok(out),
-            None => {
-                // The factory user's own commands, as the machine would
-                // answer them.
-                let user = args.iter().position(|a| a == "runuser");
-                match user.and_then(|i| self.as_user(&args[i + 4..])) {
-                    Some(out) => Ok(out),
-                    None => self.lookup(line),
-                }
-            }
-        };
-        for (starts, out) in now {
-            self.answers.borrow_mut().insert(starts, out);
-        }
-        reply
-    }
-
-    fn answered(&self, line: &str) -> Option<Output> {
-        let answers = self.answers.borrow();
-        answers
             .iter()
             .filter(|(k, _)| line.starts_with(k.as_str()))
             .max_by_key(|(k, _)| k.len())
-            .map(|(_, o)| o.clone())
-    }
-
-    fn lookup(&self, line: &str) -> io::Result<Output> {
-        // The machine is there and runs, at its size, 4 CPUs and 8 GiB,
-        // and its systemd sees it, unless a test answers otherwise.
-        let sized = [
-            (STATE, r#"{"status":"Running"}"#),
-            ("ask: incus config get acme-web limits.cpu", "4\n"),
-            ("ask: incus config get acme-web limits.memory", "8GiB\n"),
-            (
-                "ask: incus exec acme-web -- systemctl show tehas.slice",
-                "6442450944\n",
-            ),
-        ];
-        // The release prints its settings rules, unless a test answers
-        // otherwise.
-        if line.ends_with(RULES_ASKED) {
-            return Ok(Output {
-                status: Some(0),
-                stdout: RULES.as_bytes().to_vec(),
-                ..Output::default()
-            });
-        }
-        let stdout = sized
-            .iter()
-            .find(|(starts, _)| line.starts_with(starts))
-            .map(|(_, out)| (*out).to_owned())
-            .map(String::into_bytes)
-            .unwrap_or_default();
-        Ok(self.answered(line).unwrap_or(Output {
+            .map(|(_, o)| o.clone());
+        self.seen.borrow_mut().push(self.port.calls().len());
+        self.calls.borrow_mut().push(line);
+        Ok(answer.unwrap_or(Output {
             status: Some(0),
-            stdout,
             ..Output::default()
         }))
     }
 
+    /// Every command line on the host and every call of the port, in the
+    /// order asked.
     fn calls(&self) -> Vec<String> {
-        self.calls.borrow().clone()
+        let lines = self.calls.borrow().clone();
+        let seen = self.seen.borrow().clone();
+        let port: Vec<String> = self.port.calls().iter().map(told).collect();
+        let mut all = Vec::new();
+        let mut at = 0;
+        for (line, n) in lines.into_iter().zip(seen) {
+            all.extend_from_slice(&port[at..n]);
+            at = n;
+            all.push(line);
+        }
+        all.extend_from_slice(&port[at..]);
+        all
     }
 }
 
 impl Runner for Fake {
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machines(&self) -> impl Machines + '_ {
+        &self.port
+    }
+
     fn github_api(&self) -> String {
         // Nothing listens there: no test reaches GitHub.
         "http://127.0.0.1:9".to_owned()
@@ -358,51 +530,23 @@ impl Runner for Fake {
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        let line = format!("ask: {}", Fake::line(program, args));
-        self.calls.borrow_mut().push(line.clone());
-        self.reply(&line, args)
+        self.reply(format!("ask: {}", Fake::line(program, args)), args)
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        let line = Fake::line(program, args);
-        self.calls.borrow_mut().push(line.clone());
-        self.reply(&line, args)
+        self.reply(Fake::line(program, args), args)
     }
+}
 
-    fn run_env(
-        &self,
-        program: &str,
-        args: &[String],
-        env: &[(String, String)],
-    ) -> io::Result<Output> {
-        self.envs
-            .borrow_mut()
-            .insert(Fake::line(program, args), env.to_vec());
-        self.run(program, args)
-    }
-
-    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
-        let line = format!("input: {}", Fake::line(program, args));
-        self.calls.borrow_mut().push(line.clone());
-        self.inputs
-            .borrow_mut()
-            .insert(line.clone(), String::from_utf8_lossy(stdin).into_owned());
-        let responder = self
-            .responders
-            .borrow()
-            .iter()
-            .find(|(end, _)| line.ends_with(end.as_str()))
-            .map(|(_, f)| *f);
-        match responder {
-            Some(f) => Ok(f(stdin)),
-            // The release takes every value, unless a test answers
-            // otherwise.
-            None if line.ends_with(VALID_ASKED) && self.answered(&line).is_none() => {
-                Ok(takes_all(stdin))
-            }
-            None => self.reply(&line, args),
-        }
-    }
+/// The machine of a fresh factory: not there, and its user made by the
+/// steps after its launch.
+fn fresh_machine() -> Fake {
+    let fake = Fake::default();
+    fake.port.machine(&target(), Presence::Missing);
+    fake.exits("true", 1, "");
+    fake.exits("id -u tehas", 1, "");
+    fake.exits("test -d", 1, "");
+    fake
 }
 
 const PATH: &str = "PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
@@ -433,7 +577,39 @@ fn line(args: &[&str]) -> Vec<String> {
 }
 
 fn args(step: &Step) -> String {
-    step_line(step).args.join(" ")
+    shown(step)
+}
+
+/// The run of a step on the machine.
+fn run_of(step: &Step) -> &Run {
+    match &step.act {
+        Act::Machine {
+            act: MachineAct::Exec(run),
+            ..
+        } => run,
+        _ => panic!("{}: not a run on the machine", step.what),
+    }
+}
+
+/// A push step's source, its destination with the machine's name in front,
+/// and its owner and mode (`uid:gid mode`), or none.
+fn push_of(step: &Step) -> (String, String, String) {
+    let Act::Machine {
+        on,
+        act: MachineAct::Push { from, to, .. },
+    } = &step.act
+    else {
+        panic!("{}: not a push", step.what);
+    };
+    let owned = match (to.owner, to.mode) {
+        (Some(ids), Some(mode)) => format!("{}:{} {:04o}", ids.uid, ids.gid, mode.bits()),
+        _ => String::new(),
+    };
+    (
+        from.as_str().to_owned(),
+        format!("{on}{}", to.path.as_str()),
+        owned,
+    )
 }
 
 /// The launch's line, with nesting and the size, is the adapter's: the
@@ -447,11 +623,13 @@ fn the_container_is_a_nested_system_container_of_the_factorys_size() {
     };
     assert_eq!(
         steps[0].act,
-        on(MachineAct::Launch {
-            image: "images:ubuntu/26.04".to_owned(),
-            cpus: 4,
-            memory_gib: 8,
-        })
+        on(MachineAct::Launch(provision::MachineSpec {
+            image: provision::Image::new("images:ubuntu/26.04").unwrap(),
+            size: Size::new(4, 8 * 1024).unwrap(),
+            apparmor: None,
+            nic: ISOLATED,
+            kind: provision::Kind::Factory,
+        }))
     );
     assert_eq!(steps[0].unless, None, "the port asks first");
     let root = |program: &str, args: &[&str]| GuestCommand::new(program, args).unwrap();
@@ -572,13 +750,15 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     };
     let models = [("PI_ENSEMBLE_MODEL_DEVELOPER".to_owned(), "coder".to_owned())];
     let src = upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &models).unwrap();
-    let steps = src.push_steps(
-        &machine(),
-        Ids {
-            uid: 1001,
-            gid: 1002,
-        },
-    );
+    let steps = src
+        .push_steps(
+            &machine(),
+            Ids {
+                uid: 1001,
+                gid: 1002,
+            },
+        )
+        .unwrap();
     let what: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
     assert_eq!(
         what,
@@ -594,28 +774,14 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     // The tokens go to the factory's env, from a file only the owner reads,
     // in the directory the guard owns (issue 972).
     let tokens = steps.last().unwrap();
+    let (from, to, owned) = push_of(tokens);
+    assert_eq!(to, "acme-web/home/tehas/.config/tehas/env");
+    assert_eq!(std::fs::read_to_string(&from).unwrap(), "TEHAS_X=1\n");
     assert_eq!(
-        step_line(tokens).args[3],
-        "acme-web/home/tehas/.config/tehas/env",
-        "{}",
-        step_line(tokens).args.join(" ")
-    );
-    assert_eq!(
-        std::fs::read_to_string(&step_line(tokens).args[2]).unwrap(),
-        "TEHAS_X=1\n"
-    );
-    assert_eq!(
-        std::fs::metadata(&step_line(tokens).args[2])
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
+        std::fs::metadata(&from).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    assert_eq!(
-        step_line(tokens).args[4..],
-        ["--uid", "1001", "--gid", "1002", "--mode", "0600"]
-    );
+    assert_eq!(owned, "1001:1002 0600");
     // The copy with the size's concurrency, in the directory the guard owns:
     // the steps name it only while `src` is alive. The prefix is the temp
     // directory the code under test writes into, which is what `create` uses
@@ -626,12 +792,9 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         "{}/industry-create-acme-web-",
         std::env::temp_dir().display()
     );
-    assert!(
-        step_line(&steps[0]).args[2].starts_with(&owned),
-        "{}",
-        step_line(&steps[0]).args.join(" ")
-    );
-    let sized = std::fs::read_to_string(&step_line(&steps[0]).args[2]).unwrap();
+    let (copy, _, _) = push_of(&steps[0]);
+    assert!(copy.starts_with(&owned), "{copy}");
+    let sized = std::fs::read_to_string(&copy).unwrap();
     assert_eq!(
         sized,
         format!(
@@ -647,6 +810,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     let what: Vec<String> = upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[])
         .unwrap()
         .push_steps(&machine(), Ids { uid: 1, gid: 1 })
+        .unwrap()
         .iter()
         .map(|s| s.what.clone())
         .collect();
@@ -737,7 +901,8 @@ fn the_push_targets_the_instance_with_the_sized_copy_of_instance_env() {
             instance_env: Path::new("/tmp/x/instance.env"),
             models: None,
         },
-    );
+    )
+    .unwrap();
     let what: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
     assert_eq!(
         what,
@@ -749,43 +914,31 @@ fn the_push_targets_the_instance_with_the_sized_copy_of_instance_env() {
     );
     let instance = instance_dir();
     for (step, file) in steps.iter().zip(files.iter()) {
-        assert_eq!(step_line(step).program, "incus");
-        let at = step_line(step)
-            .args
-            .iter()
-            .position(|a| a == "push")
-            .unwrap();
-        assert!(
-            step_line(step).args[at + 2] == format!("acme-web{instance}/{file}"),
-            "the instance directory tehas reads: {}",
-            step_line(step).args.join(" ")
+        let (_, to, owned) = push_of(step);
+        assert_eq!(
+            to,
+            format!("acme-web{instance}/{file}"),
+            "the instance directory tehas reads"
         );
-        assert!(
-            step_line(step).args[at + 3..] == ["--uid", "1001", "--gid", "1002", "--mode", "0600"],
-            "the factory's own user and mode: {}",
-            step_line(step).args.join(" ")
-        );
+        assert_eq!(owned, "1001:1002 0600", "the factory's own user and mode");
     }
     // The pushed source of each: the sized copy for instance.env, the
     // factory's own file for the rest.
     assert_eq!(
-        step_line(&steps[0]).args[2],
+        push_of(&steps[0]).0,
         "/tmp/x/instance.env",
         "the copy with the size's concurrency, not the repository's"
     );
+    assert_eq!(push_of(&steps[1]).0, "/repo/factories/acme-web/models.json");
     assert_eq!(
-        step_line(&steps[1]).args[2],
-        "/repo/factories/acme-web/models.json"
-    );
-    assert_eq!(
-        step_line(&steps[2]).args[2],
+        push_of(&steps[2]).0,
         "/repo/factories/acme-web/settings.json"
     );
 }
 
 #[test]
 fn a_name_that_is_not_an_instance_file_is_never_pushed() {
-    // The names reach an `incus file push` destination, so an absolute path
+    // The names reach a push's destination, so an absolute path
     // or a `../` would write outside the instance. The function keeps its
     // own list, whatever a caller passes.
     let files: Vec<String> = [
@@ -813,19 +966,19 @@ fn a_name_that_is_not_an_instance_file_is_never_pushed() {
             instance_env: Path::new("/tmp/x/instance.env"),
             models: None,
         },
-    );
+    )
+    .unwrap();
     let what: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
     assert_eq!(
         what,
         ["push instance.env"],
         "only the names the instance reads: {}",
-        steps
-            .iter()
-            .map(|s| step_line(s).args.join(" "))
-            .collect::<Vec<_>>()
-            .join(" | ")
+        steps.iter().map(shown).collect::<Vec<_>>().join(" | ")
     );
 }
+
+/// The name of the install's step that runs `tehas setup`.
+const SETUP_STEP: &str = "tehas setup";
 
 fn setup() -> Setup {
     Setup {
@@ -852,7 +1005,8 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
             gid: 1002,
         },
         &sources(&files, checkout()),
-    );
+    )
+    .unwrap();
     let lines: Vec<String> = steps.iter().map(args).collect();
     let find = |what: &str| {
         lines[steps
@@ -864,41 +1018,36 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
 
     assert_eq!(
         find("push the tokens"),
-        "file push /secrets/acme-web.env acme-web/home/tehas/.config/tehas/env \
-         --uid 1001 --gid 1002 --mode 0600"
+        "port push /secrets/acme-web.env acme-web/home/tehas/.config/tehas/env \
+         as 1001:1002 mode 0600"
     );
     assert_eq!(
         find("push instance.env"),
-        "file push /tmp/x/instance.env \
-         acme-web/home/tehas/.config/tehas/instance/instance.env --uid 1001 --gid 1002 --mode 0600",
+        "port push /tmp/x/instance.env \
+         acme-web/home/tehas/.config/tehas/instance/instance.env as 1001:1002 mode 0600",
         "the copy with the size's concurrency, not the repository's"
     );
     assert_eq!(
         find("push models.json"),
-        "file push /repo/factories/acme-web/models.json \
-         acme-web/home/tehas/.config/tehas/instance/models.json --uid 1001 --gid 1002 --mode 0600"
+        "port push /repo/factories/acme-web/models.json \
+         acme-web/home/tehas/.config/tehas/instance/models.json as 1001:1002 mode 0600"
     );
     assert_eq!(
         find("point tehas at the instance"),
-        "file push /tmp/x/instance-dir acme-web/home/tehas/.config/tehas/instance-dir \
-         --uid 1001 --gid 1002 --mode 0600"
+        "port push /tmp/x/instance-dir acme-web/home/tehas/.config/tehas/instance-dir \
+         as 1001:1002 mode 0600"
     );
     assert_eq!(
         find("push the platform checkout"),
-        "file push --recursive /tmp/x/platform acme-web/home/tehas/tehas/"
+        "port push --recursive /tmp/x/platform acme-web/home/tehas/tehas/"
     );
     assert_eq!(
         find("bootstrap.sh root"),
-        "exec acme-web --cwd /home/tehas/tehas/platform -- ./bootstrap.sh root tehas"
+        "port exec acme-web in /home/tehas/tehas/platform: ./bootstrap.sh root tehas"
     );
     assert_eq!(
         find("install.sh --check"),
-        format!(
-            "exec acme-web --cwd /home/tehas/tehas/platform \
-             --env XDG_RUNTIME_DIR=/run/user/1001 \
-             --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} \
-             -- runuser -u tehas -- ./install.sh --check"
-        )
+        "port exec acme-web in /home/tehas/tehas/platform as tehas: ./install.sh --check"
     );
     let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
     let tail = &order[order.len() - 8..];
@@ -930,7 +1079,8 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
             gid: 1002,
         },
         &sources(&files, From::Release { setup: &setup }),
-    );
+    )
+    .unwrap();
     let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
     assert_eq!(
         order,
@@ -940,7 +1090,7 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
             "push models.json",
             "point tehas at the instance",
             "push the tokens",
-            "tehas setup",
+            SETUP_STEP,
             "enable the cleaner's timer",
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
@@ -950,25 +1100,29 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
         ],
         "no checkout; bootstrap.sh user only when the check does not pass"
     );
-    let setup_step = steps.iter().find(|s| s.what == "tehas setup").unwrap();
+    let setup_step = steps.iter().find(|s| s.what == SETUP_STEP).unwrap();
     assert_eq!(
         args(setup_step),
-        format!(
-            "exec acme-web --cwd /home/tehas --env XDG_RUNTIME_DIR=/run/user/1001 \
-             --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} \
-             -- runuser -u tehas -- /home/tehas/tehas/current/bin/tehas setup \
-             --repo acme/web --labelers alice bob --control-issue 1 \
-             --provider local --model small-model --endpoint https://models.example/v1"
-        ),
+        "port exec acme-web in /home/tehas as tehas: /home/tehas/tehas/current/bin/tehas setup \
+         --repo acme/web --labelers alice bob --control-issue 1 \
+         --provider local --model small-model --endpoint https://models.example/v1",
         "the release's own command, as a person would run it, with the token already in ~/.config/tehas/env"
     );
+    // As the factory's user with its units reachable, tehas's tools on its
+    // PATH, and its failure in its own last words.
+    let run = run_of(setup_step);
+    assert_eq!(
+        run.who,
+        Who::User {
+            name: tehas(),
+            session: Some(1001)
+        }
+    );
+    assert_eq!(format!("{}={}", run.env[0].0.as_str(), run.env[0].1), PATH);
+    assert_eq!(run.keep, Keep::LastLine);
     assert_eq!(
         args(&steps[steps.len() - 2]),
-        format!(
-            "exec acme-web --cwd /home/tehas/tehas/current --env XDG_RUNTIME_DIR=/run/user/1001 \
-             --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} \
-             -- runuser -u tehas -- ./install.sh --check"
-        )
+        "port exec acme-web in /home/tehas/tehas/current as tehas: ./install.sh --check"
     );
 }
 
@@ -978,10 +1132,9 @@ fn the_installer_is_checked_against_the_pinned_key() {
         Path::new("/tmp/x/tehas-release"),
         Path::new("/tmp/x/minisign.pub"),
     );
-    assert_eq!(step_line(&step).program, "minisign");
     assert_eq!(
         args(&step),
-        "-q -V -p /tmp/x/minisign.pub -m /tmp/x/tehas-release/install \
+        "minisign -q -V -p /tmp/x/minisign.pub -m /tmp/x/tehas-release/install \
          -x /tmp/x/tehas-release/install.minisig"
     );
     assert!(step.env.is_empty());
@@ -1002,16 +1155,16 @@ fn the_release_key_from_the_pull_step_is_pinned() {
 
 #[test]
 fn the_release_is_pushed_in_and_its_installer_run_as_root() {
-    let steps = release_steps(&machine(), Path::new("/tmp/x/tehas-release"), "v0.10.0");
+    let steps = release_steps(&machine(), Path::new("/tmp/x/tehas-release"), "v0.10.0").unwrap();
     let lines: Vec<String> = steps.iter().map(args).collect();
     assert_eq!(
         lines,
         [
-            format!("exec acme-web -- rm -rf -- {RELEASE_DIR}"),
-            "exec acme-web -- apt-get update -q".to_owned(),
-            "file push --recursive /tmp/x/tehas-release acme-web/var/tmp/".to_owned(),
+            format!("port exec acme-web: rm -rf -- {RELEASE_DIR}"),
+            "port exec acme-web: apt-get update -q".to_owned(),
+            "port push --recursive /tmp/x/tehas-release acme-web/var/tmp/".to_owned(),
             format!(
-                "exec acme-web -- sh {RELEASE_DIR}/install --version v0.10.0 --from {RELEASE_DIR} tehas"
+                "port exec acme-web: sh {RELEASE_DIR}/install --version v0.10.0 --from {RELEASE_DIR} tehas"
             ),
         ]
     );
@@ -1021,9 +1174,8 @@ fn the_release_is_pushed_in_and_its_installer_run_as_root() {
 #[test]
 fn steps_already_done_are_skipped_and_the_first_failure_stops() {
     let fake = Fake::default();
-    fake.answer("ask: incus info acme-web", 0, "");
-    fake.answer("ask: incus exec acme-web -- id -u", 1, "");
-    fake.answer("incus exec acme-web -- useradd", 9, "");
+    fake.exits("id -u", 1, "");
+    fake.exits("useradd", 9, "");
     let mut said = Vec::new();
     let e = run_steps(
         &fake,
@@ -1035,7 +1187,8 @@ fn steps_already_done_are_skipped_and_the_first_failure_stops() {
     .unwrap_err();
     assert_eq!(e, "make the factory user: exit 9");
     assert_eq!(said[0], "make the container: already done");
-    assert!(!fake.calls().iter().any(|c| c.starts_with("incus launch")));
+    assert_eq!(said[1], "start it: already done");
+    assert!(fake.port.never(|c| matches!(c, Call::Start(_))));
 }
 
 // --- The whole create -------------------------------------------------------
@@ -1077,7 +1230,7 @@ impl Dirs {
 
     fn settings(&self) -> settings::Settings {
         self.with(settings::Source::Checkout {
-            platform: "git@github.com:janit/tehas.git".to_owned(),
+            platform: "git@github.com:acme/tehas.git".to_owned(),
         })
     }
 
@@ -1155,25 +1308,6 @@ impl Dirs {
     }
 }
 
-fn fresh_machine() -> Fake {
-    let fake = Fake::default();
-    // Nothing exists yet.
-    fake.answer("ask: incus info", 1, "");
-    fake.answer("ask: incus exec acme-web -- true", 1, "");
-    fake.answer("ask: incus exec acme-web -- id -u", 1, "");
-    fake.answer("ask: incus exec acme-web -- test", 1, "");
-    // useradd makes the user.
-    for flag in ["-u", "-g"] {
-        fake.answer_after(
-            "incus exec acme-web -- useradd",
-            &format!("ask: incus exec acme-web -- id {flag} tehas"),
-            0,
-            "1001\n",
-        );
-    }
-    fake
-}
-
 #[test]
 fn a_fresh_factory_is_cloned_made_and_installed() {
     let d = Dirs::new();
@@ -1191,17 +1325,13 @@ fn a_fresh_factory_is_cloned_made_and_installed() {
     .unwrap();
     let calls = fake.calls();
     assert!(
-        calls[0]
-            .starts_with("git clone --quiet --branch v2.0.0 -- git@github.com:janit/tehas.git "),
+        calls[0].starts_with("git clone --quiet --branch v2.0.0 -- git@github.com:acme/tehas.git "),
         "{}",
         calls[0]
     );
     let last = calls.iter().rev().nth(1).unwrap();
-    assert!(
-        last.ends_with("runuser -u tehas -- ./install.sh --check"),
-        "{last}"
-    );
-    assert!(calls.iter().any(|c| c.starts_with("incus launch")));
+    assert!(last.ends_with("as tehas: ./install.sh --check"), "{last}");
+    assert!(calls.iter().any(|c| c.starts_with("port launch")));
     assert!(
         !calls.iter().any(|c| c.contains("factory.toml")),
         "industry's own file stays here"
@@ -1217,13 +1347,7 @@ fn a_fresh_factory_is_cloned_made_and_installed() {
 fn a_failing_install_check_fails_the_create() {
     let d = Dirs::new();
     let fake = fresh_machine();
-    let check = format!(
-        "incus exec acme-web --cwd /home/tehas/tehas/platform --env \
-         XDG_RUNTIME_DIR=/run/user/1001 --env \
-         DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} -- runuser -u tehas -- \
-         ./install.sh --check"
-    );
-    fake.answer(&check, 1, "");
+    fake.exits("./install.sh --check", 1, "");
     let e = create(
         &fake,
         &d.settings(),
@@ -1378,23 +1502,13 @@ fn a_second_run_keeps_the_machine_and_applies_the_rest_again() {
     let d = Dirs::new();
     let fake = Fake::default();
     // Everything is there: each check exits 0.
-    fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
-    fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
-    create(
-        &fake,
-        &d.settings(),
-        &d.repo,
-        &d.secrets,
-        "acme-web",
-        INDUSTRY_VERSION,
-        &mut |_: &str| {},
-    )
-    .unwrap();
+    let said = run_create(&fake, &d, &d.settings()).unwrap();
     let calls = fake.calls();
     let ran = |start: &str| calls.iter().any(|c| c.starts_with(start));
-    assert!(!ran("incus launch") && !ran("incus start"));
-    assert!(!ran("incus exec acme-web -- useradd"));
-    assert!(!ran("incus file push --recursive"), "the checkout is kept");
+    assert!(said.contains(&"make the container: already done".to_owned()));
+    assert!(!ran("port start"));
+    assert!(!ran("port exec acme-web: useradd"));
+    assert!(!ran("port push --recursive"), "the checkout is kept");
     let pushed = calls
         .iter()
         .find(|c| c.contains("instance/instance.env"))
@@ -1403,7 +1517,7 @@ fn a_second_run_keeps_the_machine_and_applies_the_rest_again() {
         !pushed.contains("factories/acme-web/instance.env"),
         "the copy with the size's concurrency: {pushed}"
     );
-    assert!(calls.iter().any(|c| c.contains(".config/tehas/env --uid")));
+    assert!(calls.iter().any(|c| c.contains(".config/tehas/env as")));
     assert!(
         calls
             .iter()
@@ -1418,8 +1532,6 @@ fn a_second_run_keeps_the_machine_and_applies_the_rest_again() {
 fn create_again_keeps_adopted_state() {
     let d = Dirs::new();
     let fake = Fake::default();
-    fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
-    fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
     for settings in [d.settings(), d.release()] {
         create(
             &fake,
@@ -1458,9 +1570,7 @@ fn create_puts_what_the_machine_table_names_on_the_machine_from_either_source() 
     };
     for settings in [with_extra(d.settings()), with_extra(d.release())] {
         let fake = Fake::default();
-        fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
-        fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
-        fake.answer("ask: incus exec acme-web -- dpkg -s", 1, "");
+        fake.exits("dpkg -s", 1, "");
         create(
             &fake,
             &settings,
@@ -1775,7 +1885,7 @@ fn a_factory_with_its_own_models_does_not_need_a_server_in_its_pool() {
 /// fresh machine.
 fn fresh_release_machine() -> Fake {
     let fake = fresh_machine();
-    fake.answer("ask: incus exec acme-web -- sh -c test", 1, "");
+    fake.exits("sh -c test", 1, "");
     publish(&fake, &release_files("v2.0.0"));
     fake
 }
@@ -1823,16 +1933,16 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
             .unwrap_or_else(|| panic!("{start} not in {calls:#?}"))
     };
     let check = find("minisign -q -V -p ");
-    let launch = find("incus launch");
-    let push = find("incus file push --recursive ");
+    let launch = find("port launch");
+    let push = find("port push --recursive ");
     let install = find(&format!(
-        "incus exec acme-web -- sh {RELEASE_DIR}/install --version v2.0.0 --from {RELEASE_DIR} tehas"
+        "port exec acme-web: sh {RELEASE_DIR}/install --version v2.0.0 --from {RELEASE_DIR} tehas"
     ));
     let setup = calls
         .iter()
         .position(|c| {
             c.contains(
-                "runuser -u tehas -- /home/tehas/tehas/current/bin/tehas setup --repo acme/web \
+                "as tehas: /home/tehas/tehas/current/bin/tehas setup --repo acme/web \
                  --labelers alice --control-issue 1 --provider local --model small-model \
                  --endpoint https://models.example/v1",
             )
@@ -1876,10 +1986,7 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         "the installer runs it"
     );
     let check = calls.iter().rev().nth(1).unwrap();
-    assert!(
-        check.ends_with("runuser -u tehas -- ./install.sh --check"),
-        "{check}"
-    );
+    assert!(check.ends_with("as tehas: ./install.sh --check"), "{check}");
     assert_eq!(said[said.len() - 2], "install.sh --check");
 }
 
@@ -1888,8 +1995,6 @@ fn a_machine_already_at_the_tag_is_neither_downloaded_nor_installed_again() {
     let d = Dirs::new();
     let fake = Fake::default();
     // Everything is there, tehas at the tag among it: each check exits 0.
-    fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
-    fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
     let said = run_create(&fake, &d, &d.release()).unwrap();
     let calls = fake.calls();
     assert!(
@@ -1898,7 +2003,7 @@ fn a_machine_already_at_the_tag_is_neither_downloaded_nor_installed_again() {
             .any(|c| c.starts_with("gh ") || c.starts_with("minisign "))
     );
     assert!(!calls.iter().any(|c| c.contains("/install --version")));
-    assert!(!calls.iter().any(|c| c.starts_with("incus launch")));
+    assert!(said.contains(&"make the container: already done".to_owned()));
     assert!(
         said.contains(&"tehas v2.0.0 is installed".to_owned()),
         "{said:?}"
@@ -1937,33 +2042,8 @@ const RULES: &str = r#"{"api":1,"required":["TEHAS_REPO","TEHAS_CONTROL_ISSUE"],
 /// settings rules.
 fn machine_with_rules(rules: &str) -> Fake {
     let fake = Fake::default();
-    fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
-    fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
-    let line = format!(
-        "ask: {}",
-        Fake::line("incus", &step_line(&rules_step()).args)
-    );
-    fake.answer(&line, 0, rules);
+    fake.answers_with(RULES_ASKED, ran(0, rules.as_bytes(), ""));
     fake
-}
-
-/// How the create asks the machine's console for its rules.
-fn rules_step() -> Step {
-    provision::create::as_user(
-        &machine(),
-        Ids {
-            uid: 1001,
-            gid: 1001,
-        },
-        "/home/tehas",
-        "ask tehas for its settings rules",
-        &[
-            "/home/tehas/tehas/current/libexec/console",
-            "settings",
-            "rules",
-            "--json",
-        ],
-    )
 }
 
 /// The pairs of a `settings valid` input.
@@ -2015,16 +2095,14 @@ fn answers_short(stdin: &[u8]) -> Output {
 fn the_instance_env_was_pushed(fake: &Fake) -> bool {
     fake.calls()
         .iter()
-        .any(|c| c.contains("incus file push") && c.contains("instance/instance.env"))
+        .any(|c| c.starts_with("port push ") && c.contains("instance/instance.env"))
 }
 
 #[test]
 fn a_release_with_settings_rules_checks_the_pushed_instance_env_with_its_console_first() {
     let d = Dirs::new();
     let fake = machine_with_rules(RULES);
-    fake.responders
-        .borrow_mut()
-        .push((VALID_ASKED.to_owned(), takes_all));
+    fake.valid(takes_all);
     let said = run_create(&fake, &d, &d.release()).unwrap();
     assert!(
         said.contains(&"tehas v2.0.0 takes instance.env".to_owned()),
@@ -2033,20 +2111,19 @@ fn a_release_with_settings_rules_checks_the_pushed_instance_env_with_its_console
     let calls = fake.calls();
     let valid = calls
         .iter()
-        .position(|c| c.starts_with("input: ") && c.ends_with(VALID_ASKED))
+        .position(|c| c.contains(" with input: ") && c.ends_with(VALID_ASKED))
         .expect("the console is asked");
     let push = calls
         .iter()
-        .position(|c| c.contains("incus file push") && c.contains("instance/instance.env"))
+        .position(|c| c.starts_with("port push ") && c.contains("instance/instance.env"))
         .expect("the file is pushed");
     assert!(valid < push, "checked before it is pushed: {calls:#?}");
     assert!(
-        calls[valid].contains("runuser -u tehas -- "),
+        calls[valid].contains(" as tehas "),
         "as the factory's user: {}",
         calls[valid]
     );
-    let inputs = fake.inputs.borrow();
-    let pairs = pairs_of(inputs[&calls[valid]].as_bytes());
+    let pairs = pairs_of(&fake.input_of(VALID_ASKED).unwrap());
     // The values of the file as pushed: the factory's own and the lines
     // industry adds, each once.
     for want in [
@@ -2065,9 +2142,7 @@ fn a_release_with_settings_rules_checks_the_pushed_instance_env_with_its_console
 fn a_value_the_factorys_rules_refuse_stops_the_create_with_its_reason_before_the_push() {
     let d = Dirs::new();
     let fake = machine_with_rules(RULES);
-    fake.responders
-        .borrow_mut()
-        .push((VALID_ASKED.to_owned(), refuses_repo));
+    fake.valid(refuses_repo);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
         e.ends_with("instance.env: tehas v2.0.0 refuses: TEHAS_REPO: expected owner/name"),
@@ -2085,9 +2160,7 @@ fn a_setting_the_factorys_rules_require_and_the_file_leaves_out_stops_the_create
         r#""required":["TEHAS_REPO","TEHAS_NEW_REQUIRED"]"#,
     );
     let fake = machine_with_rules(&rules);
-    fake.responders
-        .borrow_mut()
-        .push((VALID_ASKED.to_owned(), takes_all));
+    fake.valid(takes_all);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
         e.ends_with("tehas v2.0.0 refuses: TEHAS_NEW_REQUIRED is not set"),
@@ -2144,6 +2217,24 @@ fn refuses_a_gate_in_a_tree(stdin: &[u8]) -> Output {
     answered(out)
 }
 
+/// The environment the console was asked `settings valid` on, as
+/// `NAME=value`.
+fn console_env(fake: &Fake) -> Vec<String> {
+    fake.port
+        .calls()
+        .iter()
+        .find_map(|c| match c {
+            Call::Exec(_, run, Some(_)) if command_line(run).ends_with(VALID_ASKED) => Some(
+                run.env
+                    .iter()
+                    .map(|(k, v)| format!("{}={v}", k.as_str()))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .expect("the console is asked")
+}
+
 fn with_instance_lines(d: &Dirs, lines: &str) {
     let file = d.repo.join("factories/acme-web/instance.env");
     std::fs::write(&file, format!("{ENV}{lines}")).unwrap();
@@ -2155,9 +2246,7 @@ fn a_low_gate_under_a_factory_tree_stops_the_create_with_the_factorys_reason_bef
         let d = Dirs::new();
         with_instance_lines(&d, &format!("TEHAS_LOW_GATE={tree}/gate.sh\n"));
         let fake = machine_with_rules(RULES);
-        fake.responders
-            .borrow_mut()
-            .push((VALID_ASKED.to_owned(), refuses_a_gate_in_a_tree));
+        fake.valid(refuses_a_gate_in_a_tree);
         let e = run_create(&fake, &d, &d.release()).unwrap_err();
         assert!(
             e.ends_with(
@@ -2166,16 +2255,11 @@ fn a_low_gate_under_a_factory_tree_stops_the_create_with_the_factorys_reason_bef
             "{tree}: {e}"
         );
         assert!(!the_instance_env_was_pushed(&fake), "{tree}");
-        let calls = fake.calls();
-        let valid = calls
-            .iter()
-            .find(|c| c.starts_with("input: ") && c.ends_with(VALID_ASKED))
-            .expect("the console is asked");
-        let (options, _) = valid.split_once(" -- runuser ").unwrap();
+        let env = console_env(&fake);
         for (name, path) in TREES {
             assert!(
-                options.contains(&format!(" --env {name}={path}")),
-                "{name} on the console's environment: {valid}"
+                env.contains(&format!("{name}={path}")),
+                "{name} on the console's environment: {env:?}"
             );
         }
     }
@@ -2186,23 +2270,12 @@ fn the_factorys_own_trees_in_instance_env_are_the_ones_the_console_is_told() {
     let d = Dirs::new();
     with_instance_lines(&d, "TEHAS_WORK_REPO=/srv/web\n");
     let fake = machine_with_rules(RULES);
-    fake.responders
-        .borrow_mut()
-        .push((VALID_ASKED.to_owned(), takes_all));
+    fake.valid(takes_all);
     run_create(&fake, &d, &d.release()).unwrap();
-    let calls = fake.calls();
-    let valid = calls
-        .iter()
-        .find(|c| c.starts_with("input: ") && c.ends_with(VALID_ASKED))
-        .expect("the console is asked");
-    assert!(
-        valid.contains(" --env TEHAS_WORK_REPO=/srv/web "),
-        "{valid}"
-    );
-    assert!(
-        valid.contains(" --env TEHAS_HOME=/home/tehas/tehas "),
-        "{valid}"
-    );
+    let env = console_env(&fake);
+    for want in ["TEHAS_WORK_REPO=/srv/web", "TEHAS_HOME=/home/tehas/tehas"] {
+        assert!(env.contains(&want.to_owned()), "{want} in {env:?}");
+    }
 }
 
 #[test]
@@ -2210,21 +2283,15 @@ fn a_home_of_its_own_carries_into_the_work_repository_and_the_instance_dir_is_it
     let d = Dirs::new();
     with_instance_lines(&d, "TEHAS_HOME=/srv/tehas\nTEHAS_INSTANCE_DIR=/srv/inst/\n");
     let fake = machine_with_rules(RULES);
-    fake.responders
-        .borrow_mut()
-        .push((VALID_ASKED.to_owned(), takes_all));
+    fake.valid(takes_all);
     run_create(&fake, &d, &d.release()).unwrap();
-    let calls = fake.calls();
-    let valid = calls
-        .iter()
-        .find(|c| c.starts_with("input: ") && c.ends_with(VALID_ASKED))
-        .expect("the console is asked");
+    let env = console_env(&fake);
     for want in [
-        " --env TEHAS_HOME=/srv/tehas ",
-        " --env TEHAS_INSTANCE_DIR=/srv/inst ",
-        " --env TEHAS_WORK_REPO=/srv/tehas/repos/web ",
+        "TEHAS_HOME=/srv/tehas",
+        "TEHAS_INSTANCE_DIR=/srv/inst",
+        "TEHAS_WORK_REPO=/srv/tehas/repos/web",
     ] {
-        assert!(valid.contains(want), "{want:?} in {valid}");
+        assert!(env.contains(&want.to_owned()), "{want} in {env:?}");
     }
 }
 
@@ -2233,9 +2300,7 @@ fn a_tree_industry_cannot_name_stops_the_create_before_the_console_is_asked() {
     let d = Dirs::new();
     with_instance_lines(&d, "TEHAS_WORK_REPO=$HOME/repos/web\n");
     let fake = machine_with_rules(RULES);
-    fake.responders
-        .borrow_mut()
-        .push((VALID_ASKED.to_owned(), takes_all));
+    fake.valid(takes_all);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("TEHAS_WORK_REPO is \"$HOME/repos/web\""), "{e}");
     assert!(!fake.calls().iter().any(|c| c.ends_with(VALID_ASKED)));
@@ -2252,9 +2317,7 @@ fn a_work_repository_no_tehas_repo_names_stops_the_create_before_the_console_is_
         let env = ENV.replace("TEHAS_REPO=acme/web\n", repo);
         std::fs::write(d.repo.join("factories/acme-web/instance.env"), &env).unwrap();
         let fake = machine_with_rules(RULES);
-        fake.responders
-            .borrow_mut()
-            .push((VALID_ASKED.to_owned(), takes_all));
+        fake.valid(takes_all);
         let e = run_create(&fake, &d, &d.release()).unwrap_err();
         assert!(e.contains("TEHAS_REPO"), "{repo:?}: {e}");
         assert!(!fake.calls().iter().any(|c| c.ends_with(VALID_ASKED)));
@@ -2290,9 +2353,7 @@ fn the_root_as_a_tree_stops_the_create_before_the_console_is_asked() {
         let d = Dirs::new();
         with_instance_lines(&d, line);
         let fake = machine_with_rules(RULES);
-        fake.responders
-            .borrow_mut()
-            .push((VALID_ASKED.to_owned(), takes_all));
+        fake.valid(takes_all);
         let e = run_create(&fake, &d, &d.release()).unwrap_err();
         assert!(
             e.contains("which industry cannot name as a path for the check"),
@@ -2307,16 +2368,14 @@ fn the_root_as_a_tree_stops_the_create_before_the_console_is_asked() {
 fn a_console_that_fails_or_answers_short_stops_the_create_before_the_push() {
     let d = Dirs::new();
     let fake = machine_with_rules(RULES);
-    fake.responders
-        .borrow_mut()
-        .push((VALID_ASKED.to_owned(), answers_short));
+    fake.valid(answers_short);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("check instance.env with tehas's rules: "), "{e}");
     assert!(!the_instance_env_was_pushed(&fake));
 
     let d = Dirs::new();
     let fake = machine_with_rules(RULES);
-    fake.answer_err("input: incus exec acme-web", 1, "console: broken");
+    fake.exits(VALID_ASKED, 1, "console: broken");
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("check instance.env with tehas's rules: "), "{e}");
     assert!(!the_instance_env_was_pushed(&fake));
@@ -2326,13 +2385,7 @@ fn a_console_that_fails_or_answers_short_stops_the_create_before_the_push() {
 fn a_console_without_the_rules_verb_stops_the_create_before_the_push() {
     let d = Dirs::new();
     let fake = Fake::default();
-    fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
-    fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
-    let line = format!(
-        "ask: {}",
-        Fake::line("incus", &step_line(&rules_step()).args)
-    );
-    fake.answer(&line, 64, "");
+    fake.exits(RULES_ASKED, 64, "");
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("ask tehas for its settings rules: "), "{e}");
     assert!(!fake.calls().iter().any(|c| c.ends_with(VALID_ASKED)));
@@ -2344,13 +2397,7 @@ fn a_console_without_the_rules_verb_stops_the_create_before_the_push() {
 fn a_console_that_will_not_say_its_rules_stops_the_create() {
     let d = Dirs::new();
     let fake = Fake::default();
-    fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
-    fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
-    let line = format!(
-        "ask: {}",
-        Fake::line("incus", &step_line(&rules_step()).args)
-    );
-    fake.answer_err(&line, 1, "console: cannot read");
+    fake.exits(RULES_ASKED, 1, "console: cannot read");
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("ask tehas for its settings rules: "), "{e}");
     assert!(!the_instance_env_was_pushed(&fake));
@@ -2360,7 +2407,7 @@ fn a_console_that_will_not_say_its_rules_stops_the_create() {
 fn a_release_without_an_installer_touches_no_machine() {
     let d = Dirs::new();
     let fake = fresh_machine();
-    fake.answer("ask: incus exec acme-web -- sh -c test", 1, "");
+    fake.exits("sh -c test", 1, "");
     let without: Vec<String> = release_files("v2.0.0")
         .into_iter()
         .filter(|f| !f.starts_with("install"))
@@ -2375,7 +2422,7 @@ fn a_release_without_an_installer_touches_no_machine() {
     assert!(
         !calls
             .iter()
-            .any(|c| c.starts_with("minisign") || c.starts_with("incus launch")),
+            .any(|c| c.starts_with("minisign") || c.starts_with("port launch")),
         "{calls:#?}"
     );
 }
@@ -2387,7 +2434,7 @@ fn a_failed_signature_check_touches_no_machine() {
     fake.answer("minisign", 1, "");
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert_eq!(e, "check the installer's signature: exit 1");
-    assert!(!fake.calls().iter().any(|c| c.starts_with("incus launch")));
+    assert!(!fake.calls().iter().any(|c| c.starts_with("port launch")));
 }
 
 #[test]
@@ -2478,8 +2525,7 @@ impl Dirs {
 
     /// The `instance.env` the machine was given.
     fn instance_env_pushed(fake: &Fake) -> String {
-        fake.pushed
-            .borrow()
+        fake.pushed()
             .iter()
             .find(|(k, _)| k.ends_with("/instance/instance.env"))
             .map(|(_, v)| v.clone())
@@ -2519,7 +2565,8 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
             gid: 1002,
         },
         &src,
-    );
+    )
+    .unwrap();
     let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
     assert_eq!(
         order,
@@ -2529,7 +2576,7 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
             "point tehas at the instance",
             "push the tokens",
             "push the app's key",
-            "tehas setup",
+            SETUP_STEP,
             "remove the app key setup was given",
             "enable the cleaner's timer",
             "start the enabled timers and paths",
@@ -2545,8 +2592,8 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
         .unwrap();
     assert_eq!(
         args(push),
-        "file push /tmp/x/github-app.pem acme-web/home/tehas/.config/tehas/github-app.pem.setup \
-         --uid 1001 --gid 1002 --mode 0600"
+        "port push /tmp/x/github-app.pem acme-web/home/tehas/.config/tehas/github-app.pem.setup \
+         as 1001:1002 mode 0600"
     );
     let rm = steps
         .iter()
@@ -2554,7 +2601,7 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
         .unwrap();
     assert_eq!(
         args(rm),
-        "exec acme-web -- rm -f -- /home/tehas/.config/tehas/github-app.pem.setup"
+        "port exec acme-web: rm -f -- /home/tehas/.config/tehas/github-app.pem.setup"
     );
 }
 
@@ -2570,15 +2617,16 @@ fn from_a_checkout_the_apps_key_goes_where_tehas_reads_it() {
             gid: 1002,
         },
         &src,
-    );
+    )
+    .unwrap();
     let push = steps
         .iter()
         .find(|s| s.what == "push the app's key")
         .unwrap();
     assert_eq!(
         args(push),
-        "file push /tmp/x/github-app.pem acme-web/home/tehas/.config/tehas/github-app.pem \
-         --uid 1001 --gid 1002 --mode 0600"
+        "port push /tmp/x/github-app.pem acme-web/home/tehas/.config/tehas/github-app.pem \
+         as 1001:1002 mode 0600"
     );
     assert!(
         !steps
@@ -2625,7 +2673,7 @@ fn create_writes_only_the_app_id() {
         "nothing is looked up for tehas: {:?}",
         fake.logins.borrow()
     );
-    let pushed = fake.pushed.borrow();
+    let pushed = fake.pushed();
     let (_, tokens) = pushed
         .iter()
         .find(|(k, _)| k.ends_with(".config/tehas/env"))
@@ -2634,9 +2682,9 @@ fn create_writes_only_the_app_id() {
     let calls = fake.calls();
     let key = calls
         .iter()
-        .find(|c| c.starts_with("incus file push /") && c.contains("github-app.pem.setup"))
+        .find(|c| c.starts_with("port push /") && c.contains("github-app.pem.setup"))
         .expect("the key is pushed");
-    assert!(key.ends_with("--mode 0600"), "{key}");
+    assert!(key.ends_with("mode 0600"), "{key}");
 }
 
 #[test]
@@ -2781,8 +2829,11 @@ fn a_release_read_that_fails_touches_no_machine() {
         "{e}"
     );
     assert!(
-        !fake.calls().iter().any(|c| c.starts_with("incus")),
-        "{:#?}",
+        fake.port
+            .calls()
+            .iter()
+            .all(|c| matches!(c, Call::Exec(..))),
+        "only the question whether it runs the tag: {:#?}",
         fake.calls()
     );
 }
@@ -2819,9 +2870,9 @@ impl Dirs {
 }
 
 const ENV_AT: &str = "acme-web/home/tehas/.config/tehas/env";
-const ENABLE: &str = "runuser -u tehas -- systemctl --user enable tehas-mcp.service";
-const RESTART: &str = "runuser -u tehas -- systemctl --user restart tehas-mcp.service";
-const TRY_RESTART: &str = "runuser -u tehas -- sh -c systemctl --user is-active --quiet \
+const ENABLE: &str = "as tehas: systemctl --user enable tehas-mcp.service";
+const RESTART: &str = "as tehas: systemctl --user restart tehas-mcp.service";
+const TRY_RESTART: &str = "as tehas: sh -c systemctl --user is-active --quiet \
                            tehas-mcp.service || exit 0; exec systemctl --user try-restart \
                            tehas-mcp.service";
 
@@ -2882,7 +2933,8 @@ fn the_install_switches_the_mcp_server_on_last_when_asked() {
                 gid: 1002,
             },
             &src,
-        );
+        )
+        .unwrap();
         let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
         assert_eq!(
             order[order.len() - 3..],
@@ -2895,11 +2947,7 @@ fn the_install_switches_the_mcp_server_on_last_when_asked() {
         );
         assert_eq!(
             args(&steps[steps.len() - 2]),
-            format!(
-                "exec acme-web --cwd /home/tehas --env XDG_RUNTIME_DIR=/run/user/1001 \
-                 --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} \
-                 -- {ENABLE}"
-            )
+            format!("port exec acme-web in /home/tehas {ENABLE}")
         );
         assert!(args(steps.last().unwrap()).ends_with(RESTART));
         assert!(
@@ -2915,7 +2963,8 @@ fn the_install_switches_the_mcp_server_on_last_when_asked() {
             gid: 1002,
         },
         &sources(&files, checkout()),
-    );
+    )
+    .unwrap();
     assert!(!steps.iter().any(|s| s.what.contains("switch the MCP")));
     assert!(!steps.iter().any(|s| s.what.contains("start the MCP")));
 }
@@ -2934,7 +2983,8 @@ fn an_install_with_no_mcp_ends_a_running_server_and_its_old_keys() {
                 gid: 1002,
             },
             &sources(&files, from),
-        );
+        )
+        .unwrap();
         let last = steps.last().unwrap();
         assert_eq!(last.what, "restart a running MCP server on the new env");
         assert!(
@@ -2956,7 +3006,7 @@ fn create_switches_a_chat_factorys_mcp_server_on() {
     let fake = fresh_release_machine();
     run_create(&fake, &d, &s).unwrap();
     let calls = fake.calls();
-    let env = fake.pushed.borrow()[ENV_AT].clone();
+    let env = fake.pushed()[ENV_AT].clone();
     assert!(
         env.contains(&format!("TEHAS_MCP=1\nTEHAS_MCP_KEYS={MCP_KEY}\n")),
         "{env}"
@@ -2974,7 +3024,7 @@ fn create_switches_a_chat_factorys_mcp_server_on() {
     };
     let tokens = calls
         .iter()
-        .position(|c| c.contains(&format!("{ENV_AT} --uid")))
+        .position(|c| c.contains(&format!("{ENV_AT} as")))
         .unwrap();
     let check = at("./install.sh --check");
     assert!(tokens < check && check < at(ENABLE) && at(ENABLE) < at(RESTART));
@@ -3004,7 +3054,7 @@ fn a_factory_taken_out_of_the_workshop_has_its_server_restarted_without_the_keys
     let s = d.release();
     let fake = fresh_release_machine();
     run_create(&fake, &d, &s).unwrap();
-    let env = fake.pushed.borrow()[ENV_AT].clone();
+    let env = fake.pushed()[ENV_AT].clone();
     assert!(!env.contains(MCP_KEY), "{env}");
     assert!(fake.calls().iter().any(|c| c.ends_with(TRY_RESTART)));
 }
@@ -3017,7 +3067,7 @@ fn a_factory_outside_the_chat_is_left_as_its_tokens_say() {
     s.workshop = Some(chat_of(&["acme-api"]));
     let fake = fresh_release_machine();
     run_create(&fake, &d, &s).unwrap();
-    let env = fake.pushed.borrow()[ENV_AT].clone();
+    let env = fake.pushed()[ENV_AT].clone();
     assert!(!env.contains("TEHAS_MCP"), "{env}");
     assert!(!fake.calls().iter().any(|c| c.ends_with(ENABLE)));
     assert!(!fake.calls().iter().any(|c| c.ends_with(RESTART)));
@@ -3030,20 +3080,13 @@ const LIVE_ENV: &str = "/home/tehas/.config/tehas/instance/instance.env";
 const REFUSED: &str =
     "TEHAS_MILLWRIGHT_LOGIN is not valid: expected one GitHub login (see instance.env)";
 
-fn setup_line() -> String {
-    format!(
-        "incus exec acme-web --cwd /home/tehas --env XDG_RUNTIME_DIR=/run/user/1001 \
-         --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} \
-         -- runuser -u tehas -- /home/tehas/tehas/current/bin/tehas setup"
-    )
-}
+/// The start of the release's setup command.
+const SETUP: &str = "/home/tehas/tehas/current/bin/tehas setup";
 
 /// A factory made before: the user is there, tehas at the tag, and the files
 /// an earlier create left.
 fn running_factory() -> Fake {
     let fake = Fake::default();
-    fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
-    fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
     fake.file(LIVE_ENV, "TEHAS_REPO=acme/web\n# the one that works\n");
     fake.file(&format!("{CONFIG}/instance/models.json"), MODELS);
     fake.file(&format!("{CONFIG}/instance/settings.json"), "{}\n");
@@ -3060,7 +3103,7 @@ fn a_refused_setup_puts_the_previous_files_back_byte_for_byte() {
     let d = Dirs::new();
     let fake = running_factory();
     let before = fake.files_under(CONFIG);
-    fake.answer_err(&setup_line(), 78, REFUSED);
+    fake.exits(SETUP, 78, REFUSED);
     let mut said = Vec::new();
     let e = create(
         &fake,
@@ -3083,13 +3126,13 @@ fn a_refused_setup_puts_the_previous_files_back_byte_for_byte() {
         "the files tehas accepted last, and nothing kept beside them"
     );
     assert!(
-        fake.pushed.borrow()[&format!("acme-web{LIVE_ENV}")].contains("TEHAS_CONTROL_ISSUE"),
+        fake.pushed()[&format!("acme-web{LIVE_ENV}")].contains("TEHAS_CONTROL_ISSUE"),
         "the new one was pushed before setup refused it"
     );
     let calls = fake.calls();
     let setup = calls
         .iter()
-        .position(|c| c.starts_with(&setup_line()))
+        .position(|c| c.contains(&format!(": {SETUP}")))
         .unwrap();
     assert!(
         !calls[setup..]
@@ -3104,11 +3147,166 @@ fn a_refused_setup_puts_the_previous_files_back_byte_for_byte() {
     );
 }
 
+/// A push that gets no answer may have been made: the files are put back as
+/// for a refused setup, and nothing after the push runs.
+#[test]
+fn a_push_that_times_out_puts_the_previous_files_back() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    let before = fake.files_under(CONFIG);
+    fake.port
+        .lose_answer(MachineOp::Push, Times::Once, LostAs::NoAnswer);
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.starts_with("push instance.env: incus: no answer in 25s"),
+        "{e}"
+    );
+    assert!(e.contains("previous files are back"), "{e}");
+    assert!(
+        fake.pushed()[&format!("acme-web{LIVE_ENV}")].contains("TEHAS_CONTROL_ISSUE"),
+        "the push was made before its answer was lost"
+    );
+    assert_eq!(fake.files_under(CONFIG), before);
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.contains(&format!(": {SETUP}")))
+    );
+}
+
+/// A setup that outlives its bound may have taken the files: it is killed,
+/// its step fails as one that may have happened, and the previous files are
+/// put back, as for a setup that refused them.
+#[test]
+fn a_setup_past_its_bound_puts_the_previous_files_back() {
+    let setup_at = |fake: &Fake| {
+        fake.port
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, Call::Exec(..)))
+            .position(|c| told(c).contains(&format!(": {SETUP}")))
+            .expect("setup runs")
+    };
+    let whole = running_factory();
+    let d = Dirs::new();
+    run_create(&whole, &d, &d.release()).unwrap();
+    let at = setup_at(&whole);
+
+    let d = Dirs::new();
+    let fake = running_factory();
+    let before = fake.files_under(CONFIG);
+    fake.port
+        .lose_answer(MachineOp::Exec, Times::Nth(at), LostAs::NoAnswer);
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.starts_with("tehas setup: incus: no answer in 7200s"),
+        "{e}"
+    );
+    assert!(e.contains("previous files are back"), "{e}");
+    assert_eq!(fake.files_under(CONFIG), before);
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.ends_with("./install.sh --check")),
+        "nothing after setup runs"
+    );
+    let Call::Exec(_, run, _) = fake
+        .port
+        .calls()
+        .into_iter()
+        .filter(|c| matches!(c, Call::Exec(..)))
+        .nth(at)
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(run.within, provision::Bound::Within(provision::SETUP_BOUND));
+}
+
+/// A setup past its limit in the machine is ended there, before the host
+/// stops waiting: nothing of it is left to write the files the install then
+/// puts back, and nothing after it runs.
+#[test]
+fn a_setup_past_its_limit_in_the_machine_puts_the_previous_files_back() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    let before = fake.files_under(CONFIG);
+    fake.answers_with(
+        SETUP,
+        Ran {
+            ended: Ended::GuestLimit,
+            stdout: Vec::new(),
+            said: "building the sandbox image".to_owned(),
+        },
+    );
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.starts_with("tehas setup: ended by its limit: building the sandbox image; "),
+        "{e}"
+    );
+    assert!(e.contains("previous files are back"), "{e}");
+    assert_eq!(fake.files_under(CONFIG), before);
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.ends_with("./install.sh --check")),
+        "nothing after setup runs"
+    );
+    let setup = fake
+        .port
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            Call::Exec(_, run, _) if command_line(&run).starts_with(SETUP) => Some(run),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        setup.guest_limit,
+        provision::guest_limit(provision::SETUP_BOUND)
+    );
+}
+
+/// A state the port cannot read is neither running nor stopped: the create
+/// stops before it changes the machine.
+#[test]
+fn an_odd_state_stops_the_create_before_the_machine_is_touched() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    let before = fake.files_under(CONFIG);
+    fake.port.fail(
+        MachineOp::State,
+        Times::Always,
+        odd(MachineOp::State, "Thawing"),
+    );
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.starts_with("read the state of acme-web: ") && e.contains("Thawing"),
+        "{e}"
+    );
+    assert!(
+        fake.port.never(|c| matches!(
+            c,
+            Call::Launch(..)
+                | Call::Start(_)
+                | Call::Resize(..)
+                | Call::Push(..)
+                | Call::SetNic(..)
+        )),
+        "{:#?}",
+        fake.calls()
+    );
+    assert_eq!(fake.files_under(CONFIG), before);
+}
+
 #[test]
 fn a_refused_setup_of_a_first_create_leaves_no_instance_files() {
     let d = Dirs::new();
     let fake = fresh_release_machine();
-    fake.answer_err(&setup_line(), 78, REFUSED);
+    fake.exits(SETUP, 78, REFUSED);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
         e.starts_with(&format!("tehas setup: exit 78: {REFUSED}")),
@@ -3116,9 +3314,7 @@ fn a_refused_setup_of_a_first_create_leaves_no_instance_files() {
     );
     assert!(e.contains("nothing was there before"), "{e}");
     assert!(
-        fake.pushed
-            .borrow()
-            .contains_key(&format!("acme-web{LIVE_ENV}")),
+        fake.pushed().contains_key(&format!("acme-web{LIVE_ENV}")),
         "pushed, then removed"
     );
     assert_eq!(fake.files_under(CONFIG), [], "nothing half-made is left");
@@ -3134,12 +3330,7 @@ fn a_successful_create_leaves_no_copies() {
         !files.iter().any(|(p, _)| p.contains("industry-kept")),
         "{files:#?}"
     );
-    assert!(
-        fake.files
-            .borrow()
-            .keys()
-            .all(|p| !p.contains("industry-kept"))
-    );
+    assert!(fake.paths().iter().all(|p| !p.contains("industry-kept")));
     let live = files.iter().find(|(p, _)| p == LIVE_ENV).unwrap();
     assert!(live.1.contains("TEHAS_MAX_CYCLES=1"), "the new one");
     let calls = fake.calls();
@@ -3150,7 +3341,7 @@ fn a_successful_create_leaves_no_copies() {
             .unwrap_or_else(|| panic!("{part} not in {calls:#?}"))
     };
     assert!(
-        at("-- cp -a --") < at(&format!("acme-web{LIVE_ENV}")),
+        at(": cp -a --") < at(&format!("acme-web{LIVE_ENV}")),
         "copied aside before the push"
     );
 }
@@ -3163,11 +3354,7 @@ fn a_copy_left_from_a_create_that_did_not_finish_stops_before_the_push() {
     let before = fake.files_under(CONFIG);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains(&format!("{CONFIG}/industry-kept")), "{e}");
-    assert!(
-        fake.pushed.borrow().is_empty(),
-        "{:#?}",
-        fake.pushed.borrow()
-    );
+    assert!(fake.pushed().is_empty(), "{:#?}", fake.pushed());
     assert_eq!(fake.files_under(CONFIG), before);
 }
 
@@ -3175,33 +3362,17 @@ fn a_copy_left_from_a_create_that_did_not_finish_stops_before_the_push() {
 fn a_machine_whose_files_cannot_be_listed_is_not_touched() {
     let d = Dirs::new();
     let fake = running_factory();
-    fake.answer_err(
-        &format!(
-            "ask: incus exec acme-web --cwd /home/tehas --env XDG_RUNTIME_DIR=/run/user/1001 \
-             --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} \
-             -- runuser -u tehas -- find"
-        ),
-        1,
-        "find: permission denied",
-    );
+    fake.exits("find", 1, "find: permission denied");
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("permission denied"), "{e}");
-    assert!(fake.pushed.borrow().is_empty());
+    assert!(fake.pushed().is_empty());
 }
 
 #[test]
 fn a_failure_after_setup_accepted_the_files_keeps_them() {
     let d = Dirs::new();
     let fake = running_factory();
-    fake.answer(
-        &format!(
-            "incus exec acme-web --cwd /home/tehas/tehas/current --env XDG_RUNTIME_DIR=/run/user/1001 \
-             --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} \
-             -- runuser -u tehas -- ./install.sh --check"
-        ),
-        1,
-        "",
-    );
+    fake.exits("./install.sh --check", 1, "");
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert_eq!(e, "install.sh --check: exit 1");
     let files = fake.files_under(CONFIG);
@@ -3214,16 +3385,15 @@ fn a_failure_after_setup_accepted_the_files_keeps_them() {
 fn a_refused_setup_of_an_app_removes_the_key_it_was_given() {
     let d = Dirs::new();
     let fake = running_factory();
-    fake.answer_err(&setup_line(), 78, REFUSED);
+    fake.exits(SETUP, 78, REFUSED);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains(REFUSED), "{e}");
     assert!(
         !fake
-            .files
-            .borrow()
-            .contains_key(&format!("{CONFIG}/github-app.pem.setup")),
+            .paths()
+            .contains(&format!("{CONFIG}/github-app.pem.setup")),
         "{:#?}",
-        fake.files.borrow()
+        fake.paths()
     );
     assert!(
         !fake
@@ -3241,21 +3411,24 @@ fn keeping_and_putting_back_carry_no_secret_in_their_args() {
         gid: 1002,
     };
     let steps: Vec<Step> = keep_steps(&machine(), ids, &kept)
+        .unwrap()
         .into_iter()
-        .chain(restore_steps(&machine(), ids, &kept))
-        .chain(forget_steps(&machine(), ids, &kept))
+        .chain(restore_steps(&machine(), ids, &kept).unwrap())
+        .chain(forget_steps(&machine(), ids, &kept).unwrap())
         .collect();
     assert!(!steps.is_empty());
     for s in &steps {
         assert!(s.env.is_empty() && s.stdin.is_none(), "{}", s.what);
+        let run = run_of(s);
         assert!(
-            step_line(s).args.iter().any(|a| a == "runuser"),
+            matches!(&run.who, Who::User { name, .. } if *name == tehas()),
             "as the factory's user: {}",
             s.what
         );
+        assert!(run.stdin.is_none(), "{}", s.what);
         assert!(
-            !step_line(s)
-                .args
+            !run.cmd
+                .args()
                 .iter()
                 .any(|a| a.contains("GH_TOKEN") || a.contains(TOKEN)),
             "{}",
@@ -3279,7 +3452,7 @@ fn create_starts_the_enabled_timers_and_paths_before_the_check() {
     ] {
         let mut src = sources(&files, from);
         src.mcp = mcp;
-        let steps = install_steps(&machine(), ids, &src);
+        let steps = install_steps(&machine(), ids, &src).unwrap();
         let start = steps
             .iter()
             .position(|s| s.what == "start the enabled timers and paths")
@@ -3314,7 +3487,7 @@ fn create_enables_the_cleaners_timer_before_the_start() {
     };
     for from in [checkout(), From::Release { setup: &setup }] {
         let src = sources(&files, from);
-        let steps = install_steps(&machine(), ids, &src);
+        let steps = install_steps(&machine(), ids, &src).unwrap();
         let at = |what: &str| steps.iter().position(|s| s.what == what).unwrap();
         let enable = at("enable the cleaner's timer");
         assert!(enable < at("start the enabled timers and paths"));
@@ -3339,12 +3512,13 @@ fn the_edge_router_starts_only_where_its_timers_are_enabled() {
         &machine(),
         ids,
         &sources(&files, From::Release { setup: &setup }),
-    );
+    )
+    .unwrap();
     let at = |what: &str| steps.iter().position(|s| s.what == what).unwrap();
     let router = at("start the edge router where it is wanted");
     assert!(at("start the enabled timers and paths") < router);
     assert!(router < at("install.sh --check"));
-    let script = step_line(&steps[router]).args.last().unwrap();
+    let script = run_of(&steps[router]).cmd.args().last().unwrap();
     let (gate, start) = script.split_once("|| exit 0;").expect("a gate");
     assert!(gate.contains("is-enabled -q tehas-preview.timer"));
     assert!(start.contains(". /home/tehas/tehas/env.sh"), "{start}");
@@ -3363,7 +3537,11 @@ const IDS: Ids = Ids {
 #[test]
 fn an_empty_machine_table_adds_nothing() {
     let none = settings::FactoryMachine::default();
-    assert!(machine_extra_steps(&machine(), IDS, &none).is_empty());
+    assert!(
+        machine_extra_steps(&machine(), IDS, &none)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -3372,7 +3550,7 @@ fn packages_are_installed_once_and_never_upgraded() {
         packages: vec!["sqlite3".into(), "zstd".into()],
         ssh_keys: Vec::new(),
     };
-    let steps = machine_extra_steps(&machine(), IDS, &extra);
+    let steps = machine_extra_steps(&machine(), IDS, &extra).unwrap();
     let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
     assert_eq!(
         order,
@@ -3381,21 +3559,25 @@ fn packages_are_installed_once_and_never_upgraded() {
             "install the factory's packages"
         ]
     );
-    let there = ["exec", "acme-web", "--", "dpkg", "-s", "sqlite3", "zstd"].map(str::to_owned);
+    let there = Run::new(
+        Who::Root,
+        GuestCommand::new("dpkg", &["-s", "sqlite3", "zstd"]).unwrap(),
+        ASK_BOUND,
+    );
     for s in &steps {
         assert_eq!(
             s.unless,
-            Some(Probe::Host(HostLine {
-                program: step_line(s).program,
-                args: there.to_vec()
-            })),
+            Some(Probe::Machine {
+                on: "acme-web".to_owned(),
+                run: there.clone(),
+            }),
             "{}",
             s.what
         );
     }
     assert!(
         args(&steps[1]).ends_with(
-            "-- env DEBIAN_FRONTEND=noninteractive apt-get install -y -q -- sqlite3 zstd"
+            ": env DEBIAN_FRONTEND=noninteractive apt-get install -y -q -- sqlite3 zstd"
         ),
         "{}",
         args(&steps[1])
@@ -3410,13 +3592,17 @@ fn keys_make_the_machine_offer_ssh_for_the_factory_user_alone() {
         packages: vec!["sqlite3".into()],
         ssh_keys: vec![key.into()],
     };
-    let steps = machine_extra_steps(&machine(), IDS, &extra);
+    let steps = machine_extra_steps(&machine(), IDS, &extra).unwrap();
     let step = |what: &str| steps.iter().find(|s| s.what == what).unwrap();
     assert!(
         args(step("install the factory's packages")).ends_with("-- sqlite3 openssh-server"),
         "sshd comes with the keys"
     );
-    let rules = step("write sshd's rules").stdin.as_deref().unwrap();
+    // What each run is given, as the machine is given it.
+    let fake = Fake::default();
+    run_steps(&fake, &steps, &mut |_: &str| {}).unwrap();
+    let given = |part: &str| String::from_utf8(fake.input_of(part).unwrap()).unwrap();
+    let rules = given("tee /etc/ssh/sshd_config.d/10-industry.conf");
     for line in [
         "PasswordAuthentication no",
         "KbdInteractiveAuthentication no",
@@ -3426,7 +3612,10 @@ fn keys_make_the_machine_offer_ssh_for_the_factory_user_alone() {
         assert!(rules.lines().any(|l| l == line), "{line} in {rules}");
     }
     let keys = step("write the keys that may log in");
-    assert_eq!(keys.stdin.as_deref(), Some("ssh-ed25519 AAAA millwright\n"));
+    assert_eq!(
+        given("tee -- /home/tehas/.ssh/authorized_keys"),
+        "ssh-ed25519 AAAA millwright\n"
+    );
     assert!(!args(keys).contains(key), "the keys go on standard input");
     for what in [
         "make ~/.ssh",
@@ -3434,7 +3623,7 @@ fn keys_make_the_machine_offer_ssh_for_the_factory_user_alone() {
         "close the keys file",
     ] {
         assert!(
-            args(step(what)).contains("runuser -u tehas --"),
+            args(step(what)).contains(" as tehas"),
             "root does not write in a directory the user owns: {what}"
         );
     }
@@ -3453,7 +3642,7 @@ fn openssh_named_in_packages_is_not_named_twice() {
         packages: vec!["openssh-server".into()],
         ssh_keys: vec!["ssh-ed25519 AAAA".into()],
     };
-    let steps = machine_extra_steps(&machine(), IDS, &extra);
+    let steps = machine_extra_steps(&machine(), IDS, &extra).unwrap();
     assert_eq!(args(&steps[1]).matches("openssh-server").count(), 1);
 }
 
@@ -3469,6 +3658,14 @@ impl TimesOut {
 }
 
 impl Runner for TimesOut {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn ask(&self, program: &str, _args: &[String]) -> io::Result<Output> {
         Err(io::Error::new(
             io::ErrorKind::TimedOut,
@@ -3532,6 +3729,14 @@ impl Booting {
 }
 
 impl Runner for Booting {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         Ok(self.call(program, args))
     }
@@ -3778,6 +3983,250 @@ fn a_question_of_the_real_runner_is_still_answered() {
     assert_eq!(out.stderr, "no good");
 }
 
+/// A run of the real runner is answered as before: its exit status is the
+/// answer, and a command that answers at once is not ended by the bound on
+/// a run. The wait is the one a streamed run already takes
+/// (`local_kills_a_streamed_run_at_its_bound` ends it at a bound of its
+/// own); what this pins is that the plain `run` and `run_env` of the real
+/// runner go through it, since a command that never answers can no longer
+/// run on for ever.
+#[test]
+fn a_run_of_the_real_runner_is_still_answered() {
+    let out = provision::create::System.run("true", &line(&[])).unwrap();
+    assert_eq!(out.status, Some(0));
+
+    let out = provision::create::System
+        .run_env("sh", &line(&["-c", "exit 3"]), &[])
+        .unwrap();
+    assert_eq!(out.status, Some(3));
+
+    let out = provision::create::System
+        .run_env(
+            "sh",
+            &line(&["-c", "printf '%s' \"$ANSWER\""]),
+            &[(ANSWER.0.to_owned(), ANSWER.1.to_owned())],
+        )
+        .unwrap();
+    assert_eq!(out.status, Some(0));
+}
+
+/// The bound ends the child's whole group, not the child alone, when no
+/// terminal is there: a shell that starts a `sleep` does not live on past
+/// the bound, and neither does the `sleep`. Killing the child alone was
+/// what a bound did first, and a grandchild (an `sh -c` child's program, a
+/// `timeout`'s child) ran on past it, which is what millwright's
+/// `Kill::Group` is for (crates/millwright/src/bounded.rs). The runs are
+/// made by this test binary again under `setsid`, in a session with no
+/// terminal, whichever terminal the tests have.
+#[test]
+fn a_bounded_run_ends_the_whole_group_at_the_bound() {
+    let out = Command::new("setsid")
+        .arg("-w")
+        .args(again())
+        .env(SESSION, "group")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "the runs were made: {said}");
+}
+
+/// A child on a terminal keeps the caller's group, so it is in the
+/// terminal's foreground group: it reads the terminal, as ssh asks for a
+/// host key or a password there, where a group of its own would be stopped
+/// at that read; and the Ctrl-C the terminal sends reaches it. Both are
+/// made under `script`, which gives this test binary run again a terminal
+/// of its own.
+#[test]
+fn a_child_on_a_terminal_reads_it_and_hears_its_ctrl_c() {
+    let mut read = Pty::start("tty-read", &[]);
+    read.type_in(b"hello\n");
+    assert!(
+        read.saw("got:hello", Duration::from_secs(8)),
+        "the child read the terminal: {}",
+        read.said()
+    );
+    drop(read);
+
+    let dir = testing::TestDir::new("provision-ctrl-c");
+    let mark = dir.join("heard");
+    let mut int = Pty::start("tty-int", &[(MARK, &mark.display().to_string())]);
+    assert!(
+        int.saw("ready", Duration::from_secs(8)),
+        "the child started: {}",
+        int.said()
+    );
+    int.type_in(b"\x03");
+    let began = Instant::now();
+    while !mark.exists() && began.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(mark.exists(), "the child heard the Ctrl-C: {}", int.said());
+}
+
+/// Names what [`in_a_session_of_its_own`] does when it is run again.
+const SESSION: &str = "PROVISION_SESSION_TEST";
+/// The file the child that hears a Ctrl-C makes.
+const MARK: &str = "PROVISION_SESSION_MARK";
+
+/// This test binary's line to run [`in_a_session_of_its_own`] alone.
+fn again() -> Vec<String> {
+    vec![
+        std::env::current_exe().unwrap().display().to_string(),
+        "--exact".to_owned(),
+        "create::in_a_session_of_its_own".to_owned(),
+        "--nocapture".to_owned(),
+        "--test-threads=1".to_owned(),
+    ]
+}
+
+/// This test binary run again under `script`, on a terminal of its own:
+/// what it prints is kept, and what is typed reaches the terminal.
+struct Pty {
+    child: std::process::Child,
+    out: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Pty {
+    fn start(mode: &str, env: &[(&str, &str)]) -> Pty {
+        let line = again()
+            .iter()
+            .map(|w| format!("'{w}'"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut child = Command::new("script")
+            .args(["-q", "-e", "-c", &line, "/dev/null"])
+            .env(SESSION, mode)
+            .envs(env.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let out: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let (mut pipe, kept) = (child.stdout.take().unwrap(), Arc::clone(&out));
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 1024];
+            while let Ok(n) = io::Read::read(&mut pipe, &mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                kept.lock().unwrap().extend_from_slice(&chunk[..n]);
+            }
+        });
+        Pty { child, out }
+    }
+
+    fn type_in(&mut self, bytes: &[u8]) {
+        let stdin = self.child.stdin.as_mut().unwrap();
+        io::Write::write_all(stdin, bytes).unwrap();
+        io::Write::flush(stdin).unwrap();
+    }
+
+    fn said(&self) -> String {
+        String::from_utf8_lossy(&self.out.lock().unwrap()).into_owned()
+    }
+
+    /// Whether the terminal showed `text` within `bound`.
+    fn saw(&self, text: &str, bound: Duration) -> bool {
+        let began = Instant::now();
+        while began.elapsed() < bound {
+            if self.said().contains(text) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+}
+
+impl Drop for Pty {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The side of the tests above that runs in a session of its own, under
+/// `setsid` or `script`: it does what [`SESSION`] names. Run as one of the
+/// tests, with no [`SESSION`], it does nothing.
+#[test]
+fn in_a_session_of_its_own() {
+    let bound = Duration::from_secs(1);
+    match std::env::var(SESSION).as_deref() {
+        Ok("group") => {
+            // Each sleep is named for this run alone, a length no other
+            // test asks for and this process's id, so a count of them on
+            // the whole host sees no other worktree's.
+            let me = std::process::id();
+            let system = provision::create::System;
+            let run = |length: &str, cmd: &str| {
+                let cmd = line(&["-c", cmd]);
+                match length {
+                    "77" => system.run_env_within("sh", &cmd, &[], bound),
+                    "78" => system.ask_within("sh", &cmd, bound),
+                    _ => system.run_last_error_within("sh", &cmd, &[], bound),
+                }
+                .unwrap_err()
+            };
+            for length in ["77", "78", "79"] {
+                let sleep = format!("sleep {length}.{me}");
+                let e = run(length, &format!("{sleep} & wait"));
+                assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
+                std::thread::sleep(Duration::from_millis(200));
+                assert_eq!(running_anywhere(&sleep), 0, "a grandchild ran on: {sleep}");
+            }
+        }
+        Ok("tty-read") => {
+            let out = provision::create::System
+                .run_env_within(
+                    "sh",
+                    &line(&["-c", "read x </dev/tty; echo got:$x >/dev/tty"]),
+                    &[],
+                    Duration::from_secs(10),
+                )
+                .unwrap();
+            assert_eq!(out.status, Some(0));
+        }
+        Ok("tty-int") => {
+            // The Ctrl-C ends this process too, and the terminal hangs up
+            // after it: the child keeps out of the hangup, so its mark says
+            // whether the Ctrl-C reached it, not who went first.
+            let script = "trap 'touch \"$PROVISION_SESSION_MARK\"; exit 0' INT; \
+                          trap '' HUP; echo ready >/dev/tty; i=0; \
+                          while [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done";
+            let _ = provision::create::System.run_env_within(
+                "sh",
+                &line(&["-c", script]),
+                &[],
+                Duration::from_secs(20),
+            );
+        }
+        _ => {}
+    }
+}
+
+/// How many processes answer to exactly `args`, read from `ps`. This counts
+/// beyond this test's own children: the grandchild is the child of a
+/// child, and the group is what the bound must end. The first letter in
+/// brackets keeps the probe's own `grep` line from matching itself.
+fn running_anywhere(args: &str) -> usize {
+    let (head, tail) = args.split_at(1);
+    let probe = format!("ps -eo args= | grep -c '^[{head}]{tail}$'");
+    let out = provision::create::System
+        .ask("sh", &line(&["-c", &probe]))
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .unwrap_or(usize::MAX)
+}
+
 /// `input_within` waits its own bound, not [`ASK_BOUND`]: a shorter one ends
 /// the command sooner, and a longer one lets it run past the bound on a
 /// question. The warehouse post is the command that needs the longer one.
@@ -3909,23 +4358,25 @@ fn every_create_lets_systemd_see_the_size() {
     assert!(reload.unless.is_none(), "applied on every run");
 }
 
-/// The question the resize asks of the machine's state.
-const STATE: &str = "ask: incus query /1.0/instances/acme-web/state";
-
 /// A machine that is there and runs, with the user made.
 fn made_machine() -> Fake {
-    let fake = Fake::default();
-    fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
-    fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
-    fake
+    Fake::default()
 }
+
+/// The machine has `cpus` and `memory_mib`, not its size.
+fn sized(fake: &Fake, cpus: u16, memory_mib: u32) {
+    fake.port
+        .sized(&target(), Size::new(cpus, memory_mib).unwrap());
+}
+
+/// The resize to the factory's size, 4 CPUs and 8 GiB.
+const RESIZED: &str = "port resize acme-web 4 8192MiB";
 
 #[test]
 fn a_running_machine_below_its_size_is_given_it_and_systemd_reloaded() {
     let d = Dirs::new();
     let fake = made_machine();
-    fake.answer("ask: incus config get acme-web limits.cpu", 0, "2\n");
-    fake.answer("ask: incus config get acme-web limits.memory", 0, "4GiB\n");
+    sized(&fake, 2, 4096);
     run_create(&fake, &d, &d.release()).unwrap();
     let calls = fake.calls();
     let at = |start: &str| {
@@ -3934,9 +4385,9 @@ fn a_running_machine_below_its_size_is_given_it_and_systemd_reloaded() {
             .position(|c| c.starts_with(start))
             .unwrap_or_else(|| panic!("no {start} in {calls:#?}"))
     };
-    let set = at("incus config set acme-web limits.cpu=4 limits.memory=8GiB");
-    let reload = at("incus exec acme-web -- systemctl daemon-reload");
-    let slice = at("ask: incus exec acme-web -- systemctl show tehas.slice -p MemoryMax --value");
+    let set = at(RESIZED);
+    let reload = at("port exec acme-web: systemctl daemon-reload");
+    let slice = at("port exec acme-web: systemctl show tehas.slice -p MemoryMax --value");
     let timers = calls
         .iter()
         .position(|c| c.contains("start the enabled") || c.contains("list-unit-files"))
@@ -3945,7 +4396,6 @@ fn a_running_machine_below_its_size_is_given_it_and_systemd_reloaded() {
         set < reload && reload < slice && slice < timers,
         "{calls:#?}"
     );
-    assert!(!calls.iter().any(|c| c.starts_with("incus launch")));
 }
 
 #[test]
@@ -3954,10 +4404,7 @@ fn a_machine_at_its_size_is_left_as_it_is() {
     let fake = made_machine();
     let said = run_create(&fake, &d, &d.release()).unwrap();
     assert!(
-        !fake
-            .calls()
-            .iter()
-            .any(|c| c.starts_with("incus config set")),
+        fake.port.never(|c| matches!(c, Call::Resize(..))),
         "nothing to set"
     );
     assert!(said.iter().any(|l| l == "the machine is at its size"));
@@ -3967,7 +4414,7 @@ fn a_machine_at_its_size_is_left_as_it_is() {
 fn a_running_machine_is_never_given_less_memory() {
     let d = Dirs::new();
     let fake = made_machine();
-    fake.answer("ask: incus config get acme-web limits.memory", 0, "16GiB\n");
+    sized(&fake, 4, 16384);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
         e.contains("16GiB") && e.contains("industry factory drain acme-web"),
@@ -3977,7 +4424,7 @@ fn a_running_machine_is_never_given_less_memory() {
         !fake
             .calls()
             .iter()
-            .any(|c| c.starts_with("incus config set") || c.contains("tehas setup")),
+            .any(|c| c.starts_with("port resize") || c.contains(SETUP)),
         "stopped before the machine was touched"
     );
 }
@@ -3986,18 +4433,17 @@ fn a_running_machine_is_never_given_less_memory() {
 fn a_stopped_machine_is_given_a_smaller_size_before_it_starts() {
     let d = Dirs::new();
     let fake = made_machine();
-    fake.answer("ask: incus config get acme-web limits.memory", 0, "16GiB\n");
-    fake.answer(STATE, 0, r#"{"status":"Stopped"}"#);
-    fake.answer("ask: incus exec acme-web -- true", 1, "");
+    sized(&fake, 4, 16384);
+    // A stopped machine cannot say which tehas it has, so the release is
+    // installed again.
+    fake.port.machine(&target(), Presence::Stopped);
+    publish(&fake, &release_files("v2.0.0"));
     run_create(&fake, &d, &d.release()).unwrap();
     let calls = fake.calls();
-    let set = calls
-        .iter()
-        .position(|c| c.starts_with("incus config set acme-web limits.cpu=4 limits.memory=8GiB"))
-        .unwrap();
+    let set = calls.iter().position(|c| c == RESIZED).unwrap();
     let start = calls
         .iter()
-        .position(|c| c == "ask: incus start acme-web")
+        .position(|c| c == "port start acme-web")
         .unwrap();
     assert!(set < start, "{calls:#?}");
 }
@@ -4006,29 +4452,28 @@ fn a_stopped_machine_is_given_a_smaller_size_before_it_starts() {
 fn a_limit_that_cannot_be_read_stops_the_create() {
     let d = Dirs::new();
     let fake = made_machine();
-    fake.answer_err(
-        "ask: incus config get acme-web limits.cpu",
-        1,
-        "no such key",
+    fake.port.fail(
+        MachineOp::Size,
+        Times::Always,
+        MachineFault::Refused(
+            Refusal::Invalid,
+            Said::new("read limits.cpu of acme-web: no such key"),
+        ),
     );
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("limits.cpu") && e.contains("no such key"), "{e}");
-    assert!(
-        !fake
-            .calls()
-            .iter()
-            .any(|c| c.starts_with("incus config set"))
-    );
+    assert!(fake.port.never(|c| matches!(c, Call::Resize(..))));
 }
 
 #[test]
 fn a_slice_behind_the_size_stops_the_create_before_the_timers_start() {
     let d = Dirs::new();
     let fake = made_machine();
-    fake.answer(
-        "ask: incus exec acme-web -- systemctl show tehas.slice",
-        0,
-        "4294967296\n",
+    fake.port.answer(
+        &target(),
+        &Who::Root,
+        &GuestCommand::new("systemctl", &SLICE_MEMORY_MAX).unwrap(),
+        &[ran(0, b"4294967296\n", "")],
     );
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("tehas.slice") && e.contains("4.0 GiB"), "{e}");
@@ -4041,27 +4486,32 @@ fn a_slice_behind_the_size_stops_the_create_before_the_timers_start() {
     );
 }
 
-const RELEASE_CHECK: &str = "--cwd /home/tehas/tehas/current --env XDG_RUNTIME_DIR=/run/user/1001 \
-     --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus";
+/// A run as the factory's user in the release's tree.
+const RELEASE_CHECK: &str = "in /home/tehas/tehas/current as tehas";
 
 #[test]
 fn a_create_over_a_release_whose_check_fails_levels_the_tools_first() {
     let d = Dirs::new();
     let fake = running_factory();
-    let check = format!(
-        "ask: incus exec acme-web {RELEASE_CHECK} --env {PATH} -- runuser -u tehas -- \
-         ./install.sh --check"
+    // The check fails until the tools are level, then passes.
+    fake.port.answer(
+        &target(),
+        &Who::User {
+            name: tehas(),
+            session: Some(1001),
+        },
+        &GuestCommand::new("./install.sh", &["--check"]).unwrap(),
+        &[ran(1, b"", ""), ran(0, b"", "")],
     );
-    fake.answer(&check, 1, "");
     let said = run_create(&fake, &d, &d.release()).unwrap();
     let calls = fake.calls();
     let at = |end: &str| {
         calls
             .iter()
-            .rposition(|c| c.starts_with("incus exec acme-web") && c.ends_with(end))
+            .rposition(|c| c.starts_with("port exec acme-web") && c.ends_with(end))
             .unwrap_or_else(|| panic!("{end} not in {calls:#?}"))
     };
-    let bootstrap = at("-- runuser -u tehas -- ./bootstrap.sh user");
+    let bootstrap = at("as tehas: ./bootstrap.sh user");
     assert!(
         calls[bootstrap].contains(RELEASE_CHECK),
         "the new tree's: {}",
@@ -4114,7 +4564,7 @@ fn create_hands_the_factory_industrys_version() {
     let d = Dirs::new();
     let fake = fresh_release_machine();
     run_create(&fake, &d, &d.release()).unwrap();
-    let env = fake.pushed.borrow()[ENV_AT].clone();
+    let env = fake.pushed()[ENV_AT].clone();
     assert!(
         env.ends_with(&format!(
             "# Set by industry: the industry that runs this factory.\nTEHAS_MANAGER_VERSION=v{0}\n",
@@ -4143,7 +4593,7 @@ fn an_install_writes_the_version_it_is_given() {
         &mut |_: &str| {},
     )
     .unwrap();
-    let env = fake.pushed.borrow()[ENV_AT].clone();
+    let env = fake.pushed()[ENV_AT].clone();
     assert!(env.ends_with("\nTEHAS_MANAGER_VERSION=v9.8.7\n"), "{env}");
 }
 
@@ -4221,7 +4671,7 @@ fn create_gives_a_factory_its_own_app_and_industrys_app_as_its_millwright() {
     let d = Dirs::new();
     let s = with_factory_app(&d, "v2.0.0", true);
     // tehas v2.0.0 is already on the machine: nothing is downloaded.
-    let fake = fresh_machine();
+    let fake = Fake::default();
     run_create(&fake, &d, &s).unwrap();
     let env = Dirs::instance_env_pushed(&fake);
     let ids: Vec<&str> = env
@@ -4240,7 +4690,7 @@ fn create_gives_a_factory_its_own_app_and_industrys_app_as_its_millwright() {
         fake.logins.borrow().contains(&APP_ID),
         "industry's login is looked up"
     );
-    let pushed = fake.pushed.borrow();
+    let pushed = fake.pushed();
     let (_, tokens) = pushed
         .iter()
         .find(|(k, _)| k.ends_with(".config/tehas/env"))
@@ -4340,8 +4790,10 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
     );
 }
 
-/// A step on the machine takes no environment, input or last line: one
-/// given them is refused before anything runs, never run without them.
+/// A step on the machine takes no environment, input, last line or host
+/// bound: one given them is refused before anything runs, never run without
+/// them. The bound a machine step waits belongs to the `Run` its act
+/// carries.
 #[test]
 fn a_machine_step_with_a_secret_is_refused() {
     let base = provision::create::boot_step("acme-web");
@@ -4354,13 +4806,229 @@ fn a_machine_step_with_a_secret_is_refused() {
         last_error: true,
         ..base.clone()
     };
-    for step in [base.clone().input("secret".to_owned()), with_env, last] {
+    let bounded = Step {
+        within: Some(Duration::from_secs(60)),
+        ..base.clone()
+    };
+    for step in [
+        base.clone().input("secret".to_owned()),
+        with_env,
+        last,
+        bounded,
+    ] {
         let fake = Fake::default();
         let e = run_steps(&fake, &[step], &mut |_| {}).unwrap_err();
         assert_eq!(
             e,
-            "wait for systemd: a step on the machine takes no environment, input or last line"
+            "wait for systemd: a step on the machine takes no environment, input, last line or bound"
         );
         assert!(fake.calls().is_empty(), "{:?}", fake.calls());
     }
+}
+
+/// The bound a host step's own test gives it: past the bound on a run, as a
+/// step that means to do work is given.
+const OWN_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// A bound is given to a run: a host command keeps it for the runner, a run
+/// on the machine in its `Run`. A step on the machine that is no run, here
+/// the wait for systemd, has none to give, and is refused.
+#[test]
+fn a_bound_is_given_to_a_run_and_refused_elsewhere() {
+    let host = Step::new("build the image", "sh", line(&["/x"]))
+        .within(OWN_BOUND)
+        .unwrap();
+    assert_eq!(host.within, Some(OWN_BOUND));
+
+    let e = provision::create::boot_step("acme-web")
+        .within(OWN_BOUND)
+        .unwrap_err();
+    assert_eq!(e, "wait for systemd: only a run takes a bound");
+}
+
+/// What the runner was given, for the tests of a host step's own bound:
+/// the fake has no clock, so this is where the bound is seen.
+#[derive(Default)]
+struct Bounds {
+    plain: RefCell<Vec<String>>,
+    bounded: RefCell<Vec<(String, Duration)>>,
+    /// The runs that keep their last line, with the bound each was given.
+    last_line: RefCell<Vec<(String, Duration)>>,
+}
+
+impl Runner for Bounds {
+    fn machines(&self) -> impl Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
+    fn ask(&self, _program: &str, _args: &[String]) -> io::Result<Output> {
+        unreachable!("these steps ask no question")
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.plain.borrow_mut().push(Fake::line(program, args));
+        Ok(Output {
+            status: Some(0),
+            ..Output::default()
+        })
+    }
+
+    fn run_env_within(
+        &self,
+        program: &str,
+        args: &[String],
+        _env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        self.bounded
+            .borrow_mut()
+            .push((Fake::line(program, args), bound));
+        Ok(Output {
+            status: Some(0),
+            ..Output::default()
+        })
+    }
+
+    fn run_last_error_within(
+        &self,
+        program: &str,
+        args: &[String],
+        _env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        self.last_line
+            .borrow_mut()
+            .push((Fake::line(program, args), bound));
+        Ok(Output {
+            status: Some(0),
+            ..Output::default()
+        })
+    }
+}
+
+/// A host step that carries a bound of its own reaches the runner through
+/// `run_env_within` with it, the way a step on the machine carries its
+/// limit in its `Run`. A step without one stays a plain run.
+#[test]
+fn a_step_with_a_bound_of_its_own_reaches_the_runner_with_it() {
+    let runner = Bounds::default();
+    let plain = Step::new("make a directory", "install", line(&["-d", "/tmp/x"]));
+    let build = Step::new("build the image", "sh", line(&["/x"]))
+        .within(OWN_BOUND)
+        .unwrap();
+    run_steps(&runner, &[plain, build], &mut |_| {}).unwrap();
+    assert_eq!(*runner.plain.borrow(), ["install -d /tmp/x"]);
+    assert_eq!(
+        *runner.bounded.borrow(),
+        [("sh /x".to_owned(), OWN_BOUND)],
+        "only the step that carries one is bounded"
+    );
+}
+
+/// The runner of the test below: a bounded run gives no answer within its
+/// bound, and every other run fails the same way with no bound to name.
+#[derive(Default)]
+struct NeverAnswers;
+
+impl Runner for NeverAnswers {
+    fn machines(&self) -> impl Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
+    fn ask(&self, _program: &str, _args: &[String]) -> io::Result<Output> {
+        unreachable!("these steps ask no question")
+    }
+
+    fn run(&self, program: &str, _args: &[String]) -> io::Result<Output> {
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{program}: no answer"),
+        ))
+    }
+
+    fn run_env_within(
+        &self,
+        program: &str,
+        _args: &[String],
+        _env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{program}: no answer in {bound:?}"),
+        ))
+    }
+}
+
+/// A host step cut off at its bound is a write whose end no one saw, and
+/// must say so: the machine port keeps that truth in `Sent::Maybe`, and the
+/// host step says it in its line, so a retry or a rollback after a bound
+/// starts from "it may still be running or done", never from "it did not
+/// happen". A plain run's failure keeps its plain words: the bound a step
+/// carries is what adds the truth.
+#[test]
+fn a_bounded_write_at_its_bound_says_it_may_still_be_running() {
+    let step = Step::new("build the image", "sh", line(&["/x"]))
+        .within(OWN_BOUND)
+        .unwrap();
+    let e = run_steps(&NeverAnswers, &[step], &mut |_| {}).unwrap_err();
+    assert_eq!(
+        e,
+        format!("build the image: sh: no answer in {OWN_BOUND:?}: it may still be running or done")
+    );
+
+    let plain = Step::new("make a directory", "install", line(&["-d", "/tmp/x"]));
+    let e = run_steps(&NeverAnswers, &[plain], &mut |_| {}).unwrap_err();
+    assert_eq!(e, "make a directory: install: no answer");
+}
+
+/// A step given both its input and a bound of its own is refused before
+/// anything runs: the steps' runner gives `input` no bound, so the pair
+/// would run with the bound silently dropped. A caller that wants both
+/// says which one it means. The refusal reads as the one for a step on the
+/// machine does.
+#[test]
+fn a_bound_given_with_input_is_refused() {
+    let step = Step::new("write the rules", "tee", line(&["/tmp/rules"]))
+        .input("a secret".to_owned())
+        .within(OWN_BOUND)
+        .unwrap();
+    let fake = Bounds::default();
+    let e = run_steps(&fake, &[step], &mut |_| {}).unwrap_err();
+    assert_eq!(
+        e,
+        "write the rules: a step with a bound of its own takes no input"
+    );
+    assert!(fake.plain.borrow().is_empty() && fake.bounded.borrow().is_empty());
+    assert!(fake.last_line.borrow().is_empty());
+}
+
+/// A step that keeps its last line is ended at its own bound, or at the
+/// bound on a run, 30 minutes, when it has none: no way of running a host
+/// step goes on for ever.
+#[test]
+fn a_last_line_step_is_bounded_with_or_without_a_bound_of_its_own() {
+    let fake = Bounds::default();
+    let own = Step::new("move the state", "sh", line(&["/x"]))
+        .within(OWN_BOUND)
+        .unwrap()
+        .last_line();
+    let flat = Step::new("unpack", "sh", line(&["/y"])).last_line();
+    run_steps(&fake, &[own, flat], &mut |_| {}).unwrap();
+    assert_eq!(
+        *fake.last_line.borrow(),
+        [
+            ("sh /x".to_owned(), OWN_BOUND),
+            ("sh /y".to_owned(), Duration::from_secs(30 * 60)),
+        ]
+    );
+    assert!(fake.plain.borrow().is_empty() && fake.bounded.borrow().is_empty());
 }

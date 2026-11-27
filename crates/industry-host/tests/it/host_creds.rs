@@ -31,6 +31,14 @@ struct Fake {
 }
 
 impl Runner for Fake {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         self.argv
             .borrow_mut()
@@ -42,7 +50,7 @@ impl Runner for Fake {
         };
         let (status, stderr) = match (program, args.first().map(String::as_str)) {
             ("test", _) => match self.probe {
-                Some(None) => return Err(io::Error::other("incus exec: timed out")),
+                Some(None) => return Err(io::Error::other("test: timed out")),
                 Some(Some(code)) => (code, ""),
                 None => (0, ""),
             },

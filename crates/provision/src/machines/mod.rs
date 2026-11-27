@@ -12,7 +12,9 @@ mod values;
 #[cfg(feature = "fakes")]
 pub(crate) mod fake;
 
-pub use fault::{Boot, Did, Ended, Fault, Got, Op, Presence, Refusal, SAID_MAX, Said, Sent};
+pub use fault::{
+    Boot, Did, Ended, Fault, Got, Op, Presence, Refusal, SAID_MAX, Said, Sent, Status,
+};
 pub use names::{
     EnvName, GuestPath, HostPath, Image, Invalid, MachineName, NameSuffix, ProgramName, Service,
     Target, UserName,
@@ -20,7 +22,7 @@ pub use names::{
 pub use traits::{BridgeProbe, MachineHost, MachineState, Machines};
 pub(crate) use values::GIB;
 pub use values::{
-    Bound, Bridge, BridgeSpec, CpuLimit, Force, GuestCommand, GuestFile, HostCommand, Ids, Keep,
-    Kind, Limits, MachineSpec, MemoryLimit, Mode, Nic, Note, OwnNic, Owner, Pool, PutFile, Ran,
-    Reach, RootUsage, Run, Secret, Size, Version, Who,
+    Bound, Bridge, BridgeSpec, CpuLimit, Force, GUEST_KILL_AFTER, GuestCommand, GuestFile,
+    HostCommand, Ids, Keep, Kind, Limits, MachineSpec, MemoryLimit, Mode, Nic, Note, OwnNic, Owner,
+    Pool, PutFile, Ran, Reach, RootUsage, Run, Secret, Size, Version, Who,
 };

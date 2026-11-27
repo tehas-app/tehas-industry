@@ -53,7 +53,7 @@ struct Rig {
 
 /// The workshop with the sign-in, the wizard's access and Obeya's as asked, on
 /// for `FACTORY` alone, `markers` the accounts tehas takes work from there,
-/// and janit's landing cookie.
+/// and jules's landing cookie.
 async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
     let dir = TestDir::new("obeya-api");
     let store = Arc::new(Store::open(&dir.to_path_buf().join("chat.db")).unwrap());
@@ -91,20 +91,20 @@ async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
             markers: markers.iter().map(|m| (*m).to_owned()).collect(),
             machine: Default::default(),
         }],
-        // A private repository with no tickets, janit signed in to it and
+        // A private repository with no tickets, jules signed in to it and
         // able to read it.
         BTreeMap::from([(
             FACTORY.to_owned(),
             Arc::new(tehas_ports::fake::FakeSite::new(
                 &tehas_ports::fake::World::new()
                     .private()
-                    .person(workshop::web::person_key("janit").as_str(), "janit"),
+                    .person(workshop::web::person_key("jules").as_str(), "jules"),
             )) as Arc<dyn tehas_ports::Site>,
         )]),
         None,
     );
     let id = auth
-        .session_for(Person::new("janit".into(), PERSON_TOKEN.into()), now())
+        .session_for(Person::new("jules".into(), PERSON_TOKEN.into()), now())
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -118,7 +118,7 @@ async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
 }
 
 async fn rig() -> Rig {
-    rig_with(true, true, &["janit"]).await
+    rig_with(true, true, &["jules"]).await
 }
 
 impl Rig {
@@ -179,7 +179,7 @@ impl Rig {
         (status, serde_json::from_str(&body).unwrap_or(Value::Null))
     }
 
-    /// The code the frame page for `origin` posts, as janit.
+    /// The code the frame page for `origin` posts, as jules.
     async fn code_for(&self, origin: &str) -> String {
         let (status, page) = self
             .send(
@@ -193,7 +193,7 @@ impl Rig {
         code_in(&page)
     }
 
-    /// A frame session for janit, the way Obeya gets one.
+    /// A frame session for jules, the way Obeya gets one.
     async fn session(&self) -> String {
         let code = self.code_for(OBEYA).await;
         let (status, body) = self
@@ -324,7 +324,7 @@ async fn a_wizard_session_is_no_obeya_session() {
         .auth
         .frame_code(
             Seat::Wizard,
-            &Person::new("janit".into(), PERSON_TOKEN.into()),
+            &Person::new("jules".into(), PERSON_TOKEN.into()),
             &challenge(VERIFIER),
             now(),
         )
@@ -355,7 +355,7 @@ async fn obeya_routes_without_its_key_are_401() {
     let r = rig().await;
     let session = r.session().await;
     let (status, v) = r.obeya("GET", "/obeya/who", &session).await;
-    assert_eq!((status, v), (200, json!({"login": "janit"})));
+    assert_eq!((status, v), (200, json!({"login": "jules"})));
     let wrong = [
         vec![("x-industry-session", session.as_str())],
         vec![
@@ -392,7 +392,7 @@ async fn obeya_routes_without_its_key_are_401() {
             let (status, body) = r.send(method, path, headers, Some(json!({}))).await;
             assert_eq!(status, 401, "{method} {path} {headers:?}: {body}");
             assert!(body.contains("Obeya's key is missing or wrong"), "{body}");
-            assert!(!body.contains("janit"));
+            assert!(!body.contains("jules"));
         }
     }
     // The key without a live session is 401 too, and a cookie is no session.
@@ -442,7 +442,7 @@ async fn who_says_what_the_person_may_do_on_a_factory() {
         .obeya("GET", &format!("/obeya/who?factory={FACTORY}"), &session)
         .await;
     assert_eq!(status, 200, "{v}");
-    assert_eq!(v["login"], "janit");
+    assert_eq!(v["login"], "jules");
     assert_eq!(v["can_read"], true);
     assert_eq!(v["visibility"], "private");
     assert_eq!(v["allowed"], true);
@@ -518,12 +518,12 @@ async fn obeyas_routes_are_only_on_the_landing_site() {
         )
         .await;
     assert_ne!(status, 200, "{body}");
-    assert!(!body.contains("janit"), "{body}");
+    assert!(!body.contains("jules"), "{body}");
 }
 
 #[tokio::test]
 async fn without_obeya_there_is_no_obeya_sign_in_and_no_obeya_route() {
-    let r = rig_with(true, false, &["janit"]).await;
+    let r = rig_with(true, false, &["jules"]).await;
     let (status, body) = r
         .send(
             "GET",
@@ -549,7 +549,7 @@ async fn without_obeya_there_is_no_obeya_sign_in_and_no_obeya_route() {
 
 #[tokio::test]
 async fn obeya_signs_in_without_the_wizard() {
-    let r = rig_with(false, true, &["janit"]).await;
+    let r = rig_with(false, true, &["jules"]).await;
     let (status, body) = r
         .send(
             "GET",
@@ -562,7 +562,7 @@ async fn obeya_signs_in_without_the_wizard() {
     assert!(!body.contains("postMessage"));
     let session = r.session().await;
     let (status, v) = r.obeya("GET", "/obeya/who", &session).await;
-    assert_eq!((status, v), (200, json!({"login": "janit"})));
+    assert_eq!((status, v), (200, json!({"login": "jules"})));
     // The wizard's routes stay shut, to Obeya's key and session too.
     let (status, _) = r
         .send(

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use settings::{Settings, envfile};
 
+use super::HostRunner;
 use super::creds;
 use super::github_setup::{self, RealClock};
 use super::preflight::{self, BRIDGE, Facts};
@@ -15,6 +16,7 @@ use super::prompt::Prompt;
 use provision::create::Runner;
 use provision::layout::answers::Answers;
 use provision::layout::{Layout, USER};
+use provision::{Bridge, BridgeSpec, MachineHost, NameSuffix};
 
 /// What a preseeded run is left waiting for.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -182,85 +184,47 @@ pub fn settings_dir(l: &Layout, a: &Answers) -> PathBuf {
     }
 }
 
-fn network<R: Runner>(
-    r: &R,
+fn network(
+    h: &impl MachineHost,
     b: (Ipv4Addr, u8),
     names: Option<&str>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    let want = format!("{}/{}", b.0, b.1);
-    // Every name under the suffix is the bridge's address, where Caddy is.
-    // `address=` answers A only. `local=` makes dnsmasq answer every other
-    // type for the zone itself: forwarded, an AAAA query comes back through
-    // the tailnet's split DNS and hangs for 20 s, the MCP client's whole
-    // budget.
-    let dnsmasq = names.map(|n| format!("address=/{n}/{}\nlocal=/{n}/", b.0));
-    if ok(r, "incus", &s(&["network", "show", BRIDGE])) {
-        let have = must(
-            r,
-            "the bridge",
-            "incus",
-            &s(&["network", "get", BRIDGE, "ipv4.address"]),
-        )?;
-        if have.trim() != want {
+    let want = Bridge::At(b.0, b.1);
+    let names = names
+        .map(NameSuffix::new)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let bridge = |f| format!("the bridge: {f}");
+    let named = |f| format!("the bridge's names: {f}");
+    match h.bridge().map_err(bridge)? {
+        Some(have) if have != want => {
             return Err(format!(
-                "{BRIDGE} is at {}, the settings want {want}; init does not change a bridge",
-                have.trim()
+                "{BRIDGE} is at {have}, the settings want {want}; init does not change a bridge"
             ));
         }
-        say("the bridge: already there");
-        if let Some(d) = &dnsmasq {
-            let have = must(
-                r,
-                "the bridge's names",
-                "incus",
-                &s(&["network", "get", BRIDGE, "raw.dnsmasq"]),
-            )?;
-            if have.trim() != d {
-                must(
-                    r,
-                    "the bridge's names",
-                    "incus",
-                    &s(&["network", "set", BRIDGE, &format!("raw.dnsmasq={d}")]),
-                )?;
+        Some(_) => {
+            say("the bridge: already there");
+            if let Some(n) = &names
+                && h.bridge_names(b.0).map_err(named)?.as_ref() != Some(n)
+            {
+                h.set_bridge_names(n, b.0).map_err(named)?;
                 say("the bridge answers the factories' names");
             }
         }
-    } else {
-        let mut args = s(&[
-            "network",
-            "create",
-            BRIDGE,
-            &format!("ipv4.address={want}"),
-            "ipv4.nat=true",
-            "ipv6.address=none",
-        ]);
-        if let Some(d) = &dnsmasq {
-            args.push(format!("raw.dnsmasq={d}"));
+        None => {
+            let spec = BridgeSpec {
+                at: b.0,
+                prefix: b.1,
+                names,
+            };
+            h.create_bridge(&spec).map_err(bridge)?;
+            say(&format!("made the bridge {BRIDGE} at {want}"));
         }
-        must(r, "the bridge", "incus", &args)?;
-        say(&format!("made the bridge {BRIDGE} at {want}"));
     }
-    if !ok(
-        r,
-        "incus",
-        &s(&["profile", "device", "get", "default", "eth0", "network"]),
-    ) {
-        must(
-            r,
-            "the default profile's network",
-            "incus",
-            &s(&[
-                "profile",
-                "device",
-                "add",
-                "default",
-                "eth0",
-                "nic",
-                &format!("network={BRIDGE}"),
-                "name=eth0",
-            ]),
-        )?;
+    if !matches!(h.profile_on_bridge(), Ok(true)) {
+        h.attach_profile()
+            .map_err(|f| format!("the default profile's network: {f}"))?;
     }
     Ok(())
 }
@@ -411,7 +375,7 @@ fn secrets<R: Runner, P: Prompt>(
 
 /// The settings phase. `facts` is the preflight's, for the bridge's clash
 /// check now that its address is known.
-pub fn run<R: Runner, P: Prompt>(
+pub fn run<R: HostRunner, P: Prompt>(
     r: &R,
     l: &Layout,
     a: &Answers,
@@ -431,7 +395,7 @@ pub fn run<R: Runner, P: Prompt>(
     if !clashes.is_empty() {
         return Err(clashes.join("\n"));
     }
-    network(r, b, a.names.as_deref(), say)?;
+    network(&r.host(), b, a.names.as_deref(), say)?;
     let dir = settings_dir(l, a);
     let (secrets, github, app_key) = secrets(r, l, &s, &dir, &a.settings_url, p, say)?;
     Ok(Needs {

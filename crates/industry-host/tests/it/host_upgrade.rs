@@ -3,16 +3,17 @@
 
 use crate::common;
 
-use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 use common::Host;
 use industry_host::upgrade::{container_left, newer, run};
-use provision::backend::Output;
-use provision::create::Runner;
 use provision::layout::Layout;
 use provision::layout::answers::{Answers, save};
 use provision::layout::release;
+use provision::{
+    Call, Fault as MachineFault, Op as MachineOp, Presence, Refusal, Said, Service, Target, Times,
+};
 use tehas_ports::Actor;
 use tehas_ports::fake::{CodeHostOp, Fault, IdentityOp, Op};
 
@@ -85,53 +86,61 @@ fn quiet() -> impl FnMut(&str) {
     |_: &str| {}
 }
 
+/// The 1.x concierge's container, by its name.
+fn concierge() -> Target {
+    Target::of("concierge").unwrap()
+}
+
 #[test]
 fn a_container_named_concierge_refuses_the_upgrade() {
     let h = Host::default();
-    // The machine's own answers: the list names the container when it is
-    // there, and prints nothing when it is not.
-    h.answer("incus list --format csv -c n ^concierge$", 0, "concierge\n");
+    // There in any state, stopped too, it refuses; gone, it does not.
+    h.port().machine(&concierge(), Presence::Stopped);
     let e = container_left(&h)
         .unwrap()
         .unwrap_or_else(|| panic!("refused"));
+    assert!(
+        e.starts_with("the container concierge, the 1.x concierge's, is still on this host: "),
+        "{e}"
+    );
     assert!(e.contains("stop and delete it first"), "{e}");
-    assert!(e.contains("nothing was changed"), "{e}");
-    h.answer("incus list --format csv -c n ^concierge$", 0, "");
+    assert!(
+        e.ends_with("as docs/upgrade-2.0.md says; nothing was changed"),
+        "{e}"
+    );
+    h.port().machine(&concierge(), Presence::Missing);
     assert_eq!(container_left(&h).unwrap(), None);
+    // The strict presence read each time, and nothing else: not the
+    // state, which reads any "not found" as gone.
+    assert_eq!(
+        h.port().calls(),
+        vec![Call::Exists(concierge()), Call::Exists(concierge())]
+    );
 }
 
 #[test]
 fn a_concierge_check_that_cannot_answer_refuses_the_upgrade() {
-    // Neither a command that cannot run nor a non-zero answer is a no:
-    // both are the check failing to answer, and the upgrade is refused.
-    let e = container_left(&NoIncus).unwrap_err();
-    assert!(
-        e.starts_with("cannot tell whether the container concierge is on this host"),
-        "{e}"
-    );
-    assert!(e.contains("nothing was changed"), "{e}");
+    // A host whose machine tools cannot be reached is not a host without
+    // the container: the check failed to answer, and the upgrade is refused.
     let h = Host::default();
-    h.answer("incus list --format csv -c n ^concierge$", 1, "");
-    let e = container_left(&h).unwrap_err();
-    assert!(
-        e.starts_with("cannot tell whether the container concierge is on this host"),
-        "{e}"
+    h.port().unreachable();
+    assert_eq!(
+        container_left(&h).unwrap_err(),
+        "cannot tell whether the container concierge is on this host: \
+         cannot reach the machine host; nothing was changed"
     );
-    assert!(e.contains("exited 1"), "{e}");
-    assert!(e.contains("nothing was changed"), "{e}");
-}
-
-/// A host with no `incus` to ask: the command itself does not run.
-struct NoIncus;
-
-impl Runner for NoIncus {
-    fn ask(&self, _: &str, _: &[String]) -> io::Result<Output> {
-        Err(io::Error::other("exec: No such file or directory"))
-    }
-
-    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        self.ask(program, args)
-    }
+    // Nor is a read the host refused, with the container not there.
+    let h = Host::default();
+    h.port().fail(
+        MachineOp::State,
+        Times::Always,
+        MachineFault::Refused(Refusal::Invalid, Said::new("the list exited 1: failed")),
+    );
+    assert_eq!(
+        container_left(&h).unwrap_err(),
+        "cannot tell whether the container concierge is on this host: \
+         the list exited 1: failed; nothing was changed"
+    );
 }
 
 #[test]
@@ -954,8 +963,18 @@ fn with_workshop_settings(l: &Layout) {
 
 /// The workshop's container is here when `there` names it.
 fn containers(h: &Host, there: &[&str]) {
-    let status = if there.contains(&"workshop") { 0 } else { 1 };
-    h.answer("incus info workshop", status, "");
+    if there.contains(&"workshop") {
+        h.port().machine(&workshop(), Presence::Running);
+    }
+}
+
+fn workshop() -> Target {
+    Target::Service(Service::Workshop)
+}
+
+/// Whether the port was asked about the workshop's container.
+fn asked_for_the_workshop(h: &Host) -> bool {
+    !h.port().never(|c| *c == Call::State(workshop()))
 }
 
 /// The `workshop create` an upgrade runs, as `systemd-run` is called for it.
@@ -999,16 +1018,68 @@ fn an_upgrade_brings_the_workshops_container_up_to_date_after_the_check() {
         at("systemctl is-active") < at("systemd-run"),
         "the host's check passes first: {calls:#?}"
     );
-    assert!(at("incus info workshop") < at("systemd-run"));
     drop(calls);
+    assert!(asked_for_the_workshop(&h));
     assert!(said.iter().any(|s| s == "upgraded to v9.0.0"), "{said:#?}");
+    // A unit of its own, ended by systemd a little before the host stops
+    // waiting, and the host's wait is the bring-up's bound.
+    assert!(
+        line.starts_with(&format!(
+            "systemd-run --unit={BRING_UP_UNIT} -p RuntimeMaxSec=7110 --pipe --wait "
+        )),
+        "{line}"
+    );
+    let bounds = h.bounds.borrow();
+    assert_eq!(
+        bounds
+            .iter()
+            .filter(|(l, _)| l.starts_with("systemd-run"))
+            .map(|(_, b)| *b)
+            .collect::<Vec<_>>(),
+        [BRING_UP_BOUND],
+        "{bounds:#?}"
+    );
+}
+
+/// The unit the upgrade's bring-up runs as.
+const BRING_UP_UNIT: &str = "industry-upgrade-workshop.service";
+/// How long the upgrade waits for the bring-up: two hours.
+const BRING_UP_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// A bring-up that runs out its bound may still be running or done: the
+/// unit is told to stop, the words name it to wait for or stop, and the
+/// host's upgrade stays, since it passed its check.
+#[test]
+fn a_bring_up_past_its_bound_stops_its_unit_and_names_it() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    h.times_out("systemd-run");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "upgraded to v9.0.0, but the workshop's container did not report taking it: \
+             bring the workshop's container up to date: systemd-run: no answer in 7200s: \
+             it may still be running or done; {BRING_UP_UNIT} was told to stop\n\
+             if {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` it first; \
+             then sudo industry workshop create brings it up to date again"
+        )
+    );
+    assert!(
+        h.ran(&format!("systemctl stop --no-block {BRING_UP_UNIT}")),
+        "{:#?}",
+        h.calls.borrow()
+    );
+    let bin = l.bin().display().to_string();
+    assert!(!h.ran(&format!("install -m 0755 {bin}/industry.prev")));
 }
 
 #[test]
 fn without_a_workshop_in_the_settings_the_upgrade_leaves_incus_alone() {
     let (_r, l, h) = host();
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    assert!(!h.ran("incus info workshop"), "{:#?}", h.calls.borrow());
+    assert!(!asked_for_the_workshop(&h), "{:#?}", h.port().calls());
     assert!(workshop_create_line(&h).is_none());
 }
 
@@ -1048,6 +1119,13 @@ fn a_workshop_that_does_not_take_the_release_says_so_and_keeps_the_host_upgraded
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("upgraded to v9.0.0"), "{e}");
     assert!(e.contains("sudo industry workshop create"), "{e}");
+    // Whatever ended the bring-up, the words say to let its unit end first.
+    assert!(
+        e.contains(&format!(
+            "if {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` it first"
+        )),
+        "{e}"
+    );
     let bin = l.bin().display().to_string();
     assert!(
         !h.ran(&format!("install -m 0755 {bin}/industry.prev")),

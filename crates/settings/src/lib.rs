@@ -27,7 +27,7 @@
 //! # Optional, this is the default: factories are installed from that
 //! # repository's signed releases.
 //! release_repo = "tehas-app/tehas-factory"
-//! platform = "git@github.com:janit/tehas.git"  # instead of release_repo: the
+//! platform = "git@github.com:acme/tehas.git"  # instead of release_repo: the
 //!                        # development path, a checkout cloned here at the tag
 //! image = "images:ubuntu/26.04"                # optional, this is the default
 //!

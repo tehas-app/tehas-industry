@@ -2,9 +2,10 @@
 //! `argv` writes its command lines, `classify` reads its answers, and
 //! `transport` carries them. `factory` runs a factory's own command as its
 //! user: the factory API's `Backend` over Incus. The bounds of today are
-//! kept here (R6): the bound on a question for asks and inputs, and none
-//! yet for a launch, a push or a step that streams, each counted by
-//! `incus-unbounded` until it has one.
+//! kept here (R6): the bound on a question for asks and inputs, and the
+//! runner's bound on a run for a launch, a push and a step that streams or
+//! keeps its last line with no bound of its own, each counted by
+//! `incus-unbounded` until its caller gives it one.
 //!
 //! A fault is worded as today's caller words it: the operation in front
 //! (`the hold note: incus config set`, `incus start`, `read limits.cpu of
@@ -23,11 +24,11 @@ use std::time::{Duration, Instant};
 
 use crate::create::{BOOT_PAUSE, Boot as BootSeen, Runner, TIMED_OUT, boot_state};
 use crate::machines::{
-    Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, Fault, Force, Got,
-    GuestFile, GuestPath, HostCommand, HostPath, Ids, Keep, Limits, MachineHost, MachineName,
-    MachineSpec, MachineState, Machines, MemoryLimit, NameSuffix, Nic, Note, Op, OwnNic, Pool,
-    Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size,
-    Target, UserName, Version,
+    Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, Fault, Force,
+    GUEST_KILL_AFTER, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids, Keep, Limits,
+    MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, NameSuffix, Nic,
+    Note, Op, OwnNic, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run,
+    Said, Secret, Sent, Size, Status, Target, UserName, Version,
 };
 use argv::{Line, PROGRAM};
 use factory::Output;
@@ -89,9 +90,7 @@ fn invalid(text: &str) -> Fault {
     Fault::Refused(Refusal::Invalid, Said::new(text))
 }
 
-/// How a run is carried, from what it keeps, its input and its bound. A
-/// run that keeps its last line has no bound yet; a streamed one may have
-/// one.
+/// How a run is carried, from what it keeps, its input and its bound.
 fn how(run: &Run) -> Result<How, Fault> {
     let ask = |d: Duration, within: How, plain: How| {
         if d == crate::create::ASK_BOUND {
@@ -106,8 +105,9 @@ fn how(run: &Run) -> Result<How, Fault> {
         (false, Keep::LastLine, Bound::Unbounded) => Ok(How::RunLastError),
         (false, Keep::Stream, Bound::Unbounded) => Ok(How::RunEnv),
         (false, Keep::Stream, Bound::Within(d)) => Ok(How::RunWithin(d)),
+        (false, Keep::LastLine, Bound::Within(d)) => Ok(How::RunLastErrorWithin(d)),
         _ => Err(invalid(
-            "a run that streams takes no input, and one that keeps its last line no input and no bound yet",
+            "a run that streams or keeps its last line takes no input",
         )),
     }
 }
@@ -117,8 +117,9 @@ pub struct IncusMachines<T: Transport> {
     t: T,
 }
 
-/// The port over today's runner: what a caller gets while it still holds a
-/// `Runner` (IND-G1's expand).
+/// The port over a runner: each line goes to the `Runner` method the
+/// caller asked before the port, so a test's runner that answers command
+/// lines answers the adapter's. A binary passes [`transport::Local`] in.
 pub fn over_runner<R: Runner + ?Sized>(r: &R) -> IncusMachines<OverRunner<'_, R>> {
     IncusMachines::new(OverRunner(r))
 }
@@ -251,6 +252,24 @@ impl<T: Transport> MachineState for IncusMachines<T> {
         match self.state_doc(Op::State, &what, t.name())? {
             None => Ok(Presence::Missing),
             Some(doc) => doc.presence().map_err(|e| what.unread(Op::State, &e)),
+        }
+    }
+
+    fn exists(&self, t: &Target) -> Got<bool> {
+        let out = self.ask(Op::State, &What::none(), &argv::exists(t.name()))?;
+        if !out.ok() {
+            return Err(classify::list_failed(&out));
+        }
+        Ok(!String::from_utf8_lossy(&out.stdout).trim().is_empty())
+    }
+
+    fn status(&self, t: &Target) -> Got<Status> {
+        let what = state_what();
+        match self.state_doc(Op::State, &what, t.name())? {
+            None => Ok(Status::Missing),
+            Some(doc) => doc
+                .status()
+                .ok_or_else(|| what.unread(Op::State, "the state names no status")),
         }
     }
 }
@@ -463,7 +482,16 @@ impl<T: Transport> Machines for IncusMachines<T> {
         let line = argv::pull(t.name(), from, to, tree, within)
             .ok_or_else(|| invalid("a pull's bound is at least one second"))?;
         let what = What::none();
-        let out = self.answer(Op::Pull, &what, &line, None, How::RunEnv)?;
+        // `timeout` on the host ends the call at `within`, so the run's
+        // bound is the backstop behind it: `timeout`'s own TERM-to-KILL
+        // grace (`GUEST_KILL_AFTER`) and the margin a run's answer is given
+        // to come back (`bounds::GUEST_MARGIN`), the same two figures
+        // `bounds::guest_limit` leaves between a run's limit and its bound,
+        // or the bound would end the run before its timeout says its word.
+        let backstop = within
+            .checked_add(GUEST_KILL_AFTER + crate::bounds::GUEST_MARGIN)
+            .ok_or_else(|| invalid("a pull's bound leaves no room for its kill"))?;
+        let out = self.answer(Op::Pull, &what, &line, None, How::RunWithin(backstop))?;
         match out.status {
             Some(0) => Ok(()),
             Some(c) if TIMED_OUT.contains(&c) => Err(Fault::NoAnswer {
@@ -497,12 +525,24 @@ impl<T: Transport> Machines for IncusMachines<T> {
     }
 
     fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage> {
-        let what = What::none();
-        let doc = self
-            .state_doc(Op::RootDiskUsed, &what, m.as_str())?
-            .ok_or_else(|| Fault::NotFound(Said::new(&format!("{} not found", m.as_str()))))?;
-        doc.root_usage()
-            .ok_or_else(|| what.unread(Op::RootDiskUsed, "the state names no root disk usage"))
+        // As the disk guard words it: the program in front of an error that
+        // kept it from answering, and a failed answer as it is.
+        let what = What {
+            io: Some(PROGRAM.to_owned()),
+            exit: None,
+        };
+        let line = argv::state(m.as_str());
+        let out = self.must(Op::RootDiskUsed, &what, &line, None, How::Ask)?;
+        // An answer that is not text broke on its way back, as the guard has
+        // always said it; a figure that does not read is the figure's.
+        if std::str::from_utf8(&out.stdout).is_err() {
+            return Err(Fault::Lost {
+                op: Op::RootDiskUsed,
+                sent: Sent::No,
+                said: Said::new("not UTF-8"),
+            });
+        }
+        classify::root_usage(&out.stdout).map_err(|e| what.unread(Op::RootDiskUsed, &e))
     }
 }
 
@@ -523,6 +563,25 @@ impl<T: Transport> MachineHost for IncusMachines<T> {
         }))
     }
 
+    fn pool_source(&self, pool: &Pool) -> Got<String> {
+        // As the disk guard words it: what it asked in front of each
+        // failure, and the program again in front of an error that kept it
+        // from answering.
+        let asked = format!("{PROGRAM} storage get {} source", pool.name);
+        let what = What {
+            io: Some(format!("{asked}: {PROGRAM}")),
+            exit: Some(asked),
+        };
+        let line = argv::pool_source(&pool.name);
+        let out = self.must(Op::PoolSource, &what, &line, None, How::Ask)?;
+        let text =
+            String::from_utf8(out.stdout).map_err(|_| what.unread(Op::PoolSource, "not UTF-8"))?;
+        match text.trim() {
+            "" => Err(what.unread(Op::PoolSource, "no path")),
+            source => Ok(source.to_owned()),
+        }
+    }
+
     fn init_storage(&self) -> Did {
         let preseed = Secret::new(argv::PRESEED);
         let line = argv::init_storage();
@@ -538,22 +597,25 @@ impl<T: Transport> MachineHost for IncusMachines<T> {
 
     fn bridge(&self) -> Got<Option<Bridge>> {
         let what = What::none();
-        if !self.ask(Op::Bridge, &what, &argv::bridge_show())?.ok() {
+        // As init asked it: a bridge the host cannot show, for any reason,
+        // is made, and the create says what is wrong.
+        let shown = self.ask(Op::Bridge, &what, &argv::bridge_show());
+        if !shown.is_ok_and(|o| o.ok()) {
             return Ok(None);
         }
-        let get = |key: &str| -> Got<String> {
-            let out = self.must(Op::Bridge, &what, &argv::bridge_get(key), None, How::Ask)?;
-            Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
-        };
-        let at = get(argv::ADDRESS_KEY)?;
-        let (ip, prefix) = classify::address(&at)
-            .ok_or_else(|| what.unread(Op::Bridge, &format!("{} is {at:?}", argv::ADDRESS_KEY)))?;
-        let names = classify::names(&get(argv::DNSMASQ_KEY)?, ip);
-        Ok(Some(Bridge {
-            at: ip,
-            prefix,
-            names,
+        let line = argv::bridge_get(argv::ADDRESS_KEY);
+        let out = self.must(Op::Bridge, &what, &line, None, How::Ask)?;
+        let at = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        Ok(Some(match classify::address(&at) {
+            Some((ip, prefix)) => Bridge::At(ip, prefix),
+            None => Bridge::Other(at),
         }))
+    }
+
+    fn bridge_names(&self, at: Ipv4Addr) -> Got<Option<NameSuffix>> {
+        let line = argv::bridge_get(argv::DNSMASQ_KEY);
+        let out = self.must(Op::BridgeNames, &What::none(), &line, None, How::Ask)?;
+        Ok(classify::names(&String::from_utf8_lossy(&out.stdout), at))
     }
 
     fn create_bridge(&self, spec: &BridgeSpec) -> Did {
@@ -589,15 +651,18 @@ impl<T: Transport> BridgeProbe for IncusMachines<T> {
 impl<T: Transport> IncusMachines<T> {
     fn probe(&self, targets: &[Reach]) -> Got<Vec<(Reach, bool)>> {
         let refused = argv::probe_refused();
-        let what = What::both(refused.clone());
-        if !self
-            .ask(Op::Reach, &What::none(), &argv::probe_info())?
-            .ok()
-        {
+        let what = What::both(refused);
+        // As the check asked it: a probe the host cannot say is there is
+        // launched, and the launch says what is wrong.
+        let there = self.ask(Op::Reach, &What::none(), &argv::probe_info());
+        if !there.is_ok_and(|o| o.ok()) {
             let line = argv::probe_launch();
             let out = self.answer(Op::Reach, &what, &line, None, How::RunLastError)?;
             if !out.ok() {
-                return Err(invalid(&format!("{refused}: {}", out.failure())));
+                return Err(Fault::Refused(
+                    Refusal::Invalid,
+                    Said::about(what.exit.as_deref(), &out.failure()),
+                ));
             }
         }
         targets
