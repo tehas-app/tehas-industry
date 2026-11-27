@@ -14,13 +14,14 @@ pub struct Ids {
     pub gid: u32,
 }
 
-/// Who owns a file put in a machine: root, numeric ids, or a user and its
-/// group of the same name.
+/// Who owns a file put in a machine: root, numeric ids, a user and its
+/// group of the same name, or root with a group that reads it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Owner {
     Root,
     Ids(Ids),
     User(UserName),
+    Group(UserName),
 }
 
 /// A file's mode, at most `0o7777`.
@@ -241,7 +242,7 @@ pub enum RootUsage {
 }
 
 /// A machine's own network device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Nic {
     /// It reaches only the host and the outside, never another machine.
     pub port_isolated: bool,
@@ -249,6 +250,16 @@ pub struct Nic {
     pub ipv4: Option<Ipv4Addr>,
     /// It may not take another address.
     pub ipv4_filtered: bool,
+}
+
+impl Nic {
+    /// Whether it has each setting `want` asks for: isolation when asked,
+    /// the address when one is named, and the filter when asked.
+    pub fn covers(&self, want: &Nic) -> bool {
+        (!want.port_isolated || self.port_isolated)
+            && want.ipv4.is_none_or(|a| self.ipv4 == Some(a))
+            && (!want.ipv4_filtered || self.ipv4_filtered)
+    }
 }
 
 /// A secret on its way into a machine: never on a command line, and its

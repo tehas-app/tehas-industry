@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use provision::{
     BootStep, Call, Ended, FakeMachines, Fault, Force, GuestCommand, GuestPath, Image, Kind,
-    LostAs, MachineName, MachineSpec, MachineState, Machines, Mode, Nic, Note, Op, Owner, Presence,
-    PutFile, Ran, Refusal, Run, Said, Secret, Sent, Service, Size, Target, Times, UserName, Who,
-    odd, refuses, times_out,
+    LostAs, MachineName, MachineSpec, MachineState, Machines, Mode, Nic, Note, Op, OwnNic, Owner,
+    Presence, PutFile, Ran, Refusal, Run, Said, Secret, Sent, Service, Size, Target, Times,
+    UserName, Who, odd, refuses, times_out,
 };
 
 /// What a law needs the world to hold before it asks.
@@ -365,10 +365,91 @@ fn a_boot_is_scripted() {
 }
 
 #[test]
+fn a_machine_is_found_by_its_name() {
+    assert_eq!(
+        Target::of("wizard").unwrap(),
+        Target::Service(Service::Wizard)
+    );
+    assert_eq!(
+        Target::of(Service::Obeya.name()).unwrap(),
+        Target::Service(Service::Obeya)
+    );
+    assert_eq!(
+        Target::of("acme-web").unwrap(),
+        Target::Factory(MachineName::new("acme-web").unwrap())
+    );
+    assert!(Target::of("Acme").is_err());
+    assert_eq!(Service::named("concierge"), None);
+}
+
+#[test]
+fn a_device_covers_the_settings_it_has() {
+    let at = Some(std::net::Ipv4Addr::new(192, 0, 2, 5));
+    let isolated = Nic {
+        port_isolated: true,
+        ipv4: None,
+        ipv4_filtered: false,
+    };
+    let pinned = Nic {
+        ipv4: at,
+        ipv4_filtered: true,
+        ..isolated
+    };
+    assert!(pinned.covers(&isolated));
+    assert!(pinned.covers(&pinned));
+    assert!(!isolated.covers(&pinned), "no address, no filter");
+    let open = Nic {
+        port_isolated: false,
+        ..pinned
+    };
+    assert!(!open.covers(&isolated));
+    let elsewhere = Nic {
+        ipv4: Some(std::net::Ipv4Addr::new(192, 0, 2, 6)),
+        ..pinned
+    };
+    assert!(!elsewhere.covers(&pinned));
+}
+
+#[test]
 fn a_service_container_is_named_by_its_owner() {
     assert_eq!(Target::Service(Service::Workshop).name(), "workshop");
     assert_eq!(
         Fault::Refused(Refusal::Invalid, Said::new("one\ntwo")).to_string(),
         "one"
+    );
+}
+
+/// A device set writes isolation always, and an address and the filter
+/// only when given, over what the device has: as `device set` does.
+#[test]
+fn a_device_set_keeps_what_it_does_not_name() {
+    let f = FakeMachines::new();
+    f.machine(&a(), Presence::Running);
+    let at = Some(std::net::Ipv4Addr::new(192, 0, 2, 5));
+    let pinned = Nic {
+        port_isolated: true,
+        ipv4: at,
+        ipv4_filtered: true,
+    };
+    let isolated = Nic {
+        port_isolated: true,
+        ipv4: None,
+        ipv4_filtered: false,
+    };
+    assert_eq!(f.set_nic(&a(), &pinned), Ok(OwnNic::Made));
+    assert_eq!(f.set_nic(&a(), &isolated), Ok(OwnNic::Had));
+    assert_eq!(f.nic(&a()), Ok(Some(pinned)), "the address and filter stay");
+    let open = Nic {
+        port_isolated: false,
+        ..isolated
+    };
+    f.set_nic(&a(), &open).unwrap();
+    assert_eq!(
+        f.nic(&a()),
+        Ok(Some(Nic {
+            port_isolated: false,
+            ..pinned
+        })),
+        "isolation is always written"
     );
 }

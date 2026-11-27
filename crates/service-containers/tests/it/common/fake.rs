@@ -1,0 +1,545 @@
+//! The one fake of the containers' tests: a host that answers its command
+//! lines, and the machine port's fake world, whose guest commands it
+//! answers by the same table. A command, on the host or in a container, is
+//! answered by the entry whose parts its line holds, the one with the most
+//! text first; anything else exits 0. A step that runs (not asked) exits 0
+//! unless its line holds a part of [`Fake::fail`]. A port call is shown as
+//! [`told`] writes it, in the order asked, among the host's lines.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::io;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use provision::backend::Output;
+use provision::create::Runner;
+use provision::{
+    Call, Ended, FakeMachines, GuestPath, How, IncusMachines, Keep, Line as Sent, MachineState,
+    Machines, Nic, Owner, Presence, Ran, Run, Secret, Service, Target, Transport, Who,
+};
+use tehas_ports::Site;
+use tehas_ports::fake::{FakeSite, World as CodeWorld};
+
+/// A line in the order asked: whether it was a question, and its text.
+pub type Line = (bool, String);
+
+#[derive(Default)]
+struct Shared {
+    answers: Vec<(Vec<String>, i32, String, String)>,
+    fails: Vec<String>,
+    unstarted: Vec<String>,
+    seeds: Vec<(Target, GuestPath, Vec<u8>)>,
+    /// Each host line, and how many port calls came before it.
+    host: Vec<(bool, String, usize)>,
+    /// What each host command and each run in a container was given on its
+    /// standard input, by its line.
+    inputs: Vec<(String, String)>,
+    envs: Vec<(String, String)>,
+}
+
+impl Shared {
+    fn reply(&self, line: &str) -> (i32, String, String) {
+        let best = self
+            .answers
+            .iter()
+            .filter(|(parts, ..)| parts.iter().all(|p| line.contains(p.as_str())))
+            .max_by_key(|(parts, ..)| parts.iter().map(String::len).sum::<usize>());
+        match best {
+            Some((_, status, out, err)) => (*status, out.clone(), err.clone()),
+            None => (0, String::new(), String::new()),
+        }
+    }
+
+    fn run(&self, line: &str) -> (i32, String, String) {
+        if self.fails.iter().any(|f| line.contains(f.as_str())) {
+            (1, String::new(), "failed".to_owned())
+        } else {
+            (0, String::new(), String::new())
+        }
+    }
+}
+
+/// The fake host and its machines.
+pub struct Fake {
+    shared: Arc<Mutex<Shared>>,
+    port: FakeMachines,
+    /// The one repository the run reads from the code host, and its world.
+    code: Option<(&'static str, CodeWorld)>,
+    /// Who each site was made to act as.
+    pub reaches: RefCell<Vec<&'static str>>,
+    /// The containers there before the run: a launch of one is refused,
+    /// and changes nothing.
+    there: RefCell<BTreeSet<Target>>,
+}
+
+impl Default for Fake {
+    fn default() -> Fake {
+        Fake::new(None)
+    }
+}
+
+impl Fake {
+    /// A host whose code host holds `code`, the one repository a run reads.
+    pub fn new(code: Option<(&'static str, CodeWorld)>) -> Fake {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let port = FakeMachines::new();
+        let answers = Arc::clone(&shared);
+        port.guest(move |t, run, stdin, files| {
+            let mut s = answers.lock().unwrap_or_else(|e| e.into_inner());
+            for (at, path, bytes) in &s.seeds {
+                if at == t && !files.contains_key(path) {
+                    files.insert(path.clone(), bytes.clone());
+                }
+            }
+            let line = exec_text(t, run);
+            if !stdin.is_empty() {
+                s.inputs
+                    .push((line.clone(), String::from_utf8_lossy(stdin).into_owned()));
+            }
+            let (status, stdout, said) = if run.keep == Keep::FirstLine {
+                let (status, out, err) = s.reply(&line);
+                let said = if status != 0 && err.is_empty() {
+                    "failed".to_owned()
+                } else {
+                    err
+                };
+                (status, out, said)
+            } else {
+                s.run(&line)
+            };
+            Some(Ran {
+                ended: Ended::Exit(status),
+                stdout: stdout.into_bytes(),
+                said,
+            })
+        });
+        Fake {
+            shared,
+            port,
+            code,
+            reaches: RefCell::default(),
+            there: RefCell::default(),
+        }
+    }
+
+    fn shared(&self) -> MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A line holding every one of `parts` exits `status` and prints
+    /// `stdout`.
+    pub fn answer(&self, parts: &[&str], status: i32, stdout: &str) {
+        self.answer_error(parts, status, stdout, "");
+    }
+
+    /// [`Fake::answer`], saying `stderr`.
+    pub fn answer_error(&self, parts: &[&str], status: i32, stdout: &str, stderr: &str) {
+        self.shared().answers.push((
+            parts.iter().map(|p| (*p).to_owned()).collect(),
+            status,
+            stdout.to_owned(),
+            stderr.to_owned(),
+        ));
+    }
+
+    /// A step whose line holds `part` fails when it runs.
+    pub fn fail(&self, part: &str) {
+        self.shared().fails.push(part.to_owned());
+    }
+
+    /// A host command whose line starts so cannot be started.
+    pub fn unstarted(&self, starts: &str) {
+        self.shared().unstarted.push(starts.to_owned());
+    }
+
+    /// The service's container there from an earlier run, at `presence`,
+    /// its device still its profile's.
+    pub fn there(&self, s: Service, presence: Presence) -> &FakeMachines {
+        let t = Target::Service(s);
+        self.there.borrow_mut().insert(t.clone());
+        self.port.machine(&t, presence)
+    }
+
+    /// The service's container there, running.
+    pub fn running(&self, s: Service) -> &FakeMachines {
+        self.there(s, Presence::Running)
+    }
+
+    /// The service's container as a run made it: running, its own device
+    /// set to `nic`.
+    pub fn made(&self, s: Service, nic: Nic) -> &FakeMachines {
+        self.running(s).with_nic(&Target::Service(s), Some(nic))
+    }
+
+    /// `text` at `path` in the service's container: there now when the
+    /// container is, and put back by the container's first command after
+    /// a launch.
+    pub fn seed(&self, s: Service, path: &str, text: &str) {
+        let t = Target::Service(s);
+        let p = GuestPath::new(path).unwrap();
+        self.port.file(&t, &p, text.as_bytes());
+        let mut shared = self.shared();
+        shared
+            .seeds
+            .retain(|(at, path, _)| !(*at == t && *path == p));
+        shared.seeds.push((t, p, text.as_bytes().to_vec()));
+    }
+
+    /// The machine port's fake world.
+    pub fn port(&self) -> &FakeMachines {
+        &self.port
+    }
+
+    /// Every line, on the host and of the port, in the order asked.
+    pub fn lines(&self) -> Vec<Line> {
+        let calls = self.port.calls();
+        let host = self.shared().host.clone();
+        let there = self.there.borrow();
+        let show = |c: &Call| match c {
+            Call::Launch(t, _) if there.contains(t) => (true, told(c)),
+            c => shown(c),
+        };
+        let mut all = Vec::new();
+        let mut at = 0;
+        for (asked, line, seen) in host {
+            all.extend(calls[at..seen].iter().map(show));
+            at = seen;
+            all.push((asked, line));
+        }
+        all.extend(calls[at..].iter().map(show));
+        all
+    }
+
+    /// Every line of a step that ran: on the host, and each port call that
+    /// may change a machine, but a run that only asks.
+    pub fn ran(&self) -> Vec<String> {
+        self.lines()
+            .into_iter()
+            .filter(|(asked, _)| !asked)
+            .map(|(_, l)| l)
+            .collect()
+    }
+
+    /// Every question, on the host and of the port.
+    pub fn asked(&self) -> Vec<String> {
+        self.lines()
+            .into_iter()
+            .filter(|(asked, _)| *asked)
+            .map(|(_, l)| l)
+            .collect()
+    }
+
+    /// Every line, asked or run, and every environment value.
+    pub fn every_line(&self) -> Vec<String> {
+        let mut all: Vec<String> = self.lines().into_iter().map(|(_, l)| l).collect();
+        all.extend(self.shared().envs.iter().map(|(k, v)| format!("{k}={v}")));
+        all
+    }
+
+    /// What each line was given: a host command's input, a run's in a
+    /// container, and each body put there, by the line that took it.
+    pub fn inputs(&self) -> Vec<(String, String)> {
+        let mut all = self.shared().inputs.clone();
+        let calls = self.port.calls();
+        for (t, p, b) in self.port.bodies() {
+            let put = calls
+                .iter()
+                .find(|c| matches!(c, Call::Put(at, to, _) if *at == t && to.path == p))
+                .map(told)
+                .unwrap_or_default();
+            all.push((put, String::from_utf8_lossy(&b).into_owned()));
+        }
+        all
+    }
+
+    /// What a line holding `contains` was given.
+    pub fn input_of(&self, contains: &str) -> Option<String> {
+        self.inputs()
+            .into_iter()
+            .find(|(l, _)| l.contains(contains))
+            .map(|(_, t)| t)
+    }
+
+    /// Each call made again through the Incus adapter, with what it was
+    /// given: every line the adapter writes for it, and the length of what
+    /// went on its standard input. A secret is in no line.
+    pub fn adapter_lines(&self) -> Vec<(Vec<String>, Option<usize>)> {
+        let adapter = IncusMachines::new(Lines::default());
+        let bodies = self.port.bodies();
+        let inputs = self.shared().inputs.clone();
+        for c in self.port.calls() {
+            // What a call answers is no matter here: only its lines are.
+            let _ = match &c {
+                Call::Launch(t, spec) => adapter.launch(t, spec),
+                Call::Start(t) => adapter.start(t),
+                Call::State(t) => adapter.status(t).map(|_| ()),
+                Call::Nic(t) => adapter.nic(t).map(|_| ()),
+                Call::SetNic(t, nic) => adapter.set_nic(t, nic).map(|_| ()),
+                Call::Push(t, from, to, tree) => adapter.push(t, from, to, *tree),
+                Call::InstallProgram(t, from, name) => adapter.install_program(t, from, name),
+                Call::Read(t, p) => adapter.read(t, p).map(|_| ()),
+                Call::Put(t, to, _) => {
+                    let body = bodies
+                        .iter()
+                        .find(|(at, p, _)| at == t && *p == to.path)
+                        .map(|(_, _, b)| b.clone())
+                        .unwrap_or_default();
+                    adapter.put(t, to, &Secret::new(body))
+                }
+                Call::Exec(t, run, input) => {
+                    let mut run = run.clone();
+                    if input.is_some() {
+                        let line = exec_text(t, &run);
+                        let given = inputs
+                            .iter()
+                            .find(|(l, _)| *l == line)
+                            .map(|(_, i)| i.clone())
+                            .unwrap_or_default();
+                        run.stdin = Some(Secret::new(given));
+                    }
+                    adapter.exec(t, &run).map(|_| ())
+                }
+                _ => Ok(()),
+            };
+        }
+        adapter.transport().0.borrow().clone()
+    }
+
+    /// The code host's world.
+    pub fn code(&self) -> &CodeWorld {
+        &self.code.as_ref().expect("this host has no code host").1
+    }
+
+    /// Every call that reached a factory's machine, and every line that ran
+    /// tehas.
+    pub fn factory_lines(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .port
+            .calls()
+            .iter()
+            .filter(|c| on(c).is_some_and(|t| matches!(t, Target::Factory(_))))
+            .map(|c| shown(c).1)
+            .collect();
+        out.extend(
+            self.every_line()
+                .into_iter()
+                .filter(|l| l.contains("tehas ")),
+        );
+        out
+    }
+
+    fn host(&self, asked: bool, program: &str, args: &[String]) -> String {
+        let l = format!("{program} {}", args.join(" "));
+        let seen = self.port.calls().len();
+        self.shared().host.push((asked, l.clone(), seen));
+        l
+    }
+
+    fn out((status, stdout, stderr): (i32, String, String)) -> Output {
+        Output {
+            status: Some(status),
+            stdout: stdout.into_bytes(),
+            stderr: if status != 0 && stderr.is_empty() {
+                "failed".to_owned()
+            } else {
+                stderr
+            },
+        }
+    }
+}
+
+impl Runner for Fake {
+    fn machines(&self) -> impl Machines + '_ {
+        &self.port
+    }
+
+    fn github_api(&self) -> String {
+        // Nothing listens there: no test reaches GitHub.
+        "http://127.0.0.1:9".to_owned()
+    }
+
+    fn code_host_site(
+        &self,
+        repo: &str,
+        reach: provision::github::Reach,
+    ) -> Result<Arc<dyn Site>, String> {
+        let (name, world) = self.code.as_ref().expect("this run reads no repository");
+        assert_eq!(repo, *name);
+        self.reaches.borrow_mut().push(match reach {
+            provision::github::Reach::App(_) => "app",
+            provision::github::Reach::Operator(_) => "operator",
+            provision::github::Reach::Anonymous => "anonymous",
+        });
+        Ok(Arc::new(FakeSite::new(world)))
+    }
+
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        let l = self.host(true, program, args);
+        let s = self.shared();
+        if s.unstarted.iter().any(|u| l.starts_with(u.as_str())) {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "not found"));
+        }
+        Ok(Fake::out(s.reply(&l)))
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        let l = self.host(false, program, args);
+        Ok(Fake::out(self.shared().run(&l)))
+    }
+
+    fn run_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        self.shared().envs.extend(env.iter().cloned());
+        self.run(program, args)
+    }
+
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        let l = self.host(false, program, args);
+        let mut s = self.shared();
+        s.inputs
+            .push((l.clone(), String::from_utf8_lossy(stdin).into_owned()));
+        Ok(Fake::out(s.run(&l)))
+    }
+}
+
+/// The machine a call is on, if it names one.
+fn on(c: &Call) -> Option<&Target> {
+    match c {
+        Call::State(t)
+        | Call::Launch(t, _)
+        | Call::Start(t)
+        | Call::Stop(t)
+        | Call::Delete(t, _)
+        | Call::WaitBooted(t, _)
+        | Call::Limits(t)
+        | Call::Resize(t, _)
+        | Call::Nic(t)
+        | Call::SetNic(t, _)
+        | Call::Exec(t, ..)
+        | Call::RunFed(_, t, ..)
+        | Call::Push(t, ..)
+        | Call::Put(t, ..)
+        | Call::InstallProgram(t, ..)
+        | Call::Read(t, _)
+        | Call::Pull(t, ..)
+        | Call::Ids(t, _) => Some(t),
+        _ => None,
+    }
+}
+
+/// A run in a container as these tests show it: `exec <on>[ as <user>][ in
+/// <cwd>][ with <K=V>]: <command>`.
+pub fn exec_text(t: &Target, run: &Run) -> String {
+    let mut at = format!("exec {}", t.name());
+    if let Who::User { name, .. } = &run.who {
+        at.push_str(&format!(" as {}", name.as_str()));
+    }
+    if let Some(cwd) = &run.cwd {
+        at.push_str(&format!(" in {}", cwd.as_str()));
+    }
+    for (k, v) in &run.env {
+        at.push_str(&format!(" with {}={v}", k.as_str()));
+    }
+    let mut cmd = vec![run.cmd.program().to_owned()];
+    cmd.extend(run.cmd.args().iter().cloned());
+    format!("{at}: {}", cmd.join(" "))
+}
+
+fn nic_text(nic: &Nic) -> String {
+    let mut out = if nic.port_isolated {
+        "isolated"
+    } else {
+        "open"
+    }
+    .to_owned();
+    if let Some(a) = nic.ipv4 {
+        out.push_str(&format!(" at {a}"));
+    }
+    if nic.ipv4_filtered {
+        out.push_str(" filtered");
+    }
+    out
+}
+
+/// A port call as these tests show it, and whether it only asks.
+pub fn shown(c: &Call) -> Line {
+    let asks = match c {
+        Call::Exec(_, run, input) => run.keep == Keep::FirstLine && input.is_none(),
+        c => c.is_read(),
+    };
+    (asks, told(c))
+}
+
+/// A port call in the tests' words.
+pub fn told(c: &Call) -> String {
+    match c {
+        Call::Exec(t, run, _) => exec_text(t, run),
+        Call::Launch(t, spec) => format!(
+            "launch {} {} cpus={} memory={}MiB {}{}",
+            t.name(),
+            spec.image.as_str(),
+            spec.size.cpus(),
+            spec.size.memory_mib(),
+            nic_text(&spec.nic),
+            spec.apparmor
+                .as_deref()
+                .map(|a| format!(" apparmor {a:?}"))
+                .unwrap_or_default()
+        ),
+        Call::Start(t) => format!("start {}", t.name()),
+        Call::State(t) => format!("state {}", t.name()),
+        Call::WaitBooted(t, _) => format!("wait for {} to boot", t.name()),
+        Call::Nic(t) => format!("nic {}", t.name()),
+        Call::SetNic(t, nic) => format!("set nic {} {}", t.name(), nic_text(nic)),
+        Call::Push(t, from, to, tree) => format!(
+            "push{} {} {}:{}",
+            if *tree { " tree" } else { "" },
+            from.as_str(),
+            t.name(),
+            to.path.as_str()
+        ),
+        Call::Put(t, to, _) => {
+            let owner = match &to.owner {
+                Owner::Root => "root:root".to_owned(),
+                Owner::User(u) => format!("{0}:{0}", u.as_str()),
+                Owner::Group(g) => format!("root:{}", g.as_str()),
+                Owner::Ids(ids) => format!("{}:{}", ids.uid, ids.gid),
+            };
+            format!(
+                "put {}:{} {owner} {:04o}",
+                t.name(),
+                to.path.as_str(),
+                to.mode.bits()
+            )
+        }
+        Call::InstallProgram(t, from, name) => format!(
+            "install {} as {}:/usr/local/bin/{}",
+            from.as_str(),
+            t.name(),
+            name.as_str()
+        ),
+        Call::Read(t, p) => format!("read {}:{}", t.name(), p.as_str()),
+        other => format!("{other:?}"),
+    }
+}
+
+/// A transport that keeps each line and the length of its input, and
+/// answers every one with exit 0 and nothing printed.
+#[derive(Default)]
+struct Lines(RefCell<Vec<(Vec<String>, Option<usize>)>>);
+
+impl Transport for Lines {
+    fn call(&self, line: &Sent, stdin: Option<&[u8]>, _: How) -> io::Result<Output> {
+        self.0
+            .borrow_mut()
+            .push((line.argv(), stdin.map(<[u8]>::len)));
+        Ok(Output {
+            status: Some(0),
+            ..Output::default()
+        })
+    }
+}

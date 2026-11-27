@@ -36,8 +36,8 @@ pub use crate::bounds::{APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, SETUP_BOUND, 
 use crate::machines::{
     Boot as MachineBoot, Bound, EnvName, Fault, GIB, GuestCommand, GuestFile, GuestPath,
     HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineSpec,
-    MachineState, Machines, MemoryLimit, Mode, Nic, OwnNic, Presence, Ran, Refusal, Run, Secret,
-    Size, Target, UserName, Who,
+    MachineState, Machines, MemoryLimit, Mode, Nic, OwnNic, Presence, ProgramName, PutFile, Ran,
+    Refusal, Run, Secret, Size, Target, UserName, Who,
 };
 use crate::systemd;
 use settings::envfile::{sets, value_of};
@@ -58,21 +58,20 @@ pub enum Act {
     Machine { on: String, act: MachineAct },
 }
 
-/// A change on a factory's machine.
+/// A change on a machine: a factory's, or a service's container.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MachineAct {
-    /// Made from `image` at its size when it is not there; one that is
-    /// there is already done.
-    Launch {
-        image: String,
-        cpus: u32,
-        memory_gib: u32,
-    },
+    /// Made as `spec` says when it is not there; one that is there is
+    /// already done.
+    Launch(MachineSpec),
     Start,
     /// Asked until it has booted, each state seen said.
     WaitBooted,
     /// Its own network device, isolated from the other machines.
     Isolate,
+    /// Its network device set to `nic`, made its own first while it is its
+    /// profile's.
+    SetNic(Nic),
     Exec(Run),
     /// A file of the host, or with `tree` its directory, put at `to`.
     Push {
@@ -80,13 +79,36 @@ pub enum MachineAct {
         to: GuestFile,
         tree: bool,
     },
+    /// `body` written beside `to` and renamed over it. The body is never
+    /// shown: its `Debug` is its length.
+    Put {
+        to: PutFile,
+        body: Secret,
+    },
+    /// The host's program at `from` as `/usr/local/bin/<name>`, put in place
+    /// in one rename. Said as two steps: the step's own words, then `put
+    /// <name> in place` once it is.
+    InstallProgram {
+        from: HostPath,
+        name: ProgramName,
+    },
 }
 
-/// What a step is skipped for: a command that exits 0.
+/// What a step is skipped for: a command that exits 0, or a network
+/// device that has what the step would give it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Probe {
     Host(HostLine),
-    Machine { on: String, run: Run },
+    Machine {
+        on: String,
+        run: Run,
+    },
+    /// The machine's device is its own, and has each setting `has` names:
+    /// isolation when it asks for it, its address and the filter there.
+    Nic {
+        on: String,
+        has: Option<Nic>,
+    },
 }
 
 /// One command, with what it is for.
@@ -178,6 +200,16 @@ impl Step {
         self.unless = Some(Probe::Machine {
             on: on.to_owned(),
             run,
+        });
+        self
+    }
+
+    /// Skip it when the device of the machine `on` is its own and, with
+    /// `has`, has those settings.
+    pub fn unless_nic(mut self, on: &str, has: Option<Nic>) -> Step {
+        self.unless = Some(Probe::Nic {
+            on: on.to_owned(),
+            has,
         });
         self
     }
@@ -770,11 +802,10 @@ pub fn machine_steps(m: &Machine<'_>) -> Result<Vec<Step>, String> {
         Step::machine(
             "make the container",
             m.name,
-            MachineAct::Launch {
-                image: m.image.to_owned(),
-                cpus: m.cpus,
-                memory_gib: m.memory_gib,
-            },
+            MachineAct::Launch(
+                factory_spec(m.image, m.cpus, m.memory_gib)
+                    .map_err(|e| format!("make the container: {e}"))?,
+            ),
         ),
         start,
         boot_step(m.name),
@@ -946,7 +977,7 @@ pub(crate) const BOOT_KILL: &str = "--kill-after=2s";
 /// How long any one question waits: past what `timeout` gives the program
 /// `incus exec` runs inside the container (`BOOT_ASK`, then `BOOT_KILL` more
 /// to one that ignored the TERM), with room left for the transport.
-pub(crate) const ASK_BOUND: Duration = Duration::from_secs(25);
+pub const ASK_BOUND: Duration = Duration::from_secs(25);
 /// How often the wait looks to see whether the child has exited.
 const ASK_POLL: Duration = Duration::from_millis(20);
 
@@ -2199,15 +2230,21 @@ pub fn run_steps<R: Runner>(
     Ok(())
 }
 
-/// Whether what `probe` asks exits 0.
+/// Whether what `probe` asks holds.
 fn holds<R: Runner>(runner: &R, probe: &Probe) -> bool {
     match probe {
         Probe::Host(line) => runner.ask(line.program, &line.args).is_ok_and(|o| o.ok()),
-        Probe::Machine { on, run } => crate::hold::machine(on).is_ok_and(|n| {
+        Probe::Machine { on, run } => Target::of(on).is_ok_and(|t| {
             runner
                 .machines()
-                .exec(&Target::Factory(n), run)
+                .exec(&t, run)
                 .is_ok_and(|ran| ran.ended.ok())
+        }),
+        Probe::Nic { on, has } => Target::of(on).is_ok_and(|t| {
+            runner
+                .machines()
+                .nic(&t)
+                .is_ok_and(|nic| nic.is_some_and(|n| has.is_none_or(|w| n.covers(&w))))
         }),
     }
 }
@@ -2223,27 +2260,17 @@ fn on_machine(
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let failed = |f: Fault| format!("{what}: {f}");
-    let t = crate::hold::machine(on)
-        .map(Target::Factory)
-        .map_err(|e| format!("{what}: {e}"))?;
+    let t = Target::of(on).map_err(|e| format!("{what}: {e}"))?;
     let done = already_done(what);
     match act {
-        MachineAct::Launch {
-            image,
-            cpus,
-            memory_gib,
-        } => {
-            let spec =
-                factory_spec(image, *cpus, *memory_gib).map_err(|e| format!("{what}: {e}"))?;
-            match port.launch(&t, &spec) {
-                Ok(()) => say(what),
-                Err(Fault::Refused(Refusal::Exists, _)) => say(&done),
-                Err(f) => {
-                    say(what);
-                    return Err(failed(f));
-                }
+        MachineAct::Launch(spec) => match port.launch(&t, spec) {
+            Ok(()) => say(what),
+            Err(Fault::Refused(Refusal::Exists, _)) => say(&done),
+            Err(f) => {
+                say(what);
+                return Err(failed(f));
             }
-        }
+        },
         MachineAct::Start => {
             say(what);
             port.start(&t).map_err(failed)?;
@@ -2270,6 +2297,10 @@ fn on_machine(
             }
             say(ISOLATE_SAID);
         }
+        MachineAct::SetNic(nic) => {
+            say(what);
+            port.set_nic(&t, nic).map_err(failed)?;
+        }
         MachineAct::Exec(run) => {
             say(what);
             let ran = port.exec(&t, run).map_err(failed)?;
@@ -2280,6 +2311,15 @@ fn on_machine(
         MachineAct::Push { from, to, tree } => {
             say(what);
             port.push(&t, from, to, *tree).map_err(failed)?;
+        }
+        MachineAct::Put { to, body } => {
+            say(what);
+            port.put(&t, to, body).map_err(failed)?;
+        }
+        MachineAct::InstallProgram { from, name } => {
+            say(what);
+            port.install_program(&t, from, name).map_err(failed)?;
+            say(&format!("put {} in place", name.as_str()));
         }
     }
     Ok(())

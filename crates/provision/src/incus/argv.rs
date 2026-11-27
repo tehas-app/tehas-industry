@@ -362,6 +362,7 @@ pub(crate) fn put(n: &str, to: &PutFile) -> Line {
         Owner::Root => "root:root".to_owned(),
         Owner::Ids(ids) => format!("{}:{}", ids.uid, ids.gid),
         Owner::User(u) => format!("{0}:{0}", u.as_str()),
+        Owner::Group(g) => format!("root:{}", g.as_str()),
     };
     root(
         n,
