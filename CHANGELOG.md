@@ -2,9 +2,9 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
-## Unreleased
+## v2.0.0-beta.2 (2026-11-29)
 
-Changes since v2.0.0-beta.1.
+The second beta, since v2.0.0-beta.1. G1 is complete here: every run on a factory's machine ends at a bound, and G7a brings the host's own commands under bounds too. It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release.
 
 ### Factory machines
 
