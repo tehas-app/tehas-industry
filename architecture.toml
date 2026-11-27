@@ -202,13 +202,13 @@ why = "0 since the pattern was widened (tehas-5b, 2026-11-27, after #1868): it a
 [[check]]
 id = "incus-unbounded"
 rule = "R6"
-what = "every call of Incus has a bound of its own: a run made with `Bound::Unbounded` ends only at the host runner's bound on a run (`bounds::STEP_BOUND`), the way a launch, a push and the other adapter calls of `How::RunEnv` and `How::RunLastError` do"
-pattern = '\bBound::Unbounded\b'
+what = "an Incus operation with no bound of its own: a run with `Bound::Unbounded`, and an adapter call made the runner's ways with none (`How::RunEnv`, `How::RunLastError`), which end only at the host runner's flat bound on a run (`bounds::STEP_BOUND`)"
+pattern = '\bBound::Unbounded\b|\bHow::(RunEnv|RunLastError)\b'
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/provision/src/incus/transport.rs"]
 comment = "//"
-max = 2
-why = "2 at IND-G7a (#1836): the host runner ends every run at the bound on a run, one that keeps its last line too, so what is left is a run whose caller gave it no bound of its own, in how() in crates/provision/src/incus/mod.rs, 2 lines. The aim is 0: IND-G1 B1 gives each caller's run its own. Before: 11 at IND-G1 slice 0, when a launch, a push, a resize, a device change, a program's install, a pull and a run that streams or keeps its last line had no bound."
+max = 10
+why = "10 at IND-G7a (#1836), all in crates/provision/src/incus/mod.rs: how() 2, and the adapter calls that ride the runner's flat bound, launch 1, resize 1, set_nic 2, push 1, install_program 2 and the bridge probe's launch 1. That is the G-lane's debt: each call that IND-G1 B1 gives a bound of its own lowers it, and the aim is 0. The pull left it at IND-G7a, carried within its own timeout plus GUEST_KILL_AFTER and GUEST_MARGIN. Before: 11 at IND-G1 slice 0, when every one of them and the pull had no bound at all."
 
 [[check]]
 id = "incus-stderr-text"
