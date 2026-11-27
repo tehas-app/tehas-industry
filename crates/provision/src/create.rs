@@ -131,7 +131,7 @@ pub struct Step {
     pub last_error: bool,
 }
 
-fn strings(args: &[&str]) -> Vec<String> {
+pub(crate) fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|a| (*a).to_owned()).collect()
 }
 
@@ -607,10 +607,7 @@ impl Machine<'_> {
 
     /// `run` on the machine: what it did, or why the machine could not run it.
     pub(crate) fn exec<R: Runner>(&self, runner: &R, run: &Run) -> Result<Ran, String> {
-        runner
-            .machines()
-            .exec(&self.target()?, run)
-            .map_err(|e| e.to_string())
+        exec_on(runner, self.name, run)
     }
 
     /// `cmd` as the factory's user in `cwd`, asked as a question is, with its
@@ -650,6 +647,16 @@ impl Machine<'_> {
         }
         Ok(ran.stdout)
     }
+}
+
+/// `run` on the machine of the factory `name`, however it ended, or why the
+/// machine could not run it.
+pub(crate) fn exec_on<R: Runner>(runner: &R, name: &str, run: &Run) -> Result<Ran, String> {
+    let m = crate::hold::machine(name)?;
+    runner
+        .machines()
+        .exec(&Target::Factory(m), run)
+        .map_err(|e| e.to_string())
 }
 
 /// Machines on one bridge reach each other directly, past the host's
