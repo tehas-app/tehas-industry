@@ -33,8 +33,10 @@ use serde_json::json;
 use settings::Settings;
 use settings::view::obeya::{Obeya, Release};
 
+use crate::machine;
 use crate::service::{self, Recipe};
-use crate::workshop::{Put, Stop, asked, exec_in, strings};
+use crate::workshop::{Put, Stop, asked, strings};
+use provision::Service;
 use provision::create::{self, Runner, Step};
 use provision::layout::Layout;
 use settings::bridge::obeya_address;
@@ -77,7 +79,7 @@ pub struct ObeyaMachine<'a> {
 /// names and refusals it says about itself.
 fn recipe() -> Recipe<'static> {
     Recipe {
-        container: CONTAINER,
+        service: Service::Obeya,
         user: USER,
         state: STATE,
         state_mode: "0700",
@@ -111,19 +113,23 @@ fn recipe() -> Recipe<'static> {
 
 /// The container, its trusted roots, its user and its directories. As the
 /// wizard's: no shell for its user, and no setuid file left.
-pub fn container_steps(image: &str, address: Ipv4Addr) -> Vec<Step> {
+pub fn container_steps(image: &str, address: Ipv4Addr) -> Result<Vec<Step>, String> {
     service::container_steps(&recipe(), image, address)
 }
 
 /// The secrets, the key, the config, the program and the unit, up to
 /// systemd reading it, each put by a rename.
-pub fn steps(c: &ObeyaMachine<'_>) -> Vec<Step> {
+pub fn steps(c: &ObeyaMachine<'_>) -> Result<Vec<Step>, String> {
     service::steps(&recipe(), c.bin, &c.puts)
 }
 
 /// The unit on, a restart, its answer on its port asked from the host, and
 /// only then the secrets that are no longer wanted.
-pub fn start_steps(c: &ObeyaMachine<'_>, address: Ipv4Addr, port: u16) -> Vec<Step> {
+pub fn start_steps(
+    c: &ObeyaMachine<'_>,
+    address: Ipv4Addr,
+    port: u16,
+) -> Result<Vec<Step>, String> {
     service::start_steps(&recipe(), &c.puts, address, port)
 }
 
@@ -597,11 +603,11 @@ pub fn create<R: Runner>(
         // unit cannot run, and the next run that turns Obeya on starts it and
         // applies again, as the digest is then asked with the unit's state.
         None => {
-            if r.ask("incus", &exec_in(CONTAINER, &["true"]))
-                .is_ok_and(|o| o.ok())
-            {
+            let runs = machine::root(&["true"]).map_err(Stop::Failed)?;
+            if machine::holds(r, Service::Obeya, &runs) {
                 say("Obeya is on for no factory");
-                if let Err(e) = create::run_steps(r, &service::off_steps(&recipe()), say) {
+                let off = service::off_steps(&recipe()).map_err(Stop::Failed)?;
+                if let Err(e) = create::run_steps(r, &off, say) {
                     problems.push(e);
                 }
             }
