@@ -42,7 +42,7 @@ use crate::toolchain::{self, Toolchain};
 use provision::create::{self, ISOLATED, Runner, Step, run_steps};
 use provision::layout::{GATE_USER, Layout, USER as HOST_USER};
 use provision::{
-    Image, Kind, MachineSpec, MachineState, Run, STEP_BOUND, Service, Size, Status, Target,
+    Got, Image, Kind, MachineSpec, MachineState, Run, STEP_BOUND, Service, Size, Target,
     systemd_argv,
 };
 
@@ -631,11 +631,11 @@ pub fn sudoers(command: &str) -> String {
     )
 }
 
-/// Whether the workshop's container, [`CONTAINER`], is here yet.
-pub fn has_container<R: Runner>(r: &R) -> bool {
-    r.machines()
-        .status(&Target::Service(ON))
-        .is_ok_and(|s| s != Status::Missing)
+/// Whether the workshop's container, [`CONTAINER`], is here yet. The port's
+/// strict read answers: a read that cannot answer is an error, never a
+/// container that is not there.
+pub fn has_container<R: Runner>(r: &R) -> Got<bool> {
+    r.machines().exists(&Target::Service(ON))
 }
 
 fn is_gate_line(l: &str) -> bool {
