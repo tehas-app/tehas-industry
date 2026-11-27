@@ -4053,8 +4053,8 @@ fn a_child_on_a_terminal_reads_it_and_hears_its_ctrl_c() {
     );
     drop(read);
 
-    let mark = std::env::temp_dir().join(format!("provision-ctrl-c-{}", std::process::id()));
-    let _ = std::fs::remove_file(&mark);
+    let dir = testing::TestDir::new("provision-ctrl-c");
+    let mark = dir.join("heard");
     let mut int = Pty::start("tty-int", &[(MARK, &mark.display().to_string())]);
     assert!(
         int.saw("ready", Duration::from_secs(8)),
@@ -4066,9 +4066,7 @@ fn a_child_on_a_terminal_reads_it_and_hears_its_ctrl_c() {
     while !mark.exists() && began.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let heard = mark.exists();
-    let _ = std::fs::remove_file(&mark);
-    assert!(heard, "the child heard the Ctrl-C: {}", int.said());
+    assert!(mark.exists(), "the child heard the Ctrl-C: {}", int.said());
 }
 
 /// Names what [`in_a_session_of_its_own`] does when it is run again.
