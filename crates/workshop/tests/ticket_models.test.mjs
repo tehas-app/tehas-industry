@@ -6,6 +6,15 @@ import assert from "node:assert/strict";
 
 import { isOrigin, refusal, size, takeFiles, took, when } from "../assets/industry-ticket.model.js";
 
+// A press's data reads in the wire module (industry-ticket.wire.js), the
+// page's one client. That module loads the kit's press and the frame's
+// session store, whose vendored solid asks for a document as its module
+// loads, so the test answers those two calls with empty objects before
+// taking the module in. pressBody itself is pure: the document never
+// reaches it.
+globalThis.document ??= { createTreeWalker: () => ({}), createElement: () => ({}) };
+const { pressBody } = await import("../assets/industry-ticket.wire.js");
+
 test("a size reads in plain units", () => {
   assert.equal(size(5), "5 B");
   assert.equal(size(1025), "2 KB");
@@ -44,6 +53,14 @@ test("only a plain origin frames the page", () => {
   assert.ok(isOrigin("https://wizard.example.org"));
   assert.ok(isOrigin("http://127.0.0.1:8080"));
   for (const no of ["", "https://a.example.org/x", "https://u@a.example.org", "javascript:x", "https://a b"]) assert.ok(!isOrigin(no), no);
+});
+
+test("a press's data reads as its body, and one that does not is refused", () => {
+  assert.deepEqual(pressBody('{"kind":"plan"}'), { body: { kind: "plan" } });
+  assert.deepEqual(pressBody("null"), { body: null });
+  assert.equal(pressBody("plan"), null);
+  assert.equal(pressBody(""), null);
+  assert.equal(pressBody('{"kind":}'), null);
 });
 
 test("a refused stream is said in the server's words, else by its status", () => {
