@@ -628,8 +628,8 @@ that number in place of a measure.
 | `tests-tehas-argv` | R7 | 68 |  | 63 |
 | `tests-chat-wire` | R7 | 63 |  | 32 |
 | `tests-graphql-text` | R7 | 25 |  | 1 |
-| `pages-untyped` | R4 | 23 |  | 20 |
-| `pages-json-parse` | R4 | 4 |  | 3 |
+| `pages-untyped` | R4 | 23 |  | 18 |
+| `pages-json-parse` | R4 | 4 |  | 2 |
 | `feature-words` | R1 | 0 |  | 0 |
 | `labels-tsv` | R1 | 0 |  | 0 |
 | `factory-api-types` | R1 | 0 |  | 0 |
@@ -741,7 +741,7 @@ pages' and Obeya's JSON). R4 stays partial.
 - The workshop's store keeps typed records only since I7's workshop prep: a wizard draft's row is `store::Filed` and a change `store::ChangeRow`, each read and written in the JSON text the store kept before, so kept rows still read. No stored JSON of a shape industry does not read is left in store.rs.
 - `Value` in 44 public fields (`untyped-fields`; 53 at the fork, 48 at I4 slice 18, 47 before 2.0 removed the engineer): the fakes 32 (github-client/src/fake.rs 28, testing/src/fake_mcp.rs 4), factory-api 7 (mcp.rs 6, lib.rs's `cycles`), the model's wire 1 (model-client `Call.args`) and the pages' JSON 4 (wizard `workshop::Answer.body`, workshop `wizard_api::Reply.body` and `fragment::Kept.fragment`, workshop-sync `flow::Event.fields`).
 - The fakes carry `Value` (`untyped-fakes` 106: github-client/src/fake.rs 77, testing/src/schema.rs 17, fake_mcp.rs 10, fake_http.rs 2).
-- The pages' JSDoc says `any` or `object` 23 times (`pages-untyped`) and parses JSON outside the wire modules 4 times (`pages-json-parse`).
+- The pages' JSDoc says `any` or `object` 18 times (`pages-untyped`) and parses JSON outside the wire modules 2 times (`pages-json-parse`).
 - The core takes no `Value` (`core-untyped` 0; 8 at the fork, queue/src/blocked.rs's, typed at I4 slice 6).
 - Missing fields defaulted, not refused (`untyped-defaults` 44; 141 at the fork, 123 when the terminal chat went, 46 at I4 slice 20b, 45 before #1776 took the patrol's 1; a chain rustfmt splits over lines is not seen): workshop-sync/src/assistant.rs 15 (a tool's arguments), the pages' JSON 17 (workshop ticket_parts.rs 9 and web.rs 3, workshop-sync ticket_chat.rs 2, flow.rs 1 and obeya.rs 1, wizard web.rs 1), pi's RPC 2 (workshop-sessions rpc.rs), the fakes 4, and 6 shown, never decided on (github-client setup.rs 2, industry-host preflight.rs 2, mcp lib.rs 2). GitHub's answers read with a default went with I4 (industry-loop reviews.rs, millwright github.rs and stale.rs, industry-host github_setup.rs, queue blocked.rs).
 - Request bodies parsed by hand at the route: workshop web.rs, web/obeya.rs (`object`) and wizard_api.rs (`parse`), the wizard's web.rs (`read_body`); each refuses a body that is not a JSON object with 400 (the wizard reads an empty body as `{}`).
