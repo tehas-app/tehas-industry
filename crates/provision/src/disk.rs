@@ -707,6 +707,8 @@ fn read_cycles<R: Runner>(r: &R, incus: &Incus, f: &mut Factory, unread: &mut Ve
     let shown = format!("tehas {}", args.join(" "));
     let answer = incus
         .tehas_run(&args, CYCLES_BOUND)
+        // Not guest_limit(CYCLES_BOUND): that gives 30 s, under tehas's own
+        // 70 s worst case for this read.
         .map(|run| run.limited(CYCLES_LIMIT))
         .and_then(|run| ask_in(r, &f.name, &run))
         .map_err(|e| format!("{shown}: {e}"))
@@ -928,6 +930,8 @@ const CLEAN_HELD: i32 = 3;
 pub fn cleaner_run(incus: &Incus) -> Result<Run, String> {
     Ok(incus
         .run(&incus.cleaner(false), STEP_BOUND)?
+        // Not guest_limit(STEP_BOUND), 1710 s: the cleaner keeps its own
+        // 1500 s, the limit its pinned words have always said.
         .limited(STEP_TIMEOUT))
 }
 
