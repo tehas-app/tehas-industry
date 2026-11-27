@@ -62,9 +62,10 @@ const SYSTEMD: u32 = 255;
 /// incus-argv check reads as a command line written outside the adapter.
 const LOWEST_INCUS: (u32, u32) = (7, 2);
 
-/// The project industry's machines live in. Until the settings name one, it
-/// is this word alone, and a client on another is only a warning: such a
-/// host keeps working today, so nothing here may refuse it.
+/// The project industry's machines live in when the settings name none:
+/// this word alone. A client on another is only a warning: such a host
+/// keeps working today, and with the setting the flag on every line
+/// reaches the machines anyway, so nothing here may refuse it.
 const CLIENT_PROJECT: &str = "default";
 
 fn overlaps(a: (Ipv4Addr, u8), b: (Ipv4Addr, u8)) -> bool {
@@ -78,8 +79,10 @@ fn overlaps(a: (Ipv4Addr, u8), b: (Ipv4Addr, u8)) -> bool {
 }
 
 /// The problems and fixes of a host, for a bridge at `bridge` when the
-/// settings are known.
-pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>) -> Report {
+/// settings are known. `want` is the project the settings name (`[backend]
+/// project`), or the `--project` of the run: the warning says so when the
+/// client has selected another. None leaves the question at `default`.
+pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>, want: Option<&str>) -> Report {
     let mut r = Report::default();
     if f.kernel < KERNEL {
         r.problems.push(format!(
@@ -128,14 +131,18 @@ pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>) -> Report {
     if f.firewalld {
         r.fixes.push(Fix::Firewalld);
     }
-    if let Some(p) = &f.project
-        && p != CLIENT_PROJECT
-    {
-        r.warnings.push(format!(
-            "the incus client's selected project is {p:?}, not {CLIENT_PROJECT:?}: \
-             switch it back with incus project switch {CLIENT_PROJECT} until industry \
-             has a setting for the project"
-        ));
+    if let Some(p) = &f.project {
+        let wanted = want.unwrap_or(CLIENT_PROJECT);
+        if p != wanted {
+            let (not, setting) = match want {
+                Some(w) => (format!("industry's {w:?}"), " ([backend] project)"),
+                None => (format!("{CLIENT_PROJECT:?}"), ""),
+            };
+            r.warnings.push(format!(
+                "the incus client's selected project is {p:?}, not {not}{setting}: \
+                 switch it back with incus project switch {wanted}"
+            ));
+        }
     }
     r
 }

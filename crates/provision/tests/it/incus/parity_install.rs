@@ -895,7 +895,7 @@ fn a_question_as_the_user_asks_and_fails_as_at_c22f742a() {
         "ask its uid: incus: broken"
     );
     // The line adopt and archive run themselves.
-    let l = create::as_user_line(&m(), IDS, "/", &["id", "-u"]).unwrap();
+    let l = create::as_user_line(&m(), IDS, "/", &["id", "-u"], None).unwrap();
     assert_eq!(format!("{} {}", l.program, l.args.join(" ")), line);
 }
 

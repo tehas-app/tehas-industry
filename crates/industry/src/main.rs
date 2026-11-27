@@ -21,7 +21,7 @@ use settings::{Backend, Settings};
 // are filled where it is printed.
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR] [--once]
        industry status --state DIR [--records FILE] [--json | --line]
-       industry factory create <project> --repo DIR --secrets DIR
+       industry factory create <project> --repo DIR --secrets DIR [--project NAME]
        industry factory upgrade <project> --repo DIR --secrets DIR [--tag vX.Y.Z] [--no-drain]
        industry factory adopt <project> --repo DIR --from USER@HOST [--rehearse]
        industry factory drain|stop <project> --repo DIR [--reason TEXT]
@@ -426,6 +426,7 @@ enum Args {
         no_drain: bool,
         tag: Option<String>,
         reason: Option<String>,
+        project: Option<String>,
     },
 }
 
@@ -617,6 +618,7 @@ fn args() -> Option<Args> {
     let (mut repo, mut state, mut secrets, mut once, mut delete_disk) =
         (None, None, None, false, false);
     let (mut from, mut rehearse, mut no_drain, mut tag) = (None, false, false, None);
+    let mut project = None;
     let mut reason = None;
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -631,6 +633,7 @@ fn args() -> Option<Args> {
             "--no-drain" if op == Some(Op::Upgrade) => no_drain = true,
             "--tag" if op == Some(Op::Upgrade) => tag = Some(it.next()?),
             "--delete-disk" if op == Some(Op::Destroy) => delete_disk = true,
+            "--project" if op == Some(Op::Create) => project = Some(it.next()?),
             "--reason" if matches!(op, Some(Op::Drain | Op::Stop)) => reason = Some(it.next()?),
             _ => return None,
         }
@@ -661,6 +664,7 @@ fn args() -> Option<Args> {
                 no_drain,
                 tag,
                 reason,
+                project,
             }
         }
     })
@@ -849,6 +853,7 @@ async fn main() -> ExitCode {
             no_drain,
             tag,
             reason,
+            project,
         } => {
             let adopt = from.as_deref().map(|f| (f, rehearse));
             factory(
@@ -862,6 +867,7 @@ async fn main() -> ExitCode {
                     no_drain,
                     tag: tag.as_deref(),
                     reason: reason.as_deref(),
+                    project: project.as_deref(),
                 },
             )
             .await
@@ -1033,6 +1039,11 @@ struct Flags<'a> {
     no_drain: bool,
     tag: Option<&'a str>,
     reason: Option<&'a str>,
+    /// `--project <name>` on `factory create`: the Incus project of the
+    /// run, over `[backend] project`. The only factory command that takes
+    /// it: it is the one that reads and makes machines from a person's
+    /// command line.
+    project: Option<&'a str>,
 }
 
 async fn factory(
@@ -1048,6 +1059,7 @@ async fn factory(
         no_drain,
         tag,
         reason,
+        project: want,
     } = flags;
     // Checked before anything touches a machine.
     if let Some(r) = reason
@@ -1088,9 +1100,18 @@ async fn factory(
         user,
         image,
         source,
+        project,
     } = &s.backend;
-    let backend = Incus { user: user.clone() };
-    let runner = provision::create::System;
+    // The project of this run: the flag over the settings. Every machine
+    // line of the runner and of the factory backend carries it, so a host
+    // whose client selected another project still reads and makes
+    // industry's machines.
+    let project = want.map(str::to_owned).or_else(|| project.clone());
+    let backend = Incus {
+        user: user.clone(),
+        project: project.clone(),
+    };
+    let runner = provision::create::OnProject::new(project);
     // The note a drain or stop keeps: who asked, as the host command passes
     // it through systemd-run, or as sudo or the login says.
     let hold = provision::hold::Hold {
@@ -1531,8 +1552,11 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         ));
         return ExitCode::from(EX_CONFIG);
     }
-    let Backend::Incus { user, .. } = &s.backend;
-    let backend = Incus { user: user.clone() };
+    let Backend::Incus { user, project, .. } = &s.backend;
+    let backend = Incus {
+        user: user.clone(),
+        project: project.clone(),
+    };
     let runner = provision::create::System;
     let mut said = String::new();
     let mut say = |line: &str| {
@@ -2280,8 +2304,11 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             continue;
         }
         last = Some(current.clone());
-        let Backend::Incus { user, .. } = &current.backend;
-        let backend = Incus { user: user.clone() };
+        let Backend::Incus { user, project, .. } = &current.backend;
+        let backend = Incus {
+            user: user.clone(),
+            project: project.clone(),
+        };
         let t = now();
         if reader.is_err()
             && let Some(dir) = secrets

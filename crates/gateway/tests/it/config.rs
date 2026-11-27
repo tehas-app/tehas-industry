@@ -205,6 +205,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         source: settings::Source::Checkout {
             platform: "/srv/tehas".to_owned(),
         },
+        project: None,
     };
     s.pools = BTreeMap::from([(
         "main".to_owned(),

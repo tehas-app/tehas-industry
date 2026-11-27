@@ -164,7 +164,7 @@ pub fn run<R: HostRunner, P: Prompt>(
     say: &mut impl FnMut(&str),
 ) -> Result<Outcome, Stop> {
     let facts = preflight::gather(r).map_err(Stop::Settings)?;
-    let report = preflight::check(&facts, None);
+    let report = preflight::check(&facts, None, None);
     for w in &report.warnings {
         say(w);
     }

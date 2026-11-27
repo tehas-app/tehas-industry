@@ -786,6 +786,7 @@ async fn move_at<R: Runner, B: Backend>(
         user,
         image,
         source,
+        ..
     } = &settings.backend;
     let from = installed_tag(backend, name).await?;
     // The tag alone does not say an upgrade finished: `tehas update` moves

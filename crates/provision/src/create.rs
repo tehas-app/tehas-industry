@@ -403,6 +403,124 @@ pub trait Runner {
     fn machine_host(&self) -> impl MachineHost + '_
     where
         Self: Sized;
+    /// The Incus project the run names, if any: what [`Runner::machines`]
+    /// puts on its lines, and what the two host lines built outside the
+    /// port ([`as_user_line`], [`as_user_fed`]) must name too, so a run
+    /// reads one project and not two. [`System`] asks as before.
+    fn project(&self) -> Option<&str> {
+        None
+    }
+}
+
+/// [`System`] for a run that names the Incus project its machines live in:
+/// every machine-port line carries `--project=<name>`, so a host whose root
+/// client selected another project still reads industry's machines (the
+/// argv owner writes the flag). None asks as [`System`] does. The host's
+/// commands make one from `[backend] project` or a `--project` flag.
+pub struct OnProject {
+    pub project: Option<String>,
+}
+
+impl OnProject {
+    pub fn new(project: Option<String>) -> OnProject {
+        OnProject { project }
+    }
+
+    /// The machine port on the run's project.
+    fn adapter(&self) -> IncusMachines<Local> {
+        IncusMachines::new(Local).with_project(self.project.clone())
+    }
+}
+
+impl Runner for OnProject {
+    fn machines(&self) -> impl Machines + '_ {
+        self.adapter()
+    }
+
+    fn machine_host(&self) -> impl MachineHost + '_ {
+        self.adapter()
+    }
+
+    fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        System.ask(program, args)
+    }
+
+    fn ask_within(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
+        System.ask_within(program, args, bound)
+    }
+
+    fn ask_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        System.ask_env(program, args, env)
+    }
+
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        System.input(program, args, stdin)
+    }
+
+    fn input_within(
+        &self,
+        program: &str,
+        args: &[String],
+        stdin: &[u8],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        System.input_within(program, args, stdin, bound)
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        System.run(program, args)
+    }
+
+    fn run_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        System.run_env(program, args, env)
+    }
+
+    fn run_env_within(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        System.run_env_within(program, args, env, bound)
+    }
+
+    fn run_last_error(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        System.run_last_error(program, args, env)
+    }
+
+    fn run_last_error_within(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        System.run_last_error_within(program, args, env, bound)
+    }
+
+    fn pause(&self, time: Duration) {
+        System.pause(time);
+    }
 }
 
 pub struct System;
@@ -1636,9 +1754,11 @@ pub fn as_user_line(
     ids: Ids,
     cwd: &str,
     cmd: &[&str],
+    project: Option<&str>,
 ) -> Result<HostLine, String> {
     let run = m.user_run(ids, cwd, cmd)?;
-    let line = crate::incus::argv::exec(m.name, &run)
+    let p = crate::incus::argv::Project::new(project.map(str::to_owned));
+    let line = crate::incus::argv::exec(&p, m.name, &run)
         .ok_or("a limit in the machine is at least one second")?;
     Ok(HostLine {
         program: line.program(),
@@ -1655,10 +1775,12 @@ pub fn as_user_fed(
     cwd: &str,
     feed: &str,
     cmd: &[&str],
+    project: Option<&str>,
 ) -> Result<HostLine, String> {
     let run = m.user_run(ids, cwd, cmd)?;
     let feed = HostCommand::shell(feed).map_err(|e| e.to_string())?;
-    let line = crate::incus::argv::run_fed(&feed, m.name, &run)
+    let p = crate::incus::argv::Project::new(project.map(str::to_owned));
+    let line = crate::incus::argv::run_fed(&p, &feed, m.name, &run)
         .ok_or("a limit in the machine is at least one second")?;
     Ok(HostLine {
         program: line.program(),
@@ -2917,6 +3039,7 @@ pub fn install<R: Runner>(
         user,
         image,
         source,
+        ..
     } = &settings.backend;
     pool_has_servers(settings, f)?;
     let models = settings::view::push::models(settings, f)?;

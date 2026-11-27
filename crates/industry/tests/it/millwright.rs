@@ -214,6 +214,7 @@ fn a_host_start_is_taken_only_from_an_answer_that_records_it() {
 fn incus_runs_tehas_start_as_the_factory_s_user() {
     let i = provision::backend::Incus {
         user: "tehas".to_owned(),
+        project: None,
     };
     assert_eq!(
         i.start_args("acme-web", 7).unwrap(),
