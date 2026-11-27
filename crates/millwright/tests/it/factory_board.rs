@@ -206,8 +206,14 @@ impl Reads {
     /// each after `>` and the read it came after, so a line held to the
     /// end shows.
     fn sweep(&self) -> (u8, String) {
+        self.tagged(|out| factory::sweep(self, "t1", "30", out))
+    }
+
+    /// `verb`'s exit code, and the lines it gave out tagged as
+    /// [`Reads::sweep`] says.
+    fn tagged(&self, verb: impl FnOnce(&mut dyn FnMut(&str)) -> u8) -> (u8, String) {
         let mut lines = Vec::new();
-        let code = factory::sweep(self, "t1", "30", &mut |l| {
+        let code = verb(&mut |l| {
             let after = self.asked.borrow().last().copied().unwrap_or("");
             lines.push(format!("{after}>{l}"));
         });
@@ -417,12 +423,7 @@ async fn park_evidence_names_a_persons_label_changes_since_the_end_and_the_newes
 impl Reads {
     /// park-evidence 12's exit code and its lines, as [`Reads::sweep`].
     fn park_evidence(&self) -> (u8, String) {
-        let mut lines = Vec::new();
-        let code = factory::park_evidence(self, "t1", 12, "30", &mut |l| {
-            let after = self.asked.borrow().last().copied().unwrap_or("");
-            lines.push(format!("{after}>{l}"));
-        });
-        (code, lines.join("|"))
+        self.tagged(|out| factory::park_evidence(self, "t1", 12, "30", out))
     }
 }
 
@@ -461,32 +462,24 @@ impl factory::ParkReads for Reads {
     fn uncommitted(&self, _: u64, out: &mut dyn FnMut(&str)) -> u8 {
         self.ask("uncommitted");
         out("none");
-        0
+        // A code no other section gives: the verb's exit is this one's.
+        3
     }
 }
 
 /// park-evidence's lines as the verb prints them, in order, with GitHub
 /// answering: the disk, the last runs, a person's label changes since the
 /// last end (the second), the newest park comment, and the host's three
-/// sections; the last section's 0.
+/// sections; the exit is the last section's, 3, not the others' 0 and 1.
 #[test]
 fn park_evidence_reads_the_disk_the_runs_the_labels_and_the_comment() {
     let w = parked();
     let ready = site(&w).mark_name(&APPROVE);
-    let reads = Reads::new(
-        site(&w),
-        serde_json::json!([
-            {"kind": "work", "issue": 12, "ended": "2026-01-01T00:00:00Z", "outcome": "done",
-             "progress": {"step": "develop"}, "provider": false},
-            {"kind": "work", "issue": 12, "ended": "2026-01-02T00:00:00Z", "outcome": "parked",
-             "progress": {"step": "review"}, "cap": "verify-failed", "failureKind": "test",
-             "provider": true}
-        ]),
-    );
+    let reads = Reads::new(site(&w), parked_runs());
     assert_eq!(
         reads.park_evidence(),
         (
-            0,
+            3,
             format!(
                 ">== disk now (bytes: mount, free, total, floor)|disk>disk / 1024 9216 30|\
                  disk>== last runs|\
@@ -509,6 +502,49 @@ fn park_evidence_reads_the_disk_the_runs_the_labels_and_the_comment() {
         ["disk", "runs", "park", "failing", "branch", "uncommitted"]
     );
     assert!(w.wrote().is_empty(), "park-evidence writes nothing");
+}
+
+/// Issue 12's runs: done on the first, parked on the second.
+fn parked_runs() -> serde_json::Value {
+    serde_json::json!([
+        {"kind": "work", "issue": 12, "ended": "2026-01-01T00:00:00Z", "outcome": "done",
+         "progress": {"step": "develop"}, "provider": false},
+        {"kind": "work", "issue": 12, "ended": "2026-01-02T00:00:00Z", "outcome": "parked",
+         "progress": {"step": "review"}, "cap": "verify-failed", "failureKind": "test",
+         "provider": true}
+    ])
+}
+
+/// A park read GitHub did not give prints no label change and no comment,
+/// which would read as none, and still the host's sections; 2 whatever
+/// the last section's exit.
+#[test]
+fn park_evidence_with_the_park_not_read_prints_the_host_and_exits_2() {
+    let w = parked();
+    let s = faulty(&w, Op::Board(BoardOp::WorkItem), Fault::Cut);
+    let reads = Reads::new(s, parked_runs());
+    assert_eq!(
+        reads.park_evidence(),
+        (
+            2,
+            ">== disk now (bytes: mount, free, total, floor)|disk>disk / 1024 9216 30|\
+             disk>== last runs|\
+             runs>2026-01-01T00:00:00Z done step=develop cap=- kind=- provider=false|\
+             runs>2026-01-02T00:00:00Z parked step=review cap=verify-failed kind=test provider=true|\
+             runs>== label changes by a person since the last end|\
+             park>== park comment|\
+             park>== failing checks (gate lines from the newest run)|\
+             failing>run /home/tehas/tehas/logs/work-12-2.jsonl|\
+             failing>      2 FAILED: test/a_test.sh: one|\
+             failing>== the run's branch against main|branch>feature/issue-12-fix|\
+             branch>== uncommitted work in the kept worktree|uncommitted>none"
+                .into()
+        )
+    );
+    assert_eq!(
+        *reads.asked.borrow(),
+        ["disk", "runs", "park", "failing", "branch", "uncommitted"]
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
