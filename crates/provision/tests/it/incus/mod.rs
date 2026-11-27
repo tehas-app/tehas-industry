@@ -9,6 +9,7 @@ mod parity;
 mod parity_archive;
 mod parity_disk;
 mod parity_install;
+mod project;
 mod record;
 mod secrecy;
 

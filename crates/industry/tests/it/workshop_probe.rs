@@ -9,6 +9,7 @@ use provision::backend::Incus;
 fn the_probe_runs_in_the_workshop_s_container_and_reads_its_state() {
     let incus = Incus {
         user: "tehas".to_owned(),
+        project: None,
     };
     assert_eq!(WorkshopProbe(&incus).state(), "/var/lib/industry-workshop");
     assert_eq!(

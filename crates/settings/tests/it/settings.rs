@@ -115,6 +115,7 @@ fn good_settings() {
             source: Source::Checkout {
                 platform: "git@github.com:acme/tehas.git".to_owned(),
             },
+            project: None,
         }
     );
     assert_eq!(s.pools["main"].ceiling, 4);
@@ -196,6 +197,43 @@ fn the_backend_is_required_and_checked() {
         "[backend]\nkind = \"incus\"\nuser = \"tehas\"\nplatform = \"/srv/tehas\"\nimage = \"--force\"\n",
     );
     refused(&repo, "not an image name");
+}
+
+/// The settings may name the Incus project the machines live in. The name
+/// is checked like the other names, before anything touches a machine;
+/// unset is not a name and asks nothing.
+#[test]
+fn the_backend_project_is_a_name() {
+    let named = |project: &str| {
+        INDUSTRY.replace(
+            "platform = \"git@github.com:acme/tehas.git\"",
+            &format!("platform = \"git@github.com:acme/tehas.git\"\nproject = \"{project}\""),
+        )
+    };
+    let repo = Repo::new();
+    repo.write("industry.toml", &named("tehas-lab"));
+    let s = repo.load().unwrap();
+    assert!(
+        matches!(&s.backend, Backend::Incus { project: Some(p), .. } if p == "tehas-lab"),
+        "{:?}",
+        s.backend
+    );
+    // An empty one is a name the machine port would ask for no project at
+    // all: it is refused rather than read as none.
+    for bad in ["", "Tehas", "tehas lab", "-lab", "lab-", "lab/x"] {
+        let repo = Repo::new();
+        repo.write("industry.toml", &named(bad));
+        refused(&repo, "backend project");
+    }
+    // Unset: None, the lines of today.
+    let repo = Repo::new();
+    assert!(
+        matches!(
+            &repo.load().unwrap().backend,
+            Backend::Incus { project: None, .. }
+        ),
+        "unset is no project"
+    );
 }
 
 #[test]

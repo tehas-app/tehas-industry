@@ -29,6 +29,9 @@ pub struct Facts {
     pub ufw: bool,
     pub firewalld: bool,
     pub nets: Vec<Net>,
+    /// The project the host's incus client has selected, None when the host
+    /// cannot show it.
+    pub project: Option<String>,
 }
 
 /// A change init makes so the host can run factories.
@@ -41,10 +44,13 @@ pub enum Fix {
     Firewalld,
 }
 
+/// What the host is said to do with, not asked about: each line is a
+/// warning for the person, and stops nothing.
 #[derive(Debug, Default)]
 pub struct Report {
     pub problems: Vec<String>,
     pub fixes: Vec<Fix>,
+    pub warnings: Vec<String>,
 }
 
 /// The bridge init gives the factories. Its address is `[gateway] listen`.
@@ -56,6 +62,12 @@ const SYSTEMD: u32 = 255;
 /// incus-argv check reads as a command line written outside the adapter.
 const LOWEST_INCUS: (u32, u32) = (7, 2);
 
+/// The project industry's machines live in when the settings name none:
+/// this word alone. A client on another is only a warning: such a host
+/// keeps working today, and with the setting the flag on every line
+/// reaches the machines anyway, so nothing here may refuse it.
+const CLIENT_PROJECT: &str = "default";
+
 fn overlaps(a: (Ipv4Addr, u8), b: (Ipv4Addr, u8)) -> bool {
     let p = a.1.min(b.1);
     let mask = if p == 0 {
@@ -66,9 +78,22 @@ fn overlaps(a: (Ipv4Addr, u8), b: (Ipv4Addr, u8)) -> bool {
     u32::from(a.0) & mask == u32::from(b.0) & mask
 }
 
+/// Where the project a run wants came from, so the warning can name its
+/// own source and not borrow the settings' name for a flag's value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Want {
+    /// `[backend] project` in the settings.
+    Setting,
+    /// a `--project` of the run.
+    Flag,
+}
+
 /// The problems and fixes of a host, for a bridge at `bridge` when the
-/// settings are known.
-pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>) -> Report {
+/// settings are known. `want` is the project the run names and where it
+/// came from (`[backend] project` or `--project`): the warning says so
+/// when the client has selected another. None leaves the question at
+/// `default`.
+pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>, want: Option<(&str, Want)>) -> Report {
     let mut r = Report::default();
     if f.kernel < KERNEL {
         r.problems.push(format!(
@@ -116,6 +141,31 @@ pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>) -> Report {
     }
     if f.firewalld {
         r.fixes.push(Fix::Firewalld);
+    }
+    if let Some(p) = &f.project {
+        let wanted = want.map(|(w, _)| w).unwrap_or(CLIENT_PROJECT);
+        if p != wanted {
+            // A named want may live ahead of the client, not behind it:
+            // "back" fits the default the client wandered off, and "to it"
+            // fits the project industry asks the client to move to.
+            let (not, source, move_to) = match want {
+                Some((_, Want::Setting)) => (
+                    format!("industry's {wanted:?}"),
+                    " ([backend] project)",
+                    "switch to it",
+                ),
+                Some((_, Want::Flag)) => (
+                    format!("industry's {wanted:?}"),
+                    " (the run's --project)",
+                    "switch to it",
+                ),
+                None => (format!("{CLIENT_PROJECT:?}"), "", "switch it back"),
+            };
+            r.warnings.push(format!(
+                "the incus client's selected project is {p:?}, not {not}{source}: \
+                 {move_to} with incus project switch {wanted}"
+            ));
+        }
     }
     r
 }
@@ -340,5 +390,8 @@ pub fn gather<R: HostRunner>(r: &R) -> Result<Facts, String> {
         ufw: text(r, "ufw", &["status"]).is_some_and(|t| t.contains("Status: active")),
         firewalld: yes(r, "firewall-cmd", &["--state"]),
         nets,
+        // A question the preflight may not fail on: a host that cannot show
+        // its selected project is taken to be on no foreign one.
+        project: r.host().project().ok().flatten(),
     })
 }

@@ -6,9 +6,9 @@
 //! since a test names a retired route to show that it answers 404. Docs are
 //! left out because plans are records.
 
-use std::process::Command;
-
 use xtask::root;
+
+use super::texts::texts;
 
 /// One line of `retired.names`: what to refuse, and the issue that retired it.
 #[derive(Debug, PartialEq)]
@@ -135,26 +135,9 @@ fn hits(list: &[Retired], path: &str, text: &str) -> Vec<String> {
 fn no_retired_name_comes_back() {
     let root = root();
     let list = parse(&std::fs::read_to_string(root.join("retired.names")).unwrap()).unwrap();
-    let out = Command::new("git")
-        .args(["ls-files", "-z"])
-        .current_dir(&root)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git ls-files failed");
     let mut found = Vec::new();
-    for path in String::from_utf8(out.stdout).unwrap().split('\0') {
-        if path.is_empty() || !scanned(path) {
-            continue;
-        }
-        // A file deleted in the working tree but still in the index.
-        let Ok(bytes) = std::fs::read(root.join(path)) else {
-            continue;
-        };
-        // Images and fonts hold no names.
-        let Ok(text) = String::from_utf8(bytes) else {
-            continue;
-        };
-        found.extend(hits(&list, path, &text));
+    for (path, text) in texts(&["ls-files", "-z"], scanned) {
+        found.extend(hits(&list, &path, &text));
     }
     assert!(
         found.is_empty(),

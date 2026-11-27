@@ -227,8 +227,11 @@ pub async fn once(
         f.bot = s.bot_of(&f.project, &acts.me);
     }
 
-    let settings::Backend::Incus { user, .. } = &s.backend;
-    let backend = Incus { user: user.clone() };
+    let settings::Backend::Incus { user, project, .. } = &s.backend;
+    let backend = Incus {
+        user: user.clone(),
+        project: project.clone(),
+    };
     let host = ByBackend(&backend);
 
     let mut index = Index::open(&b.tickets).map_err(Stop::Settings)?;

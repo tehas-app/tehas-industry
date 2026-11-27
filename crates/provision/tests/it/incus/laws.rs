@@ -14,6 +14,7 @@ impl Arm for IncusMachines<Replay> {
             Scene::Stopped => "stopped",
             Scene::NoteWriteTimesOut => "note-write-times-out",
             Scene::Unreachable => "unreachable",
+            Scene::ProjectNotFound => "project-not-found",
         };
         IncusMachines::new(Replay::new(&super::samples(&format!("laws/{file}.json"))))
     }

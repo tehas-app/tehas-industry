@@ -7,6 +7,7 @@ mod quick;
 mod renamed;
 mod retired;
 mod surface;
+mod texts;
 mod types;
 mod vendored;
 mod web;

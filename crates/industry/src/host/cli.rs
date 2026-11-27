@@ -18,14 +18,14 @@ use industry_host::release;
 use industry_host::settings_phase::{self, Needs};
 use industry_host::skill_repos;
 use industry_host::upgrade;
-use provision::create::{Runner, System, run_steps};
+use provision::create::{OnProject, Runner, System, run_steps};
 use provision::layout::Layout;
 use provision::layout::answers;
 
 pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --units-only
        industry bootstrap USER@HOST [--preseed FILE] [--version vX.Y.Z]
-       industry doctor
-       industry upgrade [--version vX.Y.Z] [--force]
+       industry doctor [--project NAME]
+       industry upgrade [--version vX.Y.Z] [--force] [--project NAME]
        industry secrets set NAME [--factory PROJECT]   (the value on stdin)
        industry secrets unset NAME... [--factory PROJECT]
        industry secrets list [--factory PROJECT]
@@ -319,9 +319,67 @@ fn units(l: &Layout) -> ExitCode {
     }
 }
 
-fn doctor() -> ExitCode {
+/// `industry doctor [--project NAME]`: the flag overrides the setting for
+/// this run, on the port and in the preflight's words. A value that is not
+/// a name stops the command before it asks anything.
+fn doctor(args: &[String]) -> Option<ExitCode> {
+    let project = parse_doctor_args(args)?;
+    if let Err(e) = crate::check_project(project.as_deref()) {
+        say(&e);
+        return code(EX_USAGE);
+    }
+    if let Err(c) = root() {
+        return Some(c);
+    }
+    Some(doctor_run(project.as_deref()))
+}
+
+/// The arguments of `industry doctor`: Some with the `--project` of the
+/// run, None for anything else, which is the usage.
+fn parse_doctor_args(args: &[String]) -> Option<Option<String>> {
+    let mut it = args.iter();
+    let mut project = None;
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--project" => project = Some(it.next()?.clone()),
+            _ => return None,
+        }
+    }
+    Some(project)
+}
+
+/// The project of a run: the `--project` flag over `[backend] project`.
+/// None when neither names one. Doctor and upgrade resolve it the same way,
+/// so the port and the preflight's words agree on one value.
+pub fn want_project(flag: Option<&str>, settings: Option<&settings::Settings>) -> Option<String> {
+    flag.map(str::to_owned).or_else(|| {
+        settings
+            .and_then(|s| match &s.backend {
+                settings::Backend::Incus { project, .. } => project.as_deref(),
+            })
+            .map(str::to_owned)
+    })
+}
+
+fn doctor_run(project: Option<&str>) -> ExitCode {
     let l = Layout::system();
-    let r = System;
+    // The settings are read before the host is asked: `[backend] project`
+    // is what the port carries and what the warning compares against.
+    let loaded = match answers::load(&l) {
+        Ok(Some(a)) => Some(settings_phase::load(&settings_phase::settings_dir(&l, &a))),
+        Ok(None) => None,
+        Err(e) => Some(Err(e)),
+    };
+    let settings = loaded.as_ref().and_then(|r| r.as_ref().ok());
+    let want = want_project(project, settings);
+    let src = want.as_ref().map(|_| {
+        if project.is_some() {
+            preflight::Want::Flag
+        } else {
+            preflight::Want::Setting
+        }
+    });
+    let r = OnProject::new(want.clone());
     let facts = match preflight::gather(&r) {
         Ok(f) => f,
         Err(e) => {
@@ -329,22 +387,23 @@ fn doctor() -> ExitCode {
             return ExitCode::from(EX_CONFIG);
         }
     };
-    let mut bad = preflight::check(&facts, None).problems;
-    match answers::load(&l) {
-        Ok(Some(a)) => match settings_phase::load(&settings_phase::settings_dir(&l, &a)) {
-            Ok(s) => {
-                if let Ok(b) = settings::bridge::bridge(&s) {
-                    bad.extend(preflight::clashes(&facts, b));
-                }
-                if let Err(lines) = check::doctor(&r, &l, &s, &mut say) {
-                    bad.extend(lines);
-                }
-                bad.extend(check::sizes(&r, &s, &mut say));
+    let report = preflight::check(&facts, None, want.as_deref().zip(src));
+    for w in &report.warnings {
+        say(w);
+    }
+    let mut bad = report.problems;
+    match loaded {
+        Some(Ok(s)) => {
+            if let Ok(b) = settings::bridge::bridge(&s) {
+                bad.extend(preflight::clashes(&facts, b));
             }
-            Err(e) => bad.push(e),
-        },
-        Ok(None) => bad.push("init has not run on this host".to_owned()),
-        Err(e) => bad.push(e),
+            if let Err(lines) = check::doctor(&r, &l, &s, &mut say) {
+                bad.extend(lines);
+            }
+            bad.extend(check::sizes(&r, &s, &mut say));
+        }
+        Some(Err(e)) => bad.push(e),
+        None => bad.push("init has not run on this host".to_owned()),
     }
     if bad.is_empty() {
         say("all is well");
@@ -846,21 +905,50 @@ fn staging_dir() -> Result<std::path::PathBuf, String> {
         base.display()
     ))
 }
-
+/// `industry upgrade [--version TAG] [--force] [--project NAME]`: the
+/// project is `[backend] project`, with the flag over it for this run, so
+/// the gate's question about the concierge's container and the run's port
+/// ask that project's machines. A value that is not a name stops the
+/// command before it asks anything.
 fn upgrade(args: &[String]) -> Option<ExitCode> {
-    let (mut wanted, mut force) = (None, false);
+    let (wanted, force, project) = parse_upgrade_args(args)?;
+    if let Err(e) = crate::check_project(project.as_deref()) {
+        say(&e);
+        return code(EX_USAGE);
+    }
+    if let Err(c) = root() {
+        return Some(c);
+    }
+    // The settings are read before the host is asked, as in doctor: the
+    // concierge gate must see the same project the machines live in, or a
+    // container in the named project reads absent and the gate lets the
+    // upgrade through.
+    let l = Layout::system();
+    let settings = match answers::load(&l) {
+        Ok(Some(a)) => settings_phase::load(&settings_phase::settings_dir(&l, &a)).ok(),
+        Ok(None) => None,
+        // The settings of this host do not read: upgrade::run will say so
+        // with its own words; the gate asks no project it cannot know.
+        Err(_) => None,
+    };
+    let want = want_project(project.as_deref(), settings.as_ref());
+    upgrade_gated(&OnProject::new(want), wanted.as_deref(), force)
+}
+
+/// The arguments of `industry upgrade`: Some with the tag, the force and
+/// the `--project` of the run, None for anything else, which is the usage.
+fn parse_upgrade_args(args: &[String]) -> Option<(Option<String>, bool, Option<String>)> {
+    let (mut wanted, mut force, mut project) = (None, false, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--version" => wanted = Some(it.next()?.clone()),
             "--force" => force = true,
+            "--project" => project = Some(it.next()?.clone()),
             _ => return None,
         }
     }
-    if let Err(c) = root() {
-        return Some(c);
-    }
-    upgrade_gated(&System, wanted.as_deref(), force)
+    Some((wanted, force, project))
 }
 
 /// `industry upgrade` after its argument parsing and the root check: the
@@ -929,12 +1017,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         "init" => init(rest),
         "bootstrap" => bootstrap(rest),
         "upgrade" => upgrade(rest),
-        "doctor" if rest.is_empty() => {
-            if let Err(c) = root() {
-                return Some(c);
-            }
-            Some(doctor())
-        }
+        "doctor" => doctor(rest),
         "secrets" => secrets(rest),
         "developer" => developer(rest),
         "github" => github(rest),

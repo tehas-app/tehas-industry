@@ -30,6 +30,8 @@
 //! platform = "git@github.com:acme/tehas.git"  # instead of release_repo: the
 //!                        # development path, a checkout cloned here at the tag
 //! image = "images:ubuntu/26.04"                # optional, this is the default
+//! # project = "tehas-lab"  # optional: the Incus project the machines live
+//!                        # in; unset, the client's own selection answers
 //!
 //! [pool.main]
 //! ceiling = 4            # the most cycles running at once in the pool
@@ -1708,6 +1710,10 @@ pub enum Backend {
         image: String,
         /// Where tehas comes from for a factory's machine.
         source: Source,
+        /// The Incus project industry's machines live in
+        /// (`industry.toml`, `[backend] project`). None leaves the client
+        /// on the project it selected: industry asks Incus no project.
+        project: Option<String>,
     },
 }
 
@@ -2334,6 +2340,7 @@ struct BackendFile {
     platform: Option<String>,
     release_repo: Option<String>,
     image: Option<String>,
+    project: Option<String>,
 }
 
 /// The image tehas's bootstrap.sh supports: Ubuntu 26.04.
@@ -3402,10 +3409,18 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
                     "industry.toml: backend image {image:?} is not an image name"
                 ));
             }
+            if let Some(p) = b.project.as_deref()
+                && !is_name(p)
+            {
+                problems.push(format!(
+                    "industry.toml: backend project {p:?} is not a name (lowercase letters, digits and -)"
+                ));
+            }
             source.map(|source| Backend::Incus {
                 user: b.user,
                 image,
                 source,
+                project: b.project,
             })
         }
     };
