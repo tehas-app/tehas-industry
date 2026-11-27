@@ -544,30 +544,12 @@ async fn serves_a_factory_end_to_end() {
                 json!({"events": [], "next": "c1"}),
             ),
     );
-    // Issue 9, open and ready, as GitHub answers the board's question of
-    // the open work (github-client's `ports::board::list_question`): every
-    // field it asks, its histories (h0 to h3, one per kind the sync reads)
-    // empty. Written by hand in that question's shape: GitHub answers no
-    // GraphQL question without a token, so none is recorded.
-    let account = json!({"__typename": "User", "login": "filer", "databaseId": 11});
-    let none = json!({"totalCount": 0, "nodes": []});
-    let no_events = json!({"pageInfo": {"hasNextPage": false, "endCursor": null,
-                                        "hasPreviousPage": false, "startCursor": null},
-                           "nodes": []});
-    let nine = json!({"__typename": "Issue", "number": 9,
-        "repository": {"nameWithOwner": "acme/acme-web", "databaseId": 1},
-        "title": "Fix <b>map</b>", "body": "", "state": "OPEN", "stateReason": null,
-        "url": "https://github.com/acme/acme-web/issues/9",
-        "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-02T00:00:00Z",
-        "closedAt": null, "lastEditedAt": null, "authorAssociation": "MEMBER",
-        "author": account, "editor": null, "issueType": null, "milestone": null, "parent": null,
-        "labels": {"totalCount": 1, "nodes": [{"id": "LA_ready", "name": "tehas:ready"}]},
-        "assignees": none, "closes": {"nodes": []}, "blockedBy": none, "subIssues": none,
-        "mentions": {"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []},
-        "comments": {"totalCount": 0, "pageInfo": {"hasNextPage": false, "endCursor": null,
-                                                   "hasPreviousPage": false, "startCursor": null},
-                     "nodes": []},
-        "h0": no_events, "h1": no_events, "h2": no_events, "h3": no_events});
+    // Issue 9, open and ready, as the board's question of the open work
+    // reads it. GitHub answers no GraphQL question anonymously, so the fake
+    // writes the node in the question's shape (tickets::digest_fields,
+    // beside_fields and board::item_fields), not from a recording.
+    let mut nine = fake::OpenIssue::new(9, "Fix <b>map</b>");
+    nine.labels = vec!["tehas:ready".to_owned()];
     let gh = fake::start(fake::Script {
         open_work: Some(vec![nine]),
         ..Default::default()

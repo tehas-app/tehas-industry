@@ -118,11 +118,67 @@ pub struct Script {
     /// nodes, all on one page.
     pub members: Vec<Value>,
     /// The open issues the board's question of the open work gives
-    /// (github-client's ports, `Board::open_work`, the question
-    /// `ports::board::list_question` writes), as GraphQL nodes with every
-    /// field that question asks, all on one page; none is closed by an open
-    /// pull request. None: that question is answered as before.
-    pub open_work: Option<Vec<Value>>,
+    /// (github-client's ports, `Board::open_work`), all on one page. None:
+    /// that question is answered as the fields read is.
+    pub open_work: Option<Vec<OpenIssue>>,
+}
+
+/// An open issue as the board's question of the open work reads it: what a
+/// test sets, the rest of the answer the fake's ([`OpenIssue::node`]).
+#[derive(Clone, Debug)]
+pub struct OpenIssue {
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    /// Its labels' names.
+    pub labels: Vec<String>,
+}
+
+impl OpenIssue {
+    /// An open issue of `number` and `title`, with no body and no label.
+    pub fn new(number: u64, title: &str) -> OpenIssue {
+        OpenIssue {
+            number,
+            title: title.to_owned(),
+            body: String::new(),
+            labels: Vec::new(),
+        }
+    }
+
+    /// Its node, with every field the question asks (`ports::board`'s
+    /// `item_fields`: `tickets::digest_fields`, `tickets::beside_fields`,
+    /// the comments page, and one history per kind the queue reads under
+    /// `h0` to `h3`), filed by a person, nothing beside it, no history.
+    /// GitHub answers no GraphQL question without a token, so this is
+    /// written in the question's shape, not recorded.
+    fn node(&self) -> impl serde::Serialize + use<> {
+        let page = json!({"hasNextPage": false, "endCursor": null,
+                          "hasPreviousPage": false, "startCursor": null});
+        let none = json!({"totalCount": 0, "nodes": []});
+        let history = json!({"pageInfo": page, "nodes": []});
+        let labels = self
+            .labels
+            .iter()
+            .enumerate()
+            .map(|(i, name)| json!({"id": format!("LA_{i}"), "name": name}))
+            .collect::<Vec<_>>();
+        let mut node = json!({"__typename": "Issue", "number": self.number,
+            "repository": {"nameWithOwner": "acme/acme-web"},
+            "title": self.title, "body": self.body, "state": "OPEN", "stateReason": null,
+            "url": format!("https://github.com/acme/acme-web/issues/{}", self.number),
+            "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-02T00:00:00Z",
+            "closedAt": null, "lastEditedAt": null, "authorAssociation": "MEMBER",
+            "author": {"__typename": "User", "login": "filer", "databaseId": 11},
+            "editor": null, "issueType": null, "milestone": null, "parent": null,
+            "labels": {"totalCount": labels.len(), "nodes": labels},
+            "assignees": none, "closes": {"nodes": []}, "blockedBy": none, "subIssues": none,
+            "mentions": {"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []},
+            "comments": {"totalCount": 0, "pageInfo": page, "nodes": []}});
+        for alias in ["h0", "h1", "h2", "h3"] {
+            node[alias] = history.clone();
+        }
+        node
+    }
 }
 
 /// A spent budget of the installation.
@@ -778,33 +834,32 @@ fn respond(
         if query.contains("issueTypes(") {
             return reply(200, json!({"data": script.options}));
         }
-        // The board's question of the open work asks the type events too,
-        // so it is told apart from the fields read first, by its filter. Its
-        // keys are each node's number, filing and close, closed by no open
-        // pull request.
-        if let Some(nodes) = &script.open_work
-            && query.contains("filterBy: {states: [OPEN]}")
-        {
-            let keys = nodes
-                .iter()
-                .map(|n| {
-                    json!({"number": n["number"], "createdAt": n["createdAt"],
-                           "closedAt": n["closedAt"],
-                           "closedByPullRequestsReferences": {"totalCount": 0}})
-                })
-                .collect::<Vec<_>>();
-            return reply(
-                200,
-                json!({"data": {"repository": {
-                    "list": {"totalCount": nodes.len(),
-                             "pageInfo": {"hasNextPage": false, "endCursor": null},
-                             "nodes": nodes},
-                    "keys": {"nodes": keys}}}}),
-            );
-        }
         // The queue's reads ask for the links and the type too, so the
         // fields read is told apart by its type events.
         if query.contains("ISSUE_TYPE_ADDED_EVENT") {
+            // The board's question of the open work asks the type events
+            // too; it is the one of them that sends a history's cursor.
+            if let Some(issues) = &script.open_work
+                && body["variables"].get("cursor").is_some()
+            {
+                let nodes = issues.iter().map(OpenIssue::node).collect::<Vec<_>>();
+                let keys = issues
+                    .iter()
+                    .map(|i| {
+                        json!({"number": i.number, "createdAt": "2026-01-01T00:00:00Z",
+                               "closedAt": null,
+                               "closedByPullRequestsReferences": {"totalCount": 0}})
+                    })
+                    .collect::<Vec<_>>();
+                return reply(
+                    200,
+                    json!({"data": {"repository": {
+                        "list": {"totalCount": issues.len(),
+                                 "pageInfo": {"hasNextPage": false, "endCursor": null},
+                                 "nodes": nodes},
+                        "keys": {"nodes": keys}}}}),
+                );
+            }
             let page = match body["variables"]["after"].as_str() {
                 None => 0,
                 Some(c) => c.trim_start_matches('f').parse::<usize>().unwrap_or(99),
