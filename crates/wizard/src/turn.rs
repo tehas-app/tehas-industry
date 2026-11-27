@@ -8,7 +8,7 @@
 //! stand: those an earlier answer's change superseded are kept, not sent.
 
 use factory_api::{PluginSkills, Shaping};
-use model_client::{Answer, Call, Model};
+use model_client::{Answer, Call, Message, Model, Tool};
 use serde_json::{Value, json};
 
 use crate::decide::{self, DraftRow, Refusal};
@@ -111,7 +111,7 @@ fn state(last: bool, proposed: bool) -> String {
 
 /// The ticket as the context gives it back: the call that made it and that
 /// call's result, which holds the text as data.
-fn card(draft: &DraftRow) -> [Value; 2] {
+fn card(draft: &DraftRow) -> [Message; 2] {
     let id = format!("ticket-{}", draft.id);
     let args = json!({"kind": draft.kind.word(), "part": draft.part, "title": draft.title,
                       "body": "(in the result)"});
@@ -123,26 +123,31 @@ fn card(draft: &DraftRow) -> [Value; 2] {
         "untrusted": true,
     });
     [
-        json!({
-            "role": "assistant",
-            "content": null,
-            "tool_calls": [{
-                "id": id,
-                "type": "function",
-                "function": {"name": PROPOSE, "arguments": args.to_string()},
+        Message::Assistant {
+            text: None,
+            calls: vec![Call {
+                id: id.clone(),
+                name: PROPOSE.to_owned(),
+                args,
             }],
-        }),
-        json!({"role": "tool", "tool_call_id": id, "content": shown.to_string()}),
+        },
+        Message::ToolResult {
+            id,
+            content: shown.to_string(),
+        },
     ]
 }
 
-fn opening(prompt: &str, lines: &[Line], draft: &DraftRow) -> Vec<Value> {
+fn opening(prompt: &str, lines: &[Line], draft: &DraftRow) -> Vec<Message> {
     let last_card = lines.iter().rposition(|l| l.who == Who::Card);
-    let mut messages = vec![json!({"role": "system", "content": prompt})];
+    let mut messages = vec![Message::System(prompt.to_owned())];
     for (i, line) in lines.iter().enumerate() {
         match line.who {
-            Who::Person => messages.push(json!({"role": "user", "content": line.text})),
-            Who::Wizard => messages.push(json!({"role": "assistant", "content": line.text})),
+            Who::Person => messages.push(Message::User(line.text.clone())),
+            Who::Wizard => messages.push(Message::Assistant {
+                text: Some(line.text.clone()),
+                calls: Vec::new(),
+            }),
             Who::Card if Some(i) == last_card && draft.title.is_some() => {
                 messages.extend(card(draft));
             }
@@ -152,25 +157,20 @@ fn opening(prompt: &str, lines: &[Line], draft: &DraftRow) -> Vec<Value> {
     messages
 }
 
-/// The assistant message that holds an answer's calls, as the API wants it
-/// back: `arguments` is a string of JSON.
-fn asked(answer: &Answer) -> Value {
-    let calls: Vec<Value> = answer
-        .calls
-        .iter()
-        .map(|c| {
-            json!({
-                "id": c.id,
-                "type": "function",
-                "function": {"name": c.name, "arguments": c.args.to_string()},
-            })
-        })
-        .collect();
-    json!({"role": "assistant", "content": answer.text, "tool_calls": calls})
+/// The assistant message that holds an answer's calls, given back as the
+/// model's own turn.
+fn asked(answer: &Answer) -> Message {
+    Message::Assistant {
+        text: answer.text.clone(),
+        calls: answer.calls.clone(),
+    }
 }
 
-fn result(call: &Call, value: &Value) -> Value {
-    json!({"role": "tool", "tool_call_id": call.id, "content": value.to_string()})
+fn result(call: &Call, value: &Value) -> Message {
+    Message::ToolResult {
+        id: call.id.clone(),
+        content: value.to_string(),
+    }
 }
 
 /// `reply` as it is stored. Past the limit it is cut, and shows as cut.
@@ -248,8 +248,8 @@ pub async fn run<M: Model>(
             return rest(why);
         }
         let last = round >= TOOL_ROUNDS;
-        messages[0]["content"] = json!(format!("{prompt}{}", state(last, proposed)));
-        let offered: &[Value] = match (last, proposed) {
+        messages[0] = Message::System(format!("{prompt}{}", state(last, proposed)));
+        let offered: &[Tool] = match (last, proposed) {
             (false, _) => &schemas,
             (true, false) => &last_schemas,
             (true, true) => &[],
