@@ -80,8 +80,12 @@ use factory_api::{
 };
 
 use crate::backend::{Incus, Output};
+// The bound on the call that carries one action is the step bound of
+// create's install steps: past STEP_TIMEOUT and STEP_KILL_AFTER, with room
+// for the transport, so the clock in the machine ends the command first.
+use crate::bounds::STEP_BOUND;
 use crate::create::Runner;
-use crate::machines::{Ended, Fault, MachineHost, Machines, Pool, RootUsage, Run, Target};
+use crate::machines::{Ended, MachineHost, Machines, Pool, Ran, RootUsage, Run, Target};
 
 /// The finding, in the guard's state directory.
 pub const FINDING: &str = "disk.json";
@@ -99,12 +103,6 @@ pub const STEP_TIMEOUT: Duration = Duration::from_secs(1500);
 /// How long the machine waits after [`STEP_TIMEOUT`] before it kills a
 /// command that ignored the TERM.
 pub const STEP_KILL_AFTER: Duration = crate::machines::GUEST_KILL_AFTER;
-
-/// Industry's own bound on the call that carries one action: past
-/// [`STEP_TIMEOUT`] and [`STEP_KILL_AFTER`], with room for the transport, so
-/// the clock inside the machine ends the command first and says so. A wedged
-/// daemon that never answers is ended by this one.
-pub const STEP_BOUND: Duration = Duration::from_secs(1800);
 
 /// The cleaner runs again no sooner than this while the prune step stays on.
 /// The timer runs every minute, and a disk another tenant fills stays over the
@@ -621,14 +619,19 @@ fn ask<R: Runner>(r: &R, program: &str, args: &[String]) -> Result<String, Strin
     String::from_utf8(out.stdout).map_err(|_| "not UTF-8".to_owned())
 }
 
+/// `run` in `factory`'s machine, however it ended, or why it could not be
+/// had.
+fn exec_in<R: Runner>(r: &R, factory: &str, run: &Run) -> Result<Ran, String> {
+    let m = crate::hold::machine(factory)?;
+    r.machines()
+        .exec(&Target::Factory(m), run)
+        .map_err(|f| f.to_string())
+}
+
 /// `run` in `factory`'s machine: what it printed when it exits 0, or why
 /// not.
 fn ask_in<R: Runner>(r: &R, factory: &str, run: &Run) -> Result<String, String> {
-    let m = crate::hold::machine(factory)?;
-    let ran = r
-        .machines()
-        .exec(&Target::Factory(m), run)
-        .map_err(|f| f.to_string())?;
+    let ran = exec_in(r, factory, run)?;
     if !ran.ended.ok() {
         return Err(ran.failure());
     }
@@ -654,27 +657,25 @@ fn read_fs<R: Runner>(r: &R, pool: &str) -> Result<Fs, String> {
 }
 
 /// Bytes `name`'s machine holds of the pool, when its pool keeps a figure.
-/// A figure that does not read is none, said as an unknown share as the
-/// guard has always read it: never room. Any other failure, an answer that
-/// is not text among them, is said.
-fn held<R: Runner>(r: &R, name: &str) -> Result<Option<u64>, String> {
-    let m = crate::hold::machine(name)?;
-    match r.machines().root_disk_used(&m) {
+/// A state that names no figure is none, an unknown share as the guard has
+/// always read it: never room. A figure that does not read is none too, and
+/// is said, so a malformed state is kept apart from an absent one. Any other
+/// failure, an answer that is not text among them, is said.
+fn held<R: Runner>(r: &R, name: &str, unread: &mut Vec<String>) -> Option<u64> {
+    let got = crate::hold::machine(name).and_then(|m| match r.machines().root_disk_used(&m) {
         Ok(RootUsage::Known(bytes)) => Ok(Some(bytes)),
-        Ok(RootUsage::NotKnown) | Err(Fault::Unread { .. }) => Ok(None),
+        Ok(RootUsage::NotKnown) => Ok(None),
         Err(f) => Err(f.to_string()),
-    }
+    });
+    got.unwrap_or_else(|e| {
+        unread.push(format!("{name}: its machine's state: {e}"));
+        None
+    })
 }
 
 /// One factory's machine, read as its user. Every failure is put in `unread`.
 fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<String>) -> Factory {
-    let held = match held(r, name) {
-        Ok(held) => held,
-        Err(e) => {
-            unread.push(format!("{name}: its machine's state: {e}"));
-            None
-        }
-    };
+    let held = held(r, name, unread);
     let api = api_of(r, incus, name);
     let mut f = Factory {
         name: name.to_owned(),
@@ -706,10 +707,7 @@ fn read_cycles<R: Runner>(r: &R, incus: &Incus, f: &mut Factory, unread: &mut Ve
     let shown = format!("tehas {}", args.join(" "));
     let answer = incus
         .tehas_run(&args, CYCLES_BOUND)
-        .map(|run| Run {
-            guest_limit: Some(CYCLES_LIMIT),
-            ..run
-        })
+        .map(|run| run.limited(CYCLES_LIMIT))
         .and_then(|run| ask_in(r, &f.name, &run))
         .map_err(|e| format!("{shown}: {e}"))
         .and_then(|t| DiskCycles::parse(&t).map_err(|e| format!("{shown}: {e}")));
@@ -928,22 +926,15 @@ const CLEAN_HELD: i32 = 3;
 /// [`STEP_TIMEOUT`] in the machine, and the call that carries it by
 /// [`STEP_BOUND`].
 pub fn cleaner_run(incus: &Incus) -> Result<Run, String> {
-    let run = incus.run(&incus.cleaner(false), STEP_BOUND)?;
-    Ok(Run {
-        guest_limit: Some(STEP_TIMEOUT),
-        ..run
-    })
+    Ok(incus
+        .run(&incus.cleaner(false), STEP_BOUND)?
+        .limited(STEP_TIMEOUT))
 }
 
 /// One run of the factory's cleaner.
 fn clean<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Outcome {
     let shown = "tehasbot clean";
-    let ran = cleaner_run(incus).and_then(|run| {
-        let m = crate::hold::machine(factory)?;
-        r.machines()
-            .exec(&Target::Factory(m), &run)
-            .map_err(|f| f.to_string())
-    });
+    let ran = cleaner_run(incus).and_then(|run| exec_in(r, factory, &run));
     let out = match ran {
         Ok(ran) => ran,
         Err(e) => return Outcome::Failed(format!("{shown}: {e}")),

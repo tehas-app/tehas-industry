@@ -51,7 +51,9 @@ const GITHUB_LOOP: &str = "for i in $(seq 30); do wget -q -T 5 --spider https://
 
 /// How long `timeout` waits after a limit before it kills: on the host for
 /// a pull, as in a machine for a run's `guest_limit` ([`GUEST_KILL_AFTER`]).
-const PULL_KILL: &str = "--kill-after=30s";
+fn kill_after() -> String {
+    format!("--kill-after={}s", GUEST_KILL_AFTER.as_secs())
+}
 
 /// The factory's own Docker daemon needs nesting, and the two system calls
 /// Docker in a container needs answered by the host.
@@ -291,7 +293,7 @@ pub(crate) fn exec(n: &str, run: &Run) -> Option<Line> {
     if let Some(limit) = run.guest_limit {
         out.extend([
             "timeout".to_owned(),
-            format!("--kill-after={}s", GUEST_KILL_AFTER.as_secs()),
+            kill_after(),
             whole_secs(limit)?.to_string(),
         ]);
     }
@@ -414,7 +416,7 @@ pub(crate) fn pull(
     within: Duration,
 ) -> Option<Line> {
     let mut args = vec![
-        PULL_KILL.to_owned(),
+        kill_after(),
         span(whole_secs(within)?),
         PROGRAM.to_owned(),
         "file".to_owned(),

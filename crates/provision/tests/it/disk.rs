@@ -473,7 +473,8 @@ fn a_machine_whose_state_cannot_be_read_is_said() {
 }
 
 /// A state answer that is not text is said in the finding; a figure that
-/// does not read is none, and nothing is said.
+/// does not read is none, and is said too, apart from a state that names no
+/// figure, of which nothing is said.
 #[test]
 fn a_state_answer_that_is_not_text_is_said() {
     let h = at(50);
@@ -504,7 +505,33 @@ fn a_state_answer_that_is_not_text_is_said() {
     );
     let f = disk::read(&h, &settings(), T, None);
     assert!(f.factories.iter().all(|x| x.held.is_none()));
-    assert!(f.unread.is_empty(), "{:?}", f.unread);
+    assert!(
+        f.unread
+            .iter()
+            .any(|u| u == "acme-docs: its machine's state: \"1.5\" does not read"),
+        "{:?}",
+        f.unread
+    );
+    assert!(
+        f.lines
+            .iter()
+            .any(|l| l == "could not read: acme-docs: its machine's state: \"1.5\" does not read"),
+        "{:#?}",
+        f.lines
+    );
+
+    // A state that names no figure is absent, not malformed: nothing is said
+    // of it but the unknown share.
+    let h = at(50);
+    h.port.disk_used(&machine("acme-docs"), RootUsage::NotKnown);
+    let f = disk::read(&h, &settings(), T, None);
+    let docs = f.factories.iter().find(|x| x.name == "acme-docs").unwrap();
+    assert_eq!(docs.held, None);
+    assert!(
+        !f.unread.iter().any(|u| u.contains("its machine's state")),
+        "{:?}",
+        f.unread
+    );
 }
 
 /// The reading acts on nothing: every call it makes is a read, whatever the
@@ -603,8 +630,8 @@ fn df_reads_the_pool_s_line() {
 #[test]
 fn each_action_is_bounded_by_its_documented_constant() {
     assert_eq!(disk::STEP_TIMEOUT, Duration::from_secs(1500));
-    assert_eq!(disk::STEP_BOUND, Duration::from_secs(1800));
-    assert!(disk::STEP_BOUND > disk::STEP_TIMEOUT + disk::STEP_KILL_AFTER);
+    assert_eq!(provision::STEP_BOUND, Duration::from_secs(1800));
+    assert!(provision::STEP_BOUND > disk::STEP_TIMEOUT + disk::STEP_KILL_AFTER);
 
     let h = at(80);
     let s = settings();
@@ -623,7 +650,7 @@ fn each_action_is_bounded_by_its_documented_constant() {
         .collect();
     assert_eq!(runs.len(), 2, "{runs:#?}");
     for run in runs {
-        assert_eq!(run.within, Bound::Within(disk::STEP_BOUND));
+        assert_eq!(run.within, Bound::Within(provision::STEP_BOUND));
         assert_eq!(run.guest_limit, Some(disk::STEP_TIMEOUT));
     }
     assert!(cleaned(&h, "acme-web") > 0);

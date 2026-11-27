@@ -381,6 +381,15 @@ impl Run {
         }
     }
 
+    /// This run, ended in the machine at `limit`, a limit of its own rather
+    /// than one [`crate::guest_limit`] derives from its bound.
+    pub fn limited(self, limit: Duration) -> Run {
+        Run {
+            guest_limit: Some(limit),
+            ..self
+        }
+    }
+
     /// `cmd` as `who`, its output on the terminal and nothing kept, ended
     /// at `within`.
     pub fn streamed(who: Who, cmd: GuestCommand, within: Duration) -> Run {

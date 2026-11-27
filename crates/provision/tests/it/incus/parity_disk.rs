@@ -137,23 +137,33 @@ fn the_pool_s_source_fails_as_at_a5044f55() {
 }
 
 /// The machine's state: a figure, none, or a failure said in the words of
-/// a5044f55. A state that does not read, or names no figure, is no figure
-/// and nothing is said.
+/// a5044f55. A state that names no figure is no figure and nothing is said.
+/// One that does not read is no figure too, and since slice 7 it is said:
+/// a5044f55 said nothing, so malformed and absent read alike.
 #[test]
 fn the_root_disk_reads_and_fails_as_at_a5044f55() {
     for (stdout, held) in [
         (r#"{"disk":{"root":{"usage":0}}}"#, Some(0)),
         (r#"{"disk":{"root":{"usage":-1}}}"#, None),
-        (r#"{"disk":{"root":{"usage":1.5}}}"#, None),
         (r#"{"disk":{"root":{}}}"#, None),
         (r#"{"status":"Running"}"#, None),
-        (r#"[1]"#, None),
-        ("not json", None),
     ] {
         let r = host(50).with(STATE, 0, stdout, "");
         let f = read(&r);
         assert_eq!(f.factories[0].held, held, "{stdout}");
         assert!(f.unread.is_empty(), "{stdout}: {:?}", f.unread);
+        assert_eq!(r.take(), the_read());
+    }
+    for stdout in [r#"{"disk":{"root":{"usage":1.5}}}"#, r#"[1]"#, "not json"] {
+        let r = host(50).with(STATE, 0, stdout, "");
+        let f = read(&r);
+        assert_eq!(f.factories[0].held, None, "{stdout}");
+        assert_eq!(f.unread.len(), 1, "{stdout}: {:?}", f.unread);
+        assert!(
+            f.unread[0].starts_with("a: its machine's state: "),
+            "{stdout}: {:?}",
+            f.unread
+        );
         assert_eq!(r.take(), the_read());
     }
     for (r, said) in [
