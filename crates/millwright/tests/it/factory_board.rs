@@ -414,6 +414,103 @@ async fn park_evidence_names_a_persons_label_changes_since_the_end_and_the_newes
     );
 }
 
+impl Reads {
+    /// park-evidence 12's exit code and its lines, as [`Reads::sweep`].
+    fn park_evidence(&self) -> (u8, String) {
+        let mut lines = Vec::new();
+        let code = factory::park_evidence(self, "t1", 12, "30", &mut |l| {
+            let after = self.asked.borrow().last().copied().unwrap_or("");
+            lines.push(format!("{after}>{l}"));
+        });
+        (code, lines.join("|"))
+    }
+}
+
+impl factory::ParkReads for Reads {
+    fn disk(&self) -> String {
+        self.ask("disk");
+        "fs /home/tehas 1024 9216 /\n".into()
+    }
+
+    fn runs(&self, n: u64) -> String {
+        assert_eq!(n, 12);
+        self.ask("runs");
+        self.history.clone()
+    }
+
+    fn park(&self, n: u64, end: Option<At>) -> Result<Park, String> {
+        self.ask("park");
+        self.rt
+            .block_on(factory::park(&self.site, &Said::default(), n, end))
+    }
+
+    fn failing(&self, n: u64, out: &mut dyn FnMut(&str)) -> u8 {
+        self.ask("failing");
+        out(&format!("run /home/tehas/tehas/logs/work-{n}-2.jsonl"));
+        out("      2 FAILED: test/a_test.sh: one");
+        0
+    }
+
+    fn branch(&self, n: u64, out: &mut dyn FnMut(&str)) -> u8 {
+        self.ask("branch");
+        out(&format!("feature/issue-{n}-fix"));
+        // The branch's exit is not the verb's.
+        1
+    }
+
+    fn uncommitted(&self, _: u64, out: &mut dyn FnMut(&str)) -> u8 {
+        self.ask("uncommitted");
+        out("none");
+        0
+    }
+}
+
+/// park-evidence's lines as the verb prints them, in order, with GitHub
+/// answering: the disk, the last runs, a person's label changes since the
+/// last end (the second), the newest park comment, and the host's three
+/// sections; the last section's 0.
+#[test]
+fn park_evidence_reads_the_disk_the_runs_the_labels_and_the_comment() {
+    let w = parked();
+    let ready = site(&w).mark_name(&APPROVE);
+    let reads = Reads::new(
+        site(&w),
+        serde_json::json!([
+            {"kind": "work", "issue": 12, "ended": "2026-01-01T00:00:00Z", "outcome": "done",
+             "progress": {"step": "develop"}, "provider": false},
+            {"kind": "work", "issue": 12, "ended": "2026-01-02T00:00:00Z", "outcome": "parked",
+             "progress": {"step": "review"}, "cap": "verify-failed", "failureKind": "test",
+             "provider": true}
+        ]),
+    );
+    assert_eq!(
+        reads.park_evidence(),
+        (
+            0,
+            format!(
+                ">== disk now (bytes: mount, free, total, floor)|disk>disk / 1024 9216 30|\
+                 disk>== last runs|\
+                 runs>2026-01-01T00:00:00Z done step=develop cap=- kind=- provider=false|\
+                 runs>2026-01-02T00:00:00Z parked step=review cap=verify-failed kind=test provider=true|\
+                 runs>== label changes by a person since the last end|\
+                 park>2026-01-03T00:00:00Z unlabeled {ready} by alice|\
+                 park>tehas:ready was taken off by a person: leave the issue out of the queue|\
+                 park>== park comment|park>cycle stopped: newest|\
+                 park>== failing checks (gate lines from the newest run)|\
+                 failing>run /home/tehas/tehas/logs/work-12-2.jsonl|\
+                 failing>      2 FAILED: test/a_test.sh: one|\
+                 failing>== the run's branch against main|branch>feature/issue-12-fix|\
+                 branch>== uncommitted work in the kept worktree|uncommitted>none"
+            )
+        )
+    );
+    assert_eq!(
+        *reads.asked.borrow(),
+        ["disk", "runs", "park", "failing", "branch", "uncommitted"]
+    );
+    assert!(w.wrote().is_empty(), "park-evidence writes nothing");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_park_comment_is_cut_to_900_characters_and_none_is_none() {
     let long = format!("pi-rukas:handoff {}", "\u{e9}".repeat(1000));
