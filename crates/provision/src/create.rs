@@ -596,7 +596,7 @@ impl Machine<'_> {
 
     /// The machine on the port.
     pub(crate) fn target(&self) -> Result<Target, String> {
-        crate::hold::machine(self.name).map(Target::Factory)
+        factory_target(self.name)
     }
 
     /// `program args` as root on the machine, asked as a question is: what
@@ -652,11 +652,15 @@ impl Machine<'_> {
 /// `run` on the machine of the factory `name`, however it ended, or why the
 /// machine could not run it.
 pub(crate) fn exec_on<R: Runner>(runner: &R, name: &str, run: &Run) -> Result<Ran, String> {
-    let m = crate::hold::machine(name)?;
     runner
         .machines()
-        .exec(&Target::Factory(m), run)
+        .exec(&factory_target(name)?, run)
         .map_err(|e| e.to_string())
+}
+
+/// The machine of the factory `name` on the port.
+fn factory_target(name: &str) -> Result<Target, String> {
+    crate::hold::machine(name).map(Target::Factory)
 }
 
 /// Machines on one bridge reach each other directly, past the host's
