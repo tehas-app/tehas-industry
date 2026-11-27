@@ -24,8 +24,12 @@ const ASK_KIND = "Is this something new or better, or is something broken?";
 
 /**
  * A block of the dock's log. `act` names what a button does and `arg` is
- * what it is given; the render module wires the names.
- * @typedef {{ label: string, cls?: string | null, act: string, arg?: any }} Press
+ * what it is given; the render module wires the names (its `acts` map).
+ * @typedef {"signIn" | "start" | "openDraft" | "discard" | "askDiscardAll"
+ *   | "kindChoice" | "say" | "review" | "openList" | "retype" | "change"
+ *   | "closeModal" | "discardAll" | "throwAway" | "keep"} PressAct
+ * @typedef {{ label: string, cls?: string | null, act: PressAct,
+ *   arg?: string | number | { step: number, text: string } }} Press
  * @typedef {{ t: "bot" | "thinking" | "me" | "note" | "sub" | "cardline", text: string }
  *   | { t: "mine", text: string, act: string, arg: any }
  *   | { t: "draft", id: number, title: string, meta: string, soon: string }
@@ -79,6 +83,7 @@ export function startBlocks(me, pending, now) {
     out.push({ t: "bot", text: me.can_file ? hi + " Carry on with one, or start a new ticket." : hi });
     out.push({ t: "sub", text: "Your drafts" });
     for (const d of me.drafts) out.push(draftBlock(d, now));
+    /** @type {Press[]} */
     const presses = [{ label: "Discard all", cls: "d", act: "askDiscardAll" }];
     if (me.can_file) presses.push({ label: "Start a new ticket", cls: "p", act: "kindChoice" });
     out.push({ t: "row", presses, spread: true });
@@ -175,6 +180,7 @@ export function upsert(lines, line) {
 // else. An open issue the wizard found comes first, as a link.
 function choiceBlock(choices, issue, link) {
   const list = Array.isArray(choices) ? choices : [];
+  /** @type {Press[]} */
   const presses = list.filter((c) => typeof c === "string" && c).map((c) => ({ label: c, act: "say", arg: c }));
   if (!list.some((c) => typeof c === "string" && c.toLowerCase() === NOT_THIS.toLowerCase())) {
     presses.push({ label: NOT_THIS, act: "say", arg: NOT_THIS });
@@ -309,16 +315,6 @@ export function frameOf(f) {
 /** The service's own words for a refusal, else the generic ones. */
 export function errorOf(body) {
   return body && typeof body.error === "string" && body.error ? body.error : GENERIC;
-}
-
-/** An answer's body as JSON, an empty object when it is not one. */
-export function bodyOf(text) {
-  try {
-    const v = JSON.parse(text);
-    return v && typeof v === "object" ? v : {};
-  } catch (_) {
-    return {};
-  }
 }
 
 // ---- signing in ----

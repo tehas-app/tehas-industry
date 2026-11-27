@@ -20,13 +20,13 @@ pub const INDUSTRY_ASK_RENDER_JS: &str = "/assets/industry-ask.render.f41a0d8b.j
 /// `industry-wizard.js` as the pages name it.
 pub const INDUSTRY_WIZARD_JS: &str = "/assets/industry-wizard.bf4dd630.js";
 /// `industry-wizard.model.js` as the pages name it.
-pub const INDUSTRY_WIZARD_MODEL_JS: &str = "/assets/industry-wizard.model.181b7194.js";
+pub const INDUSTRY_WIZARD_MODEL_JS: &str = "/assets/industry-wizard.model.f14d515d.js";
 /// `industry-wizard.render.js` as the pages name it.
 pub const INDUSTRY_WIZARD_RENDER_JS: &str = "/assets/industry-wizard.render.483deab5.js";
 /// `industry-wizard.state.js` as the pages name it.
 pub const INDUSTRY_WIZARD_STATE_JS: &str = "/assets/industry-wizard.state.78e3c40a.js";
 /// `industry-wizard.wire.js` as the pages name it.
-pub const INDUSTRY_WIZARD_WIRE_JS: &str = "/assets/industry-wizard.wire.037b3e54.js";
+pub const INDUSTRY_WIZARD_WIRE_JS: &str = "/assets/industry-wizard.wire.1459f8a9.js";
 /// `island.js` as the pages name it.
 pub const ISLAND_JS: &str = "/assets/island.d131794e.js";
 /// `kit.css` as the pages name it.

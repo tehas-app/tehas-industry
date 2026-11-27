@@ -596,8 +596,8 @@ pattern = '@(param|returns?|type|typedef|property|prop)\s*\{[^}]*\b(any|object|O
 files = ["crates/*/assets/**/*.js"]
 allowed = ["crates/*/assets/**/*.test.js"]
 comment = "//"
-max = 20
-why = "20 when the concierge went: the concierge's page scripts went with its crate. Before: 23 at I4 slice 23b, unchanged: open, beta work: the answers typed in Rust get JSDoc types of their own. Before: Added by #1552, at today's count, after tehas-obeya's pages-untyped; tests (*.test.js) are left out, and no page script is generated. wizard/assets/industry-wizard.state.js 5, wizard/assets/industry-wizard.render.js 4, workshop/assets/industry-chat.state.js 4, workshop/assets/industry-ask.render.js 2, and 8 in 8 more modules (concierge model, state and wire; wizard model and wire; workshop chat wire, ticket render, kit.js). The aim then: 0. I8: the answers typed in Rust get JSDoc types of their own."
+max = 18
+why = "18 when the wizard typed its own answers: its wire answers a named Answer (status, and a body read as a JSON object of unknown fields), and a Press names its act from the buttons the render wires and gives an arg of the words, a number, or the changed line. Before: 20 when the concierge went: the concierge's page scripts went with its crate. Before: 23 at I4 slice 23b, unchanged: open, beta work: the answers typed in Rust get JSDoc types of their own. Before: Added by #1552, at today's count, after tehas-obeya's pages-untyped; tests (*.test.js) are left out, and no page script is generated. wizard/assets/industry-wizard.state.js 5, wizard/assets/industry-wizard.render.js 4, workshop/assets/industry-chat.state.js 4, workshop/assets/industry-ask.render.js 2, and 8 in 8 more modules (concierge model, state and wire; wizard model and wire; workshop chat wire, ticket render, kit.js). The aim then: 0. I8: the answers typed in Rust get JSDoc types of their own."
 
 [[check]]
 id = "pages-json-parse"
@@ -607,8 +607,8 @@ pattern = '\bJSON\.parse\('
 files = ["crates/*/assets/**/*.js"]
 allowed = ["crates/*/assets/*.wire.js", "crates/*/assets/**/*.test.js"]
 comment = "//"
-max = 3
-why = "3 when the concierge went: concierge/assets's reading went with its crate. Before: 4 at I4 slice 23b, unchanged: open, beta work: the four readings move into the pages' wire modules. Before: Added by #1552, at today's count, after tehas-obeya's pages-json-parse. Each page's one client is its *.wire.js module, allowed. concierge/assets/industry-concierge.model.js 1, wizard/assets/industry-wizard.model.js 1 (an answer's text again), workshop/assets/industry-ticket.render.js 1 (a press from a data attribute), workshop/assets/landing.js 1 (an event's data). The aim then: 0. I8: the readings move into the wire modules."
+max = 2
+why = "2 when the wizard's one reading went: bodyOf now parses an answer's text in the wizard's wire module, its one client, allowed. What is left is the workshop's: ticket render (a press from a data attribute) and landing (an event's data). Before: 3 when the concierge went: concierge/assets's reading went with its crate. Before: 4 at I4 slice 23b, unchanged: open, beta work: the four readings move into the pages' wire modules. Before: Added by #1552, at today's count, after tehas-obeya's pages-json-parse. Each page's one client is its *.wire.js module, allowed. concierge/assets/industry-concierge.model.js 1, wizard/assets/industry-wizard.model.js 1 (an answer's text again), workshop/assets/industry-ticket.render.js 1 (a press from a data attribute), workshop/assets/landing.js 1 (an event's data). The aim then: 0. I8: the readings move into the wire modules."
 
 [[check]]
 id = "feature-words"

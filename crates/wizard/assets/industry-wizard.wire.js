@@ -5,13 +5,31 @@
 // feeds and the draft's stream through its stream, with the options below.
 import { PressError, press } from "../../../vendor/tehas/host/fun/kit/press.js";
 import { sessionHeaders } from "./industry-wizard.state.js";
-import { UNREACHABLE, bodyOf } from "./industry-wizard.model.js";
+import { UNREACHABLE } from "./industry-wizard.model.js";
+
+/**
+ * An answer from the wizard's API: the status code and the body as a JSON
+ * object. Which fields the body holds depends on the call and the answer,
+ * so each reader checks the field it wants before using it.
+ * @typedef {{ [field: string]: unknown }} JsonBody
+ * @typedef {{ status: number, body: JsonBody }} Answer
+ */
+
+/** An answer's body as JSON, an empty object when it is not one. @param {string} text @returns {JsonBody} */
+function bodyOf(text) {
+  try {
+    const v = JSON.parse(text);
+    return v && typeof v === "object" ? v : {};
+  } catch (_) {
+    return {};
+  }
+}
 
 /**
  * A press: `method` to `url`, with `body` as JSON when there is one. Every
  * status is an answer, its body as JSON or `{}`; a request that never
  * reached the wizard answers status 0 and says so.
- * @returns {Promise<{ status: number, body: any }>}
+ * @returns {Promise<Answer>}
  */
 export async function call(method, url, body) {
   try {
