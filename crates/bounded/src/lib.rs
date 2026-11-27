@@ -1,0 +1,502 @@
+//! The one rule of a bounded run, which two crates each kept a copy of
+//! (tehas-industry#1872): start a program, wait for it to exit within a
+//! bound, and end it and reap it at the bound, so a call that never returns
+//! ends with a line to report instead of holding the pass open. These paths
+//! are synchronous, so the wait is a poll on this thread and each pipe has
+//! a thread of its own.
+//!
+//! [`run`] is the whole API. It owns two rules the copies had drifted on:
+//!
+//! - a child gets a process group of its own only when there is no
+//!   terminal: with one, a group of its own would be a background job,
+//!   stopped at its first read of the terminal and past the reach of the
+//!   Ctrl-C the terminal sends its foreground group, so its bound then ends
+//!   the child alone ([`Kill::Group`]);
+//! - only a child still running at the bound has its group killed: the
+//!   child's pid names the group only until it is reaped, and after that
+//!   it may name another group.
+
+use std::io::{self, BufRead, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// What a run keeps of the program's output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Out {
+    /// Read both of its pipes here, and keep them.
+    Capture,
+    /// Keep nothing: the program's output goes on to our own stdout and
+    /// stderr as it comes.
+    Stream,
+    /// Write its standard error line by line on ours as it comes, and keep
+    /// the last non-empty line for the failure: what it said last is the
+    /// likeliest reason it did not finish. Its standard output goes on to
+    /// ours.
+    LastLine,
+}
+
+/// What a deadline kills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kill {
+    /// The child alone, for a program that starts nothing that outlives it.
+    /// It stays in this process's group, so an interrupt still reaches it.
+    Child,
+    /// The child and everything it started, for a script: when there is no
+    /// terminal it runs in a process group of its own, and the whole group
+    /// is killed at the bound; with a terminal the child stays in the
+    /// caller's group and the bound ends it alone.
+    Group,
+}
+
+/// A program that exited within its bound.
+#[derive(Debug)]
+pub struct Ran {
+    pub status: ExitStatus,
+    /// Its standard output, with [`Out::Capture`]; empty otherwise.
+    pub stdout: Vec<u8>,
+    /// Its standard error, with [`Out::Capture`]; empty otherwise.
+    pub stderr: Vec<u8>,
+    /// The last non-empty line it printed on standard error, with
+    /// [`Out::LastLine`]; None otherwise.
+    pub last_line: Option<String>,
+}
+
+/// A program that did not start, could not be waited on, or outlived its
+/// bound. What it printed before that is kept, with [`Out::Capture`].
+#[derive(Debug)]
+pub struct Fail {
+    /// `<name>: ...`, ready to report. For a run that outlived its bound,
+    /// the line [`no_answer`]; for an I/O error, that error as `name` says
+    /// it.
+    pub why: String,
+    /// Whether the bound ended the run, so a caller can tell its two
+    /// failures apart without reading `why`.
+    pub timed_out: bool,
+    /// The kind of the error that ended the run: [`io::ErrorKind::TimedOut`]
+    /// for the bound, the error's own kind for an error, `Other` for one
+    /// this module made up. A caller whose port speaks [`io::Error`]
+    /// rebuilds one from it.
+    pub kind: io::ErrorKind,
+    /// What it printed on standard output before that, with
+    /// [`Out::Capture`]; empty otherwise.
+    pub stdout: Vec<u8>,
+    /// What it printed on standard error before that, with
+    /// [`Out::Capture`]; empty otherwise.
+    pub stderr: Vec<u8>,
+    /// The last non-empty line of its standard error at the bound, with
+    /// [`Out::LastLine`]; None otherwise, including when the reader gave no
+    /// answer of its own. What it said last is the likeliest reason it did
+    /// not finish.
+    pub last_line: Option<String>,
+}
+
+/// How often the wait looks to see whether the child has exited.
+const POLL: Duration = Duration::from_millis(20);
+
+/// How long the readers of a child ended at its bound are given to see its
+/// pipes close: something it started outside its group can hold them open.
+const READER_GRACE: Duration = Duration::from_secs(1);
+
+/// The line a call that outlived `bound` ends with.
+pub fn no_answer(name: &str, bound: Duration) -> String {
+    format!("{name}: no answer in {bound:?}")
+}
+
+/// Runs `command`, named `name` in what it reports, with `input` as its
+/// stdin or none, and waits at most `bound` for it to exit and close its
+/// output. Past the bound the child is killed and reaped, and its group too
+/// while the child still leads one ([`Kill`]); the answer then is
+/// [`no_answer`]. What the run keeps of the output follows `out`; [`Ran`]
+/// and [`Fail`] name it.
+///
+/// A child that exits before it took all of its input breaks the pipe; its
+/// exit status is then the answer. A broken write counts only when the child
+/// says it succeeded.
+pub fn run(
+    name: &str,
+    command: &mut Command,
+    input: Option<&[u8]>,
+    bound: Duration,
+    kill: Kill,
+    out: Out,
+) -> Result<Ran, Fail> {
+    let grouped = kill == Kill::Group && !on_a_terminal();
+    run_with_group(name, command, input, bound, kill, out, grouped)
+}
+
+/// The run behind [`run`], with the tty question answered instead of
+/// asked: `grouped` says whether the child is to lead a group of its own,
+/// which is the answer [`run`] reads from [`on_a_terminal`]. The tests of
+/// the group rule drive it with the flag both ways, so they pin the rule
+/// instead of the environment they happen to run in; one test checks that
+/// [`run`] agrees with the probe. `grouped` is a group kill's to use: a
+/// [`Kill::Child`] run never moves its child.
+#[doc(hidden)]
+pub fn run_with_group(
+    name: &str,
+    command: &mut Command,
+    input: Option<&[u8]>,
+    bound: Duration,
+    kill: Kill,
+    out: Out,
+    grouped: bool,
+) -> Result<Ran, Fail> {
+    let began = Instant::now();
+    command.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
+    match out {
+        Out::Capture => {
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        }
+        Out::Stream => {}
+        Out::LastLine => {
+            command.stderr(Stdio::piped());
+        }
+    }
+    let group = grouped && kill == Kill::Group;
+    if group {
+        command.process_group(0);
+    }
+    let mut child = command.spawn().map_err(|e| failed(name, &e))?;
+    // The writer owns the only end of the input, so the child sees its end
+    // when the write is done.
+    let mut wrote = match (child.stdin.take(), input) {
+        (Some(mut pipe), Some(text)) => {
+            let text = text.to_vec();
+            Some(thread::spawn(move || pipe.write_all(&text)))
+        }
+        _ => None,
+    };
+    // Each pipe has a thread of its own, so this one is free to watch the
+    // clock; killing the child closes the pipes, which ends the readers.
+    let mut captured = match out {
+        Out::Capture => Some((reader(child.stdout.take()), reader(child.stderr.take()))),
+        Out::Stream | Out::LastLine => None,
+    };
+    let mut last_line = match out {
+        Out::LastLine => Some(last_line_reader(child.stderr.take())),
+        Out::Capture | Out::Stream => None,
+    };
+    let left = || bound.saturating_sub(began.elapsed());
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if !left().is_zero() => thread::sleep(POLL.min(left())),
+            Ok(None) => {
+                // At the bound the group is ended while the child still
+                // leads it: children outliving the child is what the bound
+                // must not leave behind. The readers are given a grace to
+                // end, and what they kept is what the run reports.
+                if group {
+                    end_group(&child);
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                let (stdout, stderr, last_line) =
+                    kept(&mut captured, &mut last_line, Instant::now() + READER_GRACE);
+                return Err(Fail {
+                    why: no_answer(name, bound),
+                    timed_out: true,
+                    kind: io::ErrorKind::TimedOut,
+                    stdout,
+                    stderr,
+                    last_line,
+                });
+            }
+            // A wait that cannot answer is not the bound: no group is
+            // ended then, only the child is, as before groups were.
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let (stdout, stderr, last_line) =
+                    kept(&mut captured, &mut last_line, Instant::now() + READER_GRACE);
+                return Err(Fail {
+                    stdout,
+                    stderr,
+                    last_line,
+                    ..failed(name, &e)
+                });
+            }
+        }
+    };
+    // The child is reaped by now, so its group is not killed any more: its
+    // id may name another group. What it started can still hold its output
+    // open: the readers have what is left of the bound, and past it the run
+    // has no answer.
+    let until = began + bound;
+    match (&mut captured, &mut last_line) {
+        (Some((o, e)), _) => {
+            if finished_by(&mut o.handle, until).is_none()
+                || finished_by(&mut e.handle, until).is_none()
+            {
+                let (stdout, stderr) = (take(&o.bytes), take(&e.bytes));
+                return Err(Fail {
+                    why: no_answer(name, bound),
+                    timed_out: true,
+                    kind: io::ErrorKind::TimedOut,
+                    stdout,
+                    stderr,
+                    last_line: None,
+                });
+            }
+            let (stdout, stderr) = (take(&o.bytes), take(&e.bytes));
+            for pipe in [&*o, &*e] {
+                if let Some(e) = take_error(&pipe.error) {
+                    return Err(Fail {
+                        stdout,
+                        stderr,
+                        ..failed(name, &e)
+                    });
+                }
+            }
+            // A child that exits before taking all of its input breaks the
+            // pipe, and its exit status is the answer to report. A broken
+            // write counts only when the child says it succeeded.
+            if let Some(e) = write_failed(wrote.take(), until, &status) {
+                return Err(Fail {
+                    stdout,
+                    stderr,
+                    ..failed(name, &e)
+                });
+            }
+            Ok(Ran {
+                status,
+                stdout,
+                stderr,
+                last_line: None,
+            })
+        }
+        (None, Some(_)) => {
+            let last = match finished_by(&mut last_line, until) {
+                Some(joined) => {
+                    joined.unwrap_or_else(|_| Err(io::Error::other("the reader panicked")))
+                }
+                None => {
+                    return Err(Fail {
+                        why: no_answer(name, bound),
+                        timed_out: true,
+                        kind: io::ErrorKind::TimedOut,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                        last_line: None,
+                    });
+                }
+            };
+            // What the reader itself could not say is said as it is, not as
+            // `name` says it: it is the reader's own reading that failed.
+            let last = last.map_err(|e| Fail {
+                why: e.to_string(),
+                timed_out: false,
+                kind: e.kind(),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                last_line: None,
+            })?;
+            if let Some(e) = write_failed(wrote.take(), until, &status) {
+                return Err(failed(name, &e));
+            }
+            Ok(Ran {
+                status,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                last_line: last,
+            })
+        }
+        (None, None) => {
+            if let Some(e) = write_failed(wrote.take(), until, &status) {
+                return Err(failed(name, &e));
+            }
+            Ok(Ran {
+                status,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                last_line: None,
+            })
+        }
+    }
+}
+
+/// What the input writer ended with, if its write failed and the child
+/// claims it succeeded: a child that exits before taking all of its input
+/// breaks the pipe, and its exit status is then the answer.
+fn write_failed(
+    wrote: Option<thread::JoinHandle<io::Result<()>>>,
+    until: Instant,
+    status: &ExitStatus,
+) -> Option<io::Error> {
+    if !status.success() {
+        return None;
+    }
+    let wrote = wrote?;
+    match finished_by(&mut Some(wrote), until) {
+        Some(Ok(result)) => result.err(),
+        Some(Err(_)) => Some(io::Error::other("the writer panicked")),
+        None => Some(io::Error::other("the write did not end")),
+    }
+}
+
+/// Whether this process has a terminal: a child opens `/dev/tty` for a host
+/// key, a passphrase or a password, even with no standard input.
+fn on_a_terminal() -> bool {
+    std::fs::File::open("/dev/tty").is_ok()
+}
+
+/// Kills the group the child leads: the child and everything it started.
+/// The child still leads it, so it is not reaped: its pid names the group
+/// until it is. bash's own `kill`, as a script needs bash anyway and a
+/// `kill` program may not be there.
+fn end_group(child: &Child) {
+    let _ = Command::new("bash")
+        .args(["-c", "kill -KILL -- \"$1\"", "bash"])
+        .arg(format!("-{}", child.id()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// A read pipe: the bytes so far, the error that ended the reading if one
+/// did, and the thread that fills them.
+struct Pipe {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    error: Arc<Mutex<Option<io::Error>>>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+fn reader<R: Read + Send + 'static>(pipe: Option<R>) -> Pipe {
+    let bytes: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let error: Arc<Mutex<Option<io::Error>>> = Arc::default();
+    let (b, e) = (Arc::clone(&bytes), Arc::clone(&error));
+    let handle = thread::spawn(move || {
+        let Some(mut pipe) = pipe else { return };
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => b
+                    .lock()
+                    .map(|mut b| b.extend_from_slice(&chunk[..n]))
+                    .unwrap_or(()),
+                Err(x) if x.kind() == io::ErrorKind::Interrupted => {}
+                Err(x) => {
+                    if let Ok(mut e) = e.lock() {
+                        *e = Some(x);
+                    }
+                    break;
+                }
+            }
+        }
+    });
+    Pipe {
+        bytes,
+        error,
+        handle: Some(handle),
+    }
+}
+
+/// What the readers still hold after being given until `grace` to end:
+/// the bytes and the last line a run that was ended here can report. The
+/// readers of a killed child end on their own once its pipes close; one
+/// that something the child started still holds open is left to end.
+fn kept(
+    captured: &mut Option<(Pipe, Pipe)>,
+    last_line: &mut Option<thread::JoinHandle<io::Result<Option<String>>>>,
+    grace: Instant,
+) -> (Vec<u8>, Vec<u8>, Option<String>) {
+    let (stdout, stderr) = match captured {
+        Some((o, e)) => {
+            let _ = finished_by(&mut o.handle, grace);
+            let _ = finished_by(&mut e.handle, grace);
+            (take(&o.bytes), take(&e.bytes))
+        }
+        None => (Vec::new(), Vec::new()),
+    };
+    let last = finished_by(last_line, grace)
+        .and_then(|joined| joined.ok())
+        .and_then(|said| said.ok())
+        .flatten();
+    (stdout, stderr, last)
+}
+
+/// What the thread `h` returned, if it ends by `until`; past that it is
+/// left to end on its own.
+fn finished_by<T>(
+    h: &mut Option<thread::JoinHandle<T>>,
+    until: Instant,
+) -> Option<thread::Result<T>> {
+    let alive = h.as_ref()?;
+    while !alive.is_finished() {
+        if Instant::now() >= until {
+            return None;
+        }
+        thread::sleep(POLL);
+    }
+    let h = h.take()?;
+    Some(h.join())
+}
+
+/// What a [`reader`] kept, taking it out of the buffer.
+fn take(buffer: &Arc<Mutex<Vec<u8>>>) -> Vec<u8> {
+    buffer
+        .lock()
+        .map(|mut b| std::mem::take(&mut *b))
+        .unwrap_or_default()
+}
+
+fn take_error(error: &Arc<Mutex<Option<io::Error>>>) -> Option<io::Error> {
+    error.lock().ok().and_then(|mut e| e.take())
+}
+
+/// Streams the child's standard error line by line on ours and keeps the
+/// last non-empty line, as a run that keeps its last line has it: None
+/// when it said nothing worth saying, since an empty line is not a line
+/// the run would report.
+fn last_line_reader<R: Read + Send + 'static>(
+    pipe: Option<R>,
+) -> thread::JoinHandle<io::Result<Option<String>>> {
+    thread::spawn(move || {
+        let mut last: Option<String> = None;
+        if let Some(pipe) = pipe {
+            let mut terminal = io::stderr();
+            for line in io::BufReader::new(pipe).split(b'\n') {
+                let line = line?;
+                let _ = terminal.write_all(&line);
+                let _ = terminal.write_all(b"\n");
+                let text = first_line(&line);
+                if !text.is_empty() {
+                    last = Some(text);
+                }
+            }
+        }
+        Ok(last)
+    })
+}
+
+/// The first non-blank line of bytes, trimmed: what one line of a
+/// program's error reads as. The reader keeps the last such line; a line
+/// that trims to nothing is not what the run would say.
+fn first_line(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .map(|l| l.trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// The failure of a program `name` could not be run or waited on.
+fn failed(name: &str, e: &io::Error) -> Fail {
+    Fail {
+        why: format!("{name}: {e}"),
+        timed_out: false,
+        kind: e.kind(),
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        last_line: None,
+    }
+}

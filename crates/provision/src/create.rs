@@ -22,14 +22,12 @@
 //! the tokens and tehas's own commands are applied each time, as tehas runs
 //! them.
 
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::backend::{Output, first_line};
 use crate::bounds::guest_limit;
@@ -430,14 +428,14 @@ impl Runner for System {
         command
             .args(args)
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        bounded(program, command, None, ASK_BOUND)
+        asked(program, command, None, ASK_BOUND)
     }
 
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         // A secret on its way in: written to the child, never through a shell.
         let mut command = Command::new(program);
         command.args(args);
-        bounded(program, command, Some(stdin.to_vec()), ASK_BOUND)
+        asked(program, command, Some(stdin), ASK_BOUND)
     }
 
     fn input_within(
@@ -449,19 +447,19 @@ impl Runner for System {
     ) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
-        bounded(program, command, Some(stdin.to_vec()), bound)
+        asked(program, command, Some(stdin), bound)
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
-        bounded(program, command, None, ASK_BOUND)
+        asked(program, command, None, ASK_BOUND)
     }
 
     fn ask_within(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
-        bounded(program, command, None, bound)
+        asked(program, command, None, bound)
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
@@ -497,19 +495,23 @@ impl Runner for System {
         env: &[(String, String)],
         bound: Duration,
     ) -> io::Result<Output> {
-        let named = |e: io::Error| io::Error::new(e.kind(), format!("{program}: {e}"));
         let mut command = Command::new(program);
         command
             .args(args)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .stdin(Stdio::null());
-        let group = own_group(&mut command);
-        let mut child = command.spawn().map_err(named)?;
-        let status = wait_within(&mut child, program, bound, group)?;
-        Ok(Output {
-            status: status.code(),
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        bounded::run(
+            program,
+            &mut command,
+            None,
+            bound,
+            bounded::Kill::Group,
+            bounded::Out::Stream,
+        )
+        .map(|r| Output {
+            status: r.status.code(),
             ..Output::default()
         })
+        .map_err(|f| io::Error::new(f.kind, f.why))
     }
 
     /// Ended at the bound on a run, [`crate::bounds::STEP_BOUND`]: a wedged
@@ -525,104 +527,43 @@ impl Runner for System {
     }
 }
 
-/// Whether this process has a terminal: a child opens `/dev/tty` for a host
-/// key, a passphrase or a password, even with no standard input.
-fn on_a_terminal() -> bool {
-    std::fs::File::open("/dev/tty").is_ok()
-}
-
-/// Puts the child of `command` in a group of its own when there is no
-/// terminal, so its bound can end the group, and says whether it did. With
-/// a terminal the child stays in the caller's group: a group of its own
-/// would be a background job there, stopped at its first read of the
-/// terminal, and out of reach of the Ctrl-C the terminal sends its
-/// foreground group. Its bound then ends the child alone, as it did before
-/// groups were.
-fn own_group(command: &mut Command) -> bool {
-    let own = !on_a_terminal();
-    if own {
-        command.process_group(0);
-    }
-    own
-}
-
-/// How long the readers of a child ended at its bound are given to see its
-/// pipes close: something it started outside its group can hold them open.
-const READER_GRACE: Duration = Duration::from_secs(1);
-
-/// What the thread `h` returned, if it ends by `until`; past that it is left
-/// to end on its own.
-fn finished_by<T>(h: thread::JoinHandle<T>, until: Instant) -> Option<thread::Result<T>> {
-    while !h.is_finished() {
-        if Instant::now() >= until {
-            return None;
-        }
-        thread::sleep(ASK_POLL);
-    }
-    Some(h.join())
-}
-
 /// `program args` with its standard error on the terminal as it comes, its
-/// last line kept for the failure, killed and reaped at `bound`.
+/// last line kept for the failure, killed and reaped at `bound`: the words
+/// are those of the bounded helper, and what it said last is the likeliest
+/// reason it did not finish.
 fn last_error(
     program: &str,
     args: &[String],
     env: &[(String, String)],
     bound: Duration,
 ) -> io::Result<Output> {
-    let began = Instant::now();
     let mut command = Command::new(program);
     command
         .args(args)
-        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .stdin(Stdio::null())
-        .stderr(Stdio::piped());
-    let group = own_group(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
-    // The reader has its own thread, so this one is free to watch the clock;
-    // killing the child closes the pipe, which ends the reader.
-    let pipe = child.stderr.take();
-    let reader = thread::spawn(move || -> io::Result<String> {
-        let mut last = String::new();
-        if let Some(pipe) = pipe {
-            let mut terminal = io::stderr();
-            for line in io::BufReader::new(pipe).split(b'\n') {
-                let line = line?;
-                let _ = terminal.write_all(&line);
-                let _ = terminal.write_all(b"\n");
-                let text = first_line(&line);
-                if !text.is_empty() {
-                    last = text;
-                }
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    bounded::run(
+        program,
+        &mut command,
+        None,
+        bound,
+        bounded::Kill::Group,
+        bounded::Out::LastLine,
+    )
+    .map(|r| Output {
+        status: r.status.code(),
+        stdout: Vec::new(),
+        stderr: first_line(r.last_line.unwrap_or_default().as_bytes()),
+    })
+    .map_err(|f| match f.last_line.as_deref() {
+        Some(said) => {
+            let said = first_line(said.as_bytes());
+            if said.is_empty() {
+                io::Error::new(f.kind, f.why)
+            } else {
+                io::Error::new(f.kind, format!("{}: {said}", f.why))
             }
         }
-        Ok(last)
-    });
-    let status = wait_within(&mut child, program, bound, group);
-    // At the bound the readers get a grace; an exit leaves them the rest of
-    // the bound, and something the child started that still holds the pipe
-    // past it makes the run one with no answer. The child is reaped by
-    // then, so its group is not killed: its id may name another group now.
-    let until = match &status {
-        Ok(_) => began + bound,
-        Err(_) => Instant::now() + READER_GRACE,
-    };
-    let last = match finished_by(reader, until) {
-        Some(joined) => joined.unwrap_or_else(|_| Err(io::Error::other("the reader panicked"))),
-        None if status.is_ok() => return Err(no_answer(program, bound)),
-        None => Ok(String::new()),
-    };
-    // What it said last is the likeliest reason it did not finish.
-    let status = status.map_err(|e| match &last {
-        Ok(said) if !said.is_empty() => io::Error::new(e.kind(), format!("{e}: {said}")),
-        _ => e,
-    })?;
-    Ok(Output {
-        status: status.code(),
-        stdout: Vec::new(),
-        stderr: last?,
+        None => io::Error::new(f.kind, f.why),
     })
 }
 
@@ -1050,156 +991,31 @@ pub(crate) const BOOT_KILL: &str = "--kill-after=2s";
 /// `incus exec` runs inside the container (`BOOT_ASK`, then `BOOT_KILL` more
 /// to one that ignored the TERM), with room left for the transport.
 pub const ASK_BOUND: Duration = Duration::from_secs(25);
-/// How often the wait looks to see whether the child has exited.
-const ASK_POLL: Duration = Duration::from_millis(20);
 
-/// What a question that outlived its bound says. The same shape as
-/// backend's timed-out `incus`, so a caller reads one form of failure.
-fn no_answer(program: &str, bound: Duration) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::TimedOut,
-        format!("{program}: no answer in {bound:?}"),
-    )
-}
-
-/// Run `command` with `stdin` as its input, or none, and return what it
-/// printed within `bound`, [`ASK_BOUND`] for a question. A child still
-/// running at the bound is killed and reaped, so nothing of the question is
-/// left behind.
-///
-/// The input and both outputs each have a thread: a child that prints more
-/// than a pipe holds, or takes none of its input, still leaves this thread
-/// free to watch the clock. Killing the child closes its pipes, which ends
-/// those threads; one that something the child started still holds open is
-/// waited for no later than the bound, and a short grace after a kill.
-fn bounded(
+/// Run `command`, named `program` in what it reports, with `stdin` as its
+/// input or none, and return what it printed within `bound`, [`ASK_BOUND`]
+/// for a question: the bounded helper's words kept as an [`io::Error`], so
+/// a run that outlived `bound` is a question with no answer.
+fn asked(
     program: &str,
     mut command: Command,
-    stdin: Option<Vec<u8>>,
+    stdin: Option<&[u8]>,
     bound: Duration,
 ) -> io::Result<Output> {
-    let named = |e: io::Error| io::Error::new(e.kind(), format!("{program}: {e}"));
-    let began = Instant::now();
-    command
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let group = own_group(&mut command);
-    let mut child = command.spawn().map_err(named)?;
-    // The writer owns the only end of the input, so the child sees its end
-    // when the write is done.
-    let writer = match (child.stdin.take(), stdin) {
-        (Some(mut pipe), Some(text)) => Some(thread::spawn(move || pipe.write_all(&text))),
-        _ => None,
-    };
-    let out = reader(child.stdout.take());
-    let err = reader(child.stderr.take());
-    let status = match wait_within(&mut child, program, bound, group) {
-        Ok(status) => status,
-        Err(e) => {
-            let grace = Instant::now() + READER_GRACE;
-            let _ = (finished_by(out, grace), finished_by(err, grace));
-            return Err(e);
-        }
-    };
-    // Something the child started can still hold its output open: it has
-    // what is left of the bound, then the question has no answer. The child
-    // is reaped by then, so its group is not killed: its id may name
-    // another group now.
-    let until = began + bound;
-    let joined = |t: thread::JoinHandle<io::Result<Vec<u8>>>| match finished_by(t, until) {
-        Some(got) => got
-            .unwrap_or_else(|_| Err(io::Error::other("the reader panicked")))
-            .map_err(named),
-        None => Err(no_answer(program, bound)),
-    };
-    let stdout = joined(out)?;
-    let stderr = joined(err)?;
-    // A child that exits before taking all of its input breaks the pipe, and
-    // its exit status is the answer to report. A broken write counts only when
-    // the child says it succeeded.
-    if let Some(writer) = writer {
-        let wrote = finished_by(writer, until)
-            .unwrap_or(Ok(Err(io::Error::other("the write did not end"))))
-            .unwrap_or_else(|_| Err(io::Error::other("the writer panicked")));
-        if status.success() {
-            wrote.map_err(named)?;
-        }
-    }
-    Ok(Output {
-        status: status.code(),
-        stdout,
-        stderr: first_line(&stderr),
+    bounded::run(
+        program,
+        &mut command,
+        stdin,
+        bound,
+        bounded::Kill::Group,
+        bounded::Out::Capture,
+    )
+    .map(|r| Output {
+        status: r.status.code(),
+        stdout: r.stdout,
+        stderr: first_line(&r.stderr),
     })
-}
-
-/// `child`'s exit, or, at `bound`, the child ended and reaped and a
-/// question with no answer. With `group`, the child leads a group of its
-/// own ([`own_group`]), its pid names the group, and the bound kills the
-/// group: a `timeout` child or an `sh -c` child's program ends with it,
-/// where killing the child alone leaves them running, as millwright's
-/// `Kill::Group` says (crates/millwright/src/bounded.rs). What lives
-/// outside the group does not end: a `systemd-run --wait` unit is in PID
-/// 1's cgroup, and for `incus exec` only the client ends, not what it runs
-/// in the machine. Their callers end those themselves.
-fn wait_within(
-    child: &mut Child,
-    program: &str,
-    bound: Duration,
-    group: bool,
-) -> io::Result<ExitStatus> {
-    let began = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok(status),
-            Ok(None) if began.elapsed() < bound => thread::sleep(ASK_POLL),
-            Ok(None) => {
-                // At the bound the group is ended: children outliving the
-                // child is what the bound must not leave behind.
-                if group {
-                    kill_group(child);
-                }
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(no_answer(program, bound));
-            }
-            // A try_wait that cannot answer is not the bound: no group is
-            // ended then, only the child is, as before groups were.
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(io::Error::new(e.kind(), format!("{program}: {e}")));
-            }
-        }
-    }
-}
-
-/// Kills the group the child leads: the child and everything it started.
-/// bash's own `kill`, as in millwright's `end`: the group is there whether
-/// or not a `kill` program is, and the child cannot be reaped early because
-/// the caller still holds it.
-fn kill_group(child: &Child) {
-    let _ = Command::new("bash")
-        .args(["-c", "kill -KILL -- \"$1\"", "bash"])
-        .arg(format!("-{}", child.id()))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-fn reader<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<io::Result<Vec<u8>>> {
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
-            pipe.read_to_end(&mut bytes)?;
-        }
-        Ok(bytes)
-    })
+    .map_err(|f| io::Error::new(f.kind, f.why))
 }
 
 /// How `timeout` exits when it ended the question, by TERM or by KILL.
