@@ -686,12 +686,17 @@ impl Machines for FakeMachines {
         self.apply(|| -> Got<OwnNic> {
             self.call(Call::SetNic(t.clone(), *nic))?;
             self.there(t, |m| {
-                let was = if m.nic.is_some() {
-                    OwnNic::Had
-                } else {
-                    OwnNic::Made
+                let (was, had) = match m.nic {
+                    Some(had) => (OwnNic::Had, had),
+                    None => (OwnNic::Made, Nic::default()),
                 };
-                m.nic = Some(*nic);
+                // As `device set` does: isolation is always written, an
+                // address and the filter only when given.
+                m.nic = Some(Nic {
+                    port_isolated: nic.port_isolated,
+                    ipv4: nic.ipv4.or(had.ipv4),
+                    ipv4_filtered: nic.ipv4_filtered || had.ipv4_filtered,
+                });
                 Ok(was)
             })
         })

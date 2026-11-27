@@ -99,8 +99,11 @@ pub enum Target {
 }
 
 impl Target {
-    /// The machine named `name`: a service's container by its name, since
-    /// the host has one machine of a name, and else a factory's machine.
+    /// The machine named `name`. The variant follows the name: a service's
+    /// container's name is always that service, since the host has one
+    /// machine of a name, and any other valid name is a factory's machine.
+    /// A factory named as a service would be taken for its container; the
+    /// settings refuse the workshop's name, not the wizard's or Obeya's.
     pub fn of(name: &str) -> Result<Target, Invalid> {
         match Service::named(name) {
             Some(s) => Ok(Target::Service(s)),

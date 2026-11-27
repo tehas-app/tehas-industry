@@ -242,7 +242,7 @@ pub enum RootUsage {
 }
 
 /// A machine's own network device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Nic {
     /// It reaches only the host and the outside, never another machine.
     pub port_isolated: bool,
