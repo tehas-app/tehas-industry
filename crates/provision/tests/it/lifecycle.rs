@@ -2288,12 +2288,20 @@ async fn upgrade_with_a_tag_refuses_a_dirty_factory_toml() {
     // wrote anything.
     assert_eq!(code, 78, "{e}");
     assert!(e.contains("not committed"), "{e}");
+    // Nothing touched the machine: no port call, no factory command, and no
+    // command line on the runner but the checkout's git, so no line of the
+    // adapter's either.
     assert!(
         f.calls()
             .iter()
             .all(|c| !c.starts_with("tehas@a") && !c.starts_with("port ")),
         "nothing touched the machine: {:#?}",
         f.calls()
+    );
+    let lines = f.calls.lock().unwrap().clone();
+    assert!(
+        lines.iter().all(|c| c.starts_with("git ")),
+        "only git ran on the host: {lines:#?}"
     );
     assert_eq!(
         d.factory(),
