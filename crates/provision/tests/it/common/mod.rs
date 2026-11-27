@@ -105,3 +105,131 @@ pub fn line_of(s: &provision::create::Step) -> String {
     provision::create::run_steps(&host, &[step], &mut |_: &str| {}).expect("the step runs");
     host.calls.borrow().last().cloned().expect("a call")
 }
+
+/// The fake host for the host's commands, and the machine port's fake for
+/// the machines: a test of a caller that asks both.
+#[derive(Default)]
+pub struct OnPort {
+    pub host: Host,
+    pub port: provision::FakeMachines,
+    /// How many calls the port had been asked at each of the host's calls.
+    seen: std::cell::RefCell<Vec<usize>>,
+}
+
+impl Deref for OnPort {
+    type Target = Host;
+
+    fn deref(&self) -> &Host {
+        &self.host
+    }
+}
+
+impl OnPort {
+    fn keep(&self) {
+        self.seen.borrow_mut().push(self.port.calls().len());
+    }
+
+    /// Every command of the host and every call of the port, in the order
+    /// asked, a call of the port as [`told`] says it.
+    pub fn all(&self) -> Vec<String> {
+        let port: Vec<String> = self.port.calls().iter().map(told).collect();
+        let mut all = Vec::new();
+        let mut at = 0;
+        for (line, n) in self.calls.borrow().iter().zip(self.seen.borrow().iter()) {
+            all.extend_from_slice(&port[at..*n]);
+            at = *n;
+            all.push(line.clone());
+        }
+        all.extend_from_slice(&port[at..]);
+        all
+    }
+
+    /// The runs the port was asked, as [`words`] says them.
+    pub fn runs(&self) -> Vec<String> {
+        self.port
+            .calls()
+            .iter()
+            .filter_map(|c| match c {
+                provision::Call::Exec(_, run, _) => Some(words(run)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// A run's command, its program and its words.
+pub fn words(run: &provision::Run) -> String {
+    std::iter::once(run.cmd.program())
+        .chain(run.cmd.args().iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A call of the port as [`OnPort::all`] shows it among the host's commands.
+pub fn told(c: &provision::Call) -> String {
+    match c {
+        provision::Call::Exec(t, run, _) => format!(
+            "port exec {}{}: {}",
+            t.name(),
+            run.cwd
+                .as_ref()
+                .map_or(String::new(), |c| format!(" in {}", c.as_str())),
+            words(run)
+        ),
+        other => format!("port {other:?}"),
+    }
+}
+
+impl Runner for OnPort {
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.keep();
+        self.host.ask(program, args)
+    }
+
+    fn ask_within(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
+        self.keep();
+        self.host.ask_within(program, args, bound)
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.keep();
+        self.host.run(program, args)
+    }
+
+    fn run_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        self.keep();
+        self.host.run_env(program, args, env)
+    }
+
+    fn ask_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        self.keep();
+        self.host.ask_env(program, args, env)
+    }
+
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        self.keep();
+        self.host.input(program, args, stdin)
+    }
+
+    fn github_api(&self) -> String {
+        self.host.github_api()
+    }
+
+    fn machines(&self) -> impl provision::Machines + '_ {
+        &self.port
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        &self.port
+    }
+}

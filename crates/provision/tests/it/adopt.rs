@@ -1,15 +1,16 @@
-//! `industry factory adopt`: which commands it runs, in what order, and what
-//! it refuses before it runs any.
+//! `industry factory adopt`: which commands it runs, on the host and through
+//! the machine port's fake, in what order, and what it refuses before it
+//! runs any.
 
-use crate::common::{self, step_line};
+use crate::common::{OnPort, step_line, words};
 
 use std::process;
 
-use common::Host;
 use provision::adopt::{
     adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source,
 };
-use provision::create::{Ids, Machine, Step};
+use provision::create::{Act, Ids, Machine, MachineAct, Step};
+use provision::{Call, Ended, MachineName, Presence, Ran, Target, UserName};
 use testing::write_exe;
 
 fn machine() -> Machine<'static> {
@@ -31,18 +32,48 @@ const API: &str =
     r#"{"api":1,"tehas":"v0.18.0","repo":"acme/web","features":["status","state-move"]}"#;
 const API_OLD: &str = r#"{"api":1,"tehas":"v0.17.0","repo":"acme/web","features":["status"]}"#;
 
+/// What a step runs: its command on the host, or its run on the machine.
 fn line(step: &Step) -> String {
-    common::line_of(step)
+    match &step.act {
+        Act::Host(l) => format!("{} {}", l.program, l.args.join(" ")),
+        Act::Machine {
+            act: MachineAct::Exec(run),
+            ..
+        } => words(run),
+        other => panic!("not a command: {other:?}"),
+    }
 }
 
-fn host(api: &str) -> Host {
-    let h = Host::default();
-    h.answer("incus exec acme-web -- id -u tehas", 0, "1001\n");
-    h.answer("incus exec acme-web -- id -g tehas", 0, "1001\n");
-    h.answer_containing("tehas api --json", 0, api);
+fn target() -> Target {
+    Target::Factory(MachineName::new("acme-web").unwrap())
+}
+
+/// The machine, running with its user, whose tehas answers `tehas api` with
+/// `api`; and a source that lists its units and checks its store.
+fn host(api: &'static str) -> OnPort {
+    let h = OnPort::default();
+    h.port.machine(&target(), Presence::Running).user(
+        &target(),
+        &UserName::new("tehas").unwrap(),
+        IDS,
+    );
+    h.port.guest(move |_, run, _, _| {
+        let asked = run.cmd.program() == "tehas"
+            && run.cmd.args() == factory_api::factory::api_args().as_slice();
+        asked.then(|| Ran {
+            ended: Ended::Exit(0),
+            stdout: api.as_bytes().to_vec(),
+            said: String::new(),
+        })
+    });
     h.answer_containing("list-unit-files", 0, UNITS);
     h.answer_containing("libexec/store check", 0, STORE);
     h
+}
+
+/// Whether the port ran a command with `text` in it.
+fn ran_in(h: &OnPort, text: &str) -> bool {
+    h.runs().iter().any(|r| r.contains(text))
 }
 
 const TREE: &str = "/home/tehas/tehas/current";
@@ -52,7 +83,7 @@ const UNITS: &str = "tehas-dispatch.path enabled enabled\n\
                      tehas-mcp.service enabled disabled\n";
 const STORE: &str = r#"{"api":1,"verb":"check","ok":true,"schema":9,"integrity":"ok","rows":{"issues":3,"meta":6}}"#;
 
-fn run(h: &Host, rehearse: bool) -> (Result<(), String>, Vec<String>) {
+fn run(h: &OnPort, rehearse: bool) -> (Result<(), String>, Vec<String>) {
     let mut said = Vec::new();
     let r = adopt(
         h,
@@ -94,17 +125,21 @@ fn a_factory_without_state_move_is_refused() {
     assert!(err.contains("state-move"), "{err}");
     assert!(!h.ran("bash"), "nothing is copied");
     assert!(!h.ran("ssh"));
-    assert!(!h.calls.borrow().iter().any(|c| c.contains("systemctl")));
+    assert!(!ran_in(&h, "systemctl"));
 }
 
 #[test]
 fn adopt_runs_the_steps_when_the_machine_has_state_move() {
     let h = host(API);
     run(&h, false).0.unwrap();
-    let calls = h.calls.borrow();
-    let stop = calls.iter().position(|c| c.contains("systemctl")).unwrap();
+    let calls = h.all();
+    let stop = calls
+        .iter()
+        .position(|c| c.contains("systemctl --user stop"))
+        .unwrap();
     let pipe = calls.iter().position(|c| c.starts_with("bash -c")).unwrap();
     assert!(stop < pipe);
+    assert!(calls[stop].starts_with("port exec acme-web in /home/tehas: "));
 }
 
 #[test]
@@ -119,15 +154,10 @@ fn a_failed_pipe_fails_the_adopt() {
 fn steps_stop_the_units_then_pipe() {
     let steps = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false).unwrap();
     assert_eq!(steps.len(), 2);
-    let stop = line(&steps[0]);
-    assert!(stop.starts_with("incus exec acme-web"), "{stop}");
-    assert!(
-        stop.ends_with(
-            "runuser -u tehas -- timeout --kill-after=30s 1710 systemctl --user stop \
-             tehas-*.timer tehas-*.path \
-             tehas-mcp.service"
-        ),
-        "{stop}"
+    assert!(matches!(&steps[0].act, Act::Machine { on, .. } if on == "acme-web"));
+    assert_eq!(
+        line(&steps[0]),
+        "systemctl --user stop tehas-*.timer tehas-*.path tehas-mcp.service"
     );
     assert_eq!(step_line(&steps[1]).program, "bash");
     assert_eq!(step_line(&steps[1]).args[0], "-c");
@@ -137,7 +167,7 @@ fn steps_stop_the_units_then_pipe() {
         pack.contains("ssh -o BatchMode=yes -- 'boss@192.0.2.7' '. ~/tehas/env.sh && ~/tehas/bin/tehas state pack -'"),
         "{pack}"
     );
-    assert!(unpack.starts_with("incus 'exec' 'acme-web'"), "{unpack}");
+    assert!(unpack.contains(" 'exec' 'acme-web' "), "{unpack}");
     assert!(
         unpack.contains("'runuser' '-u' 'tehas' '--' 'tehas' 'state' 'unpack' '-'"),
         "{unpack}"
@@ -149,8 +179,11 @@ fn the_pipe_fails_when_pack_fails() {
     let dir = testing::TestDir::new("industry-adopt-pipe");
     let steps = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false).unwrap();
     let script = &step_line(&steps[1]).args[1];
-    let run = |ssh: i32, incus: i32| {
-        for (name, code) in [("ssh", ssh), ("incus", incus)] {
+    // The program the machine's side of the pipe runs, whatever its name.
+    let (_, unpack) = script.split_once(" | ").expect("one pipe");
+    let machine = unpack.split_whitespace().next().unwrap();
+    let run = |ssh: i32, unpack: i32| {
+        for (name, code) in [("ssh", ssh), (machine, unpack)] {
             // Replacing the name each round: `install` puts a new inode there,
             // so the shell that runs next cannot see the round before.
             let path = dir.join(name);
@@ -238,13 +271,7 @@ fn a_source_whose_units_cannot_be_read_stops_before_anything_moves() {
         let err = run(&h, false).0.unwrap_err();
         assert!(err.contains(says), "{err}");
         assert!(!h.ran("bash"), "nothing is copied");
-        assert!(
-            !h.calls
-                .borrow()
-                .iter()
-                .any(|c| c.contains("systemctl --user stop")),
-            "nothing is stopped"
-        );
+        assert!(!ran_in(&h, "systemctl --user stop"), "nothing is stopped");
     }
 }
 
@@ -271,7 +298,7 @@ fn after_the_move_the_tools_docs_and_units_follow() {
     let h = host(API);
     let (r, said) = run(&h, false);
     r.unwrap();
-    let calls = h.calls.borrow();
+    let calls = h.all();
     let at = |text: &str| {
         calls
             .iter()
@@ -279,7 +306,7 @@ fn after_the_move_the_tools_docs_and_units_follow() {
             .unwrap_or_else(|| panic!("{text} in {calls:#?}"))
     };
     assert!(at("'unpack'") < at("bootstrap.sh"));
-    assert!(calls[at("bootstrap.sh")].contains("--cwd /home/tehas/tehas/current"));
+    assert!(calls[at("bootstrap.sh")].contains(" in /home/tehas/tehas/current: "));
     assert!(at("bootstrap.sh") < at("docs.compose.yaml"));
     assert!(at("docs.compose.yaml") < at("systemctl --user enable"));
     let enable = &calls[at("systemctl --user enable")];
@@ -341,19 +368,33 @@ fn a_rehearsal_reports_the_store_and_does_nothing_more() {
         !h.ran("ssh"),
         "its source is running, so nothing is compared"
     );
-    let calls = h.calls.borrow();
     for text in [
         "bootstrap.sh",
         "docs.compose.yaml",
         "systemctl --user enable",
     ] {
-        assert!(!calls.iter().any(|c| c.contains(text)), "{text}");
+        assert!(!ran_in(&h, text), "{text}");
     }
     assert!(said.iter().any(|l| l.contains("integrity ok")), "{said:?}");
     assert!(
         !said.iter().any(|l| l.contains("same as the source")),
         "{said:?}"
     );
+}
+
+/// A machine that is not there stops the adopt before anything is asked
+/// of the source.
+#[test]
+fn no_machine_stops_before_the_source_is_asked() {
+    let h = host(API);
+    h.port.machine(&target(), Presence::Missing);
+    let err = run(&h, false).0.unwrap_err();
+    assert!(
+        err.starts_with("no running machine (run industry factory create first): "),
+        "{err}"
+    );
+    assert!(h.calls.borrow().is_empty(), "{:?}", h.calls.borrow());
+    assert!(h.port.never(|c| matches!(c, Call::Exec(..))));
 }
 
 #[test]
@@ -367,7 +408,7 @@ fn a_store_that_differs_stops_before_the_rest() {
     let err = run(&h, false).0.unwrap_err();
     assert!(err.contains("the state is on the machine"), "{err}");
     assert!(err.contains("issues 4 here 3"), "{err}");
-    assert!(!h.calls.borrow().iter().any(|c| c.contains("bootstrap.sh")));
+    assert!(!ran_in(&h, "bootstrap.sh"));
 }
 
 #[test]

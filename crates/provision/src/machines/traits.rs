@@ -71,7 +71,9 @@ pub trait Machines: MachineState {
         within: Duration,
     ) -> Did;
     fn ids(&self, t: &Target, user: &UserName) -> Got<Ids>;
-    /// Bytes the machine's root disk holds.
+    /// Bytes the machine's root disk holds. A state that names no figure is
+    /// [`RootUsage::NotKnown`], as one whose pool keeps none; a figure that
+    /// does not read is `Unread`.
     fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage>;
 }
 
@@ -164,6 +166,8 @@ pub trait MachineHost {
     /// None when the tools are not installed or do not say.
     fn version(&self) -> Got<Option<Version>>;
     fn pool(&self) -> Got<Option<Pool>>;
+    /// Where on the host `pool` keeps its data: a path, never empty.
+    fn pool_source(&self, pool: &Pool) -> Got<String>;
     fn init_storage(&self) -> Did;
     /// None when the host cannot show it.
     fn bridge(&self) -> Got<Option<Bridge>>;
@@ -190,6 +194,9 @@ impl<M: MachineHost + ?Sized> MachineHost for &M {
     }
     fn pool(&self) -> Got<Option<Pool>> {
         (**self).pool()
+    }
+    fn pool_source(&self, pool: &Pool) -> Got<String> {
+        (**self).pool_source(pool)
     }
     fn init_storage(&self) -> Did {
         (**self).init_storage()

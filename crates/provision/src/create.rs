@@ -34,9 +34,10 @@ use crate::backend::{Output, first_line};
 use crate::bounds::guest_limit;
 pub use crate::bounds::{APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, SETUP_BOUND, STEP_BOUND};
 use crate::machines::{
-    Boot as MachineBoot, Bound, EnvName, Fault, GIB, GuestCommand, GuestFile, GuestPath, HostPath,
-    Image, Invalid, Keep, Kind, Limits, MachineSpec, MachineState, Machines, MemoryLimit, Mode,
-    Nic, OwnNic, Presence, Ran, Refusal, Run, Secret, Size, Target, UserName, Who,
+    Boot as MachineBoot, Bound, EnvName, Fault, GIB, GuestCommand, GuestFile, GuestPath,
+    HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineSpec,
+    MachineState, Machines, MemoryLimit, Mode, Nic, OwnNic, Presence, Ran, Refusal, Run, Secret,
+    Size, Target, UserName, Who,
 };
 use crate::systemd;
 use settings::envfile::{sets, value_of};
@@ -369,6 +370,13 @@ pub trait Runner {
     {
         crate::incus::over_runner(self)
     }
+    /// The machine host's side of the port, as [`Runner::machines`] is.
+    fn machine_host(&self) -> impl MachineHost + '_
+    where
+        Self: Sized,
+    {
+        crate::incus::over_runner(self)
+    }
 }
 
 pub struct System;
@@ -569,7 +577,7 @@ impl Machine<'_> {
     }
 
     /// The machine on the port.
-    fn target(&self) -> Result<Target, String> {
+    pub(crate) fn target(&self) -> Result<Target, String> {
         crate::hold::machine(self.name).map(Target::Factory)
     }
 
@@ -580,7 +588,7 @@ impl Machine<'_> {
     }
 
     /// `run` on the machine: what it did, or why the machine could not run it.
-    fn exec<R: Runner>(&self, runner: &R, run: &Run) -> Result<Ran, String> {
+    pub(crate) fn exec<R: Runner>(&self, runner: &R, run: &Run) -> Result<Ran, String> {
         runner
             .machines()
             .exec(&self.target()?, run)
@@ -593,7 +601,7 @@ impl Machine<'_> {
     /// user's home are named on PATH: `gh` and the pinned tools in
     /// `~/tehas/bin` and `~/.local/bin`, and the cargo that builds tehas's
     /// programs from a checkout in `~/.cargo/bin`.
-    fn user_run(&self, ids: Ids, cwd: &str, cmd: &[&str]) -> Result<Run, String> {
+    pub(crate) fn user_run(&self, ids: Ids, cwd: &str, cmd: &[&str]) -> Result<Run, String> {
         let home = self.home();
         let path = format!(
             "{home}/tehas/bin:{home}/.local/bin:{home}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -612,7 +620,12 @@ impl Machine<'_> {
 
     /// `run` on the machine, its output when it exits 0, or why not in the
     /// words of `what`.
-    fn ask_in<R: Runner>(&self, runner: &R, what: &str, run: &Run) -> Result<Vec<u8>, String> {
+    pub(crate) fn ask_in<R: Runner>(
+        &self,
+        runner: &R,
+        what: &str,
+        run: &Run,
+    ) -> Result<Vec<u8>, String> {
         let ran = self.exec(runner, run).map_err(|e| format!("{what}: {e}"))?;
         if !ran.ended.ok() {
             return Err(format!("{what}: {}", ran.failure()));
@@ -650,7 +663,7 @@ fn guest(cmd: &[&str]) -> Result<GuestCommand, String> {
 
 /// `run` with its output on the terminal, ended at `within`, and in the
 /// machine a little before ([`guest_limit`]).
-fn streamed(run: Run, within: Duration) -> Run {
+pub(crate) fn streamed(run: Run, within: Duration) -> Run {
     Run {
         keep: Keep::Stream,
         ..ended_at(run, within)
@@ -1424,9 +1437,7 @@ pub fn instance_on_machine(user: &str) -> String {
 }
 
 /// One command as the factory's user, whose answer the command needs: what
-/// it printed when it exits 0, or why not in the words of `what`. Asked of
-/// the runner itself, on [`as_user_line`]'s line, until archive moves onto
-/// the machine port (IND-G1 slice 7).
+/// it printed when it exits 0, or why not in the words of `what`.
 pub fn ask_as_user<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -1435,14 +1446,10 @@ pub fn ask_as_user<R: Runner>(
     what: &str,
     cmd: &[&str],
 ) -> Result<Vec<u8>, String> {
-    let line = as_user_line(m, ids, cwd, cmd).map_err(|e| format!("{what}: {e}"))?;
-    let out = runner
-        .ask(line.program, &line.args)
+    let run = m
+        .user_run(ids, cwd, cmd)
         .map_err(|e| format!("{what}: {e}"))?;
-    if !out.ok() {
-        return Err(format!("{what}: {}", out.failure()));
-    }
-    Ok(out.stdout)
+    m.ask_in(runner, what, &run)
 }
 
 /// `tehas <args>` as a command for [`as_user`], the arguments built by
@@ -1473,9 +1480,10 @@ pub fn as_user(
     ))
 }
 
-/// The command line of a question as the factory's user, for adopt's pipe
-/// and archive's own calls, which do not go through the machine port yet
-/// (IND-G1 slice 7). The adapter writes it.
+/// The command line of a question as the factory's user, for adopt's store
+/// check, which reads the command's answer whatever its exit: through the
+/// machine port Incus's own refusal is a fault, not an answer to read, so it
+/// stays here until IND-G1 slice 13. The adapter writes it.
 pub fn as_user_line(
     m: &Machine<'_>,
     ids: Ids,
@@ -1484,6 +1492,26 @@ pub fn as_user_line(
 ) -> Result<HostLine, String> {
     let run = m.user_run(ids, cwd, cmd)?;
     let line = crate::incus::argv::exec(m.name, &run)
+        .ok_or("a limit in the machine is at least one second")?;
+    Ok(HostLine {
+        program: line.program(),
+        args: line.args().to_vec(),
+    })
+}
+
+/// A shell line on the host that pipes the output of `feed`, a host command
+/// quoted by its caller, into `cmd` as the factory's user in `cwd`, and fails
+/// when either side does: adopt's move of the state. The adapter writes it.
+pub fn as_user_fed(
+    m: &Machine<'_>,
+    ids: Ids,
+    cwd: &str,
+    feed: &str,
+    cmd: &[&str],
+) -> Result<HostLine, String> {
+    let run = m.user_run(ids, cwd, cmd)?;
+    let feed = HostCommand::shell(feed).map_err(|e| e.to_string())?;
+    let line = crate::incus::argv::run_fed(&feed, m.name, &run)
         .ok_or("a limit in the machine is at least one second")?;
     Ok(HostLine {
         program: line.program(),
