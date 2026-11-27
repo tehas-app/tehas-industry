@@ -2,6 +2,26 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## v2.0.0-beta.4 (2026-11-27)
+
+The fourth beta, since v2.0.0-beta.3. The pages' shapes and Obeya's answers gain typed forms beside the bytes they answer, a schema-less question to the model is asked by name, and git's argv comes further under its one owner. Nothing changes for a reader of the bytes: the answered bodies stay as they were, pinned by the samples. It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release.
+
+### The pages and Obeya's answers
+
+- Where the workshop's, the wizard's and the sync's pages parse JSON, the shape answers in a typed form beside the loose field it read, and malformed shapes are refused typed while the loose bytes pass by as before (#1881 #1885 #1886 #1887 #1888 #1889 #1899 #1900). The wizard's visibility word has one owner: the route writes it and the client reads it through the same pair of words (#1900).
+
+### The model's prompt
+
+- A question that expects no JSON shape is asked with `ask_text`, and its request never carries a `response_format` key; the fake model answers it in free text, the way the gateway does (#1898).
+
+### The machine's words, one owner
+
+- git's argv: every call that runs git now asks `crates/provision/src/git.rs` for its words. The counted places outside the owner that spell the word are 15, and the check's why names them one by one: two apt package names and one ssh username, which a reviewer ruled no command words, four crates with no path to the owner, and the build tool that runs git on this repository itself (#1902 #1903 #1904).
+
+### Tests
+
+- The workshop's tests share one support module for the helpers, stubs and constants they each carried (#1901), and the counts in docs/architecture.md match the toml again (#1890).
+
 ## v2.0.0-beta.3 (2026-11-27)
 
 The third beta, since v2.0.0-beta.2. Incus projects come to the machine port here (#1869): industry reads and runs its machines in a named project of its own, and a host whose client selected another says so. The bounded run has one owner too (#1872). It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release.
