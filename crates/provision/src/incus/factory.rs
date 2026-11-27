@@ -83,10 +83,15 @@ pub const CLEAN_TIMEOUT: Duration = Duration::from_secs(1800);
 const STDERR_MAX: usize = 200;
 
 /// One Incus system container per factory, named after the project, with
-/// the factory's user in `/home/<user>` (spec, "`incus`").
+/// the factory's user in `/home/<user>` (spec, "`incus`"). `project` is
+/// `[backend] project`: when it names one, every `incus` command the
+/// backend runs carries `--project=<name>`, as the machine port's lines do
+/// (the argv is the adapter's: `--project` is written by this file and
+/// `argv.rs` only); None leaves the client on its selected project.
 #[derive(Clone)]
 pub struct Incus {
     pub user: String,
+    pub project: Option<String>,
 }
 
 impl Incus {
@@ -220,11 +225,23 @@ impl Incus {
 
     fn as_user(&self, factory: &str) -> Vec<String> {
         let home = self.home();
-        [
-            "exec", factory, "--cwd", &home, "--", "runuser", "-u", &self.user, "--",
-        ]
-        .map(str::to_owned)
-        .to_vec()
+        let mut out = self.project_flag();
+        out.extend(
+            [
+                "exec", factory, "--cwd", &home, "--", "runuser", "-u", &self.user, "--",
+            ]
+            .map(str::to_owned),
+        );
+        out
+    }
+
+    /// The words that name the run's project, when it names one: `incus`
+    /// takes `--project` before the verb of every command.
+    fn project_flag(&self) -> Vec<String> {
+        self.project
+            .as_ref()
+            .map(|p| vec![format!("--project={p}")])
+            .unwrap_or_default()
     }
 }
 
@@ -267,7 +284,9 @@ impl Incus {
     /// a factory's command is. The liveness check's probe of the workshop
     /// runs on it.
     pub async fn exec_in(&self, container: &str, args: &[String]) -> io::Result<Output> {
-        incus(&Incus::exec_in_args(container, args), RUN_TIMEOUT).await
+        let mut line = self.project_flag();
+        line.extend(Incus::exec_in_args(container, args));
+        incus(&line, RUN_TIMEOUT).await
     }
 
     /// `incus exec <container> -- <args>`.

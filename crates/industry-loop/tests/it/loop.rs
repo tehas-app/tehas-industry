@@ -207,6 +207,7 @@ fn settings_with(
         source: settings::Source::Checkout {
             platform: "/srv/tehas".to_owned(),
         },
+        project: None,
     };
     s.pools = pools;
     s.sizes = BTreeMap::new();

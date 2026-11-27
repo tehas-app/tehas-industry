@@ -7,6 +7,7 @@ use provision::backend::{Incus, first_line};
 fn incus_runs_tehas_as_the_factory_user_without_a_shell() {
     let incus = Incus {
         user: "tehas".to_owned(),
+        project: None,
     };
     let args = incus.args(
         "acme-web",
@@ -44,6 +45,7 @@ fn stderr_is_kept_to_its_first_line() {
 fn incus_runs_tehas_refresh_as_the_factory_s_user() {
     let i = Incus {
         user: "tehas".to_owned(),
+        project: None,
     };
     let args = i.refresh_pr_args("acme-web", 50).unwrap();
     assert_eq!(

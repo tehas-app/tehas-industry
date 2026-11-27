@@ -35,6 +35,7 @@ pub enum Op {
     Ids,
     RootDiskUsed,
     Version,
+    Project,
     Pool,
     PoolSource,
     InitStorage,
@@ -62,6 +63,7 @@ impl Op {
                 | Op::Ids
                 | Op::RootDiskUsed
                 | Op::Version
+                | Op::Project
                 | Op::Pool
                 | Op::PoolSource
                 | Op::Bridge

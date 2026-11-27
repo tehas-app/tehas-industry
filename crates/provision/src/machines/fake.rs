@@ -45,6 +45,7 @@ pub enum Call {
     Ids(Target, UserName),
     RootDiskUsed(MachineName),
     Version,
+    Project,
     Pool,
     PoolSource(String),
     InitStorage,
@@ -83,6 +84,7 @@ impl Call {
             Call::Ids(..) => Op::Ids,
             Call::RootDiskUsed(_) => Op::RootDiskUsed,
             Call::Version => Op::Version,
+            Call::Project => Op::Project,
             Call::Pool => Op::Pool,
             Call::PoolSource(_) => Op::PoolSource,
             Call::InitStorage => Op::InitStorage,
@@ -202,12 +204,17 @@ type Guest = Box<dyn Fn(&Target, &Run, &[u8], &mut Files) -> Option<Ran> + Send>
 #[derive(Default)]
 struct World {
     machines: BTreeMap<Target, Machine>,
+    /// What exists() answers for a target, over what its presence says.
+    exists: BTreeMap<Target, Got<bool>>,
     answers: BTreeMap<(Target, Who, GuestCommand), VecDeque<Ran>>,
     guests: Vec<Guest>,
     /// The users a machine launched at a target has: the ones its first
     /// steps make, for a test that launches it.
     launch_users: BTreeMap<Target, BTreeMap<UserName, Ids>>,
     version: Option<Version>,
+    /// The project the client has selected; None when the host cannot show
+    /// it.
+    project: Option<String>,
     pool: bool,
     /// Where each pool keeps its data, by its name.
     pool_sources: BTreeMap<String, String>,
@@ -246,6 +253,7 @@ impl FakeMachines {
     /// its own. `Missing` takes it away.
     pub fn machine(&self, t: &Target, presence: Presence) -> &Self {
         let mut w = self.world();
+        w.exists.remove(t);
         if presence == Presence::Missing {
             w.machines.remove(t);
             return self;
@@ -265,6 +273,14 @@ impl FakeMachines {
                 boots: VecDeque::new(),
             })
             .presence = presence;
+        self
+    }
+
+    /// What exists() answers for `t`, over what its presence says: there
+    /// while its own state says it is gone, gone while its state reads
+    /// there, or a read that cannot answer.
+    pub fn exists_as(&self, t: &Target, got: Got<bool>) -> &Self {
+        self.world().exists.insert(t.clone(), got);
         self
     }
 
@@ -363,6 +379,13 @@ impl FakeMachines {
         w.version = version;
         w.pool = pool;
         w.profile = profile;
+        self
+    }
+
+    /// The project the client has selected; None when the host cannot show
+    /// it.
+    pub fn with_project(&self, name: Option<&str>) -> &Self {
+        self.world().project = name.map(str::to_owned);
         self
     }
 
@@ -595,9 +618,13 @@ impl MachineState for FakeMachines {
     }
 
     /// A call of its own, of the state's operation, so a failure armed for
-    /// `Op::State` fails it.
+    /// `Op::State` fails it. The world answers from the machine's presence,
+    /// unless `exists_as` said what the host's list says.
     fn exists(&self, t: &Target) -> Got<bool> {
         self.call(Call::Exists(t.clone()))?;
+        if let Some(got) = self.world().exists.get(t) {
+            return got.clone();
+        }
         Ok(self.presence(t) != Presence::Missing)
     }
 }
@@ -875,6 +902,11 @@ impl MachineHost for FakeMachines {
     fn version(&self) -> Got<Option<Version>> {
         self.call(Call::Version)?;
         Ok(self.world().version)
+    }
+
+    fn project(&self) -> Got<Option<String>> {
+        self.call(Call::Project)?;
+        Ok(self.world().project.clone())
     }
 
     fn pool(&self) -> Got<Option<Pool>> {

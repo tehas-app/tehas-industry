@@ -1,23 +1,11 @@
 use std::collections::BTreeSet;
 
 use remanufacture::{
-    At, Commit, Module, ROOT, Ranked, Report, Rule, Verdict, history, lines_of, module_of, name_of,
+    At, Commit, ROOT, Ranked, Report, Rule, Verdict, history, lines_of, module_of, name_of,
     newest_tag, parse_log, rank, repo_of_url, table, words,
 };
 
-const DAY: i64 = 86_400;
-const NOW: i64 = 1_800_000_000;
-
-fn module(path: &str, lines: u64, idle_days: i64, referenced_by: u32) -> Module {
-    Module {
-        path: path.into(),
-        files: 1,
-        lines,
-        last_commit: Some(NOW - idle_days * DAY),
-        recent_commits: 0,
-        referenced_by,
-    }
-}
+use crate::common::{DAY, NOW, module};
 
 fn paths(r: &[Ranked]) -> Vec<&str> {
     r.iter().map(|m| m.module.path.as_str()).collect()

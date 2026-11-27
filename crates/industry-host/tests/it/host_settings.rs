@@ -25,6 +25,7 @@ fn facts() -> Facts {
         ufw: false,
         firewalld: false,
         nets: Vec::new(),
+        project: None,
     }
 }
 
