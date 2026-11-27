@@ -116,8 +116,9 @@ pub struct IncusMachines<T: Transport> {
     t: T,
 }
 
-/// The port over today's runner: what a caller gets while it still holds a
-/// `Runner` (IND-G1's expand).
+/// The port over a runner: each line goes to the `Runner` method the
+/// caller asked before the port, so a test's runner that answers command
+/// lines answers the adapter's. A binary passes [`transport::Local`] in.
 pub fn over_runner<R: Runner + ?Sized>(r: &R) -> IncusMachines<OverRunner<'_, R>> {
     IncusMachines::new(OverRunner(r))
 }

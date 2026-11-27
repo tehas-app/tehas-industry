@@ -32,16 +32,15 @@ mod incus;
 mod machines;
 mod systemd;
 
-/// The factory API's backend over Incus, at its place in the adapter since
-/// IND-G1 slice 12 and named here for one release: slice 13 takes this
-/// path out.
-pub use bounds::{
-    APT_BOUND, BOOTSTRAP_BOUND, GUEST_MARGIN, INSTALL_BOUND, SETUP_BOUND, STEP_BOUND, guest_limit,
-};
+pub use bounds::{APT_BOUND, SETUP_BOUND, STEP_BOUND, guest_limit};
+/// The factory API's backend over Incus: its place is the adapter's
+/// (`incus::factory`, IND-G1 slice 12), and this is its one path for the
+/// callers that run a factory's own commands: industry, fleet,
+/// industry-host, service-containers and this crate's own modules.
 pub use incus::factory as backend;
 
-pub use incus::argv::{BRIDGE, Line, PRESEED, PUT_SH};
-pub use incus::transport::{How, Local, OverRunner, Transport};
+pub use incus::argv::{BRIDGE, Line, PUT_SH};
+pub use incus::transport::{How, Local, Transport};
 #[cfg(feature = "fakes")]
 pub use incus::transport::{Replay, Sample};
 pub use incus::{IncusMachines, over_runner};

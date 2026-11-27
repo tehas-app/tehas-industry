@@ -83,6 +83,10 @@ impl Runner for Fake {
         &self.1
     }
 
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        &self.1
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         Ok(out(self.0.call(program, args)))
     }
@@ -92,7 +96,11 @@ impl Runner for Fake {
     }
 }
 
-impl industry_host::HostRunner for Fake {}
+impl industry_host::HostRunner for Fake {
+    fn host(&self) -> impl provision::MachineHost + provision::BridgeProbe + '_ {
+        provision::over_runner(self)
+    }
+}
 
 #[test]
 fn the_upgrade_refuses_beside_the_concierge_before_it_runs() {

@@ -42,6 +42,14 @@ struct Host {
 }
 
 impl Runner for Host {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn ask(&self, _program: &str, _args: &[String]) -> io::Result<Output> {
         Err(io::Error::other("nothing runs here"))
     }
@@ -274,6 +282,14 @@ impl Laptop {
 }
 
 impl Runner for Laptop {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         self.asked
             .borrow_mut()

@@ -109,6 +109,14 @@ impl Rec {
 }
 
 impl Runner for Rec {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         self.keep("ask", program, args, None)
     }
@@ -368,8 +376,8 @@ fn a_run_as_the_user_is_create_s_as_user() {
         env: vec![(EnvName::new("PATH").unwrap(), path.to_owned())],
         cmd: GuestCommand::new("tehas", &["setup"]).unwrap(),
         stdin: None,
-        within: Bound::Within(create::STEP_BOUND),
-        guest_limit: provision::guest_limit(create::STEP_BOUND),
+        within: Bound::Within(provision::STEP_BOUND),
+        guest_limit: provision::guest_limit(provision::STEP_BOUND),
         keep: Keep::Stream,
     };
     over_runner(&r).exec(&a(), &run).unwrap();
