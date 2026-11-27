@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 use workshop::fragment::{self, Kept, MAX_AGE, NOTE_LINK, NOTE_TEXTS};
 use workshop::web::bridge_answer;
 
+use crate::support::FACTORY;
+
 const OBEYA: &str = "http://obeya.example.org";
-const FACTORY: &str = "acme-web";
 /// 2026-11-18T12:00:00Z.
 const NOW: i64 = 1_795_003_200;
 const TIME: &str = "2026-11-18T12:00:00Z";

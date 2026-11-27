@@ -19,7 +19,7 @@ use hyper_util::rt::TokioIo;
 use net::now;
 use queue::milestone::{self as ms, Version};
 use queue::ticket::label;
-use queue::{Epic, Item, State, View};
+use queue::{Epic, State, View};
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
@@ -46,14 +46,8 @@ use workshop_sync::store::Store;
 use workshop_sync::ticket_chat::{Fut, Setup};
 
 use crate::samples;
+use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item};
 
-const FACTORY: &str = "acme-web";
-const REPO: &str = "acme/acme-web";
-/// A factory the workshop knows, which Obeya is not on for.
-const OFF: &str = "acme-api";
-const LANDING: &str = "industry.example.org";
-const OBEYA: &str = "http://obeya.tehas";
-const OBEYA_KEY: &str = "obeya-key-not-real";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const TOKEN: &str = fake::USER_TOKEN;
 
@@ -868,14 +862,6 @@ fn offered() -> Milestones {
             minor: Some("0.11.0".into()),
         },
         ..milestones()
-    }
-}
-
-fn item(issue: u64, state: State) -> Item {
-    Item {
-        issue,
-        title: format!("Issue {issue}"),
-        state,
     }
 }
 

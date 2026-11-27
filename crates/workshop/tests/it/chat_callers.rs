@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -23,22 +23,13 @@ use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 use workshop_sync::store::Store;
 
-const FACTORY: &str = "acme-web";
+use crate::support::{Double, FACTORY, LANDING};
+
 const CHAT: &str = "chat.example.org";
-const LANDING: &str = "industry.example.org";
 /// One of the factory's allowed labellers.
 const OPERATOR: &str = "jules";
 /// Signed in with GitHub, and nothing more.
 const STRANGER: &str = "someone-else";
-
-#[derive(Default)]
-struct Double(Mutex<Vec<Input>>);
-
-impl Sink for Double {
-    fn input(&self, i: Input) {
-        self.0.lock().unwrap().push(i);
-    }
-}
 
 struct Rig {
     _dir: TestDir,

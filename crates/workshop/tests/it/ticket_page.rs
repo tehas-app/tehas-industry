@@ -14,7 +14,7 @@ use hyper::Request;
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use queue::ticket::Source;
-use queue::{Epic, Item, Pin, State, View};
+use queue::{Epic, Pin, State, View};
 use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
@@ -27,12 +27,12 @@ use workshop::pages;
 use workshop::ticket_parts;
 use workshop::web::{self, App};
 use workshop_auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Person, Sites};
-use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 use workshop_sync::assistant::{self, Answer, Ask, Call, Message, Runs, Tool};
 use workshop_sync::ports::Floor;
 
 use crate::ports_fake;
+use crate::support::{Quiet, item, seconds};
 use workshop_sync::store::{ChatKind, ChatRow, HistoryRow, Store};
 use workshop_sync::ticket_chat::{self, Fut, Setup};
 
@@ -42,21 +42,6 @@ const CHAT: &str = "chat.example.org";
 
 fn dir() -> TestDir {
     TestDir::new("workshop-ticket")
-}
-
-struct Quiet;
-
-impl Sink for Quiet {
-    fn input(&self, _: Input) {}
-}
-
-fn seconds() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        .try_into()
-        .unwrap()
 }
 
 fn stamp() -> String {
@@ -366,14 +351,6 @@ impl Floor for Floors {
             ask.outcome(&out)
                 .map_err(workshop_sync::ports::AnswerFault::Failed)
         })
-    }
-}
-
-fn item(issue: u64, state: State) -> Item {
-    Item {
-        issue,
-        title: format!("Issue {issue}"),
-        state,
     }
 }
 

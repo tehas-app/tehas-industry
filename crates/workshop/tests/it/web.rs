@@ -21,7 +21,10 @@ use workshop_sessions::pacer::Input;
 use workshop_sessions::session::{Keep, Sink};
 use workshop_sync::store::Store;
 
-const FACTORY: &str = "acme-web";
+use crate::support::{
+    Double, FACTORY, LANDING, REPO, WIZARD, WIZARD_KEY, code_in, frame_path, item, seconds_now,
+};
+
 const CHAT: &str = "chat.example.org";
 /// A sender's key for `FACTORY`, and one of a sender for another factory.
 const KEY: &str = "key-of-work-session";
@@ -31,30 +34,6 @@ const SCRIPT_KEY: &str = "key-of-release-script";
 
 fn dir() -> TestDir {
     TestDir::new("chat-web")
-}
-
-/// Stands in for the session: keeps what it is handed.
-#[derive(Default)]
-struct Double(Mutex<Vec<Input>>);
-
-impl Sink for Double {
-    fn input(&self, i: Input) {
-        self.0.lock().unwrap().push(i);
-    }
-}
-
-impl Double {
-    fn got(&self) -> Vec<Input> {
-        self.0.lock().unwrap().clone()
-    }
-}
-
-fn item(issue: u64, state: State) -> Item {
-    Item {
-        issue,
-        title: format!("Issue {issue}"),
-        state,
-    }
 }
 
 /// Epic #1 with parts #2 and #3; loose #9 and #10.
@@ -841,10 +820,6 @@ fn usage() -> wire::usage::Answer {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-fn seconds_now() -> i64 {
-    net::now()
-}
-
 /// The fixture's view, with #31 running and #32 being planned.
 fn working() -> View {
     let mut v = view();
@@ -1188,9 +1163,6 @@ async fn queue_cli_fails_closed() {
 use testing::TestDir;
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
 
-const LANDING: &str = "industry.example.org";
-const WIZARD: &str = "http://wizard.tehas";
-const WIZARD_KEY: &str = "wizard-key-not-real";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
 /// `server` with the sign-in and the wizard's access, and jules's landing
@@ -1257,19 +1229,6 @@ async fn raw(
     let headers = resp.headers().clone();
     let body = resp.into_body().collect().await.unwrap().to_bytes();
     (status, headers, String::from_utf8_lossy(&body).into_owned())
-}
-
-fn frame_path(origin: &str, challenge: &str) -> String {
-    format!(
-        "/auth/frame?origin={}&challenge={challenge}",
-        workshop_auth::form(origin)
-    )
-}
-
-/// The code in the frame page's script.
-fn code_in(page: &str) -> String {
-    let at = page.find("{code:\"").expect("a code in the page") + "{code:\"".len();
-    page[at..at + 64].to_owned()
 }
 
 #[tokio::test]
@@ -2349,7 +2308,6 @@ async fn the_wizard_reads_a_served_factory_s_skills_for_its_two_hosts() {
 // --- The ticket page in the wizard's frame (spec 2026-11-06-ticket-wizard.md,
 // "The conversation", step 7, and "Walking back") ------------------------------
 
-const REPO: &str = "acme/acme-web";
 /// Where `FACTORY`'s dashboard is, as `init` puts it beside the landing site.
 const DASHBOARD: &str = "http://acme-web.example.org";
 const FRAME_TOKEN: &str = "gho_framed";

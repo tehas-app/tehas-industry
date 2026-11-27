@@ -24,16 +24,13 @@ use tokio::sync::broadcast;
 use workshop::web::App;
 use workshop::wizard_api::{MINTS_PER_HOUR, SHAPED, may_close, reason_of, walk_back};
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
-use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 use workshop_sync::board::Known;
 use workshop_sync::store::{Filed, Store};
 
 use crate::ports_fake::PersonSite;
+use crate::support::{FACTORY, LANDING, OFF, Quiet, REPO};
 
-const FACTORY: &str = "acme-web";
-const REPO: &str = "acme/acme-web";
-const LANDING: &str = "industry.example.org";
 const KEY: &str = "wizard-key-not-real";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const PERSON_TOKEN: &str = fake::USER_TOKEN;
@@ -41,8 +38,6 @@ const PERSON_TOKEN: &str = fake::USER_TOKEN;
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const SCOPED: &str = fake::TOKEN;
 const SCOPED_EXPIRES: &str = "2099-01-01T00:00:00Z";
-/// A factory the workshop knows, whose dashboard does not show the wizard.
-const OFF: &str = "acme-api";
 /// The people the tests sign in.
 const PEOPLE: [&str; 3] = ["jules", "someone-else", "teammate"];
 
@@ -107,13 +102,6 @@ fn filed(w: &World) -> usize {
 }
 
 // --- the workshop under test -----------------------------------------------------
-
-#[derive(Default)]
-struct Quiet;
-
-impl Sink for Quiet {
-    fn input(&self, _: Input) {}
-}
 
 struct Rig {
     _dir: TestDir,
