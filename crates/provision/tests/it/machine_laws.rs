@@ -7,7 +7,7 @@ use std::time::Duration;
 use provision::{
     BootStep, Call, Ended, FakeMachines, Fault, Force, GuestCommand, GuestPath, Image, Kind,
     LostAs, MachineName, MachineSpec, MachineState, Machines, Mode, Nic, Note, Op, OwnNic, Owner,
-    Presence, PutFile, Ran, Refusal, Run, Said, Secret, Sent, Service, Size, Target, Times,
+    Presence, PutFile, Ran, Refusal, Run, Said, Secret, Sent, Service, Size, Status, Target, Times,
     UserName, Who, odd, refuses, times_out,
 };
 
@@ -24,6 +24,9 @@ pub enum Scene {
     NoteWriteTimesOut,
     /// The host's machine tools cannot be reached.
     Unreachable,
+    /// The state query answers `Error: Project not found`: a "not found"
+    /// that is not the machine's own absence.
+    ProjectNotFound,
 }
 
 /// An implementation of the port, armed for a scene.
@@ -89,6 +92,7 @@ pub fn secret_file() -> PutFile {
 pub fn keeps_the_laws<A: Arm>() {
     an_unknown_machine_is_missing::<A>();
     exists_says_there_or_fails::<A>();
+    a_foreign_not_found_faults_the_state_reads::<A>();
     a_second_launch_is_refused_and_changes_nothing::<A>();
     exec_needs_a_running_machine::<A>();
     put_then_read_gives_the_bytes_and_hides_them::<A>();
@@ -117,6 +121,30 @@ fn exists_says_there_or_fails<A: Arm>() {
     on(Scene::Running, |m: &A| assert_eq!(m.exists(&a()), Ok(true)));
     on(Scene::Unreachable, |m: &A| {
         assert!(matches!(m.exists(&a()), Err(Fault::Unreachable(_))));
+    });
+}
+
+/// Only the machine's own absence reads as gone: a "not found" that is
+/// another thing's, such as a project that is not there, faults both
+/// reads and never says Missing.
+fn a_foreign_not_found_faults_the_state_reads<A: Arm>() {
+    on(Scene::ProjectNotFound, |m: &A| {
+        assert!(
+            !matches!(m.state(&a()), Ok(Presence::Missing)),
+            "a foreign not found is never Missing"
+        );
+        assert!(matches!(
+            m.state(&a()),
+            Err(Fault::Refused(Refusal::Invalid, _))
+        ));
+        assert!(
+            !matches!(m.status(&a()), Ok(Status::Missing)),
+            "a foreign not found is never Missing"
+        );
+        assert!(matches!(
+            m.status(&a()),
+            Err(Fault::Refused(Refusal::Invalid, _))
+        ));
     });
 }
 
@@ -240,6 +268,21 @@ impl Arm for FakeMachines {
             }
             Scene::Unreachable => {
                 f.unreachable();
+            }
+            Scene::ProjectNotFound => {
+                // The state query's own words, as the adapter words its
+                // fault: a project that is not there, not a machine.
+                f.fail(
+                    Op::State,
+                    Times::Always,
+                    Fault::Refused(
+                        Refusal::Invalid,
+                        Said::about(
+                            Some("the machine's state"),
+                            "exit 1: Error: Project not found",
+                        ),
+                    ),
+                );
             }
         }
         let exit = |c| Ran {

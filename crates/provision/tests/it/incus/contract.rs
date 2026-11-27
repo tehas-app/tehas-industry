@@ -73,6 +73,7 @@ fn the_host_reads_as_init_reads_it() {
     assert_eq!(m.bridge(), Ok(Some(Bridge::At(at, 24))));
     assert_eq!(m.bridge_names(at), Ok(None));
     assert_eq!(m.profile_on_bridge(), Ok(false));
+    assert_eq!(m.project(), Ok(Some("default".to_owned())));
     no_misses(&m);
 }
 
@@ -228,6 +229,35 @@ fn a_host_path_is_absolute() {
     assert!(HostPath::new(std::path::Path::new("-rf")).is_err());
     assert!(HostPath::new(std::path::Path::new("rel/x")).is_err());
     assert!(HostPath::new(std::path::Path::new("/tmp/x")).is_ok());
+}
+
+/// A project list that fails, or says no marked row, is no project and no
+/// fault: the preflight warns of nothing it cannot read.
+#[test]
+fn a_project_that_does_not_answer_is_none_as_the_preflight_reads_it() {
+    let failed = provision::Sample {
+        from: "written in Incus's words; a host whose project list fails".to_owned(),
+        argv: vec!["incus".to_owned(), "project".to_owned(), "list".to_owned()],
+        stdin_len: None,
+        status: Some(1),
+        stdout: String::new(),
+        stderr: "Error: something ended the list".to_owned(),
+        ms: 0,
+        timeout: false,
+        spawn: None,
+    };
+    let unmarked = provision::Sample {
+        status: Some(0),
+        stdout: "+----------+---------+\n|   NAME   | USED BY |\n+----------+---------+\n\
+                 | default  |    10   |\n+----------+---------+\n"
+            .to_owned(),
+        stderr: String::new(),
+        ..failed.clone()
+    };
+    let m = IncusMachines::new(Replay::new(&[failed]));
+    assert_eq!(m.project(), Ok(None));
+    let m = IncusMachines::new(Replay::new(&[unmarked]));
+    assert_eq!(m.project(), Ok(None));
 }
 
 #[test]

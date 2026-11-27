@@ -16,9 +16,9 @@
 //!   old name, so that `settings check` can refuse it. Tests, this file
 //!   among them, make it from the new name without its suffix.
 
-use std::process::Command;
-
 use xtask::root;
+
+use super::texts::texts;
 
 /// The one line that writes the old name, by its file.
 const REFUSAL: (&str, &str) = ("crates/settings/src/lib.rs", "const RELEASE_REPO_RENAMED");
@@ -69,43 +69,21 @@ fn hits(path: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Every file git tracks or would add, so a new file is read before its
-/// commit.
-fn files() -> Vec<String> {
-    let out = Command::new("git")
-        .args([
+#[test]
+fn the_old_repository_name_is_not_used() {
+    let mut found = Vec::new();
+    // --others, so a new file is read before its commit.
+    for (path, text) in texts(
+        &[
             "ls-files",
             "-z",
             "--cached",
             "--others",
             "--exclude-standard",
-        ])
-        .current_dir(root())
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git ls-files failed");
-    String::from_utf8(out.stdout)
-        .unwrap()
-        .split('\0')
-        .filter(|p| !p.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
-#[test]
-fn the_old_repository_name_is_not_used() {
-    let root = root();
-    let mut found = Vec::new();
-    for path in files().iter().filter(|p| !left_out(p)) {
-        // A file deleted in the working tree but still in the index.
-        let Ok(bytes) = std::fs::read(root.join(path)) else {
-            continue;
-        };
-        // Images and fonts hold no names.
-        let Ok(text) = String::from_utf8(bytes) else {
-            continue;
-        };
-        found.extend(hits(path, &text));
+        ],
+        |p| !left_out(p),
+    ) {
+        found.extend(hits(&path, &text));
     }
     assert!(
         found.is_empty(),

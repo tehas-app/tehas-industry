@@ -399,6 +399,7 @@ fn gate_refuses_other_commands() {
 fn the_disk_and_the_cleaner_run_as_the_factorys_user() {
     let i = Incus {
         user: "tehas".to_owned(),
+        project: None,
     };
     let prefix = [
         "exec",

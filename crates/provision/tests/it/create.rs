@@ -1248,6 +1248,7 @@ impl Dirs {
             user: "tehas".to_owned(),
             image: settings::IMAGE_DEFAULT.to_owned(),
             source,
+            project: None,
         };
         s.pools = BTreeMap::from([(
             "main".to_owned(),
