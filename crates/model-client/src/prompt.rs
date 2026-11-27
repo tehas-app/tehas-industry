@@ -27,7 +27,8 @@ pub trait Prompt {
     -> impl Future<Output = Result<Reply, String>>;
     /// The model's answer to `ask` as free text, with no schema. It is a
     /// method of its own so a question that takes no schema does not ride
-    /// the schema-typed seam. The default is `ask` with none.
+    /// the schema-typed seam. The default is `ask` with none, and the
+    /// gateway's request for it never carries a `response_format` key.
     fn ask_text(&self, ask: &str) -> impl Future<Output = Result<Reply, String>> {
         self.ask(ask, None)
     }
@@ -70,11 +71,5 @@ impl Prompt for Gateway {
             .as_u64()
             .unwrap_or(((ask.len() + text.len()) / 4) as u64);
         Ok(Reply { text, tokens })
-    }
-
-    /// `ask` with no schema, the one path this file sends: the body never
-    /// carries a `response_format` key.
-    async fn ask_text(&self, ask: &str) -> Result<Reply, String> {
-        self.ask(ask, None).await
     }
 }

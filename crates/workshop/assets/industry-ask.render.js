@@ -11,6 +11,7 @@ import { createEffect, createRoot, runWithOwner, untrack } from "../../../vendor
 import { feed } from "../../../vendor/tehas/host/fun/kit/feed.js";
 import { keyOf } from "../../../vendor/tehas/host/fun/kit/request.js";
 /** @import { FeedOptions } from "../../../vendor/tehas/host/fun/kit/feed.js" */
+/** @import { Owner } from "../../../vendor/tehas/host/fun/kit/vendor/solid.js" */
 
 // The options kit/feed.js keys a feed by.
 const KEYED = ["headers", "credentials", "parse", "accept", "expose"];
@@ -19,8 +20,8 @@ const KEYED = ["headers", "credentials", "parse", "accept", "expose"];
  * The reads of one page under `owner`, whose disposal ends them. `ask(src,
  * options)` gives the answer of one read: `{ ok: true, status, data }`, or
  * `{ ok: false, status: 0, error }` when no answer came.
- * @param {any} owner
- * @returns {(src: string, options: FeedOptions) => Promise<{ ok: boolean, status: number, data?: any, error?: unknown }>}
+ * @param {Owner | null} owner
+ * @returns {(src: string, options: FeedOptions) => Promise<{ ok: boolean, status: number, data?: { [field: string]: unknown }, error?: unknown }>}
  */
 export function asks(owner) {
   const out = new Map();
