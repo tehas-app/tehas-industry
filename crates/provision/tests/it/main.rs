@@ -15,6 +15,7 @@ mod history;
 mod incus;
 mod journal;
 mod lifecycle;
+mod machine_acts;
 mod machine_laws;
 mod release;
 mod supported_release;

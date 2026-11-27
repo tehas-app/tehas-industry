@@ -13,6 +13,7 @@ use provision::create::Runner;
 use provision::layout::Layout;
 use provision::layout::answers::{Answers, save};
 use provision::layout::release;
+use provision::{Call, Presence, Service, Target};
 use tehas_ports::Actor;
 use tehas_ports::fake::{CodeHostOp, Fault, IdentityOp, Op};
 
@@ -956,8 +957,18 @@ fn with_workshop_settings(l: &Layout) {
 
 /// The workshop's container is here when `there` names it.
 fn containers(h: &Host, there: &[&str]) {
-    let status = if there.contains(&"workshop") { 0 } else { 1 };
-    h.answer("incus info workshop", status, "");
+    if there.contains(&"workshop") {
+        h.port().machine(&workshop(), Presence::Running);
+    }
+}
+
+fn workshop() -> Target {
+    Target::Service(Service::Workshop)
+}
+
+/// Whether the port was asked about the workshop's container.
+fn asked_for_the_workshop(h: &Host) -> bool {
+    !h.port().never(|c| *c == Call::State(workshop()))
 }
 
 /// The `workshop create` an upgrade runs, as `systemd-run` is called for it.
@@ -1001,8 +1012,8 @@ fn an_upgrade_brings_the_workshops_container_up_to_date_after_the_check() {
         at("systemctl is-active") < at("systemd-run"),
         "the host's check passes first: {calls:#?}"
     );
-    assert!(at("incus info workshop") < at("systemd-run"));
     drop(calls);
+    assert!(asked_for_the_workshop(&h));
     assert!(said.iter().any(|s| s == "upgraded to v9.0.0"), "{said:#?}");
 }
 
@@ -1010,7 +1021,7 @@ fn an_upgrade_brings_the_workshops_container_up_to_date_after_the_check() {
 fn without_a_workshop_in_the_settings_the_upgrade_leaves_incus_alone() {
     let (_r, l, h) = host();
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    assert!(!h.ran("incus info workshop"), "{:#?}", h.calls.borrow());
+    assert!(!asked_for_the_workshop(&h), "{:#?}", h.port().calls());
     assert!(workshop_create_line(&h).is_none());
 }
 
