@@ -675,7 +675,7 @@ fn a_chat_kept_under_github_s_spelling_is_found_by_the_folded_login() {
         .chat_answer("alpha", 7, "jules", 11, "Said after.", false)
         .unwrap();
     store
-        .chat_answer("alpha", 7, "jani", 12, "Someone else.", false)
+        .chat_answer("alpha", 7, "jule", 12, "Someone else.", false)
         .unwrap();
     assert_eq!(
         said(&store.chat("alpha", 7, "jules").unwrap()),
@@ -683,5 +683,5 @@ fn a_chat_kept_under_github_s_spelling_is_found_by_the_folded_login() {
     );
     let row = store.chat_row("alpha", 7, "jules", old).unwrap().unwrap();
     assert_eq!(row.text, "Kept before 2.0.");
-    assert!(store.chat_row("alpha", 7, "jani", old).unwrap().is_none());
+    assert!(store.chat_row("alpha", 7, "jule", old).unwrap().is_none());
 }

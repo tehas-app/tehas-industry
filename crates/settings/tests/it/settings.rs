@@ -3229,7 +3229,7 @@ fn developers_are_optional() {
 fn a_developer_is_checked() {
     for (entry, says) in [
         (
-            "name = \"Jani\"\nproject = \"acme-web\"\npool = \"main\"\n",
+            "name = \"Jules\"\nproject = \"acme-web\"\npool = \"main\"\n",
             "not a name",
         ),
         (
