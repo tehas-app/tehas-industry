@@ -150,6 +150,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bounded"
+version = "0.1.0"
+dependencies = [
+ "testing",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1058,6 +1065,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "millwright"
 version = "0.1.0"
 dependencies = [
+ "bounded",
  "chrono",
  "factory-api",
  "github-client",
@@ -1233,6 +1241,7 @@ name = "provision"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "bounded",
  "chrono",
  "decision",
  "factory-api",
