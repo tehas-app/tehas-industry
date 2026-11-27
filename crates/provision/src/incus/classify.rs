@@ -178,7 +178,7 @@ pub(crate) fn failed(out: &Output, what: Option<&str>) -> Fault {
     let e = out.stderr.as_str();
     if unreachable(e) {
         Fault::Unreachable(said)
-    } else if e.contains("not found") {
+    } else if instance_not_found(e) {
         Fault::NotFound(said)
     } else if e.contains("already exists") {
         Fault::Refused(Refusal::Exists, said)
@@ -211,6 +211,15 @@ pub(crate) fn exec_refused(out: &Output, what: Option<&str>) -> Option<Fault> {
     }
     let incus = instance_not_found(e) || e == "Error: Instance is not running" || daemon_down(e);
     incus.then(|| failed(out, what))
+}
+
+/// The state query's answer for a machine that is not there: exit 1 and
+/// one of Incus's own whole lines for the instance's absence. A line that
+/// only holds the words, such as `Error: Project not found`, is not the
+/// machine's own absence: the question faults on it, and the machine is
+/// never called missing on it.
+pub(crate) fn state_absent(out: &Output) -> bool {
+    out.status == Some(1) && instance_not_found(&out.stderr)
 }
 
 /// Incus's own line for an instance that is not there, whole: the short
@@ -350,6 +359,28 @@ mod tests {
         ));
         let f = failed(&out(1, "Error: boom"), Some("incus start"));
         assert_eq!(f.to_string(), "incus start: exit 1: Error: boom");
+    }
+
+    /// Only Incus's own line for the instance's absence says the machine
+    /// is not there. A "not found" that is another thing's, such as a
+    /// project's, is a fault, never a machine that is gone.
+    #[test]
+    fn only_the_machine_s_own_absence_reads_as_gone() {
+        let named = "Error: Failed to fetch instance \"a\" in project \"default\": \
+                     Instance not found";
+        assert!(state_absent(&out(1, "Error: Instance not found")));
+        assert!(state_absent(&out(1, named)));
+        assert!(!state_absent(&out(1, "Error: Project not found")));
+        assert!(!state_absent(&out(
+            1,
+            "Error: not found, said something else"
+        )));
+        assert!(!state_absent(&out(0, "Error: Instance not found")));
+        assert!(matches!(
+            failed(&out(1, "Error: Project not found"), None),
+            Fault::Refused(Refusal::Invalid, _)
+        ));
+        assert!(matches!(failed(&out(1, named), None), Fault::NotFound(_)));
     }
 
     #[test]

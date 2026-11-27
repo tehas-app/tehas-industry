@@ -6,8 +6,13 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 Changes since v2.0.0-beta.2.
 
+### Factory machines
+
+- A machine is read as missing only on Incus's own absence lines. An `Error: Project not found` answer faults the state read now, naming the question and quoting Incus's line, where it reported every machine as `Missing`: on a host whose selected Incus project is the wrong one, the fleet report, the destroy question and the resize check say so. The hold read and the upgrade's removal fault too where silence meant gone. #1869
+
 ### The host
 
+- Whether a machine or container is there, where `industry doctor` reads the sizes and slices and `industry upgrade` brings up the workshop's container, is the machine port's strict read's answer. A host that cannot answer says so: the doctor fails with `<factory>: <why>` where a broken read passed the factory as one not made yet and skipped its size and slice checks, and the upgrade says `cannot tell whether the workshop container is here: <why>; workshop create brings it up` where it said `no workshop container here`. #1869
 - `industry doctor` and `industry init` warn when the host's incus client has selected another project than `default`: `the incus client's selected project is "lab", not "default": switch it back with incus project switch default until industry has a setting for the project`. A warning only: such a host keeps working today, so it stops nothing, and a host that cannot show its selected project is taken to be on no foreign one. #1869
 
 ## v2.0.0-beta.2 (2026-11-29)

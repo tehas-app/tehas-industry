@@ -222,9 +222,14 @@ impl<T: Transport> IncusMachines<T> {
     fn state_doc(&self, op: Op, what: &What, n: &str) -> Got<Option<classify::State>> {
         let out = self.ask(op, what, &argv::state(n))?;
         if !out.ok() {
-            return match what.failed(&out) {
-                Fault::NotFound(_) => Ok(None),
-                fault => Err(fault),
+            // Only Incus's own line for the instance's absence says the
+            // machine is not there. Any other failure faults, so a foreign
+            // "not found" such as a missing project is never read as
+            // Missing.
+            return if classify::state_absent(&out) {
+                Ok(None)
+            } else {
+                Err(what.failed(&out))
             };
         }
         classify::parse_state(&out.stdout)

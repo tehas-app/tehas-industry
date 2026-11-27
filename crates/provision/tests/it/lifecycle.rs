@@ -278,6 +278,7 @@ fn a() -> Target {
 fn told(c: &Call) -> String {
     match c {
         Call::State(t) => format!("port state {}", t.name()),
+        Call::Exists(t) => format!("port exists {}", t.name()),
         Call::Start(t) => format!("port start {}", t.name()),
         Call::Stop(t) => format!("port stop {}", t.name()),
         Call::Delete(t, f) => format!("port delete {} {f:?}", t.name()),
@@ -376,6 +377,41 @@ fn the_machine_state_comes_from_the_port() {
     f.at(Presence::Missing);
     assert_eq!(machine(&f, "a"), Ok(Machine::Missing));
     assert!(f.port().calls().iter().all(Call::is_read));
+}
+
+/// The answer that a machine is gone is the strict read's: it costs the
+/// state's read and the list's, a pair that disagrees is an error, and so
+/// is a list that cannot answer.
+#[test]
+fn only_the_strict_read_says_a_machine_is_gone() {
+    let f = Fake::default();
+    f.at(Presence::Missing);
+    assert_eq!(machine(&f, "a"), Ok(Machine::Missing));
+    assert_eq!(f.port().calls(), [Call::State(a()), Call::Exists(a())]);
+
+    // The state says it is gone and the host's list says it is there:
+    // nothing is guessed from the pair.
+    let f = Fake::default();
+    f.at(Presence::Missing);
+    f.port().exists_as(&a(), Ok(true));
+    assert_eq!(
+        machine(&f, "a"),
+        Err("its state says it is not there and the host's list says it is".to_owned())
+    );
+
+    // A strict read that cannot answer never says gone either.
+    let f = Fake::default();
+    f.at(Presence::Missing);
+    f.port().exists_as(
+        &a(),
+        Err(Fault::Unreachable(Said::new(
+            "cannot reach the machine host",
+        ))),
+    );
+    assert_eq!(
+        machine(&f, "a"),
+        Err("cannot reach the machine host".to_owned())
+    );
 }
 
 #[test]
@@ -979,6 +1015,8 @@ fn start_starts_a_stopped_machine_only() {
     f.at(Presence::Missing);
     let e = start(&f, "a", &mut quiet()).unwrap_err();
     assert!(e.contains("industry factory create a"), "{e}");
+    // Gone by the state and by the strict read alike, and no start.
+    assert_eq!(f.port().calls(), [Call::State(a()), Call::Exists(a())]);
 }
 
 // --- Stop (rule 3) ----------------------------------------------------------
@@ -1116,6 +1154,8 @@ fn destroy_deletes_only_a_stopped_machine() {
     f.at(Presence::Missing);
     destroy(&f, "a", true, &mut quiet()).unwrap();
     assert!(f.port().never(|c| matches!(c, Call::Delete(..))));
+    // Gone by the state and by the strict read alike, and no delete.
+    assert_eq!(f.port().calls(), [Call::State(a()), Call::Exists(a())]);
 }
 
 // --- Upgrade ----------------------------------------------------------------
