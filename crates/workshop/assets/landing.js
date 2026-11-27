@@ -2,6 +2,7 @@
 // the usage.json beside the page, and a bar's detail by pointer, touch or
 // keyboard. The server draws the panel, here and in the first page, so with
 // no script it still shows and the switch still works.
+import { secondData } from "./landing.wire.js";
 
 const EVERY_MS = 30000;
 // The server answers from memory, so no answer by now means none is coming.
@@ -186,12 +187,11 @@ if (panel) {
   // EventSource connects again on its own when the stream drops.
   if (window.EventSource) {
     new EventSource(liveAt).addEventListener("second", (e) => {
-      let data;
-      try {
-        data = JSON.parse(e.data);
-      } catch {
+      const read = secondData(e.data);
+      if (!read) {
         return;
       }
+      const data = read.data;
       const flight = document.getElementById("usage-flight");
       if (flight && typeof data.flight === "string") {
         flight.innerHTML = data.flight;

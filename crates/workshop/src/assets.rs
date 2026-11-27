@@ -58,7 +58,9 @@ pub const KIT_CSS: &str = "/kit.2c23133c.css";
 /// `kit.js` as the pages name it.
 pub const KIT_JS: &str = "/kit.6dc63d50.js";
 /// `landing.js` as the pages name it.
-pub const LANDING_JS: &str = "/landing.b9ac809d.js";
+pub const LANDING_JS: &str = "/landing.ad217b42.js";
+/// `landing.wire.js` as the pages name it.
+pub const LANDING_WIRE_JS: &str = "/landing.wire.2ba65f41.js";
 /// `milestones.js` as the pages name it.
 pub const MILESTONES_JS: &str = "/milestones.900b1e75.js";
 /// `pages.css` as the pages name it.
@@ -87,7 +89,7 @@ pub const TICKET_CSS: &str = "/ticket.5ee00acc.css";
 pub const TICKET_JS: &str = "/ticket.06b6d93f.js";
 
 /// Every file above, for the server.
-pub const FILES: [Asset; 36] = [
+pub const FILES: [Asset; 37] = [
     Asset {
         path: CHAT_CSS,
         kind: CSS,
@@ -204,6 +206,11 @@ pub const FILES: [Asset; 36] = [
         bytes: include_bytes!("../assets/landing.js"),
     },
     Asset {
+        path: LANDING_WIRE_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/landing.wire.js"),
+    },
+    Asset {
         path: MILESTONES_JS,
         kind: JS,
         bytes: include_bytes!("../assets/milestones.js"),
@@ -272,7 +279,7 @@ pub const FILES: [Asset; 36] = [
 
 /// Each path a script imports another by, as a browser asks for it, and
 /// the file the server answers it with, under that plain name.
-pub const PLAIN: [(&str, &str); 25] = [
+pub const PLAIN: [(&str, &str); 26] = [
     ("/industry-chat-bar.js", INDUSTRY_CHAT_BAR_JS),
     ("/industry-chat-bar.model.js", INDUSTRY_CHAT_BAR_MODEL_JS),
     ("/industry-chat-bar.render.js", INDUSTRY_CHAT_BAR_RENDER_JS),
@@ -298,6 +305,7 @@ pub const PLAIN: [(&str, &str); 25] = [
     ("/industry-ticket.state.js", INDUSTRY_TICKET_STATE_JS),
     ("/industry-ticket.wire.js", INDUSTRY_TICKET_WIRE_JS),
     ("/kit.js", KIT_JS),
+    ("/landing.wire.js", LANDING_WIRE_JS),
     ("/swap.js", SWAP_JS),
     ("/vendor/tehas/host/fun/kit/feed.js", FEED_JS),
     ("/vendor/tehas/host/fun/kit/island.js", ISLAND_JS),
@@ -498,6 +506,10 @@ pub const INDUSTRY_TICKET_WIRE_JS_IMPORTS: [&str; 5] = [
     "/vendor/tehas/host/fun/kit/state.js",
     "/vendor/tehas/host/fun/kit/vendor/solid.js",
 ];
+
+/// What `landing.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const LANDING_JS_IMPORTS: [&str; 1] = ["/landing.wire.js"];
 
 /// What `milestones.js` imports, by itself or through another script: its
 /// page preloads them.
