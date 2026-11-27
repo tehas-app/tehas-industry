@@ -2,18 +2,17 @@
 //! any machine, that no factory is touched, and that no secret is on a
 //! command line.
 
-use std::cell::RefCell;
-use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
-use provision::backend::Output;
-use provision::create::Runner;
 use provision::layout::Layout;
+use provision::{Nic, Op, Presence, Service, Target, Times};
 use serde_json::json;
 use service_containers::wizard::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS, sandbox_holds};
 use service_containers::workshop::Stop;
+
+use crate::common::Fake;
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey-millwright-0123456789abcdefghijklmn";
@@ -28,125 +27,6 @@ const WORKSHOP: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"
     wizard = true\n";
 const WIZARD: &str = "\n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\
     model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
-
-/// Answers a command line that holds every part of a key, the key with the
-/// most text first; anything else exits 0.
-#[derive(Default)]
-struct Fake {
-    answers: RefCell<Vec<(Vec<String>, i32, String)>>,
-    asked: RefCell<Vec<String>>,
-    ran: RefCell<Vec<String>>,
-    inputs: RefCell<Vec<(String, String)>>,
-    fails: RefCell<Vec<String>>,
-}
-
-impl Fake {
-    fn answer(&self, parts: &[&str], status: i32, stdout: &str) {
-        self.answers.borrow_mut().push((
-            parts.iter().map(|p| (*p).to_owned()).collect(),
-            status,
-            stdout.to_owned(),
-        ));
-    }
-
-    fn reply(&self, line: &str, asked: bool) -> Output {
-        if !asked {
-            let failed = self.fails.borrow().iter().any(|f| line.contains(f));
-            return Output {
-                status: Some(i32::from(failed)),
-                stderr: if failed {
-                    "failed".into()
-                } else {
-                    String::new()
-                },
-                ..Output::default()
-            };
-        }
-        let answers = self.answers.borrow();
-        let best = answers
-            .iter()
-            .filter(|(parts, _, _)| parts.iter().all(|p| line.contains(p.as_str())))
-            .max_by_key(|(parts, _, _)| parts.iter().map(String::len).sum::<usize>());
-        let (status, stdout) = best.map_or((0, String::new()), |(_, s, o)| (*s, o.clone()));
-        Output {
-            status: Some(status),
-            stdout: stdout.into_bytes(),
-            stderr: if status == 0 {
-                String::new()
-            } else {
-                "failed".into()
-            },
-        }
-    }
-
-    fn ran(&self) -> Vec<String> {
-        self.ran.borrow().clone()
-    }
-
-    fn every_line(&self) -> Vec<String> {
-        let mut all = self.asked.borrow().clone();
-        all.extend(self.ran.borrow().iter().cloned());
-        all
-    }
-
-    fn input_of(&self, contains: &str) -> Option<String> {
-        self.inputs
-            .borrow()
-            .iter()
-            .find(|(l, _)| l.contains(contains))
-            .map(|(_, t)| t.clone())
-    }
-
-    /// Every line that reached a factory's machine or ran tehas.
-    fn factory_lines(&self) -> Vec<String> {
-        self.every_line()
-            .into_iter()
-            .filter(|l| {
-                ["acme-web", "acme-api"]
-                    .iter()
-                    .any(|f| l.starts_with(&format!("incus exec {f} ")))
-                    || l.contains("tehas ")
-            })
-            .collect()
-    }
-}
-
-fn line(program: &str, args: &[String]) -> String {
-    format!("{program} {}", args.join(" "))
-}
-
-impl Runner for Fake {
-    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        let l = line(program, args);
-        self.asked.borrow_mut().push(l.clone());
-        Ok(self.reply(&l, true))
-    }
-
-    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        let l = line(program, args);
-        self.ran.borrow_mut().push(l.clone());
-        Ok(self.reply(&l, false))
-    }
-
-    fn run_env(
-        &self,
-        program: &str,
-        args: &[String],
-        _env: &[(String, String)],
-    ) -> io::Result<Output> {
-        self.run(program, args)
-    }
-
-    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
-        let l = line(program, args);
-        self.ran.borrow_mut().push(l.clone());
-        self.inputs
-            .borrow_mut()
-            .push((l.clone(), String::from_utf8_lossy(stdin).into_owned()));
-        // The one input that is a question: what the workshop serves.
-        Ok(self.reply(&l, l.contains("/wizard/serves")))
-    }
-}
 
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -250,23 +130,25 @@ fn world() -> World {
 
 /// A well host with no wizard container yet.
 fn fresh(f: &Fake) {
-    f.answer(&["incus info wizard"], 1, "");
-    f.answer(&["incus exec wizard --"], 1, "");
-    f.answer(&["incus config device get wizard"], 1, "");
-    f.answer(&["sh -c test"], 1, "");
-    f.answer(&["incus exec wizard -- sh -c cat /proc/"], 0, SANDBOXED);
-    f.answer(&["incus exec wizard -- hostname -I"], 0, ADDRESS);
-    f.answer(
-        &["incus exec wizard -- systemctl is-system-running"],
-        0,
-        "running\n",
-    );
-    f.answer(
-        &["incus config device get wizard eth0 security.ipv4_filtering"],
-        0,
-        "true\n",
-    );
+    f.answer(&["exec wizard:"], 1, "");
+    f.answer(&["exec wizard: sh -c cat /proc/"], 0, SANDBOXED);
+    f.answer(&["exec wizard: hostname -I"], 0, ADDRESS);
     serves(f, &["acme-api", "acme-web"]);
+}
+
+fn wizard_at() -> Target {
+    Target::Service(Service::Wizard)
+}
+
+/// The container there from an earlier run, and running.
+fn there(f: &Fake) {
+    f.running(Service::Wizard);
+    f.answer(&["exec wizard: true"], 0, "");
+}
+
+/// The digest a run recorded, as the container keeps it.
+fn applied(f: &Fake, digest: &str) {
+    f.seed(Service::Wizard, "/var/lib/industry-wizard.applied", digest);
 }
 
 fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
@@ -286,8 +168,9 @@ fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
 
 /// What the running workshop serves the wizard for.
 fn serves(f: &Fake, factories: &[&str]) {
+    f.running(Service::Workshop);
     f.answer(
-        &["incus exec workshop --", "/wizard/serves"],
+        &["exec workshop:", "/wizard/serves"],
         0,
         &format!("{}\n200", json!({"factories": factories})),
     );
@@ -312,11 +195,8 @@ fn applied_digest(w: &World) -> String {
     let f = Fake::default();
     fresh(&f);
     run(&f, w).unwrap_or_else(|e| panic!("{e:?}"));
-    let inputs = f.inputs.borrow();
-    inputs
-        .iter()
-        .find(|(l, _)| l.contains("industry-wizard.applied"))
-        .map(|(_, t)| t.trim().to_owned())
+    f.input_of("industry-wizard.applied")
+        .map(|t| t.trim().to_owned())
         .unwrap()
 }
 
@@ -351,8 +231,7 @@ fn with_the_wizard_off_everywhere_its_container_is_turned_off_and_no_factory_tou
     let f = Fake::default();
     fresh(&f);
     // The container is there from an earlier run.
-    f.answer(&["incus info wizard"], 0, "");
-    f.answer(&["incus exec wizard -- true"], 0, "");
+    there(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(f.factory_lines(), Vec::<String>::new());
     let ran = f.ran();
@@ -361,7 +240,7 @@ fn with_the_wizard_off_everywhere_its_container_is_turned_off_and_no_factory_tou
             .any(|l| l.contains("systemctl disable --now industry-wizard.service")),
         "{ran:#?}"
     );
-    assert!(!ran.iter().any(|l| l.contains("incus launch")), "{ran:#?}");
+    assert!(!ran.iter().any(|l| l.starts_with("launch ")), "{ran:#?}");
 }
 
 // --- Refused before any machine ----------------------------------------------
@@ -449,14 +328,10 @@ fn the_container_is_pinned_and_filtered_at_the_wizard_s_address() {
     let ran = f.ran();
     let launch = ran
         .iter()
-        .find(|l| l.starts_with("incus launch") && l.contains(CONTAINER))
+        .find(|l| l.starts_with(&format!("launch {CONTAINER} ")))
         .unwrap_or_else(|| panic!("{ran:#?}"));
     assert!(
-        launch.contains(&format!("eth0,ipv4.address={ADDRESS}")),
-        "{launch}"
-    );
-    assert!(
-        launch.contains("eth0,security.ipv4_filtering=true"),
+        launch.contains(&format!("isolated at {ADDRESS} filtered")),
         "{launch}"
     );
     assert!(
@@ -529,21 +404,14 @@ fn a_second_run_writes_nothing_again() {
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let digest = f
-        .inputs
-        .borrow()
-        .iter()
-        .find(|(l, _)| l.contains("industry-wizard.applied"))
-        .map(|(_, t)| t.trim().to_owned())
+        .input_of("industry-wizard.applied")
+        .map(|t| t.trim().to_owned())
         .unwrap();
     let again = Fake::default();
     fresh(&again);
-    again.answer(&["incus info wizard"], 0, "");
+    again.running(Service::Wizard);
     running(&again);
-    again.answer(
-        &["incus exec wizard -- cat /var/lib/industry-wizard.applied"],
-        0,
-        &digest,
-    );
+    applied(&again, &digest);
     let said = run(&again, &w).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(
         said.iter().any(|l| l.contains("already applied")),
@@ -561,12 +429,12 @@ fn off_then_on_again_starts_the_wizard_again() {
     w.industry_toml("wizard = true\n", "wizard = false\n");
     let off = Fake::default();
     fresh(&off);
-    off.answer(&["incus exec wizard -- true"], 0, "");
+    there(&off);
     run(&off, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let ran = off.ran();
     let forgot = ran
         .iter()
-        .position(|l| l == "incus exec wizard -- rm -f /var/lib/industry-wizard.applied")
+        .position(|l| l == "exec wizard: rm -f /var/lib/industry-wizard.applied")
         .unwrap_or_else(|| panic!("{ran:#?}"));
     let disabled = ran
         .iter()
@@ -579,12 +447,8 @@ fn off_then_on_again_starts_the_wizard_again() {
     w.industry_toml("wizard = false\n", "wizard = true\n");
     let on = Fake::default();
     fresh(&on);
-    on.answer(&["incus info wizard"], 0, "");
-    on.answer(
-        &["incus exec wizard -- cat /var/lib/industry-wizard.applied"],
-        0,
-        &digest,
-    );
+    on.running(Service::Wizard);
+    applied(&on, &digest);
     on.answer(
         &["systemctl is-enabled --quiet industry-wizard.service"],
         1,
@@ -610,12 +474,8 @@ fn a_matching_digest_with_the_unit_stopped_applies_again() {
     let digest = applied_digest(&w);
     let f = Fake::default();
     fresh(&f);
-    f.answer(&["incus info wizard"], 0, "");
-    f.answer(
-        &["incus exec wizard -- cat /var/lib/industry-wizard.applied"],
-        0,
-        &digest,
-    );
+    f.running(Service::Wizard);
+    applied(&f, &digest);
     f.answer(
         &["systemctl is-enabled --quiet industry-wizard.service"],
         0,
@@ -644,9 +504,8 @@ fn off_with_the_container_stopped_is_left_as_it_is() {
     w.industry_toml("wizard = true\n", "wizard = false\n");
     let f = Fake::default();
     fresh(&f);
-    // There, but stopped: incus exec fails.
-    f.answer(&["incus info wizard"], 0, "");
-    f.answer(&["incus exec wizard -- true"], 1, "");
+    // There, but stopped: nothing runs in it.
+    f.there(Service::Wizard, Presence::Stopped);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(!f.ran().iter().any(|l| l.contains("systemctl disable")));
 }
@@ -657,8 +516,8 @@ fn off_fails_when_the_unit_will_not_turn_off() {
     w.industry_toml("wizard = true\n", "wizard = false\n");
     let f = Fake::default();
     fresh(&f);
-    f.answer(&["incus exec wizard -- true"], 0, "");
-    f.fails.borrow_mut().push("systemctl disable".to_owned());
+    there(&f);
+    f.fail("systemctl disable");
     match run(&f, &w) {
         Err(Stop::Failed(e)) => assert!(e.contains("turn the wizard off"), "{e}"),
         other => panic!("{other:?}"),
@@ -716,11 +575,12 @@ fn create_puts_no_app_key_in_the_container() {
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let b64 = base64::engine::general_purpose::STANDARD.encode(APP_KEY);
-    for (line, text) in f.inputs.borrow().iter() {
-        assert!(!line.contains("INDUSTRY_WORKSHOP_APP_KEY"), "{line}");
-        assert!(!line.contains("INDUSTRY_FOREMAN_APP_KEY"), "{line}");
+    for (_, path, body) in f.port().bodies() {
+        let (path, text) = (path.as_str(), String::from_utf8_lossy(&body));
+        assert!(!path.contains("INDUSTRY_WORKSHOP_APP_KEY"), "{path}");
+        assert!(!path.contains("INDUSTRY_FOREMAN_APP_KEY"), "{path}");
         for key in ["PRIVATE KEY", "BEGIN", b64.as_str()] {
-            assert!(!text.contains(key), "the App's key goes in with {line}");
+            assert!(!text.contains(key), "the App's key goes in with {path}");
         }
     }
     for l in f.every_line() {
@@ -789,7 +649,7 @@ fn when_the_workshop_cannot_be_asked_the_run_fails() {
     let w = world();
     let f = Fake::default();
     fresh(&f);
-    f.answer(&["incus exec workshop --", "/wizard/serves"], 7, "");
+    f.answer(&["exec workshop:", "/wizard/serves"], 7, "");
     match run(&f, &w) {
         Err(Stop::Failed(e)) => assert!(e.contains("could not be asked"), "{e}"),
         other => panic!("{other:?}"),
@@ -802,26 +662,39 @@ fn the_address_filter_is_checked_on_every_run() {
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let check = f
-        .asked
-        .borrow()
-        .iter()
-        .find(|l| l.starts_with("sh -c test") && l.contains("ipv4.address"))
-        .cloned()
-        .unwrap();
+    // The device is read before the address step and at the check.
+    let asked = f.asked();
+    let nic = format!("nic {CONTAINER}");
     assert!(
-        check.contains("security.ipv4_filtering)\" = true"),
-        "{check}"
+        asked.iter().filter(|l| **l == nic).count() >= 2,
+        "{asked:#?}"
     );
 
-    // Turned off by hand: refused.
+    // Turned off by hand: put back.
     let f = Fake::default();
     fresh(&f);
-    f.answer(
-        &["incus config device get wizard eth0 security.ipv4_filtering"],
-        0,
-        "false\n",
+    there(&f);
+    let open = Nic {
+        port_isolated: true,
+        ipv4: Some(ADDRESS.parse().unwrap()),
+        ipv4_filtered: false,
+    };
+    f.port().with_nic(&wizard_at(), Some(open));
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(
+        f.ran().contains(&format!(
+            "set nic {CONTAINER} isolated at {ADDRESS} filtered"
+        )),
+        "{:#?}",
+        f.ran()
     );
+
+    // A filter the check does not see: refused. The device is read for
+    // the three steps that keep it, then at the check.
+    let f = Fake::default();
+    fresh(&f);
+    f.port()
+        .fail(Op::Nic, Times::Nth(3), provision::times_out(Op::Nic));
     match run(&f, &w) {
         Err(Stop::Failed(e)) => assert!(e.contains("security.ipv4_filtering"), "{e}"),
         other => panic!("{other:?}"),
@@ -837,7 +710,7 @@ fn a_failed_apply_fails_the_run_and_touches_no_factory() {
         let w = world();
         let f = Fake::default();
         fresh(&f);
-        f.fails.borrow_mut().push(failing.to_owned());
+        f.fail(failing);
         assert!(matches!(run(&f, &w), Err(Stop::Failed(_))), "{failing}");
         assert_eq!(f.factory_lines(), Vec::<String>::new(), "{failing}");
     }
@@ -845,11 +718,7 @@ fn a_failed_apply_fails_the_run_and_touches_no_factory() {
     let w = world();
     let f = Fake::default();
     fresh(&f);
-    f.answer(
-        &["incus exec wizard -- sh -c cat /proc/"],
-        0,
-        "NoNewPrivs:\t0\n",
-    );
+    f.answer(&["exec wizard: sh -c cat /proc/"], 0, "NoNewPrivs:\t0\n");
     assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
     assert_eq!(f.factory_lines(), Vec::<String>::new());
 }

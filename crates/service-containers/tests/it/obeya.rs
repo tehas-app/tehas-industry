@@ -3,25 +3,21 @@
 //! machine, that the program comes only from a release signed with Obeya's
 //! key, that no factory is touched, and that no secret is on a command line.
 
-use crate::common;
+use crate::common::{self, Fake};
 
-use std::cell::RefCell;
-use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use base64::Engine;
-use provision::backend::Output;
-use provision::create::Runner;
 use provision::layout::Layout;
+use provision::{Op, Service, Times};
 use serde_json::json;
 use service_containers::obeya::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
 use service_containers::workshop::Stop;
 use settings::view::names::{ObeyaNames, Sites};
 use settings::view::obeya::Obeya;
-use tehas_ports::fake::{FakeSite, World as CodeWorld};
-use tehas_ports::{Actor, Scope, Site};
+use tehas_ports::fake::World as CodeWorld;
+use tehas_ports::{Actor, Scope};
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../provision/tests/fixtures");
@@ -60,156 +56,32 @@ fn obeya_fixture(name: &str) -> Vec<u8> {
 
 /// Answers a command line that holds every part of a key, the key with the
 /// most text first; anything else exits 0.
-#[derive(Default)]
-struct Fake {
-    answers: RefCell<Vec<(Vec<String>, i32, String)>>,
-    asked: RefCell<Vec<String>>,
-    ran: RefCell<Vec<String>>,
-    inputs: RefCell<Vec<(String, String)>>,
-    fails: RefCell<Vec<String>>,
-    code: Code,
+/// A host whose code host has Obeya's private repository.
+fn fake() -> Fake {
+    Fake::new(Some((
+        provision::layout::release::OBEYA_REPO,
+        CodeWorld::new()
+            .named(provision::layout::release::OBEYA_REPO)
+            .private(),
+    )))
 }
 
-/// Obeya's release repository on tehas's fake site (I4 slice 22b),
-/// private to a stranger, so its release is read as industry's App with a
-/// token that reads code over it alone.
-struct Code(CodeWorld);
-
-impl Default for Code {
-    fn default() -> Code {
-        Code(
-            CodeWorld::new()
-                .named(provision::layout::release::OBEYA_REPO)
-                .private(),
-        )
-    }
+/// Each file downloaded from the release, the one read of it aside.
+fn downloads(f: &Fake) -> u64 {
+    f.code()
+        .sent_by(&Actor::Ours(Scope::Files))
+        .saturating_sub(1)
 }
 
-impl Fake {
-    fn answer(&self, parts: &[&str], status: i32, stdout: &str) {
-        self.answers.borrow_mut().push((
-            parts.iter().map(|p| (*p).to_owned()).collect(),
-            status,
-            stdout.to_owned(),
-        ));
-    }
-
-    fn reply(&self, line: &str, asked: bool) -> Output {
-        if !asked {
-            let failed = self.fails.borrow().iter().any(|f| line.contains(f));
-            return Output {
-                status: Some(i32::from(failed)),
-                stderr: if failed {
-                    "failed".into()
-                } else {
-                    String::new()
-                },
-                ..Output::default()
-            };
-        }
-        let answers = self.answers.borrow();
-        let best = answers
-            .iter()
-            .filter(|(parts, _, _)| parts.iter().all(|p| line.contains(p.as_str())))
-            .max_by_key(|(parts, _, _)| parts.iter().map(String::len).sum::<usize>());
-        let (status, stdout) = best.map_or((0, String::new()), |(_, s, o)| (*s, o.clone()));
-        Output {
-            status: Some(status),
-            stdout: stdout.into_bytes(),
-            stderr: if status == 0 {
-                String::new()
-            } else {
-                "failed".into()
-            },
-        }
-    }
-
-    fn ran(&self) -> Vec<String> {
-        self.ran.borrow().clone()
-    }
-
-    fn every_line(&self) -> Vec<String> {
-        let mut all = self.asked.borrow().clone();
-        all.extend(self.ran.borrow().iter().cloned());
-        all
-    }
-
-    fn input_of(&self, contains: &str) -> Option<String> {
-        self.inputs
-            .borrow()
-            .iter()
-            .find(|(l, _)| l.contains(contains))
-            .map(|(_, t)| t.clone())
-    }
-
-    /// Every line that reached a factory's machine or ran tehas.
-    fn factory_lines(&self) -> Vec<String> {
-        self.every_line()
-            .into_iter()
-            .filter(|l| {
-                ["acme-web", "acme-api"]
-                    .iter()
-                    .any(|f| l.starts_with(&format!("incus exec {f} ")))
-                    || l.contains("tehas ")
-            })
-            .collect()
-    }
-
-    /// How many of the release's files were downloaded: the code host's
-    /// answers to the App's token that reads code, but the one read of the
-    /// release before them.
-    fn downloads(&self) -> u64 {
-        self.code
-            .0
-            .sent_by(&Actor::Ours(Scope::Files))
-            .saturating_sub(1)
-    }
+/// The container there from an earlier run, and running.
+fn there(f: &Fake) {
+    f.running(Service::Obeya);
+    f.answer(&["exec obeya: true"], 0, "");
 }
 
-fn line(program: &str, args: &[String]) -> String {
-    format!("{program} {}", args.join(" "))
-}
-
-impl Runner for Fake {
-    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        let l = line(program, args);
-        self.asked.borrow_mut().push(l.clone());
-        Ok(self.reply(&l, true))
-    }
-
-    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        let l = line(program, args);
-        self.ran.borrow_mut().push(l.clone());
-        Ok(self.reply(&l, false))
-    }
-
-    fn run_env(
-        &self,
-        program: &str,
-        args: &[String],
-        _env: &[(String, String)],
-    ) -> io::Result<Output> {
-        self.run(program, args)
-    }
-
-    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
-        let l = line(program, args);
-        self.ran.borrow_mut().push(l.clone());
-        self.inputs
-            .borrow_mut()
-            .push((l.clone(), String::from_utf8_lossy(stdin).into_owned()));
-        // The one input that is a question: what the workshop serves.
-        Ok(self.reply(&l, l.contains("/obeya/serves")))
-    }
-
-    fn code_host_site(
-        &self,
-        repo: &str,
-        _reach: provision::github::Reach,
-    ) -> Result<Arc<dyn Site>, String> {
-        assert_eq!(repo, provision::layout::release::OBEYA_REPO);
-        Ok(Arc::new(FakeSite::new(&self.code.0)))
-    }
+/// The digest a run recorded, as the container keeps it.
+fn applied(f: &Fake, digest: &str) {
+    f.seed(Service::Obeya, "/var/lib/tehas-obeya.applied", digest);
 }
 
 fn copy(from: &Path, to: &Path) {
@@ -348,7 +220,7 @@ fn released(f: &Fake, tag: &str, signature: &[u8], sum: Option<&[u8]>) {
     if let Some(sum) = sum {
         files.push((sum_name.as_str(), sum));
     }
-    let _ = f.code.0.clone().release(tag, &files);
+    let _ = f.code().clone().release(tag, &files);
 }
 
 /// The `.sha256` of [`TAG`]'s tarball, as its release writes it.
@@ -374,22 +246,9 @@ fn fresh_signed(f: &Fake, signature: &[u8]) {
 fn fresh_with(f: &Fake, signature: &[u8], sum: Option<&[u8]>) {
     released(f, TAG, signature, sum);
     f.answer(&["uname -m"], 0, "x86_64\n");
-    f.answer(&["incus info obeya"], 1, "");
-    f.answer(&["incus exec obeya --"], 1, "");
-    f.answer(&["incus config device get obeya"], 1, "");
-    f.answer(&["sh -c test"], 1, "");
-    f.answer(&["incus exec obeya -- sh -c cat /proc/"], 0, SANDBOXED);
-    f.answer(&["incus exec obeya -- hostname -I"], 0, ADDRESS);
-    f.answer(
-        &["incus exec obeya -- systemctl is-system-running"],
-        0,
-        "running\n",
-    );
-    f.answer(
-        &["incus config device get obeya eth0 security.ipv4_filtering"],
-        0,
-        "true\n",
-    );
+    f.answer(&["exec obeya:"], 1, "");
+    f.answer(&["exec obeya: sh -c cat /proc/"], 0, SANDBOXED);
+    f.answer(&["exec obeya: hostname -I"], 0, ADDRESS);
     serves(f, &["acme-api", "acme-web"]);
 }
 
@@ -411,8 +270,9 @@ fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
 
 /// What the running workshop serves Obeya for.
 fn serves(f: &Fake, factories: &[&str]) {
+    f.running(Service::Workshop);
     f.answer(
-        &["incus exec workshop --", "/obeya/serves"],
+        &["exec workshop:", "/obeya/serves"],
         0,
         &format!("{}\n200", json!({"factories": factories})),
     );
@@ -425,17 +285,14 @@ fn running(f: &Fake) {
 }
 
 fn digest_of(f: &Fake) -> String {
-    f.inputs
-        .borrow()
-        .iter()
-        .find(|(l, _)| l.contains("tehas-obeya.applied"))
-        .map(|(_, t)| t.trim().to_owned())
+    f.input_of("tehas-obeya.applied")
+        .map(|t| t.trim().to_owned())
         .unwrap()
 }
 
 /// The digest a first run on a fresh host records.
 fn applied_digest(w: &World) -> String {
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     run(&f, w).unwrap_or_else(|e| panic!("{e:?}"));
     digest_of(&f)
@@ -453,13 +310,13 @@ fn checked_line(tarball: &str) -> String {
 #[test]
 fn the_program_comes_from_the_pinned_release_signed_with_obeyas_key() {
     let w = world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let [tarball, sum, _] = provision::layout::release::obeya_files(TAG, "x86_64");
-    assert_eq!(f.downloads(), 3, "each file once");
+    assert_eq!(downloads(&f), 3, "each file once");
     // A private repository: read with a token of industry's app.
-    assert_eq!(f.code.0.sent_by(&Actor::Operator), 0);
+    assert_eq!(f.code().sent_by(&Actor::Operator), 0);
     assert!(said.contains(&checked_line(&tarball)), "{said:#?}");
     assert_eq!(
         std::fs::read_to_string(w.kept().join(sum)).unwrap(),
@@ -480,7 +337,7 @@ fn the_program_comes_from_the_pinned_release_signed_with_obeyas_key() {
     let ran = f.ran();
     let push = ran
         .iter()
-        .find(|l| l.starts_with("incus file push") && l.contains("tehas-obeya"))
+        .find(|l| l.starts_with("install ") && l.contains("tehas-obeya"))
         .unwrap_or_else(|| panic!("{ran:#?}"));
     assert!(
         push.contains(&bin.join("tehas-obeya").display().to_string()),
@@ -491,22 +348,18 @@ fn the_program_comes_from_the_pinned_release_signed_with_obeyas_key() {
 #[test]
 fn a_kept_release_is_checked_again_and_not_downloaded() {
     let w = world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let digest = digest_of(&f);
 
-    let again = Fake::default();
+    let again = fake();
     fresh(&again);
-    again.answer(&["incus info obeya"], 0, "");
+    again.running(Service::Obeya);
     running(&again);
-    again.answer(
-        &["incus exec obeya -- cat /var/lib/tehas-obeya.applied"],
-        0,
-        &digest,
-    );
+    applied(&again, &digest);
     let said = run(&again, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(again.downloads(), 0);
+    assert_eq!(downloads(&again), 0);
     let [tarball, _, _] = provision::layout::release::obeya_files(TAG, "x86_64");
     assert!(said.contains(&checked_line(&tarball)), "{said:#?}");
     // The digest skip: nothing written again.
@@ -520,17 +373,17 @@ fn a_kept_release_is_checked_again_and_not_downloaded() {
 #[test]
 fn a_kept_tarball_changed_since_is_downloaded_again() {
     let w = world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let tarball = w
         .kept()
         .join(provision::layout::release::obeya_tarball(TAG, "x86_64"));
     std::fs::write(&tarball, "something else").unwrap();
-    let again = Fake::default();
+    let again = fake();
     fresh(&again);
     run(&again, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(again.downloads(), 3);
+    assert_eq!(downloads(&again), 3);
     assert_eq!(
         std::fs::read(&tarball).unwrap(),
         obeya_fixture(&provision::layout::release::obeya_tarball(TAG, "x86_64"))
@@ -542,7 +395,7 @@ fn a_kept_tarball_changed_since_is_downloaded_again() {
 #[test]
 fn whatever_is_at_bin_is_cleared_and_the_install_goes_on() {
     let w = world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let bin = w.kept().join("bin");
@@ -560,10 +413,10 @@ fn whatever_is_at_bin_is_cleared_and_the_install_goes_on() {
     ] {
         std::fs::remove_dir_all(&bin).unwrap();
         make(&bin);
-        let again = Fake::default();
+        let again = fake();
         fresh(&again);
         run(&again, &w).unwrap_or_else(|e| panic!("{what}: {e:?}"));
-        assert_eq!(again.downloads(), 0, "{what}");
+        assert_eq!(downloads(&again), 0, "{what}");
         let m = std::fs::symlink_metadata(&bin).unwrap();
         assert!(m.is_dir(), "{what}");
         assert_eq!(m.permissions().mode() & 0o777, 0o700, "{what}");
@@ -584,25 +437,25 @@ fn a_dangling_link_for_the_kept_release_is_cleared() {
     let kept = w.kept();
     std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(kept.with_file_name("nowhere"), &kept).unwrap();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(f.downloads(), 3);
+    assert_eq!(downloads(&f), 3);
     assert!(std::fs::symlink_metadata(&kept).unwrap().is_dir());
 }
 
 #[test]
 fn a_kept_sha256_changed_since_is_downloaded_again() {
     let w = world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let [_, sum, _] = provision::layout::release::obeya_files(TAG, "x86_64");
     std::fs::write(w.kept().join(&sum), format!("{}\n", "0".repeat(64))).unwrap();
-    let again = Fake::default();
+    let again = fake();
     fresh(&again);
     run(&again, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(again.downloads(), 3);
+    assert_eq!(downloads(&again), 3);
     assert_eq!(
         std::fs::read_to_string(w.kept().join(&sum)).unwrap(),
         good_sum()
@@ -611,8 +464,8 @@ fn a_kept_sha256_changed_since_is_downloaded_again() {
 
 fn refused_before_any_container(f: &Fake, w: &World) -> String {
     let got = run(f, w);
-    let lines = f.every_line();
-    assert!(!lines.iter().any(|l| l.starts_with("incus")), "{lines:#?}");
+    let calls = f.port().calls();
+    assert!(calls.is_empty(), "{calls:#?}");
     match got {
         Err(Stop::Failed(e)) => e,
         other => panic!("not refused as a failure: {other:?}"),
@@ -623,14 +476,14 @@ fn refused_before_any_container(f: &Fake, w: &World) -> String {
 fn a_release_not_signed_as_obeyas_is_refused_before_any_container() {
     // Signed with the right key as industry's file.
     let w = world();
-    let f = Fake::default();
+    let f = fake();
     fresh_signed(&f, &obeya_fixture("as-industry.minisig"));
     let e = refused_before_any_container(&f, &w);
     assert!(e.contains("not as \"tehas-obeya v1.0.0"), "{e}");
 
     // Industry's own signature, made with another key.
     let w = world();
-    let f = Fake::default();
+    let f = fake();
     fresh_signed(&f, fixture("release.txt.minisig").as_bytes());
     let e = refused_before_any_container(&f, &w);
     assert!(e.contains("Obeya v1.0.0"), "{e}");
@@ -639,7 +492,7 @@ fn a_release_not_signed_as_obeyas_is_refused_before_any_container() {
     // Signed by Obeya's key, and the settings name another key.
     let w = world();
     std::fs::write(w.repo.join("obeya-minisign.pub"), fixture("test-key.pub")).unwrap();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     let e = refused_before_any_container(&f, &w);
     assert!(e.contains("the signature does not hold"), "{e}");
@@ -649,7 +502,7 @@ fn a_release_not_signed_as_obeyas_is_refused_before_any_container() {
 fn a_release_not_on_github_is_refused_before_any_container() {
     let w = world();
     w.industry_toml("tag = \"v1.0.0\"", "tag = \"v2.0.0\"");
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     let e = refused_before_any_container(&f, &w);
     assert!(e.contains("Obeya v2.0.0"), "{e}");
@@ -661,13 +514,13 @@ fn a_release_not_on_github_is_refused_before_any_container() {
 fn a_release_signed_for_another_tag_is_refused_before_anything_is_unpacked() {
     let w = world();
     w.industry_toml("tag = \"v1.0.0\"", "tag = \"v1.0.1\"");
-    let f = Fake::default();
+    let f = fake();
     let [old_tarball, _, old_sig] = provision::layout::release::obeya_files(TAG, "x86_64");
     let [tarball, sum, sig] = provision::layout::release::obeya_files("v1.0.1", "x86_64");
     let data = obeya_fixture(&old_tarball);
     let line = sum_line(&tarball, &data);
     let signature = obeya_fixture(&old_sig);
-    let _ = f.code.0.clone().release(
+    let _ = f.code().clone().release(
         "v1.0.1",
         &[
             (tarball.as_str(), data.as_slice()),
@@ -694,7 +547,7 @@ fn refused_unpacked_nothing(f: &Fake, w: &World) -> String {
 /// `sum` as [`TAG`]'s `.sha256`, refused with `want` in the refusal.
 fn refused_for_sum(sum: Option<&str>, want: &str) {
     let w = world();
-    let f = Fake::default();
+    let f = fake();
     let [_, _, sig] = provision::layout::release::obeya_files(TAG, "x86_64");
     fresh_with(&f, &obeya_fixture(&sig), sum.map(str::as_bytes));
     let e = refused_unpacked_nothing(&f, &w);
@@ -754,7 +607,7 @@ fn a_malformed_sha256_is_refused_before_anything_is_unpacked() {
 fn a_signed_tarball_that_holds_more_than_the_program_is_refused_before_any_container() {
     let w = world();
     w.industry_toml("tag = \"v1.0.0\"", "tag = \"v1.0.1\"");
-    let f = Fake::default();
+    let f = fake();
     let [tarball, _, sig] = provision::layout::release::obeya_files("v1.0.1", "x86_64");
     let sum = sum_line(&tarball, &obeya_fixture(&tarball));
     released(&f, "v1.0.1", &obeya_fixture(&sig), Some(sum.as_bytes()));
@@ -774,12 +627,12 @@ fn a_signed_tarball_that_holds_more_than_the_program_is_refused_before_any_conta
 #[test]
 fn an_architecture_with_no_release_is_refused() {
     let w = world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     f.answer(&["uname -m"], 0, "riscv64\n");
     let e = refused_before_any_container(&f, &w);
     assert!(e.contains("no release is built for riscv64"), "{e}");
-    assert_eq!(f.downloads(), 0);
+    assert_eq!(downloads(&f), 0);
 }
 
 // --- No factory is touched ----------------------------------------------------
@@ -787,7 +640,7 @@ fn an_architecture_with_no_release_is_refused() {
 #[test]
 fn create_touches_no_factory() {
     let w = world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(f.factory_lines(), Vec::<String>::new());
@@ -797,10 +650,9 @@ fn create_touches_no_factory() {
 fn with_obeya_off_everywhere_its_container_is_turned_off() {
     let w = world();
     w.industry_toml("obeya = true\n", "obeya = false\n");
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
-    f.answer(&["incus info obeya"], 0, "");
-    f.answer(&["incus exec obeya -- true"], 0, "");
+    there(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(f.factory_lines(), Vec::<String>::new());
     let ran = f.ran();
@@ -809,19 +661,19 @@ fn with_obeya_off_everywhere_its_container_is_turned_off() {
             .any(|l| l.contains("systemctl disable --now tehas-obeya.service")),
         "{ran:#?}"
     );
-    assert!(!ran.iter().any(|l| l.contains("incus launch")), "{ran:#?}");
+    assert!(!ran.iter().any(|l| l.starts_with("launch ")), "{ran:#?}");
     // Nothing to run, so nothing downloaded.
-    assert_eq!(f.downloads(), 0);
+    assert_eq!(downloads(&f), 0);
 }
 
 // --- Refused before any machine ----------------------------------------------
 
 fn refused_before_any_machine(w: &World) -> String {
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     let got = run(&f, w);
     assert!(f.every_line().is_empty(), "{:#?}", f.every_line());
-    assert_eq!(f.code.0.sent(), 0);
+    assert_eq!(f.code().sent(), 0);
     match got {
         Err(Stop::Settings(e)) => e,
         other => panic!("not refused as a setting: {other:?}"),
@@ -877,7 +729,7 @@ fn a_bad_setting_stops_create_before_any_machine() {
     let w = world();
     let loaded = w.settings();
     std::fs::remove_file(w.repo.join("obeya-minisign.pub")).unwrap();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     match obeya::create(
         &f,
@@ -899,20 +751,16 @@ fn a_bad_setting_stops_create_before_any_machine() {
 #[test]
 fn the_container_is_pinned_and_filtered_at_obeyas_address() {
     let w = world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let ran = f.ran();
     let launch = ran
         .iter()
-        .find(|l| l.starts_with("incus launch") && l.contains(CONTAINER))
+        .find(|l| l.starts_with(&format!("launch {CONTAINER} ")))
         .unwrap_or_else(|| panic!("{ran:#?}"));
     assert!(
-        launch.contains(&format!("eth0,ipv4.address={ADDRESS}")),
-        "{launch}"
-    );
-    assert!(
-        launch.contains("eth0,security.ipv4_filtering=true"),
+        launch.contains(&format!("isolated at {ADDRESS} filtered")),
         "{launch}"
     );
     let install = ran
@@ -929,7 +777,7 @@ fn the_container_is_pinned_and_filtered_at_obeyas_address() {
 #[test]
 fn the_unit_runs_tehas_obeya_serve_in_its_sandbox() {
     let w = world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let unit = f
@@ -966,7 +814,7 @@ fn the_unit_runs_tehas_obeya_serve_in_its_sandbox() {
 #[test]
 fn no_secret_is_on_a_command_line() {
     let w = world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     for l in f.every_line() {
@@ -977,12 +825,12 @@ fn no_secret_is_on_a_command_line() {
     let key = f.input_of(KEY_FILE).unwrap();
     assert_eq!(key, format!("INDUSTRY_OBEYA_KEY={OBEYA_KEY}\n"));
     let put = f
-        .inputs
-        .borrow()
-        .iter()
+        .inputs()
+        .into_iter()
         .find(|(l, _)| l.contains(KEY_FILE))
-        .map(|(l, _)| l.clone())
+        .map(|(l, _)| l)
         .unwrap();
+    let put = f.ran().into_iter().find(|l| l.starts_with(&put)).unwrap();
     assert!(
         put.ends_with(&format!("{KEY_FILE} root:obeya 0600")),
         "{put}"
@@ -997,7 +845,7 @@ fn no_secret_is_on_a_command_line() {
     );
     // Nor the app's key, nor the token the release was read with.
     let b64 = base64::engine::general_purpose::STANDARD.encode(APP_KEY);
-    for (line, text) in f.inputs.borrow().iter() {
+    for (line, text) in f.inputs() {
         for key in ["PRIVATE KEY", b64.as_str(), common::MINTED] {
             assert!(!text.contains(key), "{key} goes in with {line}");
         }
@@ -1034,7 +882,7 @@ fn the_config_has_the_specs_names_and_no_more() {
     for secret in [GATEWAY_KEY, OBEYA_KEY] {
         assert!(!text.contains(secret));
     }
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     // create writes the config with the version it is given.
     obeya::create(
@@ -1056,14 +904,14 @@ fn off_then_on_again_starts_obeya_again() {
     let digest = applied_digest(&w);
 
     w.industry_toml("obeya = true\n", "obeya = false\n");
-    let off = Fake::default();
+    let off = fake();
     fresh(&off);
-    off.answer(&["incus exec obeya -- true"], 0, "");
+    there(&off);
     run(&off, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let ran = off.ran();
     let forgot = ran
         .iter()
-        .position(|l| l == "incus exec obeya -- rm -f /var/lib/tehas-obeya.applied")
+        .position(|l| l == "exec obeya: rm -f /var/lib/tehas-obeya.applied")
         .unwrap_or_else(|| panic!("{ran:#?}"));
     let disabled = ran
         .iter()
@@ -1072,14 +920,10 @@ fn off_then_on_again_starts_obeya_again() {
     assert!(forgot < disabled, "{ran:#?}");
 
     w.industry_toml("obeya = false\n", "obeya = true\n");
-    let on = Fake::default();
+    let on = fake();
     fresh(&on);
-    on.answer(&["incus info obeya"], 0, "");
-    on.answer(
-        &["incus exec obeya -- cat /var/lib/tehas-obeya.applied"],
-        0,
-        &digest,
-    );
+    on.running(Service::Obeya);
+    applied(&on, &digest);
     on.answer(&["systemctl is-enabled --quiet tehas-obeya.service"], 1, "");
     run(&on, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let ran = on.ran();
@@ -1099,14 +943,10 @@ fn off_then_on_again_starts_obeya_again() {
 fn a_matching_digest_with_the_unit_stopped_applies_again() {
     let w = world();
     let digest = applied_digest(&w);
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
-    f.answer(&["incus info obeya"], 0, "");
-    f.answer(
-        &["incus exec obeya -- cat /var/lib/tehas-obeya.applied"],
-        0,
-        &digest,
-    );
+    f.running(Service::Obeya);
+    applied(&f, &digest);
     f.answer(&["systemctl is-enabled --quiet tehas-obeya.service"], 0, "");
     f.answer(&["systemctl is-active --quiet tehas-obeya.service"], 3, "");
     let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
@@ -1155,7 +995,7 @@ fn on_a_host_with_names_the_workshop_and_obeya_must_be_on_them() {
 fn on_a_host_whose_names_match_caddy_gets_obeyas_site() {
     let w = world();
     with_names(&w, "tehas");
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let caddy = std::fs::read_to_string(w.l.root.join("etc/caddy/Caddyfile")).unwrap();
@@ -1169,7 +1009,7 @@ fn a_factory_turned_on_that_the_workshop_does_not_serve_is_named() {
     let path = w.repo.join("factories/acme-api/factory.toml");
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, text.replace("obeya = false", "obeya = true")).unwrap();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     serves(&f, &["acme-web"]);
     match run(&f, &w) {
@@ -1194,9 +1034,9 @@ fn a_factory_turned_on_that_the_workshop_does_not_serve_is_named() {
 #[test]
 fn when_the_workshop_cannot_be_asked_the_run_fails() {
     let w = world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
-    f.answer(&["incus exec workshop --", "/obeya/serves"], 7, "");
+    f.answer(&["exec workshop:", "/obeya/serves"], 7, "");
     match run(&f, &w) {
         Err(Stop::Failed(e)) => assert!(e.contains("could not be asked"), "{e}"),
         other => panic!("{other:?}"),
@@ -1206,20 +1046,19 @@ fn when_the_workshop_cannot_be_asked_the_run_fails() {
 #[test]
 fn the_address_filter_is_checked_on_every_run() {
     let w = world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
-    f.answer(
-        &["incus config device get obeya eth0 security.ipv4_filtering"],
-        0,
-        "false\n",
-    );
+    // A filter the check does not see: the device is read for the three
+    // steps that keep it, then at the check.
+    f.port()
+        .fail(Op::Nic, Times::Nth(3), provision::times_out(Op::Nic));
     match run(&f, &w) {
         Err(Stop::Failed(e)) => assert!(e.contains("security.ipv4_filtering"), "{e}"),
         other => panic!("{other:?}"),
     }
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
-    f.answer(&["incus exec obeya -- hostname -I"], 0, "192.0.2.77");
+    f.answer(&["exec obeya: hostname -I"], 0, "192.0.2.77");
     match run(&f, &w) {
         Err(Stop::Failed(e)) => assert!(e.contains(&format!("not at {ADDRESS}")), "{e}"),
         other => panic!("{other:?}"),
@@ -1233,21 +1072,17 @@ fn a_failed_apply_fails_the_run_and_touches_no_factory() {
         "sh -c test \"$(curl",
     ] {
         let w = world();
-        let f = Fake::default();
+        let f = fake();
         fresh(&f);
-        f.fails.borrow_mut().push(failing.to_owned());
+        f.fail(failing);
         assert!(matches!(run(&f, &w), Err(Stop::Failed(_))), "{failing}");
         assert_eq!(f.factory_lines(), Vec::<String>::new(), "{failing}");
         assert!(f.input_of("tehas-obeya.applied").is_none(), "{failing}");
     }
     let w = world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
-    f.answer(
-        &["incus exec obeya -- sh -c cat /proc/"],
-        0,
-        "NoNewPrivs:\t0\n",
-    );
+    f.answer(&["exec obeya: sh -c cat /proc/"], 0, "NoNewPrivs:\t0\n");
     match run(&f, &w) {
         Err(Stop::Failed(e)) => assert!(e.contains("sandbox"), "{e}"),
         other => panic!("{other:?}"),

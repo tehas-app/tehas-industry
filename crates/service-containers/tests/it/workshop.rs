@@ -2,25 +2,18 @@
 //! `factory create`: which commands it runs, in what order, what a second
 //! run leaves alone, and that no secret is on a command line.
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::common;
-
-use std::sync::Arc;
+use crate::common::{self, Fake};
 
 use base64::Engine;
-use provision::backend::Output;
-use provision::create::Runner;
-use provision::github::Reach;
 use provision::layout::Layout;
+use provision::{BootStep, Fault, Op, Presence, Refusal, Said, Service, Target, Times};
 use service_containers::toolchain;
 use service_containers::workshop::{self, Stop};
-use tehas_ports::fake::{FakeSite, World as CodeWorld};
-use tehas_ports::{Actor, Scope, Site};
+use tehas_ports::fake::World as CodeWorld;
+use tehas_ports::{Actor, Scope};
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey0123456789abcdefghijklmnopqrstuvwxyz";
@@ -45,8 +38,8 @@ const RUKAS_TAGS: &str = "\
 5555555555555555555555555555555555555555\trefs/tags/v1.0.0
 ";
 /// How the container's user asks for pi-rukas's tags.
-const RUKAS_TAGS_ASK: &str = "incus exec workshop --cwd /home/millwright --env HOME=/home/millwright \
-     --env USER=millwright -- runuser -u millwright -- git ls-remote --tags";
+const RUKAS_TAGS_ASK: &str = "exec workshop as millwright in /home/millwright \
+     with HOME=/home/millwright with USER=millwright: git ls-remote --tags";
 /// A command as the container's user, as [`RUKAS_TAGS_ASK`] runs one.
 fn as_millwright(command: &str) -> String {
     RUKAS_TAGS_ASK.replace("git ls-remote --tags", command)
@@ -88,7 +81,7 @@ const PIN: &str = "6666666666666666666666666666666666666666";
 fn vendored_rukas(f: &Fake) -> (String, String) {
     let t = vendored();
     if t.rukas_needs_tags() {
-        f.answer(RUKAS_TAGS_ASK, 0, RUKAS_TAGS);
+        f.answer(&[RUKAS_TAGS_ASK], 0, RUKAS_TAGS);
     }
     t.rukas_target(RUKAS_TAGS)
         .expect("the vendored versions.env names a commit or a line with a tag")
@@ -105,174 +98,39 @@ fn vendored_release() -> bool {
 /// The pi-rukas part of a run alone, for a toolchain the vendored release
 /// does not have: what it ended with and what it said.
 fn rukas_run(f: &Fake, tools: &toolchain::Toolchain) -> (Result<(), Stop>, Vec<String>) {
+    made(f);
     let mut said = Vec::new();
     let got = workshop::rukas(f, tools, &mut |l: &str| said.push(l.to_owned()));
     (got, said)
 }
 
-/// How the run reads the digest the container has applied.
-const APPLIED_READ: &str = "incus exec workshop -- cat /var/lib/industry-workshop/applied";
+/// Where the container keeps the digest it has applied.
+const APPLIED: &str = "/var/lib/industry-workshop/applied";
 const HOST_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheIndustryHost root@host\n";
-
-/// Answers by the start of a command line; anything else exits 0. A
-/// command run (not asked) is recorded apart, so a second run can be
-/// shown to make nothing.
-#[derive(Default)]
-struct Fake {
-    answers: RefCell<BTreeMap<String, (i32, String)>>,
-    asked: RefCell<Vec<String>>,
-    ran: RefCell<Vec<String>>,
-    envs: RefCell<Vec<(String, String)>>,
-    inputs: RefCell<Vec<(String, String)>>,
-    /// Steps that fail when run, by the start of their command line.
-    fails: RefCell<Vec<String>>,
-    /// Standard error of an answer, by the start of its command line, in
-    /// place of "failed".
-    errors: RefCell<BTreeMap<String, String>>,
-    /// Commands that cannot be started when asked, by the start of their
-    /// command line.
-    unstarted: RefCell<Vec<String>>,
-    /// The settings repository on tehas's fake site, private, where the
-    /// token for the clone is minted (I4 slice 22c).
-    code: Code,
-    /// Who each site was made to act as.
-    reaches: RefCell<Vec<&'static str>>,
-}
 
 /// The settings repository the example names.
 const SETTINGS_REPO: &str = "example-org/industry-settings";
 
-/// The settings repository's world, private to a stranger.
-struct Code(CodeWorld);
-
-impl Default for Code {
-    fn default() -> Code {
-        Code(CodeWorld::new().named(SETTINGS_REPO).private())
-    }
+/// A host whose code host has the settings repository, private to a
+/// stranger, where the token for the clone is minted (I4 slice 22c).
+fn fake() -> Fake {
+    Fake::new(Some((
+        SETTINGS_REPO,
+        CodeWorld::new().named(SETTINGS_REPO).private(),
+    )))
 }
 
-impl Fake {
-    fn answer(&self, starts: &str, status: i32, stdout: &str) {
-        self.answers
-            .borrow_mut()
-            .insert(starts.to_owned(), (status, stdout.to_owned()));
-    }
+const ON: Service = Service::Workshop;
 
-    /// `starts` exits `status` with `stderr` and prints nothing.
-    fn answer_error(&self, starts: &str, status: i32, stderr: &str) {
-        self.answer(starts, status, "");
-        self.errors
-            .borrow_mut()
-            .insert(starts.to_owned(), stderr.to_owned());
-    }
-
-    /// What a command answers. Only what is asked is answered from the
-    /// table: a step that runs succeeds.
-    fn reply(&self, line: &str, asked: bool) -> Output {
-        if !asked {
-            let failed = self.fails.borrow().iter().any(|f| line.starts_with(f));
-            return Output {
-                status: Some(if failed { 1 } else { 0 }),
-                stderr: if failed {
-                    "failed".into()
-                } else {
-                    String::new()
-                },
-                ..Output::default()
-            };
-        }
-        let answers = self.answers.borrow();
-        let best = answers
-            .iter()
-            .filter(|(k, _)| line.starts_with(k.as_str()))
-            .max_by_key(|(k, _)| k.len());
-        let (status, stdout) = best.map_or((0, String::new()), |(_, v)| v.clone());
-        let error = best.and_then(|(k, _)| self.errors.borrow().get(k).cloned());
-        Output {
-            status: Some(status),
-            stdout: stdout.into_bytes(),
-            stderr: match error {
-                Some(e) => e,
-                None if status == 0 => String::new(),
-                None => "failed".into(),
-            },
-        }
-    }
-
-    fn ran(&self) -> Vec<String> {
-        self.ran.borrow().clone()
-    }
-
-    fn input_of(&self, contains: &str) -> Option<String> {
-        self.inputs
-            .borrow()
-            .iter()
-            .find(|(l, _)| l.contains(contains))
-            .map(|(_, t)| t.clone())
-    }
-
-    /// Every command line, asked or run, and every environment value.
-    fn every_line(&self) -> Vec<String> {
-        let mut all = self.asked.borrow().clone();
-        all.extend(self.ran.borrow().iter().cloned());
-        all.extend(self.envs.borrow().iter().map(|(k, v)| format!("{k}={v}")));
-        all
-    }
+/// The workshop's container as a first run leaves it: running, on its own
+/// isolated device.
+fn made(f: &Fake) {
+    f.made(ON, provision::create::ISOLATED);
 }
 
-fn line(program: &str, args: &[String]) -> String {
-    format!("{program} {}", args.join(" "))
-}
-
-impl Runner for Fake {
-    fn github_api(&self) -> String {
-        // Nothing listens there: no test reaches GitHub.
-        "http://127.0.0.1:9".to_owned()
-    }
-
-    fn code_host_site(&self, repo: &str, reach: Reach) -> Result<Arc<dyn Site>, String> {
-        assert_eq!(repo, SETTINGS_REPO);
-        self.reaches.borrow_mut().push(match reach {
-            Reach::App(_) => "app",
-            Reach::Operator(_) => "operator",
-            Reach::Anonymous => "anonymous",
-        });
-        Ok(Arc::new(FakeSite::new(&self.code.0)))
-    }
-
-    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        let l = line(program, args);
-        self.asked.borrow_mut().push(l.clone());
-        if self.unstarted.borrow().iter().any(|u| l.starts_with(u)) {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "incus: not found"));
-        }
-        Ok(self.reply(&l, true))
-    }
-
-    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        let l = line(program, args);
-        self.ran.borrow_mut().push(l.clone());
-        Ok(self.reply(&l, false))
-    }
-
-    fn run_env(
-        &self,
-        program: &str,
-        args: &[String],
-        env: &[(String, String)],
-    ) -> io::Result<Output> {
-        self.envs.borrow_mut().extend(env.iter().cloned());
-        self.run(program, args)
-    }
-
-    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
-        let l = line(program, args);
-        self.ran.borrow_mut().push(l.clone());
-        self.inputs
-            .borrow_mut()
-            .push((l.clone(), String::from_utf8_lossy(stdin).into_owned()));
-        Ok(self.reply(&l, false))
-    }
+/// The digest the container says it has applied.
+fn applied_is(f: &Fake, digest: &str) {
+    f.seed(ON, APPLIED, digest);
 }
 
 fn copy(from: &Path, to: &Path) {
@@ -377,54 +235,52 @@ fn full_world() -> World {
 
 /// What a container made from scratch answers: nothing is there yet.
 fn fresh(f: &Fake) {
-    f.answer("incus info workshop", 1, "");
-    f.answer("incus exec workshop --", 1, "");
-    f.answer_error(
-        APPLIED_READ,
-        1,
-        "cat: /var/lib/industry-workshop/applied: No such file or directory",
-    );
-    f.answer("sh -c test", 1, "");
-    f.answer("test -d", 1, "");
-    f.answer("grep -qxF", 1, "");
+    f.answer(&["exec workshop"], 1, "");
+    f.answer(&["sh -c test"], 1, "");
+    f.answer(&["test -d"], 1, "");
+    f.answer(&["grep -qxF"], 1, "");
     host_answers(f);
 }
 
 /// What the host and the container answer on every run.
 fn host_answers(f: &Fake) {
     f.answer(
-        "getent passwd industry-gate",
+        &["getent passwd industry-gate"],
         0,
         "industry-gate:x:997:997::/var/lib/industry-gate:/bin/sh\n",
     );
-    f.answer("id -nG industry-gate", 0, "industry-gate\n");
+    f.answer(&["id -nG industry-gate"], 0, "industry-gate\n");
     f.answer(
-        "git -C",
+        &["git -C"],
         0,
         "git@github.com:example-org/industry-settings.git\n",
     );
-    f.answer(
-        "incus exec workshop -- cat /var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_GATE_KEY.pub",
-        0,
+    f.seed(
+        ON,
+        "/var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_GATE_KEY.pub",
         GATE_PUBLIC,
     );
-    f.answer(
-        "incus exec workshop -- cat /home/millwright/pi-rukas/extension/package.json",
-        0,
+    f.seed(
+        ON,
+        "/home/millwright/pi-rukas/extension/package.json",
         RUKAS_PACKAGE,
     );
-    f.answer(RUKAS_TAGS_ASK, 0, RUKAS_TAGS);
+    f.answer(&[RUKAS_TAGS_ASK], 0, RUKAS_TAGS);
 }
 
 fn fix_repo_answers(f: &Fake, w: &World) {
     let r = w.repo.display().to_string();
     f.answer(
-        &format!("git -C {r} -c safe.directory=* remote get-url origin"),
+        &[&format!(
+            "git -C {r} -c safe.directory=* remote get-url origin"
+        )],
         0,
         "git@github.com:example-org/industry-settings.git\n",
     );
     f.answer(
-        &format!("git -C {r} -c safe.directory=* rev-parse --show-prefix"),
+        &[&format!(
+            "git -C {r} -c safe.directory=* rev-parse --show-prefix"
+        )],
         0,
         "\n",
     );
@@ -464,15 +320,15 @@ fn position(lines: &[String], contains: &str) -> usize {
 #[test]
 fn steps_in_order() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     let (commit, _) = vendored_rukas(&f);
     run(&f, &w).unwrap();
     let ran = f.ran();
-    let launch = position(&ran, "incus launch images:ubuntu/26.04 workshop");
-    assert!(ran[launch].contains("--device eth0,security.port_isolation=true"));
-    assert!(ran[launch].contains("-c limits.cpu=2 -c limits.memory=4GiB"));
+    let launch = position(&ran, "launch workshop images:ubuntu/26.04");
+    assert!(ran[launch].ends_with(" isolated"), "{}", ran[launch]);
+    assert!(ran[launch].contains("cpus=2 memory=4096MiB"));
     assert!(
         !ran[launch].contains("nesting"),
         "no nesting: the chat runs no Docker"
@@ -492,12 +348,12 @@ fn steps_in_order() {
     // looked up. A line's newest tag is looked up first.
     let checkout = format!("checkout -q --detach {commit}");
     assert_eq!(
-        f.asked.borrow().iter().any(|l| l.contains("ls-remote")),
+        f.asked().iter().any(|l| l.contains("ls-remote")),
         vendored().rukas_needs_tags(),
         "only a line asks upstream for tags"
     );
     let order = [
-        "incus launch",
+        "launch workshop",
         "useradd --create-home --shell /bin/bash millwright",
         "install -d -m 0750 -o millwright -g millwright /var/lib/industry-workshop",
         "install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/tmp",
@@ -520,7 +376,7 @@ fn steps_in_order() {
         "/home/millwright/.pi/agent/models.json",
         "/home/millwright/.config/millwright/acme-web.env",
         "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GATEWAY_KEY_MILLWRIGHT",
-        "incus file push",
+        "as workshop:/usr/local/bin/industry-workshop",
         "/etc/systemd/system/industry-workshop.service",
         "systemctl daemon-reload",
         "systemctl enable --now industry-workshop-pull.timer",
@@ -582,7 +438,7 @@ fn no_factory_is_asked_for_a_panel() {
     // `panel` command, and over http a session cannot be held in its frame.
     let w = full_world();
     with_panels(&w);
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     let said = run(&f, &w).unwrap();
@@ -593,7 +449,7 @@ fn no_factory_is_asked_for_a_panel() {
 #[test]
 fn a_changed_url_restarts_the_chat() {
     let w = full_world();
-    let first = Fake::default();
+    let first = fake();
     fresh(&first);
     fix_repo_answers(&first, &w);
     run(&first, &w).unwrap();
@@ -603,10 +459,11 @@ fn a_changed_url_restarts_the_chat() {
     written_on_the_host(&first, &w);
 
     with_panels(&w);
-    let again = Fake::default();
+    let again = fake();
     host_answers(&again);
     fix_repo_answers(&again, &w);
-    again.answer(APPLIED_READ, 0, &applied);
+    made(&again);
+    applied_is(&again, &applied);
     run(&again, &w).unwrap();
     let ran = again.ran();
     let pull = position(&ran, "systemctl start industry-workshop-pull.service");
@@ -620,10 +477,11 @@ fn a_changed_url_restarts_the_chat() {
     assert_ne!(applied, now);
 
     // Applied, a third run restarts nothing.
-    let third = Fake::default();
+    let third = fake();
     host_answers(&third);
     fix_repo_answers(&third, &w);
-    third.answer(APPLIED_READ, 0, &now);
+    made(&third);
+    applied_is(&third, &now);
     run(&third, &w).unwrap();
     assert!(third.ran().is_empty(), "{:#?}", third.ran());
 }
@@ -631,7 +489,7 @@ fn a_changed_url_restarts_the_chat() {
 #[test]
 fn second_run_changes_nothing() {
     let w = full_world();
-    let first = Fake::default();
+    let first = fake();
     fresh(&first);
     fix_repo_answers(&first, &w);
     run(&first, &w).unwrap();
@@ -640,10 +498,11 @@ fn second_run_changes_nothing() {
         .expect("the run records what it applied");
     written_on_the_host(&first, &w);
 
-    let again = Fake::default();
+    let again = fake();
     host_answers(&again);
     fix_repo_answers(&again, &w);
-    again.answer(APPLIED_READ, 0, &applied);
+    made(&again);
+    applied_is(&again, &applied);
     let said = run(&again, &w).unwrap();
     assert!(
         said.iter().any(|l| l.contains("already applied")),
@@ -652,7 +511,7 @@ fn second_run_changes_nothing() {
     let ran = again.ran();
     assert!(ran.is_empty(), "a second run made or changed: {ran:#?}");
     assert_eq!(
-        again.code.0.sent(),
+        again.code().sent(),
         0,
         "no token is minted when the clone is there"
     );
@@ -661,7 +520,7 @@ fn second_run_changes_nothing() {
 #[test]
 fn a_missing_applied_file_applies_everything() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     let said = run(&f, &w).unwrap();
@@ -692,7 +551,7 @@ const PATROL_PATHS: [&str; 6] = [
 fn patrol_cleanup(ran: &[String]) -> (usize, String) {
     let at = position(
         ran,
-        "exec workshop -- sh -c rm -rf -- /etc/sudoers.d/industry-patrol",
+        "exec workshop: sh -c rm -rf -- /etc/sudoers.d/industry-patrol",
     );
     let (_, script) = ran[at]
         .split_once(" sh -c ")
@@ -707,7 +566,7 @@ fn patrol_cleanup(ran: &[String]) -> (usize, String) {
 #[test]
 fn what_the_patrol_left_is_taken_away() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -733,7 +592,7 @@ fn what_the_patrol_left_is_taken_away() {
 #[test]
 fn the_patrol_cleanup_runs_after_the_workshop_restarts() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -785,7 +644,7 @@ fn cleanup_calls(root: &Path, script: &str, found: bool) -> (bool, String) {
 #[test]
 fn the_patrol_cleanup_passes_when_nothing_is_there() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -807,7 +666,10 @@ fn the_patrol_cleanup_passes_when_nothing_is_there() {
 
 /// A live container whose applied digest cannot be read: the run must stop
 /// before it writes anything, not take it as nothing applied.
-fn unreadable(f: &Fake, w: &World) -> String {
+fn unreadable(f: &Fake, w: &World, fault: provision::Fault) -> String {
+    made(f);
+    // The third read: pi-rukas's package.json and the gate's key come first.
+    f.port().fail(Op::Read, Times::Nth(2), fault);
     host_answers(f);
     fix_repo_answers(f, w);
     let Err(Stop::Failed(e)) = run(f, w) else {
@@ -822,42 +684,50 @@ fn unreadable(f: &Fake, w: &World) -> String {
 #[test]
 fn an_applied_digest_that_cannot_be_read_stops_and_pushes_nothing() {
     let w = full_world();
-    let f = Fake::default();
-    f.answer_error(APPLIED_READ, 1, "Error: Instance is not running");
-    let e = unreadable(&f, &w);
+    let f = fake();
+    let stopped = Fault::NotRunning(Said::new("Error: Instance is not running"));
+    let e = unreadable(&f, &w, stopped);
     assert!(e.contains("Instance is not running"), "{e}");
 
-    // The same exit with cat's own error, but not for a missing file.
-    let f = Fake::default();
-    f.answer_error(
-        APPLIED_READ,
-        1,
-        "cat: /var/lib/industry-workshop/applied: Permission denied",
+    // cat's own error, but not for a missing file.
+    let f = fake();
+    let denied = Fault::Refused(
+        Refusal::Invalid,
+        Said::new("exit 1: cat: /var/lib/industry-workshop/applied: Permission denied"),
     );
-    let e = unreadable(&f, &w);
+    let e = unreadable(&f, &w, denied);
     assert!(e.contains("Permission denied"), "{e}");
 }
 
 #[test]
 fn an_applied_digest_read_that_cannot_start_stops_and_pushes_nothing() {
     let w = full_world();
-    let f = Fake::default();
-    f.unstarted.borrow_mut().push(APPLIED_READ.to_owned());
-    let e = unreadable(&f, &w);
+    let f = fake();
+    let gone = Fault::Unreachable(Said::new("the machine host: not found"));
+    let e = unreadable(&f, &w, gone);
     assert!(e.contains("not found"), "{e}");
 }
 
 #[test]
 fn a_container_that_never_boots_stops_the_chat_and_says_where_it_is_stuck() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
-    f.answer("timeout", 1, "initializing\n");
-    let Err(Stop::Failed(e)) = run(&f, &w) else {
+    // Made by hand, stopped: it is started, and its boot never ends.
+    f.there(ON, Presence::Stopped)
+        .boots(&Target::Service(ON), &[BootStep::Waiting]);
+    let mut said = Vec::new();
+    let Err(Stop::Failed(e)) = create(&f, &w, &settings::load(&w.repo).unwrap(), &mut |l: &str| {
+        said.push(l.to_owned())
+    }) else {
         panic!("the chat must stop");
     };
     assert!(e.contains("workshop"), "{e}");
-    assert!(e.contains("initializing"), "{e}");
+    assert!(e.contains("has not booted"), "{e}");
+    assert!(
+        said.contains(&"wait for systemd: waiting".to_owned()),
+        "{said:#?}"
+    );
     assert!(
         !f.ran().iter().any(|l| l.contains("useradd")),
         "nothing runs past the wait"
@@ -867,7 +737,7 @@ fn a_container_that_never_boots_stops_the_chat_and_says_where_it_is_stuck() {
 #[test]
 fn a_changed_secret_is_applied_again() {
     let w = full_world();
-    let first = Fake::default();
+    let first = fake();
     fresh(&first);
     fix_repo_answers(&first, &w);
     run(&first, &w).unwrap();
@@ -879,10 +749,11 @@ fn a_changed_secret_is_applied_again() {
     s[2].1 = "mcpkey-acme-web-rotated-0123456789".to_owned();
     let text: String = s.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
     write_mode(&w.secrets.join("industry.env"), &text, 0o600);
-    let again = Fake::default();
+    let again = fake();
     host_answers(&again);
     fix_repo_answers(&again, &w);
-    again.answer(APPLIED_READ, 0, &applied);
+    made(&again);
+    applied_is(&again, &applied);
     run(&again, &w).unwrap();
     assert_eq!(
         again.input_of("INDUSTRY_MCP_KEY_ACME_WEB").unwrap().trim(),
@@ -900,7 +771,7 @@ fn the_workshop_gets_the_industry_key_as_a_private_file() {
     s[0].0 = "INDUSTRY_GITHUB_APP_KEY";
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let w = world(true, &pairs);
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -911,7 +782,7 @@ fn the_workshop_gets_the_industry_key_as_a_private_file() {
         .expect("the key is pushed");
     assert!(
         push.ends_with(
-            "put /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY millwright:millwright 0600"
+            "put workshop:/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY millwright:millwright 0600"
         ),
         "{push}"
     );
@@ -925,7 +796,7 @@ fn the_workshop_gets_the_industry_key_as_a_private_file() {
 #[test]
 fn secrets_travel_on_stdin() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -961,7 +832,7 @@ fn secrets_travel_on_stdin() {
         .unwrap();
     assert!(
         push.ends_with(
-            "put /var/lib/industry-workshop/secrets/INDUSTRY_MCP_KEY_ACME_WEB millwright:millwright 0600"
+            "put workshop:/var/lib/industry-workshop/secrets/INDUSTRY_MCP_KEY_ACME_WEB millwright:millwright 0600"
         ),
         "{push}"
     );
@@ -981,7 +852,7 @@ fn secrets_travel_on_stdin() {
 #[test]
 fn only_the_relays_user_gets_the_gateway_key() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -1004,7 +875,7 @@ fn only_the_relays_user_gets_the_gateway_key() {
         .unwrap();
     assert!(
         key.ends_with(
-            "put /var/lib/industry-workshop-relay/gateway-key workshop-relay:workshop-relay 0600"
+            "put workshop:/var/lib/industry-workshop-relay/gateway-key workshop-relay:workshop-relay 0600"
         ),
         "{key}"
     );
@@ -1025,14 +896,17 @@ fn only_the_relays_user_gets_the_gateway_key() {
 #[test]
 fn gate_key_is_forced_command() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
     let ran = f.ran();
     let keygen = &ran[position(&ran, "ssh-keygen")];
-    assert!(
-        keygen.contains("runuser -u millwright -- ssh-keygen -q -t ed25519 -N  -C industry-workshop-gate -f /var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_GATE_KEY"),
+    assert_eq!(
+        *keygen,
+        as_millwright(
+            "ssh-keygen -q -t ed25519 -N  -C industry-workshop-gate -f /var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_GATE_KEY"
+        ),
         "made in the container as its user, so the private key never leaves it: {keygen}"
     );
     let keys = w.l.gate_home().join(".ssh/authorized_keys");
@@ -1071,7 +945,7 @@ fn the_gate_users_keys_hold_the_gate_key_only() {
     let keys = w.l.gate_home().join(".ssh/authorized_keys");
     std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
     std::fs::write(&keys, "ssh-ed25519 AAAAOther someone\n").unwrap();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -1093,7 +967,7 @@ fn a_gate_line_leaves_industrys_keys() {
         "ssh-ed25519 AAAAOther someone\nrestrict,command=\"x\" ssh-ed25519 AAAAOld industry-workshop-gate\n",
     )
     .unwrap();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -1111,7 +985,7 @@ fn a_gate_line_leaves_industrys_keys() {
     );
 
     std::fs::write(&keys, "ssh-ed25519 AAAAOther someone\n").unwrap();
-    let again = Fake::default();
+    let again = fake();
     fresh(&again);
     fix_repo_answers(&again, &w);
     run(&again, &w).unwrap();
@@ -1121,7 +995,7 @@ fn a_gate_line_leaves_industrys_keys() {
 #[test]
 fn sudo_lets_the_gate_user_run_the_gate_as_industry_and_nothing_else() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -1183,10 +1057,10 @@ fn sudo_lets_the_gate_user_run_the_gate_as_industry_and_nothing_else() {
 #[test]
 fn a_drop_in_visudo_refuses_is_never_put_in_place() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
-    f.fails.borrow_mut().push("visudo".to_owned());
+    f.fail("visudo");
     assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
     let ran = f.ran();
     assert!(
@@ -1233,7 +1107,7 @@ fn the_gate_command_takes_only_plain_paths() {
 #[test]
 fn ssh_config_names_the_bridge_and_pins_the_host_key() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -1259,7 +1133,7 @@ fn ssh_config_names_the_bridge_and_pins_the_host_key() {
 #[test]
 fn pi_reaches_the_gateway_with_the_chats_pool() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -1289,7 +1163,7 @@ fn pi_reaches_the_gateway_with_the_chats_pool() {
 #[test]
 fn each_factory_gets_the_skills_local_settings() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -1311,14 +1185,14 @@ fn each_factory_gets_the_skills_local_settings() {
 #[test]
 fn the_settings_clone_is_read_only_and_follows_the_prefix() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     f.answer(
-        &format!(
+        &[&format!(
             "git -C {} -c safe.directory=* rev-parse --show-prefix",
             w.repo.display()
-        ),
+        )],
         0,
         "industry/\n",
     );
@@ -1353,11 +1227,11 @@ fn the_settings_clone_is_read_only_and_follows_the_prefix() {
 #[test]
 fn no_chat_is_78() {
     let w = world(false, &[]);
-    let f = Fake::default();
+    let f = fake();
     let s = settings::load(&w.repo).unwrap();
     let got = create(&f, &w, &s, &mut |_| {});
     assert!(matches!(got, Err(Stop::Settings(_))), "{got:?}");
-    assert!(f.ran().is_empty() && f.asked.borrow().is_empty());
+    assert!(f.ran().is_empty() && f.asked().is_empty());
 }
 
 #[test]
@@ -1376,7 +1250,7 @@ fn a_missing_secret_is_78_before_any_step() {
             .map(|(k, v)| (*k, v.as_str()))
             .collect();
         let w = world(true, &pairs);
-        let f = Fake::default();
+        let f = fake();
         fresh(&f);
         fix_repo_answers(&f, &w);
         let got = run(&f, &w);
@@ -1405,7 +1279,7 @@ fn an_app_key_that_cannot_sign_is_78_before_any_step() {
     s[0].1 = not_a_key.clone();
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let w = world(true, &pairs);
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     match run(&f, &w) {
@@ -1423,7 +1297,7 @@ fn an_app_key_that_cannot_sign_is_78_before_any_step() {
 #[test]
 fn the_app_key_handed_to_the_workshop_signs_a_jwt() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -1446,7 +1320,7 @@ fn with_sender(w: &World) {
 fn a_sender_without_its_key_is_78_before_any_step() {
     let w = full_world();
     with_sender(&w);
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     match run(&f, &w) {
@@ -1466,7 +1340,7 @@ fn a_senders_key_travels_on_stdin_to_workshops_secrets() {
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let w = world(true, &pairs);
     with_sender(&w);
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -1474,7 +1348,7 @@ fn a_senders_key_travels_on_stdin_to_workshops_secrets() {
     assert_eq!(f.input_of(file).unwrap().trim(), key);
     let push = f.ran().into_iter().find(|l| l.contains(file)).unwrap();
     assert!(
-        push.ends_with(&format!("put {file} millwright:millwright 0600")),
+        push.ends_with(&format!("put workshop:{file} millwright:millwright 0600")),
         "{push}"
     );
     for l in f.every_line() {
@@ -1520,7 +1394,7 @@ fn with_obeya(w: &World) {
 fn with_obeya_the_workshop_needs_its_key_before_any_step() {
     let w = full_world();
     with_obeya(&w);
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     match run(&f, &w) {
@@ -1537,7 +1411,7 @@ fn a_short_obeya_key_is_refused_without_showing_it() {
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let w = world(true, &pairs);
     with_obeya(&w);
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     match run(&f, &w) {
@@ -1558,7 +1432,7 @@ fn obeyas_key_travels_on_stdin_to_the_workshops_secrets() {
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let w = world(true, &pairs);
     with_obeya(&w);
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -1572,7 +1446,7 @@ fn obeyas_key_travels_on_stdin_to_the_workshops_secrets() {
 #[test]
 fn without_obeya_the_workshop_gets_no_obeya_key() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -1583,7 +1457,7 @@ fn without_obeya_the_workshop_gets_no_obeya_key() {
 fn with_the_wizard_the_workshop_needs_its_key_before_any_step() {
     let w = full_world();
     with_wizard(&w);
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     match run(&f, &w) {
@@ -1601,7 +1475,7 @@ fn the_wizard_s_key_travels_on_stdin_to_the_workshops_secrets() {
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let w = world(true, &pairs);
     with_wizard(&w);
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -1615,7 +1489,7 @@ fn the_wizard_s_key_travels_on_stdin_to_the_workshops_secrets() {
 #[test]
 fn without_the_wizard_the_workshop_gets_no_wizard_key() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -1628,7 +1502,7 @@ fn a_bad_app_key_is_78() {
     s[0].1 = "bm90IGEga2V5".to_owned();
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let w = world(true, &pairs);
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     assert!(matches!(run(&f, &w), Err(Stop::Settings(_))));
@@ -1639,7 +1513,7 @@ fn a_bad_app_key_is_78() {
 fn a_missing_program_stops_before_any_step() {
     let w = full_world();
     std::fs::remove_file(w.l.bin().join("industry-mcp")).unwrap();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     match run(&f, &w) {
@@ -1662,7 +1536,7 @@ fn a_missing_skill_stops_before_any_step() {
     let w = full_world();
     let skill = workshop::skill_names().next().unwrap();
     std::fs::remove_file(w.root.join("skills").join(skill).join("SKILL.md")).unwrap();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     match run(&f, &w) {
@@ -1697,14 +1571,14 @@ fn the_chat_gets_every_skill_but_release() {
 #[test]
 fn settings_not_on_github_are_78() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     f.answer(
-        &format!(
+        &[&format!(
             "git -C {} -c safe.directory=* remote get-url origin",
             w.repo.display()
-        ),
+        )],
         0,
         "/srv/git/settings.git\n",
     );
@@ -1764,14 +1638,14 @@ fn the_unit_runs_serve_as_millwright() {
 fn a_gate_user_without_a_shell_is_78_before_any_step() {
     for shell in ["/usr/sbin/nologin", "/bin/false", "", "none"] {
         let w = full_world();
-        let f = Fake::default();
+        let f = fake();
         fresh(&f);
         fix_repo_answers(&f, &w);
         if shell == "none" {
-            f.answer("getent passwd industry-gate", 2, "");
+            f.answer(&["getent passwd industry-gate"], 2, "");
         } else {
             f.answer(
-                "getent passwd industry-gate",
+                &["getent passwd industry-gate"],
                 0,
                 &format!("industry-gate:x:997:997::/var/lib/industry-gate:{shell}\n"),
             );
@@ -1794,13 +1668,13 @@ fn a_gate_user_in_any_other_group_is_78_before_any_step() {
         "fails",
     ] {
         let w = full_world();
-        let f = Fake::default();
+        let f = fake();
         fresh(&f);
         fix_repo_answers(&f, &w);
         if groups == "fails" {
-            f.answer("id -nG industry-gate", 1, "");
+            f.answer(&["id -nG industry-gate"], 1, "");
         } else {
-            f.answer("id -nG industry-gate", 0, &format!("{groups}\n"));
+            f.answer(&["id -nG industry-gate"], 0, &format!("{groups}\n"));
         }
         match run(&f, &w) {
             Err(Stop::Settings(e)) => assert!(e.contains("industry-gate"), "{groups}: {e}"),
@@ -1813,7 +1687,7 @@ fn a_gate_user_in_any_other_group_is_78_before_any_step() {
 #[test]
 fn node_is_pinned_by_its_sha256_and_checked() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -2071,7 +1945,7 @@ fn a_bad_versions_env_is_refused() {
 /// newest tag of the line is checked out, then installed.
 #[test]
 fn a_line_takes_its_newest_tag_then_installs() {
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     let (got, said) = rukas_run(&f, &following("release:0"));
     got.unwrap();
@@ -2079,12 +1953,7 @@ fn a_line_takes_its_newest_tag_then_installs() {
         said.contains(&format!("pi-rukas: release v0.15.50 ({RUKAS_COMMIT})")),
         "{said:#?}"
     );
-    assert!(
-        f.asked
-            .borrow()
-            .iter()
-            .any(|l| l.starts_with(RUKAS_TAGS_ASK))
-    );
+    assert!(f.asked().iter().any(|l| l.starts_with(RUKAS_TAGS_ASK)));
     let ran = f.ran();
     let fetch = position(&ran, "fetch --quiet --tags --force origin");
     let checkout = position(&ran, &format!("checkout -q --detach {RUKAS_COMMIT}"));
@@ -2094,9 +1963,9 @@ fn a_line_takes_its_newest_tag_then_installs() {
 
 #[test]
 fn no_answer_from_pi_rukas_stops_before_its_install() {
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
-    f.answer(RUKAS_TAGS_ASK, 128, "");
+    f.answer(&[RUKAS_TAGS_ASK], 128, "");
     let Err(Stop::Failed(e)) = rukas_run(&f, &following("release:0")).0 else {
         panic!("no tags answered, and the run went on");
     };
@@ -2138,19 +2007,17 @@ fn pinned_bun_meets_pi_rukas() {
 #[test]
 fn a_pinned_commit_upstream_lacks_stops_before_its_install() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     let (commit, _) = vendored_rukas(&f);
-    f.fails
-        .borrow_mut()
-        .push(as_millwright("git -C /home/millwright/pi-rukas checkout"));
+    f.fail(&as_millwright("git -C /home/millwright/pi-rukas checkout"));
     let Err(Stop::Failed(e)) = run(&f, &w) else {
         panic!("the pinned commit was not there, and the run went on");
     };
     assert!(e.contains("move pi-rukas to the commit"), "{e}");
     assert_eq!(
-        f.asked.borrow().iter().any(|l| l.contains("ls-remote")),
+        f.asked().iter().any(|l| l.contains("ls-remote")),
         vendored().rukas_needs_tags(),
         "only a line asks upstream for tags"
     );
@@ -2165,11 +2032,11 @@ fn a_pinned_commit_upstream_lacks_stops_before_its_install() {
 /// The same check of bun for a line as for a pin.
 #[test]
 fn a_bun_too_old_for_a_line_stops_before_its_install() {
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
-    f.answer(
-        "incus exec workshop -- cat /home/millwright/pi-rukas/extension/package.json",
-        0,
+    f.seed(
+        ON,
+        "/home/millwright/pi-rukas/extension/package.json",
         r#"{"engines":{"bun":">=9.0.0"}}"#,
     );
     let Err(Stop::Failed(e)) = rukas_run(&f, &following("release:0")).0 else {
@@ -2188,13 +2055,13 @@ fn a_bun_too_old_for_a_line_stops_before_its_install() {
 #[test]
 fn a_bun_too_old_for_pi_rukas_stops_before_its_install() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     let (commit, how) = vendored_rukas(&f);
-    f.answer(
-        "incus exec workshop -- cat /home/millwright/pi-rukas/extension/package.json",
-        0,
+    f.seed(
+        ON,
+        "/home/millwright/pi-rukas/extension/package.json",
         r#"{"engines":{"bun":">=9.0.0"}}"#,
     );
     let Err(Stop::Failed(e)) = run(&f, &w) else {
@@ -2211,50 +2078,54 @@ fn a_bun_too_old_for_pi_rukas_stops_before_its_install() {
     assert!(!ran.iter().any(|l| l.contains("visudo")), "{ran:#?}");
 }
 
+/// Each program goes in as the port puts a program in place: beside the
+/// one in use, then renamed over it, so a running program is never
+/// written over. The adapter's own tests hold that to its lines.
 #[test]
-fn programs_are_pushed_aside_then_renamed_into_place() {
+fn programs_are_put_in_place_before_the_restart() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
-    run(&f, &w).unwrap();
+    let said = run(&f, &w).unwrap();
     let ran = f.ran();
     for p in workshop::PROGRAMS {
-        let push = &ran[position(&ran, &format!("{}/{p} workshop/", w.l.bin().display()))];
-        assert!(
-            push.contains(&format!("workshop/usr/local/bin/.{p}.new ")),
-            "a running program is never written over: {push}"
-        );
-        let mv = position(
+        let install = position(
             &ran,
-            &format!("mv -f /usr/local/bin/.{p}.new /usr/local/bin/{p}"),
+            &format!(
+                "install {}/{p} as workshop:/usr/local/bin/{p}",
+                w.l.bin().display()
+            ),
         );
-        assert!(position(&ran, &format!("{p} workshop/")) < mv);
-        assert!(mv < position(&ran, "systemctl restart industry-workshop.service"));
+        assert!(install < position(&ran, "systemctl restart industry-workshop.service"));
+        let pushed = format!("push {p}");
+        let placed = format!("put {p} in place");
+        let at = |l: &str| said.iter().position(|s| s == l).unwrap();
+        assert!(at(&pushed) < at(&placed), "{said:#?}");
     }
 }
 
 #[test]
 fn the_skills_commit_goes_in_when_the_release_has_one() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
     let ran = f.ran();
     assert!(!ran.iter().any(|l| l.contains("push the skills commit")));
-    assert!(!ran.iter().any(|l| l.contains("skills/COMMIT workshop/")));
+    assert!(!ran.iter().any(|l| l.contains("skills/COMMIT workshop:")));
     let clear = position(&ran, "rm -f -- /home/millwright/.pi/agent/skills/COMMIT");
 
     std::fs::write(w.skills.join("COMMIT"), "abc\n").unwrap();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
     let ran = f.ran();
     let push = position(
         &ran,
-        "skills/COMMIT workshop/home/millwright/.pi/agent/skills/COMMIT",
+        "skills/COMMIT workshop:/home/millwright/.pi/agent/skills/COMMIT",
     );
     assert_eq!(
         position(&ran, "rm -f -- /home/millwright/.pi/agent/skills/COMMIT"),
@@ -2287,18 +2158,18 @@ fn with_repo_skill(w: &World, name: &str) {
 fn a_skill_from_another_repository_goes_in_beside_the_releases() {
     let w = full_world();
     with_repo_skill(&w, "deploy");
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
     let ran = f.ran();
     let skills = "/home/millwright/.pi/agent/skills";
     let clear = position(&ran, &format!("rm -rf -- {skills}/deploy"));
-    let push = position(&ran, &format!("skills/deploy workshop{skills}/"));
+    let push = position(&ran, &format!("skills/deploy workshop:{skills}/"));
     let own = position(&ran, &format!("chown -R root:root {skills}/deploy"));
     let read_only = position(&ran, &format!("chmod -R a-w {skills}/deploy"));
     assert!(clear < push && push < own && own < read_only);
-    let record = position(&ran, &format!("skills/REPOS workshop{skills}/REPOS"));
+    let record = position(&ran, &format!("skills/REPOS workshop:{skills}/REPOS"));
     assert!(position(&ran, &format!("rm -f -- {skills}/REPOS")) < record);
     assert!(record < position(&ran, "systemctl restart industry-workshop.service"));
 }
@@ -2310,7 +2181,7 @@ fn a_skill_from_another_repository_goes_in_beside_the_releases() {
 fn a_skill_from_another_repository_is_never_the_millwrights_to_write() {
     let w = full_world();
     with_repo_skill(&w, "deploy");
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -2331,25 +2202,25 @@ fn a_skill_from_another_repository_is_never_the_millwrights_to_write() {
 #[test]
 fn without_skills_repositories_the_containers_record_is_cleared_and_none_pushed() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
     let ran = f.ran();
     position(&ran, "rm -f -- /home/millwright/.pi/agent/skills/REPOS");
-    assert!(!ran.iter().any(|l| l.contains("skills/REPOS workshop/")));
+    assert!(!ran.iter().any(|l| l.contains("skills/REPOS workshop:")));
 }
 
 #[test]
 fn a_skill_a_repository_dropped_is_cleared_from_the_container() {
     let w = full_world();
     with_repo_skill(&w, "deploy");
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
-    f.answer(
-        "incus exec workshop -- cat /home/millwright/.pi/agent/skills/REPOS",
-        0,
+    f.seed(
+        ON,
+        "/home/millwright/.pi/agent/skills/REPOS",
         &format!("acme/skills {SKILLS_COMMIT} v0.9.0 deploy gone millwright\n"),
     );
     run(&f, &w).unwrap();
@@ -2367,7 +2238,7 @@ fn a_recorded_repository_skill_without_its_skill_md_stops_before_the_container()
     let w = full_world();
     with_repo_skill(&w, "deploy");
     std::fs::remove_file(w.skills.join("deploy/SKILL.md")).unwrap();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     let Err(Stop::Failed(e)) = run(&f, &w) else {
@@ -2381,7 +2252,7 @@ fn a_recorded_repository_skill_without_its_skill_md_stops_before_the_container()
 fn a_repository_skill_changes_what_the_container_has_applied() {
     let w = full_world();
     let digest = |w: &World| {
-        let f = Fake::default();
+        let f = fake();
         fresh(&f);
         fix_repo_answers(&f, w);
         run(&f, w).unwrap();
@@ -2402,7 +2273,7 @@ fn a_repository_skill_changes_what_the_container_has_applied() {
 fn a_change_to_the_settings_the_workshop_starts_with_restarts_it() {
     let w = full_world();
     let applied = |w: &World| {
-        let f = Fake::default();
+        let f = fake();
         fresh(&f);
         fix_repo_answers(&f, w);
         run(&f, w).unwrap();
@@ -2482,7 +2353,7 @@ fn written_on_the_host(first: &Fake, w: &World) {
 #[test]
 fn nothing_opens_dev_stdin() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -2543,7 +2414,7 @@ fn the_app_key_under_the_industrys_name_alone_starts_the_workshop() {
     s[0].0 = "INDUSTRY_GITHUB_APP_KEY";
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let w = world(true, &pairs);
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -2580,14 +2451,14 @@ fn a_secret_under_an_old_name_is_handed_to_no_one() {
     s.extend(old.iter().map(|(k, v)| (*k, (*v).to_owned())));
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let w = world(true, &pairs);
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
     let mut seen = f.every_line();
-    for (line, text) in f.inputs.borrow().iter() {
-        seen.push(line.clone());
-        seen.push(text.clone());
+    for (line, text) in f.inputs() {
+        seen.push(line);
+        seen.push(text);
     }
     for (name, value) in old {
         for text in &seen {
@@ -2600,7 +2471,7 @@ fn a_secret_under_an_old_name_is_handed_to_no_one() {
 #[test]
 fn the_container_gets_the_sign_in_under_the_apps_names() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
@@ -2620,15 +2491,15 @@ fn the_container_gets_the_sign_in_under_the_apps_names() {
 #[test]
 fn the_first_clone_reads_the_settings_with_its_own_gh_and_leaves_pis_alone() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
     // The token is minted as the App for the settings repository alone,
     // to read its code only.
     assert_eq!(*f.reaches.borrow(), ["app"]);
-    assert_eq!(f.code.0.sent(), 1, "one mint for the clone");
-    assert_eq!(f.code.0.sent_by(&Actor::Ours(Scope::Files)), 1);
+    assert_eq!(f.code().sent(), 1, "one mint for the clone");
+    assert_eq!(f.code().sent_by(&Actor::Ours(Scope::Files)), 1);
     // It goes to the pull's gh directory, which the clone runs with.
     let hosts = f
         .input_of("/var/lib/industry-workshop/pull-gh/hosts.yml")
@@ -2640,7 +2511,7 @@ fn the_first_clone_reads_the_settings_with_its_own_gh_and_leaves_pis_alone() {
         .find(|l| l.contains("git clone --quiet --config credential.helper"))
         .unwrap();
     assert!(
-        clone.contains("GH_CONFIG_DIR=/var/lib/industry-workshop/pull-gh "),
+        clone.contains("with GH_CONFIG_DIR=/var/lib/industry-workshop/pull-gh:"),
         "{clone}"
     );
     // pi's gh directory gets nothing from create: serve writes it with the
@@ -2673,7 +2544,7 @@ fn without_github_the_old_app_id_secret_makes_no_workshop() {
         .replace("[github]\napp_id = 123456\n", "");
     assert!(!text.contains("[github]"));
     std::fs::write(&toml, text).unwrap();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     let e = format!("{:?}", run(&f, &w).unwrap_err());
@@ -2687,7 +2558,7 @@ fn without_github_the_old_app_id_secret_makes_no_workshop() {
 #[test]
 fn with_github_the_workshop_gets_no_old_app_id() {
     let w = full_world();
-    let f = Fake::default();
+    let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
