@@ -6,7 +6,8 @@
 use std::time::Duration;
 
 use provision::{
-    FakeMachines, GuestCommand, IncusMachines, Machines, Presence, Replay, Run, Sample, Secret, Who,
+    FakeMachines, GuestCommand, GuestPath, IncusMachines, Machines, Mode, Owner, Presence, PutFile,
+    Replay, Run, Sample, Secret, Service, Target, UserName, Who,
 };
 
 use crate::machine_laws::{a, secret_file};
@@ -96,4 +97,48 @@ fn a_secret_shows_only_its_length() {
         shown.contains(&format!("Secret({} bytes)", TOKEN.len())),
         "{shown}"
     );
+}
+
+/// A file root's and read through a group, as the wizard's and Obeya's
+/// secrets are: the adapter writes `root:<group>` and the mode, and the
+/// body goes on standard input alone.
+#[test]
+fn a_file_read_through_a_group_is_put_root_s_and_its_body_on_stdin() {
+    let path = "/etc/industry-wizard/key.env";
+    let argv: Vec<String> = [
+        "incus",
+        "exec",
+        "wizard",
+        "--",
+        "sh",
+        "-c",
+        provision::PUT_SH,
+        "put",
+        path,
+        "root:wizard",
+        "0640",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let body = Secret::new(format!("INDUSTRY_WIZARD_KEY={TOKEN}\n"));
+    let m = IncusMachines::new(Replay::new(&[answering(argv.clone(), &body)]));
+    let to = PutFile {
+        path: GuestPath::new(path).unwrap(),
+        owner: Owner::Group(UserName::new("wizard").unwrap()),
+        mode: Mode::new(0o640).unwrap(),
+    };
+    m.put(&Target::Service(Service::Wizard), &to, &body)
+        .unwrap();
+    assert!(
+        m.transport().missed().is_empty(),
+        "{:?}",
+        m.transport().missed()
+    );
+    let asked = m.transport().asked();
+    assert_eq!(
+        asked,
+        [(argv, Some(body.len()))],
+        "the line whole, and the input's length alone"
+    );
+    assert!(!asked[0].0.iter().any(|w| w.contains(TOKEN)));
 }

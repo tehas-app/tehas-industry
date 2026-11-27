@@ -618,11 +618,13 @@ fn the_container_is_a_nested_system_container_of_the_factorys_size() {
     };
     assert_eq!(
         steps[0].act,
-        on(MachineAct::Launch {
-            image: "images:ubuntu/26.04".to_owned(),
-            cpus: 4,
-            memory_gib: 8,
-        })
+        on(MachineAct::Launch(provision::MachineSpec {
+            image: provision::Image::new("images:ubuntu/26.04").unwrap(),
+            size: Size::new(4, 8 * 1024).unwrap(),
+            apparmor: None,
+            nic: ISOLATED,
+            kind: provision::Kind::Factory,
+        }))
     );
     assert_eq!(steps[0].unless, None, "the port asks first");
     let root = |program: &str, args: &[&str]| GuestCommand::new(program, args).unwrap();

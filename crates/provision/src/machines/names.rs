@@ -75,6 +75,13 @@ pub enum Service {
 }
 
 impl Service {
+    const ALL: [Service; 3] = [Service::Workshop, Service::Wizard, Service::Obeya];
+
+    /// The service whose container is named `name`.
+    pub fn named(name: &str) -> Option<Service> {
+        Service::ALL.into_iter().find(|s| s.name() == name)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Service::Workshop => settings::WORKSHOP_CONTAINER,
@@ -92,6 +99,18 @@ pub enum Target {
 }
 
 impl Target {
+    /// The machine named `name`. The variant follows the name: a service's
+    /// container's name is always that service, since the host has one
+    /// machine of a name, and any other valid name is a factory's machine.
+    /// A factory named as a service would be taken for its container; the
+    /// settings refuse the workshop's name, not the wizard's or Obeya's.
+    pub fn of(name: &str) -> Result<Target, Invalid> {
+        match Service::named(name) {
+            Some(s) => Ok(Target::Service(s)),
+            None => MachineName::new(name).map(Target::Factory),
+        }
+    }
+
     pub fn name(&self) -> &str {
         match self {
             Target::Factory(m) => m.as_str(),
