@@ -423,18 +423,16 @@ pub enum Stop {
 /// is, so a dirty file blocks every later settings pull.
 fn checkout_is_clean<R: Runner>(runner: &R, repo: &Path, file: &str) -> Result<(), Stop> {
     let repo_text = repo.display().to_string();
+    let words = crate::git::argv(&[
+        "-C",
+        repo_text.as_str(),
+        "status",
+        "--porcelain",
+        "--",
+        file,
+    ]);
     let out = runner
-        .ask(
-            "git",
-            &[
-                "-C".to_owned(),
-                repo_text.clone(),
-                "status".to_owned(),
-                "--porcelain".to_owned(),
-                "--".to_owned(),
-                file.to_owned(),
-            ],
-        )
+        .ask(words[0], &create::strings(&words[1..]))
         .map_err(|e| Stop::Failed(e.to_string()))?;
     if !out.ok() {
         return Err(Stop::Failed(format!(

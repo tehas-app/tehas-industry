@@ -2954,19 +2954,19 @@ pub fn install<R: Runner>(
         settings::Source::Checkout { platform } => {
             let checkout = work.0.join("platform");
             say(&format!("clone the platform at {}", f.tag));
-            let clone: Vec<String> = [
+            let checkout_text = checkout.display().to_string();
+            let words = crate::git::argv(&[
                 "clone",
                 "--quiet",
                 "--branch",
                 &f.tag,
                 "--",
                 platform,
-                &checkout.display().to_string(),
-            ]
-            .map(str::to_owned)
-            .to_vec();
+                &checkout_text,
+            ]);
+            let clone = strings(&words[1..]);
             let out = runner
-                .run("git", &clone)
+                .run(words[0], &clone)
                 .map_err(|e| format!("clone the platform: {e}"))?;
             if !out.ok() {
                 return Err(format!("clone the platform: {}", out.failure()));
