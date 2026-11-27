@@ -92,3 +92,16 @@ impl Runner for Host {
 pub fn step_line(s: &provision::create::Step) -> &provision::create::HostLine {
     s.line().expect("a step on the host")
 }
+
+/// The command line a step runs, as its runner is asked it: a step on the
+/// host as it is, a step on a machine as the machine port writes it. Its
+/// `unless` is not asked.
+pub fn line_of(s: &provision::create::Step) -> String {
+    let host = Host::default();
+    let step = provision::create::Step {
+        unless: None,
+        ..s.clone()
+    };
+    provision::create::run_steps(&host, &[step], &mut |_: &str| {}).expect("the step runs");
+    host.calls.borrow().last().cloned().expect("a call")
+}

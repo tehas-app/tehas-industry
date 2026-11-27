@@ -20,7 +20,7 @@ use provision::lifecycle::{
 };
 use provision::{
     Call, Ended, FakeMachines, Fault, Force, GuestCommand, Ids, LostAs, MachineName, Machines,
-    Note, Op, Presence, Ran, Said, Target, Times, UserName, Who, odd,
+    Note, Op, Presence, Ran, Refusal, Said, Target, Times, UserName, Who, odd,
 };
 use serde_json::{Value, json};
 
@@ -54,9 +54,6 @@ struct Fake {
     containing: Mutex<Vec<(String, Output)>>,
     /// The App each login was asked of, by its ID (the App's setup).
     logins: Mutex<Vec<u64>>,
-    /// What each `incus file push` carried, by destination, read while the
-    /// source was still there.
-    pushed: Mutex<Vec<(String, String)>>,
 }
 
 impl Fake {
@@ -98,16 +95,6 @@ impl Fake {
                 ("incus config get a limits.cpu", "4\n"),
                 ("incus config get a limits.memory", "8GiB\n"),
             ];
-            // The release prints its settings rules for the install's
-            // check, unless a test answers otherwise.
-            if line.ends_with("/tehas/current/libexec/console settings rules --json") {
-                return out(
-                    0,
-                    r#"{"api":1,"required":["TEHAS_REPO"],"roles":[],"settings":[
-{"name":"TEHAS_REPO","rule":"repo","when":"required","default":null,"reason":"expected owner/name"}]}"#,
-                    "",
-                );
-            }
             let stdout = sized
                 .iter()
                 .find(|(starts, _)| line.starts_with(starts))
@@ -200,30 +187,11 @@ impl Runner for Fake {
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        if program == "incus"
-            && args.len() > 3
-            && args[..2] == ["file", "push"]
-            && let Ok(text) = std::fs::read_to_string(&args[2])
-        {
-            self.pushed.lock().unwrap().push((args[3].clone(), text));
-        }
         self.ask(program, args)
     }
 
-    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
-        let line = format!("input: {program} {}", args.join(" "));
-        // The release takes every value of the install's check: one answer
-        // per name and value pair.
-        if line.ends_with("/tehas/current/libexec/console settings valid") {
-            self.keep(line);
-            let pairs = stdin.iter().filter(|b| **b == 0).count() / 2;
-            return Ok(Output {
-                status: Some(0),
-                stdout: b"0\0\0".repeat(pairs),
-                stderr: String::new(),
-            });
-        }
-        Ok(self.reply(line))
+    fn input(&self, program: &str, args: &[String], _: &[u8]) -> io::Result<Output> {
+        Ok(self.reply(format!("input: {program} {}", args.join(" "))))
     }
 
     fn github_api(&self) -> String {
@@ -266,8 +234,62 @@ impl Default for Port {
             said: String::new(),
         };
         m.answer(&a(), &Who::Root, &slice, &[seen]);
+        // The release prints its settings rules for the install's check, and
+        // takes every value of it: one answer per name and value pair.
+        m.guest(|_, run, stdin, _| {
+            if !run
+                .cmd
+                .program()
+                .ends_with("/tehas/current/libexec/console")
+            {
+                return None;
+            }
+            let stdout = match run.cmd.args() {
+                [s, r, j] if s == "settings" && r == "rules" && j == "--json" => {
+                    RULES.as_bytes().to_vec()
+                }
+                [s, v] if s == "settings" && v == "valid" => {
+                    b"0\0\0".repeat(stdin.iter().filter(|b| **b == 0).count() / 2)
+                }
+                _ => return None,
+            };
+            Some(ran(0, &stdout))
+        });
         Port(m)
     }
+}
+
+const RULES: &str = r#"{"api":1,"required":["TEHAS_REPO"],"roles":[],"settings":[
+{"name":"TEHAS_REPO","rule":"repo","when":"required","default":null,"reason":"expected owner/name"}]}"#;
+
+fn ran(code: i32, stdout: &[u8]) -> Ran {
+    Ran {
+        ended: Ended::Exit(code),
+        stdout: stdout.to_vec(),
+        said: String::new(),
+    }
+}
+
+/// The factory's user, with its systemd manager reachable.
+fn the_user() -> Who {
+    Who::User {
+        name: UserName::new("tehas").unwrap(),
+        session: Some(1001),
+    }
+}
+
+/// `cmd` as the factory's user exits `codes` in turn, the last again.
+fn user_exits(f: &Fake, cmd: &[&str], codes: &[i32]) {
+    let c = GuestCommand::new(cmd[0], &cmd[1..]).unwrap();
+    let answers: Vec<Ran> = codes.iter().map(|code| ran(*code, b"")).collect();
+    f.port().answer(&a(), &the_user(), &c, &answers);
+}
+
+/// The script `tehas update --to <tag>` runs in, as the factory's user.
+fn update_script(tag: &str) -> String {
+    format!(
+        ". /home/tehas/tehas/env.sh; exec /home/tehas/tehas/current/bin/tehas update --to {tag}"
+    )
 }
 
 fn name() -> MachineName {
@@ -289,13 +311,31 @@ fn told(c: &Call) -> String {
         Call::SetNote(m, n, text) => format!("port set note {} {n:?} {text}", m.as_str()),
         Call::ClearNote(m, n) => format!("port clear note {} {n:?}", m.as_str()),
         Call::Exec(t, run, _) => format!(
-            "port exec {} as {:?} within {:?}: {} {}",
+            "port exec {} as {:?}{} within {:?}: {} {}",
             t.name(),
             run.who,
+            run.cwd
+                .as_ref()
+                .map_or(String::new(), |c| format!(" in {}", c.as_str())),
             run.within,
             run.cmd.program(),
             run.cmd.args().join(" ")
         ),
+        Call::Push(t, from, to, tree) => {
+            let owned = match (to.owner, to.mode) {
+                (Some(ids), Some(mode)) => {
+                    format!(" as {}:{} mode {:04o}", ids.uid, ids.gid, mode.bits())
+                }
+                _ => String::new(),
+            };
+            format!(
+                "port push{} {} {}{}{owned}",
+                if *tree { " --recursive" } else { "" },
+                from.as_str(),
+                t.name(),
+                to.path.as_str()
+            )
+        }
         other => format!("port {other:?}"),
     }
 }
@@ -350,9 +390,6 @@ fn asked(reason: Option<&str>) -> Hold {
 fn quiet() -> impl FnMut(&str) {
     |_: &str| {}
 }
-
-const PATH: &str = "PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 // --- The machine's state ----------------------------------------------------
 
@@ -843,7 +880,8 @@ async fn a_note_write_that_times_out_leaves_the_drain() {
     .unwrap();
     assert!(
         said.iter()
-            .any(|l| l == "no answer in 25s; the drain holds, but the sweep will not show why"),
+            .any(|l| l
+                == "incus: no answer in 25s; the drain holds, but the sweep will not show why"),
         "{said:?}"
     );
     assert_eq!(
@@ -1458,10 +1496,10 @@ async fn upgrade_drains_swaps_the_checkout_installs_checks_and_undrains() {
         &[
             "tehas@a drain --wait",
             "git clone --quiet --branch v2.31.0",
-            "-- rm -rf -- /home/tehas/tehas-upgrade",
-            "incus file push --recursive",
-            "-- mv -T /home/tehas/tehas/platform /home/tehas/tehas-upgrade/old",
-            "-- mv -T /home/tehas/tehas-upgrade/platform /home/tehas/tehas/platform",
+            ": rm -rf -- /home/tehas/tehas-upgrade",
+            "port push --recursive",
+            ": mv -T /home/tehas/tehas/platform /home/tehas/tehas-upgrade/old",
+            ": mv -T /home/tehas/tehas-upgrade/platform /home/tehas/tehas/platform",
             "./install.sh --check",
             "tehas@a api --json",
             "port exec a as Root within Within(25s): rm -rf -- /home/tehas/tehas-upgrade",
@@ -1469,10 +1507,8 @@ async fn upgrade_drains_swaps_the_checkout_installs_checks_and_undrains() {
         ],
     );
     assert!(
-        calls
-            .iter()
-            .any(|c| c.starts_with("incus file push --recursive")
-                && c.ends_with("a/home/tehas/tehas-upgrade/")),
+        calls.iter().any(|c| c.starts_with("port push --recursive")
+            && c.ends_with("a/home/tehas/tehas-upgrade/")),
         "staged beside ~/tehas, not in it: {calls:#?}"
     );
     assert!(said.contains(&"at v2.31.0".to_owned()), "{said:?}");
@@ -1483,13 +1519,21 @@ async fn upgrade_drains_swaps_the_checkout_installs_checks_and_undrains() {
 /// and unmarked.
 #[tokio::test]
 async fn an_old_checkout_out_of_reach_is_said_not_a_failed_upgrade() {
+    // Out of reach for the last run on the machine alone: every run of the
+    // install has had its answer.
+    let whole = upgradable("v2.30.0", "v2.31.0");
+    run_upgrade(&whole, &Dirs::new("v2.31.0")).await.0.unwrap();
+    let runs = whole
+        .port()
+        .calls()
+        .iter()
+        .filter(|c| c.op() == Op::Exec)
+        .count();
     let d = Dirs::new("v2.31.0");
     let f = upgradable("v2.30.0", "v2.31.0");
-    // Out of reach once the machine steps and the install's slice check
-    // have asked: whether it runs, its user, the reload and the slice.
     f.port().fail(
         Op::Exec,
-        Times::After(4),
+        Times::After(runs - 1),
         Fault::Unreachable(Said::new("cannot reach the machine host")),
     );
     let (r, said) = run_upgrade(&f, &d).await;
@@ -1678,14 +1722,7 @@ async fn upgrade_refuses_a_persons_limit() {
 async fn a_failed_install_leaves_the_factory_drained() {
     let d = Dirs::new("v2.31.0");
     let f = upgradable("v2.30.0", "v2.31.0");
-    f.answer(
-        &format!(
-            "incus exec a --cwd /home/tehas/tehas/platform --env XDG_RUNTIME_DIR=/run/user/1001 \
-             --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} -- runuser -u tehas -- \
-             ./install.sh --check"
-        ),
-        &[out(1, "", "")],
-    );
+    user_exits(&f, &["./install.sh", "--check"], &[1]);
     let (r, _) = run_upgrade(&f, &d).await;
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
@@ -1717,20 +1754,16 @@ async fn a_wrong_tag_after_the_install_leaves_the_factory_drained() {
 
 // --- Upgrade from a release ---------------------------------------------------
 
-const UPDATE: &str = "incus exec a --cwd /home/tehas --env XDG_RUNTIME_DIR=/run/user/1001 \
-    --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus";
+/// A run as the factory's user in its home, with its units reachable.
+const UPDATE: &str =
+    "port exec a as User { name: UserName(\"tehas\"), session: Some(1001) } in /home/tehas within";
 
 #[tokio::test]
 async fn upgrade_to_a_release_that_moves_a_pin_levels_the_tools_before_the_check() {
     let d = Dirs::release("v2.31.0");
     let f = upgradable("v2.30.0", "v2.31.0");
-    let check = format!(
-        "incus exec a --cwd /home/tehas/tehas/current --env XDG_RUNTIME_DIR=/run/user/1001 \
-         --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} -- runuser -u tehas -- \
-         ./install.sh --check"
-    );
     // Dependencies NOT OK until bootstrap.sh user has run, then all OK.
-    f.answer(&check, &[out(1, "", ""), out(0, "", "")]);
+    user_exits(&f, &["./install.sh", "--check"], &[1, 0]);
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
     in_order(
@@ -1761,10 +1794,10 @@ async fn upgrade_from_a_release_is_tehas_update_to_then_the_install_again() {
         &calls,
         &[
             "tehas@a drain --wait",
-            "runuser -u tehas -- bash -c . /home/tehas/tehas/env.sh; \
+            ": bash -c . /home/tehas/tehas/env.sh; \
              exec /home/tehas/tehas/current/bin/tehas update --to v2.31.0",
             "/home/tehas/tehas/current/bin/tehas setup --repo acme/a --labelers alice --control-issue 7",
-            "--cwd /home/tehas/tehas/current ",
+            " in /home/tehas/tehas/current ",
             "tehas@a api --json",
             "tehas@a limit clear",
         ],
@@ -1772,7 +1805,7 @@ async fn upgrade_from_a_release_is_tehas_update_to_then_the_install_again() {
     assert!(
         calls
             .iter()
-            .any(|c| c.contains("--cwd /home/tehas/tehas/current ")
+            .any(|c| c.contains(" in /home/tehas/tehas/current ")
                 && c.ends_with("./install.sh --check")),
         "the install runs from the release: {calls:#?}"
     );
@@ -1798,13 +1831,7 @@ async fn upgrade_from_a_release_is_tehas_update_to_then_the_install_again() {
 async fn a_failed_tehas_update_leaves_the_factory_drained() {
     let d = Dirs::release("v2.31.0");
     let f = upgradable("v2.30.0", "v2.31.0");
-    f.answer(
-        &format!(
-            "{UPDATE} --env {PATH} -- runuser -u tehas -- bash -c . /home/tehas/tehas/env.sh; \
-             exec /home/tehas/tehas/current/bin/tehas update --to v2.31.0"
-        ),
-        &[out(1, "", "")],
-    );
+    user_exits(&f, &["bash", "-c", &update_script("v2.31.0")], &[1]);
     let (r, _) = run_upgrade(&f, &d).await;
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
@@ -1817,7 +1844,7 @@ async fn a_failed_tehas_update_leaves_the_factory_drained() {
 }
 
 /// The instance files pushed before `tehas update`, as the fake recorded
-/// them: each `incus file push` line naming a file of the instance directory.
+/// them: each push naming a file of the instance directory.
 fn early_pushes(calls: &[String]) -> Vec<String> {
     let at = calls
         .iter()
@@ -1825,7 +1852,7 @@ fn early_pushes(calls: &[String]) -> Vec<String> {
         .expect("tehas update");
     calls[..at]
         .iter()
-        .filter(|c| c.starts_with("incus file push ") && c.contains(".config/tehas/instance/"))
+        .filter(|c| c.starts_with("port push ") && c.contains(".config/tehas/instance/"))
         .cloned()
         .collect()
 }
@@ -1851,8 +1878,9 @@ async fn upgrade_from_a_release_pushes_the_instance_files_before_tehas_update() 
     // login: neither is looked up, and no pushed copy names them.
     let logins = f.logins.lock().unwrap().clone();
     assert!(logins.is_empty(), "{logins:?}");
-    for (to, text) in f.pushed.lock().unwrap().iter() {
-        if to.ends_with("/instance.env") {
+    for (_, to, text) in f.port().pushed() {
+        let text = String::from_utf8(text).unwrap();
+        if to.as_str().ends_with("/instance.env") {
             assert!(!text.contains("TEHAS_GITHUB_APP_INSTALLATION"), "{text}");
             assert!(!text.contains("TEHAS_BOT_LOGIN"), "{text}");
         }
@@ -1860,17 +1888,13 @@ async fn upgrade_from_a_release_pushes_the_instance_files_before_tehas_update() 
     let instance = provision::create::instance_on_machine("tehas");
     let dir = d.repo.join("factories/a");
     let pushed = early_pushes(&calls);
-    // `incus file push <from> <to> --uid ...`: the machine's name is glued
-    // to the destination, so compare the two paths on their own.
+    // `port push <from> <to> as ...`: the machine's name is glued to the
+    // destination, so compare the two paths on their own.
     let parts = |line: &str| {
         let a: Vec<&str> = line.split_whitespace().collect();
-        assert_eq!(a[..3], ["incus", "file", "push"], "{line}");
-        assert_eq!(
-            a[5..],
-            ["--uid", "1001", "--gid", "1001", "--mode", "0600"],
-            "{line}"
-        );
-        (a[3].to_owned(), a[4].to_owned())
+        assert_eq!(a[..2], ["port", "push"], "{line}");
+        assert_eq!(a[4..], ["as", "1001:1001", "mode", "0600"], "{line}");
+        (a[2].to_owned(), a[3].to_owned())
     };
     // The push of `instance.env` is the only one industry reads from a
     // directory of its own: the copy with the size's concurrency, which is
@@ -1926,10 +1950,20 @@ async fn upgrade_from_a_release_pushes_the_tokens_before_tehas_update() {
     assert!(
         calls[..update]
             .iter()
-            .any(|c| c.starts_with("incus file push ") && c.contains(&format!(" {to} "))),
+            .any(|c| c.starts_with("port push ") && c.contains(&format!(" {to} "))),
         "the tokens are pushed before tehas update: {calls:#?}"
     );
-    let pushed = f.pushed.lock().unwrap().clone();
+    let pushed: Vec<(String, String)> = f
+        .port()
+        .pushed()
+        .into_iter()
+        .map(|(t, p, text)| {
+            (
+                format!("{}{}", t.name(), p.as_str()),
+                String::from_utf8(text).unwrap(),
+            )
+        })
+        .collect();
     let first = pushed
         .iter()
         .find(|(dest, _)| dest == to)
@@ -2001,7 +2035,7 @@ async fn no_drain_upgrade_pushes_no_instance_file() {
     assert!(
         !calls
             .iter()
-            .any(|c| c.starts_with("incus file push ") && c.contains(".config/tehas/")),
+            .any(|c| c.starts_with("port push ") && c.contains(".config/tehas/")),
         "--no-drain writes nothing to the machine: {calls:#?}"
     );
     assert!(
@@ -2015,9 +2049,10 @@ async fn no_drain_upgrade_pushes_no_instance_file() {
 async fn a_failed_push_of_the_instance_files_leaves_the_factory_drained() {
     let d = Dirs::release("v2.31.0");
     let f = upgradable("v2.30.0", "v2.31.0");
-    f.answer(
-        "incus file push",
-        &[out(1, "", "incus: the container is read only")],
+    f.port().fail(
+        Op::Push,
+        Times::Always,
+        Fault::Refused(Refusal::Invalid, Said::new("the container is read only")),
     );
     let (r, _) = run_upgrade(&f, &d).await;
     let (code, e) = outcome(r);
@@ -2067,13 +2102,7 @@ async fn no_drain_upgrade_leaves_a_persons_limit() {
 async fn a_failed_no_drain_upgrade_does_not_claim_a_drain() {
     let d = Dirs::release("v2.31.0");
     let f = upgradable("v2.30.0", "v2.31.0");
-    f.answer(
-        &format!(
-            "{UPDATE} --env {PATH} -- runuser -u tehas -- bash -c . /home/tehas/tehas/env.sh; \
-             exec /home/tehas/tehas/current/bin/tehas update --to v2.31.0"
-        ),
-        &[out(1, "", "")],
-    );
+    user_exits(&f, &["bash", "-c", &update_script("v2.31.0")], &[1]);
     let (r, _) = run_upgrade_with(&f, &d, true).await;
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
@@ -2242,13 +2271,7 @@ async fn upgrade_with_a_tag_installs_at_it_even_from_a_checkout() {
 async fn an_upgrade_that_bumps_the_tag_and_fails_on_the_machine_says_it_is_not_committed() {
     let d = Dirs::release("v2.30.0");
     let f = upgradable("v2.30.0", "v2.31.0");
-    f.answer(
-        &format!(
-            "{UPDATE} --env {PATH} -- runuser -u tehas -- bash -c . /home/tehas/tehas/env.sh; \
-             exec /home/tehas/tehas/current/bin/tehas update --to v2.31.0"
-        ),
-        &[out(1, "", "")],
-    );
+    user_exits(&f, &["bash", "-c", &update_script("v2.31.0")], &[1]);
     let (r, said) = run_tag(&f, &d, "v2.31.0").await;
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");

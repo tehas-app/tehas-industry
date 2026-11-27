@@ -9,11 +9,11 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use super::{
-    Boot, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got, GuestCommand, GuestFile,
-    GuestPath, HostCommand, HostPath, Ids, Limits, MachineHost, MachineName, MachineSpec,
-    MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool, Presence, ProgramName,
-    PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size, Status, Target,
-    UserName, Version, Who,
+    Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got, GuestCommand,
+    GuestFile, GuestPath, HostCommand, HostPath, Ids, Limits, MachineHost, MachineName,
+    MachineSpec, MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool, Presence,
+    ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size, Status,
+    Target, UserName, Version, Who,
 };
 
 /// One call the fake was asked, with what a test may assert on. A secret
@@ -107,6 +107,8 @@ pub enum Times {
     Once,
     /// After `n` calls of the operation that worked, on every call.
     After(usize),
+    /// The call after `n` that worked, alone.
+    Nth(usize),
 }
 
 /// How a call that was carried out loses its answer.
@@ -126,13 +128,27 @@ pub enum BootStep {
     Running,
 }
 
-/// No answer: for a write, it may have happened.
+/// No answer within the bound on a question, in the words the Incus
+/// adapter says it with: for a write, it may have happened.
 pub fn times_out(op: Op) -> Fault {
+    no_answer(op, Duration::from_secs(25))
+}
+
+fn no_answer(op: Op, bound: Duration) -> Fault {
     Fault::NoAnswer {
         op,
-        bound: Duration::from_secs(25),
+        bound,
         sent: if op.writes() { Sent::Maybe } else { Sent::No },
-        said: Said::new("no answer in 25s"),
+        said: Said::new(&format!("incus: no answer in {bound:?}")),
+    }
+}
+
+/// A run's lack of an answer names the run's own bound, as the adapter's
+/// does.
+fn at_its_bound(f: Fault, run: &Run) -> Fault {
+    match (f, run.within) {
+        (Fault::NoAnswer { op, .. }, Bound::Within(d)) => no_answer(op, d),
+        (f, _) => f,
     }
 }
 
@@ -157,7 +173,7 @@ struct Machine {
     nic: Option<Nic>,
     notes: BTreeMap<Note, String>,
     users: BTreeMap<UserName, Ids>,
-    files: BTreeMap<GuestPath, Vec<u8>>,
+    files: Files,
     disk_used: RootUsage,
     boots: VecDeque<BootStep>,
 }
@@ -171,10 +187,23 @@ struct Failing {
     applied: bool,
 }
 
+/// A machine's files by path, as pushes, puts and a test's guest commands
+/// leave them.
+pub type Files = BTreeMap<GuestPath, Vec<u8>>;
+
+/// How a test's machine answers a run no answer was given for: from the
+/// run, what it was given on its standard input and the machine's files,
+/// which it may change. None leaves the run to the next, or to exit 0.
+type Guest = Box<dyn Fn(&Target, &Run, &[u8], &mut Files) -> Option<Ran> + Send>;
+
 #[derive(Default)]
 struct World {
     machines: BTreeMap<Target, Machine>,
     answers: BTreeMap<(Target, Who, GuestCommand), VecDeque<Ran>>,
+    guests: Vec<Guest>,
+    /// The users a machine launched at a target has: the ones its first
+    /// steps make, for a test that launches it.
+    launch_users: BTreeMap<Target, BTreeMap<UserName, Ids>>,
     version: Option<Version>,
     pool: bool,
     bridge: Option<Bridge>,
@@ -191,6 +220,7 @@ pub struct FakeMachines {
     world: Mutex<World>,
     calls: Mutex<Vec<Call>>,
     bodies: Mutex<Vec<(Target, GuestPath, Vec<u8>)>>,
+    pushed: Mutex<Vec<(Target, GuestPath, Vec<u8>)>>,
     lost: Mutex<Option<Fault>>,
 }
 
@@ -262,6 +292,17 @@ impl FakeMachines {
         })
     }
 
+    /// A machine launched at `t` has the user `name`, as the steps after
+    /// its launch make it.
+    pub fn launches_with(&self, t: &Target, name: &UserName, ids: Ids) -> &Self {
+        self.world()
+            .launch_users
+            .entry(t.clone())
+            .or_default()
+            .insert(name.clone(), ids);
+        self
+    }
+
     pub fn file(&self, t: &Target, path: &GuestPath, bytes: &[u8]) -> &Self {
         self.with_machine(t, |m| {
             m.files.insert(path.clone(), bytes.to_vec());
@@ -285,6 +326,25 @@ impl FakeMachines {
             answers.iter().cloned().collect(),
         );
         self
+    }
+
+    /// Runs with no answer of their own are answered by `guest`, the last
+    /// given first.
+    pub fn guest(
+        &self,
+        guest: impl Fn(&Target, &Run, &[u8], &mut Files) -> Option<Ran> + Send + 'static,
+    ) -> &Self {
+        self.world().guests.push(Box::new(guest));
+        self
+    }
+
+    /// A machine's files now, without a call being kept.
+    pub fn files(&self, t: &Target) -> Files {
+        self.world()
+            .machines
+            .get(t)
+            .map(|m| m.files.clone())
+            .unwrap_or_default()
     }
 
     pub fn host(&self, version: Option<Version>, pool: bool, profile: bool) -> &Self {
@@ -376,6 +436,14 @@ impl FakeMachines {
             .clone()
     }
 
+    /// What each push of a file carried, in turn, read as it was pushed.
+    pub fn pushed(&self) -> Vec<(Target, GuestPath, Vec<u8>)> {
+        self.pushed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     /// A machine's presence now, without a call being kept.
     pub fn presence(&self, t: &Target) -> Presence {
         self.world()
@@ -400,10 +468,12 @@ impl FakeMachines {
             let fails = match f.times {
                 Times::Always | Times::Once => true,
                 Times::After(n) => f.seen >= n,
+                Times::Nth(n) => f.seen == n,
             };
             f.seen += 1;
             if fails {
-                hit = Some((i, f.fault.clone(), f.times == Times::Once, f.applied));
+                let once = matches!(f.times, Times::Once | Times::Nth(_));
+                hit = Some((i, f.fault.clone(), once, f.applied));
                 break;
             }
         }
@@ -461,6 +531,14 @@ impl FakeMachines {
             Some(q) => q.front().cloned(),
             None => None,
         };
+        let World {
+            machines, guests, ..
+        } = &mut *w;
+        let ran = ran.or_else(|| {
+            let files = &mut machines.get_mut(t)?.files;
+            let stdin = run.stdin.as_ref().map_or(&[][..], Secret::bytes);
+            guests.iter().rev().find_map(|g| g(t, run, stdin, files))
+        });
         Ok(ran.unwrap_or(Ran {
             ended: Ended::Exit(0),
             stdout: Vec::new(),
@@ -506,9 +584,11 @@ impl Machines for FakeMachines {
                 return Err(Fault::Refused(Refusal::Exists, said(t, "exists")));
             }
             self.machine(t, Presence::Running);
+            let users = self.world().launch_users.get(t).cloned();
             self.with_machine(t, |m| {
                 m.limits = Limits::of(spec.size);
                 m.nic = Some(spec.nic);
+                m.users.extend(users.unwrap_or_default());
             });
             Ok(())
         })
@@ -642,6 +722,7 @@ impl Machines for FakeMachines {
             self.call(Call::Exec(t.clone(), kept, len))?;
             self.ran(t, run)
         })
+        .map_err(|f| at_its_bound(f, run))
     }
 
     fn run_fed(&self, feed: &HostCommand, t: &Target, run: &Run) -> Got<Ran> {
@@ -650,6 +731,7 @@ impl Machines for FakeMachines {
             self.call(Call::RunFed(feed.clone(), t.clone(), kept, len))?;
             self.ran(t, run)
         })
+        .map_err(|f| at_its_bound(f, run))
     }
 
     fn push(&self, t: &Target, from: &HostPath, to: &GuestFile, tree: bool) -> Did {
@@ -662,9 +744,17 @@ impl Machines for FakeMachines {
                 std::fs::read(from.as_path()).unwrap_or_default()
             };
             self.there(t, |m| {
-                m.files.insert(to.path.clone(), bytes);
+                m.files.insert(to.path.clone(), bytes.clone());
                 Ok(())
-            })
+            })?;
+            if !tree {
+                self.pushed.lock().unwrap_or_else(|e| e.into_inner()).push((
+                    t.clone(),
+                    to.path.clone(),
+                    bytes,
+                ));
+            }
+            Ok(())
         })
     }
 

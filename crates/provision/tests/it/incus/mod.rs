@@ -6,6 +6,7 @@
 mod contract;
 mod laws;
 mod parity;
+mod parity_install;
 mod record;
 mod secrecy;
 

@@ -281,6 +281,10 @@ impl fmt::Debug for Secret {
     }
 }
 
+/// How long a run past its limit in the machine has to end once told to,
+/// before the machine kills it.
+pub const GUEST_KILL_AFTER: Duration = Duration::from_secs(30);
+
 /// How long a call may take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bound {
