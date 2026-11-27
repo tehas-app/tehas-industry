@@ -592,6 +592,12 @@ impl MachineState for FakeMachines {
             (None, Presence::Running) => Status::Running,
         })
     }
+
+    /// Kept as a state call, so a failure armed for `Op::State` fails it.
+    fn listed(&self, t: &Target) -> Got<bool> {
+        self.call(Call::State(t.clone()))?;
+        Ok(self.presence(t) != Presence::Missing)
+    }
 }
 
 impl Machines for FakeMachines {

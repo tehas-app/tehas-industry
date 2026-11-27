@@ -15,6 +15,7 @@ use super::skill_repos;
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
 use provision::layout::answers;
+use provision::{MachineState, Target};
 
 /// The programs every release has had, there on any host `init` set up.
 const PROGRAMS: [&str; 2] = ["industry", "industry-gateway"];
@@ -54,14 +55,21 @@ pub(crate) const CONCIERGE: &str = "concierge";
 /// told it is clear on a question that was not answered, so an error is
 /// refused with 78 as well (fail closed).
 pub fn container_left<R: Runner>(r: &R) -> Result<Option<String>, String> {
-    match provision::backend::container_there(r, CONCIERGE) {
+    let unanswered = |e: &dyn std::fmt::Display| {
+        format!(
+            "cannot tell whether the container {CONCIERGE} is on this host: {e}; \
+             nothing was changed"
+        )
+    };
+    let t = Target::of(CONCIERGE).map_err(|e| unanswered(&e))?;
+    match r.machines().listed(&t) {
         Ok(true) => Ok(Some(format!(
             "the container {CONCIERGE}, the 1.x concierge's, is still on this host: \
              stop and delete it first (incus stop {CONCIERGE}; incus delete \
              {CONCIERGE}), as docs/upgrade-2.0.md says; nothing was changed"
         ))),
         Ok(false) => Ok(None),
-        Err(e) => Err(format!("{e}; nothing was changed")),
+        Err(e) => Err(unanswered(&e)),
     }
 }
 

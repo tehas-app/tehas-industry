@@ -48,6 +48,8 @@ base64.workspace = true
 # (I4 slice 22c).
 tehas-ports.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }
+# The machine port's fake world, which the host gates' tests ask.
+provision = { path = "../provision", features = ["fakes"] }
 # The gateway's records, which the gate's tests write.
 gateway = { path = "../gateway" }
 

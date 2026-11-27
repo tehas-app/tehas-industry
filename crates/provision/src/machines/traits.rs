@@ -16,6 +16,10 @@ pub trait MachineState {
     /// The state with a status the port does not name kept by its word. A
     /// state that does not read at all is `Unread`.
     fn status(&self, t: &Target) -> Got<Status>;
+    /// Whether a machine of the name is on the host, and nothing more: the
+    /// upgrade's check for the 1.x concierge's container. Only an answer
+    /// says yes or no; a read that fails is a fault, never "not there".
+    fn listed(&self, t: &Target) -> Got<bool>;
 }
 
 /// The machines: made, started, stopped, changed and run in.
@@ -85,6 +89,9 @@ impl<M: MachineState + ?Sized> MachineState for &M {
     }
     fn status(&self, t: &Target) -> Got<Status> {
         (**self).status(t)
+    }
+    fn listed(&self, t: &Target) -> Got<bool> {
+        (**self).listed(t)
     }
 }
 

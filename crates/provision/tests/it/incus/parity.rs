@@ -1360,3 +1360,35 @@ fn a_failure_past_the_most_kept_is_cut() {
         whole.chars().take(provision::SAID_MAX).collect::<String>()
     );
 }
+
+#[test]
+fn listed_asks_and_fails_as_the_concierge_check_did() {
+    // The line and the words of `backend::container_there` at 44644fa1,
+    // written out: the upgrade's refusal quotes them.
+    let line = "incus list --format csv -c n ^concierge$";
+    let concierge = Target::of("concierge").unwrap();
+    let there = Rec::answering(&[(line, 0, "concierge\n")]);
+    assert!(over_runner(&there).listed(&concierge).unwrap());
+    assert_eq!(there.take(), asked(&[line]));
+    let gone = Rec::answering(&[(line, 0, "")]);
+    assert!(!over_runner(&gone).listed(&concierge).unwrap());
+    let said = |r: &Rec| over_runner(r).listed(&concierge).unwrap_err().to_string();
+    assert_eq!(
+        said(&Rec::default().with(line, 1, "", BOOM)),
+        "`incus list` exited 1: Error: boom"
+    );
+    assert_eq!(
+        said(&Rec::default().with(line, 2, "", "")),
+        "`incus list` exited 2"
+    );
+    assert_eq!(
+        said(&Rec::default().failing(line, io::ErrorKind::NotFound, "exec: No such file")),
+        "exec: No such file"
+    );
+    // A daemon that is down is unreachable, never a container not there.
+    let down = Rec::default().with(line, 1, "", "Error: Failed to connect to local daemon");
+    assert!(matches!(
+        over_runner(&down).listed(&concierge),
+        Err(provision::Fault::Unreachable(_))
+    ));
+}

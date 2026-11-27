@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use super::argv::PROGRAM;
 use super::factory::Output;
 use crate::machines::{
     Fault, NameSuffix, Op, Presence, Refusal, RootUsage, Said, Sent, Status, Version,
@@ -146,6 +147,27 @@ fn daemon_down(e: &str) -> bool {
 /// whose standard error is Incus's alone.
 fn unreachable(stderr: &str) -> bool {
     daemon_down(stderr) || stderr.contains("unix.socket") || stderr.contains("permission denied")
+}
+
+/// `incus list` that exited non-zero, in the words the 1.x concierge check
+/// said it in: only a daemon it cannot reach is told apart, and anything
+/// else is a refusal, never a machine that is not there.
+pub(crate) fn list_failed(out: &Output) -> Fault {
+    let why = match out.status {
+        Some(c) => format!("exited {c}"),
+        None => "ended on a signal".to_owned(),
+    };
+    let text = if out.stderr.is_empty() {
+        format!("`{PROGRAM} list` {why}")
+    } else {
+        format!("`{PROGRAM} list` {why}: {}", out.stderr)
+    };
+    let said = Said::new(&text);
+    if unreachable(&out.stderr) {
+        Fault::Unreachable(said)
+    } else {
+        Fault::Refused(Refusal::Invalid, said)
+    }
 }
 
 /// An Incus command that exited non-zero, read by what it said, about
