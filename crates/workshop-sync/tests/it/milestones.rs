@@ -1432,7 +1432,7 @@ async fn the_refill_takes_as_many_as_the_release_shipped() {
             version: "0.10.0".into(),
             kind: Kind::Minor,
             pull: 100,
-            pressed_by: "janit".into(),
+            pressed_by: "jules".into(),
             merged_by: None,
             sha: "sha".into(),
             tagged_at: 1900,

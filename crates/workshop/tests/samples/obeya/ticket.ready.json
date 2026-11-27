@@ -5,7 +5,7 @@
     "issue": 433,
     "title": "Issue 433",
     "url": "https://github.com/acme/acme-web/issues/433",
-    "you": "janit",
+    "you": "jules",
     "managed": true,
     "state": {
       "says": "Waiting for a merge",
@@ -68,7 +68,7 @@
       {
         "id": "opened",
         "at": 1000000,
-        "who": "janit",
+        "who": "jules",
         "kind": "opened",
         "text": "Shaped with the ticket wizard.\n\nWhat issue 433 asks for.",
         "url": "https://github.com/acme/acme-web/issues/433",

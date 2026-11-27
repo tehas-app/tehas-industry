@@ -5,7 +5,7 @@
     "issue": 437,
     "title": "Issue 437",
     "url": "https://github.com/acme/acme-web/issues/437",
-    "you": "janit",
+    "you": "jules",
     "managed": true,
     "state": {
       "says": "Assigned to be worked on",
@@ -68,7 +68,7 @@
       {
         "id": "opened",
         "at": 1000000,
-        "who": "janit",
+        "who": "jules",
         "kind": "opened",
         "text": "Shaped with the ticket wizard.\n\nWhat issue 437 asks for.",
         "url": "https://github.com/acme/acme-web/issues/437",

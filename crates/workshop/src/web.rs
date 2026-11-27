@@ -5267,7 +5267,7 @@ mod tests {
     #[tokio::test]
     async fn a_ticket_too_large_or_closed_by_too_many_changes_is_read_with_less() {
         use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op, World};
-        let world = World::new().ticket(1, |t| t.comment("janit", "words"));
+        let world = World::new().ticket(1, |t| t.comment("jules", "words"));
         for fault in [Fault::TooLarge, Fault::Cut] {
             let site: Arc<dyn tehas_ports::Site> = Arc::new(
                 Faulty::new(FakeSite::new(&world))

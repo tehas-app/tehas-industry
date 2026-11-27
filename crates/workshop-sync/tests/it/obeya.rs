@@ -152,7 +152,7 @@ fn issue(n: u64, labels: &[&str], comments: Vec<Value>) -> Value {
         "url": format!("https://github.com/acme/acme-web/issues/{n}"),
         "createdAt": "2026-11-04T08:40:00Z",
         "body": "What it asks for.",
-        "author": {"login": "janit"},
+        "author": {"login": "jules"},
         "labels": {"nodes": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
         "comments": {"nodes": comments},
         "timelineItems": {"nodes": []},
@@ -214,7 +214,7 @@ fn order() -> Order {
 #[test]
 fn each_state_has_its_kind() {
     let hold = Hold {
-        by: "janit".into(),
+        by: "jules".into(),
         reason: "wait".into(),
         waited_on: Vec::new(),
     };
@@ -269,10 +269,10 @@ fn an_ask_with_no_answer_after_it_is_open() {
 fn a_writers_comment_after_the_ask_answers_it() {
     let i = parked(
         431,
-        vec![comment(&ask(431)), said_by("Janit", "Per account.")],
+        vec![comment(&ask(431)), said_by("Jules", "Per account.")],
     );
-    assert_eq!(open_ask(&i, 431, &who(), &writers(&["janit"])), None);
-    assert_eq!(ask_candidates(&i, 431, &who()), writers(&["janit"]));
+    assert_eq!(open_ask(&i, 431, &who(), &writers(&["jules"])), None);
+    assert_eq!(ask_candidates(&i, 431, &who()), writers(&["jules"]));
 }
 
 #[test]
@@ -283,7 +283,7 @@ fn a_comment_of_someone_who_cannot_write_answers_nothing() {
         431,
         vec![comment(&ask(431)), said_by("passer-by", "Per address!")],
     );
-    assert!(open_ask(&i, 431, &who(), &writers(&["janit"])).is_some());
+    assert!(open_ask(&i, 431, &who(), &writers(&["jules"])).is_some());
     assert!(
         open_ask(&i, 431, &who(), &BTreeSet::new()).is_some(),
         "a login not known to write counts as not answering"
@@ -323,7 +323,7 @@ fn an_ask_the_millwright_has_moved_past_waits_on_nobody() {
             vec![
                 comment(&ask(431)),
                 comment(later),
-                said_by("janit", "Per account."),
+                said_by("jules", "Per account."),
             ],
         );
         assert_eq!(open_ask(&i, 431, &who(), &BTreeSet::new()), None, "{later}");
@@ -349,11 +349,11 @@ fn a_marker_counts_only_from_the_account_that_writes_it() {
     let park = "<!-- tehas:park issue=431 step=build kind=stop provider=0 sig=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -->\nStopped.";
     let mine = said_by("acme-industry", &ask(431));
     // A person who pastes the ask's marker asks nothing.
-    let pasted = parked(431, vec![said_by("janit", &ask(431))]);
+    let pasted = parked(431, vec![said_by("jules", &ask(431))]);
     assert_eq!(open_ask(&pasted, 431, &who, &BTreeSet::new()), None);
     // The millwright's ask, under the other App's login or a person's
     // pasted park after it, still waits.
-    for after in [said_by("acme-bot", park), said_by("janit", park)] {
+    for after in [said_by("acme-bot", park), said_by("jules", park)] {
         let i = parked(431, vec![mine.clone(), after]);
         assert!(open_ask(&i, 431, &who, &BTreeSet::new()).is_some());
     }
@@ -1178,24 +1178,24 @@ fn every_chat_item_carries_its_text() {
         shaped: false,
     };
     let own = [
-        row(1, "janit", ChatKind::Say, "a note"),
-        row(2, "janit", ChatKind::Press, "janit assigned this"),
-        row(3, "janit", ChatKind::Assistant, "an answer"),
+        row(1, "jules", ChatKind::Say, "a note"),
+        row(2, "jules", ChatKind::Press, "jules assigned this"),
+        row(3, "jules", ChatKind::Assistant, "an answer"),
         row(
             4,
-            "janit",
+            "jules",
             ChatKind::File,
             r#"{"name": "shot.png", "kind": "image", "size": 9}"#,
         ),
         row(
             5,
-            "janit",
+            "jules",
             ChatKind::Propose,
             &serde_json::to_string(&queue::ticket::Action::Start).unwrap(),
         ),
     ];
     let others = [row(6, "mallory", ChatKind::Press, "mallory held this")];
-    let items = workshop_sync::ticket_chat::thread(&own, &others, &[], "janit");
+    let items = workshop_sync::ticket_chat::thread(&own, &others, &[], "jules");
     assert_eq!(items.len(), 6, "{items:?}");
     for item in &items {
         assert!(
@@ -1220,16 +1220,16 @@ fn a_mixed_case_person_s_own_press_shows_once() {
         logged: None,
         shaped: false,
     };
-    let own = [row(2, "JaniT", ChatKind::Press, "JaniT assigned this")];
+    let own = [row(2, "JuleS", ChatKind::Press, "JuleS assigned this")];
     let presses = [
-        row(2, "JaniT", ChatKind::Press, "JaniT assigned this"),
+        row(2, "JuleS", ChatKind::Press, "JuleS assigned this"),
         row(6, "mallory", ChatKind::Press, "mallory held this"),
     ];
-    let items = workshop_sync::ticket_chat::thread(&own, &presses, &[], "janit");
+    let items = workshop_sync::ticket_chat::thread(&own, &presses, &[], "jules");
     let texts: Vec<&str> = items.iter().filter_map(|i| i["text"].as_str()).collect();
     assert_eq!(
         texts,
-        ["JaniT assigned this", "mallory held this"],
+        ["JuleS assigned this", "mallory held this"],
         "{items:?}"
     );
 }

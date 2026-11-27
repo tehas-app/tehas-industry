@@ -1190,7 +1190,7 @@ const WIZARD: &str = "http://wizard.tehas";
 const WIZARD_KEY: &str = "wizard-key-not-real";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
-/// `server` with the sign-in and the wizard's access, and janit's landing
+/// `server` with the sign-in and the wizard's access, and jules's landing
 /// cookie.
 async fn signed_server() -> (Server, Arc<Auth>, String) {
     let s = server().await;
@@ -1208,7 +1208,7 @@ async fn signed_server() -> (Server, Arc<Auth>, String) {
         .unwrap()
         .as_secs() as i64;
     let id = auth
-        .session_for(Person::new("janit".into(), "gho_secret".into()), now)
+        .session_for(Person::new("jules".into(), "gho_secret".into()), now)
         .unwrap();
     (s, auth, format!("industry_session={id}"))
 }
@@ -1367,7 +1367,7 @@ async fn the_frame_page_is_only_on_the_landing_site() {
     assert_ne!(resp.status(), 200);
 }
 
-/// A frame session for janit, the way the wizard gets one.
+/// A frame session for jules, the way the wizard gets one.
 async fn frame_session(s: &Server, cookie: &str) -> String {
     let path = frame_path(WIZARD, &challenge(VERIFIER));
     let (_, _, page) = raw(s, "GET", &path, &[("cookie", cookie)], None).await;
@@ -1400,7 +1400,7 @@ async fn wizard_routes_without_the_key_are_401() {
         None,
     )
     .await;
-    assert_eq!((status, body.as_str()), (200, "{\"login\":\"janit\"}"));
+    assert_eq!((status, body.as_str()), (200, "{\"login\":\"jules\"}"));
 
     let wrong = [
         vec![("x-industry-session", session.as_str())],
@@ -1426,7 +1426,7 @@ async fn wizard_routes_without_the_key_are_401() {
         ] {
             let (status, _, body) = raw(&s, method, path, headers, Some(json!({}))).await;
             assert_eq!(status, 401, "{method} {path} {headers:?}: {body}");
-            assert!(!body.contains("janit"));
+            assert!(!body.contains("jules"));
         }
     }
     // The key without a live session is 401 too, and a cookie is no session.
@@ -1494,7 +1494,7 @@ async fn without_a_wizard_there_is_no_frame_page_and_no_wizard_route() {
     }));
     s.app.sign_in_with(Arc::clone(&auth));
     let id = auth
-        .session_for(Person::new("janit".into(), "gho_secret".into()), net::now())
+        .session_for(Person::new("jules".into(), "gho_secret".into()), net::now())
         .unwrap();
     let cookie = format!("industry_session={id}");
     let path = frame_path(WIZARD, &challenge(VERIFIER));
@@ -1661,7 +1661,7 @@ fn pressed_view() -> workshop_sync::milestones::View {
         version: "0.9.2".into(),
         kind: workshop_sync::milestones::Kind::Patch,
         pull: 100,
-        pressed_by: "janit".into(),
+        pressed_by: "jules".into(),
         pressed_at: 1,
         holds: vec![7],
         head: None,
@@ -1698,7 +1698,7 @@ async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
     assert_eq!(v["view"]["next"]["title"], "0.10 Rohkea Karhu");
     assert_eq!(v["view"]["buttons"], json!({"patch": null, "minor": null}));
     assert!(v["view"]["pending"].is_null(), "{body}");
-    assert!(!body.contains("janit"), "no login: {body}");
+    assert!(!body.contains("jules"), "no login: {body}");
     // The full view, its JSON and every press still need the sign-in.
     for (method, path) in [
         ("GET", "/factory/acme-web/milestones"),
@@ -1751,15 +1751,15 @@ async fn a_labels_factory_has_no_milestones_view() {
 
 /// A project's milestones in tehas's World as the Milestones view's press
 /// reaches them: current 0.9 (#1), next 0.10 (#2) and the backlog 0.11
-/// (#3), tagged 0.9.1, and epic #40 with its parts #41 and #42; janit
+/// (#3), tagged 0.9.1, and epic #40 with its parts #41 and #42; jules
 /// signed in. The sites over `inner`, the World's site or a faulty one.
 fn milestones_world(
     inner: impl FnOnce(&tehas_ports::fake::World) -> Arc<dyn tehas_ports::Site>,
 ) -> (tehas_ports::fake::World, workshop_sync::milestones::Sites) {
     use tehas_ports::{AccountKind, Standing, TicketKey};
     let world = tehas_ports::fake::World::new()
-        .with_account("janit", AccountKind::Person, Standing::Write)
-        .person(workshop::web::person_key("janit").as_str(), "janit");
+        .with_account("jules", AccountKind::Person, Standing::Write)
+        .person(workshop::web::person_key("jules").as_str(), "jules");
     world.put_file("main", "Cargo.toml", b"version = \"0.9.1\"\n");
     let head = world.head("main").unwrap();
     world.clone().tag("v0.9.1", &head);
@@ -1790,7 +1790,7 @@ fn milestones_world(
     (world, sites)
 }
 
-/// A press on the Milestones view, from the site, as janit.
+/// A press on the Milestones view, from the site, as jules.
 async fn milestones_press(s: &Server, cookie: &str, press: Value) -> (u16, String) {
     let origin = format!("http://{LANDING}");
     let (status, _, body) = raw(
@@ -1806,7 +1806,7 @@ async fn milestones_press(s: &Server, cookie: &str, press: Value) -> (u16, Strin
 
 /// The Milestones view's press is written through tehas's ports as the
 /// person who pressed (I4 slice 19): an epic and its parts pulled into the
-/// next release, each a target set as janit.
+/// next release, each a target set as jules.
 #[tokio::test]
 async fn a_milestones_press_is_written_as_the_person_on_the_ports() {
     let (s, _auth, cookie) = signed_server().await;
@@ -1837,11 +1837,11 @@ async fn a_milestones_press_is_written_as_the_person_on_the_ports() {
             _ => None,
         })
         .collect();
-    let by = |n| ("janit".to_owned(), n, "2".to_owned());
+    let by = |n| ("jules".to_owned(), n, "2".to_owned());
     assert_eq!(placed, [by(40), by(41), by(42)]);
 }
 
-/// GitHub no longer taking janit's sign-in on a Milestones press is read
+/// GitHub no longer taking jules's sign-in on a Milestones press is read
 /// from the outcome: 401 `sign in first`, and the session ends.
 #[tokio::test]
 async fn a_signed_out_milestones_press_ends_the_session() {
@@ -2364,7 +2364,7 @@ fn graph_issue(n: u64, labels: &[String]) -> Value {
         "url": format!("https://github.com/{REPO}/issues/{n}"),
         "createdAt": "2026-11-04T08:40:00Z",
         "body": format!("Shaped with the ticket wizard.\n\nWhat issue {n} asks for."),
-        "author": {"login": "janit"},
+        "author": {"login": "jules"},
         "labels": {"nodes": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
         "comments": {"nodes": []},
         "timelineItems": {"nodes": []},
@@ -2400,7 +2400,7 @@ fn framed_site(labels: Labels, slow: Duration) -> (Arc<dyn tehas_ports::Site>, W
 }
 
 /// The people the framed pages sign in.
-const FRAMED: [&str; 2] = ["janit", "teammate"];
+const FRAMED: [&str; 2] = ["jules", "teammate"];
 
 /// What a write through the World was: its kind.
 fn write_kind(w: &tehas_ports::Write) -> &'static str {
@@ -2453,7 +2453,7 @@ impl workshop_sync::assistant::Runs for NoRuns {
 
 struct Framed {
     s: Server,
-    /// janit's landing cookie and frame session, both of the token
+    /// jules's landing cookie and frame session, both of the token
     /// `FRAME_TOKEN`.
     cookie: String,
     session: String,
@@ -2511,7 +2511,7 @@ async fn framed_slow(wizard_on: bool, issue: Duration) -> Framed {
             factory: FACTORY.into(),
             repo: REPO.into(),
             tickets: settings::Tickets::Managed,
-            markers: ["janit".to_owned()].into(),
+            markers: ["jules".to_owned()].into(),
             machine: Default::default(),
         }],
         BTreeMap::from([(FACTORY.to_owned(), site)]),
@@ -2525,16 +2525,16 @@ async fn framed_slow(wizard_on: bool, issue: Duration) -> Framed {
         )]
         .into(),
     );
-    let janit = || Person::new("janit".into(), FRAME_TOKEN.into());
+    let jules = || Person::new("jules".into(), FRAME_TOKEN.into());
     let mate = auth
         .session_for(
             Person::new("teammate".into(), MATE_TOKEN.into()),
             net::now(),
         )
         .unwrap();
-    let id = auth.session_for(janit(), net::now()).unwrap();
+    let id = auth.session_for(jules(), net::now()).unwrap();
     let code = auth
-        .frame_code(Seat::Wizard, &janit(), &challenge(VERIFIER), net::now())
+        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), net::now())
         .unwrap();
     let session = auth
         .frame_take(Seat::Wizard, &code, VERIFIER, net::now())
@@ -2619,11 +2619,11 @@ impl Framed {
             .collect()
     }
 
-    /// How many calls went out as janit.
-    fn as_janit(&self) -> u64 {
+    /// How many calls went out as jules.
+    fn as_jules(&self) -> u64 {
         self.world
             .sent_by(&tehas_ports::Actor::Person(workshop::web::person_key(
-                "janit",
+                "jules",
             )))
     }
 }
@@ -2761,13 +2761,13 @@ async fn the_framed_ticket_page_refuses_a_cookie_alone() {
         ] {
             let (status, got) = f.ask(method, &path, &headers, body).await;
             assert_eq!(status, 401, "{method} {path} {headers:?}: {got}");
-            assert!(!got.contains("janit"), "{got}");
+            assert!(!got.contains("jules"), "{got}");
         }
     }
     assert!(f.writes().is_empty());
     // The frame's session in its header is.
     let v = f.view(398).await;
-    assert_eq!(v["you"], "janit");
+    assert_eq!(v["you"], "jules");
     let (status, got) = f
         .ask(
             "POST",
@@ -2950,7 +2950,7 @@ async fn a_queue_change_reads_nothing_with_the_persons_token() {
     // What the person may do with the repository is read once and kept
     // (its facts and who they are, as them); the issue is never read as
     // them for the page.
-    assert_eq!(f.as_janit(), 2);
+    assert_eq!(f.as_jules(), 2);
 }
 
 #[tokio::test]
@@ -2967,7 +2967,7 @@ async fn a_press_reads_the_issue_again_before_it_acts() {
         .insert(398, vec!["tehas:planning".into()]);
     let v = f.view(398).await;
     assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
-    let before = f.as_janit();
+    let before = f.as_jules();
     let (status, got) = f
         .ask(
             "POST",
@@ -2979,14 +2979,14 @@ async fn a_press_reads_the_issue_again_before_it_acts() {
     assert_eq!(status, 409, "{got}");
     assert!(f.writes().is_empty(), "{:?}", f.writes());
     assert!(
-        f.as_janit() > before,
+        f.as_jules() > before,
         "the press read the issue as the person"
     );
 }
 
 impl Framed {
     /// The framed view of #398 once the assistant has proposed a change in
-    /// janit's chat, and the row of that change.
+    /// jules's chat, and the row of that change.
     async fn proposed(&self) -> (Value, Value) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
@@ -3078,7 +3078,7 @@ async fn change_it_saves_only_the_proposed_text_and_only_on_the_press() {
         .unwrap();
     assert_eq!(saved["saved"], true, "{saved}");
     let writes = f.writes();
-    assert_eq!(writes, [("edit", "janit".to_owned())]);
+    assert_eq!(writes, [("edit", "jules".to_owned())]);
     // Another person's change is not theirs to save.
     let (status, _) = f
         .ask(
@@ -3154,7 +3154,7 @@ async fn withdraw_from_the_frame_writes_as_the_person() {
     assert_eq!(status, 200, "{got}");
     assert_eq!(
         f.writes(),
-        [("note", "janit".to_owned()), ("close", "janit".to_owned())]
+        [("note", "jules".to_owned()), ("close", "jules".to_owned())]
     );
     // From another site the press is refused before GitHub is asked.
     let before = f.writes().len();

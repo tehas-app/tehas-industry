@@ -44,7 +44,7 @@ const SCOPED_EXPIRES: &str = "2099-01-01T00:00:00Z";
 /// A factory the workshop knows, whose dashboard does not show the wizard.
 const OFF: &str = "acme-api";
 /// The people the tests sign in.
-const PEOPLE: [&str; 3] = ["janit", "someone-else", "teammate"];
+const PEOPLE: [&str; 3] = ["jules", "someone-else", "teammate"];
 
 // --- the World ----------------------------------------------------------------
 
@@ -88,9 +88,9 @@ fn world_with(author: &str, ticket: impl FnOnce(TicketSpec) -> TicketSpec) -> Wo
     w
 }
 
-/// Issue #7 of janit's, with nothing on it.
+/// Issue #7 of jules's, with nothing on it.
 fn world() -> World {
-    world_with("janit", |t| t)
+    world_with("jules", |t| t)
 }
 
 /// What the World wrote.
@@ -200,7 +200,7 @@ async fn rig_minting(
     let code = auth
         .frame_code(
             Seat::Wizard,
-            &Person::new("janit".into(), PERSON_TOKEN.into()),
+            &Person::new("jules".into(), PERSON_TOKEN.into()),
             &challenge(VERIFIER),
             now(),
         )
@@ -516,7 +516,7 @@ async fn the_token_is_asked_read_only_for_the_one_repository() {
     let calls = r.gh.calls();
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert_eq!(calls[0].1, "/repos/acme/acme-web/installation");
-    let me = tehas_ports::Actor::Person(workshop::web::person_key("janit"));
+    let me = tehas_ports::Actor::Person(workshop::web::person_key("jules"));
     assert!(r.world.sent_by(&me) > 0);
 }
 
@@ -553,10 +553,10 @@ async fn filing_writes_as_the_person_with_no_mark() {
     assert!(text.starts_with("Shaped with the ticket wizard.\n\nThe panel"));
     // No label: how a ticket gets one is the ticket page's business.
     assert!(new.marks.is_empty() && new.markers.is_empty(), "{new:?}");
-    r.all_by("janit");
+    r.all_by("jules");
     // Every call, reads included, was the person's but their standing,
     // which GitHub tells the App.
-    let me = tehas_ports::Actor::Person(workshop::web::person_key("janit"));
+    let me = tehas_ports::Actor::Person(workshop::web::person_key("jules"));
     let app = tehas_ports::Actor::Ours(tehas_ports::Scope::Read);
     assert_eq!(
         r.world.sent(),
@@ -598,7 +598,7 @@ async fn who_says_what_the_person_may_do_and_keeps_it_five_minutes() {
     let v = r.who("").await;
     assert_eq!(
         v,
-        json!({"login": "janit", "can_read": true, "can_file": true, "visibility": "public"})
+        json!({"login": "jules", "can_read": true, "can_file": true, "visibility": "public"})
     );
     let asked = r.world.sent();
     r.who("").await;
@@ -612,7 +612,7 @@ async fn who_on_a_private_repo_the_person_cannot_read_says_so() {
     let v = r.who("").await;
     assert_eq!(
         v,
-        json!({"login": "janit", "can_read": false, "can_file": false, "visibility": "private"})
+        json!({"login": "jules", "can_read": false, "can_file": false, "visibility": "private"})
     );
     let (s, _) = r.file("d").await;
     assert_eq!(s, 403);
@@ -633,7 +633,7 @@ async fn who_on_a_repository_with_issues_off_or_archived_may_not_file() {
 
 #[tokio::test]
 async fn who_names_a_private_repo_and_what_may_be_done_to_a_number() {
-    let r = rig_on(world_with("janit", |t| t.mark(mark("tehas:ready"))).private()).await;
+    let r = rig_on(world_with("jules", |t| t.mark(mark("tehas:ready"))).private()).await;
     let v = r.who("&number=7").await;
     assert_eq!(v["visibility"], "private");
     assert_eq!(v["number"], 7);
@@ -641,7 +641,7 @@ async fn who_names_a_private_repo_and_what_may_be_done_to_a_number() {
         (v["may_withdraw"].clone(), v["may_change"].clone()),
         (json!(true), json!(true))
     );
-    let r = rig_on(world_with("janit", |t| t.mark(mark("tehas:running")))).await;
+    let r = rig_on(world_with("jules", |t| t.mark(mark("tehas:running")))).await;
     let v = r.who("&number=7").await;
     assert_eq!(
         (v["may_withdraw"].clone(), v["may_change"].clone()),
@@ -653,7 +653,7 @@ async fn who_names_a_private_repo_and_what_may_be_done_to_a_number() {
 
 #[tokio::test]
 async fn withdraw_while_planning_runs_is_409() {
-    let r = rig_on(world_with("janit", |t| t.mark(mark("tehas:planning")))).await;
+    let r = rig_on(world_with("jules", |t| t.mark(mark("tehas:planning")))).await;
     let (s, _) = r.withdraw().await;
     assert_eq!(s, 409);
     assert!(writes(&r.world).is_empty());
@@ -662,7 +662,7 @@ async fn withdraw_while_planning_runs_is_409() {
 #[tokio::test]
 async fn withdraw_between_planning_turns_is_allowed() {
     // Planning ran, and stopped on a question.
-    let r = rig_on(world_with("janit", |t| {
+    let r = rig_on(world_with("jules", |t| {
         t.mark(mark("tehas:question")).event(
             tehas_ports::Happened::Marked(mark("tehas:planning")),
             Some("tehas"),
@@ -676,9 +676,9 @@ async fn withdraw_between_planning_turns_is_allowed() {
 
 #[tokio::test]
 async fn a_held_ticket_may_be_withdrawn() {
-    let (text, marker) = queue::ticket::hold("janit", "later", &[]);
-    let r = rig_on(world_with("janit", |t| {
-        t.comment_marked("janit", &text, vec![marker])
+    let (text, marker) = queue::ticket::hold("jules", "later", &[]);
+    let r = rig_on(world_with("jules", |t| {
+        t.comment_marked("jules", &text, vec![marker])
     }))
     .await;
     let (s, v) = r.withdraw().await;
@@ -688,7 +688,7 @@ async fn a_held_ticket_may_be_withdrawn() {
 #[tokio::test]
 async fn withdraw_after_a_cycle_started_is_409() {
     // The cycle ran and the label is gone.
-    let r = rig_on(world_with("janit", |t| {
+    let r = rig_on(world_with("jules", |t| {
         t.event(
             tehas_ports::Happened::Marked(mark("tehas:running")),
             Some("tehas"),
@@ -718,12 +718,12 @@ async fn withdraw_comments_then_closes_not_planned() {
             },
             Write::Close { reason, .. },
         ) => {
-            assert_eq!(text, "Withdrawn by janit: filed twice");
+            assert_eq!(text, "Withdrawn by jules: filed twice");
             assert_eq!(*reason, CloseReason::NotPlanned);
         }
         _ => panic!("{w:?}"),
     }
-    r.all_by("janit");
+    r.all_by("jules");
 }
 
 #[tokio::test]
@@ -754,7 +754,7 @@ async fn someone_github_lets_triage_may_withdraw_another_persons_ticket() {
 
 #[tokio::test]
 async fn a_closed_issue_is_409() {
-    let r = rig_on(world_with("janit", |t| t.closed(CloseReason::Done))).await;
+    let r = rig_on(world_with("jules", |t| t.closed(CloseReason::Done))).await;
     assert_eq!(r.withdraw().await.0, 409);
     assert_eq!(r.change().await.0, 409);
 }
@@ -764,7 +764,7 @@ async fn a_closed_issue_is_409() {
 #[tokio::test]
 async fn change_while_a_cycle_runs_is_409() {
     for label in ["tehas:running", "tehas:planning", "tehas:refreshing"] {
-        let r = rig_on(world_with("janit", |t| t.mark(mark(label)))).await;
+        let r = rig_on(world_with("jules", |t| t.mark(mark(label)))).await;
         assert_eq!(r.change().await.0, 409, "{label}");
         assert!(writes(&r.world).is_empty());
     }
@@ -788,9 +788,9 @@ async fn change_edits_as_the_person_and_posts_no_comment() {
     );
     let noted = r.store.changes(FACTORY, 7).unwrap();
     assert_eq!(noted.len(), 1);
-    assert_eq!(noted[0].login, "janit");
+    assert_eq!(noted[0].login, "jules");
     assert!(noted[0].at > 0);
-    r.all_by("janit");
+    r.all_by("jules");
 }
 
 /// A change writes only if the issue is still as it was read: one edited on
@@ -829,7 +829,7 @@ fn the_author_or_triage_may_close() {
     assert!(!may_close(false, false));
 }
 
-/// Ticket 1 as the board reads it for its page: open, filed by janit,
+/// Ticket 1 as the board reads it for its page: open, filed by jules,
 /// with `marks` and the history `events`.
 fn read_issue(
     marks: &[tehas_ports::Mark],
@@ -837,7 +837,7 @@ fn read_issue(
 ) -> tehas_ports::WorkItem {
     use tehas_ports::{Actor, Caller, Scope, Site};
     let world = tehas_ports::fake::World::new().ticket(1, |mut t| {
-        t = t.author("janit");
+        t = t.author("jules");
         for m in marks {
             t = t.mark(m.clone());
         }
@@ -857,7 +857,7 @@ fn read_issue(
 fn the_page_decides_withdraw_and_change_from_the_issue_it_read() {
     let fresh = read_issue(&[], &[]);
     assert_eq!(
-        walk_back(&fresh, &Ticket::NotReady, "Janit", false),
+        walk_back(&fresh, &Ticket::NotReady, "Jules", false),
         (true, true)
     );
     // Not theirs and no triage: neither. Triage: both.
@@ -873,19 +873,19 @@ fn the_page_decides_withdraw_and_change_from_the_issue_it_read() {
     let mut closed = fresh.clone();
     closed.ticket.digest.state = tehas_ports::TicketState::Closed(tehas_ports::CloseReason::Done);
     assert_eq!(
-        walk_back(&closed, &Ticket::Done, "janit", true),
+        walk_back(&closed, &Ticket::Done, "jules", true),
         (false, false)
     );
     // A turn that runs: neither.
     assert_eq!(
-        walk_back(&fresh, &Ticket::Planning, "janit", false),
+        walk_back(&fresh, &Ticket::Planning, "jules", false),
         (false, false)
     );
     // A ticket whose author the site does not name is no one's.
     let mut nobody = fresh.clone();
     nobody.ticket.digest.author = None;
     assert_eq!(
-        walk_back(&nobody, &Ticket::NotReady, "janit", false),
+        walk_back(&nobody, &Ticket::NotReady, "jules", false),
         (false, false)
     );
 }
@@ -897,7 +897,7 @@ fn a_pull_request_or_a_past_cycle_stops_withdraw_but_not_change() {
     // A change that closes it, in any state.
     let world = tehas_ports::fake::World::new()
         .change(9, "work", |c| c.closes(1))
-        .ticket(1, |t| t.author("janit"));
+        .ticket(1, |t| t.author("jules"));
     let linked = {
         use tehas_ports::{Actor, Caller, Scope, Site};
         tehas_ports::fake::FakeSite::new(&world)
@@ -914,14 +914,14 @@ fn a_pull_request_or_a_past_cycle_stops_withdraw_but_not_change() {
     let ran = read_issue(&[], &[Happened::Marked(running)]);
     for issue in [linked, named, ran] {
         assert_eq!(
-            walk_back(&issue, &Ticket::Queued, "janit", false),
+            walk_back(&issue, &Ticket::Queued, "jules", false),
             (false, true),
             "{issue:?}"
         );
     }
     // Nothing names it: both.
     assert_eq!(
-        walk_back(&read_issue(&[], &[]), &Ticket::Queued, "janit", false),
+        walk_back(&read_issue(&[], &[]), &Ticket::Queued, "jules", false),
         (true, true)
     );
 }
@@ -1006,7 +1006,7 @@ async fn a_5xx_after_the_issue_was_made_keeps_the_press_pending() {
     .await;
     assert_eq!(r.file("d").await.0, 502);
     assert!(matches!(
-        r.store.filed(FACTORY, "janit", "d").unwrap(),
+        r.store.filed(FACTORY, "jules", "d").unwrap(),
         Some(Filed::Pending { .. })
     ));
     let (s, v) = r.file("d").await;
@@ -1024,7 +1024,7 @@ async fn a_file_github_refused_is_forgotten() {
     })
     .await;
     assert_eq!(r.file("d").await.0, 403);
-    assert_eq!(r.store.filed(FACTORY, "janit", "d").unwrap(), None);
+    assert_eq!(r.store.filed(FACTORY, "jules", "d").unwrap(), None);
     assert_eq!(r.file("d").await.0, 200);
     assert_eq!(filed(&r.world), 1);
 }
@@ -1035,7 +1035,7 @@ async fn an_old_lost_press_with_no_issue_files_again() {
     r.store
         .set_filed(
             FACTORY,
-            "janit",
+            "jules",
             "d",
             &Filed::Pending {
                 at: Some(now() - 301),
@@ -1055,7 +1055,7 @@ async fn an_old_lost_press_with_no_issue_files_again() {
 async fn a_lost_press_with_no_time_counts_as_old() {
     let r = rig().await;
     r.store
-        .set_filed(FACTORY, "janit", "d", &Filed::Pending { at: None })
+        .set_filed(FACTORY, "jules", "d", &Filed::Pending { at: None })
         .unwrap();
     let (s, v) = r.file("d").await;
     assert_eq!(s, 200, "{v}");
@@ -1089,8 +1089,8 @@ async fn a_title_with_a_control_character_files_nothing() {
 #[tokio::test]
 async fn a_withdraw_retried_after_its_close_failed_comments_once() {
     // The first try commented; its close did not reach GitHub.
-    let r = rig_on(world_with("janit", |t| {
-        t.comment("janit", "Withdrawn by janit: filed twice")
+    let r = rig_on(world_with("jules", |t| {
+        t.comment("jules", "Withdrawn by jules: filed twice")
     }))
     .await;
     let (s, v) = r.withdraw().await;
@@ -1099,8 +1099,8 @@ async fn a_withdraw_retried_after_its_close_failed_comments_once() {
     assert_eq!(w.len(), 1, "{w:?}");
     assert!(matches!(w[0].what, Write::Close { .. }), "{w:?}");
     // Someone else's withdrawal comment does not count as this person's.
-    let r = rig_on(world_with("janit", |t| {
-        t.comment("someone-else", "Withdrawn by janit: forged")
+    let r = rig_on(world_with("jules", |t| {
+        t.comment("someone-else", "Withdrawn by jules: forged")
     }))
     .await;
     assert_eq!(r.withdraw().await.0, 200);
@@ -1188,7 +1188,7 @@ async fn an_older_issue_with_the_same_title_is_not_the_lost_press() {
     let w = w.ticket(5, |t| {
         t.title("Show tokens per panel")
             .text(&format!("{SHAPED}\n\nThe panel should say."))
-            .author("janit")
+            .author("jules")
     });
     w.set_now(At::new(now()));
     let r = rig_faulty(w, |f| {
@@ -1212,12 +1212,12 @@ async fn of_two_alike_in_one_second_the_lost_press_is_the_newest_by_number() {
     let alike = |t: TicketSpec| {
         t.title("Show tokens per panel")
             .text(&format!("{SHAPED}\n\nThe panel should say."))
-            .author("janit")
+            .author("jules")
     };
     let w = world().ticket(11, alike).ticket(10, alike);
     let r = rig_on(w).await;
     r.store
-        .set_filed(FACTORY, "janit", "d", &Filed::Pending { at: Some(now()) })
+        .set_filed(FACTORY, "jules", "d", &Filed::Pending { at: Some(now()) })
         .unwrap();
     let (s, v) = r.file("d").await;
     assert_eq!(s, 200, "{v}");

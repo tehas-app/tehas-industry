@@ -10,7 +10,7 @@
         "issue": 405,
         "title": "Issue 405",
         "url": "https://github.com/acme/acme-web/issues/405",
-        "author": "janit",
+        "author": "jules",
         "createdAt": 1793781600,
         "state": {
           "kind": "not_ready",
@@ -41,7 +41,7 @@
         "issue": 406,
         "title": "Issue 406",
         "url": "https://github.com/acme/acme-web/issues/406",
-        "author": "janit",
+        "author": "jules",
         "createdAt": 1793781600,
         "state": {
           "kind": "running",
@@ -70,7 +70,7 @@
         "issue": 407,
         "title": "Issue 407",
         "url": "https://github.com/acme/acme-web/issues/407",
-        "author": "janit",
+        "author": "jules",
         "createdAt": 1793781600,
         "state": {
           "kind": "queued",
@@ -99,7 +99,7 @@
         "issue": 431,
         "title": "Issue 431",
         "url": "https://github.com/acme/acme-web/issues/431",
-        "author": "janit",
+        "author": "jules",
         "createdAt": 1793781600,
         "state": {
           "kind": "needs_person",
@@ -127,7 +127,7 @@
         "issue": 432,
         "title": "Issue 432",
         "url": "https://github.com/acme/acme-web/issues/432",
-        "author": "janit",
+        "author": "jules",
         "createdAt": 1793781600,
         "state": {
           "kind": "not_ready",
@@ -155,7 +155,7 @@
         "issue": 433,
         "title": "Issue 433",
         "url": "https://github.com/acme/acme-web/issues/433",
-        "author": "janit",
+        "author": "jules",
         "createdAt": 1793781600,
         "state": {
           "kind": "in_review",

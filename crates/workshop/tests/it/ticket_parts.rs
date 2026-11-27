@@ -43,7 +43,7 @@ fn view() -> Value {
         "issue": 398,
         "title": format!("Ticket view page and chat with history {long}"),
         "url": "https://github.com/acme/acme-web/issues/398",
-        "you": "janit",
+        "you": "jules",
         "managed": true,
         "state": { "says": "Assigned to be worked on", "tone": "go" },
         "lock": null,
@@ -58,14 +58,14 @@ fn view() -> Value {
         ],
         "chat": [
             {"at": 1_762_300_000, "kind": "line", "text": "teammate asked for a blueprint", "logged": "https://github.com/acme/acme-web/issues/398#issuecomment-1"},
-            {"id": 7, "at": 1_762_300_100, "kind": "say", "who": "janit", "text": said(), "logged": null},
-            {"id": 8, "at": 1_762_300_200, "kind": "press", "who": "janit", "text": "janit held this: waits", "logged": "https://github.com/acme/acme-web/issues/398#issuecomment-2"},
+            {"id": 7, "at": 1_762_300_100, "kind": "say", "who": "jules", "text": said(), "logged": null},
+            {"id": 8, "at": 1_762_300_200, "kind": "press", "who": "jules", "text": "jules held this: waits", "logged": "https://github.com/acme/acme-web/issues/398#issuecomment-2"},
         ],
         "assistant": {"on": false, "thinking": false},
         "logbook": [
-            entry(1_762_290_000, "janit", "opened", &format!("What it asks for. {long}"), "https://github.com/acme/acme-web/issues/398"),
+            entry(1_762_290_000, "jules", "opened", &format!("What it asks for. {long}"), "https://github.com/acme/acme-web/issues/398"),
             entry(1_762_300_000, "teammate", "", "<img src=x onerror=window.pwned=1>", "https://github.com/acme/acme-web/issues/398#issuecomment-1"),
-            entry(1_762_300_200, "janit", "hold", "janit held this: waits", "https://github.com/acme/acme-web/issues/398#issuecomment-2"),
+            entry(1_762_300_200, "jules", "hold", "jules held this: waits", "https://github.com/acme/acme-web/issues/398#issuecomment-2"),
         ],
     })
 }
@@ -137,7 +137,7 @@ fn shipped() -> Value {
         "detail": {
             "at": 5, "tone": "ship", "ask": false,
             "rows": [
-                [{"kind": "what", "text": "Shipped"}, {"kind": "link", "pre": "merged ", "text": "#461", "href": "https://github.com/acme/acme-web/pull/461", "post": " by janit"}, {"kind": "value", "pre": "in ", "value": "0.9 Ripeä Ilves", "post": ""}],
+                [{"kind": "what", "text": "Shipped"}, {"kind": "link", "pre": "merged ", "text": "#461", "href": "https://github.com/acme/acme-web/pull/461", "post": " by jules"}, {"kind": "value", "pre": "in ", "value": "0.9 Ripeä Ilves", "post": ""}],
                 [{"kind": "took", "pre": "blueprint ", "seconds": 2460}, {"kind": "took", "pre": "production ", "seconds": 8760}, {"kind": "tokens", "count": 1_800_000}],
             ],
             "ticks": null,
@@ -235,7 +235,7 @@ fn a_stop_is_red_never_ticked_and_without_a_tick_row() {
 #[test]
 fn shipped_and_review_say_who_and_link_out() {
     let html = progress_of(shipped());
-    assert!(html.contains("<span class=\"tk-q\">merged <a href=\"https://github.com/acme/acme-web/pull/461\" rel=\"noreferrer\">#461</a> by janit</span>"), "{html}");
+    assert!(html.contains("<span class=\"tk-q\">merged <a href=\"https://github.com/acme/acme-web/pull/461\" rel=\"noreferrer\">#461</a> by jules</span>"), "{html}");
     assert!(html.contains("in <b>0.9 Ripeä Ilves</b>"), "{html}");
     assert!(
         html.contains("blueprint <b data-took=\"2460\"></b>"),
@@ -416,9 +416,9 @@ fn the_logbook_is_a_list_with_no_controls_and_its_markdown_as_rendered() {
             "the logbook has a {control}: {html}"
         );
     }
-    assert!(html.contains("<span><b>janit</b> opened the issue</span><a href=\"https://github.com/acme/acme-web/issues/398\" rel=\"noreferrer\" data-when=\"1762290000\"></a>"), "{html}");
+    assert!(html.contains("<span><b>jules</b> opened the issue</span><a href=\"https://github.com/acme/acme-web/issues/398\" rel=\"noreferrer\" data-when=\"1762290000\"></a>"), "{html}");
     assert!(
-        html.contains("<span><b>janit</b> <span class=\"tk-kind\">hold</span></span>"),
+        html.contains("<span><b>jules</b> <span class=\"tk-kind\">hold</span></span>"),
         "{html}"
     );
     assert!(
@@ -457,7 +457,7 @@ fn a_stream_re_sends_only_what_changed() {
     assert_eq!(names(&sent.changed(&moved)), ["progress"]);
     // A message in the chat: the chat alone.
     let said = with(
-        json!({"progress": stopped(), "chat": [{"id": 1, "kind": "say", "who": "janit", "text": "hi"}]}),
+        json!({"progress": stopped(), "chat": [{"id": 1, "kind": "say", "who": "jules", "text": "hi"}]}),
     );
     let events = sent.changed(&said);
     assert_eq!(names(&events), ["chat"]);
@@ -526,8 +526,8 @@ fn assistant() -> Value {
 fn attached() -> Value {
     let mut v = view();
     let chat = v["chat"].as_array_mut().unwrap();
-    chat.push(json!({"id": 12, "at": 1_762_300_400, "kind": "file", "who": "janit", "name": "shot.png", "file_kind": "image", "size": 48_213, "how": "ocr", "text": "Sign in"}));
-    chat.push(json!({"id": 13, "at": 1_762_300_400, "kind": "file", "who": "janit", "name": "<b>costs</b>.xlsx", "file_kind": "spreadsheet", "size": 2_400_000, "how": "read", "text": "Item\tCost"}));
+    chat.push(json!({"id": 12, "at": 1_762_300_400, "kind": "file", "who": "jules", "name": "shot.png", "file_kind": "image", "size": 48_213, "how": "ocr", "text": "Sign in"}));
+    chat.push(json!({"id": 13, "at": 1_762_300_400, "kind": "file", "who": "jules", "name": "<b>costs</b>.xlsx", "file_kind": "spreadsheet", "size": 2_400_000, "how": "read", "text": "Item\tCost"}));
     v["assistant"] = json!({"on": true, "thinking": false});
     v
 }
@@ -600,8 +600,8 @@ fn the_chat_is_text_and_its_buttons_say_what_they_do() {
         "chat": [
             {"id": 7, "at": 1, "kind": "say", "who": "<b>who</b>", "text": hostile, "logged": null},
             {"at": 2, "kind": "line", "text": hostile, "logged": "javascript:x"},
-            {"id": 8, "at": 3, "kind": "press", "who": "janit", "text": "held", "logged": "javascript:alert(1)"},
-            {"id": 9, "at": 4, "kind": "propose", "press": {"issue": 7, "choice": "a \"b\" <c>", "by": "janit"}, "text": "<i>x</i>", "enabled": true, "why": null},
+            {"id": 8, "at": 3, "kind": "press", "who": "jules", "text": "held", "logged": "javascript:alert(1)"},
+            {"id": 9, "at": 4, "kind": "propose", "press": {"issue": 7, "choice": "a \"b\" <c>", "by": "jules"}, "text": "<i>x</i>", "enabled": true, "why": null},
         ],
         "lock": "<script>",
     }));
@@ -627,12 +627,12 @@ fn the_chat_is_text_and_its_buttons_say_what_they_do() {
     );
     // A press is its JSON, escaped into the attribute.
     assert!(
-        html.contains("data-press=\"{&quot;issue&quot;:7,&quot;choice&quot;:&quot;a \\&quot;b\\&quot; &lt;c&gt;&quot;,&quot;by&quot;:&quot;janit&quot;}\""),
+        html.contains("data-press=\"{&quot;issue&quot;:7,&quot;choice&quot;:&quot;a \\&quot;b\\&quot; &lt;c&gt;&quot;,&quot;by&quot;:&quot;jules&quot;}\""),
         "{html}"
     );
     // A logged row with no address of GitHub says so, unlinked.
     assert!(
-        html.contains("<span class=\"tk-filed\">In the logbook as janit</span>"),
+        html.contains("<span class=\"tk-filed\">In the logbook as jules</span>"),
         "{html}"
     );
 }
@@ -822,7 +822,7 @@ fn the_assistant_answers_in_markdown_and_proposes_presses() {
     );
     assert!(!answers.contains("data-log=\"10\""), "{answers}");
     let posted = chat_of(&with(json!({"chat": [posted_answer()]})));
-    assert!(posted.contains("<a href=\"https://github.com/acme/acme-web/issues/398#issuecomment-3\" rel=\"noreferrer\">In the logbook as janit</a>"), "{posted}");
+    assert!(posted.contains("<a href=\"https://github.com/acme/acme-web/issues/398#issuecomment-3\" rel=\"noreferrer\">In the logbook as jules</a>"), "{posted}");
 }
 
 #[test]
@@ -855,7 +855,7 @@ fn page_views() -> Vec<(&'static str, Value)> {
         ),
         (
             "markdown",
-            with(json!({"logbook": [entry(1, "janit", "opened", md, "")]})),
+            with(json!({"logbook": [entry(1, "jules", "opened", md, "")]})),
         ),
         (
             "running",
@@ -936,7 +936,7 @@ fn page_views() -> Vec<(&'static str, Value)> {
 
 /// The inside of the page's `<main>`, as the server's template writes it.
 fn skeleton() -> String {
-    let page = pages::ticket("acme-web", 398, Some("janit"));
+    let page = pages::ticket("acme-web", 398, Some("jules"));
     let main = page.split("<main ").nth(1).unwrap();
     let inside = main.split_once('>').unwrap().1;
     inside.split("</main>").next().unwrap().trim().to_owned()
@@ -979,7 +979,7 @@ fn the_skeleton_holds_every_part_s_place() {
         s.contains("<h1>#398</h1>") && s.contains("<h2>Your chat about #398</h2>"),
         "{s}"
     );
-    let page = pages::ticket("acme-web", 398, Some("janit"));
+    let page = pages::ticket("acme-web", 398, Some("jules"));
     assert!(
         page.contains("class=\"tk\"") && page.contains("aria-busy=\"true\""),
         "{page}"
@@ -1007,7 +1007,7 @@ fn the_browser_test_page_draws_what_the_renderer_writes() {
 #[test]
 fn a_chat_item_of_an_unknown_kind_is_drawn_by_its_text() {
     let item = json!({
-        "id": 9, "at": 0, "kind": "chart", "who": "janit",
+        "id": 9, "at": 0, "kind": "chart", "who": "jules",
         "text": "Builds per day: 3, 5, 2",
         "blocks": [{"type": "bars", "values": [3, 5, 2]}],
     });

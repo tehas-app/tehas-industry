@@ -381,9 +381,9 @@ fn which_files_the_reader_can_follow() {
 #[test]
 fn platforms_and_users() {
     for good in [
-        "git@github.com:janit/tehas.git",
-        "https://git.example.org/janit/tehas.git",
-        "ssh://git@github.com/janit/tehas.git",
+        "git@github.com:acme/tehas.git",
+        "https://git.example.org/acme/tehas.git",
+        "ssh://git@github.com/acme/tehas.git",
         "/srv/git/tehas",
     ] {
         assert!(is_platform(good), "{good}");
@@ -391,7 +391,7 @@ fn platforms_and_users() {
     for bad in [
         "",
         "--upload-pack=x",
-        "https://bot:ghp_x@github.com/janit/tehas.git",
+        "https://bot:ghp_x@github.com/acme/tehas.git",
         "/srv/a b",
     ] {
         assert!(!is_platform(bad), "{bad}");

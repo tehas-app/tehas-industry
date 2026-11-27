@@ -520,16 +520,16 @@ fn a_filed_draft_keeps_its_row_as_before() {
     let d = dir();
     let p = d.path().join("chat.db");
     let s = open(&p);
-    assert_eq!(s.filed("acme-web", "Janit", "d1").unwrap(), None);
+    assert_eq!(s.filed("acme-web", "Jules", "d1").unwrap(), None);
     let pending = Filed::Pending { at: Some(1_700) };
-    s.set_filed("acme-web", "Janit", "d1", &pending).unwrap();
-    assert_eq!(s.filed("acme-web", "janit", "d1").unwrap(), Some(pending));
+    s.set_filed("acme-web", "Jules", "d1", &pending).unwrap();
+    assert_eq!(s.filed("acme-web", "jules", "d1").unwrap(), Some(pending));
     let issue = Filed::Issue {
         number: 42,
         url: "https://github.com/acme/acme-web/issues/42".into(),
     };
-    s.set_filed("acme-web", "janit", "d2", &issue).unwrap();
-    s.set_filed("acme-web", "janit", "d3", &Filed::Pending { at: None })
+    s.set_filed("acme-web", "jules", "d2", &issue).unwrap();
+    s.set_filed("acme-web", "jules", "d3", &Filed::Pending { at: None })
         .unwrap();
     let kept = |key: &str| -> String {
         rusqlite::Connection::open(&p)
@@ -542,17 +542,17 @@ fn a_filed_draft_keeps_its_row_as_before() {
             .unwrap()
     };
     assert_eq!(
-        kept("wizard-draft:janit:d1"),
+        kept("wizard-draft:jules:d1"),
         r#"{"pending":true,"at":1700}"#
     );
     assert_eq!(
-        kept("wizard-draft:janit:d2"),
+        kept("wizard-draft:jules:d2"),
         r#"{"number":42,"url":"https://github.com/acme/acme-web/issues/42"}"#
     );
-    assert_eq!(kept("wizard-draft:janit:d3"), r#"{"pending":true}"#);
-    assert_eq!(s.filed("acme-web", "janit", "d2").unwrap(), Some(issue));
-    s.forget_filed("acme-web", "janit", "d2").unwrap();
-    assert_eq!(s.filed("acme-web", "janit", "d2").unwrap(), None);
+    assert_eq!(kept("wizard-draft:jules:d3"), r#"{"pending":true}"#);
+    assert_eq!(s.filed("acme-web", "jules", "d2").unwrap(), Some(issue));
+    s.forget_filed("acme-web", "jules", "d2").unwrap();
+    assert_eq!(s.filed("acme-web", "jules", "d2").unwrap(), None);
 }
 
 /// A kept row of neither shape reads as a press that recorded no issue,
@@ -574,11 +574,11 @@ fn a_filed_row_of_neither_shape_is_a_lost_press() {
     ] {
         db.execute(
             "INSERT INTO kv (factory, key, value) VALUES ('acme-web', ?1, ?2)",
-            [format!("wizard-draft:janit:{draft}"), row.to_owned()],
+            [format!("wizard-draft:jules:{draft}"), row.to_owned()],
         )
         .unwrap();
         assert_eq!(
-            s.filed("acme-web", "janit", draft).unwrap(),
+            s.filed("acme-web", "jules", draft).unwrap(),
             Some(Filed::Pending { at }),
             "{row}"
         );
@@ -591,13 +591,13 @@ fn changes_are_kept_oldest_first_as_before() {
     let p = d.path().join("chat.db");
     let s = open(&p);
     assert!(s.changes("acme-web", 7).unwrap().is_empty());
-    s.note_change("acme-web", 7, "janit", 100).unwrap();
+    s.note_change("acme-web", 7, "jules", 100).unwrap();
     s.note_change("acme-web", 7, "mona", 200).unwrap();
     assert_eq!(
         s.changes("acme-web", 7).unwrap(),
         vec![
             ChangeRow {
-                login: "janit".into(),
+                login: "jules".into(),
                 at: 100
             },
             ChangeRow {
@@ -616,7 +616,7 @@ fn changes_are_kept_oldest_first_as_before() {
         .unwrap();
     assert_eq!(
         kept,
-        r#"[{"login":"janit","at":100},{"login":"mona","at":200}]"#
+        r#"[{"login":"jules","at":100},{"login":"mona","at":200}]"#
     );
     assert!(s.changes("acme-web", 8).unwrap().is_empty());
 }
@@ -669,19 +669,19 @@ fn a_chat_kept_under_github_s_spelling_is_found_by_the_folded_login() {
     let d = dir();
     let store = open(&d.path().join("chat.db"));
     let old = store
-        .chat_answer("alpha", 7, "JaniT", 10, "Kept before 2.0.", false)
+        .chat_answer("alpha", 7, "JuleS", 10, "Kept before 2.0.", false)
         .unwrap();
     store
-        .chat_answer("alpha", 7, "janit", 11, "Said after.", false)
+        .chat_answer("alpha", 7, "jules", 11, "Said after.", false)
         .unwrap();
     store
         .chat_answer("alpha", 7, "jani", 12, "Someone else.", false)
         .unwrap();
     assert_eq!(
-        said(&store.chat("alpha", 7, "janit").unwrap()),
+        said(&store.chat("alpha", 7, "jules").unwrap()),
         [("Kept before 2.0.", false), ("Said after.", false)]
     );
-    let row = store.chat_row("alpha", 7, "janit", old).unwrap().unwrap();
+    let row = store.chat_row("alpha", 7, "jules", old).unwrap().unwrap();
     assert_eq!(row.text, "Kept before 2.0.");
     assert!(store.chat_row("alpha", 7, "jani", old).unwrap().is_none());
 }

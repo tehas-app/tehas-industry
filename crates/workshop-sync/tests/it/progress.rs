@@ -132,7 +132,7 @@ fn merged_by(login: &str, at: i64) -> ChangeState {
 }
 
 fn pr() -> ChangeDigest {
-    change(461, merged_by("janit", T0 + 9000))
+    change(461, merged_by("jules", T0 + 9000))
 }
 
 fn shown(f: &Facts<'_>) -> Value {
@@ -664,7 +664,7 @@ fn shipped_with_its_times_and_tokens() {
     let p = parts(&v);
     let link = part(&p, "link").unwrap();
     assert_eq!(link["text"], "#461");
-    assert_eq!(link["post"], " by janit");
+    assert_eq!(link["post"], " by jules");
     assert!(p.iter().any(|x| x["value"] == "0.9 Ripeä Ilves"), "{p:?}");
     let took: Vec<(String, i64)> = p
         .iter()
@@ -709,7 +709,7 @@ fn no_waiting_time_anywhere() {
         ahead: vec![5],
     };
     let hold = Hold {
-        by: "janit".to_owned(),
+        by: "jules".to_owned(),
         reason: "waits for the spec".to_owned(),
         waited_on: vec![],
     };
@@ -744,7 +744,7 @@ fn no_waiting_time_anywhere() {
 #[test]
 fn held_by_a_person_with_the_reason() {
     let hold = Hold {
-        by: "janit".to_owned(),
+        by: "jules".to_owned(),
         reason: "waits for the spec".to_owned(),
         waited_on: vec![],
     };
@@ -753,7 +753,7 @@ fn held_by_a_person_with_the_reason() {
     assert_eq!(marks(&v), ["done", "now", "todo", "todo", "todo", "todo"]);
     assert_eq!(facts_under(&v)[1], "held");
     assert_eq!(v["detail"]["at"], 1);
-    assert_eq!(what(&v), "Held by janit");
+    assert_eq!(what(&v), "Held by jules");
     assert!(
         parts(&v).iter().any(|p| p["text"] == "waits for the spec"),
         "{v}"
@@ -851,7 +851,7 @@ fn closed_without_shipping_ends_where_it_reached() {
     let mut history = planned();
     history.push(line(CycleKind::Work, T0 + 4000, T0 + 5000));
     let f = Facts {
-        closed_by: Some("janit"),
+        closed_by: Some("jules"),
         history: Some(&history),
         ..facts(&Ticket::Done)
     };
@@ -860,11 +860,11 @@ fn closed_without_shipping_ends_where_it_reached() {
     assert_eq!(v["detail"]["at"], 3);
     assert_eq!(v["detail"]["tone"], "idle");
     assert_eq!(what(&v), "Closed without shipping");
-    assert!(parts(&v).iter().any(|p| p["value"] == "janit"), "{v}");
+    assert!(parts(&v).iter().any(|p| p["value"] == "jules"), "{v}");
 
     // Withdrawn before any work: it ends in line.
     let f = Facts {
-        closed_by: Some("janit"),
+        closed_by: Some("jules"),
         history: Some(&[]),
         ..facts(&Ticket::Done)
     };
@@ -974,7 +974,7 @@ fn the_pull_request_is_the_merged_one_else_the_open_one() {
     use workshop_sync::ticket_chat;
     let prs = [
         (460, ChangeState::Closed { at: At::new(T0) }),
-        (461, merged_by("janit", T0 + 9000)),
+        (461, merged_by("jules", T0 + 9000)),
         (462, ChangeState::Open),
     ];
     let i = issue(false, &[], &prs);
@@ -992,7 +992,7 @@ fn the_pull_request_is_the_merged_one_else_the_open_one() {
         ..facts(&Ticket::Done)
     });
     let v = serde_json::to_value(line).unwrap();
-    assert!(v.to_string().contains("by janit"), "{v}");
+    assert!(v.to_string().contains("by jules"), "{v}");
 
     let open = issue(true, &["tehas:awaiting-merge"], &[(462, ChangeState::Open)]);
     let pr = ticket_chat::pull_request(&open).unwrap();

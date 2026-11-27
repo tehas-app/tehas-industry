@@ -1229,7 +1229,7 @@ impl Dirs {
 
     fn settings(&self) -> settings::Settings {
         self.with(settings::Source::Checkout {
-            platform: "git@github.com:janit/tehas.git".to_owned(),
+            platform: "git@github.com:acme/tehas.git".to_owned(),
         })
     }
 
@@ -1324,8 +1324,7 @@ fn a_fresh_factory_is_cloned_made_and_installed() {
     .unwrap();
     let calls = fake.calls();
     assert!(
-        calls[0]
-            .starts_with("git clone --quiet --branch v2.0.0 -- git@github.com:janit/tehas.git "),
+        calls[0].starts_with("git clone --quiet --branch v2.0.0 -- git@github.com:acme/tehas.git "),
         "{}",
         calls[0]
     );
