@@ -1347,6 +1347,32 @@ fn a_status_asks_as_the_state_does() {
     }
 }
 
+/// A "not found" that is another thing's, such as a project that is not
+/// there, is a fault and not an absence: the query is the same line, both
+/// reads fault, and the wording is the port's, one line with the operation
+/// in front and Incus's own line quoted behind it.
+#[test]
+fn a_project_not_found_faults_the_state_reads() {
+    let line = "incus query /1.0/instances/a/state";
+    let words = "the machine's state: exit 1: Error: Project not found";
+    let r = Rec::default().with(line, 1, "", "Error: Project not found");
+    let e = over_runner(&r).state(&a()).unwrap_err();
+    assert!(
+        matches!(e, provision::Fault::Refused(provision::Refusal::Invalid, _)),
+        "{e:?}"
+    );
+    assert_eq!(e.to_string(), words);
+    assert_eq!(r.take(), asked(&[line]));
+    let r = Rec::default().with(line, 1, "", "Error: Project not found");
+    let e = over_runner(&r).status(&a()).unwrap_err();
+    assert!(
+        matches!(e, provision::Fault::Refused(provision::Refusal::Invalid, _)),
+        "{e:?}"
+    );
+    assert_eq!(e.to_string(), words);
+    assert_eq!(r.take(), asked(&[line]));
+}
+
 /// A failure's own words are cut at the most a failure keeps.
 #[test]
 fn a_failure_past_the_most_kept_is_cut() {
