@@ -262,6 +262,30 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(4));
     }
 
+    /// A run that keeps its last line is ended at its bound, and says what
+    /// it said last.
+    #[test]
+    fn local_ends_a_last_line_run_at_its_bound_with_its_last_words() {
+        let line = Line {
+            program: "sh",
+            args: vec![
+                "-c".to_owned(),
+                "echo building >&2; exec sleep 5".to_owned(),
+            ],
+        };
+        let began = std::time::Instant::now();
+        let e = Local
+            .call(
+                &line,
+                None,
+                How::RunLastErrorWithin(Duration::from_millis(500)),
+            )
+            .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(e.to_string(), "sh: no answer in 500ms: building");
+        assert!(began.elapsed() < Duration::from_secs(4));
+    }
+
     /// A streamed run is ended at its bound too.
     #[test]
     fn local_kills_a_streamed_run_at_its_bound() {

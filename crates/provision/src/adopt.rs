@@ -202,7 +202,7 @@ pub fn after_steps(
             "bring the tools level with the clones (bootstrap.sh user)",
             &["./bootstrap.sh", "user"],
         )?
-        .within(BOOTSTRAP_BOUND),
+        .within(BOOTSTRAP_BOUND)?,
         // live/ is a bind mount, and unpack put another directory there
         // (tehas host/docs/api.md, "tehas state").
         as_user(

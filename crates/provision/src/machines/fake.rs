@@ -9,11 +9,11 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use super::{
-    Boot, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got, GuestCommand, GuestFile,
-    GuestPath, HostCommand, HostPath, Ids, Limits, MachineHost, MachineName, MachineSpec,
-    MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool, Presence, ProgramName,
-    PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size, Target, UserName,
-    Version, Who,
+    Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got, GuestCommand,
+    GuestFile, GuestPath, HostCommand, HostPath, Ids, Limits, MachineHost, MachineName,
+    MachineSpec, MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool, Presence,
+    ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size, Status,
+    Target, UserName, Version, Who,
 };
 
 /// One call the fake was asked, with what a test may assert on. A secret
@@ -48,6 +48,7 @@ pub enum Call {
     PoolSource(String),
     InitStorage,
     Bridge,
+    BridgeNames(Ipv4Addr),
     CreateBridge(BridgeSpec),
     SetBridgeNames(NameSuffix, Ipv4Addr),
     ProfileOnBridge,
@@ -85,6 +86,7 @@ impl Call {
             Call::PoolSource(_) => Op::PoolSource,
             Call::InitStorage => Op::InitStorage,
             Call::Bridge => Op::Bridge,
+            Call::BridgeNames(_) => Op::BridgeNames,
             Call::CreateBridge(_) => Op::CreateBridge,
             Call::SetBridgeNames(..) => Op::SetBridgeNames,
             Call::ProfileOnBridge => Op::ProfileOnBridge,
@@ -128,13 +130,27 @@ pub enum BootStep {
     Running,
 }
 
-/// No answer: for a write, it may have happened.
+/// No answer within the bound on a question, in the words the Incus
+/// adapter says it with: for a write, it may have happened.
 pub fn times_out(op: Op) -> Fault {
+    no_answer(op, Duration::from_secs(25))
+}
+
+fn no_answer(op: Op, bound: Duration) -> Fault {
     Fault::NoAnswer {
         op,
-        bound: Duration::from_secs(25),
+        bound,
         sent: if op.writes() { Sent::Maybe } else { Sent::No },
-        said: Said::new("no answer in 25s"),
+        said: Said::new(&format!("incus: no answer in {bound:?}")),
+    }
+}
+
+/// A run's lack of an answer names the run's own bound, as the adapter's
+/// does.
+fn at_its_bound(f: Fault, run: &Run) -> Fault {
+    match (f, run.within) {
+        (Fault::NoAnswer { op, .. }, Bound::Within(d)) => no_answer(op, d),
+        (f, _) => f,
     }
 }
 
@@ -153,6 +169,8 @@ pub fn odd(op: Op, text: &str) -> Fault {
 #[derive(Clone, Debug)]
 struct Machine {
     presence: Presence,
+    /// A status the port does not name, which the state does not read as.
+    other: Option<String>,
     limits: Limits,
     nic: Option<Nic>,
     notes: BTreeMap<Note, String>,
@@ -193,6 +211,8 @@ struct World {
     /// Where each pool keeps its data, by its name.
     pool_sources: BTreeMap<String, String>,
     bridge: Option<Bridge>,
+    /// The suffix the bridge's rules answer for, and the address they give.
+    names: Option<(NameSuffix, Ipv4Addr)>,
     profile: bool,
     reachable: Vec<Reach>,
     failing: Vec<Failing>,
@@ -234,6 +254,7 @@ impl FakeMachines {
             .entry(t.clone())
             .or_insert_with(|| Machine {
                 presence,
+                other: None,
                 limits: Limits::of(size),
                 nic: None,
                 notes: BTreeMap::new(),
@@ -251,6 +272,12 @@ impl FakeMachines {
             f(m);
         }
         self
+    }
+
+    /// A machine there in a status the port does not name, `Frozen` say.
+    pub fn in_status(&self, t: &Target, word: &str) -> &Self {
+        self.machine(t, Presence::Stopped);
+        self.with_machine(t, |m| m.other = Some(word.to_owned()))
     }
 
     pub fn sized(&self, t: &Target, size: Size) -> &Self {
@@ -342,6 +369,12 @@ impl FakeMachines {
 
     pub fn with_bridge(&self, bridge: Option<Bridge>) -> &Self {
         self.world().bridge = bridge;
+        self
+    }
+
+    /// The bridge's rules answer `suffix` with `at`.
+    pub fn with_bridge_names(&self, suffix: &NameSuffix, at: Ipv4Addr) -> &Self {
+        self.world().names = Some((suffix.clone(), at));
         self
     }
 
@@ -535,8 +568,23 @@ fn without_stdin(run: &Run) -> (Run, Option<usize>) {
 
 impl MachineState for FakeMachines {
     fn state(&self, t: &Target) -> Got<Presence> {
+        match self.status(t)? {
+            Status::Missing => Ok(Presence::Missing),
+            Status::Stopped => Ok(Presence::Stopped),
+            Status::Running => Ok(Presence::Running),
+            Status::Other(word) => Err(odd(Op::State, &word)),
+        }
+    }
+
+    fn status(&self, t: &Target) -> Got<Status> {
         self.call(Call::State(t.clone()))?;
-        Ok(self.presence(t))
+        let other = self.world().machines.get(t).and_then(|m| m.other.clone());
+        Ok(match (other, self.presence(t)) {
+            (Some(word), _) => Status::Other(word),
+            (None, Presence::Missing) => Status::Missing,
+            (None, Presence::Stopped) => Status::Stopped,
+            (None, Presence::Running) => Status::Running,
+        })
     }
 }
 
@@ -686,6 +734,7 @@ impl Machines for FakeMachines {
             self.call(Call::Exec(t.clone(), kept, len))?;
             self.ran(t, run)
         })
+        .map_err(|f| at_its_bound(f, run))
     }
 
     fn run_fed(&self, feed: &HostCommand, t: &Target, run: &Run) -> Got<Ran> {
@@ -694,6 +743,7 @@ impl Machines for FakeMachines {
             self.call(Call::RunFed(feed.clone(), t.clone(), kept, len))?;
             self.ran(t, run)
         })
+        .map_err(|f| at_its_bound(f, run))
     }
 
     fn push(&self, t: &Target, from: &HostPath, to: &GuestFile, tree: bool) -> Did {
@@ -840,6 +890,16 @@ impl MachineHost for FakeMachines {
         Ok(self.world().bridge.clone())
     }
 
+    fn bridge_names(&self, at: Ipv4Addr) -> Got<Option<NameSuffix>> {
+        self.call(Call::BridgeNames(at))?;
+        Ok(self
+            .world()
+            .names
+            .clone()
+            .filter(|(_, a)| *a == at)
+            .map(|(n, _)| n))
+    }
+
     fn create_bridge(&self, spec: &BridgeSpec) -> Did {
         self.apply(|| -> Did {
             self.call(Call::CreateBridge(spec.clone()))?;
@@ -850,11 +910,8 @@ impl MachineHost for FakeMachines {
                     Said::new("the bridge exists"),
                 ));
             }
-            w.bridge = Some(Bridge {
-                at: spec.at,
-                prefix: spec.prefix,
-                names: spec.names.clone(),
-            });
+            w.bridge = Some(Bridge::At(spec.at, spec.prefix));
+            w.names = spec.names.clone().map(|n| (n, spec.at));
             Ok(())
         })
     }
@@ -862,13 +919,12 @@ impl MachineHost for FakeMachines {
     fn set_bridge_names(&self, suffix: &NameSuffix, at: Ipv4Addr) -> Did {
         self.apply(|| -> Did {
             self.call(Call::SetBridgeNames(suffix.clone(), at))?;
-            match self.world().bridge.as_mut() {
-                Some(b) => {
-                    b.names = Some(suffix.clone());
-                    Ok(())
-                }
-                None => Err(Fault::NotFound(Said::new("no bridge"))),
+            let mut w = self.world();
+            if w.bridge.is_none() {
+                return Err(Fault::NotFound(Said::new("no bridge")));
             }
+            w.names = Some((suffix.clone(), at));
+            Ok(())
         })
     }
 

@@ -309,6 +309,20 @@ pub fn checks_of(got: &Got<tehas_ports::Checks>) -> Checks {
     }
 }
 
+/// What `industry-millwright stuck` prints for the factory `login`: its
+/// open pull requests read ([`factorys`]), then the stuck ones
+/// ([`stuck`]). None stuck is no line, and the verb exits 0; a read that
+/// failed is the error, and the verb exits 2.
+pub async fn stuck_of(
+    site: &Arc<dyn Site>,
+    said: &Said,
+    login: &str,
+    now: i64,
+) -> Result<Vec<String>, String> {
+    let found = factorys(site, said, login).await?;
+    Ok(stuck(site, said, &found, now).await)
+}
+
 /// The factory's pull requests stopped by the rule, one line each, and one
 /// for each whose state cannot be read. The cap and the time are what the
 /// issue says, or `-`. For a stuck one alone its issue is read (its last

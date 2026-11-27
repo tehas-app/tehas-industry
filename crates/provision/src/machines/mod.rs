@@ -12,7 +12,9 @@ mod values;
 #[cfg(feature = "fakes")]
 pub(crate) mod fake;
 
-pub use fault::{Boot, Did, Ended, Fault, Got, Op, Presence, Refusal, SAID_MAX, Said, Sent};
+pub use fault::{
+    Boot, Did, Ended, Fault, Got, Op, Presence, Refusal, SAID_MAX, Said, Sent, Status,
+};
 pub use names::{
     EnvName, GuestPath, HostPath, Image, Invalid, MachineName, NameSuffix, ProgramName, Service,
     Target, UserName,

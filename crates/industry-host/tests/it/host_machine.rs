@@ -36,36 +36,27 @@ fn position(lines: &[String], starts: &str) -> usize {
 fn fresh_host_steps_in_order() {
     let l = lines(&[Fix::InstallIncus, Fix::DockerForward]);
     let incus = position(&l, "apt-get install -y -q incus");
-    let preseed = position(&l, "incus admin init --preseed");
     let user = position(&l, "useradd --system");
     let group = position(&l, "usermod -aG incus-admin industry");
     let reload = position(&l, "systemctl daemon-reload");
     let forward = position(&l, "systemctl enable --now industry-forward.service");
-    assert!(
-        incus < preseed && preseed < user && user < group && group < reload && reload < forward
-    );
+    assert!(incus < user && user < group && group < reload && reload < forward);
+}
+
+/// The storage is the machine port's, between the tools and the users.
+#[test]
+fn the_storage_comes_after_the_tools_and_before_the_users() {
+    let all = steps(&Layout::system(), &report(&[Fix::InstallIncus]), true);
+    let before: Vec<&str> = all.before_storage.iter().map(|s| s.what.as_str()).collect();
+    assert_eq!(before.last(), Some(&"git, gh and minisign"), "{before:?}");
+    assert!(before.iter().any(|w| w.contains("Incus")), "{before:?}");
+    assert_eq!(all.after_storage[0].what, "the industry user");
 }
 
 #[test]
 fn incus_present_skips_the_repository() {
     let l = lines(&[]);
     assert!(!l.iter().any(|x| x.contains("zabbly")), "{l:#?}");
-    assert!(
-        l.iter()
-            .any(|x| x.starts_with("incus admin init --preseed"))
-    );
-}
-
-#[test]
-fn preseed_goes_on_stdin() {
-    let all = steps(&Layout::system(), &report(&[]), true);
-    let s = all
-        .iter()
-        .find(|s| line(s).args.first().map(String::as_str) == Some("admin"))
-        .unwrap();
-    let yaml = s.stdin.as_deref().unwrap();
-    assert!(yaml.contains("driver: dir"), "{yaml}");
-    assert_eq!(unless(s), ("incus", "storage show default".to_owned()));
 }
 
 #[test]

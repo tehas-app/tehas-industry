@@ -31,12 +31,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::backend::{Output, first_line};
+use crate::bounds::guest_limit;
+pub use crate::bounds::{APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, SETUP_BOUND, STEP_BOUND};
 use crate::machines::{
     Boot as MachineBoot, Bound, EnvName, Fault, GIB, GuestCommand, GuestFile, GuestPath,
     HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineSpec,
     MachineState, Machines, MemoryLimit, Mode, Nic, OwnNic, Presence, Ran, Refusal, Run, Secret,
     Size, Target, UserName, Who,
 };
+use crate::systemd;
 use settings::envfile::{sets, value_of};
 use settings::view::push::{MAX_CYCLES, MCP_KEYS, mcp_readers, providers};
 
@@ -180,8 +183,7 @@ impl Step {
     }
 
     /// Give it `text` on its standard input. A run on the machine given one
-    /// is asked as a question is, within [`ASK_BOUND`], as a step on the
-    /// host given one is.
+    /// keeps its output, and its bound, whichever was given first.
     pub fn input(mut self, text: String) -> Step {
         match &mut self.act {
             Act::Machine {
@@ -190,23 +192,29 @@ impl Step {
             } => {
                 run.stdin = Some(Secret::new(text));
                 run.keep = Keep::FirstLine;
-                run.within = Bound::Within(ASK_BOUND);
             }
             _ => self.stdin = Some(text),
         }
         self
     }
 
-    /// A run on the machine ended at `bound`.
-    pub fn within(mut self, bound: Duration) -> Step {
-        if let Act::Machine {
-            act: MachineAct::Exec(run),
-            ..
-        } = &mut self.act
-        {
-            run.within = Bound::Within(bound);
+    /// A run on the machine ended at `bound`, and in the machine a little
+    /// before. Refused for any other step: a push or a host command has no
+    /// bound to give.
+    pub fn within(mut self, bound: Duration) -> Result<Step, String> {
+        match &mut self.act {
+            Act::Machine {
+                act: MachineAct::Exec(run),
+                ..
+            } => {
+                *run = ended_at(run.clone(), bound);
+                Ok(self)
+            }
+            _ => Err(format!(
+                "{}: only a run on the machine takes a bound",
+                self.what
+            )),
         }
-        self
     }
 
     /// Its failure quotes the last line it printed on standard error.
@@ -526,7 +534,11 @@ fn last_error(
     let last = reader
         .join()
         .unwrap_or_else(|_| Err(io::Error::other("the reader panicked")));
-    let status = status?;
+    // What it said last is the likeliest reason it did not finish.
+    let status = status.map_err(|e| match &last {
+        Ok(said) if !said.is_empty() => io::Error::new(e.kind(), format!("{e}: {said}")),
+        _ => e,
+    })?;
     Ok(Output {
         status: status.code(),
         stdout: Vec::new(),
@@ -649,32 +661,19 @@ fn guest(cmd: &[&str]) -> Result<GuestCommand, String> {
     GuestCommand::new(program, args).map_err(|e| e.to_string())
 }
 
-/// How long tehas's installer, `install.sh`, its check and `tehas update`
-/// may take: they build tehas's programs and its sandbox image, on a host
-/// that may be busy. A run past its bound is killed; its step fails as a
-/// change that may have happened, and the install puts the factory's
-/// previous files back. The steps on the host runner name these too.
-pub const INSTALL_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
-
-/// How long `bootstrap.sh` may take: it builds the pinned tools.
-pub const BOOTSTRAP_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
-
-/// How long `tehas setup` may take: it builds the sandbox image.
-pub const SETUP_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
-
-/// How long `apt-get` may take: a refresh of the index, or the factory's
-/// packages from a slow mirror.
-pub const APT_BOUND: Duration = Duration::from_secs(30 * 60);
-
-/// How long any other step of the install may take: a few files, units or
-/// containers changed. Room for a loaded host and the edge router's image.
-pub const STEP_BOUND: Duration = Duration::from_secs(30 * 60);
-
-/// `run` with its output on the terminal, ended at `within`.
+/// `run` with its output on the terminal, ended at `within`, and in the
+/// machine a little before ([`guest_limit`]).
 pub(crate) fn streamed(run: Run, within: Duration) -> Run {
     Run {
         keep: Keep::Stream,
+        ..ended_at(run, within)
+    }
+}
+
+fn ended_at(run: Run, within: Duration) -> Run {
+    Run {
         within: Bound::Within(within),
+        guest_limit: guest_limit(within),
         ..run
     }
 }
@@ -1135,12 +1134,12 @@ pub fn machine_extra_steps(
         .concat();
         steps.push(
             root_step(m, "refresh the package index", &["apt-get", "update", "-q"])?
-                .within(APT_BOUND)
+                .within(APT_BOUND)?
                 .unless_in(m.name, installed.clone()),
         );
         steps.push(
             root_step(m, "install the factory's packages", &install)?
-                .within(APT_BOUND)
+                .within(APT_BOUND)?
                 .unless_in(m.name, installed),
         );
     }
@@ -1181,11 +1180,11 @@ pub fn machine_extra_steps(
                 "close the keys file",
                 &["chmod", "600", "--", &authorized],
             )?,
-            root_step(m, "offer SSH", &["systemctl", "enable", "--now", "ssh"])?,
+            root_step(m, "offer SSH", &systemd::argv("enable", &["--now"], "ssh"))?,
             root_step(
                 m,
                 "start sshd with its rules",
-                &["systemctl", "restart", "ssh"],
+                &systemd::argv("restart", &[], "ssh"),
             )?,
         ]);
     }
@@ -1250,7 +1249,8 @@ pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Result<Vec<Step>
         )?,
         // The installer apt-gets minisign before that release's bootstrap.sh
         // refreshes the package index, and a fresh image has none.
-        root_step(m, "refresh the package index", &["apt-get", "update", "-q"])?.within(APT_BOUND),
+        root_step(m, "refresh the package index", &["apt-get", "update", "-q"])?
+            .within(APT_BOUND)?,
         push_tree(m, "push the release", dir, "/var/tmp/")?,
         root_step(
             m,
@@ -1265,7 +1265,7 @@ pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Result<Vec<Step>
                 m.user,
             ],
         )?
-        .within(INSTALL_BOUND),
+        .within(INSTALL_BOUND)?,
     ])
 }
 
@@ -1874,17 +1874,18 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
                     m.name,
                     MachineAct::Exec(streamed(bootstrap, BOOTSTRAP_BOUND)),
                 ),
-                user("bootstrap.sh user", &["./bootstrap.sh", "user"])?.within(BOOTSTRAP_BOUND),
-                user("bootstrap.sh check", &["./bootstrap.sh", "check"])?.within(BOOTSTRAP_BOUND),
+                user("bootstrap.sh user", &["./bootstrap.sh", "user"])?.within(BOOTSTRAP_BOUND)?,
+                user("bootstrap.sh check", &["./bootstrap.sh", "check"])?
+                    .within(BOOTSTRAP_BOUND)?,
                 user("install.sh", &["./install.sh"])?
-                    .within(INSTALL_BOUND)
+                    .within(INSTALL_BOUND)?
                     .last_line(),
             ]);
             finish.push(enable_cleaner.clone());
             finish.push(start_units.clone());
             finish.push(start_router.clone());
             finish.push(
-                user("install.sh --check", &["./install.sh", "--check"])?.within(INSTALL_BOUND),
+                user("install.sh --check", &["./install.sh", "--check"])?.within(INSTALL_BOUND)?,
             );
         }
         From::Release { setup } => {
@@ -1896,7 +1897,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             cmd.extend(args.iter().map(String::as_str));
             steps.push(
                 user(&home, "tehas setup", &cmd)?
-                    .within(SETUP_BOUND)
+                    .within(SETUP_BOUND)?
                     .last_line(),
             );
             if src.app_key.is_some() {
@@ -1916,10 +1917,10 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             // runs. It runs only when the check does not pass, so a machine
             // at its pins is not rebuilt.
             let passes = m.user_run(ids, &current, &check)?;
-            let level =
-                user(&current, LEVEL_TOOLS, &["./bootstrap.sh", "user"])?.within(BOOTSTRAP_BOUND);
+            let level = user(&current, LEVEL_TOOLS, &["./bootstrap.sh", "user"])?
+                .within(BOOTSTRAP_BOUND)?;
             finish.push(level.unless_in(m.name, passes));
-            finish.push(user(&current, "install.sh --check", &check)?.within(INSTALL_BOUND));
+            finish.push(user(&current, "install.sh --check", &check)?.within(INSTALL_BOUND)?);
         }
     }
     if src.mcp {
@@ -2152,6 +2153,11 @@ fn apply<R: Runner>(
     run_steps(runner, &parts.finish, say)
 }
 
+/// What a step says when what it makes is there already.
+pub fn already_done(what: &str) -> String {
+    format!("{what}: already done")
+}
+
 /// Run `steps` in order. Stops at the first that fails and says which.
 pub fn run_steps<R: Runner>(
     runner: &R,
@@ -2160,7 +2166,7 @@ pub fn run_steps<R: Runner>(
 ) -> Result<(), String> {
     for step in steps {
         if step.unless.as_ref().is_some_and(|p| holds(runner, p)) {
-            say(&format!("{}: already done", step.what));
+            say(&already_done(&step.what));
             continue;
         }
         let line = match &step.act {
@@ -2220,7 +2226,7 @@ fn on_machine(
     let t = crate::hold::machine(on)
         .map(Target::Factory)
         .map_err(|e| format!("{what}: {e}"))?;
-    let done = format!("{what}: already done");
+    let done = already_done(what);
     match act {
         MachineAct::Launch {
             image,

@@ -2,7 +2,7 @@
 //! checked when it is built and refuses what it cannot hold.
 
 use std::fmt;
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use super::names::{EnvName, GuestPath, Image, Invalid, NameSuffix, UserName, no_nul};
@@ -281,6 +281,10 @@ impl fmt::Debug for Secret {
     }
 }
 
+/// How long a run past its limit in the machine has to end once told to,
+/// before the machine kills it.
+pub const GUEST_KILL_AFTER: Duration = Duration::from_secs(30);
+
 /// How long a call may take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bound {
@@ -344,10 +348,6 @@ pub enum Keep {
     /// Everything reaches the terminal, and nothing is kept.
     Stream,
 }
-
-/// How long after a run's `guest_limit` the machine kills a command that
-/// ignored the TERM it was sent at the limit.
-pub const GUEST_KILL_AFTER: Duration = Duration::from_secs(30);
 
 /// One command in a machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -485,15 +485,22 @@ pub struct Pool {
     pub name: String,
 }
 
-/// The bridge the machines are on, as the host has it.
+/// The bridge the machines are on, by its address as the host has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Bridge {
-    pub at: Ipv4Addr,
-    pub prefix: u8,
-    /// The suffix whose names it answers with its own address, when its
-    /// rules are the ones industry writes for one; None for no rules or
-    /// any others.
-    pub names: Option<NameSuffix>,
+pub enum Bridge {
+    At(Ipv4Addr, u8),
+    /// An address that is no IPv4 one written as the port writes one,
+    /// `none` say: the host's words, to show.
+    Other(String),
+}
+
+impl fmt::Display for Bridge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Bridge::At(ip, prefix) => write!(f, "{ip}/{prefix}"),
+            Bridge::Other(text) => f.write_str(text),
+        }
+    }
 }
 
 /// The bridge to make.
@@ -508,7 +515,7 @@ pub struct BridgeSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
     GitHub,
-    Gateway(SocketAddrV4),
+    Gateway(SocketAddr),
 }
 
 #[cfg(test)]

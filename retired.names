@@ -1481,3 +1481,16 @@ HostMessageSet::args	factory-api internal, 2.0
 
 # industry's releases no longer come from its GitHub repository.
 \bprovision::layout::release::REPO\b	#1824
+
+# Surface lines gone from the code with no line here before (B18, #1851).
+# Each is written as its surface line, so the surface test also refuses it
+# if it comes back on the list.
+command industry engineer	#1778
+label cross-project	#1778
+exit industry 69	#1751
+bridge-menu-item concierge	#1805
+
+# IND-G1 slice 10: industry-host asks Incus through the machine port. The
+# version reads in the adapter, and the probe container is the adapter's.
+\bparse_incus\b	IND-G1 slice 10
+\bcheck::PROBE\b	IND-G1 slice 10

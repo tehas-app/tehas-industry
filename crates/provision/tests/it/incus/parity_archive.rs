@@ -4,6 +4,9 @@
 //! and each error, written out, so the callers are held to them whichever
 //! way they ask. One change, on purpose: the removal of the export's
 //! directory, unbounded at a5044f55, is ended at 1800 s (`STEP_BOUND`).
+//! And since #1850, each run with a bound is also ended in the machine 90 s
+//! before it (`timeout --kill-after=30s <bound - 90>`, `guest_limit`), so
+//! those lines carry that prefix.
 
 use std::io;
 use std::path::Path;
@@ -27,6 +30,15 @@ fn user(cwd: &str, cmd: &str) -> String {
          --env PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
          /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
          -- runuser -u tehas -- {cmd}"
+    )
+}
+
+/// [`user`], ended in the machine 90 s before the host's `bound` in
+/// seconds, as #1850's `guest_limit` does for a run with a bound.
+fn limited(cwd: &str, cmd: &str, bound: u64) -> String {
+    user(
+        cwd,
+        &format!("timeout --kill-after=30s {} {cmd}", bound - 90),
     )
 }
 
@@ -78,7 +90,7 @@ fn pull_analytics(d: &Path) -> String {
 }
 
 fn remove() -> String {
-    user("/", &format!("rm -rf -- {TMP}"))
+    limited("/", &format!("rm -rf -- {TMP}"), 1800)
 }
 
 /// A machine whose user is 1001:1002, an export that moved to `1-2-3` and a
@@ -351,10 +363,11 @@ fn an_adopt_asks_and_says_as_at_a5044f55() {
     let r = source();
     let (done, said) = adopt_saying(&r);
     done.unwrap();
-    let docs = user(
+    let docs = limited(
         "/home/tehas",
         "bash -c . /home/tehas/tehas/env.sh && docker compose -f \
          /home/tehas/tehas/edge/docs.compose.yaml up -d --force-recreate",
+        1800,
     );
     assert_eq!(
         r.take(),
@@ -365,21 +378,26 @@ fn an_adopt_asks_and_says_as_at_a5044f55() {
             ("ask", UNITS),
             (
                 "run_env_within 1800s",
-                &user(
+                &limited(
                     "/home/tehas",
-                    "systemctl --user stop tehas-*.timer tehas-*.path tehas-mcp.service"
+                    "systemctl --user stop tehas-*.timer tehas-*.path tehas-mcp.service",
+                    1800
                 )
             ),
             ("run_last_error", &pipe()),
             ("ask", &store_check()),
             ("ask", SOURCE_STORE),
-            ("run_env_within 7200s", &user(TREE, "./bootstrap.sh user")),
+            (
+                "run_env_within 7200s",
+                &limited(TREE, "./bootstrap.sh user", 7200)
+            ),
             ("run_env_within 1800s", &docs),
             (
                 "run_env_within 1800s",
-                &user(
+                &limited(
                     "/home/tehas",
-                    "systemctl --user enable tehas-dispatch.timer tehas-clean.timer"
+                    "systemctl --user enable tehas-dispatch.timer tehas-clean.timer",
+                    1800
                 )
             ),
         ])

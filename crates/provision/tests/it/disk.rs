@@ -771,7 +771,7 @@ fn a_clean_that_outlives_its_bound_says_so() {
         .actions
         .iter()
         .filter(
-            |a| matches!(&a.outcome, Outcome::Failed(l) if l == "tehasbot clean: no answer in 25s"),
+            |a| matches!(&a.outcome, Outcome::Failed(l) if l == "tehasbot clean: incus: no answer in 1800s"),
         )
         .count();
     assert_eq!(failed, 1, "{:#?}", f.actions);

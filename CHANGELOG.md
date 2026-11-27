@@ -4,42 +4,56 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
-Changes since v2.0.0-alpha.1, for the first beta. Each says its readers in [docs/contract.md, "Changed in 2.0"](docs/contract.md#changed-in-20).
-
-### Removed
-
-- The night guard's patrol is gone: no `industry-patrol`, a 1.0.x `[patrol]` is ignored with a note, and `mw-mem audit start <owner/name> patrol` exits 64; take a 1.0.0 host to v1.0.1 first. #1776 ([contract](docs/contract.md#the-night-guards-patrol-is-gone))
-- The industrial engineer, cycle scoring and rubrics are gone, the cross-project hold and label with them; `industry engineer` exits 64 and a 1.0.x `[engineer]` is ignored with a note. #1775, #1778 ([contract](docs/contract.md#the-industrial-engineer-and-cycle-scoring-are-gone))
-
-### Obeya
-
-- Obeya's tickets and releases answers name the open tickets the last sync could not read in `left_out`; an answer that leaves nothing out is as it was. #1781 ([contract](docs/contract.md#the-tickets-and-releases-answers-say-what-they-left-out))
-- A milestones read that changes the releases hints `releases` on Obeya's stream, so a page's next move carries the new basis instead of meeting a 409. #1789 ([contract](docs/contract.md#a-milestones-read-that-changes-the-releases-says-so-on-the-stream))
-- An `/obeya/*` refusal says its class in the status; only the four obeya-sentences are read as text, and every other refusal's words are for a person. #1788, #1792 ([contract](docs/contract.md#a-refusals-words-are-for-a-person))
-
-### Releases
-
-- Industry's releases download with no credential, from object storage that reads publicly and lists nothing (`<root>/<tag>/<file>`, `<root>/latest`). `industry upgrade`, `industry bootstrap` and `deploy/install` read them there and check each signature as before, and `industry github check` no longer asks for the App on tehas-app/tehas-industry. #1824 ([contract](docs/contract.md#changed-in-20))
-  - What to do: a script that runs `deploy/install` with `--app-id`, `--app-key-file` or `--token-file` now stops with 64; drop those arguments. Once every host runs this release, uninstall the industry's App from tehas-app/tehas-industry: nothing reads industry's releases with it, and an installation there holds write access to industry's source.
+Changes since v2.0.0-beta.1.
 
 ### Factory machines
 
-- `industry factory create` asks the machine through the machine port (IND-G1 slice 5a). Its start is a question with a 25 s bound and its output kept, where it streamed with no bound, and a failed start says Incus's words: `start it: incus start: exit 1: Error: …` where it said `start it: exit 1`. #1823
-- A failed write of the machine's network device, the override or the setting, is named `give the machine its own network device: …`; the setting's failure was `isolate it from the other machines: …`. #1823
-- A machine whose state cannot be read stops the create with `read the state of <name>: …`, where its resize was skipped and the create went on with the old limits. #1823
-- A machine's memory limit is said in its largest whole unit: `limits.memory is "4GiB"` where it said `"4096MiB"`. A limit not set, pinned CPUs (`0-3`, `0,2`) and a share of memory (`50%`) are resized as before. #1823
-- Each step of `industry factory create` and of an upgrade's install on the machine has a bound (IND-G1 slice 5b): 2 h for tehas's installer, `install.sh` and its check, `bootstrap.sh`, `tehas setup` and `tehas update`, 30 min for `apt-get` and for every other step. A step past its bound is killed and fails with `<step>: incus: no answer in <bound>`; what it was to change may have happened, so the install puts the factory's previous files back as it does for any failure there. They ran with no bound before.
-- The disk guard's read of a factory's cycles, `tehas disk --cycles --json`, is ended in the machine at 75 s, and its call at 120 s, where it was 90 s on the host alone (IND-G1 slice 7). A factory command the guard could not run is said `<command>: incus: no answer in <bound>`, where it said `incus: incus: …`. archive's removal of its export directory on the machine ends after 30 min, where it had no bound.
-- A limit Incus would not take, such as `limits.memory=lots`, stops the create with `read limits.memory of <name>: "lots" is not a memory limit`, where it was read as more than the size. #1823
-- Making the factory user and systemd's reload each end after 120 s with `incus: no answer in 120s`, where they had no bound. #1823
+- Each run on the machine of `industry factory create` and of an upgrade's install has a bound (IND-G1 slice 5b): 2 h for tehas's installer, `install.sh` and its check, `bootstrap.sh`, `tehas setup` and `tehas update`, 30 min for `apt-get` and every other run. They ran with no bound before. The pushes and the questions that skip a step stay as they were until IND-B1. The machine ends a run 90 s before its bound (`timeout` in it), and the step fails with `tehas setup: ended by its limit: <its last line>`; a run the host stops waiting for fails with `tehas setup: incus: no answer in 7200s`, followed by its last line when it said one. Either way the install puts the factory's previous files back, as for any failure there. A run given an input, such as the SSH rules, keeps its step's bound, where it was a question of 25 s. The figures are provisional: IND-B1 measures them again. #1850
+- The disk guard's read of a factory's cycles, `tehas disk --cycles --json`, is ended in the machine at 75 s, and its call at 120 s, where it was 90 s on the host alone (IND-G1 slice 7). A factory command the guard could not run is said `<command>: incus: no answer in <bound>`, where it said `incus: incus: …`. archive's removal of its export directory on the machine ends after 30 min, where it had no bound. #1854
 
-### Settings
+## v2.0.0-beta.1 (2026-11-27)
 
-- A setting that 2.0 removes is ignored with a note, not refused: `cargo xtask config-check` says each as a `note` line. #1772 ([contract](docs/contract.md#removed-settings-are-ignored))
+This is the 2.0 freeze. From this release industry's public names (`api/surface-2.0.txt`) are only added to in 2.x. Three features leave 2.0 here: the concierge, the industrial engineer and the night guard's patrol (IND-B60, IND-B61, IND-B62). It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release. Each change below says its readers in [docs/contract.md, "Changed in 2.0"](docs/contract.md#changed-in-20).
 
-### The Rust API
+### Removed
 
-- `factory_api::LimitSet::args` and `HostMessageSet::args` are internal: set a limit or a host message through the factory handle. #1795 ([contract](docs/contract.md#factory-apis-old-twins-are-internal))
+- The concierge is gone. A 1.0.x `[concierge]` is ignored with a note, and `industry upgrade` unsets its secrets. #1805, #1774
+- The industrial engineer, cycle scoring and rubrics are gone, and the cross-project hold and label with them. `industry engineer` exits 64, and a 1.0.x `[engineer]` is ignored with a note. #1775, #1778
+- The night guard's patrol is gone. A 1.0.x `[patrol]` is ignored with a note, and `mw-mem audit start <owner/name> patrol` exits 64. #1776
+- A setting that 2.0 removes is ignored with a note, not refused. `cargo xtask config-check` says each one as a `note` line. #1772
+
+### tehas
+
+- `vendor/tehas` is tehas v2.0.0-beta.1, signed. #1852 (IND-B16)
+
+### Releases
+
+- Releases download with no credential, from public object storage. `industry upgrade`, `industry bootstrap` and `deploy/install` check each signature as before. #1825
+  - What to do: drop `--app-id`, `--app-key-file` and `--token-file` from scripts that run `deploy/install`, which now exits 64 on them. Once every host runs this release, uninstall the industry's App from tehas-app/tehas-industry.
+
+### Obeya
+
+- The tickets and releases answers name the open tickets a sync could not read, in `left_out`. #1781
+- A milestones read that changes the releases hints `releases` on the stream, and a sync that reads a ticket's acts or logbook hints that ticket. #1789, #1798
+- A refusal's status is its class: only the four obeya-sentences are read as text. #1788, #1792
+- A change is refused while its ticket or epic is being built. #1816
+- Obeya's install fails closed: its `.sha256` is compared, and its tarball holds the program alone. #1801
+- The settings check refuses an Obeya pin below v1.0.0-alpha.1. #1794
+
+### Factory machines
+
+- `industry factory create`, a factory's start, stop and destroy, the hold note and fleet's state reads go through the machine port. #1779, #1804, #1815, #1823
+- Create's start is bounded at 25 s, a failure quotes Incus's own words, and a limit Incus would not take stops the create. #1823
+- A memory limit is said in its largest whole unit (`4GiB`, not `4096MiB`). #1823
+- Incus's not-found words and an unknown disk usage are read as they are. #1821
+
+### The contract and the Rust API
+
+- Public names may be deleted until beta.1, not rc.1. #1787
+- factory-api's host-step builders, its old twins, `LimitSet::args` and `HostMessageSet::args` are internal. Machine setup and `Shaping` are building. #1783, #1785, #1790, #1795
+- A list in a factory's answer is read whole or not at all. #1784
+- `/auth/frame` and the gateway's pass-through are contract, and the surface lists `[release] roll`'s values. #1786, #1793
+- The contract names `retired.names`'s exceptions, and says a tehas factory runs without industry. #1851
 
 ## v2.0.0-alpha.1 (2026-11-25)
 

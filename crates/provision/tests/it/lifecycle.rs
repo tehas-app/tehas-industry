@@ -860,7 +860,8 @@ async fn a_note_write_that_times_out_leaves_the_drain() {
     .unwrap();
     assert!(
         said.iter()
-            .any(|l| l == "no answer in 25s; the drain holds, but the sweep will not show why"),
+            .any(|l| l
+                == "incus: no answer in 25s; the drain holds, but the sweep will not show why"),
         "{said:?}"
     );
     assert_eq!(

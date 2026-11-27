@@ -3,7 +3,8 @@
 //! runs them on this host) or moved in (`adopt`), drained, upgraded, started
 //! and stopped (`lifecycle`), its hold, its journal lines, its disk guard,
 //! its archive, analytics and history, the Incus backend, the GitHub reads
-//! of an install, and the host's layout. The industry binary passes in its
+//! of an install, the host's layout, and systemctl's argv owner
+//! (`systemd`, IND-G5). The industry binary passes in its
 //! own version where an install writes it, so nothing here reads one of its
 //! own (plan, I7 step 10).
 //!
@@ -16,6 +17,7 @@
 pub mod adopt;
 pub mod analytics;
 pub mod archive;
+mod bounds;
 pub mod create;
 pub mod disk;
 pub mod github;
@@ -28,10 +30,14 @@ pub mod lifecycle;
 mod downloads;
 mod incus;
 mod machines;
+mod systemd;
 
 /// The factory API's backend over Incus, at its place in the adapter since
 /// IND-G1 slice 12 and named here for one release: slice 13 takes this
 /// path out.
+pub use bounds::{
+    APT_BOUND, BOOTSTRAP_BOUND, GUEST_MARGIN, INSTALL_BOUND, SETUP_BOUND, STEP_BOUND, guest_limit,
+};
 pub use incus::factory as backend;
 
 pub use incus::argv::{BRIDGE, Line, PRESEED, PUT_SH};
@@ -48,6 +54,12 @@ pub use machines::{
     GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Image, Invalid, Keep, Kind,
     Limits, MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, Mode,
     NameSuffix, Nic, Note, Op, OwnNic, Owner, Pool, Presence, ProgramName, PutFile, Ran, Reach,
-    Refusal, RootUsage, Run, SAID_MAX, Said, Secret, Sent, Service, Size, Target, UserName,
+    Refusal, RootUsage, Run, SAID_MAX, Said, Secret, Sent, Service, Size, Status, Target, UserName,
     Version, Who,
 };
+/// The systemctl argv owner's one fn, named here for its callers outside
+/// the crate: service-containers builds a unit verb's words with it. The
+/// module stays private and this re-export carries it, so the tests-reach
+/// check holds: the module holds the fn and its unit tests, and no
+/// integration test names a public module for it.
+pub use systemd::argv as systemd_argv;

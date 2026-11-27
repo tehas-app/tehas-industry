@@ -30,7 +30,8 @@ use std::time::Duration;
 use factory_api::factory::quote;
 
 use crate::analytics;
-use crate::create::{Ids, Machine, Runner, STEP_BOUND, ask_as_user, ids, streamed};
+use crate::bounds::STEP_BOUND;
+use crate::create::{Ids, Machine, Runner, ask_as_user, ids, streamed};
 use crate::machines::{Ended, GuestPath, HostPath, Machines};
 
 /// What `tehas export` takes as the start when the archive holds no cursor
@@ -438,7 +439,7 @@ fn fetch_analytics<R: Runner>(
         return Err(format!(
             "{what}: {}: the factory's settings are missing or malformed, or \
              its analytics are off and it did not say so as this reads; \
-             `tehas analytics report` as the factory's user says which",
+             `tehas analytics` as the factory's user says which",
             ran.failure()
         ));
     }
