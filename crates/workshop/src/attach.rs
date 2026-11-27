@@ -10,7 +10,8 @@ use std::io::{Cursor, Read as _};
 use std::time::Duration;
 
 use base64::Engine as _;
-use serde_json::{Value, json};
+use model_client::{Message, Part, Tool};
+use serde_json::json;
 
 use workshop_sync::ticket_chat::Fut;
 
@@ -573,14 +574,11 @@ impl See for Vision {
                 "data:{mime};base64,{}",
                 base64::engine::general_purpose::STANDARD.encode(bytes)
             );
-            let messages = [json!({
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": VISION_ASK},
-                    {"type": "image_url", "image_url": {"url": url}},
-                ],
-            })];
-            let tools: [Value; 0] = [];
+            let messages = [Message::UserContent(vec![
+                Part::Text(VISION_ASK.to_owned()),
+                Part::ImageUrl(url),
+            ])];
+            let tools: [Tool; 0] = [];
             let answer = self
                 .0
                 .ask(&messages, &tools)

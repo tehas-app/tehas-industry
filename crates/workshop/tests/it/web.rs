@@ -2424,10 +2424,12 @@ struct Proposer;
 impl workshop_sync::assistant::Ask for Proposer {
     fn ask<'a>(
         &'a self,
-        messages: &'a [Value],
-        _tools: &'a [Value],
+        messages: &'a [workshop_sync::assistant::Message],
+        _tools: &'a [workshop_sync::assistant::Tool],
     ) -> workshop_sync::ticket_chat::Fut<'a, workshop_sync::assistant::Answer> {
-        let answered = messages.last().is_some_and(|m| m["role"] == "tool");
+        let answered = messages
+            .last()
+            .is_some_and(|m| matches!(m, workshop_sync::assistant::Message::ToolResult { .. }));
         Box::pin(async move {
             Ok(workshop_sync::assistant::Answer {
                 text: answered.then(|| "Here is the new title and text.".to_owned()),

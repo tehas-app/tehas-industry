@@ -1,6 +1,10 @@
 //! A chat with tools: one chat completion, not streaming. The wizard and the
 //! workshop's assistant ask this way.
 //!
+//! A caller gives [`Message`]s and [`Tool`]s in industry's terms: the words
+//! of the chat-completions wire, the roles and the call fields, are written
+//! here and in the gateway, the relay of the same wire, and nowhere else.
+//!
 //! What comes back is data. It is read for its text, the names and arguments
 //! of its tool calls and a count, each kept to a small size, and nothing in it
 //! decides anything here. A failure carries no words, so a server's text has
@@ -39,11 +43,63 @@ pub const READ_MIN_BYTES: usize = 1_000;
 const CUT_WORDS: &str = "this was cut to fit: a long text that ends in \u{2026} goes on past that. Say so if it matters";
 const CUT_MARK: char = '\u{2026}';
 
+/// One call the model asked for. `args` is still an untyped document: the
+/// turn's `match` on `name` reads it by hand. Typing it is the next slice's
+/// debt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Call {
     pub id: String,
     pub name: String,
     pub args: Value,
+}
+
+/// One part of a person's message. Only one image shape exists: a data URL,
+/// as the gateway's upstreams take it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    Text(String),
+    ImageUrl(String),
+}
+
+/// One message of a chat, in industry's terms. Only this module's [`wire`]
+/// writes it onto the chat-completions wire; a caller builds none of that.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Message {
+    System(String),
+    User(String),
+    /// A person's message of parts, for a model that reads images.
+    UserContent(Vec<Part>),
+    /// The model's own words and its calls. `text` is `None` when the answer
+    /// was only calls.
+    Assistant {
+        text: Option<String>,
+        calls: Vec<Call>,
+    },
+    /// The result of the call with this `id`, given back to the model.
+    ToolResult {
+        id: String,
+        content: String,
+    },
+}
+
+/// One tool the model may call, in industry's terms. `parameters` is the
+/// JSON Schema of its arguments; the adapter alone writes it onto the wire,
+/// beside the name and description.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tool {
+    pub name: String,
+    pub description: String,
+    parameters: Value,
+}
+
+impl Tool {
+    pub fn new(name: &str, description: &str, parameters: Value) -> Tool {
+        Tool {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            parameters,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,22 +122,81 @@ pub enum Failure {
 pub trait Model: Send + Sync {
     fn ask(
         &self,
-        messages: &[Value],
-        tools: &[Value],
+        messages: &[Message],
+        tools: &[Tool],
     ) -> impl Future<Output = Result<Answer, Failure>> + Send;
 }
 
+/// `message` on the chat-completions wire. This and [`wire_tool`] are the
+/// only places in industry that name the roles and the call fields of that
+/// wire: the gateway relays it and reads its usage, and no caller builds it.
+fn wire(message: &Message) -> Value {
+    match message {
+        Message::System(text) => json!({"role": "system", "content": text}),
+        Message::User(text) => json!({"role": "user", "content": text}),
+        Message::UserContent(parts) => json!({
+            "role": "user",
+            "content": parts
+                .iter()
+                .map(|p| match p {
+                    Part::Text(text) => json!({"type": "text", "text": text}),
+                    Part::ImageUrl(url) => {
+                        json!({"type": "image_url", "image_url": {"url": url}})
+                    }
+                })
+                .collect::<Vec<Value>>(),
+        }),
+        Message::Assistant { text, calls } => {
+            let mut message = json!({"role": "assistant", "content": text});
+            if !calls.is_empty() {
+                message["tool_calls"] = json!(
+                    calls
+                        .iter()
+                        .map(|c| {
+                            json!({
+                                "id": c.id,
+                                "type": "function",
+                                "function": {
+                                    "name": c.name,
+                                    "arguments": c.args.to_string(),
+                                },
+                            })
+                        })
+                        .collect::<Vec<Value>>()
+                );
+            }
+            message
+        }
+        Message::ToolResult { id, content } => {
+            json!({"role": "tool", "tool_call_id": id, "content": content})
+        }
+    }
+}
+
+/// `tool` on the chat-completions wire, with its JSON Schema given as the
+/// caller wrote it.
+fn wire_tool(tool: &Tool) -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": tool.parameters,
+        },
+    })
+}
+
 impl Model for Gateway {
-    async fn ask(&self, messages: &[Value], tools: &[Value]) -> Result<Answer, Failure> {
+    async fn ask(&self, messages: &[Message], tools: &[Tool]) -> Result<Answer, Failure> {
         let mut body = json!({
             "model": self.model(),
             "stream": false,
             "max_tokens": MAX_TOKENS,
             "temperature": TEMPERATURE,
-            "messages": messages,
+            "messages": messages.iter().map(wire).collect::<Vec<Value>>(),
         });
         if !tools.is_empty() {
-            body["tools"] = json!(tools);
+            body["tools"] = json!(tools.iter().map(wire_tool).collect::<Vec<Value>>());
         }
         let bytes = match self.post(&body).await {
             Ok(bytes) => bytes,

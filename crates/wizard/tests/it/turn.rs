@@ -31,7 +31,7 @@ async fn a_turn_reads_memory_before_proposing() {
     assert_eq!(out, Outcome::Replied);
     // The first proposal was refused, as nothing had been read of memory.
     let second = &model.asked()[1];
-    let refused = second.last().unwrap()["content"].as_str().unwrap();
+    let refused = common::tool_result(second.last().unwrap());
     assert!(refused.contains("search_memory first"), "{refused}");
     assert_eq!(common::vipune_calls(&log), 1);
     let d = store.draft(draft).unwrap().unwrap();
@@ -96,7 +96,7 @@ async fn a_tool_past_three_rounds_is_not_run() {
     assert_eq!(model.calls(), 4);
     assert_eq!(github.asked("/search/issues"), 5);
     let first = &model.asked()[1];
-    let fourth = first.last().unwrap()["content"].as_str().unwrap();
+    let fourth = common::tool_result(first.last().unwrap());
     assert!(fourth.contains("not run"), "{fourth}");
     let lines = store.lines(draft, 0).unwrap();
     assert_eq!(lines.last().unwrap().text, "I found nothing like it.");
@@ -129,10 +129,7 @@ async fn the_last_round_has_no_reading_tools() {
     // Nothing that reads: a ticket, or buttons under the words.
     assert_eq!(offered[3], ["propose_ticket", "offer_choices"]);
     // The docs were read in the rounds that had them.
-    let read = model.asked()[1].last().unwrap()["content"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let read = common::tool_result(model.asked()[1].last().unwrap()).to_owned();
     assert!(read.contains("docs/tokens.md"), "{read}");
 }
 
@@ -175,7 +172,7 @@ async fn offered_choices_reach_the_reply_line() {
         Outcome::Replied
     );
     let second = &model.asked()[1];
-    let refused = second.last().unwrap()["content"].as_str().unwrap();
+    let refused = common::tool_result(second.last().unwrap());
     assert!(refused.contains("1 to 3 short answers"), "{refused}");
     let lines = store.lines(draft, 0).unwrap();
     let reply = lines.last().unwrap();
@@ -265,14 +262,14 @@ async fn an_offered_issue_must_be_open_here_and_reaches_the_reply_line() {
         .iter()
         .rev()
         .take(3)
-        .map(|m| m["content"].as_str().unwrap().to_owned())
+        .map(|m| common::tool_result(m).to_owned())
         .collect();
     for r in &refusals {
         assert!(r.contains("open issue of this project"), "{r}");
     }
-    let empty = asked[2].last().unwrap()["content"].as_str().unwrap();
+    let empty = common::tool_result(asked[2].last().unwrap());
     assert!(empty.contains("or none beside an issue"), "{empty}");
-    let taken = asked[3].last().unwrap()["content"].as_str().unwrap();
+    let taken = common::tool_result(asked[3].last().unwrap());
     assert!(taken.contains("do not offer it as a choice too"), "{taken}");
     let reply = store.lines(draft, 0).unwrap().pop().unwrap();
     assert_eq!(reply.who, Who::Wizard);
@@ -425,7 +422,7 @@ async fn a_shaped_turn_holds_the_skills_before_its_facts_and_marks_its_ticket() 
     let granted = skills(&["Interview until nothing is assumed.\n"]);
     let out = turn::run(&model, &tools, &store, draft, &granted, NOW).await;
     assert_eq!(out, Outcome::Replied);
-    let system = model.asked()[1][0]["content"].as_str().unwrap().to_owned();
+    let system = common::system(&model.asked()[1][0]).to_owned();
     let rules = system.find("Do not guess.").unwrap();
     let section = system
         .find("## From the plugin Spec interview (specs at 0123)\n\n")

@@ -29,7 +29,7 @@ use workshop::web::{self, App};
 use workshop_auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Person, Sites};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
-use workshop_sync::assistant::{self, Answer, Ask, Call, Runs};
+use workshop_sync::assistant::{self, Answer, Ask, Call, Message, Runs, Tool};
 use workshop_sync::ports::Floor;
 
 use crate::ports_fake;
@@ -2473,7 +2473,7 @@ async fn the_page_and_its_files_are_served_and_cannot_be_framed() {
 #[derive(Default)]
 struct Script {
     answers: Mutex<VecDeque<Answer>>,
-    seen: Mutex<Vec<(Vec<Value>, Vec<Value>)>>,
+    seen: Mutex<Vec<(Vec<Message>, Vec<Tool>)>>,
     /// When set, each answer waits for a permit of it.
     gate: Option<tokio::sync::Semaphore>,
 }
@@ -2493,14 +2493,17 @@ impl Script {
             return Vec::new();
         };
         last.iter()
-            .filter(|m| m["role"] == "tool")
-            .map(|m| serde_json::from_str(m["content"].as_str().unwrap()).unwrap())
+            .filter_map(|m| match m {
+                Message::ToolResult { content, .. } => Some(content.clone()),
+                _ => None,
+            })
+            .map(|c| serde_json::from_str(&c).unwrap())
             .collect()
     }
 }
 
 impl Ask for Script {
-    fn ask<'a>(&'a self, messages: &'a [Value], tools: &'a [Value]) -> Fut<'a, Answer> {
+    fn ask<'a>(&'a self, messages: &'a [Message], tools: &'a [Tool]) -> Fut<'a, Answer> {
         self.seen
             .lock()
             .unwrap()
@@ -2522,7 +2525,7 @@ struct Flaky {
 }
 
 impl Ask for Flaky {
-    fn ask<'a>(&'a self, _: &'a [Value], _: &'a [Value]) -> Fut<'a, Answer> {
+    fn ask<'a>(&'a self, _: &'a [Message], _: &'a [Tool]) -> Fut<'a, Answer> {
         let mut asked = self.asked.lock().unwrap();
         *asked += 1;
         let fail = *asked <= self.fails;
@@ -2634,11 +2637,27 @@ async fn answered(s: &Server, n: u64, login: &str, count: usize) -> Vec<ChatRow>
     }
 }
 
-fn names(tools: &[Value]) -> Vec<String> {
-    tools
-        .iter()
-        .map(|t| t["function"]["name"].as_str().unwrap().to_owned())
-        .collect()
+fn names(tools: &[Tool]) -> Vec<String> {
+    tools.iter().map(|t| t.name.clone()).collect()
+}
+
+/// Which turn of the chat a message is, in words, for the asserts.
+fn role(m: &Message) -> &'static str {
+    match m {
+        Message::System(_) => "system",
+        Message::User(_) | Message::UserContent(_) => "user",
+        Message::Assistant { .. } => "assistant",
+        Message::ToolResult { .. } => "tool",
+    }
+}
+
+/// The speaker's own words of a message, for the asserts.
+fn words(m: &Message) -> &str {
+    match m {
+        Message::System(text) | Message::User(text) => text,
+        Message::Assistant { text, .. } => text.as_deref().unwrap_or_default(),
+        Message::UserContent(_) | Message::ToolResult { .. } => "",
+    }
 }
 
 #[tokio::test]
@@ -2751,7 +2770,9 @@ async fn a_clipped_logbook_entry_says_so_and_reads_whole() {
     // The model is told the entry is clipped, by how much, and how to read
     // the rest, in the ticket it is given first.
     let seen = model.seen.lock().unwrap().clone();
-    let first = seen[0].0[0]["content"].as_str().unwrap();
+    let Message::System(first) = &seen[0].0[0] else {
+        panic!("the first message is not the system one: {:?}", seen[0].0);
+    };
     assert!(
         first.contains(
             "[clipped: 2000 of 5000 characters shown; read_entry with entry \\\"77\\\" gives it whole]"
@@ -3080,7 +3101,7 @@ async fn the_chat_shows_the_assistant_answering_and_a_message_meanwhile_is_answe
     // The second turn was told both messages.
     let seen = model.seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 2);
-    assert!(seen[1].0.iter().any(|m| m["content"] == "Two"));
+    assert!(seen[1].0.iter().any(|m| words(m) == "Two"));
 }
 
 #[tokio::test]
@@ -3210,7 +3231,9 @@ fn the_plugin_skills_come_after_the_rules_and_before_the_ticket() {
     .unwrap();
     let section = skills.shaping(assistant::SKILL_BYTES).section;
     let m = assistant::messages(&view, &section);
-    let system = m[0]["content"].as_str().unwrap();
+    let Message::System(system) = &m[0] else {
+        panic!("the first message is not the system one: {m:?}");
+    };
     let skill = system
         .find("## From the plugin Spec interview (specs at 0123456789ab)")
         .unwrap();
@@ -3223,11 +3246,12 @@ fn the_plugin_skills_come_after_the_rules_and_before_the_ticket() {
     assert!(system.contains("Ask one question at a time"), "{system}");
     // With none, the message is as it was.
     let none = assistant::messages(&view, "");
+    let Message::System(words) = &none[0] else {
+        panic!("the first message is not the system one: {none:?}");
+    };
     assert!(
-        none[0]["content"]
-            .as_str()
-            .unwrap()
-            .starts_with(&format!("{}\n\nThe ticket,", assistant::SYSTEM))
+        words.starts_with(&format!("{}\n\nThe ticket,", assistant::SYSTEM)),
+        "{words}"
     );
 }
 
@@ -3249,9 +3273,13 @@ fn the_model_is_told_the_page_as_its_person_sees_it() {
     let m = assistant::messages(&view, "");
     // One system message, and only first: a chat template may refuse any
     // other (Qwen answers 400, "System message must be at the beginning.").
-    assert_eq!(m[0]["role"], "system");
-    assert!(m[1..].iter().all(|x| x["role"] != "system"), "{m:?}");
-    let context = m[0]["content"].as_str().unwrap();
+    let Message::System(context) = &m[0] else {
+        panic!("the first message is not the system one: {m:?}");
+    };
+    assert!(
+        m[1..].iter().all(|x| !matches!(x, Message::System(_))),
+        "{m:?}"
+    );
     assert!(context.starts_with(assistant::SYSTEM), "{context}");
     for part in [
         "Being worked on",
@@ -3261,9 +3289,9 @@ fn the_model_is_told_the_page_as_its_person_sees_it() {
     ] {
         assert!(context.contains(part), "{part} not in {context}");
     }
-    let roles: Vec<&str> = m[1..].iter().map(|x| x["role"].as_str().unwrap()).collect();
+    let roles: Vec<&str> = m[1..].iter().map(role).collect();
     assert_eq!(roles, ["user", "assistant", "assistant", "user"]);
-    assert_eq!(m.last().unwrap()["content"], "And now?");
+    assert_eq!(words(m.last().unwrap()), "And now?");
 }
 
 #[test]
@@ -3282,11 +3310,8 @@ fn a_failed_turn_is_not_sent_back_as_the_assistants_words() {
         "logbook": [],
     });
     let m = assistant::messages(&view, "");
-    assert!(
-        m.iter().all(|x| x["content"] != assistant::NO_ANSWER),
-        "{m:?}"
-    );
-    let roles: Vec<&str> = m[1..].iter().map(|x| x["role"].as_str().unwrap()).collect();
+    assert!(m.iter().all(|x| words(x) != assistant::NO_ANSWER), "{m:?}");
+    let roles: Vec<&str> = m[1..].iter().map(role).collect();
     assert_eq!(roles, ["user", "user", "user"]);
 }
 
@@ -4001,9 +4026,12 @@ async fn files_are_read_into_the_chat_and_the_assistant_reads_them_with_the_mess
     );
     // One user turn: both files, then the message.
     let seen = model.seen.lock().unwrap().clone();
-    let user: Vec<&Value> = seen[0].0.iter().filter(|m| m["role"] == "user").collect();
-    assert_eq!(user.len(), 1, "{user:?}");
-    let content = user[0]["content"].as_str().unwrap();
+    let mut user = seen[0].0.iter().filter_map(|m| match m {
+        Message::User(words) => Some(words.as_str()),
+        _ => None,
+    });
+    let content = user.next().expect("one user turn");
+    assert!(user.next().is_none(), "the files join the person's turn");
     assert!(
         content.starts_with("(The person attached \"data.csv\", text file. Its text:)\nitem,cost"),
         "{content}"
