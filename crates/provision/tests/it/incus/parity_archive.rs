@@ -6,7 +6,10 @@
 //! directory, unbounded at a5044f55, is ended at 1800 s (`STEP_BOUND`).
 //! And since #1850, each run with a bound is also ended in the machine 90 s
 //! before it (`timeout --kill-after=30s <bound - 90>`, `guest_limit`), so
-//! those lines carry that prefix.
+//! those lines carry that prefix. And since #1836 the host ends a copy's
+//! pull 90 s past its own `timeout` of 4 h (`GUEST_KILL_AFTER` and
+//! `GUEST_MARGIN`), where it waited with no bound of its own: those lines
+//! go through `run_env_within` ([`PULL`]).
 
 use std::io;
 use std::path::Path;
@@ -21,6 +24,9 @@ const NOW: u64 = 1_792_800_000;
 const TMP: &str = "/tmp/industry-archive.x";
 const ID_U: &str = "incus exec a -- id -u tehas";
 const ID_G: &str = "incus exec a -- id -g tehas";
+/// How a copy's pull is run: within its `timeout` of 4 h, its kill after
+/// 30 s and the 60 s margin for the answer.
+const PULL: &str = "run_env_within 14490s";
 
 /// A command as the factory's user in `cwd`, as create's `user_run` writes it.
 fn user(cwd: &str, cmd: &str) -> String {
@@ -132,10 +138,10 @@ fn the_run(d: &Path) -> Vec<Asked> {
         ("ask", ID_G),
         ("ask", &mktemp()),
         ("ask", &export()),
-        ("run_env", &pull_cycles(d)),
+        (PULL, &pull_cycles(d)),
         ("ask", &api()),
         ("ask", &copy()),
-        ("run_env", &pull_analytics(d)),
+        (PULL, &pull_analytics(d)),
         ("run_env_within 1800s", &remove()),
     ])
 }
@@ -196,7 +202,7 @@ fn the_copy_of_the_cycles_fails_as_at_a5044f55() {
         assert_eq!(done.unwrap_err(), e);
         assert_eq!(said, [format!("copy the cycles to {to}")]);
         let asked = r.take();
-        assert_eq!(asked[4], ("run_env".to_owned(), pull.clone(), None));
+        assert_eq!(asked[4], (PULL.to_owned(), pull.clone(), None));
         assert_eq!(
             asked[5],
             ("run_env_within 1800s".to_owned(), remove(), None)

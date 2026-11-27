@@ -488,7 +488,9 @@ impl<T: Transport> Machines for IncusMachines<T> {
         // to come back (`bounds::GUEST_MARGIN`), the same two figures
         // `bounds::guest_limit` leaves between a run's limit and its bound,
         // or the bound would end the run before its timeout says its word.
-        let backstop = within + GUEST_KILL_AFTER + crate::bounds::GUEST_MARGIN;
+        let backstop = within
+            .checked_add(GUEST_KILL_AFTER + crate::bounds::GUEST_MARGIN)
+            .ok_or_else(|| invalid("a pull's bound leaves no room for its kill"))?;
         let out = self.answer(Op::Pull, &what, &line, None, How::RunWithin(backstop))?;
         match out.status {
             Some(0) => Ok(()),

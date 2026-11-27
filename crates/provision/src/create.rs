@@ -535,6 +535,9 @@ fn last_error(
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
+        // A group of its own, as a streamed run has: with a bound, the
+        // bound ends the group.
+        .process_group(0)
         .spawn()
         .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
     // The reader has its own thread, so this one is free to watch the clock;
@@ -1077,7 +1080,7 @@ fn bounded(
 }
 
 /// `child`'s exit, or, at `bound`, the child's whole group killed, the
-/// child reaped and a question with no answer. Both spawn sites give the
+/// child reaped and a question with no answer. Each spawn site gives the
 /// child a group of its own, so its pid names the group and a `timeout`
 /// child, an `sh -c` child, `systemd-run --wait`'s unit or an `incus exec`
 /// client ends with it: killing the child alone leaves them running, as

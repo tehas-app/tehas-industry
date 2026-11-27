@@ -4014,8 +4014,8 @@ fn a_run_of_the_real_runner_is_still_answered() {
 /// the `sleep`. Killing the child alone was what a bound did first, and a
 /// grandchild (an `sh -c` child's program, a `timeout`'s child,
 /// `systemd-run --wait`'s unit) ran on past it, which is what millwright's
-/// `Kill::Group` is for (crates/millwright/src/bounded.rs). The two bounds
-/// are waited out once; the sleep lengths are ones no other test asks for,
+/// `Kill::Group` is for (crates/millwright/src/bounded.rs). The three bounds
+/// are waited out once each; the sleep lengths are ones no other test asks for,
 /// so the counts below see only this test's grandchildren.
 #[test]
 fn a_bounded_run_ends_the_whole_group_at_the_bound() {
@@ -4033,14 +4033,22 @@ fn a_bounded_run_ends_the_whole_group_at_the_bound() {
     assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(running_anywhere("sleep 78"), 0, "a grandchild ran on");
+
+    let e = provision::create::System
+        .run_last_error_within("sh", &line(&["-c", "sleep 79 & wait"]), &[], bound)
+        .unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(running_anywhere("sleep 79"), 0, "a grandchild ran on");
 }
 
 /// How many processes answer to exactly `args`, read from `ps`. This counts
 /// beyond this test's own children: the grandchild is the child of a
-/// child, and the group is what the bound must end.
+/// child, and the group is what the bound must end. The first letter in
+/// brackets keeps the probe's own `grep` line from matching itself.
 fn running_anywhere(args: &str) -> usize {
     let (head, tail) = args.split_at(1);
-    let probe = format!("ps -eo args= | grep -c '^{head}[{tail}]$'");
+    let probe = format!("ps -eo args= | grep -c '^[{head}]{tail}$'");
     let out = provision::create::System
         .ask("sh", &line(&["-c", &probe]))
         .unwrap();
