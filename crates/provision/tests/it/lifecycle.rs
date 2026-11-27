@@ -69,17 +69,7 @@ impl Fake {
             .filter(|(k, _)| line.starts_with(k.as_str()))
             .max_by_key(|(k, _)| k.len())
         else {
-            // Machine a is at its size, 4 CPUs and 8 GiB, unless a test
-            // answers otherwise.
-            let sized = [
-                ("incus config get a limits.cpu", "4\n"),
-                ("incus config get a limits.memory", "8GiB\n"),
-            ];
-            let stdout = sized
-                .iter()
-                .find(|(starts, _)| line.starts_with(starts))
-                .map_or("", |(_, o)| o);
-            let answer = out(0, stdout, "");
+            let answer = out(0, "", "");
             Self::clear(&mut answers, &line, &answer, self.clear_keeps);
             return answer;
         };
@@ -2299,9 +2289,9 @@ async fn upgrade_with_a_tag_refuses_a_dirty_factory_toml() {
     assert_eq!(code, 78, "{e}");
     assert!(e.contains("not committed"), "{e}");
     assert!(
-        f.calls().iter().all(|c| !c.starts_with("tehas@a")
-            && !c.starts_with("incus")
-            && !c.starts_with("port ")),
+        f.calls()
+            .iter()
+            .all(|c| !c.starts_with("tehas@a") && !c.starts_with("port ")),
         "nothing touched the machine: {:#?}",
         f.calls()
     );
@@ -2671,7 +2661,7 @@ async fn a_failed_export_stops_the_upgrade_before_the_move_and_keeps_the_drain()
     assert!(
         !calls
             .iter()
-            .any(|c| c.contains("tehas update") || c.contains("incus file push")),
+            .any(|c| c.contains("tehas update") || c.starts_with("port push")),
         "the factory is not touched after a failed archive: {calls:#?}"
     );
     assert!(!f.ran("tehas@a limit clear"));
