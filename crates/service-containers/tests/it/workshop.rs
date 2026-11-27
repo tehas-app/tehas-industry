@@ -812,6 +812,22 @@ fn secrets_travel_on_stdin() {
             assert!(!l.contains(s), "a secret on a command line: {l}");
         }
     }
+    // And each call as the adapter writes it: no secret in a line, and
+    // only the length of what went on its standard input kept.
+    let lines = f.adapter_lines();
+    let key = lines
+        .iter()
+        .find(|(argv, _)| {
+            argv.iter()
+                .any(|w| w == "/var/lib/industry-workshop/secrets/INDUSTRY_MCP_KEY_ACME_WEB")
+        })
+        .unwrap_or_else(|| panic!("{lines:#?}"));
+    assert!(key.1.is_some_and(|n| n > 0), "{key:?}");
+    for (argv, _) in &lines {
+        for secret in secret_words {
+            assert!(!argv.iter().any(|w| w.contains(secret)), "{argv:?}");
+        }
+    }
     let pem = f
         .input_of("/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY")
         .unwrap();
@@ -2565,5 +2581,27 @@ fn with_github_the_workshop_gets_no_old_app_id() {
     assert!(
         f.input_of("/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_ID")
             .is_none()
+    );
+}
+
+/// A host whose machines cannot be reached: the run stops at the first
+/// step on the container, in its words, and nothing is written there or
+/// on the host's gate.
+#[test]
+fn a_workshop_that_cannot_be_reached_stops_at_its_first_step() {
+    let w = full_world();
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    f.port().unreachable();
+    let Err(Stop::Failed(e)) = run(&f, &w) else {
+        panic!("the run must stop");
+    };
+    assert!(e.starts_with("make the container workshop: "), "{e}");
+    assert!(f.port().bodies().is_empty());
+    assert!(
+        !f.ran().iter().any(|l| l.contains("sudoers")),
+        "{:#?}",
+        f.ran()
     );
 }

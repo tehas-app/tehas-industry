@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use provision::layout::Layout;
-use provision::{Nic, Op, Presence, Service, Target, Times};
+use provision::{Call, Nic, Op, Presence, Service, Target, Times};
 use serde_json::json;
 use service_containers::wizard::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS, sandbox_holds};
 use service_containers::workshop::Stop;
@@ -353,6 +353,19 @@ fn no_secret_is_on_a_command_line() {
     for l in f.every_line() {
         for secret in [GATEWAY_KEY, WIZARD_KEY, "BEGIN"] {
             assert!(!l.contains(secret), "{l}");
+        }
+    }
+    // And each call as the adapter writes it: no secret in a line, and
+    // only the length of what went on its standard input kept.
+    let lines = f.adapter_lines();
+    let key = lines
+        .iter()
+        .find(|(argv, _)| argv.iter().any(|w| w == KEY_FILE))
+        .unwrap_or_else(|| panic!("{lines:#?}"));
+    assert!(key.1.is_some_and(|n| n > 0), "{key:?}");
+    for (argv, _) in &lines {
+        for secret in [GATEWAY_KEY, WIZARD_KEY, "BEGIN"] {
+            assert!(!argv.iter().any(|w| w.contains(secret)), "{argv:?}");
         }
     }
     let key = f.input_of(KEY_FILE).unwrap();
@@ -737,4 +750,41 @@ fn sandbox_holds_only_on_all_that_it_reads() {
     assert!(!sandbox_holds(
         "NoNewPrivs:\t1\nCapEff:\t0000000000000000\nCapBnd:\t000001ffffffffff\n"
     ));
+}
+
+#[test]
+fn a_launch_with_no_answer_stops_the_run_before_anything_runs_in_it() {
+    let w = world();
+    let f = Fake::default();
+    fresh(&f);
+    f.port()
+        .fail(Op::Launch, Times::Always, provision::times_out(Op::Launch));
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => {
+            assert!(e.starts_with("make the container wizard: "), "{e}");
+            assert!(e.contains("no answer"), "{e}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let calls = f.port().calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| matches!(c, Call::Exec(..) | Call::Put(..) | Call::InstallProgram(..))),
+        "{calls:#?}"
+    );
+}
+
+#[test]
+fn a_device_that_does_not_read_is_refused_before_any_file() {
+    let w = world();
+    let f = Fake::default();
+    fresh(&f);
+    f.port()
+        .fail(Op::Nic, Times::Always, provision::odd(Op::Nic, "eth9"));
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => assert!(e.contains("security.ipv4_filtering"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(f.port().bodies().is_empty(), "{:#?}", f.port().calls());
 }

@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::{
-    Call, Ended, FakeMachines, GuestPath, Keep, Machines, Nic, Owner, Presence, Ran, Run, Service,
-    Target, Who,
+    Call, Ended, FakeMachines, GuestPath, How, IncusMachines, Keep, Line as Sent, MachineState,
+    Machines, Nic, Owner, Presence, Ran, Run, Secret, Service, Target, Transport, Who,
 };
 use tehas_ports::Site;
 use tehas_ports::fake::{FakeSite, World as CodeWorld};
@@ -260,6 +260,51 @@ impl Fake {
             .map(|(_, t)| t)
     }
 
+    /// Each call made again through the Incus adapter, with what it was
+    /// given: every line the adapter writes for it, and the length of what
+    /// went on its standard input. A secret is in no line.
+    pub fn adapter_lines(&self) -> Vec<(Vec<String>, Option<usize>)> {
+        let adapter = IncusMachines::new(Lines::default());
+        let bodies = self.port.bodies();
+        let inputs = self.shared().inputs.clone();
+        for c in self.port.calls() {
+            // What a call answers is no matter here: only its lines are.
+            let _ = match &c {
+                Call::Launch(t, spec) => adapter.launch(t, spec),
+                Call::Start(t) => adapter.start(t),
+                Call::State(t) => adapter.status(t).map(|_| ()),
+                Call::Nic(t) => adapter.nic(t).map(|_| ()),
+                Call::SetNic(t, nic) => adapter.set_nic(t, nic).map(|_| ()),
+                Call::Push(t, from, to, tree) => adapter.push(t, from, to, *tree),
+                Call::InstallProgram(t, from, name) => adapter.install_program(t, from, name),
+                Call::Read(t, p) => adapter.read(t, p).map(|_| ()),
+                Call::Put(t, to, _) => {
+                    let body = bodies
+                        .iter()
+                        .find(|(at, p, _)| at == t && *p == to.path)
+                        .map(|(_, _, b)| b.clone())
+                        .unwrap_or_default();
+                    adapter.put(t, to, &Secret::new(body))
+                }
+                Call::Exec(t, run, input) => {
+                    let mut run = run.clone();
+                    if input.is_some() {
+                        let line = exec_text(t, &run);
+                        let given = inputs
+                            .iter()
+                            .find(|(l, _)| *l == line)
+                            .map(|(_, i)| i.clone())
+                            .unwrap_or_default();
+                        run.stdin = Some(Secret::new(given));
+                    }
+                    adapter.exec(t, &run).map(|_| ())
+                }
+                _ => Ok(()),
+            };
+        }
+        adapter.transport().0.borrow().clone()
+    }
+
     /// The code host's world.
     pub fn code(&self) -> &CodeWorld {
         &self.code.as_ref().expect("this host has no code host").1
@@ -479,5 +524,22 @@ pub fn told(c: &Call) -> String {
         ),
         Call::Read(t, p) => format!("read {}:{}", t.name(), p.as_str()),
         other => format!("{other:?}"),
+    }
+}
+
+/// A transport that keeps each line and the length of its input, and
+/// answers every one with exit 0 and nothing printed.
+#[derive(Default)]
+struct Lines(RefCell<Vec<(Vec<String>, Option<usize>)>>);
+
+impl Transport for Lines {
+    fn call(&self, line: &Sent, stdin: Option<&[u8]>, _: How) -> io::Result<Output> {
+        self.0
+            .borrow_mut()
+            .push((line.argv(), stdin.map(<[u8]>::len)));
+        Ok(Output {
+            status: Some(0),
+            ..Output::default()
+        })
     }
 }

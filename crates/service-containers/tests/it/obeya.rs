@@ -822,6 +822,19 @@ fn no_secret_is_on_a_command_line() {
             assert!(!l.contains(secret), "{l}");
         }
     }
+    // And each call as the adapter writes it: no secret in a line, and
+    // only the length of what went on its standard input kept.
+    let lines = f.adapter_lines();
+    let key = lines
+        .iter()
+        .find(|(argv, _)| argv.iter().any(|w| w == KEY_FILE))
+        .unwrap_or_else(|| panic!("{lines:#?}"));
+    assert!(key.1.is_some_and(|n| n > 0), "{key:?}");
+    for (argv, _) in &lines {
+        for secret in [GATEWAY_KEY, OBEYA_KEY, "BEGIN", common::MINTED] {
+            assert!(!argv.iter().any(|w| w.contains(secret)), "{argv:?}");
+        }
+    }
     let key = f.input_of(KEY_FILE).unwrap();
     assert_eq!(key, format!("INDUSTRY_OBEYA_KEY={OBEYA_KEY}\n"));
     let put = f
