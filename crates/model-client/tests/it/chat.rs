@@ -5,7 +5,9 @@ use testing::fake_http as fake;
 
 use std::time::Duration;
 
-use model_client::{Answer, CALLS_KEPT, Call, Failure, Gateway, Model, TIMEOUT, USAGE_MISSING};
+use model_client::{
+    Answer, CALLS_KEPT, Call, Failure, Gateway, Message, Model, Part, TIMEOUT, Tool, USAGE_MISSING,
+};
 use serde_json::{Value, json};
 
 const PATH: &str = "/main/v1/chat/completions";
@@ -48,12 +50,67 @@ async fn asked(body: Value) -> Answer {
     gateway(&fake).ask(&[], &[]).await.unwrap()
 }
 
-fn hello() -> Vec<Value> {
-    vec![json!({"role": "user", "content": "hello"})]
+/// A turn with every kind of message, so one request pins the wire shape of
+/// all of them.
+fn hello() -> Vec<Message> {
+    vec![
+        Message::System("rules".to_owned()),
+        Message::User("hello".to_owned()),
+        Message::UserContent(vec![
+            Part::Text("what is in it?".to_owned()),
+            Part::ImageUrl("data:image/png;base64,AAA".to_owned()),
+        ]),
+        Message::Assistant {
+            text: Some("one moment.".to_owned()),
+            calls: vec![Call {
+                id: "a".to_owned(),
+                name: "issue".to_owned(),
+                args: json!({"number": 12}),
+            }],
+        },
+        Message::ToolResult {
+            id: "a".to_owned(),
+            content: "{\"exists\": true}".to_owned(),
+        },
+    ]
 }
 
-fn a_tool() -> Vec<Value> {
-    vec![json!({"type": "function", "function": {"name": "issue"}})]
+/// `hello()` as the chat-completions wire: what the request must hold.
+fn hello_on_the_wire() -> Value {
+    json!([
+        {"role": "system", "content": "rules"},
+        {"role": "user", "content": "hello"},
+        {"role": "user", "content": [
+            {"type": "text", "text": "what is in it?"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+        ]},
+        {"role": "assistant", "content": "one moment.", "tool_calls": [{
+            "id": "a",
+            "type": "function",
+            "function": {"name": "issue", "arguments": "{\"number\":12}"},
+        }]},
+        {"role": "tool", "tool_call_id": "a", "content": "{\"exists\": true}"},
+    ])
+}
+
+fn a_tool() -> Vec<Tool> {
+    vec![Tool::new(
+        "issue",
+        "One issue of this project.",
+        json!({"type": "object", "properties": {}, "required": []}),
+    )]
+}
+
+/// `a_tool()` as the chat-completions wire.
+fn a_tool_on_the_wire() -> Value {
+    json!([{
+        "type": "function",
+        "function": {
+            "name": "issue",
+            "description": "One issue of this project.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    }])
 }
 
 #[tokio::test]
@@ -123,8 +180,8 @@ async fn the_request_is_the_spec_s() {
             "stream": false,
             "max_tokens": 3000,
             "temperature": 0.2,
-            "messages": hello(),
-            "tools": a_tool(),
+            "messages": hello_on_the_wire(),
+            "tools": a_tool_on_the_wire(),
         })
     );
 }
