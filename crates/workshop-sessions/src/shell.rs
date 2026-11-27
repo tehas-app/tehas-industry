@@ -136,8 +136,10 @@ pub struct PiShell {
 impl PiShell {
     /// Sets `shellPath` in pi's settings to `program`, keeping everything
     /// else they hold, before a pi starts. A file that is not a JSON object
-    /// is an error: pi would then run its commands with no bound.
+    /// is an error: pi would then run its commands with no bound. Staged
+    /// copies that killed writers left beside the file go first.
     pub fn install(&self) -> Result<(), String> {
+        sweep_staged(&self.settings);
         let at = self.settings.display();
         let mut doc = match std::fs::read_to_string(&self.settings) {
             Ok(text) => serde_json::from_str::<Value>(&text)
@@ -159,6 +161,37 @@ impl PiShell {
         doc["shellPath"] = Value::from(program);
         let text = serde_json::to_string_pretty(&doc).expect("a JSON object is JSON");
         write_whole(&self.settings, &text).map_err(|e| format!("{at}: {e}"))
+    }
+}
+
+/// Removes the staged copies of `path` that a writer killed before its
+/// rename left beside it: only files named `.<name>.tmp.<pid>.<n>`, as
+/// `settings::write_atomic` names them, whose process is gone. A file of a
+/// live process may still be renamed, and any other file is not this
+/// write's, so both stay. Best effort: what cannot be read or removed stays.
+fn sweep_staged(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let prefix = format!(".{name}.tmp.");
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        let Some(pid) = file
+            .to_str()
+            .and_then(|f| f.strip_prefix(&prefix))
+            .and_then(|rest| rest.split_once('.'))
+            .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|(pid, _)| pid.parse::<u32>().ok().filter(|p| p.to_string() == pid))
+        else {
+            continue;
+        };
+        let is_file = entry.file_type().is_ok_and(|t| t.is_file());
+        if is_file && !Path::new("/proc").join(pid.to_string()).exists() {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 

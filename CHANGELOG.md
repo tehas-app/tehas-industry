@@ -17,6 +17,10 @@ Changes since v2.0.0-beta.1.
 
 - `industry upgrade` brings the workshop's container up to date in a unit of its own, `industry-upgrade-workshop.service`, which systemd ends after 7110 s, and waits for it 2 h, where `systemd-run --wait` had no bound. A bring-up that runs out its bound is told to stop, and says so as the write it may be: `bring the workshop's container up to date: systemd-run: no answer in 7200s: it may still be running or done; industry-upgrade-workshop.service was told to stop`. Any failure of the bring-up then says `if industry-upgrade-workshop.service is still running, wait for it or systemctl stop it first; then sudo industry workshop create brings it up to date again`: the step is safe to repeat. #1836
 
+### Tests
+
+- industry's tests no longer write to the user's pi settings.
+
 ## v2.0.0-beta.1 (2026-11-27)
 
 This is the 2.0 freeze. From this release industry's public names (`api/surface-2.0.txt`) are only added to in 2.x. Three features leave 2.0 here: the concierge, the industrial engineer and the night guard's patrol (IND-B60, IND-B61, IND-B62). It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release. Each change below says its readers in [docs/contract.md, "Changed in 2.0"](docs/contract.md#changed-in-20).

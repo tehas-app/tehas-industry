@@ -69,6 +69,44 @@ fn pi_settings_that_are_not_an_object_are_refused_and_left() {
     }
 }
 
+/// A staged copy left by a writer killed before its rename goes, and only
+/// that. 4194305 is past Linux's highest process id, so it is never alive.
+#[test]
+fn pi_settings_sweep_only_the_staged_copies_of_dead_writers() {
+    let d = dir();
+    let settings = d.path().join("settings.json");
+    let at = |name: &str| d.path().join(name);
+    let dead = ".settings.json.tmp.4194305.3";
+    let live = format!(".settings.json.tmp.{}.0", std::process::id());
+    let kept = [
+        live.as_str(),
+        ".settings.json.tmp.4194305.",
+        ".settings.json.tmp.4194305.x",
+        ".settings.json.tmp.04194305.1",
+        ".settings.json.tmp.4194305",
+        ".other.json.tmp.4194305.1",
+        "settings.json.tmp.4194305.1",
+        "notes.txt",
+    ];
+    for name in kept.iter().chain([&dead]) {
+        std::fs::write(at(name), "x").unwrap();
+    }
+    std::fs::create_dir(at(".settings.json.tmp.4194305.9")).unwrap();
+    let shell = PiShell {
+        settings: settings.clone(),
+        program: PathBuf::from("/usr/local/bin/industry-workshop"),
+    };
+    shell.install().unwrap();
+    assert!(!at(dead).exists());
+    for name in kept {
+        assert_eq!(std::fs::read_to_string(at(name)).unwrap(), "x", "{name}");
+    }
+    assert!(at(".settings.json.tmp.4194305.9").is_dir());
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(doc["shellPath"], "/usr/local/bin/industry-workshop");
+}
+
 #[test]
 fn leftovers_with_the_mark_are_killed_and_others_left() {
     let mark = unique_mark("left");
