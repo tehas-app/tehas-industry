@@ -350,7 +350,7 @@ fn the_storage_says_and_fails_in_init_s_words() {
     h.port()
         .fail(Op::InitStorage, Times::Always, times_out(Op::InitStorage));
     match said_of(&h, &l).0 {
-        Err(Stop::Failed(e)) => assert_eq!(e, "Incus storage: no answer in 25s"),
+        Err(Stop::Failed(e)) => assert_eq!(e, "Incus storage: incus: no answer in 25s"),
         other => panic!("{other:?}"),
     }
 }

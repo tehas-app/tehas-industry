@@ -197,13 +197,17 @@ fn the_bridge_s_steps_say_and_fail_in_init_s_words() {
             h.incus(true, false);
             failing(op)(h);
         });
-        assert_eq!(e, Some(format!("{want}: no answer in 25s")), "{op:?}");
+        assert_eq!(
+            e,
+            Some(format!("{want}: incus: no answer in 25s")),
+            "{op:?}"
+        );
     }
     let (e, _) = fails(&answers(), &|h: &Host| {
         absent_bridge(h);
         failing(Op::CreateBridge)(h);
     });
-    assert_eq!(e.as_deref(), Some("the bridge: no answer in 25s"));
+    assert_eq!(e.as_deref(), Some("the bridge: incus: no answer in 25s"));
 
     let (e, said) = fails(&named, &|_: &Host| {});
     assert_eq!(e, None);

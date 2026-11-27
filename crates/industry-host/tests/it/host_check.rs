@@ -231,7 +231,7 @@ fn a_limit_that_cannot_be_read_fails() {
     let f = Fake::sized();
     f.port.fail(Op::Size, Times::Always, times_out(Op::Size));
     let (failed, _) = check(&f);
-    assert_eq!(failed, ["acme-web: no answer in 25s"], "{failed:?}");
+    assert_eq!(failed, ["acme-web: incus: no answer in 25s"], "{failed:?}");
 }
 
 /// The example's acme-web with its tickets managed, so industry keeps its
