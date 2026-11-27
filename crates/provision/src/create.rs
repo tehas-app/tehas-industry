@@ -603,19 +603,15 @@ fn last_error(
     let status = wait_within(&mut child, program, bound, group);
     // At the bound the readers get a grace; an exit leaves them the rest of
     // the bound, and something the child started that still holds the pipe
-    // past it is ended as the bound ends a run.
+    // past it makes the run one with no answer. The child is reaped by
+    // then, so its group is not killed: its id may name another group now.
     let until = match &status {
         Ok(_) => began + bound,
         Err(_) => Instant::now() + READER_GRACE,
     };
     let last = match finished_by(reader, until) {
         Some(joined) => joined.unwrap_or_else(|_| Err(io::Error::other("the reader panicked"))),
-        None if status.is_ok() => {
-            if group {
-                kill_group(&child);
-            }
-            return Err(no_answer(program, bound));
-        }
+        None if status.is_ok() => return Err(no_answer(program, bound)),
         None => Ok(String::new()),
     };
     // What it said last is the likeliest reason it did not finish.
@@ -1098,18 +1094,15 @@ fn bounded(
         }
     };
     // Something the child started can still hold its output open: it has
-    // what is left of the bound, then it is ended as the bound ends a run.
+    // what is left of the bound, then the question has no answer. The child
+    // is reaped by then, so its group is not killed: its id may name
+    // another group now.
     let until = began + bound;
     let joined = |t: thread::JoinHandle<io::Result<Vec<u8>>>| match finished_by(t, until) {
         Some(got) => got
             .unwrap_or_else(|_| Err(io::Error::other("the reader panicked")))
             .map_err(named),
-        None => {
-            if group {
-                kill_group(&child);
-            }
-            Err(no_answer(program, bound))
-        }
+        None => Err(no_answer(program, bound)),
     };
     let stdout = joined(out)?;
     let stderr = joined(err)?;
