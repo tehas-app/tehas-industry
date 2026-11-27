@@ -29,6 +29,7 @@ settings = { path = "../settings" }
 ticket-text = { path = "../ticket-text" }
 tokio.workspace = true
 site = { path = "../site" }
+wire = { path = "../wire" }
 
 [dev-dependencies]
 testing = { path = "../testing", features = ["fakes"] }

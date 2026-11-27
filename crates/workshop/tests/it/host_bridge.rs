@@ -19,9 +19,10 @@ use workshop::web::{
     App, RELEASES_ITEM, RELEASES_LABEL, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer,
 };
 use workshop_auth::{Auth, Sites};
-use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 use workshop_sync::store::Store;
+
+use crate::support::{FACTORY, Quiet, seconds};
 
 const FULL: &str = include_str!("../../../../vendor/tehas/api/host-bridge.full.json");
 const BARE: &str = include_str!("../../../../vendor/tehas/api/host-bridge.bare.json");
@@ -135,15 +136,6 @@ fn breaches(b: &Bridge, now: i64) -> Vec<&'static str> {
         }
     }
     out
-}
-
-fn seconds() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        .try_into()
-        .unwrap()
 }
 
 /// The samples' own clock: the time they were written at.
@@ -278,14 +270,6 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
 }
 
 // --- served on a factory site ------------------------------------------------
-
-const FACTORY: &str = "acme-web";
-
-struct Quiet;
-
-impl Sink for Quiet {
-    fn input(&self, _: Input) {}
-}
 
 /// The workshop with one factory of [workshop] and its sign-in, but no
 /// ticket pages: those are in `ticket_page.rs`.

@@ -56,6 +56,120 @@ pub struct Kept {
     pub fragment: Value,
 }
 
+/// What of a kept fragment industry reads, typed (IND-G4a, tehas-obeya#329):
+/// only the fields [`merge`] pulls out, as plain Rust types. The loose
+/// [`Kept::fragment`] stays the wire: [`merge`] still answers the dashboard
+/// from it, byte for byte, and this answers the same fields beside it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Taken {
+    /// The factory the fragment names. [`Kept::typed`] answers it only for
+    /// the factory it was asked for, as [`merge`] takes a fragment only for
+    /// its own.
+    pub factory: String,
+    /// Obeya's menu item, when the fragment has a well-shaped one: the
+    /// first, as [`merge`] takes the first.
+    pub menu: Option<MenuItem>,
+    /// The ticket notes industry may pass on, in the fragment's order. A
+    /// broken note is dropped alone, as [`merge`] drops it.
+    pub notes: Vec<Note>,
+}
+
+/// Obeya's menu item, as industry reads it. The reader takes an item only
+/// when its `id`, `label` and `url` are exactly [`ITEM`], [`LABEL`] and
+/// `<obeya>/f/<factory>/`, so of those it holds nothing: only `open`
+/// carries a value on, and [`merge_as`] passes it on only when the
+/// vendored tehas's host bridge contract knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuItem {
+    pub open: Option<String>,
+}
+
+/// A ticket note, as industry reads it: the issue and one of the two texts
+/// tehas-obeya's spec names. A note's own link is not read, and free text
+/// is never taken, so neither has a form here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub issue: u64,
+    pub text: NoteText,
+}
+
+/// One of the two note texts [`NOTE_TEXTS`] holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteText {
+    /// The first of [`NOTE_TEXTS`].
+    Question,
+    /// The second of [`NOTE_TEXTS`].
+    Stopped,
+}
+
+impl NoteText {
+    /// The exact text the bridge answers with.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NoteText::Question => NOTE_TEXTS[0],
+            NoteText::Stopped => NOTE_TEXTS[1],
+        }
+    }
+}
+
+impl Kept {
+    /// The typed form of this fragment: what [`merge`] reads of it, as
+    /// plain Rust types. [`None`] for a fragment [`merge`] leaves the
+    /// answer alone for: not of [`VERSION`], or not for `factory`. A broken
+    /// element is dropped alone here as [`merge`] drops it alone, so the
+    /// typed form answers what the loose read took. Obeya's item answers
+    /// its `open` only when the vendored tehas's contract knows it, as
+    /// [`merge`] passes it on; [`Kept::typed_as`] is against other values.
+    /// Freshness stays the caller's own check against [`Kept::at`]:
+    /// [`merge`] also leaves a stale kept alone, this form does not see it.
+    pub fn typed(&self, obeya: &str, factory: &str) -> Option<Taken> {
+        self.typed_as(obeya, factory, vendored_opens())
+    }
+
+    /// [`Kept::typed`] against a tehas whose host bridge takes the menu
+    /// `open` values `opens`, as [`merge_as`] is.
+    pub fn typed_as(&self, obeya: &str, factory: &str, opens: &[String]) -> Option<Taken> {
+        let f = &self.fragment;
+        if f["fragment"].as_u64() != Some(VERSION) || f["factory"].as_str() != Some(factory) {
+            return None;
+        }
+        let url = format!("{obeya}/f/{factory}/");
+        let menu = f["menu"].as_array().into_iter().flatten().find_map(|m| {
+            let ok = !obeya.is_empty()
+                && m["id"].as_str() == Some(ITEM)
+                && m["label"].as_str() == Some(LABEL)
+                && m["url"].as_str() == Some(url.as_str());
+            ok.then(|| MenuItem {
+                open: m["open"]
+                    .as_str()
+                    .filter(|o| opens.iter().any(|k| k == o))
+                    .map(str::to_owned),
+            })
+        });
+        let notes = f["ticketNotes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| {
+                let issue = n["issue"]
+                    .as_u64()
+                    .filter(|i| (1..=ISSUE_MAX).contains(i))?;
+                let text = match n["text"].as_str() {
+                    Some(t) if t == NOTE_TEXTS[0] => NoteText::Question,
+                    Some(t) if t == NOTE_TEXTS[1] => NoteText::Stopped,
+                    _ => return None,
+                };
+                Some(Note { issue, text })
+            })
+            .collect();
+        Some(Taken {
+            factory: factory.to_owned(),
+            menu,
+            notes,
+        })
+    }
+}
+
 /// The fragment in `body`, read at `at`, when it is one for `factory`:
 /// JSON, of [`VERSION`], naming `factory`, with a `time` no more than
 /// [`MAX_AGE`] from `at` either way. None for anything else.

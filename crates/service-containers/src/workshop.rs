@@ -1387,38 +1387,32 @@ pub fn create<R: Runner>(
     let repo_s = repo.display().to_string();
     // The checkout is industry's and this runs as root, which git refuses
     // without safe.directory. These only read.
-    let remote = asked(
-        r,
-        "git",
-        &strings(&[
-            "-C",
-            &repo_s,
-            "-c",
-            "safe.directory=*",
-            "remote",
-            "get-url",
-            "origin",
-        ]),
-    )
-    .ok_or_else(|| Stop::Settings(format!("{repo_s}: not a git checkout with an origin")))?;
+    let words = git_argv(&[
+        "-C",
+        &repo_s,
+        "-c",
+        "safe.directory=*",
+        "remote",
+        "get-url",
+        "origin",
+    ]);
+    let remote = asked(r, words[0], &strings(&words[1..]))
+        .ok_or_else(|| Stop::Settings(format!("{repo_s}: not a git checkout with an origin")))?;
     let settings_url = github_https(&remote).ok_or_else(|| {
         Stop::Settings(format!(
             "{repo_s}: origin {remote:?} is not a GitHub repository, which the workshop's App can read"
         ))
     })?;
-    let prefix = asked(
-        r,
-        "git",
-        &strings(&[
-            "-C",
-            &repo_s,
-            "-c",
-            "safe.directory=*",
-            "rev-parse",
-            "--show-prefix",
-        ]),
-    )
-    .ok_or_else(|| Stop::Settings(format!("{repo_s}: not a git checkout")))?;
+    let words = git_argv(&[
+        "-C",
+        &repo_s,
+        "-c",
+        "safe.directory=*",
+        "rev-parse",
+        "--show-prefix",
+    ]);
+    let prefix = asked(r, words[0], &strings(&words[1..]))
+        .ok_or_else(|| Stop::Settings(format!("{repo_s}: not a git checkout")))?;
     let prefix = prefix.trim_end_matches('/');
     if prefix.split('/').any(|p| p == ".." || p == ".") || prefix.contains([' ', '\n']) {
         return Err(Stop::Settings(format!(

@@ -32,7 +32,7 @@ import { Kit } from "./kit.js";
 import { Swap } from "./swap.js";
 import { HIDE_KEY, PARTS, SEND, WITHDRAW, isOrigin, refusal, size, takeFiles, took, when } from "./industry-ticket.model.js";
 import { useSession } from "./industry-ticket.state.js";
-import { SIGNED_OUT, call, events } from "./industry-ticket.wire.js";
+import { SIGNED_OUT, call, events, pressBody } from "./industry-ticket.wire.js";
 
 function readHidden(local) {
   try {
@@ -161,7 +161,7 @@ function page(deps) {
 
   // A press of the chat: `after` closes the open form when the server took
   // it ("hold" closes only the hold form).
-  const pressing = action(async function* (/** @type {string} */ label, /** @type {string} */ path, /** @type {object} */ body, /** @type {true | "hold"} */ after) {
+  const pressing = action(async function* (/** @type {string} */ label, /** @type {string} */ path, /** @type {import("./industry-ticket.wire.js").PressBody} */ body, /** @type {true | "hold"} */ after) {
     setPending(label);
     try {
       const v = yield post(path, body);
@@ -554,13 +554,9 @@ function page(deps) {
   function clicked(b) {
     const d = b.dataset;
     if (d.press !== undefined) {
-      let body = null;
-      try {
-        body = JSON.parse(d.press);
-      } catch (_) {
-        return;
-      }
-      press(body, b.textContent);
+      const parsed = pressBody(d.press);
+      if (!parsed) return;
+      press(parsed.body, b.textContent);
     } else if (d.open !== undefined) open(d.open);
     else if (d.close !== undefined) open(null);
     else if (d.send !== undefined) send();

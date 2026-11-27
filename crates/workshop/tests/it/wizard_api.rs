@@ -24,16 +24,13 @@ use tokio::sync::broadcast;
 use workshop::web::App;
 use workshop::wizard_api::{MINTS_PER_HOUR, SHAPED, may_close, reason_of, walk_back};
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
-use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 use workshop_sync::board::Known;
 use workshop_sync::store::{Filed, Store};
 
 use crate::ports_fake::PersonSite;
+use crate::support::{FACTORY, LANDING, OFF, Quiet, REPO};
 
-const FACTORY: &str = "acme-web";
-const REPO: &str = "acme/acme-web";
-const LANDING: &str = "industry.example.org";
 const KEY: &str = "wizard-key-not-real";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const PERSON_TOKEN: &str = fake::USER_TOKEN;
@@ -41,8 +38,6 @@ const PERSON_TOKEN: &str = fake::USER_TOKEN;
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const SCOPED: &str = fake::TOKEN;
 const SCOPED_EXPIRES: &str = "2099-01-01T00:00:00Z";
-/// A factory the workshop knows, whose dashboard does not show the wizard.
-const OFF: &str = "acme-api";
 /// The people the tests sign in.
 const PEOPLE: [&str; 3] = ["jules", "someone-else", "teammate"];
 
@@ -107,13 +102,6 @@ fn filed(w: &World) -> usize {
 }
 
 // --- the workshop under test -----------------------------------------------------
-
-#[derive(Default)]
-struct Quiet;
-
-impl Sink for Quiet {
-    fn input(&self, _: Input) {}
-}
 
 struct Rig {
     _dir: TestDir,
@@ -1223,4 +1211,191 @@ async fn of_two_alike_in_one_second_the_lost_press_is_the_newest_by_number() {
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["number"], 11);
     assert_eq!(filed(&r.world), 0);
+}
+
+// --- the typed forms beside the loose body (IND-G4a, tehas-obeya#329) -------------
+
+use wire::Visibility;
+use workshop::wizard_api;
+
+/// The reply of an answer as the routes write it: a status and a body.
+fn answered(status: u16, body: Value) -> wizard_api::Reply {
+    wizard_api::Reply {
+        status,
+        body,
+        signed_out: false,
+    }
+}
+
+/// A sample's body, as its test wrote it.
+fn sample_body(name: &str) -> Value {
+    let path = std::path::Path::new(crate::samples::DIR).join(name);
+    let raw = std::fs::read(path).unwrap();
+    serde_json::from_slice::<Value>(&raw).unwrap()["body"].clone()
+}
+
+/// The typed standing answers what the loose reads take off the who
+/// route's bytes, on the samples tehas-obeya pins: the sign-in answer
+/// carries the login alone, so it has no standing, and the standing
+/// answer carries its four fields. The Obeya route's `allowed` sits
+/// beside them: a reader that does not know a field ignores it, and so
+/// does the typed form.
+#[test]
+fn the_typed_standing_answers_the_who_samples_as_the_loose_reads_do() {
+    let signed = answered(200, sample_body("who.json"));
+    assert_eq!(signed.login().as_deref(), Some("jules"));
+    assert_eq!(signed.who(), None, "a login alone is no standing");
+    assert_eq!(signed.error(), None);
+
+    let reply = answered(200, sample_body("who.factory.json"));
+    assert_eq!(reply.login().as_deref(), Some("jules"));
+    assert_eq!(
+        reply.who(),
+        Some(wizard_api::Who {
+            login: "jules".into(),
+            can_read: true,
+            can_file: true,
+            visibility: Visibility::Private,
+            number: None,
+            may_withdraw: None,
+            may_change: None,
+        })
+    );
+    // The same bytes, read loose the way the wizard reads them.
+    let b = &reply.body;
+    assert_eq!(b["login"].as_str(), Some("jules"));
+    assert_eq!(b["can_read"].as_bool(), Some(true));
+    assert_eq!(b["can_file"].as_bool(), Some(true));
+    assert_eq!(b["visibility"].as_str(), Some("private"));
+}
+
+/// The typed forms answer the bytes the routes answer, per shape: the
+/// who route's number trio together, the token as the fake minted it, the
+/// filing's two fields and nothing else, the withdraw's and the change's
+/// echoes, and the append's `ok` with the issue's address.
+#[tokio::test]
+async fn the_typed_forms_answer_the_bytes_the_routes_answer() {
+    let r = rig().await;
+
+    let v = r.who("&number=7").await;
+    let reply = answered(200, v.clone());
+    let st = reply.who().expect("a standing answer");
+    assert_eq!(st.login, "jules");
+    assert_eq!(st.visibility, Visibility::Public);
+    assert_eq!(st.number, Some(7));
+    assert_eq!(st.may_withdraw, v["may_withdraw"].as_bool());
+    assert_eq!(st.may_change, v["may_change"].as_bool());
+    assert!(st.may_withdraw.is_some() && st.may_change.is_some());
+    assert_eq!(reply.filed(), None, "a standing is no filing");
+
+    let (status, v) = r.token(Some(KEY), json!({"factory": FACTORY})).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(
+        answered(status, v).token(),
+        Some(wizard_api::Token {
+            token: SCOPED.into(),
+            expires_at: SCOPED_EXPIRES.into(),
+            expires: 4_070_908_800,
+        })
+    );
+
+    let (status, v) = r.file("d").await;
+    assert_eq!(status, 200, "{v}");
+    let reply = answered(status, v);
+    let filed = reply.filed().expect("a filing answer");
+    assert_eq!(filed.number, 8);
+    assert!(filed.url.ends_with("/8"), "{}", filed.url);
+    // The answer is exactly the two fields the typed form reads.
+    assert_eq!(reply.body, json!({"number": 8, "url": filed.url}));
+
+    // A change first, while the issue is open; a withdraw closes it after.
+    let (status, v) = r.change().await;
+    assert_eq!(status, 200, "{v}");
+    let reply = answered(status, v);
+    assert_eq!(
+        reply.changed(),
+        Some(wizard_api::Changed {
+            number: 7,
+            changed: true,
+        })
+    );
+    assert_eq!(reply.withdrawn(), None, "an edit says nothing of a close");
+
+    let (status, v) = r.withdraw().await;
+    assert_eq!(status, 200, "{v}");
+    let reply = answered(status, v);
+    assert_eq!(
+        reply.withdrawn(),
+        Some(wizard_api::Withdrawn {
+            number: 7,
+            closed: true,
+        })
+    );
+
+    // The append's bytes are pinned by Obeya's `text.json` sample.
+    let reply = answered(200, sample_body("text.json"));
+    assert_eq!(
+        reply.appended(),
+        Some(wizard_api::Appended {
+            ok: true,
+            url: "https://github.example/acme/acme-web/issues/432".into(),
+        })
+    );
+}
+
+/// A body that is not an answer is refused typed, and the loose bytes are
+/// what they were, so the loose reads take from them what they always
+/// took: `null`, a wrong type and a field left out answer nothing on both
+/// sides. The refusal's sentence stays for the loose reader.
+#[test]
+fn a_body_that_is_no_answer_is_refused_typed_and_answered_loose_as_before() {
+    for bad in [
+        json!(null),
+        json!("no object"),
+        json!([]),
+        json!({}),
+        json!({"error": 7}),
+        json!({"error": null}),
+        // A standing with a field missing, empty or of another type.
+        json!({"login": "", "can_read": true, "can_file": true, "visibility": "public"}),
+        json!({"login": null, "can_read": true, "can_file": true, "visibility": "public"}),
+        json!({"login": "jules", "can_read": "true", "can_file": true, "visibility": "public"}),
+        json!({"login": "jules", "can_read": true, "can_file": true, "visibility": 42}),
+        json!({"login": "jules", "can_read": true, "can_file": true}),
+        // The three of a number come together, or none.
+        json!({"login": "jules", "can_read": true, "can_file": true,
+               "visibility": "public", "number": 7}),
+        json!({"login": "jules", "can_read": true, "can_file": true,
+               "visibility": "public", "number": "7", "may_withdraw": true, "may_change": false}),
+        // A token missing, empty, or with another shape of an end.
+        json!({"token": "", "expires_at": "x", "expires": 1}),
+        json!({"token": null, "expires_at": "x", "expires": 1}),
+        json!({"token": "t", "expires_at": "x"}),
+        json!({"token": "t", "expires_at": "x", "expires": "1"}),
+        // A filing, a close and an edit with a field of another shape.
+        json!({"number": 0, "url": "u"}),
+        json!({"number": null, "url": "u"}),
+        json!({"number": 7}),
+        json!({"number": 7, "closed": "yes"}),
+        json!({"number": 7, "changed": 1}),
+        // An append that does not say it added, or leaves the address out.
+        json!({"ok": false, "url": "u"}),
+        json!({"url": "u"}),
+    ] {
+        let reply = answered(200, bad.clone());
+        assert_eq!(reply.who(), None, "{bad}");
+        assert_eq!(reply.token(), None, "{bad}");
+        assert_eq!(reply.filed(), None, "{bad}");
+        assert_eq!(reply.withdrawn(), None, "{bad}");
+        assert_eq!(reply.changed(), None, "{bad}");
+        assert_eq!(reply.appended(), None, "{bad}");
+        // The loose bytes are untouched: the typed refusal read them, it
+        // did not change them.
+        assert_eq!(reply.body, bad);
+    }
+    // The sentence of a refusal, typed like the wizard reads it.
+    let why = "the body is not a JSON object";
+    let reply = answered(400, json!({"error": why}));
+    assert_eq!(reply.error(), Some(why));
+    assert_eq!(reply.login(), None);
 }

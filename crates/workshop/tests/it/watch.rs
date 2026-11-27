@@ -16,7 +16,8 @@ use workshop::web::App;
 use workshop_sync::store::Store;
 use workshop_sync::watch::{self, Gate, Watched};
 
-const FACTORY: &str = "acme-web";
+use crate::support::FACTORY;
+
 /// Workshop's App login as the settings name it; GitHub's events name it
 /// `acme-workshop`.
 const APP_LOGIN: &str = "acme-workshop[bot]";
