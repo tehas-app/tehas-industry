@@ -133,8 +133,8 @@ pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>) -> Report {
     {
         r.warnings.push(format!(
             "the incus client's selected project is {p:?}, not {CLIENT_PROJECT:?}: \
-             switch it back with incus project switch default until industry has a \
-             setting for the project"
+             switch it back with incus project switch {CLIENT_PROJECT} until industry \
+             has a setting for the project"
         ));
     }
     r
