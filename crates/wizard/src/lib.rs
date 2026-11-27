@@ -30,9 +30,12 @@ pub mod web;
 mod workshop;
 
 // What the wizard keeps, and the workshop as it asks it: the two things
-// the service is built from that are not the model's to reach.
+// the service is built from that are not the model's to reach. The answer
+// is read loose at the seam and typed beside it: `Standing`, `ReadToken`
+// and `Filed` name the shapes the wizard reads of it (IND-G4a,
+// tehas-obeya#329).
 pub use store::{Line, Offer, Stale, Store, TicketVersion, Walked, Who};
-pub use workshop::{Answer, Workshop};
+pub use workshop::{Answer, Filed, ReadToken, Standing, Workshop};
 
 /// The variables that hold the wizard's secrets, which no child process it
 /// runs (git, vipune) is given: the app's key under the workshop's old name
