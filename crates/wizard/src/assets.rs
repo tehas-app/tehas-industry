@@ -26,7 +26,7 @@ pub const INDUSTRY_WIZARD_RENDER_JS: &str = "/assets/industry-wizard.render.483d
 /// `industry-wizard.state.js` as the pages name it.
 pub const INDUSTRY_WIZARD_STATE_JS: &str = "/assets/industry-wizard.state.78e3c40a.js";
 /// `industry-wizard.wire.js` as the pages name it.
-pub const INDUSTRY_WIZARD_WIRE_JS: &str = "/assets/industry-wizard.wire.1459f8a9.js";
+pub const INDUSTRY_WIZARD_WIRE_JS: &str = "/assets/industry-wizard.wire.6aeaa90c.js";
 /// `island.js` as the pages name it.
 pub const ISLAND_JS: &str = "/assets/island.d131794e.js";
 /// `kit.css` as the pages name it.

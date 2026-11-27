@@ -16,7 +16,7 @@ import { UNREACHABLE } from "./industry-wizard.model.js";
  */
 
 /** An answer's body as JSON, an empty object when it is not one. @param {string} text @returns {JsonBody} */
-function bodyOf(text) {
+export function bodyOf(text) {
   try {
     const v = JSON.parse(text);
     return v && typeof v === "object" ? v : {};
