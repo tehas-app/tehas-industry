@@ -648,8 +648,6 @@ async fn serves_a_factory_end_to_end() {
     assert!(hosts.contains(fake::TOKEN));
 }
 
-/// `Scrub` has tests of its own. This one is of the wiring: that what serve
-/// reads and what it mints reach the session's `Scrub`.
 /// pi's settings are written under the HOME serve is given, and so never
 /// under the user's real home when a test runs serve.
 #[tokio::test]
@@ -679,6 +677,8 @@ async fn pi_s_settings_are_written_under_serve_s_home() {
     );
 }
 
+/// `Scrub` has tests of its own. This one is of the wiring: that what serve
+/// reads and what it mints reach the session's `Scrub`.
 #[tokio::test]
 async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
     let gh = fake::start(fake::Script::default());

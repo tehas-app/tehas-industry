@@ -19,7 +19,7 @@ Changes since v2.0.0-beta.1.
 
 ### Tests
 
-- industry's tests no longer write to the user's pi settings.
+- industry's tests no longer write to the user's pi settings. Check `~/.pi/agent/settings.json` for a `shellPath` pointing at a cargo target, which an older test run may have left, and remove that line if one is there. (#1873)
 
 ## v2.0.0-beta.1 (2026-11-27)
 
