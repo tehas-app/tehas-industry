@@ -16,7 +16,7 @@ use super::prompt::Prompt;
 use provision::create::Runner;
 use provision::layout::answers::Answers;
 use provision::layout::{Layout, USER};
-use provision::{Bridge, BridgeSpec, MachineHost, NameSuffix};
+use provision::{Bridge, BridgeSpec, MachineHost, NameSuffix, git_argv};
 
 /// What a preseeded run is left waiting for.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -125,14 +125,13 @@ fn checkout<R: Runner, P: Prompt>(
         }
     }
     let ssh = format!("core.sshCommand={}", ssh_command(l));
-    let reach = as_user(&s(&[
-        "git",
+    let reach = as_user(&s(&git_argv(&[
         "-c",
         &ssh,
         "ls-remote",
         &a.settings_url,
         "HEAD",
-    ]));
+    ])));
     let mut tries = 0;
     while !ok(r, "runuser", &reach) {
         tries += 1;
@@ -162,15 +161,14 @@ fn checkout<R: Runner, P: Prompt>(
         r,
         "clone the settings",
         "runuser",
-        &as_user(&s(&[
-            "git",
+        &as_user(&s(&git_argv(&[
             "clone",
             "--quiet",
             "--config",
             &ssh,
             &a.settings_url,
             &at,
-        ])),
+        ]))),
     )?;
     say("cloned the settings");
     Ok(None)

@@ -140,7 +140,7 @@ or the wrong one.
 | The chat-completions wire | should: model-client (the client) and the gateway (the relay) | `chat-wire` 40 (51 until the concierge went, 53 before I8's first part) on role, choices, tool_calls, tool_call_id and type function (18 on the narrow fields): workshop-sync assistant.rs 14, wizard turn.rs 10, tools.rs 7, factory-api src/tests/question.rs 5, 5 more; 15 are a question's choices, tehas question's `choices` field or another role. Tests outside model-client and the gateway 32 (`tests-chat-wire`, 48 until the concierge went in 2.0, 56 until the engineer went), 6 of them tehas question's `choices` |
 | The sentences Obeya matches in an answer's error | workshop_sync::obeya::says (since #1552; public, docs/contract.md) | `obeya-sentences` 0; held on every route by obeya_routes.rs |
 | The turn loop (rounds, cuts, last call) | none | wizard/src/turn.rs:203-344, once since the concierge's went |
-| Exit statuses of `industry` | docs/contract.md (meanings) | `exit-literals` 78 since the concierge and the engineer went in 2.0: industry/src/main.rs 67, host/cli.rs 11 |
+| Exit statuses of `industry` | docs/contract.md (meanings); the consts `EX_...` in industry/src/main.rs and host/cli.rs (IND-G5 PR 2, 2026-11-27) | `exit-literals` 0 (78 before: industry/src/main.rs 67, host/cli.rs 11); api/surface-2.0.txt freezes the seven statuses |
 | Refresh outcome words | industry_loop::control::refresh::Outcome (control::refresh before I7 step 11) | industry-loop/src/status.rs:111-157, wire/src/refreshes.rs:64,72 (as text); ASKED_HOLDS restates 2*RECHECK |
 | decision::Why texts | none | industry-loop/src/tick.rs:1170-1180, industry-loop/src/control/mod.rs:125-140 (control/src/lib.rs before I7 step 11) |
 | What the web servers share: the reply helpers, the one HTML escape (`Html`, every askama.toml's escaper), path segments, bearer parsing, the theme, gzip and the pages' modules | site (since I7 step 5; web-kit before) | asked by workshop, wizard, gateway, industry-host's github_setup.rs and xtask's web generator |
@@ -166,7 +166,7 @@ or the wrong one.
 | The chat model, through industry's gateway | chat completions: `role`, `tool_calls`, `tool_call_id`, `type: function`, `response_format` | model-client; wizard and workshop build the messages |
 | pi and pi-rukas | `--mode rpc`, the record types, `~/.pi/agent`, `settings.json` `shellPath`, `pi-rukas-jobs`, `<!-- pi-rukas:handoff` | workshop-sessions session.rs, rpc.rs, shell.rs (the workshop's before I7 step 7); millwright pulls.rs, factory/read.rs; industry workshop.rs (install) |
 | Node, Bun, npm | `versions.env`, nodejs.org and bun release URLs, `@earendil-works/pi-coding-agent` | service-containers/src/toolchain.rs, workshop.rs (industry's before I7 step 13) |
-| git | clone, fetch, ls-tree, cat-file, log, push, `GIT_ASKPASS`; for xtask also `ls-remote`, `archive`, `init --bare`, a treeless `fetch --filter=tree:0` and `merge-base --is-ancestor` | wizard checkout.rs, remanufacture read.rs, fleet push.rs, xtask (lib.rs: the tag's commit, the kit, and whether tehas's v2 branch reaches a commit pull); industry workshop.rs:634-1669 (7 places), create.rs:2665, lifecycle.rs:432 and host/ |
+| git | clone, fetch, ls-tree, cat-file, log, push, `GIT_ASKPASS`; for xtask also `ls-remote`, `archive`, `init --bare`, a treeless `fetch --filter=tree:0` and `merge-base --is-ancestor` | provision/src/git.rs is the argv owner (IND-G5; the `git-argv` check, 21 outside it, measured); the whole-array builders of service-containers workshop.rs 5 and industry-host settings_phase.rs 2 ask it; the callers that stay are named in the check's `why`: helpers that take the program on their own (fleet push.rs, provision lifecycle.rs and create.rs, service-containers workshop.rs `asked`), the four crates with no path to provision (wizard checkout.rs, remanufacture read.rs, millwright mem, workshop main.rs), and xtask (lib.rs: the tag's commit, the kit, and whether tehas's v2 branch reaches a commit pull) |
 | vipune | its CLI and `{results}` JSON | wizard/src/memory.rs |
 | tesseract, Office, PDF, RTF | the OCR program; `word/document.xml`, `ppt/slides`, `content.xml` | workshop/src/attach.rs |
 | minisign | trusted comments `tehas <tag> <file>`, `industry <tag> <file>` | xtask, provision/src/create.rs (industry's before I7 step 12), provision/src/layout/release.rs (`verify_industry` and `verify_obeya`, the check of industry's and Obeya's; industry host/release.rs's before I7 step 13; industry-host/src/release.rs since step 15 keeps industry's key and `verify`), release.yml |
@@ -552,9 +552,11 @@ is in its check's `why` too.
 The R1 checks with no `allowed` count occurrences, not owners. Since
 #1552 the ones whose owner exists name it: `gh-token`
 (github-client, the should owner) and `beat-type`
-(workshop-sessions/src/session.rs since I7 step 7). `industry-headers`, `repo-names`,
-`pull-structs` and `exit-literals` have no owner yet; the step that makes
-one puts it in `allowed` and lowers the aim to 0. `label-words-prompts` and
+(workshop-sessions/src/session.rs since I7 step 7). `industry-headers`, `repo-names`
+and `pull-structs` have no owner yet; the step that makes
+one puts it in `allowed` and lowers the aim to 0. `exit-literals` reached 0
+at IND-G5 PR 2 (2026-11-27) with no owner file: the consts, `EX_...` in the
+two files that end with them, are what holds it. `label-words-prompts` and
 `industry-labels` are at 0 and their owner is outside their files.
 
 ### Fork values
@@ -693,7 +695,7 @@ the departure is named.
 - Two env-file readers: settings envfile.rs:186 and lib.rs:6931; a third at industry/src/millwright.rs:32-44.
 - ~~The service container recipe twice: service-containers/src/wizard.rs and obeya.rs (industry's before I7 step 13; the concierge's third went in 2.0) (root_dir, put_read, digest, check_address, check_sandbox, BOOTS)~~: gone at IND-B65 fold 1 (2026-11-26): service-containers/src/service.rs holds the recipe over a descriptor of what the two differ on, and the files keep their words and their own halves.
 - gh token and config files: fleet/src/github.rs:10 and provision/src/github.rs:228 (`gh-token` 2; open, beta work: ask github-client's `GhLogin`); gh's config.yml and hosts.yml at service-containers/src/workshop.rs:741-750 and workshop-sync/src/github.rs:1640-1642.
-- Exit statuses as literals (`exit-literals` 78, 84 before the concierge and the engineer went in 2.0, 85 before the gate's exit 69 went): industry/src/main.rs (67), host/cli.rs (11).
+- ~~Exit statuses as literals (`exit-literals` 78, 84 before the concierge and the engineer went in 2.0, 85 before the gate's exit 69 went): industry/src/main.rs (67), host/cli.rs (11).~~: named at IND-G5 PR 2 (2026-11-27): `pub const EX_...` in the two files that end with them, the meanings still docs/contract.md's, and the seven statuses still frozen in api/surface-2.0.txt.
 - Refresh outcome words as text: industry-loop/src/status.rs:111-157, wire/src/refreshes.rs:54-72; `ASKED_HOLDS` restates `RECHECK` (wire/src/refreshes.rs:32).
 - decision::Why rendered twice: industry-loop/src/tick.rs:1170-1180, industry-loop/src/control/mod.rs:125-140.
 - MW_* grammar in bash and Rust: skills/millwright/scripts/mw-env.sh:65-255 against settings/src/lib.rs and millwright's `mem` trait vocabulary (rubrics/src/lib.rs until the engineer went in 2.0).
