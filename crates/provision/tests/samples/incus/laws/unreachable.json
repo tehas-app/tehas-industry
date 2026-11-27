@@ -24,5 +24,22 @@
   "stderr": "",
   "ms": 0,
   "spawn": "No such file or directory (os error 2)"
+ },
+ {
+  "from": "written in Incus's words, as the concierge check read them; no recording holds this line",
+  "argv": [
+   "incus",
+   "list",
+   "--format",
+   "csv",
+   "-c",
+   "n",
+   "^a$"
+  ],
+  "status": null,
+  "stdout": "",
+  "stderr": "",
+  "ms": 0,
+  "spawn": "No such file or directory (os error 2)"
  }
 ]

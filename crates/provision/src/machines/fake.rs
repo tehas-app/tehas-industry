@@ -21,6 +21,7 @@ use super::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Call {
     State(Target),
+    Exists(Target),
     Launch(Target, MachineSpec),
     Start(Target),
     Stop(Target),
@@ -59,7 +60,7 @@ pub enum Call {
 impl Call {
     pub fn op(&self) -> Op {
         match self {
-            Call::State(_) => Op::State,
+            Call::State(_) | Call::Exists(_) => Op::State,
             Call::Launch(..) => Op::Launch,
             Call::Start(_) => Op::Start,
             Call::Stop(_) => Op::Stop,
@@ -591,6 +592,13 @@ impl MachineState for FakeMachines {
             (None, Presence::Stopped) => Status::Stopped,
             (None, Presence::Running) => Status::Running,
         })
+    }
+
+    /// A call of its own, of the state's operation, so a failure armed for
+    /// `Op::State` fails it.
+    fn exists(&self, t: &Target) -> Got<bool> {
+        self.call(Call::Exists(t.clone()))?;
+        Ok(self.presence(t) != Presence::Missing)
     }
 }
 

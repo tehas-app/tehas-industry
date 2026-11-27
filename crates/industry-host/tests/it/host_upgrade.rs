@@ -3,17 +3,16 @@
 
 use crate::common;
 
-use std::io;
 use std::path::Path;
 
 use common::Host;
 use industry_host::upgrade::{container_left, newer, run};
-use provision::backend::Output;
-use provision::create::Runner;
 use provision::layout::Layout;
 use provision::layout::answers::{Answers, save};
 use provision::layout::release;
-use provision::{Call, Presence, Service, Target};
+use provision::{
+    Call, Fault as MachineFault, Op as MachineOp, Presence, Refusal, Said, Service, Target, Times,
+};
 use tehas_ports::Actor;
 use tehas_ports::fake::{CodeHostOp, Fault, IdentityOp, Op};
 
@@ -86,67 +85,61 @@ fn quiet() -> impl FnMut(&str) {
     |_: &str| {}
 }
 
+/// The 1.x concierge's container, by its name.
+fn concierge() -> Target {
+    Target::of("concierge").unwrap()
+}
+
 #[test]
 fn a_container_named_concierge_refuses_the_upgrade() {
     let h = Host::default();
-    // The machine's own answers: the list names the container when it is
-    // there, and prints nothing when it is not.
-    h.answer("incus list --format csv -c n ^concierge$", 0, "concierge\n");
+    // There in any state, stopped too, it refuses; gone, it does not.
+    h.port().machine(&concierge(), Presence::Stopped);
     let e = container_left(&h)
         .unwrap()
         .unwrap_or_else(|| panic!("refused"));
+    assert!(
+        e.starts_with("the container concierge, the 1.x concierge's, is still on this host: "),
+        "{e}"
+    );
     assert!(e.contains("stop and delete it first"), "{e}");
-    assert!(e.contains("nothing was changed"), "{e}");
-    h.answer("incus list --format csv -c n ^concierge$", 0, "");
+    assert!(
+        e.ends_with("as docs/upgrade-2.0.md says; nothing was changed"),
+        "{e}"
+    );
+    h.port().machine(&concierge(), Presence::Missing);
     assert_eq!(container_left(&h).unwrap(), None);
+    // The strict presence read each time, and nothing else: not the
+    // state, which reads any "not found" as gone.
+    assert_eq!(
+        h.port().calls(),
+        vec![Call::Exists(concierge()), Call::Exists(concierge())]
+    );
 }
 
 #[test]
 fn a_concierge_check_that_cannot_answer_refuses_the_upgrade() {
-    // Neither a command that cannot run nor a non-zero answer is a no:
-    // both are the check failing to answer, and the upgrade is refused.
-    let e = container_left(&NoIncus).unwrap_err();
-    assert!(
-        e.starts_with("cannot tell whether the container concierge is on this host"),
-        "{e}"
-    );
-    assert!(e.contains("nothing was changed"), "{e}");
+    // A host whose machine tools cannot be reached is not a host without
+    // the container: the check failed to answer, and the upgrade is refused.
     let h = Host::default();
-    h.answer("incus list --format csv -c n ^concierge$", 1, "");
-    let e = container_left(&h).unwrap_err();
-    assert!(
-        e.starts_with("cannot tell whether the container concierge is on this host"),
-        "{e}"
+    h.port().unreachable();
+    assert_eq!(
+        container_left(&h).unwrap_err(),
+        "cannot tell whether the container concierge is on this host: \
+         cannot reach the machine host; nothing was changed"
     );
-    assert!(e.contains("exited 1"), "{e}");
-    assert!(e.contains("nothing was changed"), "{e}");
-}
-
-/// A host with no `incus` to ask: the command itself does not run.
-struct NoIncus;
-
-impl Runner for NoIncus {
-    fn machines(&self) -> impl provision::Machines + '_ {
-        provision::over_runner(self)
-    }
-
-    fn machine_host(&self) -> impl provision::MachineHost + '_ {
-        provision::over_runner(self)
-    }
-
-    fn ask(&self, _: &str, _: &[String]) -> io::Result<Output> {
-        Err(io::Error::other("exec: No such file or directory"))
-    }
-
-    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        self.ask(program, args)
-    }
-}
-
-impl industry_host::HostRunner for NoIncus {
-    fn host(&self) -> impl provision::MachineHost + provision::BridgeProbe + '_ {
-        provision::over_runner(self)
-    }
+    // Nor is a read the host refused, with the container not there.
+    let h = Host::default();
+    h.port().fail(
+        MachineOp::State,
+        Times::Always,
+        MachineFault::Refused(Refusal::Invalid, Said::new("the list exited 1: failed")),
+    );
+    assert_eq!(
+        container_left(&h).unwrap_err(),
+        "cannot tell whether the container concierge is on this host: \
+         the list exited 1: failed; nothing was changed"
+    );
 }
 
 #[test]

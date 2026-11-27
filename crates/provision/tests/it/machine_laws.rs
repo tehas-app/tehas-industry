@@ -88,6 +88,7 @@ pub fn secret_file() -> PutFile {
 /// Every law, on one implementation.
 pub fn keeps_the_laws<A: Arm>() {
     an_unknown_machine_is_missing::<A>();
+    exists_says_there_or_fails::<A>();
     a_second_launch_is_refused_and_changes_nothing::<A>();
     exec_needs_a_running_machine::<A>();
     put_then_read_gives_the_bytes_and_hides_them::<A>();
@@ -103,6 +104,19 @@ pub fn keeps_the_laws<A: Arm>() {
 fn an_unknown_machine_is_missing<A: Arm>() {
     on(Scene::Unknown, |m: &A| {
         assert_eq!(m.state(&a()), Ok(Presence::Missing));
+    });
+}
+
+/// The strict presence read: an unknown machine is not there, one in any
+/// state is, and a host that does not answer is a fault, never "not there".
+fn exists_says_there_or_fails<A: Arm>() {
+    on(Scene::Unknown, |m: &A| {
+        assert_eq!(m.exists(&a()), Ok(false))
+    });
+    on(Scene::Stopped, |m: &A| assert_eq!(m.exists(&a()), Ok(true)));
+    on(Scene::Running, |m: &A| assert_eq!(m.exists(&a()), Ok(true)));
+    on(Scene::Unreachable, |m: &A| {
+        assert!(matches!(m.exists(&a()), Err(Fault::Unreachable(_))));
     });
 }
 

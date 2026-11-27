@@ -254,6 +254,14 @@ impl<T: Transport> MachineState for IncusMachines<T> {
         }
     }
 
+    fn exists(&self, t: &Target) -> Got<bool> {
+        let out = self.ask(Op::State, &What::none(), &argv::exists(t.name()))?;
+        if !out.ok() {
+            return Err(classify::list_failed(&out));
+        }
+        Ok(!String::from_utf8_lossy(&out.stdout).trim().is_empty())
+    }
+
     fn status(&self, t: &Target) -> Got<Status> {
         let what = state_what();
         match self.state_doc(Op::State, &what, t.name())? {

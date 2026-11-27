@@ -278,43 +278,6 @@ impl Incus {
     }
 }
 
-/// Whether a container named `name` is on this host: `incus list`,
-/// filtered to the name, prints it when the container is there and
-/// nothing when it is not. Only a run that answers says either: one
-/// that cannot run, or that exits non-zero, is neither yes nor no.
-/// `incus info <name>` failed a missing container and a broken daemon
-/// the same way, and a gate built on it read a down daemon as no.
-pub fn container_there<R: crate::create::Runner>(r: &R, name: &str) -> Result<bool, String> {
-    let out = r
-        .ask(
-            PROGRAM,
-            &[
-                "list".to_owned(),
-                "--format".to_owned(),
-                "csv".to_owned(),
-                "-c".to_owned(),
-                "n".to_owned(),
-                format!("^{name}$"),
-            ],
-        )
-        .map_err(|e| format!("cannot tell whether the container {name} is on this host: {e}"))?;
-    if !out.ok() {
-        let why = match out.status {
-            Some(c) => format!("exited {c}"),
-            None => "ended on a signal".to_owned(),
-        };
-        return Err(format!(
-            "cannot tell whether the container {name} is on this host: `incus list` {why}{}",
-            if out.stderr.is_empty() {
-                String::new()
-            } else {
-                format!(": {}", out.stderr)
-            }
-        ));
-    }
-    Ok(!String::from_utf8_lossy(&out.stdout).trim().is_empty())
-}
-
 async fn incus(args: &[String], timeout: Duration) -> io::Result<Output> {
     incus_with(args, timeout, None).await
 }

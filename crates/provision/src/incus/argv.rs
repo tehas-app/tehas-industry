@@ -126,6 +126,19 @@ pub(crate) fn state(n: &str) -> Line {
     ])
 }
 
+/// `incus list`, filtered to the name `n`: it prints the name when the
+/// machine is there and nothing when it is not.
+pub(crate) fn exists(n: &str) -> Line {
+    Line::incus(vec![
+        "list".to_owned(),
+        "--format".to_owned(),
+        "csv".to_owned(),
+        "-c".to_owned(),
+        "n".to_owned(),
+        format!("^{n}$"),
+    ])
+}
+
 pub(crate) fn info(n: &str) -> Line {
     Line::incus(words(&["info", n]))
 }
