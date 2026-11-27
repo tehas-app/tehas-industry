@@ -329,7 +329,11 @@ fn doctor() -> ExitCode {
             return ExitCode::from(EX_CONFIG);
         }
     };
-    let mut bad = preflight::check(&facts, None).problems;
+    let report = preflight::check(&facts, None);
+    for w in &report.warnings {
+        say(w);
+    }
+    let mut bad = report.problems;
     match answers::load(&l) {
         Ok(Some(a)) => match settings_phase::load(&settings_phase::settings_dir(&l, &a)) {
             Ok(s) => {

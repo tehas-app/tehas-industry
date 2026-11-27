@@ -456,6 +456,12 @@ pub(crate) fn version() -> Line {
     Line::incus(words(&["--version"]))
 }
 
+/// The projects with the client's selected one marked by a `*` on its name,
+/// as `project list` shows them in its table.
+pub(crate) fn project_list() -> Line {
+    Line::incus(words(&["project", "list"]))
+}
+
 pub(crate) fn pool_show() -> Line {
     Line::incus(words(&["storage", "show", "default"]))
 }

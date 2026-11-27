@@ -5,8 +5,10 @@ use crate::common::{line, unless};
 use std::net::Ipv4Addr;
 
 use industry_host::preflight::{
-    Facts, Fix, Net, check, fix_steps, forward_unit, parse_kernel, parse_nets, parse_systemd,
+    Facts, Fix, Net, check, fix_steps, forward_unit, gather, parse_kernel, parse_nets,
+    parse_systemd,
 };
+use provision::Call;
 
 fn good() -> Facts {
     Facts {
@@ -24,6 +26,7 @@ fn good() -> Facts {
             addr: Ipv4Addr::new(198, 51, 100, 7),
             prefix: 24,
         }],
+        project: Some("default".to_owned()),
     }
 }
 
@@ -34,6 +37,66 @@ fn a_good_host_has_nothing_to_do() {
     let r = check(&good(), BRIDGE);
     assert!(r.problems.is_empty(), "{:?}", r.problems);
     assert!(r.fixes.is_empty());
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+}
+
+/// Until the settings name a project, the client on `default` is the whole
+/// of the question, and a host whose client is elsewhere is only warned of
+/// it: such a host keeps working today, so the check must refuse nothing.
+#[test]
+fn the_default_project_says_nothing() {
+    let f = Facts {
+        project: Some("default".to_owned()),
+        ..good()
+    };
+    assert!(check(&f, BRIDGE).warnings.is_empty());
+    let f = Facts {
+        project: None,
+        ..good()
+    };
+    assert!(check(&f, BRIDGE).warnings.is_empty());
+}
+
+#[test]
+fn a_foreign_project_is_warned_of_and_still_passes() {
+    let f = Facts {
+        project: Some("tehas-lab".to_owned()),
+        ..good()
+    };
+    let r = check(&f, BRIDGE);
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+    let w = &r.warnings[0];
+    assert!(w.contains("tehas-lab"), "{w}");
+    assert!(w.contains("with incus project switch default"), "{w}");
+    assert_eq!(w.lines().count(), 1, "one line: {w}");
+}
+
+/// Gather asks the machine port, not the command line: the fake answers with
+/// its own word for the selected project and keeps the call.
+#[test]
+fn gather_reads_the_selected_project_from_the_port() {
+    let h = crate::common::Host::default();
+    h.port().with_project(Some("tehas-lab"));
+    h.answer("uname -r", 0, "6.18.0-1-amd64\n");
+    h.answer("systemctl --version", 0, "systemd 257 (257.9)\n");
+    h.answer("test -e /sys/fs/cgroup/cgroup.controllers", 0, "yes\n");
+    h.answer(
+        "ip -j -4 addr",
+        0,
+        "[{\"ifname\":\"eth0\",\"addr_info\":[{\"local\":\"198.51.100.7\",\"prefixlen\":24}]}]",
+    );
+    h.answer("ip -j -4 route", 0, "[]");
+    h.answer("sh -c snap list lxd", 1, "");
+    let f = gather(&h).expect("a host that answers the preflight");
+    assert_eq!(f.project.as_deref(), Some("tehas-lab"));
+    assert!(
+        h.port().calls().contains(&Call::Project),
+        "the port was asked for the project"
+    );
+    let r = check(&f, BRIDGE);
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
 }
 
 #[test]
