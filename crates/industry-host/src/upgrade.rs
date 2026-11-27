@@ -759,9 +759,19 @@ fn workshop<R: Runner>(
     if current.workshop.is_none() {
         return Ok(());
     }
-    if !service_containers::workshop::has_container(r) {
-        say("no workshop container here; workshop create makes it");
-        return Ok(());
+    match service_containers::workshop::has_container(r) {
+        Ok(true) => {}
+        Ok(false) => {
+            say("no workshop container here; workshop create makes it");
+            return Ok(());
+        }
+        Err(e) => {
+            say(&format!(
+                "cannot tell whether the workshop container is here: {e}; \
+                 workshop create brings it up"
+            ));
+            return Ok(());
+        }
     }
     let layer = l
         .credstore()
