@@ -38,9 +38,9 @@ use std::time::Duration;
 use factory_api::factory::{Asked, Factory};
 use tehas_ports::Site;
 
-use crate::bounded::{self, Kill};
 use crate::site::{self, Operator, Said};
 use backend::{Ssh, answer, now, ran};
+use bounded::{self, Kill, Out};
 
 /// What `industry-millwright` does after a factory verb: exit, or run one of
 /// its own verbs in this process, with `stdin` as its input where given.
@@ -223,7 +223,7 @@ impl Read {
 /// ours, unless `quiet`.
 fn capture(cmd: &mut Command, input: Option<&[u8]>, quiet: bool) -> Read {
     let name = cmd.get_program().to_string_lossy().into_owned();
-    match bounded::run(&name, cmd, input, READ_BOUND, Kill::Child) {
+    match bounded::run(&name, cmd, input, READ_BOUND, Kill::Child, Out::Capture) {
         Ok(ran) => {
             if !quiet {
                 let _ = std::io::stderr().write_all(&ran.stderr);

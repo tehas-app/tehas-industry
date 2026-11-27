@@ -147,6 +147,7 @@ fn each_line_is_the_adapter_s_after_ssh_and_sudo() {
     let api = ["'api'".to_owned(), "'--json'".to_owned()];
     let user = Incus {
         user: "tehas".to_owned(),
+        project: None,
     };
     assert_eq!(asked[2].1, then(&user.line("beta", &api).argv()));
 }

@@ -582,6 +582,7 @@ flag industry bootstrap --version
 flag industry disk guard --once
 flag industry disk guard --repo
 flag industry disk guard --state
+flag industry doctor --project
 flag industry factory add --app-id
 flag industry factory add --app-slug
 flag industry factory add --instance
@@ -599,6 +600,7 @@ flag industry factory adopt --rehearse
 flag industry factory adopt --repo
 flag industry factory archive --repo
 flag industry factory archive --secrets
+flag industry factory create --project
 flag industry factory create --repo
 flag industry factory create --secrets
 flag industry factory destroy --delete-disk
@@ -669,6 +671,7 @@ flag industry status --line
 flag industry status --records
 flag industry status --state
 flag industry upgrade --force
+flag industry upgrade --project
 flag industry upgrade --version
 flag industry wizard create --repo
 flag industry wizard create --secrets

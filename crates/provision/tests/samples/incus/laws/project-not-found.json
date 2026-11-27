@@ -1,0 +1,14 @@
+[
+ {
+  "from": "written in Incus's words; a root client with another project selected asks the state of a machine in a project that is not there",
+  "argv": [
+   "incus",
+   "query",
+   "/1.0/instances/a/state"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: Project not found",
+  "ms": 0
+ }
+]

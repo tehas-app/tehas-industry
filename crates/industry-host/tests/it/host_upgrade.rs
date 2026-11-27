@@ -974,7 +974,7 @@ fn workshop() -> Target {
 
 /// Whether the port was asked about the workshop's container.
 fn asked_for_the_workshop(h: &Host) -> bool {
-    !h.port().never(|c| *c == Call::State(workshop()))
+    !h.port().never(|c| *c == Call::Exists(workshop()))
 }
 
 /// The `workshop create` an upgrade runs, as `systemd-run` is called for it.
@@ -1089,6 +1089,45 @@ fn a_workshop_whose_container_is_not_there_is_not_made_by_an_upgrade() {
     with_workshop_settings(&l);
     containers(&h, &[]);
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    assert!(
+        workshop_create_line(&h).is_none(),
+        "{:#?}",
+        h.calls.borrow()
+    );
+}
+
+/// A strict read that cannot answer is not a container that is not there:
+/// the upgrade says it cannot tell, brings nothing up, and stays upgraded.
+#[test]
+fn a_workshop_container_that_cannot_be_told_says_so_and_makes_nothing() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    h.port().exists_as(
+        &workshop(),
+        Err(MachineFault::Unreachable(Said::new(
+            "cannot reach the machine host",
+        ))),
+    );
+    let mut said = Vec::new();
+    run(
+        &h,
+        &l,
+        CURRENT,
+        Some("v9.0.0"),
+        false,
+        signed,
+        &mut |s: &str| said.push(s.to_owned()),
+    )
+    .unwrap();
+    assert!(
+        said.iter().any(|s| {
+            s == "cannot tell whether the workshop container is here: \
+                  cannot reach the machine host; workshop create brings it up"
+        }),
+        "{said:#?}"
+    );
+    assert!(asked_for_the_workshop(&h));
     assert!(
         workshop_create_line(&h).is_none(),
         "{:#?}",

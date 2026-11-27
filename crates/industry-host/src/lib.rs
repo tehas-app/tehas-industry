@@ -41,3 +41,9 @@ impl HostRunner for System {
         IncusMachines::new(Local)
     }
 }
+
+impl HostRunner for provision::create::OnProject {
+    fn host(&self) -> impl MachineHost + BridgeProbe + '_ {
+        IncusMachines::new(Local).with_project(self.project.clone())
+    }
+}

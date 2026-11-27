@@ -71,6 +71,7 @@ fn settings() -> Settings {
         source: settings::Source::Checkout {
             platform: "/srv/tehas".to_owned(),
         },
+        project: None,
     };
     s.pools = BTreeMap::new();
     s.sizes = BTreeMap::new();
@@ -143,6 +144,7 @@ fn machine(factory: &str) -> Target {
 fn incus() -> Incus {
     Incus {
         user: "tehas".to_owned(),
+        project: None,
     }
 }
 
