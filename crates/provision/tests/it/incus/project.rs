@@ -75,7 +75,6 @@ fn a_run_on_a_project_names_it_on_every_machine_line() {
                 "beta",
                 "--",
                 "sh",
-                "-c",
                 "echo hi",
             ],
             "hi\n",
