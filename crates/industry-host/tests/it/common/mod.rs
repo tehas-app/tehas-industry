@@ -206,6 +206,10 @@ fn out(reply: Reply) -> io::Result<Output> {
 }
 
 impl Runner for Host {
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn machines(&self) -> impl Machines + '_ {
         &self.3
     }

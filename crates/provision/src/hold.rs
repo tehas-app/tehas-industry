@@ -1,17 +1,14 @@
 //! The hold note: a factory a person drained or stopped through industry
 //! carries one, so a millwright pass reads it as held on purpose and leaves
 //! it alone, not as a factory that is down. It says since when, by whom and
-//! why, and lives on the factory's Incus instance as `user.industry.drain`
-//! does: industry's own record of the machine, never a factory file
-//! (AGENTS.md rule 1), and kept while the machine is stopped.
+//! why, and is a note on the factory's machine ([`Note::Hold`]), as the
+//! drain's mark is: industry's own record of the machine, never a factory
+//! file (AGENTS.md rule 1), and kept while the machine is stopped.
 
 pub use wire::hold::Hold;
 
 use crate::create::Runner;
 use crate::machines::{Fault, MachineName, Machines, Note};
-
-/// The key on the factory's Incus instance that holds the note, as JSON.
-pub const KEY: &str = crate::incus::argv::HOLD_KEY;
 
 /// Who a drain through the gate names: the chat asked for it.
 pub const CHAT: &str = "the chat";

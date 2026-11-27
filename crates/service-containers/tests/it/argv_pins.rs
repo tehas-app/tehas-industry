@@ -158,6 +158,10 @@ fn shown(c: &Call, bodies: &[(Target, provision::GuestPath, Vec<u8>)]) -> String
 }
 
 impl Runner for Pins {
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn machines(&self) -> impl Machines + '_ {
         &self.port
     }

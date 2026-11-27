@@ -158,6 +158,10 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        &self.port.0
+    }
+
     fn machines(&self) -> impl Machines + '_ {
         &self.port.0
     }

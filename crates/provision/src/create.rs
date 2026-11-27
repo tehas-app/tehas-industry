@@ -32,7 +32,9 @@ use std::time::{Duration, Instant};
 
 use crate::backend::{Output, first_line};
 use crate::bounds::guest_limit;
-pub use crate::bounds::{APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, SETUP_BOUND, STEP_BOUND};
+use crate::bounds::{APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, SETUP_BOUND, STEP_BOUND};
+use crate::incus::IncusMachines;
+use crate::incus::transport::Local;
 use crate::machines::{
     Boot as MachineBoot, Bound, EnvName, Fault, GIB, GuestCommand, GuestFile, GuestPath,
     HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineSpec,
@@ -175,23 +177,6 @@ impl Step {
             program,
             args: strings(args),
         }));
-        self
-    }
-
-    /// Skip it when its own host program exits 0 with `args`. Only for a
-    /// step on the host: a machine act has no program of its own.
-    pub fn unless_own(mut self, args: Vec<String>) -> Step {
-        match &self.act {
-            Act::Host(line) => {
-                self.unless = Some(Probe::Host(HostLine {
-                    program: line.program,
-                    args,
-                }));
-            }
-            Act::Machine { .. } => {
-                debug_assert!(false, "{}: unless_own on a machine act", self.what)
-            }
-        }
         self
     }
 
@@ -393,27 +378,28 @@ pub trait Runner {
     fn app_login(&self, app: &crate::github::App) -> Result<String, String> {
         github_client::app::login(&self.github_api(), crate::github::AGENT, app)
     }
-    /// The machine port this runner reaches. Until IND-G1's contract it is
-    /// the Incus adapter over this runner, so each call is made as before;
-    /// a fake gives a fake world instead.
+    /// The machine port this runner reaches. [`System`] passes the Incus
+    /// adapter in; a fake gives a fake world, or the adapter over itself.
     fn machines(&self) -> impl Machines + '_
     where
-        Self: Sized,
-    {
-        crate::incus::over_runner(self)
-    }
+        Self: Sized;
     /// The machine host's side of the port, as [`Runner::machines`] is.
     fn machine_host(&self) -> impl MachineHost + '_
     where
-        Self: Sized,
-    {
-        crate::incus::over_runner(self)
-    }
+        Self: Sized;
 }
 
 pub struct System;
 
 impl Runner for System {
+    fn machines(&self) -> impl Machines + '_ {
+        IncusMachines::new(Local)
+    }
+
+    fn machine_host(&self) -> impl MachineHost + '_ {
+        IncusMachines::new(Local)
+    }
+
     fn pause(&self, time: Duration) {
         std::thread::sleep(time);
     }
