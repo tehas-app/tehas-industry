@@ -20,7 +20,7 @@ pub const CHAT_JS: &str = "/chat.832e52da.js";
 /// `feed.js` as the pages name it.
 pub const FEED_JS: &str = "/feed.7f9c4e66.js";
 /// `industry-ask.render.js` as the pages name it.
-pub const INDUSTRY_ASK_RENDER_JS: &str = "/industry-ask.render.f41a0d8b.js";
+pub const INDUSTRY_ASK_RENDER_JS: &str = "/industry-ask.render.e2867c75.js";
 /// `industry-chat-bar.js` as the pages name it.
 pub const INDUSTRY_CHAT_BAR_JS: &str = "/industry-chat-bar.d1f02bff.js";
 /// `industry-chat-bar.model.js` as the pages name it.
@@ -46,11 +46,11 @@ pub const INDUSTRY_CHAT_WIRE_JS: &str = "/industry-chat.wire.011a5129.js";
 /// `industry-ticket.model.js` as the pages name it.
 pub const INDUSTRY_TICKET_MODEL_JS: &str = "/industry-ticket.model.81dc5a1c.js";
 /// `industry-ticket.render.js` as the pages name it.
-pub const INDUSTRY_TICKET_RENDER_JS: &str = "/industry-ticket.render.1679279e.js";
+pub const INDUSTRY_TICKET_RENDER_JS: &str = "/industry-ticket.render.a06fe041.js";
 /// `industry-ticket.state.js` as the pages name it.
 pub const INDUSTRY_TICKET_STATE_JS: &str = "/industry-ticket.state.badd7309.js";
 /// `industry-ticket.wire.js` as the pages name it.
-pub const INDUSTRY_TICKET_WIRE_JS: &str = "/industry-ticket.wire.a0822c78.js";
+pub const INDUSTRY_TICKET_WIRE_JS: &str = "/industry-ticket.wire.0a01b714.js";
 /// `island.js` as the pages name it.
 pub const ISLAND_JS: &str = "/island.d131794e.js";
 /// `kit.css` as the pages name it.
