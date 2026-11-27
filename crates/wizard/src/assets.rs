@@ -16,7 +16,7 @@ const CSS: &str = "text/css; charset=utf-8";
 /// `feed.js` as the pages name it.
 pub const FEED_JS: &str = "/assets/feed.7f9c4e66.js";
 /// `industry-ask.render.js` as the pages name it.
-pub const INDUSTRY_ASK_RENDER_JS: &str = "/assets/industry-ask.render.f41a0d8b.js";
+pub const INDUSTRY_ASK_RENDER_JS: &str = "/assets/industry-ask.render.e2867c75.js";
 /// `industry-wizard.js` as the pages name it.
 pub const INDUSTRY_WIZARD_JS: &str = "/assets/industry-wizard.bf4dd630.js";
 /// `industry-wizard.model.js` as the pages name it.

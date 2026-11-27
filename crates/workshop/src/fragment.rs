@@ -77,8 +77,8 @@ pub struct Taken {
 /// Obeya's menu item, as industry reads it. The reader takes an item only
 /// when its `id`, `label` and `url` are exactly [`ITEM`], [`LABEL`] and
 /// `<obeya>/f/<factory>/`, so of those it holds nothing: only `open`
-/// carries a value on, and only one tehas's host bridge contract knows, as
-/// [`merge_as`] passes it on.
+/// carries a value on, and [`merge_as`] passes it on only when the
+/// vendored tehas's host bridge contract knows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuItem {
     pub open: Option<String>,
@@ -120,6 +120,8 @@ impl Kept {
     /// typed form answers what the loose read took. Obeya's item answers
     /// its `open` only when the vendored tehas's contract knows it, as
     /// [`merge`] passes it on; [`Kept::typed_as`] is against other values.
+    /// Freshness stays the caller's own check against [`Kept::at`]:
+    /// [`merge`] also leaves a stale kept alone, this form does not see it.
     pub fn typed(&self, obeya: &str, factory: &str) -> Option<Taken> {
         self.typed_as(obeya, factory, vendored_opens())
     }

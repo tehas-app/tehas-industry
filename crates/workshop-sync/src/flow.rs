@@ -907,7 +907,29 @@ mod tests {
                 .remove("who")
                 .and_then(|w| w.as_str().map(str::to_owned));
             let event = Event { at, who, fields };
-            assert!(event.payload().is_some(), "{e}");
+            // The typed values are the sample's own bytes, not just Some:
+            // a wrong key read that still answers a string would fail here.
+            match event
+                .payload()
+                .unwrap_or_else(|| panic!("{e} answers nothing"))
+            {
+                Payload::Label { label, .. } => assert_eq!(label, e["label"].as_str().unwrap()),
+                Payload::Comment {
+                    url, body, by_bot, ..
+                } => {
+                    assert_eq!(url, e["url"].as_str().unwrap());
+                    assert_eq!(body, e["body"].as_str().unwrap());
+                    assert_eq!(by_bot, e["by_bot"].as_bool().unwrap());
+                }
+                Payload::State { from, to, says, .. } => {
+                    assert_eq!(from, e["from"].as_str().unwrap());
+                    assert_eq!(to, e["to"].as_str().unwrap());
+                    assert_eq!(says, e["says"].as_str().unwrap());
+                }
+                Payload::StateNow { state } => assert_eq!(state, e["state"].as_str().unwrap()),
+                Payload::Press { words, .. } => assert_eq!(words, e["words"].as_str().unwrap()),
+                Payload::Factory { from, .. } => assert_eq!(from, e["from"].as_str().unwrap()),
+            }
         }
     }
 
@@ -940,9 +962,20 @@ mod tests {
             json!({"kind": "state", "from": "a", "to": "b", "says": "c", "read_from": "moon"}),
             json!({"kind": "press", "words": "w", "wrote": {"what": "label", "url": "u"}}),
             json!({"kind": "factory", "from": "x", "started": 1}),
+            // A url or a wrote of the wrong JSON type is refused, null included.
+            json!({"kind": "comment", "id": 1, "url": null, "body": "", "by_bot": true}),
+            json!({"kind": "press", "words": "w", "wrote": 7}),
         ] {
             assert_eq!(mk(odd.clone()).payload(), None, "{odd}");
         }
+        // An explicit null wrote is the same answer as a missing one: no comment.
+        assert_eq!(
+            mk(json!({"kind": "press", "words": "w", "wrote": null})).payload(),
+            Some(Payload::Press {
+                words: "w".to_owned(),
+                wrote: None
+            })
+        );
     }
 
     #[test]
