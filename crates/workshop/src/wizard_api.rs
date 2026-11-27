@@ -71,6 +71,177 @@ pub struct Reply {
     pub signed_out: bool,
 }
 
+/// What a `who` route with a `factory` answers of a person and a
+/// repository, typed (IND-G4a, tehas-obeya#329): the fields [`who`]
+/// writes, as plain Rust types. The loose [`Reply::body`] stays the
+/// answer: the route still writes these bytes with `json!`, and
+/// [`Reply::who`] reads beside it. A field an answer gains later, as
+/// the Obeya route's `allowed`, is no field here: a reader that does not
+/// know one ignores it (contract, "Readers").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Who {
+    /// The person's account. Never empty, as [`who`] answers it.
+    pub login: String,
+    pub can_read: bool,
+    pub can_file: bool,
+    /// One of the two words of [`wire::Visibility`].
+    pub visibility: wire::Visibility,
+    /// The issue the route was asked about. [`who`] writes it with the
+    /// two below it, for a `number`, and never one alone.
+    pub number: Option<u64>,
+    pub may_withdraw: Option<bool>,
+    pub may_change: Option<bool>,
+}
+
+/// A factory's read token as [`token`] answers it: the minted secret, when
+/// it ends as GitHub writes it, and that time in seconds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Token {
+    pub token: String,
+    pub expires_at: String,
+    pub expires: u64,
+}
+
+/// The issue [`file`] opened: its number and its address, as [`filed`]
+/// answers them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    pub number: u64,
+    pub url: String,
+}
+
+/// The answer of a [`withdraw`] that closed an issue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Withdrawn {
+    pub number: u64,
+    pub closed: bool,
+}
+
+/// The answer of a [`change`]: whether anything changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub number: u64,
+    pub changed: bool,
+}
+
+/// The answer of an [`append`] that added a point: the route answers `ok`
+/// true, and never otherwise.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Appended {
+    pub ok: bool,
+    pub url: String,
+}
+
+impl Reply {
+    /// The person's account, which both `who` answers carry. [`None`] for
+    /// a body that carries none. The four fields of the standing read
+    /// beside it with [`Reply::who`].
+    pub fn login(&self) -> Option<String> {
+        Some(
+            self.body["login"]
+                .as_str()
+                .filter(|l| !l.is_empty())?
+                .to_owned(),
+        )
+    }
+
+    /// The standing the `who` route answered, typed. [`None`] for a body
+    /// that is not one [`who`] answers with a `factory`: a standing field
+    /// missing or of another shape than the route writes, or the three of
+    /// a `number` not written together. The loose `body` is what the route
+    /// answered, byte for byte.
+    pub fn who(&self) -> Option<Who> {
+        let b = &self.body;
+        let opt_bool = |k: &str| match &b[k] {
+            Value::Null => Some(None),
+            Value::Bool(x) => Some(Some(*x)),
+            _ => None,
+        };
+        let (number, may_withdraw, may_change) = (
+            match &b["number"] {
+                Value::Null => None,
+                Value::Number(n) => Some(n.as_u64()?),
+                _ => return None,
+            },
+            opt_bool("may_withdraw")?,
+            opt_bool("may_change")?,
+        );
+        // [`who`] writes the three together, or none.
+        if number.is_some() != (may_withdraw.is_some() && may_change.is_some()) {
+            return None;
+        }
+        Some(Who {
+            login: b["login"].as_str().filter(|l| !l.is_empty())?.to_owned(),
+            can_read: b["can_read"].as_bool()?,
+            can_file: b["can_file"].as_bool()?,
+            visibility: wire::Visibility::of(b["visibility"].as_str()?)?,
+            number,
+            may_withdraw,
+            may_change,
+        })
+    }
+
+    /// The token answer's fields, typed: what [`token`] mints and answers.
+    /// [`None`] for a body that is not one, and for the refusals, which
+    /// carry [`Reply::error`] alone.
+    pub fn token(&self) -> Option<Token> {
+        let b = &self.body;
+        Some(Token {
+            token: b["token"].as_str().filter(|t| !t.is_empty())?.to_owned(),
+            expires_at: b["expires_at"].as_str()?.to_owned(),
+            expires: b["expires"].as_u64()?,
+        })
+    }
+
+    /// The answer of a press that filed an issue, typed. [`None`] when a
+    /// field is missing or of another shape than [`filed`] writes, as the
+    /// press's own reads refuse such an answer too.
+    pub fn filed(&self) -> Option<Opened> {
+        let b = &self.body;
+        Some(Opened {
+            number: b["number"].as_u64().filter(|n| *n > 0)?,
+            url: b["url"].as_str()?.to_owned(),
+        })
+    }
+
+    /// The answer of a press that withdrew an issue, typed.
+    pub fn withdrawn(&self) -> Option<Withdrawn> {
+        let b = &self.body;
+        Some(Withdrawn {
+            number: b["number"].as_u64().filter(|n| *n > 0)?,
+            closed: b["closed"].as_bool()?,
+        })
+    }
+
+    /// The answer of a press that changed an issue, typed.
+    pub fn changed(&self) -> Option<Changed> {
+        let b = &self.body;
+        Some(Changed {
+            number: b["number"].as_u64().filter(|n| *n > 0)?,
+            changed: b["changed"].as_bool()?,
+        })
+    }
+
+    /// The answer of an append that added the point, typed: `ok` true and
+    /// the issue's address, as [`append`] answers them.
+    pub fn appended(&self) -> Option<Appended> {
+        let b = &self.body;
+        if b["ok"].as_bool() != Some(true) {
+            return None;
+        }
+        Some(Appended {
+            ok: true,
+            url: b["url"].as_str()?.to_owned(),
+        })
+    }
+
+    /// The sentence a refusal carries, as [`fail`] writes it. The wizard
+    /// reads it the same way its client does.
+    pub fn error(&self) -> Option<&str> {
+        self.body["error"].as_str()
+    }
+}
+
 fn ok(body: Value) -> Reply {
     Reply {
         status: 200,
@@ -572,11 +743,16 @@ pub async fn who(env: &Env<'_>, query: &str, person: &Person) -> Reply {
         Ok(s) => s,
         Err(r) => return r,
     };
+    let visibility = if s.private {
+        wire::Visibility::Private
+    } else {
+        wire::Visibility::Public
+    };
     let mut out = json!({
         "login": person.login,
         "can_read": s.can_read,
         "can_file": s.can_file,
-        "visibility": if s.private { "private" } else { "public" },
+        "visibility": visibility.as_str(),
     });
     if let Some(n) = param(query, "number") {
         let Some(n) = n.parse::<u64>().ok().filter(|n| *n > 0) else {

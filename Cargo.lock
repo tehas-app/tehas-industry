@@ -2218,6 +2218,7 @@ dependencies = [
  "testing",
  "ticket-text",
  "tokio",
+ "wire",
 ]
 
 [[package]]

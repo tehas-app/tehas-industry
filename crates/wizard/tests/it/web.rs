@@ -1158,3 +1158,132 @@ async fn the_draft_says_which_plugins_shaped_its_ticket() {
     let (_, shown) = w.show(id).await;
     assert_eq!(shown["draft"]["shaped_with"], json!(["Spec interview"]));
 }
+
+// --- the typed answers beside the loose body (IND-G4a, tehas-obeya#329) -----------
+
+use wire::Visibility;
+use wizard::{Answer, Filed, ReadToken, Standing};
+
+/// The typed reads answer what the loose reads take, on the bytes the
+/// workshop's fakes answer: the standing of the who fake's bytes, the
+/// session of the take's, the filing's two fields, and the token as
+/// token.rs pins its bytes. The client's own reads above are what these
+/// tie to.
+#[tokio::test]
+async fn the_typed_reads_answer_the_bytes_the_fakes_answer() {
+    let fake = fake::start();
+    fake.set(
+        "/wizard/who",
+        200,
+        &json!({"login": "ann", "can_read": true, "can_file": false, "visibility": "public"}),
+    );
+    fake.set("/wizard/take", 200, &json!({"session": "new-session"}));
+    fake.set("/wizard/file", 200, &json!({"number": 3, "url": "u"}));
+    let w = Workshop::new(
+        &fake.url,
+        "http://industry.example.org",
+        Secret::new("wizard-key"),
+    )
+    .unwrap();
+    let a = w.who(SESSION, "acme").await.unwrap();
+    assert_eq!(
+        a.standing(),
+        Some(Standing {
+            login: "ann".into(),
+            can_read: true,
+            can_file: false,
+            visibility: Visibility::Public,
+        })
+    );
+    assert_eq!(a.session(), None, "a standing is no take");
+    let a = w.take("one-use", "made-in-frame").await.unwrap();
+    assert_eq!(a.session(), Some("new-session"));
+    let a = w.file(SESSION, "acme", "d", "t", "b").await.unwrap();
+    assert_eq!(
+        a.filed(),
+        Some(Filed {
+            number: 3,
+            url: "u".into(),
+        })
+    );
+    // The token's bytes, as token.rs pins them: the secret and its end,
+    // `expires_at` passed by with the body and read by no one.
+    let a = Answer {
+        status: 200,
+        body: json!({"token": "read-token", "expires_at": "2027-01-15T08:00:00Z",
+                     "expires": 4_070_908_800_u64}),
+    };
+    assert_eq!(
+        a.token(),
+        Some(ReadToken {
+            token: "read-token".into(),
+            expires: 4_070_908_800,
+        })
+    );
+    // The refusal's sentence, as error() has always read it.
+    let a = Answer {
+        status: 400,
+        body: json!({"error": "the body is not a JSON object"}),
+    };
+    assert_eq!(a.error(), Some("the body is not a JSON object"));
+    assert_eq!(a.standing(), None);
+}
+
+/// A body that is no answer is refused typed, and the loose bytes are
+/// what they were, so the loose reads answer exactly as before: a `who`
+/// answer that never said `can_read` still fails the call closed at 403,
+/// and its login still reads.
+#[tokio::test]
+async fn a_body_that_is_no_answer_is_refused_typed_and_answered_loose_as_before() {
+    for bad in [
+        json!(null),
+        json!("no object"),
+        json!([]),
+        json!({}),
+        json!({"login": "", "can_read": true, "can_file": true, "visibility": "public"}),
+        json!({"login": null, "can_read": true, "can_file": true, "visibility": "public"}),
+        json!({"login": "ann", "can_read": "true", "can_file": true, "visibility": "public"}),
+        json!({"login": "ann", "can_read": true, "can_file": true, "visibility": 42}),
+        json!({"login": "ann", "can_read": true, "can_file": true}),
+        json!({"token": "", "expires": 1}),
+        json!({"token": null, "expires": 1}),
+        json!({"token": "t"}),
+        json!({"token": "t", "expires": "1"}),
+        json!({"session": null}),
+        json!({"number": 0, "url": "u"}),
+        json!({"number": null, "url": "u"}),
+        json!({"number": 3}),
+    ] {
+        let a = Answer {
+            status: 200,
+            body: bad.clone(),
+        };
+        assert_eq!(a.standing(), None, "{bad}");
+        assert_eq!(a.token(), None, "{bad}");
+        assert_eq!(a.session(), None, "{bad}");
+        assert_eq!(a.filed(), None, "{bad}");
+        // The loose bytes are untouched: the typed refusal read them, it
+        // did not change them.
+        assert_eq!(a.body, bad);
+    }
+    // The loose fail closed is as it was: a standing field the workshop
+    // did not answer is not taken as allowed, and the call ends 403.
+    let w = world(Vec::new());
+    w.workshop.set(
+        "/wizard/who",
+        200,
+        &json!({"login": "ann", "can_file": true, "visibility": "public"}),
+    );
+    let (s, v) = w.ask("GET", "/api/acme/drafts", None).await;
+    assert_eq!(s, 403, "{v}");
+    // A `visibility` the route wrote another way reads private loose, as
+    // it did, and nothing typed.
+    let w = world(Vec::new());
+    w.workshop
+        .set("/wizard/who", 200, &json!({"visibility": null}));
+    let (s, _) = w.ask("GET", "/api/acme/drafts", None).await;
+    assert_eq!(
+        s, 502,
+        "no login to read: the workshop's answer is no person"
+    );
+}
