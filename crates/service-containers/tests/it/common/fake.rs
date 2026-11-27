@@ -349,6 +349,10 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn machines(&self) -> impl Machines + '_ {
         &self.port
     }

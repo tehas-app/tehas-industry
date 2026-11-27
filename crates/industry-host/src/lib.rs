@@ -24,19 +24,20 @@ pub mod skill_repos;
 pub mod upgrade;
 
 use provision::create::{Runner, System};
-use provision::{BridgeProbe, MachineHost};
+use provision::{BridgeProbe, IncusMachines, Local, MachineHost};
 
 /// provision's runner, with the host's side of the machine port: its tools,
-/// storage, bridge and profile, and the probe on the bridge. Until IND-G1's
-/// contract it is the Incus adapter over the runner, so each call is made
-/// as before; a test gives a fake world instead.
+/// storage, bridge and profile, and the probe on the bridge. [`System`]
+/// passes the Incus adapter in; a test gives a fake world, or the adapter
+/// over its own runner.
 pub trait HostRunner: Runner {
     fn host(&self) -> impl MachineHost + BridgeProbe + '_
     where
-        Self: Sized,
-    {
-        provision::over_runner(self)
-    }
+        Self: Sized;
 }
 
-impl HostRunner for System {}
+impl HostRunner for System {
+    fn host(&self) -> impl MachineHost + BridgeProbe + '_ {
+        IncusMachines::new(Local)
+    }
+}

@@ -14,9 +14,10 @@ use std::collections::BTreeMap;
 
 use factory_api::factory::quote;
 
+use crate::bounds::BOOTSTRAP_BOUND;
 use crate::create::{
-    BOOTSTRAP_BOUND, CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, as_user_fed, as_user_line,
-    ids, run_steps, tehas_cmd,
+    CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, as_user_fed, as_user_line, ids, run_steps,
+    tehas_cmd,
 };
 
 /// The feature `tehas api --json` lists on a release that has `state pack`

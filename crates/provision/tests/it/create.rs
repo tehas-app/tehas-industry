@@ -491,6 +491,10 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn machines(&self) -> impl Machines + '_ {
         &self.port
     }
@@ -3218,10 +3222,7 @@ fn a_setup_past_its_bound_puts_the_previous_files_back() {
     else {
         unreachable!()
     };
-    assert_eq!(
-        run.within,
-        provision::Bound::Within(provision::create::SETUP_BOUND)
-    );
+    assert_eq!(run.within, provision::Bound::Within(provision::SETUP_BOUND));
 }
 
 /// A setup past its limit in the machine is ended there, before the host
@@ -3265,7 +3266,7 @@ fn a_setup_past_its_limit_in_the_machine_puts_the_previous_files_back() {
         .unwrap();
     assert_eq!(
         setup.guest_limit,
-        provision::guest_limit(provision::create::SETUP_BOUND)
+        provision::guest_limit(provision::SETUP_BOUND)
     );
 }
 
@@ -3657,6 +3658,14 @@ impl TimesOut {
 }
 
 impl Runner for TimesOut {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn ask(&self, program: &str, _args: &[String]) -> io::Result<Output> {
         Err(io::Error::new(
             io::ErrorKind::TimedOut,
@@ -3720,6 +3729,14 @@ impl Booting {
 }
 
 impl Runner for Booting {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         Ok(self.call(program, args))
     }

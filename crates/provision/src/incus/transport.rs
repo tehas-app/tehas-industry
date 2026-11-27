@@ -1,7 +1,8 @@
-//! How a line reaches Incus. `OverRunner` calls the `create::Runner`
-//! method each caller calls today, so moving a caller onto the port changes
-//! no command and no reading of it (IND-G1, R10). `Local` is today's host.
-//! `Replay` answers from recorded samples, for the contract tests.
+//! How a line reaches Incus. `Local` is this host, the binaries' transport.
+//! `OverRunner` calls the `create::Runner` method each caller called before
+//! the port, so a test's runner that answers command lines answers the
+//! adapter's (IND-G1, R10). `Replay` answers from recorded samples, for the
+//! contract tests.
 
 use std::io;
 use std::time::Duration;

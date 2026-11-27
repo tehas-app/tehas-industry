@@ -541,6 +541,11 @@ whatever uses it.
 - `remanufacture count --json`. Its one reader is the
   millwright-remanufacture skill, which ships in the same release, so it has
   no version key, schema or sample (Decisions).
+- provision's machine port and its Incus adapter: `Machines`,
+  `MachineState`, `MachineHost`, `BridgeProbe`, their values and `Fault`,
+  `IncusMachines` and its transports, and the fake world behind the
+  `fakes` feature. Only industry's own crates call them ("Changed in
+  2.0", "Incus goes through the machine port").
 - factory-api's argument builders, the shell quoter and the three free mcp
   readers (`mcp::history_line`, `mcp::session_ended` and
   `mcp::status_of_health`). Only industry's own crates read them, and those
@@ -2399,6 +2404,30 @@ change.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | A title or body change is refused while the ticket or its epic is planned or built, as adding a point is: `POST /obeya/f/<f>/ticket/<n>/change` answers `409` with `text`'s sentence, and before the first sync `409` "The work order has not been read yet." | behaviour | Obeya, whose fixture mirrors it: it reads a 409 by its status and shows the sentence. No `factory-api` item changes, so the end-to-end tests are not affected |
+
+### Incus goes through the machine port
+
+Industry acts on a factory's machine, the service containers and the
+host's Incus through one port (IND-G1): provision's `Machines`, with the
+reads alone in `MachineState`, the host's side in `MachineHost` and the
+probe on the bridge in `BridgeProbe`. One adapter, provision's
+`IncusMachines`, writes Incus's command lines and reads its answers; no
+other code spells either. The binaries pass it in, and the tests drive
+the port's fake world, or the adapter over recorded samples. What it
+changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A run on a machine has a bound | behaviour | Operators. The install's runs, a service container's runs, `useradd` and `daemon-reload`, a start, the disk guard's cycles read and archive's removal of its export each end at a bound, where they had none or the host's alone; the machine ends a run a little before the host does. A launch, a push, a resize, a device change and a copy down keep the bounds they had until IND-B1. The figures are in CHANGELOG.md |
+| The words of a failed machine step | log line | Operators. A call with no answer says `<what>: incus: no answer in <bound>`, a run ended in the machine `<what>: ended by its limit: <its last line>`, and a failed start quotes Incus's own words. A limit Incus would not take stops `factory create` |
+| What is asked of Incus | behaviour | Operators reading Incus's log. The doctor, init's next lines and the workshop's container check ask an instance's state (`query /1.0/instances/<n>/state`), where they asked `incus info`; the network device step runs a `device set` after an override |
+
+No public name of the surface changes. provision's own names that went
+on the way (the old step forms, the boot poll and the sizes of create,
+the hold note's key and the root paths nothing outside provision used)
+are in `retired.names`. `provision::backend`, the factory API's `Backend`
+over Incus, keeps its path. No `factory-api` item changes, so the
+end-to-end tests are not affected.
 
 ### Decided, and not made yet
 

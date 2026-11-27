@@ -17,6 +17,10 @@ use provision::{
 struct Port(FakeMachines);
 
 impl Runner for Port {
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn machines(&self) -> impl Machines + '_ {
         &self.0
     }

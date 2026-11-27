@@ -126,6 +126,14 @@ fn a_concierge_check_that_cannot_answer_refuses_the_upgrade() {
 struct NoIncus;
 
 impl Runner for NoIncus {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn ask(&self, _: &str, _: &[String]) -> io::Result<Output> {
         Err(io::Error::other("exec: No such file or directory"))
     }
@@ -135,7 +143,11 @@ impl Runner for NoIncus {
     }
 }
 
-impl industry_host::HostRunner for NoIncus {}
+impl industry_host::HostRunner for NoIncus {
+    fn host(&self) -> impl provision::MachineHost + provision::BridgeProbe + '_ {
+        provision::over_runner(self)
+    }
+}
 
 #[test]
 fn versions_compare_as_numbers() {

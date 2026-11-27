@@ -40,6 +40,14 @@ fn out(reply: Reply) -> io::Result<Output> {
 }
 
 impl Runner for Host {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         out(self.call(program, args))
     }

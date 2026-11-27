@@ -84,8 +84,8 @@ use crate::backend::{Incus, Output};
 // create's install steps: past STEP_TIMEOUT and STEP_KILL_AFTER, with room
 // for the transport, so the clock in the machine ends the command first.
 use crate::bounds::STEP_BOUND;
-use crate::create::Runner;
-use crate::machines::{Ended, MachineHost, Machines, Pool, Ran, RootUsage, Run, Target};
+use crate::create::{Runner, exec_on, strings};
+use crate::machines::{Ended, MachineHost, Machines, Pool, RootUsage, Run};
 
 /// The finding, in the guard's state directory.
 pub const FINDING: &str = "disk.json";
@@ -619,27 +619,14 @@ fn ask<R: Runner>(r: &R, program: &str, args: &[String]) -> Result<String, Strin
     String::from_utf8(out.stdout).map_err(|_| "not UTF-8".to_owned())
 }
 
-/// `run` in `factory`'s machine, however it ended, or why it could not be
-/// had.
-fn exec_in<R: Runner>(r: &R, factory: &str, run: &Run) -> Result<Ran, String> {
-    let m = crate::hold::machine(factory)?;
-    r.machines()
-        .exec(&Target::Factory(m), run)
-        .map_err(|f| f.to_string())
-}
-
 /// `run` in `factory`'s machine: what it printed when it exits 0, or why
 /// not.
 fn ask_in<R: Runner>(r: &R, factory: &str, run: &Run) -> Result<String, String> {
-    let ran = exec_in(r, factory, run)?;
+    let ran = exec_on(r, factory, run)?;
     if !ran.ended.ok() {
         return Err(ran.failure());
     }
     String::from_utf8(ran.stdout).map_err(|_| "not UTF-8".to_owned())
-}
-
-fn strings(a: &[&str]) -> Vec<String> {
-    a.iter().map(|s| (*s).to_owned()).collect()
 }
 
 /// The pool's file system: its source, then `df` of it.
@@ -938,7 +925,7 @@ pub fn cleaner_run(incus: &Incus) -> Result<Run, String> {
 /// One run of the factory's cleaner.
 fn clean<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Outcome {
     let shown = "tehasbot clean";
-    let ran = cleaner_run(incus).and_then(|run| exec_in(r, factory, &run));
+    let ran = cleaner_run(incus).and_then(|run| exec_on(r, factory, &run));
     let out = match ran {
         Ok(ran) => ran,
         Err(e) => return Outcome::Failed(format!("{shown}: {e}")),

@@ -945,7 +945,7 @@ fn a_run_past_its_bound_may_have_happened() {
         run,
     ) {
         Err(provision::Fault::NoAnswer { bound, sent, .. }) => {
-            assert_eq!(bound, create::SETUP_BOUND);
+            assert_eq!(bound, provision::SETUP_BOUND);
             assert_eq!(sent, provision::Sent::Maybe);
         }
         other => panic!("{other:?}"),
