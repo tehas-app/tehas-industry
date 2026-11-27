@@ -365,6 +365,52 @@ fn a_boot_is_scripted() {
 }
 
 #[test]
+fn a_machine_is_found_by_its_name() {
+    assert_eq!(
+        Target::of("wizard").unwrap(),
+        Target::Service(Service::Wizard)
+    );
+    assert_eq!(
+        Target::of(Service::Obeya.name()).unwrap(),
+        Target::Service(Service::Obeya)
+    );
+    assert_eq!(
+        Target::of("acme-web").unwrap(),
+        Target::Factory(MachineName::new("acme-web").unwrap())
+    );
+    assert!(Target::of("Acme").is_err());
+    assert_eq!(Service::named("concierge"), None);
+}
+
+#[test]
+fn a_device_covers_the_settings_it_has() {
+    let at = Some(std::net::Ipv4Addr::new(192, 0, 2, 5));
+    let isolated = Nic {
+        port_isolated: true,
+        ipv4: None,
+        ipv4_filtered: false,
+    };
+    let pinned = Nic {
+        ipv4: at,
+        ipv4_filtered: true,
+        ..isolated
+    };
+    assert!(pinned.covers(&isolated));
+    assert!(pinned.covers(&pinned));
+    assert!(!isolated.covers(&pinned), "no address, no filter");
+    let open = Nic {
+        port_isolated: false,
+        ..pinned
+    };
+    assert!(!open.covers(&isolated));
+    let elsewhere = Nic {
+        ipv4: Some(std::net::Ipv4Addr::new(192, 0, 2, 6)),
+        ..pinned
+    };
+    assert!(!elsewhere.covers(&pinned));
+}
+
+#[test]
 fn a_service_container_is_named_by_its_owner() {
     assert_eq!(Target::Service(Service::Workshop).name(), "workshop");
     assert_eq!(

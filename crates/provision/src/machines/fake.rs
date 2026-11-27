@@ -276,6 +276,12 @@ impl FakeMachines {
         self.with_machine(t, |m| m.other = Some(word.to_owned()))
     }
 
+    /// The machine's network device: its own with `nic`'s settings, or
+    /// none while it is its profile's.
+    pub fn with_nic(&self, t: &Target, nic: Option<Nic>) -> &Self {
+        self.with_machine(t, |m| m.nic = nic)
+    }
+
     pub fn sized(&self, t: &Target, size: Size) -> &Self {
         self.with_machine(t, |m| m.limits = Limits::of(size))
     }
