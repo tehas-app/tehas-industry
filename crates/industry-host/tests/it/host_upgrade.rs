@@ -1061,9 +1061,9 @@ fn a_bring_up_past_its_bound_stops_its_unit_and_names_it() {
         format!(
             "upgraded to v9.0.0, but the workshop's container did not report taking it: \
              bring the workshop's container up to date: systemd-run: no answer in 7200s: \
-             it may still be running or done; {BRING_UP_UNIT} was told to stop: wait for it \
-             to end, or sudo systemctl stop {BRING_UP_UNIT}, before running it again\n\
-             sudo industry workshop create brings it up to date again"
+             it may still be running or done; {BRING_UP_UNIT} was told to stop\n\
+             if {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` it first; \
+             then sudo industry workshop create brings it up to date again"
         )
     );
     assert!(
@@ -1119,6 +1119,13 @@ fn a_workshop_that_does_not_take_the_release_says_so_and_keeps_the_host_upgraded
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("upgraded to v9.0.0"), "{e}");
     assert!(e.contains("sudo industry workshop create"), "{e}");
+    // Whatever ended the bring-up, the words say to let its unit end first.
+    assert!(
+        e.contains(&format!(
+            "if {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` it first"
+        )),
+        "{e}"
+    );
     let bin = l.bin().display().to_string();
     assert!(
         !h.ran(&format!("install -m 0755 {bin}/industry.prev")),

@@ -575,7 +575,8 @@ pub fn run<R: HostRunner>(
             workshop(r, l, &s, &dir, say).map_err(|e| {
                 format!(
                     "upgraded to {tag}, but the workshop's container did not report taking it: \
-                     {e}\nsudo industry workshop create brings it up to date again"
+                     {e}\nif {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` \
+                     it first; then sudo industry workshop create brings it up to date again"
                 )
             })
         }
@@ -796,8 +797,7 @@ fn workshop<R: Runner>(
                 format!("{BRING_UP_UNIT} could not be told to stop")
             };
             Err(format!(
-                "{what}: {e}: it may still be running or done; {asked}: wait for it to end, \
-                 or sudo systemctl stop {BRING_UP_UNIT}, before running it again"
+                "{what}: {e}: it may still be running or done; {asked}"
             ))
         }
         Err(e) => Err(format!("{what}: {e}")),
