@@ -5,9 +5,12 @@
 
 use std::io;
 use std::path::Path;
-use std::process::ExitCode;
+use std::process::{self, ExitCode};
 
-use industry::host::cli::{factory_ops, host_secrets_refused_on, is_root, upgrade_gated};
+use industry::check_project;
+use industry::host::cli::{
+    factory_ops, host_secrets_refused_on, is_root, upgrade_gated, want_project,
+};
 use industry_host::ops::Op;
 use provision::backend::Output;
 use provision::create::Runner;
@@ -16,6 +19,111 @@ use provision::layout::answers::{self, Answers};
 use provision::{FakeMachines, Machines, Presence, Target};
 use testing::TestDir;
 use testing::fake_host::{self, Reply};
+
+/// The three `--project` flags parse, and a value that is not a name stops
+/// each command before it loads the settings or asks the host anything
+/// (usage, 64). A good value gets past the check: the run goes on to its
+/// next door, not to the usage.
+#[test]
+fn the_project_flag_parses_on_all_three_commands() {
+    let run = |args: &[&str]| {
+        let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+            .args(args)
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    for (args, what) in [
+        (
+            vec![
+                "factory",
+                "create",
+                "acme-web",
+                "--repo",
+                "/nonexistent",
+                "--secrets",
+                "/nonexistent",
+                "--project",
+                "Tehas",
+            ],
+            "factory create",
+        ),
+        (vec!["doctor", "--project", "lab/x"], "doctor"),
+        (vec!["upgrade", "--project", "-lab"], "upgrade"),
+    ] {
+        let (code, err) = run(&args);
+        assert_eq!(code, Some(64), "{what} with a name that is not one: {err}");
+        assert!(err.contains("not a name"), "{what}: {err}");
+    }
+    // A good name passes the check. Create fails later, on the missing
+    // settings (78); the host's two ask for root first, which is past the
+    // check, not the usage.
+    let (code, err) = run(&[
+        "factory",
+        "create",
+        "acme-web",
+        "--repo",
+        "/nonexistent",
+        "--secrets",
+        "/nonexistent",
+        "--project",
+        "tehas-lab",
+    ]);
+    assert_eq!(code, Some(78), "past the check, at the settings: {err}");
+    let (code, err) = run(&["doctor", "--project", "tehas-lab"]);
+    assert_eq!(code, Some(77), "past the check, at root: {err}");
+    assert!(err.contains("sudo"), "{err}");
+    let (code, err) = run(&["upgrade", "--project", "tehas-lab"]);
+    assert_eq!(code, Some(77), "past the check, at root: {err}");
+}
+
+/// The run's project: the `--project` flag over `[backend] project`, which
+/// doctor, upgrade and factory create all resolve through this one
+/// function, so the port and the warning agree on one value.
+#[test]
+fn the_project_flag_wins_over_the_setting() {
+    let named = |project: Option<&str>| {
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+        let mut s = settings::load(&example).unwrap();
+        let (user, image, source) = match &s.backend {
+            settings::Backend::Incus {
+                user,
+                image,
+                source,
+                ..
+            } => (user.clone(), image.clone(), source.clone()),
+        };
+        s.backend = settings::Backend::Incus {
+            user,
+            image,
+            source,
+            project: project.map(str::to_owned),
+        };
+        s
+    };
+    assert_eq!(
+        want_project(Some("flag"), Some(&named(Some("tehas-lab")))).as_deref(),
+        Some("flag"),
+        "the flag overrides the setting"
+    );
+    assert_eq!(
+        want_project(None, Some(&named(Some("tehas-lab")))).as_deref(),
+        Some("tehas-lab"),
+        "unset, the setting carries the run"
+    );
+    assert_eq!(want_project(None, Some(&named(None))).as_deref(), None);
+    assert_eq!(want_project(Some("flag"), None).as_deref(), Some("flag"));
+    // The flag value is checked as the setting is.
+    assert!(check_project(Some("tehas-lab")).is_ok());
+    assert!(check_project(None).is_ok());
+    for bad in ["", "Tehas", "tehas lab", "-lab", "lab-", "lab/x"] {
+        assert!(check_project(Some(bad)).is_err(), "{bad:?} is not a name");
+    }
+}
 
 #[test]
 fn not_root_is_seen_in_proc_status() {

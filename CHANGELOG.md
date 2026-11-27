@@ -2,6 +2,21 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## v2.0.0-beta.3 (2026-11-27)
+
+The third beta, since v2.0.0-beta.2. Incus projects come to the machine port here (#1869): industry reads and runs its machines in a named project of its own, and a host whose client selected another says so. The bounded run has one owner too (#1872). It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release.
+
+### Factory machines
+
+- A machine is read as missing only on Incus's own absence lines. An `Error: Project not found` answer faults the state read now, naming the question and quoting Incus's line, where it reported every machine as `Missing`: on a host whose selected Incus project is the wrong one, the fleet report, the destroy question and the resize check say so. The hold read and the upgrade's removal fault too where silence meant gone. #1869
+- The bounded rule (start a program, feed it, wait to a bound, end it the way the caller says, keep what came out) is one crate now, where millwright and provision each kept a copy (#1872). Nothing changes for its readers: `<name>: ended by its limit: <line>` and `<name>: no answer in <bound>` say the same bytes. It converged two copies in passing: a millwright group run honours the terminal rule now, a reap no longer lets a reused pid be killed as a group, and a millwright capture timeout takes the readers' 1 s grace as provision's always did.
+
+### The host
+
+- Whether a machine or container is there, where `industry doctor` reads the sizes and slices and `industry upgrade` brings up the workshop's container, is the machine port's strict read's answer. A host that cannot answer says so: the doctor fails with `<factory>: <why>` where a broken read passed the factory as one not made yet and skipped its size and slice checks, and the upgrade says `cannot tell whether the workshop container is here: <why>; workshop create brings it up` where it said `no workshop container here`. #1869
+- `industry doctor` and `industry init` warn when the host's incus client has selected another project than the one industry uses: `the incus client's selected project is "lab", not "default": switch it back with incus project switch default`, and with `[backend] project` set, `... not industry's "tehas-lab" ([backend] project): switch to it with incus project switch tehas-lab`; a run's `--project` says so in its own words. A warning only: such a host keeps working today, so it stops nothing, and a host that cannot show its selected project is taken to be on no foreign one. #1869
+- `industry.toml` takes `[backend] project = "tehas-lab"`: the Incus project industry's machines live in. The machine lines of the factory commands, the gate, the disk guard, the loop's holds and the host's doctor and upgrade then carry `--project=tehas-lab`, so a host whose root client selected another project still reads and makes industry's machines; unset, the lines are the ones of today and the client's own selection answers. A name that is not a name (lowercase letters, digits and `-`) stops the settings, and a `--project` flag too, before anything runs. `industry factory create`, `industry doctor` and `industry upgrade` take `--project <name>` for one run, over the setting. The fleet ssh report, the workshop, wizard and obeya creates and `init` ask no project yet, and the host's own questions (the version, the selected project, the storage, the bridge) never do. #1869
+
 ## v2.0.0-beta.2 (2026-11-29)
 
 The second beta, since v2.0.0-beta.1. G1 is complete here: every run on a factory's machine ends at a bound, and G7a brings the host's own commands under bounds too. It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release.

@@ -473,8 +473,8 @@ async fn change_supersedes_later_lines() {
         .collect();
     assert_eq!(superseded, ["the token panel", "What should change there?"]);
     // The model was not given what was changed.
-    let last = w.model.asked().last().unwrap().clone();
-    let sent = serde_json::to_string(&last).unwrap();
+    let asked = w.model.asked();
+    let sent = common::all_text(asked.last().unwrap());
     assert!(!sent.contains("the token panel"));
     assert!(sent.contains("the activity panel"));
     assert!(sent.contains("a row per day"));
@@ -1044,10 +1044,7 @@ async fn a_turn_runs_when_the_workshop_cannot_read_the_skills() {
     let (id, v) = w.start("feature").await;
     w.say(id, v, "a row per day").await;
     assert_eq!(w.workshop.asked("/wizard/skills"), 1);
-    let system = w.model.asked()[0][0]["content"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let system = common::system(&w.model.asked()[0][0]).to_owned();
     assert!(!system.contains("## From the plugin"), "{system}");
     let (_, shown) = w.show(id).await;
     assert_eq!(
@@ -1091,10 +1088,7 @@ async fn a_ticket_after_a_shaped_turn_keeps_shaped_with() {
         );
         w.say(id, v, "one row per factory too").await;
         assert_eq!(w.workshop.asked("/wizard/skills"), 2);
-        let system = w.model.asked()[2][0]["content"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let system = common::system(&w.model.asked()[2][0]).to_owned();
         assert!(!system.contains("## From the plugin"), "{system}");
         let versions = w.app.store().ticket_versions(id).unwrap();
         assert_eq!(versions.len(), 2, "{versions:?}");

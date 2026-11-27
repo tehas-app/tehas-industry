@@ -15,7 +15,7 @@ use std::path::Path;
 
 use crate::read::{Product, Stop};
 use crate::sent::{self, Record, Sent};
-use crate::{Report, Rule, Seconds, WINDOW_DAYS};
+use crate::{DAY, Report, Rule, Seconds, WINDOW_DAYS};
 use settings::{Factory, Settings};
 
 /// The record file of `factory` in the state directory.
@@ -45,7 +45,7 @@ pub fn count(
     let record = state.map(|d| load(d, factory)).transpose()?;
     let (product, repo) = open(f, clone)?;
     let depth = f.remanufacture.depth;
-    let modules = product.modules(depth, now - WINDOW_DAYS * 86_400)?;
+    let modules = product.modules(depth, now - WINDOW_DAYS * DAY)?;
     let mut ranked = crate::rank(&modules, now, Rule::default());
     if let Some(record) = record {
         let mut trees = BTreeMap::new();

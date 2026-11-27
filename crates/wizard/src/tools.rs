@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use factory_api::Shaping;
 use github_client::anonymous::clean_words;
-use model_client::Call;
+use model_client::{Call, Tool};
 use serde_json::{Value, json};
 use settings::WizardLimits;
 use ticket_text::{BODY_CHARS, TITLE_CHARS};
@@ -124,20 +124,17 @@ impl Tools {
     }
 }
 
-fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
-    json!({
-        "type": "function",
-        "function": {
-            "name": name,
-            "description": description,
-            "parameters": {
-                "type": "object",
-                "properties": properties,
-                "required": required,
-                "additionalProperties": false,
-            },
-        },
-    })
+fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Tool {
+    Tool::new(
+        name,
+        description,
+        json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false,
+        }),
+    )
 }
 
 fn words() -> Value {
@@ -145,7 +142,7 @@ fn words() -> Value {
 }
 
 /// Every tool, as the model is told of them.
-pub fn schemas() -> Vec<Value> {
+pub fn schemas() -> Vec<Tool> {
     vec![
         tool(
             "search_memory",
@@ -226,9 +223,9 @@ pub fn schemas() -> Vec<Value> {
 
 /// The tools of a turn's last call: no reading, as no call is left to read
 /// the result, but a ticket needs no answer after it.
-pub fn last_schemas() -> Vec<Value> {
+pub fn last_schemas() -> Vec<Tool> {
     let mut all = schemas();
-    all.retain(|t| t["function"]["name"] == PROPOSE || t["function"]["name"] == OFFER);
+    all.retain(|t| t.name == PROPOSE || t.name == OFFER);
     all
 }
 
