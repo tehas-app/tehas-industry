@@ -152,7 +152,7 @@ fn a_failed_pipe_fails_the_adopt() {
 
 #[test]
 fn steps_stop_the_units_then_pipe() {
-    let steps = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false).unwrap();
+    let steps = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false, None).unwrap();
     assert_eq!(steps.len(), 2);
     assert!(matches!(&steps[0].act, Act::Machine { on, .. } if on == "acme-web"));
     assert_eq!(
@@ -177,7 +177,7 @@ fn steps_stop_the_units_then_pipe() {
 #[test]
 fn the_pipe_fails_when_pack_fails() {
     let dir = testing::TestDir::new("industry-adopt-pipe");
-    let steps = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false).unwrap();
+    let steps = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false, None).unwrap();
     let script = &step_line(&steps[1]).args[1];
     // The program the machine's side of the pipe runs, whatever its name.
     let (_, unpack) = script.split_once(" | ").expect("one pipe");
@@ -204,8 +204,8 @@ fn the_pipe_fails_when_pack_fails() {
 
 #[test]
 fn rehearse_passes_the_flag() {
-    let plain = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false).unwrap();
-    let rehearsal = adopt_steps(&machine(), IDS, "boss@192.0.2.7", true).unwrap();
+    let plain = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false, None).unwrap();
+    let rehearsal = adopt_steps(&machine(), IDS, "boss@192.0.2.7", true, None).unwrap();
     assert_eq!(rehearsal[0], plain[0]);
     let (a, b) = (
         &step_line(&plain[1]).args[1],
@@ -225,7 +225,7 @@ fn rehearse_passes_the_flag() {
 #[test]
 fn no_step_starts_a_unit() {
     for rehearse in [false, true] {
-        for step in adopt_steps(&machine(), IDS, "boss@192.0.2.7", rehearse).unwrap() {
+        for step in adopt_steps(&machine(), IDS, "boss@192.0.2.7", rehearse, None).unwrap() {
             let l = line(&step);
             for word in ["start", "enable", "restart", "reload", "--now"] {
                 assert!(
@@ -239,13 +239,13 @@ fn no_step_starts_a_unit() {
 
 #[test]
 fn the_source_is_quoted_in_the_script() {
-    let steps = adopt_steps(&machine(), IDS, "o'brien@host", false).unwrap();
+    let steps = adopt_steps(&machine(), IDS, "o'brien@host", false, None).unwrap();
     assert!(step_line(&steps[1]).args[1].contains(r"'o'\''brien@host'"));
 }
 
 #[test]
 fn the_stop_step_names_no_glob_that_matches_a_cycle() {
-    let steps = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false).unwrap();
+    let steps = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false, None).unwrap();
     let stop = line(&steps[0]);
     assert!(
         !stop

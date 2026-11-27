@@ -287,8 +287,12 @@ impl HostReach for OverSsh<'_> {
     fn factories<'a>(&'a self, target: &'a str, user: &'a str) -> impl Backend + 'a {
         Factories {
             ssh: Ssh { r: self.0, target },
+            // The fleet's ssh read stays on the target's own selection:
+            // its settings are the remote host's, not this run's (#1869
+            // follow-up, with the factory backend's project over ssh).
             incus: Incus {
                 user: user.to_owned(),
+                project: None,
             },
         }
     }

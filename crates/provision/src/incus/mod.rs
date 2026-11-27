@@ -112,21 +112,38 @@ fn how(run: &Run) -> Result<How, Fault> {
     }
 }
 
-/// The machine port over Incus, on a transport.
+/// The machine port over Incus, on a transport. `project` names the
+/// project every machine line carries, when the run has one; the argv
+/// owner writes the flag ([`argv::Project`]).
 pub struct IncusMachines<T: Transport> {
     t: T,
+    project: argv::Project,
 }
 
 /// The port over a runner: each line goes to the `Runner` method the
 /// caller asked before the port, so a test's runner that answers command
 /// lines answers the adapter's. A binary passes [`transport::Local`] in.
 pub fn over_runner<R: Runner + ?Sized>(r: &R) -> IncusMachines<OverRunner<'_, R>> {
-    IncusMachines::new(OverRunner(r))
+    // The runner's project comes along: a run reads one project and not
+    // two, the port's lines and the two host lines agree.
+    IncusMachines::new(OverRunner(r)).with_project(r.project().map(str::to_owned))
 }
 
 impl<T: Transport> IncusMachines<T> {
     pub fn new(t: T) -> IncusMachines<T> {
-        IncusMachines { t }
+        IncusMachines {
+            t,
+            project: argv::Project::default(),
+        }
+    }
+
+    /// Ask as the project `name` names: every machine line carries it, so
+    /// a host whose client selected another project still reads
+    /// industry's machines. None, the default, asks as today: the lines
+    /// name no project and the client's own selection answers.
+    pub fn with_project(mut self, name: Option<String>) -> IncusMachines<T> {
+        self.project = argv::Project::new(name);
+        self
     }
 
     /// The transport, for a test that reads what it was asked.
@@ -209,7 +226,7 @@ impl<T: Transport> IncusMachines<T> {
     /// device of its own; any other failure is a fault, never "not set".
     fn device(&self, n: &str, key: &str) -> Got<Option<String>> {
         let what = What::none();
-        let out = self.ask(Op::Nic, &what, &argv::device_get(n, key))?;
+        let out = self.ask(Op::Nic, &what, &argv::device_get(&self.project, n, key))?;
         if out.ok() {
             return Ok(Some(classify::line(&out.stdout)));
         }
@@ -220,7 +237,7 @@ impl<T: Transport> IncusMachines<T> {
     }
 
     fn state_doc(&self, op: Op, what: &What, n: &str) -> Got<Option<classify::State>> {
-        let out = self.ask(op, what, &argv::state(n))?;
+        let out = self.ask(op, what, &argv::state(&self.project, n))?;
         if !out.ok() {
             // Only Incus's own line for the instance's absence says the
             // machine is not there. Any other failure faults, so a foreign
@@ -261,7 +278,11 @@ impl<T: Transport> MachineState for IncusMachines<T> {
     }
 
     fn exists(&self, t: &Target) -> Got<bool> {
-        let out = self.ask(Op::State, &What::none(), &argv::exists(t.name()))?;
+        let out = self.ask(
+            Op::State,
+            &What::none(),
+            &argv::exists(&self.project, t.name()),
+        )?;
         if !out.ok() {
             return Err(classify::list_failed(&out));
         }
@@ -284,31 +305,44 @@ impl<T: Transport> Machines for IncusMachines<T> {
         let n = t.name();
         let what = What::none();
         // As today's step: asked first, and launched only when not there.
-        if self.ask(Op::Launch, &what, &argv::info(n))?.ok() {
+        if self
+            .ask(Op::Launch, &what, &argv::info(&self.project, n))?
+            .ok()
+        {
             return Err(Fault::Refused(
                 Refusal::Exists,
                 Said::new(&format!("{n} is there already")),
             ));
         }
-        self.done(Op::Launch, &what, &argv::launch(n, spec), How::RunEnv)
+        self.done(
+            Op::Launch,
+            &what,
+            &argv::launch(&self.project, n, spec),
+            How::RunEnv,
+        )
     }
 
     fn start(&self, t: &Target) -> Did {
-        self.verb(Op::Start, &argv::start(t.name()), "start")
+        self.verb(Op::Start, &argv::start(&self.project, t.name()), "start")
     }
 
     fn stop(&self, t: &Target) -> Did {
-        self.verb(Op::Stop, &argv::stop(t.name()), "stop")
+        self.verb(Op::Stop, &argv::stop(&self.project, t.name()), "stop")
     }
 
     fn delete(&self, t: &Target, force: Force) -> Did {
         let what = What::exit(format!("{PROGRAM} delete"));
-        self.done(Op::Delete, &what, &argv::delete(t.name(), force), How::Ask)
+        self.done(
+            Op::Delete,
+            &what,
+            &argv::delete(&self.project, t.name(), force),
+            How::Ask,
+        )
     }
 
     fn wait_booted(&self, t: &Target, limit: Duration, seen: &mut dyn FnMut(&str)) -> Got<Boot> {
         let n = t.name();
-        let line = argv::boot(n);
+        let line = argv::boot(&self.project, n);
         // An ask that could not be answered at all ends the wait: asking
         // again would wait as long.
         let what = What {
@@ -350,7 +384,13 @@ impl<T: Transport> Machines for IncusMachines<T> {
         let n = t.name();
         let read = |key: &str| -> Got<(String, What)> {
             let what = What::both(format!("read {key} of {n}"));
-            let out = self.must(Op::Size, &what, &argv::config_get(n, key), None, How::Ask)?;
+            let out = self.must(
+                Op::Size,
+                &what,
+                &argv::config_get(&self.project, n, key),
+                None,
+                How::Ask,
+            )?;
             Ok((classify::line(&out.stdout), what))
         };
         let (cpu, cpu_what) = read(argv::CPU_KEY)?;
@@ -364,7 +404,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
     }
 
     fn resize(&self, t: &Target, to: Size) -> Did {
-        let line = argv::resize(t.name(), to);
+        let line = argv::resize(&self.project, t.name(), to);
         self.done(Op::Resize, &What::none(), &line, How::RunEnv)
     }
 
@@ -394,21 +434,26 @@ impl<T: Transport> Machines for IncusMachines<T> {
         // As today's step: a machine made before isolation, or by hand, has
         // its profile's device until it is overridden; any failure of the
         // ask overrides, and the override says what is wrong.
-        let line = argv::device_get(n, argv::ISOLATION_KEY);
+        let line = argv::device_get(&self.project, n, argv::ISOLATION_KEY);
         let was = if self.ask(Op::SetNic, &what, &line)?.ok() {
             OwnNic::Had
         } else {
-            let line = argv::device_override(n, nic);
+            let line = argv::device_override(&self.project, n, nic);
             self.done(Op::SetNic, &what, &line, How::RunEnv)?;
             OwnNic::Made
         };
-        self.done(Op::SetNic, &what, &argv::device_set(n, nic), How::RunEnv)?;
+        self.done(
+            Op::SetNic,
+            &what,
+            &argv::device_set(&self.project, n, nic),
+            How::RunEnv,
+        )?;
         Ok(was)
     }
 
     fn note(&self, m: &MachineName, n: Note) -> Got<Option<String>> {
         let what = note_what(m, n, "get");
-        let line = argv::note_get(m.as_str(), n);
+        let line = argv::note_get(&self.project, m.as_str(), n);
         let out = self.must(Op::Note, &what, &line, None, How::Ask)?;
         let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         Ok((!text.is_empty()).then_some(text))
@@ -422,34 +467,38 @@ impl<T: Transport> Machines for IncusMachines<T> {
             ));
         }
         let what = note_what(m, n, "set");
-        let line = argv::note_set(m.as_str(), n, text);
+        let line = argv::note_set(&self.project, m.as_str(), n, text);
         self.done(Op::SetNote, &what, &line, How::Ask)
     }
 
     fn clear_note(&self, m: &MachineName, n: Note) -> Did {
         let what = note_what(m, n, "unset");
-        let line = argv::note_unset(m.as_str(), n);
+        let line = argv::note_unset(&self.project, m.as_str(), n);
         self.done(Op::ClearNote, &what, &line, How::Ask)
     }
 
     fn exec(&self, t: &Target, run: &Run) -> Got<Ran> {
-        self.ran(Op::Exec, argv::exec(t.name(), run), run)
+        self.ran(Op::Exec, argv::exec(&self.project, t.name(), run), run)
     }
 
     fn run_fed(&self, feed: &HostCommand, t: &Target, run: &Run) -> Got<Ran> {
         if run.stdin.is_some() {
             return Err(invalid("a fed run takes its input from its feed"));
         }
-        self.ran(Op::RunFed, argv::run_fed(feed, t.name(), run), run)
+        self.ran(
+            Op::RunFed,
+            argv::run_fed(&self.project, feed, t.name(), run),
+            run,
+        )
     }
 
     fn push(&self, t: &Target, from: &HostPath, to: &GuestFile, tree: bool) -> Did {
-        let line = argv::push(t.name(), from, to, tree);
+        let line = argv::push(&self.project, t.name(), from, to, tree);
         self.done(Op::Push, &What::none(), &line, How::RunEnv)
     }
 
     fn put(&self, t: &Target, to: &PutFile, body: &Secret) -> Did {
-        let line = argv::put(t.name(), to);
+        let line = argv::put(&self.project, t.name(), to);
         self.must(Op::Put, &What::none(), &line, Some(body), How::Input)
             .map(|_| ())
     }
@@ -457,15 +506,15 @@ impl<T: Transport> Machines for IncusMachines<T> {
     fn install_program(&self, t: &Target, from: &HostPath, name: &ProgramName) -> Did {
         let n = t.name();
         let what = What::none();
-        let line = argv::install_push(n, from, name);
+        let line = argv::install_push(&self.project, n, from, name);
         self.done(Op::InstallProgram, &what, &line, How::RunEnv)?;
-        let line = argv::install_move(n, name);
+        let line = argv::install_move(&self.project, n, name);
         self.done(Op::InstallProgram, &what, &line, How::RunEnv)
     }
 
     fn read(&self, t: &Target, p: &GuestPath) -> Got<Option<Vec<u8>>> {
         let what = What::none();
-        let out = self.root_ask(Op::Read, &what, &argv::cat(t.name(), p))?;
+        let out = self.root_ask(Op::Read, &what, &argv::cat(&self.project, t.name(), p))?;
         if out.ok() {
             Ok(Some(out.stdout))
         } else if classify::missing_file(&out) {
@@ -484,7 +533,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
         tree: bool,
         within: Duration,
     ) -> Did {
-        let line = argv::pull(t.name(), from, to, tree, within)
+        let line = argv::pull(&self.project, t.name(), from, to, tree, within)
             .ok_or_else(|| invalid("a pull's bound is at least one second"))?;
         let what = What::none();
         // `timeout` on the host ends the call at `within`, so the run's
@@ -514,7 +563,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
         let u = user.as_str();
         let read = |flag: &str| -> Got<u32> {
             let what = What::exit(format!("id {flag} {u}"));
-            let out = self.root_ask(Op::Ids, &what, &argv::id(n, flag, u))?;
+            let out = self.root_ask(Op::Ids, &what, &argv::id(&self.project, n, flag, u))?;
             if !out.ok() {
                 return Err(Fault::Refused(
                     Refusal::Invalid,
@@ -536,7 +585,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
             io: Some(PROGRAM.to_owned()),
             exit: None,
         };
-        let line = argv::state(m.as_str());
+        let line = argv::state(&self.project, m.as_str());
         let out = self.must(Op::RootDiskUsed, &what, &line, None, How::Ask)?;
         // An answer that is not text broke on its way back, as the guard has
         // always said it; a figure that does not read is the figure's.
@@ -646,12 +695,16 @@ impl<T: Transport> MachineHost for IncusMachines<T> {
     }
 
     fn profile_on_bridge(&self) -> Got<bool> {
-        let out = self.ask(Op::ProfileOnBridge, &What::none(), &argv::profile_get())?;
+        let out = self.ask(
+            Op::ProfileOnBridge,
+            &What::none(),
+            &argv::profile_get(&self.project),
+        )?;
         Ok(out.ok())
     }
 
     fn attach_profile(&self) -> Did {
-        let line = argv::profile_add();
+        let line = argv::profile_add(&self.project);
         self.done(Op::AttachProfile, &What::none(), &line, How::Ask)
     }
 }
@@ -660,7 +713,7 @@ impl<T: Transport> BridgeProbe for IncusMachines<T> {
     fn reach(&self, targets: &[Reach]) -> Got<Vec<(Reach, bool)>> {
         let probed = self.probe(targets);
         // Removed whatever the probe found, as today.
-        let _ = self.ask(Op::Reach, &What::none(), &argv::probe_delete());
+        let _ = self.ask(Op::Reach, &What::none(), &argv::probe_delete(&self.project));
         probed
     }
 }
@@ -671,9 +724,9 @@ impl<T: Transport> IncusMachines<T> {
         let what = What::both(refused);
         // As the check asked it: a probe the host cannot say is there is
         // launched, and the launch says what is wrong.
-        let there = self.ask(Op::Reach, &What::none(), &argv::probe_info());
+        let there = self.ask(Op::Reach, &What::none(), &argv::probe_info(&self.project));
         if !there.is_ok_and(|o| o.ok()) {
-            let line = argv::probe_launch();
+            let line = argv::probe_launch(&self.project);
             let out = self.answer(Op::Reach, &what, &line, None, How::RunLastError)?;
             if !out.ok() {
                 return Err(Fault::Refused(
@@ -685,7 +738,7 @@ impl<T: Transport> IncusMachines<T> {
         targets
             .iter()
             .map(|r| {
-                let line = argv::probe_reach(*r);
+                let line = argv::probe_reach(&self.project, *r);
                 let ok = self
                     .ask(Op::Reach, &What::none(), &line)
                     .is_ok_and(|o| o.ok());

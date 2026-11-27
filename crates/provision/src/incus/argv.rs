@@ -55,6 +55,55 @@ fn kill_after() -> String {
     format!("--kill-after={}s", GUEST_KILL_AFTER.as_secs())
 }
 
+/// The project the run's machine lines name, from `[backend] project` or a
+/// command's `--project`. None writes the lines exactly as they were: the
+/// client's own selected project answers, as today. The flag is written
+/// here and nowhere else (R1): `incus` takes `--project` before the verb of
+/// every command, so one word in front of the subcommand moves the whole
+/// question into the project.
+///
+/// The host's own questions ask no project: `version` and `project list`
+/// read the client and its selected project, and the storage, the bridge
+/// and a first `init` are the server's, not a project's. Everything about
+/// a machine, and the default profile a machine boots from, names one when
+/// the run does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Project(Option<String>);
+
+impl Project {
+    pub(crate) fn new(name: Option<String>) -> Project {
+        Project(name)
+    }
+
+    /// The flag as one word, when a project is named.
+    fn flag(&self) -> Option<String> {
+        self.0.as_ref().map(|p| format!("--project={p}"))
+    }
+
+    /// `args` with the flag first: for a line whose program is `incus`.
+    pub(crate) fn first(&self, args: Vec<String>) -> Vec<String> {
+        match self.flag() {
+            Some(f) => std::iter::once(f).chain(args).collect(),
+            None => args,
+        }
+    }
+
+    /// `args` with the flag inserted after position `at`: for a line run
+    /// under `timeout` or `bash`, where `incus` is a word inside, not the
+    /// program.
+    pub(crate) fn after(&self, args: Vec<String>, at: usize) -> Vec<String> {
+        match self.flag() {
+            Some(f) => {
+                let mut out = args[..=at].to_vec();
+                out.push(f);
+                out.extend(args[at + 1..].iter().cloned());
+                out
+            }
+            None => args,
+        }
+    }
+}
+
 /// The factory's own Docker daemon needs nesting, and the two system calls
 /// Docker in a container needs answered by the host.
 const FACTORY_CONFIG: [&str; 3] = [
@@ -119,28 +168,28 @@ pub(crate) fn whole_secs(d: Duration) -> Option<u64> {
     d.as_secs().checked_add(u64::from(d.subsec_nanos() > 0))
 }
 
-pub(crate) fn state(n: &str) -> Line {
-    Line::incus(vec![
+pub(crate) fn state(p: &Project, n: &str) -> Line {
+    Line::incus(p.first(vec![
         "query".to_owned(),
         format!("/1.0/instances/{n}/state"),
-    ])
+    ]))
 }
 
 /// `incus list`, filtered to the name `n`: it prints the name when the
 /// machine is there and nothing when it is not.
-pub(crate) fn exists(n: &str) -> Line {
-    Line::incus(vec![
+pub(crate) fn exists(p: &Project, n: &str) -> Line {
+    Line::incus(p.first(vec![
         "list".to_owned(),
         "--format".to_owned(),
         "csv".to_owned(),
         "-c".to_owned(),
         "n".to_owned(),
         format!("^{n}$"),
-    ])
+    ]))
 }
 
-pub(crate) fn info(n: &str) -> Line {
-    Line::incus(words(&["info", n]))
+pub(crate) fn info(p: &Project, n: &str) -> Line {
+    Line::incus(p.first(words(&["info", n])))
 }
 
 /// Memory as `limits.memory` takes it: GiB when it is whole ones.
@@ -166,7 +215,7 @@ fn nic_settings(nic: &Nic) -> Vec<String> {
 /// A factory's machine with its size and isolated device; a service
 /// container with its limits, AppArmor rules and pinned address, one
 /// setting to a `--device`.
-pub(crate) fn launch(n: &str, spec: &MachineSpec) -> Line {
+pub(crate) fn launch(p: &Project, n: &str, spec: &MachineSpec) -> Line {
     let mut out = words(&["launch", spec.image.as_str(), n]);
     let mut config: Vec<String> = Vec::new();
     if spec.kind == Kind::Factory {
@@ -183,44 +232,48 @@ pub(crate) fn launch(n: &str, spec: &MachineSpec) -> Line {
     for setting in nic_settings(&spec.nic) {
         out.extend(["--device".to_owned(), format!("eth0,{setting}")]);
     }
-    Line::incus(out)
+    Line::incus(p.first(out))
 }
 
-pub(crate) fn start(n: &str) -> Line {
-    Line::incus(words(&["start", n]))
+pub(crate) fn start(p: &Project, n: &str) -> Line {
+    Line::incus(p.first(words(&["start", n])))
 }
 
-pub(crate) fn stop(n: &str) -> Line {
-    Line::incus(words(&["stop", n]))
+pub(crate) fn stop(p: &Project, n: &str) -> Line {
+    Line::incus(p.first(words(&["stop", n])))
 }
 
-pub(crate) fn delete(n: &str, force: Force) -> Line {
-    Line::incus(match force {
+pub(crate) fn delete(p: &Project, n: &str, force: Force) -> Line {
+    Line::incus(p.first(match force {
         Force::No => words(&["delete", n]),
         Force::Yes => words(&["delete", "--force", n]),
-    })
+    }))
 }
 
 /// One question about the boot, bounded by `timeout` on the host: `incus`
-/// has no limit of its own on what `incus exec` runs.
-pub(crate) fn boot(n: &str) -> Line {
+/// has no limit of its own on what `incus exec` runs. The flag goes after
+/// the `incus` word inside, where `timeout` hands over.
+pub(crate) fn boot(p: &Project, n: &str) -> Line {
     Line {
         program: "timeout",
-        args: words(&[
-            BOOT_KILL,
-            BOOT_ASK,
-            PROGRAM,
-            "exec",
-            n,
-            "--",
-            "systemctl",
-            "is-system-running",
-        ]),
+        args: p.after(
+            words(&[
+                BOOT_KILL,
+                BOOT_ASK,
+                PROGRAM,
+                "exec",
+                n,
+                "--",
+                "systemctl",
+                "is-system-running",
+            ]),
+            2,
+        ),
     }
 }
 
-pub(crate) fn config_get(n: &str, key: &str) -> Line {
-    Line::incus(words(&["config", "get", n, key]))
+pub(crate) fn config_get(p: &Project, n: &str, key: &str) -> Line {
+    Line::incus(p.first(words(&["config", "get", n, key])))
 }
 
 pub(crate) fn note_key(note: Note) -> &'static str {
@@ -230,56 +283,56 @@ pub(crate) fn note_key(note: Note) -> &'static str {
     }
 }
 
-pub(crate) fn note_get(n: &str, note: Note) -> Line {
-    config_get(n, note_key(note))
+pub(crate) fn note_get(p: &Project, n: &str, note: Note) -> Line {
+    config_get(p, n, note_key(note))
 }
 
-pub(crate) fn note_set(n: &str, note: Note, text: &str) -> Line {
-    Line::incus(words(&["config", "set", n, note_key(note), text]))
+pub(crate) fn note_set(p: &Project, n: &str, note: Note, text: &str) -> Line {
+    Line::incus(p.first(words(&["config", "set", n, note_key(note), text])))
 }
 
-pub(crate) fn note_unset(n: &str, note: Note) -> Line {
-    Line::incus(words(&["config", "unset", n, note_key(note)]))
+pub(crate) fn note_unset(p: &Project, n: &str, note: Note) -> Line {
+    Line::incus(p.first(words(&["config", "unset", n, note_key(note)])))
 }
 
 pub(crate) const CPU_KEY: &str = "limits.cpu";
 pub(crate) const MEMORY_KEY: &str = "limits.memory";
 
-pub(crate) fn resize(n: &str, to: Size) -> Line {
-    Line::incus(vec![
+pub(crate) fn resize(p: &Project, n: &str, to: Size) -> Line {
+    Line::incus(p.first(vec![
         "config".to_owned(),
         "set".to_owned(),
         n.to_owned(),
         format!("{CPU_KEY}={}", to.cpus()),
         format!("{MEMORY_KEY}={}", memory(to.memory_mib())),
-    ])
+    ]))
 }
 
 pub(crate) const ISOLATION_KEY: &str = "security.port_isolation";
 pub(crate) const ADDRESS_KEY: &str = "ipv4.address";
 pub(crate) const FILTERING_KEY: &str = "security.ipv4_filtering";
 
-pub(crate) fn device_get(n: &str, key: &str) -> Line {
-    Line::incus(words(&["config", "device", "get", n, "eth0", key]))
+pub(crate) fn device_get(p: &Project, n: &str, key: &str) -> Line {
+    Line::incus(p.first(words(&["config", "device", "get", n, "eth0", key])))
 }
 
 /// The machine's own device, made from its profile's, with `nic`'s settings.
-pub(crate) fn device_override(n: &str, nic: &Nic) -> Line {
+pub(crate) fn device_override(p: &Project, n: &str, nic: &Nic) -> Line {
     let mut out = words(&["config", "device", "override", n, "eth0"]);
     out.extend(nic_settings(nic));
-    Line::incus(out)
+    Line::incus(p.first(out))
 }
 
-pub(crate) fn device_set(n: &str, nic: &Nic) -> Line {
+pub(crate) fn device_set(p: &Project, n: &str, nic: &Nic) -> Line {
     let mut out = words(&["config", "device", "set", n, "eth0"]);
     out.extend(nic_settings(nic));
-    Line::incus(out)
+    Line::incus(p.first(out))
 }
 
 /// `run` in `n`: as root, or as a user by `runuser`, which is no login, with
 /// the user's systemd manager reachable when the run asks for a session.
 /// None for a limit in the machine under one second.
-pub(crate) fn exec(n: &str, run: &Run) -> Option<Line> {
+pub(crate) fn exec(p: &Project, n: &str, run: &Run) -> Option<Line> {
     let mut out = words(&["exec", n]);
     if let Some(cwd) = &run.cwd {
         out.extend(["--cwd".to_owned(), cwd.as_str().to_owned()]);
@@ -312,23 +365,24 @@ pub(crate) fn exec(n: &str, run: &Run) -> Option<Line> {
     }
     out.push(run.cmd.program().to_owned());
     out.extend(run.cmd.args().iter().cloned());
-    Some(Line::incus(out))
+    Some(Line::incus(p.first(out)))
 }
 
 /// `args` as root in `n`, kept as a question is.
-fn root(n: &str, args: &[&str]) -> Line {
+fn root(p: &Project, n: &str, args: &[&str]) -> Line {
     let mut out = words(&["exec", n, "--"]);
     out.extend(words(args));
-    Line::incus(out)
+    Line::incus(p.first(out))
 }
 
 /// `feed`'s output into `run` in `n`, in one bash line whose pipe fails
-/// when either side does.
-pub(crate) fn run_fed(feed: &HostCommand, n: &str, run: &Run) -> Option<Line> {
+/// when either side does. The `incus` line inside carries the project, as
+/// its own would: the shell does not add it.
+pub(crate) fn run_fed(p: &Project, feed: &HostCommand, n: &str, run: &Run) -> Option<Line> {
     let script = format!(
         "set -o pipefail; {} | {}",
         feed.as_str(),
-        shell_line(&exec(n, run)?)
+        shell_line(&exec(p, n, run)?)
     );
     Some(Line {
         program: "bash",
@@ -347,7 +401,7 @@ pub(crate) fn shell_line(line: &Line) -> String {
 }
 
 /// The host's `from` at `to` in `n`.
-pub(crate) fn push(n: &str, from: &HostPath, to: &GuestFile, tree: bool) -> Line {
+pub(crate) fn push(p: &Project, n: &str, from: &HostPath, to: &GuestFile, tree: bool) -> Line {
     let mut out = words(&["file", "push"]);
     if tree {
         out.push("--recursive".to_owned());
@@ -365,11 +419,11 @@ pub(crate) fn push(n: &str, from: &HostPath, to: &GuestFile, tree: bool) -> Line
     if let Some(mode) = to.mode {
         out.extend(["--mode".to_owned(), format!("{:04o}", mode.bits())]);
     }
-    Line::incus(out)
+    Line::incus(p.first(out))
 }
 
 /// [`PUT_SH`] in `n` for `to`, its body on standard input.
-pub(crate) fn put(n: &str, to: &PutFile) -> Line {
+pub(crate) fn put(p: &Project, n: &str, to: &PutFile) -> Line {
     let mode = format!("{:04o}", to.mode.bits());
     let owner = match &to.owner {
         Owner::Root => "root:root".to_owned(),
@@ -378,6 +432,7 @@ pub(crate) fn put(n: &str, to: &PutFile) -> Line {
         Owner::Group(g) => format!("root:{}", g.as_str()),
     };
     root(
+        p,
         n,
         &["sh", "-c", PUT_SH, "put", to.path.as_str(), &owner, &mode],
     )
@@ -393,9 +448,9 @@ fn program_paths(name: &ProgramName) -> (String, String) {
 }
 
 /// The program pushed beside its place, root's and executable.
-pub(crate) fn install_push(n: &str, from: &HostPath, name: &ProgramName) -> Line {
+pub(crate) fn install_push(p: &Project, n: &str, from: &HostPath, name: &ProgramName) -> Line {
     let (_, new) = program_paths(name);
-    Line::incus(vec![
+    Line::incus(p.first(vec![
         "file".into(),
         "push".into(),
         from.as_str().to_owned(),
@@ -406,23 +461,25 @@ pub(crate) fn install_push(n: &str, from: &HostPath, name: &ProgramName) -> Line
         "0".into(),
         "--mode".into(),
         "0755".into(),
-    ])
+    ]))
 }
 
 /// The pushed program renamed over the one in use.
-pub(crate) fn install_move(n: &str, name: &ProgramName) -> Line {
+pub(crate) fn install_move(p: &Project, n: &str, name: &ProgramName) -> Line {
     let (at, new) = program_paths(name);
-    root(n, &["mv", "-f", &new, &at])
+    root(p, n, &["mv", "-f", &new, &at])
 }
 
-pub(crate) fn cat(n: &str, p: &GuestPath) -> Line {
-    root(n, &["cat", p.as_str()])
+pub(crate) fn cat(p: &Project, n: &str, at: &GuestPath) -> Line {
+    root(p, n, &["cat", at.as_str()])
 }
 
 /// `from` in `n` copied to the host's `to`, bounded by `timeout` on the
 /// host. Incus names a file of an instance as `<instance>/<path>`;
-/// `<name>:` would be a remote. None for a bound under one second.
+/// `<name>:` would be a remote. None for a bound under one second. The
+/// flag goes after the `incus` word inside, where `timeout` hands over.
 pub(crate) fn pull(
+    p: &Project,
     n: &str,
     from: &GuestPath,
     to: &HostPath,
@@ -443,13 +500,13 @@ pub(crate) fn pull(
     args.push(to.as_str().to_owned());
     Some(Line {
         program: "timeout",
-        args,
+        args: p.after(args, 2),
     })
 }
 
 /// `id -u <user>` or `id -g <user>` in `n`.
-pub(crate) fn id(n: &str, flag: &str, user: &str) -> Line {
-    root(n, &["id", flag, user])
+pub(crate) fn id(p: &Project, n: &str, flag: &str, user: &str) -> Line {
+    root(p, n, &["id", flag, user])
 }
 
 pub(crate) fn version() -> Line {
@@ -457,7 +514,8 @@ pub(crate) fn version() -> Line {
 }
 
 /// The projects with the client's selected one marked by a `*` on its name,
-/// as `project list` shows them in its table.
+/// as `project list` shows them in its table. The question is about the
+/// client's own selection, so it carries no project of its own.
 pub(crate) fn project_list() -> Line {
     Line::incus(words(&["project", "list"]))
 }
@@ -517,14 +575,16 @@ pub(crate) fn bridge_names(suffix: &NameSuffix, at: Ipv4Addr) -> Line {
     ])
 }
 
-pub(crate) fn profile_get() -> Line {
-    Line::incus(words(&[
+/// The default profile of the run's project: a machine boots from the
+/// profile of the project it is launched into.
+pub(crate) fn profile_get(p: &Project) -> Line {
+    Line::incus(p.first(words(&[
         "profile", "device", "get", "default", "eth0", "network",
-    ]))
+    ])))
 }
 
-pub(crate) fn profile_add() -> Line {
-    Line::incus(vec![
+pub(crate) fn profile_add(p: &Project) -> Line {
+    Line::incus(p.first(vec![
         "profile".to_owned(),
         "device".to_owned(),
         "add".to_owned(),
@@ -533,21 +593,21 @@ pub(crate) fn profile_add() -> Line {
         "nic".to_owned(),
         format!("network={BRIDGE}"),
         "name=eth0".to_owned(),
-    ])
+    ]))
 }
 
-pub(crate) fn probe_info() -> Line {
-    info(PROBE)
+pub(crate) fn probe_info(p: &Project) -> Line {
+    info(p, PROBE)
 }
 
-pub(crate) fn probe_launch() -> Line {
-    Line::incus(words(&[
+pub(crate) fn probe_launch(p: &Project) -> Line {
+    Line::incus(p.first(words(&[
         "launch",
         PROBE_IMAGE,
         PROBE,
         "--ephemeral",
         "--quiet",
-    ]))
+    ])))
 }
 
 /// What a failed probe launch is said as: a broken Incus is not a broken
@@ -556,12 +616,12 @@ pub(crate) fn probe_refused() -> String {
     format!("cannot start a container from {PROBE_IMAGE} on the bridge")
 }
 
-pub(crate) fn probe_reach(target: Reach) -> Line {
+pub(crate) fn probe_reach(p: &Project, target: Reach) -> Line {
     match target {
-        Reach::GitHub => root(PROBE, &["sh", "-c", GITHUB_LOOP]),
+        Reach::GitHub => root(p, PROBE, &["sh", "-c", GITHUB_LOOP]),
         Reach::Gateway(at) => {
             let (ip, port) = gateway(at);
-            root(PROBE, &["nc", "-z", "-w", "3", &ip, &port])
+            root(p, PROBE, &["nc", "-z", "-w", "3", &ip, &port])
         }
     }
 }
@@ -570,13 +630,14 @@ fn gateway(at: SocketAddr) -> (String, String) {
     (at.ip().to_string(), at.port().to_string())
 }
 
-pub(crate) fn probe_delete() -> Line {
-    delete(PROBE, Force::Yes)
+pub(crate) fn probe_delete(p: &Project) -> Line {
+    delete(p, PROBE, Force::Yes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::machines::{GuestCommand, HostCommand};
 
     #[test]
     fn a_limit_is_whole_seconds_or_none() {
@@ -585,5 +646,142 @@ mod tests {
         assert_eq!(whole_secs(Duration::from_secs(90)), Some(90));
         assert_eq!(whole_secs(Duration::MAX), None);
         assert_eq!(whole_secs(Duration::from_secs(u64::MAX)), Some(u64::MAX));
+    }
+
+    fn lab() -> Project {
+        Project::new(Some("tehas-lab".to_owned()))
+    }
+
+    fn flag() -> String {
+        "--project=tehas-lab".to_owned()
+    }
+
+    /// A run named by a project moves every machine question into it, one
+    /// word in front of the subcommand.
+    #[test]
+    fn the_project_names_every_machine_line() {
+        let p = lab();
+        assert_eq!(
+            state(&p, "a").argv(),
+            [
+                "incus",
+                "--project=tehas-lab",
+                "query",
+                "/1.0/instances/a/state"
+            ]
+        );
+        assert_eq!(
+            exists(&p, "a").argv(),
+            [
+                "incus",
+                "--project=tehas-lab",
+                "list",
+                "--format",
+                "csv",
+                "-c",
+                "n",
+                "^a$"
+            ]
+        );
+        assert_eq!(
+            start(&p, "a").argv(),
+            ["incus", "--project=tehas-lab", "start", "a"]
+        );
+        let run = Run::new(
+            Who::Root,
+            GuestCommand::new("true", &[]).unwrap(),
+            Duration::from_secs(25),
+        );
+        assert_eq!(
+            exec(&p, "a", &run).unwrap().argv(),
+            ["incus", "--project=tehas-lab", "exec", "a", "--", "true"]
+        );
+        assert_eq!(
+            note_get(&p, "a", Note::Hold).argv(),
+            [
+                "incus",
+                "--project=tehas-lab",
+                "config",
+                "get",
+                "a",
+                HOLD_KEY
+            ]
+        );
+        assert_eq!(
+            profile_get(&p).argv()[..2],
+            ["incus", "--project=tehas-lab"]
+        );
+    }
+
+    /// Under `timeout` the flag goes after the `incus` word inside, not in
+    /// front of `timeout`.
+    #[test]
+    fn a_bounded_line_names_the_project_after_incus() {
+        let p = lab();
+        // The flag sits after the `incus` word inside `timeout`; the rest
+        // of the line is the one of today, which the boot pins keep.
+        let argv = boot(&p, "a").argv();
+        assert_eq!(&argv[0..3], ["timeout", BOOT_KILL, BOOT_ASK]);
+        assert_eq!(&argv[3..7], ["incus", "--project=tehas-lab", "exec", "a"]);
+        let at = GuestPath::new("/home/tehas/x").unwrap();
+        let to = HostPath::new(std::path::Path::new("/tmp/x")).unwrap();
+        let line = pull(&p, "a", &at, &to, false, Duration::from_secs(60)).unwrap();
+        let argv = line.argv();
+        assert_eq!(&argv[0..2], ["timeout", "--kill-after=30s"]);
+        assert_eq!(argv[3], "incus");
+        assert_eq!(argv[4], flag());
+    }
+
+    /// The `incus` line inside a fed run carries the project too: the shell
+    /// adds nothing of its own.
+    #[test]
+    fn a_fed_run_names_the_project_inside_the_shell_line() {
+        let p = lab();
+        let feed = HostCommand::shell("cat /tmp/x").unwrap();
+        let run = Run::new(
+            Who::Root,
+            GuestCommand::new("sh", &["-c", "wc -c"]).unwrap(),
+            Duration::from_secs(25),
+        );
+        let line = run_fed(&p, &feed, "a", &run).unwrap();
+        assert_eq!(line.program(), "bash");
+        assert!(line.args()[1].contains(&flag()), "{:?}", line.args());
+    }
+
+    /// No project: every line is the one of today, word for word, so the
+    /// samples still pin it.
+    #[test]
+    fn no_project_writes_the_lines_as_they_were() {
+        let p = Project::default();
+        assert_eq!(
+            state(&p, "a").argv(),
+            ["incus", "query", "/1.0/instances/a/state"]
+        );
+        let argv = boot(&p, "a").argv();
+        assert_eq!(
+            &argv[0..6],
+            ["timeout", BOOT_KILL, BOOT_ASK, "incus", "exec", "a"]
+        );
+        assert!(!argv.iter().any(|a| a.starts_with("--project")));
+        assert!(
+            !profile_get(&p)
+                .argv()
+                .iter()
+                .any(|a| a.starts_with("--project"))
+        );
+    }
+
+    /// The host's own questions read the client and the server, not a
+    /// project's machines: they never name one.
+    #[test]
+    fn the_host_questions_ask_no_project() {
+        assert_eq!(version().argv(), ["incus", "--version"]);
+        assert_eq!(project_list().argv(), ["incus", "project", "list"]);
+        assert_eq!(pool_show().argv(), ["incus", "storage", "show", "default"]);
+        assert_eq!(bridge_show().argv(), ["incus", "network", "show", BRIDGE]);
+        assert_eq!(
+            init_storage().argv(),
+            ["incus", "admin", "init", "--preseed"]
+        );
     }
 }

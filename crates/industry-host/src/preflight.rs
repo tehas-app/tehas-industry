@@ -62,9 +62,10 @@ const SYSTEMD: u32 = 255;
 /// incus-argv check reads as a command line written outside the adapter.
 const LOWEST_INCUS: (u32, u32) = (7, 2);
 
-/// The project industry's machines live in. Until the settings name one, it
-/// is this word alone, and a client on another is only a warning: such a
-/// host keeps working today, so nothing here may refuse it.
+/// The project industry's machines live in when the settings name none:
+/// this word alone. A client on another is only a warning: such a host
+/// keeps working today, and with the setting the flag on every line
+/// reaches the machines anyway, so nothing here may refuse it.
 const CLIENT_PROJECT: &str = "default";
 
 fn overlaps(a: (Ipv4Addr, u8), b: (Ipv4Addr, u8)) -> bool {
@@ -77,9 +78,22 @@ fn overlaps(a: (Ipv4Addr, u8), b: (Ipv4Addr, u8)) -> bool {
     u32::from(a.0) & mask == u32::from(b.0) & mask
 }
 
+/// Where the project a run wants came from, so the warning can name its
+/// own source and not borrow the settings' name for a flag's value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Want {
+    /// `[backend] project` in the settings.
+    Setting,
+    /// a `--project` of the run.
+    Flag,
+}
+
 /// The problems and fixes of a host, for a bridge at `bridge` when the
-/// settings are known.
-pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>) -> Report {
+/// settings are known. `want` is the project the run names and where it
+/// came from (`[backend] project` or `--project`): the warning says so
+/// when the client has selected another. None leaves the question at
+/// `default`.
+pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>, want: Option<(&str, Want)>) -> Report {
     let mut r = Report::default();
     if f.kernel < KERNEL {
         r.problems.push(format!(
@@ -128,14 +142,30 @@ pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>) -> Report {
     if f.firewalld {
         r.fixes.push(Fix::Firewalld);
     }
-    if let Some(p) = &f.project
-        && p != CLIENT_PROJECT
-    {
-        r.warnings.push(format!(
-            "the incus client's selected project is {p:?}, not {CLIENT_PROJECT:?}: \
-             switch it back with incus project switch {CLIENT_PROJECT} until industry \
-             has a setting for the project"
-        ));
+    if let Some(p) = &f.project {
+        let wanted = want.map(|(w, _)| w).unwrap_or(CLIENT_PROJECT);
+        if p != wanted {
+            // A named want may live ahead of the client, not behind it:
+            // "back" fits the default the client wandered off, and "to it"
+            // fits the project industry asks the client to move to.
+            let (not, source, move_to) = match want {
+                Some((_, Want::Setting)) => (
+                    format!("industry's {wanted:?}"),
+                    " ([backend] project)",
+                    "switch to it",
+                ),
+                Some((_, Want::Flag)) => (
+                    format!("industry's {wanted:?}"),
+                    " (the run's --project)",
+                    "switch to it",
+                ),
+                None => (format!("{CLIENT_PROJECT:?}"), "", "switch it back"),
+            };
+            r.warnings.push(format!(
+                "the incus client's selected project is {p:?}, not {not}{source}: \
+                 {move_to} with incus project switch {wanted}"
+            ));
+        }
     }
     r
 }

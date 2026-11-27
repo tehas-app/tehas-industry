@@ -563,6 +563,7 @@ fn the_size_fails_in_create_s_words() {
 fn a_factory_s_line_is_fleet_s_of_before() {
     let incus = provision::backend::Incus {
         user: "tehas".to_owned(),
+        project: None,
     };
     let args = ["'api'".to_owned(), "'--json'".to_owned()];
     assert_eq!(

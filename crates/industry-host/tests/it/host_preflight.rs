@@ -5,7 +5,7 @@ use crate::common::{line, unless};
 use std::net::Ipv4Addr;
 
 use industry_host::preflight::{
-    Facts, Fix, Net, check, fix_steps, forward_unit, gather, parse_kernel, parse_nets,
+    Facts, Fix, Net, Want, check, fix_steps, forward_unit, gather, parse_kernel, parse_nets,
     parse_systemd,
 };
 use provision::Call;
@@ -34,27 +34,27 @@ const BRIDGE: Option<(Ipv4Addr, u8)> = Some((Ipv4Addr::new(192, 0, 2, 1), 24));
 
 #[test]
 fn a_good_host_has_nothing_to_do() {
-    let r = check(&good(), BRIDGE);
+    let r = check(&good(), BRIDGE, None);
     assert!(r.problems.is_empty(), "{:?}", r.problems);
     assert!(r.fixes.is_empty());
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
 }
 
-/// Until the settings name a project, the client on `default` is the whole
-/// of the question, and a host whose client is elsewhere is only warned of
-/// it: such a host keeps working today, so the check must refuse nothing.
+/// With no setting, the client on `default` is the whole of the question,
+/// and a host whose client is elsewhere is only warned of it: such a host
+/// keeps working today, so the check must refuse nothing.
 #[test]
 fn the_default_project_says_nothing() {
     let f = Facts {
         project: Some("default".to_owned()),
         ..good()
     };
-    assert!(check(&f, BRIDGE).warnings.is_empty());
+    assert!(check(&f, BRIDGE, None).warnings.is_empty());
     let f = Facts {
         project: None,
         ..good()
     };
-    assert!(check(&f, BRIDGE).warnings.is_empty());
+    assert!(check(&f, BRIDGE, None).warnings.is_empty());
 }
 
 #[test]
@@ -63,13 +63,72 @@ fn a_foreign_project_is_warned_of_and_still_passes() {
         project: Some("tehas-lab".to_owned()),
         ..good()
     };
-    let r = check(&f, BRIDGE);
+    let r = check(&f, BRIDGE, None);
     assert!(r.problems.is_empty(), "{:?}", r.problems);
     assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
     let w = &r.warnings[0];
     assert!(w.contains("tehas-lab"), "{w}");
     assert!(w.contains("with incus project switch default"), "{w}");
+    assert!(
+        !w.contains("until industry has a setting"),
+        "the setting exists now: {w}"
+    );
+}
+
+/// With `[backend] project`, the client on that project says nothing and a
+/// client elsewhere is warned of the setting by its name: the port carries
+/// the flag either way, so the warning stops nothing.
+#[test]
+fn the_settings_project_moves_the_warning() {
+    let lab = Facts {
+        project: Some("tehas-lab".to_owned()),
+        ..good()
+    };
+    // The client on the settings' project: the question is answered, said
+    // nothing of.
+    let r = check(&lab, BRIDGE, Some(("tehas-lab", Want::Setting)));
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    // The client on another: warned, and warned of the setting.
+    let r = check(&lab, BRIDGE, Some(("default", Want::Setting)));
+    assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+    let w = &r.warnings[0];
+    assert!(
+        w.contains("tehas-lab") && w.contains("[backend] project"),
+        "{w}"
+    );
+    assert!(w.contains("with incus project switch default"), "{w}");
+    // The setting names its own project: the client on `default` is the
+    // stranger now, and the words say where to switch, and not "back":
+    // the client never was there.
+    let r = check(&good(), BRIDGE, Some(("tehas-lab", Want::Setting)));
+    assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+    assert!(
+        r.warnings[0].contains("switch to it with incus project switch tehas-lab"),
+        "{}",
+        r.warnings[0]
+    );
+    // A warning still stops nothing.
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
     assert_eq!(w.lines().count(), 1, "one line: {w}");
+}
+
+/// A run's `--project` names its own source: the words say the flag, not
+/// the setting, so a person finds the value where it was given.
+#[test]
+fn a_flag_project_names_the_flag_not_the_setting() {
+    let r = check(&good(), BRIDGE, Some(("tehas-lab", Want::Flag)));
+    assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+    let w = &r.warnings[0];
+    assert!(
+        w.contains("(the run's --project)")
+            && w.contains("switch to it with incus project switch tehas-lab"),
+        "{w}"
+    );
+    assert!(
+        !w.contains("[backend] project"),
+        "a flag run does not blame the setting: {w}"
+    );
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
 }
 
 /// Gather asks the machine port, not the command line: the fake answers with
@@ -94,7 +153,7 @@ fn gather_reads_the_selected_project_from_the_port() {
         h.port().calls().contains(&Call::Project),
         "the port was asked for the project"
     );
-    let r = check(&f, BRIDGE);
+    let r = check(&f, BRIDGE, None);
     assert!(r.problems.is_empty(), "{:?}", r.problems);
     assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
 }
@@ -105,7 +164,7 @@ fn old_kernel_is_a_problem() {
         kernel: (6, 8),
         ..good()
     };
-    let r = check(&f, BRIDGE);
+    let r = check(&f, BRIDGE, None);
     assert!(
         r.problems.iter().any(|p| p.contains("6.12")),
         "{:?}",
@@ -120,7 +179,7 @@ fn old_systemd_and_cgroup_v1_are_problems() {
         cgroup2: false,
         ..good()
     };
-    let r = check(&f, BRIDGE);
+    let r = check(&f, BRIDGE, None);
     assert_eq!(
         r.problems.len(),
         2,
@@ -135,7 +194,7 @@ fn lxd_stops_with_the_reason() {
         lxd: true,
         ..good()
     };
-    let r = check(&f, BRIDGE);
+    let r = check(&f, BRIDGE, None);
     assert!(
         r.problems.iter().any(|p| p.contains("lxd-to-incus")),
         "{:?}",
@@ -149,7 +208,12 @@ fn old_incus_is_a_problem() {
         incus: Some((6, 0)),
         ..good()
     };
-    assert!(check(&f, BRIDGE).problems.iter().any(|p| p.contains("7.2")));
+    assert!(
+        check(&f, BRIDGE, None)
+            .problems
+            .iter()
+            .any(|p| p.contains("7.2"))
+    );
 }
 
 #[test]
@@ -158,7 +222,7 @@ fn no_incus_on_apt_is_a_fix() {
         incus: None,
         ..good()
     };
-    let r = check(&f, BRIDGE);
+    let r = check(&f, BRIDGE, None);
     assert!(r.problems.is_empty());
     assert_eq!(r.fixes, [Fix::InstallIncus]);
 }
@@ -170,7 +234,7 @@ fn no_incus_without_apt_is_a_problem() {
         apt: false,
         ..good()
     };
-    assert!(!check(&f, BRIDGE).problems.is_empty());
+    assert!(!check(&f, BRIDGE, None).problems.is_empty());
 }
 
 #[test]
@@ -181,7 +245,7 @@ fn bridge_clash_names_the_net() {
         addr: Ipv4Addr::new(192, 0, 2, 0),
         prefix: 16,
     });
-    let r = check(&f, BRIDGE);
+    let r = check(&f, BRIDGE, None);
     assert!(
         r.problems.iter().any(|p| p.contains("wg0")),
         "{:?}",
@@ -197,7 +261,7 @@ fn own_bridge_is_not_a_clash() {
         addr: Ipv4Addr::new(192, 0, 2, 1),
         prefix: 24,
     });
-    assert!(check(&f, BRIDGE).problems.is_empty());
+    assert!(check(&f, BRIDGE, None).problems.is_empty());
 }
 
 #[test]
@@ -209,7 +273,7 @@ fn docker_ufw_and_firewalld_are_fixes() {
         ..good()
     };
     assert_eq!(
-        check(&f, BRIDGE).fixes,
+        check(&f, BRIDGE, None).fixes,
         [Fix::DockerForward, Fix::Ufw, Fix::Firewalld]
     );
 }
@@ -317,8 +381,8 @@ fn own_bridge_route_is_not_a_clash() {
         prefix: 24,
     });
     assert!(
-        check(&f, BRIDGE).problems.is_empty(),
+        check(&f, BRIDGE, None).problems.is_empty(),
         "{:?}",
-        check(&f, BRIDGE).problems
+        check(&f, BRIDGE, None).problems
     );
 }

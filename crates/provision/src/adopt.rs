@@ -52,6 +52,7 @@ pub fn adopt_steps(
     ids: Ids,
     from: &str,
     rehearse: bool,
+    project: Option<&str>,
 ) -> Result<Vec<Step>, String> {
     let home = m.home();
     let stop = as_user(
@@ -72,6 +73,7 @@ pub fn adopt_steps(
         &home,
         &feed,
         &tehas_cmd(&factory_api::factory::state_unpack_args(rehearse)),
+        project,
     )?;
     let what = if rehearse {
         format!("rehearse moving the state of {from}")
@@ -276,7 +278,8 @@ pub fn adopt<R: Runner>(
              --plain --no-legend 'tehas-*'",
         )?)?
     };
-    run_steps(runner, &adopt_steps(m, ids, from, rehearse)?, say)?;
+    let project = runner.project();
+    run_steps(runner, &adopt_steps(m, ids, from, rehearse, project)?, say)?;
 
     let home = m.home();
     let check = as_user_line(
@@ -289,6 +292,7 @@ pub fn adopt<R: Runner>(
             &format!("{home}/tehas/libexec/store"),
             "check",
         ],
+        project,
     )?;
     let moved = "the state is on the machine";
     // A store that fails its check answers with exit 1 and a report, so the
