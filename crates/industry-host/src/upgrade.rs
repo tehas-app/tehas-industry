@@ -789,9 +789,7 @@ fn workshop<R: Runner>(
             // stop, and the words say which unit, since a create run while
             // it still runs would race it.
             let stop = provision::systemd_argv("stop", &["--no-block"], BRING_UP_UNIT);
-            let told = r
-                .ask(stop[0], &strs(&stop[1..]))
-                .is_ok_and(|o| o.ok());
+            let told = r.ask(stop[0], &strs(&stop[1..])).is_ok_and(|o| o.ok());
             let asked = if told {
                 format!("{BRING_UP_UNIT} was told to stop")
             } else {
