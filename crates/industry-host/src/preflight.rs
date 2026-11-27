@@ -29,6 +29,9 @@ pub struct Facts {
     pub ufw: bool,
     pub firewalld: bool,
     pub nets: Vec<Net>,
+    /// The project the host's incus client has selected, None when the host
+    /// cannot show it.
+    pub project: Option<String>,
 }
 
 /// A change init makes so the host can run factories.
@@ -41,10 +44,13 @@ pub enum Fix {
     Firewalld,
 }
 
+/// What the host is said to do with, not asked about: each line is a
+/// warning for the person, and stops nothing.
 #[derive(Debug, Default)]
 pub struct Report {
     pub problems: Vec<String>,
     pub fixes: Vec<Fix>,
+    pub warnings: Vec<String>,
 }
 
 /// The bridge init gives the factories. Its address is `[gateway] listen`.
@@ -55,6 +61,11 @@ const SYSTEMD: u32 = 255;
 /// The lowest Incus the host may run. Not named `INCUS`, which the
 /// incus-argv check reads as a command line written outside the adapter.
 const LOWEST_INCUS: (u32, u32) = (7, 2);
+
+/// The project industry's machines live in. Until the settings name one, it
+/// is this word alone, and a client on another is only a warning: such a
+/// host keeps working today, so nothing here may refuse it.
+const CLIENT_PROJECT: &str = "default";
 
 fn overlaps(a: (Ipv4Addr, u8), b: (Ipv4Addr, u8)) -> bool {
     let p = a.1.min(b.1);
@@ -116,6 +127,15 @@ pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>) -> Report {
     }
     if f.firewalld {
         r.fixes.push(Fix::Firewalld);
+    }
+    if let Some(p) = &f.project
+        && p != CLIENT_PROJECT
+    {
+        r.warnings.push(format!(
+            "the incus client's selected project is {p:?}, not {CLIENT_PROJECT:?}: \
+             switch it back with incus project switch default until industry has a \
+             setting for the project"
+        ));
     }
     r
 }
@@ -340,5 +360,8 @@ pub fn gather<R: HostRunner>(r: &R) -> Result<Facts, String> {
         ufw: text(r, "ufw", &["status"]).is_some_and(|t| t.contains("Status: active")),
         firewalld: yes(r, "firewall-cmd", &["--state"]),
         nets,
+        // A question the preflight may not fail on: a host that cannot show
+        // its selected project is taken to be on no foreign one.
+        project: r.host().project().ok().flatten(),
     })
 }

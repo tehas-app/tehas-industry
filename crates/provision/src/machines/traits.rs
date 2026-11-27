@@ -172,6 +172,9 @@ impl<M: Machines + ?Sized> Machines for &M {
 pub trait MachineHost {
     /// None when the tools are not installed or do not say.
     fn version(&self) -> Got<Option<Version>>;
+    /// The project the host's machine tools have selected for their client.
+    /// None when the host cannot show it.
+    fn project(&self) -> Got<Option<String>>;
     fn pool(&self) -> Got<Option<Pool>>;
     /// Where on the host `pool` keeps its data: a path, never empty.
     fn pool_source(&self, pool: &Pool) -> Got<String>;
@@ -198,6 +201,9 @@ pub trait BridgeProbe {
 impl<M: MachineHost + ?Sized> MachineHost for &M {
     fn version(&self) -> Got<Option<Version>> {
         (**self).version()
+    }
+    fn project(&self) -> Got<Option<String>> {
+        (**self).project()
     }
     fn pool(&self) -> Got<Option<Pool>> {
         (**self).pool()

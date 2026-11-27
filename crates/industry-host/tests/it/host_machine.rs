@@ -11,6 +11,7 @@ fn report(fixes: &[Fix]) -> Report {
     Report {
         problems: Vec::new(),
         fixes: fixes.to_vec(),
+        warnings: Vec::new(),
     }
 }
 

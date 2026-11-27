@@ -556,6 +556,18 @@ impl<T: Transport> MachineHost for IncusMachines<T> {
         }
     }
 
+    fn project(&self) -> Got<Option<String>> {
+        // As the version reads it: what the host cannot answer or show is no
+        // project, and the preflight says nothing rather than guess. It can
+        // refuse nothing for this: a host on a foreign project keeps working.
+        match self.ask(Op::Project, &What::none(), &argv::project_list()) {
+            Ok(out) if out.ok() => Ok(classify::current_project(&String::from_utf8_lossy(
+                &out.stdout,
+            ))),
+            _ => Ok(None),
+        }
+    }
+
     fn pool(&self) -> Got<Option<Pool>> {
         let out = self.ask(Op::Pool, &What::none(), &argv::pool_show())?;
         Ok(out.ok().then(|| Pool {

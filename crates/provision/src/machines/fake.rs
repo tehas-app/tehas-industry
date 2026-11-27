@@ -45,6 +45,7 @@ pub enum Call {
     Ids(Target, UserName),
     RootDiskUsed(MachineName),
     Version,
+    Project,
     Pool,
     PoolSource(String),
     InitStorage,
@@ -83,6 +84,7 @@ impl Call {
             Call::Ids(..) => Op::Ids,
             Call::RootDiskUsed(_) => Op::RootDiskUsed,
             Call::Version => Op::Version,
+            Call::Project => Op::Project,
             Call::Pool => Op::Pool,
             Call::PoolSource(_) => Op::PoolSource,
             Call::InitStorage => Op::InitStorage,
@@ -208,6 +210,9 @@ struct World {
     /// steps make, for a test that launches it.
     launch_users: BTreeMap<Target, BTreeMap<UserName, Ids>>,
     version: Option<Version>,
+    /// The project the client has selected; None when the host cannot show
+    /// it.
+    project: Option<String>,
     pool: bool,
     /// Where each pool keeps its data, by its name.
     pool_sources: BTreeMap<String, String>,
@@ -363,6 +368,13 @@ impl FakeMachines {
         w.version = version;
         w.pool = pool;
         w.profile = profile;
+        self
+    }
+
+    /// The project the client has selected; None when the host cannot show
+    /// it.
+    pub fn with_project(&self, name: Option<&str>) -> &Self {
+        self.world().project = name.map(str::to_owned);
         self
     }
 
@@ -875,6 +887,11 @@ impl MachineHost for FakeMachines {
     fn version(&self) -> Got<Option<Version>> {
         self.call(Call::Version)?;
         Ok(self.world().version)
+    }
+
+    fn project(&self) -> Got<Option<String>> {
+        self.call(Call::Project)?;
+        Ok(self.world().project.clone())
     }
 
     fn pool(&self) -> Got<Option<Pool>> {
