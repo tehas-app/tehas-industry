@@ -37,7 +37,10 @@ fn a_filed_issue_is_numbered_and_listed_with_the_time_it_was_made() {
     let listed = ask(
         &gh.url,
         "GET",
-        "/repos/acme/acme-web/issues?creator=janit&state=all",
+        &format!(
+            "/repos/acme/acme-web/issues?creator={}&state=all",
+            fake::LOGIN
+        ),
         "",
     );
     assert!(listed.contains(r#""title":"t""#), "{listed}");

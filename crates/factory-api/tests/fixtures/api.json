@@ -2,7 +2,7 @@
   "api": 1,
   "tehas": "v0.8.0",
   "commit": "cb6912a",
-  "repo": "janit/tehas",
+  "repo": "acme/tehas",
   "features": ["status", "limit", "drain", "history", "export", "state-move", "mcp-dashboard-keys", "clean", "disk", "update-to", "cycle-writes", "settings-rules", "start-order", "host-message", "host-message-health", "refresh-pr", "refresh-pr-starts", "host-start", "status-previews", "answer", "question"],
   "millwright": "tehas-millwright",
   "fixer": "tehas-millwright"

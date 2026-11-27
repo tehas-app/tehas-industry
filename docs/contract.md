@@ -406,7 +406,7 @@ its verb `tehas answer`. The answer action of `POST
 /obeya/f/<factory>/ticket/<n>/act` takes the press:
 
 ```json
-{"issue": 434, "choice": "option:2", "by": "janit"}
+{"issue": 434, "choice": "option:2", "by": "jules"}
 ```
 
 - `issue` is the route's ticket.
@@ -635,7 +635,7 @@ later 2.x release sends it as written here, and a reader accepts it now.
     "issue": 433,
     "title": "Issue 433",
     "url": "https://github.com/acme/acme-web/issues/433",
-    "author": "janit",
+    "author": "jules",
     "createdAt": 1793781600,
     "state": {"kind": "in_review", "says": "Waiting for a merge", "tone": "wait"},
     "hold": null,

@@ -95,8 +95,8 @@ impl Tracker {
     fn new() -> Tracker {
         let world = World::new()
             .private()
-            .with_account("janit", AccountKind::Person, Standing::Write)
-            .person(person_key("janit").as_str(), "janit")
+            .with_account("jules", AccountKind::Person, Standing::Write)
+            .person(person_key("jules").as_str(), "jules")
             .person(person_key("teammate").as_str(), "teammate");
         for (_, v) in issues() {
             crate::ports_fake::put(&world, &v);
@@ -809,7 +809,7 @@ fn issue(n: u64, labels: &[&str], comments: Vec<Value>) -> Value {
         "url": format!("https://github.com/acme/acme-web/issues/{n}"),
         "createdAt": "2026-11-04T08:40:00Z",
         "body": format!("Shaped with the ticket wizard.\n\nWhat issue {n} asks for."),
-        "author": {"login": "janit"},
+        "author": {"login": "jules"},
         "labels": {"nodes": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
         "comments": {"nodes": comments},
         "timelineItems": {"nodes": []},
@@ -1192,7 +1192,7 @@ impl workshop::console::Consoles for Runs {
     }
 }
 
-/// Obeya's repository as a person reaches it: public, janit signed in,
+/// Obeya's repository as a person reaches it: public, jules signed in,
 /// the first filing numbered 1 as GitHub numbers it.
 struct Report {
     world: World,
@@ -1204,7 +1204,7 @@ impl Report {
     fn new() -> Report {
         let world = World::new()
             .named(workshop::report::REPO)
-            .person(person_key("janit").as_str(), "janit");
+            .person(person_key("jules").as_str(), "jules");
         let shaped = crate::github_shaped::Shaped::new(
             Arc::new(FakeSite::new(&world)),
             &world,
@@ -1244,7 +1244,7 @@ struct Rig {
     store: Arc<Store>,
 }
 
-/// The workshop with Obeya on for `FACTORY` alone, janit signed in on the
+/// The workshop with Obeya on for `FACTORY` alone, jules signed in on the
 /// landing site; synced and with its milestones read when `read` is set.
 async fn rig_with(read: bool) -> Rig {
     rig_of(read, false).await
@@ -1299,7 +1299,7 @@ async fn rig_kept(
             factory: FACTORY.into(),
             repo: REPO.into(),
             tickets: settings::Tickets::Managed,
-            markers: ["janit".to_owned()].into(),
+            markers: ["jules".to_owned()].into(),
             machine: workshop_sync::obeya::Machine {
                 millwright: "acme-bot[bot]".into(),
                 factory: "acme-bot".into(),
@@ -1353,7 +1353,7 @@ async fn rig_kept(
         );
     }
     let id = auth
-        .session_for(Person::new("janit".into(), TOKEN.into()), now())
+        .session_for(Person::new("jules".into(), TOKEN.into()), now())
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1442,7 +1442,7 @@ impl Rig {
         .await
     }
 
-    /// A frame session for janit, the way Obeya gets one.
+    /// A frame session for jules, the way Obeya gets one.
     /// 434 in a planning session, the factory's question naming the
     /// comment that asks it.
     fn plan_434(&self) {
@@ -1486,7 +1486,7 @@ impl Rig {
             .world
             .wrote()
             .into_iter()
-            .filter(|w| w.by.login.as_str() == "janit")
+            .filter(|w| w.by.login.as_str() == "jules")
             .filter_map(|w| match w.what {
                 Write::SetTarget {
                     ticket: TicketKey::Number(n),
@@ -1638,10 +1638,10 @@ async fn the_tickets_come_with_their_states_from_the_last_sync() {
     assert_eq!(by[&431]["place"], 1, "first in the start order");
     assert_eq!(by[&406]["place"], Value::Null, "running is not in line");
     // Nothing was read of the tickets as the person for the list.
-    let before = r.tracker.world.sent_by(&Actor::Person(person_key("janit")));
+    let before = r.tracker.world.sent_by(&Actor::Person(person_key("jules")));
     r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(
-        r.tracker.world.sent_by(&Actor::Person(person_key("janit"))),
+        r.tracker.world.sent_by(&Actor::Person(person_key("jules"))),
         before
     );
 }
@@ -1756,7 +1756,7 @@ async fn the_person_moves_the_work_order_under_their_own_name() {
     assert_eq!(body["order"]["loose"], json!([432, 431]));
     let heard = r.heard();
     assert_eq!(heard.len(), 1, "{heard:?}");
-    assert!(heard[0].starts_with("janit "), "{heard:?}");
+    assert!(heard[0].starts_with("jules "), "{heard:?}");
     // Work under way moves too, its epic with it: a person may rank it.
     let (status, body) = r
         .obeya(
@@ -2061,7 +2061,7 @@ async fn a_queue_pass_that_reads_a_tickets_logbook_changed_hints_that_ticket_onc
     let mut buf = String::new();
     next_event(&mut body, &mut buf, "queue").await;
 
-    comment_in(&world, 3, "janit", "Per address, please.");
+    comment_in(&world, 3, "jules", "Per address, please.");
     pass(factory_api::NEEDED.to_vec()).await.unwrap();
     assert_eq!(
         tickets_heard(&mut heard),
@@ -2079,7 +2079,7 @@ async fn a_queue_pass_that_reads_a_tickets_logbook_changed_hints_that_ticket_onc
         "the same read again tells nothing"
     );
 
-    comment_in(&world, 3, "janit", "And per account.");
+    comment_in(&world, 3, "jules", "And per account.");
     assert!(pass(Vec::new()).await.is_err(), "the pass fails");
     assert!(
         tickets_heard(&mut heard).is_empty(),
@@ -2151,7 +2151,7 @@ async fn a_ticket_a_sync_reads_changed_is_read_afresh_on_its_hint() {
     assert_eq!(status, 200, "{before}");
     assert!(!shows(&before), "{before}");
 
-    r.tracker.comment(431, "janit", said);
+    r.tracker.comment(431, "jules", said);
     let (_, kept) = r.obeya(&session, "GET", "ticket/431", None).await;
     assert!(
         !shows(&kept),
@@ -2222,7 +2222,7 @@ async fn auto_release_is_planned_then_applied_on_the_same_board_only() {
     assert!(
         r.heard()
             .iter()
-            .any(|h| h.starts_with("janit applied Auto release"))
+            .any(|h| h.starts_with("jules applied Auto release"))
     );
     // The same plan once more is on another board now.
     let (status, _) = r
@@ -2267,7 +2267,7 @@ async fn a_person_moves_a_ticket_to_another_release() {
     assert!(
         r.heard()
             .iter()
-            .any(|h| h == "janit moved #431 to the next release")
+            .any(|h| h == "jules moved #431 to the next release")
     );
     let (_, q) = r.obeya(&session, "GET", "queue", None).await;
     assert_eq!(
@@ -2381,7 +2381,7 @@ async fn the_ticket_view_carries_its_kind_its_text_and_the_millwrights_ask() {
     assert_eq!(v["state"]["kind"], "needs_person");
     assert_eq!(v["text"], "What issue 431 asks for.");
     assert_eq!(v["preview"], Value::Null, "no pull request");
-    assert_eq!(v["you"], "janit");
+    assert_eq!(v["you"], "jules");
     assert_eq!(
         v["millwright"]["ask"],
         json!({"question": "Per account or per address?", "options": ["Per account", "Per address"],
@@ -2430,7 +2430,7 @@ async fn a_press_is_the_ticket_pages_own_and_written_as_the_person() {
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].0, 432);
     assert_eq!(writes[0].1.add, vec![label::READY]);
-    assert_eq!(writes[0].2, "janit", "written as the person");
+    assert_eq!(writes[0].2, "jules", "written as the person");
     // The same refusals as the ticket page's.
     let (status, body) = r
         .obeya(
@@ -2476,7 +2476,7 @@ fn closed(r: &Rig) -> Vec<(u64, Option<queue::ticket::Reason>, String)> {
         .writes()
         .into_iter()
         .map(|(n, step, token)| {
-            assert_eq!(token, "janit", "written as the person");
+            assert_eq!(token, "jules", "written as the person");
             (n, step.close, step.comment)
         })
         .collect()
@@ -2503,7 +2503,7 @@ async fn a_ticket_is_closed_as_completed_as_the_person() {
         vec![(
             432,
             Some(Reason::Completed),
-            "janit closed this as completed.".to_owned()
+            "jules closed this as completed.".to_owned()
         )]
     );
     let step = &r.tracker.writes()[0].1;
@@ -2512,7 +2512,7 @@ async fn a_ticket_is_closed_as_completed_as_the_person() {
     let chat = v["chat"].as_array().unwrap();
     assert!(
         chat.iter()
-            .any(|c| c["text"] == "janit closed this as completed"),
+            .any(|c| c["text"] == "jules closed this as completed"),
         "{v}"
     );
 }
@@ -2540,7 +2540,7 @@ async fn a_ticket_in_review_is_closed_as_not_planned_with_a_note() {
         vec![(
             433,
             Some(Reason::NotPlanned),
-            "Not this year.\n\njanit closed this as not planned.".to_owned()
+            "Not this year.\n\njules closed this as not planned.".to_owned()
         )]
     );
     // A note longer than a close takes is refused, and nothing written.
@@ -2611,7 +2611,7 @@ async fn a_duplicate_names_a_ticket_here() {
         vec![(
             432,
             Some(Reason::Duplicate),
-            "Duplicate of #431.\n\nSame.\n\njanit closed this as a duplicate of #431.".to_owned()
+            "Duplicate of #431.\n\nSame.\n\njules closed this as a duplicate of #431.".to_owned()
         )]
     );
 }
@@ -2789,7 +2789,7 @@ async fn a_comment_where_the_millwright_asks_is_held_until_it_answers() {
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].1.comment, "Per account.");
     assert!(writes[0].1.add.is_empty() && writes[0].1.remove.is_empty());
-    assert_eq!(writes[0].2, "janit", "written as the person");
+    assert_eq!(writes[0].2, "jules", "written as the person");
 }
 
 /// A comment on 431 by `login`, after the millwright's ask.
@@ -2860,9 +2860,9 @@ async fn a_comment_of_someone_who_may_not_write_is_an_ordinary_one() {
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(r.tracker.writes()[0].1.comment, "Per address, I think.");
-    // For janit, who may write, the same ask waits on an answer.
-    let janit = r.session().await;
-    let (_, view) = r.obeya(&janit, "GET", "ticket/431", None).await;
+    // For jules, who may write, the same ask waits on an answer.
+    let jules = r.session().await;
+    let (_, view) = r.obeya(&jules, "GET", "ticket/431", None).await;
     assert_eq!(view["millwright"]["ask"]["answers"], true, "{view}");
 }
 
@@ -2870,7 +2870,7 @@ async fn a_comment_of_someone_who_may_not_write_is_an_ordinary_one() {
 async fn where_write_access_cannot_be_told_a_comment_is_held_as_an_answer() {
     let r = rig().await;
     let session = r.session().await;
-    // Whether janit may read the repository is kept; whether they may
+    // Whether jules may read the repository is kept; whether they may
     // write to it cannot be told.
     assert_eq!(r.obeya(&session, "GET", "tickets", None).await.0, 200);
     r.tracker.person.standing_fails(Some(Outcome::Unavailable {
@@ -2934,11 +2934,11 @@ async fn a_sign_in_github_no_longer_takes_is_refused_and_ended() {
     let r = rig().await;
     let id = r
         .auth
-        .session_for(Person::new("janit".into(), "gho_revoked".into()), now())
+        .session_for(Person::new("jules".into(), "gho_revoked".into()), now())
         .unwrap();
     let session = r.session_of(&format!("industry_session={id}")).await;
-    // GitHub no longer takes janit's token.
-    r.tracker.world.sign_out(&person_key("janit"));
+    // GitHub no longer takes jules's token.
+    r.tracker.world.sign_out(&person_key("jules"));
     let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(status, 401, "{body}");
     assert!(body["error"].is_string());
@@ -2950,13 +2950,13 @@ async fn a_sign_in_github_no_longer_takes_is_refused_and_ended() {
 async fn what_github_said_of_a_reader_is_kept_a_while() {
     let r = rig().await;
     let session = r.session().await;
-    let janit = Actor::Person(person_key("janit"));
+    let jules = Actor::Person(person_key("jules"));
     for _ in 0..3 {
         let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
         assert_eq!(status, 200);
     }
-    // The repository's facts and who janit is, asked once as them, then kept.
-    assert_eq!(r.tracker.world.sent_by(&janit), 2, "asked once, then kept");
+    // The repository's facts and who jules is, asked once as them, then kept.
+    assert_eq!(r.tracker.world.sent_by(&jules), 2, "asked once, then kept");
     // A repository GitHub cannot be asked about now: refused, not guessed.
     let r = rig().await;
     let session = r.session().await;
@@ -3033,7 +3033,7 @@ fn labelled(r: &Rig) -> Vec<(u64, String)> {
         .collect()
 }
 
-/// The issues filed, each as {title, body}, every one as janit.
+/// The issues filed, each as {title, body}, every one as jules.
 fn posted(r: &Rig) -> Vec<Value> {
     r.tracker
         .shaped
@@ -3043,7 +3043,7 @@ fn posted(r: &Rig) -> Vec<Value> {
         .unwrap()
         .iter()
         .map(|(_, title, text, login)| {
-            assert_eq!(login, "janit");
+            assert_eq!(login, "jules");
             json!({"title": title, "body": text})
         })
         .collect()
@@ -3430,7 +3430,7 @@ async fn a_token_the_tracker_refuses_ends_the_session() {
     // Signed in again: any other failure of the tracker is not a sign-in.
     let id = r
         .auth
-        .session_for(Person::new("janit".into(), TOKEN.into()), now())
+        .session_for(Person::new("jules".into(), TOKEN.into()), now())
         .unwrap();
     let session = r.session_of(&format!("industry_session={id}")).await;
     *r.tracker.refuse.lock().unwrap() = Some(Outcome::Unavailable {
@@ -3453,7 +3453,7 @@ async fn a_token_the_tracker_refuses_ends_the_session() {
 #[tokio::test]
 async fn a_milestone_write_the_tracker_refuses_ends_the_session() {
     let r = rig().await;
-    // What GitHub said of janit as a reader is kept from an earlier sign-in,
+    // What GitHub said of jules as a reader is kept from an earlier sign-in,
     // so the move itself is what the tracker refuses.
     let earlier = r.session().await;
     assert_eq!(r.obeya(&earlier, "GET", "tickets", None).await.0, 200);
@@ -3505,7 +3505,7 @@ fn edited(w: &Write) -> (Option<String>, Option<String>) {
 async fn withdraw_is_the_wizards_own_with_obeyas_access() {
     // The wizard is not on here: Obeya's access alone lets it through.
     let r = rig().await;
-    r.tracker.track("janit");
+    r.tracker.track("jules");
     let session = r.session().await;
     let (status, body) = r
         .obeya(
@@ -3527,7 +3527,7 @@ async fn withdraw_is_the_wizards_own_with_obeyas_access() {
             },
             Write::Close { reason, .. },
         ) => {
-            assert_eq!(t, "Withdrawn by janit: filed twice");
+            assert_eq!(t, "Withdrawn by jules: filed twice");
             assert_eq!(*reason, CloseReason::NotPlanned);
         }
         _ => panic!("{w:?}"),
@@ -3537,7 +3537,7 @@ async fn withdraw_is_the_wizards_own_with_obeyas_access() {
 #[tokio::test]
 async fn change_saves_the_pressed_text_as_the_person() {
     let r = rig().await;
-    r.tracker.track("janit");
+    r.tracker.track("jules");
     let session = r.session().await;
     let (status, body) = r
         .obeya(
@@ -3599,7 +3599,7 @@ async fn only_the_filer_or_a_triager_walks_a_ticket_back() {
 #[tokio::test]
 async fn a_point_agreed_in_the_chat_is_added_to_the_text_as_the_person() {
     let r = rig().await;
-    r.tracker.track("janit");
+    r.tracker.track("jules");
     let session = r.session().await;
     let (status, body) = r
         .obeya(
@@ -3653,7 +3653,7 @@ async fn two_points_pressed_at_once_both_reach_the_text() {
     // both start from the same text, or the second write drops the first
     // point.
     let r = rig().await;
-    r.tracker.track("janit");
+    r.tracker.track("jules");
     let session = r.session().await;
     let (a, b) = tokio::join!(
         r.obeya(
@@ -3708,7 +3708,7 @@ async fn a_point_is_not_added_while_the_ticket_or_its_epic_is_built() {
     }
     // The tracker's labels are read again: a cycle that began since the
     // sync refuses too.
-    r.tracker.track("janit");
+    r.tracker.track("jules");
     r.tracker.world.clone().ticket(432, |t| {
         t.mark(text::mark_of(label::READY))
             .mark(text::mark_of(label::RUNNING))
@@ -3728,7 +3728,7 @@ async fn a_point_is_not_added_while_the_ticket_or_its_epic_is_built() {
 /// `/change` and `/text` on ticket `n` of `r`: both refused with 409 and
 /// the same sentence, and nothing written.
 async fn change_refused_as_text_is(r: &Rig, n: u64, says: &str) {
-    r.tracker.track("janit");
+    r.tracker.track("jules");
     let session = r.session().await;
     let text = r
         .obeya(
@@ -3779,7 +3779,7 @@ async fn a_change_to_a_part_beside_one_underway_is_refused_as_a_point_is() {
 #[tokio::test]
 async fn a_change_to_a_ticket_in_no_busy_epic_reaches_the_wizard() {
     let r = rig().await;
-    r.tracker.track("janit");
+    r.tracker.track("jules");
     let session = r.session().await;
     let (status, body) = r
         .obeya(
@@ -4030,8 +4030,8 @@ async fn an_answer_to_a_tehas_1_factory_is_refused_before_anything_runs() {
         .features_read(FACTORY, workshop_sync::watch::Features::Lacks("answer"));
     let session = r.session().await;
     for press in [
-        json!({"issue": 434, "choice": "end", "by": "janit"}),
-        json!({"issue": 434, "choice": "text", "text": "Both.", "by": "janit"}),
+        json!({"issue": 434, "choice": "end", "by": "jules"}),
+        json!({"issue": 434, "choice": "text", "text": "Both.", "by": "jules"}),
     ] {
         let (status, v) = r
             .obeya(&session, "POST", "ticket/434/act", Some(press.clone()))
@@ -4068,14 +4068,14 @@ async fn the_answer_press_goes_to_tehas_answer_as_the_person() {
             &session,
             "POST",
             "ticket/434/act",
-            Some(json!({"issue": 434, "choice": "option:2", "by": "janit"})),
+            Some(json!({"issue": 434, "choice": "option:2", "by": "jules"})),
         )
         .await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(v["said"], workshop_sync::ticket_chat::ANSWER_SAID);
     assert_eq!(
         r.floor.answers(),
-        [AnswerAsk::new(434, Choice::Option(2), "janit").unwrap()]
+        [AnswerAsk::new(434, Choice::Option(2), "jules").unwrap()]
     );
     assert!(
         r.tracker.writes().is_empty(),
@@ -4083,12 +4083,12 @@ async fn the_answer_press_goes_to_tehas_answer_as_the_person() {
     );
     assert_eq!(v["pending"]["kind"], "answer");
     assert_eq!(v["pending"]["choice"], "option:2");
-    assert_eq!(v["pending"]["by"], "janit");
+    assert_eq!(v["pending"]["by"], "jules");
     let said = v["chat"].as_array().unwrap().last().unwrap()["text"].clone();
-    assert_eq!(said, "janit answered: option:2");
+    assert_eq!(said, "jules answered: option:2");
     // The same answer again while it waits is refused, as every press is;
     // another is sent, and tehas takes it in the first one's place.
-    let again = json!({"issue": 434, "choice": "option:2", "by": "janit"});
+    let again = json!({"issue": 434, "choice": "option:2", "by": "jules"});
     let (status, v) = r
         .obeya(&session, "POST", "ticket/434/act", Some(again))
         .await;
@@ -4099,14 +4099,14 @@ async fn the_answer_press_goes_to_tehas_answer_as_the_person() {
         1,
         "a repeat asks the factory nothing"
     );
-    let end = json!({"issue": 434, "choice": "end", "by": "janit"});
+    let end = json!({"issue": 434, "choice": "end", "by": "jules"});
     let (status, v) = r.obeya(&session, "POST", "ticket/434/act", Some(end)).await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(v["pending"]["choice"], "end");
     // An answer in words, its own answer: the words go to the factory whole.
     r.store.clear_pending(FACTORY, 434).unwrap();
     let words =
-        json!({"issue": 434, "choice": "text", "text": "Yes, both.\nAnd round.", "by": "janit"});
+        json!({"issue": 434, "choice": "text", "text": "Yes, both.\nAnd round.", "by": "jules"});
     let (status, v) = r
         .obeya(&session, "POST", "ticket/434/act", Some(words))
         .await;
@@ -4116,7 +4116,7 @@ async fn the_answer_press_goes_to_tehas_answer_as_the_person() {
         &AnswerAsk::new(
             434,
             Choice::Text("Yes, both.\nAnd round.".to_owned()),
-            "janit"
+            "jules"
         )
         .unwrap()
     );
@@ -4127,13 +4127,13 @@ async fn the_answer_press_goes_to_tehas_answer_as_the_person() {
             &session,
             "POST",
             "ticket/431/act",
-            Some(json!({"kind": "answer", "issue": 431, "choice": "retry-text", "by": "Janit"})),
+            Some(json!({"kind": "answer", "issue": 431, "choice": "retry-text", "by": "Jules"})),
         )
         .await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(
         r.floor.answers().last().unwrap(),
-        &AnswerAsk::new(431, Choice::RetryText, "Janit").unwrap()
+        &AnswerAsk::new(431, Choice::RetryText, "Jules").unwrap()
     );
 }
 
@@ -4155,52 +4155,52 @@ async fn the_answer_press_says_why_not() {
             tc::ANSWER_NOT_YOURS,
         ),
         (
-            json!({"issue": 435, "choice": "retry", "by": "janit"}),
+            json!({"issue": 435, "choice": "retry", "by": "jules"}),
             400,
             tc::ANSWER_OTHER_TICKET,
         ),
         (
-            json!({"issue": 434, "choice": "Adopt", "by": "janit"}),
+            json!({"issue": 434, "choice": "Adopt", "by": "jules"}),
             400,
             tc::NOT_A_CHOICE,
         ),
         (
-            json!({"issue": 434, "choice": "option:0", "by": "janit"}),
+            json!({"issue": 434, "choice": "option:0", "by": "jules"}),
             400,
             tc::NOT_A_CHOICE,
         ),
         (
-            json!({"issue": 434, "choice": "text", "text": "", "by": "janit"}),
+            json!({"issue": 434, "choice": "text", "text": "", "by": "jules"}),
             400,
             tc::WORDS_BOUND,
         ),
         (
-            json!({"issue": 434, "choice": "text", "by": "janit"}),
+            json!({"issue": 434, "choice": "text", "by": "jules"}),
             400,
             "the body is not a press",
         ),
         (
-            json!({"issue": 434, "choice": "update", "text": "Yes.", "by": "janit"}),
+            json!({"issue": 434, "choice": "update", "text": "Yes.", "by": "jules"}),
             400,
             "the body is not a press",
         ),
         (
-            json!({"issue": 434, "choice": "retry", "text": "Yes.", "by": "janit"}),
+            json!({"issue": 434, "choice": "retry", "text": "Yes.", "by": "jules"}),
             400,
             "the body is not a press",
         ),
         (
-            json!({"issue": 434, "choice": "retry", "by": "janit", "kind": "hold"}),
+            json!({"issue": 434, "choice": "retry", "by": "jules", "kind": "hold"}),
             400,
             "the body is not a press",
         ),
         (
-            json!({"issue": "434", "choice": "retry", "by": "janit"}),
+            json!({"issue": "434", "choice": "retry", "by": "jules"}),
             400,
             "the body is not a press",
         ),
         (
-            json!({"issue": 434, "choice": "retry", "by": "janit", "at": 1}),
+            json!({"issue": 434, "choice": "retry", "by": "jules", "at": 1}),
             400,
             "the body is not a press",
         ),
@@ -4212,7 +4212,7 @@ async fn the_answer_press_says_why_not() {
         r.floor.answers().is_empty(),
         "nothing was asked of the factory"
     );
-    let retry = json!({"issue": 434, "choice": "retry", "by": "janit"});
+    let retry = json!({"issue": 434, "choice": "retry", "by": "jules"});
     for (outcome, status, says) in [
         (Ok(AnswerOutcome::NotAllowed), 409, tc::NOT_ALLOWED),
         (Ok(AnswerOutcome::NothingWaits), 409, tc::NOTHING_WAITS),
@@ -4264,7 +4264,7 @@ async fn a_reply_posts_the_persons_words_to_the_planner() {
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].1.comment, "A look-and-confirm by eye.");
     assert!(writes[0].1.add.is_empty() && writes[0].1.remove.is_empty());
-    assert_eq!(writes[0].2, "janit", "written as the person");
+    assert_eq!(writes[0].2, "jules", "written as the person");
     assert_eq!(v["pending"]["kind"], "reply");
     assert_eq!(v["pending"]["choice"], Value::Null);
     // Only while a question of the planner waits, and with words in it.
@@ -4304,7 +4304,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
     let r = rig().await;
     r.plan_434();
     let session = r.session().await;
-    let end = json!({"issue": 434, "choice": "end", "by": "janit"});
+    let end = json!({"issue": 434, "choice": "end", "by": "jules"});
     let (status, _) = r
         .obeya(&session, "POST", "ticket/434/act", Some(end.clone()))
         .await;
@@ -4357,7 +4357,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
         added: true,
         actor: Some(tehas_ports::Account::new(
             tehas_ports::Realm::Tickets,
-            tehas_ports::Login::new("janit"),
+            tehas_ports::Login::new("jules"),
             tehas_ports::AccountKind::Person,
         )),
     };
@@ -4404,7 +4404,7 @@ async fn a_pending_press_older_than_half_an_hour_is_stale_and_may_be_pressed_aga
             &workshop_sync::ticket_chat::Pending {
                 kind: "answer".into(),
                 choice: Some("end".into()),
-                by: "janit".into(),
+                by: "jules".into(),
                 at: now() - 31 * 60,
             },
         )
@@ -4417,7 +4417,7 @@ async fn a_pending_press_older_than_half_an_hour_is_stale_and_may_be_pressed_aga
             &session,
             "POST",
             "ticket/434/act",
-            Some(json!({"issue": 434, "choice": "end", "by": "janit"})),
+            Some(json!({"issue": 434, "choice": "end", "by": "jules"})),
         )
         .await;
     assert_eq!(status, 200, "{v}");
@@ -4428,12 +4428,12 @@ async fn a_pending_press_older_than_half_an_hour_is_stale_and_may_be_pressed_aga
 async fn a_press_without_the_persons_own_sign_in_is_refused() {
     let r = rig().await;
     r.plan_434();
-    // janit's access is read once with their token and kept; a sign-in
+    // jules's access is read once with their token and kept; a sign-in
     // that holds no token of theirs then reaches the press.
     let _ = r.obeya(&r.session().await, "GET", "ticket/434", None).await;
     let id = r
         .auth
-        .session_for(Person::new("janit".into(), String::new()), now())
+        .session_for(Person::new("jules".into(), String::new()), now())
         .unwrap();
     let session = r.session_of(&format!("industry_session={id}")).await;
     let (status, v) = r
@@ -4681,7 +4681,7 @@ async fn the_samples_are_what_the_routes_answer() {
     sse.push_str(&sse_block("refill", &data));
 
     // Walking a ticket back, and the millwright's actions on one.
-    r.tracker.track("janit");
+    r.tracker.track("jules");
     let (status, body) = r
         .obeya(
             &session,
@@ -4765,7 +4765,7 @@ async fn the_samples_are_what_the_routes_answer() {
     let r = rig().await;
     r.plan_434();
     let session = r.session().await;
-    let end = json!({"issue": 434, "choice": "end", "by": "janit"});
+    let end = json!({"issue": 434, "choice": "end", "by": "jules"});
     let (status, _) = r
         .obeya(&session, "POST", "ticket/434/act", Some(end.clone()))
         .await;
@@ -4789,7 +4789,7 @@ async fn the_samples_are_what_the_routes_answer() {
     let r = rig().await;
     r.plan_434();
     let session = r.session().await;
-    let press = json!({"issue": 434, "choice": "option:1", "by": "janit"});
+    let press = json!({"issue": 434, "choice": "option:1", "by": "jules"});
     let (status, body) = r
         .obeya(&session, "POST", "ticket/434/act", Some(press.clone()))
         .await;
@@ -4801,7 +4801,7 @@ async fn the_samples_are_what_the_routes_answer() {
             "POST",
             "ticket/434/act",
             Some(json!({"issue": 434, "choice": "text",
-                        "text": "Adopt both, and keep the ball round.", "by": "janit"})),
+                        "text": "Adopt both, and keep the ball round.", "by": "jules"})),
         )
         .await;
     samples::check("act.answer.words.json", answer(status, body));
@@ -5076,7 +5076,7 @@ async fn prepare_opens_the_bump_as_the_person_and_release_merges_it_as_them() {
         json!({"number": 77, "url": "https://github.com/acme/acme-web/pull/77"})
     );
     // The bump's pull request is the person's, and nothing is merged.
-    assert_eq!(r.proposed(), ["janit"]);
+    assert_eq!(r.proposed(), ["jules"]);
     assert!(r.merges().is_empty());
     let p = r.app_pending().unwrap();
     let head = r
@@ -5086,7 +5086,7 @@ async fn prepare_opens_the_bump_as_the_person_and_release_merges_it_as_them() {
         .map(|c| c.as_str().to_owned());
     assert_eq!(
         (p.pull, p.head.clone(), p.pressed_by.as_str()),
-        (77, head, "janit")
+        (77, head, "jules")
     );
 
     // Until the pass reads the bump, it is prepared, and whether it can be
@@ -5146,7 +5146,7 @@ async fn prepare_opens_the_bump_as_the_person_and_release_merges_it_as_them() {
     assert_eq!(body["pull"]["number"], 77);
     let merges = r.merges();
     assert_eq!(merges.len(), 1, "{merges:?}");
-    assert_eq!(merges[0], ("janit".to_owned(), 77, p.head.clone().unwrap()));
+    assert_eq!(merges[0], ("jules".to_owned(), 77, p.head.clone().unwrap()));
 }
 
 #[tokio::test]
@@ -5563,7 +5563,7 @@ fn debug_comment(id: u64, by: &str, t: &str, body: &str) -> tehas_ports::Comment
     c
 }
 
-/// 431's flow: janit makes it ready, the factory asks, janit presses the
+/// 431's flow: jules makes it ready, the factory asks, jules presses the
 /// answer, the factory's second planning turn takes it, and the question
 /// label comes off.
 fn flow_rig(r: &Rig) {
@@ -5571,14 +5571,14 @@ fn flow_rig(r: &Rig) {
     r.tracker.debug(
         431,
         vec![
-            label_event(true, "tehas:ready", "janit", "10:00:00"),
+            label_event(true, "tehas:ready", "jules", "10:00:00"),
             label_event(false, "tehas:question", "acme-bot", "10:10:00"),
         ],
         vec![
             debug_comment(101, "acme-bot", "10:02:00", question),
             debug_comment(
                 102,
-                "janit",
+                "jules",
                 "10:20:00",
                 &format!("Pasted by mistake: GITHUB_TOKEN={GHP}"),
             ),
@@ -5595,8 +5595,8 @@ fn flow_rig(r: &Rig) {
                     at: at("10:01:00"),
                     before: "Not ready".into(),
                     after: "Queued".into(),
-                    source: queue::ticket::Source::Person("janit".into()),
-                    what: "janit added tehas:ready".into(),
+                    source: queue::ticket::Source::Person("jules".into()),
+                    what: "jules added tehas:ready".into(),
                 },
                 workshop_sync::store::HistoryRow {
                     at: at("10:03:00"),
@@ -5614,10 +5614,10 @@ fn flow_rig(r: &Rig) {
         .chat_add(
             FACTORY,
             431,
-            "janit",
+            "jules",
             at("10:06:00"),
             workshop_sync::store::ChatKind::Press,
-            "janit answered: Per address",
+            "jules answered: Per address",
         )
         .unwrap();
     r.store
@@ -5685,7 +5685,7 @@ async fn a_tickets_debug_output_is_its_flow_in_order() {
     assert_eq!(body["unread"], json!([]));
     assert!(!body.to_string().contains(GHP), "a secret is never shown");
     // The history is read as the person.
-    assert!(r.tracker.world.sent_by(&Actor::Person(person_key("janit"))) > 0);
+    assert!(r.tracker.world.sent_by(&Actor::Person(person_key("jules"))) > 0);
     samples::check("debug.json", answer(status, body));
 }
 
@@ -5737,7 +5737,7 @@ async fn a_long_flow_keeps_its_newest_events_under_the_cap() {
         431,
         Vec::new(),
         (0..40)
-            .map(|i| debug_comment(i, "janit", &format!("10:{i:02}:00"), &big))
+            .map(|i| debug_comment(i, "jules", &format!("10:{i:02}:00"), &big))
             .collect(),
     );
     let session = r.session().await;
@@ -5806,7 +5806,7 @@ async fn a_debug_output_is_filed_in_obeya_as_the_person() {
         )
     );
     samples::check("report.can.json", answer(status, body));
-    let output = format!("10:00:00Z janit label added tehas:ready\nGITHUB_TOKEN={GHP}\n");
+    let output = format!("10:00:00Z jules label added tehas:ready\nGITHUB_TOKEN={GHP}\n");
     let (status, body) = r
         .obeya(
             &session,
@@ -5825,23 +5825,23 @@ async fn a_debug_output_is_filed_in_obeya_as_the_person() {
     let filed = r.report.filed();
     assert_eq!(filed.len(), 1);
     let (_, title, text, login) = &filed[0];
-    assert_eq!(login, "janit", "as the person");
+    assert_eq!(login, "jules", "as the person");
     assert_eq!(title, "The answer was taken as a reply");
     assert_eq!(
         text,
         "## What did you expect to happen?\n\nIt starts turn 2 with my answer\n\n\
-         ## Debug output\n\n```\n10:00:00Z janit label added tehas:ready\n\
+         ## Debug output\n\n```\n10:00:00Z jules label added tehas:ready\n\
          GITHUB_TOKEN=[hidden]\n```\n"
     );
     // Access was asked again on filing, as the person, never as the App
     // (the test's site files with no request of its own).
-    let janit = Actor::Person(person_key("janit"));
-    assert_eq!(r.report.world.sent_by(&janit), 2);
+    let jules = Actor::Person(person_key("jules"));
+    assert_eq!(r.report.world.sent_by(&jules), 2);
     assert_eq!(r.report.world.sent(), 2);
     // The answer to whether one may file is kept a while.
     let (status, _) = r.obeya(&session, "GET", "report", None).await;
     assert_eq!(status, 200);
-    assert_eq!(r.report.world.sent_by(&janit), 2);
+    assert_eq!(r.report.world.sent_by(&jules), 2);
 }
 
 #[tokio::test]
@@ -6403,7 +6403,7 @@ async fn the_milestones_flow_runs_on_the_world_read_bump_refusal_merge_tag() {
         )
         .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(r.proposed(), ["janit"]);
+    assert_eq!(r.proposed(), ["jules"]);
     let head = r.bump_head();
     r.tracker.world.clone().check(
         &head,
@@ -6458,7 +6458,7 @@ async fn the_milestones_flow_runs_on_the_world_read_bump_refusal_merge_tag() {
     let done = kept.done.last().unwrap();
     assert_eq!(
         (done.version.as_str(), done.pressed_by.as_str()),
-        ("0.11.0", "janit")
+        ("0.11.0", "jules")
     );
     let tagged: Vec<String> = r
         .tracker

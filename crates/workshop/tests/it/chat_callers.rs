@@ -27,7 +27,7 @@ const FACTORY: &str = "acme-web";
 const CHAT: &str = "chat.example.org";
 const LANDING: &str = "industry.example.org";
 /// One of the factory's allowed labellers.
-const OPERATOR: &str = "janit";
+const OPERATOR: &str = "jules";
 /// Signed in with GitHub, and nothing more.
 const STRANGER: &str = "someone-else";
 

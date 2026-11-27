@@ -1731,14 +1731,14 @@ async fn each_actors_writes_carry_their_own_credential_in_the_header_alone() {
 #[test]
 fn a_persons_refused_token_is_dropped_and_the_next_handle_sends_nothing() {
     use tehas_ports::Keyring as _;
-    let person = PersonKey::new("workshop:janit");
+    let person = PersonKey::new("workshop:jules");
     let (site, player) = played(vec![there_step(
         7,
         super::reads::answer(401, r#"{"message":"Bad credentials"}"#),
     )]);
     site.shared()
         .keyring
-        .person(person.clone(), "janit", Secret::new("gho_janit"));
+        .person(person.clone(), "jules", Secret::new("gho_jules"));
     let by = Actor::Person(person.clone());
     let got = writer_as(&site, &by)
         .expect("a handle while the token is held")
@@ -1754,15 +1754,15 @@ fn a_persons_refused_token_is_dropped_and_the_next_handle_sends_nothing() {
 #[test]
 fn a_401_on_an_old_token_keeps_the_token_signed_in_since() {
     use tehas_ports::Keyring as _;
-    let person = PersonKey::new("workshop:janit");
+    let person = PersonKey::new("workshop:jules");
     let (site, player) = played(vec![there_step(
         7,
         super::reads::answer(401, r#"{"message":"Bad credentials"}"#),
     )]);
     let ring = &site.shared().keyring;
-    ring.person(person.clone(), "janit", Secret::new("gho_old"));
+    ring.person(person.clone(), "jules", Secret::new("gho_old"));
     let mut h = writer_as(&site, &Actor::Person(person.clone())).expect("a handle");
-    ring.person(person.clone(), "janit", Secret::new("gho_new"));
+    ring.person(person.clone(), "jules", Secret::new("gho_new"));
     assert_eq!(
         h.note(&key(7), "words", &[]).map(|p| p.id),
         Err(Outcome::SignedOut)
@@ -1779,7 +1779,7 @@ fn a_401_on_an_old_token_keeps_the_token_signed_in_since() {
 /// sends (slice 17).
 #[test]
 fn a_refused_token_held_again_sends_nothing_and_a_new_one_sends() {
-    let person = PersonKey::new("workshop:janit");
+    let person = PersonKey::new("workshop:jules");
     let (site, player) = played(vec![
         there_step(
             7,
@@ -1795,16 +1795,16 @@ fn a_refused_token_held_again_sends_nothing_and_a_new_one_sends() {
     ]);
     let people = super::super::site::People::of(Arc::clone(&site.shared().keyring));
     let by = Actor::Person(person.clone());
-    people.hold(&person, "janit", "gho_old");
+    people.hold(&person, "jules", "gho_old");
     let first = writer_as(&site, &by)
         .expect("a handle")
         .note(&key(7), "words", &[]);
     assert_eq!(first.map(|p| p.id), Err(Outcome::SignedOut));
     // A new session that still holds the old token.
-    people.hold(&person, "janit", "gho_old");
+    people.hold(&person, "jules", "gho_old");
     assert_eq!(writer_as(&site, &by).err(), Some(Outcome::SignedOut));
     // A sign-in with a new token.
-    people.hold(&person, "janit", "gho_new");
+    people.hold(&person, "jules", "gho_new");
     let posted = writer_as(&site, &by)
         .expect("a handle")
         .note(&key(7), "words", &[])

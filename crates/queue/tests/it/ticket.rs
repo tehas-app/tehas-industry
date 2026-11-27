@@ -23,7 +23,7 @@ fn own(name: &str) -> Mark {
 
 fn hold(waited_on: &[u64]) -> Hold {
     Hold {
-        by: "janit".into(),
+        by: "jules".into(),
         reason: "waits for the spec (#423)".into(),
         waited_on: waited_on.to_vec(),
     }
@@ -66,7 +66,7 @@ fn a_ticket_held_on_an_unnamed_blocker_is_blocked() {
     assert_eq!(read(&[READY], &[7], true, None), Ticket::Waits(vec![7]));
     for a in [Action::Start, Action::Retry, Action::Plan, Action::Refine] {
         assert_eq!(
-            act(&Ticket::Blocked, &a, "janit").unwrap_err(),
+            act(&Ticket::Blocked, &a, "jules").unwrap_err(),
             queue::ticket::BLOCKED_WHY
         );
     }
@@ -75,7 +75,7 @@ fn a_ticket_held_on_an_unnamed_blocker_is_blocked() {
         &Action::Hold {
             reason: "later".into(),
         },
-        "janit",
+        "jules",
     )
     .unwrap();
     assert_eq!(hold.remove, vec!["tehas:ready"]);
@@ -97,7 +97,7 @@ fn a_persons_label_is_never_undone() {
     // state read from labels alone puts the label back.
     let now = read(&[], &[], false, None);
     assert_eq!(now, Ticket::NotReady);
-    let start = act(&now, &Action::Start, "janit").unwrap();
+    let start = act(&now, &Action::Start, "jules").unwrap();
     assert_eq!(start.add, vec!["tehas:ready"], "only a press puts it back");
 }
 
@@ -121,7 +121,7 @@ fn a_locked_ticket_takes_no_action() {
     for now in [Ticket::Running, Ticket::Planning, Ticket::Refreshing] {
         assert!(locked(&now).is_some());
         for a in &every {
-            let why = act(&now, a, "janit").unwrap_err();
+            let why = act(&now, a, "jules").unwrap_err();
             assert!(
                 why.contains("Nothing can be added to the logbook until it stops"),
                 "{why}"
@@ -141,7 +141,7 @@ fn a_running_ticket_cannot_be_held() {
         act(
             &Ticket::Running,
             &Action::Hold { reason: "x".into() },
-            "janit"
+            "jules"
         )
         .is_err()
     );
@@ -157,7 +157,7 @@ fn no_answer_is_written_on_the_tracker() {
             &Action::Answer {
                 choice: "update".into(),
             },
-            "janit",
+            "jules",
         )
         .unwrap_err();
         assert_eq!(why, queue::ticket::ANSWER_UNWRITTEN, "{now:?}");
@@ -167,22 +167,22 @@ fn no_answer_is_written_on_the_tracker() {
 #[test]
 fn a_reply_to_the_planner_is_the_persons_words_while_its_question_waits() {
     let reply = |text: &str| Action::Reply { text: text.into() };
-    let s = act(&Ticket::Question, &reply("  A look by eye.\n"), "janit").unwrap();
+    let s = act(&Ticket::Question, &reply("  A look by eye.\n"), "jules").unwrap();
     assert!(s.add.is_empty() && s.remove.is_empty());
     assert_eq!(s.comment, "A look by eye.");
     assert_eq!(
-        act(&Ticket::Question, &reply(" "), "janit").unwrap_err(),
+        act(&Ticket::Question, &reply(" "), "jules").unwrap_err(),
         "There is nothing to reply."
     );
     let long = "a".repeat(queue::ticket::REPLY_MAX + 1);
     assert_eq!(
-        act(&Ticket::Question, &reply(&long), "janit").unwrap_err(),
+        act(&Ticket::Question, &reply(&long), "jules").unwrap_err(),
         "A reply is at most 4000 characters."
     );
-    assert!(act(&Ticket::Question, &reply(&long[1..]), "janit").is_ok());
+    assert!(act(&Ticket::Question, &reply(&long[1..]), "jules").is_ok());
     for now in [Ticket::NotReady, Ticket::NeedsPerson, Ticket::Queued] {
         assert_eq!(
-            act(&now, &reply("words"), "janit").unwrap_err(),
+            act(&now, &reply("words"), "jules").unwrap_err(),
             "No question of the planner waits for a reply."
         );
     }
@@ -194,7 +194,7 @@ fn a_reply_to_the_planner_is_the_persons_words_while_its_question_waits() {
 fn nothing_starts_a_ticket_that_waits() {
     let now = Ticket::Waits(vec![423, 424]);
     for a in [Action::Start, Action::Retry, Action::Plan, Action::Refine] {
-        let why = act(&now, &a, "janit").unwrap_err();
+        let why = act(&now, &a, "jules").unwrap_err();
         assert_eq!(
             why,
             "It waits on #423 and #424. It can be assigned to be worked on once they close."
@@ -211,18 +211,18 @@ fn a_waiting_ticket_keeps_its_logbook_open() {
             &Action::Log {
                 text: "a note".into()
             },
-            "janit"
+            "jules"
         )
         .is_ok()
     );
-    assert!(act(&now, &Action::Top, "janit").is_ok());
+    assert!(act(&now, &Action::Top, "jules").is_ok());
     assert!(
         act(
             &now,
             &Action::Hold {
                 reason: "later".into()
             },
-            "janit"
+            "jules"
         )
         .is_ok()
     );
@@ -268,15 +268,15 @@ fn holding_takes_ready_off_and_says_why() {
         &Action::Hold {
             reason: "waits for the spec (#423)".into(),
         },
-        "janit",
+        "jules",
     )
     .unwrap();
     assert_eq!(s.remove, vec!["tehas:ready"]);
-    assert_eq!(s.markers, [project(&[("by", "janit")])]);
+    assert_eq!(s.markers, [project(&[("by", "jules")])]);
     assert!(is_hold(&s.markers));
     assert!(
         s.comment
-            .starts_with("Held by janit: waits for the spec (#423)")
+            .starts_with("Held by jules: waits for the spec (#423)")
     );
     assert!(s.comment.contains("Add `tehas:ready` again to release it."));
 }
@@ -288,27 +288,27 @@ fn holding_a_blocked_ticket_removes_blocked_and_keeps_its_blockers() {
         &Action::Hold {
             reason: "later".into(),
         },
-        "janit",
+        "jules",
     )
     .unwrap();
     assert_eq!(s.remove, vec!["tehas:ready", "tehas:blocked"]);
     assert_eq!(
         s.markers,
-        [project(&[("by", "janit"), ("waited_on", "423,424")])]
+        [project(&[("by", "jules"), ("waited_on", "423,424")])]
     );
-    let h = hold_live(&[said(10, "janit", &s.markers, &s.comment)], None).unwrap();
+    let h = hold_live(&[said(10, "jules", &s.markers, &s.comment)], None).unwrap();
     assert_eq!(h.waited_on, vec![423, 424]);
     assert_eq!(h.reason, "later");
 }
 
 #[test]
 fn release_puts_ready_and_blocked_back() {
-    let s = act(&Ticket::Held(hold(&[423])), &Action::Release, "janit").unwrap();
+    let s = act(&Ticket::Held(hold(&[423])), &Action::Release, "jules").unwrap();
     assert_eq!(s.add, vec!["tehas:ready", "tehas:blocked"]);
     assert!(s.markers.is_empty());
-    let s = act(&Ticket::Held(hold(&[])), &Action::Release, "janit").unwrap();
+    let s = act(&Ticket::Held(hold(&[])), &Action::Release, "jules").unwrap();
     assert_eq!(s.add, vec!["tehas:ready"]);
-    assert!(act(&Ticket::Queued, &Action::Release, "janit").is_err());
+    assert!(act(&Ticket::Queued, &Action::Release, "jules").is_err());
 }
 
 #[test]
@@ -319,7 +319,7 @@ fn a_hold_takes_one_short_line() {
             &Action::Hold {
                 reason: "  ".into()
             },
-            "janit"
+            "jules"
         )
         .is_err()
     );
@@ -329,30 +329,30 @@ fn a_hold_takes_one_short_line() {
             &Action::Hold {
                 reason: "a\nb".into()
             },
-            "janit"
+            "jules"
         )
         .is_err()
     );
     let long = "x".repeat(REASON_MAX + 1);
-    assert!(act(&Ticket::Queued, &Action::Hold { reason: long }, "janit").is_err());
+    assert!(act(&Ticket::Queued, &Action::Hold { reason: long }, "jules").is_err());
     let fits = "ä".repeat(REASON_MAX);
-    assert!(act(&Ticket::Queued, &Action::Hold { reason: fits }, "janit").is_ok());
+    assert!(act(&Ticket::Queued, &Action::Hold { reason: fits }, "jules").is_ok());
 }
 
 #[test]
 fn a_hold_is_live_until_ready_comes_after_it() {
-    let (m, c) = written("janit", "later", &[]);
-    assert!(hold_live(&[said(10, "janit", &m, &c)], None).is_some());
-    assert!(hold_live(&[said(10, "janit", &m, &c)], Some(9)).is_some());
-    assert!(hold_live(&[said(10, "janit", &m, &c)], Some(11)).is_none());
+    let (m, c) = written("jules", "later", &[]);
+    assert!(hold_live(&[said(10, "jules", &m, &c)], None).is_some());
+    assert!(hold_live(&[said(10, "jules", &m, &c)], Some(9)).is_some());
+    assert!(hold_live(&[said(10, "jules", &m, &c)], Some(11)).is_none());
 }
 
 #[test]
 fn the_latest_hold_is_the_one_that_counts() {
-    let (am, a) = written("janit", "first", &[]);
+    let (am, a) = written("jules", "first", &[]);
     let (bm, b) = written("alice", "second", &[5]);
     let h = hold_live(
-        &[said(20, "alice", &bm, &b), said(10, "janit", &am, &a)],
+        &[said(20, "alice", &bm, &b), said(10, "jules", &am, &a)],
         Some(15),
     )
     .unwrap();
@@ -372,22 +372,22 @@ fn a_hold_by_a_mixed_case_person_reads_back_as_theirs_with_its_blockers() {
         &Action::Hold {
             reason: "later".into(),
         },
-        "janit",
+        "jules",
     )
     .unwrap();
-    let h = hold_live(&[said(10, "JaniT", &s.markers, &s.comment)], None).unwrap();
+    let h = hold_live(&[said(10, "JuleS", &s.markers, &s.comment)], None).unwrap();
     assert_eq!(h.waited_on, [423]);
     assert_eq!(h.reason, "later");
-    assert_eq!(h.by, "janit");
+    assert_eq!(h.by, "jules");
 }
 
 #[test]
 fn a_hold_comment_naming_another_account_holds_as_its_authors() {
-    let (m, c) = written("janit", "later", &[]);
+    let (m, c) = written("jules", "later", &[]);
     let h = hold_live(&[said(10, "mallory", &m, &c)], None).expect("held");
     assert_eq!(h.by, "mallory");
     assert!(
-        h.reason.contains("it names janit, but mallory wrote it"),
+        h.reason.contains("it names jules, but mallory wrote it"),
         "{}",
         h.reason
     );
@@ -400,35 +400,35 @@ fn a_hold_comment_naming_another_account_holds_as_its_authors() {
 /// takes it: an unreadable hold marker holds.
 #[test]
 fn every_hold_comment_holds_whether_or_not_it_reads() {
-    let (m, c) = written("janit", "later", &[]);
-    let h = hold_live(&[said(1, "janit", &m, &c)], None).unwrap();
-    assert_eq!((h.by.as_str(), h.reason.as_str()), ("janit", "later"));
+    let (m, c) = written("jules", "later", &[]);
+    let h = hold_live(&[said(1, "jules", &m, &c)], None).unwrap();
+    assert_eq!((h.by.as_str(), h.reason.as_str()), ("jules", "later"));
     let unreadable = Marker::Unreadable {
         kind: MarkerKind::Project(hold_name()),
     };
-    let by = project(&[("by", "janit")]);
+    let by = project(&[("by", "jules")]);
     for (marker, body, why) in [
-        (unreadable, "Held by janit: later", "marker line"),
+        (unreadable, "Held by jules: later", "marker line"),
         (by.clone(), "", "second line"),
-        (by.clone(), "Held by janit:", "second line"),
+        (by.clone(), "Held by jules:", "second line"),
         (by.clone(), "Held by alice: later", "second line"),
-        (project(&[]), "Held by janit: later", "nobody"),
+        (project(&[]), "Held by jules: later", "nobody"),
         (project(&[("by", "")]), "Held by : later", "nobody"),
         (
-            project(&[("by", "janit"), ("waited_on", "x")]),
-            "Held by janit: later",
+            project(&[("by", "jules"), ("waited_on", "x")]),
+            "Held by jules: later",
             "numbers",
         ),
         (
-            project(&[("by", "janit"), ("extra", "1")]),
-            "Held by janit: later",
+            project(&[("by", "jules"), ("extra", "1")]),
+            "Held by jules: later",
             "other than",
         ),
     ] {
         let m = [marker];
-        let h = hold_live(&[said(1, "janit", &m, body)], None)
+        let h = hold_live(&[said(1, "jules", &m, body)], None)
             .unwrap_or_else(|| panic!("{m:?} {body:?}"));
-        assert_eq!(h.by, "janit", "{m:?}");
+        assert_eq!(h.by, "jules", "{m:?}");
         assert!(
             h.reason.starts_with("a hold comment that does not read ("),
             "{m:?}: {}",
@@ -438,7 +438,7 @@ fn every_hold_comment_holds_whether_or_not_it_reads() {
         assert!(h.waited_on.is_empty());
         // Released as any hold is.
         assert!(
-            hold_live(&[said(1, "janit", &m, body)], Some(2)).is_none(),
+            hold_live(&[said(1, "jules", &m, body)], Some(2)).is_none(),
             "{m:?}"
         );
     }
@@ -449,7 +449,7 @@ fn a_comment_without_the_hold_marker_is_no_hold() {
     let other = Marker::Project {
         name: MarkName::new("industry:other").unwrap(),
         key: None,
-        fields: vec![("by".into(), "janit".into())],
+        fields: vec![("by".into(), "jules".into())],
     };
     let unreadable_other = Marker::Unreadable {
         kind: MarkerKind::Blocked,
@@ -462,7 +462,7 @@ fn a_comment_without_the_hold_marker_is_no_hold() {
     ] {
         assert!(!is_hold(&markers), "{markers:?}");
         assert!(
-            hold_live(&[said(1, "janit", &markers, "Held by janit: later")], None).is_none(),
+            hold_live(&[said(1, "jules", &markers, "Held by jules: later")], None).is_none(),
             "{markers:?}"
         );
     }
@@ -473,10 +473,10 @@ fn a_comment_without_the_hold_marker_is_no_hold() {
 #[test]
 fn a_hold_that_does_not_read_is_ordered_by_its_time() {
     let (gm, good) = written("alice", "later", &[]);
-    let bad = [project(&[("by", "janit")])];
+    let bad = [project(&[("by", "jules")])];
     assert_eq!(
         hold_live(
-            &[said(1, "janit", &bad, ""), said(2, "alice", &gm, &good)],
+            &[said(1, "jules", &bad, ""), said(2, "alice", &gm, &good)],
             None
         )
         .unwrap()
@@ -485,12 +485,12 @@ fn a_hold_that_does_not_read_is_ordered_by_its_time() {
     );
     assert_eq!(
         hold_live(
-            &[said(2, "janit", &bad, ""), said(1, "alice", &gm, &good)],
+            &[said(2, "jules", &bad, ""), said(1, "alice", &gm, &good)],
             None
         )
         .unwrap()
         .by,
-        "janit"
+        "jules"
     );
 }
 
@@ -499,32 +499,32 @@ fn a_hold_that_does_not_read_is_ordered_by_its_time() {
 #[test]
 fn start_retry_plan_and_refine_write_their_one_label() {
     assert_eq!(
-        act(&Ticket::NotReady, &Action::Start, "janit").unwrap().add,
+        act(&Ticket::NotReady, &Action::Start, "jules").unwrap().add,
         vec!["tehas:ready"]
     );
     assert_eq!(
-        act(&Ticket::NeedsPerson, &Action::Retry, "janit")
+        act(&Ticket::NeedsPerson, &Action::Retry, "jules")
             .unwrap()
             .add,
         vec!["tehas:ready"]
     );
     assert_eq!(
-        act(&Ticket::NotReady, &Action::Plan, "janit").unwrap().add,
+        act(&Ticket::NotReady, &Action::Plan, "jules").unwrap().add,
         vec!["tehas:plan"]
     );
     assert_eq!(
-        act(&Ticket::Queued, &Action::Refine, "janit").unwrap().add,
+        act(&Ticket::Queued, &Action::Refine, "jules").unwrap().add,
         vec!["tehas:refine"]
     );
-    assert!(act(&Ticket::Queued, &Action::Start, "janit").is_err());
-    assert!(act(&Ticket::Queued, &Action::Retry, "janit").is_err());
-    assert!(act(&Ticket::Held(hold(&[])), &Action::Start, "janit").is_err());
+    assert!(act(&Ticket::Queued, &Action::Start, "jules").is_err());
+    assert!(act(&Ticket::Queued, &Action::Retry, "jules").is_err());
+    assert!(act(&Ticket::Held(hold(&[])), &Action::Start, "jules").is_err());
 }
 
 #[test]
 fn every_press_posts_one_comment_as_the_person() {
-    let s = act(&Ticket::NotReady, &Action::Start, "janit").unwrap();
-    assert_eq!(s.comment, "janit assigned this to be worked on.");
+    let s = act(&Ticket::NotReady, &Action::Start, "jules").unwrap();
+    assert_eq!(s.comment, "jules assigned this to be worked on.");
     let s = act(&Ticket::Queued, &Action::Top, "alice").unwrap();
     assert_eq!(s.comment, "alice moved this to the top of the queue.");
     let s = act(
@@ -541,16 +541,16 @@ fn every_press_posts_one_comment_as_the_person() {
 
 #[test]
 fn a_done_ticket_takes_only_a_note() {
-    assert!(act(&Ticket::Done, &Action::Start, "janit").is_err());
-    assert!(act(&Ticket::Done, &Action::Top, "janit").is_err());
-    assert!(act(&Ticket::Done, &Action::Hold { reason: "x".into() }, "janit").is_err());
+    assert!(act(&Ticket::Done, &Action::Start, "jules").is_err());
+    assert!(act(&Ticket::Done, &Action::Top, "jules").is_err());
+    assert!(act(&Ticket::Done, &Action::Hold { reason: "x".into() }, "jules").is_err());
     assert!(
         act(
             &Ticket::Done,
             &Action::Log {
                 text: "shipped fine".into()
             },
-            "janit"
+            "jules"
         )
         .is_ok()
     );
@@ -579,7 +579,7 @@ fn words_never_name_a_label() {
     ];
     for l in all {
         for added in [true, false] {
-            for by in [Some("janit"), None] {
+            for by in [Some("jules"), None] {
                 let w = words(l, added, by);
                 assert!(
                     !w.contains("tehas:") && !w.contains("needs-human"),
@@ -589,8 +589,8 @@ fn words_never_name_a_label() {
         }
     }
     assert_eq!(
-        words("tehas:ready", true, Some("janit")),
-        "janit assigned this to be worked on"
+        words("tehas:ready", true, Some("jules")),
+        "jules assigned this to be worked on"
     );
     assert_eq!(
         words("tehas:running", true, None),
@@ -627,7 +627,7 @@ fn only_the_hold_comment_names_ready() {
     let s = act(
         &Ticket::Queued,
         &Action::Hold { reason: "x".into() },
-        "janit",
+        "jules",
     )
     .unwrap();
     assert!(s.comment.contains("`tehas:ready`"));
@@ -637,7 +637,7 @@ fn only_the_hold_comment_names_ready() {
         (Ticket::NeedsPerson, Action::Retry),
         (Ticket::Queued, Action::Plan),
     ] {
-        assert!(!act(&now, &a, "janit").unwrap().comment.contains("tehas:"));
+        assert!(!act(&now, &a, "jules").unwrap().comment.contains("tehas:"));
     }
 }
 
@@ -762,10 +762,10 @@ fn a_close_posts_one_line_closes_and_takes_the_line_s_labels_off() {
         Reason::Completed,
         None,
         None,
-        "janit",
+        "jules",
     )
     .unwrap();
-    assert_eq!(c.step.comment, "janit closed this as completed.");
+    assert_eq!(c.step.comment, "jules closed this as completed.");
     assert_eq!(c.step.close, Some(Reason::Completed));
     assert_eq!(c.step.remove, CLOSE_REMOVES.to_vec());
     assert!(c.step.add.is_empty());
@@ -780,12 +780,12 @@ fn a_note_goes_before_the_line_and_a_duplicate_names_its_ticket_first() {
         Reason::NotPlanned,
         None,
         Some("  Not this year.  "),
-        "janit",
+        "jules",
     )
     .unwrap();
     assert_eq!(
         c.step.comment,
-        "Not this year.\n\njanit closed this as not planned."
+        "Not this year.\n\njules closed this as not planned."
     );
     assert_eq!(c.said, "#432 is closed as not planned.");
     let c = close(
@@ -794,12 +794,12 @@ fn a_note_goes_before_the_line_and_a_duplicate_names_its_ticket_first() {
         Reason::Duplicate,
         Some(431),
         Some("Same bug."),
-        "janit",
+        "jules",
     )
     .unwrap();
     assert_eq!(
         c.step.comment,
-        "Duplicate of #431.\n\nSame bug.\n\njanit closed this as a duplicate of #431."
+        "Duplicate of #431.\n\nSame bug.\n\njules closed this as a duplicate of #431."
     );
     assert_eq!(c.step.close, Some(Reason::Duplicate));
     // A blank note is no note.
@@ -809,16 +809,16 @@ fn a_note_goes_before_the_line_and_a_duplicate_names_its_ticket_first() {
         Reason::Completed,
         None,
         Some("   "),
-        "janit",
+        "jules",
     )
     .unwrap();
-    assert_eq!(c.step.comment, "janit closed this as completed.");
+    assert_eq!(c.step.comment, "jules closed this as completed.");
 }
 
 #[test]
 fn work_in_progress_is_never_closed() {
     for now in [Ticket::Running, Ticket::Planning, Ticket::Refreshing] {
-        let e = close(&now, &closing(406), Reason::Completed, None, None, "janit").unwrap_err();
+        let e = close(&now, &closing(406), Reason::Completed, None, None, "jules").unwrap_err();
         assert_eq!(
             e,
             "#406 is being worked on. It can be closed once that ends."
@@ -1016,9 +1016,9 @@ fn a_ticket_in_a_plugins_phase_is_not_started_held_or_planned() {
             reason: "wait".into(),
         },
     ] {
-        assert_eq!(act(&now, &a, "janit").unwrap_err(), why, "{a:?}");
+        assert_eq!(act(&now, &a, "jules").unwrap_err(), why, "{a:?}");
     }
-    assert!(act(&now, &Action::Top, "janit").is_ok());
+    assert!(act(&now, &Action::Top, "jules").is_ok());
 }
 
 #[test]

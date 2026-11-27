@@ -93,7 +93,7 @@ fn hold() -> MarkName {
 #[test]
 fn a_one_zero_hold_comment_reads_as_a_project_marker() {
     let (m, body) = read(
-        "<!-- industry:hold by=janit waited_on=1,2 -->\nHeld by janit: later It waited on #1 and #2.\n\nAdd `tehas:ready` again to release it.",
+        "<!-- industry:hold by=jules waited_on=1,2 -->\nHeld by jules: later It waited on #1 and #2.\n\nAdd `tehas:ready` again to release it.",
         &[&hold()],
     );
     assert_eq!(
@@ -102,27 +102,27 @@ fn a_one_zero_hold_comment_reads_as_a_project_marker() {
             name: hold(),
             key: None,
             fields: vec![
-                ("by".into(), "janit".into()),
+                ("by".into(), "jules".into()),
                 ("waited_on".into(), "1,2".into())
             ],
         }]
     );
-    assert!(body.starts_with("Held by janit: later"), "{body}");
+    assert!(body.starts_with("Held by jules: later"), "{body}");
     // The same comment as GitHub's web editor keeps it, with CRLF endings.
     let (crlf, body) = read(
-        "<!-- industry:hold by=janit waited_on=1,2 -->\r\nHeld by janit: later\r\n",
+        "<!-- industry:hold by=jules waited_on=1,2 -->\r\nHeld by jules: later\r\n",
         &[&hold()],
     );
     assert_eq!(crlf, m);
-    assert!(body.starts_with("Held by janit: later"), "{body}");
+    assert!(body.starts_with("Held by jules: later"), "{body}");
     let unreadable = Marker::Unreadable {
         kind: MarkerKind::Project(hold()),
     };
     for text in [
-        "\n<!-- industry:hold by=janit -->\nHeld by janit: later",
-        "> <!-- industry:hold by=janit -->\n> Held by janit: later",
-        "<!-- industry:hold by=janit",
-        "<!-- industry:hold by janit -->",
+        "\n<!-- industry:hold by=jules -->\nHeld by jules: later",
+        "> <!-- industry:hold by=jules -->\n> Held by jules: later",
+        "<!-- industry:hold by=jules",
+        "<!-- industry:hold by jules -->",
     ] {
         assert_eq!(
             read(text, &[&hold()]).0,
@@ -131,10 +131,10 @@ fn a_one_zero_hold_comment_reads_as_a_project_marker() {
         );
     }
     for text in [
-        "Held by janit: later",
+        "Held by jules: later",
         "",
-        "We talked about `<!-- industry:hold by=janit -->` here.",
-        "first\n<!-- industry:hold by=janit -->\nHeld by janit: later",
+        "We talked about `<!-- industry:hold by=jules -->` here.",
+        "first\n<!-- industry:hold by=jules -->\nHeld by jules: later",
     ] {
         assert!(read(text, &[&hold()]).0.is_empty(), "{text:?}");
     }
@@ -147,18 +147,18 @@ fn a_project_marker_writes_as_it_reads() {
         name: hold(),
         key: None,
         fields: vec![
-            ("by".into(), "janit".into()),
+            ("by".into(), "jules".into()),
             ("waited_on".into(), "4".into()),
         ],
     };
-    let text = write("Held by janit: later", std::slice::from_ref(&m)).unwrap();
+    let text = write("Held by jules: later", std::slice::from_ref(&m)).unwrap();
     assert_eq!(
         text,
-        "<!-- industry:hold by=janit waited_on=4 -->\nHeld by janit: later"
+        "<!-- industry:hold by=jules waited_on=4 -->\nHeld by jules: later"
     );
     assert_eq!(
         read(&text, &[&hold()]),
-        (vec![m], "Held by janit: later".to_owned())
+        (vec![m], "Held by jules: later".to_owned())
     );
     let spaced = Marker::Project {
         name: hold(),
