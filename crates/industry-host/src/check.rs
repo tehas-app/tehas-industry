@@ -13,10 +13,12 @@ use settings::Settings;
 use provision::create::{self, Runner};
 use provision::layout::Layout;
 use provision::layout::units::{ENABLE, units};
+use provision::{
+    BridgeProbe, Fault, GuestPath, MachineName, MachineState, Machines, Reach, Service, Status,
+    Target,
+};
 
-/// The throwaway container the check makes and removes.
-pub const PROBE: &str = "industry-check";
-const IMAGE: &str = "images:alpine/3.22";
+use super::HostRunner;
 
 fn v(a: &[&str]) -> Vec<String> {
     a.iter().map(|x| (*x).to_owned()).collect()
@@ -26,42 +28,51 @@ fn ok<R: Runner>(r: &R, program: &str, args: &[String]) -> bool {
     r.ask(program, args).is_ok_and(|o| o.ok())
 }
 
-/// The probe container, there already or launched now. A launch that fails
-/// gives its own reason: a broken Incus is not a broken network.
-fn probe<R: Runner>(r: &R) -> Result<(), String> {
-    if ok(r, "incus", &v(&["info", PROBE])) {
-        return Ok(());
+/// From a throwaway container on the bridge: GitHub, and the gateway when
+/// there is one. A container that cannot be started gives its own reason:
+/// a broken host is not a broken network.
+fn reach(probe: &impl BridgeProbe, s: &Settings, failed: &mut Vec<String>) {
+    let mut targets = vec![Reach::GitHub];
+    if let Some(g) = &s.gateway {
+        targets.push(Reach::Gateway(g.listen));
     }
-    let start = format!("cannot start a container from {IMAGE} on the bridge");
-    match r.run_last_error(
-        "incus",
-        &v(&["launch", IMAGE, PROBE, "--ephemeral", "--quiet"]),
-        &[],
-    ) {
-        Ok(o) if o.ok() => Ok(()),
-        Ok(o) => Err(format!("{start}: {}", o.failure())),
-        Err(e) => Err(format!("{start}: {e}")),
+    match probe.reach(&targets) {
+        Ok(reached) => failed.extend(reached.into_iter().filter(|(_, ok)| !ok).map(
+            |(t, _)| match t {
+                Reach::GitHub => {
+                    "a container on the bridge cannot reach https://github.com".to_owned()
+                }
+                Reach::Gateway(at) => {
+                    format!("a container on the bridge cannot reach the gateway at {at}")
+                }
+            },
+        )),
+        Err(e) => failed.push(e.to_string()),
     }
 }
 
-/// From the probe container: GitHub, and the gateway when there is one.
-fn reach<R: Runner>(r: &R, s: &Settings, failed: &mut Vec<String>) {
-    let github = "for i in $(seq 30); do wget -q -T 5 --spider https://github.com && exit 0; sleep 2; done; exit 1";
-    if !ok(r, "incus", &v(&["exec", PROBE, "--", "sh", "-c", github])) {
-        failed.push("a container on the bridge cannot reach https://github.com".to_owned());
-    }
-    if let Some(g) = &s.gateway {
-        let (ip, port) = (g.listen.ip().to_string(), g.listen.port().to_string());
-        if !ok(
-            r,
-            "incus",
-            &v(&["exec", PROBE, "--", "nc", "-z", "-w", "3", &ip, &port]),
-        ) {
-            failed.push(format!(
-                "a container on the bridge cannot reach the gateway at {}",
-                g.listen
-            ));
-        }
+/// A factory's machine as init and the doctor read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// Not there, or the host cannot be asked.
+    Missing,
+    Running,
+    Stopped,
+    /// There, in a status that is neither running nor stopped: its word.
+    Other(String),
+}
+
+/// What the host says of factory `name`'s machine. A name no machine can
+/// have, or a state that does not read, is an error: the host answered,
+/// so it is never taken for a machine not made.
+pub fn found<R: Runner>(r: &R, name: &str) -> Result<Found, String> {
+    let m = MachineName::new(name).map_err(|e| e.to_string())?;
+    match r.machines().status(&Target::Factory(m)) {
+        Ok(Status::Running) => Ok(Found::Running),
+        Ok(Status::Stopped) => Ok(Found::Stopped),
+        Ok(Status::Other(word)) => Ok(Found::Other(word)),
+        Err(f @ Fault::Unread { .. }) => Err(f.to_string()),
+        Ok(Status::Missing) | Err(_) => Ok(Found::Missing),
     }
 }
 
@@ -215,7 +226,14 @@ pub fn sizes<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&str)) -> Vec<
             cpus: size.cpus,
             memory_gib: size.memory_gib,
         };
-        if !ok(r, "incus", &v(&["info", name])) {
+        let found = match found(r, name) {
+            Ok(found) => found,
+            Err(e) => {
+                failed.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        if found == Found::Missing {
             say(&format!("{name}: no machine yet; its size is not checked"));
             continue;
         }
@@ -227,9 +245,14 @@ pub fn sizes<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&str)) -> Vec<
             ),
             Err(e) => failed.push(format!("{name}: {e}")),
         }
-        if !ok(r, "incus", &v(&["exec", name, "--", "true"])) {
+        let not_running = match &found {
+            Found::Stopped => Some("is stopped".to_owned()),
+            Found::Other(word) => Some(format!("is not running ({word})")),
+            Found::Missing | Found::Running => None,
+        };
+        if let Some(how) = not_running {
             say(&format!(
-                "{name}: the machine is stopped; its slice is not checked"
+                "{name}: the machine {how}; its slice is not checked"
             ));
             continue;
         }
@@ -242,7 +265,7 @@ pub fn sizes<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&str)) -> Vec<
 
 /// Every failure, each on a line; none when the host is well. The check
 /// `init` and `upgrade` end with: millwright's last run is said.
-pub fn run<R: Runner>(
+pub fn run<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &Settings,
@@ -253,7 +276,7 @@ pub fn run<R: Runner>(
 
 /// The check `doctor` runs: as `run`, and millwright's last run fails it.
 /// It also names each extra milestone ([`extra_milestones`]).
-pub fn doctor<R: Runner>(
+pub fn doctor<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &Settings,
@@ -280,22 +303,14 @@ pub fn extra_milestones<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&st
             "{}/{name}.extra",
             service_containers::workshop::MILESTONES_EXTRA
         );
-        let Ok(out) = r.ask(
-            "incus",
-            &v(&[
-                "exec",
-                service_containers::workshop::CONTAINER,
-                "--",
-                "cat",
-                &file,
-            ]),
-        ) else {
+        let Ok(file) = GuestPath::new(&file) else {
             continue;
         };
-        if !out.ok() {
+        let workshop = Target::Service(Service::Workshop);
+        let Ok(Some(bytes)) = r.machines().read(&workshop, &file) else {
             continue;
-        }
-        let text = String::from_utf8_lossy(&out.stdout);
+        };
+        let text = String::from_utf8_lossy(&bytes);
         for title in text.lines().map(str::trim).filter(|t| !t.is_empty()) {
             say(&format!(
                 "{name}: milestone {title:?} sits between next and the backlog, so it is no slot and industry leaves it alone; move its tickets and close it on GitHub, or drop it in the Milestones view once it is empty"
@@ -304,7 +319,7 @@ pub fn extra_milestones<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&st
     }
 }
 
-fn check<R: Runner>(
+fn check<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &Settings,
@@ -318,11 +333,7 @@ fn check<R: Runner>(
         }
     }
     millwright(r, l, s, last, &mut failed, say);
-    match probe(r) {
-        Ok(()) => reach(r, s, &mut failed),
-        Err(e) => failed.push(e),
-    }
-    let _ = r.ask("incus", &v(&["delete", "--force", PROBE]));
+    reach(&r.host(), s, &mut failed);
     let status = format!(
         "for i in $(seq 30); do {} status --state {} >/dev/null 2>&1 && exit 0; sleep 2; done; exit 1",
         l.bin().join("industry").display(),

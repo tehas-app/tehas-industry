@@ -6,6 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use industry_host::HostRunner;
 use industry_host::bootstrap;
 use industry_host::check;
 use industry_host::creds::{self, elevate, elevate_obeya, elevate_wizard, elevate_workshop};
@@ -857,7 +858,7 @@ fn upgrade(args: &[String]) -> Option<ExitCode> {
 /// concierge gate first, then [`upgrade::run`]. The runner is a parameter,
 /// public for the wiring test, which shows the gate refusing before the
 /// run asks the host anything.
-pub fn upgrade_gated<R: Runner>(r: &R, wanted: Option<&str>, force: bool) -> Option<ExitCode> {
+pub fn upgrade_gated<R: HostRunner>(r: &R, wanted: Option<&str>, force: bool) -> Option<ExitCode> {
     match upgrade::container_left(r) {
         Ok(Some(e)) | Err(e) => {
             say(&e);

@@ -2125,6 +2125,11 @@ fn apply<R: Runner>(
     run_steps(runner, &parts.finish, say)
 }
 
+/// What a step says when what it makes is there already.
+pub fn already_done(what: &str) -> String {
+    format!("{what}: already done")
+}
+
 /// Run `steps` in order. Stops at the first that fails and says which.
 pub fn run_steps<R: Runner>(
     runner: &R,
@@ -2133,7 +2138,7 @@ pub fn run_steps<R: Runner>(
 ) -> Result<(), String> {
     for step in steps {
         if step.unless.as_ref().is_some_and(|p| holds(runner, p)) {
-            say(&format!("{}: already done", step.what));
+            say(&already_done(&step.what));
             continue;
         }
         let line = match &step.act {
@@ -2193,7 +2198,7 @@ fn on_machine(
     let t = crate::hold::machine(on)
         .map(Target::Factory)
         .map_err(|e| format!("{what}: {e}"))?;
-    let done = format!("{what}: already done");
+    let done = already_done(what);
     match act {
         MachineAct::Launch {
             image,

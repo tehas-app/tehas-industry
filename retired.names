@@ -1489,3 +1489,8 @@ command industry engineer	#1778
 label cross-project	#1778
 exit industry 69	#1751
 bridge-menu-item concierge	#1805
+
+# IND-G1 slice 10: industry-host asks Incus through the machine port. The
+# version reads in the adapter, and the probe container is the adapter's.
+\bparse_incus\b	IND-G1 slice 10
+\bcheck::PROBE\b	IND-G1 slice 10

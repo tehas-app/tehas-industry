@@ -3,6 +3,8 @@
 
 use std::net::Ipv4Addr;
 
+use super::HostRunner;
+use provision::MachineHost;
 use provision::create::{Runner, Step};
 
 /// A network the host already has: an address on an interface, or a route.
@@ -255,15 +257,6 @@ pub fn parse_systemd(version: &str) -> Option<u32> {
     version.split_whitespace().nth(1)?.parse().ok()
 }
 
-/// The client version `incus version` or `incus --version` prints, as
-/// (major, minor).
-pub fn parse_incus(version: &str) -> Option<(u32, u32)> {
-    match version.lines().find(|l| l.starts_with("Client version:")) {
-        Some(line) => parse_kernel(line.split(':').nth(1)?.trim()),
-        None => parse_kernel(version.trim()),
-    }
-}
-
 /// The host's networks from `ip -j -4 addr` and `ip -j -4 route`.
 pub fn parse_nets(addr: &str, route: &str) -> Result<Vec<Net>, String> {
     let read = |t: &str| serde_json::from_str::<serde_json::Value>(t).map_err(|e| e.to_string());
@@ -309,7 +302,7 @@ fn yes<R: Runner>(r: &R, program: &str, a: &[&str]) -> bool {
 }
 
 /// Ask the host what it is.
-pub fn gather<R: Runner>(r: &R) -> Result<Facts, String> {
+pub fn gather<R: HostRunner>(r: &R) -> Result<Facts, String> {
     let kernel = text(r, "uname", &["-r"])
         .and_then(|t| parse_kernel(t.trim()))
         .ok_or("cannot read the kernel version (uname -r)")?;
@@ -335,7 +328,12 @@ pub fn gather<R: Runner>(r: &R) -> Result<Facts, String> {
                 "snap list lxd >/dev/null 2>&1 || dpkg-query -W -f='${Status}' lxd 2>/dev/null | grep -q 'ok installed'",
             ],
         ),
-        incus: text(r, "incus", &["--version"]).and_then(|t| parse_incus(&t)),
+        incus: r
+            .host()
+            .version()
+            .ok()
+            .flatten()
+            .map(|v| (v.major, v.minor)),
         docker: yes(r, "systemctl", &["is-active", "--quiet", "docker"]),
         ufw: text(r, "ufw", &["status"]).is_some_and(|t| t.contains("Status: active")),
         firewalld: yes(r, "firewall-cmd", &["--state"]),

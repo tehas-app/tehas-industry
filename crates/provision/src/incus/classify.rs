@@ -9,7 +9,9 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::factory::Output;
-use crate::machines::{Fault, NameSuffix, Op, Presence, Refusal, RootUsage, Said, Sent, Version};
+use crate::machines::{
+    Fault, NameSuffix, Op, Presence, Refusal, RootUsage, Said, Sent, Status, Version,
+};
 
 /// The part of `query /1.0/instances/<n>/state` the adapter reads.
 #[derive(Debug, Default, Deserialize)]
@@ -62,16 +64,27 @@ impl State {
     /// Running or stopped; any other status does not read, so it is never
     /// taken for either.
     pub(crate) fn presence(&self) -> Result<Presence, String> {
-        match self
-            .status
-            .as_ref()
-            .and_then(Lenient::known)
-            .map(String::as_str)
-        {
+        match self.word() {
             Some("Running") => Ok(Presence::Running),
             Some("Stopped") => Ok(Presence::Stopped),
             other => Err(format!("{other:?} is neither running nor stopped")),
         }
+    }
+
+    /// The status by its word; None when the state names none that reads.
+    pub(crate) fn status(&self) -> Option<Status> {
+        Some(match self.word()? {
+            "Running" => Status::Running,
+            "Stopped" => Status::Stopped,
+            other => Status::Other(other.to_owned()),
+        })
+    }
+
+    fn word(&self) -> Option<&str> {
+        self.status
+            .as_ref()
+            .and_then(Lenient::known)
+            .map(String::as_str)
     }
 
     /// What the root disk holds: Incus's -1 is not known. None for no
@@ -219,30 +232,28 @@ pub(crate) fn number<T: std::str::FromStr>(stdout: &[u8]) -> Option<T> {
     String::from_utf8_lossy(stdout).trim().parse().ok()
 }
 
-/// `incus --version`: `7.2`, or the client's line of a longer answer.
+/// `incus --version`: `7.2`, or the client's line of a longer answer. The
+/// first two numbers between dots and dashes, as the preflight read it.
 pub(crate) fn version(text: &str) -> Option<Version> {
     let v = match text.lines().find(|l| l.starts_with("Client version:")) {
         Some(line) => line.split(':').nth(1)?.trim(),
         None => text.trim(),
     };
-    let mut parts = v.split('.');
-    let major = parts.next()?.trim().parse().ok()?;
-    let minor = parts
-        .next()?
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect::<String>()
-        .parse()
-        .ok()?;
-    Some(Version { major, minor })
+    let mut parts = v.split(['.', '-']);
+    Some(Version {
+        major: parts.next()?.parse().ok()?,
+        minor: parts.next()?.parse().ok()?,
+    })
 }
 
-/// `a.b.c.d/p`, the bridge's `ipv4.address`.
+/// `a.b.c.d/p`, the bridge's `ipv4.address`, only when it is written as it
+/// reads: init compared the text.
 pub(crate) fn address(text: &str) -> Option<(Ipv4Addr, u8)> {
-    let (ip, prefix) = text.trim().split_once('/')?;
+    let text = text.trim();
+    let (ip, prefix) = text.split_once('/')?;
+    let ip: Ipv4Addr = ip.parse().ok()?;
     let prefix: u8 = prefix.parse().ok()?;
-    (prefix <= 32).then_some(())?;
-    Some((ip.parse().ok()?, prefix))
+    (prefix <= 32 && format!("{ip}/{prefix}") == text).then_some((ip, prefix))
 }
 
 #[cfg(test)]
@@ -380,6 +391,30 @@ mod tests {
             Some((Ipv4Addr::new(192, 0, 2, 1), 24))
         );
         assert_eq!(address("192.0.2.1/33"), None);
+    }
+
+    /// As industry-host's preflight read `incus --version` at b76a24f5:
+    /// the first two numbers between dots and dashes.
+    #[test]
+    fn a_version_reads_as_the_preflight_read_it() {
+        let v = |major, minor| Some(Version { major, minor });
+        assert_eq!(version("7.3-rc1\n"), v(7, 3));
+        assert_eq!(version("7-2\n"), v(7, 2));
+        assert_eq!(version("7.2rc1\n"), None);
+        assert_eq!(version("Client version: 6.0.4\n"), v(6, 0));
+        assert_eq!(version("7\n"), None);
+    }
+
+    /// An address that is written otherwise than it reads is none of
+    /// industry's: init compared the text.
+    #[test]
+    fn an_address_reads_only_as_it_is_written() {
+        assert_eq!(address("192.0.2.1/024"), None);
+        assert_eq!(
+            address(" 192.0.2.1/24\n"),
+            Some((Ipv4Addr::new(192, 0, 2, 1), 24))
+        );
+        assert_eq!(address("none"), None);
     }
 
     #[test]

@@ -42,7 +42,7 @@ impl Runner for Fake {
         };
         let (status, stderr) = match (program, args.first().map(String::as_str)) {
             ("test", _) => match self.probe {
-                Some(None) => return Err(io::Error::other("incus exec: timed out")),
+                Some(None) => return Err(io::Error::other("test: timed out")),
                 Some(Some(code)) => (code, ""),
                 None => (0, ""),
             },

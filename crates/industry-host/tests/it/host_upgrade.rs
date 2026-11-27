@@ -134,6 +134,8 @@ impl Runner for NoIncus {
     }
 }
 
+impl industry_host::HostRunner for NoIncus {}
+
 #[test]
 fn versions_compare_as_numbers() {
     assert!(newer("0.1.0", "v0.2.0").unwrap());

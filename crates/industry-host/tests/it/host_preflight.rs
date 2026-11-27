@@ -5,8 +5,7 @@ use crate::common::{line, unless};
 use std::net::Ipv4Addr;
 
 use industry_host::preflight::{
-    Facts, Fix, Net, check, fix_steps, forward_unit, parse_incus, parse_kernel, parse_nets,
-    parse_systemd,
+    Facts, Fix, Net, check, fix_steps, forward_unit, parse_kernel, parse_nets, parse_systemd,
 };
 
 fn good() -> Facts {
@@ -229,13 +228,6 @@ fn versions_are_read_from_what_the_tools_print() {
     assert_eq!(parse_kernel("6.18.0-1-amd64"), Some((6, 18)));
     assert_eq!(parse_kernel("7.0.0-31-generic"), Some((7, 0)));
     assert_eq!(parse_systemd("systemd 257 (257.9-1)\n+PAM"), Some(257));
-    assert_eq!(
-        parse_incus("Client version: 7.2\nServer version: 7.2\n"),
-        Some((7, 2))
-    );
-    assert_eq!(parse_incus("Client version: 6.0.4\n"), Some((6, 0)));
-    assert_eq!(parse_incus("7.3\n"), Some((7, 3)), "incus --version");
-    assert_eq!(parse_incus("garbage"), None);
 }
 
 #[test]

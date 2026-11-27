@@ -38,6 +38,7 @@ pub enum Op {
     Pool,
     InitStorage,
     Bridge,
+    BridgeNames,
     CreateBridge,
     SetBridgeNames,
     ProfileOnBridge,
@@ -62,6 +63,7 @@ impl Op {
                 | Op::Version
                 | Op::Pool
                 | Op::Bridge
+                | Op::BridgeNames
                 | Op::ProfileOnBridge
         )
     }
@@ -210,6 +212,16 @@ pub enum Presence {
     Missing,
     Stopped,
     Running,
+}
+
+/// A machine's state as the host says it. A status the port does not name
+/// is kept by the host's word, never taken for running or stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Missing,
+    Stopped,
+    Running,
+    Other(String),
 }
 
 /// How a boot ended.
