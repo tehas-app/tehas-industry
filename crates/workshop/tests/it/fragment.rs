@@ -367,6 +367,112 @@ fn three_notes_a_ticket_and_two_hundred_in_all() {
     assert!(merged(f).get("ticketNotes").is_none());
 }
 
+/// The typed form (`Kept::typed`, IND-G4a, tehas-obeya#329) answers what
+/// the loose reads pull off the fragment, on the sample bytes tehas-obeya
+/// parses: `merge` answers exactly the bytes the typed form describes.
+#[test]
+fn the_typed_form_answers_the_sample_as_the_loose_reads_do() {
+    let obeya = "http://obeya.tehas";
+    let body =
+        std::fs::read(std::path::Path::new(crate::samples::DIR).join("fragment.json")).unwrap();
+    let k = fragment::read(&body, FACTORY, NOW).expect("the sample reads");
+    let t = k.typed(obeya, FACTORY).expect("typed");
+    assert_eq!(t.factory, FACTORY);
+    assert_eq!(
+        t.menu,
+        Some(fragment::MenuItem {
+            open: Some("page".into())
+        })
+    );
+    assert_eq!(
+        t.notes,
+        [
+            fragment::Note {
+                issue: 418,
+                text: fragment::NoteText::Question,
+            },
+            fragment::Note {
+                issue: 431,
+                text: fragment::NoteText::Stopped,
+            },
+        ]
+    );
+    // What merge answers the dashboard is what the typed form says: the
+    // item, and the notes with their links.
+    let open = t.menu.as_ref().unwrap().open.clone().unwrap();
+    assert_eq!(
+        t.notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
+        [NOTE_TEXTS[0], NOTE_TEXTS[1]]
+    );
+    let empty = bridge_answer(false, None, None, NOW);
+    let v = fragment::merge(empty, Some(&k), obeya, FACTORY, NOW);
+    assert_eq!(
+        v["menu"],
+        json!([{"id": fragment::ITEM, "label": fragment::LABEL,
+                "url": format!("{obeya}/f/{FACTORY}/"), "open": open}])
+    );
+    let rebuilt: Vec<Value> = t
+        .notes
+        .iter()
+        .map(|n| {
+            json!({"issue": n.issue, "text": n.text.as_str(),
+                   "link": format!("{NOTE_LINK}{}", n.issue)})
+        })
+        .collect();
+    assert_eq!(v["ticketNotes"], json!(rebuilt));
+}
+
+#[test]
+fn a_broken_fragment_is_refused_typed_as_the_loose_read_refuses_it() {
+    let bare = bridge_answer(false, None, None, NOW);
+    // Not of this version, not for this factory, not an object: the typed
+    // form answers nothing, and merge leaves the answer as it is.
+    let mut no_version = good();
+    no_version["fragment"] = json!(2);
+    let mut other = good();
+    other["factory"] = json!("acme-api");
+    for f in [json!(null), json!("x"), no_version, other] {
+        let k = kept(f);
+        assert_eq!(k.typed(OBEYA, FACTORY), None);
+        assert_eq!(
+            fragment::merge(bare.clone(), Some(&k), OBEYA, FACTORY, NOW),
+            bare
+        );
+    }
+    // A broken element is dropped alone on both sides: an item of another
+    // id is passed by, an `open` tehas does not know is left out, and a
+    // note of free text or of issue 0 goes, leaving the bytes as if the
+    // fragment had carried only the elements the typed form answers.
+    let mut f = good();
+    f["menu"] = json!([
+        {"id": "ticket", "label": "Tickets", "url": format!("{OBEYA}/f/{FACTORY}/")},
+        {"id": fragment::ITEM, "label": fragment::LABEL,
+         "url": format!("{OBEYA}/f/{FACTORY}/"), "open": "window"},
+    ]);
+    f["ticketNotes"] = json!([
+        {"issue": 0, "text": NOTE_TEXTS[0]},
+        {"issue": 42, "text": "alice asked about this"},
+        {"issue": 43, "text": NOTE_TEXTS[1]},
+    ]);
+    let k = kept(f);
+    let t = k.typed(OBEYA, FACTORY).expect("typed");
+    assert_eq!(t.menu, Some(fragment::MenuItem { open: None }));
+    assert_eq!(
+        t.notes,
+        [fragment::Note {
+            issue: 43,
+            text: fragment::NoteText::Stopped
+        }]
+    );
+    let v = fragment::merge(bare, Some(&k), OBEYA, FACTORY, NOW);
+    assert_eq!(v["menu"][0]["id"], fragment::ITEM);
+    assert!(v["menu"][0].get("open").is_none(), "{}", v["menu"][0]);
+    assert_eq!(
+        v["ticketNotes"],
+        json!([{"issue": 43, "text": NOTE_TEXTS[1], "link": format!("{NOTE_LINK}43")}])
+    );
+}
+
 /// The fragment industry takes whole, as a sample tehas-obeya builds its
 /// own against (see `samples`): Obeya at `http://obeya.tehas`, a note of
 /// each text, and every element of it reaches the bridge.

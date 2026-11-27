@@ -31,6 +31,118 @@ pub struct Event {
     pub fields: Map<String, Value>,
 }
 
+/// The kind of one event of the flow: the word the producers write under
+/// `kind` in [`Event::fields`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A mark put on or taken off.
+    Label,
+    /// A comment, whole.
+    Comment,
+    /// A state industry derived and kept.
+    State,
+    /// The state now, when industry keeps no history of it.
+    StateNow,
+    /// A press industry kept.
+    Press,
+    /// A run of the factory's sessions, or a running cycle.
+    Factory,
+}
+
+impl Kind {
+    /// The word the producers write under `kind`, and [`Kind::parse`] reads.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Label => "label",
+            Kind::Comment => "comment",
+            Kind::State => "state",
+            Kind::StateNow => "state_now",
+            Kind::Press => "press",
+            Kind::Factory => "factory",
+        }
+    }
+
+    /// [`None`] for a word no producer writes.
+    fn parse(name: &str) -> Option<Kind> {
+        [
+            Kind::Label,
+            Kind::Comment,
+            Kind::State,
+            Kind::StateNow,
+            Kind::Press,
+            Kind::Factory,
+        ]
+        .into_iter()
+        .find(|k| k.as_str() == name)
+    }
+}
+
+/// A `label` event's action: the mark was put on, or taken off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Added,
+    Removed,
+}
+
+/// What a `state` event was read from: the words [`state_events`] writes
+/// from `queue::ticket::Source`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadFrom {
+    Factory,
+    App,
+    Person,
+    Bot,
+}
+
+/// A `comment` event's id: GitHub's number where it is one, its text
+/// otherwise, as [`timeline_events`] reads it from the comment's id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommentRef {
+    Number(u64),
+    Other(String),
+}
+
+/// One event's own fields, typed (IND-G4a, tehas-obeya#329): only what the
+/// producers write for the event's [`Kind`], as plain Rust types. The
+/// loose [`Event::fields`] stays the wire: [`Event::to_json`] still answers
+/// the bytes, `debug.json` pinning them. What the producers write as null
+/// forever has no field here: `plan_line` and `turn` of a `factory` event
+/// are never read, only passed on whole, and `press_kind`, `choice` and
+/// `refused` of a `press` are null (see [`press_events`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Payload {
+    Label {
+        action: Action,
+        label: String,
+    },
+    Comment {
+        id: CommentRef,
+        url: String,
+        body: String,
+        by_bot: bool,
+    },
+    State {
+        from: String,
+        to: String,
+        says: String,
+        read_from: ReadFrom,
+    },
+    StateNow {
+        state: String,
+    },
+    /// `wrote` is the link of the comment the press wrote, when it wrote one.
+    Press {
+        words: String,
+        wrote: Option<String>,
+    },
+    Factory {
+        from: String,
+        started: Option<String>,
+        ended: Option<String>,
+        input: Option<String>,
+    },
+}
+
 impl Event {
     fn new(at: i64, who: Option<&str>, kind: &str, rest: Value) -> Event {
         let mut fields = Map::new();
@@ -42,6 +154,89 @@ impl Event {
             at,
             who: who.filter(|w| !w.is_empty()).map(str::to_owned),
             fields,
+        }
+    }
+
+    /// The event's kind: [`None`] when `fields` has no `kind`, or one no
+    /// producer writes.
+    pub fn kind(&self) -> Option<Kind> {
+        self.fields
+            .get("kind")
+            .and_then(Value::as_str)
+            .and_then(Kind::parse)
+    }
+
+    /// The event's own fields in the typed form: what the producer of its
+    /// [`kind`] writes, as plain Rust types. [`None`] when `kind` is not
+    /// the flow's, or a field of its kind is missing or of another shape
+    /// than the producer writes. Beside it the loose `fields` and
+    /// [`Event::to_json`] are unchanged: the debug answer's bytes are what
+    /// they were.
+    pub fn payload(&self) -> Option<Payload> {
+        let text = |k: &str| {
+            self.fields
+                .get(k)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let opt = |k: &str| match self.fields.get(k) {
+            Some(Value::String(s)) => Some(Some(s.clone())),
+            None | Some(Value::Null) => Some(None),
+            Some(_) => None,
+        };
+        match self.kind()? {
+            Kind::Label => Some(Payload::Label {
+                action: match text("action")?.as_str() {
+                    "added" => Action::Added,
+                    "removed" => Action::Removed,
+                    _ => return None,
+                },
+                label: text("label")?,
+            }),
+            Kind::Comment => Some(Payload::Comment {
+                id: match self.fields.get("id")? {
+                    Value::Number(n) => CommentRef::Number(n.as_u64()?),
+                    Value::String(s) => CommentRef::Other(s.clone()),
+                    _ => return None,
+                },
+                url: text("url")?,
+                body: text("body")?,
+                by_bot: self.fields.get("by_bot").and_then(Value::as_bool)?,
+            }),
+            Kind::State => Some(Payload::State {
+                from: text("from")?,
+                to: text("to")?,
+                says: text("says")?,
+                read_from: match text("read_from")?.as_str() {
+                    "factory" => ReadFrom::Factory,
+                    "app" => ReadFrom::App,
+                    "person" => ReadFrom::Person,
+                    "bot" => ReadFrom::Bot,
+                    _ => return None,
+                },
+            }),
+            Kind::StateNow => Some(Payload::StateNow {
+                state: text("state")?,
+            }),
+            Kind::Press => Some(Payload::Press {
+                words: text("words")?,
+                wrote: match self.fields.get("wrote") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Object(m)) => {
+                        m.get("what")
+                            .and_then(Value::as_str)
+                            .filter(|w| *w == "comment")?;
+                        Some(m.get("url").and_then(Value::as_str).map(str::to_owned)?)
+                    }
+                    Some(_) => return None,
+                },
+            }),
+            Kind::Factory => Some(Payload::Factory {
+                from: text("from")?,
+                started: opt("started")?,
+                ended: opt("ended")?,
+                input: opt("input")?,
+            }),
         }
     }
 
@@ -94,7 +289,7 @@ pub fn timeline_events(
         out.push(Event::new(
             at.secs(),
             who(e.by.as_ref()),
-            "label",
+            Kind::Label.as_str(),
             json!({"action": action, "label": name(mark)}),
         ));
     }
@@ -119,7 +314,7 @@ pub fn timeline_events(
         out.push(Event::new(
             c.created.secs(),
             by,
-            "comment",
+            Kind::Comment.as_str(),
             json!({
                 "id": id,
                 "url": c.link.as_str(),
@@ -158,7 +353,7 @@ pub fn state_events(history: &[HistoryRow]) -> Vec<Event> {
             Event::new(
                 h.at,
                 who,
-                "state",
+                Kind::State.as_str(),
                 json!({"from": h.before, "to": h.after, "says": h.what, "read_from": read_from}),
             )
         })
@@ -167,7 +362,7 @@ pub fn state_events(history: &[HistoryRow]) -> Vec<Event> {
 
 /// The ticket's state now, when industry keeps no history of it.
 pub fn state_now(at: i64, state: &str) -> Event {
-    Event::new(at, None, "state_now", json!({"state": state}))
+    Event::new(at, None, Kind::StateNow.as_str(), json!({"state": state}))
 }
 
 /// The presses industry kept: each one that reached the forge, with the
@@ -186,7 +381,7 @@ pub fn press_events(presses: &[ChatRow]) -> Vec<Event> {
             Event::new(
                 p.at,
                 Some(&p.login),
-                "press",
+                Kind::Press.as_str(),
                 json!({"press_kind": null, "choice": null, "words": p.text,
                        "wrote": wrote, "refused": null}),
             )
@@ -223,7 +418,7 @@ pub fn factory_events(
         out.push(Event::new(
             at,
             s["by"].as_str(),
-            "factory",
+            Kind::Factory.as_str(),
             json!({
                 "from": from.name(),
                 "plan_line": s,
@@ -531,6 +726,255 @@ mod tests {
                 (9, "comment"),
                 (9, "factory")
             ]
+        );
+    }
+
+    #[test]
+    fn the_typed_form_answers_what_the_producers_write() {
+        let ready = Mark::Act(tehas_ports::Act::Approve);
+        let item = item(
+            vec![event(
+                Happened::Marked(ready.clone()),
+                PERSON,
+                Some("2026-11-20T10:00:00Z"),
+            )],
+            vec![
+                comment(
+                    "7",
+                    account("acme-bot", AccountKind::Bot),
+                    "2026-11-20T10:05:00Z",
+                    QUESTION,
+                    Vec::new(),
+                ),
+                comment(
+                    "c-3",
+                    account(PERSON, AccountKind::Person),
+                    "2026-11-20T10:06:00Z",
+                    "fine",
+                    Vec::new(),
+                ),
+            ],
+        );
+        let name = |m: &Mark| format!("name of {m:?}");
+        let text = |m: &Marker| format!("<!-- {m:?} -->");
+        let events = timeline_events(&item, &machine(), &name, &text);
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].kind(), Some(Kind::Label));
+        assert_eq!(
+            events[0].payload(),
+            Some(Payload::Label {
+                action: Action::Added,
+                label: name(&ready),
+            })
+        );
+        // The loose bytes carry the same: to_json passes the fields through.
+        assert_eq!(events[0].to_json()["action"], json!("added"));
+        assert_eq!(
+            events[0].to_json()["label"],
+            json!(name(&ready)),
+            "{}",
+            events[0].to_json()
+        );
+        assert_eq!(events[1].kind(), Some(Kind::Comment));
+        assert_eq!(
+            events[1].payload(),
+            Some(Payload::Comment {
+                id: CommentRef::Number(7),
+                url: "https://example.org/c/7".into(),
+                body: QUESTION.into(),
+                by_bot: true,
+            })
+        );
+        assert_eq!(events[1].to_json()["id"], json!(7));
+        // A comment's id that is no number keeps its text in both forms.
+        assert_eq!(
+            events[2].payload(),
+            Some(Payload::Comment {
+                id: CommentRef::Other("c-3".into()),
+                url: "https://example.org/c/c-3".into(),
+                body: "fine".into(),
+                by_bot: false,
+            })
+        );
+        assert_eq!(events[2].to_json()["id"], json!("c-3"));
+
+        let states = state_events(&[HistoryRow {
+            at: 100,
+            before: "Waiting".into(),
+            after: "Ready".into(),
+            source: queue::ticket::Source::Person(PERSON.into()),
+            what: format!("{PERSON} added {READY}"),
+        }]);
+        assert_eq!(states[0].kind(), Some(Kind::State));
+        assert_eq!(
+            states[0].payload(),
+            Some(Payload::State {
+                from: "Waiting".into(),
+                to: "Ready".into(),
+                says: format!("{PERSON} added {READY}"),
+                read_from: ReadFrom::Person,
+            })
+        );
+        assert_eq!(states[0].to_json()["read_from"], json!("person"));
+
+        let now_is = state_now(300, "Queued");
+        assert_eq!(now_is.kind(), Some(Kind::StateNow));
+        assert_eq!(
+            now_is.payload(),
+            Some(Payload::StateNow {
+                state: "Queued".into()
+            })
+        );
+
+        let presses = press_events(&[
+            ChatRow {
+                id: 1,
+                login: PERSON.into(),
+                at: 200,
+                kind: ChatKind::Press,
+                text: format!("{PERSON} answered: Per address"),
+                logged: Some("https://example.org/c/1".into()),
+                shaped: false,
+            },
+            ChatRow {
+                id: 2,
+                login: PERSON.into(),
+                at: 201,
+                kind: ChatKind::Press,
+                text: "again".into(),
+                logged: None,
+                shaped: false,
+            },
+        ]);
+        assert_eq!(presses[0].kind(), Some(Kind::Press));
+        assert_eq!(
+            presses[0].payload(),
+            Some(Payload::Press {
+                words: format!("{PERSON} answered: Per address"),
+                wrote: Some("https://example.org/c/1".into()),
+            })
+        );
+        assert_eq!(
+            presses[0].to_json()["wrote"]["url"],
+            json!("https://example.org/c/1")
+        );
+        assert_eq!(
+            presses[1].payload(),
+            Some(Payload::Press {
+                words: "again".into(),
+                wrote: None,
+            })
+        );
+        assert!(presses[1].to_json()["wrote"].is_null());
+
+        let line = json!({"id": "plan-5-2", "issue": 5, "kind": "plan", "turn": 2,
+                         "startedAt": "2026-11-20T10:00:00Z", "input": "Per address"});
+        let lines: SessionLines =
+            serde_json::from_value(json!({"sessions": [line.clone()]})).unwrap();
+        let got = factory_events(Some(&lines), None, 5, 0);
+        assert_eq!(got[0].kind(), Some(Kind::Factory));
+        assert_eq!(
+            got[0].payload(),
+            Some(Payload::Factory {
+                from: FactoryTool::Sessions.name().into(),
+                started: Some("2026-11-20T10:00:00Z".into()),
+                ended: None,
+                input: Some("Per address".into()),
+            })
+        );
+        // plan_line and turn stay on the loose side, whole.
+        assert_eq!(got[0].to_json()["plan_line"], line);
+        assert_eq!(got[0].to_json()["turn"], json!(2));
+    }
+
+    /// Every event of the debug sample comes from the producers, so every
+    /// one of them answers the typed form (the bytes themselves stay pinned
+    /// by `samples/obeya/debug.json` and the tests above).
+    #[test]
+    fn every_sample_event_answers_the_typed_form() {
+        let sample: Value = serde_json::from_str(include_str!(
+            "../../workshop/tests/samples/obeya/debug.json"
+        ))
+        .unwrap();
+        let events = sample["body"]["events"].as_array().unwrap();
+        assert!(!events.is_empty());
+        for e in events {
+            let kind = e["kind"].as_str().unwrap();
+            assert!(Kind::parse(kind).is_some(), "{kind} is no flow kind");
+            let mut fields = e.as_object().unwrap().clone();
+            let at = epoch(fields.remove("at").unwrap().as_str().unwrap()).unwrap();
+            let who = fields
+                .remove("who")
+                .and_then(|w| w.as_str().map(str::to_owned));
+            let event = Event { at, who, fields };
+            // The typed values are the sample's own bytes, not just Some:
+            // a wrong key read that still answers a string would fail here.
+            match event
+                .payload()
+                .unwrap_or_else(|| panic!("{e} answers nothing"))
+            {
+                Payload::Label { label, .. } => assert_eq!(label, e["label"].as_str().unwrap()),
+                Payload::Comment {
+                    url, body, by_bot, ..
+                } => {
+                    assert_eq!(url, e["url"].as_str().unwrap());
+                    assert_eq!(body, e["body"].as_str().unwrap());
+                    assert_eq!(by_bot, e["by_bot"].as_bool().unwrap());
+                }
+                Payload::State { from, to, says, .. } => {
+                    assert_eq!(from, e["from"].as_str().unwrap());
+                    assert_eq!(to, e["to"].as_str().unwrap());
+                    assert_eq!(says, e["says"].as_str().unwrap());
+                }
+                Payload::StateNow { state } => assert_eq!(state, e["state"].as_str().unwrap()),
+                Payload::Press { words, .. } => assert_eq!(words, e["words"].as_str().unwrap()),
+                Payload::Factory { from, .. } => assert_eq!(from, e["from"].as_str().unwrap()),
+            }
+        }
+    }
+
+    #[test]
+    fn an_event_the_producers_never_write_is_refused_typed_and_answered_as_before() {
+        let mk = |fields: Value| Event {
+            at: 0,
+            who: None,
+            fields: fields.as_object().unwrap().clone(),
+        };
+        let no_kind = mk(json!({"body": "x"}));
+        assert_eq!(no_kind.kind(), None);
+        assert_eq!(no_kind.payload(), None);
+        let other = mk(json!({"kind": "push", "body": "x"}));
+        assert_eq!(other.kind(), None);
+        assert_eq!(other.payload(), None);
+        // A comment without an id or a body: the kind reads, the shape does not.
+        let broken = mk(json!({"kind": "comment", "url": "u", "by_bot": true}));
+        assert_eq!(broken.kind(), Some(Kind::Comment));
+        assert_eq!(broken.payload(), None);
+        // The loose side is untouched: to_json answers the bytes it always did.
+        assert_eq!(
+            broken.to_json(),
+            json!({"at": "1970-01-01T00:00:00Z", "who": null,
+                   "kind": "comment", "url": "u", "by_bot": true})
+        );
+        for odd in [
+            json!({"kind": "comment", "id": 1, "url": "u", "body": "", "by_bot": "yes"}),
+            json!({"kind": "label", "action": "kept", "label": "x"}),
+            json!({"kind": "state", "from": "a", "to": "b", "says": "c", "read_from": "moon"}),
+            json!({"kind": "press", "words": "w", "wrote": {"what": "label", "url": "u"}}),
+            json!({"kind": "factory", "from": "x", "started": 1}),
+            // A url or a wrote of the wrong JSON type is refused, null included.
+            json!({"kind": "comment", "id": 1, "url": null, "body": "", "by_bot": true}),
+            json!({"kind": "press", "words": "w", "wrote": 7}),
+        ] {
+            assert_eq!(mk(odd.clone()).payload(), None, "{odd}");
+        }
+        // An explicit null wrote is the same answer as a missing one: no comment.
+        assert_eq!(
+            mk(json!({"kind": "press", "words": "w", "wrote": null})).payload(),
+            Some(Payload::Press {
+                words: "w".to_owned(),
+                wrote: None
+            })
         );
     }
 
