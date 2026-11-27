@@ -838,7 +838,10 @@ fn respond(
         // fields read is told apart by its type events.
         if query.contains("ISSUE_TYPE_ADDED_EVENT") {
             // The board's question of the open work asks the type events
-            // too; it is the one of them that sends a history's cursor.
+            // too; it is the one of them that sends a history's cursor. That
+            // `cursor` variable is all that tells it apart here, so a change
+            // to the board's question (ports::board::list_question) that
+            // drops or renames it must change this test too.
             if let Some(issues) = &script.open_work
                 && body["variables"].get("cursor").is_some()
             {
