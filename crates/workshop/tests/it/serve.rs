@@ -116,6 +116,7 @@ fn setup(mcp_url: &str) -> Setup {
     std::fs::create_dir_all(d.path().join("state")).unwrap();
     std::fs::create_dir_all(d.path().join("log")).unwrap();
     std::fs::create_dir_all(d.path().join("bin")).unwrap();
+    std::fs::create_dir_all(d.path().join("home")).unwrap();
     Setup {
         d,
         repo,
@@ -125,6 +126,11 @@ fn setup(mcp_url: &str) -> Setup {
 }
 
 impl Setup {
+    /// serve's HOME, where it writes pi's settings.
+    fn home(&self) -> PathBuf {
+        self.d.path().join("home")
+    }
+
     fn secrets(&self) -> PathBuf {
         let s = self.d.path().join("secrets");
         std::fs::create_dir_all(&s).unwrap();
@@ -200,7 +206,7 @@ impl Setup {
     }
 
     fn command(&self, secrets: &Path, github: &str) -> tokio::process::Command {
-        let mut c = tokio::process::Command::new(env!("CARGO_BIN_EXE_industry-workshop"));
+        let mut c = tokio::process::Command::from(crate::program::workshop(&self.home()));
         let bin = self.d.path().join("bin");
         c.arg("serve")
             .arg("--repo")
@@ -640,6 +646,35 @@ async fn serves_a_factory_end_to_end() {
     assert_eq!(factory.trim(), "acme-industry[bot]");
     let hosts = std::fs::read_to_string(s.d.path().join("state/gh/hosts.yml")).unwrap();
     assert!(hosts.contains(fake::TOKEN));
+}
+
+/// pi's settings are written under the HOME serve is given, and so never
+/// under the user's real home when a test runs serve.
+#[tokio::test]
+async fn pi_s_settings_are_written_under_serve_s_home() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let gh = fake::start(fake::Script::default());
+    let s = setup(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let _served = s.serve(&secrets, &gh.url).await;
+    let settings = s.home().join(".pi/agent/settings.json");
+    let mut doc = Value::Null;
+    for _ in 0..600 {
+        if let Ok(text) = std::fs::read_to_string(&settings)
+            && let Ok(v) = serde_json::from_str::<Value>(&text)
+        {
+            doc = v;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        doc["shellPath"],
+        env!("CARGO_BIN_EXE_industry-workshop"),
+        "{}: {doc}",
+        settings.display()
+    );
 }
 
 /// `Scrub` has tests of its own. This one is of the wiring: that what serve

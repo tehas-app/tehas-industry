@@ -1111,7 +1111,9 @@ async fn say_with_a_bad_viewer_is_400() {
 #[tokio::test]
 async fn queue_cli_posts_move() {
     let s = server().await;
-    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_industry-workshop"))
+    let home = testing::TestDir::new("workshop-home");
+    let queue = || tokio::process::Command::from(crate::program::workshop(&home));
+    let out = queue()
         .args(["queue", FACTORY, &pin9(0).to_string()])
         .env("INDUSTRY_WORKSHOP_LISTEN", s.addr.to_string())
         .output()
@@ -1139,7 +1141,7 @@ async fn queue_cli_posts_move() {
     assert_eq!(printed["order"]["priority"], json!([{"issue": 9}]));
 
     // A refused move: its reason, and exit 1.
-    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_industry-workshop"))
+    let out = queue()
         .args(["queue", FACTORY, r#"{"kind":"loose","issue":2,"at":0}"#])
         .env("INDUSTRY_WORKSHOP_LISTEN", s.addr.to_string())
         .output()
@@ -1149,7 +1151,7 @@ async fn queue_cli_posts_move() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("keeps its chain order"));
 
     // With no move, the queue as it stands.
-    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_industry-workshop"))
+    let out = queue()
         .args(["queue", FACTORY])
         .env("INDUSTRY_WORKSHOP_LISTEN", s.addr.to_string())
         .output()
@@ -1162,8 +1164,9 @@ async fn queue_cli_posts_move() {
 
 #[tokio::test]
 async fn queue_cli_fails_closed() {
+    let home = testing::TestDir::new("workshop-home");
     let run = |args: &[&str], listen: Option<&str>| {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_industry-workshop"));
+        let mut c = crate::program::workshop(&home);
         c.args(args).env_remove("INDUSTRY_WORKSHOP_LISTEN");
         if let Some(l) = listen {
             c.env("INDUSTRY_WORKSHOP_LISTEN", l);
@@ -1516,8 +1519,9 @@ async fn without_a_wizard_there_is_no_frame_page_and_no_wizard_route() {
 /// apart from text that is not JSON at all.
 #[test]
 fn queue_cli_names_a_bad_move() {
+    let home = testing::TestDir::new("workshop-home");
     let stderr = |m: &str| {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_industry-workshop"))
+        let out = crate::program::workshop(&home)
             .args(["queue", FACTORY, m])
             .env("INDUSTRY_WORKSHOP_LISTEN", "127.0.0.1:9")
             .output()
