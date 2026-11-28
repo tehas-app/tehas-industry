@@ -161,8 +161,10 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   live --json, usage --json <project>, or factory drain,
                   undrain, hold, api, status, disk [--full], clean
                   [--dry-run], history, history --issue <n>, order, order
-                  clear, order --issues <list> --only or plugin-skills
-                  --chat <obeya|wizard|assistant>, each of a
+                  clear, order --issues <list> --only, plugin-skills
+                  --chat <obeya|wizard|assistant>, answer <n> <choice>
+                  --by <login>, answer <n> --text - --by <login> or
+                  question <n>, each of a
                   <project> that is a factory of [workshop], with
                   --state for status --json, and for usage and live unless
                   [gateway] records is set: the gateway's state directory is
