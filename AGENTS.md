@@ -171,7 +171,7 @@ adds it to `retired.names`, and `crates/xtask/tests/it/retired.rs` fails when it
 comes back anywhere but tests and docs. The list's header names the files it
 reads.
 
-`api/surface-1.0.txt` lists every public name, written by `cargo xtask
+`api/surface-2.0.txt` lists every public name, written by `cargo xtask
 surface` from the code; `docs/contract.md` says what is public.
 `crates/xtask/tests/it/surface.rs` fails when a listed name is gone from the
 code, and when the file is stale. A change that adds a command, flag,
