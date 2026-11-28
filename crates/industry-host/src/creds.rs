@@ -364,9 +364,13 @@ fn restart_readers<R: Runner>(
     layer: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
+    fn strs(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_owned()).collect()
+    }
     for unit in readers(layer) {
         let restart = || {
-            r.ask("systemctl", &["try-restart".to_owned(), (*unit).to_owned()])
+            let again = provision::systemd_argv("try-restart", &[], unit);
+            r.ask(again[0], &strs(&again[1..]))
                 .map_err(|e| e.to_string())
         };
         let mut out = restart()?;
@@ -374,11 +378,9 @@ fn restart_readers<R: Runner>(
             say(&format!(
                 "{unit} hit its start limit: systemctl reset-failed {unit}, then one more try"
             ));
+            let clear = provision::systemd_argv("reset-failed", &[], unit);
             let reset = r
-                .ask(
-                    "systemctl",
-                    &["reset-failed".to_owned(), (*unit).to_owned()],
-                )
+                .ask(clear[0], &strs(&clear[1..]))
                 .map_err(|e| e.to_string())?;
             if !reset.ok() {
                 return Err(format!(
