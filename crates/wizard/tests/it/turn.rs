@@ -756,3 +756,52 @@ async fn the_last_answer_runs_its_propose_and_keeps_its_offer() {
     assert_eq!(last.text, turn::ON_THE_CARD);
     assert_eq!(last.choices, Some(vec!["Yes, that panel".to_owned()]));
 }
+
+/// The ledger read stands at the head of every round: `Store::count`
+/// maps a failure of any of its five SUM/COUNT queries to an `Err`
+/// (`crates/wizard/src/store.rs:879` to `933`), and the turn read it at
+/// `crates/wizard/src/turn.rs:244` (at 62987069) before every ask, so
+/// a read that failed on a later round ended the turn with the Rest
+/// note and no further ask. This test drops the lines table from
+/// inside the first round's memory tool, so the read at the head of
+/// the second round is the one that fails: the model is asked once,
+/// and the note stands. It pins that behaviour and passes against the
+/// code as it stood at 62987069; a turn that folded its own figures
+/// instead of reading would ask again.
+#[tokio::test]
+async fn a_round_that_cannot_read_the_ledger_ends_the_turn() {
+    let dir = testing::TestDir::new("wizard-turn-ledger-fails");
+    let github = fake::start();
+    let (t, _) = common::tools(&dir, &github.url);
+    // The memory bin of the first round drops the lines table: the
+    // reads of the loop's head that name lines fail from then on, while
+    // the writes of the answer (its tokens, on drafts and uses) stand.
+    let db = dir.join("wizard.db");
+    let bin = dir.join("vipune-drops-lines");
+    common::write_script(
+        &bin,
+        &format!(
+            "#!/bin/sh\npython3 -c 'import sqlite3,sys;\
+c=sqlite3.connect(sys.argv[1],timeout=10);c.execute(\"DROP TABLE lines\");\
+c.commit();c.close()' '{}'\ncat <<'EOF'\n{{\"results\": [{{\"content\": \"a memory\", \
+\"similarity\": 0.8}}]}}\nEOF\n",
+            db.display()
+        ),
+    );
+    let tools = t.with_memory_bin(bin.to_str().unwrap());
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
+    store.say(draft, "a day view", NOW).unwrap();
+    let model = Script::new(vec![
+        calls(vec![memory_call()]),
+        says("Words of an ask that a failed read must stop."),
+    ]);
+    let out = turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await;
+    assert!(matches!(out, Outcome::Refused(Refusal::Rest)), "{out:?}");
+    // The second round read the ledger and failed it: the model is
+    // never asked the second time.
+    assert_eq!(model.calls(), 1);
+    assert_eq!(model.asked().len(), 1);
+    // The turn made no answer and no more model calls: the draft stands.
+    assert!(store.draft(draft).unwrap().is_some());
+}
