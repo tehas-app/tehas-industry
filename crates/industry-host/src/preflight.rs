@@ -223,17 +223,15 @@ pub fn fix_steps(fix: Fix, bridge_if: &str) -> Vec<Step> {
                 args(&["install", "-y", "-q", "incus"]),
             ),
         ],
-        Fix::DockerForward => vec![
-            Step::new(
-                "the bridge's DOCKER-USER rules",
-                "systemctl",
-                args(&["enable", "--now", "industry-forward.service"]),
-            )
-            .unless_cmd(
-                "systemctl",
-                &["is-enabled", "--quiet", "industry-forward.service"],
-            ),
-        ],
+        Fix::DockerForward => {
+            let on = provision::systemd_argv("enable", &["--now"], "industry-forward.service");
+            let probe =
+                provision::systemd_argv("is-enabled", &["--quiet"], "industry-forward.service");
+            vec![
+                Step::new("the bridge's DOCKER-USER rules", on[0], args(&on[1..]))
+                    .unless_cmd(probe[0], &probe[1..]),
+            ]
+        }
         Fix::Ufw => ["allow in on", "route allow in on", "route allow out on"]
             .iter()
             .map(|rule| {
@@ -358,7 +356,8 @@ pub fn gather<R: HostRunner>(r: &R) -> Result<Facts, String> {
     let kernel = text(r, "uname", &["-r"])
         .and_then(|t| parse_kernel(t.trim()))
         .ok_or("cannot read the kernel version (uname -r)")?;
-    let systemd = text(r, "systemctl", &["--version"])
+    let ver = provision::systemd_argv_no_unit("--version", &[]);
+    let systemd = text(r, ver[0], &ver[1..])
         .and_then(|t| parse_systemd(&t))
         .ok_or("cannot read the systemd version (systemctl --version)")?;
     let nets = parse_nets(
@@ -386,7 +385,10 @@ pub fn gather<R: HostRunner>(r: &R) -> Result<Facts, String> {
             .ok()
             .flatten()
             .map(|v| (v.major, v.minor)),
-        docker: yes(r, "systemctl", &["is-active", "--quiet", "docker"]),
+        docker: {
+            let active = provision::systemd_argv("is-active", &["--quiet"], "docker");
+            yes(r, active[0], &active[1..])
+        },
         ufw: text(r, "ufw", &["status"]).is_some_and(|t| t.contains("Status: active")),
         firewalld: yes(r, "firewall-cmd", &["--state"]),
         nets,

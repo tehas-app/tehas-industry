@@ -589,10 +589,11 @@ pub fn run<R: HostRunner>(
             let off: Vec<Step> = enabled
                 .iter()
                 .map(|u| {
+                    let off = provision::systemd_argv("disable", &["--now"], u);
                     Step::new(
                         &format!("turn off {u}, which was off before"),
-                        "systemctl",
-                        vec!["disable".into(), "--now".into(), (*u).to_owned()],
+                        off[0],
+                        strs(&off[1..]),
                     )
                 })
                 .collect();
@@ -850,30 +851,19 @@ fn settle<R: HostRunner>(
         return Err(format!("the units: {}", out.failure()));
     }
     for u in check::running(s) {
-        let on = enabled.is_some()
-            && !r
-                .ask(
-                    "systemctl",
-                    &["is-enabled".to_owned(), "--quiet".to_owned(), u.to_owned()],
-                )
-                .is_ok_and(|o| o.ok());
+        let probe = provision::systemd_argv("is-enabled", &["--quiet"], u);
+        let on = enabled.is_some() && !r.ask(probe[0], &strs(&probe[1..])).is_ok_and(|o| o.ok());
         let step = if on {
             // Named before the step, so a step that fails halfway is
             // still turned off by the rollback.
             if let Some(e) = enabled.as_deref_mut() {
                 e.push(u);
             }
-            Step::new(
-                &format!("enable and start {u}"),
-                "systemctl",
-                vec!["enable".into(), "--now".into(), u.to_owned()],
-            )
+            let on = provision::systemd_argv("enable", &["--now"], u);
+            Step::new(&format!("enable and start {u}"), on[0], strs(&on[1..]))
         } else {
-            Step::new(
-                &format!("restart {u}"),
-                "systemctl",
-                vec!["try-restart".into(), u.to_owned()],
-            )
+            let again = provision::systemd_argv("try-restart", &[], u);
+            Step::new(&format!("restart {u}"), again[0], strs(&again[1..]))
         };
         run_steps(r, &[step], say)?;
     }

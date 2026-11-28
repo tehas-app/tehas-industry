@@ -1342,7 +1342,7 @@ async fn a_factory_whose_limit_cannot_be_read_gets_no_limit() {
     fake.set("a", |m| m.shown = failed(1, "tehas: limit: cannot read"));
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    let said = "a: no limit read: exit 1: tehas: limit: cannot read; no limit sent";
+    let said = "a: no limit read: tehas limit: exit 1: tehas: limit: cannot read; no limit sent";
 
     let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(log.contains(&said.to_owned()), "{log:?}");
@@ -1422,7 +1422,7 @@ async fn no_container_is_no_answer() {
         [
             // A factory industry has never read is not made managed by a
             // failure to read it.
-            "gone: no api answer: no such container",
+            "gone: no api answer: tehas api: no such container",
             "gone: 0 cycles, plan on, down"
         ]
     );
@@ -2267,7 +2267,7 @@ async fn a_managed_factory_whose_api_call_fails_still_gets_its_limit() {
         "its limit is still set, not left to expire: {calls:?}"
     );
     assert!(
-        log.contains(&"a: no api answer: exit 78: tehas: no instance".to_owned()),
+        log.contains(&"a: no api answer: tehas api: exit 78: tehas: no instance".to_owned()),
         "{log:?}"
     );
     assert_eq!(
@@ -2292,7 +2292,7 @@ async fn a_managed_factory_whose_api_call_fails_still_gets_its_limit() {
     let log = tick(&fake, &s, None, &mut m, T + 2 * API_EVERY).await;
     assert!(m.managed["a"]);
     assert!(
-        log.contains(&"a: no api answer: exit 78: tehas: no instance".to_owned()),
+        log.contains(&"a: no api answer: tehas api: exit 78: tehas: no instance".to_owned()),
         "{log:?}"
     );
 }
@@ -2349,7 +2349,7 @@ async fn a_factory_not_known_good_is_not_made_good_by_a_failure_to_read_it() {
         "{calls:?}"
     );
     assert!(
-        log.contains(&"a: no api answer: exit 78: tehas: no instance".to_owned()),
+        log.contains(&"a: no api answer: tehas api: exit 78: tehas: no instance".to_owned()),
         "{log:?}"
     );
 }

@@ -259,8 +259,7 @@ pub fn adopt<R: Runner>(
     let api = factory_api::factory::api_args();
     let probe = m.user_run(ids, &m.home(), &tehas_cmd(&api))?;
     let out = m.ask_in(runner, "tehas api", &probe)?;
-    let api = factory_api::Api::parse(&String::from_utf8_lossy(&out))
-        .map_err(|e| format!("tehas api: {e}"))?;
+    let api = factory_api::Api::read("tehas api", &out)?;
     if !api.has(FEATURE) {
         return Err(format!(
             "the machine's tehas has no {FEATURE}; move it to a release that has it first"

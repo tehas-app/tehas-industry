@@ -133,14 +133,11 @@ pub fn skipped(s: &Settings, name: &str) -> Option<String> {
 /// not read or a factory that lacks a feature is an error, and nothing
 /// starts there: no label stands in (rule 2).
 pub fn can_start(answer: io::Result<Output>) -> Result<(), String> {
-    let out = answer.map_err(|e| format!("tehas api: {e}"))?;
-    if !out.ok() {
-        return Err(format!("tehas api: {}", out.failure()));
-    }
-    let text = std::str::from_utf8(&out.stdout).map_err(|_| "tehas api: not UTF-8".to_owned())?;
-    let api = factory_api::Api::parse(text.trim()).map_err(|e| format!("tehas api: {e}"))?;
-    api.check_manageable()
-        .map_err(|e| format!("tehas api: {e}"))
+    // The reader reads the answer and applies factory-api's own rule for
+    // what a manageable factory is; its words say how the probe failed.
+    factory_api::factory::api_read_ok(answer)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Ask factory `project` whether millwright may start work there, by its
@@ -157,29 +154,9 @@ pub async fn ask_can_start<B: Backend>(backend: &B, project: &str) -> Result<(),
 /// of `issue`. Anything else is an error, which the run reports: the
 /// decision comment stays, and the next run leaves the issue to a person.
 pub fn started(answer: io::Result<Output>, issue: u64) -> Result<(), String> {
-    let out = answer.map_err(|e| format!("tehas start {issue}: {e}"))?;
-    let code = out.status.unwrap_or(-1);
-    match factory_api::StartAsk::from_exit(code, &out.stderr) {
-        factory_api::StartAsk::Approved => {}
-        factory_api::StartAsk::Refused(why) => {
-            return Err(format!("tehas start {issue}: refused: {why}"));
-        }
-        // Broken, or an answer industry does not know: nothing it can
-        // count on was recorded.
-        _ => {
-            return Err(format!("tehas start {issue}: {}", out.failure()));
-        }
-    }
-    let text = std::str::from_utf8(&out.stdout)
-        .map_err(|_| format!("tehas start {issue}: its answer is not UTF-8"))?;
-    let answer =
-        factory_api::Start::parse(text.trim()).map_err(|e| format!("tehas start {issue}: {e}"))?;
-    if !answer.approved(issue) {
-        return Err(format!(
-            "tehas start {issue}: its answer records no host approval of #{issue}"
-        ));
-    }
-    Ok(())
+    // The reader takes a start only from an answer that records the host's
+    // approval of the issue asked for; its words say why nothing was.
+    factory_api::StartAsk::recorded(issue, answer)
 }
 
 /// The host start through a factory backend.

@@ -899,6 +899,24 @@ fn a_question_as_the_user_asks_and_fails_as_at_c22f742a() {
     assert_eq!(format!("{} {}", l.program, l.args.join(" ")), line);
 }
 
+/// A run on the host itself as a named user: the one line the adapter
+/// writes when `HostRunner::ask_as` is asked who and what (IND-G3 host
+/// rows S2). No login, the command's first word its program.
+#[test]
+fn a_host_run_as_a_user_takes_the_adapter_line() {
+    let cmd: Vec<String> = ["git", "clone", "--quiet", "u", "d"]
+        .iter()
+        .map(|w| (*w).to_owned())
+        .collect();
+    let l = provision::host_as_user("industry", &cmd);
+    assert_eq!(l.program, "runuser");
+    let words: Vec<&str> = l.args.iter().map(String::as_str).collect();
+    assert_eq!(
+        words,
+        ["-u", "industry", "--", "git", "clone", "--quiet", "u", "d"]
+    );
+}
+
 /// A run that outlives its bound got no answer, and what it was to change
 /// may have happened: the port says so, and the step fails in its words.
 #[test]

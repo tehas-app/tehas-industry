@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
+use factory_api::{History, Status};
 use millwright::Said;
 use millwright::factory::read::{self, Found};
 use millwright::factory::{self, Chain, Park};
@@ -222,7 +223,7 @@ impl Reads {
 }
 
 impl factory::SweepReads for Reads {
-    fn status(&self) -> String {
+    fn status(&self) -> Result<Status, String> {
         self.ask("status");
         let mut status: serde_json::Value = serde_json::from_str(include_str!(
             "../../../../vendor/tehas/api/status.quiet.json"
@@ -233,7 +234,7 @@ impl factory::SweepReads for Reads {
         for (k, v) in changed.as_object().unwrap() {
             status[k] = v.clone();
         }
-        status.to_string()
+        Status::parse(&status.to_string()).map_err(|e| e.to_string())
     }
 
     fn dispatch_log(&self) -> String {
@@ -253,9 +254,9 @@ impl factory::SweepReads for Reads {
             .block_on(factory::stops(&self.site, &Said::default()))
     }
 
-    fn history(&self) -> String {
+    fn history(&self) -> Result<History, String> {
         self.ask("history");
-        self.history.clone()
+        History::parse(&self.history).map_err(|e| e.to_string())
     }
 
     fn disk(&self) -> String {
@@ -433,10 +434,10 @@ impl factory::ParkReads for Reads {
         "fs /home/tehas 1024 9216 /\n".into()
     }
 
-    fn runs(&self, n: u64) -> String {
+    fn runs(&self, n: u64) -> Result<History, String> {
         assert_eq!(n, 12);
         self.ask("runs");
-        self.history.clone()
+        History::parse(&self.history).map_err(|e| e.to_string())
     }
 
     fn park(&self, n: u64, end: Option<At>) -> Result<Park, String> {

@@ -1859,7 +1859,7 @@ async fn gate_plugin_skills(
         }
     };
     let code = out.status.unwrap_or(-1);
-    match factory_api::PluginSkills::from_exit(code, &String::from_utf8_lossy(&out.stdout), chat) {
+    match factory_api::PluginSkills::read(code, &out.stdout, chat) {
         Ok(skills) => {
             println!("{}", serde_json::to_string(&skills).unwrap_or_default());
             record(&format!("{asked}: {} skills", skills.skills.len()));
@@ -1887,10 +1887,7 @@ async fn gate_answer(
     record: impl Fn(&str),
 ) -> ExitCode {
     let factory = provision::backend::Factory::new(backend, name);
-    let outcome = match factory.answer(ask).run().await {
-        Ok(out) => ask.outcome(&out),
-        Err(e) => Err(format!("tehas answer: {e}")),
-    };
+    let outcome = factory.answer(ask).run_answer(ask).await;
     match outcome.and_then(|o| {
         serde_json::to_string(&o)
             .map(|text| (o, text))
@@ -1933,10 +1930,7 @@ async fn gate_question(
         record(&format!("{asked}: refused: not an issue number"));
         return ExitCode::from(industry::gate::REFUSED);
     };
-    let outcome = match question.run().await {
-        Ok(out) => QuestionOutcome::read(issue, &out),
-        Err(e) => Err(format!("tehas question: {e}")),
-    };
+    let outcome = question.run_question(issue).await;
     match outcome.and_then(|o| {
         serde_json::to_string(&o)
             .map(|text| (o, text))

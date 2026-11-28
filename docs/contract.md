@@ -2429,6 +2429,41 @@ are in `retired.names`. `provision::backend`, the factory API's `Backend`
 over Incus, keeps its path. No `factory-api` item changes, so the
 end-to-end tests are not affected.
 
+### provision reads a factory's answer through factory-api's readers
+
+provision's callers decoded the factory's standard output by hand, called
+factory-api's parse helpers directly and wrote the `tehas ...` error words
+at the call site. IND-G3 slice S1 moves those reads onto factory-api's
+typed readers (the `tehas-reads-untyped` count, 93 to 63): lifecycle's
+limit, drain, api and status reads and its limit clear, the history gate's
+read of the features, the disk guard's cycles, history and api reads, the
+create, adopt and archive probes that run the command themselves and hold
+only the bytes, and the release's settings rules create reads back. The
+outputs are preserved: the same words, the same exit-code meanings (0 ok,
+3 not yet), and standard input unchanged through `Asked`.
+
+| Added | Kind | Readers |
+| --- | --- | --- |
+| `factory::Factory::limit_read`, `drain_read`, `drain_wait_read`, `api_read`, `status_read` and `limit_clear_ok`, with `factory::ReadFailure` (`Failed`, `Unreadable`, its words naming the command): the limit, drain, api and status answers and the limit clear, read into their types | `factory-api` methods and enum | provision's lifecycle. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
+| `factory::Factory::api_outcome` and `factory::ApiOutcome` (`Named`, `Silent`, `Broken`): `tehas api --json` for a reader that asks about its features: the object it named, one line of an answer that is no object, or why the command broke | `factory-api` method and enum | provision's history gate. Not the end-to-end tests |
+| `Api::read`, `History::read`, `DiskCycles::read` and `settings_rules::Rules::read`, and `factory::shown`: reading the bytes of a factory's answer with the command named in the reason, for a caller that runs the command itself through the machine port | `factory-api` methods and fn | provision's disk guard, adopt, archive and create. Not the end-to-end tests |
+| `factory::Factory::status_read_any`, `factory::Asked::run_history` and `factory::Asked::run_history_lines`, with `Status::read`, `HistoryLines::read` and `disk::Disk::read`: the status object read whatever the exit says (tehas prints it on an exit of 1 too), a history ask run and read into its type, and the bytes of a status, history lines or a disk read with the command named in the reason | `factory-api` methods | millwright's sweep, its `factory history` verb, park-evidence and disk. Not the end-to-end tests |
+| `factory::api_read_ok`, `factory::Factory::host_message_list_read`, `factory::Asked::run_answer` and `factory::Asked::run_question`, with `StartAsk::recorded`, `PluginSkills::read` and `RefreshAsk::read`: the api answer read and found fit to manage, the host messages read into their type, an answer or question ask run and settled to its outcome, and the plugin skills of a building and the refresh answers read from the bytes they printed | `factory-api` methods and fn | fleet's report, industry's millwright gate and gate verbs, the loop's tick and alerts. Not the end-to-end tests |
+
+### industry-host asks for a run on the host as a user through the machine port
+
+init's settings phase made the deploy key, probed the settings repository
+and cloned it by spelling the host's run-as-user line at its runner, four
+places over. IND-G3 host rows slice S2 moves the four runs onto the
+machine port: industry-host asks who and what, and the Incus adapter
+writes the line (the `tehas-install-layout` count, 25 to 21). What was
+asked does not change: the same commands, the same reachability retry
+loop, the same failure words.
+
+| Added | Kind | Readers |
+| --- | --- | --- |
+| `HostRunner::ask_as` and `provision::host_as_user`: a run of a command on the host as a named user, asked as a question is, its `runuser` line written by the adapter alone | host port method and fn | industry-host's settings phase, for the deploy key, the reachability probe and the settings clone. Internal: neither is on the surface list, and no `factory-api` item changes, so the end-to-end tests are not affected |
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

@@ -9,13 +9,13 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use crate::factory::{
-    AnswerAsk, Backend, Choice, Factory, OrderAsk, Output, api_args, drain_args, drain_wait_args,
-    limit_args, limit_clear_args, order_args, quote, state_pack_args, state_unpack_args,
-    status_args, status_text_args, update_args,
+    AnswerAsk, AnswerOutcome, Backend, Choice, Factory, OrderAsk, Output, QuestionOutcome,
+    api_args, api_read_ok, drain_args, drain_wait_args, limit_args, limit_clear_args, order_args,
+    quote, state_pack_args, state_unpack_args, status_args, status_text_args, update_args,
 };
 use crate::{
-    ChatHost, HostMessageLevel, HostMessageSet, LimitSet, OrderSet, history_all, refresh_pr_args,
-    start_args,
+    ChatHost, HistoryLines, HostMessageLevel, HostMessageSet, LimitSet, OrderSet, Status,
+    history_all, refresh_pr_args, start_args,
 };
 
 const COMMANDS: &str = include_str!("../../../../vendor/tehas/api/commands.txt");
@@ -406,6 +406,260 @@ fn the_history_read_names_each_way_it_has_no_history() {
     assert!(matches!(read(&a, None), Err(HistoryFailure::Failed(_))));
 }
 
+/// The handle's typed reads of an answer: each runs its command, reads the
+/// answer into its type, and says its command and the way it failed.
+/// provision's readers call these instead of decoding and parsing by hand.
+#[test]
+fn a_typed_read_reads_its_answer_or_names_its_command() {
+    use crate::factory::ReadFailure;
+
+    // The limit: exit 0 answers, and only exit 0.
+    let a = answers(
+        0,
+        include_str!("../../../../vendor/tehas/api/limit.sample.json"),
+    );
+    let shown = now(Factory::new(&a, "acme-web").limit_read()).unwrap();
+    assert_eq!(shown.limit.reason.as_deref(), Some("held"));
+    assert_eq!(*a.1.lock().unwrap(), [limit_args()]);
+    let a = answers(1, "");
+    assert_eq!(
+        now(Factory::new(&a, "acme-web").limit_read())
+            .unwrap_err()
+            .to_string(),
+        "tehas limit: exit 1: store busy"
+    );
+    let a = answers(0, "{}");
+    assert!(matches!(
+        now(Factory::new(&a, "acme-web").limit_read()),
+        Err(ReadFailure::Unreadable { .. })
+    ));
+
+    // The drain: an exit 3 answers too, the drain placed and cycles running.
+    let a = answers(
+        3,
+        include_str!("../../../../vendor/tehas/api/drain.running.json"),
+    );
+    let d = now(Factory::new(&a, "acme-web").drain_wait_read(30)).unwrap();
+    assert!(!d.drained);
+    assert_eq!(*a.1.lock().unwrap(), [drain_wait_args(30)]);
+    let a = answers(1, "");
+    assert_eq!(
+        now(Factory::new(&a, "acme-web").drain_read())
+            .unwrap_err()
+            .to_string(),
+        "tehas drain: exit 1: store busy"
+    );
+    assert_eq!(*a.1.lock().unwrap(), [drain_args()]);
+
+    // The api answer: the release it runs, or why it did not answer.
+    let a = answers(
+        0,
+        include_str!("../../../../vendor/tehas/api/api.sample.json"),
+    );
+    assert_eq!(
+        now(Factory::new(&a, "acme-web").api_read())
+            .unwrap()
+            .tehas
+            .as_deref(),
+        Some("v0.8.0")
+    );
+    let a = answers(78, "");
+    assert_eq!(
+        now(Factory::new(&a, "acme-web").api_read())
+            .unwrap_err()
+            .to_string(),
+        "tehas api: exit 78: store busy"
+    );
+
+    // The status: an exit 3 that prints the object is the factory's
+    // "not yet", and reads.
+    let a = answers(
+        3,
+        include_str!("../../../../vendor/tehas/api/status.quiet.json"),
+    );
+    now(Factory::new(&a, "acme-web").status_read()).unwrap();
+
+    // The status read whatever the exit: tehas prints the object on an
+    // exit of 1 as well, and the sweep reads its health there.
+    let a = answers(
+        1,
+        include_str!("../../../../vendor/tehas/api/status.quiet.json"),
+    );
+    assert!(
+        !now(Factory::new(&a, "acme-web").status_read_any())
+            .unwrap()
+            .stale
+    );
+    assert_eq!(*a.1.lock().unwrap(), [status_args()]);
+    let a = answers(1, "");
+    assert!(
+        now(Factory::new(&a, "acme-web").status_read_any())
+            .unwrap_err()
+            .to_string()
+            .starts_with("tehas status: ")
+    );
+
+    // The clear says its own name: only the clear was refused.
+    let a = answers(0, "");
+    now(Factory::new(&a, "acme-web").limit_clear_ok()).unwrap();
+    assert_eq!(*a.1.lock().unwrap(), [limit_clear_args()]);
+    let a = answers(1, "");
+    assert_eq!(
+        now(Factory::new(&a, "acme-web").limit_clear_ok())
+            .unwrap_err()
+            .to_string(),
+        "tehas limit clear: exit 1: store busy"
+    );
+}
+
+/// What `tehas api --json` gives the reader that asks about features: the
+/// object, a refusal said as tehas said it, or a command that broke. The
+/// exit says nothing here: tehas prints the object even on a stale status.
+#[test]
+fn the_api_answer_speaks_for_the_feature_reader() {
+    use crate::factory::ApiOutcome;
+    let a = answers(
+        0,
+        include_str!("../../../../vendor/tehas/api/api.sample.json"),
+    );
+    assert!(matches!(
+        now(Factory::new(&a, "acme-web").api_outcome()),
+        ApiOutcome::Named(_)
+    ));
+    let a = answers(1, "tehas: no such command");
+    match now(Factory::new(&a, "acme-web").api_outcome()) {
+        ApiOutcome::Silent(why) => assert_eq!(why, "tehas api: tehas: no such command"),
+        other => panic!("{other:?}"),
+    }
+    let a = Answers(
+        Output {
+            status: Some(0),
+            stdout: vec![0xff],
+            stderr: String::new(),
+        },
+        Mutex::default(),
+    );
+    match now(Factory::new(&a, "acme-web").api_outcome()) {
+        ApiOutcome::Broken(why) => assert_eq!(why, "tehas api: its answer is not UTF-8"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The byte readers: a caller that runs a command itself holds only the
+/// bytes, and the reason names the command `shown` spells for it.
+#[test]
+fn bytes_say_which_command_printed_them() {
+    use crate::factory::shown;
+    use crate::{Api, DiskCycles, History};
+    let history = shown(&["history".to_owned(), "--json".to_owned()]);
+    assert_eq!(history, "tehas history --json");
+    assert_eq!(
+        History::read(&history, b"{\"api\":1,\"runs\":[],\"next\":null}\n")
+            .unwrap()
+            .cycles
+            .len(),
+        0
+    );
+    assert!(
+        History::read(&history, b"nope")
+            .unwrap_err()
+            .starts_with("tehas history --json: ")
+    );
+    let bad = [0xffu8];
+    assert_eq!(
+        Api::read("tehas api", &bad).unwrap_err(),
+        "tehas api: not UTF-8"
+    );
+    assert!(
+        DiskCycles::read("tehas disk --cycles --json", b"{\"api\":1}")
+            .unwrap_err()
+            .starts_with("tehas disk --cycles --json: ")
+    );
+    assert!(
+        Status::read("tehas status", b"not json")
+            .unwrap_err()
+            .starts_with("tehas status: ")
+    );
+    assert_eq!(
+        Status::read("tehas status", &[0xffu8]).unwrap_err(),
+        "tehas status: not UTF-8"
+    );
+    assert_eq!(
+        HistoryLines::read(
+            "tehas history --json",
+            b"{\"api\":1,\"runs\":[{\"kind\":\"refresh\"}]}
+"
+        )
+        .unwrap()
+        .cycles
+        .len(),
+        1
+    );
+    assert!(
+        HistoryLines::read("tehas history --json", b"{\"api\":1}")
+            .unwrap_err()
+            .starts_with("tehas history --json: ")
+    );
+    assert!(
+        crate::disk::Disk::read(
+            "tehas disk --json",
+            include_str!("../../../../vendor/tehas/api/disk.sample.json").as_bytes(),
+        )
+        .unwrap()
+        .lines()
+        .iter()
+        .any(|l| l.starts_with("fs "))
+    );
+    assert!(
+        crate::disk::Disk::read("tehas disk --json", b"nope")
+            .unwrap_err()
+            .starts_with("tehas disk --json: ")
+    );
+}
+
+/// The history asks read their answer as well as the handle's typed
+/// methods do: the same run, into the reader's type, with the ask's own
+/// arguments naming the command in the reason.
+#[test]
+fn a_history_ask_reads_its_answer() {
+    use crate::factory::ReadFailure;
+    let a = answers(0, r#"{"api": 1, "runs": [], "next": null}"#);
+    let h = now(Factory::new(&a, "acme-web")
+        .history_issue(7)
+        .unwrap()
+        .run_history())
+    .unwrap();
+    assert_eq!(h.cycles.len(), 0);
+    assert_eq!(*a.1.lock().unwrap(), [crate::history_issue(7).unwrap()]);
+    let a = answers(
+        0,
+        r#"{"api": 1, "runs": [{"kind": "refresh", "issue": 3}]}"#,
+    );
+    let l = now(Factory::new(&a, "acme-web")
+        .history_issue(7)
+        .unwrap()
+        .run_history_lines())
+    .unwrap();
+    assert_eq!(l.cycles.len(), 1);
+    // A command that did not answer is a failure of the read, said with
+    // the whole ask: the reader never parses an output that may be cut.
+    let a = answers(1, "");
+    assert!(matches!(
+        now(Factory::new(&a, "acme-web")
+            .history_issue(7)
+            .unwrap()
+            .run_history()),
+        Err(ReadFailure::Failed { .. })
+    ));
+    assert!(matches!(
+        now(Factory::new(&a, "acme-web")
+            .history_issue(7)
+            .unwrap()
+            .run_history_lines()),
+        Err(ReadFailure::Failed { .. })
+    ));
+}
+
 #[test]
 fn a_cursor_s_place_is_its_last_part() {
     assert_eq!(crate::cursor_seq("1760700000-12-41"), Some(41));
@@ -480,4 +734,158 @@ fn a_shell_reads_each_quoted_word_back_whole() {
         .split('\0')
         .collect();
     assert_eq!(back, words);
+}
+
+/// A command that never reaches the factory: the read says so, named.
+struct Broken;
+
+impl Backend for Broken {
+    fn run(&self, _: &str, _: &[String]) -> impl Future<Output = io::Result<Output>> + Send {
+        let why = io::Error::other("no such container");
+        async move { Err(why) }
+    }
+}
+
+/// The start gate's read of the api answer: the release and the features
+/// of a factory industry may manage, or the words that say why it did not
+/// answer or may not be managed, every one naming `tehas api`.
+#[test]
+fn an_api_answer_is_ok_only_when_the_factory_can_be_managed() {
+    use crate::factory::ReadFailure;
+    let out = |status: Option<i32>, stdout: &str| Output {
+        status,
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: "store busy".to_owned(),
+    };
+    let sample = include_str!("../../../../vendor/tehas/api/api.sample.json");
+    assert_eq!(
+        api_read_ok(Ok(out(Some(0), sample)))
+            .unwrap()
+            .tehas
+            .as_deref(),
+        Some("v0.8.0")
+    );
+    // A feature industry needs is a verdict, not a suggestion.
+    let mut missing: serde_json::Value = serde_json::from_str(sample).unwrap();
+    let kept: Vec<serde_json::Value> = missing["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f.as_str() != Some("host-start"))
+        .cloned()
+        .collect();
+    missing["features"] = serde_json::Value::Array(kept);
+    assert_eq!(
+        api_read_ok(Ok(out(Some(0), &missing.to_string())))
+            .unwrap_err()
+            .to_string(),
+        "tehas api: the factory lacks \"host-start\""
+    );
+    // The ways it did not answer, each named.
+    assert_eq!(
+        api_read_ok(Ok(out(Some(78), ""))).unwrap_err().to_string(),
+        "tehas api: exit 78: store busy"
+    );
+    assert!(matches!(
+        api_read_ok(Ok(out(Some(0), "{}"))),
+        Err(ReadFailure::Unreadable { .. })
+    ));
+    assert_eq!(
+        api_read_ok(Err(io::Error::other("no such container")))
+            .unwrap_err()
+            .to_string(),
+        "tehas api: no such container"
+    );
+}
+
+/// The host messages as the factory shows them, or the words that say why
+/// it did not answer: for the alerts that bring the messages in line.
+#[test]
+fn a_host_message_list_reads_or_names_its_command() {
+    use crate::factory::ReadFailure;
+    let a = answers(
+        0,
+        include_str!("../../../../vendor/tehas/api/host-messages.sample.json"),
+    );
+    let list = now(Factory::new(&a, "acme-web").host_message_list_read()).unwrap();
+    assert_eq!(list.messages.len(), 1);
+    assert_eq!(*a.1.lock().unwrap(), [crate::host_message_list()]);
+    let a = answers(1, "");
+    assert_eq!(
+        now(Factory::new(&a, "acme-web").host_message_list_read())
+            .unwrap_err()
+            .to_string(),
+        "tehas host-message list: exit 1: store busy"
+    );
+    let a = answers(0, "{}");
+    assert!(matches!(
+        now(Factory::new(&a, "acme-web").host_message_list_read()),
+        Err(ReadFailure::Unreadable { .. })
+    ));
+}
+
+/// The answer and question asks read their answers as well as the handle's
+/// typed methods do: the same run, into the outcome the ask settles to,
+/// naming the command when it did not run at all.
+#[test]
+fn an_answer_ask_and_a_question_ask_read_their_answers() {
+    let ask = AnswerAsk::new(12, Choice::Retry, "alice").expect("accepted");
+    let a = answers(
+        0,
+        include_str!("../../../../vendor/tehas/api/answer.sample.json"),
+    );
+    let outcome = now(Factory::new(&a, "acme-web").answer(&ask).run_answer(&ask)).unwrap();
+    assert_eq!(outcome, AnswerOutcome::Recorded { replaced: false });
+    assert_eq!(*a.1.lock().unwrap(), [crate::factory::answer_args(&ask)]);
+    let a = answers(3, "");
+    assert_eq!(
+        now(Factory::new(&a, "acme-web").answer(&ask).run_answer(&ask)).unwrap(),
+        AnswerOutcome::NothingWaits
+    );
+    let a = answers(9, "");
+    assert_eq!(
+        now(Factory::new(&a, "acme-web").answer(&ask).run_answer(&ask)).unwrap_err(),
+        "tehas answer: exit 9: store busy"
+    );
+    assert_eq!(
+        now(Factory::new(&Broken, "acme-web")
+            .answer(&ask)
+            .run_answer(&ask))
+        .unwrap_err(),
+        "tehas answer: no such container"
+    );
+
+    let a = answers(
+        0,
+        include_str!("../../../../vendor/tehas/api/question.sample.json"),
+    );
+    match now(Factory::new(&a, "acme-web")
+        .question(12)
+        .unwrap()
+        .run_question(12))
+    .unwrap()
+    {
+        QuestionOutcome::Waits { question } => {
+            assert_eq!(question.issue(), 12);
+            assert_eq!(question.choices().len(), 3);
+        }
+        QuestionOutcome::NothingWaits => panic!("the sample waits"),
+    }
+    let a = answers(3, "");
+    assert_eq!(
+        now(Factory::new(&a, "acme-web")
+            .question(12)
+            .unwrap()
+            .run_question(12))
+        .unwrap(),
+        QuestionOutcome::NothingWaits
+    );
+    assert_eq!(
+        now(Factory::new(&Broken, "acme-web")
+            .question(12)
+            .unwrap()
+            .run_question(12))
+        .unwrap_err(),
+        "tehas question: no such container"
+    );
 }

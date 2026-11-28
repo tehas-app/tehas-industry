@@ -1,6 +1,7 @@
 //! What the tehas adapter makes of the answers it reads. What it makes of
 //! GitHub's is tested on tehas's fake site, in `factory_board.rs`.
 
+use factory_api::{History, HistoryLines, Status};
 use millwright::factory::read;
 use serde_json::{Value, json};
 
@@ -9,7 +10,7 @@ fn v(s: &str) -> Value {
 }
 
 /// `tehas status --json` as tehas prints it, with `change` made to it.
-fn status(change: impl FnOnce(&mut Value)) -> String {
+fn status_text(change: impl FnOnce(&mut Value)) -> String {
     let mut s = v(include_str!(
         "../../../../vendor/tehas/api/status.quiet.json"
     ));
@@ -17,9 +18,14 @@ fn status(change: impl FnOnce(&mut Value)) -> String {
     s.to_string()
 }
 
+/// A read status, as the adapter hands one to [`read::status_lines`].
+fn status(change: impl FnOnce(&mut Value)) -> Status {
+    Status::parse(&status_text(change)).unwrap()
+}
+
 /// Cycles of `tehas history --json` from its lines.
 fn cycles(lines: Value) -> Vec<factory_api::Cycle> {
-    read::cycles(&json!({"api": 1, "runs": lines}).to_string())
+    read::cycles(&History::parse(&json!({"api": 1, "runs": lines}).to_string()).unwrap())
 }
 
 /// The factory's repository in these tests.
@@ -27,7 +33,7 @@ const REPO: &str = "acme/acme-web";
 
 #[test]
 fn free_is_the_tightest_known_room_and_never_below_zero() {
-    let lines = |room: Value| read::status_lines(&status(|s| s["room"] = room)).unwrap();
+    let lines = |room: Value| read::status_lines(&status(|s| s["room"] = room));
     assert_eq!(
         lines(json!({"cycles": 3, "slice": 2, "limit": 1}))[1],
         "free 1"
@@ -44,27 +50,28 @@ fn free_is_the_tightest_known_room_and_never_below_zero() {
             s["reasons"] = json!(["a", "b"]);
             s["state"] = json!("warn");
             s["demand"] = json!({"waiting": 2});
-        }))
-        .unwrap(),
+        })),
         ["health warn a; b", "free 0", "waiting 2"]
     );
     assert_eq!(
-        read::status_lines(&status(|s| s["stale"] = json!(true))).unwrap()[0],
+        read::status_lines(&status(|s| s["stale"] = json!(true)))[0],
         "health stale"
     );
     assert_eq!(
-        read::status_lines(&status(|_| {})).unwrap(),
+        read::status_lines(&status(|_| {})),
         ["health pass", "free 0", "waiting 0"]
     );
+    // An answer that does not read is no status: the read keeps it from
+    // the lines, as the sweep takes it.
     for bad in [
         r#"{"state": "pass"}"#.to_owned(),
-        status(|s| s["api"] = json!(2)),
-        status(|s| {
+        status_text(|s| s["api"] = json!(2)),
+        status_text(|s| {
             s.as_object_mut().unwrap().remove("stale");
         }),
         "not json".to_owned(),
     ] {
-        assert!(read::status_lines(&bad).is_err(), "{bad}");
+        assert!(Status::parse(&bad).is_err(), "{bad}");
     }
 }
 
@@ -223,8 +230,11 @@ fn a_refused_stop_is_one_whose_newest_work_run_was_refused_before_a_step() {
         read::mark_refused(&stops, &refused),
         ["stopped 6 U6", "stopped 7 U7 refused"]
     );
+    let no_history = History::parse("no history")
+        .map(|h| read::cycles(&h))
+        .unwrap_or_default();
     assert_eq!(
-        read::mark_refused(&stops, &read::refused(&read::cycles("no history"))),
+        read::mark_refused(&stops, &read::refused(&no_history)),
         stops
     );
     // Over MCP the words are the lines of `industry-mcp refused`: a stop
@@ -270,7 +280,7 @@ fn the_last_runs_are_written_as_jq_wrote_them() {
 fn history_lines_pass_through_as_tehas_printed_them() {
     let history = r#"{"api": 1, "runs": [{"kind": "refresh", "issue": 3, "x": [1]}]}"#;
     assert_eq!(
-        read::cycle_lines(history).unwrap(),
+        read::cycle_lines(&HistoryLines::parse(history).unwrap()),
         [r#"{"kind":"refresh","issue":3,"x":[1]}"#]
     );
     // tehas always gives `runs`: left out, null or not a list, the lines
@@ -282,7 +292,7 @@ fn history_lines_pass_through_as_tehas_printed_them() {
         r#"{"api": 1, "runs": 3}"#,
         "no",
     ] {
-        assert!(read::cycle_lines(bad).is_err(), "{bad}");
+        assert!(HistoryLines::parse(bad).is_err(), "{bad}");
     }
 }
 

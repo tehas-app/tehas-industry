@@ -47,7 +47,7 @@ pub const STOPS: u32 = 100;
 /// not read, or that is of another repository, is an error, and the caller
 /// writes no title (rule 2).
 pub fn api_of(api: &str, repo: &str) -> Result<(), String> {
-    let api = factory_api::Api::parse(api).map_err(|e| format!("tehas api: {e}"))?;
+    let api = factory_api::Api::read("tehas api", api.as_bytes())?;
     if !api.repo.eq_ignore_ascii_case(repo) {
         return Err(format!("tehas api is of {}, not {repo}", api.repo));
     }

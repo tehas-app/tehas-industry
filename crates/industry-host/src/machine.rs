@@ -161,10 +161,11 @@ pub fn steps(l: &Layout, r: &Report, reload: bool) -> Steps {
         out.push(dir("init's answers", parent, "root", "0755"));
     }
     if reload {
+        let reload_words = provision::systemd_argv_no_unit("daemon-reload", &[]);
         out.push(Step::new(
             "systemd: read the units",
-            "systemctl",
-            args(&["daemon-reload"]),
+            reload_words[0],
+            args(&reload_words[1..]),
         ));
     }
     for fix in &r.fixes {
