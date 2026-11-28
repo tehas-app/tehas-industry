@@ -319,6 +319,7 @@ factory-api method Drain::parse
 factory-api method History::parse
 factory-api method History::read
 factory-api method HistoryLines::parse
+factory-api method HistoryLines::read
 factory-api method HostMessageSet::shown_by
 factory-api method HostMessages::parse
 factory-api method Limit::lasts
@@ -333,14 +334,18 @@ factory-api method StartAsk::from_exit
 factory-api method Status::is_paused
 factory-api method Status::last_start
 factory-api method Status::parse
+factory-api method Status::read
 factory-api method disk::Disk::lines
 factory-api method disk::Disk::parse
+factory-api method disk::Disk::read
 factory-api method factory::AnswerAsk::by
 factory-api method factory::AnswerAsk::choice
 factory-api method factory::AnswerAsk::issue
 factory-api method factory::AnswerAsk::new
 factory-api method factory::AnswerAsk::outcome
 factory-api method factory::Asked::run
+factory-api method factory::Asked::run_history
+factory-api method factory::Asked::run_history_lines
 factory-api method factory::Choice::from_word
 factory-api method factory::Choice::word
 factory-api method factory::Factory::answer
@@ -371,6 +376,7 @@ factory-api method factory::Factory::refresh
 factory-api method factory::Factory::start
 factory-api method factory::Factory::status
 factory-api method factory::Factory::status_read
+factory-api method factory::Factory::status_read_any
 factory-api method factory::Factory::status_text
 factory-api method factory::Offered::choice
 factory-api method factory::Offered::label

@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use factory_api::{Cycle, CycleKind, HistoryLines, Status};
+use factory_api::{Cycle, CycleKind, History, HistoryLines, Status};
 use queue::blocked::{self, Link, Linked, Says};
 use queue::ticket::label::READY;
 use tehas_ports::{
@@ -48,15 +48,14 @@ pub fn epoch(t: &str) -> Option<i64> {
     DateTime::parse_from_rfc3339(t).ok().map(|d| d.timestamp())
 }
 
-/// The sweep's first three lines from `tehas status --json`: health, free
-/// and waiting. An answer that does not read as a status is no status.
+/// The sweep's first three lines from a read `tehas status --json`: health,
+/// free and waiting.
 ///
 /// Free is the tightest room that is known: a full slice or an expired limit
 /// starts nothing however many slots are free. No room (paused, or no poll
 /// yet) is none. The slice's room counts the slot the refresh lane keeps
 /// (`room.refreshes`), which a cycle cannot take.
-pub fn status_lines(status: &str) -> Result<Vec<String>, String> {
-    let status = Status::parse(status).map_err(|_| "no status from the factory")?;
+pub fn status_lines(status: &Status) -> Vec<String> {
     let health = if status.stale {
         "health stale".to_owned()
     } else {
@@ -73,12 +72,10 @@ pub fn status_lines(status: &str) -> Result<Vec<String>, String> {
             .map_or(0, |m| m.max(0))
     });
     let waiting = status.demand.as_ref().map_or(0, |d| d.waiting);
-    Ok(
-        [health, format!("free {free}"), format!("waiting {waiting}")]
-            .into_iter()
-            .map(|l| l.strip_suffix(' ').map(str::to_owned).unwrap_or(l))
-            .collect(),
-    )
+    [health, format!("free {free}"), format!("waiting {waiting}")]
+        .into_iter()
+        .map(|l| l.strip_suffix(' ').map(str::to_owned).unwrap_or(l))
+        .collect()
 }
 
 /// The issues the dispatcher's last poll held with `skip` or `wait`, from
@@ -186,26 +183,22 @@ pub fn mark_words(
         .collect()
 }
 
-/// The cycles and planning turns of `tehas history --json`, those that
-/// read; none when the answer is no history. A line of a kind industry does
-/// not know is left out: its end is not a run's end.
-pub fn cycles(history: &str) -> Vec<Cycle> {
-    factory_api::History::parse(history).map_or_else(
-        |_| Vec::new(),
-        |h| {
-            h.cycles
-                .into_iter()
-                .filter(|c| matches!(c.kind, CycleKind::Work | CycleKind::Plan))
-                .collect()
-        },
-    )
+/// The cycles and planning turns of a read `tehas history --json`. A line
+/// of a kind industry does not know is left out by the read: its end is
+/// not a run's end.
+pub fn cycles(history: &History) -> Vec<Cycle> {
+    history
+        .cycles
+        .iter()
+        .filter(|c| matches!(c.kind, CycleKind::Work | CycleKind::Plan))
+        .cloned()
+        .collect()
 }
 
-/// Each line of `tehas history --json` as tehas printed it, one compact
-/// object a line. An answer that does not read as a history is an error.
-pub fn cycle_lines(history: &str) -> Result<Vec<String>, String> {
-    let h = HistoryLines::parse(history).map_err(|e| e.to_string())?;
-    Ok(h.cycles.iter().map(ToString::to_string).collect())
+/// Each line of a read `tehas history --json` as tehas printed it, one
+/// compact object a line.
+pub fn cycle_lines(history: &HistoryLines) -> Vec<String> {
+    history.cycles.iter().map(ToString::to_string).collect()
 }
 
 /// The `fs` lines of `factory disk` (`factory_api::disk`) as the sweep's

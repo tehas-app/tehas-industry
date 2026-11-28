@@ -14,8 +14,8 @@ use crate::factory::{
     status_args, status_text_args, update_args,
 };
 use crate::{
-    ChatHost, HostMessageLevel, HostMessageSet, LimitSet, OrderSet, history_all, refresh_pr_args,
-    start_args,
+    ChatHost, HistoryLines, HostMessageLevel, HostMessageSet, LimitSet, OrderSet, Status,
+    history_all, refresh_pr_args, start_args,
 };
 
 const COMMANDS: &str = include_str!("../../../../vendor/tehas/api/commands.txt");
@@ -479,6 +479,26 @@ fn a_typed_read_reads_its_answer_or_names_its_command() {
     );
     now(Factory::new(&a, "acme-web").status_read()).unwrap();
 
+    // The status read whatever the exit: tehas prints the object on an
+    // exit of 1 as well, and the sweep reads its health there.
+    let a = answers(
+        1,
+        include_str!("../../../../vendor/tehas/api/status.quiet.json"),
+    );
+    assert!(
+        !now(Factory::new(&a, "acme-web").status_read_any())
+            .unwrap()
+            .stale
+    );
+    assert_eq!(*a.1.lock().unwrap(), [status_args()]);
+    let a = answers(1, "");
+    assert!(
+        now(Factory::new(&a, "acme-web").status_read_any())
+            .unwrap_err()
+            .to_string()
+            .starts_with("tehas status: ")
+    );
+
     // The clear says its own name: only the clear was refused.
     let a = answers(0, "");
     now(Factory::new(&a, "acme-web").limit_clear_ok()).unwrap();
@@ -555,6 +575,89 @@ fn bytes_say_which_command_printed_them() {
             .unwrap_err()
             .starts_with("tehas disk --cycles --json: ")
     );
+    assert!(
+        Status::read("tehas status", b"not json")
+            .unwrap_err()
+            .starts_with("tehas status: ")
+    );
+    assert_eq!(
+        Status::read("tehas status", &[0xffu8]).unwrap_err(),
+        "tehas status: not UTF-8"
+    );
+    assert_eq!(
+        HistoryLines::read(
+            "tehas history --json",
+            b"{\"api\":1,\"runs\":[{\"kind\":\"refresh\"}]}
+"
+        )
+        .unwrap()
+        .cycles
+        .len(),
+        1
+    );
+    assert!(
+        HistoryLines::read("tehas history --json", b"{\"api\":1}")
+            .unwrap_err()
+            .starts_with("tehas history --json: ")
+    );
+    assert!(
+        crate::disk::Disk::read(
+            "tehas disk --json",
+            include_str!("../../../../vendor/tehas/api/disk.sample.json").as_bytes(),
+        )
+        .unwrap()
+        .lines()
+        .iter()
+        .any(|l| l.starts_with("fs "))
+    );
+    assert!(
+        crate::disk::Disk::read("tehas disk --json", b"nope")
+            .unwrap_err()
+            .starts_with("tehas disk --json: ")
+    );
+}
+
+/// The history asks read their answer as well as the handle's typed
+/// methods do: the same run, into the reader's type, with the ask's own
+/// arguments naming the command in the reason.
+#[test]
+fn a_history_ask_reads_its_answer() {
+    use crate::factory::ReadFailure;
+    let a = answers(0, r#"{"api": 1, "runs": [], "next": null}"#);
+    let h = now(Factory::new(&a, "acme-web")
+        .history_issue(7)
+        .unwrap()
+        .run_history())
+    .unwrap();
+    assert_eq!(h.cycles.len(), 0);
+    assert_eq!(*a.1.lock().unwrap(), [crate::history_issue(7).unwrap()]);
+    let a = answers(
+        0,
+        r#"{"api": 1, "runs": [{"kind": "refresh", "issue": 3}]}"#,
+    );
+    let l = now(Factory::new(&a, "acme-web")
+        .history_issue(7)
+        .unwrap()
+        .run_history_lines())
+    .unwrap();
+    assert_eq!(l.cycles.len(), 1);
+    // A command that did not answer is a failure of the read, said with
+    // the whole ask: the reader never parses an output that may be cut.
+    let a = answers(1, "");
+    assert!(matches!(
+        now(Factory::new(&a, "acme-web")
+            .history_issue(7)
+            .unwrap()
+            .run_history()),
+        Err(ReadFailure::Failed { .. })
+    ));
+    assert!(matches!(
+        now(Factory::new(&a, "acme-web")
+            .history_issue(7)
+            .unwrap()
+            .run_history_lines()),
+        Err(ReadFailure::Failed { .. })
+    ));
 }
 
 #[test]

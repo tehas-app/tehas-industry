@@ -13,7 +13,10 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{Api, ChatHost, Drain, History, HostMessageSet, LimitSet, LimitShow, OrderSet, Status};
+use crate::{
+    Api, ChatHost, Drain, History, HistoryLines, HostMessageSet, LimitSet, LimitShow, OrderSet,
+    Status,
+};
 
 /// How long `tehas refresh --pr N` may take ([`Backend::refresh`]). Its
 /// own calls to GitHub wait up to 20 s, and the exec into the machine comes
@@ -278,6 +281,21 @@ impl<'a, B: Backend> Factory<'a, B> {
         out.status().map_err(|e| ReadFailure::unreadable(STATUS, e))
     }
 
+    /// `tehas status --json`, read into its type whatever the exit says:
+    /// tehas prints the object on an exit of 1 as well, and a reader that
+    /// reads the answer and ignores the exit (the sweep) takes this. Its
+    /// siblings: [`Factory::status_read`] reads an exit that answered,
+    /// [`Factory::status`] gives the raw output.
+    pub async fn status_read_any(&self) -> Result<Status, ReadFailure> {
+        const STATUS: &str = "tehas status";
+        let out = self
+            .status()
+            .await
+            .map_err(|e| ReadFailure::failed(STATUS, e))?;
+        Status::parse(&String::from_utf8_lossy(&out.stdout))
+            .map_err(|e| ReadFailure::unreadable(STATUS, e))
+    }
+
     /// `tehas limit clear`, and the words that say why it did not run or
     /// the factory refused it: the clear prints no answer, so only its
     /// exit says. The read of the limit after a clear stays the caller's:
@@ -450,6 +468,36 @@ impl<B: Backend> Asked<'_, B> {
             Some(input) => backend.run_input(name, &self.args, input).await,
         }
     }
+
+    /// Run this ask (one of [`Factory`]'s history asks, whose arguments
+    /// this holds) and read its answer into [`History`], naming itself in
+    /// the reason. As [`Factory::history_read`], the exit must say it
+    /// answered.
+    pub async fn run_history(self) -> Result<History, ReadFailure> {
+        let shown = shown(&self.args);
+        let out = match self.run().await {
+            Err(e) => return Err(ReadFailure::failed(&shown, e)),
+            Ok(out) => out,
+        };
+        if !out.ok() {
+            return Err(ReadFailure::failed(&shown, out.failure()));
+        }
+        History::read(&shown, &out.stdout).map_err(|e| ReadFailure::unreadable(&shown, e))
+    }
+
+    /// The same run, read as [`HistoryLines`]: every line as tehas printed
+    /// it, for a reader that passes the lines on rather than reading them.
+    pub async fn run_history_lines(self) -> Result<HistoryLines, ReadFailure> {
+        let shown = shown(&self.args);
+        let out = match self.run().await {
+            Err(e) => return Err(ReadFailure::failed(&shown, e)),
+            Ok(out) => out,
+        };
+        if !out.ok() {
+            return Err(ReadFailure::failed(&shown, out.failure()));
+        }
+        HistoryLines::read(&shown, &out.stdout).map_err(|e| ReadFailure::unreadable(&shown, e))
+    }
 }
 
 /// Quote one word for a shell line: single quotes, with every single quote
@@ -536,7 +584,8 @@ fn state_move(verb: &str, rehearse: bool) -> Vec<String> {
 
 /// Why a typed read of a factory's answer gave nothing ([`Factory::limit_read`],
 /// [`Factory::drain_read`], [`Factory::api_read`], [`Factory::status_read`],
-/// [`Factory::limit_clear_ok`]). It names its command, as the callers' words
+/// [`Factory::status_read_any`], [`Factory::limit_clear_ok`]). It names its
+/// command, as the callers' words
 /// always did: what a person reads says which `tehas` command it is
 /// (`tehas limit: <why>`).
 #[derive(Clone, Debug, PartialEq, Eq)]
