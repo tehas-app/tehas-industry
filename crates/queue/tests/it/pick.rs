@@ -1,46 +1,12 @@
 use std::collections::BTreeMap;
 
-use queue::{Epic, Item, Order, Overlap, Picked, Pin, State, View, pick};
+use queue::{Order, Overlap, Picked, Pin, State, View, pick};
+
+use super::support::view;
 
 /// [`queue::rank`] with nothing stalled.
 fn rank(o: &Order, v: &View, lanes: u32, paths: &BTreeMap<u64, Vec<String>>) -> Picked {
     queue::rank(o, v, lanes, paths, &BTreeMap::new())
-}
-
-fn item(issue: u64, state: State) -> Item {
-    Item {
-        issue,
-        title: format!("issue {issue}"),
-        state,
-    }
-}
-
-/// A view from short tuples: epics as (epic, parts in chain order), loose
-/// issues on their own.
-fn view(epics: Vec<(u64, Vec<(u64, State)>)>, loose: Vec<(u64, State)>) -> View {
-    View {
-        epics: epics
-            .into_iter()
-            .map(|(epic, parts)| {
-                let parts = parts.into_iter().map(|(n, s)| item(n, s)).collect();
-                (
-                    epic,
-                    Epic {
-                        epic,
-                        title: format!("epic {epic}"),
-                        parts,
-                    },
-                )
-            })
-            .collect::<BTreeMap<_, _>>(),
-        loose: loose
-            .into_iter()
-            .map(|(n, s)| (n, item(n, s)))
-            .collect::<BTreeMap<_, _>>(),
-        releases: BTreeMap::new(),
-        working: Default::default(),
-        refreshing: Default::default(),
-    }
 }
 
 fn order(priority: Vec<Pin>, epics: Vec<u64>, loose: Vec<u64>) -> Order {
