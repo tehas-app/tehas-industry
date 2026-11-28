@@ -2,6 +2,27 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## v2.0.0-beta.5 (2026-11-28)
+
+The fifth beta, since v2.0.0-beta.4. The release where the factory port came typed: no caller reads a factory's answer as words any more, a host run as the factory's user is a run on the machine port, and the two machine-word owners took back the words their callers spelled. Nothing changes for a reader of the bytes: the same answers, said by typed mouths. It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release.
+
+### A factory's answer, read as its type
+
+- provision, millwright, fleet, industry and industry-loop read the factory's api, status, limit, drain, history, disk, rules and host messages through factory-api's readers, where they decoded stdout, called a parse helper by hand, or wrote the failure line themselves. The check that counts those hand reads is new this release: it opened at 93 and stands at 35, and the check's why names every left line as the caller's own bytes or the caller's own words (#1909 #1910 #1911 #1912). Three reachable failure lines gained the command's name from the readers' `command: reason` reasons, pinned in their tests.
+
+### The fakes answer as the owner speaks
+
+- provision's test fakes stopped restating the update and api words factory-api owns: 29 pins ask the owner's builders for their words, and the archive api probe builds its ask from `api_args` like its neighbours. A wrong word in an owner's builder turns the owner's own vendored-help test and five lifecycle tests red, so the fakes still bite (#1913).
+
+### The machine's words, one owner
+
+- The four host-local runs of the settings phase ask the machine port who and what instead of spelling `runuser -u industry`: the one runuser line of that kind is the adapter's, and the install-layout count stands at 21 (#1915).
+- The nineteen systemctl spellings of industry-host come from the systemd argv owner now, the unitless verbs through its new `argv_no_unit`; industry-host spells the word no more, and the check holds 16 in the crates its why names (#1916 #1917).
+
+### Docs
+
+- The host port rows of docs/architecture.md cite the lines that stand at this tip, and the service-container recipe row points at #1908, which takes its owner for 2.1 (#1914).
+
 ## v2.0.0-beta.4 (2026-11-27)
 
 The fourth beta, since v2.0.0-beta.3. The pages' shapes and Obeya's answers gain typed forms beside the bytes they answer, a schema-less question to the model is asked by name, and git's argv comes further under its one owner. Nothing changes for a reader of the bytes: the answered bodies stay as they were, pinned by the samples. It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release.
