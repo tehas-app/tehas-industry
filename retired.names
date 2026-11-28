@@ -1534,3 +1534,23 @@ provision::create::STEP_BOUND	IND-G1 slice 13
 \bkill_group\b	#1872
 millwright::bounded	#1872
 crate::bounded	#1872
+
+# The laptop's push of the moved tags and the read-only report: dead
+# entry points, no command called them (#1930). The bare words report,
+# Report, Reported, Step, Machine, Host, Factory, Industry, branch,
+# usable, GATE and RELEASES are too common to retire as words; the
+# report's module path goes as one, and token_read and its kin go as
+# the distinctive names of the push.
+\bpush_moved\b	#1930
+\bMovedFactory\b	#1930
+\bPushOutcome\b	#1930
+\bPushError\b	#1930
+\bASKPASS\b	#1930
+\bcommit_message\b	#1930
+\btoken_read\b	#1930
+\breport_with\b	#1930
+\bHostReach\b	#1930
+\bstep_text\b	#1930
+\bOverSsh\b	#1930
+\bSSH_FAILED\b	#1930
+fleet::report	#1930
