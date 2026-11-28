@@ -2450,6 +2450,20 @@ outputs are preserved: the same words, the same exit-code meanings (0 ok,
 | `factory::Factory::status_read_any`, `factory::Asked::run_history` and `factory::Asked::run_history_lines`, with `Status::read`, `HistoryLines::read` and `disk::Disk::read`: the status object read whatever the exit says (tehas prints it on an exit of 1 too), a history ask run and read into its type, and the bytes of a status, history lines or a disk read with the command named in the reason | `factory-api` methods | millwright's sweep, its `factory history` verb, park-evidence and disk. Not the end-to-end tests |
 | `factory::api_read_ok`, `factory::Factory::host_message_list_read`, `factory::Asked::run_answer` and `factory::Asked::run_question`, with `StartAsk::recorded`, `PluginSkills::read` and `RefreshAsk::read`: the api answer read and found fit to manage, the host messages read into their type, an answer or question ask run and settled to its outcome, and the plugin skills of a building and the refresh answers read from the bytes they printed | `factory-api` methods and fn | fleet's report, industry's millwright gate and gate verbs, the loop's tick and alerts. Not the end-to-end tests |
 
+### industry-host asks for a run on the host as a user through the machine port
+
+init's settings phase made the deploy key, probed the settings repository
+and cloned it by spelling the host's run-as-user line at its runner, four
+places over. IND-G3 host rows slice S2 moves the four runs onto the
+machine port: industry-host asks who and what, and the Incus adapter
+writes the line (the `tehas-install-layout` count, 25 to 21). What was
+asked does not change: the same commands, the same reachability retry
+loop, the same failure words.
+
+| Added | Kind | Readers |
+| --- | --- | --- |
+| `HostRunner::ask_as` and `provision::host_as_user`: a run of a command on the host as a named user, asked as a question is, its `runuser` line written by the adapter alone | host port method and fn | industry-host's settings phase, for the deploy key, the reachability probe and the settings clone. Internal: neither is on the surface list, and no `factory-api` item changes, so the end-to-end tests are not affected |
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

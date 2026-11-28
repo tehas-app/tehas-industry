@@ -46,7 +46,7 @@ pub use incus::factory as backend;
 /// so the tests-reach check holds: the module holds the fn and its unit
 /// tests, and no integration test names a public module for it.
 pub use git::argv as git_argv;
-pub use incus::argv::{BRIDGE, Line, PUT_SH};
+pub use incus::argv::{BRIDGE, Line, PUT_SH, host_as_user};
 pub use incus::transport::{How, Local, Transport};
 #[cfg(feature = "fakes")]
 pub use incus::transport::{Replay, Sample};

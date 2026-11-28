@@ -566,7 +566,13 @@ fn preseed_without_clone_waits() {
         needs.deploy_key.as_deref(),
         Some("ssh-ed25519 AAAAexample industry-settings")
     );
-    assert!(h.ran("runuser -u industry -- ssh-keygen -q -t ed25519"));
+    let asked = h.asked_as();
+    assert!(
+        asked
+            .iter()
+            .any(|(u, c)| u == "industry" && c.join(" ").starts_with("ssh-keygen -q -t ed25519")),
+        "the deploy key was not asked for as industry: {asked:?}"
+    );
     assert!(!h.calls.borrow().iter().any(|c| c.contains(" clone ")));
 }
 
@@ -580,13 +586,13 @@ fn the_clone_uses_the_deploy_key_and_keeps_it() {
     let e = run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {});
     // The fake clone makes no files, so the settings do not load.
     assert!(e.is_err());
-    let clone = h
-        .calls
-        .borrow()
-        .iter()
-        .find(|c| c.contains(" clone "))
-        .cloned()
-        .unwrap();
+    let (user, words) = h
+        .asked_as()
+        .into_iter()
+        .find(|(_, c)| c.join(" ").contains(" clone "))
+        .expect("the settings were asked to be cloned");
+    assert_eq!(user, "industry", "the clone runs as the factory's user");
+    let clone = words.join(" ");
     assert!(
         clone.contains("--config core.sshCommand=ssh -i "),
         "{clone}"
