@@ -403,7 +403,7 @@ fn fetch_analytics<R: Runner>(
         &[
             "bash",
             "-c",
-            &crate::backend::tehas_script(&m.home(), "api --json"),
+            &crate::backend::tehas_script(&m.home(), &factory_api::factory::api_args().join(" ")),
         ],
     )?;
     let api = factory_api::Api::read("tehas api", &api).map_err(|_| {

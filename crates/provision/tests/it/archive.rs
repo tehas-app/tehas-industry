@@ -346,6 +346,11 @@ fn steps_plain(f: &Fake, tmp: &str, stdout: &str) {
     no_analytics(f);
 }
 
+/// `tehas api --json` as factory-api names it, which owns the words.
+fn api_cmd() -> String {
+    factory_api::factory::shown(&factory_api::factory::api_args())
+}
+
 /// `tehas api --json` of a factory, naming `features`.
 fn api(features: &[&str]) -> Output {
     let features: Vec<String> = features.iter().map(|f| format!("{f:?}")).collect();
@@ -361,7 +366,7 @@ fn api(features: &[&str]) -> Output {
 
 /// A factory whose tehas does not name the analytics feature.
 fn no_analytics(f: &Fake) {
-    f.containing("tehas api --json", api(&["status", "limit"]));
+    f.containing(&api_cmd(), api(&["status", "limit"]));
 }
 
 /// The answer of `mktemp` a test wants the run to be given. The command is
@@ -1025,7 +1030,7 @@ fn the_export_is_asked_and_not_run_to_the_terminal() {
 fn analytics_steps(f: &Fake, tmp: &str) {
     mktemp_answers(f, &format!("{tmp}\n"));
     f.as_user_answer(&["bash", "-c"], exported(2, "5-1-1"));
-    f.containing("tehas api --json", api(&["status", "analytics"]));
+    f.containing(&api_cmd(), api(&["status", "analytics"]));
     for form in ["tehas analytics copy", "tehas analytics export"] {
         f.containing(
             form,
@@ -1075,7 +1080,7 @@ fn the_analytics_are_fetched_into_pending_after_the_export() {
             .unwrap_or_else(|| panic!("no line with {t:?}: {calls:#?}"))
     };
     let export = at("tehas export --json");
-    let api = at("tehas api --json");
+    let api = at(&api_cmd());
     let fetch = at(
         "/home/tehas/tehas/current/bin/tehas analytics copy --to '/tmp/industry-archive.exp/analytics.db' --json",
     );
@@ -1240,7 +1245,7 @@ fn a_tehas_api_that_does_not_answer_fails_the_run() {
     let d = dir();
     let f = Fake::new();
     analytics_steps(&f, "/tmp/industry-archive.exp");
-    f.containing("tehas api --json", out(0, "not json", ""));
+    f.containing(&api_cmd(), out(0, "not json", ""));
     let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("tehas api printed no answer"), "{e}");
     assert!(!f.ran("analytics export"), "{:?}", f.calls());
