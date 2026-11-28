@@ -586,11 +586,14 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     let mut milestones = Vec::new();
     let mut lines = BTreeMap::new();
     let (passed_tx, passed) = mpsc::unbounded_channel();
+    // pi's home is read once here, at the edge: the session's builders take
+    // it as a value.
+    let pi_home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     // pi runs each command through this program's `-c`, which bounds it. A
     // workshop that cannot name itself runs no pi without that bound.
     let shell = match std::env::current_exe() {
         Ok(program) => Some(PiShell {
-            settings: session::pi_settings(),
+            settings: session::pi_settings(&pi_home),
             program,
         }),
         Err(e) => {
@@ -684,7 +687,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             args: session::pi_args(&s.state, &workshop.model),
             env,
             state: s.state.clone(),
-            skills: session::skills_dir(),
+            skills: session::skills_dir(&pi_home),
             scrub: scrub.clone(),
             passed: Some(passed_tx.clone()),
             shell: shell.clone(),
@@ -880,6 +883,9 @@ async fn serve(s: Serve) -> ExitCode {
     let mut watched = Vec::new();
     let mut sessions = Vec::new();
     let mut machines = BTreeMap::new();
+    // The process environment is read once here, at the edge: each session
+    // takes the map as a value and reads no environment itself.
+    let process_env: BTreeMap<String, String> = std::env::vars().collect();
     let of = r.factories.len();
     for (index, ready) in r.factories.into_iter().enumerate() {
         let ReadyFactory {
@@ -915,6 +921,7 @@ async fn serve(s: Serve) -> ExitCode {
         c.markers.insert(login.clone());
         let started = Arc::new(Session::start(
             spec,
+            process_env.clone(),
             store.clone(),
             schedule,
             r.shift,

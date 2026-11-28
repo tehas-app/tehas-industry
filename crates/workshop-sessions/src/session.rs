@@ -64,6 +64,16 @@ const TICK: Duration = Duration::from_secs(30);
 /// container's `/tmp` is memory.
 const KEPT_ENV: [&str; 4] = ["PATH", "HOME", "USER", "LANG"];
 
+/// What of the process environment `env` pi gets: the ones `KEPT_ENV` names,
+/// in its order, as `env` holds them. Pure: the caller reads the process once
+/// and hands the map here; a session reads no environment itself.
+fn kept_env(env: &BTreeMap<String, String>) -> Vec<(&'static str, String)> {
+    KEPT_ENV
+        .iter()
+        .filter_map(|k| env.get(*k).cloned().map(|v| (*k, v)))
+        .collect()
+}
+
 /// How the note on a message not sent again begins. The summary leaves the
 /// note out, as it does the message: it names the message.
 const NOT_SENT_AGAIN: &str = "Millwright stopped twice while handling your message";
@@ -83,8 +93,9 @@ pub struct Spec {
     pub factory: String,
     pub program: PathBuf,
     pub args: Vec<String>,
-    /// pi's environment beside `KEPT_ENV`. No secret goes here or in `args`:
-    /// pi's tools read both.
+    /// pi's environment beside what `KEPT_ENV` keeps of the process, which
+    /// comes from `Session::start`'s `process_env`. No secret goes here or in
+    /// `args`: pi's tools read both.
     pub env: Vec<(String, String)>,
     /// The state directory: `system.md`, `transcripts/` and `shifts/` are
     /// written here, and pi's scratch is `tmp/<factory>` in it.
@@ -154,18 +165,20 @@ pub fn app_logins(login: &str, factory: &str) -> [(String, String); 2] {
     ]
 }
 
-/// Where the install puts pi's skills, under pi's home.
-pub fn skills_dir() -> PathBuf {
-    pi_agent_dir().join("skills")
+/// Where the install puts pi's skills, under pi's home. The caller reads
+/// `HOME` once, at the edge, and passes it: the builders read no process
+/// value.
+pub fn skills_dir(home: &Path) -> PathBuf {
+    pi_agent_dir(home).join("skills")
 }
 
 /// pi's settings, where the session names the shell pi runs commands with.
-pub fn pi_settings() -> PathBuf {
-    pi_agent_dir().join("settings.json")
+pub fn pi_settings(home: &Path) -> PathBuf {
+    pi_agent_dir(home).join("settings.json")
 }
 
-fn pi_agent_dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".pi/agent")
+fn pi_agent_dir(home: &Path) -> PathBuf {
+    home.join(".pi/agent")
 }
 
 /// pi's environment for `factory`: the skill's settings for the chat. It
@@ -270,9 +283,12 @@ pub struct Session {
 impl Session {
     /// Starts pi for `spec.factory` and the task that keeps it. Must be
     /// called within a tokio runtime. New lines go to `store`, and each new
-    /// line's sequence number is announced on `notify`.
+    /// line's sequence number is announced on `notify`. `process_env` is the
+    /// workshop process's environment, read once by the caller: a session
+    /// reads no environment and no `HOME` itself.
     pub fn start(
         spec: Spec,
+        process_env: BTreeMap<String, String>,
         store: Arc<dyn Keep>,
         schedule: Schedule,
         shift: Shift,
@@ -287,6 +303,7 @@ impl Session {
         let beat = carried(before, now());
         let keeper = Keeper {
             spec,
+            process_env,
             store,
             notify,
             pacer: Pacer::new(schedule, shift),
@@ -365,6 +382,9 @@ type FromChild = (u64, Option<String>);
 
 struct Keeper {
     spec: Spec,
+    /// The workshop process's environment, as `Session::start` was given it:
+    /// the edge read the process once, and pi gets `KEPT_ENV` of the map.
+    process_env: BTreeMap<String, String>,
     store: Arc<dyn Keep>,
     notify: broadcast::Sender<(String, i64)>,
     pacer: Pacer,
@@ -638,11 +658,7 @@ impl Keeper {
         command
             .args(&self.spec.args)
             .env_clear()
-            .envs(
-                KEPT_ENV
-                    .iter()
-                    .filter_map(|k| std::env::var(k).ok().map(|v| (*k, v))),
-            )
+            .envs(kept_env(&self.process_env))
             .envs(self.spec.env.iter().map(|(k, v)| (k, v)))
             .env("TMPDIR", scratch::dir(&self.spec.state, &self.spec.factory))
             .envs(commit.iter().map(|c| ("MW_SKILLS_COMMIT", c)))

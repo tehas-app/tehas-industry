@@ -181,7 +181,14 @@ fn start_telling(
         pass_max_age: None,
     };
     let (notify, _) = broadcast::channel(64);
-    let session = Session::start(spec, store.clone(), Schedule::default(), shift, notify);
+    let session = Session::start(
+        spec,
+        std::env::vars().collect(),
+        store.clone(),
+        Schedule::default(),
+        shift,
+        notify,
+    );
     Running {
         dir,
         store,
@@ -242,6 +249,7 @@ async fn new_lines_are_announced() {
     let (notify, mut heard) = broadcast::channel(64);
     let session = Session::start(
         spec,
+        std::env::vars().collect(),
         store.clone(),
         Schedule::default(),
         long_shift(),
@@ -702,6 +710,7 @@ async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
             log,
             Session::start(
                 spec,
+                std::env::vars().collect(),
                 store.clone(),
                 Schedule::default(),
                 long_shift(),

@@ -35,7 +35,14 @@ fn start_on(dir: &TestDir, kept: Arc<Kept>) -> (Session, broadcast::Receiver<(St
         pass_max_age: None,
     };
     let (notify, heard) = broadcast::channel(64);
-    let session = Session::start(spec, kept, Schedule::default(), long_shift(), notify);
+    let session = Session::start(
+        spec,
+        std::env::vars().collect(),
+        kept,
+        Schedule::default(),
+        long_shift(),
+        notify,
+    );
     (session, heard)
 }
 

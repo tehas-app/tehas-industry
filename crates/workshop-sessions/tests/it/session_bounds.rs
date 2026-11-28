@@ -115,6 +115,7 @@ fn start(d: TestDir, shell: Option<PiShell>, pass_max_age: Option<u32>) -> Runni
     let (notify, _) = broadcast::channel(64);
     let session = Session::start(
         spec,
+        std::env::vars().collect(),
         store.clone(),
         Schedule::default(),
         shift::millwright(8, 56000),
