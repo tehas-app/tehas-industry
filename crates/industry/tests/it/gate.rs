@@ -317,6 +317,129 @@ fn gate_refuses_an_issue_that_is_not_a_number() {
     }
 }
 
+/// The usage block of `industry millwright-gate` names every word and form the
+/// gate's parser takes: a form that works but is not named reads to a person
+/// of the help as one the gate refuses, and a form added to the parser while
+/// the help is left alone comes back to that. The parser side comes from the
+/// parser: one concrete command for each of its arms, and every literal word
+/// of those arms read from `gate.rs` itself, which the help must also name.
+#[test]
+fn the_usage_names_every_word_the_gate_takes() {
+    // The bare binary prints the usage to its standard error and exits 64.
+    // Whitespace is collapsed, so a form split over two lines still matches.
+    let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(64),
+        "the bare binary owes the usage"
+    );
+    let usage = String::from_utf8_lossy(&out.stderr);
+    let flat = usage.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words: std::collections::BTreeSet<&str> = flat
+        .split_whitespace()
+        .map(|w| w.trim_matches(&['[', ']', ',', ';', '.'][..]))
+        .collect();
+
+    let c = chat();
+    for command in [
+        "status --json",
+        "usage --json acme-web",
+        "live --json",
+        "factory drain acme-web",
+        "factory undrain acme-web",
+        "factory hold acme-web",
+        "factory api acme-web",
+        "factory disk acme-web",
+        "factory disk acme-web --full",
+        "factory clean acme-web",
+        "factory clean acme-web --dry-run",
+        "factory history acme-web",
+        "factory status acme-web",
+        "factory history acme-web --issue 12",
+        "factory order acme-web",
+        "factory order acme-web clear",
+        "factory order acme-web --issues 1,2 --only",
+        "factory plugin-skills acme-web --chat obeya",
+        "factory answer acme-web 12 retry --by jules",
+        "factory answer acme-web 12 --text - --by jules",
+        "factory question acme-web 12",
+    ] {
+        assert!(
+            parse(command, &c).is_ok(),
+            "the parser no longer takes {command:?}"
+        );
+    }
+
+    // The forms as the usage names them. The three answer and question forms
+    // were once missing from the usage: that is the drift this pins.
+    for form in [
+        "status --json",
+        "live --json",
+        "usage --json <project>",
+        "factory drain",
+        "undrain",
+        "hold",
+        "api",
+        "status",
+        "disk [--full]",
+        "clean [--dry-run]",
+        "history",
+        "history --issue <n>",
+        "order",
+        "order clear",
+        "order --issues <list> --only",
+        "plugin-skills --chat <obeya|wizard|assistant>",
+        "answer <n> <choice> --by <login>",
+        "answer <n> --text - --by <login>",
+        "question <n>",
+    ] {
+        assert!(
+            flat.contains(form),
+            "the usage does not name {form:?}:\n{usage}"
+        );
+    }
+
+    // Every literal word of an arm of `parse`, taken from the parser's own
+    // source, must stand in the usage: a new flag or word cannot enter the
+    // parser and stay hidden from the help. Should an arm be written over
+    // several lines, the scan loses a word and the guard below says so, so
+    // the scan is read again on purpose.
+    let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for line in include_str!("../../src/gate.rs")
+        .lines()
+        .skip_while(|l| !l.trim_start().starts_with("pub fn parse"))
+    {
+        let line = line.trim();
+        if line.starts_with("_ =>") {
+            break;
+        }
+        if !line.starts_with("[\"") {
+            continue;
+        }
+        let mut rest = line;
+        while let Some(open) = rest.find('"') {
+            let after = &rest[open + 1..];
+            let Some(close) = after.find('"') else { break };
+            taken.insert(&after[..close]);
+            rest = &after[close + 1..];
+        }
+    }
+    for word in [
+        "factory", "--json", "--issues", "--only", "answer", "question", "--text", "--by",
+    ] {
+        assert!(
+            taken.contains(word),
+            "the scan of parse's arms lost {word:?}"
+        );
+    }
+    for word in &taken {
+        assert!(words.contains(*word), "the usage does not name {word:?}");
+    }
+}
+
 #[test]
 fn gate_refuses_other_factory() {
     for command in [
