@@ -201,9 +201,7 @@ fn reply(store: &Store, draft: i64, text: &str, offer: Option<&Offer>, now: i64)
     }
 }
 
-/// What a turn carries between its rounds, in this file's own terms. The
-/// round counts the model calls; `kept` holds what every answer so far
-/// added to the ledger, and the fold reads it as the ledger read would.
+/// What a turn carries between its rounds, in this file's own terms.
 #[derive(Default)]
 struct Turn {
     /// The model calls made: the last round is the one at `TOOL_ROUNDS`.
@@ -215,23 +213,6 @@ struct Turn {
     /// What was offered in this turn, kept with its reply. The last offer
     /// stands.
     offer: Option<Offer>,
-    /// The tokens each answer of the turn added to the draft and to the
-    /// factory's day, in the order they came.
-    kept: Vec<u64>,
-}
-
-/// The ledger as the head of a round reads it, with the turn's own answers
-/// folded in: only tokens grow during a turn, and only by what each
-/// answer's `add_tokens` kept, on the draft and on the factory's day. The
-/// fold stands for the store read at the head of a round (R3): the
-/// numbers come in, no store is opened.
-fn folded(base: &Count, kept: &[u64]) -> Count {
-    let mut c = *base;
-    for t in kept {
-        c.draft_tokens = c.draft_tokens.saturating_add(*t);
-        c.factory_tokens = c.factory_tokens.saturating_add(*t);
-    }
-    c
 }
 
 /// What the round's ask holds: the system prompt with the turn's facts,
@@ -244,8 +225,9 @@ struct Plan<'a> {
 }
 
 /// The round planned, purely: no store, no clock, no network (R3).
-/// `count` is the ledger as the fold says it stands; the round that may
-/// not ask again is the limit's `Err`, named before the model is asked.
+/// `count` is the ledger as this round's head read it, at the edge
+/// before calling: the round that may not ask again is the limit's
+/// `Err`, named before the model is asked.
 fn plan<'a>(
     limits: &WizardLimits,
     count: &Count,
@@ -311,7 +293,6 @@ async fn apply(
     if store.add_tokens(draft, answer.tokens, now).is_err() {
         return rest(Refusal::Rest);
     }
-    turn.kept.push(answer.tokens);
     // A cut answer is no answer, and its calls may be half written. It
     // takes a round, so there is no way past the four calls.
     if answer.cut {
@@ -392,8 +373,8 @@ async fn apply(
 /// Answers the last of the person's lines of `draft`, with the factory's
 /// plugin `skills` in its prompt, and stores the reply, or a note that says
 /// why there is none. Each round is planned purely, then applied: the
-/// reads are this function's, at the edge; the ledger is read once, and
-/// every round after reads the fold of what the turn itself kept.
+/// reads are this function's, at the edge, the ledger read standing at
+/// the head of every round as it always did.
 pub async fn run<M: Model>(
     model: &M,
     tools: &Tools,
@@ -429,12 +410,6 @@ pub async fn run<M: Model>(
     let mut messages = opening(&prompt, &lines, &row);
     let schemas = tools::schemas();
     let last_schemas = tools::last_schemas();
-    // The ledger read, at the edge and once: only tokens grow during a
-    // turn, and only by what the turn's own `add_tokens` kept, so each
-    // round reads the fold of these figures and of `turn.kept`.
-    let Ok(count) = store.count(&row.factory, &row.login, Some(draft), now) else {
-        return rest(Refusal::Rest);
-    };
     let edge = Edge {
         tools,
         store,
@@ -444,9 +419,16 @@ pub async fn run<M: Model>(
     };
     let mut turn = Turn::default();
     loop {
+        // The ledger read, at the edge, at the head of every round: a
+        // read that fails stops the turn before the ask (fail closed),
+        // and what another turn of the same factory spent since the
+        // last round shows in this round's may_call.
+        let Ok(count) = store.count(&row.factory, &row.login, Some(draft), now) else {
+            return rest(Refusal::Rest);
+        };
         let planned = plan(
             &tools.limits,
-            &folded(&count, &turn.kept),
+            &count,
             &prompt,
             &turn,
             &schemas,
