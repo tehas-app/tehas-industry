@@ -659,6 +659,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
     backend: &B,
     settings: &settings::Settings,
     target: Upgrade<'_>,
+    now: u64,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let Upgrade {
@@ -724,9 +725,17 @@ pub async fn upgrade<R: Runner, B: Backend>(
             .tag
             .as_str(),
     };
-    let done = move_at(runner, backend, &current, target, to, job.as_ref(), say)
-        .await
-        .map_err(Stop::Failed);
+    let done = move_at(
+        runner,
+        backend,
+        &current,
+        target,
+        to,
+        job.as_ref().map(|job| (job, now)),
+        say,
+    )
+    .await
+    .map_err(Stop::Failed);
     if let Some(tag) = tag {
         // Nothing here commits a settings change (AGENTS.md rule 6), and the
         // bump stands whatever the machine did next: the reminder is said on
@@ -744,19 +753,21 @@ pub async fn upgrade<R: Runner, B: Backend>(
 /// the factory or its machine refusing the move, never a setting industry
 /// cannot read.
 ///
-/// With `job` (`[archive]`) the archive job runs after the drain and before
-/// the move, and a run that fails stops the upgrade there: a release that
-/// raises the analytics' schema starts an empty file, and a move that lost
-/// the history cannot be undone (spec, "The analytics copy", "Upgrades"). A
-/// warehouse that only did not take the copy is no failure: the copy waits
-/// in the archive.
+/// With `archive` (`[archive]`) the archive job runs after the drain and
+/// before the move, and a run that fails stops the upgrade there: a release
+/// that raises the analytics' schema starts an empty file, and a move that
+/// lost the history cannot be undone (spec, "The analytics copy",
+/// "Upgrades"). A warehouse that only did not take the copy is no failure:
+/// the copy waits in the archive. Its seconds are the clock the command's
+/// caller read, the same way the daily archive job passes its stamp: they
+/// name the pre-upgrade archive copy.
 async fn move_at<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
     settings: &settings::Settings,
     target: Upgrade<'_>,
     to: &str,
-    job: Option<&archive::Job>,
+    archive: Option<(&archive::Job, u64)>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let Upgrade {
@@ -855,8 +866,8 @@ async fn move_at<R: Runner, B: Backend>(
     // Before the drain: an archive another run holds is said with nothing
     // touched. The lock is held until the upgrade ends, so no run of the
     // daily job moves the cursor under it.
-    let _lock = match job {
-        Some(job) => Some(archive::lock(&job.dir, name).map_err(|e| match e {
+    let _lock = match archive {
+        Some((job, _)) => Some(archive::lock(&job.dir, name).map_err(|e| match e {
             settings::Locked::Held(path) => {
                 format!("another archive holds {path}; upgrade {name} once it has ended")
             }
@@ -876,10 +887,9 @@ async fn move_at<R: Runner, B: Backend>(
             mark_upgrade_drain(runner, name, true, say);
         }
     }
-    match job {
-        Some(job) => {
+    match archive {
+        Some((job, now)) => {
             say("archive before the upgrade");
-            let now = u64::try_from(net::now()).unwrap_or(0);
             archive::archive(runner, &m, &job.dir, now, job.post().as_ref(), say)
                 .map_err(|e| format!("the archive before the upgrade: {e}{stays}"))?;
         }

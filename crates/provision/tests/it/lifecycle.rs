@@ -1377,6 +1377,11 @@ fn versions(release: &str, latest: &str, behind: Option<bool>) -> Output {
 /// of the crate's own `CARGO_PKG_VERSION` would show.
 const INDUSTRY_VERSION: &str = "9.8.7";
 
+/// The clock every upgrade here passes in, naming its pre-upgrade archive
+/// copy: the upgrade flow no longer reads one itself, and the stamp's own
+/// rules are archive.rs's tests, which take the clock as a parameter.
+const NOW: u64 = 1_800_000_000;
+
 async fn run_upgrade(f: &Fake, d: &Dirs) -> (Result<(), Stop>, Vec<String>) {
     run_upgrade_with(f, d, false).await
 }
@@ -1409,6 +1414,7 @@ async fn run_at(
             tag,
             industry_version: INDUSTRY_VERSION,
         },
+        NOW,
         &mut |l: &str| said.push(l.to_owned()),
     )
     .await;

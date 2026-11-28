@@ -1233,7 +1233,10 @@ async fn factory(
                 tag,
                 industry_version: industry::version(),
             };
-            lifecycle::upgrade(&runner, &backend, &s, target, &mut say).await
+            // The clock the pre-upgrade archive copy is named by, read
+            // where the command runs, as the daily archive job reads its own.
+            let now = u64::try_from(now()).unwrap_or(0);
+            lifecycle::upgrade(&runner, &backend, &s, target, now, &mut say).await
         }
         Op::Drain => {
             lifecycle::forget_upgrade_drain(&runner, name, &mut say);
