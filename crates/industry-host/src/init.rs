@@ -65,6 +65,10 @@ fn answers<P: Prompt>(l: &Layout, preseed: Option<Answers>, p: &mut P) -> Result
     answers::parse(&text).map_err(Stop::Settings)
 }
 
+fn strs(a: &[&str]) -> Vec<String> {
+    a.iter().map(|s| (*s).to_owned()).collect()
+}
+
 fn toml_string(s: &str) -> String {
     toml::Value::String(s.to_owned()).to_string()
 }
@@ -224,32 +228,33 @@ pub fn run<R: HostRunner, P: Prompt>(
     let shared = creds::readers(&creds::layer(None));
     let mut start = Vec::new();
     for u in check::running(&s) {
+        let on = provision::systemd_argv("enable", &["--now"], u);
         start.push(
-            Step::new(
-                &format!("start {u}"),
-                "systemctl",
-                vec!["enable".to_owned(), "--now".to_owned(), u.to_owned()],
-            )
-            // Enabled is not enough: a unit that stopped is started again.
-            .unless_cmd(
-                "sh",
-                &[
-                    "-c",
-                    &format!("systemctl is-enabled --quiet {u} && systemctl is-active --quiet {u}"),
-                ],
-            ),
+            Step::new(&format!("start {u}"), on[0], strs(&on[1..]))
+                // Enabled is not enough: a unit that stopped is started again.
+                .unless_cmd(
+                    "sh",
+                    &[
+                        "-c",
+                        &format!(
+                            "systemctl is-enabled --quiet {u} && systemctl is-active --quiet {u}"
+                        ),
+                    ],
+                ),
         );
         if changed {
+            let again = provision::systemd_argv("try-restart", &[], u);
             start.push(Step::new(
                 &format!("restart {u} for its new unit"),
-                "systemctl",
-                vec!["try-restart".to_owned(), u.to_owned()],
+                again[0],
+                strs(&again[1..]),
             ));
         } else if (new_keys && shared.contains(&u)) || (loop_new && u == LOOP) {
+            let again = provision::systemd_argv("try-restart", &[], u);
             start.push(Step::new(
                 &format!("restart {u} for its new keys"),
-                "systemctl",
-                vec!["try-restart".to_owned(), u.to_owned()],
+                again[0],
+                strs(&again[1..]),
             ));
         }
     }

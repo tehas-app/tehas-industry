@@ -156,10 +156,8 @@ fn millwright<R: Runner>(
             path.display()
         )),
     }
-    let result = r.ask(
-        "systemctl",
-        &v(&["show", "--property=Result", "--value", MILLWRIGHT]),
-    );
+    let show = provision::systemd_argv("show", &["--property=Result", "--value"], MILLWRIGHT);
+    let result = r.ask(show[0], &v(&show[1..]));
     let problem = match result {
         Ok(o) if o.ok() => {
             let said = String::from_utf8_lossy(&o.stdout).trim().to_owned();
@@ -340,7 +338,8 @@ fn check<R: HostRunner>(
 ) -> Result<(), Vec<String>> {
     let mut failed = Vec::new();
     for u in running(s) {
-        if !ok(r, "systemctl", &v(&["is-active", "--quiet", u])) {
+        let active = provision::systemd_argv("is-active", &["--quiet"], u);
+        if !ok(r, active[0], &v(&active[1..])) {
             failed.push(format!("{u} is not running (journalctl -u {u})"));
         }
     }
@@ -358,7 +357,8 @@ fn check<R: HostRunner>(
         .ok()
         .flatten()
         .and_then(|a| a.names);
-    if names.is_some() && !ok(r, "systemctl", &v(&["is-active", "--quiet", "caddy"])) {
+    let caddy = provision::systemd_argv("is-active", &["--quiet"], "caddy");
+    if names.is_some() && !ok(r, caddy[0], &v(&caddy[1..])) {
         failed.push("caddy, the front of the factories' names, is not running".to_owned());
     }
     developers(r, l, s, names.is_some(), say);
