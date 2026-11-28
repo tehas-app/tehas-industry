@@ -3,13 +3,12 @@
 //! machine, that the program comes only from a release signed with Obeya's
 //! key, that no factory is touched, and that no secret is on a command line.
 
-use crate::common::{self, Fake};
+use crate::common::{self, Fake, World};
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
-use provision::layout::Layout;
 use provision::{Op, Service, Times};
 use serde_json::json;
 use service_containers::obeya::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
@@ -75,63 +74,35 @@ fn downloads(f: &Fake) -> u64 {
 
 /// The container there from an earlier run, and running.
 fn there(f: &Fake) {
-    f.running(Service::Obeya);
-    f.answer(&["exec obeya: true"], 0, "");
+    common::there(f, &SUITE);
 }
 
 /// The digest a run recorded, as the container keeps it.
 fn applied(f: &Fake, digest: &str) {
-    f.seed(Service::Obeya, "/var/lib/tehas-obeya.applied", digest);
+    common::applied(f, &SUITE, digest);
 }
 
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let t = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy(&e.path(), &t);
-        } else {
-            std::fs::copy(e.path(), t).unwrap();
-        }
-    }
-}
-
-fn append(path: &Path, text: &str) {
-    let old = std::fs::read_to_string(path).unwrap_or_default();
-    std::fs::write(path, format!("{old}{text}")).unwrap();
-}
-
-struct World {
-    /// Kept for its lifetime: the directory goes with it.
-    _root: testing::TestDir,
-    l: Layout,
-    repo: PathBuf,
-    secrets: PathBuf,
-}
+/// The Obeya suite: its section, its names, its key and its release pin,
+/// against the fixture the wizard's suite shares.
+const SUITE: common::Suite = common::Suite {
+    dir: "industry-obeya-create",
+    workshop: WORKSHOP,
+    section: OBEYA,
+    factory_off: "obeya = false",
+    service: Service::Obeya,
+    unit: "tehas-obeya",
+    sandboxed: SANDBOXED,
+    applied: "/var/lib/tehas-obeya.applied",
+    route: "/obeya/serves",
+    app_key_env: "INDUSTRY_GITHUB_APP_KEY",
+    service_key_env: "INDUSTRY_OBEYA_KEY",
+    service_key: OBEYA_KEY,
+};
 
 impl World {
-    fn settings(&self) -> settings::Settings {
-        settings::load(&self.repo).unwrap_or_else(|p| panic!("{p}"))
-    }
-
     /// Obeya's view of the loaded settings.
     fn obeya(&self) -> Obeya {
         Obeya::of(&self.settings()).expect("[obeya]")
-    }
-
-    fn write_secrets(&self, secrets: &[(&str, String)]) {
-        let text: String = secrets.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
-        let path = self.secrets.join("industry.env");
-        std::fs::write(&path, text).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-
-    fn industry_toml(&self, from: &str, to: &str) {
-        let path = self.repo.join("industry.toml");
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains(from), "{from:?}");
-        std::fs::write(&path, text.replace(from, to)).unwrap();
     }
 
     /// Where the release of [`TAG`] is kept on the host.
@@ -141,58 +112,16 @@ impl World {
 }
 
 fn all_secrets() -> Vec<(&'static str, String)> {
-    let b64 = base64::engine::general_purpose::STANDARD.encode(APP_KEY);
-    vec![
-        ("INDUSTRY_GATEWAY_KEY_MILLWRIGHT", GATEWAY_KEY.to_owned()),
-        ("INDUSTRY_GITHUB_APP_KEY", b64),
-        ("INDUSTRY_OBEYA_KEY", OBEYA_KEY.to_owned()),
-        ("INDUSTRY_WORKSHOP_CLIENT_ID", "client".to_owned()),
-        ("INDUSTRY_WORKSHOP_CLIENT_SECRET", "secret".to_owned()),
-    ]
+    common::all_secrets(&SUITE)
 }
 
 /// The example settings with `[workshop]` and `[obeya]`, Obeya on, its
 /// release pinned with the test key's public half in the settings, and a
 /// second factory, acme-api, that turns it off for itself.
 fn world() -> World {
-    let root = testing::TestDir::new("industry-obeya-create");
-    let l = Layout::under(&root);
-    let repo = l.settings();
-    copy(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
-        &repo,
-    );
-    let toml = repo.join("industry.toml");
-    let text = std::fs::read_to_string(&toml).unwrap().replace(
-        "\nservers = []\n",
-        "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
-    );
-    std::fs::write(&toml, format!("{text}{WORKSHOP}{OBEYA}")).unwrap();
-    std::fs::write(repo.join("obeya-minisign.pub"), obeya_fixture("key.pub")).unwrap();
-    let web = repo.join("factories/acme-web");
-    append(&web.join("instance.env"), "");
-    std::fs::write(
-        web.join("millwright.env"),
-        "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n",
-    )
-    .unwrap();
-    let api = repo.join("factories/acme-api");
-    copy(&web, &api);
-    let env = std::fs::read_to_string(api.join("instance.env"))
-        .unwrap()
-        .replace("example-org/acme-web", "example-org/acme-api");
-    std::fs::write(api.join("instance.env"), env).unwrap();
-    append(&api.join("factory.toml"), "\n[workshop]\nobeya = false\n");
-    let dir = root.join("secrets");
-    std::fs::create_dir_all(&dir).unwrap();
-    let w = World {
-        _root: root,
-        l,
-        repo,
-        secrets: dir,
-    };
-    w.write_secrets(&all_secrets());
-    w
+    common::world(&SUITE, |_l, repo| {
+        std::fs::write(repo.join("obeya-minisign.pub"), obeya_fixture("key.pub")).unwrap();
+    })
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -246,10 +175,7 @@ fn fresh_signed(f: &Fake, signature: &[u8]) {
 fn fresh_with(f: &Fake, signature: &[u8], sum: Option<&[u8]>) {
     released(f, TAG, signature, sum);
     f.answer(&["uname -m"], 0, "x86_64\n");
-    f.answer(&["exec obeya:"], 1, "");
-    f.answer(&["exec obeya: sh -c cat /proc/"], 0, SANDBOXED);
-    f.answer(&["exec obeya: hostname -I"], 0, ADDRESS);
-    serves(f, &["acme-api", "acme-web"]);
+    common::well_host(f, &SUITE, ADDRESS);
 }
 
 fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
