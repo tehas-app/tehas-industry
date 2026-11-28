@@ -1532,6 +1532,8 @@ async fn records_are_written_as_lines() {
                 gateway::records::ROTATE_BYTES,
                 rx,
                 Default::default(),
+                chrono::Utc::now,
+                |p: &std::path::Path| p.exists(),
             )
             .await
         }
@@ -1589,7 +1591,17 @@ async fn a_full_records_file_is_rotated_and_no_line_is_split() {
     let (tx, rx) = mpsc::unbounded_channel();
     let writer = tokio::spawn({
         let path = path.clone();
-        async move { gateway::records::write(&path, 2 * line, rx, Default::default()).await }
+        async move {
+            gateway::records::write(
+                &path,
+                2 * line,
+                rx,
+                Default::default(),
+                chrono::Utc::now,
+                |p: &std::path::Path| p.exists(),
+            )
+            .await
+        }
     });
     for _ in 0..5 {
         tx.send(a_record()).unwrap();
@@ -1626,10 +1638,10 @@ fn a_rotated_name_that_is_taken_moves_on_and_still_sorts_by_age() {
     let at = chrono::DateTime::parse_from_rfc3339("2026-11-03T12:00:07Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
-    let first = gateway::records::rotated_name(&path, at);
+    let first = gateway::records::rotated_name(&path, at, &|p: &std::path::Path| p.exists());
     assert_eq!(first, dir.join("records-20261103T120007.000Z.jsonl"));
     std::fs::write(&first, "").unwrap();
-    let second = gateway::records::rotated_name(&path, at);
+    let second = gateway::records::rotated_name(&path, at, &|p: &std::path::Path| p.exists());
     assert_eq!(second, dir.join("records-20261103T120007.001Z.jsonl"));
     assert!(second > first);
 }
@@ -1673,6 +1685,8 @@ fn a_watched_writer(
                 move || {
                     let _ = handled.send(());
                 },
+                chrono::Utc::now,
+                |p: &std::path::Path| p.exists(),
             )
             .await
         }

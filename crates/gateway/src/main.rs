@@ -133,7 +133,15 @@ async fn main() -> ExitCode {
     let live = InFlight::default();
     let watch = live.records.clone();
     tokio::spawn(async move {
-        gateway::records::write(&records, gateway::records::ROTATE_BYTES, rx, watch).await
+        gateway::records::write(
+            &records,
+            gateway::records::ROTATE_BYTES,
+            rx,
+            watch,
+            chrono::Utc::now,
+            |p: &std::path::Path| p.exists(),
+        )
+        .await
     });
     tokio::spawn(gateway::live::write(
         live_path,
