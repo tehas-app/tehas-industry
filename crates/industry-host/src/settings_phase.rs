@@ -57,10 +57,16 @@ fn must<R: Runner>(r: &R, what: &str, program: &str, args: &[String]) -> Result<
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn as_user(args: &[String]) -> Vec<String> {
-    let mut a = s(&["-u", USER, "--"]);
-    a.extend_from_slice(args);
-    a
+fn ok_as<R: HostRunner>(r: &R, user: &str, cmd: &[String]) -> bool {
+    r.ask_as(user, cmd).is_ok_and(|o| o.ok())
+}
+
+fn must_as<R: HostRunner>(r: &R, what: &str, user: &str, cmd: &[String]) -> Result<String, String> {
+    let out = r.ask_as(user, cmd).map_err(|e| format!("{what}: {e}"))?;
+    if !out.ok() {
+        return Err(format!("{what}: {}", out.failure()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn by_ssh(url: &str) -> bool {
@@ -80,7 +86,7 @@ fn ssh_command(l: &Layout) -> String {
 
 /// The checkout, made when it is not there. Some(public key) when the
 /// repository does not answer and no one is there to add the key.
-fn checkout<R: Runner, P: Prompt>(
+fn checkout<R: HostRunner, P: Prompt>(
     r: &R,
     l: &Layout,
     a: &Answers,
@@ -104,11 +110,11 @@ fn checkout<R: Runner, P: Prompt>(
             )?;
         }
         if !ok(r, "test", &s(&["-e", &key_path])) {
-            must(
+            must_as(
                 r,
                 "the deploy key",
-                "runuser",
-                &as_user(&s(&[
+                USER,
+                &s(&[
                     "ssh-keygen",
                     "-q",
                     "-t",
@@ -119,25 +125,25 @@ fn checkout<R: Runner, P: Prompt>(
                     "industry-settings",
                     "-f",
                     &key_path,
-                ])),
+                ]),
             )?;
             say("made a deploy key for the settings repository");
         }
     }
     let ssh = format!("core.sshCommand={}", ssh_command(l));
-    let reach = as_user(&s(&git_argv(&[
+    let reach = s(&git_argv(&[
         "-c",
         &ssh,
         "ls-remote",
         &a.settings_url,
         "HEAD",
-    ])));
+    ]));
     let mut tries = 0;
-    while !ok(r, "runuser", &reach) {
+    while !ok_as(r, USER, &reach) {
         tries += 1;
         if tries > 5 || !by_ssh(&a.settings_url) {
             let why = r
-                .ask("runuser", &reach)
+                .ask_as(USER, &reach)
                 .map(|o| o.failure())
                 .unwrap_or_else(|e| e.to_string());
             return Err(format!(
@@ -157,18 +163,18 @@ fn checkout<R: Runner, P: Prompt>(
             return Ok(Some(public));
         }
     }
-    must(
+    must_as(
         r,
         "clone the settings",
-        "runuser",
-        &as_user(&s(&git_argv(&[
+        USER,
+        &s(&git_argv(&[
             "clone",
             "--quiet",
             "--config",
             &ssh,
             &a.settings_url,
             &at,
-        ]))),
+        ])),
     )?;
     say("cloned the settings");
     Ok(None)
