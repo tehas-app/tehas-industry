@@ -356,7 +356,8 @@ pub fn gather<R: HostRunner>(r: &R) -> Result<Facts, String> {
     let kernel = text(r, "uname", &["-r"])
         .and_then(|t| parse_kernel(t.trim()))
         .ok_or("cannot read the kernel version (uname -r)")?;
-    let systemd = text(r, "systemctl", &["--version"])
+    let ver = provision::systemd_argv_no_unit("--version", &[]);
+    let systemd = text(r, ver[0], &ver[1..])
         .and_then(|t| parse_systemd(&t))
         .ok_or("cannot read the systemd version (systemctl --version)")?;
     let nets = parse_nets(
