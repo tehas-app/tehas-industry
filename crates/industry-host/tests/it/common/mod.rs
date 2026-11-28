@@ -152,6 +152,9 @@ pub struct Host(
     /// The starts of the lines a bounded run gives no answer to in its
     /// bound, as the real runner says it.
     RefCell<Vec<String>>,
+    /// Who and what `ask_as` was asked to run, in order: the user and the
+    /// command, its first word the program.
+    RefCell<Vec<(String, Vec<String>)>>,
 );
 
 /// The bridge of the example's `[gateway] listen`.
@@ -172,6 +175,7 @@ impl Default for Host {
             Code::default(),
             Shelf::default(),
             FakeMachines::new(),
+            RefCell::default(),
             RefCell::default(),
         );
         h.incus(true, true)
@@ -198,6 +202,12 @@ impl Host {
     /// it is recorded, and answers as the real runner does at the bound.
     pub fn times_out(&self, starts: &str) {
         self.4.borrow_mut().push(starts.to_owned());
+    }
+
+    /// Who and what the host was asked to run as a user, in order: each
+    /// ask's user and command, its first word the program.
+    pub fn asked_as(&self) -> Vec<(String, Vec<String>)> {
+        self.5.borrow().clone()
     }
 }
 
@@ -305,6 +315,15 @@ impl Runner for Host {
 impl HostRunner for Host {
     fn host(&self) -> impl MachineHost + BridgeProbe + '_ {
         &self.3
+    }
+
+    /// Records who and what the port was asked to run, and answers as the
+    /// real runner does: on the line the adapter's spelling makes, so a
+    /// test's answers still match by their words.
+    fn ask_as(&self, user: &str, cmd: &[String]) -> io::Result<Output> {
+        self.5.borrow_mut().push((user.to_owned(), cmd.to_vec()));
+        let line = provision::host_as_user(user, cmd);
+        out(self.call(line.program, &line.args))
     }
 }
 

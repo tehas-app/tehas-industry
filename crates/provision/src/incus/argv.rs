@@ -6,7 +6,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use crate::create::{BOOT_ASK, BOOT_KILL};
+use crate::create::{BOOT_ASK, BOOT_KILL, HostLine};
 use crate::machines::{
     BridgeSpec, Force, GUEST_KILL_AFTER, GuestFile, GuestPath, HostCommand, HostPath, Kind,
     MachineSpec, NameSuffix, Nic, Note, Owner, ProgramName, PutFile, Reach, Run, Size, Who,
@@ -366,6 +366,20 @@ pub(crate) fn exec(p: &Project, n: &str, run: &Run) -> Option<Line> {
     out.push(run.cmd.program().to_owned());
     out.extend(run.cmd.args().iter().cloned());
     Some(Line::incus(p.first(out)))
+}
+
+/// A run on the host itself as `user`: `runuser -u <user> -- <cmd...>`,
+/// which is no login, `cmd`'s first word the program. The one spelling of
+/// this line (IND-G3 host rows S2): a caller asks the machine port who and
+/// what to run, the adapter writes how. Not an `incus` line: like the bash
+/// line of `run_fed`, a host's own line is the adapter's to write.
+pub fn host_as_user(user: &str, cmd: &[String]) -> HostLine {
+    let mut args = words(&["-u", user, "--"]);
+    args.extend_from_slice(cmd);
+    HostLine {
+        program: "runuser",
+        args,
+    }
 }
 
 /// `args` as root in `n`, kept as a question is.
