@@ -1184,6 +1184,14 @@ impl PluginSkills {
         }
     }
 
+    /// What `tehas plugin skills --chat <chat> --json` said, from its exit
+    /// status and the bytes it printed: the same read as
+    /// [`PluginSkills::from_exit`], for a caller that holds only the bytes
+    /// and never decodes them itself.
+    pub fn read(code: i32, stdout: &[u8], chat: ChatHost) -> Result<PluginSkills, String> {
+        Self::from_exit(code, &String::from_utf8_lossy(stdout), chat)
+    }
+
     /// What a chat host appends to its system message after its own rules
     /// (tehas's spec, "In the chat"), with at most `cap` bytes of the
     /// skills' text. Skills are taken in order while they fit; the first
@@ -1330,6 +1338,41 @@ impl StartAsk {
             other => StartAsk::Broken(other),
         }
     }
+
+    /// What `tehas start <issue> --json` said, from what the command gave
+    /// back, a command that did not run included: nothing is a start until
+    /// the exit approves, the answer reads, and it records the host's
+    /// approval of `issue` ([`Start::approved`]); every other case is the
+    /// words that say why nothing was recorded, naming the command
+    /// `tehas start <issue>`. For a caller that ran the start through the
+    /// handle's raw [`factory::Factory::start`] and holds only the output:
+    /// industry's millwright, which starts work this way alone. Its
+    /// siblings: [`StartAsk::from_exit`] reads the exit and the words of a
+    /// refusal, [`Start::approved`] the answer.
+    pub fn recorded(issue: u64, answer: std::io::Result<factory::Output>) -> Result<(), String> {
+        let out = answer.map_err(|e| format!("tehas start {issue}: {e}"))?;
+        let code = out.status.unwrap_or(-1);
+        match StartAsk::from_exit(code, &out.stderr) {
+            StartAsk::Approved => {}
+            StartAsk::Refused(why) => {
+                return Err(format!("tehas start {issue}: refused: {why}"));
+            }
+            // Broken, or an answer industry does not know: nothing it can
+            // count on was recorded.
+            _ => {
+                return Err(format!("tehas start {issue}: {}", out.failure()));
+            }
+        }
+        let text = std::str::from_utf8(&out.stdout)
+            .map_err(|_| format!("tehas start {issue}: its answer is not UTF-8"))?;
+        let answer = Start::parse(text.trim()).map_err(|e| format!("tehas start {issue}: {e}"))?;
+        if !answer.approved(issue) {
+            return Err(format!(
+                "tehas start {issue}: its answer records no host approval of #{issue}"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// What `tehas refresh --pr N --json` printed (api/refresh.schema.json), on
@@ -1413,6 +1456,14 @@ impl RefreshAsk {
             1 => RefreshAsk::Retry,
             other => RefreshAsk::Broken(other),
         }
+    }
+
+    /// What `tehas refresh --pr <pr> --json` said, from its exit status and
+    /// the bytes it printed: the same read as [`RefreshAsk::from_exit`],
+    /// for a caller that holds only the bytes and never decodes them
+    /// itself.
+    pub fn read(code: i32, stdout: &[u8], stderr: &str) -> RefreshAsk {
+        Self::from_exit(code, &String::from_utf8_lossy(stdout), stderr)
     }
 }
 

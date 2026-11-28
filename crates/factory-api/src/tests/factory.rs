@@ -9,9 +9,9 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use crate::factory::{
-    AnswerAsk, Backend, Choice, Factory, OrderAsk, Output, api_args, drain_args, drain_wait_args,
-    limit_args, limit_clear_args, order_args, quote, state_pack_args, state_unpack_args,
-    status_args, status_text_args, update_args,
+    AnswerAsk, AnswerOutcome, Backend, Choice, Factory, OrderAsk, Output, QuestionOutcome,
+    api_args, api_read_ok, drain_args, drain_wait_args, limit_args, limit_clear_args, order_args,
+    quote, state_pack_args, state_unpack_args, status_args, status_text_args, update_args,
 };
 use crate::{
     ChatHost, HistoryLines, HostMessageLevel, HostMessageSet, LimitSet, OrderSet, Status,
@@ -734,4 +734,158 @@ fn a_shell_reads_each_quoted_word_back_whole() {
         .split('\0')
         .collect();
     assert_eq!(back, words);
+}
+
+/// A command that never reaches the factory: the read says so, named.
+struct Broken;
+
+impl Backend for Broken {
+    fn run(&self, _: &str, _: &[String]) -> impl Future<Output = io::Result<Output>> + Send {
+        let why = io::Error::other("no such container");
+        async move { Err(why) }
+    }
+}
+
+/// The start gate's read of the api answer: the release and the features
+/// of a factory industry may manage, or the words that say why it did not
+/// answer or may not be managed, every one naming `tehas api`.
+#[test]
+fn an_api_answer_is_ok_only_when_the_factory_can_be_managed() {
+    use crate::factory::ReadFailure;
+    let out = |status: Option<i32>, stdout: &str| Output {
+        status,
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: "store busy".to_owned(),
+    };
+    let sample = include_str!("../../../../vendor/tehas/api/api.sample.json");
+    assert_eq!(
+        api_read_ok(Ok(out(Some(0), sample)))
+            .unwrap()
+            .tehas
+            .as_deref(),
+        Some("v0.8.0")
+    );
+    // A feature industry needs is a verdict, not a suggestion.
+    let mut missing: serde_json::Value = serde_json::from_str(sample).unwrap();
+    let kept: Vec<serde_json::Value> = missing["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f.as_str() != Some("host-start"))
+        .cloned()
+        .collect();
+    missing["features"] = serde_json::Value::Array(kept);
+    assert_eq!(
+        api_read_ok(Ok(out(Some(0), &missing.to_string())))
+            .unwrap_err()
+            .to_string(),
+        "tehas api: the factory lacks \"host-start\""
+    );
+    // The ways it did not answer, each named.
+    assert_eq!(
+        api_read_ok(Ok(out(Some(78), ""))).unwrap_err().to_string(),
+        "tehas api: exit 78: store busy"
+    );
+    assert!(matches!(
+        api_read_ok(Ok(out(Some(0), "{}"))),
+        Err(ReadFailure::Unreadable { .. })
+    ));
+    assert_eq!(
+        api_read_ok(Err(io::Error::other("no such container")))
+            .unwrap_err()
+            .to_string(),
+        "tehas api: no such container"
+    );
+}
+
+/// The host messages as the factory shows them, or the words that say why
+/// it did not answer: for the alerts that bring the messages in line.
+#[test]
+fn a_host_message_list_reads_or_names_its_command() {
+    use crate::factory::ReadFailure;
+    let a = answers(
+        0,
+        include_str!("../../../../vendor/tehas/api/host-messages.sample.json"),
+    );
+    let list = now(Factory::new(&a, "acme-web").host_message_list_read()).unwrap();
+    assert_eq!(list.messages.len(), 1);
+    assert_eq!(*a.1.lock().unwrap(), [crate::host_message_list()]);
+    let a = answers(1, "");
+    assert_eq!(
+        now(Factory::new(&a, "acme-web").host_message_list_read())
+            .unwrap_err()
+            .to_string(),
+        "tehas host-message list: exit 1: store busy"
+    );
+    let a = answers(0, "{}");
+    assert!(matches!(
+        now(Factory::new(&a, "acme-web").host_message_list_read()),
+        Err(ReadFailure::Unreadable { .. })
+    ));
+}
+
+/// The answer and question asks read their answers as well as the handle's
+/// typed methods do: the same run, into the outcome the ask settles to,
+/// naming the command when it did not run at all.
+#[test]
+fn an_answer_ask_and_a_question_ask_read_their_answers() {
+    let ask = AnswerAsk::new(12, Choice::Retry, "alice").expect("accepted");
+    let a = answers(
+        0,
+        include_str!("../../../../vendor/tehas/api/answer.sample.json"),
+    );
+    let outcome = now(Factory::new(&a, "acme-web").answer(&ask).run_answer(&ask)).unwrap();
+    assert_eq!(outcome, AnswerOutcome::Recorded { replaced: false });
+    assert_eq!(*a.1.lock().unwrap(), [crate::factory::answer_args(&ask)]);
+    let a = answers(3, "");
+    assert_eq!(
+        now(Factory::new(&a, "acme-web").answer(&ask).run_answer(&ask)).unwrap(),
+        AnswerOutcome::NothingWaits
+    );
+    let a = answers(9, "");
+    assert_eq!(
+        now(Factory::new(&a, "acme-web").answer(&ask).run_answer(&ask)).unwrap_err(),
+        "tehas answer: exit 9: store busy"
+    );
+    assert_eq!(
+        now(Factory::new(&Broken, "acme-web")
+            .answer(&ask)
+            .run_answer(&ask))
+        .unwrap_err(),
+        "tehas answer: no such container"
+    );
+
+    let a = answers(
+        0,
+        include_str!("../../../../vendor/tehas/api/question.sample.json"),
+    );
+    match now(Factory::new(&a, "acme-web")
+        .question(12)
+        .unwrap()
+        .run_question(12))
+    .unwrap()
+    {
+        QuestionOutcome::Waits { question } => {
+            assert_eq!(question.issue(), 12);
+            assert_eq!(question.choices().len(), 3);
+        }
+        QuestionOutcome::NothingWaits => panic!("the sample waits"),
+    }
+    let a = answers(3, "");
+    assert_eq!(
+        now(Factory::new(&a, "acme-web")
+            .question(12)
+            .unwrap()
+            .run_question(12))
+        .unwrap(),
+        QuestionOutcome::NothingWaits
+    );
+    assert_eq!(
+        now(Factory::new(&Broken, "acme-web")
+            .question(12)
+            .unwrap()
+            .run_question(12))
+        .unwrap_err(),
+        "tehas question: no such container"
+    );
 }

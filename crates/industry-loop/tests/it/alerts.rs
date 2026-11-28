@@ -664,7 +664,9 @@ async fn an_unreadable_list_changes_nothing_and_is_said_once() {
     let log = alerts::write_all(&f, &mut memory, &none).await;
     assert_eq!(log.len(), 1);
     assert!(
-        log[0].starts_with("web: host messages not sent: host messages unreadable: exit 1"),
+        log[0].starts_with(
+            "web: host messages not sent: host messages unreadable: tehas host-message list: exit 1"
+        ),
         "{log:?}"
     );
     assert!(f.writes("web").is_empty(), "fails closed");
