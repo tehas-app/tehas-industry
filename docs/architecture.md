@@ -660,13 +660,24 @@ The counts whose max is above their fork value at fork-era paths, each
 with what raised it and the step that brings it back. The trio's gate
 fails any count left above its fork value at the end, so each must be
 cleared before readiness. `provision-loop` (0 at the fork, 1 now) is no
-rise but a floor, the owner's D3 (see Floors). The one other count above
-its fork value at today's paths is `fake-github-shapes` (24): its 0 at the
-fork is a measure of the file then living elsewhere, and it is 31 at
-fork-era paths, so the number is the fake's own shape, not code added
-since.
+rise but a floor, the owner's D3 (see Floors). The five checks that
+opened after the fork were measured at no fork, so no number held them:
+each is a row below with its value at birth and the pull request that
+opened it, and the debt each counts predates the check. The one other
+count above its fork value at today's paths is `fake-github-shapes` (24):
+its 0 at the fork is a measure of the file then living elsewhere, and it
+is 31 at fork-era paths, so the number is the fake's own shape, not code
+added since.
 
-None since #1671: `tests-chat-wire` (63 at the fork, 64 since #1562's answer press) fell to 56 when the terminal chat's tests went, under its fork value, so the table that listed it is empty. A pull request that raises a count above its fork value adds a row here with the step that takes it back.
+| Check | At the fork | Max now | Why | Removed by | Rough date |
+| --- | --- | --- | --- | --- | --- |
+| `tehas-reads-untyped` | not measured: opened at 93 with #1909 | 35 | the check is new with IND-G3 slice S0: it counts each src line where a caller reads a factory's answer as words | IND-G3: the readers in factory-api take each hand read; the check's `why` names every left line | the trio |
+| `incus-unbounded` | not measured: opened at 11 with #1779 | 10 | the check is new with the machine port: it counts the Incus calls that ride the runner's flat bound | IND-G1 B1: each call given a bound of its own lowers it; the aim is 0 | the trio |
+| `incus-stderr-text` | not measured: opened at 4 with #1779 | 0 | the check is new with the machine port: it counts callers that branch on Incus's error text | done: 0 since IND-G1 slice 8a, the adapter's classify.rs tells the answers | gone |
+| `systemctl-argv` | not measured: opened at 35 with #1840 | 16 | the check is new with IND-G5: it counts places outside the systemd argv owner that spell the word | the 16 hold as named in the check's `why` (three unitless verbs, five `--user` verbs, the ssh line); each slice folds its own | the trio |
+| `git-argv` | not measured: opened at 21 with #1874 | 15 | the check is new with IND-G5 PR 1: it counts places outside provision/src/git.rs that spell the word | the stays are named exceptions (two apt package names, one ssh username, the four crates with no path to provision, xtask); the aim is 0 outside the owner | the trio |
+
+None since #1671: `tests-chat-wire` (63 at the fork, 64 since #1562's answer press) fell to 56 when the terminal chat's tests went, under its fork value, so the table holds no rise, only the five post-fork checks. A pull request that raises a count above its fork value adds a row here with the step that takes it back.
 
 ## Departures
 
@@ -816,8 +827,9 @@ settings), 0 since step 3 (net). The target graph, with its layers, is under
 
 ### R9 and R10
 
-Not graded at I0. R9: the 1.x list is held by `api/surface-1.0.txt`; there
-is no 2.0 list yet. Two couplings to watch: the surface generator reads 26
+Not graded at I0. R9: the 2.x list is held by `api/surface-2.0.txt`,
+written by `cargo xtask surface` from the code; the 1.x list went at I9
+(#1740), which made the surface 2.0's. Two couplings to watch: the surface generator reads 26
 source files of 12 crates by path (27 of 9 at I0; I7's new crates took
 some: provision, service-containers and workshop-sync) and names about 29 functions and consts
 (xtask/src/surface/mod.rs:105-1035), so any carve of those files moves the
