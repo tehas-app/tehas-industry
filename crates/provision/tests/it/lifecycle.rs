@@ -266,6 +266,21 @@ fn update_script(tag: &str) -> String {
     )
 }
 
+/// The upgrade command as factory-api names it, which owns the words. The
+/// tagged form names the release; the tagless heads only ask whether an
+/// update ran, with its flag or without.
+fn update_cmd(tag: &str) -> String {
+    factory_api::factory::shown(&factory_api::factory::update_args(tag))
+}
+
+fn update_head() -> String {
+    factory_api::factory::shown(&factory_api::factory::update_args("")[..1])
+}
+
+fn update_head_to() -> String {
+    factory_api::factory::shown(&factory_api::factory::update_args("")[..2])
+}
+
 fn name() -> MachineName {
     MachineName::new("a").unwrap()
 }
@@ -1671,7 +1686,7 @@ async fn a_release_at_its_tag_with_an_upgrades_drain_runs_setup_again_and_no_upd
     r.unwrap();
     let calls = f.calls();
     assert!(
-        !calls.iter().any(|c| c.contains("tehas update --to")),
+        !calls.iter().any(|c| c.contains(&update_head_to())),
         "{calls:#?}"
     );
     in_order(
@@ -1826,7 +1841,7 @@ async fn upgrade_from_a_release_is_tehas_update_to_then_the_install_again() {
     );
     let update = calls
         .iter()
-        .find(|c| c.contains("tehas update --to"))
+        .find(|c| c.contains(&update_head_to()))
         .unwrap();
     assert!(
         update.starts_with(UPDATE),
@@ -1851,7 +1866,7 @@ async fn a_failed_tehas_update_leaves_the_factory_drained() {
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
     assert!(
-        e.contains("tehas update --to v2.31.0") && e.contains("stays drained"),
+        e.contains(&update_cmd("v2.31.0")) && e.contains("stays drained"),
         "{e}"
     );
     assert!(!f.ran("tehas@a limit clear"));
@@ -1861,10 +1876,11 @@ async fn a_failed_tehas_update_leaves_the_factory_drained() {
 /// The instance files pushed before `tehas update`, as the fake recorded
 /// them: each push naming a file of the instance directory.
 fn early_pushes(calls: &[String]) -> Vec<String> {
+    let head = update_head();
     let at = calls
         .iter()
-        .position(|c| c.contains("tehas update --to"))
-        .expect("tehas update");
+        .position(|c| c.contains(&update_head_to()))
+        .expect(&head);
     calls[..at]
         .iter()
         .filter(|c| c.starts_with("port push ") && c.contains(".config/tehas/instance/"))
@@ -1881,13 +1897,10 @@ async fn upgrade_from_a_release_pushes_the_instance_files_before_tehas_update() 
     let calls = f.calls();
     // The image is built by `tehas update`, on the files it finds on the
     // machine: they have to be pushed first (issue 133).
+    let up = update_cmd("v2.31.0");
     in_order(
         &calls,
-        &[
-            "tehas@a drain --wait",
-            "instance/instance.env",
-            "tehas update --to v2.31.0",
-        ],
+        &["tehas@a drain --wait", "instance/instance.env", up.as_str()],
     );
     // The machine runs v2.30.0, which ignores the installation and the
     // login: neither is looked up, and no pushed copy names them.
@@ -1958,10 +1971,11 @@ async fn upgrade_from_a_release_pushes_the_tokens_before_tehas_update() {
     r.unwrap();
     let calls = f.calls();
     let to = "a/home/tehas/.config/tehas/env";
+    let head = update_head();
     let update = calls
         .iter()
-        .position(|c| c.contains("tehas update --to v2.31.0"))
-        .expect("tehas update");
+        .position(|c| c.contains(&update_cmd("v2.31.0")))
+        .expect(&head);
     assert!(
         calls[..update]
             .iter()
@@ -2009,7 +2023,7 @@ async fn an_upgrade_that_cannot_make_the_tokens_touches_nothing() {
     assert_eq!(code, 1, "{e}");
     assert!(e.contains("GH_TOKEN"), "{e}");
     assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
-    assert!(!f.calls().iter().any(|c| c.contains("tehas update")));
+    assert!(!f.calls().iter().any(|c| c.contains(&update_head())));
 }
 
 #[tokio::test]
@@ -2053,11 +2067,7 @@ async fn no_drain_upgrade_pushes_no_instance_file() {
             .any(|c| c.starts_with("port push ") && c.contains(".config/tehas/")),
         "--no-drain writes nothing to the machine: {calls:#?}"
     );
-    assert!(
-        calls
-            .iter()
-            .any(|c| c.contains("tehas update --to v2.31.0"))
-    );
+    assert!(calls.iter().any(|c| c.contains(&update_cmd("v2.31.0"))));
 }
 
 #[tokio::test]
@@ -2076,7 +2086,7 @@ async fn a_failed_push_of_the_instance_files_leaves_the_factory_drained() {
     assert!(e.contains("stays drained"), "{e}");
     let calls = f.calls();
     assert!(
-        !calls.iter().any(|c| c.contains("tehas update")),
+        !calls.iter().any(|c| c.contains(&update_head())),
         "no update after a push that failed: {calls:#?}"
     );
     assert!(
@@ -2093,7 +2103,8 @@ async fn no_drain_upgrade_sends_no_drain() {
     let (r, said) = run_upgrade_with(&f, &d, true).await;
     r.unwrap();
     let calls = f.calls();
-    in_order(&calls, &["tehas update --to v2.31.0", "tehas@a api --json"]);
+    let up = update_cmd("v2.31.0");
+    in_order(&calls, &[up.as_str(), "tehas@a api --json"]);
     assert!(
         !calls
             .iter()
@@ -2121,7 +2132,7 @@ async fn a_failed_no_drain_upgrade_does_not_claim_a_drain() {
     let (r, _) = run_upgrade_with(&f, &d, true).await;
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
-    assert!(e.contains("tehas update --to v2.31.0"), "{e}");
+    assert!(e.contains(&update_cmd("v2.31.0")), "{e}");
     assert!(!e.contains("drained"), "{e}");
 }
 
@@ -2132,11 +2143,7 @@ async fn no_drain_upgrade_runs_only_tehas_update() {
     let (r, _) = run_upgrade_with(&f, &d, true).await;
     r.unwrap();
     let calls = f.calls();
-    assert!(
-        calls
-            .iter()
-            .any(|c| c.contains("tehas update --to v2.31.0"))
-    );
+    assert!(calls.iter().any(|c| c.contains(&update_cmd("v2.31.0"))));
     assert!(
         !calls
             .iter()
@@ -2171,13 +2178,14 @@ async fn upgrade_with_a_tag_bumps_factory_toml_before_it_asks_the_machine() {
     r.unwrap();
     assert_eq!(d.factory(), factory_toml("v2.31.0"), "the file is the key");
     let calls = f.calls();
+    let up = update_cmd("v2.31.0");
     in_order(
         &calls,
         &[
             "git -C ",
             "tehas@a api --json",
             "tehas@a drain --wait",
-            "tehas update --to v2.31.0",
+            up.as_str(),
             "tehas@a api --json",
             "tehas@a limit clear",
         ],
@@ -2203,7 +2211,7 @@ async fn upgrade_moves_to_a_release_candidate_and_on_to_its_release() {
     assert!(
         f.calls()
             .iter()
-            .any(|c| c.contains("tehas update --to v2.41.0-rc.1")),
+            .any(|c| c.contains(&update_cmd("v2.41.0-rc.1"))),
         "{:#?}",
         f.calls()
     );
@@ -2216,9 +2224,7 @@ async fn upgrade_moves_to_a_release_candidate_and_on_to_its_release() {
         r.unwrap();
         assert_eq!(d.factory(), factory_toml(to));
         assert!(
-            f.calls()
-                .iter()
-                .any(|c| c.contains(&format!("tehas update --to {to}"))),
+            f.calls().iter().any(|c| c.contains(&update_cmd(to))),
             "{:#?}",
             f.calls()
         );
@@ -2291,7 +2297,7 @@ async fn an_upgrade_that_bumps_the_tag_and_fails_on_the_machine_says_it_is_not_c
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
     assert!(
-        e.contains("tehas update --to v2.31.0") && e.contains("stays drained"),
+        e.contains(&update_cmd("v2.31.0")) && e.contains("stays drained"),
         "{e}"
     );
     // The bump stands, so the reminder is said whatever the machine did next.
@@ -2404,13 +2410,14 @@ async fn upgrade_without_a_tag_moves_a_release_factory_to_the_newest_release() {
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
     assert_eq!(d.factory(), factory_toml("v2.31.0"), "bumped as --tag does");
+    let up = update_cmd("v2.31.0");
     in_order(
         &f.calls(),
         &[
             "tehas@a status --json",
             "git -C ",
             "tehas@a drain --wait",
-            "tehas update --to v2.31.0",
+            up.as_str(),
         ],
     );
     assert!(!f.ran("curl"), "the factory names its newest release");
@@ -2440,7 +2447,7 @@ async fn upgrade_without_a_tag_keeps_a_factory_toml_the_factory_does_not_run() {
     assert!(
         f.calls()
             .iter()
-            .any(|c| c.ends_with("tehas update --to v2.31.0-rc.1")),
+            .any(|c| c.ends_with(&update_cmd("v2.31.0-rc.1"))),
         "{:#?}",
         f.calls()
     );
@@ -2552,13 +2559,9 @@ fn with_workshop(d: &mut Dirs) {
 
 /// Nothing that changes the factory ran.
 fn untouched(f: &Fake) {
+    let up = update_head_to();
     for c in f.calls() {
-        for changes in [
-            "drain --wait",
-            "tehas update --to",
-            "tehas setup",
-            " clone ",
-        ] {
+        for changes in ["drain --wait", up.as_str(), "tehas setup", " clone "] {
             assert!(!c.contains(changes), "{c}");
         }
     }
@@ -2669,6 +2672,7 @@ async fn an_upgrade_archives_after_the_drain_and_before_the_move() {
     let dir = archived(&mut d, &f);
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
+    let up = update_cmd("v2.31.0");
     in_order(
         &f.calls(),
         &[
@@ -2678,7 +2682,7 @@ async fn an_upgrade_archives_after_the_drain_and_before_the_move() {
             "tehas export --json --after '0-1-1' '/tmp/industry-archive.up'",
             "port Pull(",
             "rm -rf -- /tmp/industry-archive.up",
-            "tehas update --to v2.31.0",
+            up.as_str(),
             "tehas@a limit clear",
         ],
     );
@@ -2710,7 +2714,7 @@ async fn a_failed_export_stops_the_upgrade_before_the_move_and_keeps_the_drain()
     assert!(
         !calls
             .iter()
-            .any(|c| c.contains("tehas update") || c.starts_with("port push")),
+            .any(|c| c.contains(&update_head()) || c.starts_with("port push")),
         "the factory is not touched after a failed archive: {calls:#?}"
     );
     assert!(!f.ran("tehas@a limit clear"));
@@ -2736,7 +2740,7 @@ async fn a_fetch_of_the_analytics_that_fails_stops_the_upgrade() {
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
     assert!(e.starts_with("the archive before the upgrade: "), "{e}");
-    assert!(!f.calls().iter().any(|c| c.contains("tehas update")));
+    assert!(!f.calls().iter().any(|c| c.contains(&update_head())));
 }
 
 #[tokio::test]
@@ -2760,11 +2764,7 @@ async fn a_warehouse_that_does_not_take_the_copy_does_not_stop_the_upgrade() {
     r.unwrap();
     assert!(copy.is_file(), "the copy waits for the next run");
     assert!(said.iter().any(|l| l.contains("did not take")), "{said:?}");
-    assert!(
-        f.calls()
-            .iter()
-            .any(|c| c.contains("tehas update --to v2.31.0"))
-    );
+    assert!(f.calls().iter().any(|c| c.contains(&update_cmd("v2.31.0"))));
 }
 
 #[tokio::test]
@@ -2817,10 +2817,8 @@ async fn an_upgrade_without_a_drain_still_archives_before_the_move() {
     let (r, _) = run_upgrade_with(&f, &d, true).await;
     r.unwrap();
     let calls = f.calls();
-    in_order(
-        &calls,
-        &["tehas export --json", "tehas update --to v2.31.0"],
-    );
+    let up = update_cmd("v2.31.0");
+    in_order(&calls, &["tehas export --json", up.as_str()]);
     assert!(
         !calls.iter().any(|c| c.contains("tehas@a drain")),
         "{calls:#?}"
