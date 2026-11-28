@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use decision::Seconds;
-use factory_api::{HostMessageLevel, HostMessageSet, HostMessages, Status, host_message_link_ok};
+use factory_api::{HostMessageLevel, HostMessageSet, Status, host_message_link_ok};
 use futures_util::future::join_all;
 use queue::ticket::label::PAUSE;
 use serde::{Deserialize, Serialize};
@@ -414,14 +414,8 @@ async fn send_messages<B: Backend>(backend: &B, factory: &str, alerts: &[Alert])
         Ok(out) => Err(out.failure()),
         Err(e) => Err(e.to_string()),
     };
-    let shown = match run(factory.host_message_list().await) {
-        Ok(out) => match std::str::from_utf8(&out.stdout)
-            .map_err(|_| "not UTF-8".to_owned())
-            .and_then(|t| HostMessages::parse(t).map_err(|e| e.to_string()))
-        {
-            Ok(list) => list.messages,
-            Err(e) => return Some(format!("host messages unreadable: {e}")),
-        },
+    let shown = match factory.host_message_list_read().await {
+        Ok(list) => list.messages,
         Err(e) => return Some(format!("host messages unreadable: {e}")),
     };
     let mut wanted: Vec<HostMessageSet> = Vec::new();

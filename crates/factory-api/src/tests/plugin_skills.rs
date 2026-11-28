@@ -96,3 +96,20 @@ fn a_plugins_skills_are_one_section_under_its_label() {
         Default::default()
     );
 }
+
+/// The bytes the command printed read the same as the text: for a caller
+/// that holds only the bytes and never decodes them itself.
+#[test]
+fn bytes_answer_as_text_does() {
+    let text = PluginSkills::from_exit(0, SAMPLE, ChatHost::Wizard).unwrap();
+    let bytes = PluginSkills::read(0, SAMPLE.as_bytes(), ChatHost::Wizard).unwrap();
+    assert_eq!(bytes, text);
+    assert!(
+        PluginSkills::read(78, b"", ChatHost::Wizard)
+            .unwrap()
+            .skills
+            .is_empty()
+    );
+    // Bytes that are no text say so on an exit 0: they print no skills.
+    assert!(PluginSkills::read(0, &[0xff], ChatHost::Wizard).is_err());
+}

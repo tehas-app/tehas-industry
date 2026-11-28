@@ -25,13 +25,13 @@ use std::time::Duration;
 use crate::control::refresh::{self as refreshes, Answer as RefreshAnswer, Ask};
 use crate::control::{Answer, Sent, limit_known, limit_to_send, observe};
 use decision::{Allowance, Seconds, State, Why};
-use factory_api::{Api, Limit, LimitShow, RefreshAsk, Status};
+use factory_api::{Limit, RefreshAsk, Status};
 use futures_util::FutureExt as _;
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use settings::{Budget, Settings};
 
-use factory_api::factory::{Backend, Factory, HistoryFailure, Output, REFRESH_TIMEOUT};
+use factory_api::factory::{Backend, Factory, HistoryFailure, REFRESH_TIMEOUT};
 use wire::disk::Hold;
 use wire::events::witness::{self, LimitSource, Witness};
 use wire::events::{Dispatcher, Event, Source};
@@ -1083,10 +1083,7 @@ async fn ask_refreshes<B: Backend>(
         let (result, said) = match answer {
             Err(e) => (RefreshAsk::Retry, e.to_string()),
             Ok(o) => match o.status {
-                Some(code) => (
-                    RefreshAsk::from_exit(code, &String::from_utf8_lossy(&o.stdout), &o.stderr),
-                    o.failure(),
-                ),
+                Some(code) => (RefreshAsk::read(code, &o.stdout, &o.stderr), o.failure()),
                 None => (RefreshAsk::Retry, o.failure()),
             },
         };
@@ -1174,16 +1171,13 @@ fn usable_tag(tag: &str) -> bool {
 
 /// Run `tehas api --json` and say what the factory reports it runs.
 async fn ask_api<B: Backend>(backend: &B, name: &str) -> Result<Runs, AskFailed> {
-    let out: Output = Factory::new(backend, name)
-        .api()
+    // The reader runs the command, reads the answer and says how it failed,
+    // naming `tehas api`; what the factory says it runs is judged here,
+    // where a tag is kept or not.
+    let api = Factory::new(backend, name)
+        .api_read()
         .await
         .map_err(|e| AskFailed::Unreadable(e.to_string()))?;
-    if !out.ok() {
-        return Err(AskFailed::Unreadable(out.failure()));
-    }
-    let text =
-        String::from_utf8(out.stdout).map_err(|_| AskFailed::Unreadable("not UTF-8".to_owned()))?;
-    let api = Api::parse(&text).map_err(|e| AskFailed::Unreadable(e.to_string()))?;
     // An empty report says nothing, which is the same as no tag.
     let runs = match api.tehas.clone() {
         Some(tag) if usable_tag(&tag) => Runs::Tag(tag),
@@ -1216,17 +1210,12 @@ async fn read_status<B: Backend>(backend: &B, name: &str) -> Result<Status, Stri
         .status()
 }
 
-/// The factory's limit as `tehas limit --json` shows it.
+/// The factory's limit as `tehas limit --json` shows it. The reader says
+/// how the read failed, naming `tehas limit`.
 async fn read_limit<B: Backend>(backend: &B, name: &str) -> Result<Limit, String> {
-    let out = Factory::new(backend, name)
-        .limit()
+    Factory::new(backend, name)
+        .limit_read()
         .await
-        .map_err(|e| e.to_string())?;
-    if !out.ok() {
-        return Err(out.failure());
-    }
-    let text = String::from_utf8(out.stdout).map_err(|_| "not UTF-8".to_owned())?;
-    LimitShow::parse(&text)
         .map(|shown| shown.limit)
         .map_err(|e| e.to_string())
 }

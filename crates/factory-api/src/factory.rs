@@ -402,6 +402,23 @@ impl<'a, B: Backend> Factory<'a, B> {
             .await
     }
 
+    /// `tehas host-message list --json`, read into its type: the messages
+    /// the factory shows, or the words that say why it did not answer. Its
+    /// sibling [`Factory::host_message_list`] gives the raw output.
+    pub async fn host_message_list_read(&self) -> Result<crate::HostMessages, ReadFailure> {
+        const LIST: &str = "tehas host-message list";
+        let out = self
+            .host_message_list()
+            .await
+            .map_err(|e| ReadFailure::failed(LIST, e))?;
+        if !out.ok() {
+            return Err(ReadFailure::failed(LIST, out.failure()));
+        }
+        let text = std::str::from_utf8(&out.stdout)
+            .map_err(|_| ReadFailure::unreadable(LIST, "not UTF-8"))?;
+        crate::HostMessages::parse(text).map_err(|e| ReadFailure::unreadable(LIST, e))
+    }
+
     /// `tehas host-message clear <id>`. None, and nothing run, for an id
     /// tehas would refuse.
     pub fn host_message_clear(&self, id: &str) -> Option<Asked<'a, B>> {
@@ -498,6 +515,30 @@ impl<B: Backend> Asked<'_, B> {
         }
         HistoryLines::read(&shown, &out.stdout).map_err(|e| ReadFailure::unreadable(&shown, e))
     }
+
+    /// Run this answer ask (one of [`Factory::answer`], whose arguments
+    /// this holds) and read what the factory said with
+    /// [`AnswerAsk::outcome`], naming the command in the reason when it did
+    /// not run at all. As [`Asked::run_history`] for the history asks.
+    pub async fn run_answer(self, ask: &AnswerAsk) -> Result<AnswerOutcome, String> {
+        let out = match self.run().await {
+            Err(e) => return Err(format!("tehas answer: {e}")),
+            Ok(out) => out,
+        };
+        ask.outcome(&out)
+    }
+
+    /// Run this question ask (one of [`Factory::question`], whose arguments
+    /// this holds) and read the question the issue waits on with
+    /// [`QuestionOutcome::read`], naming the command in the reason when it
+    /// did not run at all. The same run as [`Asked::run_answer`].
+    pub async fn run_question(self, issue: u64) -> Result<QuestionOutcome, String> {
+        let out = match self.run().await {
+            Err(e) => return Err(format!("tehas question: {e}")),
+            Ok(out) => out,
+        };
+        QuestionOutcome::read(issue, &out)
+    }
 }
 
 /// Quote one word for a shell line: single quotes, with every single quote
@@ -517,6 +558,31 @@ pub fn quote(word: &str) -> String {
 /// same way without spelling it themselves.
 pub fn shown(args: &[String]) -> String {
     format!("tehas {}", args.join(" "))
+}
+
+/// `tehas api --json`, read from what the command gave back, a command that
+/// did not run included, and found fit to manage: the release and the
+/// features, with [`Api::check_manageable`] applied, or the words that say
+/// why it did not answer or why the factory is not one industry manages,
+/// every reason naming the command `tehas api`. For a caller that runs the
+/// probe itself through the handle's raw [`Factory::api`] and must refuse a
+/// factory it cannot manage before it acts: millwright's start gate, which
+/// starts work only where every feature in [`crate::NEEDED`] is listed.
+/// Its siblings: [`Factory::api_read`] runs the command too and leaves the
+/// features unchecked, [`Factory::api_outcome`] reads the answer for the
+/// names of its features and not for its verdict.
+pub fn api_read_ok(answer: io::Result<Output>) -> Result<Api, ReadFailure> {
+    const API: &str = "tehas api";
+    let out = answer.map_err(|e| ReadFailure::failed(API, e))?;
+    if !out.ok() {
+        return Err(ReadFailure::failed(API, out.failure()));
+    }
+    let text =
+        std::str::from_utf8(&out.stdout).map_err(|_| ReadFailure::unreadable(API, "not UTF-8"))?;
+    let api = Api::parse(text.trim()).map_err(|e| ReadFailure::unreadable(API, e))?;
+    api.check_manageable()
+        .map_err(|e| ReadFailure::failed(API, e))?;
+    Ok(api)
 }
 
 /// The arguments after `tehas` for `tehas api --json`.

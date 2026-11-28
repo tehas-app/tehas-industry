@@ -356,37 +356,22 @@ impl Backend for Factories<'_> {
     }
 }
 
-/// The answer of a future that is ready at once, as [`Factories`]' are.
-fn now<F: Future<Output = io::Result<factory_api::factory::Output>>>(
-    f: F,
-) -> io::Result<factory_api::factory::Output> {
-    match pin!(f).poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(out) => out,
-        Poll::Pending => Err(io::Error::other("the factory did not answer at once")),
-    }
-}
-
 fn api(backend: &impl Backend, name: &str) -> Reported {
-    let out = match now(FactoryApi::new(backend, name).api()) {
-        Ok(o) => o,
-        Err(e) => return Reported::Unread(e.to_string()),
-    };
-    if !out.ok() {
-        // Fleet's own reading of a failure, as for every program it runs.
-        let why = crate::run::failure(out.status, &out.stderr);
-        return Reported::Unread(format!("tehas api: {why}"));
-    }
-    let Ok(text) = String::from_utf8(out.stdout) else {
-        return Reported::Unread("tehas api: not UTF-8".to_owned());
-    };
-    match factory_api::Api::parse(&text) {
-        Err(e) => Reported::Unread(format!("tehas api: {e}")),
-        Ok(a) => match a.tehas {
+    // The reader runs `tehas api --json`, reads the answer and says how it
+    // failed, naming the command; the tag it reports is judged here, where
+    // a tag is shown. The runner is not async, so one poll settles the
+    // ask: see [`Factories`].
+    let handle = FactoryApi::new(backend, name);
+    let read = handle.api_read();
+    match pin!(read).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(Err(e)) => Reported::Unread(e.to_string()),
+        Poll::Ready(Ok(a)) => match a.tehas {
             Some(t) if t.is_empty() => Reported::None,
             Some(t) if usable(&t) => Reported::Tag(t),
             Some(_) => Reported::Unusable,
             None => Reported::None,
         },
+        Poll::Pending => Reported::Unread("the factory did not answer at once".to_owned()),
     }
 }
 

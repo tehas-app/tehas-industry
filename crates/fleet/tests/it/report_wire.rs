@@ -267,7 +267,12 @@ fn an_api_read_says_as_before() {
         Reported::Unread("tehas api: exit 1: Error: boom".to_owned())
     );
     let w = Wire::up().on(API, Answer::Io(io::ErrorKind::BrokenPipe, "Broken pipe"));
-    assert_eq!(running(&w), Reported::Unread("ssh: Broken pipe".to_owned()));
+    // IND-G3 S3: the reader's words name the command even when the command
+    // did not run, as they do for every other way the read can fail.
+    assert_eq!(
+        running(&w),
+        Reported::Unread("tehas api: ssh: Broken pipe".to_owned())
+    );
     let w = Wire::up().on(API, Answer::Out(Some(0), "not json", ""));
     assert!(
         matches!(running(&w), Reported::Unread(e) if e.starts_with("tehas api: ")),
