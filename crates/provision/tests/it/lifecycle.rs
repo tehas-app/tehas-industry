@@ -2262,6 +2262,48 @@ async fn upgrade_without_a_tag_refuses_a_factory_toml_below_lowest() {
 }
 
 #[tokio::test]
+async fn upgrade_to_a_v2_prerelease_is_accepted() {
+    // Every v2.0.0 prerelease orders the same under Tag, so v2.0.0-beta.1
+    // sits at LOWEST's rank: an upgrade to it is accepted, not refused.
+    let d = Dirs::release("v2.0.0-alpha.1");
+    let f = upgradable("v2.0.0-alpha.1", "v2.0.0-beta.1");
+    let (r, _) = run_tag(&f, &d, "v2.0.0-beta.1").await;
+    let (code, why) = outcome(r);
+    assert_eq!(code, 0, "not refused with 78: {why}");
+    assert_eq!(
+        d.factory(),
+        factory_toml("v2.0.0-beta.1"),
+        "the file is the key"
+    );
+    assert!(
+        f.calls()
+            .iter()
+            .any(|c| c.contains(&update_cmd("v2.0.0-beta.1"))),
+        "{:#?}",
+        f.calls()
+    );
+}
+
+#[tokio::test]
+async fn upgrade_to_a_1_x_release_is_refused_naming_both() {
+    // The line 2.x starts at: a 1.x release is below LOWEST and is refused,
+    // the sentence naming the tag and LOWEST (the v0.37.0 pin above covers
+    // only the 0.x side).
+    let d = Dirs::release("v2.30.0");
+    let before = d.factory();
+    let f = upgradable("v2.30.0", "v1.0.0");
+    let (r, _) = run_tag(&f, &d, "v1.0.0").await;
+    let (code, why) = outcome(r);
+    assert_eq!(code, 78, "{why}");
+    assert!(
+        why.contains("v1.0.0") && why.contains(factory_api::LOWEST),
+        "{why}"
+    );
+    assert_eq!(d.factory(), before, "factory.toml is not bumped");
+    untouched(&f);
+}
+
+#[tokio::test]
 async fn a_checkout_on_a_branch_is_not_a_release_to_refuse() {
     // --tag must be a release tag; a factory.toml may name a branch.
     let d = Dirs::new("main");
