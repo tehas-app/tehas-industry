@@ -2,7 +2,7 @@ use crate::common;
 use factory_api::Shaping;
 use testing::fake_http as fake;
 
-use common::{Script, all_text, call, calls, memory_call, propose_call, says};
+use common::{Script, all_text, call, calls, memory_call, offer, propose_call, says};
 use model_client::Answer;
 use serde_json::json;
 use settings::WizardLimits;
@@ -159,7 +159,6 @@ async fn offered_choices_reach_the_reply_line() {
     let store = common::store(&dir);
     let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
     store.say(draft, "tokens per person", NOW).unwrap();
-    let offer = |choices: serde_json::Value| call("offer_choices", json!({ "choices": choices }));
     let model = Script::new(vec![
         // Too many, then one too long: neither is kept.
         calls(vec![
@@ -724,14 +723,13 @@ async fn the_last_answer_runs_its_propose_and_keeps_its_offer() {
     let store = common::store(&dir);
     let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
     store.say(draft, "a day view", NOW).unwrap();
-    let offer = call("offer_choices", json!({"choices": ["Yes, that panel"]}));
     let model = Script::new(vec![
         calls(vec![memory_call()]),
         calls(vec![memory_call()]),
         calls(vec![memory_call()]),
         Answer {
             text: None,
-            calls: vec![propose_call(), offer],
+            calls: vec![propose_call(), offer(json!(["Yes, that panel"]))],
             tokens: 100,
             cut: false,
         },
