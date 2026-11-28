@@ -3,10 +3,13 @@
 //! and set the limits that changed or are due.
 //!
 //! The clock comes in, and what to keep comes back in `Memory`: the caller
-//! saves it and sleeps. The gateway's records file is the only thing read
-//! here besides the factories themselves, and it is read outside the
-//! decision, which stays pure. The alerts are decided here too, as pure as
-//! the decision (`alerts::observe`); writing them is the caller's.
+//! saves it and sleeps. The factories are the only thing the turn reads
+//! itself: the budgets' totals come in as one typed answer of the
+//! [`Ledger`] port, whose adapter owns the gateway's records file and its
+//! state directory, and the disk guard's hold comes in beside `--state`.
+//! Both are read outside the decision, which stays pure. The alerts are
+//! decided here too, as pure as the decision (`alerts::observe`); writing
+//! them is the caller's.
 //!
 //! After the limits, the turn decides the refreshes to ask the factories
 //! for, from the last read of their pull requests (`control::refresh`).
@@ -52,7 +55,7 @@ struct Spent {
 /// Whether the spent read asks for a factory's records or a pool's: the
 /// records file keeps a name for each of the two, and nothing keeps a
 /// factory's name from being a pool's name too (`usage::spent_from`).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum AsPool {
     Factory,
     Pool,
@@ -311,12 +314,16 @@ pub struct StateDir<'a> {
 }
 
 /// Run one turn at `now`. Returns the lines to log. `state` is the loop's
-/// `--state`: with no `[gateway] records` the budgets are read from the file
-/// the gateway's unit writes, found from it as the gate finds it.
+/// `--state`: with no `[gateway] records` the budgets' records file is the
+/// one the gateway's unit writes, found from it as the gate finds it.
+/// `ledger` answers what the budgets have spent; the loop's caller gives
+/// the real one ([`crate::usage_db::UsageDb`]), asked only when some
+/// factory or pool has a budget.
 pub async fn tick<B: Backend + Sync>(
     backend: &B,
     settings: &Settings,
     state: Option<StateDir<'_>>,
+    ledger: &dyn Ledger,
     memory: &mut Memory,
     now: Seconds,
 ) -> Vec<String> {
@@ -564,15 +571,17 @@ pub async fn tick<B: Backend + Sync>(
 
     // What each factory has spent of its budget, and what its pool has.
     // Read outside the decision, which stays pure (AGENTS.md rule 4): the
-    // totals come from the gateway's records file: `[gateway] records`, or
-    // else the one beside the loop's state that the gateway's unit writes. A
-    // budget set and totals that
+    // totals come in as one typed answer of the ledger, whose adapter reads
+    // the gateway's state directory: `[gateway] records`, or else the one
+    // beside the loop's state that the gateway's unit writes, its
+    // `usage.db` and the gateway's `live.json`. A budget set and totals that
     // cannot be read count as spent: industry starts nothing it cannot pay
     // for (AGENTS.md rule 2), and the factory keeps what runs.
     let spent = spent_totals(
         settings,
         state.as_ref().map(|s| s.path),
         now,
+        ledger,
         &mut log,
         memory,
     );
@@ -1372,15 +1381,40 @@ fn at_budget(name: &str, kind: AsPool, budget: &Budget, spent: &SpentMap) -> boo
     }
 }
 
+/// What the budgets are read from: the gateway's totals this month, as one
+/// typed answer. The turn asks it once, and only when some factory or pool
+/// has a budget. The adapter owns the reading of the gateway's state
+/// directory: [`crate::usage_db::UsageDb`] opens the gateway's `usage.db`
+/// beside its records file, its `live.json` and the rotated files (R2:
+/// rusqlite and the directory's layout stay on that side). The turn decides
+/// on [`Totals`] alone (AGENTS.md rule 4); the tests answer with a fake.
+pub trait Ledger: Sync {
+    /// What each factory and each pool has spent of its tokens this month,
+    /// read from the gateway's records at `records` at `at`. Any doubt
+    /// (no records file, a line that did not read, a `usage.db` that is not
+    /// one, totals still catching up) is `Unreadable`, said as one line: a
+    /// budget with totals that cannot be read counts as spent rather than
+    /// zero (AGENTS.md rule 2).
+    fn month(&self, records: &Path, at: chrono::DateTime<chrono::Utc>) -> Totals;
+}
+
+/// The ledger's answer as the turn sees it: the month's totals, or the one
+/// line of why they could not be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Totals {
+    Known(usage::Spending),
+    Unreadable(String),
+}
+
 /// What each name has spent, under the kind it was read as: a factory's
 /// records and a pool's are two totals of one name, and a mesh can hold a
 /// factory and a pool of the same name (`usage::spent_from`).
 type SpentMap = BTreeMap<(String, AsPool), Spent>;
 
-/// What each factory and each pool with a budget has spent, read from the
-/// gateway's records file for the span its budget names. Each (name, kind)
-/// is read once a turn; its problem is said once while it lasts, and never
-/// over the status read's own problem of a factory.
+/// What each factory and each pool with a budget has spent, asked of the
+/// [`Ledger`] for the span its budget names. Each (name, kind) is read once
+/// a turn; its problem is said once while it lasts, and never over the
+/// status read's own problem of a factory.
 ///
 /// The kind is part of the key because the two name spaces are kept apart
 /// nowhere else: `settings::is_name` checks a factory's directory and a
@@ -1390,11 +1424,13 @@ type SpentMap = BTreeMap<(String, AsPool), Spent>;
 /// switching itself off.
 ///
 /// With no budget anywhere nothing is read: a mesh that spends no budget
-/// needs no totals, and a loop keeps deciding when it has no gateway.
+/// needs no totals, and no ledger is asked; a loop keeps deciding when it
+/// has no gateway.
 fn spent_totals(
     settings: &Settings,
     state: Option<&Path>,
     now: Seconds,
+    ledger: &dyn Ledger,
     log: &mut Vec<String>,
     memory: &mut Memory,
 ) -> SpentMap {
@@ -1433,9 +1469,11 @@ fn spent_totals(
     let day = usage::day_of(now);
     let month = usage::month_of(now);
     if day.is_empty() || month.is_empty() {
-        return failed(
+        return spent_map(
             &wanted,
-            "the clock is out of range: no day or month to total",
+            &Totals::Unreadable("the clock is out of range: no day or month to total".to_owned()),
+            &day,
+            &month,
             log,
             memory,
         );
@@ -1446,22 +1484,54 @@ fn spent_totals(
         state,
     ) {
         Ok(path) => path,
-        Err(e) => return failed(&wanted, &e, log, memory),
+        Err(e) => return spent_map(&wanted, &Totals::Unreadable(e), &day, &month, log, memory),
     };
 
     let Some(at) = chrono::DateTime::from_timestamp(now, 0) else {
-        return failed(&wanted, "the clock is out of range", log, memory);
+        return spent_map(
+            &wanted,
+            &Totals::Unreadable("the clock is out of range".to_owned()),
+            &day,
+            &month,
+            log,
+            memory,
+        );
     };
-    let spending = match crate::usage_db::spending(&records, at) {
-        Ok(spending) => spending,
-        Err(e) => return failed(&wanted, &e, log, memory),
+    spent_map(
+        &wanted,
+        &ledger.month(&records, at),
+        &day,
+        &month,
+        log,
+        memory,
+    )
+}
+
+/// The whole turn's budgets, decided from one [`Totals`] and nothing else
+/// (AGENTS.md rule 4): every wanted name as spent or not over its own span,
+/// its unknown usage said once a span, and its problem said once while it
+/// lasts. Pure: the totals come in as the ledger's typed answer, the day
+/// and the month as named by the clock that came into the turn, and no
+/// file, database or clock is read inside. Totals that cannot be read are
+/// spent rather than zero, whatever the reason (AGENTS.md rule 2).
+fn spent_map(
+    wanted: &BTreeMap<(String, AsPool), Span>,
+    totals: &Totals,
+    day: &str,
+    month: &str,
+    log: &mut Vec<String>,
+    memory: &mut Memory,
+) -> SpentMap {
+    let spending = match totals {
+        Totals::Unreadable(why) => return failed(wanted, why, log, memory),
+        Totals::Known(spending) => spending,
     };
     let mut out: SpentMap = BTreeMap::new();
-    for (key, span) in &wanted {
+    for (key, span) in wanted {
         let (name, kind) = key;
         let at = match span {
-            Span::Day => &day,
-            Span::Month => &month,
+            Span::Day => day,
+            Span::Month => month,
         };
         let as_pool = *kind == AsPool::Pool;
         let unknown = spending.unknown(name, as_pool, at);
@@ -1516,10 +1586,11 @@ enum Span {
     Month,
 }
 
-/// Every budget, at its budget, with what was said about the totals: a
-/// budget set and a total that cannot be read (no records path, a file that
-/// does not read, a clock that names no span) is spent rather than zero
-/// (AGENTS.md rule 2). Each (name, kind) is said once while it lasts.
+/// The unreadable arm of [`spent_map`]: every budget, at its budget, with
+/// what was said about the totals. A budget set and a total that cannot be
+/// read (no records path, a file that does not read, a clock that names no
+/// span, a ledger that says so) is spent rather than zero (AGENTS.md rule
+/// 2). Each (name, kind) is said once while it lasts.
 fn failed(
     wanted: &BTreeMap<(String, AsPool), Span>,
     why: &str,
@@ -1542,4 +1613,146 @@ fn failed(
         budget_said(log, memory, &out, key);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wants(pairs: &[(&str, AsPool, Span)]) -> BTreeMap<(String, AsPool), Span> {
+        pairs
+            .iter()
+            .map(|(name, kind, span)| ((name.to_string(), *kind), *span))
+            .collect()
+    }
+
+    /// The day and the month the turn of `now` reads its budgets over.
+    const DAY: &str = "2026-11-28";
+    const MONTH: &str = "2026-11";
+
+    /// Totals that cannot be read are spent, not zero, for every budget
+    /// (AGENTS.md rule 2), each said once while it lasts, and every name
+    /// says so when its totals read again.
+    #[test]
+    fn unreadable_totals_put_every_budget_at_its_budget_and_are_said_once() {
+        let wanted = wants(&[
+            ("a", AsPool::Factory, Span::Day),
+            ("main", AsPool::Pool, Span::Month),
+        ]);
+        let mut log = Vec::new();
+        let mut m = Memory::default();
+        let why = "the gateway's usage.db is gone";
+        let out = spent_map(
+            &wanted,
+            &Totals::Unreadable(why.to_owned()),
+            DAY,
+            MONTH,
+            &mut log,
+            &mut m,
+        );
+        for key in wanted.keys() {
+            let spent = &out[key];
+            assert_eq!(spent.tokens, None, "{key:?}: None is not zero");
+            assert_eq!(spent.problem.as_deref(), Some(why), "{key:?}");
+        }
+        assert!(
+            log.iter().any(|l| l == &format!("a: {TOTALS}{why}")),
+            "{log:?}"
+        );
+        assert!(
+            log.iter()
+                .any(|l| l == &format!("pool main: {TOTALS}{why}")),
+            "{log:?}"
+        );
+        // Said once while it lasts: the next turn over the same problem is
+        // silent, and still every budget reads as spent.
+        let before = log.len();
+        let again = spent_map(
+            &wanted,
+            &Totals::Unreadable(why.to_owned()),
+            DAY,
+            MONTH,
+            &mut log,
+            &mut m,
+        );
+        assert_eq!(log.len(), before, "said once: {log:?}");
+        assert_eq!(again[&("a".to_owned(), AsPool::Factory)].tokens, None);
+        // When the totals read again, each name says so.
+        let read = spent_map(
+            &wanted,
+            &Totals::Known(usage::Spending::default()),
+            DAY,
+            MONTH,
+            &mut log,
+            &mut m,
+        );
+        assert!(
+            log.iter().any(|l| l == "a: token totals read again"),
+            "{log:?}"
+        );
+        assert!(
+            log.iter()
+                .any(|l| l == "pool main: token totals read again"),
+            "{log:?}"
+        );
+        assert_eq!(read[&("a".to_owned(), AsPool::Factory)].tokens, Some(0));
+    }
+
+    /// The decision reads the ledger's answer alone: each name under its
+    /// own kind, each budget over its own span, with the requests whose
+    /// usage did not read counted and said once a span.
+    #[test]
+    fn known_totals_are_read_by_kind_and_span_and_unknown_is_said_once() {
+        // A mesh can hold factory `main` and `[pool.main]`: one name, two
+        // budgets, each read under its own kind and its own span. A row of
+        // another month must not answer for the month's budget.
+        fn spending() -> usage::Spending {
+            let mut s = usage::Spending::default();
+            s.add(false, "main", DAY.to_owned(), 900, 0);
+            s.add(true, "main", DAY.to_owned(), 10, 2);
+            s.add(true, "main", "2026-11-27".to_owned(), 5, 0);
+            s.add(true, "main", "2026-10-31".to_owned(), 9_999, 0);
+            s
+        }
+        let wanted = wants(&[
+            ("main", AsPool::Factory, Span::Day),
+            ("main", AsPool::Pool, Span::Month),
+        ]);
+        let mut log = Vec::new();
+        let mut m = Memory::default();
+        let out = spent_map(
+            &wanted,
+            &Totals::Known(spending()),
+            DAY,
+            MONTH,
+            &mut log,
+            &mut m,
+        );
+        assert_eq!(out[&("main".to_owned(), AsPool::Factory)].tokens, Some(900));
+        // The pool's month: the two days of it, and its two requests of
+        // unread usage counted as UNKNOWN_REQUEST_TOKENS each. The row of
+        // October is no part of it.
+        assert_eq!(
+            out[&("main".to_owned(), AsPool::Pool)].tokens,
+            Some(15 + 2 * usage::UNKNOWN_REQUEST_TOKENS)
+        );
+        assert_eq!(out[&("main".to_owned(), AsPool::Factory)].problem, None);
+        let said = format!(
+            "pool main: 2 requests in {MONTH} had usage the gateway could not read; \
+             the budget counts each as {} tokens",
+            usage::UNKNOWN_REQUEST_TOKENS
+        );
+        assert!(log.iter().any(|l| l == &said), "{log:?}");
+        // Once a span: the next turn over the same totals says it not again.
+        let before = log.len();
+        spent_map(
+            &wanted,
+            &Totals::Known(spending()),
+            DAY,
+            MONTH,
+            &mut log,
+            &mut m,
+        );
+        assert_eq!(log.len(), before, "said once a span: {log:?}");
+    }
 }

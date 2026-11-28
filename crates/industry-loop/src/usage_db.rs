@@ -852,3 +852,20 @@ pub fn answer_at(records: &Path, now: DateTime<Utc>, factory: &str) -> Result<An
         factory,
     ))
 }
+
+/// The ledger the loop's turn asks for its budgets (IND-G10 S1): the
+/// gateway's `usage.db` beside its records file, brought up to date and
+/// totalled for the month. This side owns the reading of the gateway's
+/// state directory: rusqlite, the file's place beside the records, the
+/// rotated files and the gateway's `live.json` all stay here, and the turn
+/// decides on [`crate::tick::Totals`] alone. The fail-closed mapping is the
+/// turn's: any doubt is [`crate::tick::Totals::Unreadable`], said as the
+/// one line [`spending`] says it in.
+pub struct UsageDb;
+
+impl crate::tick::Ledger for UsageDb {
+    fn month(&self, records: &Path, at: DateTime<Utc>) -> crate::tick::Totals {
+        spending(records, at)
+            .map_or_else(crate::tick::Totals::Unreadable, crate::tick::Totals::Known)
+    }
+}
