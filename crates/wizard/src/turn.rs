@@ -3,15 +3,20 @@
 //! The server took the message and
 //! checked the limits before this.
 //!
-//! Tool results stay in this function, so what a file or an issue says
-//! leaves the context when the turn ends. The model is given the lines that
-//! stand: those an earlier answer's change superseded are kept, not sent.
+//! A round is planned purely, then applied: [`plan`] says what the ask
+//! holds and what the model may call, reading nothing but what is handed
+//! in, and [`apply`] makes that answer's writes, in order, and nothing
+//! else. The tool results stay in this function, so what a file or an
+//! issue says leaves the context when the turn ends. The model is given
+//! the lines that stand: those an earlier answer's change superseded are
+//! kept, not sent.
 
 use factory_api::{PluginSkills, Shaping};
 use model_client::{Answer, Call, Message, Model, Tool};
 use serde_json::{Value, json};
+use settings::WizardLimits;
 
-use crate::decide::{self, DraftRow, Refusal};
+use crate::decide::{self, Count, DraftRow, Refusal};
 use crate::store::{Line, Offer, Store, TicketVersion, Who};
 use crate::tools::{self, OFFER, PROPOSE, Tools};
 
@@ -196,9 +201,199 @@ fn reply(store: &Store, draft: i64, text: &str, offer: Option<&Offer>, now: i64)
     }
 }
 
+/// What a turn carries between its rounds, in this file's own terms. The
+/// round counts the model calls; `kept` holds what every answer so far
+/// added to the ledger, and the fold reads it as the ledger read would.
+#[derive(Default)]
+struct Turn {
+    /// The model calls made: the last round is the one at `TOOL_ROUNDS`.
+    round: usize,
+    /// Bytes of read results kept in the turn's total.
+    results: usize,
+    /// Whether the card holds a ticket this turn proposed.
+    proposed: bool,
+    /// What was offered in this turn, kept with its reply. The last offer
+    /// stands.
+    offer: Option<Offer>,
+    /// The tokens each answer of the turn added to the draft and to the
+    /// factory's day, in the order they came.
+    kept: Vec<u64>,
+}
+
+/// The ledger as the head of a round reads it, with the turn's own answers
+/// folded in: only tokens grow during a turn, and only by what each
+/// answer's `add_tokens` kept, on the draft and on the factory's day. The
+/// fold stands for the store read at the head of a round (R3): the
+/// numbers come in, no store is opened.
+fn folded(base: &Count, kept: &[u64]) -> Count {
+    let mut c = *base;
+    for t in kept {
+        c.draft_tokens = c.draft_tokens.saturating_add(*t);
+        c.factory_tokens = c.factory_tokens.saturating_add(*t);
+    }
+    c
+}
+
+/// What the round's ask holds: the system prompt with the turn's facts,
+/// the calls the model may make, and whether the round is the last. Built
+/// by [`plan`] alone.
+struct Plan<'a> {
+    system: String,
+    offered: &'a [Tool],
+    last: bool,
+}
+
+/// The round planned, purely: no store, no clock, no network (R3).
+/// `count` is the ledger as the fold says it stands; the round that may
+/// not ask again is the limit's `Err`, named before the model is asked.
+fn plan<'a>(
+    limits: &WizardLimits,
+    count: &Count,
+    prompt: &str,
+    turn: &Turn,
+    schemas: &'a [Tool],
+    last_schemas: &'a [Tool],
+) -> Result<Plan<'a>, Refusal> {
+    decide::may_call(limits, count)?;
+    let last = turn.round >= TOOL_ROUNDS;
+    let system = format!("{prompt}{}", state(last, turn.proposed));
+    let offered: &[Tool] = match (last, turn.proposed) {
+        (false, _) => schemas,
+        (true, false) => last_schemas,
+        (true, true) => &[],
+    };
+    Ok(Plan {
+        system,
+        offered,
+        last,
+    })
+}
+
+/// What an apply step left for the turn: the round is over and the turn
+/// asks again, or the turn is over with its outcome.
+enum Step {
+    Again,
+    Done(Outcome),
+}
+
+/// What an apply step writes through: the edge of this turn, as the turn
+/// read it once at its head.
+#[derive(Clone, Copy)]
+struct Edge<'a> {
+    tools: &'a Tools,
+    store: &'a Store,
+    draft: i64,
+    now: i64,
+    shaping: &'a Shaping,
+}
+
+/// The writes one answer brings, in the order the turn makes them: its
+/// tokens, then its tool results, then the stop or the reply. Nothing is
+/// decided here: [`plan`] said what the ask held and whether the round is
+/// the last; this only does it, once, in this order.
+async fn apply(
+    edge: &Edge<'_>,
+    last: bool,
+    answer: &Answer,
+    messages: &mut Vec<Message>,
+    turn: &mut Turn,
+) -> Step {
+    let Edge {
+        tools,
+        store,
+        draft,
+        now,
+        shaping,
+    } = *edge;
+    let rest = |why| Step::Done(stop(store, draft, why, now));
+    // A call that cannot be counted is one the limits cannot see, so the
+    // turn makes no more.
+    if store.add_tokens(draft, answer.tokens, now).is_err() {
+        return rest(Refusal::Rest);
+    }
+    turn.kept.push(answer.tokens);
+    // A cut answer is no answer, and its calls may be half written. It
+    // takes a round, so there is no way past the four calls.
+    if answer.cut {
+        if last {
+            return Step::Done(said_nothing(
+                store,
+                draft,
+                turn.proposed,
+                turn.offer.as_ref(),
+                now,
+            ));
+        }
+        turn.round += 1;
+        return Step::Again;
+    }
+    if !last && !answer.calls.is_empty() {
+        messages.push(asked(answer));
+        for (i, call) in answer.calls.iter().enumerate() {
+            let value = if i < TOOLS_PER_ROUND {
+                tools::run(tools, store, draft, call, shaping, now).await
+            } else {
+                tools::past_the_round()
+            };
+            if call.name == PROPOSE {
+                turn.proposed |= tools::kept(&value);
+                messages.push(result(call, &value));
+                continue;
+            }
+            if call.name == OFFER {
+                if let Some(o) = tools::offered(&value) {
+                    turn.offer = Some(o);
+                }
+                messages.push(result(call, &value));
+                continue;
+            }
+            let room = TURN_RESULT_BYTES.saturating_sub(turn.results);
+            let value = match model_client::chat::fit(&value, room) {
+                Some(fitted) => {
+                    turn.results += fitted.to_string().len();
+                    fitted
+                }
+                None => tools::too_much(),
+            };
+            messages.push(result(call, &value));
+        }
+        turn.round += 1;
+        return Step::Again;
+    }
+    let words = answer.text.as_deref().unwrap_or_default().trim();
+    // The last call has no answer after it, so only a proposal is run, and
+    // the service speaks if the model did not. A read there is not run.
+    if last
+        && !turn.proposed
+        && let Some(call) = answer.calls.iter().find(|c| c.name == PROPOSE)
+    {
+        turn.proposed = tools::kept(&tools::run(tools, store, draft, call, shaping, now).await);
+    }
+    // An offer beside the words is kept with them. It writes nothing,
+    // and an issue in it is one read, so this holds for the last answer
+    // too.
+    if let Some(call) = answer.calls.iter().rev().find(|c| c.name == OFFER)
+        && let Some(o) = tools::offered(&tools::run(tools, store, draft, call, shaping, now).await)
+    {
+        turn.offer = Some(o);
+    }
+    if words.is_empty() {
+        return Step::Done(said_nothing(
+            store,
+            draft,
+            turn.proposed,
+            turn.offer.as_ref(),
+            now,
+        ));
+    }
+    Step::Done(reply(store, draft, words, turn.offer.as_ref(), now))
+}
+
 /// Answers the last of the person's lines of `draft`, with the factory's
 /// plugin `skills` in its prompt, and stores the reply, or a note that says
-/// why there is none.
+/// why there is none. Each round is planned purely, then applied: the
+/// reads are this function's, at the edge; the ledger is read once, and
+/// every round after reads the fold of what the turn itself kept.
 pub async fn run<M: Model>(
     model: &M,
     tools: &Tools,
@@ -234,98 +429,45 @@ pub async fn run<M: Model>(
     let mut messages = opening(&prompt, &lines, &row);
     let schemas = tools::schemas();
     let last_schemas = tools::last_schemas();
-    let mut round = 0;
-    let mut results = 0;
-    let mut proposed = false;
-    // What was offered in this turn, kept with its reply. The last offer
-    // stands.
-    let mut offer: Option<Offer> = None;
+    // The ledger read, at the edge and once: only tokens grow during a
+    // turn, and only by what the turn's own `add_tokens` kept, so each
+    // round reads the fold of these figures and of `turn.kept`.
+    let Ok(count) = store.count(&row.factory, &row.login, Some(draft), now) else {
+        return rest(Refusal::Rest);
+    };
+    let edge = Edge {
+        tools,
+        store,
+        draft,
+        now,
+        shaping: &shaping,
+    };
+    let mut turn = Turn::default();
     loop {
-        let Ok(count) = store.count(&row.factory, &row.login, Some(draft), now) else {
-            return rest(Refusal::Rest);
+        let planned = plan(
+            &tools.limits,
+            &folded(&count, &turn.kept),
+            &prompt,
+            &turn,
+            &schemas,
+            &last_schemas,
+        );
+        let Plan {
+            system,
+            offered,
+            last,
+        } = match planned {
+            Ok(plan) => plan,
+            Err(why) => return rest(why),
         };
-        if let Err(why) = decide::may_call(&tools.limits, &count) {
-            return rest(why);
-        }
-        let last = round >= TOOL_ROUNDS;
-        messages[0] = Message::System(format!("{prompt}{}", state(last, proposed)));
-        let offered: &[Tool] = match (last, proposed) {
-            (false, _) => &schemas,
-            (true, false) => &last_schemas,
-            (true, true) => &[],
-        };
+        messages[0] = Message::System(system);
         let Ok(answer) = model.ask(&messages, offered).await else {
             return rest(Refusal::Rest);
         };
-        // A call that cannot be counted is one the limits cannot see, so the
-        // turn makes no more.
-        if store.add_tokens(draft, answer.tokens, now).is_err() {
-            return rest(Refusal::Rest);
+        match apply(&edge, last, &answer, &mut messages, &mut turn).await {
+            Step::Again => {}
+            Step::Done(out) => return out,
         }
-        // A cut answer is no answer, and its calls may be half written. It
-        // takes a round, so there is no way past the four calls.
-        if answer.cut {
-            if last {
-                return said_nothing(store, draft, proposed, offer.as_ref(), now);
-            }
-            round += 1;
-            continue;
-        }
-        if !last && !answer.calls.is_empty() {
-            messages.push(asked(&answer));
-            for (i, call) in answer.calls.iter().enumerate() {
-                let value = if i < TOOLS_PER_ROUND {
-                    tools::run(tools, store, draft, call, &shaping, now).await
-                } else {
-                    tools::past_the_round()
-                };
-                if call.name == PROPOSE {
-                    proposed |= tools::kept(&value);
-                    messages.push(result(call, &value));
-                    continue;
-                }
-                if call.name == OFFER {
-                    if let Some(o) = tools::offered(&value) {
-                        offer = Some(o);
-                    }
-                    messages.push(result(call, &value));
-                    continue;
-                }
-                let room = TURN_RESULT_BYTES.saturating_sub(results);
-                let value = match model_client::chat::fit(&value, room) {
-                    Some(fitted) => {
-                        results += fitted.to_string().len();
-                        fitted
-                    }
-                    None => tools::too_much(),
-                };
-                messages.push(result(call, &value));
-            }
-            round += 1;
-            continue;
-        }
-        let words = answer.text.as_deref().unwrap_or_default().trim();
-        // The last call has no answer after it, so only a proposal is run, and
-        // the service speaks if the model did not. A read there is not run.
-        if last
-            && !proposed
-            && let Some(call) = answer.calls.iter().find(|c| c.name == PROPOSE)
-        {
-            proposed = tools::kept(&tools::run(tools, store, draft, call, &shaping, now).await);
-        }
-        // An offer beside the words is kept with them. It writes nothing,
-        // and an issue in it is one read, so this holds for the last answer
-        // too.
-        if let Some(call) = answer.calls.iter().rev().find(|c| c.name == OFFER)
-            && let Some(o) =
-                tools::offered(&tools::run(tools, store, draft, call, &shaping, now).await)
-        {
-            offer = Some(o);
-        }
-        if words.is_empty() {
-            return said_nothing(store, draft, proposed, offer.as_ref(), now);
-        }
-        return reply(store, draft, words, offer.as_ref(), now);
     }
 }
 
