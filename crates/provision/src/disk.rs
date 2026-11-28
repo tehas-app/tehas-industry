@@ -619,14 +619,15 @@ fn ask<R: Runner>(r: &R, program: &str, args: &[String]) -> Result<String, Strin
     String::from_utf8(out.stdout).map_err(|_| "not UTF-8".to_owned())
 }
 
-/// `run` in `factory`'s machine: what it printed when it exits 0, or why
-/// not.
-fn ask_in<R: Runner>(r: &R, factory: &str, run: &Run) -> Result<String, String> {
+/// `run` in `factory`'s machine: what it printed, as bytes, when it exits
+/// 0, or why not. The reader of those bytes is factory-api's, by the
+/// command's `shown` name.
+fn ask_in<R: Runner>(r: &R, factory: &str, run: &Run) -> Result<Vec<u8>, String> {
     let ran = exec_on(r, factory, run)?;
     if !ran.ended.ok() {
         return Err(ran.failure());
     }
-    String::from_utf8(ran.stdout).map_err(|_| "not UTF-8".to_owned())
+    Ok(ran.stdout)
 }
 
 /// The pool's file system: its source, then `df` of it.
@@ -691,7 +692,7 @@ fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<St
 /// nothing.
 fn read_cycles<R: Runner>(r: &R, incus: &Incus, f: &mut Factory, unread: &mut Vec<String>) {
     let args = factory_api::disk_cycles_args();
-    let shown = format!("tehas {}", args.join(" "));
+    let shown = factory_api::factory::shown(&args);
     let answer = incus
         .tehas_run(&args, CYCLES_BOUND)
         // Not guest_limit(CYCLES_BOUND): that gives 30 s, under tehas's own
@@ -699,7 +700,7 @@ fn read_cycles<R: Runner>(r: &R, incus: &Incus, f: &mut Factory, unread: &mut Ve
         .map(|run| run.limited(CYCLES_LIMIT))
         .and_then(|run| ask_in(r, &f.name, &run))
         .map_err(|e| format!("{shown}: {e}"))
-        .and_then(|t| DiskCycles::parse(&t).map_err(|e| format!("{shown}: {e}")));
+        .and_then(|t| DiskCycles::read(&shown, &t));
     match answer.map(|d| d.cycles) {
         Ok(Cycles::Read(list)) => {
             f.containers = list
@@ -789,10 +790,8 @@ fn read_history<R: Runner>(
         },
         None => factory_api::history_all(),
     };
-    let shown = format!("tehas {}", args.join(" "));
-    match tehas(r, incus, &f.name, &args)
-        .and_then(|t| History::parse(&t).map_err(|e| format!("{shown}: {e}")))
-    {
+    let shown = factory_api::factory::shown(&args);
+    match tehas(r, incus, &f.name, &args).and_then(|t| History::read(&shown, &t)) {
         Ok(h) => {
             let stops = disk_stops(&f.name, &h, cursor.is_some(), at);
             (stops, h.next.or_else(|| cursor.cloned()))
@@ -1040,8 +1039,8 @@ fn tehas<R: Runner>(
     incus: &Incus,
     factory: &str,
     args: &[String],
-) -> Result<String, String> {
-    let shown = format!("tehas {}", args.join(" "));
+) -> Result<Vec<u8>, String> {
+    let shown = factory_api::factory::shown(args);
     incus
         .tehas_run(args, crate::create::ASK_BOUND)
         .and_then(|run| ask_in(r, factory, &run))
@@ -1051,8 +1050,10 @@ fn tehas<R: Runner>(
 /// `tehas api --json` as the factory's user, or the line that says why it
 /// could not be read.
 fn api_of<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Result<Api, String> {
-    let text = tehas(r, incus, factory, &factory_api::factory::api_args())?;
-    Api::parse(&text).map_err(|e| format!("tehas api --json: {e}"))
+    let args = factory_api::factory::api_args();
+    let shown = factory_api::factory::shown(&args);
+    let stdout = tehas(r, incus, factory, &args)?;
+    Api::read(&shown, &stdout)
 }
 
 /// Whether the factory's `tehas api` lists `feature`: Ok, or the line that

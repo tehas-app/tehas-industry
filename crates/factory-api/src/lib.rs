@@ -191,6 +191,20 @@ impl Serialize for V1 {
     }
 }
 
+/// Decode what a command printed and read it with `parse`, `shown` naming
+/// the command in the reason: the one way a caller that holds only the
+/// bytes of a factory's answer takes them into a type, so it never decodes
+/// or parses by hand. A caller that runs through the [`factory::Factory`]
+/// handle uses its typed methods instead.
+fn read_answer<T>(
+    shown: &str,
+    stdout: &[u8],
+    parse: fn(&str) -> Result<T, Error>,
+) -> Result<T, String> {
+    let text = std::str::from_utf8(stdout).map_err(|_| format!("{shown}: not UTF-8"))?;
+    parse(text.trim()).map_err(|e| format!("{shown}: {e}"))
+}
+
 /// `tehas api --json`: what the factory speaks.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -212,6 +226,14 @@ pub struct Api {
 impl Api {
     pub fn parse(json: &str) -> Result<Self, Error> {
         Ok(serde_json::from_str(json)?)
+    }
+
+    /// The object `tehas api --json` printed, read from the bytes it gave:
+    /// for a caller that runs the probe itself (a step, a line over ssh)
+    /// and holds only them. `shown` is [`factory::shown`] of the command,
+    /// and names it in the reason: `{shown}: not UTF-8`, `{shown}: <why>`.
+    pub fn read(shown: &str, stdout: &[u8]) -> Result<Api, String> {
+        read_answer(shown, stdout, Api::parse)
     }
 
     pub fn has(&self, feature: &str) -> bool {
@@ -1403,6 +1425,14 @@ impl History {
     pub fn parse(json: &str) -> Result<Self, Error> {
         Ok(serde_json::from_str(json)?)
     }
+
+    /// What `tehas history --json` printed, read from the bytes it gave,
+    /// `shown` naming the command in the reason: for a caller that runs the
+    /// read itself and holds only the bytes. Its sibling on the handle,
+    /// [`factory::Factory::history_read`], runs the command as well.
+    pub fn read(shown: &str, stdout: &[u8]) -> Result<History, String> {
+        read_answer(shown, stdout, History::parse)
+    }
 }
 
 /// The arguments after `tehas` for `tehas history --json`: every line,
@@ -1667,6 +1697,13 @@ struct RawCycle {
 }
 
 impl DiskCycles {
+    /// What `tehas disk --cycles --json` printed, read from the bytes it
+    /// gave, `shown` naming the command in the reason: for a caller that
+    /// runs the read itself and holds only the bytes.
+    pub fn read(shown: &str, stdout: &[u8]) -> Result<DiskCycles, String> {
+        read_answer(shown, stdout, DiskCycles::parse)
+    }
+
     pub fn parse(json: &str) -> Result<Self, Error> {
         let raw: RawDisk = serde_json::from_str(json)?;
         let refuse = |why: String| Error::Json(serde::de::Error::custom(why));

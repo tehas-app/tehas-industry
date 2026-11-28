@@ -406,10 +406,9 @@ fn fetch_analytics<R: Runner>(
             &crate::backend::tehas_script(&m.home(), "api --json"),
         ],
     )?;
-    let api = std::str::from_utf8(&api)
-        .ok()
-        .and_then(|t| factory_api::Api::parse(t.trim()).ok())
-        .ok_or("ask what the factory speaks: tehas api printed no answer this reads")?;
+    let api = factory_api::Api::read("tehas api", &api).map_err(|_| {
+        "ask what the factory speaks: tehas api printed no answer this reads".to_owned()
+    })?;
     if !api.has(analytics::FEATURE) {
         say("analytics: the factory's tehas has no analytics; not copied");
         return Ok(());

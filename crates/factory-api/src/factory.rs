@@ -13,7 +13,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{ChatHost, History, HostMessageSet, LimitSet, OrderSet, Status};
+use crate::{Api, ChatHost, Drain, History, HostMessageSet, LimitSet, LimitShow, OrderSet, Status};
 
 /// How long `tehas refresh --pr N` may take ([`Backend::refresh`]). Its
 /// own calls to GitHub wait up to 20 s, and the exec into the machine comes
@@ -207,6 +207,109 @@ impl<'a, B: Backend> Factory<'a, B> {
         self.backend.run(self.name, &drain_wait_args(seconds)).await
     }
 
+    /// `tehas limit --json`, read into its type: the limit the factory
+    /// holds, or the words that say why it did not answer. Its sibling
+    /// [`Factory::limit`] gives the raw output.
+    pub async fn limit_read(&self) -> Result<LimitShow, ReadFailure> {
+        const LIMIT: &str = "tehas limit";
+        let out = self
+            .limit()
+            .await
+            .map_err(|e| ReadFailure::failed(LIMIT, e))?;
+        if !out.ok() {
+            return Err(ReadFailure::failed(LIMIT, out.failure()));
+        }
+        LimitShow::parse(&String::from_utf8_lossy(&out.stdout))
+            .map_err(|e| ReadFailure::unreadable(LIMIT, e))
+    }
+
+    /// `tehas drain --json`, read into its type: which cycles still run.
+    /// Its siblings: [`Factory::drain`] gives the raw output,
+    /// [`Factory::drain_wait_read`] waits for the cycles to end.
+    pub async fn drain_read(&self) -> Result<Drain, ReadFailure> {
+        self.drain_read_args(drain_args()).await
+    }
+
+    /// `tehas drain --wait <seconds> --json`, read into its type: which
+    /// cycles still run after the wait. An exit 0 and an exit 3 both
+    /// answer: the drain is placed, cycles may still run.
+    pub async fn drain_wait_read(&self, seconds: u32) -> Result<Drain, ReadFailure> {
+        self.drain_read_args(drain_wait_args(seconds)).await
+    }
+
+    async fn drain_read_args(&self, args: Vec<String>) -> Result<Drain, ReadFailure> {
+        const DRAIN: &str = "tehas drain";
+        let out = self
+            .backend
+            .run(self.name, &args)
+            .await
+            .map_err(|e| ReadFailure::failed(DRAIN, e))?;
+        // Not yet is "cycles still run", with the same answer.
+        if !out.answered() {
+            return Err(ReadFailure::failed(DRAIN, out.failure()));
+        }
+        Drain::parse(&String::from_utf8_lossy(&out.stdout))
+            .map_err(|e| ReadFailure::unreadable(DRAIN, e))
+    }
+
+    /// `tehas api --json`, read into its type: the release and the
+    /// features, or the words that say why it did not answer. Its sibling
+    /// [`Factory::api`] gives the raw output; [`Factory::api_outcome`]
+    /// reads what a feature's reader asks of the same command.
+    pub async fn api_read(&self) -> Result<Api, ReadFailure> {
+        const API: &str = "tehas api";
+        let out = self.api().await.map_err(|e| ReadFailure::failed(API, e))?;
+        if !out.ok() {
+            return Err(ReadFailure::failed(API, out.failure()));
+        }
+        Api::parse(&String::from_utf8_lossy(&out.stdout))
+            .map_err(|e| ReadFailure::unreadable(API, e))
+    }
+
+    /// `tehas status --json`, read into its type. An exit 3 that prints
+    /// the object is the factory's "not yet", and reads, as
+    /// [`Output::status`] reads it.
+    pub async fn status_read(&self) -> Result<Status, ReadFailure> {
+        const STATUS: &str = "tehas status";
+        let out = self
+            .status()
+            .await
+            .map_err(|e| ReadFailure::failed(STATUS, e))?;
+        out.status().map_err(|e| ReadFailure::unreadable(STATUS, e))
+    }
+
+    /// `tehas limit clear`, and the words that say why it did not run or
+    /// the factory refused it: the clear prints no answer, so only its
+    /// exit says. The read of the limit after a clear stays the caller's:
+    /// a clear's exit alone is not the factory's word.
+    pub async fn limit_clear_ok(&self) -> Result<(), ReadFailure> {
+        let out = self
+            .limit_clear()
+            .await
+            .map_err(|e| ReadFailure::failed("tehas limit", e))?;
+        if !out.ok() {
+            return Err(ReadFailure::failed("tehas limit clear", out.failure()));
+        }
+        Ok(())
+    }
+
+    /// `tehas api --json`, read for its features and not for its answer:
+    /// the object is read whatever the exit says, since tehas prints it
+    /// even on a stale status. An answer that is no object is a refusal to
+    /// say, kept apart from a command that broke; see [`ApiOutcome`].
+    pub async fn api_outcome(&self) -> ApiOutcome {
+        match self.api().await {
+            Err(e) => ApiOutcome::Broken(format!("tehas api: {e}")),
+            Ok(out) => match std::str::from_utf8(&out.stdout) {
+                Err(_) => ApiOutcome::Broken("tehas api: its answer is not UTF-8".to_owned()),
+                Ok(text) => match Api::parse(text.trim()) {
+                    Ok(api) => ApiOutcome::Named(api),
+                    Err(_) => ApiOutcome::Silent(format!("tehas api: {}", first_line(&out.stdout))),
+                },
+            },
+        }
+    }
+
     /// `tehas disk [--full] --json`, through the backend's own bound.
     pub async fn disk(&self, full: bool) -> io::Result<Output>
     where
@@ -360,6 +463,14 @@ pub fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
+/// How a command is named in a reason: `tehas` and the arguments this crate
+/// built for it, as one line (`tehas disk --cycles --json`). The readers'
+/// reasons name the command they read by it, so the callers name it the
+/// same way without spelling it themselves.
+pub fn shown(args: &[String]) -> String {
+    format!("tehas {}", args.join(" "))
+}
+
 /// The arguments after `tehas` for `tehas api --json`.
 pub fn api_args() -> Vec<String> {
     words(&["api", "--json"])
@@ -422,6 +533,75 @@ fn state_move(verb: &str, rehearse: bool) -> Vec<String> {
     out.push("-".to_owned());
     out
 }
+
+/// Why a typed read of a factory's answer gave nothing ([`Factory::limit_read`],
+/// [`Factory::drain_read`], [`Factory::api_read`], [`Factory::status_read`],
+/// [`Factory::limit_clear_ok`]). It names its command, as the callers' words
+/// always did: what a person reads says which `tehas` command it is
+/// (`tehas limit: <why>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadFailure {
+    /// The command did not run, or the factory refused it.
+    Failed { command: String, reason: String },
+    /// It answered, and the answer does not read. The drain an answer of
+    /// its own placed stands for all that.
+    Unreadable { command: String, reason: String },
+}
+
+impl ReadFailure {
+    pub(crate) fn failed(command: &str, reason: impl std::fmt::Display) -> Self {
+        ReadFailure::Failed {
+            command: command.to_owned(),
+            reason: reason.to_string(),
+        }
+    }
+
+    pub(crate) fn unreadable(command: &str, reason: impl std::fmt::Display) -> Self {
+        ReadFailure::Unreadable {
+            command: command.to_owned(),
+            reason: reason.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for ReadFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (command, reason) = match self {
+            ReadFailure::Failed { command, reason }
+            | ReadFailure::Unreadable { command, reason } => (command, reason),
+        };
+        write!(f, "{command}: {reason}")
+    }
+}
+
+/// What `tehas api --json` gave a reader that asks about its features
+/// ([`Factory::api_outcome`]). The three are kept apart because a factory
+/// that names no feature is the common case and its refusal is no fault,
+/// while a command that hung or printed no object has to be diagnosable
+/// from the one line its caller logs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ApiOutcome {
+    /// It printed the object, and this read it.
+    Named(Api),
+    /// It printed, but no object this reads: what it printed, one line of
+    /// it, after the command's name.
+    Silent(String),
+    /// It did not run, or printed bytes that are no text: why, after the
+    /// command's name.
+    Broken(String),
+}
+
+/// The first line of `bytes` that holds something, trimmed and cut to
+/// [`ANSWER_LINE_MAX`] characters: what one line of an answer costs a log,
+/// the bound the adapters put on the first line of an error.
+fn first_line(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    line.trim().chars().take(ANSWER_LINE_MAX).collect()
+}
+
+/// The most of a first line of an answer kept in a reason.
+const ANSWER_LINE_MAX: usize = 200;
 
 /// What is asked of the factory's start order.
 /// Why [`Factory::history_read`] has no history.
