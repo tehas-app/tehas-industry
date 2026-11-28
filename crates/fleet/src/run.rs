@@ -44,7 +44,7 @@ pub trait Runner {
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output>;
     /// `run`, with `env` set for the command. A runner that cannot set it
     /// refuses: run without the environment, a command would go on without
-    /// what it was given, such as the `GIT_ASKPASS` that carries a push.
+    /// what it was given.
     fn run_env(
         &self,
         program: &str,
