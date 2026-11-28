@@ -7,10 +7,11 @@
 use std::path::Path;
 use std::time::Duration;
 
-use factory_api::{Api, Drain, Limit, LimitShow, LimitState};
+use factory_api::factory::ReadFailure;
+use factory_api::{Limit, LimitState};
 
 use crate::archive;
-use crate::backend::{Backend, Factory, Output};
+use crate::backend::{Backend, Factory};
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 use crate::hold::{self, Hold};
 use crate::machines::{
@@ -118,14 +119,6 @@ pub fn machine<R: Runner>(runner: &R, name: &str) -> Result<Machine, String> {
     }
 }
 
-/// What `asked` gave, or why it did not run, named by its verb.
-async fn tehas(
-    verb: &str,
-    asked: impl std::future::Future<Output = std::io::Result<Output>>,
-) -> Result<Output, String> {
-    asked.await.map_err(|e| format!("tehas {verb}: {e}"))
-}
-
 fn issues(running: &[u64]) -> String {
     running
         .iter()
@@ -147,12 +140,10 @@ enum Held {
 }
 
 async fn limit<B: Backend>(backend: &B, name: &str) -> Result<Limit, String> {
-    let out = tehas("limit", Factory::new(backend, name).limit()).await?;
-    if !out.ok() {
-        return Err(format!("tehas limit: {}", out.failure()));
-    }
-    let shown = LimitShow::parse(&String::from_utf8_lossy(&out.stdout))
-        .map_err(|e| format!("tehas limit: {e}"))?;
+    let shown = Factory::new(backend, name)
+        .limit_read()
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(shown.limit)
 }
 
@@ -225,17 +216,21 @@ async fn drain_then<B: Backend>(
     let mut said_at = began;
     let mut first = true;
     loop {
-        let out = tehas("drain", Factory::new(backend, name).drain_wait(DRAIN_WAIT)).await?;
-        // Not yet is "cycles still run", with the same answer.
-        if !out.answered() {
-            return Err(format!("tehas drain: {}", out.failure()));
+        let read = Factory::new(backend, name)
+            .drain_wait_read(DRAIN_WAIT)
+            .await;
+        // An answer that does not read still placed the drain: the drain
+        // stands from the moment tehas answers, so `placed` runs for it
+        // before the error, as it did when the read was this loop's own.
+        if first && matches!(&read, Err(ReadFailure::Unreadable { .. })) {
+            placed();
+            first = false;
         }
+        let d = read.map_err(|e| e.to_string())?;
         if first {
             placed();
             first = false;
         }
-        let text = String::from_utf8_lossy(&out.stdout);
-        let d = Drain::parse(&text).map_err(|e| format!("tehas drain: {e}"))?;
         if d.drained {
             say("drained: no cycle runs, and none starts until undrain");
             return Ok(());
@@ -340,10 +335,10 @@ pub async fn undrain<B: Backend>(
             "its limit is in a state industry does not know, so it is not cleared; read `tehas limit` on the factory".to_owned(),
         ),
         Held::Drain => {
-            let out = tehas("limit", Factory::new(backend, name).limit_clear()).await?;
-            if !out.ok() {
-                return Err(format!("tehas limit clear: {}", out.failure()));
-            }
+            Factory::new(backend, name)
+                .limit_clear_ok()
+                .await
+                .map_err(|e| e.to_string())?;
             // The clear's exit alone is not the factory's word: read the
             // limit again, and fail closed on a limit that still holds or
             // that the factory cannot read.
@@ -377,12 +372,10 @@ pub async fn undrain<B: Backend>(
 
 /// The release tag the factory runs, from `tehas api --json`.
 async fn installed_tag<B: Backend>(backend: &B, name: &str) -> Result<Option<String>, String> {
-    let out = tehas("api", Factory::new(backend, name).api()).await?;
-    if !out.ok() {
-        return Err(format!("tehas api: {}", out.failure()));
-    }
-    let api =
-        Api::parse(&String::from_utf8_lossy(&out.stdout)).map_err(|e| format!("tehas api: {e}"))?;
+    let api = Factory::new(backend, name)
+        .api_read()
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(api.tehas)
 }
 
@@ -496,11 +489,9 @@ async fn newest_release<B: Backend>(
         ))
     };
     let status = Factory::new(backend, name)
-        .status()
+        .status_read()
         .await
-        .map_err(|e| fail(format!("tehas status: {e}")))?
-        .status()
-        .map_err(|e| fail(format!("tehas status: {e}")))?;
+        .map_err(|e| fail(e.to_string()))?;
     let p = status
         .versions
         .map(|v| v.platform)
@@ -1006,19 +997,19 @@ fn remove<R: Runner>(runner: &R, name: &str, path: &str) -> Result<Option<String
 /// Fail unless the factory holds a drain and no cycle runs.
 async fn drained<B: Backend>(backend: &B, name: &str) -> Result<(), String> {
     let not = || format!("not drained: run industry factory drain {name} first");
-    let out = tehas("status", Factory::new(backend, name).status()).await?;
-    let s = out.status().map_err(|e| format!("tehas status: {e}"))?;
+    let s = Factory::new(backend, name)
+        .status_read()
+        .await
+        .map_err(|e| e.to_string())?;
     if !s.limit.lasts() || s.limit.cycles != Some(0) {
         return Err(not());
     }
     // The status is the last poll's. tehas drain reads the cycles now, and
     // with the drain already held it changes nothing.
-    let out = tehas("drain", Factory::new(backend, name).drain()).await?;
-    if !out.answered() {
-        return Err(format!("tehas drain: {}", out.failure()));
-    }
-    let d = Drain::parse(&String::from_utf8_lossy(&out.stdout))
-        .map_err(|e| format!("tehas drain: {e}"))?;
+    let d = Factory::new(backend, name)
+        .drain_read()
+        .await
+        .map_err(|e| e.to_string())?;
     if !d.drained {
         return Err(format!("cycles still run: {}", issues(&d.running)));
     }

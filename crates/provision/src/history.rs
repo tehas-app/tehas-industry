@@ -28,7 +28,8 @@ use factory_api::HISTORY;
 use serde_json::{Value, json};
 
 use crate::archive::{self, Cursor};
-use crate::backend::{Backend, Factory, first_line};
+use crate::backend::{Backend, Factory};
+use factory_api::factory::ApiOutcome;
 
 /// How long a line is kept: the window the panel asks about is 7 days, and
 /// the extra day is what lets a read made just before a close still show it.
@@ -132,40 +133,15 @@ fn next_of(next: Option<&str>) -> Result<Option<Cursor>, String> {
         .transpose()
 }
 
-/// The features a `tehas api --json` named, or why the command did not give
-/// them: the features themselves, no features from an answer that is no object
-/// at all, or the reason a command that broke gave. The three are kept apart
-/// because a factory that does not name `history` is the common case and its
-/// refusal is not a fault, while a command that hung or could not be spawned
-/// has to be diagnosable from the one line the gate logs. Read apart from the
-/// call, so the answer of the factory's `api` is decided in the same place as
-/// the answer of its `history`.
-async fn features<B: Backend>(backend: &B, project: &str) -> Api {
-    let out = match Factory::new(backend, project).api().await {
-        Ok(out) => out,
-        Err(e) => return Api::Broken(format!("tehas api: {e}")),
-    };
-    let Ok(text) = std::str::from_utf8(&out.stdout) else {
-        return Api::Broken("tehas api: its answer is not UTF-8".to_owned());
-    };
-    match factory_api::Api::parse(text.trim()) {
-        Ok(api) => Api::Named(api),
-        // An answer that is no object at all is not a factory without the
-        // feature: the history command is asked and decides for itself. Said
-        // as tehas's own words reach industry — one line, bounded, as the
-        // backend bounds what it keeps of an answer.
-        Err(_) => Api::Silent(format!("tehas api: {}", first_line(&out.stdout))),
-    }
-}
-
 /// The `tehas history --json --after <cursor>` of one read, as
-/// [`factory_api::history_after`] builds it. `api` is what [`features`] made of
-/// `api --json`: a factory that does not name the feature is not asked at all,
+/// [`factory_api::history_after`] builds it. `api` is what
+/// [`Factory::api_outcome`] made of `api --json`: a factory that does not
+/// name the feature is not asked at all,
 /// and the reason an `api` that broke or printed no object gave is kept, so the
 /// one line the gate logs says the features were unread too rather than
 /// leaving it to be inferred.
-async fn ask<B: Backend>(backend: &B, project: &str, cursor: &Cursor, api: Api) -> Read {
-    if matches!(&api, Api::Named(features) if !features.has(HISTORY)) {
+async fn ask<B: Backend>(backend: &B, project: &str, cursor: &Cursor, api: ApiOutcome) -> Read {
+    if matches!(&api, ApiOutcome::Named(features) if !features.has(HISTORY)) {
         return Read::NoHistory;
     }
     // The cursor is a Cursor, whose constructor is tehas's own shape rule
@@ -176,8 +152,8 @@ async fn ask<B: Backend>(backend: &B, project: &str, cursor: &Cursor, api: Api) 
         return Read::NoAnswer(format!("{cursor} is not a cursor"));
     };
     let why_api = match &api {
-        Api::Named(_) => None,
-        Api::Silent(why) | Api::Broken(why) => Some(why.clone()),
+        ApiOutcome::Named(_) => None,
+        ApiOutcome::Silent(why) | ApiOutcome::Broken(why) => Some(why.clone()),
     };
     match asked.run().await {
         Ok(out) => match (answer_of(&out), why_api) {
@@ -186,15 +162,6 @@ async fn ask<B: Backend>(backend: &B, project: &str, cursor: &Cursor, api: Api) 
         },
         Err(e) => Read::NoAnswer(format!("tehas history: {e}")),
     }
-}
-
-/// What `tehas api --json` gave: the features it named, or a reason this could
-/// not read them — an answer that is no object at all, or a command that did
-/// not run.
-enum Api {
-    Named(factory_api::Api),
-    Silent(String),
-    Broken(String),
 }
 
 /// What the factory's `tehas history --json` printed. tehas exits 1 when its
@@ -507,10 +474,10 @@ pub async fn read<B: Backend>(
     // factory, and the cursor is left where it was so the refusal misses
     // nothing.
     let on_disk = read_lines(&path)?;
-    let api = features(backend, project).await;
     // Asked first so that the answer of `api --json` decides which factory is
     // not asked at all; `ask` holds that decision, the cursor's shape and the
     // log reason for an `api` that broke.
+    let api = Factory::new(backend, project).api_outcome().await;
     let fresh = ask(backend, project, &cursor, api).await;
     let (new, next) = match fresh {
         Read::Lines { lines, next } => (lines, next),

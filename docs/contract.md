@@ -2429,6 +2429,25 @@ are in `retired.names`. `provision::backend`, the factory API's `Backend`
 over Incus, keeps its path. No `factory-api` item changes, so the
 end-to-end tests are not affected.
 
+### provision reads a factory's answer through factory-api's readers
+
+provision's callers decoded the factory's standard output by hand, called
+factory-api's parse helpers directly and wrote the `tehas ...` error words
+at the call site. IND-G3 slice S1 moves those reads onto factory-api's
+typed readers (the `tehas-reads-untyped` count, 93 to 63): lifecycle's
+limit, drain, api and status reads and its limit clear, the history gate's
+read of the features, the disk guard's cycles, history and api reads, the
+create, adopt and archive probes that run the command themselves and hold
+only the bytes, and the release's settings rules create reads back. The
+outputs are preserved: the same words, the same exit-code meanings (0 ok,
+3 not yet), and standard input unchanged through `Asked`.
+
+| Added | Kind | Readers |
+| --- | --- | --- |
+| `factory::Factory::limit_read`, `drain_read`, `drain_wait_read`, `api_read`, `status_read` and `limit_clear_ok`, with `factory::ReadFailure` (`Failed`, `Unreadable`, its words naming the command): the limit, drain, api and status answers and the limit clear, read into their types | `factory-api` methods and enum | provision's lifecycle. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
+| `factory::Factory::api_outcome` and `factory::ApiOutcome` (`Named`, `Silent`, `Broken`): `tehas api --json` for a reader that asks about its features: the object it named, one line of an answer that is no object, or why the command broke | `factory-api` method and enum | provision's history gate. Not the end-to-end tests |
+| `Api::read`, `History::read`, `DiskCycles::read` and `settings_rules::Rules::read`, and `factory::shown`: reading the bytes of a factory's answer with the command named in the reason, for a caller that runs the command itself through the machine port | `factory-api` methods and fn | provision's disk guard, adopt, archive and create. Not the end-to-end tests |
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

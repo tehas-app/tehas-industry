@@ -3089,8 +3089,7 @@ pub fn factory_settings_check<R: Runner>(
     };
     let asked = "ask tehas for its settings rules";
     let out = m.ask_in(runner, asked, &run(asked, rules_args())?)?;
-    let rules =
-        Rules::parse(&String::from_utf8_lossy(&out)).map_err(|e| format!("{asked}: {e}"))?;
+    let rules = Rules::read(&out).map_err(|e| format!("{asked}: {e}"))?;
     let values = settings::envfile::parse(pushed);
     let mut refused: Vec<String> = rules
         .unset_required(&values)

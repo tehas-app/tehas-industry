@@ -99,11 +99,13 @@ factory-api enum OrderState
 factory-api enum RefreshAsk
 factory-api enum StartAsk
 factory-api enum factory::AnswerOutcome
+factory-api enum factory::ApiOutcome
 factory-api enum factory::Choice
 factory-api enum factory::HistoryFailure
 factory-api enum factory::OrderAsk
 factory-api enum factory::QuestionKind
 factory-api enum factory::QuestionOutcome
+factory-api enum factory::ReadFailure
 factory-api enum mcp::DecisionKind
 factory-api field Api::repo
 factory-api field Api::tehas
@@ -298,6 +300,7 @@ factory-api field mcp::StatusLines::repo
 factory-api field mcp::StatusLines::stale
 factory-api fn cursor_seq
 factory-api fn cursor_shaped
+factory-api fn factory::shown
 factory-api fn host_message_link_ok
 factory-api fn host_message_text
 factory-api fn issue_list
@@ -309,9 +312,12 @@ factory-api fn speaks_v1
 factory-api method Api::check_manageable
 factory-api method Api::has
 factory-api method Api::parse
+factory-api method Api::read
 factory-api method DiskCycles::parse
+factory-api method DiskCycles::read
 factory-api method Drain::parse
 factory-api method History::parse
+factory-api method History::read
 factory-api method HistoryLines::parse
 factory-api method HostMessageSet::shown_by
 factory-api method HostMessages::parse
@@ -339,9 +345,13 @@ factory-api method factory::Choice::from_word
 factory-api method factory::Choice::word
 factory-api method factory::Factory::answer
 factory-api method factory::Factory::api
+factory-api method factory::Factory::api_outcome
+factory-api method factory::Factory::api_read
 factory-api method factory::Factory::disk
 factory-api method factory::Factory::drain
+factory-api method factory::Factory::drain_read
 factory-api method factory::Factory::drain_wait
+factory-api method factory::Factory::drain_wait_read
 factory-api method factory::Factory::history
 factory-api method factory::Factory::history_after
 factory-api method factory::Factory::history_issue
@@ -351,6 +361,8 @@ factory-api method factory::Factory::host_message_list
 factory-api method factory::Factory::host_message_set
 factory-api method factory::Factory::limit
 factory-api method factory::Factory::limit_clear
+factory-api method factory::Factory::limit_clear_ok
+factory-api method factory::Factory::limit_read
 factory-api method factory::Factory::limit_set
 factory-api method factory::Factory::new
 factory-api method factory::Factory::order
@@ -358,6 +370,7 @@ factory-api method factory::Factory::question
 factory-api method factory::Factory::refresh
 factory-api method factory::Factory::start
 factory-api method factory::Factory::status
+factory-api method factory::Factory::status_read
 factory-api method factory::Factory::status_text
 factory-api method factory::Offered::choice
 factory-api method factory::Offered::label
@@ -404,6 +417,7 @@ factory-api method mcp::StatusLines::health
 factory-api method mcp::StatusLines::more
 factory-api method mcp::StatusLines::read
 factory-api method settings_rules::Rules::parse
+factory-api method settings_rules::Rules::read
 factory-api method settings_rules::Rules::to_check
 factory-api method settings_rules::Rules::unset_required
 factory-api struct Api
@@ -511,6 +525,9 @@ factory-api variant factory::AnswerOutcome::NotAllowed
 factory-api variant factory::AnswerOutcome::NothingWaits
 factory-api variant factory::AnswerOutcome::Recorded
 factory-api variant factory::AnswerOutcome::StoreFailed
+factory-api variant factory::ApiOutcome::Broken
+factory-api variant factory::ApiOutcome::Named
+factory-api variant factory::ApiOutcome::Silent
 factory-api variant factory::Choice::End
 factory-api variant factory::Choice::Option
 factory-api variant factory::Choice::Park
@@ -529,6 +546,8 @@ factory-api variant factory::QuestionKind::Plan
 factory-api variant factory::QuestionKind::Unknown
 factory-api variant factory::QuestionOutcome::NothingWaits
 factory-api variant factory::QuestionOutcome::Waits
+factory-api variant factory::ReadFailure::Failed
+factory-api variant factory::ReadFailure::Unreadable
 factory-api variant mcp::DecisionKind::Drop
 factory-api variant mcp::DecisionKind::Finish
 factory-api variant mcp::DecisionKind::Hold

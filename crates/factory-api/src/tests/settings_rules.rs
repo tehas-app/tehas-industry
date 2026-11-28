@@ -63,6 +63,15 @@ fn the_rules_read_with_fields_they_do_not_know() {
     assert_eq!(r.settings[3].when, When::Named);
 }
 
+/// `create` runs the release's console and holds only the bytes it printed.
+#[test]
+fn the_console_rules_read_from_the_bytes_the_console_printed() {
+    let printed = format!("{RULES}\n");
+    assert_eq!(Rules::read(printed.as_bytes()).unwrap().settings.len(), 4);
+    // Bytes that are no text are refused, not panicked on.
+    assert!(Rules::read(&[0xff]).is_err());
+}
+
 #[test]
 fn the_vendored_rules_parse() {
     let r = Rules::parse(SAMPLE).unwrap();
