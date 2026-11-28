@@ -10,14 +10,12 @@ use std::sync::{Arc, Mutex};
 
 use tehas_ports::fake::World;
 use tehas_ports::{
-    AccountId, Actor, Applied, At, BlueprintWrites, Blueprints, Board, BoardAsk, Body, Bound,
-    Caller, ChangeAsk, ChangeItem, ChangeToken, Cite, Cites, CloseReason, CodeHost, CodeHostWrites,
-    Comment, CommentId, Cursor, Depth, Did, Edit, Filed, Filter, Got, HappenedKind, Identity, Item,
-    Kind, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MeterRow, NewTicket,
-    OpenWork, Outcome, Part, Posted, Priority, Realm, Report, Reports, Revision, Site, Step,
-    StepPart, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent,
-    TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole, Window, WithCloser, Within,
-    WorkItem,
+    AccountId, Actor, Applied, At, Body, Bound, ChangeToken, Cite, Cites, CloseReason, Comment,
+    CommentId, Cursor, Depth, Did, Edit, Filed, Filter, Got, HappenedKind, Item, Kind, Mark,
+    MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, NewTicket, Outcome, Part,
+    Posted, Priority, Report, Reports, Revision, Site, Step, StepPart, Target, TargetEdit,
+    TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets,
+    Took, Unprepared, WebLink, Whole, Window, WithCloser, Within, WorkItem,
 };
 
 /// What a shaped site and its handles share.
@@ -40,28 +38,72 @@ impl State {
     }
 }
 
-/// The shaped site over `inner`, whose World is `world`.
+/// The shaped site over `inner`, whose World is `world`: the pass under it
+/// answers as `inner` does, except the filings, the debug board and the
+/// mark names, which these tests shape.
 #[derive(Clone)]
 pub struct Shaped {
-    inner: Arc<dyn Site>,
-    world: World,
     pub state: Arc<State>,
+    pass: Arc<crate::ports_forward::PassSite>,
 }
 
 impl Shaped {
     /// `inner` over `world` of `repo`, filings numbered from `numbers`.
     pub fn new(inner: Arc<dyn Site>, world: &World, repo: &str, numbers: &[u64]) -> Shaped {
-        Shaped {
-            inner,
-            world: world.clone(),
-            state: Arc::new(State {
-                numbers: Mutex::new(numbers.iter().copied().collect()),
-                filed: Mutex::default(),
-                fail_file: Mutex::default(),
-                debug: Mutex::default(),
-                web: format!("https://github.example/{repo}"),
-            }),
+        let state = Arc::new(State {
+            numbers: Mutex::new(numbers.iter().copied().collect()),
+            filed: Mutex::default(),
+            fail_file: Mutex::default(),
+            debug: Mutex::default(),
+            web: format!("https://github.example/{repo}"),
+        });
+        let mut hooks = crate::ports_forward::Hooks::default();
+        {
+            let state = Arc::clone(&state);
+            let world = world.clone();
+            hooks.ticket_writes = Some(Arc::new(move |site: &dyn Site, by, c| {
+                Ok(Box::new(ShapedWrites {
+                    world: world.clone(),
+                    inner: site.ticket_writes(by, c)?,
+                    state: Arc::clone(&state),
+                    who: login_of(by),
+                }))
+            }));
         }
+        {
+            let state = Arc::clone(&state);
+            hooks.board = Some(Arc::new(move |site: &dyn Site, by, c| {
+                let inner = site.board(by, c)?;
+                if c != github_client::ports::WORKSHOP_REPORT {
+                    return Ok(inner);
+                }
+                let state = Arc::clone(&state);
+                Ok(Box::new(crate::ports_forward::PassBoard::new(
+                    inner,
+                    move |inner, key, ask| {
+                        let item = inner.work_item(key, ask)?;
+                        match state.debug.lock().unwrap().clone() {
+                            Some(set) if set.ticket.digest.key == *key => Ok(set),
+                            _ => Ok(item),
+                        }
+                    },
+                )))
+            }));
+        }
+        hooks.mark_name = Some(Arc::new(|_site: &dyn Site, mark: &Mark| {
+            // A mark by its label, as GitHub's adapter names it.
+            github_client::ports::text::label_of(mark)
+        }));
+        hooks.until = Some(Arc::new(|pass, _until| Arc::new(pass.clone())));
+        Shaped {
+            state,
+            pass: Arc::new(crate::ports_forward::PassSite::with(inner, hooks)),
+        }
+    }
+
+    /// This site as the tests hold it.
+    pub fn site(&self) -> Arc<dyn Site> {
+        self.pass.clone()
     }
 }
 
@@ -70,112 +112,6 @@ fn login_of(by: &Actor) -> Option<String> {
     match by {
         Actor::Person(k) => k.as_str().strip_prefix("workshop:").map(str::to_owned),
         _ => None,
-    }
-}
-
-impl Site for Shaped {
-    fn realms(&self) -> &[Realm] {
-        self.inner.realms()
-    }
-    fn tickets(&self, by: &Actor, c: Caller) -> Got<Box<dyn Tickets + Send>> {
-        self.inner.tickets(by, c)
-    }
-    fn ticket_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn TicketWrites + Send>> {
-        Ok(Box::new(ShapedWrites {
-            world: self.world.clone(),
-            inner: self.inner.ticket_writes(by, c)?,
-            state: Arc::clone(&self.state),
-            who: login_of(by),
-        }))
-    }
-    fn blueprints(&self, by: &Actor, c: Caller) -> Got<Box<dyn Blueprints + Send>> {
-        self.inner.blueprints(by, c)
-    }
-    fn blueprint_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
-        self.inner.blueprint_writes(by, c)
-    }
-    fn code_host(&self, by: &Actor, c: Caller) -> Got<Box<dyn CodeHost + Send>> {
-        self.inner.code_host(by, c)
-    }
-    fn code_host_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
-        self.inner.code_host_writes(by, c)
-    }
-    fn identity(&self, by: &Actor, c: Caller) -> Got<Box<dyn Identity + Send>> {
-        self.inner.identity(by, c)
-    }
-    fn board(&self, by: &Actor, c: Caller) -> Got<Box<dyn Board + Send>> {
-        let inner = self.inner.board(by, c)?;
-        if c != github_client::ports::WORKSHOP_REPORT {
-            return Ok(inner);
-        }
-        Ok(Box::new(DebugBoard {
-            inner,
-            state: Arc::clone(&self.state),
-        }))
-    }
-    fn meter(&self) -> Vec<MeterRow> {
-        self.inner.meter()
-    }
-    /// A mark by its label, as GitHub's adapter names it.
-    fn mark_name(&self, mark: &Mark) -> String {
-        github_client::ports::text::label_of(mark)
-    }
-    fn marker_text(&self, marker: &Marker) -> String {
-        self.inner.marker_text(marker)
-    }
-    fn until(&self, _until: At) -> Arc<dyn Site> {
-        Arc::new(self.clone())
-    }
-}
-
-/// The debug output's board: its read of a ticket is the one set, where
-/// one is.
-struct DebugBoard {
-    inner: Box<dyn Board + Send>,
-    state: Arc<State>,
-}
-
-impl Reports for DebugBoard {
-    fn take_reports(&mut self) -> Vec<Report> {
-        self.inner.take_reports()
-    }
-}
-
-impl Board for DebugBoard {
-    fn open_work(&mut self, ask: &BoardAsk, bound: Bound) -> Got<OpenWork> {
-        self.inner.open_work(ask, bound)
-    }
-    fn work_item(&mut self, key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem> {
-        let item = self.inner.work_item(key, ask)?;
-        match self.state.debug.lock().unwrap().clone() {
-            Some(set) if set.ticket.digest.key == *key => Ok(set),
-            _ => Ok(item),
-        }
-    }
-    fn closed_work(
-        &mut self,
-        ask: &BoardAsk,
-        since: At,
-        bound: Bound,
-    ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
-        self.inner.closed_work(ask, since, bound)
-    }
-    fn target_work(
-        &mut self,
-        ask: &BoardAsk,
-        target: &TargetId,
-        bound: Bound,
-    ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
-        self.inner.target_work(ask, target, bound)
-    }
-    fn open_changes(&mut self, ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>> {
-        self.inner.open_changes(ask, bound)
-    }
-    fn as_blockers(
-        &mut self,
-        numbers: &[NonZeroU64],
-    ) -> Vec<(NonZeroU64, Got<tehas_ports::Blocker>)> {
-        self.inner.as_blockers(numbers)
     }
 }
 
