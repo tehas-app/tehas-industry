@@ -99,12 +99,13 @@ pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> R
     front(r, l, say);
     take_away_left_behind(l, &listed, say);
     if changed {
+        let reload = provision::systemd_argv_no_unit("daemon-reload", &[]);
         run_steps(
             r,
             &[Step::new(
                 "systemd: read the units",
-                "systemctl",
-                vec!["daemon-reload".to_owned()],
+                reload[0],
+                strs(&reload[1..]),
             )],
             say,
         )
@@ -196,12 +197,13 @@ pub fn run<R: HostRunner, P: Prompt>(
         && machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?
     {
         changed = true;
+        let reload = provision::systemd_argv_no_unit("daemon-reload", &[]);
         run_steps(
             r,
             &[Step::new(
                 "systemd: read the units",
-                "systemctl",
-                vec!["daemon-reload".to_owned()],
+                reload[0],
+                strs(&reload[1..]),
             )],
             say,
         )

@@ -63,9 +63,11 @@ pub use machines::{
     Refusal, RootUsage, Run, SAID_MAX, Said, Secret, Sent, Service, Size, Status, Target, UserName,
     Version, Who,
 };
-/// The systemctl argv owner's one fn, named here for its callers outside
-/// the crate: service-containers builds a unit verb's words with it. The
-/// module stays private and this re-export carries it, so the tests-reach
-/// check holds: the module holds the fn and its unit tests, and no
-/// integration test names a public module for it.
-pub use systemd::argv as systemd_argv;
+/// The systemctl argv owner's fns, named here for their callers outside
+/// the crate: service-containers builds a unit verb's words with
+/// `systemd_argv`, industry-host a verb with no unit's with
+/// `systemd_argv_no_unit`. The module stays private and these re-exports
+/// carry them, so the tests-reach check holds: the module holds the fns
+/// and their unit tests, and no integration test names a public module
+/// for them.
+pub use systemd::{argv as systemd_argv, argv_no_unit as systemd_argv_no_unit};
