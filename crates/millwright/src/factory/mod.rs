@@ -36,6 +36,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use factory_api::factory::{Asked, Factory};
+use factory_api::{History, HistoryLines, Status};
 use tehas_ports::Site;
 
 use crate::site::{self, Operator, Said};
@@ -391,9 +392,10 @@ pub fn run(args: &[String], env: &Env) -> Next {
 /// What `status --sweep` reads, each asked when the sweep comes to it:
 /// the factory's host over SSH, and GitHub on the operator's site.
 pub trait SweepReads {
-    /// `tehas status --json`'s answer, whatever its exit: it exits 3 on
-    /// fail or stale and still prints the object.
-    fn status(&self) -> String;
+    /// The factory's status: `tehas status --json`'s object, read whatever
+    /// its exit says: tehas exits 3 on fail or stale and still prints the
+    /// object, and so does it on 1. Err when the answer did not read.
+    fn status(&self) -> Result<Status, String>;
     /// The dispatcher log's last `wait` and `skip` lines.
     fn dispatch_log(&self) -> String;
     /// The ready issues the dispatcher could start ([`board::queued`]),
@@ -401,8 +403,8 @@ pub trait SweepReads {
     fn queued(&self, held: &[String]) -> Result<usize, String>;
     /// The `stopped` lines ([`board::stops`]).
     fn stopped(&self) -> Result<Vec<String>, String>;
-    /// `tehas history --json`'s answer; empty when it did not read.
-    fn history(&self) -> String;
+    /// `tehas history --json`'s answer, read; Err when it did not read.
+    fn history(&self) -> Result<History, String>;
     /// The disk lines of `tehas disk --json`; empty when it did not read.
     fn disk(&self) -> String;
 }
@@ -416,11 +418,11 @@ pub trait SweepReads {
 /// lines there with 1: none would read as an empty queue or no stops
 /// (rule 2).
 pub fn sweep(reads: &dyn SweepReads, factory: &str, floor: &str, out: &mut dyn FnMut(&str)) -> u8 {
-    let Ok(status) = read::status_lines(&reads.status()) else {
+    let Ok(status) = reads.status() else {
         say("no status from the factory");
         return 1;
     };
-    status.iter().for_each(|l| out(l));
+    read::status_lines(&status).iter().for_each(|l| out(l));
     // Queued is what the dispatcher could start: demand.waiting counts
     // issues it holds (an open planning session, a blocker still open).
     // Ready issues that are not running or stopped, less those its last
@@ -445,7 +447,10 @@ pub fn sweep(reads: &dyn SweepReads, factory: &str, floor: &str, out: &mut dyn F
         // before any step says `refused`: its cause is only in the park
         // comment. The word is all the history adds, so a history that
         // cannot be read leaves the stops as they are.
-        let refused = read::refused(&read::cycles(&reads.history()));
+        let refused = reads
+            .history()
+            .map(|h| read::refused(&read::cycles(&h)))
+            .unwrap_or_default();
         read::mark_refused(&stops, &refused)
             .iter()
             .for_each(|l| out(l));
@@ -471,8 +476,10 @@ fn disk_line(disk: &str, floor: &str) -> Vec<String> {
 }
 
 impl SweepReads for Tehas<'_> {
-    fn status(&self) -> String {
-        ran(self.tehas(false).status()).out
+    fn status(&self) -> Result<Status, String> {
+        now(self.tehas(false).status_read_any())
+            .ok_or_else(|| "the factory did not answer".to_owned())?
+            .map_err(|e| e.to_string())
     }
 
     fn dispatch_log(&self) -> String {
@@ -495,8 +502,11 @@ impl SweepReads for Tehas<'_> {
         self.on_site(async |site, said| board::stops(site, said).await)
     }
 
-    fn history(&self) -> String {
-        ran(self.tehas(true).history()).out
+    fn history(&self) -> Result<History, String> {
+        // A history that did not answer reads as none, as it always did.
+        now(self.tehas(true).history_read(None))
+            .ok_or_else(|| "the factory did not answer".to_owned())?
+            .map_err(|e| e.to_string())
     }
 
     fn disk(&self) -> String {
@@ -509,8 +519,9 @@ impl SweepReads for Tehas<'_> {
 pub trait ParkReads {
     /// The disk lines of `tehas disk --json`; empty when it did not read.
     fn disk(&self) -> String;
-    /// `tehas history --json --issue <n>`'s answer, whatever its exit.
-    fn runs(&self, n: u64) -> String;
+    /// `tehas history --json --issue <n>`'s answer, read; Err when the
+    /// command did not answer or the answer did not read.
+    fn runs(&self, n: u64) -> Result<History, String>;
     /// Issue `n`'s label changes since `end` and its park comment
     /// ([`board::park`]).
     fn park(&self, n: u64, end: Option<tehas_ports::At>) -> Result<Park, String>;
@@ -545,7 +556,7 @@ pub fn park_evidence(
     out("== disk now (bytes: mount, free, total, floor)");
     disk_line(&reads.disk(), floor).iter().for_each(|l| out(l));
     out("== last runs");
-    let history = read::cycles(&reads.runs(n));
+    let history = reads.runs(n).map(|h| read::cycles(&h)).unwrap_or_default();
     read::last_runs(&history).iter().for_each(|l| out(l));
     // A person who took tehas:ready off after the run ended took the
     // issue out of the queue on purpose (a hand build, a hold): do not
@@ -592,12 +603,14 @@ impl ParkReads for Tehas<'_> {
         self.disk_brief()
     }
 
-    fn runs(&self, n: u64) -> String {
+    fn runs(&self, n: u64) -> Result<History, String> {
         // park_evidence checked the number before any section.
-        self.tehas(false)
-            .history_issue(n)
-            .map(|asked| ran(asked.run()).out)
-            .unwrap_or_default()
+        match self.tehas(false).history_issue(n) {
+            Some(asked) => now(asked.run_history())
+                .ok_or_else(|| "the factory did not answer".to_owned())?
+                .map_err(|e| e.to_string()),
+            None => Err(format!("not an issue number tehas takes: {n}")),
+        }
     }
 
     fn park(&self, n: u64, end: Option<tehas_ports::At>) -> Result<Park, String> {
@@ -728,14 +741,12 @@ impl<'a> Tehas<'a> {
     /// industry's gate too. A command that failed, or an answer that does not
     /// read, is an error and never an empty disk.
     fn disk_read(&self, full: bool) -> Result<Vec<String>, String> {
-        let shown = format!("tehas {}", factory_api::disk::disk_args(full).join(" "));
+        let shown = factory_api::factory::shown(&factory_api::disk::disk_args(full));
         let r = ran(self.tehas(false).disk(full));
         if !r.ok() {
             return Err(format!("{shown}: exit {}", r.code));
         }
-        factory_api::disk::Disk::parse(r.out.trim())
-            .map(|d| d.lines())
-            .map_err(|e| format!("{shown}: {e}"))
+        factory_api::disk::Disk::read(&shown, r.out.as_bytes()).map(|d| d.lines())
     }
 
     /// The sweep's disk lines over ssh: none when the read failed, which
@@ -1105,18 +1116,27 @@ impl<'a> Tehas<'a> {
     }
 
     fn history(&self, issue: &str) -> Next {
-        let r = if issue.is_empty() {
-            ran(self.tehas(false).history())
+        let lines = if issue.is_empty() {
+            let r = ran(self.tehas(false).history());
+            Some(&r).filter(|r| r.ok()).ok_or(()).and_then(|r| {
+                let shown = factory_api::factory::shown(&factory_api::history_all());
+                HistoryLines::read(&shown, r.out.as_bytes())
+                    .map(|h| read::cycle_lines(&h))
+                    .map_err(|_| ())
+            })
         } else {
-            match num(issue).and_then(|n| self.history_issue(n)) {
-                Ok(asked) => ran(asked.run()),
+            let n = match num(issue) {
+                Ok(n) => n,
+                Err(next) => return next,
+            };
+            match self.history_issue(n) {
+                Ok(asked) => match now(asked.run_history_lines()) {
+                    Some(Ok(h)) => Ok(read::cycle_lines(&h)),
+                    _ => Err(()),
+                },
                 Err(next) => return next,
             }
         };
-        let lines = Some(&r)
-            .filter(|r| r.ok())
-            .ok_or(())
-            .and_then(|r| read::cycle_lines(&r.out).map_err(|_| ()));
         match lines {
             Ok(lines) => {
                 print_lines(&lines);

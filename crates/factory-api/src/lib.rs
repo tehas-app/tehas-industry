@@ -196,7 +196,7 @@ impl Serialize for V1 {
 /// bytes of a factory's answer takes them into a type, so it never decodes
 /// or parses by hand. A caller that runs through the [`factory::Factory`]
 /// handle uses its typed methods instead.
-fn read_answer<T>(
+pub(crate) fn read_answer<T>(
     shown: &str,
     stdout: &[u8],
     parse: fn(&str) -> Result<T, Error>,
@@ -309,6 +309,15 @@ pub struct Status {
 impl Status {
     pub fn parse(json: &str) -> Result<Self, Error> {
         Ok(serde_json::from_str(json)?)
+    }
+
+    /// What `tehas status --json` printed, read from the bytes it gave,
+    /// `shown` naming the command in the reason: for a caller that runs
+    /// the command itself and holds only the bytes. Its siblings on the
+    /// handle, [`factory::Factory::status_read`] and
+    /// [`factory::Factory::status_read_any`], run the command as well.
+    pub fn read(shown: &str, stdout: &[u8]) -> Result<Status, String> {
+        read_answer(shown, stdout, Status::parse)
     }
 
     pub fn is_paused(&self) -> bool {
@@ -1462,6 +1471,14 @@ pub struct HistoryLines {
 impl HistoryLines {
     pub fn parse(json: &str) -> Result<Self, Error> {
         Ok(serde_json::from_str(json)?)
+    }
+
+    /// What `tehas history --json` printed, each line kept as tehas
+    /// printed it, read from the bytes it gave, `shown` naming the
+    /// command in the reason: for a caller that runs the read itself and
+    /// holds only the bytes.
+    pub fn read(shown: &str, stdout: &[u8]) -> Result<Self, String> {
+        read_answer(shown, stdout, HistoryLines::parse)
     }
 }
 
