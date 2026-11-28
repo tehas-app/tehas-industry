@@ -844,8 +844,12 @@ plan's Decisions say so.
    2.0 (#1671): see "Changed in 2.0".
 4. **The gate's own commands.** Recommended: internal. The workshop calls
    them over SSH, and `industry upgrade` runs `workshop create`, so both
-   sides ship together. Applied: not on the list. The usage text of
-   `millwright-gate` now names every word the gate takes.
+   sides ship together. Applied: the words a gate run carries over SSH are
+   not on the list: what `SSH_ORIGINAL_COMMAND` may say, `answer <n>
+   <choice> --by <login>` among them, is not named there. Listed is the
+   command itself, `command industry millwright-gate`, with its `--repo`
+   and `--state` flags. The usage text of `millwright-gate` names every
+   word the gate takes.
 5. **`industry-patrol`.** Recommended: internal, as the plan's table has it.
    Its units run it, from the same release; no person or other program
    does. The night guard's settings, `[patrol]`, are public. Applied: not on
