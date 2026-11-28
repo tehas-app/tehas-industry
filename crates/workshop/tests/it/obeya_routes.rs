@@ -6195,45 +6195,62 @@ async fn the_stream_relays_the_events_of_its_factory_once() {
     samples::check_text("events.envelopes.sse", &sse);
 }
 
-/// tehas's events spec's two sample envelopes (tehas
-/// `docs/specs/2026-11-22-events.md`, "The envelope", at 2c892c20), the
-/// shape the stream's envelopes are held to. When tehas ships
-/// `api/event-page.schema.json` (its T11.7) and industry vendors it, check
-/// the stream's envelopes against that schema in place of this copy.
-const SPEC_SAMPLES: [&str; 2] = [
-    r#"{"api": 1, "event": "cycle.ended", "when": "after", "key": "12-3",
- "at": "2026-11-22T13:20:00Z",
- "data": {"cycle": "12-3", "blueprint": 12, "started": "2026-11-22T11:20:00Z",
-          "ended": "2026-11-22T13:20:00Z", "end": "failed", "outcome": "failed",
-          "status": 10, "parked": true, "change": 9}}"#,
-    r#"{"api": 1, "source": "tehas-tehas", "event": "cycle.started", "when": "after",
- "key": "12-4", "at": "2026-11-22T13:25:00Z",
- "data": {"cycle": "12-4", "blueprint": 12, "started": "2026-11-22T13:25:00Z",
-          "how": "approved", "by": "alice"}}"#,
-];
-
-/// The fields of `name`'s payload and those it requires, as tehas's
-/// vendored schema of it gives them (`vendor/tehas/api/event-*.schema.json`).
-fn tehas_payload(name: &str) -> (Vec<String>, Vec<String>) {
+/// tehas's schema of `name`'s payload, as vendored beside its samples
+/// (`vendor/tehas/api/event-*.schema.json`).
+fn tehas_schema(name: &str) -> Value {
     let file = format!(
         "{}/../../vendor/tehas/api/event-{}.schema.json",
         env!("CARGO_MANIFEST_DIR"),
         name.replace('.', "-")
     );
-    let schema: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    let fields = schema["properties"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .cloned()
-        .collect();
-    let required = schema["required"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|r| r.as_str().unwrap().to_owned())
-        .collect();
-    (fields, required)
+    serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
+}
+
+/// The schema of an event a page raises, as tehas ships it
+/// (`vendor/tehas/api/event-page.schema.json`): it refs
+/// `event.schema.json` for the envelope's fields and their required list,
+/// and its own `properties` narrow `when` to `after`.
+fn tehas_page_schema() -> Value {
+    let dir = format!("{}/../../vendor/tehas/api", env!("CARGO_MANIFEST_DIR"));
+    let read = |name: &str| -> Value {
+        let text = std::fs::read_to_string(format!("{dir}/{name}")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    };
+    let page = read("event-page.schema.json");
+    let mut schema = read(page["$ref"].as_str().unwrap());
+    for (field, rule) in page["properties"].as_object().unwrap() {
+        schema["properties"][field] = rule.clone();
+    }
+    schema
+}
+
+/// Whether `v` is the object `schema` draws: every field it requires is
+/// there, none it does not name is (tehas's objects are closed), and a
+/// field it fixes with `const` holds that value when it is there.
+/// Structural only: types and patterns are not validated here, as the
+/// wire's events tests say.
+fn fits(v: &Value, schema: &Value) -> Result<(), String> {
+    let o = v.as_object().ok_or("no object")?;
+    let props = schema["properties"].as_object().ok_or("no properties")?;
+    for r in schema["required"].as_array().into_iter().flatten() {
+        let r = r.as_str().unwrap();
+        if !o.contains_key(r) {
+            return Err(format!("{r} is missing"));
+        }
+    }
+    if schema["additionalProperties"].as_bool() == Some(false)
+        && let Some(k) = o.keys().find(|k| !props.contains_key(k.as_str()))
+    {
+        return Err(format!("{k} is not in the schema"));
+    }
+    for (k, rule) in props {
+        if let (Some(c), Some(v)) = (rule.get("const"), o.get(k))
+            && v != c
+        {
+            return Err(format!("{k} is not {c}"));
+        }
+    }
+    Ok(())
 }
 
 /// A whole-second UTC time, as the spec's schemas pattern every time.
@@ -6248,67 +6265,15 @@ fn is_time(v: &Value) -> bool {
     })
 }
 
-/// The envelope's own shape, as tehas's spec writes it: its fields and
-/// their kinds, `when` only `after`, a key with no white space of at most
-/// 200 characters, and every time whole seconds in UTC.
-fn envelope_errors(e: &Value) -> Vec<String> {
-    let mut errors = Vec::new();
-    let o = e.as_object().unwrap();
-    for k in o.keys() {
-        if !["api", "source", "event", "when", "key", "at", "data"].contains(&k.as_str()) {
-            errors.push(format!("{k} is no field of the envelope"));
-        }
-    }
-    if e["api"] != 1 {
-        errors.push("api is not 1".into());
-    }
-    if e["when"] != "after" {
-        errors.push("when is not after".into());
-    }
-    if let Some(s) = o.get("source") {
-        let ok = s.as_str().is_some_and(|s| {
-            (1..=64).contains(&s.len())
-                && s.bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        });
-        if !ok {
-            errors.push(format!("source {s} is not a factory's name"));
-        }
-    }
-    let key_ok = e["key"].as_str().is_some_and(|k| {
-        (1..=200).contains(&k.chars().count()) && !k.chars().any(char::is_whitespace)
-    });
-    if !key_ok {
-        errors.push(format!("key {} is not a key", e["key"]));
-    }
-    if !is_time(&e["at"]) {
-        errors.push(format!("at {} is not a whole-second UTC time", e["at"]));
-    }
-    if !e["data"].is_object() {
-        errors.push("data is not an object".into());
-    }
-    errors
-}
-
-/// Each envelope the stream sends has the shape of tehas's spec: the
-/// envelope's fields, the payload's fields of its name and no other, and
-/// its required fields but those that wait for tehas's T11 build. The spec's
-/// own samples pass the same check, so the check is the spec's.
+/// Each envelope the stream sends is an event a page raises of tehas's
+/// schema: the envelope fits the vendored `api/event-page.schema.json` and
+/// its payload the vendored schema of its name. The times the schemas give
+/// only as patterns are checked by hand here, since `fits` reads the field
+/// lists, not the patterns, and a stream that writes `at: "yesterday"`
+/// must not pass.
 #[test]
 fn the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec() {
-    for text in SPEC_SAMPLES {
-        let e: Value = serde_json::from_str(text).unwrap();
-        assert!(envelope_errors(&e).is_empty(), "{:?}", envelope_errors(&e));
-        let name = e["event"].as_str().unwrap();
-        let (fields, required) = tehas_payload(name);
-        let data = e["data"].as_object().unwrap();
-        assert!(data.keys().all(|k| fields.contains(k)), "{name}");
-        assert!(
-            required.iter().all(|k| data.contains_key(k.as_str())),
-            "{name}"
-        );
-    }
-
+    let page = tehas_page_schema();
     let sse = std::fs::read_to_string(format!("{}/events.envelopes.sse", samples::DIR)).unwrap();
     let mut names = Vec::new();
     for block in sse.split("\n\n").filter(|b| !b.is_empty()) {
@@ -6322,29 +6287,18 @@ fn the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec() {
             continue;
         }
         let e: Value = serde_json::from_str(&line("data: ").unwrap()).unwrap();
-        assert_eq!(envelope_errors(&e), Vec::<String>::new(), "{block}");
+        fits(&e, &page).unwrap_or_else(|why| panic!("{block}: {why}"));
         assert_eq!(e["source"], FACTORY, "every envelope names its factory");
         assert_eq!(e["event"], event.as_str(), "the SSE name is the event's");
         assert_eq!(
             line("id: ").unwrap(),
             format!("{} {} {}", FACTORY, event, e["key"].as_str().unwrap())
         );
-        let (fields, required) = tehas_payload(&event);
-        let data = e["data"].as_object().unwrap();
-        for k in data.keys() {
-            assert!(
-                fields.contains(k),
-                "{event}: {k} is no field of tehas's payload"
-            );
-        }
-        let absent: Vec<&String> = required.iter().filter(|k| !data.contains_key(*k)).collect();
-        assert!(
-            absent.is_empty(),
-            "{event}: required fields not filled: {absent:?}"
-        );
+        fits(&e["data"], &tehas_schema(&event)).unwrap_or_else(|why| panic!("{event}: {why}"));
         if event == "factory.limit-changed" {
             assert!(is_time(&e["key"]), "tehas keys a limit's change on a time");
         }
+        let data = e["data"].as_object().unwrap();
         for t in ["started", "ended", "at", "until", "set"] {
             if let Some(v) = data.get(t) {
                 assert!(is_time(v), "{event}: {t} {v}");
