@@ -2,10 +2,12 @@ use crate::common;
 use factory_api::Shaping;
 use testing::fake_http as fake;
 
-use common::{Script, call, calls, memory_call, propose_call, says};
+use common::{Script, all_text, call, calls, memory_call, propose_call, says};
+use model_client::Answer;
 use serde_json::json;
+use settings::WizardLimits;
 use wizard::Who;
-use wizard::decide::Kind;
+use wizard::decide::{Kind, Refusal};
 use wizard::turn::{self, Outcome};
 
 const NOW: i64 = 1_800_000_000;
@@ -461,4 +463,298 @@ async fn a_skill_past_the_cap_is_left_out_whole() {
     let full = "d".repeat(turn::SKILL_BYTES);
     let shaping = skills(&[&full]).shaping(turn::SKILL_BYTES);
     assert!(turn::prompt(&tools, &row, &shaping).contains(&full));
+}
+
+/// An answer that was cut off: words that stopped halfway, and calls that
+/// may be half written. These tests pin what a round does with the answer,
+/// the ledger and the calls, exactly as the turn does it today: a round
+/// asks, counts the answer's tokens, then acts. A plan/apply of the same
+/// round must keep every one of these orders.
+#[tokio::test]
+async fn a_cut_answer_is_no_answer_and_its_calls_are_not_run() {
+    let dir = testing::TestDir::new("wizard-turn-cut");
+    let github = fake::start();
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
+    store.say(draft, "the panel is empty", NOW).unwrap();
+    let half = Answer {
+        text: Some("half a thought".to_owned()),
+        calls: vec![call(
+            "propose_ticket",
+            json!({"kind": "feature", "part": "Half", "title": "Half written",
+                   "body": "Half a body."}),
+        )],
+        tokens: 100,
+        cut: true,
+    };
+    let model = Script::new(vec![
+        half,
+        calls(vec![memory_call()]),
+        calls(vec![propose_call()]),
+        says("Look at the card."),
+    ]);
+    assert_eq!(
+        turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await,
+        Outcome::Replied
+    );
+    // The cut answer takes a round: four asks, and none past the four.
+    assert_eq!(model.calls(), 4);
+    // Its calls may be half written, so none of them is run: the card is
+    // the third answer's proposal, never the cut one's.
+    let d = store.draft(draft).unwrap().unwrap();
+    assert_eq!(
+        d.title.as_deref(),
+        Some("Show tokens per day in the Token use panel")
+    );
+    // The cut answer stays out of the context too: the model is not given
+    // its half-written calls, nor a result for them, in any later ask.
+    for asked in &model.asked()[1..] {
+        assert!(
+            !all_text(asked).contains("Half written"),
+            "{}",
+            all_text(asked)
+        );
+    }
+    let lines = store.lines(draft, 0).unwrap();
+    assert_eq!(lines.last().unwrap().text, "Look at the card.");
+    for l in &lines {
+        assert!(!l.text.contains("half a thought"), "{}", l.text);
+    }
+    // Its tokens are counted all the same: that happens before the answer
+    // is known to be cut.
+    assert_eq!(d.tokens, 400);
+}
+
+#[tokio::test]
+async fn a_cut_on_the_last_round_leaves_the_card_to_speak() {
+    let dir = testing::TestDir::new("wizard-turn-cut-card");
+    let github = fake::start();
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
+    store.say(draft, "a row per day", NOW).unwrap();
+    let model = Script::new(vec![
+        calls(vec![memory_call()]),
+        calls(vec![propose_call()]),
+        calls(vec![memory_call()]),
+        Answer {
+            text: Some("cut words".to_owned()),
+            calls: Vec::new(),
+            tokens: 100,
+            cut: true,
+        },
+    ]);
+    assert_eq!(
+        turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await,
+        Outcome::Replied
+    );
+    assert_eq!(model.calls(), 4);
+    // The last round after a proposal is offered no call at all.
+    assert_eq!(model.offered()[3], Vec::<String>::new());
+    // The cut words are no answer: the card speaks instead.
+    let lines = store.lines(draft, 0).unwrap();
+    let last = lines.last().unwrap();
+    assert_eq!(last.who, Who::Wizard);
+    assert_eq!(last.text, turn::ON_THE_CARD);
+    for l in &lines {
+        assert!(!l.text.contains("cut words"), "{}", l.text);
+    }
+}
+
+#[tokio::test]
+async fn a_cut_on_the_last_round_with_no_card_leaves_a_note() {
+    let dir = testing::TestDir::new("wizard-turn-cut-note");
+    let github = fake::start();
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
+    store.say(draft, "a day view", NOW).unwrap();
+    let model = Script::new(vec![
+        calls(vec![memory_call()]),
+        calls(vec![memory_call()]),
+        calls(vec![memory_call()]),
+        Answer {
+            text: Some("cut words".to_owned()),
+            calls: Vec::new(),
+            tokens: 100,
+            cut: true,
+        },
+    ]);
+    let out = turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await;
+    assert!(matches!(out, Outcome::Refused(Refusal::Rest)), "{out:?}");
+    assert_eq!(model.calls(), 4);
+    let lines = store.lines(draft, 0).unwrap();
+    let last = lines.last().unwrap();
+    assert_eq!(last.who, Who::Note);
+    assert_eq!(last.text, Refusal::Rest.text());
+    assert_eq!(lines.len(), 2, "the person's line and the note");
+}
+
+#[tokio::test]
+async fn a_turn_stops_when_the_draft_has_spent_its_tokens() {
+    let dir = testing::TestDir::new("wizard-turn-token-limit");
+    let github = fake::start();
+    let (tools, _) = common::tools(&dir, &github.url);
+    let tools = tools.with_limits(WizardLimits {
+        tokens_per_draft: 250,
+        ..WizardLimits::default()
+    });
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
+    store.say(draft, "a day view", NOW).unwrap();
+    // A hundred tokens an answer: the third ask brings the draft to 300,
+    // and the ledger read at the head of the fourth round stops the turn.
+    let model = Script::new(vec![
+        calls(vec![memory_call()]),
+        calls(vec![memory_call()]),
+        calls(vec![memory_call()]),
+        says("Words of a fifth ask that never comes."),
+    ]);
+    let out = turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await;
+    assert!(
+        matches!(out, Outcome::Refused(Refusal::DraftFull)),
+        "{out:?}"
+    );
+    assert_eq!(model.calls(), 3);
+    // Each answer's tokens were counted as it came: the fourth round reads
+    // 300 from the ledger, the three adds included.
+    assert_eq!(store.draft(draft).unwrap().unwrap().tokens, 300);
+    let lines = store.lines(draft, 0).unwrap();
+    let last = lines.last().unwrap();
+    assert_eq!(last.who, Who::Note);
+    assert_eq!(last.text, Refusal::DraftFull.text());
+}
+
+#[tokio::test]
+async fn a_turn_with_no_room_left_makes_no_call() {
+    let dir = testing::TestDir::new("wizard-turn-no-room");
+    let github = fake::start();
+    let (tools, _) = common::tools(&dir, &github.url);
+    let tools = tools.with_limits(WizardLimits {
+        tokens_per_draft: 100,
+        ..WizardLimits::default()
+    });
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
+    store.say(draft, "a day view", NOW).unwrap();
+    store.add_tokens(draft, 100, NOW).unwrap();
+    // The draft's words were shaped before the ledger was read: a turn
+    // that never asks still leaves the shaping in its history.
+    let model = Script::new(vec![says("Never asked.")]);
+    let out = turn::run(
+        &model,
+        &tools,
+        &store,
+        draft,
+        &skills(&["Interview until nothing is assumed.\n"]),
+        NOW,
+    )
+    .await;
+    assert!(
+        matches!(out, Outcome::Refused(Refusal::DraftFull)),
+        "{out:?}"
+    );
+    assert_eq!(model.calls(), 0);
+    assert_eq!(store.draft(draft).unwrap().unwrap().tokens, 100);
+    assert_eq!(store.draft_shaped_with(draft).unwrap(), ["Spec interview"]);
+    let lines = store.lines(draft, 0).unwrap();
+    let last = lines.last().unwrap();
+    assert_eq!(last.who, Who::Note);
+    assert_eq!(last.text, Refusal::DraftFull.text());
+}
+
+#[tokio::test]
+async fn a_turn_on_a_spent_factory_makes_no_call() {
+    let dir = testing::TestDir::new("wizard-turn-factory-day");
+    let github = fake::start();
+    let (tools, _) = common::tools(&dir, &github.url);
+    let tools = tools.with_limits(WizardLimits {
+        tokens_per_factory_per_day: 50,
+        ..WizardLimits::default()
+    });
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
+    store.say(draft, "a day view", NOW).unwrap();
+    // The factory's day went with another draft's answers.
+    store.add_tokens(draft, 100, NOW).unwrap();
+    let model = Script::new(vec![says("Never asked.")]);
+    let out = turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await;
+    assert!(
+        matches!(out, Outcome::Refused(Refusal::FactoryDay)),
+        "{out:?}"
+    );
+    assert_eq!(model.calls(), 0);
+    let lines = store.lines(draft, 0).unwrap();
+    let last = lines.last().unwrap();
+    assert_eq!(last.who, Who::Note);
+    assert_eq!(last.text, Refusal::FactoryDay.text());
+}
+
+#[tokio::test]
+async fn a_shaped_turn_keeps_its_shaping_when_the_model_answers_nothing() {
+    let dir = testing::TestDir::new("wizard-turn-shaped-early");
+    let github = fake::start();
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
+    store.say(draft, "a day view", NOW).unwrap();
+    // The model fails on the first ask: the turn shaped the draft before
+    // it asked, so the shaped words stay in the draft's history.
+    let model = Script::new(Vec::new());
+    let out = turn::run(
+        &model,
+        &tools,
+        &store,
+        draft,
+        &skills(&["Interview until nothing is assumed.\n"]),
+        NOW,
+    )
+    .await;
+    assert!(matches!(out, Outcome::Refused(Refusal::Rest)), "{out:?}");
+    assert_eq!(model.calls(), 1);
+    assert_eq!(store.draft_shaped_with(draft).unwrap(), ["Spec interview"]);
+}
+
+#[tokio::test]
+async fn the_last_answer_runs_its_propose_and_keeps_its_offer() {
+    let dir = testing::TestDir::new("wizard-turn-last-propose");
+    let github = fake::start();
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
+    store.say(draft, "a day view", NOW).unwrap();
+    let offer = call("offer_choices", json!({"choices": ["Yes, that panel"]}));
+    let model = Script::new(vec![
+        calls(vec![memory_call()]),
+        calls(vec![memory_call()]),
+        calls(vec![memory_call()]),
+        Answer {
+            text: None,
+            calls: vec![propose_call(), offer],
+            tokens: 100,
+            cut: false,
+        },
+    ]);
+    assert_eq!(
+        turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await,
+        Outcome::Replied
+    );
+    assert_eq!(model.calls(), 4);
+    assert_eq!(
+        model.offered()[3],
+        ["propose_ticket".to_owned(), "offer_choices".to_owned()]
+    );
+    // The proposal was run, and the offer beside it kept: with no words of
+    // its own the last answer speaks with the card.
+    let d = store.draft(draft).unwrap().unwrap();
+    assert_eq!(
+        d.title.as_deref(),
+        Some("Show tokens per day in the Token use panel")
+    );
+    let lines = store.lines(draft, 0).unwrap();
+    let last = lines.last().unwrap();
+    assert_eq!(last.who, Who::Wizard);
+    assert_eq!(last.text, turn::ON_THE_CARD);
+    assert_eq!(last.choices, Some(vec!["Yes, that panel".to_owned()]));
 }
