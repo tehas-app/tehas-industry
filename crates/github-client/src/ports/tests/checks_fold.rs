@@ -1,15 +1,19 @@
 //! `CodeHost::checks`'s fold by workflow and event (Decided 129 as
-//! amended by tehas#3251), over hand-made replays: where GitHub's workflow
-//! runs place a check suite, a newer run of the same workflow and event
-//! supersedes the older; a suite they do not place keeps the fold by App,
-//! suite and name; a read that cannot place the suites fails.
+//! amended by tehas#3251), over replays in GitHub's shapes: where GitHub's
+//! workflow runs place a check suite, a newer run of the same workflow and
+//! event supersedes the older, an earlier attempt of a re-run included; a
+//! suite they do not place keeps the fold by App, suite and name; a read
+//! that cannot place the suites fails.
 
 use tehas_ports::{
     CheckStatus, CommitId, Conclusion, Outcome, Overall, Passing, Pool, Sent, Unread,
 };
 
-use super::super::code_host::{runs_path, statuses_path, workflows_path};
-use super::reads::{Played, Q, answer, ok, ours, played, sample};
+use super::super::code_host::{runs_path, statuses_path};
+use super::REPO_PATH;
+use super::reads::{
+    Played, Q, Read, answer, every_failure, failures, ok, ours, played, sample,
+};
 
 const HEAD: &str = "2222222222222222222222222222222222222222";
 
@@ -25,8 +29,17 @@ fn statuses_q() -> Q {
     Q::Get(statuses_path("acme", "web", &commit(), 1))
 }
 
+/// Page `page` of the commit's workflow runs, written out here so the
+/// test holds GitHub's path on its own.
 fn workflows_q(page: u32) -> Q {
-    Q::Get(workflows_path("acme", "web", &commit(), page))
+    Q::Get(format!(
+        "{REPO_PATH}/actions/runs?head_sha={HEAD}&exclude_pull_requests=true&per_page=100&page={page}"
+    ))
+}
+
+/// Attempt `attempt` of workflow run `run`, written out as `workflows_q`.
+fn attempt_q(run: u64, attempt: u32) -> Q {
+    Q::Get(format!("{REPO_PATH}/actions/runs/{run}/attempts/{attempt}"))
 }
 
 /// A check run of App 2: `state` is a conclusion of a completed run, or
@@ -54,8 +67,13 @@ fn runs(list: &[String]) -> String {
 
 /// A workflow run `id` of workflow `workflow` for `event`, in `suite`.
 fn wf(id: u64, workflow: u64, event: &str, suite: u64) -> String {
+    wf_at(id, workflow, event, suite, 1)
+}
+
+/// `wf` at attempt `attempt`: a re-run keeps the run's id.
+fn wf_at(id: u64, workflow: u64, event: &str, suite: u64, attempt: u32) -> String {
     format!(
-        r#"{{"id":{id},"name":"ci","workflow_id":{workflow},"event":"{event}","check_suite_id":{suite},"run_attempt":1,"status":"completed"}}"#
+        r#"{{"id":{id},"name":"ci","workflow_id":{workflow},"event":"{event}","check_suite_id":{suite},"run_attempt":{attempt},"status":"completed"}}"#
     )
 }
 
@@ -102,7 +120,7 @@ const PASSED: CheckStatus = CheckStatus::Done(Conclusion::Passed);
 const FAILED: CheckStatus = CheckStatus::Done(Conclusion::Failed);
 
 #[test]
-fn a_rerun_in_a_new_suite_that_passes_supersedes_the_older_failure() {
+fn a_newer_run_in_a_new_suite_that_passes_supersedes_the_older_failure() {
     let r = runs(&[
         run(10, "build", "failure", 100, Some(10)),
         run(11, "lint", "success", 200, Some(11)),
@@ -218,10 +236,9 @@ fn a_suite_no_workflow_run_places_keeps_the_fold_by_suite() {
 }
 
 #[test]
-fn no_workflow_read_where_no_name_stands_in_two_suites() {
+fn no_workflow_read_where_each_app_runs_each_name_once() {
     let r = runs(&[
         run(10, "build", "failure", 100, Some(10)),
-        run(11, "build", "success", 100, Some(11)),
         run(12, "lint", "success", 200, Some(11)),
     ]);
     let p = played(vec![
@@ -231,8 +248,51 @@ fn no_workflow_read_where_no_name_stands_in_two_suites() {
     let got = p.code_host(&ours()).checks(&commit(), None);
     assert_eq!(
         named(&got),
-        want(&[("build", PASSED), ("lint", PASSED)], Overall::Pass)
+        want(&[("build", FAILED), ("lint", PASSED)], Overall::Fail)
     );
+    p.all_asked();
+    assert_eq!(p.calls(Pool::Calls), 2);
+}
+
+#[test]
+fn two_runs_of_one_name_in_one_suite_read_the_workflow_runs() {
+    // Suite 100 is workflow 7 on a push. Build 10 started later than build
+    // 11: by start it is the newest, though its id is smaller. The read of
+    // every name and the read of build alone both place the suite, so both
+    // hold build 10, as the vendored law of the two reads asks.
+    let w = workflows(1, &[wf(500, 7, "push", 100)]);
+    let r = runs(&[
+        run(10, "build", "failure", 100, Some(13)),
+        run(11, "build", "success", 100, Some(12)),
+        run(12, "lint", "success", 200, Some(11)),
+    ]);
+    let (p, got) = checks_of(None, &r, &w);
+    assert_eq!(
+        named(&got),
+        want(&[("build", FAILED), ("lint", PASSED)], Overall::Fail)
+    );
+    p.all_asked();
+    assert_eq!(p.calls(Pool::Calls), 3);
+    let r = runs(&[
+        run(10, "build", "failure", 100, Some(13)),
+        run(11, "build", "success", 100, Some(12)),
+    ]);
+    let (p, got) = checks_of(Some("build"), &r, &w);
+    assert_eq!(named(&got), want(&[("build", FAILED)], Overall::Fail));
+    p.all_asked();
+    // Lint alone, a single run, needs no read.
+    let p = played(vec![
+        runs_q(Some("lint")).step(ok(&runs(&[run(
+            12,
+            "lint",
+            "success",
+            200,
+            Some(11),
+        )]))),
+        statuses_q().step(ok(sample!("statuses_none.json"))),
+    ]);
+    let got = p.code_host(&ours()).checks(&commit(), Some("lint"));
+    assert_eq!(named(&got), want(&[("lint", PASSED)], Overall::Pass));
     p.all_asked();
     assert_eq!(p.calls(Pool::Calls), 2);
 }
@@ -346,4 +406,230 @@ fn the_workflow_runs_are_read_whole_to_the_bound() {
         );
         p.all_asked();
     }
+}
+
+// ----- re-runs: one workflow run id, two attempts -----
+
+/// The re-run of the samples: workflow run `RERUN` of workflow
+/// `VENDORED`, listed at attempt 2 in suite `SECOND`; its attempt 1 ran in
+/// suite `FIRST`.
+const RERUN: u64 = 46_179_527_358;
+const VENDORED: u64 = 413_852_231;
+const FIRST: u64 = 124_924_029_297;
+const SECOND: u64 = 124_924_029_299;
+
+/// The re-run's check runs: attempt 1's vendored failed, attempt 2's
+/// passed, and verify ran once.
+fn rerun_runs(name: Option<&str>) -> String {
+    let all = [
+        run(10, "vendored", "failure", FIRST, Some(19)),
+        run(12, "vendored", "success", SECOND, Some(20)),
+        run(11, "verify", "success", 124_924_029_317, Some(19)),
+    ];
+    let kept: Vec<String> = all
+        .into_iter()
+        .filter(|r| name.is_none_or(|n| r.contains(&format!(r#""name":"{n}""#))))
+        .collect();
+    runs(&kept)
+}
+
+#[test]
+fn an_earlier_attempt_of_a_rerun_is_placed_and_superseded() {
+    for name in [None, Some("vendored")] {
+        let p = played(vec![
+            runs_q(name).step(ok(&rerun_runs(name))),
+            workflows_q(1).step(ok(sample!("workflow_runs_rerun.json"))),
+            attempt_q(RERUN, 1).step(ok(sample!("workflow_run_attempt_1.json"))),
+            statuses_q().step(ok(sample!("statuses_none.json"))),
+        ]);
+        let got = p.code_host(&ours()).checks(&commit(), name);
+        let mut runs = vec![("vendored", PASSED)];
+        if name.is_none() {
+            runs.push(("verify", PASSED));
+        }
+        assert_eq!(named(&got), want(&runs, Overall::Pass), "{name:?}");
+        p.all_asked();
+        assert_eq!(p.calls(Pool::Calls), 4);
+    }
+}
+
+#[test]
+fn a_rerun_whose_attempts_share_a_suite_folds_by_start() {
+    // As GitHub answered for a re-run of tehas-industry's vendored job on
+    // 2026-11-28: both attempts name one suite.
+    let r = runs(&[
+        run(10, "vendored", "failure", FIRST, Some(19)),
+        run(12, "vendored", "success", FIRST, Some(20)),
+    ]);
+    let p = played(vec![
+        runs_q(None).step(ok(&r)),
+        workflows_q(1).step(ok(&workflows(
+            1,
+            &[wf_at(RERUN, VENDORED, "pull_request", FIRST, 2)],
+        ))),
+        attempt_q(RERUN, 1).step(ok(&wf_at(RERUN, VENDORED, "pull_request", FIRST, 1))),
+        statuses_q().step(ok(sample!("statuses_none.json"))),
+    ]);
+    let got = p.code_host(&ours()).checks(&commit(), None);
+    assert_eq!(named(&got), want(&[("vendored", PASSED)], Overall::Pass));
+    p.all_asked();
+}
+
+/// The checks over the re-run's runs when its attempt 1 answers `heard`.
+fn attempt_answers(heard: tehas_ports::Outcome, attempt: &str) {
+    let p = played(vec![
+        runs_q(None).step(ok(&rerun_runs(None))),
+        workflows_q(1).step(ok(sample!("workflow_runs_rerun.json"))),
+        attempt_q(RERUN, 1).step(ok(attempt)),
+    ]);
+    assert_eq!(
+        p.code_host(&ours()).checks(&commit(), None).map(|_| ()),
+        Err(heard),
+        "{attempt}"
+    );
+    p.all_asked();
+}
+
+#[test]
+fn an_attempt_that_is_not_the_one_asked_is_inconsistent() {
+    let inconsistent = Outcome::Unread(Unread::Inconsistent);
+    // Another run, another attempt, another workflow, another event.
+    for attempt in [
+        wf_at(RERUN + 1, VENDORED, "pull_request", FIRST, 1),
+        wf_at(RERUN, VENDORED, "pull_request", FIRST, 2),
+        wf_at(RERUN, VENDORED + 1, "pull_request", FIRST, 1),
+        wf_at(RERUN, VENDORED, "push", FIRST, 1),
+    ] {
+        attempt_answers(inconsistent.clone(), &attempt);
+    }
+    // Attempt 1's suite is verify's: one suite in two workflows.
+    attempt_answers(
+        inconsistent,
+        &wf_at(RERUN, VENDORED, "pull_request", 124_924_029_317, 1),
+    );
+}
+
+#[test]
+fn the_attempts_read_are_bounded_and_past_the_bound_cut() {
+    // One page and 19 earlier attempts: 20 reads, the bound, read whole.
+    let r = runs(&[
+        run(10, "build", "failure", 100, Some(10)),
+        run(12, "build", "success", 200, Some(11)),
+    ]);
+    let mut steps = vec![
+        runs_q(None).step(ok(&r)),
+        workflows_q(1).step(ok(&workflows(1, &[wf_at(500, 7, "push", 200, 20)]))),
+    ];
+    for n in 1..20 {
+        let suite = if n == 1 { 100 } else { 1000 + u64::from(n) };
+        steps.push(attempt_q(500, n).step(ok(&wf_at(500, 7, "push", suite, n))));
+    }
+    steps.push(statuses_q().step(ok(sample!("statuses_none.json"))));
+    let p = played(steps);
+    let got = p.code_host(&ours()).checks(&commit(), None);
+    assert_eq!(named(&got), want(&[("build", PASSED)], Overall::Pass));
+    p.all_asked();
+    assert_eq!(p.calls(Pool::Calls), 22);
+    // One more attempt: cut before any attempt is read.
+    let p = played(vec![
+        runs_q(None).step(ok(&r)),
+        workflows_q(1).step(ok(&workflows(1, &[wf_at(500, 7, "push", 200, 21)]))),
+    ]);
+    assert_eq!(
+        p.code_host(&ours()).checks(&commit(), None).map(|_| ()),
+        Err(Outcome::Unread(Unread::Cut))
+    );
+    p.all_asked();
+    // The pages count too: two pages leave room for 18 attempts, not 19.
+    let mut first = vec![wf_at(500, 7, "push", 200, 20)];
+    first.extend(filler(1..100));
+    let p = played(vec![
+        runs_q(None).step(ok(&r)),
+        workflows_q(1).step(ok(&workflows(101, &first))),
+        workflows_q(2).step(ok(&workflows(101, &[wf(501, 7, "push", 300)]))),
+    ]);
+    assert_eq!(
+        p.code_host(&ours()).checks(&commit(), None).map(|_| ()),
+        Err(Outcome::Unread(Unread::Cut))
+    );
+    p.all_asked();
+}
+
+// ----- a failed workflow read -----
+
+#[test]
+fn a_failed_workflow_or_attempt_read_fails_the_checks_as_any_read_or_unread() {
+    // Every failure the shared reads list (401, 403, a spent budget, 502,
+    // a time out, a malformed body) on the workflow page and on the
+    // attempt: as any read gives it, a refusal `Forbidden`, an outage,
+    // spent budget or sign-out as the adapter says them.
+    let read = Read {
+        name: "checks with a re-run",
+        steps: vec![
+            (runs_q(None), ok(&rerun_runs(None))),
+            (workflows_q(1), ok(sample!("workflow_runs_rerun.json"))),
+            (attempt_q(RERUN, 1), ok(sample!("workflow_run_attempt_1.json"))),
+            (statuses_q(), ok(sample!("statuses_none.json"))),
+        ],
+        run: |p| p.code_host(&ours()).checks(&commit(), None).map(|_| ()),
+        unlike: vec![(1, "404"), (2, "404")],
+    };
+    every_failure(&read);
+    // A 404 of either cannot place the suites: `Unread`, not `NotFound`.
+    for at in [1, 2] {
+        let (q, _) = &read.steps[at];
+        let (_, heard, was) = failures(q)
+            .into_iter()
+            .find(|(n, _, _)| *n == "404")
+            .expect("a 404");
+        assert_eq!(was, Outcome::NotFound);
+        let mut steps: Vec<_> = read.steps[..at]
+            .iter()
+            .map(|(q, a)| q.step(a.clone()))
+            .collect();
+        steps.push(q.step(heard));
+        let p = played(steps);
+        assert_eq!(
+            (read.run)(&p),
+            Err(Outcome::Unread(Unread::Inconsistent)),
+            "404 at {at}"
+        );
+        p.all_asked();
+    }
+}
+
+// ----- the amended law's limits, as they stand -----
+
+#[test]
+fn a_start_in_the_far_future_stays_the_newest() {
+    // A check run's writer sets its start: a pass that says it started in
+    // 2099 holds over a later failure of its workflow and event.
+    let r = runs(&[
+        run(10, "build", "success", 100, Some(10)).replace("2026-11-28T10", "2099-01-01T10"),
+        run(12, "build", "failure", 200, Some(11)),
+    ]);
+    let w = workflows(2, &[wf(500, 7, "push", 100), wf(501, 7, "push", 200)]);
+    let (p, got) = checks_of(None, &r, &w);
+    assert_eq!(named(&got), want(&[("build", PASSED)], Overall::Pass));
+    p.all_asked();
+}
+
+#[test]
+fn one_sha_on_two_branches_folds_together() {
+    // The key has no branch: two pull requests of one commit, one a
+    // failure and the later a pass, run one workflow on one event.
+    let r = runs(&[
+        run(10, "build", "failure", 100, Some(10)),
+        run(12, "build", "success", 200, Some(11)),
+    ]);
+    let w = workflows(
+        2,
+        &[
+            wf(500, 7, "pull_request", 100),
+            wf(501, 7, "pull_request", 200),
+        ],
+    );
+    let (p, got) = checks_of(None, &r, &w);
+    assert_eq!(named(&got), want(&[("build", PASSED)], Overall::Pass));
+    p.all_asked();
 }
