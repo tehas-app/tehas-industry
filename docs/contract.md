@@ -2360,6 +2360,20 @@ A release tehas-obeya's `scripts/pack-release.sh` made passes both.
 | --- | --- | --- |
 | New refusals of `industry obeya create`, each `Obeya <tag>: ` and then: `<file>.sha256 is not the line sha256sum writes for <file>: ...`; `<file>: its SHA-256 is not the one <file>.sha256 names`; `<file> holds more than tehas-obeya: "<path>" too`; `<file>: "<path>" is a directory` (or a symbolic link, a hard link, a character device, a block device, a fifo) `, not a regular file`; `<file> holds "<path>": its one file is tehas-obeya, at its top`; `<file> does not read as a tarball: ...`. A release with no `.sha256` on GitHub was refused already, by the download; a kept one whose `.sha256` went is now downloaded again. The line said after the checks is now `<file>: signed with Obeya's key, and the hash its .sha256 names` | refusal, message | Operators who run `industry obeya create`. tehas-obeya's releases pass (one regular file, `sha256sum`'s line). No `factory-api` item changes, so the end-to-end tests are not affected |
 
+### Industry's own release is checked against its `.sha256`
+
+`industry upgrade` and `industry bootstrap` downloaded each release's
+`.sha256` and did not read it; only the signature was checked. From 2.0.0
+the tarball's SHA-256 must be the one its `.sha256` names, as
+`sha256sum` writes it, a second check beside the signature, made right
+after the download and before the signature is checked or anything is
+unpacked (`industry_host::release::sum_holds`). The signature check is as
+it was. `deploy/install` checked the sum already, with `sha256sum -c`.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| New refusals of `industry upgrade` and `industry bootstrap`, each `download <tag> for <arch>: ` and then: `<file>.sha256 is not the line sha256sum writes for <file>: ...`; `<file>: its SHA-256 is not the one <file>.sha256 names`; or the file's name and why it does not read. A release with no `.sha256` was refused already, by the download | refusal, message | Operators who run `industry upgrade` or `industry bootstrap`. Industry's releases pass: `scripts/pack-release.sh` writes the line with `sha256sum`. No `factory-api` item changes, so the end-to-end tests are not affected |
+
 ### An act's answer shows the ticket after the act
 
 The answer to an Obeya act was always read after the press: the workshop
