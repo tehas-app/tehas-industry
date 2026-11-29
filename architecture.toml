@@ -374,8 +374,8 @@ pattern = 'const\s+ISSUE_MAX\b|from 1 to 999999999'
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/factory-api/**"]
 comment = "//"
-max = 6
-why = "6 when the concierge went: concierge/src/tools.rs's two went with the concierge. Before: 8 at I4 slice 23b, unchanged: open, beta work: each reads factory-api's `ISSUE_MAX` and its message. Before: At e0c2fdae: concierge/src/tools.rs 2, wizard/src/tools.rs 2, workshop/src/assistant.rs 1, workshop/src/fragment.rs 1, workshop/src/ticket_chat.rs 1, workshop/src/web.rs 1. Four are a const ISSUE_MAX and four the bound in an error text (from 1 to 999999999). The aim then: 0. I2. I7 step 9 moved the workshop's assistant.rs, ticket_chat.rs into crates/workshop-sync/src, so the workshop paths above for those files read workshop-sync now; the count is the same."
+max = 0
+why = "0 at slice C9 (D2): wizard/src/tools.rs, workshop-sync/src/assistant.rs and ticket_chat.rs, workshop/src/fragment.rs and web.rs read factory-api's `ISSUE_MAX`, and the three refusals that name the bound build their words from it; tests pin the words byte for byte. Before: 6 when the concierge went: concierge/src/tools.rs's two went with the concierge. Before: 8 at I4 slice 23b, unchanged: open, beta work: each reads factory-api's `ISSUE_MAX` and its message. Before: At e0c2fdae: concierge/src/tools.rs 2, wizard/src/tools.rs 2, workshop/src/assistant.rs 1, workshop/src/fragment.rs 1, workshop/src/ticket_chat.rs 1, workshop/src/web.rs 1. Four are a const ISSUE_MAX and four the bound in an error text (from 1 to 999999999). The aim then: 0. I2. I7 step 9 moved the workshop's assistant.rs, ticket_chat.rs into crates/workshop-sync/src, so the workshop paths above for those files read workshop-sync now; the count is the same."
 
 [[check]]
 id = "tag-order"
