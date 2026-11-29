@@ -2,8 +2,8 @@
 //! and what main.rs and the host's commands give the crates that install or
 //! compare a release, whose own crates are 0.1.0.
 
-/// `industry version` prints this, and industry-fleet reads it over ssh as
-/// the host's release, so it must be a tag `queue::milestone::is_tag` takes.
+/// `industry version` prints this, the host's release, so it must be a tag
+/// `queue::milestone::is_tag` takes.
 #[test]
 fn the_version_command_prints_the_release_tag() {
     let tag = industry::tag();

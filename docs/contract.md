@@ -1978,7 +1978,7 @@ in `retired.names`. testing's shared fake GitHub of the host's commands
 `status --json`, `history`, `history <issue>`, `disk`, the sweep's status
 and history, `park-evidence`'s runs, `titles`' features and `eras`'
 history) through factory-api's `Factory` handle over the millwright's own
-ssh `Backend` (I6, the millwright part), as industry and fleet do. The
+ssh `Backend` (I6, the millwright part), as industry does over its own. The
 command line on the host is the same: `ssh` to `MW_SSH_USER` at
 `MW_SSH_HOST`, `source ~/tehas/env.sh; tehas/bin/tehas <args>`, the same
 arguments, each now single-quoted for the far side's shell
@@ -2001,9 +2001,7 @@ removed: `factory_api::factory::Factory::status_text` and
 `provision::create::quote`, which the list did not hold. Millwright's
 `tehas_on_host` and `history_issue_line` go, internal. The end-to-end
 tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, all
-unchanged, so they are not affected. Fleet's `Ssh` backend quotes each
-argument of `tehas` the same way (`fleet/src/report.rs`); the command it
-runs on the host is otherwise the same.
+unchanged, so they are not affected.
 
 ### The sign-in and the workshop's tokens go through tehas's ports
 
@@ -2270,7 +2268,7 @@ and frozen, as its row above says.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| `factory::api_args`, `disk::disk_args`, `history_after`, `history_all`, `start_args`, `OrderSet::args`, `factory::update_args`, `factory::state_pack_args`, `factory::state_unpack_args`, `disk_cycles_args`, `settings_rules::rules_args`, `settings_rules::valid_args`, `factory::quote`, `mcp::history_line`, `mcp::session_ended` and `mcp::status_of_health` leave `api/surface-2.0.txt` as internal | `factory-api` fn and method | provision (its host steps, adopt and archive), fleet (its report), millwright (its backend) and gate-client (its probe); the mcp binary reads its three readers. All are industry's own crates, shipping together. No action for an adopter: nothing outside industry reads them |
+| `factory::api_args`, `disk::disk_args`, `history_after`, `history_all`, `start_args`, `OrderSet::args`, `factory::update_args`, `factory::state_pack_args`, `factory::state_unpack_args`, `disk_cycles_args`, `settings_rules::rules_args`, `settings_rules::valid_args`, `factory::quote`, `mcp::history_line`, `mcp::session_ended` and `mcp::status_of_health` leave `api/surface-2.0.txt` as internal | `factory-api` fn and method | provision (its host steps, adopt and archive), millwright (its backend) and gate-client (its probe); the mcp binary reads its three readers. All are industry's own crates, shipping together. No action for an adopter: nothing outside industry reads them |
 
 ### The tickets and releases answers say what they left out
 
@@ -2453,7 +2451,7 @@ outputs are preserved: the same words, the same exit-code meanings (0 ok,
 | `factory::Factory::api_outcome` and `factory::ApiOutcome` (`Named`, `Silent`, `Broken`): `tehas api --json` for a reader that asks about its features: the object it named, one line of an answer that is no object, or why the command broke | `factory-api` method and enum | provision's history gate. Not the end-to-end tests |
 | `Api::read`, `History::read`, `DiskCycles::read` and `settings_rules::Rules::read`, and `factory::shown`: reading the bytes of a factory's answer with the command named in the reason, for a caller that runs the command itself through the machine port | `factory-api` methods and fn | provision's disk guard, adopt, archive and create. Not the end-to-end tests |
 | `factory::Factory::status_read_any`, `factory::Asked::run_history` and `factory::Asked::run_history_lines`, with `Status::read`, `HistoryLines::read` and `disk::Disk::read`: the status object read whatever the exit says (tehas prints it on an exit of 1 too), a history ask run and read into its type, and the bytes of a status, history lines or a disk read with the command named in the reason | `factory-api` methods | millwright's sweep, its `factory history` verb, park-evidence and disk. Not the end-to-end tests |
-| `factory::api_read_ok`, `factory::Factory::host_message_list_read`, `factory::Asked::run_answer` and `factory::Asked::run_question`, with `StartAsk::recorded`, `PluginSkills::read` and `RefreshAsk::read`: the api answer read and found fit to manage, the host messages read into their type, an answer or question ask run and settled to its outcome, and the plugin skills of a building and the refresh answers read from the bytes they printed | `factory-api` methods and fn | fleet's report, industry's millwright gate and gate verbs, the loop's tick and alerts. Not the end-to-end tests |
+| `factory::api_read_ok`, `factory::Factory::host_message_list_read`, `factory::Asked::run_answer` and `factory::Asked::run_question`, with `StartAsk::recorded`, `PluginSkills::read` and `RefreshAsk::read`: the api answer read and found fit to manage, the host messages read into their type, an answer or question ask run and settled to its outcome, and the plugin skills of a building and the refresh answers read from the bytes they printed | `factory-api` methods and fn | industry's millwright gate and gate verbs, the loop's tick and alerts. Not the end-to-end tests |
 
 ### industry-host asks for a run on the host as a user through the machine port
 
