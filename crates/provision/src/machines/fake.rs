@@ -8,6 +8,9 @@ use std::net::Ipv4Addr;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
+use crate::bounds::{LAUNCH_BOUND, NIC_BOUND, PROGRAM_PUSH_BOUND, PUSH_BOUND, RESIZE_BOUND};
+use crate::create::ASK_BOUND;
+
 use super::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got, GuestCommand,
     GuestFile, GuestPath, HostCommand, HostPath, Ids, Limits, MachineHost, MachineName,
@@ -133,10 +136,25 @@ pub enum BootStep {
     Running,
 }
 
-/// No answer within the bound on a question, in the words the Incus
-/// adapter says it with: for a write, it may have happened.
+/// No answer within `op`'s bound, in the words the Incus adapter says it
+/// with: for a write, it may have happened.
 pub fn times_out(op: Op) -> Fault {
-    no_answer(op, Duration::from_secs(25))
+    no_answer(op, bound_of(op))
+}
+
+/// The bound the Incus adapter names when `op` gets no answer: a write it
+/// carries within a bound of its own names that bound, a program's install
+/// its push's, the first of its two; any other call the bound on a
+/// question. A run names its own bound instead (`at_its_bound`).
+fn bound_of(op: Op) -> Duration {
+    match op {
+        Op::Launch => LAUNCH_BOUND,
+        Op::Resize => RESIZE_BOUND,
+        Op::SetNic => NIC_BOUND,
+        Op::Push => PUSH_BOUND,
+        Op::InstallProgram => PROGRAM_PUSH_BOUND,
+        _ => ASK_BOUND,
+    }
 }
 
 fn no_answer(op: Op, bound: Duration) -> Fault {

@@ -1,9 +1,17 @@
 //! How long each run of a factory's install may take on its machine, and
-//! each write the Incus adapter makes. The one owner of these figures:
-//! create's steps on the machine port name them, so do the steps on the
-//! host runner, and so does the adapter. A run past its bound is killed
-//! and its step fails as a change that may have happened; the install then
-//! puts the factory's previous files back.
+//! each Incus write the adapter carries within a bound of its own: a
+//! launch, the bridge probe's launch, a resize, a change of the network
+//! device, a push and a program's push and move. The adapter's other
+//! writes, such as a delete or a note, are asked as questions, within
+//! `create::ASK_BOUND`. The one owner of these figures: create's steps on
+//! the machine port name them, so do the steps on the host runner, the
+//! adapter and the fake world. A run past its bound is killed and its step
+//! fails as a change that may have happened; the install then puts the
+//! factory's previous files back.
+//!
+//! The adapter's figures are not measured. A launch and a push keep the
+//! 30 min the runner's flat bound gave them; the others are sized from
+//! what each write does. IND-B1 measures them.
 
 use std::time::Duration;
 
@@ -33,8 +41,9 @@ pub const APT_BOUND: Duration = Duration::from_secs(30 * 60);
 pub const STEP_BOUND: Duration = Duration::from_secs(30 * 60);
 
 /// An Incus launch: the image downloaded on its first use, unpacked, and the
-/// machine started.
-pub const LAUNCH_BOUND: Duration = Duration::from_secs(20 * 60);
+/// machine started. The 30 min of the runner's flat bound it rode, until
+/// IND-B1 measures a first download.
+pub const LAUNCH_BOUND: Duration = Duration::from_secs(30 * 60);
 
 /// The bridge probe's launch: Alpine's image is a few megabytes, and the
 /// probe is a small ephemeral machine.
@@ -49,8 +58,9 @@ pub const RESIZE_BOUND: Duration = Duration::from_secs(2 * 60);
 pub const NIC_BOUND: Duration = Duration::from_secs(2 * 60);
 
 /// A file or a tree, such as a release or a checkout, pushed into a machine
-/// over the host's own socket.
-pub const PUSH_BOUND: Duration = Duration::from_secs(15 * 60);
+/// over the host's own socket. The 30 min of the runner's flat bound it
+/// rode, until IND-B1 measures a large checkout's push.
+pub const PUSH_BOUND: Duration = Duration::from_secs(30 * 60);
 
 /// One program pushed into a machine: a single file of some tens of
 /// megabytes.
