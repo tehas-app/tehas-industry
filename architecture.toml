@@ -213,13 +213,12 @@ why = "0 since the pattern was widened (tehas-5b, 2026-11-27, after #1868): it a
 [[check]]
 id = "incus-unbounded"
 rule = "R6"
-what = "an Incus operation with no bound of its own: a run with `Bound::Unbounded`, and an adapter call made the runner's ways with none (`How::RunEnv`, `How::RunLastError`), which end only at the host runner's flat bound on a run (`bounds::STEP_BOUND`)"
+what = "an Incus operation with no bound of its own: a run with `Bound::Unbounded`, and an adapter call made the runner's ways with none (`How::RunEnv`, `How::RunLastError`), which ended only at the host runner's flat bound on a run (`bounds::STEP_BOUND`). The three names went at IND-G1 B1, and the check keeps them from coming back"
 pattern = '\bBound::Unbounded\b|\bHow::(RunEnv|RunLastError)\b'
 files = ["crates/**/src/**/*.rs"]
-allowed = ["crates/provision/src/incus/transport.rs"]
 comment = "//"
-max = 10
-why = "10 at IND-G7a (#1836), all in crates/provision/src/incus/mod.rs: how() 2, and the adapter calls that ride the runner's flat bound, launch 1, resize 1, set_nic 2, push 1, install_program 2 and the bridge probe's launch 1. That is the G-lane's debt: each call that IND-G1 B1 gives a bound of its own lowers it, and the aim is 0. The pull left it at IND-G7a, carried within its own timeout plus GUEST_KILL_AFTER and GUEST_MARGIN. Before: 11 at IND-G1 slice 0, when every one of them and the pull had no bound at all."
+max = 0
+why = "0 at IND-G1 B1, for good: each Incus write the runner's flat bound carried has a bound of its own in provision's bounds module (LAUNCH_BOUND, RESIZE_BOUND, NIC_BOUND, PUSH_BOUND, PROGRAM_PUSH_BOUND, PROGRAM_MOVE_BOUND, PROBE_LAUNCH_BOUND), and `Bound::Unbounded`, `How::RunEnv` and `How::RunLastError` went, so how() has no unbounded arm. Before: 10 at IND-G7a (#1836), all in crates/provision/src/incus/mod.rs: how() 2, launch 1, resize 1, set_nic 2, push 1, install_program 2 and the bridge probe's launch 1. The pull left it at IND-G7a, carried within its own timeout plus GUEST_KILL_AFTER and GUEST_MARGIN. Before: 11 at IND-G1 slice 0, when every one of them and the pull had no bound at all."
 
 [[check]]
 id = "incus-stderr-text"
