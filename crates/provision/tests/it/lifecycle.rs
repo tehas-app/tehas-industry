@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use provision::backend::{Backend, Output, RUN_TIMEOUT};
@@ -2756,16 +2757,21 @@ async fn the_clock_s_time_names_the_analytics_copy_and_is_kept_as_its_fetch() {
         r#"{"api":1,"tehas":"v2.30.0","repo":"acme/a","features":["status","analytics"]}"#,
         "",
     );
-    f.port().guest(|_, run, _, files| {
-        let line = run.cmd.args().join(" ");
-        line.contains("tehas analytics copy").then(|| {
-            let copy = GuestPath::new("/tmp/industry-archive.up/analytics.db").unwrap();
+    // The one run that writes the copy, known by where it writes.
+    let wrote = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&wrote);
+    f.port().guest(move |_, run, _, files| {
+        let copy = "/tmp/industry-archive.up/analytics.db";
+        run.cmd.args().join(" ").contains(copy).then(|| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let copy = GuestPath::new(copy).unwrap();
             files.insert(copy, b"SQLite format 3\0".to_vec());
             ran(0, br#"{"api":1,"schema":3,"from":1,"to":2,"runs":1}"#)
         })
     });
     let (r, reads) = clock_reads(&f, &d, false).await;
     r.unwrap();
+    assert_eq!(wrote.load(Ordering::SeqCst), 1, "one run writes the copy");
     assert_eq!(reads.len(), 1, "{reads:#?}");
     let at = u64::try_from(NOW).unwrap();
     let copies: Vec<u64> = provision::analytics::pending(&dir, "a")
