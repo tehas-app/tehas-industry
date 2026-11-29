@@ -3,8 +3,8 @@
 //! The server took the message and
 //! checked the limits before this.
 //!
-//! A round is planned purely, then applied: [`plan`] says what the ask
-//! holds and what the model may call, reading nothing but what is handed
+//! A round is planned purely, then applied: [`plan`] says what the ask's
+//! system prompt holds and what the model may call, reading nothing but what is handed
 //! in. [`apply`] decides what becomes of the answer, runs its tool calls
 //! and makes its writes. The tool results stay in the turn's messages, so
 //! what a file or an issue says leaves the context when the turn ends. The
