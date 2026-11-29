@@ -328,6 +328,34 @@ fn each_broken_note_is_left_out_alone() {
     }
 }
 
+/// The largest issue a note may name is 999999999, the bound tehas's bridge
+/// takes, in the merged answer and in the typed form alike.
+#[test]
+fn a_note_on_the_last_issue_number_is_kept_and_one_past_it_is_not() {
+    for (issue, keep) in [(999_999_999_u64, true), (1_000_000_000, false)] {
+        let mut f = good();
+        f["ticketNotes"] = json!([{"issue": issue, "text": Q}]);
+        let notes = merged(f.clone())["ticketNotes"].clone();
+        let typed = kept(f).typed(OBEYA, FACTORY).unwrap().notes;
+        if keep {
+            assert_eq!(
+                notes,
+                json!([{"issue": issue, "text": Q, "link": format!("{NOTE_LINK}{issue}")}])
+            );
+            assert_eq!(
+                typed,
+                [fragment::Note {
+                    issue,
+                    text: fragment::NoteText::Question
+                }]
+            );
+        } else {
+            assert_eq!(notes, Value::Null, "{issue}");
+            assert!(typed.is_empty(), "{issue}");
+        }
+    }
+}
+
 #[test]
 fn three_notes_a_ticket_and_two_hundred_in_all() {
     let mut a = answer();

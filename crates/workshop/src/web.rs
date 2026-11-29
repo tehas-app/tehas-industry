@@ -2572,7 +2572,10 @@ impl App {
         let n = ticket_chat::issue_number(n).ok_or_else(|| {
             refuse(
                 StatusCode::BAD_REQUEST,
-                "the issue number is not a number from 1 to 999999999",
+                &format!(
+                    "the issue number is not a number from 1 to {}",
+                    factory_api::ISSUE_MAX
+                ),
             )
         })?;
         Ok((t, setup, n))

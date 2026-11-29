@@ -1676,7 +1676,7 @@ impl App {
         let issue = query
             .and_then(|q| param(q, "issue"))
             .and_then(|n| n.parse::<u64>().ok())
-            .filter(|n| (1..=ticket_chat::ISSUE_MAX).contains(n));
+            .filter(|n| (1..=factory_api::ISSUE_MAX).contains(n));
         let Some(issue) = issue else {
             return error(StatusCode::BAD_REQUEST, "The ticket is not a number.");
         };
