@@ -56,9 +56,11 @@
 //! cannot start an agent of its own runs no audit.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use crate::environment::unicode;
 
 /// The setting that names the agent's command.
 pub const AGENT_ENV: &str = "MW_AUDIT_AGENT";
@@ -299,16 +301,17 @@ pub fn overlap(a: &Path, b: &Path) -> bool {
 /// host's, and every absolute path the parent's environment names in a
 /// dropped variable, one ending in `_FILE` or one of [`PRIVATE_PATHS`],
 /// each also as the disk resolves it.
-pub fn forbidden<'a>(
+pub fn forbidden<K: AsRef<str>, V: AsRef<OsStr>>(
     home: &Path,
-    parent: impl IntoIterator<Item = (&'a str, &'a str)>,
+    parent: impl IntoIterator<Item = (K, V)>,
 ) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = HOME_PRIVATE.iter().map(|p| home.join(p)).collect();
     out.extend(HOST_PRIVATE.iter().map(PathBuf::from));
     for (k, v) in parent {
+        let (k, v) = (k.as_ref(), Path::new(v.as_ref()));
         let named = dropped(k) || k.ends_with("_FILE") || PRIVATE_PATHS.contains(&k);
-        if named && v.starts_with('/') {
-            out.push(lexical(Path::new(v)));
+        if named && v.has_root() {
+            out.push(lexical(v));
         }
     }
     let resolved_too: Vec<PathBuf> = out.iter().map(|p| resolved(p)).collect();
@@ -588,8 +591,15 @@ pub fn run(args: &[String], var: impl Fn(&str) -> Option<String>) -> u8 {
         );
         return 64;
     }
-    let parent: Vec<(String, String)> = std::env::vars().collect();
-    let forbidden = forbidden(&home, parent.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    // Every path the environment names is covered, one that is not Unicode
+    // too. Only the Unicode variables can reach the agent.
+    let parent: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let forbidden = forbidden(
+        &home,
+        parent
+            .iter()
+            .map(|(k, v)| (k.to_string_lossy(), v.as_os_str())),
+    );
     // The clone is bound as it is, so one that holds the home or a private
     // folder would show it. One inside a private folder shows only itself.
     let home_too = [home.clone(), resolved(&home)];
@@ -689,7 +699,12 @@ pub fn run(args: &[String], var: impl Fn(&str) -> Option<String>) -> u8 {
         );
         return 64;
     }
-    let env = environment(parent, &named, &home.join(".config/gh"), &git_config);
+    let env = environment(
+        unicode(parent),
+        &named,
+        &home.join(".config/gh"),
+        &git_config,
+    );
     // Pipes, not this process's own output: through /proc/self/fd the agent
     // could reopen a file this writes to (a pass's log) to read it.
     let child = Command::new(BWRAP)

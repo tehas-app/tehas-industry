@@ -2,6 +2,14 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## Unreleased
+
+Changes since v2.0.0-beta.6.
+
+### The millwright's helper
+
+- `industry-millwright factory`, `industry-millwright industry` and `industry-millwright audit-agent` run past an environment variable whose name or value is not UTF-8. They stopped with a panic that printed that name or value on standard error, where a pass's transcript keeps it. Such a variable is now left out, unsaid, as if it were unset; the UTF-8 ones are read as before. `audit-agent` still covers over a path that a variable of its kind names, UTF-8 or not, and still passes only UTF-8 variables to the agent (IND-G10 N8-1).
+
 ## v2.0.0-beta.6 (2026-11-30)
 
 The sixth beta, since v2.0.0-beta.5. The release where rules came apart from their effects (IND-G10): the loop's budgets, the wizard's round, the gateway's records, the workshop's sessions and sign-in, the liveness mark and the upgrade's clock each decide on what they are given, and the effects stay at the edge. Every Incus write ends at a bound of its own, the checks fold by workflow and event as Decided 129 is amended, and a downloaded release is checked against its sum. It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release.

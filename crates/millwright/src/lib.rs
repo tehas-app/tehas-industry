@@ -19,6 +19,7 @@ pub mod approvals;
 pub mod audit_agent;
 pub mod check;
 pub mod comment;
+pub mod environment;
 pub mod factory;
 pub mod facts;
 pub mod file_issue;
