@@ -31,11 +31,13 @@
 //! budget (`Spent`) and a sign-out (`SignedOut`) are outcomes of the whole
 //! adapter (R6), and stay as any read gives them.
 //!
-//! Limits of the amended law, kept here as the port says them: a check
-//! run's writer sets its `started_at`, so a run that says it started in
-//! the far future stays the newest of its workflow and event; and the key
-//! has no branch, so one commit's runs of one workflow and event on two
-//! branches (two pull requests of one sha) fold together.
+//! Two limits of the amended law as this adapter reads it; the port does
+//! not name them. A check run's writer sets its `started_at`, so a run
+//! that says it started in the far future stays the newest of its
+//! workflow and event. And the key has no branch, so one commit's runs of
+//! one workflow and event on two branches (two pull requests of one sha)
+//! fold together: a later pass from another branch or pull request
+//! supersedes a failure.
 //!
 //! A commit status belongs to a context; the combined status gives the
 //! newest state of each context, held as a check named by its context.
@@ -119,7 +121,8 @@ struct WorkflowRun {
 
 /// The most requests one placing of the suites makes: the workflow runs'
 /// pages and each earlier attempt of a re-run. Past it the answer is
-/// `Unread(Cut)`, asked before any attempt is read.
+/// `Unread(Cut)`: asked before each page, so short pages stop at the
+/// bound, and before any attempt is read.
 const PLACE_READS_MAX: u64 = 20;
 
 /// A suite's workflow and event, by the suite's id.
@@ -360,6 +363,9 @@ impl Handle {
         let mut reruns: Vec<(u64, u32, (u64, String))> = Vec::new();
         for page in 1u32.. {
             reads += 1;
+            if reads > PLACE_READS_MAX {
+                return Err(Outcome::Unread(Unread::Cut));
+            }
             let answer = self
                 .rest_get(workflows_path(owner, repo, at, page))
                 .map_err(unplaced)?;
