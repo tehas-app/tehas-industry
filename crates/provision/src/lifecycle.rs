@@ -654,12 +654,14 @@ pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
 /// under running cycles. Instance or token changes then need a `factory
 /// create`, and a release that needs a drain must not use this flag. It
 /// takes a release source only. A failure adds no drain.
+///
+/// `clock` is read at most once, and only for the archive job.
 pub async fn upgrade<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
     settings: &settings::Settings,
     target: Upgrade<'_>,
-    now: u64,
+    clock: impl FnOnce() -> i64,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let Upgrade {
@@ -731,7 +733,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
         &current,
         target,
         to,
-        job.as_ref().map(|job| (job, now)),
+        job.as_ref().map(|job| (job, clock)),
         say,
     )
     .await
@@ -758,16 +760,17 @@ pub async fn upgrade<R: Runner, B: Backend>(
 /// that raises the analytics' schema starts an empty file, and a move that
 /// lost the history cannot be undone (spec, "The analytics copy",
 /// "Upgrades"). A warehouse that only did not take the copy is no failure:
-/// the copy waits in the archive. Its seconds are the clock the command's
-/// caller read, the same way the daily archive job passes its stamp: they
-/// name the pre-upgrade archive copy.
+/// the copy waits in the archive. The caller's clock comes with the job and
+/// is read after the drain, just before the archive: its seconds name the
+/// analytics copy, and a drain can wait up to [`DRAIN_FOR`], so a time read
+/// before it would be too early.
 async fn move_at<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
     settings: &settings::Settings,
     target: Upgrade<'_>,
     to: &str,
-    archive: Option<(&archive::Job, u64)>,
+    archive: Option<(&archive::Job, impl FnOnce() -> i64)>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let Upgrade {
@@ -888,8 +891,9 @@ async fn move_at<R: Runner, B: Backend>(
         }
     }
     match archive {
-        Some((job, now)) => {
+        Some((job, clock)) => {
             say("archive before the upgrade");
+            let now = u64::try_from(clock()).unwrap_or(0);
             archive::archive(runner, &m, &job.dir, now, job.post().as_ref(), say)
                 .map_err(|e| format!("the archive before the upgrade: {e}{stays}"))?;
         }

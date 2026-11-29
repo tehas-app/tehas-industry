@@ -1377,10 +1377,9 @@ fn versions(release: &str, latest: &str, behind: Option<bool>) -> Output {
 /// of the crate's own `CARGO_PKG_VERSION` would show.
 const INDUSTRY_VERSION: &str = "9.8.7";
 
-/// The clock every upgrade here passes in, naming its pre-upgrade archive
-/// copy: the upgrade flow no longer reads one itself, and the stamp's own
-/// rules are archive.rs's tests, which take the clock as a parameter.
-const NOW: u64 = 1_800_000_000;
+/// What the clock every upgrade here passes in says. archive.rs's tests hold
+/// what the archive does with the time.
+const NOW: i64 = 1_800_000_000;
 
 async fn run_upgrade(f: &Fake, d: &Dirs) -> (Result<(), Stop>, Vec<String>) {
     run_upgrade_with(f, d, false).await
@@ -1401,6 +1400,16 @@ async fn run_at(
     no_drain: bool,
     tag: Option<&str>,
 ) -> (Result<(), Stop>, Vec<String>) {
+    run_clocked(f, d, no_drain, tag, || NOW).await
+}
+
+async fn run_clocked(
+    f: &Fake,
+    d: &Dirs,
+    no_drain: bool,
+    tag: Option<&str>,
+    clock: impl FnOnce() -> i64,
+) -> (Result<(), Stop>, Vec<String>) {
     let mut said = Vec::new();
     let r = upgrade(
         f,
@@ -1414,7 +1423,7 @@ async fn run_at(
             tag,
             industry_version: INDUSTRY_VERSION,
         },
-        NOW,
+        clock,
         &mut |l: &str| said.push(l.to_owned()),
     )
     .await;
@@ -2700,6 +2709,65 @@ async fn an_upgrade_archives_after_the_drain_and_before_the_move() {
         said.contains(&"archive before the upgrade".to_owned()),
         "{said:?}"
     );
+}
+
+/// The calls made before each read of the upgrade's clock.
+async fn clock_reads(f: &Fake, d: &Dirs, no_drain: bool) -> (Result<(), Stop>, Vec<Vec<String>>) {
+    let mut reads = Vec::new();
+    let (r, _) = run_clocked(f, d, no_drain, None, || {
+        reads.push(f.calls());
+        NOW
+    })
+    .await;
+    (r, reads)
+}
+
+#[tokio::test]
+async fn the_clock_is_read_once_after_the_drain_and_before_the_archive() {
+    let mut d = Dirs::release("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    archived(&mut d, &f);
+    let (r, reads) = clock_reads(&f, &d, false).await;
+    r.unwrap();
+    assert_eq!(reads.len(), 1, "{reads:#?}");
+    in_order(
+        &reads[0],
+        &["tehas@a drain --wait", "port set note a Drain upgrade"],
+    );
+    assert!(
+        !reads[0].iter().any(|c| c.contains("mktemp -d")),
+        "the archive had not started: {:#?}",
+        reads[0]
+    );
+    assert!(f.calls().iter().any(|c| c.contains("mktemp -d")));
+}
+
+#[tokio::test]
+async fn the_clock_is_not_read_when_the_drain_fails() {
+    let mut d = Dirs::release("v2.31.0");
+    let f = Fake::default();
+    f.answer("tehas@a api --json", &[api("v2.30.0")]);
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    f.answer("tehas@a drain", &[out(78, "", "tehas: no instance")]);
+    f.answer(
+        "tehas@a status --json",
+        &[versions("v2.30.0", "v2.30.0", Some(false))],
+    );
+    archived(&mut d, &f);
+    let (r, reads) = clock_reads(&f, &d, false).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("exit 78"), "{e}");
+    assert!(reads.is_empty(), "{reads:#?}");
+}
+
+#[tokio::test]
+async fn the_clock_is_not_read_without_an_archive_job() {
+    let d = Dirs::release("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let (r, reads) = clock_reads(&f, &d, false).await;
+    r.unwrap();
+    assert!(reads.is_empty(), "{reads:#?}");
 }
 
 #[tokio::test]
