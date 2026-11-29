@@ -858,9 +858,9 @@ pub fn answer_at(records: &Path, now: DateTime<Utc>, factory: &str) -> Result<An
 /// totalled for the month. rusqlite stays on this side, and the turn decides
 /// the budgets on [`crate::tick::Totals`] alone. This file is not the only
 /// place that knows the names of the gateway's files: `usage` and the
-/// `industry` program hold some of them too. The fail-closed mapping is the
-/// turn's: any doubt is [`crate::tick::Totals::Unreadable`], said as the one
-/// line [`spending`] says it in.
+/// `industry` program hold some of them too. Any doubt here is
+/// [`crate::tick::Totals::Unreadable`], said as the one line [`spending`]
+/// says it in. The turn then counts every budget as spent.
 pub struct UsageDb;
 
 impl crate::tick::Ledger for UsageDb {

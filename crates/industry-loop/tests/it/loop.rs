@@ -245,8 +245,9 @@ fn month_budget(tokens: Option<u64>) -> settings::Budget {
     }
 }
 
-/// What a factory with a budget in a test is allowed per day. The records
-/// files the tests write are over and under it by a known amount.
+/// What a factory or a pool with a budget in a test is allowed over the
+/// budget's span, a day or a month. The records files the tests write are
+/// over and under it by a known amount.
 const BUDGET_TOKENS: u64 = 1_000;
 
 /// A gateway whose records file is `path`: the loop reads the budgets from
@@ -496,10 +497,9 @@ async fn unreadable_totals_with_a_budget_set_hold_the_factory() {
     );
 }
 
-/// The ledger the turn's tests answer with: one typed answer for the month,
-/// and how many times it was asked. What has a budget is decided from this
-/// value and nothing else, so these tests need no records file and no
-/// `usage.db`.
+/// The ledger some of the turn's tests answer with: one typed answer for the
+/// month, and how many times it was asked. These tests need no records file
+/// and no `usage.db`.
 #[derive(Default)]
 struct FakeLedger {
     answer: Mutex<Option<Totals>>,
@@ -657,9 +657,8 @@ async fn every_turn_asks_the_ledger_once_whatever_the_budgets() {
     }
 }
 
-/// A month budget alone is enough to ask the ledger, once, and its answer
-/// holds the factory: a turn that asked only for a day budget would give a
-/// factory at its month budget room to start.
+/// A month budget alone is enough to ask the ledger, once, and a factory
+/// at that budget is held.
 #[tokio::test]
 async fn a_month_budget_alone_asks_the_ledger_once_and_holds_the_factory() {
     let d = dir();
