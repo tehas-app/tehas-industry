@@ -142,10 +142,16 @@ pub fn times_out(op: Op) -> Fault {
     no_answer(op, bound_of(op))
 }
 
-/// The bound the Incus adapter names when `op` gets no answer: a write it
-/// carries within a bound of its own names that bound, a program's install
-/// its push's, the first of its two; any other call the bound on a
-/// question. A run names its own bound instead (`at_its_bound`).
+/// The bound the Incus adapter names when `op` gets no answer: a launch,
+/// a resize, a change of the network device and a push name their own
+/// bound, and a program's install its push's, the first of its two; any
+/// other call the bound on a question. For two writes that is not what
+/// the adapter names: a pull names the bound its caller gives, or that
+/// bound plus `GUEST_KILL_AFTER` and `GUEST_MARGIN`, and the bridge
+/// probe's launch (`Op::Reach`) names `PROBE_LAUNCH_BOUND`. A launch and a
+/// network device change first ask a question within the bound on a
+/// question, and the fake never names that question's bound for them. A
+/// run names its own bound instead (`at_its_bound`).
 fn bound_of(op: Op) -> Duration {
     match op {
         Op::Launch => LAUNCH_BOUND,

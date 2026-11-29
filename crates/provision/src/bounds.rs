@@ -3,7 +3,8 @@
 //! launch, the bridge probe's launch, a resize, a change of the network
 //! device, a push and a program's push and move. The adapter's other
 //! writes, such as a delete or a note, are asked as questions, within
-//! `create::ASK_BOUND`. The one owner of these figures: create's steps on
+//! `create::ASK_BOUND`, but for a run and a pull, which take the bound
+//! their caller gives. The one owner of these figures: create's steps on
 //! the machine port name them, so do the steps on the host runner, the
 //! adapter and the fake world. A run past its bound is killed and its step
 //! fails as a change that may have happened; the install then puts the

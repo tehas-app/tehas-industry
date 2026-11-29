@@ -713,8 +713,8 @@ four lines: create.rs:2031 and :2032, archive.rs:315 and host/check.rs:36.
 By reading, the runner waits on all of these with no time limit, and all
 four can carry an Incus command. Not traced: which Incus steps reach
 create.rs's two lines, fleet's calls, and any call through a variable of
-another name. Four call lines at the fork and ten adapter lines today are
-different units, so neither stands for the other.
+another name. Four call lines at the fork and the ten adapter lines at
+IND-G7a are different units, so neither stands for the other.
 
 The other four late measures are below their fork values. They opened at
 these counts: `tehas-reads-untyped` 93 (#1909), `incus-stderr-text` 4
