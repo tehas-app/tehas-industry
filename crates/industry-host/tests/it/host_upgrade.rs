@@ -2,6 +2,7 @@
 //! cannot hold, and rolled back when the check fails.
 
 use crate::common;
+use crate::sums::sum_line;
 
 use std::path::Path;
 use std::time::Duration;
@@ -62,12 +63,28 @@ fn host() -> (testing::TestDir, Layout, Host) {
 }
 
 /// The release `tag` on the fake object storage, carrying the files for
-/// x86_64.
+/// x86_64: the tarball, its `.sha256` as `sha256sum` writes it, and its
+/// signature.
 fn released(h: &Host, tag: &str) {
-    let files = release::files(tag, "x86_64");
-    let bodies: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), "a file")).collect();
-    h.2.release(tag, &bodies);
+    let [tarball, _, _] = release::files(tag, "x86_64");
+    released_with_sum(h, tag, &sum_line(&tarball, TARBALL));
 }
+
+/// The release `tag` as [`released`] makes it, with `sum` as its `.sha256`.
+fn released_with_sum(h: &Host, tag: &str, sum: &str) {
+    let [tarball, sha, sig] = release::files(tag, "x86_64");
+    h.2.release(
+        tag,
+        &[
+            (tarball.as_str(), TARBALL),
+            (sha.as_str(), sum),
+            (sig.as_str(), "a signature"),
+        ],
+    );
+}
+
+/// The body of every tarball on the fake object storage.
+const TARBALL: &str = "a file";
 
 /// The files of `tag`'s release for x86_64 the upgrade downloaded.
 fn downloads(l: &Layout, tag: &str) -> Vec<String> {
@@ -486,8 +503,62 @@ fn the_release_is_downloaded_with_no_credential() {
         .collect();
     assert_eq!(h.2.asked(), want);
     let work = l.home().join("upgrade");
-    for f in release::files("v9.0.0", "x86_64") {
-        assert_eq!(std::fs::read_to_string(work.join(&f)).unwrap(), "a file");
+    let [tarball, sha, sig] = release::files("v9.0.0", "x86_64");
+    let read = |f: &str| std::fs::read_to_string(work.join(f)).unwrap();
+    assert_eq!(read(&tarball), TARBALL);
+    assert_eq!(read(&sha), sum_line(&tarball, TARBALL));
+    assert_eq!(read(&sig), "a signature");
+}
+
+/// What a release whose `.sha256` holds `sum` stops with, and that it
+/// stops before the signature is checked or anything is unpacked.
+fn refused_for_its_sum(sum: impl Fn(&str) -> String) -> String {
+    let (_r, l, h) = host();
+    let [tarball, _, _] = release::files("v9.1.0", "x86_64");
+    released_with_sum(&h, "v9.1.0", &sum(&tarball));
+    let verified = std::cell::Cell::new(false);
+    let verify = |_: &Path, _: &str, _: &str| {
+        verified.set(true);
+        Ok(())
+    };
+    let e = run(&h, &l, CURRENT, Some("v9.1.0"), false, verify, &mut quiet()).unwrap_err();
+    assert!(!verified.get(), "the signature was checked: {e}");
+    assert!(!h.ran("tar -xzf"), "{e}");
+    assert!(!h.ran("install -m 0755"), "{e}");
+    e
+}
+
+#[test]
+fn a_tarball_whose_sum_is_not_its_own_stops_before_any_install() {
+    let e = refused_for_its_sum(|tarball| sum_line(tarball, "another file"));
+    let [tarball, _, _] = release::files("v9.1.0", "x86_64");
+    assert_eq!(
+        e,
+        format!(
+            "download v9.1.0 for x86_64: {tarball}: its SHA-256 is not the one \
+             {tarball}.sha256 names"
+        )
+    );
+}
+
+#[test]
+fn a_sum_that_is_not_sha256sums_line_stops_before_any_install() {
+    let [tarball, _, _] = release::files("v9.1.0", "x86_64");
+    let want = format!(
+        "download v9.1.0 for x86_64: {tarball}.sha256 is not the line sha256sum writes for \
+         {tarball}"
+    );
+    let good = sum_line(&tarball, TARBALL);
+    let hex = good[..64].to_owned();
+    for bad in [
+        String::new(),
+        format!("{hex}\n"),
+        format!("{hex}  other.tar.gz\n"),
+        format!("{}  {tarball}\n", hex.to_uppercase()),
+        format!("{good}{good}"),
+    ] {
+        let e = refused_for_its_sum(|_| bad.clone());
+        assert!(e.starts_with(&want), "{bad:?}: {e}");
     }
 }
 

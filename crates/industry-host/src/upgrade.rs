@@ -310,8 +310,10 @@ fn apply_rewrite<R: Runner>(
 
 /// Upgrade to `wanted`, or the newest release. `current` is this
 /// program's version, the binary's (`industry::version`), which a release
-/// is compared with. `verify` checks the downloaded files of a tag and an
-/// architecture in a directory: the release key in use, a stub in the tests.
+/// is compared with. The tarball is checked against its `.sha256` here
+/// ([`release::sum_holds`]); `verify` then checks the downloaded files of a
+/// tag and an architecture in a directory: the release key in use, a stub
+/// in the tests.
 pub fn run<R: HostRunner>(
     r: &R,
     l: &Layout,
@@ -439,6 +441,7 @@ pub fn run<R: HostRunner>(
         &provision::layout::release::files(&tag, arch),
         &work,
     )
+    .and_then(|()| release::sum_holds(&work, &tag, arch))
     .map_err(|e| format!("download {tag} for {arch}: {e}"))?;
     verify(&work, &tag, arch)?;
     run_steps(

@@ -10,6 +10,14 @@ Changes since v2.0.0-beta.5.
 
 - `industry`'s help names `answer` and `question` among the forms `millwright-gate` takes, and lists the words an answer's `<choice>` can be: `retry`, `retry-text`, `park`, `update`, `end` and `option:<k>`, with `<k>` from 1 to 20 and no leading zero. The gate itself takes what it did before (#1924).
 
+### The usage totals
+
+- A call to `usage.db` that waits for the lock takes its turn behind a caller that calls again at once, such as the loop's catch-up of the budgets. It could wait out its 15 seconds there and fail with "database is locked", which a busy host showed in the store's test (#1796).
+
+### Release downloads
+
+- `industry upgrade` and `industry bootstrap` check a downloaded tarball against its `.sha256`, as `sha256sum` writes it, before the signature is checked or anything is unpacked. A sum that does not match or is not `sha256sum`'s line stops the command; the signature check is as it was (#1802).
+
 ### Vendored files
 
 - `cargo xtask tehas pull` also takes tehas's `LICENSE` (Apache-2.0) and `NOTICE` from the root of its source, and refuses a source without them. `vendor/tehas` carries both, pulled again at v2.0.0-beta.1.
