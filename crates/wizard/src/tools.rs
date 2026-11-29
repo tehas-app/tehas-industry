@@ -13,7 +13,7 @@
 
 use std::sync::Arc;
 
-use factory_api::Shaping;
+use factory_api::{ISSUE_MAX, Shaping};
 use github_client::anonymous::clean_words;
 use model_client::{Call, Tool};
 use serde_json::{Value, json};
@@ -34,7 +34,6 @@ pub const OFFER: &str = "offer_choices";
 pub const CHOICES_MAX: usize = 3;
 pub const CHOICE_CHARS: usize = 60;
 const SOURCE: &str = "wizard";
-const ISSUE_MAX: u64 = 999_999_999;
 const PART_CHARS: usize = 80;
 const TOPIC_CHARS: usize = 200;
 const PATH_BYTES: usize = 300;
@@ -44,7 +43,6 @@ const UNREAD: &str = "that could not be read just now";
 const UNKEPT: &str = "the ticket could not be kept just now";
 const NO_TOOL: &str = "there is no such tool";
 const NOT_HERE: &str = "that file is not in this project";
-const BAD_NUMBER: &str = "number must be a whole number from 1 to 999999999";
 const BAD_WORDS: &str = "words must be 2 to 80 letters, digits and spaces";
 const BAD_TOPIC: &str = "topic must be 2 to 200 characters";
 const BAD_PATH: &str = "path must be a file's path in this project, from its top";
@@ -256,7 +254,7 @@ async fn offer(tools: &Tools, args: &Value) -> Value {
         None | Some(Value::Null) => None,
         Some(_) => match number(args, "issue", ISSUE_MAX) {
             Some(n) => Some(n),
-            None => return error(BAD_NUMBER),
+            None => return error(&bad_number()),
         },
     };
     if (list.is_empty() && issue.is_none()) || list.len() > CHOICES_MAX {
@@ -307,6 +305,11 @@ fn said(key: &str, words: &str) -> Value {
 
 fn error(words: &str) -> Value {
     said("error", words)
+}
+
+/// The refusal of an issue number, which names factory-api's bound.
+fn bad_number() -> String {
+    format!("number must be a whole number from 1 to {ISSUE_MAX}")
 }
 
 fn data(results: Value) -> Value {
@@ -467,7 +470,7 @@ pub async fn run(
                 let token = tools.token().await;
                 read(tools.issues.get(&tools.repo, n, token.as_deref()).await)
             }
-            None => error(BAD_NUMBER),
+            None => error(&bad_number()),
         },
         PROPOSE => propose(tools, store, draft, args, shaping, now),
         OFFER => offer(tools, args).await,

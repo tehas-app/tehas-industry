@@ -122,10 +122,14 @@ pub fn is_public<R: Runner + ?Sized>(r: &R, repo: &str) -> bool {
     stranger_facts(r, repo).is_ok_and(|got| got.is_ok_and(|f| f.public))
 }
 
-/// The installation of the App on `repo`'s owner (`owner/name`). Asked
-/// every time: a host command makes one token and exits, so nothing is
-/// kept to go stale.
-pub fn installation<R: Runner + ?Sized>(r: &R, a: &App, repo: &str) -> Result<u64, String> {
+/// The installation of the App on `repo`'s owner (`owner/name`), or
+/// that it has none. Asked every time: a host command makes one token and
+/// exits, so nothing is kept to go stale.
+pub fn installation<R: Runner + ?Sized>(
+    r: &R,
+    a: &App,
+    repo: &str,
+) -> Result<github_client::app::Installation, String> {
     github_client::app::installation(&r.github_api(), AGENT, a, repo)
 }
 

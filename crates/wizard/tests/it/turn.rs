@@ -355,6 +355,34 @@ async fn what_github_gives_the_reading_tools_is_marked_untrusted() {
     }
 }
 
+/// The issue bound the model is told and held to is 999999999, and a
+/// number past it is refused in these words, byte for byte. The last
+/// number in it is looked for on GitHub, which here has no such issue.
+#[tokio::test]
+async fn an_issue_number_past_the_bound_is_refused_in_the_same_words() {
+    let dir = testing::TestDir::new("wizard-turn-issue-max");
+    let github = fake::start();
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Bug, NOW).unwrap();
+    let refusal = "number must be a whole number from 1 to 999999999";
+    for n in [0, 1_000_000_000_u64] {
+        let read = call("issue", json!({"number": n}));
+        let v = wizard::tools::run(&tools, &store, draft, &read, &Shaping::default(), NOW).await;
+        assert_eq!(v["error"], refusal, "{n}: {v}");
+    }
+    let read = call("issue", json!({"number": 999_999_999_u64}));
+    let v = wizard::tools::run(&tools, &store, draft, &read, &Shaping::default(), NOW).await;
+    assert!(v.get("error").is_none(), "{v}");
+    assert_eq!(v["number"], 999_999_999_u64, "{v}");
+    let told = format!("{:?}", wizard::tools::schemas());
+    assert_eq!(
+        told.matches("\"maximum\": Number(999999999)").count(),
+        2,
+        "{told}"
+    );
+}
+
 #[tokio::test]
 async fn a_proposed_title_with_a_control_character_is_refused() {
     let dir = testing::TestDir::new("wizard-turn-control");

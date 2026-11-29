@@ -31,11 +31,11 @@ or the wrong one.
 | GitHub's answer shapes (issue node, PR, timeline, repo, release) | github-client, read into tehas-ports' types | none outside the adapter since I4 (the workshop, workshop-sync, millwright, industry and the loop read `WorkItem`, `Change` and the other port types), but the stranger's reads: `anonymous::Anonymous` gives REST's issue and search answers as `Value` to the wizard (wizard/src/issues.rs, tools.rs), the written R2 departure until 2.1 |
 | State and mergeable words (OPEN, CLOSED, MERGED, CONFLICTING, MERGEABLE) | the GitHub adapter, read into tehas-ports' `State` and `Mergeable` | `github-state-words` 0 since I4 (71 at the fork). Open: the check reads upper-case words in `src`; the wizard's stranger's reads compare REST's lower-case `state` (wizard/src/tools.rs:303), with `Anonymous` until 2.1 |
 | The generic call shape `call(method, path, Value)` | none since I4 slice 23: github-client's `Client` went with nothing calling it, and workshop-sync's `Gh::as_person` at slice 20b | `github-calls` 5, the wizard's calls of the workshop's own routes (wizard/src/workshop.rs:135-200), which share the shape and are no GitHub call, and `github-calls-split` 0 (62 and 30 at e0c2fdae, before I4 moved the callers onto tehas's ports) |
-| GitHub's HTTP statuses branched on | github-client, as named outcomes (`Outcome`) | `github-statuses` 5 (47 at the fork at fork-era paths): workshop/src/web.rs:1648,3152 and web/obeya.rs:1652,1899,1904 branch on the status of the wizard's own `wizard_api::Reply`, not GitHub's; a written departure past 2.0 to 2.1 (D2, #1975): give those replies a named outcome. The check reads a fixed list of files |
-| Failures read from error text ("GitHub answered 401", `is_spent`, "(404)") | github-client's message text | `github-error-text` 1 (7 at the fork): industry-host/src/github_setup.rs:512 reads "(404)" from the App setup's reason; a written departure past 2.0 to 2.1 (D2, #1976): a named outcome from `app::installation` |
+| GitHub's HTTP statuses branched on | github-client, as named outcomes (`Outcome`) | `github-statuses` 5 (47 at the fork at fork-era paths): workshop/src/web.rs:1648,3155 and web/obeya.rs:1652,1899,1904 branch on the status of the wizard's own `wizard_api::Reply`, not GitHub's; a written departure past 2.0 to 2.1 (D2, #1975): give those replies a named outcome. The check reads a fixed list of files |
+| Failures read from error text ("GitHub answered 401", `is_spent`, "(404)") | github-client's message text | `github-error-text` 0 (7 at the fork), for good: the App setup's missing installation is `app::Installation::Missing` |
 | GitHub URL forms, remote to owner/name | none | `github-remote-parse` 16 in 7 files: industry-host/src/github_setup.rs:372-374, remanufacture/src/lib.rs:169-171, service-containers/src/workshop.rs:1164-1166,1667, workshop-sessions/src/ask.rs:310,489, workshop-sync/src/github.rs:952-953 and progress.rs:803, workshop/src/ticket_parts.rs:75. A written departure past 2.0 to 2.1 (D2, #1977): one parser in github-client |
 | github.com web URLs | none | `github-web-urls` 16 since the patrol went in 2.0, by line in Floors (floors and open lines); JS again in workshop/assets/industry-chat-queue.model.js and workshop/assets/milestones.js, which the check does not read |
-| The `gh` CLI's token | github-client's `ports::GhLogin` (the operator's site) | `gh-token` 1: provision/src/github.rs:212 asks `gh auth token` itself; a written departure past 2.0 to 2.1 (D2, #1976): ask `GhLogin`. fleet's went in #1932 |
+| The `gh` CLI's token | github-client's `ports::GhLogin` (the operator's site) | `gh-token` 1: provision/src/github.rs:216 asks `gh auth token` itself; a written departure past 2.0 to 2.1 (D2, #1976): ask `GhLogin`. fleet's went in #1932 |
 | gh's config.yml and hosts.yml text | none | service-containers/src/workshop.rs:741-750 and workshop-sync/src/github.rs:1640-1642 |
 | The App's JWT, token mint, installation, scopes | github-client `app` (github-app until I7) | github-client (mint, renew); since I7 `installation_token` is the one parse of the mint answer (github-client/src/app.rs:255); `token_answer`, which had no caller, went |
 | Secret name INDUSTRY_GITHUB_APP_KEY | settings/src/lib.rs:1677 | github-client/src/app.rs:18 (a second const; github-client does not depend on settings) |
@@ -58,7 +58,7 @@ or the wrong one.
 | Issue type words (Feature, Bug, Task, Epic) | queue/src/fields.rs:152-174 | queue/src/milestone.rs:454, queue/src/release.rs:482, workshop-sync/src/milestones.rs:150 |
 | Press kinds, ticket chat row kinds | queue::ticket::Action, workshop store ChatKind | workshop ticket_chat.rs:320-341,466-479, ticket_parts.rs, assistant.rs (4), obeya.rs (2) |
 | Comment id from `#issuecomment-` | none | workshop ticket_chat.rs:413,554, millwright/src/comment.rs |
-| Issue number bound 999_999_999 | factory-api/src/lib.rs:912 | `issue-max` 6 (8 until the concierge went): `const ISSUE_MAX` and the bound as text in wizard/src/tools.rs:37,47, workshop-sync/src/assistant.rs:84 and ticket_chat.rs:39, workshop/src/fragment.rs:50 and web.rs:2583. A written departure past 2.0 to 2.1 (D2, #1980): each reads factory-api's |
+| Issue number bound 999_999_999 | factory-api/src/lib.rs:1072 (`ISSUE_MAX`) | `issue-max` 0 since slice C9 (8 at the fork, 6 when the concierge went): the wizard, the ticket assistant, the ticket API, the ticket pages and Obeya's notes read `ISSUE_MAX`, and their refusals build the bound's words from it. ticket_chat.rs's `issue_number` still takes at most nine digits, which the bound implies |
 | Release tag shape and order | queue::milestone::Tag | `tag-order` 8 since the lifecycle's `tag_key` delegate went (IND-B67 P1): industry-host/src/upgrade.rs:138, millwright/src/release.rs:185,199,206, provision/src/lifecycle.rs:476,517, remanufacture/src/lib.rs:147, xtask/src/lib.rs:106. A written departure past 2.0 to 2.1 (D2, #1982): each takes `Tag`'s order |
 | Cycle branch `feature/issue-<n>` | queue/src/pull.rs:13 | millwright/src/factory/mod.rs:1214 (a shell glob) |
 | Milestone titles, the three slots, roll and refill | queue/src/milestone.rs, release.rs | settings/src/lib.rs:2545 checks `{version}` again |
@@ -609,11 +609,11 @@ map, the rule, or the check's `why`).
 | settings is shallow | R5 | `settings-root-items` 133, `settings-items` 223 | #1951 | 2.1 |
 | No plan and apply split in the install (D5) | R3 | provision/src/create.rs:2829-3057, `install` | #1927 | 2.1 |
 | The wizard's calls of the workshop's own routes, and the workshop's branching on their status | R2, R6 | `github-calls` 5, `github-statuses` 5 | #1975 | 2.1 |
-| `gh auth token` asked outside github-client, and "(404)" read from the App setup's reason | R1, R6 | `gh-token` 1, `github-error-text` 1 | #1976 | 2.1 |
+| `gh auth token` asked outside github-client | R1 | `gh-token` 1 | #1976 | 2.1 |
 | Remotes parsed to owner/name outside github-client | R1 | `github-remote-parse` 16 | #1977 | 2.1 |
 | systemctl and git arguments spelled beside their owners | R1 | `systemctl-argv` 16, `git-argv` 12 of 15 | #1978 | 2.1 |
 | Consumers' tests in GitHub's and tehas's terms | R7 | `tests-github-paths` 27, `fake-github-shapes` 24, `hand-copied-tehas-fixtures` 24, `tests-tehas-argv` 32, `tests-graphql-text` 1 | #1979 | 2.1 |
-| Names and bounds spelled beside their owner's constants | R1 | `issue-max` 6, `industry-headers` 8 of 12, `repo-names` 1 of 4, `instance-env-keys` 7 of 23 | #1980 | 2.1 |
+| Names and bounds spelled beside their owner's constants | R1 | `industry-headers` 8 of 12, `repo-names` 1 of 4, `instance-env-keys` 7 of 23 | #1980 | 2.1 |
 | Readers with their own copy of an owner's shape | R1 | `beat-type` 1, `live-json` 8, `pi-wire` 8 | #1981 | 2.1 |
 | Release tags parsed beside `queue::milestone::Tag` | R1 | `tag-order` 8 | #1982 | 2.1 |
 | The factory's install layout spelled beside the machine adapter | R1 | `tehas-install-layout` 21 (millwright's 3 with #1907) | #1983 | 2.1 |
@@ -650,7 +650,7 @@ that number in place of a measure.
 | `github-calls` | R2 | 63 |  | 5 |
 | `github-calls-split` | R2 | 31 |  | 0 |
 | `github-state-words` | R1 | 71 |  | 0 |
-| `github-error-text` | R6 | 7 |  | 1 |
+| `github-error-text` | R6 | 7 |  | 0 |
 | `github-remote-parse` | R1 | 16 |  | 16 |
 | `github-web-urls` | R1 | 23 |  | 16 |
 | `gh-token` | R1 | 3 |  | 1 |
@@ -673,7 +673,7 @@ that number in place of a measure.
 | `settings-files` | R1 | 12 |  | 0 |
 | `settings-root-items` | R5 | 229 |  | 133 |
 | `settings-items` | R5 | 255 |  | 223 |
-| `issue-max` | R1 | 8 |  | 6 |
+| `issue-max` | R1 | 8 |  | 0 |
 | `tag-order` | R1 | 11 |  | 8 |
 | `pull-structs` | R1 | 8 |  | 0 |
 | `beat-type` | R1 | 2 |  | 1 |
@@ -808,7 +808,7 @@ the departure is named.
 - The factory's install layout in 6 files (`tehas-install-layout` 21 since IND-G3 host rows S2, 25 before with the four `runuser` lines of industry-host/src/settings_phase.rs, whose host-local runs ask the machine port; with the pattern widened at I6 to `{}/tehas/`; 40 at the fork with the narrower one): millwright/src/factory/backend.rs:52,83 and mod.rs:1054, provision/src/adopt.rs:65-289, create.rs:645-3205, factory-api/src/settings_rules.rs:22 and its test module src/tests/settings_rules.rs:44.
 - `bug` and `urgent` written outside queue::ticket::industry, at queue/src/release.rs:482,484. The label words in text and the other labels industry writes moved to their owner in I2 (`label-words`, `label-words-prompts`, `industry-labels` 0).
 - Markers restated: `markers` 2 (9 at the fork by today's check), queue/src/order.rs:188 and its JS copy, both floors. Since I4 the adapter reads and writes every marker (`marker_text`, `marker_write`).
-- The issue bound restated six times (`issue-max` 6), beside factory-api/src/lib.rs:912: wizard/src/tools.rs:37,47, workshop-sync/src/assistant.rs:84 and ticket_chat.rs:39, workshop/src/fragment.rs:50 and web.rs:2583. A written departure past 2.0 to 2.1 (D2, #1980): each reads factory-api's `ISSUE_MAX` and its message.
+- The issue bound: `issue-max` 0 since slice C9 (8 at the fork). Each caller reads factory-api's `ISSUE_MAX` (factory-api/src/lib.rs:1072), and the refusals that name it are built from it.
 - Release tags parsed or checked beside queue::milestone (`tag-order` 8): industry-host/src/upgrade.rs:138, millwright/src/release.rs:185,199,206, provision/src/lifecycle.rs:476,517, remanufacture/src/lib.rs:147, xtask/src/lib.rs:106. A written departure past 2.0 to 2.1 (D2, #1982): each takes `Tag`'s order.
 - Repository names (`repo-names` 4, by line in Floors: three floors, and workshop/src/report.rs:8 open). Release asset names twice: provision/src/create.rs against xtask/src/lib.rs, industry-host/src/front.rs against xtask/src/lib.rs.
 - Two liveness beats (`beat-type` 1, the owner workshop-sessions/src/session.rs:461 allowed): industry-loop/src/liveness.rs:57. A written departure past 2.0 to 2.1 (D2, #1981): the loop reads the sessions' `Beat` or a wire type.
@@ -820,7 +820,7 @@ the departure is named.
 - `industry.toml` and `factory.toml` opened, joined or written outside settings (`settings-files`): 12 at the fork, in industry/src/edit.rs, workshop.rs, create.rs, lifecycle.rs and fleet/src/push.rs; 0 since I5, which moved the writer into settings::edit.
 - Two env-file readers: settings envfile.rs:186 and lib.rs:6931; a third at industry/src/millwright.rs:32-44.
 - ~~The service container recipe twice: service-containers/src/wizard.rs and obeya.rs (industry's before I7 step 13; the concierge's third went in 2.0) (root_dir, put_read, digest, check_address, check_sandbox, BOOTS)~~: gone at IND-B65 fold 1 (2026-11-26): service-containers/src/service.rs holds the recipe over a descriptor of what the two differ on, and the files keep their words and their own halves.
-- gh token and config files: provision/src/github.rs:212 (`gh-token` 1 since fleet's went in #1932; a written departure past 2.0 to 2.1 (D2, #1976): ask github-client's `GhLogin`); gh's config.yml and hosts.yml at service-containers/src/workshop.rs:741-750 and workshop-sync/src/github.rs:1640-1642.
+- gh token and config files: provision/src/github.rs:216 (`gh-token` 1 since fleet's went in #1932; a written departure past 2.0 to 2.1 (D2, #1976): ask github-client's `GhLogin`); gh's config.yml and hosts.yml at service-containers/src/workshop.rs:741-750 and workshop-sync/src/github.rs:1640-1642.
 - ~~Exit statuses as literals (`exit-literals` 78, 84 before the concierge and the engineer went in 2.0, 85 before the gate's exit 69 went): industry/src/main.rs (67), host/cli.rs (11).~~: named at IND-G5 PR 2 (2026-11-27): `pub const EX_...` in the two files that end with them, the meanings still docs/contract.md's, and the seven statuses still frozen in api/surface-2.0.txt.
 - Refresh outcome words as text: industry-loop/src/status.rs:111-157, wire/src/refreshes.rs:54-72; `ASKED_HOLDS` restates `RECHECK` (wire/src/refreshes.rs:32).
 - decision::Why rendered twice: industry-loop/src/tick.rs:1170-1180, industry-loop/src/control/mod.rs:125-140.
@@ -901,8 +901,8 @@ wire #1948, the stranger's reader #1767, the pages' and Obeya's JSON #1949
 
 ### R6 Failures in the adapter
 
-- Failures classified by error text (`github-error-text` 1): industry-host/src/github_setup.rs:512 reads "(404)" from the App setup's reason. A written departure past 2.0 to 2.1 (D2, #1976): a named outcome from `app::installation` ends it.
-- GitHub statuses branched on outside the adapter (`github-statuses` 5, added by #1552): workshop/src/web.rs:1648,3152 and web/obeya.rs:1652,1899,1904 branch on the status of the wizard's own `wizard_api::Reply`, not GitHub's. A written departure past 2.0 to 2.1 (D2, #1975): named outcomes for those replies.
+- Failures classified by error text: none (`github-error-text` 0, for good). The last, industry-host/src/github_setup.rs reading "(404)" from the App setup's reason, went at D2 slice C3: `app::installation` answers `Installation::Missing`.
+- GitHub statuses branched on outside the adapter (`github-statuses` 5, added by #1552): workshop/src/web.rs:1648,3155 and web/obeya.rs:1652,1899,1904 branch on the status of the wizard's own `wizard_api::Reply`, not GitHub's. A written departure past 2.0 to 2.1 (D2, #1975): named outcomes for those replies.
 - Time limits and caches in the web layer: workshop web.rs:195-212,1053,1081,1134, web/obeya.rs:41,51,1253, web/debug_output.rs:41-44,96, fragment.rs:29; industry reviews.rs:466, tick.rs:888.
 - Retries outside adapters: workshop-sync/src/assistant.rs:119-163 (the model, 10 tries); industry-host/src/settings_phase.rs:130-154, github_setup.rs:406-433, creds.rs:331-375, check.rs:49,318 (shell loops).
 - No time limit: provision/src/create.rs:234-289 (`run` for launch, clone, apt, setup; industry's before I7 step 12); workshop-sessions relay.rs:136; fleet main.rs:42-72; remanufacture read.rs:291-305; xtask lib.rs:723-740.
