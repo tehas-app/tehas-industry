@@ -3,6 +3,8 @@
 
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeZone, Utc};
 use gateway::records::{Record, Tokens};
@@ -258,6 +260,83 @@ fn first_calls_on_a_new_database_all_open() {
             }
         });
     }
+}
+
+/// Each call holds the lock a while, as a large read does, so a call that
+/// asks for it while another holds it finds it held nearly always.
+const SLOW_ON_THE_OFFSET: &str = "
+    CREATE TABLE slow (x INTEGER);
+    WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 1500)
+        INSERT INTO slow SELECT x FROM n;
+    CREATE TRIGGER slow_i AFTER INSERT ON kv WHEN NEW.key = 'offset'
+        BEGIN SELECT count(*) FROM slow a, slow b; END;
+    CREATE TRIGGER slow_u AFTER UPDATE ON kv WHEN NEW.key = 'offset'
+        BEGIN SELECT count(*) FROM slow a, slow b; END;";
+
+/// Issue #1796: a caller that calls again the moment its last call commits
+/// left the lock free for only microseconds at a time, and a call waiting
+/// for it ran out its wait and failed with "database is locked".
+#[test]
+fn a_call_takes_its_turn_behind_a_caller_that_calls_again_at_once() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    append(&records, &line(1));
+    let mut first = Store::open(&d.join("usage.db")).unwrap();
+    Connection::open(d.join("usage.db"))
+        .unwrap()
+        .execute_batch(SLOW_ON_THE_OFFSET)
+        .unwrap();
+    let waited = AtomicBool::new(false);
+    let answer = std::thread::scope(|s| {
+        let looping = s.spawn(|| {
+            let started = Instant::now();
+            // Longer than a call waits, so without its turn the other call
+            // fails before this stops.
+            while !waited.load(Ordering::Relaxed) && started.elapsed() < Duration::from_secs(20) {
+                first.catch_up(&records, MAX_READ_BYTES, now()).unwrap();
+            }
+        });
+        // The loop holds the lock before the second call asks for it.
+        std::thread::sleep(Duration::from_millis(200));
+        let started = Instant::now();
+        let answer = Store::open(&d.join("usage.db"))
+            .and_then(|mut store| store.catch_up(&records, MAX_READ_BYTES, now()));
+        let took = started.elapsed();
+        waited.store(true, Ordering::Relaxed);
+        looping.join().unwrap();
+        answer.map(|_| took)
+    });
+    let took = answer.unwrap();
+    assert!(took < Duration::from_secs(5), "waited {took:?}");
+    assert_eq!(today(&d).requests, 1);
+}
+
+/// The wait for a call that holds the lock is a real one, not only a turn
+/// between calls.
+#[test]
+fn a_call_waits_for_a_long_one_to_commit() {
+    let d = dir();
+    append(&d.join("records.jsonl"), &line(1));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    let mut side = Connection::open(d.join("usage.db")).unwrap();
+    let held = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let tx = side
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+            held.wait();
+            std::thread::sleep(Duration::from_millis(500));
+            tx.commit().unwrap();
+        });
+        held.wait();
+        let started = Instant::now();
+        store
+            .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+            .unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(400));
+    });
+    assert_eq!(today(&d).requests, 1);
 }
 
 // --- Catching up --------------------------------------------------------------
