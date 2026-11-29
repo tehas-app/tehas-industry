@@ -10,7 +10,10 @@
 //! App, workflow, event and name where GitHub's workflow runs place the
 //! suite, the newest by its start, then the larger id, one not started the
 //! newest: a newer run of one workflow and event, such as a scheduled run
-//! or a re-run, supersedes the older. A suite no workflow run places keeps
+//! or a re-run, supersedes the older. A run is not started only when its
+//! status says so (`queued`, `waiting`, `pending`, `requested`) and it
+//! names no start. A run done or in progress that names no start ranks
+//! under every run that started, and among such runs by id. A suite no workflow run places keeps
 //! the newest of each App, suite and name, by GitHub's run id, which grows.
 //!
 //! The workflow runs are read where one App has two runs of one name, in
@@ -233,11 +236,19 @@ fn place(places: &mut Places, suite: u64, place: &(u64, String)) -> Result<(), O
     Ok(())
 }
 
-/// When a run started, as the fold orders runs of one workflow and event:
-/// one not started (none) after every start.
+/// Where a run ranks among runs of one workflow and event, the larger the
+/// newer: one not started first, then by start. A run is not started only
+/// when its status says so (`queued`, `waiting`, `pending`, `requested`)
+/// and it names no start. A run done or in progress that names no start
+/// ranks under every start, so it hides no run that started; among such
+/// runs the fold takes the larger id.
 fn start(run: &Run) -> Result<(bool, Option<At>), Outcome> {
     let at = run.started_at.as_deref().map(at).transpose()?;
-    Ok((at.is_none(), at))
+    let waits = matches!(
+        run.status.as_str(),
+        "queued" | "waiting" | "pending" | "requested"
+    );
+    Ok((waits && at.is_none(), at))
 }
 
 /// The newest run of each App, place and name, in the order each was first
