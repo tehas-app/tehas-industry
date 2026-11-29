@@ -5693,6 +5693,17 @@ async fn a_long_flow_keeps_its_newest_events_under_the_cap() {
     assert!(one.ends_with(workshop_sync::flow::CUT));
 }
 
+/// Obeya's repository, and the refusal that names it, byte for byte,
+/// whichever crate writes the name.
+#[test]
+fn a_debug_output_names_obeya_s_repository() {
+    assert_eq!(workshop::report::REPO, "tehas-app/tehas-obeya");
+    assert_eq!(
+        workshop::report::cannot_file(),
+        "Your account cannot open issues in tehas-app/tehas-obeya."
+    );
+}
+
 /// tehas-obeya as the person sees it: one they may read when `status` is
 /// 200, else hidden, and whether it is private.
 fn obeya_repo(r: &Rig, status: u16, private: bool) {
