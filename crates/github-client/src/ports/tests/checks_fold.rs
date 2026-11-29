@@ -401,6 +401,20 @@ fn the_workflow_runs_are_read_whole_to_the_bound() {
 }
 
 // ----- re-runs: one workflow run id, two attempts -----
+//
+// The samples `workflow_runs_rerun.json` and `workflow_run_attempt_1.json`
+// are cut from GitHub's answers for a re-run of tehas-industry's vendored
+// job on 2026-11-28, with fields changed. The two-suite case is made, not
+// seen: GitHub's real answers kept attempt 1's suite 124924029297 for
+// attempt 2 (`a_rerun_whose_attempts_share_a_suite_folds_by_start` holds
+// that case). The listing sample puts attempt 2 in suite 124924029299,
+// with a `check_suite_node_id` to match and a later `updated_at`, so the
+// samples model a re-run in a new suite, the case the fold must place.
+// Beside that, both samples put the test's head sha, the branch `feature`
+// and the title `a change` in place of the real ones and change the run
+// node ids; the listing changes verify's `run_number` (2692 to 2101) and
+// `updated_at`, and keeps only the vendored and verify runs of five; and
+// fields the adapter does not read are dropped.
 
 /// The re-run of the samples: workflow run `RERUN` of workflow
 /// `VENDORED`, listed at attempt 2 in suite `SECOND`; its attempt 1 ran in
