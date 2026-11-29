@@ -6302,8 +6302,8 @@ fn envelope_fits(e: &Value, page: &Value) -> Result<(), String> {
 /// the envelope's key and `at`, and the payload's `started`, `ended`, `at`,
 /// `until` and `set`, are checked by hand here: a stream that writes
 /// `at: "yesterday"` must not pass. The spec's own samples pass the same
-/// checks of the envelope and its payload, so a check that takes too little
-/// fails here.
+/// checks of the envelope and the same schema check of their payload, so a
+/// check of those that takes too little fails here.
 #[test]
 fn the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec() {
     let page = tehas_page_schema();
