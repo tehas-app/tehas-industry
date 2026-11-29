@@ -1,7 +1,9 @@
 //! Each Incus write that ran on the runner's flat bound has a bound of its
 //! own. The transport here never answers the line under test: it ends it at
 //! the bound it was given, as `Local` does, so no test waits. Every other
-//! line answers at once.
+//! line answers at once. Where an operation has one such write, the fake
+//! world's `times_out` says the same fault, so a test on the fake sees what
+//! the adapter says.
 
 use std::io;
 use std::sync::Mutex;
@@ -11,6 +13,7 @@ use provision::backend::Output;
 use provision::{
     BridgeProbe, Fault, GuestFile, GuestPath, HostPath, How, IncusMachines, Kind, Line,
     MachineName, MachineSpec, Machines, Nic, Op, ProgramName, Reach, Sent, Size, Target, Transport,
+    times_out,
 };
 
 /// Never answers a line that holds `wedge`; answers every other one, a
@@ -75,6 +78,11 @@ fn cut_at(e: &Fault, op: Op, secs: u64) {
     assert_eq!(e.to_string(), format!("incus: no answer in {bound:?}"));
 }
 
+/// The fake world's lack of an answer for `op` is the adapter's.
+fn as_the_fake_says(e: &Fault, op: Op) {
+    assert_eq!(*e, times_out(op));
+}
+
 /// The wedged line was asked within that bound, not the flat one.
 fn asked_within(m: &IncusMachines<Wedged>, secs: u64) {
     let hows = m.transport().hows.lock().unwrap();
@@ -94,8 +102,10 @@ fn a_launch_is_cut_at_its_own_bound() {
         kind: Kind::Factory,
     };
     let e = m.launch(&beta(), &spec).unwrap_err();
-    cut_at(&e, Op::Launch, 20 * 60);
-    asked_within(&m, 20 * 60);
+    // LAUNCH_BOUND is the 30 min the runner's flat bound gave it.
+    cut_at(&e, Op::Launch, 30 * 60);
+    asked_within(&m, 30 * 60);
+    as_the_fake_says(&e, Op::Launch);
 }
 
 #[test]
@@ -104,6 +114,7 @@ fn a_resize_is_cut_at_its_own_bound() {
     let e = m.resize(&beta(), Size::new(2, 4096).unwrap()).unwrap_err();
     cut_at(&e, Op::Resize, 2 * 60);
     asked_within(&m, 2 * 60);
+    as_the_fake_says(&e, Op::Resize);
 }
 
 #[test]
@@ -113,6 +124,7 @@ fn a_device_override_is_cut_at_its_own_bound() {
     let e = m.set_nic(&beta(), &nic()).unwrap_err();
     cut_at(&e, Op::SetNic, 2 * 60);
     asked_within(&m, 2 * 60);
+    as_the_fake_says(&e, Op::SetNic);
 }
 
 #[test]
@@ -121,6 +133,7 @@ fn a_device_setting_is_cut_at_its_own_bound() {
     let e = m.set_nic(&beta(), &nic()).unwrap_err();
     cut_at(&e, Op::SetNic, 2 * 60);
     asked_within(&m, 2 * 60);
+    as_the_fake_says(&e, Op::SetNic);
 }
 
 #[test]
@@ -133,8 +146,10 @@ fn a_push_is_cut_at_its_own_bound() {
         mode: None,
     };
     let e = m.push(&beta(), &from, &to, true).unwrap_err();
-    cut_at(&e, Op::Push, 15 * 60);
-    asked_within(&m, 15 * 60);
+    // PUSH_BOUND is the 30 min the runner's flat bound gave it.
+    cut_at(&e, Op::Push, 30 * 60);
+    asked_within(&m, 30 * 60);
+    as_the_fake_says(&e, Op::Push);
 }
 
 #[test]
@@ -145,6 +160,8 @@ fn a_program_s_push_is_cut_at_its_own_bound() {
     let e = m.install_program(&beta(), &from, &name).unwrap_err();
     cut_at(&e, Op::InstallProgram, 5 * 60);
     asked_within(&m, 5 * 60);
+    // The fake names the push's bound, the first of the two.
+    as_the_fake_says(&e, Op::InstallProgram);
 }
 
 #[test]

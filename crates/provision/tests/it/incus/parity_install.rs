@@ -17,9 +17,10 @@ use provision::create::{self, From, Ids, Setup, Sources, Step};
 // the machine ends the run before the host stops waiting. A run given an
 // input keeps its step's bound, where it was asked within 25 s. Otherwise
 // the lines, inputs and words are as at c22f742a. And a push, which rode
-// the runner's flat bound, is ended at its own, PUSH_BOUND (15 min).
+// the runner's flat bound, is ended at its own, PUSH_BOUND, which keeps
+// that bound's 30 min.
 const S_RUN: &str = "run_env_within 1800s";
-const PUSH_RUN: &str = "run_env_within 900s";
+const PUSH_RUN: &str = "run_env_within 1800s";
 const L_RUN: &str = "run_env_within 7200s";
 const LAST_RUN: &str = "run_last_error_within 7200s";
 

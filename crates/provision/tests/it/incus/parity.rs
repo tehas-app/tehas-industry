@@ -634,8 +634,9 @@ fn the_machine_steps_ask_and_say_as_at_c40758f1() {
         r.take(),
         by(&[
             ("ask", "incus info a"),
-            // Ended at LAUNCH_BOUND, where it rode the runner's flat bound.
-            ("run_env_within 1200s", LAUNCH),
+            // Ended at LAUNCH_BOUND, the 30 min of the runner's flat bound
+            // it rode.
+            ("run_env_within 1800s", LAUNCH),
             ("ask", "incus exec a -- true"),
             // IND-G1 slice 5a: the port's start, asked within its bound.
             ("ask", "incus start a"),

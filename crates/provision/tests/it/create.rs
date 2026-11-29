@@ -3159,7 +3159,7 @@ fn a_push_that_times_out_puts_the_previous_files_back() {
         .lose_answer(MachineOp::Push, Times::Once, LostAs::NoAnswer);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
-        e.starts_with("push instance.env: incus: no answer in 25s"),
+        e.starts_with("push instance.env: incus: no answer in 1800s"),
         "{e}"
     );
     assert!(e.contains("previous files are back"), "{e}");
