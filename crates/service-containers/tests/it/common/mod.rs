@@ -4,7 +4,7 @@
 //!
 //! And the fixture the wizard's and Obeya's suites share: the settings
 //! tree, the secrets file, and the fake host's answers their creates ask
-//! by, each spelled once here and named by the suite's [`Suite`].
+//! for. What differs between them is in each suite's [`Suite`].
 
 #![allow(dead_code)]
 
@@ -119,7 +119,7 @@ pub struct Suite {
     pub service: Service,
     /// The unit's name, without its `.service`.
     pub unit: &'static str,
-    /// What the sandbox answer holds as `Name:`.
+    /// The whole sandbox answer: the process's name and its privileges.
     pub sandboxed: &'static str,
     /// Where the container keeps the digest a run recorded.
     pub applied: &'static str,

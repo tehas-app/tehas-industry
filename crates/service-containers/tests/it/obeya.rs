@@ -18,7 +18,7 @@ use settings::view::obeya::Obeya;
 use tehas_ports::fake::World as CodeWorld;
 use tehas_ports::{Actor, Scope};
 
-const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
+const APP_KEY: &str = common::APP_KEY;
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../provision/tests/fixtures");
 /// Obeya's releases for these tests, made as its `scripts/pack-release.sh`
 /// makes them and signed with a key made for them, whose secret half was
@@ -26,7 +26,7 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../provision/tests/
 /// `tehas-obeya` alone, signed as Obeya's and, in `as-industry.minisig`, as
 /// industry's; and v1.0.1's, signed as Obeya's, which holds a `README` too.
 const OBEYA_FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/obeya");
-const GATEWAY_KEY: &str = "gwkey-millwright-0123456789abcdefghijklmn";
+const GATEWAY_KEY: &str = common::GATEWAY_KEY;
 const OBEYA_KEY: &str = "obeya-key-0123456789abcdefghijklmnopqrstu";
 const SANDBOXED: &str = "Name:\ttehas-obeya\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\n\
                          CapBnd:\t0000000000000000\n";
@@ -196,18 +196,12 @@ fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
 
 /// What the running workshop serves Obeya for.
 fn serves(f: &Fake, factories: &[&str]) {
-    f.running(Service::Workshop);
-    f.answer(
-        &["exec workshop:", "/obeya/serves"],
-        0,
-        &format!("{}\n200", json!({"factories": factories})),
-    );
+    common::serves(f, &SUITE, factories);
 }
 
 /// The unit is on at boot and running.
 fn running(f: &Fake) {
-    f.answer(&["systemctl is-enabled --quiet tehas-obeya.service"], 0, "");
-    f.answer(&["systemctl is-active --quiet tehas-obeya.service"], 0, "");
+    common::running(f, &SUITE);
 }
 
 fn digest_of(f: &Fake) -> String {
