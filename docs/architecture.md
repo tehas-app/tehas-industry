@@ -68,7 +68,7 @@ or the wrong one.
 | Piece of knowledge | Owner | Also known in (counts) |
 | --- | --- | --- |
 | tehas's JSON answers and the api:1 gate | factory-api | the workshop's console.rs and web/obeya.rs read `Sessions`, `SessionDetail` and `LogChunk`, and workshop-sync's flow.rs `SessionLines` and `StatusAnswer`, since I8's second part (the engineer read `Session` and `SessionDetail` from its first part until 2.0 removed it). flow.rs still passes the factory's own lines on whole, as `Value` |
-| Arguments after `tehas` | factory-api (lib.rs:1-9, factory.rs) | `tehas-argv` 0 since I6's millwright part, in argv and in shell lines; tests outside factory-api pin the command line 32 times since IND-G3 slice S4 met (`tests-tehas-argv`, #1552). Callers ask through `factory::Factory`: fleet did too until its report went in #1932, millwright through its own ssh `Backend` (millwright/src/factory/backend.rs) since I6's millwright part, which refuses an issue number past `ISSUE_MAX` as every other caller does. The host steps go through provision/src/incus/factory.rs (backend.rs before IND-G1 slice 12; `backend::tehas_script` for archive.rs and lifecycle.rs's update, `Incus::cleaner` for disk.rs). Those that still take factory-api's builders and add the program's path themselves, which `tehas-install-layout` counts, are adopt.rs (and service-containers' concierge.rs until the concierge went); adopt's `state pack` on the host a factory is adopted from is the one way to a factory left beside `Backend` (`factory-one-way` 1). The builders are split between lib.rs and factory.rs. Industry's own `status --json` (gate.rs:182 parses it as the gate's own verb, workshop-sync watch.rs:846 to the gate with the reads typed through `gate_client`, millwright factory/mod.rs:60, :130, :773 and :1218) is not counted |
+| Arguments after `tehas` | factory-api (lib.rs:1-9, factory.rs) | `tehas-argv` 0 since I6's millwright part, in argv and in shell lines; tests outside factory-api pin the command line 32 times since IND-G3 slice S4 met, 61 when IND-G1 slice 5b met IND-B16 (`tests-tehas-argv`, #1552). Callers ask through `factory::Factory`: fleet did too until its report went in #1932, millwright through its own ssh `Backend` (millwright/src/factory/backend.rs) since I6's millwright part, which refuses an issue number past `ISSUE_MAX` as every other caller does. The host steps go through provision/src/incus/factory.rs (backend.rs before IND-G1 slice 12; `backend::tehas_script` for archive.rs and lifecycle.rs's update, `Incus::cleaner` for disk.rs). Those that still take factory-api's builders and add the program's path themselves, which `tehas-install-layout` counts, are adopt.rs (and service-containers' concierge.rs until the concierge went); adopt's `state pack` on the host a factory is adopted from is the one way to a factory left beside `Backend` (`factory-one-way` 1). The builders are split between lib.rs and factory.rs. Industry's own `status --json` (gate.rs:182 parses it as the gate's own verb, workshop-sync watch.rs:846 to the gate with the reads typed through `gate_client`, millwright factory/mod.rs:60, :130, :773 and :1218) is not counted |
 | The install layout on the machine (~/tehas/bin, env.sh, libexec, runuser) | should: provision/src/incus/factory.rs (provision/src/backend.rs before IND-G1 slice 12, industry/src/backend.rs before I7 step 12) | `tehas-install-layout` 21 in 6 files since IND-G3 host rows S2 (25 in 7 since IND-G1 slice 8a, 29 in 9 since the concierge went): provision/src/create.rs 9 (with `Machine::platform` and `Machine::current`, counted since the pattern took `{}/tehas/` at I6; its `runuser` line went at IND-G1 slice 5b), provision/src/adopt.rs 7 (both industry's before I7 step 12), millwright 3 (factory/backend.rs 2, its ssh `Backend`'s login and `run`; factory/mod.rs 1, `tehasbot clean`, a GAP), industry-host/src/settings_phase.rs 0 since IND-G3 host rows S2 (4 before; the deploy key, the reachability loop, its failure line and the settings clone ask the machine port (`HostRunner::ask_as`), and the `runuser` line is the adapter's (`incus::argv::host_as_user`)), fleet/src/report.rs 0 since IND-G1 slice 12 (2 before, its `Ssh` Backend), factory-api src/settings_rules.rs 1 and src/tests/settings_rules.rs 1 (a test module), service-containers workshop.rs 0 since IND-G1 slice 8a (its own container's `runuser` went; industry's before I7 step 13; a run as its user is `Who::User`). Since I6's second part, the cleaner's command (`Incus::cleaner`) and a host step's `tehas` shell line (`backend::tehas_script`, for archive.rs and lifecycle.rs) are written in incus/factory.rs (backend.rs before IND-G1 slice 12) |
 | tehasbot commands | none (not public in tehas) | `tehasbot-commands` 2: provision/src/incus/factory.rs:148 (backend.rs before IND-G1 slice 12), millwright/src/factory/mod.rs:1065, its GAP comment at :1056. The refresh ask runs `tehas refresh` since the annex's item 11 (#1662). disk.rs takes the cleaner's command from incus/factory.rs (backend.rs before IND-G1 slice 12) since I6's second part |
 | Feature words (NEEDED, OPTIONAL) | factory-api: `NEEDED`, `OPTIONAL` and each word's const, `ANSWER` and `QUESTION` among them | `feature-words` 0 outside factory-api and the surface walker (#1552); a factory-api test holds every word to `vendor/tehas/api/features.txt` (#1562). The workshop reads `START_ORDER`, `ANSWER` and `QUESTION` in one read, `watch::Ordering::features`, and answers only a factory with both `ANSWER` and `QUESTION`. `HOST_START` is in `NEEDED` (I9): every millwright start is `tehas start`, so a factory without it is not managed |
@@ -166,7 +166,7 @@ or the wrong one.
 | The chat model, through industry's gateway | chat completions: `role`, `tool_calls`, `tool_call_id`, `type: function`, `response_format` | model-client; wizard and workshop build the messages |
 | pi and pi-rukas | `--mode rpc`, the record types, `~/.pi/agent`, `settings.json` `shellPath`, `pi-rukas-jobs`, `<!-- pi-rukas:handoff` | workshop-sessions session.rs, rpc.rs, shell.rs (the workshop's before I7 step 7); millwright pulls.rs, factory/read.rs; industry workshop.rs (install) |
 | Node, Bun, npm | `versions.env`, nodejs.org and bun release URLs, `@earendil-works/pi-coding-agent` | service-containers/src/toolchain.rs, workshop.rs (industry's before I7 step 13) |
-| git | clone, fetch, ls-tree, cat-file, log, push, `GIT_ASKPASS`; for xtask also `ls-remote`, `archive`, `init --bare`, a treeless `fetch --filter=tree:0` and `merge-base --is-ancestor` | provision/src/git.rs is the argv owner (IND-G5; the `git-argv` check, 21 outside it, measured); the whole-array builders of service-containers workshop.rs 5 and industry-host settings_phase.rs 2 ask it; the callers that stay are named in the check's `why`: helpers that take the program on their own (provision lifecycle.rs and create.rs, service-containers workshop.rs `asked`), the four crates with no path to provision (wizard checkout.rs, remanufacture read.rs, millwright mem, workshop main.rs), and xtask (lib.rs: the tag's commit, the kit, and whether tehas's v2 branch reaches a commit pull) |
+| git | clone, fetch, ls-tree, cat-file, log, push, `GIT_ASKPASS`; for xtask also `ls-remote`, `archive`, `init --bare`, a treeless `fetch --filter=tree:0` and `merge-base --is-ancestor` | provision/src/git.rs is the argv owner (IND-G5; the `git-argv` check, 15 outside it, measured); the calls whose whole command is a git ask it: service-containers workshop.rs 7 (five whole-array builders and two through its own `asked`), industry-host settings_phase.rs 2, provision lifecycle.rs and create.rs 1 each; the callers that stay are named in the check's `why`: the ssh username and the wizard's apt package name, which a reviewer judged to be no command words, and the workshop's apt package name, which follows the same reading, the four crates with no path to provision (wizard checkout.rs, remanufacture read.rs, millwright mem, workshop main.rs), and xtask (lib.rs: the tag's commit, the kit, and whether tehas's v2 branch reaches a commit pull) |
 | vipune | its CLI and `{results}` JSON | wizard/src/memory.rs |
 | tesseract, Office, PDF, RTF | the OCR program; `word/document.xml`, `ppt/slides`, `content.xml` | workshop/src/attach.rs |
 | minisign | trusted comments `tehas <tag> <file>`, `industry <tag> <file>` | xtask, provision/src/create.rs (industry's before I7 step 12), provision/src/layout/release.rs (`verify_industry` and `verify_obeya`, the check of industry's and Obeya's; industry host/release.rs's before I7 step 13; industry-host/src/release.rs since step 15 keeps industry's key and `verify`), release.yml |
@@ -597,7 +597,7 @@ that number in place of a measure.
 | `mcp-tool-names` | R1 | 38 |  | 0 |
 | `tehas-argv` | R1 | 32 |  | 0 |
 | `factory-one-way` | R2 | 31 |  | 1 |
-| `tehas-install-layout` | R1 | 49 |  | 25 |
+| `tehas-install-layout` | R1 | 49 |  | 21 |
 | `tehasbot-commands` | R2 | 4 |  | 2 |
 | `incus-argv` | R2 | 199 |  | 0 |
 | `hand-copied-tehas-fixtures` | R7 | 24 |  | 24 |
@@ -630,7 +630,7 @@ that number in place of a measure.
 | `untyped-defaults` | R4 | 141 |  | 42 |
 | `github-statuses` | R6 | 25 | 47 | 5 |
 | `tests-incus-argv` | R7 | 326 |  | 3 |
-| `tests-tehas-argv` | R7 | 68 |  | 61 |
+| `tests-tehas-argv` | R7 | 68 |  | 32 |
 | `tests-chat-wire` | R7 | 63 |  | 25 |
 | `tests-graphql-text` | R7 | 25 |  | 1 |
 | `pages-untyped` | R4 | 23 |  | 1 |
@@ -656,6 +656,34 @@ that number in place of a measure.
 | `industry-host-inward` | R8 | 0 |  | 0 |
 | `industry-host-millwright` | R8 | 0 | 1 | 0 |
 | `wire-dispatcher` | R1 | 0 |  | 0 |
+| `tehas-reads-untyped` | R6 | 121 | 111 or 103, by mapping (below) | 32 |
+| `incus-unbounded` | R6 | 0 | 0 | 10 |
+| `incus-stderr-text` | R6 | 4 | 4 | 0 |
+| `systemctl-argv` | R1 | 55 | 55 | 16 |
+| `git-argv` | R1 | 27 | 27 | 15 |
+
+The last five rows were measured later, on 2026-11-29, in the same way. At
+fork-era paths, four of them read the same files as today, and none of the
+files they allow existed at the fork, so nothing was left out.
+
+`tehas-reads-untyped` reads only some crates, so its number at fork-era
+paths depends on which fork files became which files of today. `git diff
+-M30%` from the fork gives the renames. Of the 121 places at the fork:
+
+- 12 are in files now in a crate the check does not read. Seven are now
+  industry-host's: host/check.rs 2, host/creds.rs 2, host/preflight.rs 1,
+  host/settings_phase.rs 1 and host/upgrade.rs 1. Five are now
+  service-containers': workshop.rs 3, wizard.rs 1 and obeya.rs 1.
+- 6 are in industry's backend.rs, now provision's incus/factory.rs, which
+  the check allows.
+- `crates/control` adds none.
+
+Without all 18 the number is 103. Three of these renames are matches
+under 52%: obeya.rs (36% the same), wizard.rs (42%) and backend.rs (51%).
+With their 8 places kept, it is 111. Five more places are in millwright's factory/mod.rs. Part of that
+file became factory/backend.rs, which the check allows, and those five are
+not mapped: both numbers count them. This page chooses neither number. Both
+are above the max now, 32.
 
 ### Temporary rises
 
@@ -663,13 +691,41 @@ The counts whose max is above their fork value at fork-era paths, each
 with what raised it and the step that brings it back. The trio's gate
 fails any count left above its fork value at the end, so each must be
 cleared before readiness. `provision-loop` (0 at the fork, 1 now) is no
-rise but a floor, the owner's D3 (see Floors). The one other count above
-its fork value at today's paths is `fake-github-shapes` (24): its 0 at the
-fork is a measure of the file then living elsewhere, and it is 31 at
-fork-era paths, so the number is the fake's own shape, not code added
-since.
+rise but a floor (see Floors). `incus-unbounded` is a rise: 0 at the fork
+and 10 now, at either paths. It must end at 0. The one other count above its
+fork value at today's paths is `fake-github-shapes` (24): its 0 at the fork
+is a measure of the file then living elsewhere, and it is 31 at fork-era
+paths, so the number is the fake's own shape, not code added since.
 
-None since #1671: `tests-chat-wire` (63 at the fork, 64 since #1562's answer press) fell to 56 when the terminal chat's tests went, under its fork value, so the table that listed it is empty. A pull request that raises a count above its fork value adds a row here with the step that takes it back.
+| Check | At the fork | Max now | Why | Removed by | Rough date |
+| --- | --- | --- | --- | --- | --- |
+| `incus-unbounded` | 0 | 10 | it opened at 11 with #1779, with the machine port, and counts the Incus calls that ride the runner's flat bound. Its pattern names types that did not exist at the fork, so it finds nothing there | IND-G1 B1: each call given a bound of its own lowers it, to 0 | the trio |
+
+The like-for-like number, how many Incus calls had no bound at the fork, is
+not known. A search of industry's source at 033fd78a for calls of `run_env`,
+`run_last_error`, `runner.run` and `r.run`, outside the runner itself, finds
+four lines: create.rs:2031 and :2032, archive.rs:315 and host/check.rs:36.
+By reading, the runner waits on all of these with no time limit, and all
+four can carry an Incus command. Not traced: which Incus steps reach
+create.rs's two lines, fleet's calls, and any call through a variable of
+another name. Four call lines at the fork and ten adapter lines today are
+different units, so neither stands for the other.
+
+The other four late measures are below their fork values. They opened at
+these counts: `tehas-reads-untyped` 93 (#1909), `incus-stderr-text` 4
+(#1779), `systemctl-argv` 35 (#1840) and `git-argv` 21 (#1874). What is left:
+
+- `incus-stderr-text`: none, since IND-G1 slice 8a.
+- `systemctl-argv`, 16: service-containers names.rs 4; provision create.rs
+  2; industry-loop liveness.rs 1; fleet control.rs 1, the ssh line; three
+  verbs with no unit, in service-containers service.rs and workshop.rs and
+  provision incus/argv.rs; and five `--user` verbs, in provision adopt.rs 2
+  and create.rs 3.
+- `git-argv`, 15: two apt package names, one ssh username, five in the four
+  crates with no path to provision, and seven in xtask. Its `why` names them.
+- `tehas-reads-untyped`, 32: its `why` names each.
+
+Not in the table since #1671: `tests-chat-wire` (63 at the fork, 64 since #1562's answer press) fell to 56 when the terminal chat's tests went, under its fork value. The table's one rise is `incus-unbounded`. A pull request that raises a count above its fork value adds a row here with the step that takes it back.
 
 ## Departures
 
@@ -720,7 +776,7 @@ the departure is named.
 - The workshop spawns the gate directly at workshop-sync/src/watch.rs:846. gate-client's reads, the factory's and industry's own, are named and typed since I8's second part.
 - `create::Runner` carries `github_api()` (provision/src/create.rs:178); `Backend::run(factory, &[String]) -> Output` (factory-api/src/factory.rs), now behind the `Factory` handle's named methods.
 - ~~Incus spelled by every caller (`incus-argv` 172, most through the `incus(` step helpers); no Incus adapter~~: gone at IND-G1. Every caller acts through the machine port, and the Incus adapter (provision/src/incus/) alone writes its lines (`incus-argv` 0) and reads its answers (`incus-stderr-text` 0). Since slice 13 the port's traits and their callers name no adapter: the binaries pass it in. Left, written here: the async factory API `Backend` over Incus (`provision::backend::Incus`, the adapter's incus/factory.rs) stays its own trait beside the sync port.
-- git spelled by every caller: a new check, `git-argv` 21 at IND-G5 PR 1, open, beta work. IND-G5 gives git argv one owner, crates/provision/src/git.rs, whose one fn writes the program and the arguments of a git command. The 21 are a baseline, measured from the "Outside systems" table, not a target: 7 places folded, for good (service-containers workshop.rs 5, industry-host settings_phase.rs 2), and the callers that stay are named in the check's `why`.
+- git spelled by every caller: a new check, `git-argv` 15 since the calls asked the owner (#1902 #1903 #1904), 21 at IND-G5 PR 1, open, beta work. IND-G5 gives git argv one owner, crates/provision/src/git.rs, whose one fn writes the program and the arguments of a git command. The count is a baseline, measured from the "Outside systems" table, not a target: 13 places folded, for good (service-containers workshop.rs 7, industry-host settings_phase.rs 2, provision lifecycle.rs and create.rs 1 each, fleet push.rs 2, which went whole in #1932), and the callers that stay are named in the check's `why`.
 - millwright's release tracker reads and writes through tehas's ports since I4 slice 15, and file-issue since slice 12; neither takes `Value`, search syntax or a file path now.
 - ~~fleet's own ssh transport and factory backend, which its report used~~: gone in #1932 with the report. fleet's GitHub calls went with #1741 (I4 slice 23's preparation): it opens no pull request.
 - `tehasbot` run directly, not a public tehas command (`tehasbot-commands` 2); `libexec/store check` in provision/src/adopt.rs:233,335.
@@ -787,10 +843,10 @@ pages' and Obeya's JSON). R4 stays partial.
 
 - Tests name GitHub paths in 8 files (`tests-github-paths` 27 since #1932, 28 when the concierge went in 2.0; 185 in 36 files when #1552 counted the fakes, by crate below). The fakes in `crates/testing` count in the GitHub and R4 checks since #1552: a fake shaped by the supplier's wire is an R7 break, as tehas-obeya counts its fixture: industry 77, millwright 54, workshop 37, wizard 5, testing 5, fleet 4 (engineer 1 until it went in 2.0).
 - The fake GitHub answers by path and query text, and its pages are hand-written JSON (github-client/src/fake.rs, testing/src/fake_github.rs before I4 slice 23), as are the workshop fixtures issues-pages.json, closed-issues-pages.json and ticket-pages.json.
-- Tests pin Incus's command line (`tests-incus-argv` 3 since the IND-G1 follow-up "one presence question" took the 1.x concierge check's `incus list` 6, 9 at IND-G1 slice 13 before that: the binary tests' stub `incus` 3, gate.rs, journal_command.rs and lifecycle_command.rs 1 each, under "Machines and the host"; 302 when the concierge went, five fewer since #1592 took out the old workshop containers' tests and one fewer since #1776 took the patrol's; the tests of the moved callers drive the machine port's fake since IND-G1 slices 4 to 12), tehas's (`tests-tehas-argv` 61 since IND-G1 slice 5b met IND-B16, 63 when the concierge went, 66 added at that count; 68 before I6 (#1550) took gate.rs's two order-argument asserts), the chat wire (`tests-chat-wire` 25 since the model port, 32 since the concierge went, 48 before that, 56 before the engineer went in 2.0, 64 before the terminal chat went) and GraphQL text (`tests-graphql-text` 1, 25 when #1552 added it: I4's slices 14 to 18 took the documents into the adapter, 20 to 11 to 1), all added by #1552 at their counts.
+- Tests pin Incus's command line (`tests-incus-argv` 3 since the IND-G1 follow-up "one presence question" took the 1.x concierge check's `incus list` 6, 9 at IND-G1 slice 13 before that: the binary tests' stub `incus` 3, gate.rs, journal_command.rs and lifecycle_command.rs 1 each, under "Machines and the host"; 302 when the concierge went, five fewer since #1592 took out the old workshop containers' tests and one fewer since #1776 took the patrol's; the tests of the moved callers drive the machine port's fake since IND-G1 slices 4 to 12), tehas's (`tests-tehas-argv` 32 when IND-G3 slice S4 met, 61 when IND-G1 slice 5b met IND-B16, 63 when the concierge went, 66 added at that count; 68 before I6 (#1550) took gate.rs's two order-argument asserts), the chat wire (`tests-chat-wire` 25 since the model port, 32 since the concierge went, 48 before that, 56 before the engineer went in 2.0, 64 before the terminal chat went) and GraphQL text (`tests-graphql-text` 1, 25 when #1552 added it: I4's slices 14 to 18 took the documents into the adapter, 20 to 11 to 1), all added by #1552 at their counts.
 - Hand-copied tehas samples (`hand-copied-tehas-fixtures` 24), and about 60 vendored samples no test reads.
 - Fakes in supplier terms: Backend fakes dispatch on tehas argv (industry-loop/tests/it/loop.rs:117-136, industry's before I7 step 14, rewritten in 8 files), about 20 Runner fakes match argv (the machine's lines are the adapter's over them, `over_runner`, or the machine port's fake world since IND-G1), container tests drive the machine port's fake since IND-G1 slice 9, the wizard tests drive the workshop's `/wizard/*` paths (49 literals).
-- The code host has recorded contract tests: `github-client` `src/ports/tests/recorded.rs` plays five live read-only recordings of a public repository (`src/ports/tests/samples/recorded/`) through the real `Site`, and its `#[ignore]`d recorder regenerates them. Its GraphQL and token reads wait for a recording an operator runs with the factory's credential. None yet for the other GitHub adapters (workshop-sync's and industry-host's pages are hand-written), the Incus answers, `store check` (provision's adopt tests answer it with a hand-written const), or the om tracker (industry's om tests run on tehas's fake site).
+- The code host has recorded contract tests: `github-client` `src/ports/tests/recorded.rs` plays five live read-only recordings of a public repository (`src/ports/tests/samples/recorded/`) through the real `Site`, and its `#[ignore]`d recorder regenerates them. Its GraphQL and token reads wait for a recording an operator runs with the factory's credential. None yet for the other GitHub adapters (workshop-sync's and industry-host's pages are hand-written), `store check` (provision's adopt tests answer it with a hand-written const), or the om tracker (industry's om tests run on tehas's fake site). The Incus answers have theirs since IND-G1 slice 2: `crates/provision/tests/it/incus/record.rs` is an `#[ignore]`d live recorder that writes `tests/samples/incus/live/recorded.json`, the law suite runs on the adapter over `Replay` on the `laws/` samples (`tests/it/incus/laws.rs` and `tests/it/machine_laws.rs`), and `incus/contract.rs` reads the recording's answers back.
 - Test layout: gate-client/tests/gate.rs, decision/tests/decision.rs and ticket-text/tests/neutral.rs are outside `tests/it/main.rs` (github-app's went into github-client's at I7).
 - A workspace lint lives in a crate's test: queue/tests/it/labels.rs:79-131 scans every crate; testing/tests/it/one_of_each.rs and workspace_members.rs likewise. These move into `architecture.toml` (`label-words`) or xtask.
 - The release workflow runs the gate with no browser or tsc, so it skips the page and type checks (testing/src/browser.rs:29-31).
@@ -819,8 +875,9 @@ settings), 0 since step 3 (net). The target graph, with its layers, is under
 
 ### R9 and R10
 
-Not graded at I0. R9: the 1.x list is held by `api/surface-1.0.txt`; there
-is no 2.0 list yet. Two couplings to watch: the surface generator reads 26
+Not graded at I0. R9: the 2.x list is held by `api/surface-2.0.txt`,
+written by `cargo xtask surface` from the code; the 1.x list went at I9
+(#1740), which made the surface 2.0's. Two couplings to watch: the surface generator reads 26
 source files of 12 crates by path (27 of 9 at I0; I7's new crates took
 some: provision, service-containers and workshop-sync) and names about 29 functions and consts
 (xtask/src/surface/mod.rs:105-1035), so any carve of those files moves the
