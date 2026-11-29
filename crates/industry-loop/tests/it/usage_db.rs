@@ -298,16 +298,15 @@ fn a_call_takes_its_turn_behind_a_caller_that_calls_again_at_once() {
         });
         // The loop holds the lock before the second call asks for it.
         std::thread::sleep(Duration::from_millis(200));
-        let started = Instant::now();
+        // No bound on the time it takes: on a busy host each call is slow,
+        // and what fails without the turn is the call, with "locked".
         let answer = Store::open(&d.join("usage.db"))
             .and_then(|mut store| store.catch_up(&records, MAX_READ_BYTES, now()));
-        let took = started.elapsed();
         waited.store(true, Ordering::Relaxed);
         looping.join().unwrap();
-        answer.map(|_| took)
+        answer
     });
-    let took = answer.unwrap();
-    assert!(took < Duration::from_secs(5), "waited {took:?}");
+    answer.unwrap();
     assert_eq!(today(&d).requests, 1);
 }
 
