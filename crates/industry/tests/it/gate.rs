@@ -317,14 +317,150 @@ fn gate_refuses_an_issue_that_is_not_a_number() {
     }
 }
 
-/// The usage block of `industry millwright-gate` names every word and form the
-/// gate's parser takes: a form that works but is not named reads to a person
-/// of the help as one the gate refuses, and a form added to the parser while
-/// the help is left alone comes back to that. The parser side comes from the
-/// parser: one concrete command for each of its arms, and every literal word
-/// of those arms read from `gate.rs` itself, which the help must also name.
+/// Each arm of the gate's `parse` as `gate.rs` writes it, a request it takes,
+/// and the form `industry millwright-gate`'s help gives it. Two arms can share
+/// a form, as `disk` and `disk --full` do.
+const FORMS: [(&str, &str, &str); 21] = [
+    (r#""status", "--json""#, "status --json", "status --json"),
+    (
+        r#""usage", "--json", p"#,
+        "usage --json acme-web",
+        "usage --json <project>",
+    ),
+    (r#""live", "--json""#, "live --json", "live --json"),
+    (
+        r#""factory", "drain", p"#,
+        "factory drain acme-web",
+        "drain",
+    ),
+    (
+        r#""factory", "undrain", p"#,
+        "factory undrain acme-web",
+        "undrain",
+    ),
+    (r#""factory", "hold", p"#, "factory hold acme-web", "hold"),
+    (r#""factory", "api", p"#, "factory api acme-web", "api"),
+    (
+        r#""factory", "disk", p"#,
+        "factory disk acme-web",
+        "disk [--full]",
+    ),
+    (
+        r#""factory", "disk", p, "--full""#,
+        "factory disk acme-web --full",
+        "disk [--full]",
+    ),
+    (
+        r#""factory", "clean", p"#,
+        "factory clean acme-web",
+        "clean [--dry-run]",
+    ),
+    (
+        r#""factory", "clean", p, "--dry-run""#,
+        "factory clean acme-web --dry-run",
+        "clean [--dry-run]",
+    ),
+    (
+        r#""factory", "history", p"#,
+        "factory history acme-web",
+        "history",
+    ),
+    (
+        r#""factory", "status", p"#,
+        "factory status acme-web",
+        "status",
+    ),
+    (
+        r#""factory", "history", p, "--issue", n"#,
+        "factory history acme-web --issue 12",
+        "history --issue <n>",
+    ),
+    (
+        r#""factory", "order", p"#,
+        "factory order acme-web",
+        "order",
+    ),
+    (
+        r#""factory", "order", p, "clear""#,
+        "factory order acme-web clear",
+        "order clear",
+    ),
+    (
+        r#""factory", "order", p, "--issues", list, "--only""#,
+        "factory order acme-web --issues 1,2 --only",
+        "order --issues <list> --only",
+    ),
+    (
+        r#""factory", "plugin-skills", p, "--chat", c"#,
+        "factory plugin-skills acme-web --chat obeya",
+        "plugin-skills --chat <obeya|wizard|assistant>",
+    ),
+    (
+        r#""factory", "answer", p, n, choice, "--by", by"#,
+        "factory answer acme-web 12 retry --by jules",
+        "answer <n> <choice> --by <login>",
+    ),
+    (
+        r#""factory", "question", p, n"#,
+        "factory question acme-web 12",
+        "question <n>",
+    ),
+    (
+        r#""factory", "answer", p, n, "--text", "-", "--by", by"#,
+        "factory answer acme-web 12 --text - --by jules",
+        "answer <n> --text - --by <login>",
+    ),
+];
+
+/// The patterns of the arms of `parse`'s match, but its last, from its source:
+/// each from its `[` to the `] =>` after it, with its whitespace made even. An
+/// arm this does not know how to read fails the test. So does one that joins
+/// patterns with `|` or has an `if`, as no pattern of [`FORMS`] matches it.
+fn arms() -> Vec<String> {
+    let source = include_str!("../../src/gate.rs");
+    let body = source.split_once("pub fn parse(").unwrap().1;
+    let body = body.split_once("match words.as_slice() {\n").unwrap().1;
+    let body = body.split_once("\n        _ =>").unwrap().0;
+    // rustfmt, which the gate checks, puts each arm 8 spaces in.
+    for line in body.lines() {
+        if let Some(rest) = line.strip_prefix("        ")
+            && !rest.starts_with([' ', '[', ']', '}'])
+        {
+            panic!("an arm of parse this test cannot read: {line}");
+        }
+    }
+    let mut arms = Vec::new();
+    let mut rest = format!("\n{body}");
+    while let Some((_, after)) = rest.split_once("\n        [") {
+        let (arm, next) = after.split_once("] =>").expect("an arm ends in `] =>`");
+        let even = arm.split_whitespace().collect::<Vec<_>>().join(" ");
+        arms.push(even.trim_end_matches(',').to_owned());
+        rest = format!("\n{next}");
+    }
+    arms
+}
+
+/// The gate takes the forms its help gives, and its help gives no other. A
+/// form that works but is not in the help reads as one the gate refuses. Both
+/// sides are compared whole with [`FORMS`]: the patterns of `parse`'s arms,
+/// and the list of forms in the gate's part of the help. The help gives an
+/// answer's `<choice>` as it stands, and this does not check its words. Nor
+/// does it check code around that match.
 #[test]
-fn the_usage_names_every_word_the_gate_takes() {
+fn the_gate_takes_the_forms_its_help_gives() {
+    let c = chat();
+    for (_, command, _) in FORMS {
+        assert!(
+            parse(command, &c).is_ok(),
+            "the parser no longer takes {command:?}"
+        );
+    }
+    let mut known: Vec<String> = FORMS.iter().map(|(arm, _, _)| (*arm).to_owned()).collect();
+    known.sort();
+    let mut found = arms();
+    found.sort();
+    assert_eq!(found, known, "parse's arms and FORMS differ");
+
     // The bare binary prints the usage to its standard error and exits 64.
     // Whitespace is collapsed, so a form split over two lines still matches.
     let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
@@ -338,106 +474,19 @@ fn the_usage_names_every_word_the_gate_takes() {
     );
     let usage = String::from_utf8_lossy(&out.stderr);
     let flat = usage.split_whitespace().collect::<Vec<_>>().join(" ");
-    let words: std::collections::BTreeSet<&str> = flat
-        .split_whitespace()
-        .map(|w| w.trim_matches(&['[', ']', ',', ';', '.'][..]))
-        .collect();
-
-    let c = chat();
-    for command in [
-        "status --json",
-        "usage --json acme-web",
-        "live --json",
-        "factory drain acme-web",
-        "factory undrain acme-web",
-        "factory hold acme-web",
-        "factory api acme-web",
-        "factory disk acme-web",
-        "factory disk acme-web --full",
-        "factory clean acme-web",
-        "factory clean acme-web --dry-run",
-        "factory history acme-web",
-        "factory status acme-web",
-        "factory history acme-web --issue 12",
-        "factory order acme-web",
-        "factory order acme-web clear",
-        "factory order acme-web --issues 1,2 --only",
-        "factory plugin-skills acme-web --chat obeya",
-        "factory answer acme-web 12 retry --by jules",
-        "factory answer acme-web 12 --text - --by jules",
-        "factory question acme-web 12",
-    ] {
-        assert!(
-            parse(command, &c).is_ok(),
-            "the parser no longer takes {command:?}"
-        );
-    }
-
-    // The forms as the usage names them. The three answer and question forms
-    // were once missing from the usage: that is the drift this pins.
-    for form in [
-        "status --json",
-        "live --json",
-        "usage --json <project>",
-        "factory drain",
-        "undrain",
-        "hold",
-        "api",
-        "status",
-        "disk [--full]",
-        "clean [--dry-run]",
-        "history",
-        "history --issue <n>",
-        "order",
-        "order clear",
-        "order --issues <list> --only",
-        "plugin-skills --chat <obeya|wizard|assistant>",
-        "answer <n> <choice> --by <login>",
-        "answer <n> --text - --by <login>",
-        "question <n>",
-    ] {
-        assert!(
-            flat.contains(form),
-            "the usage does not name {form:?}:\n{usage}"
-        );
-    }
-
-    // Every literal word of an arm of `parse`, taken from the parser's own
-    // source, must stand in the usage: a new flag or word cannot enter the
-    // parser and stay hidden from the help. Should an arm be written over
-    // several lines, the scan loses a word and the guard below says so, so
-    // the scan is read again on purpose.
-    let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-    for line in include_str!("../../src/gate.rs")
-        .lines()
-        .skip_while(|l| !l.trim_start().starts_with("pub fn parse"))
-    {
-        let line = line.trim();
-        if line.starts_with("_ =>") {
-            break;
-        }
-        if !line.starts_with("[\"") {
-            continue;
-        }
-        let mut rest = line;
-        while let Some(open) = rest.find('"') {
-            let after = &rest[open + 1..];
-            let Some(close) = after.find('"') else { break };
-            taken.insert(&after[..close]);
-            rest = &after[close + 1..];
-        }
-    }
-    for word in [
-        "factory", "--json", "--issues", "--only", "answer", "question", "--text", "--by",
-    ] {
-        assert!(
-            taken.contains(word),
-            "the scan of parse's arms lost {word:?}"
-        );
-    }
-    for word in &taken {
-        assert!(words.contains(*word), "the usage does not name {word:?}");
-    }
+    let (_, list) = flat
+        .split_once("SSH_ORIGINAL_COMMAND when it is exactly ")
+        .expect("the gate's list of forms");
+    let (list, _) = list
+        .split_once(", each of a <project>")
+        .expect("the end of the gate's list of forms");
+    let list = list.replace(", or factory ", ", ").replace(" or ", ", ");
+    let mut given: Vec<&str> = list.split(", ").collect();
+    given.sort_unstable();
+    let mut forms: Vec<&str> = FORMS.iter().map(|(_, _, form)| *form).collect();
+    forms.sort_unstable();
+    forms.dedup();
+    assert_eq!(given, forms, "the gate's help and FORMS differ");
 }
 
 #[test]
