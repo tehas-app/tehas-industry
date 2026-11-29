@@ -929,12 +929,12 @@ async fn a_budget_taken_out_and_put_back_says_its_problems_again() {
     spent.add(false, "a", usage::day_of(T), 0, 1);
     ledger.set(Totals::Known(spent));
     let log = tick(&fake, &with, None, &ledger, &mut m, T + 90).await;
-    assert!(log.iter().any(|l| *l == unknown), "{log:?}");
+    assert!(log.contains(&unknown), "{log:?}");
     let log = tick(&fake, &without, None, &ledger, &mut m, T + 120).await;
-    assert!(!log.iter().any(|l| *l == unknown), "{log:?}");
+    assert!(!log.contains(&unknown), "{log:?}");
     let log = tick(&fake, &with, None, &ledger, &mut m, T + 150).await;
     assert!(
-        log.iter().any(|l| *l == unknown),
+        log.contains(&unknown),
         "said again on the same day: {log:?}"
     );
 }
