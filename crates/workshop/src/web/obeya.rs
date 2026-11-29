@@ -66,7 +66,7 @@ struct Plans {
     read_at: Option<i64>,
 }
 
-/// A refusal of the release routes: its status and its sentence.
+/// A refusal: its status and its sentence.
 type Refusal = (StatusCode, String);
 
 fn refusal(status: StatusCode, why: &str) -> Refusal {
@@ -489,8 +489,9 @@ impl App {
         };
         let note = {
             let _moves = tab.moves.lock().await;
-            let Some(view) = lock(&tab.synced).view.clone() else {
-                return error(StatusCode::CONFLICT, UNREAD_QUEUE);
+            let view = match self.synced_view(f) {
+                Ok(v) => v,
+                Err((status, why)) => return error(status, &why),
             };
             let order = match self.store.order(f) {
                 Ok(o) => queue::reconcile(&o, &view),
@@ -961,8 +962,9 @@ impl App {
             .get(f)
             .ok_or_else(|| Box::new(not_found()))?;
         let _moves = tab.moves.lock().await;
-        let Some(view) = lock(&tab.synced).view.clone() else {
-            return Err(refuse(StatusCode::CONFLICT, UNREAD_QUEUE));
+        let view = match self.synced_view(f) {
+            Ok(v) => v,
+            Err((status, why)) => return Err(refuse(status, &why)),
         };
         let order: Order = self
             .store
@@ -1578,17 +1580,24 @@ impl App {
         }
     }
 
+    /// The synced queue view of `f`, or a 409 with [`UNREAD_QUEUE`] when
+    /// there is none.
+    fn synced_view(&self, f: &str) -> Result<View, Refusal> {
+        self.board
+            .tabs
+            .get(f)
+            .and_then(|tab| lock(&tab.synced).view.clone())
+            .ok_or_else(|| refusal(StatusCode::CONFLICT, UNREAD_QUEUE))
+    }
+
     /// Refused while ticket `number` of `f`, or an epic it belongs to with
     /// a part underway, is being planned or built, since its text is kept
     /// (A13), and before the first sync, since that cannot be told. Read
     /// from the synced queue view.
     fn unfrozen(&self, f: &str, number: u64) -> Result<(), Box<Response<Out>>> {
         let view = self
-            .board
-            .tabs
-            .get(f)
-            .and_then(|tab| lock(&tab.synced).view.clone())
-            .ok_or_else(|| refuse(StatusCode::CONFLICT, UNREAD_QUEUE))?;
+            .synced_view(f)
+            .map_err(|(status, why)| refuse(status, &why))?;
         match rules::text_frozen(&view, number) {
             Some(why) => Err(refuse(StatusCode::CONFLICT, &why)),
             None => Ok(()),

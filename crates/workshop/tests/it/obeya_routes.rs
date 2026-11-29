@@ -23,9 +23,8 @@ use queue::{Epic, State, View};
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
-    AccountKind, Actor, At, BlueprintWrites, Blueprints, Board, Caller, CloseReason, CodeHost,
-    CodeHostWrites, Got, Identity, Mark, Marker, MeterRow, Outcome, Passing, Realm, Scope, Sent,
-    Site, Standing, TicketKey, TicketWrites, Tickets, Write,
+    AccountKind, Actor, At, Caller, CloseReason, CodeHost, CodeHostWrites, Got, Mark, Marker,
+    Outcome, Passing, Realm, Scope, Sent, Site, Standing, TicketKey, Write,
 };
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
@@ -107,12 +106,25 @@ impl Tracker {
             world.clone().ticket(n, |t| t.title(&format!("Filed {n}")));
         }
         let refuse: Arc<Mutex<Option<Outcome>>> = Arc::default();
-        let refusing: Arc<dyn Site> = Arc::new(Refusing {
-            inner: crate::ports_fake::Counted::new(&world).site(),
-            refuse: Arc::clone(&refuse),
-        });
+        // A site whose press handles are refused with the outcome `refuse`
+        // holds, while it holds one; everything else is the counted
+        // site's.
+        let r = Arc::clone(&refuse);
+        let hooks = crate::ports_forward::Hooks {
+            ticket_writes: Some(Arc::new(move |site: &dyn Site, by, c| {
+                if let Some(o) = r.lock().unwrap().clone() {
+                    return Err(o);
+                }
+                site.ticket_writes(by, c)
+            })),
+            ..crate::ports_forward::Hooks::default()
+        };
+        let refusing: Arc<dyn Site> = Arc::new(crate::ports_forward::PassSite::with(
+            crate::ports_fake::Counted::new(&world).site(),
+            hooks,
+        ));
         let shaped = crate::github_shaped::Shaped::new(refusing, &world, REPO, &[42, 43, 44]);
-        let person = crate::ports_fake::PersonSite::new(Arc::new(shaped.clone()));
+        let person = crate::ports_fake::PersonSite::new(shaped.site());
         Tracker {
             world,
             refuse,
@@ -294,58 +306,6 @@ fn ticket_no(k: &TicketKey) -> u64 {
     }
 }
 
-/// A site whose press handles are refused with the outcome `refuse`
-/// holds, while it holds one; everything else is `inner`'s.
-struct Refusing {
-    inner: Arc<dyn Site>,
-    refuse: Arc<Mutex<Option<Outcome>>>,
-}
-
-impl Site for Refusing {
-    fn realms(&self) -> &[Realm] {
-        self.inner.realms()
-    }
-    fn tickets(&self, by: &Actor, c: Caller) -> Got<Box<dyn Tickets + Send>> {
-        self.inner.tickets(by, c)
-    }
-    fn ticket_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn TicketWrites + Send>> {
-        if let Some(o) = self.refuse.lock().unwrap().clone() {
-            return Err(o);
-        }
-        self.inner.ticket_writes(by, c)
-    }
-    fn blueprints(&self, by: &Actor, c: Caller) -> Got<Box<dyn Blueprints + Send>> {
-        self.inner.blueprints(by, c)
-    }
-    fn blueprint_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
-        self.inner.blueprint_writes(by, c)
-    }
-    fn code_host(&self, by: &Actor, c: Caller) -> Got<Box<dyn CodeHost + Send>> {
-        self.inner.code_host(by, c)
-    }
-    fn code_host_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
-        self.inner.code_host_writes(by, c)
-    }
-    fn identity(&self, by: &Actor, c: Caller) -> Got<Box<dyn Identity + Send>> {
-        self.inner.identity(by, c)
-    }
-    fn board(&self, by: &Actor, c: Caller) -> Got<Box<dyn Board + Send>> {
-        self.inner.board(by, c)
-    }
-    fn meter(&self) -> Vec<MeterRow> {
-        self.inner.meter()
-    }
-    fn mark_name(&self, mark: &Mark) -> String {
-        self.inner.mark_name(mark)
-    }
-    fn marker_text(&self, marker: &Marker) -> String {
-        self.inner.marker_text(marker)
-    }
-    fn until(&self, until: At) -> Arc<dyn Site> {
-        self.inner.until(until)
-    }
-}
-
 /// The bumps' pull requests as GitHub numbers them in these tests, from
 /// #77 on, with GitHub's addresses: the World numbers a change after its
 /// tickets, and Obeya's samples name #77. A change the World opened before
@@ -411,61 +371,33 @@ fn pull_link(n: u64) -> tehas_ports::WebLink {
     tehas_ports::WebLink::new(format!("https://github.com/{REPO}/pull/{n}")).unwrap()
 }
 
-/// A site whose code host numbers the bumps as [`Bumps`] does.
-struct Bumped {
-    inner: Arc<dyn Site>,
-    bumps: Arc<Bumps>,
-}
-
-impl Site for Bumped {
-    fn realms(&self) -> &[Realm] {
-        self.inner.realms()
+/// A site whose code host numbers the bumps as [`Bumps`] does:
+/// [`crate::ports_forward::PassSite`] with its code host handles wrapped
+/// in [`Host`], and an `until` that re-wraps its own view.
+fn bumped(inner: Arc<dyn Site>, bumps: Arc<Bumps>) -> Arc<dyn Site> {
+    let mut hooks = crate::ports_forward::Hooks::default();
+    {
+        let bumps = Arc::clone(&bumps);
+        hooks.code_host = Some(Arc::new(move |site: &dyn Site, by, c| {
+            Ok(Box::new(Host {
+                inner: site.code_host(by, c)?,
+                bumps: Arc::clone(&bumps),
+            }))
+        }));
     }
-    fn tickets(&self, by: &Actor, c: Caller) -> Got<Box<dyn Tickets + Send>> {
-        self.inner.tickets(by, c)
+    {
+        let bumps = Arc::clone(&bumps);
+        hooks.code_host_writes = Some(Arc::new(move |site: &dyn Site, by, c| {
+            Ok(Box::new(Host {
+                inner: site.code_host_writes(by, c)?,
+                bumps: Arc::clone(&bumps),
+            }))
+        }));
     }
-    fn ticket_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn TicketWrites + Send>> {
-        self.inner.ticket_writes(by, c)
-    }
-    fn blueprints(&self, by: &Actor, c: Caller) -> Got<Box<dyn Blueprints + Send>> {
-        self.inner.blueprints(by, c)
-    }
-    fn blueprint_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
-        self.inner.blueprint_writes(by, c)
-    }
-    fn code_host(&self, by: &Actor, c: Caller) -> Got<Box<dyn CodeHost + Send>> {
-        Ok(Box::new(Host {
-            inner: self.inner.code_host(by, c)?,
-            bumps: Arc::clone(&self.bumps),
-        }))
-    }
-    fn code_host_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
-        Ok(Box::new(Host {
-            inner: self.inner.code_host_writes(by, c)?,
-            bumps: Arc::clone(&self.bumps),
-        }))
-    }
-    fn identity(&self, by: &Actor, c: Caller) -> Got<Box<dyn Identity + Send>> {
-        self.inner.identity(by, c)
-    }
-    fn board(&self, by: &Actor, c: Caller) -> Got<Box<dyn Board + Send>> {
-        self.inner.board(by, c)
-    }
-    fn meter(&self) -> Vec<MeterRow> {
-        self.inner.meter()
-    }
-    fn mark_name(&self, mark: &Mark) -> String {
-        self.inner.mark_name(mark)
-    }
-    fn marker_text(&self, marker: &Marker) -> String {
-        self.inner.marker_text(marker)
-    }
-    fn until(&self, until: At) -> Arc<dyn Site> {
-        Arc::new(Bumped {
-            inner: self.inner.until(until),
-            bumps: Arc::clone(&self.bumps),
-        })
-    }
+    hooks.until = Some(Arc::new(|pass, until| {
+        Arc::new(pass.rebase(pass.inner().until(until)))
+    }));
+    Arc::new(crate::ports_forward::PassSite::with(inner, hooks))
 }
 
 /// A code host handle that answers in GitHub's numbers of the bumps.
@@ -1197,7 +1129,7 @@ impl Report {
             workshop::report::REPO,
             &[1],
         );
-        let person = crate::ports_fake::PersonSite::new(Arc::new(shaped.clone()));
+        let person = crate::ports_fake::PersonSite::new(shaped.site());
         Report {
             world,
             person,
@@ -1306,10 +1238,7 @@ async fn rig_kept(
         Arc::clone(&runs) as Arc<dyn workshop::console::Consoles>,
     )]));
     let bumps = Arc::new(Bumps::default());
-    let site: Arc<dyn Site> = Arc::new(Bumped {
-        inner: tracker.site(),
-        bumps: Arc::clone(&bumps),
-    });
+    let site: Arc<dyn Site> = bumped(tracker.site(), Arc::clone(&bumps));
     let milestone_sites = workshop_sync::milestones::Sites {
         queue: workshop_sync::github::QueueSite::new(Arc::clone(&site), None),
         person: Some(site),
