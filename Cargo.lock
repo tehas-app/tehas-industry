@@ -1320,6 +1320,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a611d15b50743feb4c76b7d03edcb0e64f399c26961e4efe6975bc398be6aa3d"
 
 [[package]]
+name = "redact"
+version = "0.1.0"
+
+[[package]]
 name = "regex"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2277,6 +2281,7 @@ dependencies = [
  "hyper-util",
  "net",
  "queue",
+ "redact",
  "serde",
  "serde_json",
  "settings",
