@@ -13,7 +13,9 @@ repository. Each of them breaks with no warning when a public name changes,
 so the names are written down and a test holds them.
 
 2.0 is a major release. What it changed is listed once, in "Changed in
-2.0", each change with its readers.
+2.0", each change with its readers. "Contract changes by date" lists
+them by the day and the pull request that made each, with the changes to
+an answer or refusal that section does not say.
 
 ## The rules
 
@@ -2489,6 +2491,76 @@ and moves its row into a section of its own above. The plan's I9, "What
 tehas 2.0 removes", has the whole list and the order.
 
 None at present.
+
+## Contract changes by date
+
+Every pull request since v2.0.0-alpha.1 that changed this contract, the
+public surface, or an answer or refusal a reader sees, by the day it
+landed (OD 16). A date is that day on `refactor/coding-standard-v2`, in
+UTC. A pull request carried by a merge train names the train's commit and
+the train. The last column says whether "Changed in 2.0" above says the
+change. This list says when; the sections above say what each change
+means and who reads it, and win where the two differ.
+
+| Date | PR | Change | In "Changed in 2.0" |
+| --- | --- | --- | --- |
+| 2026-11-25 | #1772 | Removed 1.0 settings load as ignored (car 0) | yes |
+| 2026-11-25 | #1776 | Patrol removed (B62) | yes |
+| 2026-11-25 | #1780 | changes_unread sample; row unread reserved for 2.2 (B77) | yes |
+| 2026-11-26 | #1781 (57de3bf2) | /tickets, /releases gain `left_out: [{issue, why}]` (B78) | yes |
+| 2026-11-26 | #1778 (d309aa46) | Engineer, scoring, rubrics, `cross-project` label removed (B61) | yes |
+| 2026-11-26 | #1783 (7e236622) | factory-api old twins pub(crate), surface -10 (G9 A) | yes |
+| 2026-11-26 | #1784 (c0bc862c) | Status::planning and StatusLines::planning become Option; whole reads (G11) | yes |
+| 2026-11-26 | #1785 (0d786ed9) | [backend]/[machine] and Shaping building, surface -14 (B75, B73) | yes |
+| 2026-11-26 | #1786 (df22da61) | /auth/frame and gateway pass-through become contract (B76) | yes |
+| 2026-11-26 | #1790 (6b3add81) | 16 factory-api builders Why::Internal, surface -16 (G9 C) | yes |
+| 2026-11-26 | #1795 (5183be37) | LimitSet::args, HostMessageSet::args pub(crate), surface -2 (G9 B) | yes |
+| 2026-11-26 | #1793 (5f67947e) | [release] roll values on the surface (B26) | yes |
+| 2026-11-26 | #1794 (8cab3b4d) | Obeya pin floor v1.0.0-alpha.1, below refused 78 (B71b) | yes |
+| 2026-11-26 | #1799 (8525f57b) | An Obeya act answer is the ticket after the act (contract text; the samples already showed it); ask_candidates retired (B70d) | yes |
+| 2026-11-26 | #1787 (c3fd3504) | Deletions close at beta.1; add-only through 2.x (B19a) | yes |
+| 2026-11-26 | #1788 (29aab7b9) | Refusal sentences: four frozen, others for a person; status gives the class (B79 line) | yes |
+| 2026-11-26 | #1789 (2fbf8d0e) | releases hint on a milestones change (B80) | yes |
+| 2026-11-26 | #1805 (d1493151) | Concierge removed (B60) | yes |
+| 2026-11-26 | #1792 (a9cd555f) | 422 among a refusal's classes | yes |
+| 2026-11-26 | #1798 (9eb2952f) | A ticket hint on the stream when its acts or logbook change (B82) | yes |
+| 2026-11-26 | #1801 (dafad259) | Obeya's install compares .sha256 and takes the program alone (B81) | yes |
+| 2026-11-26 | #1806 (e6c43014) | The version-key rule names the answers that carry none | yes |
+| 2026-11-26 | #1811 (e6ccc081) | MW_PASS_MINUTES wins over [workshop] pass_minutes (text) | yes |
+| 2026-11-26 | #1816 (ddc984f4) | /change refused (409) while the ticket or its epic is built (B84) | yes |
+| 2026-11-26 | #1821 (ad8aca21) | Incus 7.6's "Instance not found" line on an exec reads as a missing machine, where it read as the guest's exit 1. A root disk usage of -1 reads as not known, and the disk guard says "how much of the disk the factories hold is unknown: no usage for <factory>" | no |
+| 2026-11-26 | #1823 (c22f742a) | `factory create`'s machine steps go through the machine port. Its start is a question bounded at 25 s, and a failed start quotes Incus's words. A failed network device write says `give the machine its own network device: ...`. A state that does not read stops the create. A memory limit is said in its largest whole unit (`4GiB`, not `4096MiB`), and one Incus would not take stops the create. `useradd` and `daemon-reload` end after 120 s | yes |
+| 2026-11-26 | #1825 (853df10c) | Releases download with no credential; deploy/install loses its token flags | yes |
+| 2026-11-26 | #1851 (3ac015c1) | The rules name `retired.names`'s exceptions: a setting 2.0 ignores, a secret the upgrade unsets, and a name that moved to building or internal leave the list with no `retired.names` line. New section "A factory without industry". `retired.names` takes four surface lines that had gone with no line: `command industry engineer`, `label cross-project`, `exit industry 69` and `bridge-menu-item concierge`. The internal builders' table, said twice, is said once | no; the removals themselves are |
+| 2026-11-27 | #1850 (f507aba0) | Each run of `factory create`'s install and an upgrade's install on the machine has a bound: 2 h for tehas's installer, `install.sh`, `bootstrap.sh`, `tehas setup` and `tehas update`, 30 min for the rest. A run ended in the machine says `<step>: ended by its limit: <its last line>`, one the host stops waiting for `<step>: incus: no answer in <bound>` | yes |
+| 2026-11-27 | #1853 (d97ae049) | The doctor and init's next lines ask `incus query .../state` where they asked `incus info`, and the doctor no longer runs `exec -- true`. A failure's text is cut at 256 characters | yes, not the cut at 256 |
+| 2026-11-27 | #1854 (0bd8a774) | The disk guard's cycles read ends in the machine at 75 s and its call at 120 s, where it was 90 s on the host. A command it could not run says `<command>: incus: no answer in <bound>`, where it said `incus: incus: ...`. archive's removal of its export ends after 30 min. A machine state whose disk figure does not read is said, `<factory>: its machine's state: <why>` | yes |
+| 2026-11-27 | #1867 (457529ca) | The machine port's contract step: "What is internal" lists provision's machine port, its Incus adapter and its fake, and "Incus goes through the machine port" says the bounds, the failure words and what is asked of Incus. provision's internal names that went are in `retired.names`. No surface line changes | yes |
+| 2026-11-27 | #1871 (4047d9e0) | The example login in two of the contract's samples (the answer press's `by`, a ticket's `author`) is a made-up name. No field or meaning changes | no; it changes nothing a reader reads |
+| 2026-11-27 | #1836 (be7de581) | A command the host runner starts with no bound of its own ends after 30 min with `<program>: no answer in 1800s`, and `factory adopt`'s move of the state over ssh after 2 h. With no terminal, a command ended at its bound ends its process group with it. `industry upgrade` brings the workshop's container up to date in a unit of its own, `industry-upgrade-workshop.service`, waits for it 2 h, and says `bring the workshop's container up to date: systemd-run: no answer in 7200s: ...` when it runs out | no; it says the host's bound only as "the host's alone" |
+| 2026-11-27 | #1876 (d2158166) | A machine reads as missing only on Incus's own absence lines. `Error: Project not found` faults the state read, naming the question and quoting Incus's line, where every machine read as missing: the fleet report, the destroy question and the resize check say so. The hold read and the upgrade's removal fault too | no |
+| 2026-11-27 | #1884 (eb163270) | The doctor fails with `<factory>: <why>` where a broken machine read passed the factory as not made yet. The upgrade says `cannot tell whether the workshop container is here: <why>; workshop create brings it up` where it said `no workshop container here` | no |
+| 2026-11-27 | #1879 (7bdfc8e5) | `industry doctor` and `industry init` warn when the host's Incus client has selected another project than the one industry uses. A warning only: it stops nothing | no |
+| 2026-11-27 | #1895 (354addee) | `[backend] project` (building) names the Incus project of industry's machines, and the machine lines carry `--project=<name>`. A name that is not lowercase letters, digits and `-` stops the settings. The surface gains `flag industry doctor --project`, `flag industry factory create --project` and `flag industry upgrade --project` | no |
+| 2026-11-28 | #1910 (e2c18ea5) | provision reads a factory's answer through factory-api's typed readers. The surface gains 19 `factory-api` lines: `Factory::limit_read`, `drain_read`, `drain_wait_read`, `api_read`, `status_read`, `limit_clear_ok`, `api_outcome`, `ReadFailure`, `ApiOutcome`, `Api::read`, `History::read`, `DiskCycles::read`, `Rules::read` and `factory::shown`, with their variants. The adopt probe on standard output that is not UTF-8 says `tehas api: not UTF-8` | yes, not the adopt probe's words |
+| 2026-11-28 | #1911 (3294872d) | millwright reads through the same readers. The surface gains `Factory::status_read_any`, `Asked::run_history`, `Asked::run_history_lines`, `Status::read`, `HistoryLines::read` and `disk::Disk::read` | yes |
+| 2026-11-28 | #1912 (5520bd68) | fleet, industry and industry-loop read through the same readers. The surface gains `factory::api_read_ok`, `Factory::host_message_list_read`, `Asked::run_answer`, `Asked::run_question`, `StartAsk::recorded` and `RefreshAsk::read`. Three failure lines now name the command: fleet's report (`tehas api: ssh: ...`), the loop's tick note (`no api answer: tehas api: exit 78: ...`) and its alerts (`host messages unreadable: tehas host-message list: ...`) | yes, not the three lines |
+| 2026-11-28 | #1915 (cce3e280) | init's settings phase asks the machine port for its runs on the host as a user (`HostRunner::ask_as`, `provision::host_as_user`, internal). The same commands and words | yes |
+| 2026-11-29 | #1924 (406e557a, in #1941) | `industry`'s help names `answer` and `question` among the forms `millwright-gate` takes, and the words an answer's `<choice>` can be. "Borderline names" says the words a gate run carries over SSH are not on the list, and the command with `--repo` and `--state` is. The gate takes what it did | no; no name or answer changes |
+| 2026-11-29 | #1932 (75e2450c, in #1946) | fleet's push and report entry points, which no command called, are gone. "Changed in 2.0" no longer names fleet as a reader of factory-api's builders and readers. 14 internal names join `retired.names`. No surface line changes | yes |
+| 2026-11-29 | #1947 (3bd21c4b) | `LOWEST`'s rule says the v2.0.0 prereleases order by stage, alpha before beta before rc, then by number, so v2.0.0-alpha.1 takes every one from alpha.1 on. No code outside the tests changes | yes |
+| 2026-11-29 | #1954 (9d92101f, in #1956) | A call to `usage.db` that waits for the lock takes its turn behind a caller that calls again at once, so it no longer fails with "database is locked" after its 15 s there | no; a fix, no words change |
+| 2026-11-29 | #1955 (9d92101f, in #1956) | `industry upgrade` and `industry bootstrap` check a downloaded tarball against its `.sha256`, as `sha256sum` writes it, before the signature. New refusals: `<file>.sha256 is not the line sha256sum writes for <file>: ...` and `<file>: its SHA-256 is not the one <file>.sha256 names` | yes |
+| 2026-11-29 | #1963 (776fa0c0, in #1967) | Each Incus write has a bound of its own. A launch and a push keep 30 min; a resize and a network device change end at 2 min, a program's push at 5 min and its move into place at 2 min, the bridge probe's launch at 5 min. The line names the write: `incus: no answer in 120s, the bound on a resize`, where it said `incus: no answer in 1800s`. The internal unbounded forms join `retired.names` | yes |
+| 2026-11-29 | #1966 (776fa0c0, in #1967) | The checks fold keeps the newest run of each App, workflow, event and name (Decided 129 as amended, tehas#3251), so a newer run of the same workflow and event supersedes a failed older one. `stuck` can say `checks=unreadable` where it answered before, and the version bump's Release gate and `release.can` can refuse with `Whether the version bump can be merged is not known yet.` where they decided | yes |
+
+The other pull requests that touched the contract, the surface,
+`retired.names` or CHANGELOG.md in that time changed none of what a reader
+of the contract reads: the version and changelog of each beta (#1855,
+#1875, #1896, #1905, #1918, #1968), the changelog's tests note (#1873),
+the 1.0 plan's path in the rules (#1797), the changelog's runbook order
+(#1791), the vendored LICENSE and NOTICE (#1965), and internal names
+joining `retired.names` (#1777, #1868, #1894).
 
 ## Appendix: notes from the first draft
 
