@@ -6265,15 +6265,56 @@ fn is_time(v: &Value) -> bool {
     })
 }
 
+/// The two sample envelopes of tehas's events spec (tehas
+/// `docs/specs/2026-11-22-events.md`, "The envelope", at 2c892c20). The
+/// second has a `source`, which tehas leaves out.
+const SPEC_SAMPLES: [&str; 2] = [
+    r#"{"api": 1, "event": "cycle.ended", "when": "after", "key": "12-3",
+ "at": "2026-11-22T13:20:00Z",
+ "data": {"cycle": "12-3", "blueprint": 12, "started": "2026-11-22T11:20:00Z",
+          "ended": "2026-11-22T13:20:00Z", "end": "failed", "outcome": "failed",
+          "status": 10, "parked": true, "change": 9}}"#,
+    r#"{"api": 1, "source": "tehas-tehas", "event": "cycle.started", "when": "after",
+ "key": "12-4", "at": "2026-11-22T13:25:00Z",
+ "data": {"cycle": "12-4", "blueprint": 12, "started": "2026-11-22T13:25:00Z",
+          "how": "approved", "by": "alice"}}"#,
+];
+
+/// What is wrong with the envelope `e`, or nothing. Its fields are held to
+/// `page`. `fits` reads no patterns, so its key and `at` are checked here.
+fn envelope_fits(e: &Value, page: &Value) -> Result<(), String> {
+    fits(e, page)?;
+    let key_ok = e["key"].as_str().is_some_and(|k| {
+        (1..=200).contains(&k.chars().count()) && !k.chars().any(char::is_whitespace)
+    });
+    if !key_ok {
+        return Err(format!("key {} is not a key", e["key"]));
+    }
+    if !is_time(&e["at"]) {
+        return Err(format!("at {} is not a whole-second UTC time", e["at"]));
+    }
+    Ok(())
+}
+
 /// Each envelope the stream sends is an event a page raises of tehas's
 /// schema: the envelope fits the vendored `api/event-page.schema.json` and
 /// its payload the vendored schema of its name. `fits` reads no patterns, so
 /// the envelope's key and `at`, and the payload's `started`, `ended`, `at`,
 /// `until` and `set`, are checked by hand here: a stream that writes
-/// `at: "yesterday"` must not pass.
+/// `at: "yesterday"` must not pass. The spec's own samples pass the same
+/// checks of the envelope and its payload, so a check that takes too little
+/// fails here.
 #[test]
 fn the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec() {
     let page = tehas_page_schema();
+    for text in SPEC_SAMPLES {
+        let e: Value = serde_json::from_str(text).unwrap();
+        envelope_fits(&e, &page).unwrap_or_else(|why| panic!("the spec's sample: {why}"));
+        let name = e["event"].as_str().unwrap();
+        fits(&e["data"], &tehas_schema(name))
+            .unwrap_or_else(|why| panic!("the spec's sample of {name}: {why}"));
+    }
+
     let sse = std::fs::read_to_string(format!("{}/events.envelopes.sse", samples::DIR)).unwrap();
     let mut names = Vec::new();
     for block in sse.split("\n\n").filter(|b| !b.is_empty()) {
@@ -6287,16 +6328,7 @@ fn the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec() {
             continue;
         }
         let e: Value = serde_json::from_str(&line("data: ").unwrap()).unwrap();
-        fits(&e, &page).unwrap_or_else(|why| panic!("{block}: {why}"));
-        let key_ok = e["key"].as_str().is_some_and(|k| {
-            (1..=200).contains(&k.chars().count()) && !k.chars().any(char::is_whitespace)
-        });
-        assert!(key_ok, "{block}: key {} is not a key", e["key"]);
-        assert!(
-            is_time(&e["at"]),
-            "{block}: at {} is not a whole-second UTC time",
-            e["at"]
-        );
+        envelope_fits(&e, &page).unwrap_or_else(|why| panic!("{block}: {why}"));
         assert_eq!(e["source"], FACTORY, "every envelope names its factory");
         assert_eq!(e["event"], event.as_str(), "the SSE name is the event's");
         assert_eq!(
