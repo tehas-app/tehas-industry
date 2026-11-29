@@ -32,7 +32,7 @@ or the wrong one.
 | State and mergeable words (OPEN, CLOSED, MERGED, CONFLICTING, MERGEABLE) | the GitHub adapter, read into tehas-ports' `State` and `Mergeable` | `github-state-words` 0 since I4 (71 at the fork). Open: the check reads upper-case words in `src`; the wizard's stranger's reads compare REST's lower-case `state` (wizard/src/tools.rs:303), with `Anonymous` until 2.1 |
 | The generic call shape `call(method, path, Value)` | none since I4 slice 23: github-client's `Client` went with nothing calling it, and workshop-sync's `Gh::as_person` at slice 20b | `github-calls` 5, the wizard's calls of the workshop's own routes (wizard/src/workshop.rs:135-200), which share the shape and are no GitHub call, and `github-calls-split` 0 (62 and 30 at e0c2fdae, before I4 moved the callers onto tehas's ports) |
 | GitHub's HTTP statuses branched on | github-client, as named outcomes (`Outcome`) | `github-statuses` 5 (47 at the fork at fork-era paths): workshop/src/web.rs:1652,3160 and web/obeya.rs:1611,1858,1863 branch on the status of the wizard's own `wizard_api::Reply`, not GitHub's; open, beta work: give those replies a named outcome. The check reads a fixed list of files |
-| Failures read from error text ("GitHub answered 401", `is_spent`, "(404)") | github-client's message text | `github-error-text` 1 (7 at the fork): industry-host/src/github_setup.rs:512 reads "(404)" from the App setup's reason; open, beta work: a named outcome from `app::installation` |
+| Failures read from error text ("GitHub answered 401", `is_spent`, "(404)") | github-client's message text | `github-error-text` 0 (7 at the fork), for good: the App setup's missing installation is `app::Installation::Missing` |
 | GitHub URL forms, remote to owner/name | none | `github-remote-parse` 16 in 7 files: industry-host/src/github_setup.rs:372-374, remanufacture/src/lib.rs:169-171, service-containers/src/workshop.rs:1164-1166,1667, workshop-sessions/src/ask.rs:310,489, workshop-sync/src/github.rs:952-953 and progress.rs:803, workshop/src/ticket_parts.rs:75. Open, beta work: one parser in github-client |
 | github.com web URLs | none | `github-web-urls` 16 since the patrol went in 2.0, by line in Floors (floors and open lines); JS again in workshop/assets/industry-chat-queue.model.js and workshop/assets/milestones.js, which the check does not read |
 | The `gh` CLI's token | github-client's `ports::GhLogin` (the operator's site) | `gh-token` 1: provision/src/github.rs:212 asks `gh auth token` itself; open, beta work: ask `GhLogin`. fleet's went in #1932 |
@@ -635,7 +635,7 @@ that number in place of a measure.
 | `github-calls` | R2 | 63 |  | 5 |
 | `github-calls-split` | R2 | 31 |  | 0 |
 | `github-state-words` | R1 | 71 |  | 0 |
-| `github-error-text` | R6 | 7 |  | 1 |
+| `github-error-text` | R6 | 7 |  | 0 |
 | `github-remote-parse` | R1 | 16 |  | 16 |
 | `github-web-urls` | R1 | 23 |  | 16 |
 | `gh-token` | R1 | 3 |  | 1 |
@@ -886,7 +886,7 @@ wire #1948, the stranger's reader #1767, the pages' and Obeya's JSON #1949
 
 ### R6 Failures in the adapter
 
-- Failures classified by error text (`github-error-text` 1): industry-host/src/github_setup.rs:512 reads "(404)" from the App setup's reason. Open, beta work: a named outcome from `app::installation` clears it.
+- Failures classified by error text: none (`github-error-text` 0, for good). The last, industry-host/src/github_setup.rs reading "(404)" from the App setup's reason, went at D2 slice C3: `app::installation` answers `Installation::Missing`.
 - GitHub statuses branched on outside the adapter (`github-statuses` 5, added by #1552): workshop/src/web.rs:1648,3152 and web/obeya.rs:1652,1899,1904 branch on the status of the wizard's own `wizard_api::Reply`, not GitHub's. Open, beta work: named outcomes for those replies.
 - Time limits and caches in the web layer: workshop web.rs:195-212,1053,1081,1134, web/obeya.rs:41,51,1253, web/debug_output.rs:41-44,96, fragment.rs:29; industry reviews.rs:466, tick.rs:888.
 - Retries outside adapters: workshop-sync/src/assistant.rs:119-163 (the model, 10 tries); industry-host/src/settings_phase.rs:130-154, github_setup.rs:406-433, creds.rs:331-375, check.rs:49,318 (shell loops).

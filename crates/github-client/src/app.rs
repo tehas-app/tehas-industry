@@ -260,6 +260,6 @@ pub fn installation_token(answer: &[u8]) -> Result<InstallationToken, String> {
 
 // The App's setup on GitHub (I4 slice 22b): adapter setup, not a port.
 pub use crate::setup::{
-    AppInfo, Converted, OwnerKind, app_info, convert, installation, installations, login,
-    owner_kind,
+    AppInfo, Converted, Installation, OwnerKind, app_info, convert, installation, installations,
+    login, owner_kind,
 };
