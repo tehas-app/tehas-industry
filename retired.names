@@ -1534,3 +1534,9 @@ provision::create::STEP_BOUND	IND-G1 slice 13
 \bkill_group\b	#1872
 millwright::bounded	#1872
 crate::bounded	#1872
+
+# IND-G1 B1: each Incus write has a bound of its own, so the ways to make a
+# run or an adapter call with none went.
+Bound::Unbounded	IND-G1 B1
+\bHow::RunEnv\b	IND-G1 B1
+\bHow::RunLastError\b	IND-G1 B1

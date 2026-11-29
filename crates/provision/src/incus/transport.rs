@@ -18,12 +18,7 @@ pub enum How {
     Ask,
     /// [`How::Ask`] within another bound.
     AskWithin(Duration),
-    /// Its output on the terminal, nothing kept, within the bound on a run
-    /// (`bounds::STEP_BOUND`): a wedged daemon is what ends it.
-    RunEnv,
-    /// [`How::RunEnv`], keeping the last line of standard error.
-    RunLastError,
-    /// [`How::RunEnv`] within a bound.
+    /// Its output on the terminal, nothing kept, within a bound.
     RunWithin(Duration),
     /// The last line of standard error kept, within a bound.
     RunLastErrorWithin(Duration),
@@ -72,8 +67,6 @@ impl<R: Runner + ?Sized> Transport for OverRunner<'_, R> {
         match (how, stdin) {
             (How::Ask, None) => self.0.ask(p, a),
             (How::AskWithin(d), None) => self.0.ask_within(p, a, d),
-            (How::RunEnv, None) => self.0.run_env(p, a, &[]),
-            (How::RunLastError, None) => self.0.run_last_error(p, a, &[]),
             (How::RunWithin(d), None) => self.0.run_env_within(p, a, &[], d),
             (How::RunLastErrorWithin(d), None) => self.0.run_last_error_within(p, a, &[], d),
             (How::Input, Some(s)) => self.0.input(p, a, s),
@@ -230,8 +223,8 @@ mod replay {
             }
             // What each way of running keeps, as the runner of today keeps it.
             let (stdout, stderr) = match how {
-                How::RunEnv | How::RunWithin(_) => (Vec::new(), String::new()),
-                How::RunLastError | How::RunLastErrorWithin(_) => (Vec::new(), s.stderr),
+                How::RunWithin(_) => (Vec::new(), String::new()),
+                How::RunLastErrorWithin(_) => (Vec::new(), s.stderr),
                 _ => (s.stdout.into_bytes(), s.stderr),
             };
             Ok(Output {

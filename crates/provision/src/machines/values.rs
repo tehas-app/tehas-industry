@@ -296,13 +296,10 @@ impl fmt::Debug for Secret {
 /// before the machine kills it.
 pub const GUEST_KILL_AFTER: Duration = Duration::from_secs(30);
 
-/// How long a call may take.
+/// How long a call may take. Every call has a bound of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bound {
     Within(Duration),
-    /// No bound yet. Counted by the architecture test's `incus-unbounded`,
-    /// whose aim is none.
-    Unbounded,
 }
 
 /// A command run in a machine, built by the module that owns its words. The

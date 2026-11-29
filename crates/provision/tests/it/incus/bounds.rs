@@ -10,8 +10,7 @@ use std::time::Duration;
 use provision::backend::Output;
 use provision::{
     BridgeProbe, Fault, GuestFile, GuestPath, HostPath, How, IncusMachines, Kind, Line,
-    MachineName, MachineSpec, Machines, Nic, Op, ProgramName, Reach, Sent, Size, Target,
-    Transport,
+    MachineName, MachineSpec, Machines, Nic, Op, ProgramName, Reach, Sent, Size, Target, Transport,
 };
 
 /// Never answers a line that holds `wedge`; answers every other one, a

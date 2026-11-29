@@ -1,11 +1,10 @@
 //! The Incus adapter of the machine port: the one module that knows Incus.
 //! `argv` writes its command lines, `classify` reads its answers, and
 //! `transport` carries them. `factory` runs a factory's own command as its
-//! user: the factory API's `Backend` over Incus. The bounds of today are
-//! kept here (R6): the bound on a question for asks and inputs, and the
-//! runner's bound on a run for a launch, a push and a step that streams or
-//! keeps its last line with no bound of its own, each counted by
-//! `incus-unbounded` until its caller gives it one.
+//! user: the factory API's `Backend` over Incus. The bounds are kept here
+//! (R6): the bound on a question for asks and inputs, a run's own bound
+//! for a run in a machine, and for each write that streams, such as a
+//! launch or a push, a bound of its own from `crate::bounds`.
 //!
 //! A fault is worded as today's caller words it: the operation in front
 //! (`the hold note: incus config set`, `incus start`, `read limits.cpu of
@@ -22,6 +21,10 @@ pub(crate) mod transport;
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
+use crate::bounds::{
+    LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_MOVE_BOUND, PROGRAM_PUSH_BOUND,
+    PUSH_BOUND, RESIZE_BOUND,
+};
 use crate::create::{BOOT_PAUSE, Boot as BootSeen, Runner, TIMED_OUT, boot_state};
 use crate::machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, Fault, Force,
@@ -99,13 +102,12 @@ fn how(run: &Run) -> Result<How, Fault> {
             within
         }
     };
-    match (run.stdin.is_some(), run.keep, run.within) {
-        (true, Keep::FirstLine, Bound::Within(d)) => Ok(ask(d, How::InputWithin(d), How::Input)),
-        (false, Keep::FirstLine, Bound::Within(d)) => Ok(ask(d, How::AskWithin(d), How::Ask)),
-        (false, Keep::LastLine, Bound::Unbounded) => Ok(How::RunLastError),
-        (false, Keep::Stream, Bound::Unbounded) => Ok(How::RunEnv),
-        (false, Keep::Stream, Bound::Within(d)) => Ok(How::RunWithin(d)),
-        (false, Keep::LastLine, Bound::Within(d)) => Ok(How::RunLastErrorWithin(d)),
+    let Bound::Within(d) = run.within;
+    match (run.stdin.is_some(), run.keep) {
+        (true, Keep::FirstLine) => Ok(ask(d, How::InputWithin(d), How::Input)),
+        (false, Keep::FirstLine) => Ok(ask(d, How::AskWithin(d), How::Ask)),
+        (false, Keep::Stream) => Ok(How::RunWithin(d)),
+        (false, Keep::LastLine) => Ok(How::RunLastErrorWithin(d)),
         _ => Err(invalid(
             "a run that streams or keeps its last line takes no input",
         )),
@@ -318,7 +320,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
             Op::Launch,
             &what,
             &argv::launch(&self.project, n, spec),
-            How::RunEnv,
+            How::RunWithin(LAUNCH_BOUND),
         )
     }
 
@@ -405,7 +407,12 @@ impl<T: Transport> Machines for IncusMachines<T> {
 
     fn resize(&self, t: &Target, to: Size) -> Did {
         let line = argv::resize(&self.project, t.name(), to);
-        self.done(Op::Resize, &What::none(), &line, How::RunEnv)
+        self.done(
+            Op::Resize,
+            &What::none(),
+            &line,
+            How::RunWithin(RESIZE_BOUND),
+        )
     }
 
     fn nic(&self, t: &Target) -> Got<Option<Nic>> {
@@ -439,14 +446,14 @@ impl<T: Transport> Machines for IncusMachines<T> {
             OwnNic::Had
         } else {
             let line = argv::device_override(&self.project, n, nic);
-            self.done(Op::SetNic, &what, &line, How::RunEnv)?;
+            self.done(Op::SetNic, &what, &line, How::RunWithin(NIC_BOUND))?;
             OwnNic::Made
         };
         self.done(
             Op::SetNic,
             &what,
             &argv::device_set(&self.project, n, nic),
-            How::RunEnv,
+            How::RunWithin(NIC_BOUND),
         )?;
         Ok(was)
     }
@@ -494,7 +501,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
 
     fn push(&self, t: &Target, from: &HostPath, to: &GuestFile, tree: bool) -> Did {
         let line = argv::push(&self.project, t.name(), from, to, tree);
-        self.done(Op::Push, &What::none(), &line, How::RunEnv)
+        self.done(Op::Push, &What::none(), &line, How::RunWithin(PUSH_BOUND))
     }
 
     fn put(&self, t: &Target, to: &PutFile, body: &Secret) -> Did {
@@ -507,9 +514,11 @@ impl<T: Transport> Machines for IncusMachines<T> {
         let n = t.name();
         let what = What::none();
         let line = argv::install_push(&self.project, n, from, name);
-        self.done(Op::InstallProgram, &what, &line, How::RunEnv)?;
+        let push = How::RunWithin(PROGRAM_PUSH_BOUND);
+        self.done(Op::InstallProgram, &what, &line, push)?;
         let line = argv::install_move(&self.project, n, name);
-        self.done(Op::InstallProgram, &what, &line, How::RunEnv)
+        let rename = How::RunWithin(PROGRAM_MOVE_BOUND);
+        self.done(Op::InstallProgram, &what, &line, rename)
     }
 
     fn read(&self, t: &Target, p: &GuestPath) -> Got<Option<Vec<u8>>> {
@@ -727,7 +736,8 @@ impl<T: Transport> IncusMachines<T> {
         let there = self.ask(Op::Reach, &What::none(), &argv::probe_info(&self.project));
         if !there.is_ok_and(|o| o.ok()) {
             let line = argv::probe_launch(&self.project);
-            let out = self.answer(Op::Reach, &what, &line, None, How::RunLastError)?;
+            let how = How::RunLastErrorWithin(PROBE_LAUNCH_BOUND);
+            let out = self.answer(Op::Reach, &what, &line, None, how)?;
             if !out.ok() {
                 return Err(Fault::Refused(
                     Refusal::Invalid,
