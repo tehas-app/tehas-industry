@@ -166,7 +166,7 @@ or the wrong one.
 | The chat model, through industry's gateway | chat completions: `role`, `tool_calls`, `tool_call_id`, `type: function`, `response_format` | model-client; wizard and workshop build the messages |
 | pi and pi-rukas | `--mode rpc`, the record types, `~/.pi/agent`, `settings.json` `shellPath`, `pi-rukas-jobs`, `<!-- pi-rukas:handoff` | workshop-sessions session.rs, rpc.rs, shell.rs (the workshop's before I7 step 7); millwright pulls.rs, factory/read.rs; industry workshop.rs (install) |
 | Node, Bun, npm | `versions.env`, nodejs.org and bun release URLs, `@earendil-works/pi-coding-agent` | service-containers/src/toolchain.rs, workshop.rs (industry's before I7 step 13) |
-| git | clone, fetch, ls-tree, cat-file, log, push, `GIT_ASKPASS`; for xtask also `ls-remote`, `archive`, `init --bare`, a treeless `fetch --filter=tree:0` and `merge-base --is-ancestor` | provision/src/git.rs is the argv owner (IND-G5; the `git-argv` check, 15 outside it, measured); the calls whose whole command is a git ask it: service-containers workshop.rs 7 (five whole-array builders and two through its own `asked`), industry-host settings_phase.rs 2, provision lifecycle.rs and create.rs 1 each, fleet push.rs 2; the callers that stay are named in the check's `why`: the two apt package names and the ssh username a reviewer ruled no command words, the four crates with no path to provision (wizard checkout.rs, remanufacture read.rs, millwright mem, workshop main.rs), and xtask (lib.rs: the tag's commit, the kit, and whether tehas's v2 branch reaches a commit pull) |
+| git | clone, fetch, ls-tree, cat-file, log, push, `GIT_ASKPASS`; for xtask also `ls-remote`, `archive`, `init --bare`, a treeless `fetch --filter=tree:0` and `merge-base --is-ancestor` | provision/src/git.rs is the argv owner (IND-G5; the `git-argv` check, 15 outside it, measured); the calls whose whole command is a git ask it: service-containers workshop.rs 7 (five whole-array builders and two through its own `asked`), industry-host settings_phase.rs 2, provision lifecycle.rs and create.rs 1 each, fleet push.rs 2; the callers that stay are named in the check's `why`: the ssh username and the wizard's apt package name, which a reviewer judged to be no command words, and the workshop's apt package name, which follows the same reading, the four crates with no path to provision (wizard checkout.rs, remanufacture read.rs, millwright mem, workshop main.rs), and xtask (lib.rs: the tag's commit, the kit, and whether tehas's v2 branch reaches a commit pull) |
 | vipune | its CLI and `{results}` JSON | wizard/src/memory.rs |
 | tesseract, Office, PDF, RTF | the OCR program; `word/document.xml`, `ppt/slides`, `content.xml` | workshop/src/attach.rs |
 | minisign | trusted comments `tehas <tag> <file>`, `industry <tag> <file>` | xtask, provision/src/create.rs (industry's before I7 step 12), provision/src/layout/release.rs (`verify_industry` and `verify_obeya`, the check of industry's and Obeya's; industry host/release.rs's before I7 step 13; industry-host/src/release.rs since step 15 keeps industry's key and `verify`), release.yml |
@@ -653,6 +653,34 @@ that number in place of a measure.
 | `industry-host-inward` | R8 | 0 |  | 0 |
 | `industry-host-millwright` | R8 | 0 | 1 | 0 |
 | `wire-dispatcher` | R1 | 0 |  | 0 |
+| `tehas-reads-untyped` | R6 | 121 | 110 or 103, by mapping (below) | 35 |
+| `incus-unbounded` | R6 | 0 | 0 | 10 |
+| `incus-stderr-text` | R6 | 4 | 4 | 0 |
+| `systemctl-argv` | R1 | 55 | 55 | 16 |
+| `git-argv` | R1 | 27 | 27 | 15 |
+
+The last five rows were measured later, on 2026-11-29, in the same way. At
+fork-era paths, four of them read the same files as today, and none of the
+files they allow existed at the fork, so nothing was left out.
+
+`tehas-reads-untyped` reads only some crates, so its number at fork-era
+paths depends on which fork files became which files of today. `git diff
+-M30%` from the fork gives the renames. Of the 121 places at the fork:
+
+- 12 are in files now in a crate the check does not read. Seven are now
+  industry-host's: host/check.rs 2, host/creds.rs 2, host/preflight.rs 1,
+  host/settings_phase.rs 1 and host/upgrade.rs 1. Five are now
+  service-containers': workshop.rs 3, wizard.rs 1 and obeya.rs 1.
+- 6 are in industry's backend.rs, now provision's incus/factory.rs, which
+  the check allows.
+- `crates/control` adds none.
+
+Without all 18 the number is 103. Two of these renames are weak matches:
+obeya.rs (36% the same) and backend.rs (51%). With their 7 places kept, it
+is 110. Five more places are in millwright's factory/mod.rs. Part of that
+file became factory/backend.rs, which the check allows, and those five are
+not mapped: both numbers count them. This page chooses neither number. Both
+are above the max now, 35.
 
 ### Temporary rises
 
@@ -660,24 +688,41 @@ The counts whose max is above their fork value at fork-era paths, each
 with what raised it and the step that brings it back. The trio's gate
 fails any count left above its fork value at the end, so each must be
 cleared before readiness. `provision-loop` (0 at the fork, 1 now) is no
-rise but a floor, the owner's D3 (see Floors). The five checks that
-opened after the fork were measured at no fork, so no number held them:
-each is a row below with its value at birth and the pull request that
-opened it, and the debt each counts predates the check. The one other
-count above its fork value at today's paths is `fake-github-shapes` (24):
-its 0 at the fork is a measure of the file then living elsewhere, and it
-is 31 at fork-era paths, so the number is the fake's own shape, not code
-added since.
+rise but a floor (see Floors). `incus-unbounded` is a rise: 0 at the fork
+and 10 now, at either paths. It must end at 0. The one other count above its
+fork value at today's paths is `fake-github-shapes` (24): its 0 at the fork
+is a measure of the file then living elsewhere, and it is 31 at fork-era
+paths, so the number is the fake's own shape, not code added since.
 
 | Check | At the fork | Max now | Why | Removed by | Rough date |
 | --- | --- | --- | --- | --- | --- |
-| `tehas-reads-untyped` | not measured: opened at 93 with #1909 | 35 | the check is new with IND-G3 slice S0: it counts each src line where a caller reads a factory's answer as words | IND-G3: the readers in factory-api take each hand read; the check's `why` names every left line | the trio |
-| `incus-unbounded` | not measured: opened at 11 with #1779 | 10 | the check is new with the machine port: it counts the Incus calls that ride the runner's flat bound | IND-G1 B1: each call given a bound of its own lowers it; the aim is 0 | the trio |
-| `incus-stderr-text` | not measured: opened at 4 with #1779 | 0 | the check is new with the machine port: it counts callers that branch on Incus's error text | done: 0 since IND-G1 slice 8a, the adapter's classify.rs tells the answers | gone |
-| `systemctl-argv` | not measured: opened at 35 with #1840 | 16 | the check is new with IND-G5: it counts places outside the systemd argv owner that spell the word | the 16 hold as named in the check's `why` (three unitless verbs, five `--user` verbs, the ssh line); each slice folds its own | the trio |
-| `git-argv` | not measured: opened at 21 with #1874 | 15 | the check is new with IND-G5 PR 1: it counts places outside provision/src/git.rs that spell the word | the stays are named exceptions (two apt package names, one ssh username, the four crates with no path to provision, xtask); the aim is 0 outside the owner | the trio |
+| `incus-unbounded` | 0 | 10 | it opened at 11 with #1779, with the machine port, and counts the Incus calls that ride the runner's flat bound. Its pattern names types that did not exist at the fork, so it finds nothing there | IND-G1 B1: each call given a bound of its own lowers it, to 0 | the trio |
 
-None since #1671: `tests-chat-wire` (63 at the fork, 64 since #1562's answer press) fell to 56 when the terminal chat's tests went, under its fork value, so the table holds no rise, only the five post-fork checks. A pull request that raises a count above its fork value adds a row here with the step that takes it back.
+The like-for-like number, how many Incus calls had no bound at the fork, is
+not known. A search of industry's source at 033fd78a for calls of `run_env`,
+`run_last_error`, `runner.run` and `r.run`, outside the runner itself, finds
+four lines: create.rs:2031 and :2032, archive.rs:315 and host/check.rs:36.
+By reading, the runner waits on all of these with no time limit, and all
+four can carry an Incus command. Not traced: which Incus steps reach
+create.rs's two lines, fleet's calls, and any call through a variable of
+another name. Four call lines at the fork and ten adapter lines today are
+different units, so neither stands for the other.
+
+The other four late measures are below their fork values. They opened at
+these counts: `tehas-reads-untyped` 93 (#1909), `incus-stderr-text` 4
+(#1779), `systemctl-argv` 35 (#1840) and `git-argv` 21 (#1874). What is left:
+
+- `incus-stderr-text`: none, since IND-G1 slice 8a.
+- `systemctl-argv`, 16: service-containers names.rs 4; provision create.rs
+  2; industry-loop liveness.rs 1; fleet control.rs 1, the ssh line; three
+  verbs with no unit, in service-containers service.rs and workshop.rs and
+  provision incus/argv.rs; and five `--user` verbs, in provision adopt.rs 2
+  and create.rs 3.
+- `git-argv`, 15: two apt package names, one ssh username, five in the four
+  crates with no path to provision, and seven in xtask. Its `why` names them.
+- `tehas-reads-untyped`, 35: its `why` names each.
+
+Not in the table since #1671: `tests-chat-wire` (63 at the fork, 64 since #1562's answer press) fell to 56 when the terminal chat's tests went, under its fork value. The table's one rise is `incus-unbounded`. A pull request that raises a count above its fork value adds a row here with the step that takes it back.
 
 ## Departures
 
