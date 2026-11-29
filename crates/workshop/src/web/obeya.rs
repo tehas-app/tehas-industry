@@ -1580,9 +1580,8 @@ impl App {
         }
     }
 
-    /// The synced queue view of `f`, or the refusal that there is none:
-    /// the status and the sentence for a board whose work order was never
-    /// read live here only.
+    /// The synced queue view of `f`, or a 409 with [`UNREAD_QUEUE`] when
+    /// there is none.
     fn synced_view(&self, f: &str) -> Result<View, Refusal> {
         self.board
             .tabs
