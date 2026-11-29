@@ -546,8 +546,8 @@ impl<B: Backend> Asked<'_, B> {
 /// word, unchanged. A backend that runs `tehas` through a shell (ssh joins
 /// its arguments into one line for the far side's shell) quotes each
 /// argument with it, since some carry free text (a limit's reason, a host
-/// message). The one copy in the workspace: provision's host steps, fleet's
-/// and millwright's ssh backends use it.
+/// message). The one copy in the workspace: provision's host steps and
+/// millwright's ssh backend use it.
 pub fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }

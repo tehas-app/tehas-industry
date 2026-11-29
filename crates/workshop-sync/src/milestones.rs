@@ -614,23 +614,41 @@ pub fn extra_path(state: &std::path::Path, factory: &str) -> std::path::PathBuf 
     state.join("milestones").join(format!("{factory}.extra"))
 }
 
-/// Keeps the titles of the extra milestones `view` shows, when industry
-/// keeps them: open industry milestones between next and the backlog,
-/// which are no slot. Empty when there are none. Written only when it
-/// changes.
-pub fn write_extra(state: &std::path::Path, setup: &Setup, view: &View) -> Result<(), String> {
-    let text: String = if setup.mode == settings::Milestones::Industry {
+/// What the extra-milestones file should hold: the later titles one a line
+/// when industry keeps the milestones, empty when it does not. The pure
+/// half of [`write_extra`].
+fn extra_text(mode: settings::Milestones, view: &View) -> String {
+    if mode == settings::Milestones::Industry {
         view.later
             .iter()
             .map(|m| format!("{}\n", m.title))
             .collect()
     } else {
         String::new()
-    };
-    let path = extra_path(state, &setup.factory);
-    if std::fs::read_to_string(&path).is_ok_and(|t| t == text) {
-        return Ok(());
     }
+}
+
+/// The keep-or-write verdict: Some with the text the file has to be moved
+/// into place with, None when it holds that text already. `current` is what
+/// the file holds, or None when it did not read: an unreadable file is
+/// rewritten, as a missing one always was. The pure half of [`write_extra`].
+fn extra_new(current: Option<&str>, text: &str) -> Option<String> {
+    (current != Some(text)).then(|| text.to_owned())
+}
+
+/// Keeps the titles of the extra milestones `view` shows, when industry
+/// keeps them: open industry milestones between next and the backlog,
+/// which are no slot. Empty when there are none. Written only when it
+/// changes. The io half of the keeping: [`extra_text`] and [`extra_new`]
+/// decide, and a whole new file is moved in through a temporary beside it.
+pub fn write_extra(state: &std::path::Path, setup: &Setup, view: &View) -> Result<(), String> {
+    let path = extra_path(state, &setup.factory);
+    let Some(text) = extra_new(
+        std::fs::read_to_string(&path).ok().as_deref(),
+        &extra_text(setup.mode, view),
+    ) else {
+        return Ok(());
+    };
     let dir = path.parent().unwrap_or(state);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let tmp = dir.join(format!(".{}.extra.new", setup.factory));
@@ -2077,5 +2095,54 @@ pub async fn release_bump(
             url: p.url.or(pull.url),
         }),
         Merge::Refused(why) => Err(Refused::Conflict(why)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A later milestone with only its title of consequence.
+    fn shown(number: u64, title: &str) -> Shown {
+        Shown {
+            number,
+            title: title.to_owned(),
+            version: "1.0".to_owned(),
+            open_issues: 0,
+            closed_issues: 0,
+            epics: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn extra_text_keeps_the_later_titles_one_a_line() {
+        let view = View {
+            later: vec![shown(7, "1.1"), shown(8, "1.2")],
+            ..Default::default()
+        };
+        assert_eq!(
+            extra_text(settings::Milestones::Industry, &view),
+            "1.1\n1.2\n"
+        );
+    }
+
+    #[test]
+    fn extra_text_is_empty_unless_industry_keeps_the_milestones() {
+        let view = View {
+            later: vec![shown(7, "1.1")],
+            ..Default::default()
+        };
+        for mode in [settings::Milestones::None, settings::Milestones::Hand] {
+            assert_eq!(extra_text(mode, &view), "");
+        }
+    }
+
+    #[test]
+    fn extra_new_writes_only_when_the_file_does_not_hold_the_text() {
+        assert_eq!(extra_new(Some("1.1\n"), "1.1\n"), None);
+        assert_eq!(extra_new(Some(""), ""), None);
+        assert_eq!(extra_new(Some("1.0\n"), "1.1\n"), Some("1.1\n".to_owned()));
+        // A file that did not read is no reason to keep: it is rewritten.
+        assert_eq!(extra_new(None, "1.1\n"), Some("1.1\n".to_owned()));
     }
 }

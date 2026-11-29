@@ -680,9 +680,9 @@ fn the_known_limit_states_refuse_one_industry_does_not_know() {
     );
 }
 
-/// The one shell escaper of the workspace: provision's host steps and the
-/// ssh backends of fleet and millwright quote with it, and a quote that
-/// missed a case would only show on the machine.
+/// The one shell escaper of the workspace: provision's host steps and
+/// millwright's ssh backend quote with it, and a quote that missed a case
+/// would only show on the machine.
 #[test]
 fn a_word_is_quoted_as_one_word() {
     assert_eq!(quote("a"), "'a'");

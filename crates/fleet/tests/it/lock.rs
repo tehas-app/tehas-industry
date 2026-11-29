@@ -149,15 +149,6 @@ fn the_unit_is_named_from_the_industry_alone() {
     );
 }
 
-/// The one removal the crate may hold: the push's private scratch
-/// directory under the system temporary directory, which never holds a
-/// lock. Each line must stay exactly as it is, so a removal of anything
-/// else, or of a path that is not the scratch's own, still fails here.
-const SCRATCH_REMOVALS: [&str; 2] = [
-    "let _ = std::fs::remove_dir_all(&path);",
-    "let _ = std::fs::remove_dir_all(&self.0);",
-];
-
 /// The one unlock the crate may hold: `Held` letting go of the lock this
 /// process took, when it drops, so a child forked in that moment cannot
 /// keep it. It touches no file and no other process's lock.
@@ -169,26 +160,15 @@ fn nothing_in_the_crate_clears_a_lock_file() {
     for entry in std::fs::read_dir(&src).unwrap() {
         let path = entry.unwrap().path();
         let text = std::fs::read_to_string(&path).unwrap();
-        let scratch = path.file_name().is_some_and(|n| n == "push.rs");
         let held = path.file_name().is_some_and(|n| n == "lock.rs");
         for line in text.lines() {
             for word in ["remove_file", "remove_dir", "unlock("] {
                 if !line.contains(word) {
                     continue;
                 }
-                let allowed = (scratch && SCRATCH_REMOVALS.contains(&line.trim()))
-                    || (held && word == "unlock(" && line.trim() == OWN_UNLOCK);
+                let allowed = held && word == "unlock(" && line.trim() == OWN_UNLOCK;
                 assert!(allowed, "{} has {word}: {}", path.display(), line.trim());
             }
-        }
-        if scratch {
-            // The scratch path those lines remove is the temporary
-            // directory's, never the fleet state directory.
-            assert!(
-                text.contains("std::env::temp_dir().join(format!(\"industry-fleet-push-"),
-                "{} no longer builds the scratch under the temporary directory",
-                path.display()
-            );
         }
     }
 }

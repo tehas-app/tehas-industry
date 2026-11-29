@@ -557,8 +557,9 @@ fn the_size_fails_in_create_s_words() {
     }
 }
 
-/// fleet carries this line to a host over ssh: the factory's own command
-/// as its user, the line fleet's `Ssh` backend wrote itself before.
+/// The factory's own command as its user, in the words fleet's `Ssh`
+/// backend wrote itself before IND-G1 slice 12. fleet stopped carrying the
+/// line in #1932.
 #[test]
 fn a_factory_s_line_is_fleet_s_of_before() {
     let incus = provision::backend::Incus {
