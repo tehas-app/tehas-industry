@@ -68,6 +68,20 @@ impl Totals {
 /// file rotated before today holds nothing of today: a record is written
 /// after its own time.
 pub fn read(path: &Path, now: DateTime<Utc>) -> Result<Totals, String> {
+    // Line numbers in `first_error` count through the files, oldest first.
+    totals_read(
+        open_today(path, now)?
+            .into_iter()
+            .flat_map(|(file, name)| lines_of(file, name)),
+        now,
+    )
+}
+
+/// Opens today's rotated files and `path` itself, oldest first, each with
+/// the name its read errors are said under. To find them, `rotated_files`
+/// lists the folder and reads the start of every rotated file. `lines_of`
+/// reads the records as `totals_read` takes their lines.
+fn open_today(path: &Path, now: DateTime<Utc>) -> Result<Vec<(std::fs::File, String)>, String> {
     let today = now.format("%Y%m%d").to_string();
     let stem = path
         .file_stem()
@@ -93,13 +107,7 @@ pub fn read(path: &Path, now: DateTime<Utc>) -> Result<Totals, String> {
         }
         opened.push((file, f.display().to_string()));
     }
-    // Line numbers in `first_error` count through the files, oldest first.
-    totals_read(
-        opened
-            .into_iter()
-            .flat_map(|(file, name)| lines_of(file, name)),
-        now,
-    )
+    Ok(opened)
 }
 
 /// Total lines that may fail to read. The rows after a failed read are
