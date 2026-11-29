@@ -12,18 +12,13 @@ name = "industry-fleet"
 path = "src/main.rs"
 
 [dependencies]
-factory-api = { path = "../factory-api" }
 # The host's layout.
 provision = { path = "../provision" }
-queue = { path = "../queue" }
 ring.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
 
 [dev-dependencies]
-# The machine port's fake, for the report's tests.
-provision = { path = "../provision", features = ["fakes"] }
-regex.workspace = true
 testing = { path = "../testing", features = ["fakes"] }
 
 [lints]
