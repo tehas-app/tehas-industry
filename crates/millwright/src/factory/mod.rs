@@ -171,7 +171,7 @@ pub struct Env {
 impl Env {
     pub fn from_process() -> Env {
         Env {
-            vars: crate::environment::process().collect(),
+            vars: crate::process_vars().collect(),
         }
     }
 

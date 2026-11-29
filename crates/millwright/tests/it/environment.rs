@@ -140,7 +140,7 @@ fn only_pairs_whose_name_and_value_are_unicode_are_kept() {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
     let os = |b: &[u8]| OsString::from_vec(b.to_vec());
-    let kept: Vec<(String, String)> = millwright::environment::unicode([
+    let kept: Vec<(String, String)> = millwright::unicode_vars([
         (os(b"MW_FACTORY"), os(b"f1")),
         (os(b"MW_SECRET_TOKEN"), os(b"ghs_\xff")),
         (os(b"BAD_\xff"), os(b"v")),

@@ -9,14 +9,14 @@ use std::ffi::OsString;
 /// The pairs of `vars` whose name and value are both Unicode. The others
 /// are left out unsaid: a verb that needs one finds it unset, as it would
 /// any other missing setting.
-pub fn unicode(
+pub fn unicode_vars(
     vars: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> impl Iterator<Item = (String, String)> {
     vars.into_iter()
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
 }
 
-/// [`unicode`] of this process's environment.
-pub fn process() -> impl Iterator<Item = (String, String)> {
-    unicode(std::env::vars_os())
+/// [`unicode_vars`] of this process's environment.
+pub fn process_vars() -> impl Iterator<Item = (String, String)> {
+    unicode_vars(std::env::vars_os())
 }

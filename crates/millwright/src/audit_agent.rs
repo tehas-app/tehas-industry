@@ -60,7 +60,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::environment::unicode;
+use crate::unicode_vars;
 
 /// The setting that names the agent's command.
 pub const AGENT_ENV: &str = "MW_AUDIT_AGENT";
@@ -700,7 +700,7 @@ pub fn run(args: &[String], var: impl Fn(&str) -> Option<String>) -> u8 {
         return 64;
     }
     let env = environment(
-        unicode(parent),
+        unicode_vars(parent),
         &named,
         &home.join(".config/gh"),
         &git_config,

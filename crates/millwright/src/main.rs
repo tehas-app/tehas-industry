@@ -388,7 +388,7 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
         }
         Some(("file-issue", rest)) => return file_issue_verb(rest),
         Some(("industry", rest)) => {
-            let env = millwright::environment::process().collect();
+            let env = millwright::process_vars().collect();
             return ExitCode::from(sweep::run(rest, &env, &held_line));
         }
         Some(("audit-agent", rest)) => {
