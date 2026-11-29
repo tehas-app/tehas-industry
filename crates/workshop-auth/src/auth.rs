@@ -49,7 +49,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use settings::secrets::{random_id, same};
@@ -185,6 +185,8 @@ pub struct Auth {
     /// Whether each factory's ticket pages are on its host site, and its
     /// factory site holds no session.
     host_sites: bool,
+    /// Where the rules take their ids.
+    ids: Arc<dyn IdSource>,
 }
 
 impl fmt::Debug for Auth {
@@ -223,6 +225,29 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Where the rules take their ids: the state, the nonce, the session ids
+/// and the codes. [`Auth::new`] gives the system's, from
+/// [`settings::secrets::random_id`]; a test passes one of its own, so a
+/// flow can be tested without real randomness.
+pub trait IdSource: Send + Sync {
+    /// The next id, in the shape the rules keep: 64 lowercase hex
+    /// characters, so a cookie holding one reads back. In production an id
+    /// must be unguessable and never repeat: whoever holds a session's id is
+    /// its person, and a repeated id would replace another's session. The
+    /// rules check neither.
+    fn next_id(&self) -> Result<String, String>;
+}
+
+/// The system's source, what [`Auth::new`] gives the rules. The only one
+/// production uses.
+struct SystemIds;
+
+impl IdSource for SystemIds {
+    fn next_id(&self) -> Result<String, String> {
+        random_id()
+    }
+}
+
 impl Auth {
     pub fn new(sites: Sites) -> Auth {
         Auth {
@@ -234,7 +259,16 @@ impl Auth {
             frames: Mutex::new(HashMap::new()),
             factories: BTreeSet::new(),
             host_sites: false,
+            ids: Arc::new(SystemIds),
         }
+    }
+
+    /// The same sign-in, with `ids` handing out its ids instead of the
+    /// system's. For a test that wants to know them; the workshop keeps
+    /// what [`Auth::new`] gave.
+    pub fn with_ids(mut self, ids: impl IdSource + 'static) -> Auth {
+        self.ids = Arc::new(ids);
+        self
     }
 
     /// The same sign-in, with each factory's ticket pages on its host site,
@@ -328,7 +362,8 @@ impl Auth {
     }
 
     /// GitHub's sign-in for someone on `site` who will come back to `path`
-    /// there. The state and the nonce are random; the state goes to GitHub,
+    /// there. The state and the nonce come from the Auth's [`IdSource`],
+    /// random from [`Auth::new`]; the state goes to GitHub,
     /// in the link `link` makes of it (the caller's, for `site`'s
     /// callback), the nonce only to this browser.
     pub fn start(
@@ -347,8 +382,8 @@ impl Auth {
 
     /// A sign-in under way on `site`, back to `path`: its state and nonce.
     fn pend(&self, site: &str, path: &str, now: i64) -> Result<(String, String), String> {
-        let state = random_id()?;
-        let nonce = random_id()?;
+        let state = self.ids.next_id()?;
+        let nonce = self.ids.next_id()?;
         let mut states = lock(&self.states);
         states.retain(|_, p| now - p.at <= STATE_TTL);
         while states.len() >= STATES_MAX {
@@ -426,7 +461,7 @@ impl Auth {
             .ok_or_else(refused)?;
         let pending = lock(&self.states).remove(state).ok_or_else(refused)?;
         let handoff_site = site.clone();
-        let code = random_id()?;
+        let code = self.ids.next_id()?;
         let mut handoffs = lock(&self.handoffs);
         handoffs.retain(|_, h| now - h.at <= HANDOFF_TTL);
         while handoffs.len() >= STATES_MAX {
@@ -489,7 +524,7 @@ impl Auth {
 
     /// A new session for `person`, of `family` or a family of its own.
     fn open(&self, person: Person, family: Option<String>, now: i64) -> Result<String, String> {
-        let id = random_id()?;
+        let id = self.ids.next_id()?;
         let mut sessions = lock(&self.sessions);
         sessions.retain(|_, k| now - k.last <= IDLE);
         sessions.insert(
@@ -591,7 +626,7 @@ impl Auth {
         challenge: &str,
         now: i64,
     ) -> Result<String, String> {
-        let code = random_id()?;
+        let code = self.ids.next_id()?;
         let mut codes = lock(&self.frame_codes);
         codes.retain(|_, c| now - c.at <= HANDOFF_TTL);
         while codes.len() >= STATES_MAX {
@@ -629,7 +664,7 @@ impl Auth {
         {
             return None;
         }
-        let id = random_id().ok()?;
+        let id = self.ids.next_id().ok()?;
         let mut frames = lock(&self.frames);
         frames.retain(|_, f| now - f.last <= IDLE);
         frames.insert(
