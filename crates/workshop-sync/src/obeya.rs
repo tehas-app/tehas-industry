@@ -606,7 +606,7 @@ pub fn filing(v: &Value) -> Result<Filing, String> {
         Value::Null => None,
         e => Some(
             e.as_u64()
-                .filter(|n| (1..=ticket_chat::ISSUE_MAX).contains(n))
+                .filter(|n| (1..=factory_api::ISSUE_MAX).contains(n))
                 .ok_or("The epic is not a ticket number.")?,
         ),
     };

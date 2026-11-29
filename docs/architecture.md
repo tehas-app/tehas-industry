@@ -58,7 +58,7 @@ or the wrong one.
 | Issue type words (Feature, Bug, Task, Epic) | queue/src/fields.rs:152-174 | queue/src/milestone.rs:454, queue/src/release.rs:482, workshop-sync/src/milestones.rs:150 |
 | Press kinds, ticket chat row kinds | queue::ticket::Action, workshop store ChatKind | workshop ticket_chat.rs:320-341,466-479, ticket_parts.rs, assistant.rs (4), obeya.rs (2) |
 | Comment id from `#issuecomment-` | none | workshop ticket_chat.rs:413,554, millwright/src/comment.rs |
-| Issue number bound 999_999_999 | factory-api/src/lib.rs:912 | `issue-max` 6 (8 until the concierge went): `const ISSUE_MAX` and the bound as text in wizard/src/tools.rs:37,47, workshop-sync/src/assistant.rs:84 and ticket_chat.rs:39, workshop/src/fragment.rs:50 and web.rs:2583. Open, beta work: each reads factory-api's |
+| Issue number bound 999_999_999 | factory-api/src/lib.rs:1072 (`ISSUE_MAX`) | `issue-max` 0 since slice C9 (8 at the fork, 6 when the concierge went): the wizard, the ticket assistant, the ticket API, the ticket pages and Obeya's notes read `ISSUE_MAX`, and their refusals build the bound's words from it. ticket_chat.rs's `issue_number` still takes at most nine digits, which the bound implies |
 | Release tag shape and order | queue::milestone::Tag | `tag-order` 8 since the lifecycle's `tag_key` delegate went (IND-B67 P1): industry-host/src/upgrade.rs:138, millwright/src/release.rs:185,199,206, provision/src/lifecycle.rs:476,517, remanufacture/src/lib.rs:147, xtask/src/lib.rs:106. Open, beta work: each takes `Tag`'s order |
 | Cycle branch `feature/issue-<n>` | queue/src/pull.rs:13 | millwright/src/factory/mod.rs:1214 (a shell glob) |
 | Milestone titles, the three slots, roll and refill | queue/src/milestone.rs, release.rs | settings/src/lib.rs:2545 checks `{version}` again |
@@ -658,7 +658,7 @@ that number in place of a measure.
 | `settings-files` | R1 | 12 |  | 0 |
 | `settings-root-items` | R5 | 229 |  | 133 |
 | `settings-items` | R5 | 255 |  | 223 |
-| `issue-max` | R1 | 8 |  | 6 |
+| `issue-max` | R1 | 8 |  | 0 |
 | `tag-order` | R1 | 11 |  | 8 |
 | `pull-structs` | R1 | 8 |  | 0 |
 | `beat-type` | R1 | 2 |  | 1 |
@@ -793,7 +793,7 @@ the departure is named.
 - The factory's install layout in 6 files (`tehas-install-layout` 21 since IND-G3 host rows S2, 25 before with the four `runuser` lines of industry-host/src/settings_phase.rs, whose host-local runs ask the machine port; with the pattern widened at I6 to `{}/tehas/`; 40 at the fork with the narrower one): millwright/src/factory/backend.rs:52,83 and mod.rs:1054, provision/src/adopt.rs:65-289, create.rs:645-3205, factory-api/src/settings_rules.rs:22 and its test module src/tests/settings_rules.rs:44.
 - `bug` and `urgent` written outside queue::ticket::industry, at queue/src/release.rs:482,484. The label words in text and the other labels industry writes moved to their owner in I2 (`label-words`, `label-words-prompts`, `industry-labels` 0).
 - Markers restated: `markers` 2 (9 at the fork by today's check), queue/src/order.rs:188 and its JS copy, both floors. Since I4 the adapter reads and writes every marker (`marker_text`, `marker_write`).
-- The issue bound restated six times (`issue-max` 6), beside factory-api/src/lib.rs:912: wizard/src/tools.rs:37,47, workshop-sync/src/assistant.rs:84 and ticket_chat.rs:39, workshop/src/fragment.rs:50 and web.rs:2583. Open, beta work: each reads factory-api's `ISSUE_MAX` and its message.
+- The issue bound: `issue-max` 0 since slice C9 (8 at the fork). Each caller reads factory-api's `ISSUE_MAX` (factory-api/src/lib.rs:1072), and the refusals that name it are built from it.
 - Release tags parsed or checked beside queue::milestone (`tag-order` 8): industry-host/src/upgrade.rs:138, millwright/src/release.rs:185,199,206, provision/src/lifecycle.rs:476,517, remanufacture/src/lib.rs:147, xtask/src/lib.rs:106. Open, beta work: each takes `Tag`'s order.
 - Repository names (`repo-names` 4, by line in Floors: three floors, and workshop/src/report.rs:8 open). Release asset names twice: provision/src/create.rs against xtask/src/lib.rs, industry-host/src/front.rs against xtask/src/lib.rs.
 - Two liveness beats (`beat-type` 1, the owner workshop-sessions/src/session.rs:461 allowed): industry-loop/src/liveness.rs:57. Open, beta work: the loop reads the sessions' `Beat` or a wire type.
