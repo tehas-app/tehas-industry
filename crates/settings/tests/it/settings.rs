@@ -3947,6 +3947,58 @@ fn an_unreadable_obeya_release_tag_is_refused() {
     }
 }
 
+/// Obeya tags its release candidates `vX.Y.Z-rc.N`, so a pin may name one.
+/// The tag is kept as written, and a number of two digits orders as a
+/// number, not as text.
+#[test]
+fn an_obeya_release_candidate_tag_loads() {
+    for tag in ["v1.0.0-rc.1", "v1.0.0-rc.10", "v1.0.0-rc.0", "v2.0.0-rc.1"] {
+        let s = obeya_release_repo(tag, "obeya-minisign.pub")
+            .load()
+            .unwrap_or_else(|p| panic!("{tag} refused: {p:#?}"));
+        let release = Obeya::of(&s).unwrap().section.release.unwrap();
+        assert_eq!(release.tag, tag);
+    }
+}
+
+/// A release candidate of a version below the floor is a release tag, and
+/// is refused for its order, not its shape.
+#[test]
+fn an_obeya_release_candidate_below_the_floor_is_refused() {
+    for below in ["v0.9.0-rc.1", "v0.9.9-rc.10"] {
+        refused(
+            &obeya_release_repo(below, "obeya-minisign.pub"),
+            &format!("[obeya.release] tag {below:?} is below v1.0.0-alpha.1"),
+        );
+    }
+}
+
+/// What the settings check takes as a release candidate is exactly `v`,
+/// three numbers, `-rc.` and a number: the `v` and `rc` in lowercase, a
+/// number after the dot, and no leading zero in any number.
+#[test]
+fn a_malformed_obeya_release_candidate_tag_is_refused() {
+    for bad in [
+        "v1.0.0-rc",
+        "v1.0.0-rc.",
+        "v1.0.0-rc1",
+        "v1.0.0-rc.01",
+        "v1.0.0-rc.1.1",
+        "v1.0.0-rc.x",
+        "v1.0.0-rc.1+build",
+        "1.0.0-rc.1",
+        "V1.0.0-rc.1",
+        "v1.0.0-RC.1",
+        "v1.0.0-Rc.1",
+        "v01.0.0-rc.1",
+    ] {
+        refused(
+            &obeya_release_repo(bad, "obeya-minisign.pub"),
+            &format!("[obeya.release] tag {bad:?} is not a release tag"),
+        );
+    }
+}
+
 #[test]
 fn an_obeya_value_of_yes_stops_loading() {
     let repo = workshop_repo();
