@@ -15,9 +15,11 @@ const REMOTE_PRESEED: &str = "/tmp/industry-preseed.toml";
 
 /// The download, on the laptop: the release's tarball, hash and signature
 /// into `dir`, from where industry's releases are published for anyone,
-/// with no credential (tehas-industry#1824).
+/// with no credential (tehas-industry#1824), and the tarball checked
+/// against its hash ([`release::sum_holds`]).
 pub fn download<R: Runner>(r: &R, tag: &str, arch: &str, dir: &Path) -> Result<(), String> {
     provision::layout::release::download(r, tag, &provision::layout::release::files(tag, arch), dir)
+        .and_then(|()| release::sum_holds(dir, tag, arch))
         .map_err(|e| format!("download {tag} for {arch}: {e}"))
 }
 
