@@ -1973,7 +1973,7 @@ in `retired.names`. testing's shared fake GitHub of the host's commands
 `status --json`, `history`, `history <issue>`, `disk`, the sweep's status
 and history, `park-evidence`'s runs, `titles`' features and `eras`'
 history) through factory-api's `Factory` handle over the millwright's own
-ssh `Backend` (I6, the millwright part), as industry and fleet do. The
+ssh `Backend` (I6, the millwright part), as industry does over its own. The
 command line on the host is the same: `ssh` to `MW_SSH_USER` at
 `MW_SSH_HOST`, `source ~/tehas/env.sh; tehas/bin/tehas <args>`, the same
 arguments, each now single-quoted for the far side's shell

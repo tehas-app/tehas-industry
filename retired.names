@@ -1554,3 +1554,4 @@ crate::bounded	#1872
 \bOverSsh\b	#1932
 \bSSH_FAILED\b	#1932
 fleet::report	#1932
+fleet::System	#1932

@@ -37,7 +37,7 @@ mod ticket;
 mod unit;
 pub mod unlock;
 
-pub use run::{Output, Runner, System};
+pub use run::{Output, Runner};
 
 /// Seconds since the epoch, as the laptop's clock gives them.
 pub type Seconds = i64;

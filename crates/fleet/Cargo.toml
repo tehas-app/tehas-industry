@@ -14,7 +14,6 @@ path = "src/main.rs"
 [dependencies]
 # The host's layout.
 provision = { path = "../provision" }
-queue = { path = "../queue" }
 ring.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }

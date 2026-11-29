@@ -108,7 +108,7 @@ impl Incus {
     }
 
     /// The line of [`Incus::args`], for a transport that carries it to
-    /// another host: fleet's, over ssh.
+    /// another host. Only its test calls it since fleet's report went (#1932).
     pub fn line(&self, factory: &str, args: &[String]) -> Line {
         Line::incus(self.args(factory, args))
     }

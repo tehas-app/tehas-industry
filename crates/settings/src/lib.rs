@@ -574,8 +574,8 @@ pub struct Settings {
     pub archive: Option<view::archive::Section>,
     /// Where the analytics copies go, when industry sets one.
     pub warehouse: Option<view::archive::Warehouse>,
-    /// `[fleet]`'s industries by name, when set; industry-fleet reads them
-    /// through [`view::fleet`], the only way in.
+    /// `[fleet]`'s industries by name, when set. [`view::fleet`] is the only
+    /// way in.
     pub(crate) fleet: Option<BTreeMap<String, view::fleet::Industry>>,
     /// The repositories whose skills industry installs beside its release's,
     /// in the order `[[skills]]` names them.
