@@ -3948,8 +3948,7 @@ fn an_unreadable_obeya_release_tag_is_refused() {
 }
 
 /// Obeya tags its release candidates `vX.Y.Z-rc.N`, so a pin may name one.
-/// The tag is kept as written, and a number of two digits orders as a
-/// number, not as text.
+/// The tag is kept as written, and a number of two digits reads.
 #[test]
 fn an_obeya_release_candidate_tag_loads() {
     for tag in ["v1.0.0-rc.1", "v1.0.0-rc.10", "v1.0.0-rc.0", "v2.0.0-rc.1"] {
