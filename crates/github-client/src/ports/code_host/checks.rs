@@ -10,11 +10,13 @@
 //! App, workflow, event and name where GitHub's workflow runs place the
 //! suite, the newest by its start, then the larger id, one not started the
 //! newest: a newer run of one workflow and event, such as a scheduled run
-//! or a re-run, supersedes the older. A run is not started only when its
-//! status says so (`queued`, `waiting`, `pending`, `requested`) and it
-//! names no start. A run done or in progress that names no start ranks
-//! under every run that started, and among such runs by id. A suite no workflow run places keeps
-//! the newest of each App, suite and name, by GitHub's run id, which grows.
+//! or a re-run, supersedes the older. A run waits when its status is not
+//! `completed` or `in_progress`, and a run that waits and names no start
+//! is not started. Where any run of the group that does not wait names no
+//! start, the whole group is ordered by id alone, since ids rise with
+//! creation, so a newer failure with no start is never read as older. A
+//! suite no workflow run places keeps the newest of each App, suite and
+//! name, by GitHub's run id, which grows.
 //!
 //! The workflow runs are read where one App has two runs of one name, in
 //! one suite or several; a name with a single run per App folds the same
@@ -236,26 +238,45 @@ fn place(places: &mut Places, suite: u64, place: &(u64, String)) -> Result<(), O
     Ok(())
 }
 
-/// Where a run ranks among runs of one workflow and event, the larger the
-/// newer: one not started first, then by start. A run is not started only
-/// when its status says so (`queued`, `waiting`, `pending`, `requested`)
-/// and it names no start. A run done or in progress that names no start
-/// ranks under every start, so it hides no run that started; among such
-/// runs the fold takes the larger id.
+/// Whether a run waits, its status any word but `completed` and
+/// `in_progress` as `run_status` reads it, and its start if it names one.
 fn start(run: &Run) -> Result<(bool, Option<At>), Outcome> {
     let at = run.started_at.as_deref().map(at).transpose()?;
-    let waits = matches!(
-        run.status.as_str(),
-        "queued" | "waiting" | "pending" | "requested"
-    );
-    Ok((waits && at.is_none(), at))
+    Ok((matches!(run_status(run), CheckStatus::Queued), at))
+}
+
+/// The newest of one group's runs, the first met at a tie. In a workflow
+/// and event, where any run that does not wait names no start, the larger
+/// id, since ids rise with creation; else a waiting run with no start
+/// first, then by start, then the larger id. In a suite, the larger id.
+fn newest(place: &Place, group: Vec<Run>) -> Result<Run, Outcome> {
+    let starts = match place {
+        Place::Workflow(..) if group.len() > 1 => {
+            group.iter().map(start).collect::<Result<Vec<_>, _>>()?
+        }
+        _ => Vec::new(),
+    };
+    let by_id = starts.is_empty() || starts.iter().any(|(waits, at)| !waits && at.is_none());
+    let rank = |i: usize, run: &Run| {
+        let (waits, at) = if by_id { (false, None) } else { starts[i] };
+        (waits && at.is_none(), at, run.id)
+    };
+    let mut best = 0;
+    for (i, run) in group.iter().enumerate().skip(1) {
+        if rank(i, run) > rank(best, &group[best]) {
+            best = i;
+        }
+    }
+    group
+        .into_iter()
+        .nth(best)
+        .ok_or(Outcome::Unread(Unread::Inconsistent))
 }
 
 /// The newest run of each App, place and name, in the order each was first
-/// met: by start and then id where the place is a workflow and event, by
-/// id where it is a suite.
+/// met, as `newest` ranks the runs of one.
 fn fold(runs: Vec<Run>, places: &Places) -> Result<Vec<Run>, Outcome> {
-    let mut newest: Vec<(Place, Run)> = Vec::new();
+    let mut groups: Vec<(Place, Vec<Run>)> = Vec::new();
     for run in runs {
         let suite = run.check_suite.as_ref().map(|c| c.id);
         let place = match suite.and_then(|s| places.get(&s)) {
@@ -263,21 +284,20 @@ fn fold(runs: Vec<Run>, places: &Places) -> Result<Vec<Run>, Outcome> {
             None => Place::Suite(suite),
         };
         let app = run.app.as_ref().map(|a| a.id);
-        let kept = newest.iter_mut().find(|(p, r)| {
-            *p == place && r.name == run.name && r.app.as_ref().map(|a| a.id) == app
+        let kept = groups.iter_mut().find(|(p, g)| {
+            *p == place
+                && g.first()
+                    .is_some_and(|r| r.name == run.name && r.app.as_ref().map(|a| a.id) == app)
         });
         match kept {
-            Some((Place::Workflow(..), kept)) => {
-                if (start(&run)?, run.id) > (start(kept)?, kept.id) {
-                    *kept = run;
-                }
-            }
-            Some((Place::Suite(_), kept)) if kept.id < run.id => *kept = run,
-            Some(_) => {}
-            None => newest.push((place, run)),
+            Some((_, group)) => group.push(run),
+            None => groups.push((place, vec![run])),
         }
     }
-    Ok(newest.into_iter().map(|(_, r)| r).collect())
+    groups
+        .into_iter()
+        .map(|(place, group)| newest(&place, group))
+        .collect()
 }
 
 /// A failure of a workflow read: refused is `Forbidden`; an outage, a
