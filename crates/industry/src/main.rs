@@ -2349,7 +2349,18 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             path: state,
             disk: provision::disk::hold_beside(state, t),
         };
-        for line in tick(&backend, &current, Some(state_dir), &mut memory, t).await {
+        // The budgets' totals, from the gateway's `usage.db` beside its
+        // records (the loop runs as the gateway's user, so it can).
+        for line in tick(
+            &backend,
+            &current,
+            Some(state_dir),
+            &industry_loop::usage_db::UsageDb,
+            &mut memory,
+            t,
+        )
+        .await
+        {
             log(&line);
         }
         // Off the turn: a slow ask delays no limit, of this turn or the

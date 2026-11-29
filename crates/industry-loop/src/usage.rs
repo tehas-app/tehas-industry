@@ -277,7 +277,9 @@ pub const UNKNOWN_REQUEST_TOKENS: u64 = 32_768;
 /// What the records say was spent, per factory and per pool, per day. A factory
 /// and a pool can share a name (`settings::is_name` keeps nothing apart), so
 /// the kind is part of the key: one's spending is never read as the other's.
-#[derive(Debug, Default)]
+/// It crosses the [`crate::tick::Ledger`] seam as part of [`crate::tick::Totals`],
+/// so it clones and compares.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Spending {
     /// The tokens counted, and the requests whose usage did not read.
     days: BTreeMap<(bool, String, String), (u64, u64)>,
