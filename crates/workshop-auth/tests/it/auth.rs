@@ -764,21 +764,104 @@ fn a_source_without_ids_stops_the_flows_that_need_one() {
     );
 }
 
+/// A source that counts, as [`Counting`] does, and has only so many ids.
+struct Few(AtomicU32, u32);
+
+impl IdSource for Few {
+    fn next_id(&self) -> Result<String, String> {
+        match self.0.fetch_add(1, Ordering::Relaxed) {
+            n if n < self.1 => Ok(hid(n)),
+            _ => Err("no ids left".to_owned()),
+        }
+    }
+}
+
+/// Each flow that draws an id stops at the draw that fails, and keeps
+/// nothing under an id it did not get. What was used up by then stays used.
 #[test]
-fn the_source_auth_new_gives_draws_from_the_system() {
-    // Pins the production wiring: an Auth made without with_ids keeps the
-    // system's source, the shape and one id per call.
-    let a = Auth::new(sites());
-    let one = a.open_session(jules(), 1_000).unwrap();
-    let two = a.open_session(jules(), 1_000).unwrap();
-    assert_eq!(one.len(), 64, "the id keeps its shape");
-    assert!(one.bytes().all(|b| b.is_ascii_hexdigit()), "{one}");
-    assert!(two.bytes().all(|b| b.is_ascii_hexdigit()), "{two}");
-    assert_ne!(one, two, "the system's source does not repeat");
-    assert_eq!(
-        a.person(Some(&format!("{COOKIE}={one}")), 1_001)
-            .unwrap()
-            .login,
-        "jules"
-    );
+fn a_source_that_runs_out_stops_each_flow_and_keeps_nothing() {
+    let few = |n| {
+        Auth::new(sites())
+            .with_ids(Few(AtomicU32::new(0), n))
+            .with_factories(["acme-web".to_owned()])
+    };
+    let site = sites().site(false);
+    let none = "no ids left";
+    let chat = "http://chat.tehas";
+
+    // The state is drawn and the nonce is not.
+    let a = few(1);
+    assert_eq!(a.start(&site, "/", 1_000, link(&site)).unwrap_err(), none);
+    assert_eq!(a.pending(), 0, "no state was kept");
+    let a = few(1);
+    assert_eq!(a.ask(chat, "/acme-web", 1_000).unwrap_err(), none);
+    assert_eq!(a.pending(), 0, "no state was kept");
+
+    // `pass` has no code to give: the session, the state and the nonce took
+    // the three ids. The state is used up.
+    let a = few(3);
+    let landing = a.session_for(jules(), 1_000).unwrap();
+    let cookie = format!("{COOKIE}={landing}");
+    let asked = a.ask(chat, "/acme-web/ticket/7", 1_000).unwrap();
+    let state = state_of(&asked.url);
+    assert_eq!(a.pass(state, Some(&cookie), 1_001).unwrap_err(), none);
+    assert_ne!(a.pass(state, Some(&cookie), 1_001).unwrap_err(), none);
+
+    // `take` has no session to open. The code is used up.
+    let a = few(4);
+    let landing = a.session_for(jules(), 1_000).unwrap();
+    let cookie = format!("{COOKIE}={landing}");
+    let asked = a.ask(chat, "/acme-web/ticket/7", 1_000).unwrap();
+    let to = a
+        .pass(state_of(&asked.url), Some(&cookie), 1_001)
+        .unwrap()
+        .unwrap();
+    let code = to.split("code=").nth(1).unwrap();
+    let nonce = format!("{NONCE}={}", asked.nonce);
+    assert_eq!(a.take(chat, code, Some(&nonce), 1_002).unwrap_err(), none);
+    assert_ne!(a.take(chat, code, Some(&nonce), 1_002).unwrap_err(), none);
+
+    // `frame_take` has no frame session to open, and opens none under an
+    // empty id. The code is used up.
+    let a = few(1);
+    let code = a
+        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_000)
+        .unwrap();
+    assert_eq!(a.frame_take(Seat::Wizard, &code, VERIFIER, 1_001), None);
+    assert!(a.frame_person(Seat::Wizard, "", 1_001).is_none());
+    assert_eq!(a.frame_take(Seat::Wizard, &code, VERIFIER, 1_001), None);
+}
+
+/// Checks the ids' form, that 32 of them from four `Auth`s all differ, and
+/// that each of their 64 places holds more than one digit. A counter fails
+/// this, one for each `Auth` or one for them all. It does not show where the
+/// ids come from, or that they cannot be guessed.
+#[test]
+fn ids_from_auths_made_without_with_ids_differ_and_vary_at_every_place() {
+    let mut ids = Vec::new();
+    for _ in 0..4 {
+        let a = Auth::new(sites());
+        for _ in 0..8 {
+            let id = a.open_session(jules(), 1_000).unwrap();
+            assert_eq!(
+                a.person(Some(&format!("{COOKIE}={id}")), 1_001)
+                    .unwrap()
+                    .login,
+                "jules"
+            );
+            ids.push(id);
+        }
+    }
+    for id in &ids {
+        assert_eq!(id.len(), 64, "the id keeps its shape");
+        let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        assert!(id.bytes().all(hex), "lowercase hex");
+    }
+    let different: std::collections::BTreeSet<&String> = ids.iter().collect();
+    assert_eq!(different.len(), ids.len(), "no id repeats");
+    for place in 0..64 {
+        let digits: std::collections::BTreeSet<u8> =
+            ids.iter().map(|id| id.as_bytes()[place]).collect();
+        assert!(digits.len() > 1, "place {place} is the same in every id");
+    }
 }

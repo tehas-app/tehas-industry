@@ -231,7 +231,10 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// flow can be tested without real randomness.
 pub trait IdSource: Send + Sync {
     /// The next id, in the shape the rules keep: 64 lowercase hex
-    /// characters, so a cookie holding one reads back.
+    /// characters, so a cookie holding one reads back. In production an id
+    /// must be unguessable and never repeat: whoever holds a session's id is
+    /// its person, and a repeated id would replace another's session. The
+    /// rules check neither.
     fn next_id(&self) -> Result<String, String>;
 }
 
