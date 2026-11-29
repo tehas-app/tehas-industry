@@ -686,6 +686,288 @@ async fn a_month_budget_alone_asks_the_ledger_once_and_holds_the_factory() {
     );
 }
 
+/// A pool's budget alone asks the ledger once a turn and holds every factory
+/// of the pool on the pool's total. Each factory says the pool's hold once,
+/// and says when the total is under the budget again. What a factory spent
+/// under its own name, or what a factory named like the pool spent, is not
+/// the pool's total.
+#[tokio::test]
+async fn a_pool_budget_alone_asks_the_ledger_and_holds_on_the_pool_s_total() {
+    let d = dir();
+    let fake = Fake::default().with("a", machine()).with("b", machine());
+    let mut s = settings_with(
+        4,
+        &[("a", Priority::High), ("b", Priority::Normal)],
+        Some(BUDGET_TOKENS),
+        &[],
+    );
+    s.gateway = Some(gateway(&d.join("records.jsonl")));
+    let mut m = Memory::default();
+    let held = |n: &str| format!("{n}: main's token budget spent: no new cycle");
+
+    let mut factories = usage::Spending::default();
+    factories.add(false, "a", usage::day_of(T), BUDGET_TOKENS, 0);
+    factories.add(false, "main", usage::day_of(T), BUDGET_TOKENS, 0);
+    let ledger = FakeLedger::answering(Totals::Known(factories));
+    let log = tick(&fake, &s, None, &ledger, &mut m, T).await;
+    assert_eq!(
+        ledger.asked(),
+        1,
+        "a pool's budget reads the totals: {log:?}"
+    );
+    assert!(
+        log.iter().any(|l| l == "a: 1 cycles, plan on, given"),
+        "a factory's own records are not its pool's: {log:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("token budget")), "{log:?}");
+
+    let mut pool = usage::Spending::default();
+    pool.add(true, "main", usage::day_of(T), BUDGET_TOKENS, 0);
+    ledger.set(Totals::Known(pool));
+    let log = tick(&fake, &s, None, &ledger, &mut m, T + 30).await;
+    assert_eq!(ledger.asked(), 2, "once a turn: {log:?}");
+    for n in ["a", "b"] {
+        assert!(log.iter().any(|l| l == &held(n)), "{n}: {log:?}");
+        assert!(
+            log.iter()
+                .any(|l| l == &format!("{n}: 0 cycles, plan on, token budget spent")),
+            "{n}: {log:?}"
+        );
+    }
+
+    let log = tick(&fake, &s, None, &ledger, &mut m, T + 60).await;
+    assert_eq!(ledger.asked(), 3, "once a turn: {log:?}");
+    assert!(
+        !log.iter().any(|l| l.contains("main's token budget")),
+        "the hold is said once: {log:?}"
+    );
+
+    let mut under = usage::Spending::default();
+    under.add(true, "main", usage::day_of(T), BUDGET_TOKENS - 1, 0);
+    ledger.set(Totals::Known(under));
+    let log = tick(&fake, &s, None, &ledger, &mut m, T + 90).await;
+    for n in ["a", "b"] {
+        assert!(
+            log.iter()
+                .any(|l| l == &format!("{n}: main's token budget no longer holds it")),
+            "{n}: {log:?}"
+        );
+    }
+    assert!(
+        log.iter().any(|l| l == "a: 1 cycles, plan on, given"),
+        "{log:?}"
+    );
+}
+
+/// A factory held by its own budget, in a pool whose budget is not spent, is
+/// not said to be held by the pool's: the owner would raise the wrong budget.
+#[tokio::test]
+async fn a_factory_s_own_budget_is_not_said_as_its_pool_s_hold() {
+    let d = dir();
+    let fake = Fake::default().with("a", machine());
+    let mut s = settings_with(4, &[("a", Priority::High)], Some(BUDGET_TOKENS), &["a"]);
+    s.gateway = Some(gateway(&d.join("records.jsonl")));
+    let mut spent = usage::Spending::default();
+    spent.add(false, "a", usage::day_of(T), BUDGET_TOKENS, 0);
+    spent.add(true, "main", usage::day_of(T), BUDGET_TOKENS - 1, 0);
+    let ledger = FakeLedger::answering(Totals::Known(spent));
+    let mut m = Memory::default();
+
+    let log = tick(&fake, &s, None, &ledger, &mut m, T).await;
+    assert!(
+        log.iter()
+            .any(|l| l == "a: 0 cycles, plan on, token budget spent"),
+        "its own budget holds it: {log:?}"
+    );
+    assert!(
+        !log.iter().any(|l| l.contains("main's token budget")),
+        "the pool's budget does not: {log:?}"
+    );
+    assert!(m.pool_held.is_empty(), "{:?}", m.pool_held);
+}
+
+/// A factory's month budget counts every day of the month, not today alone,
+/// and no day of another month. A day budget counts today alone.
+#[tokio::test]
+async fn a_factory_s_month_budget_counts_the_month_and_a_day_budget_today() {
+    let d = dir();
+    let fake = Fake::default().with("a", machine()).with("b", machine());
+    let mut s = settings_with(
+        4,
+        &[("a", Priority::High), ("b", Priority::Normal)],
+        None,
+        &["b"],
+    );
+    s.factories.get_mut("a").unwrap().budget = month_budget(Some(BUDGET_TOKENS));
+    s.gateway = Some(gateway(&d.join("records.jsonl")));
+    let mut m = Memory::default();
+    // T is mid-month, so the day before it is in the same month.
+    let yesterday = usage::day_of(T - 86_400);
+    assert_eq!(&yesterday[..7], usage::month_of(T));
+
+    let mut spent = usage::Spending::default();
+    spent.add(false, "a", yesterday.clone(), BUDGET_TOKENS, 0);
+    spent.add(false, "b", yesterday, BUDGET_TOKENS, 0);
+    let ledger = FakeLedger::answering(Totals::Known(spent));
+    let log = tick(&fake, &s, None, &ledger, &mut m, T).await;
+    assert_eq!(ledger.asked(), 1, "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l == "a: 0 cycles, plan on, token budget spent"),
+        "yesterday is part of a's month: {log:?}"
+    );
+    assert!(
+        log.iter().any(|l| l == "b: 1 cycles, plan on, given"),
+        "yesterday is no part of b's day: {log:?}"
+    );
+
+    let mut last_month = usage::Spending::default();
+    let earlier = usage::day_of(T - 31 * 86_400);
+    assert_ne!(&earlier[..7], usage::month_of(T));
+    last_month.add(false, "a", earlier, BUDGET_TOKENS, 0);
+    ledger.set(Totals::Known(last_month));
+    let log = tick(&fake, &s, None, &ledger, &mut m, T + 30).await;
+    assert!(
+        log.iter().any(|l| l == "a: 1 cycles, plan on, given"),
+        "another month is no part of a's month: {log:?}"
+    );
+}
+
+/// Requests whose usage did not read are said once a span: again on the next
+/// day for a day budget. For a month budget they are counted over the whole
+/// month, so a request of an earlier day of it is said too.
+#[tokio::test]
+async fn requests_of_unread_usage_are_said_once_a_span_and_over_the_span() {
+    let d = dir();
+    let fake = Fake::default().with("a", machine()).with("b", machine());
+    let mut s = settings_with(
+        4,
+        &[("a", Priority::High), ("b", Priority::Normal)],
+        None,
+        &["a"],
+    );
+    s.factories.get_mut("b").unwrap().budget = month_budget(Some(BUDGET_TOKENS));
+    s.gateway = Some(gateway(&d.join("records.jsonl")));
+    let mut m = Memory::default();
+    let said = |log: &[String], name: &str, at: &str| {
+        let line = format!(
+            "{name}: 1 requests in {at} had usage the gateway could not read; \
+             the budget counts each as {} tokens",
+            usage::UNKNOWN_REQUEST_TOKENS
+        );
+        log.iter().filter(|l| **l == line).count()
+    };
+    let unread = |a_day: String, b_day: String| {
+        let mut spent = usage::Spending::default();
+        spent.add(false, "a", a_day, 0, 1);
+        spent.add(false, "b", b_day, 0, 1);
+        Totals::Known(spent)
+    };
+
+    let ledger = FakeLedger::answering(unread(usage::day_of(T), usage::day_of(T - 86_400)));
+    let log = tick(&fake, &s, None, &ledger, &mut m, T).await;
+    assert_eq!(said(&log, "a", &usage::day_of(T)), 1, "{log:?}");
+    assert_eq!(
+        said(&log, "b", &usage::month_of(T)),
+        1,
+        "an earlier day of the month: {log:?}"
+    );
+
+    let log = tick(&fake, &s, None, &ledger, &mut m, T + 30).await;
+    assert_eq!(said(&log, "a", &usage::day_of(T)), 0, "once a day: {log:?}");
+    assert_eq!(
+        said(&log, "b", &usage::month_of(T)),
+        0,
+        "once a month: {log:?}"
+    );
+
+    let next = T + 86_400;
+    ledger.set(unread(usage::day_of(next), usage::day_of(T - 86_400)));
+    let log = tick(&fake, &s, None, &ledger, &mut m, next).await;
+    assert_eq!(
+        said(&log, "a", &usage::day_of(next)),
+        1,
+        "a new day: {log:?}"
+    );
+    assert_eq!(
+        said(&log, "b", &usage::month_of(next)),
+        0,
+        "the same month: {log:?}"
+    );
+}
+
+/// A budget taken out of the settings forgets what was said for it. Put back,
+/// its unreadable totals and its requests of unread usage are said again.
+#[tokio::test]
+async fn a_budget_taken_out_and_put_back_says_its_problems_again() {
+    let d = dir();
+    let fake = Fake::default().with("a", machine());
+    let mut with = settings_with(4, &[("a", Priority::High)], None, &["a"]);
+    with.gateway = Some(gateway(&d.join("records.jsonl")));
+    let mut without = settings_with(4, &[("a", Priority::High)], None, &[]);
+    without.gateway = Some(gateway(&d.join("records.jsonl")));
+    let mut m = Memory::default();
+    let gone = "a: token totals: the gateway's usage.db is gone";
+    let unknown = format!(
+        "a: 1 requests in {} had usage the gateway could not read; \
+         the budget counts each as {} tokens",
+        usage::day_of(T),
+        usage::UNKNOWN_REQUEST_TOKENS
+    );
+
+    let ledger = FakeLedger::answering(Totals::Unreadable(
+        "the gateway's usage.db is gone".to_owned(),
+    ));
+    let log = tick(&fake, &with, None, &ledger, &mut m, T).await;
+    assert!(log.iter().any(|l| l == gone), "{log:?}");
+    let log = tick(&fake, &without, None, &ledger, &mut m, T + 30).await;
+    assert!(!log.iter().any(|l| l.contains("token totals")), "{log:?}");
+    let log = tick(&fake, &with, None, &ledger, &mut m, T + 60).await;
+    assert!(log.iter().any(|l| l == gone), "said again: {log:?}");
+
+    let mut spent = usage::Spending::default();
+    spent.add(false, "a", usage::day_of(T), 0, 1);
+    ledger.set(Totals::Known(spent));
+    let log = tick(&fake, &with, None, &ledger, &mut m, T + 90).await;
+    assert!(log.contains(&unknown), "{log:?}");
+    let log = tick(&fake, &without, None, &ledger, &mut m, T + 120).await;
+    assert!(!log.contains(&unknown), "{log:?}");
+    let log = tick(&fake, &with, None, &ledger, &mut m, T + 150).await;
+    assert!(
+        log.contains(&unknown),
+        "said again on the same day: {log:?}"
+    );
+}
+
+/// A factory taken out of the settings while its pool's budget holds it is
+/// forgotten, and is said to be held again when it comes back.
+#[tokio::test]
+async fn a_factory_taken_out_while_its_pool_holds_it_is_said_held_when_back() {
+    let d = dir();
+    let fake = Fake::default().with("a", machine()).with("b", machine());
+    let pair = [("a", Priority::High), ("b", Priority::Normal)];
+    let mut both = settings_with(4, &pair, Some(BUDGET_TOKENS), &[]);
+    both.gateway = Some(gateway(&d.join("records.jsonl")));
+    let mut one = settings_with(4, &pair[..1], Some(BUDGET_TOKENS), &[]);
+    one.gateway = Some(gateway(&d.join("records.jsonl")));
+    let mut pool = usage::Spending::default();
+    pool.add(true, "main", usage::day_of(T), BUDGET_TOKENS, 0);
+    let ledger = FakeLedger::answering(Totals::Known(pool));
+    let mut m = Memory::default();
+    const B_HELD: &str = "b: main's token budget spent: no new cycle";
+
+    let log = tick(&fake, &both, None, &ledger, &mut m, T).await;
+    assert!(log.iter().any(|l| l == B_HELD), "{log:?}");
+    tick(&fake, &one, None, &ledger, &mut m, T + 30).await;
+    assert!(!m.pool_held.contains("b"), "forgotten: {:?}", m.pool_held);
+    let log = tick(&fake, &both, None, &ledger, &mut m, T + 60).await;
+    assert!(log.iter().any(|l| l == B_HELD), "said again: {log:?}");
+    assert!(
+        !log.iter().any(|l| l.starts_with("a: main's token budget")),
+        "a stayed held and says nothing new: {log:?}"
+    );
+}
+
 /// What the ledger answers is what the decision sees: a name at its budget
 /// is held by the ledger's number alone, with no records file and no
 /// `usage.db` anywhere; the problem of unreadable totals is said once while
