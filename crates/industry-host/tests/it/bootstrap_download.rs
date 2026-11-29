@@ -26,18 +26,37 @@ struct Laptop {
 }
 
 impl Laptop {
-    /// The release `tag` carrying `names`, each file's body its name.
+    /// The release `tag` carrying `names`, each file's body its name but a
+    /// `.sha256`'s, which is `sha256sum`'s line for its file.
     fn new(tag: &str, names: &[String]) -> Laptop {
         Laptop {
             shelf: names
                 .iter()
-                .map(|n| (format!("{ROOT}/{tag}/{n}"), n.as_bytes().to_vec()))
+                .map(|n| (format!("{ROOT}/{tag}/{n}"), body(n).into_bytes()))
                 .collect(),
             broken: None,
             asked: Mutex::default(),
             ran: Mutex::default(),
         }
     }
+}
+
+/// The body [`Laptop::new`] gives the file `name`.
+fn body(name: &str) -> String {
+    match name.strip_suffix(".sha256") {
+        Some(file) => sum_line(file, file),
+        None => name.to_owned(),
+    }
+}
+
+/// `sha256sum`'s line for `file`, of `data`.
+fn sum_line(file: &str, data: &str) -> String {
+    use sha2::Digest;
+    let hex: String = sha2::Sha256::digest(data.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{hex}  {file}\n")
 }
 
 impl Runner for Laptop {
@@ -85,7 +104,7 @@ fn bootstrap_downloads_the_release_with_no_credential() {
     let l = Laptop::new("v0.2.0", &names);
     download(&l, "v0.2.0", "x86_64", &dir).unwrap();
     for n in &names {
-        assert_eq!(std::fs::read_to_string(dir.join(n)).unwrap(), *n);
+        assert_eq!(std::fs::read_to_string(dir.join(n)).unwrap(), body(n));
     }
     let want: Vec<String> = names.iter().map(|n| format!("{ROOT}/v0.2.0/{n}")).collect();
     assert_eq!(*l.asked.lock().unwrap(), want);
@@ -143,4 +162,53 @@ fn a_symlink_left_as_a_part_file_is_not_written_through() {
         names[0]
     );
     assert!(!dir.join(format!("{}.part", names[0])).exists());
+}
+
+/// What bootstrap's download stops with when the release's `.sha256` holds
+/// `sum`. bootstrap copies and installs only after the download, so a
+/// refusal here installs nothing.
+fn refused_for_its_sum(sum: &str) -> String {
+    let names = files("v0.2.0", "x86_64").to_vec();
+    let dir = testing::TestDir::new("industry-bootstrap-download");
+    let mut l = Laptop::new("v0.2.0", &names);
+    l.shelf.insert(
+        format!("{ROOT}/v0.2.0/{}", names[1]),
+        sum.as_bytes().to_vec(),
+    );
+    download(&l, "v0.2.0", "x86_64", &dir).unwrap_err()
+}
+
+#[test]
+fn bootstrap_refuses_a_tarball_whose_sum_is_not_its_own() {
+    let [tarball, _, _] = files("v0.2.0", "x86_64");
+    let e = refused_for_its_sum(&sum_line(&tarball, "another file"));
+    assert_eq!(
+        e,
+        format!(
+            "download v0.2.0 for x86_64: {tarball}: its SHA-256 is not the one \
+             {tarball}.sha256 names"
+        )
+    );
+}
+
+#[test]
+fn bootstrap_refuses_a_sum_that_is_not_sha256sums_line() {
+    let [tarball, _, _] = files("v0.2.0", "x86_64");
+    let want = format!(
+        "download v0.2.0 for x86_64: {tarball}.sha256 is not the line sha256sum writes for \
+         {tarball}"
+    );
+    let good = sum_line(&tarball, &tarball);
+    let hex = good[..64].to_owned();
+    for bad in [
+        String::new(),
+        format!("{hex}\n"),
+        format!("{hex}  other.tar.gz\n"),
+        format!("{}  {tarball}\n", hex.to_uppercase()),
+        format!("{good}{good}"),
+        "\u{fffd}\n".to_owned(),
+    ] {
+        let e = refused_for_its_sum(&bad);
+        assert!(e.starts_with(&want), "{bad:?}: {e}");
+    }
 }
