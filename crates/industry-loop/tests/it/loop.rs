@@ -497,7 +497,7 @@ async fn unreadable_totals_with_a_budget_set_hold_the_factory() {
 }
 
 /// The ledger the turn's tests answer with: one typed answer for the month,
-/// and how many turns asked it. What has a budget is decided from this
+/// and how many times it was asked. What has a budget is decided from this
 /// value and nothing else, so these tests need no records file and no
 /// `usage.db`.
 #[derive(Default)]
@@ -514,7 +514,7 @@ impl FakeLedger {
         }
     }
 
-    /// The turns so far that asked the ledger. Only a budget does.
+    /// How many times the ledger was asked. Only a budget asks it.
     fn asked(&self) -> usize {
         *self.asked.lock().unwrap()
     }
@@ -550,9 +550,9 @@ async fn the_turn_asks_the_ledger_only_when_a_budget_is_set_and_once_a_turn() {
     let log = tick(&fake, &s, None, &ledger, &mut m, T).await;
     assert_eq!(ledger.asked(), 0, "no budget, no read: {log:?}");
 
-    // With a budget on one name, the turn reads the totals once for the
-    // whole mesh, whatever the number of names. The answer alone holds it:
-    // no file of the gateway's state directory is written.
+    // With a budget on each of two names, the turn still reads the totals
+    // once for both. The answer alone holds `a`: no file of the gateway's
+    // state directory is written.
     let mut over = usage::Spending::default();
     over.add(false, "a", usage::day_of(T), BUDGET_TOKENS, 0);
     ledger.set(Totals::Known(over));
@@ -560,7 +560,7 @@ async fn the_turn_asks_the_ledger_only_when_a_budget_is_set_and_once_a_turn() {
         4,
         &[("a", Priority::High), ("b", Priority::Normal)],
         None,
-        &["a"],
+        &["a", "b"],
     );
     s.gateway = Some(gateway(&d.join("records.jsonl")));
     let log = tick(&fake, &s, None, &ledger, &mut m, T + 30).await;
@@ -575,6 +575,60 @@ async fn the_turn_asks_the_ledger_only_when_a_budget_is_set_and_once_a_turn() {
         "the totals read: {log:?}"
     );
     assert!(!d.join("records.jsonl").exists(), "the disk held nothing");
+}
+
+/// Each turn asks the ledger once: with day and month budgets, on factories
+/// and on pools, in two pools, turn after turn, and whether or not the totals
+/// could be read.
+#[tokio::test]
+async fn every_turn_asks_the_ledger_once_whatever_the_budgets() {
+    let d = dir();
+    let fake = Fake::default()
+        .with("a", machine())
+        .with("b", machine())
+        .with("c", machine());
+    // Day budgets on the pool `main` and its factory `a`, and on `c`. Month
+    // budgets on `b` and on the pool `other`, which holds `c`.
+    let mut s = settings_with(
+        4,
+        &[
+            ("a", Priority::High),
+            ("b", Priority::Normal),
+            ("c", Priority::Normal),
+        ],
+        Some(BUDGET_TOKENS),
+        &["a", "c"],
+    );
+    s.pools.insert(
+        "other".to_owned(),
+        settings::Pool {
+            ceiling: 4,
+            max_wait: 86_400,
+            stuck_after: settings::STUCK_AFTER_DEFAULT,
+            budget: month_budget(Some(BUDGET_TOKENS)),
+        },
+    );
+    s.factories.get_mut("b").unwrap().budget = month_budget(Some(BUDGET_TOKENS));
+    s.factories.get_mut("c").unwrap().pool = "other".to_owned();
+    s.gateway = Some(gateway(&d.join("records.jsonl")));
+
+    let known = || Totals::Known(usage::Spending::default());
+    let unreadable = || Totals::Unreadable("the gateway's usage.db is gone".to_owned());
+    let mut m = Memory::default();
+    let ledger = FakeLedger::default();
+    let mut turns = 0;
+    for (now, totals) in [
+        (T, known()),
+        (T + 30, known()),
+        (T + 60, unreadable()),
+        (T + 90, unreadable()),
+        (T + 120, known()),
+    ] {
+        ledger.set(totals);
+        let log = tick(&fake, &s, None, &ledger, &mut m, now).await;
+        turns += 1;
+        assert_eq!(ledger.asked(), turns, "one read a turn: {log:?}");
+    }
 }
 
 /// What the ledger answers is what the decision sees: a name at its budget

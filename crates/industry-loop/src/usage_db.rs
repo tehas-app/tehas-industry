@@ -855,12 +855,12 @@ pub fn answer_at(records: &Path, now: DateTime<Utc>, factory: &str) -> Result<An
 
 /// The ledger the loop's turn asks for its budgets (IND-G10 S1): the
 /// gateway's `usage.db` beside its records file, brought up to date and
-/// totalled for the month. This side owns the reading of the gateway's
-/// state directory: rusqlite, the file's place beside the records, the
-/// rotated files and the gateway's `live.json` all stay here, and the turn
-/// decides on [`crate::tick::Totals`] alone. The fail-closed mapping is the
-/// turn's: any doubt is [`crate::tick::Totals::Unreadable`], said as the
-/// one line [`spending`] says it in.
+/// totalled for the month. rusqlite stays on this side, and the turn decides
+/// the budgets on [`crate::tick::Totals`] alone. This file is not the only
+/// place that knows the names of the gateway's files: `usage` and the
+/// `industry` program hold some of them too. The fail-closed mapping is the
+/// turn's: any doubt is [`crate::tick::Totals::Unreadable`], said as the one
+/// line [`spending`] says it in.
 pub struct UsageDb;
 
 impl crate::tick::Ledger for UsageDb {
