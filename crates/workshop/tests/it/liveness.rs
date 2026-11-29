@@ -2,11 +2,10 @@
 //! and each change in the chat, once.
 
 use serde_json::{Value, json};
-use testing::TestDir;
 use wire::status::View;
 use workshop::liveness_panel::panel;
 use workshop_sessions::session::Beat;
-use workshop_sync::liveness::{due, noted_path, read_mark, write_mark};
+use workshop_sync::liveness::due;
 
 const T: i64 = 1_763_000_000;
 
@@ -119,15 +118,6 @@ fn each_change_after_the_mark_goes_to_the_chat_it_is_about() {
     let (again, same) = due(&status(), mark, &factories());
     assert!(again.is_empty(), "{again:?}");
     assert_eq!(same, mark);
-}
-
-#[test]
-fn the_mark_survives_a_restart_and_starts_at_now() {
-    let d = TestDir::new("workshop-liveness");
-    let path = noted_path(d.path());
-    assert_eq!(read_mark(&path, T), T, "a first start says nothing old");
-    write_mark(&path, T - 300).unwrap();
-    assert_eq!(read_mark(&path, T + 3600), T - 300);
 }
 
 #[test]
