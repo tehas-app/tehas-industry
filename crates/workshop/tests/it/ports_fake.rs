@@ -11,7 +11,7 @@
 //! is its number, as GitHub's adapter gives it.
 
 use std::collections::BTreeMap;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,11 +19,9 @@ use github_client::ports::text;
 use serde_json::Value;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
-    At, Blocker, BlueprintNo, BlueprintWrites, Blueprints, Board, BoardAsk, Bound, Caller,
-    ChangeAsk, ChangeItem, ChangeState, CloseReason, CodeHost, CodeHostWrites, CommentId, Got,
-    Happened, Identity, Mark, MarkName, Marker, MeterRow, MillwrightAction, MillwrightMarker,
-    OpenWork, QuestionKind, Realm, Report, Reports, Site, TargetId, TicketKey, TicketWrites,
-    Tickets, Whole, WorkItem,
+    At, BlueprintNo, Board, BoardAsk, Caller, ChangeState, CloseReason, CommentId, Got, Happened,
+    Identity, Mark, MarkName, Marker, MillwrightAction, MillwrightMarker, QuestionKind, Realm,
+    Report, Reports, Site, TicketKey, WorkItem,
 };
 
 /// What runs before each read of a ticket, with its number: a test's
@@ -46,16 +44,32 @@ struct Shared {
 #[derive(Clone)]
 pub struct Counted {
     world: World,
-    inner: Arc<dyn Site>,
+    pass: Arc<crate::ports_forward::PassSite>,
     shared: Arc<Shared>,
 }
 
 impl Counted {
     pub fn new(world: &World) -> Counted {
+        let shared: Arc<Shared> = Arc::default();
+        let mut hooks = crate::ports_forward::Hooks::default();
+        let w = world.clone();
+        let s = Arc::clone(&shared);
+        hooks.board = Some(Arc::new(
+            move |site: &dyn Site, by: &tehas_ports::Actor, c| {
+                let inner = site.board(by, c)?;
+                Ok(Box::new(crate::ports_forward::PassBoard::new(
+                    inner,
+                    counted(w.clone(), Arc::clone(&s)),
+                )))
+            },
+        ));
         Counted {
             world: world.clone(),
-            inner: Arc::new(FakeSite::new(world)),
-            shared: Arc::default(),
+            pass: Arc::new(crate::ports_forward::PassSite::with(
+                Arc::new(FakeSite::new(world)),
+                hooks,
+            )),
+            shared,
         }
     }
 
@@ -65,7 +79,7 @@ impl Counted {
 
     /// This site as the workshop holds it.
     pub fn site(&self) -> Arc<dyn Site> {
-        Arc::new(self.clone())
+        self.pass.clone()
     }
 
     /// How many times ticket `n` was read.
@@ -112,128 +126,27 @@ impl Counted {
     }
 }
 
-impl Site for Counted {
-    fn realms(&self) -> &[Realm] {
-        self.inner.realms()
-    }
-    fn tickets(&self, by: &tehas_ports::Actor, c: Caller) -> Got<Box<dyn Tickets + Send>> {
-        self.inner.tickets(by, c)
-    }
-    fn ticket_writes(
-        &self,
-        by: &tehas_ports::Actor,
-        c: Caller,
-    ) -> Got<Box<dyn TicketWrites + Send>> {
-        self.inner.ticket_writes(by, c)
-    }
-    fn blueprints(&self, by: &tehas_ports::Actor, c: Caller) -> Got<Box<dyn Blueprints + Send>> {
-        self.inner.blueprints(by, c)
-    }
-    fn blueprint_writes(
-        &self,
-        by: &tehas_ports::Actor,
-        c: Caller,
-    ) -> Got<Box<dyn BlueprintWrites + Send>> {
-        self.inner.blueprint_writes(by, c)
-    }
-    fn code_host(&self, by: &tehas_ports::Actor, c: Caller) -> Got<Box<dyn CodeHost + Send>> {
-        self.inner.code_host(by, c)
-    }
-    fn code_host_writes(
-        &self,
-        by: &tehas_ports::Actor,
-        c: Caller,
-    ) -> Got<Box<dyn CodeHostWrites + Send>> {
-        self.inner.code_host_writes(by, c)
-    }
-    fn identity(&self, by: &tehas_ports::Actor, c: Caller) -> Got<Box<dyn Identity + Send>> {
-        self.inner.identity(by, c)
-    }
-    fn board(&self, by: &tehas_ports::Actor, c: Caller) -> Got<Box<dyn Board + Send>> {
-        Ok(Box::new(CountedBoard {
-            world: self.world.clone(),
-            inner: self.inner.board(by, c)?,
-            shared: Arc::clone(&self.shared),
-        }))
-    }
-    fn meter(&self) -> Vec<MeterRow> {
-        self.inner.meter()
-    }
-    fn mark_name(&self, mark: &Mark) -> String {
-        self.inner.mark_name(mark)
-    }
-    fn marker_text(&self, marker: &Marker) -> String {
-        self.inner.marker_text(marker)
-    }
-    fn until(&self, until: At) -> Arc<dyn Site> {
-        self.inner.until(until)
-    }
-}
-
-struct CountedBoard {
+/// The counting, slowing and holding read of one ticket, for [`Counted`]'s
+/// board: its hook on [`crate::ports_forward::PassBoard`].
+fn counted(
     world: World,
-    inner: Box<dyn Board + Send>,
     shared: Arc<Shared>,
-}
-
-impl Reports for CountedBoard {
-    fn take_reports(&mut self) -> Vec<Report> {
-        self.inner.take_reports()
-    }
-}
-
-impl Board for CountedBoard {
-    fn open_work(&mut self, ask: &BoardAsk, bound: Bound) -> Got<OpenWork> {
-        self.inner.open_work(ask, bound)
-    }
-
-    fn work_item(&mut self, key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem> {
+) -> impl FnMut(&mut (dyn Board + Send), &TicketKey, &BoardAsk) -> Got<WorkItem> + Send {
+    move |inner, key, ask| {
         if let TicketKey::Number(n) = key {
-            *self
-                .shared
-                .reads
-                .lock()
-                .unwrap()
-                .entry(n.get())
-                .or_default() += 1;
-            if let Some(f) = &*self.shared.before.lock().unwrap() {
-                f(&self.world, n.get());
+            *shared.reads.lock().unwrap().entry(n.get()).or_default() += 1;
+            if let Some(f) = &*shared.before.lock().unwrap() {
+                f(&world, n.get());
             }
         }
-        let slow = *self.shared.slow.lock().unwrap();
+        let slow = *shared.slow.lock().unwrap();
         std::thread::sleep(slow);
-        while *self.shared.held.lock().unwrap() {
+        while *shared.held.lock().unwrap() {
             std::thread::sleep(Duration::from_millis(5));
         }
-        let mut item = self.inner.work_item(key, ask)?;
-        numbered(&mut item, &self.shared.names.lock().unwrap());
+        let mut item = inner.work_item(key, ask)?;
+        numbered(&mut item, &shared.names.lock().unwrap());
         Ok(item)
-    }
-
-    fn closed_work(
-        &mut self,
-        ask: &BoardAsk,
-        since: At,
-        bound: Bound,
-    ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
-        self.inner.closed_work(ask, since, bound)
-    }
-
-    fn target_work(
-        &mut self,
-        ask: &BoardAsk,
-        target: &TargetId,
-        bound: Bound,
-    ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
-        self.inner.target_work(ask, target, bound)
-    }
-
-    fn open_changes(&mut self, ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>> {
-        self.inner.open_changes(ask, bound)
-    }
-
-    fn as_blockers(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Blocker>)> {
-        self.inner.as_blockers(numbers)
     }
 }
 
@@ -533,6 +446,7 @@ pub fn item(site: &Counted, n: u64) -> WorkItem {
     use tehas_ports::{Actor, Scope};
     let world = site.world();
     let mut board = site
+        .pass
         .board(&Actor::Ours(Scope::Read), Caller::new("workshop.test"))
         .unwrap();
     board
@@ -660,8 +574,8 @@ fn put_parts(world: &World, issues: &[Value]) {
 /// another site, a real adapter's against a stand-in.
 #[derive(Clone)]
 pub struct PersonSite {
-    inner: Arc<dyn Site>,
-    tokens: Option<Arc<dyn Site>>,
+    pass: Arc<crate::ports_forward::PassSite>,
+    tokens: Arc<Mutex<Option<Arc<dyn Site>>>>,
     standing: Arc<Mutex<Option<tehas_ports::Standing>>>,
     standing_fails: Arc<Mutex<Option<tehas_ports::Outcome>>>,
     facts: Arc<Mutex<Option<tehas_ports::Outcome>>>,
@@ -675,14 +589,64 @@ type After = Box<dyn FnOnce() + Send>;
 
 impl PersonSite {
     pub fn new(inner: Arc<dyn Site>) -> PersonSite {
+        let tokens: Arc<Mutex<Option<Arc<dyn Site>>>> = Arc::default();
+        let standing: Arc<Mutex<Option<tehas_ports::Standing>>> = Arc::default();
+        let standing_fails: Arc<Mutex<Option<tehas_ports::Outcome>>> = Arc::default();
+        let facts: Arc<Mutex<Option<tehas_ports::Outcome>>> = Arc::default();
+        let after: Arc<Mutex<Option<After>>> = Arc::default();
+        let logins: Arc<std::sync::atomic::AtomicU32> = Arc::default();
+        let mut hooks = crate::ports_forward::Hooks::default();
+        {
+            let facts = Arc::clone(&facts);
+            hooks.code_host = Some(Arc::new(move |site: &dyn Site, by, c| {
+                if let Some(o) = facts.lock().unwrap().clone()
+                    && matches!(by, tehas_ports::Actor::Person(_))
+                {
+                    return Err(o);
+                }
+                site.code_host(by, c)
+            }));
+        }
+        {
+            let tokens = Arc::clone(&tokens);
+            let standing = Arc::clone(&standing);
+            let fails = Arc::clone(&standing_fails);
+            let logins = Arc::clone(&logins);
+            hooks.identity = Some(Arc::new(move |site: &dyn Site, by, c| {
+                let tokens = match &*tokens.lock().unwrap() {
+                    Some(t) if matches!(by, tehas_ports::Actor::Ours(_)) => {
+                        Some(t.identity(by, c)?)
+                    }
+                    _ => None,
+                };
+                Ok(Box::new(PersonIdentity {
+                    inner: site.identity(by, c)?,
+                    tokens,
+                    standing: *standing.lock().unwrap(),
+                    fails: fails.lock().unwrap().clone(),
+                    logins: Arc::clone(&logins),
+                }))
+            }));
+        }
+        {
+            let after = Arc::clone(&after);
+            hooks.board = Some(Arc::new(move |site: &dyn Site, by, c| {
+                let inner = site.board(by, c)?;
+                Ok(Box::new(crate::ports_forward::PassBoard::new(
+                    inner,
+                    once_after(Arc::clone(&after)),
+                )))
+            }));
+        }
+        hooks.until = Some(Arc::new(|pass, _until| Arc::new(pass.clone())));
         PersonSite {
-            inner,
-            tokens: None,
-            standing: Arc::default(),
-            standing_fails: Arc::default(),
-            facts: Arc::default(),
-            after: Arc::default(),
-            logins: Arc::default(),
+            pass: Arc::new(crate::ports_forward::PassSite::with(inner, hooks)),
+            tokens,
+            standing,
+            standing_fails,
+            facts,
+            after,
+            logins,
         }
     }
 
@@ -692,8 +656,8 @@ impl PersonSite {
     }
 
     /// The factory's tokens minted through `site`.
-    pub fn with_tokens(mut self, site: Arc<dyn Site>) -> PersonSite {
-        self.tokens = Some(site);
+    pub fn with_tokens(self, site: Arc<dyn Site>) -> PersonSite {
+        *self.tokens.lock().unwrap() = Some(site);
         self
     }
 
@@ -724,7 +688,7 @@ impl PersonSite {
     }
 
     pub fn site(&self) -> Arc<dyn Site> {
-        Arc::new(self.clone())
+        self.pass.clone()
     }
 }
 
@@ -794,121 +758,17 @@ impl Identity for PersonIdentity {
     }
 }
 
-impl Site for PersonSite {
-    fn realms(&self) -> &[Realm] {
-        self.inner.realms()
-    }
-    fn tickets(&self, by: &tehas_ports::Actor, c: Caller) -> Got<Box<dyn Tickets + Send>> {
-        self.inner.tickets(by, c)
-    }
-    fn ticket_writes(
-        &self,
-        by: &tehas_ports::Actor,
-        c: Caller,
-    ) -> Got<Box<dyn TicketWrites + Send>> {
-        self.inner.ticket_writes(by, c)
-    }
-    fn blueprints(&self, by: &tehas_ports::Actor, c: Caller) -> Got<Box<dyn Blueprints + Send>> {
-        self.inner.blueprints(by, c)
-    }
-    fn blueprint_writes(
-        &self,
-        by: &tehas_ports::Actor,
-        c: Caller,
-    ) -> Got<Box<dyn BlueprintWrites + Send>> {
-        self.inner.blueprint_writes(by, c)
-    }
-    fn code_host(&self, by: &tehas_ports::Actor, c: Caller) -> Got<Box<dyn CodeHost + Send>> {
-        if let Some(o) = self.facts.lock().unwrap().clone()
-            && matches!(by, tehas_ports::Actor::Person(_))
-        {
-            return Err(o);
-        }
-        self.inner.code_host(by, c)
-    }
-    fn code_host_writes(
-        &self,
-        by: &tehas_ports::Actor,
-        c: Caller,
-    ) -> Got<Box<dyn CodeHostWrites + Send>> {
-        self.inner.code_host_writes(by, c)
-    }
-    fn identity(&self, by: &tehas_ports::Actor, c: Caller) -> Got<Box<dyn Identity + Send>> {
-        let tokens = match &self.tokens {
-            Some(t) if matches!(by, tehas_ports::Actor::Ours(_)) => Some(t.identity(by, c)?),
-            _ => None,
-        };
-        Ok(Box::new(PersonIdentity {
-            inner: self.inner.identity(by, c)?,
-            tokens,
-            standing: *self.standing.lock().unwrap(),
-            fails: self.standing_fails.lock().unwrap().clone(),
-            logins: Arc::clone(&self.logins),
-        }))
-    }
-    fn board(&self, by: &tehas_ports::Actor, c: Caller) -> Got<Box<dyn Board + Send>> {
-        Ok(Box::new(AfterBoard {
-            inner: self.inner.board(by, c)?,
-            after: Arc::clone(&self.after),
-        }))
-    }
-    fn meter(&self) -> Vec<MeterRow> {
-        self.inner.meter()
-    }
-    fn mark_name(&self, mark: &Mark) -> String {
-        self.inner.mark_name(mark)
-    }
-    fn marker_text(&self, marker: &Marker) -> String {
-        self.inner.marker_text(marker)
-    }
-    fn until(&self, _until: At) -> Arc<dyn Site> {
-        Arc::new(self.clone())
-    }
-}
-
-struct AfterBoard {
-    inner: Box<dyn Board + Send>,
+/// The once-after read of one ticket, for [`PersonSite`]'s board: its hook
+/// on [`crate::ports_forward::PassBoard`].
+fn once_after(
     after: Arc<Mutex<Option<After>>>,
-}
-
-impl Reports for AfterBoard {
-    fn take_reports(&mut self) -> Vec<Report> {
-        self.inner.take_reports()
-    }
-}
-
-impl Board for AfterBoard {
-    fn open_work(&mut self, ask: &BoardAsk, bound: Bound) -> Got<OpenWork> {
-        self.inner.open_work(ask, bound)
-    }
-    fn work_item(&mut self, key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem> {
-        let item = self.inner.work_item(key, ask);
-        let after = self.after.lock().unwrap().take();
+) -> impl FnMut(&mut (dyn Board + Send), &TicketKey, &BoardAsk) -> Got<WorkItem> + Send {
+    move |inner, key, ask| {
+        let item = inner.work_item(key, ask);
+        let after = after.lock().unwrap().take();
         if let Some(f) = after {
             f();
         }
         item
-    }
-    fn closed_work(
-        &mut self,
-        ask: &BoardAsk,
-        since: At,
-        bound: Bound,
-    ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
-        self.inner.closed_work(ask, since, bound)
-    }
-    fn target_work(
-        &mut self,
-        ask: &BoardAsk,
-        target: &TargetId,
-        bound: Bound,
-    ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
-        self.inner.target_work(ask, target, bound)
-    }
-    fn open_changes(&mut self, ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>> {
-        self.inner.open_changes(ask, bound)
-    }
-    fn as_blockers(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Blocker>)> {
-        self.inner.as_blockers(numbers)
     }
 }

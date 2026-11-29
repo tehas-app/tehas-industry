@@ -1,14 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use queue::milestone::Standing;
 use queue::milestone::to_make;
-use queue::milestone::{Standing, Version};
 use queue::release::{
     self, Board, CAP, Due, Facts, Moved, Plan, Slot, Slots, Stage, Ticket, Unit, Write, auto,
     basis, chosen_in, due, extra, in_review, moved_tickets, order_after, order_after_auto, place,
     refill, refill_size, roll, slots, strays, strays_except, underway, wants_refill, writes,
 };
 use queue::ticket::{Hold, Ticket as Now};
-use queue::{Epic, Item, Order, Pin, State, View};
+use queue::{Order, Pin, State};
+
+use super::support::{v, view};
 
 fn t(issue: u64) -> Ticket {
     Ticket {
@@ -85,10 +87,6 @@ fn issues(b: &Board, s: Slot) -> Vec<u64> {
         .iter()
         .flat_map(|u| u.tickets.iter().map(|t| t.issue))
         .collect()
-}
-
-fn v(s: &str) -> Version {
-    Version::parse(s).unwrap()
 }
 
 // Auto release.
@@ -679,35 +677,6 @@ fn nothing_is_written_to_current_before_it_is_open() {
 }
 
 // The board from the queue's view, and the strays.
-
-fn item(issue: u64, state: State) -> Item {
-    Item {
-        issue,
-        title: format!("issue {issue}"),
-        state,
-    }
-}
-
-fn view(epics: Vec<(u64, Vec<(u64, State)>)>, loose: Vec<(u64, State)>) -> View {
-    View {
-        epics: epics
-            .into_iter()
-            .map(|(epic, parts)| {
-                let parts = parts.into_iter().map(|(n, s)| item(n, s)).collect();
-                (
-                    epic,
-                    Epic {
-                        epic,
-                        title: format!("epic {epic}"),
-                        parts,
-                    },
-                )
-            })
-            .collect(),
-        loose: loose.into_iter().map(|(n, s)| (n, item(n, s))).collect(),
-        ..View::default()
-    }
-}
 
 fn three() -> Slots {
     Slots {
