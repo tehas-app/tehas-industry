@@ -547,6 +547,73 @@ fn the_attempts_read_are_bounded_and_past_the_bound_cut() {
     p.all_asked();
 }
 
+#[test]
+fn short_pages_of_workflow_runs_are_cut_at_the_bound() {
+    // 25 workflow runs, one a page: the 20th page is the last asked, and
+    // the 21st is never sent.
+    let mut steps = vec![runs_q(None).step(ok(&two_suites()))];
+    for n in 1..=20u32 {
+        let id = u64::from(n);
+        steps.push(workflows_q(n).step(ok(&workflows(25, &[wf(900 + id, 9, "push", 9000 + id)]))));
+    }
+    let p = played(steps);
+    let got = p.code_host(&ours()).checks(&commit(), None).map(|_| ());
+    assert_eq!(
+        p.player.misses(),
+        Vec::<String>::new(),
+        "asked past the bound"
+    );
+    assert_eq!(got, Err(Outcome::Unread(Unread::Cut)));
+    p.all_asked();
+    assert_eq!(p.calls(Pool::Calls), 21);
+}
+
+// ----- a run or attempt that names no suite -----
+
+#[test]
+fn a_workflow_run_or_attempt_that_names_no_suite_places_nothing() {
+    // A listed run with no check_suite_id places no suite: suite 100 keeps
+    // the fold by suite, and its failure is held beside the pass.
+    let r = two_suites();
+    let w = workflows(
+        2,
+        &[
+            wf(500, 7, "push", 100).replace(r#""check_suite_id":100,"#, ""),
+            wf(501, 7, "push", 200),
+        ],
+    );
+    let (p, got) = checks_of(None, &r, &w);
+    assert_eq!(
+        named(&got),
+        want(&[("build", FAILED), ("build", PASSED)], Overall::Fail)
+    );
+    p.all_asked();
+    // An earlier attempt with no check_suite_id places nothing either:
+    // attempt 1's failure stays beside attempt 2's pass.
+    let first =
+        sample!("workflow_run_attempt_1.json").replace(r#""check_suite_id":124924029297,"#, "");
+    assert!(!first.contains("check_suite_id\""));
+    let p = played(vec![
+        runs_q(None).step(ok(&rerun_runs(None))),
+        workflows_q(1).step(ok(sample!("workflow_runs_rerun.json"))),
+        attempt_q(RERUN, 1).step(ok(&first)),
+        statuses_q().step(ok(sample!("statuses_none.json"))),
+    ]);
+    let got = p.code_host(&ours()).checks(&commit(), None);
+    assert_eq!(
+        named(&got),
+        want(
+            &[
+                ("vendored", FAILED),
+                ("vendored", PASSED),
+                ("verify", PASSED)
+            ],
+            Overall::Fail
+        )
+    );
+    p.all_asked();
+}
+
 // ----- a failed workflow read -----
 
 #[test]
