@@ -6267,10 +6267,10 @@ fn is_time(v: &Value) -> bool {
 
 /// Each envelope the stream sends is an event a page raises of tehas's
 /// schema: the envelope fits the vendored `api/event-page.schema.json` and
-/// its payload the vendored schema of its name. The times the schemas give
-/// only as patterns are checked by hand here, since `fits` reads the field
-/// lists, not the patterns, and a stream that writes `at: "yesterday"`
-/// must not pass.
+/// its payload the vendored schema of its name. `fits` reads no patterns, so
+/// the envelope's key and `at`, and the payload's `started`, `ended`, `at`,
+/// `until` and `set`, are checked by hand here: a stream that writes
+/// `at: "yesterday"` must not pass.
 #[test]
 fn the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec() {
     let page = tehas_page_schema();
@@ -6288,6 +6288,15 @@ fn the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec() {
         }
         let e: Value = serde_json::from_str(&line("data: ").unwrap()).unwrap();
         fits(&e, &page).unwrap_or_else(|why| panic!("{block}: {why}"));
+        let key_ok = e["key"].as_str().is_some_and(|k| {
+            (1..=200).contains(&k.chars().count()) && !k.chars().any(char::is_whitespace)
+        });
+        assert!(key_ok, "{block}: key {} is not a key", e["key"]);
+        assert!(
+            is_time(&e["at"]),
+            "{block}: at {} is not a whole-second UTC time",
+            e["at"]
+        );
         assert_eq!(e["source"], FACTORY, "every envelope names its factory");
         assert_eq!(e["event"], event.as_str(), "the SSE name is the event's");
         assert_eq!(
