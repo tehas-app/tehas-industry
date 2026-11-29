@@ -141,6 +141,11 @@ pub fn memory_call() -> Call {
     call("search_memory", json!({"topic": "token panel"}))
 }
 
+/// The call of `offer_choices` with these buttons.
+pub fn offer(choices: Value) -> Call {
+    call("offer_choices", json!({"choices": choices}))
+}
+
 pub fn propose_call() -> Call {
     call(
         "propose_ticket",
