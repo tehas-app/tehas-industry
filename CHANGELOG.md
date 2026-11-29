@@ -2,6 +2,14 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## Unreleased
+
+Changes since v2.0.0-beta.5.
+
+### The gate's help
+
+- `industry`'s help names `answer` and `question` among the forms `millwright-gate` takes, and lists the words an answer's `<choice>` can be: `retry`, `retry-text`, `park`, `update`, `end` and `option:<k>`, with `<k>` from 1 to 20 and no leading zero. The gate itself takes what it did before (#1924).
+
 ## v2.0.0-beta.5 (2026-11-28)
 
 The fifth beta, since v2.0.0-beta.4. The release where the factory port came typed: no caller reads a factory's answer as words any more, a host run as the factory's user is a run on the machine port, and the two machine-word owners took back the words their callers spelled. Nothing changes for a reader of the bytes: the same answers, said by typed mouths. It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release.

@@ -8,7 +8,7 @@ use tokio::sync::{broadcast, mpsc};
 use workshop_sessions::line::{Kind, Line};
 use workshop_sessions::pacer::{HELD_LABEL, Input, Schedule, UNANSWERED_PROMPT};
 use workshop_sessions::scrub::{REMOVED, Scrub};
-use workshop_sessions::session::{Keep, Passed, Session, Spec, pi_args};
+use workshop_sessions::session::{Keep, KeptEnv, Passed, Session, Spec, pi_args};
 use workshop_sessions::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift};
 
 use super::support::{FACTORY, Kept, REPLY, dir, fake_pi, line, long_shift};
@@ -148,6 +148,19 @@ fn start_telling(
     shift: Shift,
     passed: Option<mpsc::UnboundedSender<Passed>>,
 ) -> Running {
+    let kept_env = KeptEnv::read(|k| std::env::var(k).ok());
+    start_given(dir, program, seed, scrub, shift, passed, kept_env)
+}
+
+fn start_given(
+    dir: TestDir,
+    program: PathBuf,
+    seed: &[Line],
+    scrub: Scrub,
+    shift: Shift,
+    passed: Option<mpsc::UnboundedSender<Passed>>,
+    kept_env: KeptEnv,
+) -> Running {
     let store = Arc::new(Kept::default());
     for l in seed {
         store.append(FACTORY, l).unwrap();
@@ -181,7 +194,14 @@ fn start_telling(
         pass_max_age: None,
     };
     let (notify, _) = broadcast::channel(64);
-    let session = Session::start(spec, store.clone(), Schedule::default(), shift, notify);
+    let session = Session::start(
+        spec,
+        kept_env,
+        store.clone(),
+        Schedule::default(),
+        shift,
+        notify,
+    );
     Running {
         dir,
         store,
@@ -242,6 +262,7 @@ async fn new_lines_are_announced() {
     let (notify, mut heard) = broadcast::channel(64);
     let session = Session::start(
         spec,
+        KeptEnv::read(|k| std::env::var(k).ok()),
         store.clone(),
         Schedule::default(),
         long_shift(),
@@ -533,6 +554,35 @@ async fn a_known_secret_is_kept_out_of_the_transcript_and_the_lines() {
     assert!(lines.iter().any(|l| l.text.contains(REMOVED)), "{lines:?}");
 }
 
+#[test]
+fn the_kept_environment_asks_for_four_names_and_no_other() {
+    let asked = std::cell::RefCell::new(Vec::new());
+    KeptEnv::read(|k| {
+        asked.borrow_mut().push(k.to_owned());
+        None
+    });
+    assert_eq!(asked.into_inner(), ["PATH", "HOME", "USER", "LANG"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pi_gets_the_kept_environment_the_session_was_given() {
+    // PATH is the process's, as the fake runs programs by name.
+    let kept_env = KeptEnv::read(|k| match k {
+        "PATH" => std::env::var(k).ok(),
+        "LANG" => None,
+        k => Some(format!("/given/{k}")),
+    });
+    let (scrub, shift) = (Scrub::default(), long_shift());
+    let r = start_given(dir(), fake_pi(), &[], scrub, shift, None, kept_env);
+    let pid = r.file("pid-1").await;
+    let environ = std::fs::read(format!("/proc/{}/environ", pid.trim())).unwrap();
+    let environ = String::from_utf8_lossy(&environ);
+    let vars: Vec<&str> = environ.split('\0').collect();
+    assert!(vars.contains(&"HOME=/given/HOME"), "{environ}");
+    assert!(vars.contains(&"USER=/given/USER"), "{environ}");
+    assert!(!vars.iter().any(|v| v.starts_with("LANG=")), "{environ}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn parent_environment_is_not_passed_on() {
     // cargo runs the tests with CARGO_* set; none of it is the child's.
@@ -702,6 +752,7 @@ async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
             log,
             Session::start(
                 spec,
+                KeptEnv::read(|k| std::env::var(k).ok()),
                 store.clone(),
                 Schedule::default(),
                 long_shift(),
