@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use github_client::app::Installation;
 use queue::login::is_login;
 use settings::{Backend, Settings, Source, envfile};
 
@@ -504,12 +505,11 @@ fn check_app<R: Runner>(
             continue;
         }
         match github::installation(r, app, &repo) {
-            Ok(_) => {
+            Ok(Installation::On(_)) => {
                 report.lines.push(format!("{repo}: ok"));
                 reached.get_or_insert(repo);
             }
-            // GitHub answers 404 for an owner the app is not installed on.
-            Err(e) if e.trim_end().ends_with("(404)") => report.bad(format!(
+            Ok(Installation::Missing) => report.bad(format!(
                 "{repo}: missing — install: {}",
                 install_link(&slug)
             )),
