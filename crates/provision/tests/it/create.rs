@@ -2785,8 +2785,9 @@ fn a_user_token_stops_the_create_before_any_command() {
 }
 
 /// Industry manages tehas 2.x only: `create` refuses a release older than
-/// `factory_api::LOWEST` before it touches anything. Every v2.0.0
-/// prerelease orders the same, so the first alpha takes them all. A branch
+/// `factory_api::LOWEST` before it touches anything. The v2.0.0
+/// prereleases order by stage, then by number, so the first alpha,
+/// v2.0.0-alpha.1, takes every one from it on. A branch
 /// of a checkout is no release; it is the owner's to place.
 #[test]
 fn a_tehas_older_than_lowest_is_refused_before_anything_is_touched() {
