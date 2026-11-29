@@ -362,7 +362,8 @@ impl Auth {
     }
 
     /// GitHub's sign-in for someone on `site` who will come back to `path`
-    /// there. The state and the nonce are random; the state goes to GitHub,
+    /// there. The state and the nonce come from the Auth's [`IdSource`],
+    /// random from [`Auth::new`]; the state goes to GitHub,
     /// in the link `link` makes of it (the caller's, for `site`'s
     /// callback), the nonce only to this browser.
     pub fn start(
