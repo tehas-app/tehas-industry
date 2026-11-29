@@ -12,7 +12,7 @@ use tehas_ports::{
 
 use super::super::code_host::{
     PAGES_MAX, branch_question, changes_ask, conclusion, mergeable, runs_path, status_state,
-    statuses_path,
+    statuses_path, workflows_path,
 };
 use super::REPO_PATH;
 use super::reads::{
@@ -1295,9 +1295,9 @@ fn a_cite_names_an_item_as_github_links_it() {
 }
 
 /// The ports' law (Decided 129), read from every run: two workflows of
-/// one App, each with a job named `test`, are two check suites, both in
-/// the answer, and neither hides the other. A rerun in one suite still
-/// folds to its newest.
+/// one App, each with a job named `test`, are two check suites in two
+/// workflows, both in the answer, and neither hides the other. A rerun in
+/// one suite still folds to its newest.
 #[test]
 fn a_failed_job_of_one_name_in_another_workflow_fails_the_checks() {
     let runs = r#"{"total_count":3,"check_runs":[
@@ -1305,7 +1305,16 @@ fn a_failed_job_of_one_name_in_another_workflow_fails_the_checks() {
         {"id":22,"name":"test","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":502}},
         {"id":23,"name":"test","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":502}}
     ]}"#;
-    let (p, got) = checks_of(runs, sample!("statuses_none.json"));
+    let workflows = r#"{"total_count":2,"workflow_runs":[
+        {"id":71,"workflow_id":7,"event":"push","check_suite_id":501},
+        {"id":72,"workflow_id":8,"event":"push","check_suite_id":502}
+    ]}"#;
+    let p = played(vec![
+        runs_q(None, 1).step(ok(runs)),
+        Q::Get(workflows_path("acme", "web", &commit(HEAD), 1)).step(ok(workflows)),
+        statuses_q(1).step(ok(sample!("statuses_none.json"))),
+    ]);
+    let got = p.code_host(&ours()).checks(&commit(HEAD), None);
     p.all_asked();
     let checks = got.expect("the checks");
     assert_eq!(

@@ -44,7 +44,7 @@ pub(crate) use {
     changes::{
         PAGES_MAX, changes_ask, mergeable, numbers_query, numbers_vars, relation, says_closes,
     },
-    checks::{conclusion, runs_path, status_state, statuses_path},
+    checks::{conclusion, runs_path, status_state, statuses_path, workflows_path},
     recent::{releases_path, tags_ask},
 };
 

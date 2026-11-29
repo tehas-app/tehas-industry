@@ -6,6 +6,10 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 Changes since v2.0.0-beta.5.
 
+### Checks
+
+- github-client's checks fold holds the newest run of each App, workflow, event and name where GitHub's workflow runs place the suite, as Decided 129's amendment (tehas#3251) says: a re-run or a scheduled run of one workflow and event in a new suite supersedes the older, so a failed older run no longer fails a change whose newer run passed. Two workflows' jobs of one name stay apart, and a suite no workflow run places keeps the fold by App, suite and name. The workflow runs are read only where one App's runs of one name stand in two suites; a read of them that is refused is `Forbidden`, one that cannot place the suites `Unread`. The R2 departure for it is gone.
+
 ### The gate's help
 
 - `industry`'s help names `answer` and `question` among the forms `millwright-gate` takes, and lists the words an answer's `<choice>` can be: `retry`, `retry-text`, `park`, `update`, `end` and `option:<k>`, with `<k>` from 1 to 20 and no leading zero. The gate itself takes what it did before (#1924).

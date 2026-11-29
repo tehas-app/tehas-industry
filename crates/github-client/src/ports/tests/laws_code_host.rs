@@ -9,7 +9,7 @@ use tehas_ports::{
 };
 
 use super::super::bridge::blocking;
-use super::super::code_host::{changes_ask, runs_path, statuses_path};
+use super::super::code_host::{changes_ask, runs_path, statuses_path, workflows_path};
 use super::C;
 use super::reads::{Q, code_host_of, ok, ours, played, sample};
 
@@ -69,11 +69,7 @@ async fn checks_law(
 ) -> Result<laws::Law, Outcome> {
     let at = CommitId::new(HEAD).unwrap();
     let statuses_q = || Q::Get(statuses_path("acme", "web", &at, 1));
-    let workflows_q = || {
-        Q::Get(format!(
-            "/repos/acme/web/actions/runs?head_sha={HEAD}&exclude_pull_requests=true&per_page=100&page=1"
-        ))
-    };
+    let workflows_q = || Q::Get(workflows_path("acme", "web", &at, 1));
     let mut steps = vec![Q::Get(runs_path("acme", "web", &at, None, 1)).step(ok(all))];
     steps.extend(workflows.map(|w| workflows_q().step(ok(w))));
     steps.push(statuses_q().step(ok(statuses)));

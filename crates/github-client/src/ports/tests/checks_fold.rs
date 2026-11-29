@@ -8,7 +8,7 @@ use tehas_ports::{
     CheckStatus, CommitId, Conclusion, Outcome, Overall, Passing, Pool, Sent, Unread,
 };
 
-use super::super::code_host::{runs_path, statuses_path};
+use super::super::code_host::{runs_path, statuses_path, workflows_path};
 use super::reads::{Played, Q, answer, ok, ours, played, sample};
 
 const HEAD: &str = "2222222222222222222222222222222222222222";
@@ -25,12 +25,8 @@ fn statuses_q() -> Q {
     Q::Get(statuses_path("acme", "web", &commit(), 1))
 }
 
-/// Page `page` of the commit's workflow runs, written out here so the
-/// test holds GitHub's path on its own.
 fn workflows_q(page: u32) -> Q {
-    Q::Get(format!(
-        "/repos/acme/web/actions/runs?head_sha={HEAD}&exclude_pull_requests=true&per_page=100&page={page}"
-    ))
+    Q::Get(workflows_path("acme", "web", &commit(), page))
 }
 
 /// A check run of App 2: `state` is a conclusion of a completed run, or
