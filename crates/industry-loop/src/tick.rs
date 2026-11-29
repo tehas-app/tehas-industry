@@ -5,8 +5,8 @@
 //! The clock comes in, and what to keep comes back in `Memory`: the caller
 //! saves it and sleeps. The factories are the only thing the turn reads
 //! itself: the budgets' totals come in as one typed answer of the
-//! [`Ledger`] port, whose adapter owns the gateway's records file and its
-//! state directory, and the disk guard's hold comes in beside `--state`.
+//! [`Ledger`] port, whose adapter reads the gateway's records and the files
+//! beside them, and the disk guard's hold comes in beside `--state`.
 //! Both are read outside the decision, which stays pure. The alerts are
 //! decided here too, as pure as the decision (`alerts::observe`); writing
 //! them is the caller's.
@@ -1382,12 +1382,11 @@ fn at_budget(name: &str, kind: AsPool, budget: &Budget, spent: &SpentMap) -> boo
 }
 
 /// What the budgets are read from: the gateway's totals this month, as one
-/// typed answer. The turn asks it once, and only when some factory or pool
-/// has a budget. The adapter owns the reading of the gateway's state
-/// directory: [`crate::usage_db::UsageDb`] opens the gateway's `usage.db`
-/// beside its records file, its `live.json` and the rotated files (R2:
-/// rusqlite and the directory's layout stay on that side). The turn decides
-/// on [`Totals`] alone (AGENTS.md rule 4); the tests answer with a fake.
+/// typed answer. The turn asks it at most once, and only when some factory or
+/// pool has a budget. Its adapter, [`crate::usage_db::UsageDb`], does the
+/// reading and keeps rusqlite on its side. The turn still finds the records
+/// file (`usage::records_path`) and passes it in. It takes what the budgets
+/// have spent from [`Totals`] (AGENTS.md rule 4); some tests answer with a fake.
 pub trait Ledger: Sync {
     /// What each factory and each pool has spent of its tokens this month,
     /// read from the gateway's records at `records` at `at`. Any doubt
@@ -1400,7 +1399,7 @@ pub trait Ledger: Sync {
 
 /// The ledger's answer as the turn sees it: the month's totals, or the one
 /// line of why they could not be read.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum Totals {
     Known(usage::Spending),
     Unreadable(String),
