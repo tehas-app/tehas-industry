@@ -40,11 +40,14 @@ fn attempt_q(run: u64, attempt: u32) -> Q {
     Q::Get(format!("{REPO_PATH}/actions/runs/{run}/attempts/{attempt}"))
 }
 
-/// A check run of App 2: `state` is a conclusion of a completed run, or
-/// `queued` or `in_progress`; `started` an hour of 2026-11-28, or none.
+/// A check run of App 2: `state` is a conclusion of a completed run, or a
+/// status of one not done (`queued`, `waiting`, `pending`, `requested`,
+/// `in_progress`); `started` an hour of 2026-11-28, or none.
 fn run(id: u64, name: &str, state: &str, suite: u64, started: Option<u32>) -> String {
     let (status, conclusion) = match state {
-        "queued" | "in_progress" => (state, "null".to_owned()),
+        "queued" | "waiting" | "pending" | "requested" | "in_progress" => {
+            (state, "null".to_owned())
+        }
         word => ("completed", format!(r#""{word}""#)),
     };
     let started = started.map_or("null".to_owned(), |h| {
@@ -176,6 +179,65 @@ fn the_newest_run_of_a_workflow_and_event_is_the_latest_started() {
     let w = workflows(2, &[wf(500, 7, "push", 100), wf(501, 7, "push", 200)]);
     let (_, got) = checks_of(None, &r, &w);
     assert_eq!(named(&got), want(&[("build", PASSED)], Overall::Pass));
+}
+
+#[test]
+fn only_a_run_whose_status_says_not_started_and_has_no_start_is_the_newest() {
+    let w = workflows(2, &[wf(500, 7, "push", 100), wf(501, 7, "push", 200)]);
+    // Each status that says the run has not started, with no start, holds
+    // over a later started run.
+    for word in ["queued", "waiting", "pending", "requested"] {
+        let r = runs(&[
+            run(10, "build", word, 100, None),
+            run(12, "build", "success", 200, Some(11)),
+        ]);
+        let (p, got) = checks_of(None, &r, &w);
+        assert_eq!(
+            named(&got),
+            want(&[("build", CheckStatus::Queued)], Overall::Pending),
+            "{word}"
+        );
+        p.all_asked();
+    }
+    // A completed run with no start is not one not started: it ranks under
+    // every run that started, whatever its id, so an older skip hides no
+    // later failure.
+    for id in [10, 20] {
+        let r = runs(&[
+            run(id, "build", "skipped", 100, None),
+            run(12, "build", "failure", 200, Some(11)),
+        ]);
+        let (p, got) = checks_of(None, &r, &w);
+        assert_eq!(
+            named(&got),
+            want(&[("build", FAILED)], Overall::Fail),
+            "{id}"
+        );
+        p.all_asked();
+    }
+    // Nor is a run in progress with no start.
+    let r = runs(&[
+        run(20, "build", "in_progress", 100, None),
+        run(12, "build", "failure", 200, Some(11)),
+    ]);
+    let (_, got) = checks_of(None, &r, &w);
+    assert_eq!(named(&got), want(&[("build", FAILED)], Overall::Fail));
+    // Among runs that are done or running with no start, the larger id.
+    let r = runs(&[
+        run(11, "build", "failure", 200, None),
+        run(10, "build", "success", 100, None),
+    ]);
+    let (_, got) = checks_of(None, &r, &w);
+    assert_eq!(named(&got), want(&[("build", FAILED)], Overall::Fail));
+    let r = runs(&[
+        run(10, "build", "failure", 100, None),
+        run(11, "build", "in_progress", 200, None),
+    ]);
+    let (_, got) = checks_of(None, &r, &w);
+    assert_eq!(
+        named(&got),
+        want(&[("build", CheckStatus::Running)], Overall::Pending)
+    );
 }
 
 #[test]
