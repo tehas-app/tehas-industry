@@ -28,7 +28,7 @@ The sixth beta, since v2.0.0-beta.5. The release where rules came apart from the
 
 ### Rules apart from their effects
 
-- The loop's turn asks a ledger port for the budgets' totals, once a turn, where it read the gateway's SQLite inside the decision. The fail-closed mapping is a pure function over the typed totals, and a store that cannot be read still fails closed, now pinned by a test. More tests hold the ledger to one ask a turn: two budgets, day and month budgets over five turns, and a month budget alone. Spend numbers, log lines and exits are as before (IND-G10 S1, #1923 #1942).
+- The loop's turn asks a ledger port for the budgets' totals, at most once a turn and only when a factory or pool has a budget, where it read the gateway's SQLite inside the decision. The fail-closed mapping is a pure function over the typed totals, and a store that cannot be read still fails closed, now pinned by a test. More tests hold the ledger to at most one ask a turn: two budgets, day and month budgets over five turns, and a month budget alone. Spend numbers, log lines and exits are as before (IND-G10 S1, #1923 #1942).
 - The wizard's round is plan, ask, apply. The plan opens no store, clock or network; the ledger is still read at the head of every round, and nine tests pin the order the turn kept before (IND-G10 S2, #1926).
 - workshop-sync's liveness mark reads and writes its file in the watch shell, and liveness keeps the pure read alone (IND-G10 S3, #1925).
 - The gateway's records writer takes its clock and its taken-name probe from the caller. Names, stamps and contents are as before (IND-G10 S4, #1928).
