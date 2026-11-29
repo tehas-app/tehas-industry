@@ -13,6 +13,8 @@ use provision::github::Reach;
 use provision::layout::release::files;
 use tehas_ports::Site;
 
+use crate::sums::sum_line;
+
 const ROOT: &str = "https://downloads.example/tehas-industry";
 
 /// A laptop that downloads from `shelf`, each URL's body, and runs no
@@ -47,16 +49,6 @@ fn body(name: &str) -> String {
         Some(file) => sum_line(file, file),
         None => name.to_owned(),
     }
-}
-
-/// `sha256sum`'s line for `file`, of `data`.
-fn sum_line(file: &str, data: &str) -> String {
-    use sha2::Digest;
-    let hex: String = sha2::Sha256::digest(data.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    format!("{hex}  {file}\n")
 }
 
 impl Runner for Laptop {

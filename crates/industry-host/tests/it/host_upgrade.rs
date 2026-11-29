@@ -2,6 +2,7 @@
 //! cannot hold, and rolled back when the check fails.
 
 use crate::common;
+use crate::sums::sum_line;
 
 use std::path::Path;
 use std::time::Duration;
@@ -84,16 +85,6 @@ fn released_with_sum(h: &Host, tag: &str, sum: &str) {
 
 /// The body of every tarball on the fake object storage.
 const TARBALL: &str = "a file";
-
-/// `sha256sum`'s line for `file`, of `data`.
-fn sum_line(file: &str, data: &str) -> String {
-    use sha2::Digest;
-    let hex: String = sha2::Sha256::digest(data.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    format!("{hex}  {file}\n")
-}
 
 /// The files of `tag`'s release for x86_64 the upgrade downloaded.
 fn downloads(l: &Layout, tag: &str) -> Vec<String> {
