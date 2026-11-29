@@ -9,7 +9,7 @@ use super::{
     PutFile, Ran, Reach, RootUsage, Run, Secret, Size, Status, Target, UserName, Version,
 };
 
-/// Reads only. Millwright's reports and the doctor take this.
+/// Reads only. The doctor and the upgrade read through this.
 pub trait MachineState {
     /// A machine that is not there is `Ok(Missing)`, never an error.
     fn state(&self, t: &Target) -> Got<Presence>;
