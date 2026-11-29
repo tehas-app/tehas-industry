@@ -3814,7 +3814,7 @@ fn an_obeya_section_sets_its_limits_attachments_and_memory() {
     repo.write(
         "industry.toml",
         &format!(
-            "{}attachments = true\nmemory = \"vipune\"\n\n[obeya.limits]\nmessages_per_10_minutes = 12\n",
+            "{}attachments = true\nmemory = \"local\"\n\n[obeya.limits]\nmessages_per_10_minutes = 12\n",
             text
         ),
     );
@@ -3822,7 +3822,40 @@ fn an_obeya_section_sets_its_limits_attachments_and_memory() {
     assert_eq!(o.limits.messages_per_10_minutes, 12);
     assert_eq!(o.limits.tokens_per_person_per_day, 2_000_000);
     assert!(o.attachments);
-    assert_eq!(o.memory, obeya::Memory::Vipune);
+    assert_eq!(o.memory, obeya::Memory::Local);
+}
+
+/// Obeya 1.0 refuses a config.json whose memory is "vipune" with exit 78:
+/// the memory is not built there yet. The check must refuse the value, so
+/// industry never writes a config Obeya cannot start with. The enum and its
+/// parsing stay: a config.json that already holds it must still parse.
+#[test]
+fn the_check_refuses_the_vipune_memory_until_it_is_built() {
+    let repo = obeya_repo_with(&format!("{OBEYA}memory = \"vipune\"\n"));
+    refused(
+        &repo,
+        "industry.toml: obeya memory \"vipune\" is not built yet: use memory = \"local\" \
+         until Obeya builds it",
+    );
+    // "local" is accepted, both as a value and as the default.
+    let repo = obeya_repo_with(&format!("{OBEYA}memory = \"local\"\n"));
+    assert_eq!(
+        Obeya::of(&repo.load().unwrap()).unwrap().section.memory,
+        obeya::Memory::Local
+    );
+    assert_eq!(
+        Obeya::of(&obeya_repo().load().unwrap())
+            .unwrap()
+            .section
+            .memory,
+        obeya::Memory::Local
+    );
+    // Serde still parses "vipune", so an existing config.json still reads.
+    let mut v =
+        serde_json::to_value(Obeya::of(&obeya_repo().load().unwrap()).unwrap().section).unwrap();
+    v["memory"] = serde_json::json!("vipune");
+    let back: obeya::Section = serde_json::from_value(v).unwrap();
+    assert_eq!(back.memory, obeya::Memory::Vipune);
 }
 
 /// `obeya_repo` with `[obeya.release]` and its key file.

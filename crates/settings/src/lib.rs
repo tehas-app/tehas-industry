@@ -213,7 +213,7 @@
 //! model = "qwen3.8-flash-next"   # a model of industry's models.json
 //! pool = "main"                  # the gateway pool of its model calls
 //! attachments = false            # optional, this is the default
-//! memory = "local"               # optional, "local" (the default) or "vipune"
+//! memory = "local"               # optional, "local" (the default); "vipune" is refused until Obeya builds it
 //!
 //! [obeya.limits]                 # optional, each one; these are the defaults
 //! messages_per_10_minutes = 30   # per person
@@ -5320,6 +5320,18 @@ fn obeya(
                 ));
             }
         }
+    }
+    // Obeya 1.0 refuses a config.json with the vipune memory (exit 78):
+    // the memory is not built there yet. Refuse it here, as the other
+    // `[obeya]` nonsense is refused, so industry never writes a config
+    // Obeya cannot start with. Serde still parses it, so a config.json
+    // that already holds it keeps reading.
+    if o.memory == Some(view::obeya::Memory::Vipune) {
+        problems.push(
+            "industry.toml: obeya memory \"vipune\" is not built yet: use memory = \"local\" \
+             until Obeya builds it"
+                .to_owned(),
+        );
     }
     let limits = obeya_limits(o.limits, problems);
     let release = o.release.map(|r| obeya_release(r, root, problems));
