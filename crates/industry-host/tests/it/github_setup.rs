@@ -558,6 +558,89 @@ fn check_lists_a_public_release_repository_as_needing_no_installation() {
     assert!(report.ok(), "{lines}");
 }
 
+/// The check's line for other-org/releases when GitHub answers its
+/// installation look-up with `status` (0 is a 200) and `stdout`, and how
+/// many problems the report counts.
+fn check_line_for_installation(status: i32, stdout: &str, stderr: &str) -> (String, usize) {
+    let (_root, l) = host();
+    let env = l.settings().join("factories/acme-web/instance.env");
+    let mut text = std::fs::read_to_string(&env).unwrap();
+    text.push_str("TEHAS_RELEASE_REPO=other-org/releases\n");
+    std::fs::write(&env, text).unwrap();
+    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
+    let r = Fake::default();
+    r.on(
+        "https://api.github.com/app\n",
+        0,
+        r#"{"slug":"example-org-industry","permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"read"}}"#,
+        "",
+    )
+    .on(
+        "/repos/other-org/releases/installation",
+        status,
+        stdout,
+        stderr,
+    )
+    .on(
+        "access_tokens",
+        0,
+        r#"{"token":"ghs_secret_token","expires_at":"2026-10-24T20:00:00Z"}"#,
+        "",
+    )
+    .on("/installation", 0, r#"{"id":77}"#, "");
+    let secrets = format!("INDUSTRY_GITHUB_APP_KEY={}\n", b64(KEY));
+    let report =
+        github_setup::check(&r, &s, &l.settings(), &answers().settings_url, &secrets).unwrap();
+    let mine: Vec<&String> = report
+        .lines
+        .iter()
+        .filter(|l| l.starts_with("other-org/releases"))
+        .collect();
+    assert_eq!(mine.len(), 1, "{:?}", report.lines);
+    (mine[0].clone(), report.problems)
+}
+
+#[test]
+fn check_says_each_answer_on_an_installation_in_the_words_it_said() {
+    let error = |n: u16| format!("curl: (22) The requested URL returned error: {n}");
+    // Not installed: the link to install it, and nothing of GitHub's words.
+    assert_eq!(
+        check_line_for_installation(22, "", &error(404)),
+        (
+            "other-org/releases: missing — install: https://github.com/apps/example-org-industry/installations/new"
+                .to_owned(),
+            1
+        )
+    );
+    // Any other refusal or failure: the reason, as it was.
+    for n in [401, 403, 410, 500] {
+        assert_eq!(
+            check_line_for_installation(22, "", &error(n)),
+            (
+                format!(
+                    "other-org/releases: the app's installation on other-org: GitHub did not \
+                     give the App's installation on other-org ({n})"
+                ),
+                1
+            ),
+            "{n}"
+        );
+    }
+    assert_eq!(
+        check_line_for_installation(0, "{}", ""),
+        (
+            "other-org/releases: the app's installation on other-org: GitHub's answer has no \
+             installation"
+                .to_owned(),
+            1
+        )
+    );
+    assert_eq!(
+        check_line_for_installation(0, r#"{"id":12}"#, ""),
+        ("other-org/releases: ok".to_owned(), 0)
+    );
+}
+
 #[test]
 fn rerun_on_configured_host_does_not_create() {
     let (_root, l) = host();
