@@ -769,7 +769,7 @@ pages' and Obeya's JSON). R4 stays partial.
 ### R6 Failures in the adapter
 
 - Failures classified by error text (`github-error-text` 1): industry-host/src/github_setup.rs:513 reads "(404)" from the App setup's reason. Open, beta work: a named outcome from `app::installation` clears it.
-- GitHub statuses branched on outside the adapter (`github-statuses` 5, added by #1552): workshop/src/web.rs:1648,3152 and web/obeya.rs:1643,1890,1895 branch on the status of the wizard's own `wizard_api::Reply`, not GitHub's. Open, beta work: named outcomes for those replies.
+- GitHub statuses branched on outside the adapter (`github-statuses` 5, added by #1552): workshop/src/web.rs:1648,3152 and web/obeya.rs:1652,1899,1904 branch on the status of the wizard's own `wizard_api::Reply`, not GitHub's. Open, beta work: named outcomes for those replies.
 - Time limits and caches in the web layer: workshop web.rs:195-212,1053,1081,1134, web/obeya.rs:41,51,1253, web/debug_output.rs:41-44,96, fragment.rs:29; industry reviews.rs:466, tick.rs:888.
 - Retries outside adapters: workshop-sync/src/assistant.rs:119-163 (the model, 10 tries); industry-host/src/settings_phase.rs:130-154, github_setup.rs:406-433, creds.rs:331-375, check.rs:49,318 (shell loops).
 - No time limit: provision/src/create.rs:234-289 (`run` for launch, clone, apt, setup; industry's before I7 step 12); workshop-sessions relay.rs:136; fleet run.rs:87-163; remanufacture read.rs:291-305; xtask lib.rs:723-740.

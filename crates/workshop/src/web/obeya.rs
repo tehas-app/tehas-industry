@@ -66,7 +66,7 @@ struct Plans {
     read_at: Option<i64>,
 }
 
-/// A refusal of the release routes: its status and its sentence.
+/// A refusal: its status and its sentence.
 type Refusal = (StatusCode, String);
 
 fn refusal(status: StatusCode, why: &str) -> Refusal {
