@@ -39,8 +39,9 @@ impl State {
 }
 
 /// The shaped site over `inner`, whose World is `world`: the pass under it
-/// answers as `inner` does, except the filings, the debug board and the
-/// mark names, which these tests shape.
+/// answers as `inner` does, except the filings, an edit's answer, the debug
+/// board and the mark names, which these tests shape, and `until`, which
+/// gives a copy of this site and drops the deadline.
 #[derive(Clone)]
 pub struct Shaped {
     pub state: Arc<State>,
