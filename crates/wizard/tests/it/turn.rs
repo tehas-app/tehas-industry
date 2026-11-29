@@ -465,10 +465,8 @@ async fn a_skill_past_the_cap_is_left_out_whole() {
 }
 
 /// An answer that was cut off: words that stopped halfway, and calls that
-/// may be half written. These tests pin what a round does with the answer,
-/// the ledger and the calls, exactly as the turn does it today: a round
-/// asks, counts the answer's tokens, then acts. A plan/apply of the same
-/// round must keep every one of these orders.
+/// may be half written. Its tokens are counted and it takes a round, but
+/// its words are not kept and its calls are not run.
 #[tokio::test]
 async fn a_cut_answer_is_no_answer_and_its_calls_are_not_run() {
     let dir = testing::TestDir::new("wizard-turn-cut");
@@ -488,26 +486,23 @@ async fn a_cut_answer_is_no_answer_and_its_calls_are_not_run() {
         cut: true,
     };
     let model = Script::new(vec![
+        calls(vec![memory_call()]),
         half,
         calls(vec![memory_call()]),
-        calls(vec![propose_call()]),
-        says("Look at the card."),
+        says("What should a row show?"),
     ]);
     assert_eq!(
         turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await,
         Outcome::Replied
     );
-    // The cut answer takes a round, so the fourth ask is the last. After a
-    // proposal the last ask is offered no call.
+    // The cut answer takes a round, so the fourth ask is the last, and is
+    // offered no read.
     assert_eq!(model.calls(), 4);
-    assert_eq!(model.offered()[3], Vec::<String>::new());
-    // Its calls may be half written, so none of them is run: the card is
-    // the third answer's proposal, never the cut one's.
+    assert_eq!(model.offered()[3], ["propose_ticket", "offer_choices"]);
+    // Its calls may be half written, so none of them is run. The memory was
+    // searched before it, so its proposal would have been kept.
     let d = store.draft(draft).unwrap().unwrap();
-    assert_eq!(
-        d.title.as_deref(),
-        Some("Show tokens per day in the Token use panel")
-    );
+    assert_eq!(d.title, None);
     // The cut answer stays out of the context too: the model is not given
     // its half-written calls, nor a result for them, in any later ask.
     for asked in &model.asked()[1..] {
@@ -518,7 +513,7 @@ async fn a_cut_answer_is_no_answer_and_its_calls_are_not_run() {
         );
     }
     let lines = store.lines(draft, 0).unwrap();
-    assert_eq!(lines.last().unwrap().text, "Look at the card.");
+    assert_eq!(lines.last().unwrap().text, "What should a row show?");
     for l in &lines {
         assert!(!l.text.contains("half a thought"), "{}", l.text);
     }
@@ -577,7 +572,7 @@ async fn a_cut_on_the_last_round_with_no_card_leaves_a_note() {
         calls(vec![memory_call()]),
         Answer {
             text: Some("cut words".to_owned()),
-            calls: Vec::new(),
+            calls: vec![propose_call()],
             tokens: 100,
             cut: true,
         },
@@ -585,6 +580,8 @@ async fn a_cut_on_the_last_round_with_no_card_leaves_a_note() {
     let out = turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await;
     assert!(matches!(out, Outcome::Refused(Refusal::Rest)), "{out:?}");
     assert_eq!(model.calls(), 4);
+    // The cut answer's proposal was not run.
+    assert_eq!(store.draft(draft).unwrap().unwrap().title, None);
     let lines = store.lines(draft, 0).unwrap();
     let last = lines.last().unwrap();
     assert_eq!(last.who, Who::Note);

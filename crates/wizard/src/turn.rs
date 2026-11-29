@@ -259,8 +259,8 @@ enum Step {
     Done(Outcome),
 }
 
-/// What an apply step writes through: the edge of this turn, as the turn
-/// read it once at its head.
+/// What [`apply`] works with, the same in every round: the tools, the
+/// store, the draft, the time and the turn's shaping.
 #[derive(Clone, Copy)]
 struct Edge<'a> {
     tools: &'a Tools,
@@ -274,7 +274,8 @@ struct Edge<'a> {
 /// counted, its tool calls run, then the turn asks again, stops or replies.
 /// This decides and writes: what a cut answer does, which calls run, how
 /// much of a result fits, and whether the card or the model's words speak.
-/// [`plan`] only said what the ask held and whether the round is the last.
+/// [`plan`] checked the limits, and said what the system prompt held, which
+/// calls were offered and whether the round is the last.
 async fn apply(
     edge: &Edge<'_>,
     last: bool,
