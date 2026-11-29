@@ -17,7 +17,9 @@ use workshop_sessions::session::Sink;
 use workshop_sync::achievements;
 use workshop_sync::github::{self, QueueSite};
 use workshop_sync::store::Store;
-use workshop_sync::watch::{self, Gate, Hub as _, NO_WATCH, Watched};
+use workshop_sync::watch::{
+    self, Gate, Hub as _, NO_WATCH, Watched, noted_path, read_mark, write_mark,
+};
 
 use crate::support::{self, Hubbed};
 
@@ -1322,4 +1324,16 @@ fn a_stalled_issue_is_said_with_its_reason() {
             "web: #7 held out of the start order: the factory refused it on 2 syncs running while it was first and a lane was free: its question on record could not be read"
         ]
     );
+}
+
+/// The status pass's mark survives a restart, and a first start begins at
+/// now: moved with the mark io into the watch shell at IND-G10 S3.
+#[test]
+fn the_mark_survives_a_restart_and_starts_at_now() {
+    const T: i64 = 1_763_000_000;
+    let d = TestDir::new("workshop-liveness");
+    let path = noted_path(d.path());
+    assert_eq!(read_mark(&path, T), T, "a first start says nothing old");
+    write_mark(&path, T - 300).unwrap();
+    assert_eq!(read_mark(&path, T + 3600), T - 300);
 }

@@ -569,10 +569,7 @@ dependencies = [
 name = "fleet"
 version = "0.1.0"
 dependencies = [
- "factory-api",
  "provision",
- "queue",
- "regex",
  "ring",
  "serde_json",
  "settings",
