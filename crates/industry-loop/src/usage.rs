@@ -78,8 +78,9 @@ pub fn read(path: &Path, now: DateTime<Utc>) -> Result<Totals, String> {
 }
 
 /// Opens today's rotated files and `path` itself, oldest first, each with
-/// the name its read errors are said under. Only the opens are here:
-/// `lines_of` reads the files as `totals_read` takes their lines.
+/// the name its read errors are said under. To find them, `rotated_files`
+/// lists the folder and reads the start of every rotated file. `lines_of`
+/// reads the records as `totals_read` takes their lines.
 fn open_today(path: &Path, now: DateTime<Utc>) -> Result<Vec<(std::fs::File, String)>, String> {
     let today = now.format("%Y%m%d").to_string();
     let stem = path
