@@ -2127,6 +2127,21 @@ async fn an_issue_number_out_of_range_is_400_and_unknown_is_404() {
             .await;
         assert_eq!(status, 400, "page {bad}");
     }
+    // The refusal names the bound in these words, byte for byte.
+    let (status, body) = s
+        .ask(
+            "GET",
+            &format!("/api/{MANAGED}/ticket/1000000000"),
+            Some(&s.jules),
+            None,
+        )
+        .await;
+    assert_eq!(status, 400);
+    let why: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        why["error"], "the issue number is not a number from 1 to 999999999",
+        "{body}"
+    );
     let (status, _) = s
         .ask(
             "GET",
@@ -2695,6 +2710,48 @@ async fn the_assistant_has_no_tool_that_writes() {
         !theirs.to_string().contains("A plan could come first"),
         "{theirs}"
     );
+}
+
+/// The assistant is told the issue bound 999999999 and held to it: a number
+/// past it is refused in these words, byte for byte, and the last number
+/// in it is looked for.
+#[tokio::test]
+async fn the_assistant_refuses_an_issue_number_past_the_bound_in_the_same_words() {
+    let model = Script::new(vec![
+        calls(&[
+            (assistant::READ_TICKET, json!({"number": 0})),
+            (assistant::READ_TICKET, json!({"number": 1_000_000_000_u64})),
+            (
+                assistant::READ_ENTRY,
+                json!({"number": 1_000_000_000_u64, "entry": "77"}),
+            ),
+        ]),
+        calls(&[(assistant::READ_TICKET, json!({"number": 999_999_999_u64}))]),
+        says("Those are not tickets here."),
+    ]);
+    let s = server_with(Some((model.clone(), status()))).await;
+    s.fake.put(issue(398, &[], Vec::new()));
+    s.say(&s.jules, 398, "Read a few.").await;
+    answered(&s, 398, "jules", 1).await;
+    let results = model.results();
+    for r in &results[..3] {
+        assert_eq!(
+            r["error"], "number must be a whole number from 1 to 999999999",
+            "{r}"
+        );
+    }
+    assert_eq!(
+        results[3]["error"], "there is no such ticket in this project",
+        "{}",
+        results[3]
+    );
+    let told = format!("{:?}", assistant::schemas());
+    assert_eq!(
+        told.matches("\"maximum\": Number(999999999)").count(),
+        2,
+        "{told}"
+    );
+    assert!(!told.contains("Number(1000000000)"), "{told}");
 }
 
 fn long_comment(who: &str, id: u64, body: &str) -> Value {
