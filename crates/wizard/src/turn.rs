@@ -5,9 +5,10 @@
 //!
 //! A round is planned purely, then applied: [`plan`] says what the ask
 //! holds and what the model may call, reading nothing but what is handed
-//! in, and [`apply`] makes that answer's writes, in order, and nothing
-//! else. The tool results stay in this function, so what a file or an
-//! issue says leaves the context when the turn ends. The model is given
+//! in. [`apply`] decides what becomes of the answer, runs its tool calls
+//! and makes its writes. The tool results stay in the turn's messages, so
+//! what a file or an issue says leaves the context when the turn ends. The
+//! model is given
 //! the lines that stand: those an earlier answer's change superseded are
 //! kept, not sent.
 
@@ -269,10 +270,11 @@ struct Edge<'a> {
     shaping: &'a Shaping,
 }
 
-/// The writes one answer brings, in the order the turn makes them: its
-/// tokens, then its tool results, then the stop or the reply. Nothing is
-/// decided here: [`plan`] said what the ask held and whether the round is
-/// the last; this only does it, once, in this order.
+/// What one answer brings, in the order the turn does it: its tokens are
+/// counted, its tool calls run, then the turn asks again, stops or replies.
+/// This decides and writes: what a cut answer does, which calls run, how
+/// much of a result fits, and whether the card or the model's words speak.
+/// [`plan`] only said what the ask held and whether the round is the last.
 async fn apply(
     edge: &Edge<'_>,
     last: bool,
@@ -372,9 +374,8 @@ async fn apply(
 
 /// Answers the last of the person's lines of `draft`, with the factory's
 /// plugin `skills` in its prompt, and stores the reply, or a note that says
-/// why there is none. Each round is planned purely, then applied: the
-/// reads are this function's, at the edge, the ledger read standing at
-/// the head of every round as it always did.
+/// why there is none. Each round is planned purely, then applied. The
+/// ledger is read here, at the edge, at the head of every round.
 pub async fn run<M: Model>(
     model: &M,
     tools: &Tools,

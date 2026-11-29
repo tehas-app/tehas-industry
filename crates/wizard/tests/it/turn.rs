@@ -497,8 +497,10 @@ async fn a_cut_answer_is_no_answer_and_its_calls_are_not_run() {
         turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await,
         Outcome::Replied
     );
-    // The cut answer takes a round: four asks, and none past the four.
+    // The cut answer takes a round, so the fourth ask is the last. After a
+    // proposal the last ask is offered no call.
     assert_eq!(model.calls(), 4);
+    assert_eq!(model.offered()[3], Vec::<String>::new());
     // Its calls may be half written, so none of them is run: the card is
     // the third answer's proposal, never the cut one's.
     let d = store.draft(draft).unwrap().unwrap();
@@ -608,7 +610,7 @@ async fn a_turn_stops_when_the_draft_has_spent_its_tokens() {
         calls(vec![memory_call()]),
         calls(vec![memory_call()]),
         calls(vec![memory_call()]),
-        says("Words of a fifth ask that never comes."),
+        says("Words of a fourth ask that never comes."),
     ]);
     let out = turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await;
     assert!(
@@ -675,7 +677,7 @@ async fn a_turn_on_a_spent_factory_makes_no_call() {
     let store = common::store(&dir);
     let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
     store.say(draft, "a day view", NOW).unwrap();
-    // The factory's day went with another draft's answers.
+    // The factory's day is spent before the turn: this draft's tokens.
     store.add_tokens(draft, 100, NOW).unwrap();
     let model = Script::new(vec![says("Never asked.")]);
     let out = turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await;
@@ -762,10 +764,11 @@ async fn the_last_answer_runs_its_propose_and_keeps_its_offer() {
 /// (`crates/wizard/src/store.rs:879` to `933`), and the turn read it at
 /// `crates/wizard/src/turn.rs:244` (at 62987069) before every ask, so
 /// a read that failed on a later round ended the turn with the Rest
-/// note and no further ask. This test drops the lines table from
+/// note and no further ask. This test drops the uses table from
 /// inside the first round's memory tool, so the read at the head of
-/// the second round is the one that fails: the model is asked once,
-/// and the note stands. It pins that behaviour and passes against the
+/// the second round is the one that fails. The model is asked once, and
+/// the Rest note is kept, in the lines table. It pins that behaviour and
+/// passes against the
 /// code as it stood at 62987069; a turn that folded its own figures
 /// instead of reading would ask again.
 #[tokio::test]
@@ -773,16 +776,16 @@ async fn a_round_that_cannot_read_the_ledger_ends_the_turn() {
     let dir = testing::TestDir::new("wizard-turn-ledger-fails");
     let github = fake::start();
     let (t, _) = common::tools(&dir, &github.url);
-    // The memory bin of the first round drops the lines table: the
-    // reads of the loop's head that name lines fail from then on, while
-    // the writes of the answer (its tokens, on drafts and uses) stand.
+    // The memory bin of the first round drops the uses table, after the
+    // answer's tokens are counted. The reads of the loop's head that name
+    // uses fail from then on. The note is written to lines, which stands.
     let db = dir.join("wizard.db");
-    let bin = dir.join("vipune-drops-lines");
+    let bin = dir.join("vipune-drops-uses");
     common::write_script(
         &bin,
         &format!(
             "#!/bin/sh\npython3 -c 'import sqlite3,sys;\
-c=sqlite3.connect(sys.argv[1],timeout=10);c.execute(\"DROP TABLE lines\");\
+c=sqlite3.connect(sys.argv[1],timeout=10);c.execute(\"DROP TABLE uses\");\
 c.commit();c.close()' '{}'\ncat <<'EOF'\n{{\"results\": [{{\"content\": \"a memory\", \
 \"similarity\": 0.8}}]}}\nEOF\n",
             db.display()
@@ -802,6 +805,11 @@ c.commit();c.close()' '{}'\ncat <<'EOF'\n{{\"results\": [{{\"content\": \"a memo
     // never asked the second time.
     assert_eq!(model.calls(), 1);
     assert_eq!(model.asked().len(), 1);
-    // The turn made no answer and no more model calls: the draft stands.
+    // The turn made no answer and no more model calls: the draft stands,
+    // and its last line is the Rest note.
     assert!(store.draft(draft).unwrap().is_some());
+    let lines = store.lines(draft, 0).unwrap();
+    let last = lines.last().unwrap();
+    assert_eq!(last.who, Who::Note);
+    assert_eq!(last.text, Refusal::Rest.text());
 }
