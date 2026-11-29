@@ -169,6 +169,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   --state for status --json, and for usage and live unless
                   [gateway] records is set: the gateway's state directory is
                   beside it.
+                  <choice> is retry, retry-text, park, update, end or
+                  option:<k>, with <k> from 1 to 20 and no leading zero.
                   A drain through the gate keeps a hold note by the chat, and
                   an undrain clears it. factory hold prints held and the
                   note, or not held; a note that does not read exits 1.

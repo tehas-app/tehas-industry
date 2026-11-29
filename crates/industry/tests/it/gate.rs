@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 use chrono::{DateTime, Utc};
+use factory_api::ChatHost;
+use factory_api::factory::Choice;
 use gateway::records::{Record, Tokens};
 use gateway::usage::Usage;
 use industry::gate::{Gated, parse};
@@ -440,12 +442,144 @@ fn arms() -> Vec<String> {
     arms
 }
 
+/// The gate's part of the program's help, from its list of forms on. The bare
+/// binary prints the help to its standard error and exits 64. Whitespace is
+/// made even, so text over two lines reads as one.
+fn gate_help() -> String {
+    let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(64),
+        "the bare binary owes the usage"
+    );
+    let usage = String::from_utf8_lossy(&out.stderr);
+    let flat = usage.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (_, help) = flat
+        .split_once("SSH_ORIGINAL_COMMAND when it is exactly ")
+        .expect("the gate's list of forms");
+    help.to_owned()
+}
+
+/// Whether the gate takes `choice` as an answer's `<choice>`.
+fn takes(choice: &str) -> bool {
+    let command = format!("factory answer acme-web 12 {choice} --by jules");
+    parse(&command, &chat()).is_ok()
+}
+
+/// Every [`Choice`], one after the other, `None` first and last. A variant
+/// that is not here does not build.
+fn next_choice(after: Option<Choice>) -> Option<Choice> {
+    Some(match after {
+        None => Choice::Retry,
+        Some(Choice::Retry) => Choice::RetryText,
+        Some(Choice::RetryText) => Choice::Park,
+        Some(Choice::Park) => Choice::Option(1),
+        Some(Choice::Option(_)) => Choice::Update,
+        Some(Choice::Update) => Choice::End,
+        Some(Choice::End) => Choice::Text("words".to_owned()),
+        Some(Choice::Text(_)) => return None,
+    })
+}
+
+/// The help gives each word the gate takes as an answer's `<choice>`, and no
+/// other. It is held to [`Choice`], which owns the words, three ways: the word
+/// of each variant, the words `Choice::from_word` is written with, and what
+/// the gate takes. `<k>` is held at both its limits.
+#[test]
+fn the_help_gives_the_words_an_answer_takes() {
+    let help = gate_help();
+    let (_, text) = help.split_once("<choice> is ").expect("the choice words");
+    let (words, limits) = text.split_once(", with <k> from ").expect("<k>'s limits");
+    let words = words.replace(" or ", ", ");
+    let mut given: Vec<&str> = words.split(", ").collect();
+    given.sort_unstable();
+
+    let mut owned = Vec::new();
+    let mut at = next_choice(None);
+    while let Some(choice) = at {
+        // Text has no word: it is the `--text -` form.
+        if let Some(word) = choice.word() {
+            owned.push(match choice {
+                Choice::Option(k) => word.replace(&k.to_string(), "<k>"),
+                _ => word,
+            });
+        }
+        at = next_choice(Some(choice));
+    }
+    owned.sort();
+    assert_eq!(given, owned, "the help's words and Choice's differ");
+
+    // A word from_word takes beside those of Choice::word, as an alias would be.
+    let source = include_str!("../../../factory-api/src/factory.rs");
+    let (_, body) = source
+        .split_once("pub fn from_word(word: &str) -> Option<Choice> {")
+        .unwrap();
+    let (body, _) = body.split_once("\n    }\n").unwrap();
+    let mut read: Vec<&str> = body.split('"').skip(1).step_by(2).collect();
+    read.sort_unstable();
+    let plain: Vec<&str> = given.iter().map(|w| w.trim_end_matches("<k>")).collect();
+    assert_eq!(read, plain, "the help's words and from_word's differ");
+
+    for word in given.iter().filter(|w| !w.contains("<k>")) {
+        assert!(takes(word), "the gate refuses {word:?}");
+    }
+    let (limits, _) = limits.split_once('.').unwrap();
+    let range = limits
+        .strip_suffix(" and no leading zero")
+        .expect("the zero rule");
+    let (low, high) = range.split_once(" to ").unwrap();
+    let (low, high): (u32, u32) = (low.parse().unwrap(), high.parse().unwrap());
+    for k in low..=high {
+        assert!(takes(&format!("option:{k}")), "the gate refuses {k}");
+        assert!(!takes(&format!("option:0{k}")), "the gate takes 0{k}");
+    }
+    assert!(
+        !takes(&format!("option:{}", low - 1)),
+        "below the low limit"
+    );
+    assert!(
+        !takes(&format!("option:{}", high + 1)),
+        "past the high limit"
+    );
+}
+
+/// Every [`ChatHost`], as [`next_choice`] gives every [`Choice`].
+fn next_chat(after: Option<ChatHost>) -> Option<ChatHost> {
+    Some(match after {
+        None => ChatHost::Obeya,
+        Some(ChatHost::Obeya) => ChatHost::Wizard,
+        Some(ChatHost::Wizard) => ChatHost::Assistant,
+        Some(ChatHost::Assistant) => return None,
+    })
+}
+
+/// The same for `--chat`: the help gives each [`ChatHost`]'s word, and the
+/// gate takes each word it gives.
+#[test]
+fn the_help_gives_the_chats_plugin_skills_takes() {
+    let help = gate_help();
+    let (_, text) = help.split_once("--chat <").unwrap();
+    let (words, _) = text.split_once('>').unwrap();
+    let given: Vec<&str> = words.split('|').collect();
+    let owned: Vec<&str> = std::iter::successors(next_chat(None), |h| next_chat(Some(*h)))
+        .map(ChatHost::word)
+        .collect();
+    assert_eq!(given, owned, "the help's chats and ChatHost's differ");
+    for word in given {
+        let command = format!("factory plugin-skills acme-web --chat {word}");
+        assert!(parse(&command, &chat()).is_ok(), "the gate refuses {word}");
+    }
+}
+
 /// The gate takes the forms its help gives, and its help gives no other. A
 /// form that works but is not in the help reads as one the gate refuses. Both
 /// sides are compared whole with [`FORMS`]: the patterns of `parse`'s arms,
-/// and the list of forms in the gate's part of the help. The help gives an
-/// answer's `<choice>` as it stands, and this does not check its words. Nor
-/// does it check code around that match.
+/// and the list of forms in the gate's part of the help. The words an answer's
+/// `<choice>` and `--chat` take have tests of their own. This does not check
+/// code around that match.
 #[test]
 fn the_gate_takes_the_forms_its_help_gives() {
     let c = chat();
@@ -461,23 +595,8 @@ fn the_gate_takes_the_forms_its_help_gives() {
     found.sort();
     assert_eq!(found, known, "parse's arms and FORMS differ");
 
-    // The bare binary prints the usage to its standard error and exits 64.
-    // Whitespace is collapsed, so a form split over two lines still matches.
-    let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
-        .env("PATH", "")
-        .output()
-        .unwrap();
-    assert_eq!(
-        out.status.code(),
-        Some(64),
-        "the bare binary owes the usage"
-    );
-    let usage = String::from_utf8_lossy(&out.stderr);
-    let flat = usage.split_whitespace().collect::<Vec<_>>().join(" ");
-    let (_, list) = flat
-        .split_once("SSH_ORIGINAL_COMMAND when it is exactly ")
-        .expect("the gate's list of forms");
-    let (list, _) = list
+    let help = gate_help();
+    let (list, _) = help
         .split_once(", each of a <project>")
         .expect("the end of the gate's list of forms");
     let list = list.replace(", or factory ", ", ").replace(" or ", ", ");
