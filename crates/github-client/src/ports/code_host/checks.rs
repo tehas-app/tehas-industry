@@ -39,7 +39,8 @@
 //! Two limits of the amended law as this adapter reads it; the port does
 //! not name them. A check run's writer sets its `started_at`, so a run
 //! that says it started in the far future stays the newest of its
-//! workflow and event. And the key has no branch, so one commit's runs of
+//! workflow and event wherever every run of it that does not wait names
+//! a start. And the key has no branch, so one commit's runs of
 //! one workflow and event on two branches (two pull requests of one sha)
 //! fold together: a later pass from another branch or pull request
 //! supersedes a failure.
