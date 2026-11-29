@@ -8,7 +8,7 @@ Changes since v2.0.0-beta.5.
 
 ### Factory machines
 
-- Each `incus` write that ended only at the host runner's 30 min bound has a bound of its own (IND-G1 B1). A launch and a push keep 30 min. These now end sooner: a resize and each change of a machine's network device at 2 min, a program's push into a machine at 5 min and its move into place at 2 min, and the bridge probe's launch at 5 min. A write that outlives its bound fails as before, as a change that may have happened. Its line names its own bound, such as `incus: no answer in 120s`, where it said `incus: no answer in 1800s`; a launch and a push still say `1800s`. The short figures are reasoned from what each write does, not measured, and IND-B1 measures them.
+- Each `incus` write that ended only at the host runner's 30 min bound has a bound of its own (IND-G1 B1). A launch and a push keep 30 min. These now end sooner: a resize and each change of a machine's network device at 2 min, a program's push into a machine at 5 min and its move into place at 2 min, and the bridge probe's launch at 5 min. A write that outlives its bound fails as before, as a change that may have happened. Its line names its own bound and the write the bound is for, such as `incus: no answer in 120s, the bound on a resize`, where it said `incus: no answer in 1800s`; a launch and a push still say `1800s`, now with `, the bound on a launch` or `, the bound on a push` after it. The short figures are reasoned from what each write does, not measured, and IND-B1 measures them.
 
 ### The gate's help
 

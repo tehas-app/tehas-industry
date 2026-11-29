@@ -218,7 +218,7 @@ pattern = '\bBound::Unbounded\b|\bHow::(RunEnv|RunLastError)\b'
 files = ["crates/**/src/**/*.rs"]
 comment = "//"
 max = 0
-why = "0 at IND-G1 B1, for good: each Incus write the runner's flat bound carried has a bound of its own in provision's bounds module (LAUNCH_BOUND, RESIZE_BOUND, NIC_BOUND, PUSH_BOUND, PROGRAM_PUSH_BOUND, PROGRAM_MOVE_BOUND, PROBE_LAUNCH_BOUND), and `Bound::Unbounded`, `How::RunEnv` and `How::RunLastError` went, so how() has no unbounded arm. Before: 10 at IND-G7a (#1836), all in crates/provision/src/incus/mod.rs: how() 2, launch 1, resize 1, set_nic 2, push 1, install_program 2 and the bridge probe's launch 1. The pull left it at IND-G7a, carried within its own timeout plus GUEST_KILL_AFTER and GUEST_MARGIN. Before: 11 at IND-G1 slice 0, when every one of them and the pull had no bound at all."
+why = "0 at IND-G1 B1, for good: each Incus write the runner's flat bound carried has a bound of its own in the machine port's call_bounds module (LAUNCH_BOUND, RESIZE_BOUND, NIC_BOUND, PUSH_BOUND, PROGRAM_PUSH_BOUND, PROGRAM_MOVE_BOUND, PROBE_LAUNCH_BOUND), and `Bound::Unbounded`, `How::RunEnv` and `How::RunLastError` went, so how() has no unbounded arm. Before: 10 at IND-G7a (#1836), all in crates/provision/src/incus/mod.rs: how() 2, launch 1, resize 1, set_nic 2, push 1, install_program 2 and the bridge probe's launch 1. The pull left it at IND-G7a, carried within its own timeout plus GUEST_KILL_AFTER and GUEST_MARGIN. Before: 11 at IND-G1 slice 0, when every one of them and the pull had no bound at all."
 
 [[check]]
 id = "incus-stderr-text"
