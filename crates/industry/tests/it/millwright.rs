@@ -106,7 +106,8 @@ fn a_factory_on_a_tehas_older_than_lowest_is_skipped_with_one_line() {
 
 #[test]
 fn a_factory_at_lowest_or_on_a_branch_is_trusted() {
-    // Every 2.0.0 prerelease orders the same, so the lowest takes them all.
+    // The 2.0.0 prereleases order by stage, then by number, so the lowest,
+    // v2.0.0-alpha.1, takes every one from it on.
     for tag in [
         "v2.0.0-alpha.1",
         "v2.0.0-alpha.2",
