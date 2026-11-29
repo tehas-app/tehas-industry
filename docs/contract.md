@@ -2421,7 +2421,7 @@ changes:
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| A run on a machine has a bound | behaviour | Operators. The install's runs, a service container's runs, `useradd` and `daemon-reload`, a start, the disk guard's cycles read and archive's removal of its export each end at a bound, where they had none or the host's alone; the machine ends a run a little before the host does. A launch, a push, a resize, a device change and a copy down keep the bounds they had until IND-B1. The figures are in CHANGELOG.md |
+| A run on a machine has a bound | behaviour | Operators. The install's runs, a service container's runs, `useradd` and `daemon-reload`, a start, the disk guard's cycles read and archive's removal of its export each end at a bound, where they had none or the host's alone; the machine ends a run a little before the host does. A launch, a push, a program's install, a resize, a device change and the bridge probe's launch each end at a bound of their own since IND-G1 B1, where they ended at the host's 30 min alone: a launch and a push keep 30 min, and the others end sooner. A copy down keeps the bound it had until IND-B1. The figures are in CHANGELOG.md |
 | The words of a failed machine step | log line | Operators. A call with no answer says `<what>: incus: no answer in <bound>`, a run ended in the machine `<what>: ended by its limit: <its last line>`, and a failed start quotes Incus's own words. A limit Incus would not take stops `factory create` |
 | What is asked of Incus | behaviour | Operators reading Incus's log. The doctor, init's next lines and the workshop's container check ask an instance's state (`query /1.0/instances/<n>/state`), where they asked `incus info`; the network device step runs a `device set` after an override |
 
