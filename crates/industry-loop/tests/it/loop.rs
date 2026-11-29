@@ -550,9 +550,35 @@ async fn the_turn_asks_the_ledger_only_when_a_budget_is_set_and_once_a_turn() {
     let log = tick(&fake, &s, None, &ledger, &mut m, T).await;
     assert_eq!(ledger.asked(), 0, "no budget, no read: {log:?}");
 
-    // With a budget on each of two names, the turn still reads the totals
-    // once for both. The answer alone holds `a`: no file of the gateway's
-    // state directory is written.
+    // With a budget on one name, the turn reads the totals once. The answer
+    // alone holds it: no file of the gateway's state directory is written.
+    let mut over = usage::Spending::default();
+    over.add(false, "a", usage::day_of(T), BUDGET_TOKENS, 0);
+    ledger.set(Totals::Known(over));
+    let mut s = settings_with(
+        4,
+        &[("a", Priority::High), ("b", Priority::Normal)],
+        None,
+        &["a"],
+    );
+    s.gateway = Some(gateway(&d.join("records.jsonl")));
+    let log = tick(&fake, &s, None, &ledger, &mut m, T + 30).await;
+    assert_eq!(ledger.asked(), 1, "one read for the turn: {log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l == "a: 0 cycles, plan on, token budget spent"),
+        "held by the ledger's number: {log:?}"
+    );
+    assert!(
+        !log.iter().any(|l| l.contains("token totals")),
+        "the totals read: {log:?}"
+    );
+    assert!(!d.join("records.jsonl").exists(), "the disk held nothing");
+
+    // With a budget on each of two names, a turn still reads the totals once
+    // for both. It starts with a ledger and a memory of its own.
+    let mut m = Memory::default();
+    let ledger = FakeLedger::default();
     let mut over = usage::Spending::default();
     over.add(false, "a", usage::day_of(T), BUDGET_TOKENS, 0);
     ledger.set(Totals::Known(over));
@@ -629,6 +655,36 @@ async fn every_turn_asks_the_ledger_once_whatever_the_budgets() {
         turns += 1;
         assert_eq!(ledger.asked(), turns, "one read a turn: {log:?}");
     }
+}
+
+/// A month budget alone is enough to ask the ledger, once, and its answer
+/// holds the factory: a turn that asked only for a day budget would give a
+/// factory at its month budget room to start.
+#[tokio::test]
+async fn a_month_budget_alone_asks_the_ledger_once_and_holds_the_factory() {
+    let d = dir();
+    let fake = Fake::default().with("a", machine());
+    let mut s = settings_with(4, &[("a", Priority::High)], None, &[]);
+    s.factories.get_mut("a").unwrap().budget = month_budget(Some(BUDGET_TOKENS));
+    s.gateway = Some(gateway(&d.join("records.jsonl")));
+    let mut over = usage::Spending::default();
+    over.add(false, "a", usage::day_of(T), BUDGET_TOKENS, 0);
+    let ledger = FakeLedger::answering(Totals::Known(over));
+    let mut m = Memory::default();
+
+    let log = tick(&fake, &s, None, &ledger, &mut m, T).await;
+    assert_eq!(ledger.asked(), 1, "one read for a month budget: {log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l == "a: 0 cycles, plan on, token budget spent"),
+        "held by the month's number: {log:?}"
+    );
+    assert!(
+        fake.take()
+            .iter()
+            .any(|c| c.starts_with("a: limit set --cycles 0 --plan on")),
+        "fails closed"
+    );
 }
 
 /// What the ledger answers is what the decision sees: a name at its budget
