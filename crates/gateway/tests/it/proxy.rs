@@ -1679,9 +1679,9 @@ fn stepping_clock() -> impl Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync 
     }
 }
 
-/// The writer reads the clock when it starts, at each write and at each
-/// rotation, and asks the probe for each name of a rotation. It takes all of
-/// them from its caller.
+/// Here the writer reads the clock when it starts, after each of its two
+/// writes and at its one rotation, and asks the probe for each name of that
+/// rotation. It takes all of them from its caller.
 #[tokio::test]
 async fn the_writer_takes_its_clock_and_its_probe_from_the_caller() {
     let dir = records_dir("injected");
