@@ -591,7 +591,7 @@ pub fn run(args: &[String], var: impl Fn(&str) -> Option<String>) -> u8 {
         );
         return 64;
     }
-    // Every path the environment names is covered, one that is not Unicode
+    // Every path that forbidden covers is covered, one that is not Unicode
     // too. Only the Unicode variables can reach the agent.
     let parent: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     let forbidden = forbidden(
