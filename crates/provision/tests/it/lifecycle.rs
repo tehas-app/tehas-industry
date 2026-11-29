@@ -2263,8 +2263,8 @@ async fn upgrade_without_a_tag_refuses_a_factory_toml_below_lowest() {
 
 #[tokio::test]
 async fn upgrade_to_a_v2_prerelease_is_accepted() {
-    // Every v2.0.0 prerelease orders the same under Tag, so v2.0.0-beta.1
-    // sits at LOWEST's rank: an upgrade to it is accepted, not refused.
+    // v2.0.0-beta.1 comes after LOWEST, v2.0.0-alpha.1, in Tag's order: an
+    // upgrade to it is accepted, not refused.
     let d = Dirs::release("v2.0.0-alpha.1");
     let f = upgradable("v2.0.0-alpha.1", "v2.0.0-beta.1");
     let (r, _) = run_tag(&f, &d, "v2.0.0-beta.1").await;
