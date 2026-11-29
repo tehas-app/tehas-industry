@@ -1,7 +1,8 @@
 //! Industry's releases: the key each file of a tag is signed with
 //! (`deploy/minisign.pub`), not tehas's, the check of a downloaded tarball
-//! against its `.sha256`, and the programs a release carries. This program's version is the binary's (`industry::version`),
-//! passed in where it is compared. The names of the releases and their
+//! against its `.sha256`, and the programs a release carries. This
+//! program's version is the binary's (`industry::version`), passed in
+//! where it is compared. The names of the releases and their
 //! files, and the check of a signature with a given key, are the layout's
 //! ([`provision::layout::release`]), which Obeya's container asks too.
 
@@ -23,7 +24,7 @@ pub fn verify(data: &[u8], signature: &str, tag: &str, file: &str) -> Result<(),
 /// ([`sum_matches`]). A second check beside the signature, made right after
 /// the download: a sum that is missing, does not read or does not match
 /// stops it before the signature is checked or anything is unpacked.
-pub fn sum_holds(dir: &Path, tag: &str, arch: &str) -> Result<(), String> {
+pub(crate) fn sum_holds(dir: &Path, tag: &str, arch: &str) -> Result<(), String> {
     let [tarball, sum, _] = files(tag, arch);
     let data = std::fs::read(dir.join(&tarball)).map_err(|e| format!("{tarball}: {e}"))?;
     let line = std::fs::read(dir.join(&sum)).map_err(|e| format!("{sum}: {e}"))?;
@@ -81,4 +82,23 @@ pub fn left_behind(listed: &[&str]) -> Vec<&'static str> {
         .into_iter()
         .filter(|p| !listed.contains(p))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The download writes every file whole or not at all, so no test
+    // through it can make a file there fail to read: this one asks
+    // `sum_holds` itself.
+    #[test]
+    fn a_sum_or_tarball_that_does_not_read_is_refused() {
+        let [tarball, sum, _] = files("v0.2.0", "x86_64");
+        let dir = testing::TestDir::new("industry-sum-holds");
+        let e = sum_holds(&dir, "v0.2.0", "x86_64").unwrap_err();
+        assert!(e.starts_with(&format!("{tarball}: ")), "{e}");
+        std::fs::write(dir.join(&tarball), "a file").unwrap();
+        let e = sum_holds(&dir, "v0.2.0", "x86_64").unwrap_err();
+        assert!(e.starts_with(&format!("{sum}: ")), "{e}");
+    }
 }
