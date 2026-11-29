@@ -77,10 +77,9 @@ pub fn read(path: &Path, now: DateTime<Utc>) -> Result<Totals, String> {
     )
 }
 
-/// The io half of [`read`]: opens today's rotated files and `path` itself,
-/// oldest first, each with the name its read errors are said under. The
-/// pure `totals_read` totals the lines that come out of them, over the
-/// single `now` the caller gave.
+/// Opens today's rotated files and `path` itself, oldest first, each with
+/// the name its read errors are said under. Only the opens are here:
+/// `lines_of` reads the files as `totals_read` takes their lines.
 fn open_today(path: &Path, now: DateTime<Utc>) -> Result<Vec<(std::fs::File, String)>, String> {
     let today = now.format("%Y%m%d").to_string();
     let stem = path

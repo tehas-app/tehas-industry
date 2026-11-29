@@ -1233,7 +1233,7 @@ async fn factory(
                 tag,
                 industry_version: industry::version(),
             };
-            // The upgrade reads this clock itself, after its drain.
+            // The clock is passed unread.
             lifecycle::upgrade(&runner, &backend, &s, target, now, &mut say).await
         }
         Op::Drain => {

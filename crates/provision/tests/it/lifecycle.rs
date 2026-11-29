@@ -2742,6 +2742,42 @@ async fn the_clock_is_read_once_after_the_drain_and_before_the_archive() {
     assert!(f.calls().iter().any(|c| c.contains("mktemp -d")));
 }
 
+/// The time the clock gave is the analytics copy's: its name and the time its
+/// fetch is kept at.
+#[tokio::test]
+async fn the_clock_s_time_names_the_analytics_copy_and_is_kept_as_its_fetch() {
+    let mut d = Dirs::release("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let dir = archived(&mut d, &f);
+    user_says(
+        &f,
+        "tehas/current/bin/tehas api --json",
+        0,
+        r#"{"api":1,"tehas":"v2.30.0","repo":"acme/a","features":["status","analytics"]}"#,
+        "",
+    );
+    f.port().guest(|_, run, _, files| {
+        let line = run.cmd.args().join(" ");
+        line.contains("tehas analytics copy").then(|| {
+            let copy = GuestPath::new("/tmp/industry-archive.up/analytics.db").unwrap();
+            files.insert(copy, b"SQLite format 3\0".to_vec());
+            ran(0, br#"{"api":1,"schema":3,"from":1,"to":2,"runs":1}"#)
+        })
+    });
+    let (r, reads) = clock_reads(&f, &d, false).await;
+    r.unwrap();
+    assert_eq!(reads.len(), 1, "{reads:#?}");
+    let at = u64::try_from(NOW).unwrap();
+    let copies: Vec<u64> = provision::analytics::pending(&dir, "a")
+        .unwrap()
+        .into_iter()
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(copies, [at], "the copy is named by the clock's time");
+    let state = provision::analytics::read_state(&dir, "a").unwrap();
+    assert_eq!(state.fetched, Some(at), "the fetch is kept at it");
+}
+
 #[tokio::test]
 async fn the_clock_is_not_read_when_the_drain_fails() {
     let mut d = Dirs::release("v2.31.0");
