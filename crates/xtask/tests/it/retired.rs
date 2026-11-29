@@ -297,8 +297,14 @@ fn the_machine_port_s_unbounded_fires_and_std_s_does_not() {
     let inside = "        (_, crate::machines::Bound::Unbounded) => None,";
     let std = "    let all = map.range((std::ops::Bound::Unbounded, Included(&k)));";
     let bare = "    let all = map.range((Bound::Unbounded, Bound::Unbounded));";
-    assert!(list.iter().any(|r| r.pattern.matches(port)), "the crate's path");
-    assert!(list.iter().any(|r| r.pattern.matches(inside)), "the port's path");
+    assert!(
+        list.iter().any(|r| r.pattern.matches(port)),
+        "the crate's path"
+    );
+    assert!(
+        list.iter().any(|r| r.pattern.matches(inside)),
+        "the port's path"
+    );
     assert!(!list.iter().any(|r| r.pattern.matches(std)), "std's");
     assert!(!list.iter().any(|r| r.pattern.matches(bare)), "a bare one");
 }

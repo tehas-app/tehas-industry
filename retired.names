@@ -1557,7 +1557,9 @@ fleet::report	#1932
 fleet::System	#1932
 
 # IND-G1 B1: each Incus write has a bound of its own, so the ways to make a
-# run or an adapter call with none went.
-Bound::Unbounded	IND-G1 B1
+# run or an adapter call with none went. The variant is named by the port's
+# paths alone, so std::ops::Bound::Unbounded stays free.
+provision::Bound::Unbounded	IND-G1 B1
+machines::Bound::Unbounded	IND-G1 B1
 \bHow::RunEnv\b	IND-G1 B1
 \bHow::RunLastError\b	IND-G1 B1

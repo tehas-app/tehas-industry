@@ -142,13 +142,18 @@ fn a_device_override_is_carried_within_the_device_s_bound_not_a_resize_s() {
     let device = Wedged::new(" device override ", 1);
     let over = device.set_nic(&beta(), &nic()).unwrap_err();
     let sized = Wedged::new("limits.cpu=", 0);
-    let resized = sized.resize(&beta(), Size::new(2, 4096).unwrap()).unwrap_err();
+    let resized = sized
+        .resize(&beta(), Size::new(2, 4096).unwrap())
+        .unwrap_err();
     let bound = |e: &Fault| match e {
         Fault::NoAnswer { bound, .. } => *bound,
         _ => panic!("{e:?}"),
     };
     assert_eq!(bound(&over), bound(&resized), "the two lengths are one");
-    assert!(over.to_string().ends_with(&format!("the bound on {NIC}")), "{over}");
+    assert!(
+        over.to_string().ends_with(&format!("the bound on {NIC}")),
+        "{over}"
+    );
     assert!(!over.to_string().contains("a resize"), "{over}");
 }
 

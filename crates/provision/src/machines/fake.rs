@@ -8,15 +8,16 @@ use std::net::Ipv4Addr;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use crate::bounds::{LAUNCH_BOUND, NIC_BOUND, PROGRAM_PUSH_BOUND, PUSH_BOUND, RESIZE_BOUND};
-use crate::create::ASK_BOUND;
-
 use super::{
-    Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got, GuestCommand,
-    GuestFile, GuestPath, HostCommand, HostPath, Ids, Limits, MachineHost, MachineName,
-    MachineSpec, MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool, Presence,
-    ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size, Status,
-    Target, UserName, Version, Who,
+    ASK_BOUND, Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got,
+    GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Limits, MachineHost,
+    MachineName, MachineSpec, MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool,
+    Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size,
+    Status, Target, UserName, Version, Who,
+};
+use super::{
+    LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_PUSH_BOUND, PUSH_BOUND, RESIZE_BOUND,
+    WriteBound,
 };
 
 /// One call the fake was asked, with what a test may assert on. A secret
@@ -139,27 +140,36 @@ pub enum BootStep {
 /// No answer within `op`'s bound, in the words the Incus adapter says it
 /// with: for a write, it may have happened.
 pub fn times_out(op: Op) -> Fault {
-    no_answer(op, bound_of(op))
+    let Some(b) = write_bound(op) else {
+        return no_answer(op, ASK_BOUND);
+    };
+    let mut f = no_answer(op, b.within);
+    if let Fault::NoAnswer { said, .. } = &mut f {
+        *said = Said::new(&b.named(said.text()));
+    }
+    f
 }
 
-/// The bound the Incus adapter names when `op` gets no answer: a launch,
-/// a resize, a change of the network device and a push name their own
-/// bound, and a program's install its push's, the first of its two; any
-/// other call the bound on a question. For two writes that is not what
-/// the adapter names: a pull names the bound its caller gives, or that
-/// bound plus `GUEST_KILL_AFTER` and `GUEST_MARGIN`, and the bridge
-/// probe's launch (`Op::Reach`) names `PROBE_LAUNCH_BOUND`. A launch and a
-/// network device change first ask a question within the bound on a
-/// question, and the fake never names that question's bound for them. A
-/// run names its own bound instead (`at_its_bound`).
-fn bound_of(op: Op) -> Duration {
+/// The bound of its own the Incus adapter names when `op` gets no answer:
+/// a launch, a resize, a change of the network device and a push name
+/// theirs, a program's install its push's, the first of its two, and the
+/// bridge probe (`Op::Reach`) its launch's, the one call of a probe whose
+/// lack of an answer it says; for the probe the adapter puts its own words
+/// in front, which the fake leaves out. Any other call names the bound on
+/// a question, but a pull, which names the bound its caller gives or that
+/// bound plus `GUEST_KILL_AFTER` and `GUEST_MARGIN`. A launch and a network
+/// device change first ask a question within the bound on a question, and
+/// the fake never names that question's bound for them. A run names its
+/// own bound instead (`at_its_bound`).
+fn write_bound(op: Op) -> Option<WriteBound> {
     match op {
-        Op::Launch => LAUNCH_BOUND,
-        Op::Resize => RESIZE_BOUND,
-        Op::SetNic => NIC_BOUND,
-        Op::Push => PUSH_BOUND,
-        Op::InstallProgram => PROGRAM_PUSH_BOUND,
-        _ => ASK_BOUND,
+        Op::Launch => Some(LAUNCH_BOUND),
+        Op::Resize => Some(RESIZE_BOUND),
+        Op::SetNic => Some(NIC_BOUND),
+        Op::Push => Some(PUSH_BOUND),
+        Op::InstallProgram => Some(PROGRAM_PUSH_BOUND),
+        Op::Reach => Some(PROBE_LAUNCH_BOUND),
+        _ => None,
     }
 }
 
