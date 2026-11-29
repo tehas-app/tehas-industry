@@ -205,7 +205,7 @@ or the wrong one.
 | gate-client's named reads (no trait) | industry's services asking industry | gate-client over ssh | /bin/sh scripts | ours: the factory's reads are named and typed (I6), and industry's own too since I8's second part (`industry_status` into wire's `status::View`, `industry_usage` into wire's `usage::Answer`, `factory_history` into `GateHistory`); `ask`, `ask_ok` and `Answer`, the checked JSON text, are private |
 | `create::Runner` (provision create.rs:106; industry's before I7 step 12) | every host program; also names the GitHub API root | `System` (create.rs:183) | about 20 test fakes matching argv | the supplier's: program and argv |
 | `factory_api::factory::Backend`, under the `Factory` handle (factory-api factory.rs; re-exported as provision `backend::Backend`, industry's before I7 step 12) | a factory API command as the factory's user; callers use the handle's named methods (`factory-one-way` 1, adopt's source host) | `Incus` (provision incus/factory.rs, backend.rs before IND-G1 slice 12); millwright `Ssh` (millwright/src/factory/backend.rs), ssh to the factory's user, since I6's millwright part | factory-api tests/factory.rs; 8 industry test fakes dispatching on tehas argv | half: callers say `api()`, `limit_set(&LimitSet)`; the trait is still `run(factory, &[String]) -> Output`, with `run_input` beside it since #1562 for the one command that takes standard input, an answer in words (`Incus` has it; a backend without it says so); `tehas-reads-untyped` 32 since #1932 (57 since G3-S2 and 35 since G3-S3, both 2026-11-28): G3-S0 set 93; S1 took provision's answer reads onto the readers (the handle's `limit_read`, `drain_read`, `drain_wait_read`, `api_read`, `status_read` and `limit_clear_ok`, the gate's `api_outcome`, and the byte readers `Api::read`, `History::read`, `DiskCycles::read` and `Rules::read`, with `shown` naming a command); S2 took millwright's onto the readers (the handle's `status_read_any` and `history_read`, the asks' `run_history` and `run_history_lines`, and `Status::read`, `HistoryLines::read`, `Disk::read` and `Api::read`), and S3 took industry's, the loop's and fleet's onto the readers; the lines left are the callers' own bytes or words, which the check's `why` names |
-| provision's machine port (`Machines`, the reads alone in `MachineState`, the host's side in `MachineHost`, the probe on the bridge in `BridgeProbe`; provision/src/machines/, since IND-G1) | a factory's machine and the four service containers: their state, launch, start, stop, delete, size and network device, the hold and drain notes, a run in the machine as root or a user (`Run`, its bound and its limit in the machine), files pushed, put from a body over standard input, read and pulled, a root disk's use; the host's tools, storage pool, bridge and profile; what the bridge reaches. Outcomes are `Got`/`Did` with a `Fault` (`NoAnswer` with `sent: Maybe` for a write that timed out, `Unreachable`, `NotFound`, `NotRunning`, `Refused`, `Unread`, and `Lost` for an answer lost on the way back, a write that may have happened) | `IncusMachines` (provision/src/incus/) over a `Transport`: `Local` (this host, what `System` passes in), `OverRunner` (a test's runner that answers command lines), `Replay` (recorded samples) | `FakeMachines` (provision's `fakes` feature), an in-memory world that keeps every call as a typed `Call`; one law suite runs on it and on the adapter over `Replay` (provision/tests/it/machine_laws.rs, tests/it/incus/laws.rs) | ours: no Incus word crosses the port; a guest's command is the owner module's `GuestCommand` |
+| provision's machine port (`Machines`, the reads alone in `MachineState`, the host's side in `MachineHost`, the probe on the bridge in `BridgeProbe`; provision/src/machines/, since IND-G1) | a factory's machine and the four service containers: their state, launch, start, stop, delete, size and network device, the hold and drain notes, a run in the machine as root or a user (`Run`, its bound and its limit in the machine), files pushed, put from a body over standard input, read and pulled, a root disk's use; the host's tools, storage pool, bridge and profile; what the bridge reaches; how long a question and each write the adapter carries within a bound of its own may take (`machines/call_bounds.rs`, since IND-G1 B1). Outcomes are `Got`/`Did` with a `Fault` (`NoAnswer` with `sent: Maybe` for a write that timed out, `Unreachable`, `NotFound`, `NotRunning`, `Refused`, `Unread`, and `Lost` for an answer lost on the way back, a write that may have happened) | `IncusMachines` (provision/src/incus/) over a `Transport`: `Local` (this host, what `System` passes in), `OverRunner` (a test's runner that answers command lines), `Replay` (recorded samples) | `FakeMachines` (provision's `fakes` feature), an in-memory world that keeps every call as a typed `Call`; one law suite runs on it and on the adapter over `Replay` (provision/tests/it/machine_laws.rs, tests/it/incus/laws.rs) | ours: no Incus word crosses the port; a guest's command is the owner module's `GuestCommand` |
 | `liveness::Probe` (industry) | a command in the workshop container | provision's `Incus`, through `Incus::exec_in(container, args)`, which builds `exec <container> --` itself, so no incus argv leaves incus/factory.rs (backend.rs before IND-G1 slice 12); the impl is industry's liveness.rs since I7 step 12, so provision names no loop module | tests/it/liveness.rs | the supplier's: argv |
 | `millwright::run::HostStart` | approve an issue from the host, for the person whose approval it carries out: every millwright start (`StartBy` went at I9) | industry `ByBackend` | millwright tests/it/run.rs (`NoHostStart`, `Host`) | ours |
 | `host::prompt::Prompt` (industry) | asking a person on the terminal | Terminal, Never | common Script | ours |
@@ -657,7 +657,7 @@ that number in place of a measure.
 | `industry-host-millwright` | R8 | 0 | 1 | 0 |
 | `wire-dispatcher` | R1 | 0 |  | 0 |
 | `tehas-reads-untyped` | R6 | 121 | 111 or 103, by mapping (below) | 32 |
-| `incus-unbounded` | R6 | 0 | 0 | 10 |
+| `incus-unbounded` | R6 | 0 | 0 | 0 |
 | `incus-stderr-text` | R6 | 4 | 4 | 0 |
 | `systemctl-argv` | R1 | 55 | 55 | 16 |
 | `git-argv` | R1 | 27 | 27 | 15 |
@@ -691,15 +691,20 @@ The counts whose max is above their fork value at fork-era paths, each
 with what raised it and the step that brings it back. The trio's gate
 fails any count left above its fork value at the end, so each must be
 cleared before readiness. `provision-loop` (0 at the fork, 1 now) is no
-rise but a floor (see Floors). `incus-unbounded` is a rise: 0 at the fork
-and 10 now, at either paths. It must end at 0. The one other count above its
-fork value at today's paths is `fake-github-shapes` (24): its 0 at the fork
-is a measure of the file then living elsewhere, and it is 31 at fork-era
-paths, so the number is the fake's own shape, not code added since.
+rise but a floor (see Floors). No count is a rise since IND-G1 B1, so the
+table has no row. The one count above its fork value at today's paths is
+`fake-github-shapes` (24): its 0 at the fork is a measure of the file then
+living elsewhere, and it is 31 at fork-era paths, so the number is the
+fake's own shape, not code added since.
 
 | Check | At the fork | Max now | Why | Removed by | Rough date |
 | --- | --- | --- | --- | --- | --- |
-| `incus-unbounded` | 0 | 10 | it opened at 11 with #1779, with the machine port, and counts the Incus calls that ride the runner's flat bound. Its pattern names types that did not exist at the fork, so it finds nothing there | IND-G1 B1: each call given a bound of its own lowers it, to 0 | the trio |
+
+`incus-unbounded` was the table's one row: 0 at the fork, it opened at 11
+with #1779, with the machine port, and counted the Incus calls that rode
+the runner's flat bound. Its pattern names types that did not exist at the
+fork, so it finds nothing there. It fell to 10 at IND-G7a and to 0, its
+fork value, at IND-G1 B1, which gave each of those calls a bound of its own.
 
 The like-for-like number, how many Incus calls had no bound at the fork, is
 not known. A search of industry's source at 033fd78a for calls of `run_env`,
@@ -708,8 +713,8 @@ four lines: create.rs:2031 and :2032, archive.rs:315 and host/check.rs:36.
 By reading, the runner waits on all of these with no time limit, and all
 four can carry an Incus command. Not traced: which Incus steps reach
 create.rs's two lines, fleet's calls, and any call through a variable of
-another name. Four call lines at the fork and ten adapter lines today are
-different units, so neither stands for the other.
+another name. Four call lines at the fork and the ten adapter lines at
+IND-G7a are different units, so neither stands for the other.
 
 The other four late measures are below their fork values. They opened at
 these counts: `tehas-reads-untyped` 93 (#1909), `incus-stderr-text` 4
@@ -725,7 +730,7 @@ these counts: `tehas-reads-untyped` 93 (#1909), `incus-stderr-text` 4
   crates with no path to provision, and seven in xtask. Its `why` names them.
 - `tehas-reads-untyped`, 32: its `why` names each.
 
-Not in the table since #1671: `tests-chat-wire` (63 at the fork, 64 since #1562's answer press) fell to 56 when the terminal chat's tests went, under its fork value. The table's one rise is `incus-unbounded`. A pull request that raises a count above its fork value adds a row here with the step that takes it back.
+Not in the table since #1671: `tests-chat-wire` (63 at the fork, 64 since #1562's answer press) fell to 56 when the terminal chat's tests went, under its fork value. The table has had no row since IND-G1 B1. A pull request that raises a count above its fork value adds a row here with the step that takes it back.
 
 ## Departures
 
@@ -788,7 +793,7 @@ the departure is named.
 - The events (I11): wire's events module decides which events a poll holds (`events::witness`) and calls the listeners; industry-loop's `tick::raise_events` reads history, passes the time in and raises. `core-effects` reads crates/wire/src/events/** since I11's first pull request (0).
 - industry tick.rs kept the gateway's SQLite inside the turn until IND-G10 S1 (2026-11-28): the turn asks `tick::Ledger` and passes its typed `Totals` to the pure fail-closed mapping (`spent_map`), as it had taken the disk guard's hold in beside `--state` (`provision::disk::hold_beside`); `usage_db::UsageDb` is the adapter and keeps rusqlite on its side, in industry-loop's `usage_db.rs`, until the grade's follow-up moves that module to the gateway or its own crate. Other code still holds parts of the gateway's file layout (the "Gateway live.json" and "Gateway records file and rotation name" rows). status::view read the host's skills record from the disk until I7 step 10, which passes it in from main.rs.
 - Effects beside the pure parts in one module: workshop-sync milestones.rs:644-657 (`write_extra`), activity.rs:49-100 (`read`) and github.rs:1627-1643 (`write_gh_config`); workshop record.rs:46-57 (`write`); industry-loop usage.rs:84-111 and 135-158 (`open_today` opens the files, with the folder and file starts that `rotated_files` reads; `lines_of` reads the records); industry om.rs. workshop-sync's liveness.rs:50-60 (`read_mark` and `write_mark`, beside the pure `due` at 23-41) left this list at IND-G10 S3: the mark's io went to the watch shell, beside `watch::keep_status`, which already read the clock, and liveness keeps the pure read only. IND-G10 slice 9 (2026-11-28) moved some of three of these into their own fns: `extra_text` and `extra_new` decide what the milestones' file holds, `text` makes the record's line, and `open_today` opens the usage read's files, after `rotated_files` has read the folder and each rotated file's start. The effects are still in those modules.
-- Mixed rules and effects: workshop-sessions session.rs read HOME in its path builders and the process environment when it started a pi until IND-G10 S7, which takes home and pi's four variables (`KeptEnv`) as values the caller reads once at startup; provision's boot wait, in the Incus adapter (incus/mod.rs:343-381; industry create.rs:755 at the fork), times itself with `Instant`, a monotonic clock; lifecycle.rs:882 called `net::now()` in the upgrade flow (`web_kit::now()` before I7 step 3) until IND-G10 slice 9 (2026-11-28): the command passes its clock in, and the upgrade still reads it after the drain, just before the archive.
+- Mixed rules and effects: workshop-sessions session.rs read HOME in its path builders and the process environment when it started a pi until IND-G10 S7, which takes home and pi's four variables (`KeptEnv`) as values the caller reads once at startup; provision's boot wait, in the Incus adapter (incus/mod.rs:372-410; industry create.rs:755 at the fork), times itself with `Instant`, a monotonic clock; lifecycle.rs:882 called `net::now()` in the upgrade flow (`web_kit::now()` before I7 step 3) until IND-G10 slice 9 (2026-11-28): the command passes its clock in, and the upgrade still reads it after the drain, just before the archive.
 - No plan and execute split in long flows: provision/src/create.rs:2536-2763 (install; industry's before I7 step 12).
 - The wizard's turn loop mixes decisions with store writes and calls (wizard/src/turn.rs: `apply` at 279-374, `run` at 380-456). `plan` (232-253), which decides each ask's system prompt and offered calls, is pure.
 
@@ -832,7 +837,7 @@ pages' and Obeya's JSON). R4 stays partial.
 - Time limits and caches in the web layer: workshop web.rs:195-212,1053,1081,1134, web/obeya.rs:41,51,1253, web/debug_output.rs:41-44,96, fragment.rs:29; industry reviews.rs:466, tick.rs:888.
 - Retries outside adapters: workshop-sync/src/assistant.rs:119-163 (the model, 10 tries); industry-host/src/settings_phase.rs:130-154, github_setup.rs:406-433, creds.rs:331-375, check.rs:49,318 (shell loops).
 - No time limit: provision/src/create.rs:234-289 (`run` for launch, clone, apt, setup; industry's before I7 step 12); workshop-sessions relay.rs:136; fleet main.rs:42-72; remanufacture read.rs:291-305; xtask lib.rs:723-740.
-- Incus calls riding the runner's flat bound (`incus-unbounded` 10 at IND-G7a, all in provision/src/incus/mod.rs: `how()` 2, launch 1, resize 1, set_nic 2, push 1, install_program 2 and the bridge probe's launch 1). That is the G-lane's debt: each call that IND-G1 B1 gives a bound of its own lowers it, and the aim is 0.
+- Incus calls riding the runner's flat bound: none since IND-G1 B1 (`incus-unbounded` 0, for good; 10 at IND-G7a, all in provision/src/incus/mod.rs: `how()` 2, launch 1, resize 1, set_nic 2, push 1, install_program 2 and the bridge probe's launch 1). Each of those writes has a bound of its own in provision/src/machines/call_bounds.rs, the port's, where the fake world names it too, and `Bound::Unbounded`, `How::RunEnv` and `How::RunLastError` went, so a run or a call with no bound cannot be written.
 - The factory port gives callers a raw `Output` (an exit status, bytes, a line of stderr) and each caller reads the exit itself (`ok`, `not_yet`, `answered`): factory-api/src/factory.rs. Named outcomes come with the typed `Backend` at I9.
 - Errors swallowed: industry/src/om.rs:318 (`let _ = save_state`); settings front at lib.rs:5982 (an unreadable factory.toml is `public = false`).
 - No one owns the GitHub points budget (the plan's I4).

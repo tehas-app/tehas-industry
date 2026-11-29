@@ -2,7 +2,10 @@
 //! one owner of these figures: create's steps on the machine port name them,
 //! and so do the steps on the host runner. A run past its bound is killed
 //! and its step fails as a change that may have happened; the install then
-//! puts the factory's previous files back.
+//! puts the factory's previous files back. The bound on a question and on
+//! each write the Incus adapter carries within a bound of its own are the
+//! machine port's (`machines::call_bounds`), where the fake world names
+//! them too.
 
 use std::time::Duration;
 

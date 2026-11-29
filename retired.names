@@ -1555,3 +1555,12 @@ crate::bounded	#1872
 \bSSH_FAILED\b	#1932
 fleet::report	#1932
 fleet::System	#1932
+
+# IND-G1 B1: each Incus write has a bound of its own, so the ways to make a
+# run or an adapter call with none went. The variant is named by the port's
+# paths alone, so this list does not flag std::ops::Bound::Unbounded. The
+# architecture check's incus-unbounded still does, in crates/**/src.
+provision::Bound::Unbounded	IND-G1 B1
+machines::Bound::Unbounded	IND-G1 B1
+\bHow::RunEnv\b	IND-G1 B1
+\bHow::RunLastError\b	IND-G1 B1

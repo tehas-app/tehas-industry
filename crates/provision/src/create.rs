@@ -1105,10 +1105,10 @@ pub(crate) const BOOT_PAUSE: Duration = Duration::from_secs(2);
 /// answer at all is ended by [`ASK_BOUND`], not by it.
 pub(crate) const BOOT_ASK: &str = "20s";
 pub(crate) const BOOT_KILL: &str = "--kill-after=2s";
-/// How long any one question waits: past what `timeout` gives the program
-/// `incus exec` runs inside the container (`BOOT_ASK`, then `BOOT_KILL` more
-/// to one that ignored the TERM), with room left for the transport.
-pub const ASK_BOUND: Duration = Duration::from_secs(25);
+/// How long any one question waits. The machine port owns it, beside the
+/// bound of each write its adapter carries; it stays named here for the
+/// callers that ask through this module.
+pub use crate::machines::ASK_BOUND;
 
 /// Run `command`, named `program` in what it reports, with `stdin` as its
 /// input or none, and return what it printed within `bound`, [`ASK_BOUND`]
