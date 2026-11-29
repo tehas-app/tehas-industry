@@ -177,7 +177,8 @@ surface` from the code; `docs/contract.md` says what is public.
 code, and when the file is stale. A change that adds a command, flag,
 setting, route, label or other public name runs `cargo xtask surface` and
 commits the file. One that deletes a public name does the same and adds the
-name to `retired.names`, and only before the freeze (v2.0.0-rc.1).
+name to `retired.names`, and only before the freeze that `docs/contract.md`
+names (v2.0.0-beta.1 for 2.0).
 
 The time budget: no single test file (a module of `tests/it/`) runs over
 60 s, and the whole gate takes 210 s or less with a warm build cache on a 16-core machine (202 s when
