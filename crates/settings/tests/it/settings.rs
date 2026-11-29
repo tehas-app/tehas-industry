@@ -3947,8 +3947,9 @@ fn an_unreadable_obeya_release_tag_is_refused() {
     }
 }
 
-/// Obeya tags its release candidates `vX.Y.Z-rc.N`, so a pin may name one.
-/// The tag is kept as written, and a number of two digits reads.
+/// The settings check takes a release candidate tag, `vX.Y.Z-rc.N`, as a
+/// pin, though Obeya's own releases have no rc stage today. The tag is kept
+/// as written, and a number of two digits reads.
 #[test]
 fn an_obeya_release_candidate_tag_loads() {
     for tag in ["v1.0.0-rc.1", "v1.0.0-rc.10", "v1.0.0-rc.0", "v2.0.0-rc.1"] {
