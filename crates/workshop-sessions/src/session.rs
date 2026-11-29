@@ -64,14 +64,25 @@ const TICK: Duration = Duration::from_secs(30);
 /// container's `/tmp` is memory.
 const KEPT_ENV: [&str; 4] = ["PATH", "HOME", "USER", "LANG"];
 
-/// What of the process environment `env` pi gets: the ones `KEPT_ENV` names,
-/// in its order, as `env` holds them. Pure: the caller reads the process once
-/// and hands the map here; a session reads no environment itself.
-fn kept_env(env: &BTreeMap<String, String>) -> Vec<(&'static str, String)> {
-    KEPT_ENV
-        .iter()
-        .filter_map(|k| env.get(*k).cloned().map(|v| (*k, v)))
-        .collect()
+/// The values of `KEPT_ENV`, and of nothing else: [`KeptEnv::read`] is the
+/// only way to make one. A session is given it and reads no environment
+/// itself.
+#[derive(Clone)]
+pub struct KeptEnv(Vec<(&'static str, String)>);
+
+impl KeptEnv {
+    /// Asks `read` for each of `KEPT_ENV` once, and for no other name. One
+    /// `read` has no value for is left out. The caller reads the process one
+    /// name at a time (`std::env::var`): `std::env::vars` panics when any
+    /// variable is not Unicode, one pi never gets among them.
+    pub fn read(read: impl Fn(&str) -> Option<String>) -> KeptEnv {
+        KeptEnv(
+            KEPT_ENV
+                .iter()
+                .filter_map(|k| read(k).map(|v| (*k, v)))
+                .collect(),
+        )
+    }
 }
 
 /// How the note on a message not sent again begins. The summary leaves the
@@ -93,9 +104,8 @@ pub struct Spec {
     pub factory: String,
     pub program: PathBuf,
     pub args: Vec<String>,
-    /// pi's environment beside what `KEPT_ENV` keeps of the process, which
-    /// comes from `Session::start`'s `process_env`. No secret goes here or in
-    /// `args`: pi's tools read both.
+    /// pi's environment beside the [`KeptEnv`] given to `Session::start`. No
+    /// secret goes here or in `args`: pi's tools read both.
     pub env: Vec<(String, String)>,
     /// The state directory: `system.md`, `transcripts/` and `shifts/` are
     /// written here, and pi's scratch is `tmp/<factory>` in it.
@@ -283,12 +293,11 @@ pub struct Session {
 impl Session {
     /// Starts pi for `spec.factory` and the task that keeps it. Must be
     /// called within a tokio runtime. New lines go to `store`, and each new
-    /// line's sequence number is announced on `notify`. `process_env` is the
-    /// workshop process's environment, read once by the caller: a session
-    /// reads no environment and no `HOME` itself.
+    /// line's sequence number is announced on `notify`. `kept_env` is what
+    /// each pi gets of the workshop's environment, read once by the caller.
     pub fn start(
         spec: Spec,
-        process_env: BTreeMap<String, String>,
+        kept_env: KeptEnv,
         store: Arc<dyn Keep>,
         schedule: Schedule,
         shift: Shift,
@@ -303,7 +312,7 @@ impl Session {
         let beat = carried(before, now());
         let keeper = Keeper {
             spec,
-            process_env,
+            kept_env,
             store,
             notify,
             pacer: Pacer::new(schedule, shift),
@@ -382,9 +391,7 @@ type FromChild = (u64, Option<String>);
 
 struct Keeper {
     spec: Spec,
-    /// The workshop process's environment, as `Session::start` was given it:
-    /// the edge read the process once, and pi gets `KEPT_ENV` of the map.
-    process_env: BTreeMap<String, String>,
+    kept_env: KeptEnv,
     store: Arc<dyn Keep>,
     notify: broadcast::Sender<(String, i64)>,
     pacer: Pacer,
@@ -658,7 +665,7 @@ impl Keeper {
         command
             .args(&self.spec.args)
             .env_clear()
-            .envs(kept_env(&self.process_env))
+            .envs(self.kept_env.0.iter().map(|(k, v)| (k, v)))
             .envs(self.spec.env.iter().map(|(k, v)| (k, v)))
             .env("TMPDIR", scratch::dir(&self.spec.state, &self.spec.factory))
             .envs(commit.iter().map(|c| ("MW_SKILLS_COMMIT", c)))

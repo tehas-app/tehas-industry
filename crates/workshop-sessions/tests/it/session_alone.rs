@@ -11,7 +11,7 @@ use workshop_sessions::line::{Kind, Line};
 use workshop_sessions::pacer::{Input, Schedule};
 use workshop_sessions::scrub::Scrub;
 use workshop_sessions::session::{
-    RESUME_CUT, RESUME_LINE_MAX, RESUME_MAX, Reach, Session, Spec, pi_args, pi_env, resume,
+    KeptEnv, RESUME_CUT, RESUME_LINE_MAX, RESUME_MAX, Reach, Session, Spec, pi_args, pi_env, resume,
 };
 
 use super::support::{FACTORY, Kept, Mode, REPLY, dir, fake_pi, line, long_shift};
@@ -37,7 +37,7 @@ fn start_on(dir: &TestDir, kept: Arc<Kept>) -> (Session, broadcast::Receiver<(St
     let (notify, heard) = broadcast::channel(64);
     let session = Session::start(
         spec,
-        std::env::vars().collect(),
+        KeptEnv::read(|k| std::env::var(k).ok()),
         kept,
         Schedule::default(),
         long_shift(),

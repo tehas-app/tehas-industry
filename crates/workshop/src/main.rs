@@ -883,9 +883,8 @@ async fn serve(s: Serve) -> ExitCode {
     let mut watched = Vec::new();
     let mut sessions = Vec::new();
     let mut machines = BTreeMap::new();
-    // The process environment is read once here, at the edge: each session
-    // takes the map as a value and reads no environment itself.
-    let process_env: BTreeMap<String, String> = std::env::vars().collect();
+    // What pi gets of this process's environment, read once, here.
+    let kept_env = session::KeptEnv::read(|k| std::env::var(k).ok());
     let of = r.factories.len();
     for (index, ready) in r.factories.into_iter().enumerate() {
         let ReadyFactory {
@@ -921,7 +920,7 @@ async fn serve(s: Serve) -> ExitCode {
         c.markers.insert(login.clone());
         let started = Arc::new(Session::start(
             spec,
-            process_env.clone(),
+            kept_env.clone(),
             store.clone(),
             schedule,
             r.shift,
