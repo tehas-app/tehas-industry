@@ -319,96 +319,40 @@ fn gate_refuses_an_issue_that_is_not_a_number() {
     }
 }
 
-/// Each arm of the gate's `parse` as `gate.rs` writes it, a request it takes,
-/// and the form `industry millwright-gate`'s help gives it. Two arms can share
-/// a form, as `disk` and `disk --full` do.
-const FORMS: [(&str, &str, &str); 21] = [
-    (r#""status", "--json""#, "status --json", "status --json"),
+/// A request for each arm of the gate's `parse`, and the form `industry
+/// millwright-gate`'s help gives it. Two arms can share a form, as `disk` and
+/// `disk --full` do. The arms' patterns are read from `gate.rs` by [`arms`].
+const FORMS: [(&str, &str); 21] = [
+    ("status --json", "status --json"),
+    ("usage --json acme-web", "usage --json <project>"),
+    ("live --json", "live --json"),
+    ("factory drain acme-web", "drain"),
+    ("factory undrain acme-web", "undrain"),
+    ("factory hold acme-web", "hold"),
+    ("factory api acme-web", "api"),
+    ("factory disk acme-web", "disk [--full]"),
+    ("factory disk acme-web --full", "disk [--full]"),
+    ("factory clean acme-web", "clean [--dry-run]"),
+    ("factory clean acme-web --dry-run", "clean [--dry-run]"),
+    ("factory history acme-web", "history"),
+    ("factory status acme-web", "status"),
+    ("factory history acme-web --issue 12", "history --issue <n>"),
+    ("factory order acme-web", "order"),
+    ("factory order acme-web clear", "order clear"),
     (
-        r#""usage", "--json", p"#,
-        "usage --json acme-web",
-        "usage --json <project>",
-    ),
-    (r#""live", "--json""#, "live --json", "live --json"),
-    (
-        r#""factory", "drain", p"#,
-        "factory drain acme-web",
-        "drain",
-    ),
-    (
-        r#""factory", "undrain", p"#,
-        "factory undrain acme-web",
-        "undrain",
-    ),
-    (r#""factory", "hold", p"#, "factory hold acme-web", "hold"),
-    (r#""factory", "api", p"#, "factory api acme-web", "api"),
-    (
-        r#""factory", "disk", p"#,
-        "factory disk acme-web",
-        "disk [--full]",
-    ),
-    (
-        r#""factory", "disk", p, "--full""#,
-        "factory disk acme-web --full",
-        "disk [--full]",
-    ),
-    (
-        r#""factory", "clean", p"#,
-        "factory clean acme-web",
-        "clean [--dry-run]",
-    ),
-    (
-        r#""factory", "clean", p, "--dry-run""#,
-        "factory clean acme-web --dry-run",
-        "clean [--dry-run]",
-    ),
-    (
-        r#""factory", "history", p"#,
-        "factory history acme-web",
-        "history",
-    ),
-    (
-        r#""factory", "status", p"#,
-        "factory status acme-web",
-        "status",
-    ),
-    (
-        r#""factory", "history", p, "--issue", n"#,
-        "factory history acme-web --issue 12",
-        "history --issue <n>",
-    ),
-    (
-        r#""factory", "order", p"#,
-        "factory order acme-web",
-        "order",
-    ),
-    (
-        r#""factory", "order", p, "clear""#,
-        "factory order acme-web clear",
-        "order clear",
-    ),
-    (
-        r#""factory", "order", p, "--issues", list, "--only""#,
         "factory order acme-web --issues 1,2 --only",
         "order --issues <list> --only",
     ),
     (
-        r#""factory", "plugin-skills", p, "--chat", c"#,
         "factory plugin-skills acme-web --chat obeya",
         "plugin-skills --chat <obeya|wizard|assistant>",
     ),
     (
-        r#""factory", "answer", p, n, choice, "--by", by"#,
         "factory answer acme-web 12 retry --by jules",
         "answer <n> <choice> --by <login>",
     ),
+    ("factory question acme-web 12", "question <n>"),
     (
-        r#""factory", "question", p, n"#,
-        "factory question acme-web 12",
-        "question <n>",
-    ),
-    (
-        r#""factory", "answer", p, n, "--text", "-", "--by", by"#,
         "factory answer acme-web 12 --text - --by jules",
         "answer <n> --text - --by <login>",
     ),
@@ -416,8 +360,9 @@ const FORMS: [(&str, &str, &str); 21] = [
 
 /// The patterns of the arms of `parse`'s match, but its last, from its source:
 /// each from its `[` to the `] =>` after it, with its whitespace made even. An
-/// arm this does not know how to read fails the test. So does one that joins
-/// patterns with `|` or has an `if`, as no pattern of [`FORMS`] matches it.
+/// arm this does not know how to read fails the test, and so does a count of
+/// arms other than the source's. [`fits`] cannot read an arm that joins
+/// patterns with `|` or has an `if`, which fails the test too.
 fn arms() -> Vec<String> {
     let source = include_str!("../../src/gate.rs");
     let body = source.split_once("pub fn parse(").unwrap().1;
@@ -439,7 +384,38 @@ fn arms() -> Vec<String> {
         arms.push(even.trim_end_matches(',').to_owned());
         rest = format!("\n{next}");
     }
+    assert!(!arms.is_empty(), "no arm of parse was read");
+    assert_eq!(
+        arms.len(),
+        body.matches("] =>").count(),
+        "an arm of parse was not read"
+    );
     arms
+}
+
+/// Whether `request` fits `arm`, a pattern as [`arms`] gives it: as many
+/// words, each quoted word the same, and any word for a name. A part that is
+/// neither a quoted word nor a name fails the test.
+fn fits(arm: &str, request: &str) -> bool {
+    let parts: Vec<Option<&str>> = arm
+        .split(", ")
+        .map(|part| {
+            let quoted = part.strip_prefix('"').and_then(|p| p.strip_suffix('"'));
+            let name =
+                !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+            assert!(
+                quoted.is_some_and(|q| !q.contains('"')) || name,
+                "a part of an arm this test cannot read: {part} in {arm}"
+            );
+            quoted
+        })
+        .collect();
+    let words: Vec<&str> = request.split(' ').collect();
+    parts.len() == words.len()
+        && parts
+            .iter()
+            .zip(&words)
+            .all(|(part, word)| part.is_none_or(|p| p == *word))
 }
 
 /// The gate's part of the program's help, from its list of forms on. The bare
@@ -576,24 +552,30 @@ fn the_help_gives_the_chats_plugin_skills_takes() {
 
 /// The gate takes the forms its help gives, and its help gives no other. A
 /// form that works but is not in the help reads as one the gate refuses. Both
-/// sides are compared whole with [`FORMS`]: the patterns of `parse`'s arms,
-/// and the list of forms in the gate's part of the help. The words an answer's
+/// sides are compared whole with [`FORMS`]. Each of its requests fits one of
+/// `parse`'s arms, and each arm one request. Its forms are the list in the
+/// gate's part of the help. The words an answer's
 /// `<choice>` and `--chat` take have tests of their own. This does not check
 /// code around that match.
 #[test]
 fn the_gate_takes_the_forms_its_help_gives() {
     let c = chat();
-    for (_, command, _) in FORMS {
+    let arms = arms();
+    let mut requests = vec![0; arms.len()];
+    for (command, _) in FORMS {
         assert!(
             parse(command, &c).is_ok(),
             "the parser no longer takes {command:?}"
         );
+        let of: Vec<usize> = (0..arms.len())
+            .filter(|&n| fits(&arms[n], command))
+            .collect();
+        assert_eq!(of.len(), 1, "{command:?} fits arms {of:?} of {arms:#?}");
+        requests[of[0]] += 1;
     }
-    let mut known: Vec<String> = FORMS.iter().map(|(arm, _, _)| (*arm).to_owned()).collect();
-    known.sort();
-    let mut found = arms();
-    found.sort();
-    assert_eq!(found, known, "parse's arms and FORMS differ");
+    for (arm, n) in arms.iter().zip(requests) {
+        assert_eq!(n, 1, "requests in FORMS for the arm {arm}");
+    }
 
     let help = gate_help();
     let (list, _) = help
@@ -602,7 +584,7 @@ fn the_gate_takes_the_forms_its_help_gives() {
     let list = list.replace(", or factory ", ", ").replace(" or ", ", ");
     let mut given: Vec<&str> = list.split(", ").collect();
     given.sort_unstable();
-    let mut forms: Vec<&str> = FORMS.iter().map(|(_, _, form)| *form).collect();
+    let mut forms: Vec<&str> = FORMS.iter().map(|(_, form)| *form).collect();
     forms.sort_unstable();
     forms.dedup();
     assert_eq!(given, forms, "the gate's help and FORMS differ");
