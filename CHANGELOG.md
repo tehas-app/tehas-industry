@@ -12,7 +12,7 @@ Changes since v2.0.0-beta.5.
 
 ### Vendored files
 
-- `cargo xtask tehas pull` also takes tehas's `LICENSE` (Apache-2.0) and `NOTICE` from the root of its source, and refuses a source without them. `vendor/tehas` carries both, pulled again at v2.0.0-beta.1, until the tehas-ports dependency move ends the vendoring.
+- `cargo xtask tehas pull` also takes tehas's `LICENSE` (Apache-2.0) and `NOTICE` from the root of its source, and refuses a source without them. `vendor/tehas` carries both, pulled again at v2.0.0-beta.1.
 
 ## v2.0.0-beta.5 (2026-11-28)
 
