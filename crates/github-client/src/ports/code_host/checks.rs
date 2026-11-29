@@ -9,22 +9,45 @@
 //! law (Decided 129 as amended by tehas#3251) holds the newest run of each
 //! App, workflow, event and name where GitHub's workflow runs place the
 //! suite, the newest by its start, then the larger id, one not started the
-//! newest: a re-run or a scheduled run of one workflow and event in a new
-//! suite supersedes the older. A suite no workflow run places keeps the
-//! newest of each App, suite and name, by GitHub's run id, which grows.
-//! The workflow runs are read only where one App's runs of one name stand
-//! in two suites, the one case where placing changes the fold; a read of
-//! them that cannot place the suites fails the answer. A commit status
-//! belongs to a context; the combined status gives the newest state of
-//! each context, held as a check named by its context. Nothing is folded
-//! across Apps, workflows, events or kinds: two Apps' or two workflows'
-//! runs of one name, and a context of a run's name, are each held, and
-//! `Overall::of` reads every one, so no pass hides another's failure. A
-//! list past the bound is `Unread(Cut)`, never a partial verdict.
+//! newest: a newer run of one workflow and event, such as a scheduled run
+//! or a re-run, supersedes the older. A suite no workflow run places keeps
+//! the newest of each App, suite and name, by GitHub's run id, which grows.
+//!
+//! The workflow runs are read where one App has two runs of one name, in
+//! one suite or several; a name with a single run per App folds the same
+//! either way. The trigger looks at each name's runs alone, so the read of
+//! every name and the read of one name place that name's suites alike. A
+//! re-run keeps its workflow run's id and raises `run_attempt`, and GitHub
+//! lists the run once, at its latest attempt's suite: each earlier
+//! attempt's suite is read from the run's attempts and placed in the run's
+//! workflow and event. The workflow pages and the attempts together are
+//! bounded (`PLACE_READS_MAX`), and past it the answer is `Unread(Cut)`.
+//!
+//! A failed workflow read fails the answer. The port says such a read is
+//! `Forbidden` where it is refused, else `Unread`. This adapter reads that
+//! as a rule for the answers the workflow read gives of itself: a refusal
+//! is `Forbidden`, and any other answer that cannot place the suites, a
+//! 404 or 422 among them, is `Unread`. An outage (`Unavailable`), a spent
+//! budget (`Spent`) and a sign-out (`SignedOut`) are outcomes of the whole
+//! adapter (R6), and stay as any read gives them.
+//!
+//! Limits of the amended law, kept here as the port says them: a check
+//! run's writer sets its `started_at`, so a run that says it started in
+//! the far future stays the newest of its workflow and event; and the key
+//! has no branch, so one commit's runs of one workflow and event on two
+//! branches (two pull requests of one sha) fold together.
+//!
+//! A commit status belongs to a context; the combined status gives the
+//! newest state of each context, held as a check named by its context.
+//! Nothing is folded across Apps, workflows, events or kinds: two Apps' or
+//! two workflows' runs of one name, and a context of a run's name, are
+//! each held, and `Overall::of` reads every one, so no pass hides
+//! another's failure. A list past the bound is `Unread(Cut)`, never a
+//! partial verdict.
 //!
 //! Every page must say the same total and hold nothing twice: a commit
 //! whose checks changed while they were read is `Unread(Inconsistent)`. A
-//! failure of either read fails the whole answer.
+//! failure of any read fails the whole answer.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -79,8 +102,10 @@ struct WorkflowsPage {
     workflow_runs: Vec<WorkflowRun>,
 }
 
-/// One workflow's run of the commit: the workflow, the event that started
-/// it and the check suite its jobs run in.
+/// One workflow's run of the commit, or one attempt of it: the workflow,
+/// the event that started it, the check suite its jobs run in and which
+/// attempt it is. A re-run keeps the run's id and raises its attempt;
+/// GitHub lists the run once, at its latest attempt.
 #[derive(Deserialize)]
 struct WorkflowRun {
     id: u64,
@@ -88,7 +113,14 @@ struct WorkflowRun {
     event: String,
     #[serde(default)]
     check_suite_id: Option<u64>,
+    #[serde(default)]
+    run_attempt: Option<u32>,
 }
+
+/// The most requests one placing of the suites makes: the workflow runs'
+/// pages and each earlier attempt of a re-run. Past it the answer is
+/// `Unread(Cut)`, asked before any attempt is read.
+const PLACE_READS_MAX: u64 = 20;
 
 /// A suite's workflow and event, by the suite's id.
 type Places = BTreeMap<u64, (u64, String)>;
@@ -133,11 +165,16 @@ pub(crate) fn runs_path(
 
 /// The path of page `page` of the workflow runs on `at` of `owner/name`,
 /// as `checks` asks it to place the suites.
-pub(crate) fn workflows_path(owner: &str, name: &str, at: &CommitId, page: u32) -> String {
+fn workflows_path(owner: &str, name: &str, at: &CommitId, page: u32) -> String {
     format!(
         "/repos/{owner}/{name}/actions/runs?head_sha={}&exclude_pull_requests=true&per_page={REST_PAGE}&page={page}",
         at.as_str()
     )
+}
+
+/// The path of attempt `attempt` of workflow run `run` of `owner/name`.
+fn attempt_path(owner: &str, name: &str, run: u64, attempt: u32) -> String {
+    format!("/repos/{owner}/{name}/actions/runs/{run}/attempts/{attempt}")
 }
 
 /// The path of page `page` of the combined status of `at` on
@@ -174,17 +211,23 @@ fn run_status(run: &Run) -> CheckStatus {
     }
 }
 
-/// Whether one App's runs of one name stand in two suites: only then can
-/// placing the suites in workflows change the fold.
+/// Whether one App has two runs of one name, in one suite or several:
+/// only then can placing the suites change which run is the newest. It
+/// looks at each name's runs alone, so the read of every name and the read
+/// of one place the suites of a name alike.
 fn needs_places(runs: &[Run]) -> bool {
-    let mut seen: BTreeMap<(Option<u64>, &str), Option<u64>> = BTreeMap::new();
-    runs.iter().any(|r| {
-        let suite = r.check_suite.as_ref().map(|c| c.id);
-        let first = seen
-            .entry((r.app.as_ref().map(|a| a.id), r.name.as_str()))
-            .or_insert(suite);
-        *first != suite
-    })
+    let mut seen = BTreeSet::new();
+    runs.iter()
+        .any(|r| !seen.insert((r.app.as_ref().map(|a| a.id), r.name.as_str())))
+}
+
+/// Places `suite` in `place`; a suite already in another place is an
+/// answer that disagrees with itself.
+fn place(places: &mut Places, suite: u64, place: &(u64, String)) -> Result<(), Outcome> {
+    if places.entry(suite).or_insert_with(|| place.clone()) != place {
+        return Err(Outcome::Unread(Unread::Inconsistent));
+    }
+    Ok(())
 }
 
 /// When a run started, as the fold orders runs of one workflow and event:
@@ -223,9 +266,10 @@ fn fold(runs: Vec<Run>, places: &Places) -> Result<Vec<Run>, Outcome> {
     Ok(newest.into_iter().map(|(_, r)| r).collect())
 }
 
-/// A failure of the workflow read: refused is `Forbidden`; an outage, a
-/// spent budget, a sign-out and an unread answer are what any read gives;
-/// any other answer cannot place the suites, `Unread(Inconsistent)`.
+/// A failure of a workflow read: refused is `Forbidden`; an outage, a
+/// spent budget, a sign-out and an unread answer are what any read gives,
+/// outcomes of the whole adapter; any other answer cannot place the
+/// suites, `Unread(Inconsistent)`.
 fn unplaced(outcome: Outcome) -> Outcome {
     match outcome {
         Outcome::Forbidden
@@ -306,12 +350,16 @@ impl Handle {
     }
 
     /// The workflow and event of each suite the commit's workflow runs
-    /// place, every run read to the bound.
+    /// place, every run read to the bound, and of each earlier attempt of a
+    /// re-run, whose suite the list does not name.
     fn places_of(&mut self, owner: &str, repo: &str, at: &CommitId) -> Result<Places, Outcome> {
         let mut places = Places::new();
         let mut ids = BTreeSet::new();
         let mut total = None;
+        let mut reads: u64 = 0;
+        let mut reruns: Vec<(u64, u32, (u64, String))> = Vec::new();
         for page in 1u32.. {
+            reads += 1;
             let answer = self
                 .rest_get(workflows_path(owner, repo, at, page))
                 .map_err(unplaced)?;
@@ -327,12 +375,13 @@ impl Handle {
                 if !ids.insert(run.id) {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
-                let Some(suite) = run.check_suite_id else {
-                    continue;
-                };
-                let place = (run.workflow_id, run.event);
-                if *places.entry(suite).or_insert_with(|| place.clone()) != place {
-                    return Err(Outcome::Unread(Unread::Inconsistent));
+                let home = (run.workflow_id, run.event);
+                if let Some(suite) = run.check_suite_id {
+                    place(&mut places, suite, &home)?;
+                }
+                let attempt = run.run_attempt.unwrap_or(1);
+                if attempt > 1 {
+                    reruns.push((run.id, attempt, home));
                 }
             }
             let held = ids.len() as u64;
@@ -341,6 +390,27 @@ impl Handle {
             }
             if held > read.total_count || empty {
                 return Err(Outcome::Unread(Unread::Inconsistent));
+            }
+        }
+        let earlier: u64 = reruns.iter().map(|(_, a, _)| u64::from(a - 1)).sum();
+        if reads + earlier > PLACE_READS_MAX {
+            return Err(Outcome::Unread(Unread::Cut));
+        }
+        for (id, latest, home) in reruns {
+            for attempt in 1..latest {
+                let answer = self
+                    .rest_get(attempt_path(owner, repo, id, attempt))
+                    .map_err(unplaced)?;
+                let read: WorkflowRun = read(&answer.body)?;
+                if read.id != id
+                    || read.run_attempt != Some(attempt)
+                    || (read.workflow_id, &read.event) != (home.0, &home.1)
+                {
+                    return Err(Outcome::Unread(Unread::Inconsistent));
+                }
+                if let Some(suite) = read.check_suite_id {
+                    place(&mut places, suite, &home)?;
+                }
             }
         }
         Ok(places)
@@ -386,8 +456,9 @@ impl Handle {
 
     /// The runs' REST pages, then the statuses' REST pages: two calls for
     /// a commit with up to a hundred of each, and the workflow runs' pages
-    /// between them where one App's runs of one name stand in two suites. Asked by name, the runs of
-    /// that name and the status of that context alone.
+    /// and earlier attempts between them where one App has two runs of one
+    /// name. Asked by name, the runs of that name and the status of that
+    /// context alone.
     pub(super) fn checks_of(
         &mut self,
         at: &CommitId,

@@ -11,9 +11,7 @@ use tehas_ports::{
 
 use super::super::code_host::{runs_path, statuses_path};
 use super::REPO_PATH;
-use super::reads::{
-    Played, Q, Read, answer, every_failure, failures, ok, ours, played, sample,
-};
+use super::reads::{Played, Q, Read, answer, every_failure, failures, ok, ours, played, sample};
 
 const HEAD: &str = "2222222222222222222222222222222222222222";
 
@@ -282,13 +280,7 @@ fn two_runs_of_one_name_in_one_suite_read_the_workflow_runs() {
     p.all_asked();
     // Lint alone, a single run, needs no read.
     let p = played(vec![
-        runs_q(Some("lint")).step(ok(&runs(&[run(
-            12,
-            "lint",
-            "success",
-            200,
-            Some(11),
-        )]))),
+        runs_q(Some("lint")).step(ok(&runs(&[run(12, "lint", "success", 200, Some(11))]))),
         statuses_q().step(ok(sample!("statuses_none.json"))),
     ]);
     let got = p.code_host(&ours()).checks(&commit(), Some("lint"));
@@ -568,7 +560,10 @@ fn a_failed_workflow_or_attempt_read_fails_the_checks_as_any_read_or_unread() {
         steps: vec![
             (runs_q(None), ok(&rerun_runs(None))),
             (workflows_q(1), ok(sample!("workflow_runs_rerun.json"))),
-            (attempt_q(RERUN, 1), ok(sample!("workflow_run_attempt_1.json"))),
+            (
+                attempt_q(RERUN, 1),
+                ok(sample!("workflow_run_attempt_1.json")),
+            ),
             (statuses_q(), ok(sample!("statuses_none.json"))),
         ],
         run: |p| p.code_host(&ours()).checks(&commit(), None).map(|_| ()),
