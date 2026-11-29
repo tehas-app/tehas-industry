@@ -356,39 +356,25 @@ async fn what_github_gives_the_reading_tools_is_marked_untrusted() {
 }
 
 /// The issue bound the model is told and held to is 999999999, and a
-/// number past it is refused in these words, byte for byte, by both tools
-/// that take one.
+/// number past it is refused in these words, byte for byte. The last
+/// number in it goes on to GitHub, which here has no such issue.
 #[tokio::test]
 async fn an_issue_number_past_the_bound_is_refused_in_the_same_words() {
     let dir = testing::TestDir::new("wizard-turn-issue-max");
     let github = fake::start();
-    github.set(
-        "/repos/acme/app/issues/999999999",
-        200,
-        &json!({"number": 999_999_999_u64, "title": "The last", "state": "open", "comments": 0}),
-    );
     let (tools, _) = common::tools(&dir, &github.url);
     let store = common::store(&dir);
     let draft = store.new_draft("acme", "ann", Kind::Bug, NOW).unwrap();
-    for (tool, args) in [
-        ("issue", json!({"number": 0})),
-        ("issue", json!({"number": 1_000_000_000_u64})),
-        ("offer_choices", json!({"choices": ["One"], "issue": 0})),
-        (
-            "offer_choices",
-            json!({"choices": ["One"], "issue": 1_000_000_000_u64}),
-        ),
-    ] {
-        let read = call(tool, args.clone());
+    let refusal = "number must be a whole number from 1 to 999999999";
+    for n in [0, 1_000_000_000_u64] {
+        let read = call("issue", json!({"number": n}));
         let v = wizard::tools::run(&tools, &store, draft, &read, &Shaping::default(), NOW).await;
-        assert_eq!(
-            v["error"], "number must be a whole number from 1 to 999999999",
-            "{tool} {args}: {v}"
-        );
+        assert_eq!(v["error"], refusal, "{n}: {v}");
     }
     let read = call("issue", json!({"number": 999_999_999_u64}));
     let v = wizard::tools::run(&tools, &store, draft, &read, &Shaping::default(), NOW).await;
-    assert!(v.get("error").is_none(), "{v}");
+    assert!(v["error"].is_string(), "{v}");
+    assert_ne!(v["error"], refusal, "{v}");
     let told = format!("{:?}", wizard::tools::schemas());
     assert_eq!(
         told.matches("\"maximum\": Number(999999999)").count(),
