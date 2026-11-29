@@ -175,8 +175,9 @@ impl Watch {
 /// past that a record is held rather than the disk filled.
 ///
 /// The clock and the probe that asks whether a name is taken come in from
-/// the caller: `clock` when the writer needs a moment, and `exists` for each
-/// name `rotated_name` would give.
+/// the caller: `clock` for each wall-clock moment, and `exists` for each name
+/// `rotated_name` would give. How often a failure is said again and when held
+/// records are tried again still go by the monotonic clock.
 pub async fn write(
     path: &Path,
     max: u64,
@@ -297,7 +298,8 @@ struct Out<'a, S: FnMut(&str)> {
     again: Duration,
     watch: Watch,
     say: S,
-    /// The moments, from the caller: the writer reads no clock of its own.
+    /// The wall-clock moments, from the caller. How often a failure is said
+    /// again still goes by [`Instant`].
     clock: Box<dyn Fn() -> DateTime<Utc> + Send + Sync>,
     /// Whether a path is taken, from the caller: `rotated_name` decides on
     /// it, not on the filesystem itself.
