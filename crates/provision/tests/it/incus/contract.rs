@@ -7,9 +7,9 @@
 use std::time::Duration;
 
 use provision::{
-    Boot, Bound, Bridge, Ended, Fault, GuestCommand, GuestPath, HostPath, IncusMachines, Keep,
-    Kind, MachineHost, MachineName, MachineSpec, MachineState, Machines, Nic, Presence, Refusal,
-    Replay, RootUsage, Run, Size, Target, UserName, Version, Who,
+    Boot, Bridge, Ended, Fault, GuestCommand, GuestPath, HostPath, IncusMachines, Keep, Kind,
+    MachineHost, MachineName, MachineSpec, MachineState, Machines, Nic, Presence, Refusal, Replay,
+    RootUsage, Run, Size, Target, UserName, Version, Who,
 };
 
 fn floor() -> IncusMachines<Replay> {
@@ -129,7 +129,6 @@ fn a_streamed_run_in_a_stopped_machine_reads_as_exit_1() {
     let m = floor();
     let run = Run {
         keep: Keep::Stream,
-        within: Bound::Unbounded,
         ..Run::new(
             Who::Root,
             GuestCommand::new("true", &[]).unwrap(),
@@ -404,7 +403,6 @@ fn a_live_run_in_a_stopped_machine_reads_as_the_floor_s() {
     let m = live(&stopped);
     let run = Run {
         keep: Keep::Stream,
-        within: Bound::Unbounded,
         ..sh("true")
     };
     assert_eq!(m.exec(&recorded(), &run).unwrap().ended, Ended::Exit(1));

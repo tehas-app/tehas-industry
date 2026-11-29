@@ -566,12 +566,12 @@ impl<W: Wire> Transport for Via<'_, W> {
         let out = self.live.sent(&argv, stdin, self.sudo)?;
         // What each way keeps, as today's runner keeps it.
         Ok(match how {
-            How::RunEnv => Output {
+            How::RunWithin(_) => Output {
                 stdout: Vec::new(),
                 stderr: String::new(),
                 ..out
             },
-            How::RunLastError => Output {
+            How::RunLastErrorWithin(_) => Output {
                 stdout: Vec::new(),
                 ..out
             },

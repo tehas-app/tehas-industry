@@ -3,6 +3,7 @@
 //! from the string fakes of today, the lines it shares with today's callers,
 //! that a secret never reaches a line, and the live recorder (ignored).
 
+mod bounds;
 mod contract;
 mod laws;
 mod parity;

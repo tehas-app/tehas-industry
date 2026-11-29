@@ -4,6 +4,7 @@
 //! adapter behind it is the one module that knows the host's machine tools.
 //! A fake world behind the `fakes` feature answers it in tests.
 
+mod call_bounds;
 mod fault;
 mod names;
 mod traits;
@@ -12,6 +13,11 @@ mod values;
 #[cfg(feature = "fakes")]
 pub(crate) mod fake;
 
+pub use call_bounds::ASK_BOUND;
+pub(crate) use call_bounds::{
+    LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_MOVE_BOUND, PROGRAM_PUSH_BOUND,
+    PUSH_BOUND, RESIZE_BOUND, WriteBound,
+};
 pub use fault::{
     Boot, Did, Ended, Fault, Got, Op, Presence, Refusal, SAID_MAX, Said, Sent, Status,
 };

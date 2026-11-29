@@ -635,7 +635,9 @@ fn the_machine_steps_ask_and_say_as_at_c40758f1() {
         r.take(),
         by(&[
             ("ask", "incus info a"),
-            ("run_env", LAUNCH),
+            // Ended at LAUNCH_BOUND, the 30 min of the runner's flat bound
+            // it rode.
+            ("run_env_within 1800s", LAUNCH),
             ("ask", "incus exec a -- true"),
             // IND-G1 slice 5a: the port's start, asked within its bound.
             ("ask", "incus start a"),
@@ -650,12 +652,13 @@ fn the_machine_steps_ask_and_say_as_at_c40758f1() {
                 "ask",
                 "incus config device get a eth0 security.port_isolation"
             ),
+            // Both ended at NIC_BOUND.
             (
-                "run_env",
+                "run_env_within 120s",
                 "incus config device override a eth0 security.port_isolation=true"
             ),
             (
-                "run_env",
+                "run_env_within 120s",
                 "incus config device set a eth0 security.port_isolation=true"
             ),
             // Ended at RELOAD_BOUND.
@@ -694,7 +697,7 @@ fn the_machine_steps_ask_and_say_as_at_c40758f1() {
                 "incus config device get a eth0 security.port_isolation"
             ),
             (
-                "run_env",
+                "run_env_within 120s",
                 "incus config device set a eth0 security.port_isolation=true"
             ),
             // Ended at RELOAD_BOUND.
@@ -867,8 +870,9 @@ fn a_resize_asks_and_says_as_at_c40758f1() {
             ("ask", STATE),
             ("ask", CPU),
             ("ask", MEMORY),
+            // Ended at RESIZE_BOUND.
             (
-                "run_env",
+                "run_env_within 120s",
                 "incus config set a limits.cpu=4 limits.memory=8GiB"
             ),
         ])
@@ -1192,7 +1196,7 @@ fn the_probe_asks_as_the_check_did() {
         by(&[
             ("ask", "incus info industry-check"),
             (
-                "run_last_error",
+                "run_last_error_within 300s",
                 "incus launch images:alpine/3.22 industry-check --ephemeral --quiet"
             ),
             ("ask", &sh),
@@ -1220,7 +1224,7 @@ fn a_probe_that_cannot_launch_fails_as_the_check_did() {
         by(&[
             ("ask", "incus info industry-check"),
             (
-                "run_last_error",
+                "run_last_error_within 300s",
                 "incus launch images:alpine/3.22 industry-check --ephemeral --quiet"
             ),
             ("ask", "incus delete --force industry-check"),

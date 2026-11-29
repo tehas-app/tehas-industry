@@ -783,6 +783,17 @@ fn statuses_q(page: u32) -> Q {
     Q::Get(statuses_path("acme", "web", &commit(HEAD), page))
 }
 
+/// Page 1 of the commit's workflow runs, written out so the test holds
+/// GitHub's path on its own.
+fn workflows_q() -> Q {
+    Q::Get(format!(
+        "{REPO_PATH}/actions/runs?head_sha={HEAD}&exclude_pull_requests=true&per_page=100&page=1"
+    ))
+}
+
+/// No workflow run places a suite.
+const NO_WORKFLOW_RUN: &str = r#"{"total_count":0,"workflow_runs":[]}"#;
+
 fn checks_of(runs: &str, statuses: &str) -> (Played, Result<tehas_ports::Checks, Outcome>) {
     let p = played(vec![
         runs_q(None, 1).step(ok(runs)),
@@ -806,11 +817,17 @@ fn checks_ask_for_every_run_and_the_combined_status() {
         unreachable!()
     };
     assert!(path.contains("filter=all"), "{path}");
-    let (p, got) = checks_of(
-        sample!("check_runs_rerun.json"),
-        sample!("statuses_none.json"),
-    );
-    let checks = got.expect("the checks");
+    // Two runs of build by one App: the workflow runs are read, and place
+    // no suite.
+    let p = played(vec![
+        runs_q(None, 1).step(ok(sample!("check_runs_rerun.json"))),
+        workflows_q().step(ok(NO_WORKFLOW_RUN)),
+        statuses_q(1).step(ok(sample!("statuses_none.json"))),
+    ]);
+    let checks = p
+        .code_host(&ours())
+        .checks(&commit(HEAD), None)
+        .expect("the checks");
     // The old failure of build beside its passing re-run by the same App
     // is not read; a neutral end passes.
     assert_eq!(
@@ -822,7 +839,7 @@ fn checks_ask_for_every_run_and_the_combined_status() {
     );
     assert_eq!(checks.overall, Overall::Pass);
     p.all_asked();
-    assert_eq!(p.calls(Pool::Calls), 2);
+    assert_eq!(p.calls(Pool::Calls), 3);
 }
 
 #[test]
@@ -1066,8 +1083,11 @@ fn checks_add_up_by_the_ports_rule() {
 
 #[test]
 fn checks_of_a_name_and_of_a_commit_the_project_does_not_hold() {
+    // Two runs of build by one App: the workflow runs are read, and place
+    // no suite.
     let p = played(vec![
         runs_q(Some("build"), 1).step(ok(sample!("check_runs_build.json"))),
+        workflows_q().step(ok(NO_WORKFLOW_RUN)),
         statuses_q(1).step(ok(sample!("statuses_failed.json"))),
     ]);
     let checks = p
@@ -1295,9 +1315,9 @@ fn a_cite_names_an_item_as_github_links_it() {
 }
 
 /// The ports' law (Decided 129), read from every run: two workflows of
-/// one App, each with a job named `test`, are two check suites, both in
-/// the answer, and neither hides the other. A rerun in one suite still
-/// folds to its newest.
+/// one App, each with a job named `test`, are two check suites in two
+/// workflows, both in the answer, and neither hides the other. A rerun in
+/// one suite still folds to its newest.
 #[test]
 fn a_failed_job_of_one_name_in_another_workflow_fails_the_checks() {
     let runs = r#"{"total_count":3,"check_runs":[
@@ -1305,7 +1325,16 @@ fn a_failed_job_of_one_name_in_another_workflow_fails_the_checks() {
         {"id":22,"name":"test","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":502}},
         {"id":23,"name":"test","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":502}}
     ]}"#;
-    let (p, got) = checks_of(runs, sample!("statuses_none.json"));
+    let workflows = r#"{"total_count":2,"workflow_runs":[
+        {"id":71,"workflow_id":7,"event":"push","check_suite_id":501},
+        {"id":72,"workflow_id":8,"event":"push","check_suite_id":502}
+    ]}"#;
+    let p = played(vec![
+        runs_q(None, 1).step(ok(runs)),
+        workflows_q().step(ok(workflows)),
+        statuses_q(1).step(ok(sample!("statuses_none.json"))),
+    ]);
+    let got = p.code_host(&ours()).checks(&commit(HEAD), None);
     p.all_asked();
     let checks = got.expect("the checks");
     assert_eq!(

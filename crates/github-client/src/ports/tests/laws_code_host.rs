@@ -10,8 +10,8 @@ use tehas_ports::{
 
 use super::super::bridge::blocking;
 use super::super::code_host::{changes_ask, runs_path, statuses_path};
-use super::C;
 use super::reads::{Q, code_host_of, ok, ours, played, sample};
+use super::{C, REPO_PATH};
 
 const HEAD: &str = "2222222222222222222222222222222222222222";
 
@@ -55,24 +55,32 @@ fn ok_law(law: Result<laws::Law, tehas_ports::Outcome>) {
 
 /// A checks law over the runs `all` and the statuses `statuses`, then
 /// the runs `build` and the statuses again, as the adapter reads them
-/// inside a pass. A law that reads the checks once leaves the second pair
-/// unasked, so `whole` asks that every step was taken only when it reads
-/// both.
+/// inside a pass, each read of runs followed by the reads that place its
+/// suites, `places`, the paths under the project's REST root. A law that
+/// reads the checks once leaves the second reads unasked, so `whole` asks
+/// that every step was taken only when it reads both.
 async fn checks_law(
     all: &'static str,
     build: &'static str,
     statuses: &'static str,
+    places: &[(&str, &'static str)],
     whole: bool,
     law: fn(&mut dyn tehas_ports::CodeHost, &CommitId) -> laws::Law,
 ) -> Result<laws::Law, Outcome> {
     let at = CommitId::new(HEAD).unwrap();
     let statuses_q = || Q::Get(statuses_path("acme", "web", &at, 1));
-    let p = played(vec![
-        Q::Get(runs_path("acme", "web", &at, None, 1)).step(ok(all)),
-        statuses_q().step(ok(statuses)),
-        Q::Get(runs_path("acme", "web", &at, Some("build"), 1)).step(ok(build)),
-        statuses_q().step(ok(statuses)),
-    ]);
+    let placed = || {
+        places
+            .iter()
+            .map(|(path, body)| Q::Get(format!("{REPO_PATH}{path}")).step(ok(body)))
+    };
+    let mut steps = vec![Q::Get(runs_path("acme", "web", &at, None, 1)).step(ok(all))];
+    steps.extend(placed());
+    steps.push(statuses_q().step(ok(statuses)));
+    steps.push(Q::Get(runs_path("acme", "web", &at, Some("build"), 1)).step(ok(build)));
+    steps.extend(placed());
+    steps.push(statuses_q().step(ok(statuses)));
+    let p = played(steps);
     let site = Arc::clone(&p.site);
     let got = blocking(&p.site, C, move |_| {
         let mut ch = code_host_of(&site, &ours(), site.deadline());
@@ -94,6 +102,7 @@ async fn checks_hold_the_newest_run_of_each_app_and_name() {
             sample!("check_runs_rerun.json"),
             sample!("check_runs_build.json"),
             sample!("statuses_none.json"),
+            &[(WORKFLOWS, NO_WORKFLOW_RUN)],
             true,
             |ch, at| {
                 laws::code_host::checks_hold_the_newest_run_of_each_app_and_name(
@@ -117,6 +126,7 @@ async fn two_apps_runs_of_one_name_are_both_held() {
             sample!("check_runs.json"),
             sample!("check_runs_build_two_apps.json"),
             sample!("statuses_none.json"),
+            &[],
             true,
             |ch, at| laws::code_host::two_apps_runs_of_one_name_are_both_held(ch, at, "build"),
         )
@@ -124,17 +134,63 @@ async fn two_apps_runs_of_one_name_are_both_held() {
     );
 }
 
+/// Page 1 of the commit's workflow runs, under the project's REST root.
+const WORKFLOWS: &str = "/actions/runs?head_sha=2222222222222222222222222222222222222222&exclude_pull_requests=true&per_page=100&page=1";
+
+/// No workflow run places a suite.
+const NO_WORKFLOW_RUN: &str = r#"{"total_count":0,"workflow_runs":[]}"#;
+
+/// Suites 100 and 200 placed in two workflows, 7 and 8, of one event.
+const TWO_WORKFLOWS: &str = r#"{"total_count":2,"workflow_runs":[{"id":500,"workflow_id":7,"event":"push","check_suite_id":100},{"id":501,"workflow_id":8,"event":"push","check_suite_id":200}]}"#;
+
 #[tokio::test]
-async fn two_suites_runs_of_one_name_are_both_held() {
-    // One App ran build in two suites: the newest of the first failed, a
-    // newer build of the second passed. Both are held (tehas's Decided
-    // 129), and the failure fails the checks: the adapter keys runs on
-    // App, suite and name, and reads every run (`filter=all`).
+async fn a_rerun_of_one_workflow_in_a_new_suite_is_the_newest_run() {
+    // Workflow run 500 of workflow 7 on a push, re-run: GitHub lists it
+    // once, at attempt 2 in suite 200, and its attempt 1 ran in suite 100.
+    // The newer build, a pass in 200, supersedes the failure in 100
+    // (Decided 129 as amended by tehas#3251), and the law holds one build.
     ok_law(
         checks_law(
             sample!("check_runs_two_suites.json"),
             sample!("check_runs_build_two_suites.json"),
             sample!("statuses_none.json"),
+            &[
+                (
+                    WORKFLOWS,
+                    r#"{"total_count":1,"workflow_runs":[{"id":500,"workflow_id":7,"event":"push","check_suite_id":200,"run_attempt":2}]}"#,
+                ),
+                (
+                    "/actions/runs/500/attempts/1",
+                    r#"{"id":500,"workflow_id":7,"event":"push","check_suite_id":100,"run_attempt":1}"#,
+                ),
+            ],
+            true,
+            |ch, at| {
+                laws::code_host::checks_hold_the_newest_run_of_each_app_and_name(
+                    ch,
+                    at,
+                    "build",
+                    &CheckStatus::Done(Conclusion::Passed),
+                )
+            },
+        )
+        .await,
+    );
+}
+
+#[tokio::test]
+async fn two_suites_runs_of_one_name_are_both_held() {
+    // One App ran build in two suites, two workflows: the newest of the
+    // first failed, a newer build of the second passed. Both are held
+    // (tehas's Decided 129), and the failure fails the checks: the adapter
+    // keys runs on App, workflow, event and name, and reads every run
+    // (`filter=all`).
+    ok_law(
+        checks_law(
+            sample!("check_runs_two_suites.json"),
+            sample!("check_runs_build_two_suites.json"),
+            sample!("statuses_none.json"),
+            &[(WORKFLOWS, TWO_WORKFLOWS)],
             true,
             |ch, at| laws::code_host::two_suites_runs_of_one_name_are_both_held(ch, at, "build"),
         )
@@ -150,6 +206,7 @@ async fn a_failed_status_beside_a_passing_run_fails() {
             r#"{"total_count":1,"check_runs":[{"id":12,"name":"build","status":"completed","conclusion":"success","app":{"id":2}}]}"#,
             sample!("check_runs_build.json"),
             sample!("statuses_failed.json"),
+            &[],
             false,
             |ch, at| {
                 laws::code_host::a_failed_status_beside_a_passing_run_fails(

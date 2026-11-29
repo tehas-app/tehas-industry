@@ -22,6 +22,7 @@ mod board_cache;
 mod board_changes;
 mod bridge;
 mod change_reads;
+mod checks_fold;
 mod code_host_reads;
 mod deltas;
 mod download_limit;

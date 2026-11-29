@@ -16,8 +16,11 @@ use provision::create::{self, From, Ids, Setup, Sources, Step};
 // machine a little under it, kept by `timeout` there (1710 s and 7110 s), so
 // the machine ends the run before the host stops waiting. A run given an
 // input keeps its step's bound, where it was asked within 25 s. Otherwise
-// the lines, inputs and words are as at c22f742a.
+// the lines, inputs and words are as at c22f742a. And a push, which rode
+// the runner's flat bound, is ended at its own, PUSH_BOUND, which keeps
+// that bound's 30 min.
 const S_RUN: &str = "run_env_within 1800s";
+const PUSH_RUN: &str = "run_env_within 1800s";
 const L_RUN: &str = "run_env_within 7200s";
 const LAST_RUN: &str = "run_last_error_within 7200s";
 
@@ -101,7 +104,7 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
                 "incus exec a -- timeout --kill-after=30s 1710 apt-get update -q"
             ),
             (
-                "run_env",
+                PUSH_RUN,
                 "incus file push --recursive /tmp/release a/var/tmp/"
             ),
             (L_RUN, install),
@@ -184,19 +187,19 @@ fn the_pushes(key_to: &str) -> Vec<(&'static str, String)> {
     let instance = format!("{CONFIG}/instance");
     vec![
         (
-            "run_env",
+            PUSH_RUN,
             pushed("/tmp/x/instance.env", &format!("{instance}/instance.env")),
         ),
         (
-            "run_env",
+            PUSH_RUN,
             pushed("/tmp/x/models.json", &format!("{instance}/models.json")),
         ),
         (
-            "run_env",
+            PUSH_RUN,
             pushed("/tmp/x/instance-dir", &format!("{CONFIG}/instance-dir")),
         ),
-        ("run_env", pushed("/tmp/x/env", &format!("{CONFIG}/env"))),
-        ("run_env", pushed("/tmp/x/github-app.pem", key_to)),
+        (PUSH_RUN, pushed("/tmp/x/env", &format!("{CONFIG}/env"))),
+        (PUSH_RUN, pushed("/tmp/x/github-app.pem", key_to)),
     ]
 }
 
@@ -232,7 +235,7 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
         ),
         ("ask", NO_CHECKOUT.to_owned()),
         (
-            "run_env",
+            PUSH_RUN,
             "incus file push --recursive /tmp/x/platform a/home/tehas/tehas/".to_owned(),
         ),
         (
@@ -365,7 +368,7 @@ fn an_upgrade_from_a_checkout_stages_it_as_at_c22f742a() {
                 "incus exec a -- timeout --kill-after=30s 1710 install -d -o tehas -g tehas /home/tehas/tehas-upgrade"
             ),
             (
-                "run_env",
+                PUSH_RUN,
                 "incus file push --recursive /tmp/x/platform a/home/tehas/tehas-upgrade/"
             ),
             (
