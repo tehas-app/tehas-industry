@@ -32,8 +32,9 @@ type WorkHook =
     Box<dyn FnMut(&mut (dyn Board + Send), &TicketKey, &BoardAsk) -> Got<WorkItem> + Send>;
 
 /// What a [`PassSite`] may answer differently from its inner site: a
-/// method's hook gets that inner site to make its handles from, and the
-/// call's own arguments. None, and the method is the inner site's.
+/// method's hook gets that inner site and the call's own arguments. The
+/// `until` hook gets the [`PassSite`] itself instead of the inner site.
+/// None, and the method is the inner site's.
 #[derive(Clone, Default)]
 pub(crate) struct Hooks {
     pub(crate) ticket_writes: Option<WritesHook>,
