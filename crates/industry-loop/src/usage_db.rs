@@ -855,10 +855,10 @@ pub fn answer_at(records: &Path, now: DateTime<Utc>, factory: &str) -> Result<An
 
 /// The ledger the loop's turn asks for its budgets (IND-G10 S1): the
 /// gateway's `usage.db` beside its records file, brought up to date and
-/// totalled for the month. rusqlite stays on this side, and the turn decides
-/// the budgets on [`crate::tick::Totals`] alone. This file is not the only
-/// place that knows the names of the gateway's files: `usage` and the
-/// `industry` program hold some of them too. Any doubt here is
+/// totalled for the month. rusqlite stays on this side, and the turn takes
+/// what the budgets have spent from [`crate::tick::Totals`]. This file is not
+/// the only place that knows the names of the gateway's files: `usage` and
+/// the `industry` program hold some of them too. Any doubt here is
 /// [`crate::tick::Totals::Unreadable`], said as the one line [`spending`]
 /// says it in. The turn then counts every budget as spent.
 pub struct UsageDb;

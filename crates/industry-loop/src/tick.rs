@@ -1385,8 +1385,8 @@ fn at_budget(name: &str, kind: AsPool, budget: &Budget, spent: &SpentMap) -> boo
 /// typed answer. The turn asks it at most once, and only when some factory or
 /// pool has a budget. Its adapter, [`crate::usage_db::UsageDb`], does the
 /// reading and keeps rusqlite on its side. The turn still finds the records
-/// file (`usage::records_path`) and passes it in. It decides the budgets on
-/// [`Totals`] alone (AGENTS.md rule 4); some tests answer with a fake.
+/// file (`usage::records_path`) and passes it in. It takes what the budgets
+/// have spent from [`Totals`] (AGENTS.md rule 4); some tests answer with a fake.
 pub trait Ledger: Sync {
     /// What each factory and each pool has spent of its tokens this month,
     /// read from the gateway's records at `records` at `at`. Any doubt

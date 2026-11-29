@@ -246,8 +246,8 @@ fn month_budget(tokens: Option<u64>) -> settings::Budget {
 }
 
 /// What a factory or a pool with a budget in a test is allowed over the
-/// budget's span, a day or a month. The records files the tests write are
-/// over and under it by a known amount.
+/// budget's span, a day or a month. Some tests write records that total
+/// exactly this, and some write less or more.
 const BUDGET_TOKENS: u64 = 1_000;
 
 /// A gateway whose records file is `path`: the loop reads the budgets from
@@ -550,8 +550,8 @@ async fn the_turn_asks_the_ledger_only_when_a_budget_is_set_and_once_a_turn() {
     let log = tick(&fake, &s, None, &ledger, &mut m, T).await;
     assert_eq!(ledger.asked(), 0, "no budget, no read: {log:?}");
 
-    // With a budget on one name, the turn reads the totals once. The answer
-    // alone holds it: no file of the gateway's state directory is written.
+    // With a budget on one name, the turn reads the totals once. The test
+    // writes no file in the gateway's state directory.
     let mut over = usage::Spending::default();
     over.add(false, "a", usage::day_of(T), BUDGET_TOKENS, 0);
     ledger.set(Totals::Known(over));
@@ -682,7 +682,7 @@ async fn a_month_budget_alone_asks_the_ledger_once_and_holds_the_factory() {
         fake.take()
             .iter()
             .any(|c| c.starts_with("a: limit set --cycles 0 --plan on")),
-        "fails closed"
+        "the factory's limit is set to 0 cycles"
     );
 }
 
