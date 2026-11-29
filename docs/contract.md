@@ -845,8 +845,9 @@ plan's Decisions say so.
 4. **The gate's own commands.** Recommended: internal. The workshop calls
    them over SSH, and `industry upgrade` runs `workshop create`, so both
    sides ship together. Applied: the words a gate run carries over SSH are
-   not on the list: what `SSH_ORIGINAL_COMMAND` may say, `answer <n>
-   <choice> --by <login>` among them, is not named there. Listed is the
+   not on the list: what `SSH_ORIGINAL_COMMAND` may say, `factory answer
+   <project> <n> <choice> --by <login>` among them, is not named there.
+   Listed is the
    command itself, `command industry millwright-gate`, with its `--repo`
    and `--state` flags. The usage text of `millwright-gate` names every
    word the gate takes.

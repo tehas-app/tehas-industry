@@ -401,8 +401,8 @@ fn fits(arm: &str, request: &str) -> bool {
         .split(", ")
         .map(|part| {
             let quoted = part.strip_prefix('"').and_then(|p| p.strip_suffix('"'));
-            let name =
-                !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+            let name = part.starts_with(|c: char| c.is_ascii_lowercase())
+                && part.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
             assert!(
                 quoted.is_some_and(|q| !q.contains('"')) || name,
                 "a part of an arm this test cannot read: {part} in {arm}"
@@ -536,7 +536,8 @@ fn next_chat(after: Option<ChatHost>) -> Option<ChatHost> {
 }
 
 /// The same for `--chat`: the help gives each [`ChatHost`]'s word, and the
-/// gate takes each word it gives.
+/// gate takes each word it gives. Unlike the choice test, this does not read
+/// `ChatHost::from_word`, so it does not catch a second word for a chat.
 #[test]
 fn the_help_gives_the_chats_plugin_skills_takes() {
     let help = gate_help();
