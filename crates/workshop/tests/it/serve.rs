@@ -2,6 +2,8 @@
 //! fake-pi, a fake MCP server, a fake GitHub and a fake `ssh` for the gate.
 
 use mcp::FactoryTool;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -377,9 +379,18 @@ impl Setup {
     /// ago, and another test can bind it first, so when serve cannot listen
     /// there it starts again on another one, as `free_port` asks.
     async fn serve(&self, secrets: &Path, github: &str) -> Served {
+        self.serve_with(secrets, github, &[]).await
+    }
+
+    /// `serve` with `env` set too, in the child alone.
+    async fn serve_with(&self, secrets: &Path, github: &str, env: &[(&str, &OsStr)]) -> Served {
         let toml = self.repo.join("industry.toml");
         for _ in 0..10 {
-            let mut child = self.command(secrets, github).spawn().unwrap();
+            let mut child = self
+                .command(secrets, github)
+                .envs(env.iter().copied())
+                .spawn()
+                .unwrap();
             let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
             let mut said = String::new();
             let listening = tokio::time::timeout(Duration::from_secs(30), async {
@@ -675,6 +686,42 @@ async fn pi_s_settings_are_written_under_serve_s_home() {
         "{}: {doc}",
         settings.display()
     );
+}
+
+/// A variable that is not Unicode stops nothing, whether pi would get it or
+/// not. One of the four is left out, and the others still reach pi.
+#[tokio::test]
+async fn serve_starts_pi_when_a_variable_is_not_unicode() {
+    let gh = fake::start(fake::Script::default());
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let bad = OsStr::from_bytes(b"bad-\xff");
+    let env = [
+        ("LANG", bad),
+        ("INDUSTRY_TEST_UNRELATED", bad),
+        ("USER", OsStr::new("ann")),
+    ];
+    let _served = s.serve_with(&s.secrets(), &gh.url, &env).await;
+
+    let pid = s.d.path().join("log/pid-1");
+    let mut environ = Vec::new();
+    for _ in 0..200 {
+        if let Ok(pid) = std::fs::read_to_string(&pid)
+            && let Ok(e) = std::fs::read(format!("/proc/{}/environ", pid.trim()))
+            && !e.is_empty()
+        {
+            environ = e;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let vars: Vec<&[u8]> = environ.split(|b| *b == 0).collect();
+    let has = |start: &str| vars.iter().any(|v| v.starts_with(start.as_bytes()));
+    assert!(has("PATH="), "pi was started with its PATH");
+    assert!(vars.contains(&format!("HOME={}", s.home().display()).as_bytes()));
+    assert!(vars.contains(&b"USER=ann".as_slice()));
+    assert!(!has("LANG="), "a value that is not Unicode is left out");
+    assert!(!has("INDUSTRY_TEST_UNRELATED="), "never pi's to read");
 }
 
 /// `Scrub` has tests of its own. This one is of the wiring: that what serve
