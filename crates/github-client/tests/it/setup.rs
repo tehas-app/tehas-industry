@@ -87,9 +87,11 @@ fn a_missing_installation_is_a_named_outcome_and_others_name_githubs_status() {
     f.set("/repos/gone/w/installation", 403, &json!({}));
     assert_eq!(
         app::installation(&f.url, AGENT, &the_app(), "gone/w"),
-        Err("the app's installation on gone: GitHub did not give the App's \
+        Err(
+            "the app's installation on gone: GitHub did not give the App's \
              installation on gone (403)"
-            .to_owned())
+                .to_owned()
+        )
     );
 }
 

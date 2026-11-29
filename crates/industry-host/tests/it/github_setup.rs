@@ -455,36 +455,8 @@ fn poll_gives_up_after_ten_minutes() {
 
 #[test]
 fn check_lists_missing_repos_with_link() {
-    let (_root, l) = host();
-    let env = l.settings().join("factories/acme-web/instance.env");
-    let mut text = std::fs::read_to_string(&env).unwrap();
-    // Any TEHAS_*_REPO serves here.
-    text.push_str("TEHAS_RELEASE_REPO=other-org/releases\n");
-    std::fs::write(&env, text).unwrap();
-    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
-    let r = Fake::default();
-    r.on(
-        "https://api.github.com/app\n",
-        0,
-        r#"{"slug":"example-org-industry","permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"read"}}"#,
-        "",
-    )
-    .on(
-        "/repos/other-org/releases/installation",
-        22,
-        "",
-        "curl: (22) The requested URL returned error: 404",
-    )
-    .on(
-        "access_tokens",
-        0,
-        r#"{"token":"ghs_secret_token","expires_at":"2026-10-24T20:00:00Z"}"#,
-        "",
-    )
-    .on("/installation", 0, r#"{"id":77}"#, "");
-    let secrets = format!("INDUSTRY_GITHUB_APP_KEY={}\n", b64(KEY));
-    let report =
-        github_setup::check(&r, &s, &l.settings(), &answers().settings_url, &secrets).unwrap();
+    let (report, r) =
+        check_with_installation(22, "", "curl: (22) The requested URL returned error: 404");
     let lines = report.lines.join("\n");
     assert!(lines.contains("example-org-industry[bot]"), "{lines}");
     assert!(lines.contains("example-org/acme-web: ok"), "{lines}");
@@ -558,10 +530,15 @@ fn check_lists_a_public_release_repository_as_needing_no_installation() {
     assert!(report.ok(), "{lines}");
 }
 
-/// The check's line for other-org/releases when GitHub answers its
-/// installation look-up with `status` (0 is a 200) and `stdout`, and how
-/// many problems the report counts.
-fn check_line_for_installation(status: i32, stdout: &str, stderr: &str) -> (String, usize) {
+/// `industry github check` of the example, with other-org/releases added
+/// (any TEHAS_*_REPO serves), when GitHub answers its installation look-up
+/// with `status` (0 is a 200), `stdout` and `stderr`; every other
+/// installation is there.
+fn check_with_installation(
+    status: i32,
+    stdout: &str,
+    stderr: &str,
+) -> (github_setup::Report, Fake) {
     let (_root, l) = host();
     let env = l.settings().join("factories/acme-web/instance.env");
     let mut text = std::fs::read_to_string(&env).unwrap();
@@ -591,6 +568,13 @@ fn check_line_for_installation(status: i32, stdout: &str, stderr: &str) -> (Stri
     let secrets = format!("INDUSTRY_GITHUB_APP_KEY={}\n", b64(KEY));
     let report =
         github_setup::check(&r, &s, &l.settings(), &answers().settings_url, &secrets).unwrap();
+    (report, r)
+}
+
+/// The check's line for other-org/releases on that answer, and how many
+/// problems the report counts.
+fn check_line_for_installation(status: i32, stdout: &str, stderr: &str) -> (String, usize) {
+    let (report, _) = check_with_installation(status, stdout, stderr);
     let mine: Vec<&String> = report
         .lines
         .iter()
