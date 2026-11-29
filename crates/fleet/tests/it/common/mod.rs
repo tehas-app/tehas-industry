@@ -77,33 +77,6 @@ impl Runner for Host {
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         out(self.call_input(program, args, stdin))
     }
-
-    fn run_env(
-        &self,
-        program: &str,
-        args: &[String],
-        env: &[(String, String)],
-    ) -> io::Result<Output> {
-        out(self.call_env(program, args, env))
-    }
-
-    fn run_last_error(
-        &self,
-        program: &str,
-        args: &[String],
-        env: &[(String, String)],
-    ) -> io::Result<Output> {
-        out(self.call_env(program, args, env))
-    }
-
-    fn ask_env(
-        &self,
-        program: &str,
-        args: &[String],
-        env: &[(String, String)],
-    ) -> io::Result<Output> {
-        out(self.call_env(program, args, env))
-    }
 }
 
 /// The host as the fleet sees it from the laptop.

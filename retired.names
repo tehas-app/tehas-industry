@@ -1535,6 +1535,27 @@ provision::create::STEP_BOUND	IND-G1 slice 13
 millwright::bounded	#1872
 crate::bounded	#1872
 
+# The laptop's push of the moved tags and the read-only report: dead
+# entry points, no command called them (#1932). The bare words report,
+# Report, Reported, Step, Machine, Host, Factory, Industry, branch,
+# usable, GATE and RELEASES are too common to retire as words; the
+# report's module path goes as one, and token_read and its kin go as
+# the distinctive names of the push.
+\bpush_moved\b	#1932
+\bMovedFactory\b	#1932
+\bPushOutcome\b	#1932
+\bPushError\b	#1932
+\bASKPASS\b	#1932
+\bcommit_message\b	#1932
+\btoken_read\b	#1932
+\breport_with\b	#1932
+\bHostReach\b	#1932
+\bstep_text\b	#1932
+\bOverSsh\b	#1932
+\bSSH_FAILED\b	#1932
+fleet::report	#1932
+fleet::System	#1932
+
 # IND-G1 B1: each Incus write has a bound of its own, so the ways to make a
 # run or an adapter call with none went.
 Bound::Unbounded	IND-G1 B1
