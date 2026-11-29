@@ -653,7 +653,7 @@ that number in place of a measure.
 | `industry-host-inward` | R8 | 0 |  | 0 |
 | `industry-host-millwright` | R8 | 0 | 1 | 0 |
 | `wire-dispatcher` | R1 | 0 |  | 0 |
-| `tehas-reads-untyped` | R6 | 121 | 110 or 103, by mapping (below) | 35 |
+| `tehas-reads-untyped` | R6 | 121 | 111 or 103, by mapping (below) | 35 |
 | `incus-unbounded` | R6 | 0 | 0 | 10 |
 | `incus-stderr-text` | R6 | 4 | 4 | 0 |
 | `systemctl-argv` | R1 | 55 | 55 | 16 |
@@ -675,9 +675,9 @@ paths depends on which fork files became which files of today. `git diff
   the check allows.
 - `crates/control` adds none.
 
-Without all 18 the number is 103. Two of these renames are weak matches:
-obeya.rs (36% the same) and backend.rs (51%). With their 7 places kept, it
-is 110. Five more places are in millwright's factory/mod.rs. Part of that
+Without all 18 the number is 103. Three of these renames are matches
+under 52%: obeya.rs (36% the same), wizard.rs (42%) and backend.rs (51%).
+With their 8 places kept, it is 111. Five more places are in millwright's factory/mod.rs. Part of that
 file became factory/backend.rs, which the check allows, and those five are
 not mapped: both numbers count them. This page chooses neither number. Both
 are above the max now, 35.
