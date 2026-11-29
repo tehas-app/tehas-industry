@@ -613,7 +613,7 @@ map, the rule, or the check's `why`).
 | Remotes parsed to owner/name outside github-client | R1 | `github-remote-parse` 16 | #1977 | 2.1 |
 | systemctl and git arguments spelled beside their owners | R1 | `systemctl-argv` 16, `git-argv` 12 of 15 | #1978 | 2.1 |
 | Consumers' tests in GitHub's and tehas's terms | R7 | `tests-github-paths` 27, `fake-github-shapes` 24, `hand-copied-tehas-fixtures` 24, `tests-tehas-argv` 32, `tests-graphql-text` 1 | #1979 | 2.1 |
-| Names and bounds spelled beside their owner's constants | R1 | `industry-headers` 8 of 12, `repo-names` 1 of 4, `instance-env-keys` 7 of 23 | #1980 | 2.1 |
+| Names spelled beside their owner's constants | R1 | `industry-headers` 8 of 12, `repo-names` 1 of 4, `instance-env-keys` 7 of 23 | #1980 | 2.1 |
 | Readers with their own copy of an owner's shape | R1 | `beat-type` 1, `live-json` 8, `pi-wire` 8 | #1981 | 2.1 |
 | Release tags parsed beside `queue::milestone::Tag` | R1 | `tag-order` 8 | #1982 | 2.1 |
 | The factory's install layout spelled beside the machine adapter | R1 | `tehas-install-layout` 21 (millwright's 3 with #1907) | #1983 | 2.1 |
