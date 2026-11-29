@@ -161,12 +161,16 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   live --json, usage --json <project>, or factory drain,
                   undrain, hold, api, status, disk [--full], clean
                   [--dry-run], history, history --issue <n>, order, order
-                  clear, order --issues <list> --only or plugin-skills
-                  --chat <obeya|wizard|assistant>, each of a
+                  clear, order --issues <list> --only, plugin-skills
+                  --chat <obeya|wizard|assistant>, answer <n> <choice>
+                  --by <login>, answer <n> --text - --by <login> or
+                  question <n>, each of a
                   <project> that is a factory of [workshop], with
                   --state for status --json, and for usage and live unless
                   [gateway] records is set: the gateway's state directory is
                   beside it.
+                  <choice> is retry, retry-text, park, update, end or
+                  option:<k>, with <k> from 1 to 20 and no leading zero.
                   A drain through the gate keeps a hold note by the chat, and
                   an undrain clears it. factory hold prints held and the
                   note, or not held; a note that does not read exits 1.
@@ -1233,7 +1237,8 @@ async fn factory(
                 tag,
                 industry_version: industry::version(),
             };
-            lifecycle::upgrade(&runner, &backend, &s, target, &mut say).await
+            // The clock is passed unread.
+            lifecycle::upgrade(&runner, &backend, &s, target, now, &mut say).await
         }
         Op::Drain => {
             lifecycle::forget_upgrade_drain(&runner, name, &mut say);
@@ -2349,7 +2354,18 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             path: state,
             disk: provision::disk::hold_beside(state, t),
         };
-        for line in tick(&backend, &current, Some(state_dir), &mut memory, t).await {
+        // The budgets' totals, from the gateway's `usage.db` beside its
+        // records (the loop runs as the gateway's user, so it can).
+        for line in tick(
+            &backend,
+            &current,
+            Some(state_dir),
+            &industry_loop::usage_db::UsageDb,
+            &mut memory,
+            t,
+        )
+        .await
+        {
             log(&line);
         }
         // Off the turn: a slow ask delays no limit, of this turn or the

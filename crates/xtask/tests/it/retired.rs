@@ -291,6 +291,25 @@ fn the_old_comment_edits_fires_and_the_ports_trait_method_does_not() {
 }
 
 #[test]
+fn the_machine_port_s_unbounded_fires_and_std_s_does_not() {
+    let list = parse(&std::fs::read_to_string(root().join("retired.names")).unwrap()).unwrap();
+    let port = "    if run.within == provision::Bound::Unbounded {";
+    let inside = "        (_, crate::machines::Bound::Unbounded) => None,";
+    let std = "    let all = map.range((std::ops::Bound::Unbounded, Included(&k)));";
+    let bare = "    let all = map.range((Bound::Unbounded, Bound::Unbounded));";
+    assert!(
+        list.iter().any(|r| r.pattern.matches(port)),
+        "the crate's path"
+    );
+    assert!(
+        list.iter().any(|r| r.pattern.matches(inside)),
+        "the port's path"
+    );
+    assert!(!list.iter().any(|r| r.pattern.matches(std)), "std's");
+    assert!(!list.iter().any(|r| r.pattern.matches(bare)), "a bare one");
+}
+
+#[test]
 fn a_hit_names_its_file_line_and_issue() {
     let list = parse("\\bold_name\\b\t#1\n").unwrap();
     assert_eq!(

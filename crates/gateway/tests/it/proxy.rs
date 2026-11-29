@@ -1532,6 +1532,8 @@ async fn records_are_written_as_lines() {
                 gateway::records::ROTATE_BYTES,
                 rx,
                 Default::default(),
+                chrono::Utc::now,
+                |p: &std::path::Path| p.exists(),
             )
             .await
         }
@@ -1589,7 +1591,17 @@ async fn a_full_records_file_is_rotated_and_no_line_is_split() {
     let (tx, rx) = mpsc::unbounded_channel();
     let writer = tokio::spawn({
         let path = path.clone();
-        async move { gateway::records::write(&path, 2 * line, rx, Default::default()).await }
+        async move {
+            gateway::records::write(
+                &path,
+                2 * line,
+                rx,
+                Default::default(),
+                chrono::Utc::now,
+                |p: &std::path::Path| p.exists(),
+            )
+            .await
+        }
     });
     for _ in 0..5 {
         tx.send(a_record()).unwrap();
@@ -1626,12 +1638,103 @@ fn a_rotated_name_that_is_taken_moves_on_and_still_sorts_by_age() {
     let at = chrono::DateTime::parse_from_rfc3339("2026-11-03T12:00:07Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
-    let first = gateway::records::rotated_name(&path, at);
+    let first = gateway::records::rotated_name(&path, at, &|p: &std::path::Path| p.exists());
     assert_eq!(first, dir.join("records-20261103T120007.000Z.jsonl"));
     std::fs::write(&first, "").unwrap();
-    let second = gateway::records::rotated_name(&path, at);
+    let second = gateway::records::rotated_name(&path, at, &|p: &std::path::Path| p.exists());
     assert_eq!(second, dir.join("records-20261103T120007.001Z.jsonl"));
     assert!(second > first);
+}
+
+/// The name is decided on the given probe alone: here it disagrees with what
+/// is on disk, both ways.
+#[test]
+fn a_rotated_name_goes_by_the_given_probe_not_the_disk() {
+    let dir = records_dir("rotated-probe");
+    let path = dir.join("records.jsonl");
+    let at = chrono::DateTime::parse_from_rfc3339("2026-11-03T12:00:07Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let first = dir.join("records-20261103T120007.000Z.jsonl");
+    let second = dir.join("records-20261103T120007.001Z.jsonl");
+    std::fs::write(&first, "").unwrap();
+    assert_eq!(gateway::records::rotated_name(&path, at, &|_| false), first);
+    std::fs::remove_file(&first).unwrap();
+    assert_eq!(
+        gateway::records::rotated_name(&path, at, &|p| p == first),
+        second
+    );
+}
+
+/// A clock that starts at 12:00:00 on 3 November 2026 and is one second on
+/// at each read, so a moment read anywhere else shows in what comes after.
+fn stepping_clock() -> impl Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync + 'static {
+    let start = chrono::DateTime::parse_from_rfc3339("2026-11-03T12:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let reads = std::sync::atomic::AtomicI64::new(0);
+    move || {
+        let n = reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        start + chrono::TimeDelta::seconds(n)
+    }
+}
+
+/// Here the writer reads the clock when it starts, after each of its two
+/// writes and at its one rotation, and asks the probe for each name of that
+/// rotation. It takes all of them from its caller.
+#[tokio::test]
+async fn the_writer_takes_its_clock_and_its_probe_from_the_caller() {
+    let dir = records_dir("injected");
+    let path = dir.join("records.jsonl");
+    let line = serde_json::to_vec(&a_record()).unwrap().len() as u64 + 1;
+    let watch = gateway::records::Watch::default();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (tx, rx) = mpsc::unbounded_channel();
+    tx.send(a_record()).unwrap();
+    tx.send(a_record()).unwrap();
+    drop(tx);
+    let exists = {
+        let asked = asked.clone();
+        // The first name is taken as far as the probe says. It is not on disk.
+        move |p: &std::path::Path| {
+            let mut asked = asked.lock().unwrap();
+            asked.push(p.to_owned());
+            asked.len() == 1
+        }
+    };
+    // Room for one line a file, so the second record rotates the first out.
+    gateway::records::write(&path, line, rx, watch.clone(), stepping_clock(), exists).await;
+
+    // Reads: the start is :00, the first write :01, the rotation :02 and the
+    // second write :03.
+    let taken = dir.join("records-20261103T120002.000Z.jsonl");
+    let rotated = dir.join("records-20261103T120002.001Z.jsonl");
+    assert_eq!(*asked.lock().unwrap(), [taken.clone(), rotated.clone()]);
+    assert!(rotated.exists() && !taken.exists());
+    assert_eq!(watch.get().written.as_deref(), Some("2026-11-03T12:00:03Z"));
+}
+
+/// A failure begins at the moment its caller's clock gives.
+#[tokio::test]
+async fn the_writer_takes_the_start_of_a_failure_from_the_caller() {
+    let dir = records_dir("injected-failure");
+    // A directory where the file should be: every open fails.
+    let path = dir.join("records.jsonl");
+    std::fs::create_dir(&path).unwrap();
+    let watch = gateway::records::Watch::default();
+    let (tx, rx) = mpsc::unbounded_channel::<Record>();
+    drop(tx);
+    gateway::records::write(
+        &path,
+        gateway::records::ROTATE_BYTES,
+        rx,
+        watch.clone(),
+        stepping_clock(),
+        |_: &std::path::Path| false,
+    )
+    .await;
+    // Reads: the start is :00 and the failure to open :01.
+    assert_eq!(watch.get().since.as_deref(), Some("2026-11-03T12:00:01Z"));
 }
 
 /// A records writer at `path` with room for `max` bytes a file, saying what
@@ -1673,6 +1776,8 @@ fn a_watched_writer(
                 move || {
                     let _ = handled.send(());
                 },
+                chrono::Utc::now,
+                |p: &std::path::Path| p.exists(),
             )
             .await
         }

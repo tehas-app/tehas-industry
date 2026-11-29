@@ -41,6 +41,13 @@ each tag holds the same files, signed, to put back. Versioning would keep
 old copies but stop no overwrite, and object lock is set only when a bucket
 is made, so neither is on.
 
+The release key and its password are two repository secrets
+(`INDUSTRY_MINISIGN_SECRET_KEY`, `INDUSTRY_MINISIGN_PASSWORD`), as are the
+bucket's keys. GitHub's plan for the organisation has no environment secrets
+for a private repository, so nothing narrows them to the release workflow:
+anyone who can push a branch to tehas-industry can reach the repository's
+secrets from a pull request's run.
+
 or, from a laptop, `industry bootstrap root@<host>`, which
 brings the programs over ssh and runs `init` there. `init` asks for the
 settings repository, makes a deploy key for it, sets up the industry's GitHub

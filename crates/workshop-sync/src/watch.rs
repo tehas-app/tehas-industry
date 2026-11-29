@@ -810,6 +810,29 @@ impl Orders for GateOrders {
     }
 }
 
+/// The file in the workshop's state that holds the time of the last change put
+/// in the chat, so a restart of the workshop does not say it again.
+pub const NOTED: &str = "liveness-noted";
+
+/// Where the mark is kept under the workshop's `state`.
+pub fn noted_path(state: &Path) -> PathBuf {
+    state.join(NOTED)
+}
+
+/// The mark kept in `path`; `now` when there is none, so a first start puts
+/// no old change in the chat.
+pub fn read_mark(path: &Path, now: i64) -> i64 {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(now)
+}
+
+/// Keeps `mark` in `path`, moved into place whole.
+pub fn write_mark(path: &Path, mark: i64) -> std::io::Result<()> {
+    settings::write_atomic(path, format!("{mark}\n").as_bytes(), 0o666)
+}
+
 /// Reads industry's status every `STATUS_EVERY` for the landing page. A
 /// failed read keeps the last one.
 ///
@@ -817,8 +840,8 @@ impl Orders for GateOrders {
 /// `factories` it is about as it is read, once: the time of the last one
 /// put there is kept in `state`, so a restart does not say it again.
 pub async fn keep_status(app: Arc<impl Hub>, gate: Gate, state: PathBuf, factories: Vec<String>) {
-    let noted = crate::liveness::noted_path(&state);
-    let mut mark = crate::liveness::read_mark(&noted, net::now());
+    let noted = noted_path(&state);
+    let mut mark = read_mark(&noted, net::now());
     loop {
         match gate_client::industry_status(&gate).await {
             Ok(v) => {
@@ -828,7 +851,7 @@ pub async fn keep_status(app: Arc<impl Hub>, gate: Gate, state: PathBuf, factori
                 }
                 if latest != mark {
                     mark = latest;
-                    if let Err(e) = crate::liveness::write_mark(&noted, mark) {
+                    if let Err(e) = write_mark(&noted, mark) {
                         eprintln!("industry-workshop: {}: {e}", noted.display());
                     }
                 }

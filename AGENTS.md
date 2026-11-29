@@ -1,7 +1,7 @@
 # AGENTS.md
 
 This repository follows tehas-standard v2 (`tehas.toml`):
-https://github.com/tehas-app/tehas-standard/tree/main/v2
+https://github.com/tehas-app/tehas-standard/tree/v2/v2
 
 Rules for agents working in this repository.
 
@@ -171,13 +171,14 @@ adds it to `retired.names`, and `crates/xtask/tests/it/retired.rs` fails when it
 comes back anywhere but tests and docs. The list's header names the files it
 reads.
 
-`api/surface-1.0.txt` lists every public name, written by `cargo xtask
+`api/surface-2.0.txt` lists every public name, written by `cargo xtask
 surface` from the code; `docs/contract.md` says what is public.
 `crates/xtask/tests/it/surface.rs` fails when a listed name is gone from the
 code, and when the file is stale. A change that adds a command, flag,
 setting, route, label or other public name runs `cargo xtask surface` and
 commits the file. One that deletes a public name does the same and adds the
-name to `retired.names`, and only before the freeze (v1.0.0-rc.1).
+name to `retired.names`, and only before the freeze that `docs/contract.md`
+names (v2.0.0-beta.1 for 2.0).
 
 The time budget: no single test file (a module of `tests/it/`) runs over
 60 s, and the whole gate takes 210 s or less with a warm build cache on a 16-core machine (202 s when

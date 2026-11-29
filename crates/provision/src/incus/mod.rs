@@ -1,11 +1,12 @@
 //! The Incus adapter of the machine port: the one module that knows Incus.
 //! `argv` writes its command lines, `classify` reads its answers, and
 //! `transport` carries them. `factory` runs a factory's own command as its
-//! user: the factory API's `Backend` over Incus. The bounds of today are
-//! kept here (R6): the bound on a question for asks and inputs, and the
-//! runner's bound on a run for a launch, a push and a step that streams or
-//! keeps its last line with no bound of its own, each counted by
-//! `incus-unbounded` until its caller gives it one.
+//! user: the factory API's `Backend` over Incus. The bounds are kept here
+//! (R6): the bound on a question for asks and inputs, a run's own bound
+//! for a run in a machine, the bound its caller gives for a pull, behind
+//! `timeout` on the host, and for each other write that streams, such as
+//! a launch or a push, a bound of its own from the port's
+//! `machines::call_bounds`, which a fault for no answer names.
 //!
 //! A fault is worded as today's caller words it: the operation in front
 //! (`the hold note: incus config set`, `incus start`, `read limits.cpu of
@@ -29,6 +30,10 @@ use crate::machines::{
     MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, NameSuffix, Nic,
     Note, Op, OwnNic, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run,
     Said, Secret, Sent, Size, Status, Target, UserName, Version,
+};
+use crate::machines::{
+    LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_MOVE_BOUND, PROGRAM_PUSH_BOUND,
+    PUSH_BOUND, RESIZE_BOUND, WriteBound,
 };
 use argv::{Line, PROGRAM};
 use factory::Output;
@@ -90,6 +95,25 @@ fn invalid(text: &str) -> Fault {
     Fault::Refused(Refusal::Invalid, Said::new(text))
 }
 
+/// A write's lack of an answer names the bound it was carried within by the
+/// write it is for, as the fake world's `times_out` does.
+fn named(f: Fault, b: WriteBound) -> Fault {
+    match f {
+        Fault::NoAnswer {
+            op,
+            bound,
+            sent,
+            said,
+        } => Fault::NoAnswer {
+            op,
+            bound,
+            sent,
+            said: Said::about(said.what(), &b.named(said.text())),
+        },
+        f => f,
+    }
+}
+
 /// How a run is carried, from what it keeps, its input and its bound.
 fn how(run: &Run) -> Result<How, Fault> {
     let ask = |d: Duration, within: How, plain: How| {
@@ -99,13 +123,12 @@ fn how(run: &Run) -> Result<How, Fault> {
             within
         }
     };
-    match (run.stdin.is_some(), run.keep, run.within) {
-        (true, Keep::FirstLine, Bound::Within(d)) => Ok(ask(d, How::InputWithin(d), How::Input)),
-        (false, Keep::FirstLine, Bound::Within(d)) => Ok(ask(d, How::AskWithin(d), How::Ask)),
-        (false, Keep::LastLine, Bound::Unbounded) => Ok(How::RunLastError),
-        (false, Keep::Stream, Bound::Unbounded) => Ok(How::RunEnv),
-        (false, Keep::Stream, Bound::Within(d)) => Ok(How::RunWithin(d)),
-        (false, Keep::LastLine, Bound::Within(d)) => Ok(How::RunLastErrorWithin(d)),
+    let Bound::Within(d) = run.within;
+    match (run.stdin.is_some(), run.keep) {
+        (true, Keep::FirstLine) => Ok(ask(d, How::InputWithin(d), How::Input)),
+        (false, Keep::FirstLine) => Ok(ask(d, How::AskWithin(d), How::Ask)),
+        (false, Keep::Stream) => Ok(How::RunWithin(d)),
+        (false, Keep::LastLine) => Ok(How::RunLastErrorWithin(d)),
         _ => Err(invalid(
             "a run that streams or keeps its last line takes no input",
         )),
@@ -188,6 +211,13 @@ impl<T: Transport> IncusMachines<T> {
 
     fn done(&self, op: Op, what: &What, line: &Line, how: How) -> Did {
         self.must(op, what, line, None, how).map(|_| ())
+    }
+
+    /// A write that streams, within a bound of its own.
+    fn write(&self, op: Op, line: &Line, b: WriteBound) -> Did {
+        let how = How::RunWithin(b.within);
+        self.done(op, &What::none(), line, how)
+            .map_err(|f| named(f, b))
     }
 
     /// A run in a machine: a guest that exits non-zero is an answer, Incus
@@ -314,11 +344,10 @@ impl<T: Transport> Machines for IncusMachines<T> {
                 Said::new(&format!("{n} is there already")),
             ));
         }
-        self.done(
+        self.write(
             Op::Launch,
-            &what,
             &argv::launch(&self.project, n, spec),
-            How::RunEnv,
+            LAUNCH_BOUND,
         )
     }
 
@@ -405,7 +434,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
 
     fn resize(&self, t: &Target, to: Size) -> Did {
         let line = argv::resize(&self.project, t.name(), to);
-        self.done(Op::Resize, &What::none(), &line, How::RunEnv)
+        self.write(Op::Resize, &line, RESIZE_BOUND)
     }
 
     fn nic(&self, t: &Target) -> Got<Option<Nic>> {
@@ -439,14 +468,13 @@ impl<T: Transport> Machines for IncusMachines<T> {
             OwnNic::Had
         } else {
             let line = argv::device_override(&self.project, n, nic);
-            self.done(Op::SetNic, &what, &line, How::RunEnv)?;
+            self.write(Op::SetNic, &line, NIC_BOUND)?;
             OwnNic::Made
         };
-        self.done(
+        self.write(
             Op::SetNic,
-            &what,
             &argv::device_set(&self.project, n, nic),
-            How::RunEnv,
+            NIC_BOUND,
         )?;
         Ok(was)
     }
@@ -494,7 +522,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
 
     fn push(&self, t: &Target, from: &HostPath, to: &GuestFile, tree: bool) -> Did {
         let line = argv::push(&self.project, t.name(), from, to, tree);
-        self.done(Op::Push, &What::none(), &line, How::RunEnv)
+        self.write(Op::Push, &line, PUSH_BOUND)
     }
 
     fn put(&self, t: &Target, to: &PutFile, body: &Secret) -> Did {
@@ -505,11 +533,10 @@ impl<T: Transport> Machines for IncusMachines<T> {
 
     fn install_program(&self, t: &Target, from: &HostPath, name: &ProgramName) -> Did {
         let n = t.name();
-        let what = What::none();
         let line = argv::install_push(&self.project, n, from, name);
-        self.done(Op::InstallProgram, &what, &line, How::RunEnv)?;
+        self.write(Op::InstallProgram, &line, PROGRAM_PUSH_BOUND)?;
         let line = argv::install_move(&self.project, n, name);
-        self.done(Op::InstallProgram, &what, &line, How::RunEnv)
+        self.write(Op::InstallProgram, &line, PROGRAM_MOVE_BOUND)
     }
 
     fn read(&self, t: &Target, p: &GuestPath) -> Got<Option<Vec<u8>>> {
@@ -727,7 +754,10 @@ impl<T: Transport> IncusMachines<T> {
         let there = self.ask(Op::Reach, &What::none(), &argv::probe_info(&self.project));
         if !there.is_ok_and(|o| o.ok()) {
             let line = argv::probe_launch(&self.project);
-            let out = self.answer(Op::Reach, &what, &line, None, How::RunLastError)?;
+            let how = How::RunLastErrorWithin(PROBE_LAUNCH_BOUND.within);
+            let out = self
+                .answer(Op::Reach, &what, &line, None, how)
+                .map_err(|f| named(f, PROBE_LAUNCH_BOUND))?;
             if !out.ok() {
                 return Err(Fault::Refused(
                     Refusal::Invalid,

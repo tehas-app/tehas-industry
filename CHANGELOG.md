@@ -2,6 +2,68 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## v2.0.0-beta.6 (2026-11-30)
+
+The sixth beta, since v2.0.0-beta.5. The release where rules came apart from their effects (IND-G10): the loop's budgets, the wizard's round, the gateway's records, the workshop's sessions and sign-in, the liveness mark and the upgrade's clock each decide on what they are given, and the effects stay at the edge. Every Incus write ends at a bound of its own, the checks fold by workflow and event as Decided 129 is amended, and a downloaded release is checked against its sum. It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release.
+
+### Factory machines
+
+- Each `incus` write that ended only at the host runner's 30 min bound has a bound of its own (IND-G1 B1). A launch and a push keep 30 min. These now end sooner: a resize and each change of a machine's network device at 2 min, a program's push into a machine at 5 min and its move into place at 2 min, and the bridge probe's launch at 5 min. A write that outlives its bound fails as before, as a change that may have happened. Its line names its own bound and the write the bound is for, such as `incus: no answer in 120s, the bound on a resize`, where it said `incus: no answer in 1800s`; a launch and a push still say `1800s`, now with `, the bound on a launch` or `, the bound on a push` after it. The short figures are reasoned from what each write does, not measured, and IND-B1 measures them. `incus-unbounded` falls from 10 to 0, its max with it (#1963).
+
+### Checks
+
+- github-client's checks fold holds the newest run of each App, workflow, event and name where GitHub's workflow runs place the suite, as Decided 129's amendment (tehas#3251) says, the newest by its start and then the larger id, one not started the newest. A run waits when its status is not completed or in progress, and a run that waits and names no start is not started. Where any run of one App, workflow, event and name that does not wait names no start, those runs are ordered by id alone, since ids rise with creation, so a newer failure with no start is never read as older. A newer run of one workflow and event, such as a scheduled run or a re-run, supersedes the older, so a failed older run no longer fails a change whose newer run passed. A re-run keeps its workflow run's id and GitHub lists it once, at its latest attempt, so each earlier attempt's suite is read from the run's attempts and placed too. Two workflows' jobs of one name stay apart, and a suite no workflow run places keeps the fold by App, suite and name. The workflow runs are read only where one App has two runs of one name, in one suite or several, at most 20 requests with the attempts; a read of them that is refused is `Forbidden`, one that cannot place the suites or goes past 20 requests `Unread`, and an outage, a spent budget or a sign-out stays what any read gives. Two readers' answers can change. `stuck` can now say `checks=unreadable` where it answered before, and no longer says `failing` where a newer run of the same workflow and event passed. The workshop's version bump (workshop-sync's milestones, through `reach.rs`), both its Release gate and `release.can` on `/obeya/f/<f>/releases`, can now refuse with `Whether the version bump can be merged is not known yet.` where it decided before, and a bump whose failed job passed in a newer run of the same workflow and event, a re-run in a new suite among them, now counts as passed where nothing else failed. Two limits of the amended law as this adapter reads it, which the port does not name: a check run's writer sets its start, so a run that says it started in the far future stays the newest of its workflow and event wherever every run of it that does not wait names a start; and the key has no branch, so a later pass of the same workflow and event on the same commit, from another branch or pull request, supersedes a failure; on a public repository a fork's pull request of the same commit can do that from outside. The R2 departure for it is gone (#1966).
+
+### Release downloads
+
+- `industry upgrade` and `industry bootstrap` check a downloaded tarball against its `.sha256`, as `sha256sum` writes it, before the signature is checked or anything is unpacked. A sum that does not match or is not `sha256sum`'s line stops the command; the signature check is as it was (#1955, for #1802).
+
+### The usage totals
+
+- A call to `usage.db` that waits for the lock takes its turn behind a caller that calls again at once, such as the loop's catch-up of the budgets. It could wait out its 15 seconds there and fail with "database is locked", which a busy host showed in the store's test (#1954, fixes #1796).
+
+### The gate's help
+
+- `industry`'s help names `answer` and `question` among the forms `millwright-gate` takes, and lists the words an answer's `<choice>` can be: `retry`, `retry-text`, `park`, `update`, `end` and `option:<k>`, with `<k>` from 1 to 20 and no leading zero. The gate itself takes what it did before (#1924).
+
+### Rules apart from their effects
+
+- The loop's turn asks a ledger port for the budgets' totals, at most once a turn and only when a factory or pool has a budget, where it read the gateway's SQLite inside the decision. The fail-closed mapping is a pure function over the typed totals, and a store that cannot be read still fails closed, now pinned by a test. More tests hold the ledger to at most one ask a turn: two budgets, day and month budgets over five turns, and a month budget alone. Spend numbers, log lines and exits are as before (IND-G10 S1, #1923 #1942).
+- The wizard's round is plan, ask, apply. The plan opens no store, clock or network; the ledger is still read at the head of every round, and nine tests pin the order the turn kept before (IND-G10 S2, #1926).
+- workshop-sync's liveness mark reads and writes its file in the watch shell, and liveness keeps the pure read alone (IND-G10 S3, #1925).
+- The gateway's records writer takes its clock and its taken-name probe from the caller. Names, stamps and contents are as before (IND-G10 S4, #1928).
+- The workshop reads `HOME`, `PATH`, `USER` and `LANG` once when it starts and passes them to the session code, which reads no environment. A change to the workshop's environment while it runs no longer reaches a later pi; nothing in this repository makes one (IND-G10 S7, #1929).
+- The workshop's sign-in rules take their states, nonces, codes and session ids from a port. The workshop draws its ids as before (IND-G10 S8, #1930).
+- The upgrade takes the caller's clock and reads it at most once, for the archive job, just before the archive, as before; the drain's wait times itself with a monotonic clock. milestones' extra text and a record's text are pure halves with unit tests, and the usage read finds and opens its files apart from reading them (IND-G10 S9, #1934).
+
+### Fleet
+
+- fleet's push and report entry points, which no command called, are gone, with fleet's github module, their 41 tests and the factory-api and queue dependencies. The fleet binary runs init-keys, unlock and status as before. retired.names gets 14 names, and four counts go down: gh-token, tests-github-paths, tehas-reads-untyped and tests-reach (#1932).
+
+### The workshop
+
+- The unread-queue refusals of obeya_move, order_as and unfrozen come from one helper that gives the synced queue view or its 409 (#1940).
+
+### factory-api
+
+- The doc of `LOWEST` and docs/contract.md say the v2.0.0 prereleases order by stage, then number, as provision orders them, so `LOWEST`, v2.0.0-alpha.1, takes every one from alpha.1 on. A test walks them in order. No code outside the tests changes (#1947).
+
+### Docs
+
+- docs/architecture.md gives the five checks added after the fork their values at the fork, and the map's counts match the tip (#1920).
+- docs/architecture.md and architecture.toml's why lines write down the owner's floors and departures of 2026-11-29: the floors, each departure past 2.0 with its issue for 2.1, and R5's ordered plan for 2.1. Text only: no code and no max changes (#1964).
+- AGENTS.md names `api/surface-2.0.txt`, the file `cargo xtask surface` writes (#1921), links the standard's v2 tag, and names the 2.0 freeze, v2.0.0-beta.1 (#1945).
+
+### Tests
+
+- Shared helpers where test files each kept their own: the queue's items, views and versions (#1931), one pass for the workshop's port wrappers (#1922), and one create fixture for the wizard's and Obeya's service-container suites (#1933). No assertion changes.
+- The upgrade takes v2.0.0-beta.1 and refuses v1.0.0 with 78, changing nothing (#1938).
+- The workshop's stream envelopes are checked against tehas's vendored event-page schema, where a hand-written copy stood (#1939).
+
+### Vendored files
+
+- `cargo xtask tehas pull` also takes tehas's `LICENSE` (Apache-2.0) and `NOTICE` from the root of its source, and refuses a source without them. `vendor/tehas` carries both, pulled again at v2.0.0-beta.1 (#1965).
+
 ## v2.0.0-beta.5 (2026-11-28)
 
 The fifth beta, since v2.0.0-beta.4. The release where the factory port came typed: no caller reads a factory's answer as words any more, a host run as the factory's user is a run on the machine port, and the two machine-word owners took back the words their callers spelled. Nothing changes for a reader of the bytes: the same answers, said by typed mouths. It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release.

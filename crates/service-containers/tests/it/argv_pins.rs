@@ -113,10 +113,8 @@ impl Pins {
 }
 
 fn secs(b: Bound) -> String {
-    match b {
-        Bound::Within(d) => format!("within {}s", d.as_secs()),
-        Bound::Unbounded => "unbounded".to_owned(),
-    }
+    let Bound::Within(d) = b;
+    format!("within {}s", d.as_secs())
 }
 
 /// How a run is carried: whether it keeps its output, its bound on the
