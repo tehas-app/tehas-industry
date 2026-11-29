@@ -436,6 +436,9 @@ fn gate_help() -> String {
     let (_, help) = flat
         .split_once("SSH_ORIGINAL_COMMAND when it is exactly ")
         .expect("the gate's list of forms");
+    let (help, _) = help
+        .split_once(" disk guard read the disk ")
+        .expect("the part after the gate's");
     help.to_owned()
 }
 
@@ -581,10 +584,20 @@ fn the_gate_takes_the_forms_its_help_gives() {
     let (list, _) = help
         .split_once(", each of a <project>")
         .expect("the end of the gate's list of forms");
-    let list = list.replace(", or factory ", ", ").replace(" or ", ", ");
-    let mut given: Vec<&str> = list.split(", ").collect();
+    let (own, of_factory) = list
+        .split_once(", or factory ")
+        .expect("the forms that start with `factory`");
+    let of_factory = of_factory.replace(" or ", ", ");
+    let mut given: Vec<String> = own.split(", ").map(str::to_owned).collect();
+    given.extend(of_factory.split(", ").map(|form| format!("factory {form}")));
     given.sort_unstable();
-    let mut forms: Vec<&str> = FORMS.iter().map(|(_, form)| *form).collect();
+    let mut forms: Vec<String> = FORMS
+        .iter()
+        .map(|(request, form)| match request.starts_with("factory ") {
+            true => format!("factory {form}"),
+            false => (*form).to_owned(),
+        })
+        .collect();
     forms.sort_unstable();
     forms.dedup();
     assert_eq!(given, forms, "the gate's help and FORMS differ");
