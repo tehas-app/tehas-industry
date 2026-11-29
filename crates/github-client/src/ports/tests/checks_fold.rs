@@ -181,11 +181,20 @@ fn the_newest_run_of_a_workflow_and_event_is_the_latest_started() {
     assert_eq!(named(&got), want(&[("build", PASSED)], Overall::Pass));
 }
 
+/// A check run of App 2 in status `status`, with no conclusion and no
+/// start: a word `run` does not write, such as one GitHub adds later.
+fn run_in(id: u64, name: &str, status: &str, suite: u64) -> String {
+    format!(
+        r#"{{"id":{id},"name":"{name}","status":"{status}","conclusion":null,"started_at":null,"app":{{"id":2,"slug":"github-actions"}},"check_suite":{{"id":{suite}}}}}"#
+    )
+}
+
 #[test]
-fn only_a_run_whose_status_says_not_started_and_has_no_start_is_the_newest() {
+fn a_waiting_run_with_no_start_is_the_newest() {
     let w = workflows(2, &[wf(500, 7, "push", 100), wf(501, 7, "push", 200)]);
-    // Each status that says the run has not started, with no start, holds
-    // over a later started run.
+    // Each status that is not completed or in progress, with no start,
+    // holds over a later started run: the four GitHub has and a word it
+    // may add, which reads as waiting too.
     for word in ["queued", "waiting", "pending", "requested"] {
         let r = runs(&[
             run(10, "build", word, 100, None),
@@ -199,28 +208,80 @@ fn only_a_run_whose_status_says_not_started_and_has_no_start_is_the_newest() {
         );
         p.all_asked();
     }
-    // A completed run with no start is not one not started: it ranks under
-    // every run that started, whatever its id, so an older skip hides no
-    // later failure.
     for id in [10, 20] {
         let r = runs(&[
-            run(id, "build", "skipped", 100, None),
-            run(12, "build", "failure", 200, Some(11)),
+            run_in(id, "build", "future_word", 100),
+            run(12, "build", "success", 200, Some(11)),
         ]);
         let (p, got) = checks_of(None, &r, &w);
         assert_eq!(
             named(&got),
-            want(&[("build", FAILED)], Overall::Fail),
+            want(&[("build", CheckStatus::Queued)], Overall::Pending),
             "{id}"
         );
         p.all_asked();
     }
-    // Nor is a run in progress with no start.
+}
+
+#[test]
+fn a_run_done_or_running_with_no_start_orders_its_group_by_id() {
+    let w = workflows(2, &[wf(500, 7, "push", 100), wf(501, 7, "push", 200)]);
+    // A newer failure with no start supersedes an older started pass.
+    let r = runs(&[
+        run(10, "build", "success", 100, Some(11)),
+        run(20, "build", "failure", 200, None),
+    ]);
+    let (p, got) = checks_of(None, &r, &w);
+    assert_eq!(named(&got), want(&[("build", FAILED)], Overall::Fail));
+    p.all_asked();
+    // So does a newer cancel with no start.
+    let r = runs(&[
+        run(10, "build", "success", 100, Some(11)),
+        run(20, "build", "cancelled", 200, None),
+    ]);
+    let (_, got) = checks_of(None, &r, &w);
+    assert_eq!(
+        named(&got),
+        want(
+            &[("build", CheckStatus::Done(Conclusion::Cancelled))],
+            Overall::Unknown
+        )
+    );
+    // An older run with no start does not hide a newer started one,
+    // whatever their starts.
+    let r = runs(&[
+        run(10, "build", "skipped", 100, None),
+        run(12, "build", "failure", 200, Some(11)),
+    ]);
+    let (p, got) = checks_of(None, &r, &w);
+    assert_eq!(named(&got), want(&[("build", FAILED)], Overall::Fail));
+    p.all_asked();
+    // A run in progress with no start orders by id too.
     let r = runs(&[
         run(20, "build", "in_progress", 100, None),
         run(12, "build", "failure", 200, Some(11)),
     ]);
     let (_, got) = checks_of(None, &r, &w);
+    assert_eq!(
+        named(&got),
+        want(&[("build", CheckStatus::Running)], Overall::Pending)
+    );
+    // By id alone the whole group: a later start and a waiting run with
+    // no start do not count.
+    let w3 = workflows(
+        3,
+        &[
+            wf(500, 7, "push", 100),
+            wf(501, 7, "push", 200),
+            wf(502, 7, "push", 300),
+        ],
+    );
+    let r = runs(&[
+        run(30, "build", "success", 300, Some(15)),
+        run(40, "build", "failure", 100, None),
+        run(35, "build", "queued", 200, None),
+    ]);
+    let (_, got) = checks_of(None, &r, &w3);
     assert_eq!(named(&got), want(&[("build", FAILED)], Overall::Fail));
     // Among runs that are done or running with no start, the larger id.
     let r = runs(&[
@@ -237,6 +298,26 @@ fn only_a_run_whose_status_says_not_started_and_has_no_start_is_the_newest() {
     assert_eq!(
         named(&got),
         want(&[("build", CheckStatus::Running)], Overall::Pending)
+    );
+    // Another group's run with no start leaves this group by start: the
+    // two workflows fold apart.
+    let w4 = workflows(
+        3,
+        &[
+            wf(500, 7, "push", 100),
+            wf(501, 7, "push", 200),
+            wf(502, 8, "push", 300),
+        ],
+    );
+    let r = runs(&[
+        run(15, "build", "failure", 100, Some(12)),
+        run(20, "build", "success", 200, Some(9)),
+        run(30, "build", "success", 300, None),
+    ]);
+    let (_, got) = checks_of(None, &r, &w4);
+    assert_eq!(
+        named(&got),
+        want(&[("build", FAILED), ("build", PASSED)], Overall::Fail)
     );
 }
 
