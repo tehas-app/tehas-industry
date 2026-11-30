@@ -146,7 +146,7 @@ pub fn holds_secret(text: &str) -> Option<Shape> {
         .filter(|(shape, r)| credential(text, *shape, r.clone()))
         .map(|(shape, r)| (shape, r.start))
         .collect();
-    found.extend(inside_words(text));
+    found.extend(inside_words(text).into_iter().map(|(s, r)| (s, r.start)));
     found.into_iter().min_by_key(|(_, at)| *at).map(|(s, _)| s)
 }
 
@@ -212,10 +212,12 @@ fn named_as_code(text: &str, start: usize) -> bool {
     quoted || capitals || name.starts_with("--")
 }
 
-/// A GitHub token's or a model key's prefix anywhere, inside a word too,
-/// with [`INSIDE_MIN`] or more word characters after it: the shape and
-/// where it starts.
-fn inside_words(text: &str) -> Vec<(Shape, usize)> {
+/// Each GitHub token's or model key's prefix anywhere, inside a word too,
+/// with 20 or more word characters after it: the shape and the span from
+/// the prefix to the end of the word. This is what [`holds_secret`] takes
+/// beyond [`find`], for a check that refuses and needs the place, such as
+/// settings' value check, which reads an expansion out of a span.
+pub fn inside_words(text: &str) -> Vec<(Shape, Range<usize>)> {
     let mut out = Vec::new();
     for (prefix, _, shape) in TOKENS {
         if !matches!(
@@ -226,8 +228,9 @@ fn inside_words(text: &str) -> Vec<(Shape, usize)> {
         }
         for (i, _) in text.match_indices(prefix) {
             let rest = &text[i + prefix.len()..];
-            if rest.chars().take_while(|c| is_word(*c)).count() >= INSIDE_MIN {
-                out.push((shape, i));
+            let tail = rest.len() - rest.trim_start_matches(is_word).len();
+            if tail >= INSIDE_MIN {
+                out.push((shape, i..i + prefix.len() + tail));
             }
         }
     }
