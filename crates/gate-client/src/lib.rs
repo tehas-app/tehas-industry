@@ -419,6 +419,12 @@ pub async fn factory_question(
         .map_err(|_| "the gate's factory question is not an outcome the workshop reads".to_owned())
 }
 
+/// The reason the gate gives every start order it sets, so a person reading
+/// `tehas order` on the factory knows whose it is. The gate (industry's
+/// `gate.rs`) adds it, and a caller that checks what the factory holds
+/// against what it asked for expects it.
+pub const ORDER_REASON: &str = "industry queue";
+
 /// Set a factory's start order to `issues`, only those, through the gate's
 /// `factory order <p> --issues <list> --only`. An empty list goes as the
 /// empty word. A list tehas would refuse is not sent.

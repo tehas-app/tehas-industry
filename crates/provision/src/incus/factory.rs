@@ -146,10 +146,9 @@ impl Incus {
             "env".to_owned(),
             format!("HOME={home}"),
             format!("{home}/tehas/bin/tehasbot"),
-            "clean".to_owned(),
         ]
         .into_iter()
-        .chain(dry_run.then(|| "--dry-run".to_owned()))
+        .chain(factory_api::factory::clean_args(dry_run))
         .collect()
     }
 

@@ -2,17 +2,18 @@
 //! user, with the factory's settings loaded as a login would. [`Ssh`] is
 //! millwright's [`Backend`], so every `tehas` command the adapter runs is
 //! named by factory-api's `Factory` and never spelled in millwright. The
-//! GAP reads of the factory's files ([`Ssh::shell`]) go over the same login.
+//! GAP reads of the factory's files ([`Ssh::shell`], #2027) and `tehasbot
+//! clean` go over the same login.
 
 use std::future::Future;
 use std::io;
 use std::pin::pin;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::task::{Context, Poll, Waker};
 
 use factory_api::factory::{Backend, Output, quote};
 
-use super::{Env, Read, capture, say};
+use super::{Env, Read, capture, code_of, say};
 
 /// The factory's host, as `MW_SSH_HOST`, `MW_SSH_USER` and `MW_SSH_KEY`
 /// name it. What a command says on stderr goes on to ours, unless `quiet`.
@@ -46,11 +47,35 @@ impl<'a> Ssh<'a> {
 
     /// A shell line on the factory's host, its settings loaded. Paths are
     /// relative to the factory user's home, where ssh starts. Only the GAP
-    /// reads use it; a `tehas` command goes through [`Backend::run`].
+    /// reads (#2027) and [`Ssh::tehasbot`] use it; a `tehas` command goes
+    /// through [`Backend::run`].
     pub(super) fn shell(&self, remote: &str) -> Command {
         let mut c = self.login();
         c.arg(format!("source ~/tehas/env.sh; {remote}"));
         c
+    }
+
+    /// `tehasbot <args>`, a command of the factory API that is not `tehas`'s
+    /// (host/docs/api.md, "tehasbot clean"), each argument quoted: its exit
+    /// and its standard output, its stderr ours. No time limit, since a
+    /// clean that is cut off stops between steps it would have finished.
+    pub(super) fn tehasbot(&self, args: &[String]) -> Read {
+        let words: Vec<String> = args.iter().map(|a| quote(a)).collect();
+        let mut cmd = self.shell(&format!("tehas/bin/tehasbot {}", words.join(" ")));
+        cmd.stdin(Stdio::null()).stderr(Stdio::inherit());
+        match cmd.output() {
+            Ok(o) => Read {
+                code: code_of(o.status),
+                out: String::from_utf8_lossy(&o.stdout).into_owned(),
+            },
+            Err(e) => {
+                say(format!("ssh: {e}"));
+                Read {
+                    code: 127,
+                    out: String::new(),
+                }
+            }
+        }
     }
 }
 

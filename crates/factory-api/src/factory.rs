@@ -626,6 +626,18 @@ pub(crate) fn drain_wait_args(seconds: u32) -> Vec<String> {
     words(&["drain", "--wait", &seconds.to_string(), "--json"])
 }
 
+/// The arguments after `tehasbot` for `tehasbot clean [--dry-run]`, the
+/// factory's own cleaner (host/docs/api.md, "tehasbot clean", feature
+/// [`CLEAN`](crate::CLEAN)). It is not `--json`: its log lines are the
+/// contract, and a real run closes with `clean: freed <n> bytes`.
+pub fn clean_args(dry_run: bool) -> Vec<String> {
+    let mut out = words(&["clean"]);
+    if dry_run {
+        out.push("--dry-run".to_owned());
+    }
+    out
+}
+
 /// The arguments after `tehas` for `tehas state unpack [--rehearse] -`,
 /// which reads the archive on standard input. A rehearsal archive is
 /// refused unless the flag is given too.

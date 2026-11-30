@@ -889,3 +889,9 @@ fn an_answer_ask_and_a_question_ask_read_their_answers() {
         "tehas question: no such container"
     );
 }
+
+#[test]
+fn the_cleaner_is_asked_with_its_own_arguments() {
+    assert_eq!(crate::factory::clean_args(false), ["clean"]);
+    assert_eq!(crate::factory::clean_args(true), ["clean", "--dry-run"]);
+}

@@ -215,7 +215,7 @@ pub fn passed_names(value: Option<&str>) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for name in value.unwrap_or("").split_whitespace() {
         if dropped(name)
-            || name.starts_with("MW_")
+            || crate::environment::is_setting(name)
             || name.ends_with("_FILE")
             || PRIVATE_PATHS.contains(&name)
         {

@@ -22,8 +22,9 @@ use provision::{
 };
 use settings::Settings;
 
-/// The shortest key the workshop takes from either service.
-pub(crate) const KEY_MIN: usize = 32;
+/// The shortest key the workshop takes from either service: the settings'
+/// one minimum for a key that cannot be guessed.
+pub(crate) const KEY_MIN: usize = settings::GATEWAY_KEY_MIN;
 
 /// A host with `kernel.apparmor_restrict_unprivileged_userns` gives systemd's
 /// helpers a stacked label, and the profile Incus writes for a container

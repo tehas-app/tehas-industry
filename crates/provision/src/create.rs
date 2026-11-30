@@ -1561,10 +1561,10 @@ pub fn as_user(
     ))
 }
 
-/// The command line of a question as the factory's user, for adopt's store
-/// check, which reads the command's answer whatever its exit: through the
-/// machine port Incus's own refusal is a fault, not an answer to read, so it
-/// stays here until IND-G1 slice 13. The adapter writes it.
+/// The command line of a question as the factory's user, for adopt's
+/// `tehas state check`: through the machine port Incus's own refusal is a
+/// fault, and that reading changes adopt's words, so it stays here until
+/// IND-G1 slice 13. The adapter writes it.
 pub fn as_user_line(
     m: &Machine<'_>,
     ids: Ids,

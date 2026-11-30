@@ -1079,18 +1079,22 @@ impl<'a> Tehas<'a> {
                 }
             }
             "clean" => {
-                // GAP: tehasbot's, not yet in the factory API. The cleaner
-                // takes only what the host can make again, and holds each
-                // issue's lock while it does.
-                let a = arg(1);
-                if !a.is_empty() && a != "--dry-run" {
-                    say(format!("clean: unknown argument: {a}"));
-                    return exit(64);
-                }
-                let remote = format!(
-                    "tehas/bin/tehasbot clean {a} 2>&1 | tail -n 60; exit ${{PIPESTATUS[0]}}"
-                );
-                exit(inherit(&mut self.on_host(&remote)))
+                let dry_run = match arg(1) {
+                    "" => false,
+                    "--dry-run" => true,
+                    other => {
+                        say(format!("clean: unknown argument: {other}"));
+                        return exit(64);
+                    }
+                };
+                // The cleaner logs a line per removal: its closing lines are
+                // what a pass reads.
+                let r = self
+                    .loud
+                    .tehasbot(&factory_api::factory::clean_args(dry_run));
+                let lines: Vec<&str> = r.out.lines().collect();
+                print_lines(&lines[lines.len().saturating_sub(60)..]);
+                exit(r.code)
             }
             "eras" => self.eras(),
             _ => exit(64),

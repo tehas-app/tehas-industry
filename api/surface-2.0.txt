@@ -85,6 +85,7 @@ factory-api const QUESTION
 factory-api const SETTINGS_RULES
 factory-api const START_ORDER
 factory-api const STATE_MOVE
+factory-api const STORE_CHECK
 factory-api const factory::REFRESH_TIMEOUT
 factory-api const factory::TEXT_MAX
 factory-api const settings_rules::CONSOLE
@@ -146,6 +147,7 @@ factory-api field Demand::waiting
 factory-api field DiskCycles::cycles
 factory-api field Drain::drained
 factory-api field Drain::running
+factory-api field Export::next
 factory-api field History::cycles
 factory-api field History::next
 factory-api field HistoryLines::cycles
@@ -298,9 +300,12 @@ factory-api field mcp::StatusLines::platform
 factory-api field mcp::StatusLines::queue
 factory-api field mcp::StatusLines::repo
 factory-api field mcp::StatusLines::stale
+factory-api field store::StoreCheck::rows
+factory-api field store::StoreCheck::schema
 factory-api fn cursor_seq
 factory-api fn cursor_shaped
 factory-api fn factory::api_read_ok
+factory-api fn factory::clean_args
 factory-api fn factory::shown
 factory-api fn host_message_link_ok
 factory-api fn host_message_text
@@ -310,6 +315,7 @@ factory-api fn refresh_pr_args
 factory-api fn settings_rules::valid_answers
 factory-api fn settings_rules::valid_input
 factory-api fn speaks_v1
+factory-api fn store::store_check_args
 factory-api method Api::check_manageable
 factory-api method Api::has
 factory-api method Api::parse
@@ -317,6 +323,7 @@ factory-api method Api::read
 factory-api method DiskCycles::parse
 factory-api method DiskCycles::read
 factory-api method Drain::parse
+factory-api method Export::read
 factory-api method History::parse
 factory-api method History::read
 factory-api method HistoryLines::parse
@@ -432,12 +439,14 @@ factory-api method settings_rules::Rules::parse
 factory-api method settings_rules::Rules::read
 factory-api method settings_rules::Rules::to_check
 factory-api method settings_rules::Rules::unset_required
+factory-api method store::StoreCheck::parse
 factory-api struct Api
 factory-api struct Cycle
 factory-api struct CycleWrites
 factory-api struct Demand
 factory-api struct DiskCycles
 factory-api struct Drain
+factory-api struct Export
 factory-api struct History
 factory-api struct HistoryLines
 factory-api struct Hold
@@ -489,6 +498,7 @@ factory-api struct mcp::StatusDemand
 factory-api struct mcp::StatusLimit
 factory-api struct mcp::StatusLines
 factory-api struct settings_rules::Rules
+factory-api struct store::StoreCheck
 factory-api trait factory::Backend
 factory-api variant CycleKind::Plan
 factory-api variant CycleKind::Unknown

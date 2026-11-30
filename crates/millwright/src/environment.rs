@@ -13,8 +13,14 @@ use std::ffi::OsString;
 use std::fmt;
 
 /// Where the millwright's settings start: a dropped variable named so stops
-/// the read.
-const OURS: &str = "MW_";
+/// the read. The one place the prefix is written; the rest of the crate asks
+/// [`is_setting`].
+pub(crate) const OURS: &str = "MW_";
+
+/// Whether `name` names a setting of the millwright's.
+pub(crate) fn is_setting(name: &str) -> bool {
+    name.starts_with(OURS)
+}
 
 /// A variable of the millwright's whose name or value is not Unicode.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +62,7 @@ pub fn unicode_vars(
                     Ok(k) => k,
                     Err(k) => k.to_string_lossy().into_owned(),
                 };
-                if name.starts_with(OURS) {
+                if is_setting(&name) {
                     return Err(NotUnicode { name });
                 }
             }

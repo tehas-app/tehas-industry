@@ -2696,6 +2696,17 @@ fn user_says(f: &Fake, text: &'static str, code: i32, stdout: &'static str, said
     });
 }
 
+/// tehas's export answer, its vendored sample, naming `next` as the cursor
+/// to keep.
+fn export_answer(next: &str) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../vendor/tehas/api/export.empty.json"
+    ))
+    .unwrap();
+    v["next"] = serde_json::json!(next);
+    v.to_string()
+}
+
 /// Factory `a` with `[archive]` in a directory of the test's own, and its
 /// archive job's answers: `mktemp` names the export's directory, the export
 /// writes its cycles there and moves the cursor on, and the factory's tehas
@@ -2710,7 +2721,7 @@ fn archived(d: &mut Dirs, f: &Fake) -> PathBuf {
         line.contains("tehas export --json").then(|| {
             let cycles = GuestPath::new("/tmp/industry-archive.up/cycles").unwrap();
             files.insert(cycles, Vec::new());
-            ran(0, br#"{"cycles":2,"next":"5-1-1"}"#)
+            ran(0, export_answer("5-1-1").as_bytes())
         })
     });
     user_says(
