@@ -25,7 +25,6 @@ use workshop::web::{self, App};
 use workshop_auth as auth;
 use workshop_sessions::relay::{self, Relay};
 use workshop_sessions::scratch;
-use workshop_sessions::scrub::Scrub;
 use workshop_sessions::session::{self, Passed, Reach, Session, Sink, Spec};
 use workshop_sessions::shell::{self as pi_shell, PiShell};
 use workshop_sessions::shift::{self, Shift};
@@ -438,7 +437,7 @@ struct Ready {
     /// <p>` refuses without one, so the achievements history is read only
     /// when it is there.
     archive: bool,
-    scrub: Scrub,
+    scrub: redact::Known,
     sites: auth::Sites,
     /// The App's side of GitHub's web flow: where people sign in, and its
     /// client id and secret, for the sign-in sites ([`github_client::ports::SignInClient`]).
@@ -494,7 +493,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         problems.push(e);
         0
     });
-    let scrub = Scrub::default();
+    let scrub = redact::Known::default();
     let secret = |name: &str, problems: &mut Vec<String>| {
         let value = config::secret(&s.secrets.join(name))
             .map_err(|e| problems.push(e))
