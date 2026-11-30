@@ -6,13 +6,15 @@
 //! A field read through `#[serde(default)]` parses as none when tehas
 //! renames it, so each field the loop reads is asserted to have its value.
 
-use crate::{CycleKind, Cycles, DiskCycles, History, HistoryLines, LimitState, Status};
+use crate::{CycleKind, Cycles, DiskCycles, Export, History, HistoryLines, LimitState, Status};
 
 const BUSY: &str = include_str!("../../../../vendor/tehas/api/status.busy.json");
 const QUIET: &str = include_str!("../../../../vendor/tehas/api/status.quiet.json");
 const HISTORY: &str = include_str!("../../../../vendor/tehas/api/history.sample.json");
 const NO_HISTORY: &str = include_str!("../../../../vendor/tehas/api/history.empty.json");
 const DISK_CYCLES: &str = include_str!("../../../../vendor/tehas/api/disk-cycles.sample.json");
+const EXPORT: &str = include_str!("../../../../vendor/tehas/api/export.sample.json");
+const NO_EXPORT: &str = include_str!("../../../../vendor/tehas/api/export.empty.json");
 
 fn unix(rfc3339: &str) -> i64 {
     chrono::DateTime::parse_from_rfc3339(rfc3339)
@@ -256,4 +258,36 @@ fn the_disk_cycles_sample_parses() {
     assert_eq!(list[1].writable_bytes, None);
     assert_eq!(list[1].block_written_bytes, Some(0));
     assert!(list[1].why.as_deref().unwrap().contains("writableBytes"));
+}
+
+/// `tehas export --json`: the cursor to keep, whether the export copied runs
+/// or none. The archive reads nothing else of it.
+#[test]
+fn the_export_samples_give_the_next_cursor() {
+    let e = Export::read("tehas export", EXPORT.as_bytes()).unwrap();
+    assert_eq!(e.next, "1760700300-7-5");
+    let none = Export::read("tehas export", NO_EXPORT.as_bytes()).unwrap();
+    assert_eq!(
+        none.next, "1760699939-1",
+        "the cursor given, when none was copied"
+    );
+}
+
+/// An answer that is not an object of this version with a `next` of text
+/// does not read, and the reason names the command.
+#[test]
+fn an_export_answer_that_does_not_read_names_the_command() {
+    for bad in [
+        "not json",
+        "[]",
+        r#"{"api":1,"next":1}"#,
+        r#"{"api":1}"#,
+        r#"{"next":"1-1-1"}"#,
+        r#"{"api":2,"next":"1-1-1"}"#,
+    ] {
+        let e = Export::read("tehas export", bad.as_bytes()).unwrap_err();
+        assert!(e.starts_with("tehas export: "), "{bad}: {e}");
+    }
+    let e = Export::read("tehas export", &[0xff, 0xfe]).unwrap_err();
+    assert_eq!(e, "tehas export: not UTF-8");
 }

@@ -1537,6 +1537,28 @@ impl HistoryLines {
     }
 }
 
+/// `tehas export --json --after <cursor> <dir>`: what the archive keeps of
+/// it, the cursor to keep, which is the last run copied or the cursor given
+/// to `--after` when none was. The runs it copied are read from the
+/// directory, not from here.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Export {
+    pub(crate) api: V1,
+    pub next: String,
+}
+
+impl Export {
+    pub(crate) fn parse(json: &str) -> Result<Self, Error> {
+        Ok(serde_json::from_str(json)?)
+    }
+
+    /// What `tehas export --json` printed, read from the bytes it gave,
+    /// `shown` naming the command in the reason.
+    pub fn read(shown: &str, stdout: &[u8]) -> Result<Self, String> {
+        read_answer(shown, stdout, Export::parse)
+    }
+}
+
 /// When a line of [`HistoryLines`] ended: none when it leaves `ended` out
 /// or it does not read as a time.
 pub fn line_ended(line: &Value) -> Option<DateTime<Utc>> {

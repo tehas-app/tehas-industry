@@ -101,6 +101,17 @@ fn remove() -> String {
     limited("/", &format!("rm -rf -- {TMP}"), 1800)
 }
 
+/// tehas's export answer, its vendored sample, naming `next` as the cursor
+/// to keep.
+fn export_answer(next: &str) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../vendor/tehas/api/export.empty.json"
+    ))
+    .unwrap();
+    v["next"] = serde_json::json!(next);
+    v.to_string()
+}
+
 /// A machine whose user is 1001:1002, an export that moved to `1-2-3` and a
 /// tehas with analytics.
 fn machine() -> Rec {
@@ -108,7 +119,7 @@ fn machine() -> Rec {
         .with(ID_U, 0, "1001\n", "")
         .with(ID_G, 0, "1002\n", "")
         .with(&mktemp(), 0, &format!("{TMP}\n"), "")
-        .with(&export(), 0, r#"{"cycles":2,"next":"1-2-3"}"#, "")
+        .with(&export(), 0, &export_answer("1-2-3"), "")
         .with(
             &api(),
             0,

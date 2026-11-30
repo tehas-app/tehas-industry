@@ -2513,7 +2513,7 @@ impl Dirs {
     /// The factory's own tokens hold `key` as industry's app key.
     fn with_key(&self, key: &str) {
         let own = self.secrets.join("acme-web.env");
-        std::fs::write(&own, format!("{}={key}\n", github_client::app::KEY)).unwrap();
+        std::fs::write(&own, format!("{}={key}\n", settings::GITHUB_APP_KEY)).unwrap();
         std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 
@@ -2638,7 +2638,7 @@ fn from_a_checkout_the_apps_key_goes_where_tehas_reads_it() {
 
 #[test]
 fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
-    assert!(settings::secrets::is_industry_env(github_client::app::KEY));
+    assert!(settings::secrets::is_industry_env(settings::GITHUB_APP_KEY));
 }
 
 /// The lines `settings::view::push::instance_env` writes before the size's: the app

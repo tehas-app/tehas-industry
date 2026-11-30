@@ -14,6 +14,7 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
@@ -28,6 +29,18 @@ use tokio::net::TcpListener;
 use settings::secrets::secret;
 
 type Out = BoxBody<Bytes, hyper::Error>;
+
+/// How long the relay waits for the gateway's answer to begin: the
+/// connection and the head. The body, once begun, streams as long as the
+/// model writes. The gateway bounds each model server's head at 30 s
+/// itself (`gateway::proxy::HEAD`), so a chat answer that has not begun in
+/// this long comes from a gateway that hangs. Not every answer is that
+/// quick: the gateway's `GET .../models` asks each server of the pool in
+/// turn, up to 30 s for the head and 30 s for the body each, and sends its
+/// head only when all have answered or timed out. With two hung servers
+/// that can pass this bound, and pi then gets a 502 where it would have
+/// waited for the partial list.
+pub const HEAD: Duration = Duration::from_secs(120);
 
 /// The gateway key from its file: readable by its owner only, and a key.
 /// The error names the file, never what is in it.
@@ -73,6 +86,7 @@ pub struct Relay {
     client: Client<net::Https, Incoming>,
     gateway: String,
     bearer: HeaderValue,
+    head: Duration,
 }
 
 impl Relay {
@@ -86,7 +100,14 @@ impl Relay {
             client: Client::builder(TokioExecutor::new()).build(https),
             gateway,
             bearer,
+            head: HEAD,
         })
+    }
+
+    /// The relay with another bound on the answer's head than [`HEAD`].
+    pub fn within(mut self, head: Duration) -> Relay {
+        self.head = head;
+        self
     }
 
     /// Serves until the process ends.
@@ -97,7 +118,7 @@ impl Relay {
                 Ok((s, _)) => s,
                 Err(e) => {
                     eprintln!("industry-workshop: relay: {e}");
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                     continue;
                 }
             };
@@ -133,7 +154,18 @@ impl Relay {
         // Whatever pi sent as a key is replaced: it holds none.
         parts.headers.insert(AUTHORIZATION, self.bearer.clone());
         parts.uri = uri;
-        match self.client.request(Request::from_parts(parts, body)).await {
+        let asked = self.client.request(Request::from_parts(parts, body));
+        let Ok(answered) = tokio::time::timeout(self.head, asked).await else {
+            eprintln!(
+                "industry-workshop: relay: the gateway did not answer in {:?}",
+                self.head
+            );
+            return refuse(
+                StatusCode::BAD_GATEWAY,
+                "the gateway did not answer in time",
+            );
+        };
+        match answered {
             Ok(answer) => {
                 let (mut parts, body) = answer.into_parts();
                 drop_hop(&mut parts.headers);
