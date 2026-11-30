@@ -1381,8 +1381,8 @@ async fn a_filing_that_cannot_be_counted_is_refused() {
     assert_eq!(w.workshop.asked("/wizard/file"), 1);
 }
 
-/// A press the workshop does not file gives its use back, so pressing again
-/// is not refused by the limit.
+/// A press the workshop says filed nothing gives its use back, so pressing
+/// again is not refused by the limit.
 #[tokio::test]
 async fn a_filing_the_workshop_refuses_is_not_counted() {
     let limits = WizardLimits {
@@ -1393,11 +1393,11 @@ async fn a_filing_the_workshop_refuses_is_not_counted() {
     let path = format!("/api/acme/drafts/{id}/file");
     w.workshop.set(
         "/wizard/file",
-        409,
-        &json!({"error": "Wait a few minutes, then press File again."}),
+        401,
+        &json!({"error": "GitHub does not accept your sign-in. Sign in again."}),
     );
     let (s, a) = w.ask("POST", &path, Some(json!({"version": v}))).await;
-    assert_eq!(s, 409, "{a}");
+    assert_eq!(s, 401, "{a}");
     w.workshop.set(
         "/wizard/file",
         200,
@@ -1407,4 +1407,41 @@ async fn a_filing_the_workshop_refuses_is_not_counted() {
     let (s, a) = w.ask("POST", &path, Some(json!({"version": v}))).await;
     assert_eq!(s, 200, "{a}");
     assert_eq!(a["number"], 12);
+}
+
+/// A press whose issue GitHub may have made stays counted: a 409 while an
+/// earlier press is looked for, a 5xx, or a filing with no number to read.
+#[tokio::test]
+async fn a_filing_that_may_have_been_made_stays_counted() {
+    let limits = WizardLimits {
+        filed_per_person_per_day: 1,
+        ..WizardLimits::default()
+    };
+    let maybe = [
+        (
+            409,
+            json!({"error": "Wait a few minutes, then press File again."}),
+        ),
+        (502, json!({"error": "GitHub was asked to open the issue"})),
+        (
+            500,
+            json!({"error": "issue #12 was filed but not recorded"}),
+        ),
+        (201, json!({"url": "https://github.com/acme/app/issues/12"})),
+    ];
+    for (status, body) in maybe {
+        let (w, id, v) = filed_world_with(limits).await;
+        let path = format!("/api/acme/drafts/{id}/file");
+        w.workshop.set("/wizard/file", status, &body);
+        let (_, a) = w.ask("POST", &path, Some(json!({"version": v}))).await;
+        w.workshop.set(
+            "/wizard/file",
+            200,
+            &json!({"number": 12, "url": "https://github.com/acme/app/issues/12"}),
+        );
+        let v = a["version"].as_u64().unwrap();
+        let (s, a) = w.ask("POST", &path, Some(json!({"version": v}))).await;
+        assert_eq!(s, 429, "after {status}: {a}");
+        assert_eq!(w.workshop.asked("/wizard/file"), 1, "after {status}");
+    }
 }

@@ -1078,8 +1078,8 @@ impl<M: Model + 'static> App<M> {
             .await
         {
             Ok(a) => a,
+            // The workshop may still file, so the press stays counted.
             Err(_) => {
-                self.unfiled(press, now);
                 return answer(
                     StatusCode::BAD_GATEWAY,
                     &json!({"error": WORKSHOP_DOWN, "version": version}),
@@ -1108,7 +1108,9 @@ impl<M: Model + 'static> App<M> {
             // The workshop's words as they are: a 409 says an earlier press may
             // have filed, and the person checks GitHub before filing again.
             (status, _) => {
-                self.unfiled(press, now);
+                if nothing_filed(status) {
+                    self.unfiled(press, now);
+                }
                 let status = StatusCode::from_u16(status)
                     .ok()
                     .filter(|s| s.is_client_error())
@@ -1118,6 +1120,14 @@ impl<M: Model + 'static> App<M> {
             }
         }
     }
+}
+
+/// Whether the workshop's answer to a press says no issue was made: it
+/// refused the press before asking GitHub, or GitHub refused the issue. A
+/// 409 may be an earlier press still being looked for, and a 5xx or a
+/// filing with no number may have made the issue, so those stay counted.
+fn nothing_filed(status: u16) -> bool {
+    matches!(status, 400 | 401 | 403 | 404 | 422)
 }
 
 /// A request whose use the store could not count. The store's words name no
