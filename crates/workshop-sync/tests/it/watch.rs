@@ -213,6 +213,57 @@ async fn a_pass_with_the_history_off_reads_the_closed_issues_alone() {
     assert_eq!(kept.history_at, None);
 }
 
+/// A history read that fails reaches the board with what looks secret
+/// hidden, not only the secrets the workshop knows (G10 A3). The gate is a
+/// program that cannot start, named by each sample: its name is the one
+/// text of a gate's failure that the reason carries. A known secret is
+/// still taken out, and a plain line stays.
+///
+/// The closed issues' read has no such text: its reasons are fixed words
+/// and a number (`github::outcome_says`), so no sample can reach that exit
+/// through the queue site.
+#[tokio::test]
+async fn a_failed_history_read_hides_every_sample_on_the_board() {
+    let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
+    let scrub = Known::default();
+    let known = "known-to-the-workshop-only";
+    scrub.add(known);
+    for sample in redact::secret_samples() {
+        let why = history_failure(&s, &scrub, &sample.text).await;
+        assert!(
+            !why.contains(&sample.value),
+            "{:?} reached the board: {why}",
+            sample.shape
+        );
+    }
+    let why = history_failure(&s, &scrub, &format!("found {known} here")).await;
+    assert!(!why.contains(known), "{why}");
+    for line in redact::plain_lines() {
+        let why = history_failure(&s, &scrub, &line).await;
+        assert!(why.contains(&line), "{line:?} was changed: {why}");
+    }
+}
+
+/// The reason the board keeps after one pass whose gate is a program named
+/// `name` that does not exist.
+async fn history_failure(s: &Setup, scrub: &Known, name: &str) -> String {
+    let gate = Gate {
+        program: PathBuf::from(name),
+        args: Vec::new(),
+    };
+    watch::achievements_pass(
+        &*s.app,
+        Some(&gate),
+        &s.watched,
+        scrub,
+        &mut Default::default(),
+    )
+    .await;
+    let kept = s.app.board().achievements_view(FACTORY).unwrap();
+    let (why, _) = kept.history.as_ref().unwrap().failure().cloned().unwrap();
+    why
+}
+
 fn setup(script: fake_mcp::Script) -> Setup {
     setup_with(script, None)
 }

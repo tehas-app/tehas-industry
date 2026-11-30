@@ -3783,6 +3783,42 @@ async fn an_empty_or_long_point_or_another_persons_ticket_adds_nothing() {
     assert_eq!(body["error"], "The work order has not been read yet.");
 }
 
+/// A point that holds what looks like a secret is refused before anything
+/// is asked, as an Obeya filing is, naming the shape and never the value
+/// (G10 A5). A plain line is added.
+#[tokio::test]
+async fn a_point_with_a_secret_adds_nothing() {
+    let r = rig().await;
+    r.tracker.track("jules");
+    let session = r.session().await;
+    for s in redact::secret_samples() {
+        let (status, body) = r
+            .obeya(
+                &session,
+                "POST",
+                "ticket/432/text",
+                Some(json!({"append": s.text})),
+            )
+            .await;
+        assert_eq!(status, 422, "{:?}: {body}", s.shape);
+        let why = body["error"].as_str().unwrap();
+        assert!(why.contains(&format!("{:?}", s.shape)), "{why}");
+        assert!(!why.contains(&s.value), "{why}");
+    }
+    assert!(person_writes(&r).is_empty());
+    let line = &redact::plain_lines()[0];
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/text",
+            Some(json!({"append": line})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(person_writes(&r).len(), 1);
+}
+
 fn act(seq: i64, at: i64, factory: &str, issue: u64, verb: &str) -> workshop_sync::activity::Act {
     workshop_sync::activity::Act {
         seq,
