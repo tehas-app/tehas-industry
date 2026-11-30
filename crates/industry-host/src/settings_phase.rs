@@ -280,9 +280,6 @@ fn secrets<R: Runner, P: Prompt>(
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    for line in settings::obsolete(&first) {
-        say(&line);
-    }
     let no_app = s.github.is_none();
     if no_app {
         if settings::app_key(&first).is_err() {

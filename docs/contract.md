@@ -715,8 +715,9 @@ usage text names some of them where it describes a command.
   `TEHAS_FIXER_*` is no longer refused by industry: tehas 2.0 refuses it,
   and `industry upgrade` drops it from `instance.env`. The upgrade unsets
   the per-role apps' secrets and `INDUSTRY_MILLWRIGHT_TOKEN`, and no
-  setting may name one of them for a live key. Still warned of in 1.0,
-  and refused in 1.1: `GH_CYCLE_TOKEN`. 2.0 reads the app's ID from
+  setting may name one of them for a live key. `GH_CYCLE_TOKEN`, warned
+  of in 1.0, is unset by 2.0's `industry upgrade`, and `factory create`
+  never pushes it. 2.0 reads the app's ID from
   `[github] app_id` alone, and from 2.0 on `industry upgrade` moves 1.0's
   `INDUSTRY_GITHUB_APP_ID` there (see "Changed in 2.0").
 - One factory's bad files refuse that factory, not the industry: the loop
@@ -1448,7 +1449,8 @@ Not on the list, and gone with it, all internal: `settings::GITHUB_APP_ID`,
 `settings::app_id_in` and the private `app_id_of` and `app_id_with`, the
 `secrets` argument of `settings::app_id`, of
 `settings::view::push::acting_app_id` and of the engineer's and Obeya's
-views' `app_id`, the `Settings` argument of `settings::obsolete`, the
+views' `app_id`, the `Settings` argument of `settings::obsolete` (the
+function went later, with its warning that `GH_CYCLE_TOKEN` was set), the
 workshop's `config::app_id` and the upgrade's `old_app_id`. No
 `factory-api` item changes, so the end-to-end tests are not affected. The
 distinctive names are in `retired.names`; the secret's name stays off it,

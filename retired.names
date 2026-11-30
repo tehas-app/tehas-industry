@@ -1588,3 +1588,8 @@ Secret::bytes	G10 N8-3
 # and from the audit here, so no table of that name is left.
 \bholds_token\b	IND-G10 N7.3 S3
 \bTOKEN_PREFIXES\b	IND-G10 N7.3 S3
+
+# I12: GH_CYCLE_TOKEN's warning went (clean-house annex row and step 12).
+# The upgrade unsets the secret and factory create leaves it out, so the
+# name itself stays off this list.
+settings::obsolete	I12 GH_CYCLE_TOKEN
