@@ -13,6 +13,7 @@ Changes since v2.0.0-beta.6.
 ### Secrets at the exits
 
 - The millwright's decision comment now hides what looks like a secret in the model's text, the reason, the note, the question and each answer, with `redact::mask`: a token or key of a known shape, a private key block, a JWT, a named value, an `Authorization` or `Bearer` value and a password in an address each read `[hidden]`. The model reads the factory's logs, and the comment goes on the factory's issue, which may be public. Before, only mentions and HTML comments were broken (IND-G10 N7.2 X9).
+- `industry om intake` now refuses a tehas-om draft whose title or body holds what looks like a secret, by `redact::holds_secret`. It is said once in the pass as `<file>: skipped: the body holds what looks like a secret (<shape>)`, naming the shape and never the value, and that version of the file is never filed, as for any refused draft; the draft stays in the outbox. A refusal, not a mask: a draft quotes the live product's logs, and a report with a hole in it is worth less than one a person looks at first. Before, a draft went to the factory's issue with only the neutral pass (IND-G10 N7.2 X10).
 
 ## v2.0.0-beta.6 (2026-11-30)
 

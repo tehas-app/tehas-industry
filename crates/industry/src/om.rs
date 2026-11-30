@@ -114,7 +114,18 @@ pub fn marker(fingerprint: &str) -> Result<Marker, String> {
 /// marker is not in it: it goes beside the text ([`marker`]). A body over
 /// [`BODY_CHARS`] after the pass is refused, and so is a text that still
 /// holds a marker of tehas's or industry's, which the adapter writes alone.
+/// A title or body that holds what looks like a secret is refused too,
+/// naming its shape and never its value: a draft quotes the live product's
+/// logs, and a masked one would file a report with a hole in it, so the
+/// draft stays in the outbox for a person.
 pub fn text(d: &Draft, repo: &str) -> Result<(String, String), String> {
+    for (part, raw) in [("title", &d.title), ("body", &d.body)] {
+        if let Some(shape) = redact::holds_secret(raw) {
+            return Err(format!(
+                "the {part} holds what looks like a secret ({shape:?})"
+            ));
+        }
+    }
     let title: String = ticket_text::neutral(&d.title, repo)
         .chars()
         .take(ticket_text::TITLE_CHARS)

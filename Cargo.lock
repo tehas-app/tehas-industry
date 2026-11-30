@@ -890,6 +890,7 @@ dependencies = [
  "net",
  "provision",
  "queue",
+ "redact",
  "remanufacture",
  "serde",
  "serde_json",
