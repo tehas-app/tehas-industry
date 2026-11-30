@@ -231,8 +231,8 @@ in the settings repository before the upgrade.
     ```
 
     It reads the release that `latest` names, which is never a
-    pre-release. For a pre-release, name it: `sudo industry upgrade
-    --version v2.0.0-beta.3`. The upgrade runs the new release's settings check before
+    pre-release. For a pre-release, name its tag: `sudo industry upgrade
+    --version <tag>`. The upgrade runs the new release's settings check before
     it swaps anything, and stops with nothing changed when the check
     fails. It enables and starts the loop and the millwright timer of
     step 4, and restarts the workshop of step 3.

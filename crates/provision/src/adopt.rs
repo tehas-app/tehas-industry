@@ -8,21 +8,19 @@
 //! What a move leaves behind it takes care of too: the units the source had
 //! enabled are enabled here, the tools are brought level with the clones
 //! that came over, the docs server is recreated on the new `live/`, and the
-//! store is compared with the source's.
+//! store is compared with the source's by `tehas state check --json` on each
+//! side.
 
 use std::collections::BTreeMap;
 
 use factory_api::factory::quote;
+use factory_api::store::{StoreCheck, store_check_args};
 
 use crate::bounds::{BOOTSTRAP_BOUND, INSTALL_BOUND};
 use crate::create::{
     CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, as_user_fed, as_user_line, ids, run_steps,
     tehas_cmd,
 };
-
-/// The feature `tehas api --json` lists on a release that has `state pack`
-/// and `state unpack`.
-pub use factory_api::STATE_MOVE as FEATURE;
 
 /// Whether `from` is `user@host`, with nothing in either that ssh or a shell
 /// could read as more: letters, digits, `.`, `_` and `-`, and not a leading
@@ -62,10 +60,7 @@ pub fn adopt_steps(
         "stop the factory's timers and paths",
         &[&["systemctl", "--user", "stop"], &STOPPED[..]].concat(),
     )?;
-    let pack = format!(
-        ". ~/tehas/env.sh && ~/tehas/bin/tehas {}",
-        factory_api::factory::state_pack_args(rehearse).join(" ")
-    );
+    let pack = on_source_line(&factory_api::factory::state_pack_args(rehearse));
     let feed = format!("ssh -o BatchMode=yes -- {} {}", quote(from), quote(&pack));
     let unpack = as_user_fed(
         m,
@@ -122,28 +117,17 @@ pub fn enabled_units(listing: &str) -> Result<Vec<String>, String> {
     Ok(units)
 }
 
-/// What `store check` answers (tehas `console/store`).
-#[derive(serde::Deserialize)]
-struct Store {
-    integrity: String,
-    schema: i64,
-    rows: BTreeMap<String, i64>,
-}
-
-fn store(side: &str, answer: &str) -> Result<Store, String> {
-    let s: Store = serde_json::from_str(answer.trim())
-        .map_err(|e| format!("store check on {side} answered no report: {e}"))?;
-    if s.integrity != "ok" {
-        return Err(format!("the store on {side}: {}", s.integrity));
-    }
-    Ok(s)
+fn store(side: &str, answer: &str) -> Result<StoreCheck, String> {
+    let shown = factory_api::factory::shown(&store_check_args());
+    StoreCheck::parse(answer.trim())
+        .map_err(|e| format!("{shown} on {side} answered no report: {e}"))
 }
 
 /// One line on the store that arrived, against the source's when there is
 /// one to hold it to. A rehearsal has none: its source is running.
 pub fn store_report(source: Option<&str>, machine: &str) -> Result<String, String> {
     let here = store("the machine", machine)?;
-    let total: i64 = here.rows.values().sum();
+    let total: u64 = here.rows.values().sum();
     let line = format!(
         "the store: integrity ok, schema {}, {total} rows in {} tables",
         here.schema,
@@ -165,7 +149,7 @@ pub fn store_report(source: Option<&str>, machine: &str) -> Result<String, Strin
         .into_iter()
         .filter(|t| there.rows.get(*t) != here.rows.get(*t))
         .map(|t| {
-            let count = |rows: &BTreeMap<String, i64>| rows.get(t).copied().unwrap_or(0);
+            let count = |rows: &BTreeMap<String, u64>| rows.get(t).copied().unwrap_or(0);
             format!("{t} {} here {}", count(&there.rows), count(&here.rows))
         })
         .collect();
@@ -238,13 +222,18 @@ fn on_source<R: Runner>(runner: &R, from: &str, what: &str, cmd: &str) -> Result
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// The store's check, as tehas's restore steps run it (host/docs/operating.md).
-/// tehas#1185 asks for a command of the API in its place.
-const STORE_CHECK: &str = "TEHAS_HOME=$HOME/tehas $HOME/tehas/libexec/store check";
+/// A `tehas` command as a shell line for the source's login, `args` from
+/// factory-api's builders: the pack, and the store check every tehas from
+/// 1.0 has. The source is a standalone tehas host, which industry does not
+/// run, so no `Backend` of industry's reaches it.
+fn on_source_line(args: &[String]) -> String {
+    format!(". ~/tehas/env.sh && ~/tehas/bin/tehas {}", args.join(" "))
+}
 
 /// Move `from`'s state into `m`, then what the move leaves behind: `tree` is
-/// the tehas tree on the machine. Refuses a machine whose tehas lacks
-/// `state-move` before anything is stopped or copied, and a source whose
+/// the tehas tree on the machine. Refuses a machine whose tehas industry does
+/// not manage, which lacks `state-move` among others, before anything is
+/// stopped or copied, and a source whose
 /// units cannot be read too.
 pub fn adopt<R: Runner>(
     runner: &R,
@@ -260,9 +249,16 @@ pub fn adopt<R: Runner>(
     let probe = m.user_run(ids, &m.home(), &tehas_cmd(&api))?;
     let out = m.ask_in(runner, "tehas api", &probe)?;
     let api = factory_api::Api::read("tehas api", &out)?;
-    if !api.has(FEATURE) {
+    // `state-move` is in NEEDED, so a machine industry manages has it.
+    api.check_manageable().map_err(|e| {
+        format!("not managed: {e}; move the machine to a release industry manages first")
+    })?;
+    // The store is compared through the API alone, so a machine whose tehas
+    // cannot answer is refused before anything stops.
+    if !api.has(factory_api::STORE_CHECK) {
         return Err(format!(
-            "the machine's tehas has no {FEATURE}; move it to a release that has it first"
+            "the machine's tehas lacks {:?}; move the machine to a release industry manages first",
+            factory_api::STORE_CHECK
         ));
     }
     // A rehearsal is rebuilt, so it enables nothing and owes nothing.
@@ -281,33 +277,34 @@ pub fn adopt<R: Runner>(
     run_steps(runner, &adopt_steps(m, ids, from, rehearse, project)?, say)?;
 
     let home = m.home();
-    let check = as_user_line(
-        m,
-        ids,
-        &home,
-        &[
-            "env",
-            &format!("TEHAS_HOME={home}/tehas"),
-            &format!("{home}/tehas/libexec/store"),
-            "check",
-        ],
-        project,
-    )?;
+    let check = as_user_line(m, ids, &home, &tehas_cmd(&store_check_args()), project)?;
     let moved = "the state is on the machine";
-    // A store that fails its check answers with exit 1 and a report, so the
-    // report is read either way. Asked of the runner: through the port
-    // Incus's own refusal is a fault, not an answer to read, and that
+    let shown = factory_api::factory::shown(&store_check_args());
+    // A store that fails its check prints no object and exits 1, its words
+    // on standard error. Asked of the runner, as before the API had the
+    // command: through the port Incus's own refusal is a fault, and that
     // reading changes the words. Its home is IND-G1 slice 13.
     let here = runner
         .ask(check.program, &check.args)
-        .map_err(|e| format!("{moved}, but store check: {e}"))?;
+        .map_err(|e| format!("{moved}, but {shown} on the machine: {e}"))?;
+    if !here.ok() {
+        return Err(format!(
+            "{moved}, but {shown} on the machine: {}",
+            here.failure()
+        ));
+    }
     let here = String::from_utf8_lossy(&here.stdout);
     let source = if rehearse {
         None
     } else {
         Some(
-            on_source(runner, from, "store check on the source", STORE_CHECK)
-                .map_err(|e| format!("{moved}, but {e}"))?,
+            on_source(
+                runner,
+                from,
+                &format!("{shown} on the source"),
+                &on_source_line(&store_check_args()),
+            )
+            .map_err(|e| format!("{moved}, but {e}"))?,
         )
     };
     let line = store_report(source.as_deref(), &here).map_err(|e| format!("{moved}, but {e}"))?;

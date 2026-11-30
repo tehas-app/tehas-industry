@@ -352,7 +352,7 @@ fn as_factory(env: &HashMap<String, String>, file: &Path) -> HashMap<String, Str
     let mut e: HashMap<String, String> = env
         .iter()
         .filter(|(k, _)| {
-            !k.starts_with("MW_")
+            !crate::environment::is_setting(k)
                 || matches!(
                     k.as_str(),
                     "MW_MEMORY" | "MW_CONFIG_DIR" | "MW_FACTORY_CMD" | crate::API_SETTING

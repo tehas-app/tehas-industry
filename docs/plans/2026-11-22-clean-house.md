@@ -96,7 +96,7 @@ findings merged into one row. "Public" means named in
 | `OBSOLETE_INSTANCE` (TEHAS_GITHUB_APP_INSTALLATION, TEHAS_BOT_LOGIN, TEHAS_MILLWRIGHT_LOGIN), refused at load and stripped in with_app_id | settings/src/lib.rs:4743-4748, 5155-5161; provision create.rs:1059-1075 | no | factory load, with_app_id | Delete the constant and the filter term. Keep the TEHAS_GITHUB_APP_ID and MILLWRIGHT_APP filters. tehas 2.0's settings-rules check still refuses these names. Add them to retired.names. Done (#1598): 1.0's load refused the three in every factory's instance.env (settings lib.rs:4709 at v1.0.0), so no 1.0.x tree holds one. |
 | `TEHAS_FIXER_*` rename refusal | settings/src/lib.rs:5352-5358 | no | decides_in_env | Delete the loop. Add `TEHAS_FIXER_` to retired.names. Done (#1598): 1.0 refused these only in a factory millwright decides for, so another factory's instance.env may still hold one. The rewrite of a factory's instance.env (`settings::rewrite_instance_env`, from #1597) drops any `TEHAS_FIXER_<rest>` line too, with a cleaned fixture. |
 | `[workshop] host_label` accepted as "-host" with a note | settings/src/lib.rs:2769-2774, 4024-4049; xtask surface/mod.rs:73 | no | load_each (note only) | 1.0 accepts this key. `industry upgrade` removes it from industry.toml and reports that. Then delete the field and the block. retired.names already has the patterns (#1401). Done (v2/i12-annex-12): the field, the note and the refusal went, so 2.0 refuses the key as unknown; #1581's rewrite takes a `"-host"` out first, and `settings check` judges the rewritten copy. |
-| `GH_CYCLE_TOKEN` (CYCLE_TOKEN): warned of, and filtered out of a factory's tokens | settings/src/lib.rs:1705-1707, 1746-1774; provision create.rs:2126-2160, 2501-2505; lifecycle.rs:913 | no | settings::obsolete, create::factory_tokens | See "Kept, and why". The warning goes. `industry upgrade` unsets the secret and reports it. The filter (or a refusal by name) stays until that runs, so the token is never pushed (hard rule 5). |
+| `GH_CYCLE_TOKEN` (CYCLE_TOKEN): warned of, and filtered out of a factory's tokens | settings/src/lib.rs:1705-1707, 1746-1774; provision create.rs:2126-2160, 2501-2505; lifecycle.rs:913 | no | settings::obsolete, create::factory_tokens | See "Kept, and why". The warning goes. `industry upgrade` unsets the secret and reports it. The filter (or a refusal by name) stays until that runs, so the token is never pushed (hard rule 5). Done (fix/ind-gh-cycle-token-warning): `settings::obsolete` and its four calls go, with the upgrade's filter that kept it from naming what the rewrite unsets. The create filter and the rewrite's unset stay. |
 | Stray old-press emitter in the terminal | workshop terminal.rs:174 | no | terminal chat | Goes with the terminal chat experiment (see Toggles). Done (#1671): `terminal::pick` was read only by the terminal routes, so it went whole with terminal.rs, by the owner's decision of 2026-11-22. |
 
 ## Aliases
@@ -399,7 +399,9 @@ contract" marks one that also adds to the "Changed in 2.0" section of
     tree still passes, as a test with both keys shows. The keys stay off
     retired.names, since the rewrite names them; the loader's names for
     them are on it. `GH_CYCLE_TOKEN`'s warning is left for its own pull
-    request.
+    request. Done (fix/ind-gh-cycle-token-warning): the warning goes, and
+    `settings::obsolete` is on retired.names. The filter and the rewrite's
+    unset stay, so the name stays off it.
 13. **`[concierge.limits] filed_per_day` and the concierge filing
     remnants.** 2.0 contract: a public setting goes. Adds its rewrite and
     fixture to pull request 1's (dropped: the concierge files no issues).
@@ -438,6 +440,10 @@ contract" marks one that also adds to the "Changed in 2.0" section of
     has() branches of the table's row (the disk guard's `Via::Feature`,
     history's `Read::NoHistory`, adopt, archive and the concierge) stay
     as they are, each still failing closed; they go in the beta.
+    Done for the disk guard, history and adopt (fix/ind-provision-needed-features):
+    each reads `check_manageable`, and `Via::Feature`, `Read::NoHistory`
+    and `refuses_history` went. archive's branch checks `analytics`,
+    which is in OPTIONAL, so it stays; the concierge went with IND-B60 (#1805).
     HOST_START into NEEDED and StartBy::Label go earlier, before tehas's
     grant step: every tehas industry manages has `host-start`, and every
     millwright start goes through `tehas start` (I9, "What tehas 2.0

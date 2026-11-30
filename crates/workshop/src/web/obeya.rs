@@ -1609,7 +1609,8 @@ impl App {
     /// heading, as the person, so a later Refine reads it. Refused while
     /// the ticket or its epic is being planned or built, since its text is
     /// kept (A13), and before the first sync, since that cannot be told.
-    /// The answer is `{"ok": true, "url"}`.
+    /// A point that holds what looks like a secret is refused (422), as a
+    /// filing is. The answer is `{"ok": true, "url"}`.
     async fn obeya_text(
         &self,
         f: &str,
@@ -1628,6 +1629,13 @@ impl App {
             Ok(p) => p,
             Err(why) => return error(StatusCode::BAD_REQUEST, why),
         };
+        // Checked before anything is asked, as each ticket of a filing is.
+        if let Some(r) = wizard_api::point_refused(raw, &point) {
+            return json_answer(
+                StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                &r.body,
+            );
+        }
         let (t, setup, number) = match self.ticket_of(f, n) {
             Ok(x) => x,
             Err(r) => return *r,
@@ -1676,7 +1684,7 @@ impl App {
         let issue = query
             .and_then(|q| param(q, "issue"))
             .and_then(|n| n.parse::<u64>().ok())
-            .filter(|n| (1..=ticket_chat::ISSUE_MAX).contains(n));
+            .filter(|n| (1..=factory_api::ISSUE_MAX).contains(n));
         let Some(issue) = issue else {
             return error(StatusCode::BAD_REQUEST, "The ticket is not a number.");
         };
@@ -1881,13 +1889,27 @@ impl App {
         let joins = rules::joins_epic(&filing);
         let mut filed: Vec<Value> = Vec::new();
         let head = (!joins).then_some((None, &filing.title, &filing.body));
-        let issues = head.into_iter().chain(
-            filing
-                .subs
-                .iter()
-                .enumerate()
-                .map(|(i, (t, b))| (Some(i + 1), t, b)),
-        );
+        let issues: Vec<_> = head
+            .into_iter()
+            .chain(
+                filing
+                    .subs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (t, b))| (Some(i + 1), t, b)),
+            )
+            .collect();
+        // Every ticket before the first is filed, so a secret in a later
+        // one leaves no earlier one filed and unlinked.
+        if let Some(r) = issues
+            .iter()
+            .find_map(|(_, t, b)| wizard_api::secret_refused(t.trim(), b))
+        {
+            return json_answer(
+                StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                &r.body,
+            );
+        }
         for (sub, t, b) in issues {
             let one = json!({
                 "factory": f,

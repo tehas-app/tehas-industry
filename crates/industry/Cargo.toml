@@ -1,6 +1,6 @@
 [package]
 name = "industry"
-version = "2.0.0-beta.6"
+version = "2.0.0-rc.1"
 description = "The industry command: the loop that shares a pool's model time between factories"
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,8 @@ millwright = { path = "../millwright" }
 # check, the line, the reviews read and the usage totals.
 industry-loop = { path = "../industry-loop" }
 factory-api = { path = "../factory-api" }
+# The gate's own words its clients share: the reason of a start order.
+gate-client = { path = "../gate-client" }
 net = { path = "../net" }
 # `industry fleet`: the host side of industry-fleet's unlock and status.
 # fleet does not depend back on this crate.
@@ -35,6 +37,7 @@ wire = { path = "../wire" }
 # `industry om intake`: the neutral pass on a field report's text.
 ticket-text = { path = "../ticket-text" }
 queue = { path = "../queue" }
+redact = { path = "../redact" }
 remanufacture = { path = "../remanufacture" }
 tokio.workspace = true
 github-client = { path = "../github-client" }

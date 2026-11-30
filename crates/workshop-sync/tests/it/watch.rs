@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use queue::ticket::{Source, Ticket};
+use redact::Known;
 use serde_json::{Value, json};
 use settings::Tickets;
 use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op, World};
@@ -12,7 +13,6 @@ use testing::TestDir;
 use tokio::sync::broadcast;
 use workshop_sessions::line::Kind;
 use workshop_sessions::pacer::Input;
-use workshop_sessions::scrub::Scrub;
 use workshop_sessions::session::Sink;
 use workshop_sync::achievements;
 use workshop_sync::github::{self, QueueSite};
@@ -162,7 +162,7 @@ async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
         &*s.app,
         Some(&gate),
         &s.watched,
-        &Scrub::default(),
+        &Known::default(),
         &mut Default::default(),
     )
     .await;
@@ -174,7 +174,7 @@ async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
         &*s.app,
         Some(&gate),
         &s.watched,
-        &Scrub::default(),
+        &Known::default(),
         &mut Default::default(),
     )
     .await;
@@ -202,7 +202,7 @@ async fn a_pass_with_the_history_off_reads_the_closed_issues_alone() {
         &*s.app,
         None,
         &s.watched,
-        &Scrub::default(),
+        &Known::default(),
         &mut Default::default(),
     )
     .await;
@@ -211,6 +211,57 @@ async fn a_pass_with_the_history_off_reads_the_closed_issues_alone() {
     assert_eq!(kept.closed.as_ref().unwrap().failure(), None);
     assert_eq!(kept.history, None);
     assert_eq!(kept.history_at, None);
+}
+
+/// A history read that fails reaches the board with what looks secret
+/// hidden, not only the secrets the workshop knows (G10 A3). The gate is a
+/// program that cannot start, named by each sample: its name is the one
+/// text of a gate's failure that the reason carries. A known secret is
+/// still taken out, and a plain line stays.
+///
+/// The closed issues' read has no such text: its reasons are fixed words
+/// and a number (`github::outcome_says`), so no sample can reach that exit
+/// through the queue site.
+#[tokio::test]
+async fn a_failed_history_read_hides_every_sample_on_the_board() {
+    let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
+    let scrub = Known::default();
+    let known = "known-to-the-workshop-only";
+    scrub.add(known);
+    for sample in redact::secret_samples() {
+        let why = history_failure(&s, &scrub, &sample.text).await;
+        assert!(
+            !why.contains(&sample.value),
+            "{:?} reached the board: {why}",
+            sample.shape
+        );
+    }
+    let why = history_failure(&s, &scrub, &format!("found {known} here")).await;
+    assert!(!why.contains(known), "{why}");
+    for line in redact::plain_lines() {
+        let why = history_failure(&s, &scrub, &line).await;
+        assert!(why.contains(&line), "{line:?} was changed: {why}");
+    }
+}
+
+/// The reason the board keeps after one pass whose gate is a program named
+/// `name` that does not exist.
+async fn history_failure(s: &Setup, scrub: &Known, name: &str) -> String {
+    let gate = Gate {
+        program: PathBuf::from(name),
+        args: Vec::new(),
+    };
+    watch::achievements_pass(
+        &*s.app,
+        Some(&gate),
+        &s.watched,
+        scrub,
+        &mut Default::default(),
+    )
+    .await;
+    let kept = s.app.board().achievements_view(FACTORY).unwrap();
+    let (why, _) = kept.history.as_ref().unwrap().failure().cloned().unwrap();
+    why
 }
 
 fn setup(script: fake_mcp::Script) -> Setup {
@@ -488,7 +539,7 @@ async fn keep_achievements_keeps_what_github_and_the_gate_gave() {
         s.app.clone(),
         Some(gate_running(&format!("cat {}", fixture.display()))),
         s.watched.clone(),
-        Scrub::default(),
+        Known::default(),
     ));
     until("the closed issues", || {
         s.app
@@ -545,7 +596,7 @@ async fn a_failed_history_read_keeps_the_last_lines() {
         s.app.clone(),
         Some(gate_running("exit 77")),
         s.watched.clone(),
-        Scrub::default(),
+        Known::default(),
     ));
     until("the failure", || {
         s.app
@@ -565,13 +616,13 @@ async fn a_failed_history_read_keeps_the_last_lines() {
 }
 
 /// The readers' reasons name a verb or a status and never a request, and the
-/// second layer of that rule is `Scrub`: what a pass logs and what the panel
+/// second layer of that rule is `Known`: what a pass logs and what the panel
 /// keeps both have every known secret taken out of them, as a chat line does.
 #[tokio::test]
 async fn a_failed_read_records_its_reason_scrubbed() {
     let s = setup(fake_mcp::Script::default());
     let secret = "ghs_the_gate_printed_one_of_these";
-    let scrub = Scrub::default();
+    let scrub = Known::default();
     scrub.add(secret);
     // A gate that echoes a token in its own error line: the pass must keep the
     // reason of the read, not what the gate printed.
@@ -620,7 +671,7 @@ async fn a_failed_closed_issue_read_keeps_the_last_issues() {
         s.app.clone(),
         Some(gate_running(r#"echo '{"api":1,"lines":[]}'"#)),
         s.watched.clone(),
-        Scrub::default(),
+        Known::default(),
     ));
     until("the failure", || {
         s.app
@@ -1033,7 +1084,7 @@ async fn chat_agent_token_is_scoped() {
     let t = watch::token_once(
         &app_sites(&fake),
         &d.path().join("gh"),
-        &Scrub::default(),
+        &Known::default(),
         &want,
         "",
     )
@@ -1053,7 +1104,7 @@ async fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
     let fake = fake::start(fake::Script::default());
     let d = dir();
     let sites = app_sites(&fake);
-    let scrub = Scrub::default();
+    let scrub = Known::default();
     let want = watch::pi_want(&["acme/acme-web".into()]).unwrap();
     watch::token_once(&sites, &d.path().join("gh"), &scrub, &want, "")
         .await
@@ -1095,7 +1146,7 @@ async fn chat_agent_token_keeps_to_the_installation_of_the_first_repository() {
     let task = tokio::spawn(watch::keep_token(
         app_sites(&fake),
         d.path().join("gh"),
-        Scrub::default(),
+        Known::default(),
         vec!["acme/acme-web".into(), "other-owner/x".into()],
         Duration::from_millis(10),
     ));
@@ -1118,7 +1169,7 @@ async fn keep_token_refreshes_the_scoped_token() {
     let task = tokio::spawn(watch::keep_token(
         app_sites(&fake),
         d.path().join("gh"),
-        Scrub::default(),
+        Known::default(),
         vec!["acme/acme-web".into()],
         Duration::from_millis(10),
     ));

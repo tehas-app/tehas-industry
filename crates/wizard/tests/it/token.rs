@@ -41,16 +41,16 @@ async fn a_token_is_reused_before_it_expires_and_asked_again_after() {
     lasting(&f, "ghs_first", NOW + 3600);
     let t = token(&f);
     let got = t.get_at(NOW).await.unwrap();
-    assert_eq!(got.text(), "ghs_first");
+    assert_eq!(got.expose(), "ghs_first");
     assert_eq!(f.asked("/wizard/token"), 1);
     // Reused while more than RENEW_BEFORE is left.
     let later = NOW + 3600 - RENEW_BEFORE - 1;
-    assert_eq!(t.get_at(later).await.unwrap().text(), "ghs_first");
+    assert_eq!(t.get_at(later).await.unwrap().expose(), "ghs_first");
     assert_eq!(f.asked("/wizard/token"), 1);
     // Then asked again.
     lasting(&f, "ghs_second", NOW + 7200);
     let again = NOW + 3600 - RENEW_BEFORE;
-    assert_eq!(t.get_at(again).await.unwrap().text(), "ghs_second");
+    assert_eq!(t.get_at(again).await.unwrap().expose(), "ghs_second");
     assert_eq!(f.asked("/wizard/token"), 2);
     assert_eq!(RENEW_BEFORE, 300, "five minutes before");
 }
@@ -80,7 +80,7 @@ async fn with_no_session_nothing_is_asked() {
     // A later session is used, and is not the first.
     assert!(t.offer(SESSION));
     assert!(!t.offer("another-session"));
-    assert_eq!(t.get_at(NOW).await.unwrap().text(), "ghs_first");
+    assert_eq!(t.get_at(NOW).await.unwrap().expose(), "ghs_first");
     let seen = f.seen();
     let ask = seen.iter().find(|s| s.path == "/wizard/token").unwrap();
     assert_eq!(ask.headers["x-industry-session"], "another-session");
@@ -97,7 +97,7 @@ async fn a_session_the_workshop_refuses_is_not_asked_with_again() {
     // A new session is the first again.
     lasting(&f, "ghs_first", NOW + 3600);
     assert!(t.offer("new-session"));
-    assert_eq!(t.get_at(NOW).await.unwrap().text(), "ghs_first");
+    assert_eq!(t.get_at(NOW).await.unwrap().expose(), "ghs_first");
 }
 
 #[tokio::test]

@@ -3,7 +3,7 @@
 use gate_client::Gate;
 use testing::TestDir;
 
-const BUSY: &str = include_str!("../../../vendor/tehas/api/status.busy.json");
+const BUSY: &str = include_str!("../../../../vendor/tehas/api/status.busy.json");
 
 fn gate_running(script: &str) -> Gate {
     Gate {

@@ -313,6 +313,33 @@ fn tickets_a_parent_holds_its_parts() {
 }
 
 #[test]
+fn tickets_every_digest_answers_parent_or_refuses() {
+    for w in both() {
+        let w = w
+            .target("t1", "the target", None)
+            .ticket(2, |t| t.title("a part").target("t1"))
+            .ticket(3, |t| t.title("another part").closed(CloseReason::Done))
+            .ticket(4, |t| t.title("alone").closed(CloseReason::Done));
+        let (k2, k3) = (w.key(2), w.key(3));
+        let w = w.ticket(1, |t| {
+            t.title("the whole").part(k2.clone()).part(k3.clone())
+        });
+        let site = FakeSite::new(&w);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let keys = [w.key(1), k2, k3, w.key(4)];
+        ok(laws::tickets::every_digest_answers_parent_or_refuses(
+            h.as_mut(),
+            &keys,
+            At::new(0),
+            b(100),
+        ));
+        let d = h.delta(None, b(100)).unwrap();
+        let part = d.tickets.iter().find(|c| c.digest.key == w.key(2)).unwrap();
+        assert_eq!(part.digest.parent, Some(Ref::Here(w.key(1))));
+    }
+}
+
+#[test]
 fn tickets_every_label_is_in_labels_in_order() {
     for w in both() {
         let bug = Mark::Project(MarkName::new("bug").unwrap());
@@ -761,6 +788,45 @@ fn tickets_several_carries_each_closer() {
 }
 
 #[test]
+fn tickets_several_lists_merged_as_closed_since() {
+    for w in both() {
+        let b = first_blueprint(&w) + 1;
+        let n = first_change(&w);
+        let commit = Closer::Commit(CommitId::new("abc1234").unwrap());
+        let w = w
+            .ticket(1, |t| t.title("open"))
+            .ticket(2, |t| {
+                t.title("closed").closed_by(CloseReason::Done, commit)
+            })
+            .change(n, "work", |c| {
+                c.title("merged").closes(b).state(ChangeState::Merged {
+                    at: At::new(5),
+                    by: None,
+                    commit: None,
+                })
+            });
+        let site = FakeSite::new(&w);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let keys = [w.key(1), w.key(2)];
+        ok(laws::tickets::several_lists_merged_as_closed_since(
+            h.as_mut(),
+            &keys,
+            Bound::new(10).unwrap(),
+        ));
+        let answers = h.several_with_closers(&keys);
+        assert!(answers[0].1.as_ref().unwrap().merged.is_empty());
+        let two = answers[1].1.as_ref().unwrap();
+        assert!(matches!(two.closer, Some(Closer::Commit(_))));
+        let merged: Vec<u64> = two.merged.iter().map(|c| c.no.get()).collect();
+        let want: Vec<u64> = match w.key(1) {
+            TicketKey::Number(_) => vec![n],
+            TicketKey::Key(_) => Vec::new(),
+        };
+        assert_eq!(merged, want);
+    }
+}
+
+#[test]
 fn code_host_updated_is_at_or_after_every_time() {
     for w in both() {
         let n = first_change(&w);
@@ -1156,6 +1222,20 @@ fn anonymous_reads_public_releases_and_writes_nothing() {
             &at,
             1 << 20,
         ));
+    }
+}
+
+#[test]
+fn scopes_read_scope_fetches_and_writes_nothing() {
+    for w in both() {
+        let at = w.head("main").unwrap();
+        let w = w.tag("v2.0.0", &at).release("v2.0.0", &[]);
+        let site = FakeSite::new(&w);
+        let wrote = w.wrote().len();
+        ok(laws::scopes::read_scope_fetches_and_writes_nothing(
+            &site, C,
+        ));
+        assert_eq!(w.wrote().len(), wrote);
     }
 }
 
@@ -2724,6 +2804,23 @@ fn health_held_calls_raise_no_recovered() {
         wired.world.now(),
     ));
     assert_eq!(faulty.requests(), 0, "a held call sends nothing");
+}
+
+#[test]
+fn health_a_held_read_raises_no_recovered() {
+    let wired = Wired::new(World::new());
+    let faulty = wired.faulty();
+    let actor = Actor::Ours(Scope::Read);
+    let mut h = faulty.code_host(&actor, C).unwrap();
+    let holder = wired.watch(None).holder(&actor);
+    ok(laws::health::a_held_read_raises_no_recovered(
+        h.as_mut(),
+        wired.wiring(&|| faulty.requests()),
+        &holder,
+        Op::CodeHost(CodeHostOp::Releases).pool(),
+        wired.world.now(),
+    ));
+    assert_eq!(faulty.requests(), 0, "a held read sends nothing");
 }
 
 #[test]

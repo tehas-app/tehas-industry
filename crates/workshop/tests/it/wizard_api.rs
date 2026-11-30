@@ -578,6 +578,66 @@ async fn a_bad_draft_or_title_files_nothing() {
     assert!(writes(&r.world).is_empty());
 }
 
+/// A stranger's and a model's draft, bound for an issue that may be public:
+/// a title or body that holds any shape of secret is a 422 that names the
+/// shape and not the value, and nothing is asked or filed (IND-G10 N7.2
+/// X11).
+#[tokio::test]
+async fn a_draft_that_holds_a_secret_files_nothing() {
+    let r = rig().await;
+    for (i, s) in redact::secret_samples().into_iter().enumerate() {
+        let mut bodies = vec![json!({"factory": FACTORY, "draft": format!("b{i}"),
+                                     "title": "Show tokens", "body": s.text})];
+        // A title is one line: a sample of several is a 400 before this.
+        if !s.text.trim_end().contains('\n') {
+            bodies.push(json!({"factory": FACTORY, "draft": format!("t{i}"),
+                               "title": s.text, "body": "b"}));
+        }
+        for body in bodies {
+            let (status, v) = r.call("POST", "/wizard/file", Some(body)).await;
+            assert_eq!(status, 422, "{:?}: {v}", s.shape);
+            let why = v["error"].as_str().unwrap();
+            assert!(why.contains(&format!("{:?}", s.shape)), "{why}");
+            assert!(!why.contains(&s.value), "{why}");
+        }
+    }
+    assert_eq!(r.world.sent(), 0, "nothing asked");
+    assert!(writes(&r.world).is_empty());
+}
+
+#[tokio::test]
+async fn a_draft_of_plain_lines_is_filed_as_it_was() {
+    let r = rig().await;
+    let plain = redact::plain_lines().join("\n");
+    let (status, v) = r
+        .call(
+            "POST",
+            "/wizard/file",
+            Some(json!({"factory": FACTORY, "draft": "plain", "title": "Plain", "body": plain})),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    let w = writes(&r.world);
+    let Write::FileTicket(new) = &w[0].what else {
+        panic!("{w:?}");
+    };
+    let tehas_ports::Body::Text(text) = &new.text else {
+        panic!("{new:?}");
+    };
+    assert!(text.ends_with(&plain), "{text}");
+    for (i, line) in redact::plain_lines().into_iter().enumerate() {
+        let (status, v) = r
+            .call(
+                "POST",
+                "/wizard/file",
+                Some(json!({"factory": FACTORY, "draft": format!("p{i}"),
+                            "title": line, "body": "b"})),
+            )
+            .await;
+        assert_eq!(status, 200, "{line}: {v}");
+    }
+}
+
 // --- who ----------------------------------------------------------------------------
 
 #[tokio::test]
@@ -1293,7 +1353,7 @@ async fn the_typed_forms_answer_the_bytes_the_routes_answer() {
     assert_eq!(
         answered(status, v).token(),
         Some(wizard_api::Token {
-            token: SCOPED.into(),
+            token: redact::Secret::new(SCOPED),
             expires_at: SCOPED_EXPIRES.into(),
             expires: 4_070_908_800,
         })

@@ -3,11 +3,11 @@ use std::process;
 use std::sync::Arc;
 use std::time::Duration;
 
+use redact::{Known, REMOVED};
 use testing::{TestDir, write_exe};
 use tokio::sync::{broadcast, mpsc};
 use workshop_sessions::line::{Kind, Line};
 use workshop_sessions::pacer::{HELD_LABEL, Input, Schedule, UNANSWERED_PROMPT};
-use workshop_sessions::scrub::{REMOVED, Scrub};
 use workshop_sessions::session::{Keep, KeptEnv, Passed, Session, Spec, pi_args};
 use workshop_sessions::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift};
 
@@ -109,21 +109,21 @@ fn later(n: i64) -> i64 {
 }
 
 fn start_with(program: PathBuf, seed: &[Line]) -> Running {
-    start_keeping(program, seed, Scrub::default(), long_shift())
+    start_keeping(program, seed, Known::default(), long_shift())
 }
 
 /// A session that knows `secret`.
 fn start_scrubbed(program: PathBuf, secret: &str) -> Running {
-    let scrub = Scrub::default();
+    let scrub = Known::default();
     scrub.add(secret);
     start_keeping(program, &[], scrub, long_shift())
 }
 
 fn start_shift(program: PathBuf, seed: &[Line], shift: Shift) -> Running {
-    start_keeping(program, seed, Scrub::default(), shift)
+    start_keeping(program, seed, Known::default(), shift)
 }
 
-fn start_keeping(program: PathBuf, seed: &[Line], scrub: Scrub, shift: Shift) -> Running {
+fn start_keeping(program: PathBuf, seed: &[Line], scrub: Known, shift: Shift) -> Running {
     start_in(dir(), program, seed, scrub, shift)
 }
 
@@ -133,10 +133,10 @@ fn start_over(beat: &serde_json::Value) -> Running {
     let path = workshop_sessions::session::beat_path(&dir.path().join("state"), FACTORY);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, beat.to_string()).unwrap();
-    start_in(dir, fake_pi(), &[], Scrub::default(), long_shift())
+    start_in(dir, fake_pi(), &[], Known::default(), long_shift())
 }
 
-fn start_in(dir: TestDir, program: PathBuf, seed: &[Line], scrub: Scrub, shift: Shift) -> Running {
+fn start_in(dir: TestDir, program: PathBuf, seed: &[Line], scrub: Known, shift: Shift) -> Running {
     start_telling(dir, program, seed, scrub, shift, None)
 }
 
@@ -144,7 +144,7 @@ fn start_telling(
     dir: TestDir,
     program: PathBuf,
     seed: &[Line],
-    scrub: Scrub,
+    scrub: Known,
     shift: Shift,
     passed: Option<mpsc::UnboundedSender<Passed>>,
 ) -> Running {
@@ -156,7 +156,7 @@ fn start_given(
     dir: TestDir,
     program: PathBuf,
     seed: &[Line],
-    scrub: Scrub,
+    scrub: Known,
     shift: Shift,
     passed: Option<mpsc::UnboundedSender<Passed>>,
     kept_env: KeptEnv,
@@ -254,7 +254,7 @@ async fn new_lines_are_announced() {
         )],
         state,
         skills: dir.path().join("skills"),
-        scrub: Scrub::default(),
+        scrub: Known::default(),
         passed: None,
         shell: None,
         pass_max_age: None,
@@ -554,6 +554,78 @@ async fn a_known_secret_is_kept_out_of_the_transcript_and_the_lines() {
     assert!(lines.iter().any(|l| l.text.contains(REMOVED)), "{lines:?}");
 }
 
+/// A session whose pi answers a sender's message with `reply`, settled:
+/// the chat's lines and the sender's answer, once both are kept.
+async fn answered_with(reply: &str) -> (Vec<Line>, String) {
+    let d = dir();
+    // The reply is read from the deltas, and the settle ends the turn.
+    let text = serde_json::to_string(reply).unwrap();
+    let records = [
+        r#"{"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}"#
+            .to_owned(),
+        format!(
+            r#"{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","delta":{text}}}}}"#
+        ),
+        r#"{"type":"agent_settled"}"#.to_owned(),
+    ]
+    .join("\n");
+    // A new agent's first prompt is where it left off; the sender's message
+    // goes in the turn after, so this pi answers every prompt alike.
+    let program = d.path().join("answering-pi");
+    write_exe(
+        &program,
+        &format!(
+            "#!/usr/bin/env bash\nwhile read -r _; do\ncat <<'RECORDS'\n{records}\nRECORDS\ndone\n"
+        ),
+    );
+    let r = start_with(program, &[]);
+    let id = send_as_sender(&r, "what does the log say?");
+    for _ in 0..200 {
+        if let Some(answer) = r.store.answer(FACTORY, id).unwrap() {
+            let lines = r.until("both replies", |l| said(l) == 2).await;
+            return (lines, answer);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no answer for the sender: {:?}", r.lines());
+}
+
+/// pi reads tokens the workshop was never told of: every shape of secret
+/// in its reply is hidden in the chat's line and in the answer a sender
+/// takes away (IND-G10 N7.2 X4, X5).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_shows_and_answers_no_secret_of_any_shape() {
+    let samples = redact::secret_samples();
+    let reply = samples
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let (lines, answer) = answered_with(&reply).await;
+    let shown: Vec<&Line> = lines
+        .iter()
+        .filter(|l| l.kind == Kind::Millwright)
+        .collect();
+    for s in &samples {
+        assert!(!answer.contains(&s.value), "{:?}: {answer}", s.shape);
+        for l in &lines {
+            assert!(!l.text.contains(&s.value), "{:?}: {l:?}", s.shape);
+        }
+    }
+    assert!(answer.contains(redact::HIDDEN), "{answer}");
+    assert!(shown[0].text.contains(redact::HIDDEN), "{shown:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_of_plain_lines_is_shown_and_answered_as_it_was() {
+    let plain = redact::plain_lines().join("\n");
+    let (lines, answer) = answered_with(&plain).await;
+    assert_eq!(answer, plain);
+    for l in lines.iter().filter(|l| l.kind == Kind::Millwright) {
+        assert_eq!(l.text, plain);
+    }
+}
+
 #[test]
 fn the_kept_environment_asks_for_four_names_and_no_other() {
     let asked = std::cell::RefCell::new(Vec::new());
@@ -572,7 +644,7 @@ async fn pi_gets_the_kept_environment_the_session_was_given() {
         "LANG" => None,
         k => Some(format!("/given/{k}")),
     });
-    let (scrub, shift) = (Scrub::default(), long_shift());
+    let (scrub, shift) = (Known::default(), long_shift());
     let r = start_given(dir(), fake_pi(), &[], scrub, shift, None, kept_env);
     let pid = r.file("pid-1").await;
     let environ = std::fs::read(format!("/proc/{}/environ", pid.trim())).unwrap();
@@ -743,7 +815,7 @@ async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
             env: vec![("FAKE_PI_LOG".to_string(), log.display().to_string())],
             state: state.clone(),
             skills: d.path().join("skills"),
-            scrub: Scrub::default(),
+            scrub: Known::default(),
             passed: None,
             shell: None,
             pass_max_age: None,
@@ -1011,7 +1083,7 @@ async fn a_pi_that_stops_after_refusing_leaves_the_first_prompt_for_the_next() {
 /// A shift whose outgoing agent says `KEY` in its handover, in a session that
 /// knows it, after `pad` characters.
 async fn handover_of_the_key(pad: usize) -> Running {
-    let scrub = Scrub::default();
+    let scrub = Known::default();
     scrub.add(KEY);
     let shift = Shift {
         hours: 8,
@@ -1836,7 +1908,7 @@ async fn a_settled_pass_is_told_with_its_shift_for_the_line_record() {
         dir(),
         fake_pi(),
         &[],
-        Scrub::default(),
+        Known::default(),
         long_shift(),
         Some(tx),
     );
@@ -1859,7 +1931,7 @@ async fn a_command_the_merge_guard_held_is_counted_for_the_line_record() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let d = dir();
     std::fs::write(d.path().join("log/guard-hold"), "").unwrap();
-    let r = start_telling(d, fake_pi(), &[], Scrub::default(), long_shift(), Some(tx));
+    let r = start_telling(d, fake_pi(), &[], Known::default(), long_shift(), Some(tx));
     r.log_until("starts", |t| t.trim() == "1").await;
     r.session.input(Input::Tick(later(1)));
     let p = tokio::time::timeout(Duration::from_secs(10), rx.recv())
@@ -1963,7 +2035,7 @@ async fn a_start_removes_scratch_an_earlier_service_left() {
     let stale = dir.path().join("state/tmp").join(FACTORY).join("clone");
     std::fs::create_dir_all(&stale).unwrap();
     std::fs::write(stale.join("pack"), "x".repeat(10_000)).unwrap();
-    let r = start_in(dir, fake_pi(), &[], Scrub::default(), long_shift());
+    let r = start_in(dir, fake_pi(), &[], Known::default(), long_shift());
     r.file("tmpdir-1").await;
     assert!(!stale.exists());
     assert!(scratch_of(&r).join("left-1").is_file());

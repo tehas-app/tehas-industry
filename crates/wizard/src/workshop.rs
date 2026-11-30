@@ -8,6 +8,7 @@
 //! goes to the workshop's own address on this machine. Each carries the wizard's
 //! key, which no error, log line or URL holds.
 
+use std::fmt;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -33,10 +34,25 @@ pub const SESSION_HEADER: &str = "x-industry-session";
 pub const SESSION_GONE: &str = "the workshop does not take the session";
 
 /// What the workshop answered: its status and its JSON, or `{}`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Answer {
     pub status: u16,
     pub body: Value,
+}
+
+// The `token` route's body holds the read token: its Debug shows
+// `Secret(..)` in its place, and the body itself stays the wire.
+impl fmt::Debug for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut body = self.body.clone();
+        if let Some(t) = body.get_mut("token") {
+            *t = Value::String("Secret(..)".to_owned());
+        }
+        f.debug_struct("Answer")
+            .field("status", &self.status)
+            .field("body", &body)
+            .finish()
+    }
 }
 
 /// What the workshop's `who` route answers of a person and a factory's
@@ -66,7 +82,7 @@ pub struct Standing {
 /// the wizard never reads it, only has the body pass it by.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadToken {
-    pub token: String,
+    pub token: Secret,
     pub expires: u64,
 }
 
@@ -102,10 +118,11 @@ impl Answer {
     pub fn token(&self) -> Option<ReadToken> {
         let b = &self.body;
         Some(ReadToken {
-            token: b["token"]
-                .as_str()
-                .filter(|t| !t.is_empty() && t.bytes().all(|c| c.is_ascii_graphic()))?
-                .to_owned(),
+            token: Secret::new(
+                b["token"]
+                    .as_str()
+                    .filter(|t| !t.is_empty() && t.bytes().all(|c| c.is_ascii_graphic()))?,
+            ),
             expires: b["expires"].as_u64()?,
         })
     }
@@ -176,7 +193,7 @@ impl Workshop {
         body: Option<Value>,
     ) -> Result<Answer, String> {
         let unreachable = || "workshop could not be reached".to_owned();
-        let mut key = HeaderValue::from_str(self.key.text()).map_err(|_| unreachable())?;
+        let mut key = HeaderValue::from_str(self.key.expose()).map_err(|_| unreachable())?;
         key.set_sensitive(true);
         let mut req = Request::builder()
             .method(method)

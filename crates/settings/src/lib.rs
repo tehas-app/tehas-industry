@@ -329,6 +329,7 @@ use secrets::is_industry_env;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use decision::Priority;
@@ -1224,23 +1225,10 @@ pub const GITHUB_CLIENT_SECRET: &str = "INDUSTRY_GITHUB_CLIENT_SECRET";
 /// never pushed to the factory as a token.
 pub const FACTORY_APP_KEY: &str = "INDUSTRY_FACTORY_APP_KEY";
 
-/// The token a factory's cycles used before tehas v0.27.0, which refuses it:
-/// `factory create` leaves it out of the factory's tokens.
+/// The token a factory's cycles used before tehas v0.27.0, which refuses it.
+/// `factory create` leaves it out of the factory's tokens, and
+/// `industry upgrade` unsets it (the rewrite's unused secrets).
 pub const CYCLE_TOKEN: &str = "GH_CYCLE_TOKEN";
-
-/// The warnings about what is no longer used, from `secrets` (industry's
-/// shared layer as text): [`CYCLE_TOKEN`], which an older industry wrote in
-/// a factory's own layer and `factory create` leaves out.
-pub fn obsolete(secrets: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    if envfile::value_of(secrets, CYCLE_TOKEN).is_some() {
-        out.push(format!(
-            "{CYCLE_TOKEN} is no longer used: industry acts as the app in [github]; \
-             remove it with industry secrets unset {CYCLE_TOKEN}"
-        ));
-    }
-    out
-}
 
 /// What `secrets` holds that industry refuses: every line the secrets
 /// file's grammar does not take ([`envfile`]), then a person's token, where
@@ -1675,7 +1663,8 @@ fn secret_owners(
     owners
 }
 
-/// A gateway key is at least this long, so it cannot be guessed.
+/// A gateway key is at least this long, so it cannot be guessed. The keys
+/// the workshop takes from the wizard and Obeya are held to it too.
 pub const GATEWAY_KEY_MIN: usize = 32;
 
 /// The settings of a factory's MCP server, which industry sets for a
@@ -3266,6 +3255,314 @@ fn credential(file: &str, place: &str) -> String {
     )
 }
 
+/// The problem of a value at `place` in `file` that looks like a secret. It
+/// names where and the shape, never the value.
+fn secret_value(file: &str, place: &str, shape: redact::Shape) -> String {
+    format!(
+        "{file}: {place} holds what looks like a secret ({shape:?}); secrets go in industry's secrets, never in the repository"
+    )
+}
+
+/// Adds `place` to `found` once.
+fn found_at(found: &mut Vec<(String, redact::Shape)>, place: String, shape: redact::Shape) {
+    if !found.iter().any(|(p, _)| *p == place) {
+        found.push((place, shape));
+    }
+}
+
+/// The words that may stand beside an expansion in a span that looks
+/// secret: an authorization's scheme, lower case.
+const SCHEMES: [&str; 3] = ["bearer", "basic", "token"];
+
+/// Whether a span that looks secret is read from elsewhere when the file
+/// runs, such as `Bearer ${TEHAS_NAME}`: it holds an expansion, and with
+/// each expansion taken out what is left is only quotes, spaces and
+/// [`SCHEMES`]. Any other word left is the file's own, so the span counts.
+/// An expansion is `$NAME` or `${NAME}` whose name redact does not take
+/// for a secret: a token is made of a variable's letters.
+fn is_expansion(span: &str) -> bool {
+    let mut left = String::new();
+    let mut expansions = 0;
+    let mut rest = span;
+    while let Some(at) = rest.find('$') {
+        left.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let (braced, inner) = match after.strip_prefix('{') {
+            Some(inner) => (true, inner),
+            None => (false, after),
+        };
+        let len = inner.len() - inner.trim_start_matches(is_variable_char).len();
+        let name = &inner[..len];
+        let tail = &inner[len..];
+        let closed = if braced {
+            tail.strip_prefix('}')
+        } else {
+            Some(tail)
+        };
+        match closed {
+            Some(tail) if is_variable_name(name) && redact::holds_secret(name).is_none() => {
+                expansions += 1;
+                rest = tail;
+            }
+            _ => {
+                left.push('$');
+                rest = after;
+            }
+        }
+    }
+    left.push_str(rest);
+    expansions > 0
+        && left
+            .split_whitespace()
+            .map(|w| w.trim_matches(['"', '\'']))
+            .filter(|w| !w.is_empty())
+            .all(|w| SCHEMES.contains(&w.to_ascii_lowercase().as_str()))
+}
+
+/// Each default or alternative written in an expansion of `text`, the
+/// `word` of `${NAME:-word}`, `${NAME=word}` and the like, up to the first
+/// `}`. redact takes no token right after a `-`, so it reads each alone.
+fn expansion_defaults(text: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    for (at, _) in text.match_indices("${") {
+        let inner = &text[at + 2..];
+        let len = inner.len() - inner.trim_start_matches(is_variable_char).len();
+        let op = &inner[len..];
+        let op = op.strip_prefix(':').unwrap_or(op);
+        if !op.starts_with(['-', '=', '+', '?']) {
+            continue;
+        }
+        let start = text.len() - op.len() + 1;
+        let end = text[start..]
+            .find(['}', '\n'])
+            .map_or(text.len(), |i| start + i);
+        if start < end {
+            found.push(start..end);
+        }
+    }
+    found
+}
+
+/// Whether `c` can stand in a credential word: a letter, a digit or one of
+/// `_-.+=~`. A `/` is left out, so a path after an expansion is no word of
+/// the file.
+fn is_credential_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '=' | '~')
+}
+
+/// Where the span of `text` that redact ends at `end` stops for
+/// [`is_expansion`]: past the `}` of an expansion redact cut, then on
+/// through the characters a credential word holds, stepping over each
+/// closed `$NAME` or `${NAME}` in the run. So a word written straight after
+/// an expansion, or after two, counts, and punctuation after it, such as
+/// a URL's `@host` or a closing quote, does not.
+fn span_end(text: &str, start: usize, end: usize) -> usize {
+    let mut end = end;
+    let span = &text[start..end];
+    if let Some(open) = span.rfind("${")
+        && !span[open..].contains('}')
+        && let Some(close) = text[end..].find(['}', '\n'])
+        && text[end + close..].starts_with('}')
+    {
+        end += close + 1;
+    }
+    loop {
+        end = text[end..]
+            .find(|c: char| !is_credential_char(c))
+            .map_or(text.len(), |i| end + i);
+        let Some(after) = text[end..].strip_prefix('$') else {
+            return end;
+        };
+        let (braced, inner) = match after.strip_prefix('{') {
+            Some(inner) => (true, inner),
+            None => (false, after),
+        };
+        let len = inner.len() - inner.trim_start_matches(is_variable_char).len();
+        if len == 0 || (braced && !inner[len..].starts_with('}')) {
+            return end;
+        }
+        end = text.len() - inner.len() + len + usize::from(braced);
+    }
+}
+
+/// The spans of `text`, a file the shell sources or one value of it, that
+/// look secret and are not read from elsewhere when it runs, in order. A
+/// token's prefix inside a word (`NOTE=abc_ghp_...`) counts as redact's gate
+/// counts it, though the mask's [`redact::find`] leaves it. Each span is
+/// read on to [`span_end`] before [`is_expansion`] sees it.
+fn secret_spans(text: &str) -> Vec<(redact::Shape, Range<usize>)> {
+    let defaults = expansion_defaults(text).into_iter().flat_map(|d| {
+        redact::find(&text[d.clone()])
+            .into_iter()
+            .map(move |(shape, r)| (shape, d.start + r.start..d.start + r.end))
+    });
+    let mut spans: Vec<(redact::Shape, Range<usize>)> = redact::find(text)
+        .into_iter()
+        .chain(defaults)
+        .chain(redact::inside_words(text))
+        .filter(|(_, r)| !is_expansion(&text[r.start..span_end(text, r.start, r.end)]))
+        .collect();
+    spans.sort_by_key(|(_, r)| r.start);
+    spans
+}
+
+/// Whether a `#` before the end of `line` opens a comment: one at the
+/// start of a word and outside quotes. A line that starts inside a quote
+/// opened above reads wrong here, and then a span counts that might not.
+fn is_commented(line: &str) -> bool {
+    let mut quote = None;
+    let mut word_start = true;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('"'), '\\') | (None, '\\') => {
+                chars.next();
+            }
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '#') if word_start => return true,
+            _ => {}
+        }
+        word_start = quote.is_none() && matches!(c, ' ' | '\t' | ';' | '&' | '|' | '(');
+    }
+    false
+}
+
+/// The places in a file the shell sources whose value looks like a secret:
+/// the variable whose value holds it, or the line when no variable's does,
+/// as in a comment. A variable that [`secrets_in_env`] refuses by its name
+/// is left to it, so it is said once; a span outside that variable's value,
+/// such as one in a comment after it, still counts here. Each value is read
+/// as written and without its quotes, as the command it reaches gets it,
+/// since a quote before `--password` hides the flag.
+fn secret_values_in_env(text: &str) -> Vec<(String, redact::Shape)> {
+    let named = secrets_in_env(text);
+    let said = |name: &str| named.iter().any(|n| n == name);
+    let set = assignments(text);
+    let mut found = Vec::new();
+    for (name, value) in &set {
+        if said(name) {
+            continue;
+        }
+        let value = unquoted(value);
+        if let Some((shape, _)) = secret_spans(&value).into_iter().next() {
+            found_at(&mut found, name.clone(), shape);
+        }
+    }
+    for (shape, r) in secret_spans(text) {
+        let line_start = text[..r.start].rfind('\n').map_or(0, |i| i + 1);
+        let before: Vec<(&str, &str)> = names_set_in(&text[line_start..r.start]).collect();
+        // The nearest `NAME=` before the span whose value, as the shell
+        // reads it, holds the span, outside a comment.
+        let holder = before.into_iter().rev().find_map(|(name, after)| {
+            let value_at = r.start - after.len();
+            let written = &text[value_at..];
+            let holds = set.iter().any(|(n, v)| {
+                n == name && written.starts_with(v.as_str()) && r.end <= value_at + v.len()
+            });
+            (holds && !is_commented(&text[line_start..value_at])).then_some(name)
+        });
+        let place = match holder {
+            Some(name) if said(name) => continue,
+            Some(name) => name.to_owned(),
+            None => format!("line {}", text[..r.start].matches('\n').count() + 1),
+        };
+        found_at(&mut found, place, shape);
+    }
+    found
+}
+
+/// How a committed file is read for the value check.
+#[derive(Clone, Copy)]
+enum Kind {
+    Toml,
+    Json,
+    Env,
+}
+
+/// The problems of the values in `text`, the file `file` of the settings
+/// repository, that look like a secret. TOML that does not parse has none
+/// here: its own reader says why, masked ([`parse_error`]). JSON that does
+/// not parse is a problem here, as industry's own `models.json` has no
+/// other reader without a `[gateway]`.
+fn secret_values(file: &str, text: &str, kind: Kind) -> Vec<String> {
+    let mut found = Vec::new();
+    let tree = match kind {
+        Kind::Toml => text
+            .parse::<toml::Table>()
+            .ok()
+            .and_then(|t| serde_json::to_value(t).ok()),
+        Kind::Json => match serde_json::from_str(text) {
+            Ok(tree) => Some(tree),
+            Err(e) => return vec![parse_error(file, e)],
+        },
+        Kind::Env => {
+            found = secret_values_in_env(text);
+            None
+        }
+    };
+    // Each key and string of the tree, by the path [`credentials`] names it
+    // with: a JSON file's in its order, a TOML file's by key. A key that
+    // looks secret is named by where it stands, and is masked in the paths
+    // under it, so the problem never holds it.
+    let mut stack: Vec<(String, &serde_json::Value)> =
+        tree.iter().map(|v| (String::new(), v)).collect();
+    while let Some((path, v)) = stack.pop() {
+        let mut under = Vec::new();
+        match v {
+            serde_json::Value::Object(fields) => {
+                for (key, value) in fields {
+                    let shape = redact::holds_secret(key);
+                    let key = match shape {
+                        Some(_) => redact::mask(key),
+                        None => key.clone(),
+                    };
+                    let at = if path.is_empty() {
+                        key
+                    } else {
+                        format!("{path}.{key}")
+                    };
+                    if let Some(shape) = shape {
+                        let place = if path.is_empty() {
+                            "a key at the top".to_owned()
+                        } else {
+                            format!("a key in {path}")
+                        };
+                        found_at(&mut found, place, shape);
+                    }
+                    under.push((at, value));
+                }
+            }
+            serde_json::Value::Array(items) => {
+                under.extend(
+                    items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, item)| (format!("{path}[{i}]"), item)),
+                );
+            }
+            serde_json::Value::String(s) => {
+                if let Some(shape) = redact::holds_secret(s) {
+                    found_at(&mut found, path, shape);
+                }
+            }
+            _ => {}
+        }
+        stack.extend(under.into_iter().rev());
+    }
+    found
+        .into_iter()
+        .map(|(place, shape)| secret_value(file, &place, shape))
+        .collect()
+}
+
+/// A parser's error about `file`, with what looks secret in it hidden: the
+/// error quotes the line it stopped at.
+fn parse_error(file: &str, e: impl std::fmt::Display) -> String {
+    redact::mask(&format!("{file}: {e}"))
+}
+
 /// The factories of the tree under `root`, by name and directory, in name
 /// order, and what refuses the rest: the one reading of `factories/` that
 /// [`load_each`] and [`rewrite`] share. An entry is a factory when it is a
@@ -3347,9 +3644,18 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         Ok(text) => text,
         Err(e) => return Err(Problems(vec![format!("industry.toml: {e}")])),
     };
+    // A value that looks secret stops the load before any check that would
+    // print a value.
+    let mut secrets = secret_values("industry.toml", &text, Kind::Toml);
+    if let Ok(models) = std::fs::read_to_string(root.join(MODELS)) {
+        secrets.extend(secret_values(MODELS, &models, Kind::Json));
+    }
+    if !secrets.is_empty() {
+        return Err(Problems(secrets));
+    }
     let file: IndustryFile = match toml::from_str(&text) {
         Ok(f) => f,
-        Err(e) => return Err(Problems(vec![format!("industry.toml: {e}")])),
+        Err(e) => return Err(Problems(vec![parse_error("industry.toml", e)])),
     };
     let ignored = ignored_notes("industry.toml", &text, &INDUSTRY_IGNORED);
 
@@ -4045,6 +4351,26 @@ fn factory(
         }
     };
 
+    // A value that looks secret stops the factory before any check that
+    // would print a value.
+    let committed = [
+        ("factory.toml", Kind::Toml),
+        ("instance.env", Kind::Env),
+        ("millwright.env", Kind::Env),
+        (MODELS, Kind::Json),
+        ("settings.json", Kind::Json),
+    ];
+    for (f, kind) in committed {
+        if present.iter().any(|p| p == f)
+            && let Ok(t) = read(f)
+        {
+            problems.extend(secret_values(&format!("{at}/{f}"), &t, kind));
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+
     let env = text("instance.env", &mut problems);
     if let Some(env) = &env {
         if !env_is_readable(env) {
@@ -4114,7 +4440,7 @@ fn factory(
         return Err(problems);
     };
     let file: Option<FactoryFile> = toml::from_str(&raw)
-        .map_err(|e| problems.push(format!("{at}/factory.toml: {e}")))
+        .map_err(|e| problems.push(parse_error(&format!("{at}/factory.toml"), e)))
         .ok();
     let Some(file) = file else {
         return Err(problems);

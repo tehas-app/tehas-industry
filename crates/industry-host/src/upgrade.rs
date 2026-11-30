@@ -330,27 +330,12 @@ pub fn run<R: HostRunner>(
     // Settings this program cannot read (a table a newer release added,
     // merged before the upgrade) do not stop it before the new release's
     // `settings check` has judged them: the release is read with the ID
-    // written in `[github] app_id` meanwhile. What is no longer used is said
-    // only of settings this program read.
+    // written in `[github] app_id` meanwhile.
     // This release reads the settings as the rewrite leaves them, the app's
     // ID moved into `[github]`.
     let loaded = settings_phase::load(&pending.copy.0);
     let app_id = match &loaded {
-        Ok(s) => {
-            // A name the rewrite unsets is not told to a person to unset.
-            let unsets = |line: &String| {
-                pending
-                    .unset
-                    .iter()
-                    .filter(|(f, _)| f.is_none())
-                    .flat_map(|(_, names)| names)
-                    .any(|(n, _)| line.starts_with(n))
-            };
-            for line in settings::obsolete(&tokens).iter().filter(|l| !unsets(l)) {
-                say(line);
-            }
-            settings::app_id(s)?
-        }
+        Ok(s) => settings::app_id(s)?,
         Err(e) => {
             say(&format!(
                 "this release cannot read the settings; the new release's check judges them: {}",

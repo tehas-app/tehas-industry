@@ -26,8 +26,6 @@ const USER: &str = "incus exec a --cwd /home/tehas -- runuser -u tehas --";
 const CLEAN: &str = "incus exec a --cwd /home/tehas -- runuser -u tehas -- \
                      timeout --kill-after=30s 1500 env HOME=/home/tehas \
                      /home/tehas/tehas/bin/tehasbot clean";
-const API: &str =
-    r#"{"api": 1, "repo": "acme/web", "features": ["history", "clean", "cycle-writes"]}"#;
 const CYCLES: &str = r#"{"api": 1, "time": "2026-11-12T09:14:07Z", "filesystems": [], "cycles": {"state": "read", "list": []}}"#;
 const HISTORY: &str = r#"{"api": 1, "runs": [], "next": null}"#;
 
@@ -82,7 +80,7 @@ fn host(percent: u64) -> Rec {
             r#"{"status":"Running","disk":{"root":{"usage":7340032}}}"#,
             "",
         )
-        .with(&tehas("api --json"), 0, API, "")
+        .with(&tehas("api --json"), 0, &crate::common::api_needed(&[]), "")
         .with(&cycles(), 0, CYCLES, "")
         .with(&tehas("history --json"), 0, HISTORY, "")
 }

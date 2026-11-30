@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use factory_api::ISSUE_MAX;
 use serde_json::{Value, json};
 
 /// The fragment's own version, not tehas's `bridge`.
@@ -47,7 +48,6 @@ pub const NOTE_TEXTS: [&str; 2] = [
 const MENU_MAX: usize = 4;
 const NOTES_MAX: usize = 200;
 const NOTES_PER_TICKET: usize = 3;
-const ISSUE_MAX: u64 = 999_999_999;
 
 /// A fragment as the poll read it, and when, in seconds since the epoch.
 #[derive(Clone, Debug, PartialEq)]
@@ -315,7 +315,7 @@ fn item(m: &Value, obeya: &str, factory: &str, opens: &[String]) -> Option<Value
 }
 
 /// A ticket note's issue and text, when `n` is one: an issue of 1 to
-/// 999999999 and one of [`NOTE_TEXTS`]. Any link Obeya gives is not read.
+/// [`ISSUE_MAX`] and one of [`NOTE_TEXTS`]. Any link Obeya gives is not read.
 fn note(n: &Value) -> Option<(u64, &'static str)> {
     let issue = n["issue"]
         .as_u64()

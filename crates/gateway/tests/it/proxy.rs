@@ -370,6 +370,12 @@ async fn gateway_models(servers: &[(SocketAddr, Option<&[&str]>)]) -> Gw {
 
 /// [`gateway`] with pool `main`'s servers as written in the file.
 async fn gateway_of(list: Vec<String>) -> Gw {
+    gateway_edited(list, |_| {}).await
+}
+
+/// [`gateway_of`] with the parsed settings changed by `edit` before the
+/// gateway starts: what a file cannot say, as a token the file would refuse.
+async fn gateway_edited(list: Vec<String>, edit: impl FnOnce(&mut Config)) -> Gw {
     let text = format!(
         r#"
 listen = "127.0.0.1:0"
@@ -405,6 +411,8 @@ key_env = "PERSON"
         _ => None,
     })
     .unwrap();
+    let mut config = config;
+    edit(&mut config);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
@@ -1066,6 +1074,54 @@ async fn a_server_without_a_token_gets_no_authorization() {
     let gw = gateway(&[first, up.addr]).await;
     chat(&gw, r#"{"model":"chat"}"#).await;
     assert!(up.seen()[0].headers.get("authorization").is_none());
+}
+
+/// A server token that cannot be a header value. The settings refuse one,
+/// so the gateway is given it here past them.
+const NOT_A_HEADER: &str = "the-pool-token\nx-injected: 1";
+
+fn bad_token(config: &mut Config) {
+    let main = config.pools.get_mut("main").unwrap();
+    main.servers[0].token = Some(gateway::config::Secret::new(NOT_A_HEADER));
+}
+
+/// A token that cannot go in the header stops the call: it is not sent on
+/// without its `Authorization`, to that server or the next (IND-G10 A9).
+#[tokio::test]
+async fn a_token_that_cannot_be_a_header_stops_the_call() {
+    let (up, next) = (upstream().await, upstream().await);
+    let urls = [up.addr, next.addr].map(|a| format!("{{ url = \"http://{a}/v1\" }}"));
+    let gw = gateway_edited(urls.to_vec(), bad_token).await;
+    let resp = chat(&gw, r#"{"model":"chat","messages":[]}"#).await;
+    assert_eq!(resp.status(), 502);
+    let said = text(resp).await;
+    assert!(said.contains("token"), "{said}");
+    assert!(!said.contains(NOT_A_HEADER), "{said}");
+    assert!(up.seen().is_empty(), "nothing went to the server");
+    assert!(next.seen().is_empty(), "nor to the next one");
+}
+
+/// The same for the models list: the server is not asked, and the others
+/// still answer.
+#[tokio::test]
+async fn models_does_not_ask_a_server_whose_token_cannot_be_a_header() {
+    let (a, b) = (upstream().await, upstream().await);
+    let list = vec![
+        format!("{{ url = \"http://{}/v1\", models = [\"coder\"] }}", a.addr),
+        format!("{{ url = \"http://{}/v1\", models = [\"chat\"] }}", b.addr),
+    ];
+    let gw = gateway_edited(list, bad_token).await;
+    let resp = send(&gw, "GET", "/main/v1/models", Some(KEY), "").await;
+    assert_eq!(resp.status(), 200);
+    let list: Value = serde_json::from_str(&text(resp).await).unwrap();
+    let ids: Vec<&str> = list["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["chat"]);
+    assert_eq!((a.seen().len(), b.seen().len()), (0, 1));
 }
 
 #[tokio::test]

@@ -303,6 +303,92 @@ fn a_text_that_still_holds_a_marker_is_refused() {
     assert!(om::text(&d, REPO).is_err());
 }
 
+fn draft_with(title: &str, body: &str) -> om::Draft {
+    om::Draft {
+        kind: om::Kind::File,
+        fingerprint: FP.into(),
+        priority: "p3".into(),
+        title: title.into(),
+        body: body.into(),
+    }
+}
+
+/// A draft quotes the live product's logs, and the issue may be public:
+/// a title or body that holds any shape of secret is refused, naming the
+/// shape and not the value (IND-G10 N7.2 X10).
+#[test]
+fn a_draft_that_holds_a_secret_is_refused() {
+    for s in redact::secret_samples() {
+        for d in [
+            draft_with("shop: a title", &s.text),
+            draft_with(&s.text, "## What the live product shows\n"),
+        ] {
+            let why = om::text(&d, REPO).expect_err(&format!("{:?}", s.shape));
+            assert!(why.contains(&format!("{:?}", s.shape)), "{why}");
+            assert!(!why.contains(&s.value), "{why}");
+        }
+    }
+}
+
+/// A value split by a character the neutral pass drops is joined again by
+/// that pass, so the draft is refused all the same: as written it may hold
+/// no secret, but as filed it would.
+#[test]
+fn a_secret_split_by_a_hidden_character_is_refused() {
+    for hidden in ['\u{200b}', '\u{200d}', '\u{ad}', '\u{2060}', '\u{feff}'] {
+        for s in redact::secret_samples() {
+            let half = s.value.chars().count() / 2;
+            let at = s.value.char_indices().nth(half).map(|(i, _)| i).unwrap();
+            let split = format!("{}{hidden}{}", &s.value[..at], &s.value[at..]);
+            let text = s.text.replace(&s.value, &split);
+            assert_ne!(text, s.text, "{:?}", s.shape);
+            for d in [
+                draft_with("shop: a title", &text),
+                draft_with(&text, "## What the live product shows\n"),
+            ] {
+                let why = om::text(&d, REPO).expect_err(&format!("{:?} {hidden:?}", s.shape));
+                assert!(!why.contains(&s.value), "{why}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_draft_of_plain_lines_is_filed_as_it_was() {
+    let plain = redact::plain_lines().join("\n");
+    let (title, body) = om::text(&draft_with("shop: a title", &plain), REPO).unwrap();
+    assert_eq!(title, "shop: a title");
+    // The neutral pass quotes a mention as ever; every other line stands.
+    for line in redact::plain_lines().iter().filter(|l| !l.contains('@')) {
+        assert!(body.contains(line.as_str()), "{line}: {body}");
+    }
+    for line in redact::plain_lines() {
+        om::text(&draft_with(&line, "b"), REPO).unwrap();
+    }
+}
+
+/// Through a pass: the draft is not filed, the problem names the shape
+/// alone, and the next pass does not say it again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_pass_files_no_draft_that_holds_a_secret() {
+    for s in redact::secret_samples() {
+        let text = serde_json::json!({"om": 1, "draft": {
+            "action": "file", "fingerprint": FP, "priority": "p3",
+            "title": "shop: a title", "body": s.text,
+        }})
+        .to_string();
+        let e = entry("a.json", text);
+        let w = shop();
+        let mut st = State::default();
+        let r = pass(std::slice::from_ref(&e), &mut st, site(&w)).await;
+        assert_eq!(r.problems.len(), 1, "{:?}: {:?}", s.shape, r.problems);
+        assert!(!r.problems[0].contains(&s.value), "{:?}", r.problems);
+        assert!(writes(&w).is_empty(), "{:?}", s.shape);
+        let r = pass(&[e], &mut st, site(&w)).await;
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+    }
+}
+
 /// A refused draft is said once: that version of the file is recorded, so
 /// a later pass neither files it nor says it again.
 #[tokio::test(flavor = "current_thread")]
