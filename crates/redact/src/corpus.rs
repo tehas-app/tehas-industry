@@ -145,6 +145,7 @@ pub fn plain_lines() -> Vec<String> {
         "the bearer of news",
         "theghs_word and ghp_short",
         "sk-ssh-ed25519@openssh.com AAAAmadeup someone@host",
+        "sk-ecdsa-sha2-nistp256@openssh.com AAAAmadeup someone@host",
         "git@github.com:o/r",
         "https://example.org/o/r and https://example.org/a:b",
         "max_tokens: 4096",

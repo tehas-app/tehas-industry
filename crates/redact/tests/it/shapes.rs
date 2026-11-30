@@ -113,17 +113,11 @@ fn plain_lines_stay_as_they_are() {
     }
 }
 
-/// OpenSSH's security key types start `sk-` and one is long enough to read
-/// as a model key. A public key line is no secret (G10 slice S6). Not in
-/// the shared corpus while workshop-sessions' own mask, which hides it, is
-/// held equal to this one.
+/// OpenSSH's security key types start `sk-`, and one is long enough to read
+/// as a model key: the plain lines hold both (G10 slice S6). The rule looks
+/// at what follows the word, so a model key before another `@` still counts.
 #[test]
-fn an_ssh_key_type_is_no_model_key() {
-    for kind in ["sk-ecdsa-sha2-nistp256", "sk-ssh-ed25519"] {
-        let line = format!("{kind}@openssh.com AAAAmadeup someone@host");
-        assert_eq!(find(&line), [], "{line}");
-        assert_eq!(mask(&line), line);
-    }
+fn an_ssh_key_type_is_no_model_key_and_a_model_key_stays_one() {
     let key = format!("sk-{}", "madeupkey".repeat(4));
     assert_eq!(
         holds_secret(&format!("{key}@example.org")),
