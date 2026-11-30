@@ -65,6 +65,7 @@ pub const FILED: &str = "This ticket was filed. It carries on on its page.";
 pub const NOTHING_TO_FILE: &str = "There is no ticket to file yet.";
 pub const COUNT_CHANGED: &str = "The number of drafts changed. Look at the list again.";
 pub const WORKSHOP_DOWN: &str = "The wizard cannot reach the sign-in just now. Try again soon.";
+pub const UNCOUNTED: &str = "The wizard cannot count this just now, so it did not go through. Try again soon. Your draft is kept.";
 
 fn cannot_file(repo: &str) -> String {
     format!("You can't open issues on {repo}, so a ticket can't be filed from here.")
@@ -900,6 +901,12 @@ impl<M: Model + 'static> App<M> {
                 return stale_answer(&stale, row.version);
             }
         };
+        // Counted before it is kept: a message the limits cannot see is
+        // refused, not let through.
+        if let Err(e) = self.store.note_message(c.factory, &p.login, now) {
+            self.running().remove(&row.id);
+            return uncounted(&e, version);
+        }
         let step = match self.store.say(row.id, text, now) {
             Ok(s) => s,
             Err(e) => {
@@ -907,7 +914,6 @@ impl<M: Model + 'static> App<M> {
                 return broken(&e);
             }
         };
-        let _ = self.store.note_message(c.factory, &p.login, now);
         let factory = c.factory.to_owned();
         let draft = row.id;
         tokio::spawn(async move {
@@ -1008,6 +1014,14 @@ impl<M: Model + 'static> App<M> {
             .unwrap_or_else(|_| broken("store: a filing task ended early"))
     }
 
+    /// Gives back the use of a press that filed nothing. One that cannot be
+    /// given back stays counted, which only ever holds the limit tighter.
+    fn unfiled(&self, press: &Press, now: i64) {
+        if let Err(e) = self.store.unnote_filed(&press.factory, &press.login, now) {
+            eprintln!("industry-wizard: a press that filed nothing stays counted: {e}");
+        }
+    }
+
     /// `file` under the draft's lock.
     async fn file_held(&self, press: &Press) -> Response<Out> {
         let (session, draft, version) = (press.session.as_str(), press.draft, press.version);
@@ -1053,6 +1067,11 @@ impl<M: Model + 'static> App<M> {
             Ok(v) => v,
             Err(stale) => return stale_answer(&stale, row.version),
         };
+        // Counted before it is filed: once the issue is filed, a failed
+        // count could only be dropped or answered as a failure.
+        if let Err(e) = self.store.note_filed(&press.factory, &press.login, now) {
+            return uncounted(&e, version);
+        }
         let a = match self
             .workshop
             .file(session, &press.factory, &key, title, body)
@@ -1060,6 +1079,7 @@ impl<M: Model + 'static> App<M> {
         {
             Ok(a) => a,
             Err(_) => {
+                self.unfiled(press, now);
                 return answer(
                     StatusCode::BAD_GATEWAY,
                     &json!({"error": WORKSHOP_DOWN, "version": version}),
@@ -1073,19 +1093,22 @@ impl<M: Model + 'static> App<M> {
                 if let Err(e) = self.store.mark_filed(row.id, number, url) {
                     return broken(&e);
                 }
-                let _ = self.store.note_filed(&press.factory, &press.login, now);
                 let _ = self
                     .store
                     .append(row.id, Who::Note, &format!("Filed as #{number}."), now);
                 answer(StatusCode::OK, &json!({"number": number, "url": url}))
             }
-            (401, _) => answer(
-                StatusCode::UNAUTHORIZED,
-                &json!({"error": SIGN_IN, "sign_in": true, "version": version}),
-            ),
+            (401, _) => {
+                self.unfiled(press, now);
+                answer(
+                    StatusCode::UNAUTHORIZED,
+                    &json!({"error": SIGN_IN, "sign_in": true, "version": version}),
+                )
+            }
             // The workshop's words as they are: a 409 says an earlier press may
             // have filed, and the person checks GitHub before filing again.
             (status, _) => {
+                self.unfiled(press, now);
                 let status = StatusCode::from_u16(status)
                     .ok()
                     .filter(|s| s.is_client_error())
@@ -1095,6 +1118,16 @@ impl<M: Model + 'static> App<M> {
             }
         }
     }
+}
+
+/// A request whose use the store could not count. The store's words name no
+/// person and no text, so they may be logged.
+fn uncounted(e: &str, version: u32) -> Response<Out> {
+    eprintln!("industry-wizard: a use not counted, so refused: {e}");
+    answer(
+        StatusCode::SERVICE_UNAVAILABLE,
+        &json!({"error": UNCOUNTED, "version": version}),
+    )
 }
 
 /// A press of "File it on GitHub", owned, so its task outlives the request.
