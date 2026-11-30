@@ -1,0 +1,21 @@
+# How this repository is kept, for the tehas system. Each table has one
+# owner; [standard] and [platform] are scripts/architecture.py's for now.
+[standard]
+url = "https://github.com/tehas-app/tehas-standard"
+version = "v2.1"
+
+# The toolchains this repository builds or checks with, at the majors the
+# standard allows. List only the ones the repository uses.
+[platform]
+rust = "1.x"
+typescript = "7.x"
+
+[checks]
+# What this repository vendors from the standard at this version, and
+# each file's sha256 (coding standard v2.1 section 4.3). Written by
+# tehas-standard's tools/dot_tehas.py; never edited by hand.
+profiles = []
+
+[sha256]
+"scripts/architecture.py" = "25052b228455ee870828ba0ad29dcf2cdd9650b38a20413c60ddebbf226dca84"
+"scripts/architecture_test.py" = "9cea6317828b3caef4da399df5eefd4703f37a9e190bf1cd4f225df02d929657"
