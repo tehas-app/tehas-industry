@@ -169,10 +169,12 @@ pub struct Env {
 }
 
 impl Env {
-    pub fn from_process() -> Env {
-        Env {
-            vars: std::env::vars().collect(),
-        }
+    /// The process's settings, or the one of the millwright's that is not
+    /// Unicode and so cannot be read.
+    pub fn from_process() -> Result<Env, crate::NotUnicode> {
+        Ok(Env {
+            vars: crate::process_vars()?.into_iter().collect(),
+        })
     }
 
     pub fn of(vars: HashMap<String, String>) -> Env {
