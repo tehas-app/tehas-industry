@@ -1069,6 +1069,7 @@ dependencies = [
  "model-client",
  "net",
  "queue",
+ "redact",
  "regex",
  "rusqlite",
  "serde",
