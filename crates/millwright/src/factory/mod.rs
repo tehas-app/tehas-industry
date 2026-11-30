@@ -283,6 +283,26 @@ fn inherit(cmd: &mut Command) -> u8 {
     }
 }
 
+/// Runs `cmd` with no time limit, its stderr ours, and prints the last 60
+/// lines of its stdout: the cleaner logs a line per removal, and its closing
+/// lines are what a pass reads. Unbounded, since a clean that is cut off
+/// stops between steps it would have finished.
+fn closing_lines(cmd: &mut Command) -> u8 {
+    cmd.stdin(Stdio::null()).stderr(Stdio::inherit());
+    match cmd.output() {
+        Ok(o) => {
+            let out = String::from_utf8_lossy(&o.stdout);
+            let lines: Vec<&str> = out.lines().collect();
+            print_lines(&lines[lines.len().saturating_sub(60)..]);
+            code_of(o.status)
+        }
+        Err(e) => {
+            say(format!("{}: {e}", cmd.get_program().to_string_lossy()));
+            127
+        }
+    }
+}
+
 fn print_lines<S: AsRef<str>>(lines: &[S]) {
     let mut out = std::io::stdout().lock();
     for l in lines {
@@ -1079,18 +1099,16 @@ impl<'a> Tehas<'a> {
                 }
             }
             "clean" => {
-                // GAP: tehasbot's, not yet in the factory API. The cleaner
-                // takes only what the host can make again, and holds each
-                // issue's lock while it does.
-                let a = arg(1);
-                if !a.is_empty() && a != "--dry-run" {
-                    say(format!("clean: unknown argument: {a}"));
-                    return exit(64);
-                }
-                let remote = format!(
-                    "tehas/bin/tehasbot clean {a} 2>&1 | tail -n 60; exit ${{PIPESTATUS[0]}}"
-                );
-                exit(inherit(&mut self.on_host(&remote)))
+                let dry_run = match arg(1) {
+                    "" => false,
+                    "--dry-run" => true,
+                    other => {
+                        say(format!("clean: unknown argument: {other}"));
+                        return exit(64);
+                    }
+                };
+                let args = factory_api::factory::clean_args(dry_run);
+                exit(closing_lines(&mut self.loud.tehasbot(&args)))
             }
             "eras" => self.eras(),
             _ => exit(64),

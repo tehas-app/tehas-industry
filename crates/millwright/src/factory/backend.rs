@@ -2,7 +2,8 @@
 //! user, with the factory's settings loaded as a login would. [`Ssh`] is
 //! millwright's [`Backend`], so every `tehas` command the adapter runs is
 //! named by factory-api's `Factory` and never spelled in millwright. The
-//! GAP reads of the factory's files ([`Ssh::shell`]) go over the same login.
+//! GAP reads of the factory's files ([`Ssh::shell`], #2027) and `tehasbot
+//! clean` go over the same login.
 
 use std::future::Future;
 use std::io;
@@ -46,11 +47,19 @@ impl<'a> Ssh<'a> {
 
     /// A shell line on the factory's host, its settings loaded. Paths are
     /// relative to the factory user's home, where ssh starts. Only the GAP
-    /// reads use it; a `tehas` command goes through [`Backend::run`].
+    /// reads (#2027) and [`Ssh::tehasbot`] use it; a `tehas` command goes
+    /// through [`Backend::run`].
     pub(super) fn shell(&self, remote: &str) -> Command {
         let mut c = self.login();
         c.arg(format!("source ~/tehas/env.sh; {remote}"));
         c
+    }
+
+    /// `tehasbot <args>`, a command of the factory API that is not `tehas`'s
+    /// (host/docs/api.md, "tehasbot clean"), each argument quoted.
+    pub(super) fn tehasbot(&self, args: &[String]) -> Command {
+        let words: Vec<String> = args.iter().map(|a| quote(a)).collect();
+        self.shell(&format!("tehas/bin/tehasbot {}", words.join(" ")))
     }
 }
 

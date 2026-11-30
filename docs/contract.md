@@ -1997,8 +1997,10 @@ command line on the host is the same: `ssh` to `MW_SSH_USER` at
 `MW_SSH_HOST`, `source ~/tehas/env.sh; tehas/bin/tehas <args>`, the same
 arguments, each now single-quoted for the far side's shell
 (`factory_api::factory::quote`), so a word reaches tehas whole. The GAP reads of the factory's files (`decisions`, `follow`,
-`clean`, the sweep's held issues, `park-evidence`'s workspace sections,
-`eras`' images) are shell lines over the same login, as before. Settings
+the sweep's held issues, `park-evidence`'s workspace sections, `eras`'
+images) are shell lines over the same login, as before, a written
+departure to 2.1 (#2027). `clean` is the factory API's `tehasbot clean`
+(see "Adopt and the millwright's clean ask the factory API"). Settings
 are read as before, so every adapter file loads unchanged. What a reader
 can see:
 
@@ -2595,6 +2597,29 @@ end-to-end tests are not affected. The other exits G10 found, left for
 2.1, are in its issues: #2007, #2008, #2009, #2010, #2011 (the wizard's
 children), #2012 (the recordings) and #2013 (the millwright's other
 verbs).
+
+### Adopt and the millwright's clean ask the factory API
+
+`industry factory adopt` compares the store on the machine with the
+source's through `tehas state check --json` on each side, where it ran the
+store's own `libexec/store check` in the factory's tree (AGENTS.md hard
+rule 1). Every tehas from 1.0 has the command, and it prints the same
+object. A machine whose `tehas api` does not list `state-check` is refused
+before anything stops. The millwright's `clean` runs the factory API's
+`tehasbot clean` with its arguments from factory-api, not a shell pipe.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A machine without `state-check` | refusal | Operators. `factory adopt` stops before a unit stops or a byte is copied: `the machine's tehas lacks "state-check"; move the machine to a release industry manages first`. Every tehas industry manages lists it |
+| A store that fails its check | output | Operators. tehas prints no object and exits 1, so adopt stops with `the state is on the machine, but tehas state check on <side>: exit 1: <tehas's words>`, where it read a report out of the store's own answer |
+| `clean`'s standard error | output | The millwright's agent. The cleaner's standard error comes on to the millwright's, whole, and the last 60 lines printed are its standard output alone, where 1.x folded both into the 60. The exit is the cleaner's, as before |
+
+Five public names are added to `api/surface-2.0.txt`, none changed or
+removed: `factory_api::STORE_CHECK`, the module `factory_api::store` with
+`StoreCheck` (`schema`, `rows`, `parse`, `read`) and `store_check_args`,
+and `factory_api::factory::clean_args`. The names #1591 retired stay
+retired. Nothing the end-to-end tests use changes, since the change only
+adds names, so they are not affected.
 
 ### Decided, and not made yet
 
