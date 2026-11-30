@@ -2623,6 +2623,21 @@ and `factory_api::factory::clean_args`. The names #1591 retired stay
 retired. Nothing the end-to-end tests use changes, since the change only
 adds names, so they are not affected.
 
+### The wizard refuses a use it cannot count, and the relay bounds the gateway's head
+
+The rc.1 batch (#2041) closes the wizard's limits and gives two waits a
+bound.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A wizard message or filing whose use cannot be counted | refusal | People on the wizard's page. The answer is 503 with `The wizard cannot count this just now, so it did not go through. Try again soon. Your draft is kept.` and the draft's version, and nothing is kept, run or filed, where the request went through uncounted |
+| A filing the workshop did not make | behaviour | People on the wizard's page. Its count is given back only on 400, 401, 403, 404 or 422. A timeout, a 5xx, a 409, or a 200 or 201 without a number keeps it counted, since the issue may exist (#2039 keys it to the draft in 2.1) |
+| The relay's wait for the gateway | refusal | pi in a workshop session. The relay answers 502, `the gateway did not answer in time`, when the gateway's answer has not started within 120 s. A body that has started is not cut |
+| `industry remanufacture` and a git that does not answer | exit status | Operators. A git read that runs past 10 minutes is a failure, exit 1, where a refusal (78) or no end was possible |
+| A pi-rukas clone's GitHub token | refusal | Operators. A token that is empty or not one word is refused before gh's `hosts.yml` is written |
+
+No public name of `api/surface-2.0.txt` changes with these.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes
@@ -2705,6 +2720,7 @@ means and who reads it, and win where the two differ.
 | 2026-11-30 | #2016 (44967b8a, in #2018) | `industry-millwright factory status`, `status --json` and the MCP sweep mask what they print on standard output. The gateway sends a pool's token only as a sensitive header, and a token that cannot be a header value stops the call with a recorded 502 | yes |
 | 2026-11-30 | #2020 (f421ec83, in #2022) | The disk guard, the gate's `factory history` and `factory adopt` check a factory with `check_manageable`, as the loop does, and a factory that lacks a needed word is said to be not managed, in the loop's words. A 1.0.x `disk.json` whose `via` is `feature` no longer reads: the loop holds for that turn and the guard's next turn writes one that reads | yes |
 | 2026-11-30 | #2021 (f421ec83, in #2022) | The warning that `GH_CYCLE_TOKEN` is set is gone. `industry upgrade` unsets it and `factory create` leaves it out, as before. `settings::obsolete` (internal) joins `retired.names` | yes |
+| 2026-11-30 | #2041 (ffea9645) | The rc.1 fix-before-tag batch. adopt checks the stores with `tehas state check --json` and refuses a machine without `state-check`; `factory clean` passes the cleaner's standard error on whole; the wizard refuses a use it cannot count with 503; the relay's 502 after 120 s; remanufacture's git reads bounded; a pi-rukas clone refuses a token that is not one word; factory-api adds `STORE_CHECK`, `store`, `factory::clean_args` and `Export` | yes |
 
 The other pull requests that touched the contract, the surface,
 `retired.names` or CHANGELOG.md in that time changed none of what a reader

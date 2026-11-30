@@ -4,7 +4,7 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## v2.0.0-rc.1 (2026-11-30)
 
-2.0.0 release candidate 1, since v2.0.0-beta.6. It is a candidate for the 2.0.0 release, for a test host only: name its tag to upgrade one, since `latest` never points at a pre-release. It closes the secret exits (IND-G10): a new crate, redact, is the one owner of what a secret looks like, and the settings check, file-issue, the workshop's exits and chat, Obeya's routes and the millwright's helper ask it. It vendors tehas v2.0.0-beta.2. It ships with two written limits, below: five Incus write bounds that are not measured on a real host, and the end of support for tehas-factory 1.4.x and tehas-obeya 0.6.x 30 days after the finals. The merge trains #1974, #1989, #1991, #1993, #1998, #2002, #2005, #2018 and #2022 carried the pull requests named here.
+2.0.0 release candidate 1, since v2.0.0-beta.6. It is a candidate for the 2.0.0 release, for a test host only: name its tag to upgrade one, since `latest` never points at a pre-release. It closes the secret exits (IND-G10): a new crate, redact, is the one owner of what a secret looks like, and the settings check, file-issue, the workshop's exits and chat, Obeya's routes and the millwright's helper ask it. It vendors tehas v2.0.0-beta.2. It ships with two written limits, below: five Incus write bounds that are not measured on a real host, and the end of support for tehas-factory 1.4.x and tehas-obeya 0.6.x 30 days after the finals. The merge trains #1974, #1989, #1991, #1993, #1998, #2002, #2005, #2018 and #2022 carried the pull requests named here. #2041 carried the candidate's fix-before-tag list (#2026) in one batch.
 
 ### Written limits
 
@@ -22,6 +22,26 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 ### The disk guard, the history read and adopt
 
 - The disk guard, the gate's `factory history` and `factory adopt` now check a factory's `tehas api` the way the loop does, with `Api::check_manageable`, where each checked one word of its own: `cycle-writes` and `history` for the guard's reads, `clean` for its cleaner, `history` for the gate and `state-move` for adopt. Every tehas industry manages lists all of them, so no supported factory sees a change. A factory that lacks any word industry needs is asked nothing more: the guard says `<factory>: not managed: the factory lacks "<word>", so it was not asked` once, no longer twice when it also lacked `history`, and names no writer there; its cleaner is not run, with the same reason; the gate prints no lines and exits 1 as before, and logs `not managed: the factory lacks "<word>"`; adopt refuses before anything stops, with `not managed: the factory lacks "<word>"; move the machine to a release industry manages first`. A history read that tehas refuses with `the factory lacks "history"` is now logged as any other refusal, with what tehas said; the gate's output and exit status do not change. A `disk.json` written by 1.0 for a factory without `cycle-writes`, which holds `"via": "feature"`, no longer reads: the loop holds until the guard's next turn, which writes a finding that reads with its steps counted as unknown, so a hold step between its undo line and its line stays on until the disk is back under the undo line (I12, #2020).
+
+### Adopt and the cleaner ask the factory API
+
+- `industry factory adopt` compares the store on the machine with the source's through `tehas state check --json` on each side, where it ran the store's own `libexec/store check` in the factory's tree. A machine whose `tehas api` does not list `state-check` is refused before anything stops: `the machine's tehas lacks "state-check"; move the machine to a release industry manages first`. Every tehas industry manages lists it. A store that fails its check stops the adopt with `the state is on the machine, but tehas state check --json on the machine: exit 1: <tehas's words>` (or `on the source`), where it read a report out of the store's own answer (#2041).
+- The millwright's `factory clean` runs the factory API's `tehasbot clean` with its arguments from factory-api. The cleaner's standard error now comes on whole, and the last 60 lines printed are its standard output alone, where both were folded into the 60. The exit is the cleaner's, as before (#2041).
+
+### The wizard's limits fail closed
+
+- The wizard counts a message before it is kept and a filing before the workshop is asked. When it cannot write the count, it refuses with 503: `The wizard cannot count this just now, so it did not go through. Try again soon. Your draft is kept.` Before, a failed count was dropped and the message or the filing went through, so the per-person limits failed open. A filing the workshop answers with 400, 401, 403, 404 or 422 made nothing, and its count is given back. Any other answer keeps it counted, since the issue may exist: a timeout, a 5xx, a 409, or a 200 or 201 without a number. A filing whose count was kept that way can meet the daily limit on a retry until the next UTC day; #2039 keys the count to its draft in 2.1 (G10 E1, #2041).
+
+### Time limits
+
+- The workshop's relay to the gateway gives up when the gateway's answer has not started within 120 s, with a 502, `the gateway did not answer in time`. A body that has started is not cut. The gateway bounds each model server's head at 30 s, so this is reached only when several servers do not answer, as a model list can when two of them hang (#2041).
+- `industry remanufacture`'s git reads stop after 10 minutes. A git that does not answer is a failure, exit 1, not the refusal of a clone that is not one (exit 78). The `git cat-file --batch` stream has no limit yet, #2034 (#2041).
+
+### Other refusals and words
+
+- A workshop's clone of pi-rukas refuses a GitHub token that is empty or not one word, before it writes gh's `hosts.yml`, as the workshop's own gh files already did (#2041).
+- An export answer of `tehas export` must say `api` 1 and name its `next`, as every tehas 2.0 prints it. A non-UTF-8 answer reads `tehas export: not UTF-8` (#2041).
+- github-client's errors about an App's private key say `the app's private key`, where they named `INDUSTRY_GITHUB_APP_KEY`, which a factory's own key is not (#2041).
 
 ### Secrets
 
