@@ -207,6 +207,24 @@ fn a_directory_that_is_not_a_clone_is_refused() {
 }
 
 #[test]
+fn a_git_that_never_answers_stops_at_the_bound() {
+    let d = dir("hung");
+    let git = d.path().join("git");
+    testing::write_exe(&git, "#!/bin/sh\nexec sleep 30\n");
+    let bound = std::time::Duration::from_millis(300);
+    let started = std::time::Instant::now();
+    let why = refused(Product::open_with(
+        d.path(),
+        "acme/app",
+        git.to_str().unwrap(),
+        bound,
+    ));
+    assert!(why.contains("no answer in"), "{why}");
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+}
+
+#[test]
 fn a_shallow_clone_is_refused() {
     let d = dir("shallow");
     let root = product(d.path());

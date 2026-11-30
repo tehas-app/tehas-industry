@@ -7,8 +7,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use bounded::{Kill, Out};
 
 use crate::{At, Module, Seconds};
+
+/// How long one git read of the clone may take. A read of a large history
+/// takes minutes at most; past this the git is hung, on a lock or a disk,
+/// and the count stops with a line to report instead of waiting for ever.
+pub const GIT_BOUND: Duration = Duration::from_secs(10 * 60);
 
 /// Why a count stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +39,7 @@ impl std::fmt::Display for Stop {
 pub struct Product {
     dir: PathBuf,
     git: String,
+    bound: Duration,
     pub at: At,
 }
 
@@ -39,15 +48,17 @@ impl Product {
     /// GitHub's `repo`, at its newest release tag or, with none, at the
     /// branch `origin/HEAD` names.
     pub fn open(dir: &Path, repo: &str) -> Result<Self, Stop> {
-        Self::open_with(dir, repo, "git")
+        Self::open_with(dir, repo, "git", GIT_BOUND)
     }
 
-    /// [`Product::open`] with another git program.
-    pub fn open_with(dir: &Path, repo: &str, git: &str) -> Result<Self, Stop> {
+    /// [`Product::open`] with another git program, each of whose reads may
+    /// take at most `bound`.
+    pub fn open_with(dir: &Path, repo: &str, git: &str, bound: Duration) -> Result<Self, Stop> {
         let at = dir.display();
         let mut p = Product {
             dir: dir.to_path_buf(),
             git: git.to_owned(),
+            bound,
             at: At {
                 kind: "branch",
                 name: String::new(),
@@ -289,11 +300,16 @@ impl Product {
     }
 
     fn bytes(&self, args: &[&str]) -> Result<Vec<u8>, Stop> {
-        let out = self
-            .command(args)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| Stop::Failed(format!("git {}: {e}", args[0])))?;
+        let name = format!("git {}", args[0]);
+        let out = bounded::run(
+            &name,
+            &mut self.command(args),
+            None,
+            self.bound,
+            Kill::Child,
+            Out::Capture,
+        )
+        .map_err(|f| Stop::Failed(f.why))?;
         if !out.status.success() {
             return Err(Stop::Failed(format!(
                 "git {}: {}",

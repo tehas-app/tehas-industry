@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+bounded = { path = "../bounded" }
 chrono.workspace = true
 queue = { path = "../queue" }
 serde.workspace = true
