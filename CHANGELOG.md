@@ -34,13 +34,13 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ### Time limits
 
-- The workshop's relay to the gateway gives up when the gateway's answer has not started within 120 s, with a 502, `the gateway did not answer in time`. A body that has started is not cut. The gateway bounds each model server's head at 30 s, so this is reached only when several servers do not answer, as a model list can when two of them hang (#2041).
-- `industry remanufacture`'s git reads stop after 10 minutes. A git that does not answer is a failure, exit 1, not the refusal of a clone that is not one (exit 78). The `git cat-file --batch` stream has no limit yet, #2034 (#2041).
+- The workshop's relay to the gateway gives up when the gateway's answer has not started within 120 s, with a 502, `the gateway did not answer in time`. A body that has started is not cut. The gateway bounds each model server's head at 30 s, so this is reached when the gateway itself hangs, or on a model list when two servers hang (#2041).
+- Each of `industry remanufacture`'s git reads stops after 10 minutes. A git that does not answer is a failure, exit 1, not the refusal of a clone that is not one (exit 78). The `git cat-file --batch` stream has no limit yet, #2034 (#2041).
 
 ### Other refusals and words
 
-- A workshop's clone of pi-rukas refuses a GitHub token that is empty or not one word, before it writes gh's `hosts.yml`, as the workshop's own gh files already did (#2041).
-- An export answer of `tehas export` must say `api` 1 and name its `next`, as every tehas 2.0 prints it. A non-UTF-8 answer reads `tehas export: not UTF-8` (#2041).
+- The workshop's setup refuses a settings-pull token that is empty or not one word, before it writes gh's `config.yml` and `hosts.yml` for its clone of the settings repository, as workshop-sync's gh files already did (#2041).
+- `industry factory archive` takes an answer of `tehas export` only when it says `api` 1 and names its `next`, as every tehas 2.0 prints it. A non-UTF-8 answer reads `tehas export: not UTF-8` (#2041).
 - github-client's errors about an App's private key say `the app's private key`, where they named `INDUSTRY_GITHUB_APP_KEY`, which a factory's own key is not (#2041).
 
 ### Secrets
