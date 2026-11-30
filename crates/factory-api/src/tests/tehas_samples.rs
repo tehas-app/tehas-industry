@@ -265,22 +265,29 @@ fn the_disk_cycles_sample_parses() {
 #[test]
 fn the_export_samples_give_the_next_cursor() {
     let e = Export::read("tehas export", EXPORT.as_bytes()).unwrap();
-    assert_eq!(e.next.as_deref(), Some("1760700300-7-5"));
+    assert_eq!(e.next, "1760700300-7-5");
     let none = Export::read("tehas export", NO_EXPORT.as_bytes()).unwrap();
-    assert_eq!(none.next.as_deref(), Some("1760699939-1"));
+    assert_eq!(
+        none.next, "1760699939-1",
+        "the cursor given, when none was copied"
+    );
 }
 
-/// An answer that is not an object with a `next` of text does not read, and
-/// the reason names the command; one with no `next` is an export that kept
-/// no cursor.
+/// An answer that is not an object of this version with a `next` of text
+/// does not read, and the reason names the command.
 #[test]
 fn an_export_answer_that_does_not_read_names_the_command() {
-    for bad in ["not json", "[]", r#"{"next":1}"#] {
+    for bad in [
+        "not json",
+        "[]",
+        r#"{"api":1,"next":1}"#,
+        r#"{"api":1}"#,
+        r#"{"next":"1-1-1"}"#,
+        r#"{"api":2,"next":"1-1-1"}"#,
+    ] {
         let e = Export::read("tehas export", bad.as_bytes()).unwrap_err();
         assert!(e.starts_with("tehas export: "), "{bad}: {e}");
     }
     let e = Export::read("tehas export", &[0xff, 0xfe]).unwrap_err();
     assert_eq!(e, "tehas export: not UTF-8");
-    let none = Export::read("tehas export", br#"{"cycles":2}"#).unwrap();
-    assert_eq!(none.next, None);
 }

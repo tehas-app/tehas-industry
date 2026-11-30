@@ -1621,16 +1621,11 @@ pub async fn sync(
 /// without a restart. The files are mode 600 and replaced atomically, so
 /// `gh` never reads half of one.
 pub fn write_gh_config(dir: &Path, token: &str) -> io::Result<()> {
-    // A token is one word; anything else could add lines to the file.
-    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the token is empty or not one word",
-        ));
-    }
+    let files = github_client::ports::gh_files(token)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     fs::create_dir_all(dir)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    for (name, text) in github_client::ports::gh_files(token) {
+    for (name, text) in files {
         settings::write_atomic(&dir.join(name), text.as_bytes(), 0o600)?;
     }
     Ok(())

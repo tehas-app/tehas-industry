@@ -581,7 +581,7 @@ pub fn rukas_steps() -> Built<Vec<Step>> {
 /// for the token, so it is in no URL and no config. pi's gh directory is not
 /// touched: its token covers the factories only.
 pub fn clone_steps(c: &WorkshopMachine<'_>, token: &str) -> Built<Vec<Step>> {
-    let [config, hosts] = github_client::ports::gh_files(token).map(|(name, text)| {
+    let [config, hosts] = github_client::ports::gh_files(token)?.map(|(name, text)| {
         put(&Put {
             path: format!("{PULL_GH}/{name}"),
             owner: USER,

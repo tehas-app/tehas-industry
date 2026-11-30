@@ -173,7 +173,14 @@ async fn a_gateway_that_never_answers_is_a_502_at_the_bound() {
     let mut pi = TcpStream::connect(relay).await.unwrap();
     pi.write_all(ASK.as_bytes()).await.unwrap();
     let mut answer = String::new();
-    pi.read_to_string(&mut answer).await.unwrap();
+    // Bounded here too, so a relay with no bound fails the test, not hangs it.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        pi.read_to_string(&mut answer),
+    )
+    .await
+    .expect("the relay answered within 5 s")
+    .unwrap();
     assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
     assert!(answer.contains("did not answer in time"), "{answer}");
     assert!(!answer.contains(KEY), "{answer}");
@@ -181,6 +188,47 @@ async fn a_gateway_that_never_answers_is_a_502_at_the_bound() {
     assert!(took >= bound, "answered before the bound: {took:?}");
     assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     let _ = held_tx.send(());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_body_that_streams_past_the_bound_is_not_cut() {
+    // The head comes at once; the rest of the body only after twice the
+    // relay's bound. Only the head is bounded, so all of it reaches pi.
+    let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = gateway.local_addr().unwrap();
+    let bound = std::time::Duration::from_millis(300);
+    tokio::spawn(async move {
+        let (mut s, _) = gateway.accept().await.unwrap();
+        request(&mut s).await;
+        s.write_all(
+            b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+              transfer-encoding: chunked\r\n\r\n6\r\nfirst\n\r\n",
+        )
+        .await
+        .unwrap();
+        tokio::time::sleep(bound * 2).await;
+        s.write_all(b"7\r\nsecond\n\r\n0\r\n\r\n").await.unwrap();
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = listener.local_addr().unwrap();
+    let r = Relay::new(&format!("http://{at}"), KEY)
+        .unwrap()
+        .within(bound);
+    tokio::spawn(r.serve(listener));
+
+    let mut pi = TcpStream::connect(relay).await.unwrap();
+    pi.write_all(ASK.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        pi.read_to_string(&mut answer),
+    )
+    .await
+    .expect("the relay answered within 5 s")
+    .unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(answer.contains("first"), "{answer}");
+    assert!(answer.contains("second"), "{answer}");
 }
 
 #[test]

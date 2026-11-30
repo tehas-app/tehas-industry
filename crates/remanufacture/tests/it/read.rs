@@ -213,12 +213,13 @@ fn a_git_that_never_answers_stops_at_the_bound() {
     testing::write_exe(&git, "#!/bin/sh\nexec sleep 30\n");
     let bound = std::time::Duration::from_millis(300);
     let started = std::time::Instant::now();
-    let why = refused(Product::open_with(
-        d.path(),
-        "acme/app",
-        git.to_str().unwrap(),
-        bound,
-    ));
+    // A hung git says nothing of the clone: the count failed, it was not
+    // refused, so industry does not call it a bad setting.
+    let got = Product::open_with(d.path(), "acme/app", git.to_str().unwrap(), bound);
+    let why = match got {
+        Err(Stop::Failed(why)) => why,
+        other => panic!("not a failure: {:?}", other.err()),
+    };
     assert!(why.contains("no answer in"), "{why}");
     let took = started.elapsed();
     assert!(took < std::time::Duration::from_secs(10), "{took:?}");

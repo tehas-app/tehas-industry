@@ -31,10 +31,15 @@ use settings::secrets::secret;
 type Out = BoxBody<Bytes, hyper::Error>;
 
 /// How long the relay waits for the gateway's answer to begin: the
-/// connection and the head. The gateway bounds each model server's head
-/// itself, and may try more than one server, so this is wider than any one
-/// of its bounds and only ends a gateway that hangs. The body, once begun,
-/// streams as long as the model writes.
+/// connection and the head. The body, once begun, streams as long as the
+/// model writes. The gateway bounds each model server's head at 30 s
+/// itself (`gateway::proxy::HEAD`), so a chat answer that has not begun in
+/// this long comes from a gateway that hangs. Not every answer is that
+/// quick: the gateway's `GET .../models` asks each server of the pool in
+/// turn, up to 30 s for the head and 30 s for the body each, and sends its
+/// head only when all have answered or timed out. With two hung servers
+/// that can pass this bound, and pi then gets a 502 where it would have
+/// waited for the partial list.
 pub const HEAD: Duration = Duration::from_secs(120);
 
 /// The gateway key from its file: readable by its owner only, and a key.

@@ -199,17 +199,11 @@ pub fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
 }
 
 /// The `next` of the export's answer (`stdout`, read by factory-api's
-/// [`factory_api::Export`]), or None when it printed none. A `next` that is
-/// not a cursor is refused rather than kept: it would be asked for as the
-/// start of the next run.
-fn next_cursor(stdout: &[u8]) -> Result<Option<Cursor>, String> {
+/// [`factory_api::Export`]). A `next` that is not a cursor is refused rather
+/// than kept: it would be asked for as the start of the next run.
+fn next_cursor(stdout: &[u8]) -> Result<Cursor, String> {
     let answer = factory_api::Export::read("tehas export", stdout)?;
-    match answer.next {
-        None => Ok(None),
-        Some(next) => Cursor::parse(&next)
-            .map(Some)
-            .map_err(|e| format!("tehas export: next {e}")),
-    }
+    Cursor::parse(&answer.next).map_err(|e| format!("tehas export: next {e}"))
 }
 
 /// The template `mktemp -d` takes. The name is made on the machine as the
@@ -456,6 +450,7 @@ fn fetch_analytics<R: Runner>(
 /// The export and the copy of one run, in the order that keeps the promise:
 /// the cursor of the export's answer is returned only once the copy has come
 /// down, so a caller that writes it cannot move past cycles it does not hold.
+/// None when the export gave back `cursor`, having copied nothing.
 ///
 /// What a failed pull leaves under `cycles` is not claimed to be whole:
 /// a pull has no resume and this does not check completeness
@@ -473,7 +468,8 @@ fn export_and_copy<R: Runner>(
     let stdout = export(runner, m, ids, tmp, cursor)?;
     let next = next_cursor(&stdout)?;
     copy_cycles(runner, m, tmp, history, say)?;
-    Ok(next)
+    // tehas gives back the cursor it was asked from when it copied nothing.
+    Ok((next != *cursor).then_some(next))
 }
 
 /// Copy one factory's history into the archive `dir` and keep its cursor,

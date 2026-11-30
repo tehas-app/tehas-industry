@@ -127,16 +127,20 @@ pub fn api_root(api: &str) -> Result<String, String> {
 /// `gh`'s configuration with `token`: each file of its `GH_CONFIG_DIR`, by
 /// name, with its text. Version 1 tells gh the hosts file is in its current
 /// form. Without it gh migrates the file, which needs the account's name,
-/// and an App's installation token cannot give it. Whoever writes the files
-/// holds the token to one word first, so it cannot add lines.
-pub fn gh_files(token: &str) -> [(&'static str, String); 2] {
-    [
+/// and an App's installation token cannot give it. A token is one word;
+/// an empty one, or one with a space, a line break or a byte past ASCII,
+/// is refused, since it could add lines to the file.
+pub fn gh_files(token: &str) -> Result<[(&'static str, String); 2], String> {
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("the token is empty or not one word".to_owned());
+    }
+    Ok([
         ("config.yml", "version: \"1\"\n".to_owned()),
         (
             "hosts.yml",
             format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n"),
         ),
-    ]
+    ])
 }
 
 /// The last `n` non-empty lines of `bytes`, joined on one line.

@@ -1535,19 +1535,17 @@ impl HistoryLines {
 }
 
 /// `tehas export --json --after <cursor> <dir>`: what the archive keeps of
-/// it, the cursor of the next run, absent when the export printed none. The
-/// runs it copied are read from the directory, not from here, and nothing
-/// else is demanded: an answer that counts its cycles, or leaves `api` out,
-/// still reads, as it did when the archive kept this shape itself.
+/// it, the cursor to keep, which is the last run copied or the cursor given
+/// to `--after` when none was. The runs it copied are read from the
+/// directory, not from here.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Export {
-    // No `serde(default)`: a missing `next` in an object is None all the
-    // same, and without it a list is refused rather than read as one.
-    pub next: Option<String>,
+    pub(crate) api: V1,
+    pub next: String,
 }
 
 impl Export {
-    pub fn parse(json: &str) -> Result<Self, Error> {
+    pub(crate) fn parse(json: &str) -> Result<Self, Error> {
         Ok(serde_json::from_str(json)?)
     }
 

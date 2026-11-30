@@ -318,7 +318,6 @@ factory-api method Api::read
 factory-api method DiskCycles::parse
 factory-api method DiskCycles::read
 factory-api method Drain::parse
-factory-api method Export::parse
 factory-api method Export::read
 factory-api method History::parse
 factory-api method History::read
