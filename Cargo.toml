@@ -20,6 +20,7 @@ members = [
     "crates/net",
     "crates/provision",
     "crates/queue",
+    "crates/redact",
     "crates/remanufacture",
     "crates/service-containers",
     "crates/settings",
