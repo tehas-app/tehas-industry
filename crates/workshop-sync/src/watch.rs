@@ -974,9 +974,10 @@ pub async fn keep_achievements(
 /// so a test can take two passes in a row and see a read fail against what the
 /// pass before it kept.
 ///
-/// A reason is run through `scrub` before it is logged or kept: the readers
-/// name a verb or a status and never a request, and this is the second layer
-/// for that promise, the one the chat's lines are given.
+/// A reason is run through `scrub` before it is logged or kept: the known
+/// secrets taken out, then what looks secret hidden. The readers name a verb
+/// or a status and never a request, and this is the second layer for that
+/// promise, the one the chat's lines are given.
 ///
 /// `history` is the gate to read the history through, or None when the
 /// history reads are off (no `[archive]`): the pass then reads the closed
@@ -1018,7 +1019,7 @@ pub async fn achievements_pass(
                 .closed_read(&f.name, achievements::Closed::read(issues, since), at);
         }
         Err(e) => {
-            let why = scrub.clean(&e);
+            let why = scrub.clean_and_mask(&e);
             if let Some(said) = notice.failed(&why) {
                 eprintln!("industry-workshop: {}: closed issues: {said}", f.name);
             }
@@ -1029,7 +1030,7 @@ pub async fn achievements_pass(
         None => {}
         Some(Ok(lines)) => app.board().history_read(&f.name, lines, at),
         Some(Err(e)) => {
-            let why = scrub.clean(&e);
+            let why = scrub.clean_and_mask(&e);
             eprintln!("industry-workshop: {}: history: {why}", f.name);
             app.board().history_failed(&f.name, why, at);
         }
