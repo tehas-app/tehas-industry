@@ -438,6 +438,10 @@ contract" marks one that also adds to the "Changed in 2.0" section of
     has() branches of the table's row (the disk guard's `Via::Feature`,
     history's `Read::NoHistory`, adopt, archive and the concierge) stay
     as they are, each still failing closed; they go in the beta.
+    Done for the disk guard, history and adopt (fix/ind-provision-needed-features):
+    each reads `check_manageable`, and `Via::Feature`, `Read::NoHistory`
+    and `refuses_history` went. archive's branch checks `analytics`,
+    which is in OPTIONAL, so it stays; the concierge went with IND-B60 (#1805).
     HOST_START into NEEDED and StartBy::Label go earlier, before tehas's
     grant step: every tehas industry manages has `host-start`, and every
     millwright start goes through `tehas start` (I9, "What tehas 2.0

@@ -1307,8 +1307,14 @@ Not on the list, and gone with it, all internal: provision's `disk::thaw`,
 `disk::Act`, which read back a finding written before #1010 or #828; and
 wire's `disk::Frozen` with `Hold::frozen` and `Hold::freezes`. A 1.0.x
 `disk.json` still reads: it holds `frozen` and `freezes`, which the 2.0
-finding ignores, and a `via` and an `act` that 2.0 still knows. The
-distinctive names are in `retired.names`.
+finding ignores, and an `act` that 2.0 still knows. Its `via` reads too,
+but for `feature`: 1.0 wrote it for a factory whose `tehas api` did not
+list `cycle-writes`. Every tehas industry manages lists that word, so 2.0
+reads such a factory as one it does not manage, under `api`, and the
+variant is gone. A finding that holds `feature` does not read. The loop
+then holds for that turn, and the guard's next turn says the last finding
+did not read, counts its steps as unknown and writes a finding that reads.
+The distinctive names are in `retired.names`.
 
 ### The retraction of "blocked by" links cannot be held off
 

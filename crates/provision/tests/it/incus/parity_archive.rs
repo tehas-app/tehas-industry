@@ -302,7 +302,6 @@ const UNITS: &str = "ssh -o BatchMode=yes -- tehas@old . ~/tehas/env.sh && syste
 const SOURCE_STORE: &str = "ssh -o BatchMode=yes -- tehas@old TEHAS_HOME=$HOME/tehas \
                             $HOME/tehas/libexec/store check";
 const STORE: &str = r#"{"integrity":"ok","schema":9,"rows":{"issues":3}}"#;
-const API: &str = r#"{"api":1,"tehas":"v0.18.0","repo":"acme/web","features":["state-move"]}"#;
 
 /// The machine's `tehas api --json`, as the factory's user.
 fn probe() -> String {
@@ -352,7 +351,7 @@ fn source() -> Rec {
     Rec::default()
         .with(ID_U, 0, "1001\n", "")
         .with(ID_G, 0, "1002\n", "")
-        .with(&probe(), 0, API, "")
+        .with(&probe(), 0, &crate::common::api_needed(&[]), "")
         .with(UNITS, 0, "tehas-dispatch.timer enabled enabled\n", "")
         .with(&store_check(), 0, STORE, "")
         .with(SOURCE_STORE, 0, STORE, "")
