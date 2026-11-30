@@ -210,14 +210,237 @@ fn a_secret_name_is_refused_once_by_its_name() {
     );
 }
 
+/// A made-up GitHub token, joined so no file holds one whole.
+fn token() -> String {
+    format!("{}{}", redact::GITHUB_PREFIXES[0], "MadeUp0Tok3n".repeat(3))
+}
+
 #[test]
 fn an_expansion_is_no_secret() {
+    // Each line's secret is read from elsewhere when the file runs. In the
+    // last, `$ss` is the whole word, and the shell expands it outside single
+    // quotes.
+    let lines = [
+        "TEHAS_HEADER=\"Authorization: Bearer ${TEHAS_NAME}\"",
+        "NOTE=\"apiKey: ${TEHAS_K}\"",
+        "NOTE=\"--token ${TEHAS_T}\"",
+        "NOTE=\"Bearer $TEHAS_X$TEHAS_Y\"",
+        "NOTE=\"Authorization: token ${TEHAS_T}\"",
+        "NOTE='--password $ss'",
+    ];
+    for line in lines {
+        for file in ["instance.env", "millwright.env"] {
+            let repo = Repo::new();
+            let text = if file == "instance.env" {
+                format!("{ENV}{line}\n")
+            } else {
+                format!("{line}\n")
+            };
+            repo.write(&format!("factories/acme-web/{file}"), &text);
+            assert_eq!(repo.problems(), Vec::<String>::new(), "{file}: {line}");
+        }
+    }
+}
+
+#[test]
+fn words_beside_an_expansion_that_look_secret_are_refused() {
+    // Taken out, the expansion leaves a word that is no scheme: the file
+    // holds it.
+    let lines = [
+        (
+            "TEHAS_HEADER=\"Authorization: Bearer MadeUpBearerLettersOnly ${TEHAS_NAME}\"",
+            "TEHAS_HEADER holds what looks like a secret (Authorization)",
+            "MadeUpBearerLettersOnly",
+        ),
+        (
+            "NOTE=\"password=MadeUpPassw0rd${TEHAS_X}\"",
+            "NOTE holds what looks like a secret (NamedValue)",
+            "MadeUpPassw0rd",
+        ),
+        (
+            "NOTE=\"--password p\\$ss\"",
+            "NOTE holds what looks like a secret (NamedValue)",
+            "p$ss",
+        ),
+    ];
+    for (line, says, value) in lines {
+        let repo = Repo::new();
+        repo.write("factories/acme-web/instance.env", &format!("{ENV}{line}\n"));
+        let problems = repo.problems();
+        assert_eq!(
+            problems,
+            [format!(
+                "factories/acme-web/instance.env: {says}; secrets go in industry's secrets, never in the repository"
+            )],
+            "{line}"
+        );
+        assert!(problems.iter().all(|p| !p.contains(value)));
+    }
+}
+
+#[test]
+fn a_token_in_a_comment_or_after_a_secret_name_is_refused() {
+    // secrets_in_env reads no comment and says a name, not a token beside
+    // it, so each of these is the value check's to refuse.
+    let token = token();
+    let slack = format!("xoxb-{}", "1234-made-up");
+    let cases = [
+        (
+            "instance.env",
+            format!("{ENV}# GH_TOKEN={token}\n"),
+            "line 3",
+            "NamedValue",
+        ),
+        (
+            "instance.env",
+            format!("{ENV}# export TEHAS_SECRET=\"{slack}\"\n"),
+            "line 3",
+            "NamedValue",
+        ),
+        (
+            "millwright.env",
+            format!("#export GITHUB_TOKEN={token}\n"),
+            "line 1",
+            "NamedValue",
+        ),
+        (
+            "instance.env",
+            format!("{ENV}GH_TOKEN=$TEHAS_X # {token}\n"),
+            "line 3",
+            "GithubToken",
+        ),
+        (
+            "instance.env",
+            format!("{ENV}GH_TOKEN=\"$TEHAS_X\" {token}\n"),
+            "line 3",
+            "GithubToken",
+        ),
+    ];
+    for (file, text, place, shape) in cases {
+        let repo = Repo::new();
+        repo.write(&format!("factories/acme-web/{file}"), &text);
+        let problems = repo.problems();
+        let says =
+            format!("factories/acme-web/{file}: {place} holds what looks like a secret ({shape})");
+        assert!(
+            problems.iter().any(|p| p.starts_with(&says)),
+            "{says:?} not in {problems:#?} for {text:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .all(|p| !p.contains(&token) && !p.contains(&slack)),
+            "the value is printed in {problems:#?}"
+        );
+    }
+}
+
+#[test]
+fn the_variable_whose_value_holds_the_secret_is_named() {
+    let token = token();
     let repo = Repo::new();
     repo.write(
         "factories/acme-web/instance.env",
-        &format!("{ENV}TEHAS_HEADER=\"Authorization: Bearer ${{TEHAS_NAME}}\"\n"),
+        &format!("{ENV}A=1 NOTE={token}\n"),
     );
-    assert_eq!(repo.problems(), Vec::<String>::new());
+    assert_eq!(
+        repo.problems(),
+        [
+            "factories/acme-web/instance.env: NOTE holds what looks like a secret (GithubToken); secrets go in industry's secrets, never in the repository"
+        ],
+    );
+    // A name that looks secret is said by its name, once, and the other
+    // variable on the line is not blamed.
+    let repo = Repo::new();
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}A=1 GH_TOKEN={token}\n"),
+    );
+    assert_eq!(
+        repo.problems(),
+        [
+            "factories/acme-web/instance.env: GH_TOKEN looks like a secret; secrets go in industry's secrets, never in the repository"
+        ],
+    );
+}
+
+#[test]
+fn a_key_that_looks_secret_is_refused_by_where_it_stands() {
+    for sample in redact::secret_samples() {
+        let key = json_string(&sample.text);
+        let cases = [
+            (
+                "factories/acme-web/settings.json",
+                format!(r#"{{"theme":"dark","notes":{{{key}:"x"}}}}"#),
+                "a key in notes",
+            ),
+            (
+                "factories/acme-web/settings.json",
+                format!(r#"{{{key}:{{"inner":{key}}}}}"#),
+                "a key at the top",
+            ),
+            (
+                "models.json",
+                format!(r#"{{"providers":{{{key}:{{}}}}}}"#),
+                "a key in providers",
+            ),
+        ];
+        for (file, text, place) in cases {
+            let repo = Repo::new();
+            repo.write(file, &text);
+            let problems = repo.problems();
+            let says = format!("{file}: {place} holds what looks like a secret");
+            assert!(
+                problems.iter().any(|p| p.starts_with(&says)),
+                "{says:?} not in {problems:#?} for {:?}",
+                sample.text
+            );
+            let shape = format!("({:?})", sample.shape);
+            assert!(
+                problems.iter().any(|p| p.contains(&shape)),
+                "{shape} not in {problems:#?}"
+            );
+            assert!(
+                problems.iter().all(|p| !p.contains(&sample.value)),
+                "the value is printed in {problems:#?}"
+            );
+        }
+    }
+    // A TOML table named by a token.
+    let token = token();
+    let repo = Repo::new();
+    repo.write("industry.toml", &format!("{INDUSTRY}\n[{token}]\nx = 1\n"));
+    let problems = repo.problems();
+    assert_eq!(
+        problems,
+        [
+            "industry.toml: a key at the top holds what looks like a secret (GithubToken); secrets go in industry's secrets, never in the repository"
+        ],
+    );
+}
+
+#[test]
+fn a_json_file_that_does_not_parse_is_refused_without_its_text() {
+    // Industry's own models.json is read for its models only with a
+    // [gateway], so without one only this check reads it.
+    let token = token();
+    for file in [
+        "models.json",
+        "factories/acme-web/models.json",
+        "factories/acme-web/settings.json",
+    ] {
+        let repo = Repo::new();
+        repo.write(file, &format!("{{\"note\": {token}\n"));
+        let problems = repo.problems();
+        assert!(
+            problems.iter().any(|p| p.starts_with(&format!("{file}: "))),
+            "{file}: {problems:#?}"
+        );
+        assert!(
+            problems.iter().all(|p| !p.contains(&token)),
+            "{file}: {problems:#?}"
+        );
+    }
 }
 
 #[test]

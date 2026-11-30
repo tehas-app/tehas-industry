@@ -125,6 +125,26 @@ fn an_ssh_key_type_is_no_model_key_and_a_model_key_stays_one() {
     );
 }
 
+/// The ssh key type rule is about `sk-` alone: any other token before
+/// `@openssh.com` is still found and masked.
+#[test]
+fn only_a_model_key_shape_gives_way_to_an_ssh_key_type() {
+    let tokens = [
+        Shape::GithubToken,
+        Shape::GithubFineGrained,
+        Shape::GitlabToken,
+        Shape::SlackToken,
+        Shape::AwsKeyId,
+    ];
+    for shape in tokens {
+        for s in samples_of(shape) {
+            let text = format!("key {}@openssh.com here", s.value);
+            assert_eq!(holds_secret(&text), Some(shape), "{text}");
+            assert!(!mask(&text).contains(&s.value), "{text}");
+        }
+    }
+}
+
 #[test]
 fn a_whole_private_key_block_goes_as_one() {
     let body = "TWFkZVVwS2V5Qm9keUxpbmVPbmVNYWRlVXBLZXlCb2R5";

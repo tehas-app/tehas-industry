@@ -42,7 +42,7 @@ priority = "high"
 "#;
 
 const ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice bob\"\n\
-PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n# TEHAS_SECRET=commented out\n";
+PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n# TEHAS_SECRET=\n";
 const MODELS: &str = r#"{"providers":{"local":{"baseUrl":"https://models.example/main/v1","apiKey":"$TEHAS_MODEL_KEY_MAIN"}}}"#;
 
 /// A repository in a directory of its own, removed when dropped.
@@ -195,6 +195,16 @@ fn the_backend_is_required_and_checked() {
     refused(
         &repo,
         "industry.toml: backend.platform holds what looks like a secret (UrlPassword)",
+    );
+    // A user with an empty password is no secret to redact, so the platform
+    // check is the one that says it.
+    repo.write(
+        "industry.toml",
+        "[backend]\nkind = \"incus\"\nuser = \"tehas\"\nplatform = \"https://bot:@github.com/acme/tehas.git\"\n",
+    );
+    refused(
+        &repo,
+        "industry.toml: backend platform \"https://bot:@github.com/acme/tehas.git\" is not a git URL or path without a password",
     );
     repo.write(
         "industry.toml",
@@ -1424,6 +1434,21 @@ fn gateway_settings_fail_closed() {
     refused(
         &repo,
         "industry.toml: pool.main.servers[0].url holds what looks like a secret (UrlPassword)",
+    );
+
+    // A user without a password is no secret to redact, so the server check
+    // is the one that says it.
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.write(
+        "industry.toml",
+        &std::fs::read_to_string(repo.path().join("industry.toml"))
+            .unwrap()
+            .replace("https://llm.example/v1", "https://user@llm.example/v1"),
+    );
+    refused(
+        &repo,
+        "industry.toml: pool main: server \"https://user@llm.example/v1\" is not an http(s) URL without a user or a query",
     );
 }
 

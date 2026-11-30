@@ -3281,47 +3281,100 @@ fn found_at(found: &mut Vec<(String, redact::Shape)>, place: String, shape: reda
     }
 }
 
-/// Whether a span that looks secret is only expansions and words, such as
-/// `Bearer ${TEHAS_NAME}`: the shell reads the secret from elsewhere when the
-/// file runs, so the file does not hold it.
+/// The words that may stand beside an expansion in a span that looks
+/// secret: an authorization's scheme, lower case.
+const SCHEMES: [&str; 3] = ["bearer", "basic", "token"];
+
+/// Whether a span that looks secret is read from elsewhere when the file
+/// runs, such as `Bearer ${TEHAS_NAME}`: it holds an expansion, and with
+/// each expansion taken out what is left is only quotes, spaces and
+/// [`SCHEMES`]. Any other word left is the file's own, so the span counts.
+/// An expansion is `$NAME` or `${NAME}`, and `${NAME` when the span ends
+/// there, as redact ends a value before `}`.
 fn is_expansion(span: &str) -> bool {
-    let words: Vec<&str> = span
-        .split_whitespace()
-        .map(|w| w.trim_matches(['"', '\'']))
-        .collect();
-    let expansion = |w: &&str| {
-        w.strip_prefix('$').is_some_and(|n| {
-            let n = n
-                .strip_prefix('{')
-                .and_then(|n| n.strip_suffix('}'))
-                .unwrap_or(n);
-            is_variable_name(n)
-        })
-    };
-    words.iter().any(expansion)
-        && words
-            .iter()
-            .all(|w| expansion(w) || w.chars().all(|c| c.is_ascii_alphabetic()))
+    let mut left = String::new();
+    let mut expansions = 0;
+    let mut rest = span;
+    while let Some(at) = rest.find('$') {
+        left.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let (braced, inner) = match after.strip_prefix('{') {
+            Some(inner) => (true, inner),
+            None => (false, after),
+        };
+        let len = inner.len() - inner.trim_start_matches(is_variable_char).len();
+        let name = &inner[..len];
+        let tail = &inner[len..];
+        let closed = if braced {
+            tail.strip_prefix('}').or(tail.is_empty().then_some(tail))
+        } else {
+            Some(tail)
+        };
+        match closed {
+            Some(tail) if is_variable_name(name) => {
+                expansions += 1;
+                rest = tail;
+            }
+            _ => {
+                left.push('$');
+                rest = after;
+            }
+        }
+    }
+    left.push_str(rest);
+    expansions > 0
+        && left
+            .split_whitespace()
+            .map(|w| w.trim_matches(['"', '\'']))
+            .filter(|w| !w.is_empty())
+            .all(|w| SCHEMES.contains(&w.to_ascii_lowercase().as_str()))
+}
+
+/// Whether a `#` before the end of `line` opens a comment: one at the
+/// start of a word and outside quotes. A line that starts inside a quote
+/// opened above reads wrong here, and then a span counts that might not.
+fn is_commented(line: &str) -> bool {
+    let mut quote = None;
+    let mut word_start = true;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('"'), '\\') | (None, '\\') => {
+                chars.next();
+            }
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '#') if word_start => return true,
+            _ => {}
+        }
+        word_start = quote.is_none() && matches!(c, ' ' | '\t' | ';' | '&' | '|' | '(');
+    }
+    false
 }
 
 /// The places in a file the shell sources whose value looks like a secret:
-/// the variable the line gives a value to, or the line when it gives none. A
-/// variable whose name already looks like a secret is left to
-/// [`secrets_in_env`], so it is said once. Each value is read as written and
-/// without its quotes, as the command it reaches gets it, since a quote
-/// before `--password` hides the flag.
+/// the variable whose value holds it, or the line when no variable's does,
+/// as in a comment. A variable that [`secrets_in_env`] refuses by its name
+/// is left to it, so it is said once; a span outside that variable's value,
+/// such as one in a comment after it, still counts here. Each value is read
+/// as written and without its quotes, as the command it reaches gets it,
+/// since a quote before `--password` hides the flag.
 fn secret_values_in_env(text: &str) -> Vec<(String, redact::Shape)> {
+    let named = secrets_in_env(text);
+    let said = |name: &str| named.iter().any(|n| n == name);
+    let set = assignments(text);
     let mut found = Vec::new();
-    for (name, value) in assignments(text) {
-        let value = unquoted(&value);
-        if looks_secret(&name, &value) {
+    for (name, value) in &set {
+        if said(name) {
             continue;
         }
+        let value = unquoted(value);
         let shape = redact::find(&value)
             .into_iter()
             .find(|(_, r)| !is_expansion(&value[r.clone()]));
         if let Some((shape, _)) = shape {
-            found_at(&mut found, name, shape);
+            found_at(&mut found, name.clone(), shape);
         }
     }
     for (shape, r) in redact::find(text) {
@@ -3330,9 +3383,20 @@ fn secret_values_in_env(text: &str) -> Vec<(String, redact::Shape)> {
             continue;
         }
         let line_start = text[..r.start].rfind('\n').map_or(0, |i| i + 1);
-        let place = match names_set_in(&text[line_start..r.start]).next() {
-            Some((name, _)) if looks_secret(name, span) => continue,
-            Some((name, _)) => name.to_owned(),
+        let before: Vec<(&str, &str)> = names_set_in(&text[line_start..r.start]).collect();
+        // The nearest `NAME=` before the span whose value, as the shell
+        // reads it, holds the span, outside a comment.
+        let holder = before.into_iter().rev().find_map(|(name, after)| {
+            let value_at = r.start - after.len();
+            let written = &text[value_at..];
+            let holds = set.iter().any(|(n, v)| {
+                n == name && written.starts_with(v.as_str()) && r.end <= value_at + v.len()
+            });
+            (holds && !is_commented(&text[line_start..value_at])).then_some(name)
+        });
+        let place = match holder {
+            Some(name) if said(name) => continue,
+            Some(name) => name.to_owned(),
             None => format!("line {}", text[..r.start].matches('\n').count() + 1),
         };
         found_at(&mut found, place, shape);
@@ -3349,8 +3413,10 @@ enum Kind {
 }
 
 /// The problems of the values in `text`, the file `file` of the settings
-/// repository, that look like a secret. Text that does not parse has none
-/// here: its own reader says why, masked ([`parse_error`]).
+/// repository, that look like a secret. TOML that does not parse has none
+/// here: its own reader says why, masked ([`parse_error`]). JSON that does
+/// not parse is a problem here, as industry's own `models.json` has no
+/// other reader without a `[gateway]`.
 fn secret_values(file: &str, text: &str, kind: Kind) -> Vec<String> {
     let mut found = Vec::new();
     let tree = match kind {
@@ -3358,14 +3424,19 @@ fn secret_values(file: &str, text: &str, kind: Kind) -> Vec<String> {
             .parse::<toml::Table>()
             .ok()
             .and_then(|t| serde_json::to_value(t).ok()),
-        Kind::Json => serde_json::from_str(text).ok(),
+        Kind::Json => match serde_json::from_str(text) {
+            Ok(tree) => Some(tree),
+            Err(e) => return vec![parse_error(file, e)],
+        },
         Kind::Env => {
             found = secret_values_in_env(text);
             None
         }
     };
     // Each key and string of the tree, by the path [`credentials`] names it
-    // with, in the file's order.
+    // with: a JSON file's in its order, a TOML file's by key. A key that
+    // looks secret is named by where it stands, and is masked in the paths
+    // under it, so the problem never holds it.
     let mut stack: Vec<(String, &serde_json::Value)> =
         tree.iter().map(|v| (String::new(), v)).collect();
     while let Some((path, v)) = stack.pop() {
@@ -3373,13 +3444,23 @@ fn secret_values(file: &str, text: &str, kind: Kind) -> Vec<String> {
         match v {
             serde_json::Value::Object(fields) => {
                 for (key, value) in fields {
+                    let shape = redact::holds_secret(key);
+                    let key = match shape {
+                        Some(_) => redact::mask(key),
+                        None => key.clone(),
+                    };
                     let at = if path.is_empty() {
-                        key.clone()
+                        key
                     } else {
                         format!("{path}.{key}")
                     };
-                    if let Some(shape) = redact::holds_secret(key) {
-                        found_at(&mut found, at.clone(), shape);
+                    if let Some(shape) = shape {
+                        let place = if path.is_empty() {
+                            "a key at the top".to_owned()
+                        } else {
+                            format!("a key in {path}")
+                        };
+                        found_at(&mut found, place, shape);
                     }
                     under.push((at, value));
                 }
