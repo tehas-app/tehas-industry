@@ -2242,6 +2242,7 @@ dependencies = [
  "model-client",
  "net",
  "pdf-extract",
+ "provision",
  "queue",
  "quick-xml",
  "rusqlite",
