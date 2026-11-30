@@ -24,7 +24,6 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, TimeDelta, Utc};
-use factory_api::HISTORY;
 use serde_json::{Value, json};
 
 use crate::archive::{self, Cursor};
@@ -46,16 +45,6 @@ const LINES_CURSOR: &str = "lines.cursor";
 /// commands do not exclude each other and never need to.
 const LOCK: &str = "history.lock";
 
-// A factory must name [`HISTORY`] to be read at all, which is what tells a
-// factory without the command from one whose history did not answer.
-
-/// tehas's own words for a command its release was not built with: the words
-/// [`factory_api::Error::Missing`] prints before the feature's own name, so
-/// the phrase the gate matches is the phrase the crate that owns the contract
-/// emits. `HISTORY` is the feature's name, matched with it: a tehas that used
-/// the two words apart failed for another reason.
-const LACKS: &str = "the factory lacks";
-
 /// The most of a refusal shown in a reason. The same bound
 /// [`crate::backend::first_line`] applies to a command's error — the one line
 /// of it this module shows — so a reason the gate logs cannot be longer
@@ -71,9 +60,9 @@ const ANSWER_MAX: usize = 8 << 20;
 
 /// Why a read stopped before it could ask the factory, or before its answer
 /// could be kept: the cursor file that is not a cursor, the directory that
-/// cannot be made, the command that reached no tehas at all. The factory that
-/// has no history to give is not a failure of this kind — it is
-/// [`Read::NoHistory`], which the gate prints as a panel with no history rather
+/// cannot be made, the command that reached no tehas at all. A factory whose
+/// history did not answer is not a failure of this kind — it is
+/// [`Read::NoAnswer`], which the gate prints as a panel with no history rather
 /// than as one that broke.
 pub struct Unreadable(String);
 
@@ -106,9 +95,6 @@ pub enum Read {
         lines: Vec<Value>,
         next: Option<Cursor>,
     },
-    /// The factory has no history to give: it does not name the feature in
-    /// `tehas api --json`, or its tehas said it lacks the command.
-    NoHistory,
     /// The commands gave nothing to read: no answer in time, an answer that is
     /// not UTF-8 or not JSON at all, or an object this cannot read.
     NoAnswer(String),
@@ -119,7 +105,6 @@ impl Read {
     fn why(&self) -> String {
         match self {
             Read::Lines { .. } => String::new(),
-            Read::NoHistory => format!("the factory lacks {HISTORY:?}"),
             Read::NoAnswer(e) => format!("the factory's history: {e}"),
         }
     }
@@ -135,14 +120,16 @@ fn next_of(next: Option<&str>) -> Result<Option<Cursor>, String> {
 
 /// The `tehas history --json --after <cursor>` of one read, as
 /// [`factory_api::history_after`] builds it. `api` is what
-/// [`Factory::api_outcome`] made of `api --json`: a factory that does not
-/// name the feature is not asked at all,
+/// [`Factory::api_outcome`] made of `api --json`: a factory industry does not
+/// manage (`Api::check_manageable`) is not asked at all,
 /// and the reason an `api` that broke or printed no object gave is kept, so the
 /// one line the gate logs says the features were unread too rather than
 /// leaving it to be inferred.
 async fn ask<B: Backend>(backend: &B, project: &str, cursor: &Cursor, api: ApiOutcome) -> Read {
-    if matches!(&api, ApiOutcome::Named(features) if !features.has(HISTORY)) {
-        return Read::NoHistory;
+    if let ApiOutcome::Named(features) = &api
+        && let Err(e) = features.check_manageable()
+    {
+        return Read::NoAnswer(format!("tehas api: {e}"));
     }
     // The cursor is a Cursor, whose constructor is tehas's own shape rule
     // ([`factory_api::cursor_shaped`]), so a Cursor that is not one cannot be
@@ -169,13 +156,8 @@ async fn ask<B: Backend>(backend: &B, project: &str, cursor: &Cursor, api: ApiOu
 /// `Output::status` reads it), so exit 0 and 1 count only with an object: an
 /// exit 1 that printed none is tehas's own "not yet" and did not answer, since
 /// reading it as a refusal would give that exit the same panel as a factory that
-/// finished no work. Any other exit is tehas's refusal, and only one that says
-/// the words of [`LACKS`] with `HISTORY` in their quoted place — what
-/// [`factory_api::Error::Missing`] prints for the feature this reads —
-/// is [`Read::NoHistory`]: the gate has already seen the feature named in
-/// `api --json`, and a tehas that failed for another reason must not be shown
-/// to the panel as a factory that did no work. Anything else that did not
-/// answer is [`Read::NoAnswer`]. Either of them prints no lines and exits 1, so
+/// finished no work. Any other exit is tehas's refusal. Anything that did
+/// not answer is [`Read::NoAnswer`], which prints no lines and exits 1, so
 /// the panel is never shown a 0 that was really a factory industry could not
 /// read.
 pub fn answer_of(out: &crate::backend::Output) -> Read {
@@ -187,14 +169,8 @@ pub fn answer_of(out: &crate::backend::Output) -> Read {
     };
     let trimmed = text.trim();
     if trimmed.is_empty() {
-        // No object at all. A tehas that refused the command says so here, on
-        // its error, and that is the one answer the gate must not read as "no
-        // lines": a factory whose release has no history is told so. Anything
-        // else said nothing, and the read keeps the cursor it had rather than
+        // No object at all: the read keeps the cursor it had rather than
         // believing it read the history.
-        if refuses_history(out, "") {
-            return Read::NoHistory;
-        }
         return Read::NoAnswer(if out.stderr.is_empty() {
             "printed nothing".to_owned()
         } else {
@@ -227,14 +203,9 @@ pub fn answer_of(out: &crate::backend::Output) -> Read {
     }
 }
 
-/// A refusal: what tehas said. The answer is searched whole for the phrase a
-/// missing command is answered with, since a release may wrap it in a sentence;
-/// only one bounded line of it reaches the reason, so a tehas that printed a
-/// page still gives the gate one line.
+/// A refusal: what tehas said. Only one bounded line of it reaches the
+/// reason, so a tehas that printed a page still gives the gate one line.
 fn refused(out: &crate::backend::Output, text: &str) -> Read {
-    if refuses_history(out, text) {
-        return Read::NoHistory;
-    }
     // What the backend kept of the error, and one bounded line of the answer,
     // each cut to [`REFUSAL_MAX`] characters before they are joined. Both
     // halves are bounded here rather than trusted to the caller: the gate's log
@@ -255,16 +226,6 @@ fn refused(out: &crate::backend::Output, text: &str) -> Read {
         return Read::NoAnswer(out.failure());
     }
     Read::NoAnswer(format!("{}: {}", out.failure(), said))
-}
-
-/// Whether tehas refused this command because its release does not have it:
-/// the phrase [`factory_api::Error::Missing`] prints — `LACKS` with `HISTORY`
-/// in its quoted place — anywhere in what it said, on standard error or on
-/// standard output. A tehas that used the two words apart failed for another
-/// reason and is not shown to the panel as a factory that did no work.
-fn refuses_history(out: &crate::backend::Output, text: &str) -> bool {
-    let said = format!("{}\n{text}", out.stderr);
-    said.contains(LACKS) && said.contains(HISTORY)
 }
 
 /// `text` as the first line of it that holds something, cut to
@@ -418,8 +379,8 @@ fn answer(lines: &[Value]) -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Kept {
     Lines(Vec<Value>),
-    /// The factory has no history, or its history did not answer. [`Read::why`]
-    /// says which, for the line the gate logs.
+    /// Its history did not answer, or its factory is one industry does not
+    /// manage. [`Read::why`] says why, for the line the gate logs.
     None(String),
 }
 
