@@ -46,10 +46,6 @@ const KEPT_HEADERS: &[&str] = &[
     "x-ratelimit-used",
 ];
 
-/// How GitHub's tokens start: an installation's, a person's, an OAuth
-/// app's, a refresh token and a fine-grained one.
-const TOKEN_PREFIXES: &[&str] = &["ghs_", "ghp_", "gho_", "ghu_", "ghr_", "github_pat_"];
-
 /// The JSON keys whose string value is a credential.
 const SECRET_KEYS: &[&str] = &[
     "token",
@@ -383,7 +379,7 @@ pub(crate) fn scrub(text: &str, secrets: &[String]) -> String {
     for s in secrets.iter().filter(|s| !s.is_empty()) {
         out = out.replace(s.as_str(), SCRUBBED);
     }
-    for prefix in TOKEN_PREFIXES {
+    for prefix in redact::GITHUB_PREFIXES {
         out = scrub_words(&out, prefix);
     }
     for key in SECRET_KEYS {
@@ -393,7 +389,10 @@ pub(crate) fn scrub(text: &str, secrets: &[String]) -> String {
 }
 
 /// Every word that starts with `prefix` and runs on in letters, digits and
-/// `_`, as a token does.
+/// `_`, as a token does. The prefixes are redact's, but not its finder: a
+/// recording scrubs more than a mask hides. Any length after the prefix
+/// goes, where `redact::find` takes 16 or more, and a word ends at `-`,
+/// where redact's runs on, so the committed recordings scrub as they did.
 fn scrub_words(text: &str, prefix: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;

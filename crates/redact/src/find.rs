@@ -1,7 +1,8 @@
 //! Where text holds what looks like a secret. The rules are the workshop's
-//! mask (workshop-sessions' scrub module) with two shapes it lacked: private
-//! key blocks, which only millwright's filing refused, and JWTs, which none
-//! knew. They keep the mask's word start, its least lengths and its case.
+//! mask (workshop-sessions' scrub module, gone at G10 slice S2) with two
+//! shapes it lacked: private key blocks, which only millwright's filing
+//! refused, and JWTs, which none knew. They keep the mask's word start, its
+//! least lengths and its case.
 //!
 //! A gate that refuses ([`holds_secret`]) asks for less and more than the
 //! mask. Less: a name's value, a `Bearer` word and an `Authorization` value
@@ -12,7 +13,8 @@
 //! a prefix inside a word: it would hide the tail of a long hyphenated word
 //! a person reads. The audit's any-length, any-case GitHub prefix stays the
 //! audit's own: it reads a clone's git configuration, where any trace of a
-//! token is one too many. github-client's replay is S4's to decide.
+//! token is one too many. github-client's replay takes [`GITHUB_PREFIXES`]
+//! since S4 and keeps its own rule after them.
 
 use std::ops::Range;
 

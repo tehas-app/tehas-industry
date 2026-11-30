@@ -1,7 +1,7 @@
 //! `holds_secret`, the gate an exit that refuses asks: every sample of the
 //! corpus refused, a token's prefix inside a word refused as millwright's
-//! filing refused it, and a person's prose not refused though the mask
-//! would hide a word of it.
+//! filing refused it, what that filing let through still let through, and a
+//! person's prose not refused though the mask would hide a word of it.
 
 use redact::{GITHUB_PREFIXES, Shape, find, holds_secret, plain_lines, secret_samples};
 
@@ -54,6 +54,22 @@ fn what_millwright_s_filing_refused_is_refused() {
         "-----BEGIN PRIVATE KEY-----".to_owned(),
     ] {
         assert!(holds_secret(&text).is_some(), "{text}");
+    }
+}
+
+#[test]
+fn what_millwright_s_filing_let_through_is_not_refused() {
+    // Its tests' negative cases: the gate refuses no more of these than it did.
+    let long = "abcdefghijklmnopqrst";
+    for text in [
+        format!("{}short", GITHUB_PREFIXES[0]),
+        format!("ghx_{long}"),
+        format!("sk_{long}"),
+        "-----BEGIN PUBLIC KEY-----".to_owned(),
+        "-----BEGIN RSA\nPRIVATE KEY".to_owned(),
+        "a finding about tokens".to_owned(),
+    ] {
+        assert_eq!(holds_secret(&text), None, "{text}");
     }
 }
 
