@@ -2441,9 +2441,9 @@ changes:
 | The words of a failed machine step | log line | Operators. A call with no answer says `<what>: incus: no answer in <bound>`, and a write with a bound of its own adds `, the bound on <the write>`, a run ended in the machine `<what>: ended by its limit: <its last line>`, and a failed start quotes Incus's own words. A limit Incus would not take stops `factory create` |
 | What is asked of Incus | behaviour | Operators reading Incus's log. The doctor, init's next lines and the workshop's container check ask an instance's state (`query /1.0/instances/<n>/state`), where they asked `incus info`; the network device step runs a `device set` after an override |
 | How long a failure's words are | log line | Operators. A failed machine step says one line: what it was about, then the exit and the first line of Incus's standard error, that text cut at 256 characters. The doctor, init and the upgrade say their machine failures this way since they went through the port |
-| What reads as a missing machine | behaviour | Operators. Only Incus's own whole line for an instance that is not there: `Error: Instance not found`, or Incus 7.6's `Error: Failed to fetch instance "<n>" in project "<p>": Instance not found`. That second line on an exec reads as a missing machine, where it read as the guest's exit 1. Any other failure of the read is a fault that names the question and quotes Incus's line: `Error: Project not found`, which a host whose client selected another project answers, read every machine as missing, and now the destroy question and the resize check say it. The hold read and the upgrade's removal fault on it too, where they took it for a machine gone |
+| What reads as a missing machine | behaviour | Operators. Only Incus's own whole line for an instance that is not there: `Error: Instance not found`, or Incus 7.6's `Error: Failed to fetch instance "<n>" in project "<p>": Instance not found`. That second line on an exec reads as a missing machine, where it read as the guest's exit 1. Any other failure of the read is a fault that names the question and quotes Incus's line: `Error: Project not found`, which a host answers when its client has selected a project that is not there, read every machine as missing, and now the destroy question and the resize check say it. The hold read and the upgrade's removal fault on it too, where they took it for a machine gone |
 | A machine read that cannot answer | behaviour, log line | Operators. Whether a machine or container is there is the port's strict read's answer. The doctor fails with `<factory>: <why>`, where a broken read passed the factory as not made yet and skipped its size and slice checks. The upgrade says `cannot tell whether the workshop container is here: <why>; workshop create brings it up`, where it said `no workshop container here`. A state that says a machine is gone while the host's list has it is said, `its state says it is not there and the host's list says it is`, by the doctor, by a factory command's read of its machine and by the resize |
-| A root disk usage of -1 | behaviour | Nobody yet. Incus's -1 reads in the port as not known, never as 0. The disk guard already said `how much of the disk the factories hold is unknown: no usage for <factory>` for it, so no answer changed |
+| A root disk usage of -1 | behaviour | Operators reading the disk guard. Incus's -1 reads in the port as not known, never as 0. The disk guard, which reads that figure through the port since #1854, says `how much of the disk the factories hold is unknown: no usage for <factory>` for it, as it did before, so no answer changed |
 
 No public name of the surface changes. provision's own names that went
 on the way (the old step forms, the boot poll and the sizes of create,
@@ -2462,10 +2462,11 @@ limit, drain, api and status reads and its limit clear, the history gate's
 read of the features, the disk guard's cycles, history and api reads, the
 create, adopt and archive probes that run the command themselves and hold
 only the bytes, and the release's settings rules create reads back. The
-outputs are preserved: the same words, the same exit-code meanings (0 ok,
-3 not yet), and standard input unchanged through `Asked`. IND-G3 slices S2
-and S3 moved millwright, industry and industry-loop onto the same
-readers. A few words changed on the way, in the table "Changed" below.
+outputs are preserved: the same words but for adopt's probe, the same
+exit-code meanings (0 ok, 3 not yet), and standard input unchanged
+through `Asked`. IND-G3 slices S2 and S3 moved millwright, industry and
+industry-loop onto the same readers, and S3 changed three of the loop's
+lines. The words that changed are in the table "Changed" below.
 
 | Added | Kind | Readers |
 | --- | --- | --- |
@@ -2516,9 +2517,11 @@ exec`, only the client ends.
 ### Industry's machines can live in an Incus project of their own
 
 A host whose root Incus client had selected another project than
-`default` read every machine of industry's as missing; now that read
+`default` read every machine of industry's as missing. Where that project
+is not there, Incus answers `Error: Project not found` and the read now
 faults ("What reads as a missing machine", under "Incus goes through the
-machine port"). From 2.0.0 the doctor and init also warn of it, and
+machine port"). From 2.0.0 the doctor and init also warn of any other
+selected project, and
 `[backend] project` names the project industry's machines live in. The setting is building, with the rest of
 `[backend]` (see "What is building"); the flags are public.
 
