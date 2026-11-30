@@ -20,6 +20,14 @@
 //! `MW_MCP_URL`, `MW_MCP_KEY_FILE`, `MW_FOLLOW_EVERY` (seconds between
 //! follow's polls, 15 unset) and `MW_GATE` for the reads that go through
 //! industry's gate. `MW_FACTORY_LOGIN` for stuck, titles and stale.
+//!
+//! The adapter's children, ssh, `industry-mcp` and an adapter script,
+//! inherit this process's environment: the scripts read their `MW_`
+//! settings from it. What a read's child says on stderr comes back through
+//! here and goes on to ours with what looks secret hidden
+//! (`redact::mask`), since a pass's transcript keeps our stderr and a
+//! remote error can print a value. A verb that hands the child our own
+//! output (`inherit`) is not masked.
 
 mod backend;
 mod board;
@@ -222,14 +230,24 @@ impl Read {
     }
 }
 
+/// A child's stderr, on to ours with what looks secret hidden. Bytes that
+/// are not UTF-8 go on as U+FFFD: the mask reads text.
+fn forward(stderr: &[u8]) {
+    if stderr.is_empty() {
+        return;
+    }
+    let text = redact::mask(&String::from_utf8_lossy(stderr));
+    let _ = std::io::stderr().write_all(text.as_bytes());
+}
+
 /// Runs `cmd` with its output read here. What it says on stderr goes on to
-/// ours, unless `quiet`.
+/// ours, masked ([`forward`]), unless `quiet`.
 fn capture(cmd: &mut Command, input: Option<&[u8]>, quiet: bool) -> Read {
     let name = cmd.get_program().to_string_lossy().into_owned();
     match bounded::run(&name, cmd, input, READ_BOUND, Kill::Child, Out::Capture) {
         Ok(ran) => {
             if !quiet {
-                let _ = std::io::stderr().write_all(&ran.stderr);
+                forward(&ran.stderr);
             }
             Read {
                 code: code_of(ran.status),
@@ -238,7 +256,7 @@ fn capture(cmd: &mut Command, input: Option<&[u8]>, quiet: bool) -> Read {
         }
         Err(fail) => {
             if !quiet {
-                let _ = std::io::stderr().write_all(&fail.stderr);
+                forward(&fail.stderr);
                 if fail.timed_out {
                     say(&fail.why);
                 }
