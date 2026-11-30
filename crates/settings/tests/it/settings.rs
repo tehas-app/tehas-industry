@@ -4770,16 +4770,14 @@ fn warehouse_refuses_a_url_that_is_not_one() {
             "industry.toml",
             &format!("{INDUSTRY}{ARCHIVE}\n[warehouse]\nurl = {bad:?}\n"),
         );
-        // A key in the query looks like a secret, and that check stops the
-        // load before the URL is printed.
-        let says = if bad.contains("key=") {
-            "industry.toml: warehouse.url holds what looks like a secret (NamedValue)".to_owned()
-        } else {
-            format!(
+        // `key=x` in the query is no credential to redact's gate (a short
+        // value with no digit), so the URL check says what is wrong.
+        refused(
+            &repo,
+            &format!(
                 "industry.toml: warehouse url {bad:?} is not an http(s) URL without a user or a query"
-            )
-        };
-        refused(&repo, &says);
+            ),
+        );
     }
 }
 
