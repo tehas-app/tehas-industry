@@ -3398,7 +3398,9 @@ fn span_end(text: &str, start: usize, end: usize) -> usize {
 }
 
 /// The spans of `text`, a file the shell sources or one value of it, that
-/// look secret and are not read from elsewhere when it runs. Each span is
+/// look secret and are not read from elsewhere when it runs, in order. A
+/// token's prefix inside a word (`NOTE=abc_ghp_...`) counts as redact's gate
+/// counts it, though the mask's [`redact::find`] leaves it. Each span is
 /// read on to [`span_end`] before [`is_expansion`] sees it.
 fn secret_spans(text: &str) -> Vec<(redact::Shape, Range<usize>)> {
     let defaults = expansion_defaults(text).into_iter().flat_map(|d| {
@@ -3406,11 +3408,14 @@ fn secret_spans(text: &str) -> Vec<(redact::Shape, Range<usize>)> {
             .into_iter()
             .map(move |(shape, r)| (shape, d.start + r.start..d.start + r.end))
     });
-    redact::find(text)
+    let mut spans: Vec<(redact::Shape, Range<usize>)> = redact::find(text)
         .into_iter()
         .chain(defaults)
+        .chain(redact::inside_words(text))
         .filter(|(_, r)| !is_expansion(&text[r.start..span_end(text, r.start, r.end)]))
-        .collect()
+        .collect();
+    spans.sort_by_key(|(_, r)| r.start);
+    spans
 }
 
 /// Whether a `#` before the end of `line` opens a comment: one at the
