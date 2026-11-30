@@ -647,7 +647,9 @@ testing/src/fake_github.rs for github-client's fake.rs (I4 slice 23),
 industry/Cargo.toml for industry-host's), and that number is the one held.
 Measured again at I4 slice 23b, so `github-calls` (63) and `markers` (9)
 read as the fork measures by today's checks, and `fake-github-shapes` is 0
-at today's path, its file then elsewhere. A cell that says "held by" names the owner's ruling that holds the count at
+at today's path, its file then elsewhere. Six cells were measured again on
+2026-11-30, because their check changed after the cell was written (see
+below the table). A cell that says "held by" names the owner's ruling that holds the count at
 that number in place of a measure.
 
 | Check | Rule | At the fork | At fork-era paths | Max now |
@@ -662,13 +664,13 @@ that number in place of a measure.
 | `github-web-urls` | R1 | 23 |  | 16 |
 | `gh-token` | R1 | 3 |  | 1 |
 | `tests-github-paths` | R7 | 197 |  | 27 |
-| `fake-github-shapes` | R7 | 0 | 31 | 24 |
+| `fake-github-shapes` | R7 | 0 | 25 | 24 |
 | `mcp-tool-names` | R1 | 38 |  | 0 |
 | `tehas-argv` | R1 | 32 |  | 0 |
 | `factory-one-way` | R2 | 31 |  | 1 |
 | `tehas-install-layout` | R1 | 49 |  | 21 |
 | `tehasbot-commands` | R2 | 4 |  | 2 |
-| `incus-argv` | R2 | 199 |  | 0 |
+| `incus-argv` | R2 | 206 |  | 0 |
 | `hand-copied-tehas-fixtures` | R7 | 24 |  | 24 |
 | `label-words` | R1 | 19 |  | 0 |
 | `label-words-prompts` | R1 | 11 |  | 0 |
@@ -677,6 +679,7 @@ that number in place of a measure.
 | `industry-headers` | R1 | 12 |  | 12 |
 | `repo-names` | R1 | 7 |  | 3 |
 | `instance-env-keys` | R1 | 23 |  | 23 |
+| `token-shapes` | R1 | 19 |  | 0 |
 | `settings-files` | R1 | 12 |  | 0 |
 | `settings-root-items` | R5 | 229 |  | 133 |
 | `settings-items` | R5 | 255 |  | 223 |
@@ -685,14 +688,14 @@ that number in place of a measure.
 | `pull-structs` | R1 | 8 |  | 0 |
 | `beat-type` | R1 | 2 |  | 1 |
 | `live-json` | R1 | 8 |  | 8 |
-| `foreign-sql` | R1 | 16 | 17 | 12 |
+| `foreign-sql` | R1 | 14 | 15 | 12 |
 | `pi-wire` | R1 | 23 |  | 8 |
 | `chat-wire` | R2 | 52 |  | 14 |
 | `exit-literals` | R1 | 87 |  | 0 |
 | `untyped-signatures` | R4 | 570 |  | 236 |
 | `untyped-fields` | R4 | 53 |  | 44 |
-| `untyped-fakes` | R4 | 108 | 111 | 106 |
-| `core-effects` | R3 | 2 |  | 0 |
+| `untyped-fakes` | R4 | 108 | 108 | 106 |
+| `core-effects` | R3 | 0 |  | 0 |
 | `core-untyped` | R4 | 8 |  | 0 |
 | `core-supplier-words` | R2 | 21 | 23 | 0 |
 | `core-inward` | R8 | 1 |  | 0 |
@@ -735,6 +738,24 @@ The last five rows were measured later, on 2026-11-29, in the same way. At
 fork-era paths, four of them read the same files as today, and none of the
 files they allow existed at the fork, so nothing was left out.
 
+Six cells were measured again on 2026-11-30, at 25f5bc49, in the same way:
+
+- `incus-argv` is 206, not 199, since #1870 widened its pattern to also
+  catch `INCUS`, `'incus'` and `incus '`.
+- `core-effects` is 0, not 2, since #1778 took rubrics' files out of the
+  check with the crate, and its 2 places at the fork were there.
+- `foreign-sql` is 14 and 15, not 16 and 17, since #1778 took the
+  engineer's `scores` table out of its pattern.
+- `fake-github-shapes` at fork-era paths is 25, not 31, since #1748 made
+  github-client's fake.rs its one file, which maps to
+  testing/src/fake_github.rs alone, without fake_github_app.rs.
+- `untyped-fakes` at fork-era paths is 108, not 111, since #1724 deleted
+  testing's fake_github_app.rs, mapped to industry's tests/it/common, so
+  its files no longer take it in.
+- `token-shapes` is new, added at #1994 after this table was written, and
+  it had no row; it is 19 at the fork, every place outside crates/redact,
+  which did not exist then.
+
 `tehas-reads-untyped` reads only some crates, so its number at fork-era
 paths depends on which fork files became which files of today. `git diff
 -M30%` from the fork gives the renames. Of the 121 places at the fork:
@@ -763,7 +784,7 @@ cleared before readiness. `provision-loop` (0 at the fork, 1 now) is no
 rise but a floor (see Floors). No count is a rise since IND-G1 B1, so the
 table has no row. The one count above its fork value at today's paths is
 `fake-github-shapes` (24): its 0 at the fork is a measure of the file then
-living elsewhere, and it is 31 at fork-era paths, so the number is the
+living elsewhere, and it is 25 at fork-era paths, so the number is the
 fake's own shape, not code added since.
 
 | Check | At the fork | Max now | Why | Removed by | Rough date |
