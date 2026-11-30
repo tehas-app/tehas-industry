@@ -12,6 +12,7 @@ mod issues;
 mod memory;
 mod pages;
 mod read;
+mod secrets;
 mod store;
 mod token;
 mod turn;

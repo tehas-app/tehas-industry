@@ -63,6 +63,31 @@ fn a_good_file() {
     assert!(c.caller("").is_none());
 }
 
+/// A server's token from redact's corpus prints as `Secret(..)` in the
+/// config's Debug (G10, N8-3). Only the samples a header can carry as they
+/// are reach the config: the rest are refused before it holds them.
+#[test]
+fn a_server_s_token_prints_as_secret() {
+    let mut held = 0;
+    for s in redact::secret_samples() {
+        let value = s.value.clone();
+        let env = move |var: &str| match var {
+            "TOKEN" => Some(value.clone()),
+            other => env(other),
+        };
+        let Ok(c) = Config::parse(GOOD, env) else {
+            continue;
+        };
+        held += 1;
+        let shown = format!("{c:?}");
+        assert!(!shown.contains(&s.value), "{shown}");
+        assert!(shown.contains("Secret(..)"), "{shown}");
+        let token = c.pools["main"].servers[0].token.as_ref().unwrap();
+        assert_eq!(token.expose(), s.value);
+    }
+    assert!(held > 0, "no sample reached the config");
+}
+
 #[test]
 fn no_secret_in_debug_output() {
     let shown = format!("{:?}", parse(GOOD).unwrap());
