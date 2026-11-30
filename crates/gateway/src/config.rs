@@ -139,20 +139,8 @@ pub struct Caller {
     pub pool: String,
 }
 
-/// A value that never prints.
-pub struct Secret(String);
-
-impl Secret {
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Debug for Secret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Secret(..)")
-    }
-}
+/// A value that never prints: redact's.
+pub use redact::Secret;
 
 fn digest(key: &str) -> [u8; 32] {
     Sha256::digest(key.as_bytes()).into()
@@ -307,7 +295,7 @@ impl Config {
                     return Err(format!("pool {}: server {why}", p.name));
                 }
                 let token = match &s.token_env {
-                    Some(var) => Some(Secret(secret(var, &format!("pool {}", p.name))?)),
+                    Some(var) => Some(Secret::new(secret(var, &format!("pool {}", p.name))?)),
                     None => None,
                 };
                 if s.models.as_ref().is_some_and(|m| m.is_empty()) {

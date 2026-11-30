@@ -262,35 +262,10 @@ impl Nic {
     }
 }
 
-/// A secret on its way into a machine: never on a command line, and its
-/// Debug prints only its length. No record keeps more of it than that.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Secret(Vec<u8>);
-
-impl Secret {
-    pub fn new(bytes: impl Into<Vec<u8>>) -> Secret {
-        Secret(bytes.into())
-    }
-
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// The bytes, for the adapter that writes them to a standard input.
-    pub(crate) fn bytes(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl fmt::Debug for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Secret({} bytes)", self.0.len())
-    }
-}
+/// A secret on its way into a machine: redact's. It goes on a standard
+/// input, never on a command line, and its Debug prints `Secret(..)`. No
+/// record keeps more of it than its length.
+pub use redact::Secret;
 
 /// How long a run past its limit in the machine has to end once told to,
 /// before the machine kills it.
@@ -589,12 +564,6 @@ mod tests {
         assert!(HostCommand::shell("a\nb").is_err());
         assert!(NameSuffix::new("factories.example").is_ok());
         assert!(NameSuffix::new("a b").is_err());
-    }
-
-    #[test]
-    fn a_secret_shows_only_its_length() {
-        let s = Secret::new("hunter2");
-        assert_eq!(format!("{s:?}"), "Secret(7 bytes)");
     }
 
     /// Incus's own forms of a limit read; a limit not set is none; only a

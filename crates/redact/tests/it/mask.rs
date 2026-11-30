@@ -1,5 +1,5 @@
-//! `mask` keeps every rule of the workshop's `mask_secrets`: these are its
-//! cases, as workshop-sessions/src/scrub.rs tests them.
+//! `mask` keeps every rule of the workshop's mask before it (workshop-sessions'
+//! scrub module, gone since G10 slice S2): these are its cases.
 
 use redact::mask;
 

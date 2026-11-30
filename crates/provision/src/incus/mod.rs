@@ -184,7 +184,7 @@ impl<T: Transport> IncusMachines<T> {
         how: How,
     ) -> Got<Output> {
         self.t
-            .call(line, stdin.map(Secret::bytes), how)
+            .call(line, stdin.map(|s| s.expose().as_bytes()), how)
             .map_err(|e| classify::io(op, &e, how.bound(), what.io.as_deref()))
     }
 

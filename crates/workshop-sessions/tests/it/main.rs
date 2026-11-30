@@ -4,11 +4,11 @@
 
 mod ask;
 mod ask_report;
+mod known;
 mod pacer;
 mod relay;
 mod rpc;
 mod scratch;
-mod scrub;
 mod session;
 mod session_alone;
 mod session_bounds;

@@ -1,8 +1,9 @@
 //! Where text holds what looks like a secret. The rules are the workshop's
-//! mask (workshop-sessions' scrub module) with two shapes it lacked: private
-//! key blocks, which only millwright's filing refused, and JWTs, which none
-//! knew. They keep the mask's word start, its least lengths and its case, so
-//! they do not yet take three rules of the other tables: millwright's filing
+//! mask (workshop-sessions' scrub module, gone at G10 slice S2) with two
+//! shapes it lacked: private key blocks, which only millwright's filing
+//! refused, and JWTs, which none knew. They keep the mask's word start, its
+//! least lengths and its case, so they do not yet take three rules of the
+//! other tables: millwright's filing
 //! finds `gh[pousr]_`, `github_pat_` and `sk-` inside a word; the audit and
 //! github-client's replay take a GitHub prefix with any length after it; and
 //! the audit lowercases first, so it takes `GHP_` too. S3 and S4 decide them.

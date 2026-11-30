@@ -78,7 +78,7 @@ pub fn root(c: GuestCommand) -> Run {
     Run::new(Who::Root, c, Duration::from_secs(25))
 }
 
-pub const BODY: &[u8] = b"a secret line\n";
+pub const BODY: &str = "a secret line\n";
 
 pub fn secret_file() -> PutFile {
     PutFile {
@@ -172,7 +172,7 @@ fn put_then_read_gives_the_bytes_and_hides_them<A: Arm>() {
     on(Scene::Running, |m: &A| {
         let file = secret_file();
         m.put(&a(), &file, &Secret::new(BODY)).unwrap();
-        assert_eq!(m.read(&a(), &file.path), Ok(Some(BODY.to_vec())));
+        assert_eq!(m.read(&a(), &file.path), Ok(Some(BODY.as_bytes().to_vec())));
         assert!(m.never_holds(b"a secret line"));
     });
 }
@@ -320,9 +320,12 @@ fn the_fake_keeps_bodies_apart_from_its_calls() {
     assert!(
         f.calls()
             .iter()
-            .any(|c| matches!(c, Call::Put(_, _, n) if *n == body.len()))
+            .any(|c| matches!(c, Call::Put(_, _, n) if *n == body.expose().len()))
     );
-    assert_eq!(f.bodies(), [(a(), secret_file().path, BODY.to_vec())]);
+    assert_eq!(
+        f.bodies(),
+        [(a(), secret_file().path, BODY.as_bytes().to_vec())]
+    );
 }
 
 #[test]

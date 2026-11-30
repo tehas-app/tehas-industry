@@ -1,7 +1,7 @@
 //! Known secrets, taken out of what is written down: the cases of
-//! workshop-sessions' tests/it/scrub.rs, on `Known`, with the JSON forms
-//! written out (this crate has no JSON writer; workshop-sessions checks the
-//! escaping against serde_json).
+//! workshop-sessions' scrub tests, on `Known`, with the JSON forms written
+//! out (this crate has no JSON writer; workshop-sessions' tests/it/known.rs
+//! checks the escaping against serde_json).
 
 use redact::{HIDDEN, Known, REMOVED};
 
