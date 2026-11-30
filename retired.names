@@ -1593,3 +1593,11 @@ Secret::bytes	G10 N8-3
 # The upgrade unsets the secret and factory create leaves it out, so the
 # name itself stays off this list.
 settings::obsolete	I12 GH_CYCLE_TOKEN
+
+# The rc.1 batch's R1 lows (#2026): the App key's secret name is settings'
+# GITHUB_APP_KEY alone, so github-client's copy went, and the start order's
+# reason is gate-client's ORDER_REASON, so the gate's and the workshop's
+# copies went.
+\bapp::KEY\b	#2026
+gate::ORDER_REASON	#2026
+github::ORDER_REASON	#2026

@@ -146,6 +146,7 @@ factory-api field Demand::waiting
 factory-api field DiskCycles::cycles
 factory-api field Drain::drained
 factory-api field Drain::running
+factory-api field Export::next
 factory-api field History::cycles
 factory-api field History::next
 factory-api field HistoryLines::cycles
@@ -317,6 +318,8 @@ factory-api method Api::read
 factory-api method DiskCycles::parse
 factory-api method DiskCycles::read
 factory-api method Drain::parse
+factory-api method Export::parse
+factory-api method Export::read
 factory-api method History::parse
 factory-api method History::read
 factory-api method HistoryLines::parse
@@ -438,6 +441,7 @@ factory-api struct CycleWrites
 factory-api struct Demand
 factory-api struct DiskCycles
 factory-api struct Drain
+factory-api struct Export
 factory-api struct History
 factory-api struct HistoryLines
 factory-api struct Hold

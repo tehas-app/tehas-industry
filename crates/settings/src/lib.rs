@@ -1663,7 +1663,8 @@ fn secret_owners(
     owners
 }
 
-/// A gateway key is at least this long, so it cannot be guessed.
+/// A gateway key is at least this long, so it cannot be guessed. The keys
+/// the workshop takes from the wizard and Obeya are held to it too.
 pub const GATEWAY_KEY_MIN: usize = 32;
 
 /// The settings of a factory's MCP server, which industry sets for a

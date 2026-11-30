@@ -1534,6 +1534,30 @@ impl HistoryLines {
     }
 }
 
+/// `tehas export --json --after <cursor> <dir>`: what the archive keeps of
+/// it, the cursor of the next run, absent when the export printed none. The
+/// runs it copied are read from the directory, not from here, and nothing
+/// else is demanded: an answer that counts its cycles, or leaves `api` out,
+/// still reads, as it did when the archive kept this shape itself.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Export {
+    // No `serde(default)`: a missing `next` in an object is None all the
+    // same, and without it a list is refused rather than read as one.
+    pub next: Option<String>,
+}
+
+impl Export {
+    pub fn parse(json: &str) -> Result<Self, Error> {
+        Ok(serde_json::from_str(json)?)
+    }
+
+    /// What `tehas export --json` printed, read from the bytes it gave,
+    /// `shown` naming the command in the reason.
+    pub fn read(shown: &str, stdout: &[u8]) -> Result<Self, String> {
+        read_answer(shown, stdout, Export::parse)
+    }
+}
+
 /// When a line of [`HistoryLines`] ended: none when it leaves `ended` out
 /// or it does not read as a time.
 pub fn line_ended(line: &Value) -> Option<DateTime<Utc>> {

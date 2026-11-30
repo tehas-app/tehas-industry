@@ -884,6 +884,7 @@ dependencies = [
  "factory-api",
  "fleet",
  "futures-util",
+ "gate-client",
  "gateway",
  "github-client",
  "industry-host",

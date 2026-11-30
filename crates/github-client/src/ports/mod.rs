@@ -180,7 +180,7 @@ pub use callers::{
     WORKSHOP_TOKENS, WORKSHOP_WIZARD,
 };
 pub use deltas::{Of as DeltaOf, resume_cursor};
-pub use gh_login::{GhLogin, api_root};
+pub use gh_login::{GhLogin, api_root, gh_files};
 pub use handoff::{Handoff, handoff, names_handoff};
 pub use ledger::WAIT as LEDGER_WAIT;
 pub use site::{People, Program, Reach, SignInClient, app_site, command_site, person_site};

@@ -124,6 +124,21 @@ pub fn api_root(api: &str) -> Result<String, String> {
     }
 }
 
+/// `gh`'s configuration with `token`: each file of its `GH_CONFIG_DIR`, by
+/// name, with its text. Version 1 tells gh the hosts file is in its current
+/// form. Without it gh migrates the file, which needs the account's name,
+/// and an App's installation token cannot give it. Whoever writes the files
+/// holds the token to one word first, so it cannot add lines.
+pub fn gh_files(token: &str) -> [(&'static str, String); 2] {
+    [
+        ("config.yml", "version: \"1\"\n".to_owned()),
+        (
+            "hosts.yml",
+            format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n"),
+        ),
+    ]
+}
+
 /// The last `n` non-empty lines of `bytes`, joined on one line.
 fn last_lines(bytes: &[u8], n: usize) -> String {
     let text = String::from_utf8_lossy(bytes);

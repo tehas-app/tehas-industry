@@ -1148,10 +1148,6 @@ pub fn overlap_says(o: &Overlap) -> String {
     )
 }
 
-/// The reason the gate gives every order it sends, so a person reading
-/// `tehas order` on the factory knows whose it is.
-pub const ORDER_REASON: &str = "industry queue";
-
 /// The issues to send as the start order: the ranking, cut to what tehas
 /// takes. Empty when nothing ranks: with `--only` the factory then starts no
 /// ready issue, so an issue held for an overlap still waits.
@@ -1218,7 +1214,7 @@ async fn send_order(
         issues,
         only: true,
         for_seconds: None,
-        reason: Some(ORDER_REASON.to_owned()),
+        reason: Some(gate_client::ORDER_REASON.to_owned()),
     };
     if !shown.holds(&asked) {
         return Err(format!(
@@ -1634,10 +1630,8 @@ pub fn write_gh_config(dir: &Path, token: &str) -> io::Result<()> {
     }
     fs::create_dir_all(dir)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    // Version 1 tells gh the hosts file is in its current form. Without it
-    // gh migrates the file, which needs the account's name, and an App's
-    // installation token cannot give it.
-    settings::write_atomic(&dir.join("config.yml"), b"version: \"1\"\n", 0o600)?;
-    let hosts = format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n");
-    settings::write_atomic(&dir.join("hosts.yml"), hosts.as_bytes(), 0o600)
+    for (name, text) in github_client::ports::gh_files(token) {
+        settings::write_atomic(&dir.join(name), text.as_bytes(), 0o600)?;
+    }
+    Ok(())
 }
