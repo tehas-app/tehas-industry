@@ -13,7 +13,6 @@ use tehas_ports::{Account, AccountKind, Happened, Mark, Marker, WorkItem};
 
 use crate::obeya::Machine;
 use crate::store::{ChatRow, HistoryRow};
-use workshop_sessions::scrub::mask_secrets;
 
 /// The most of one text an event holds, in bytes.
 pub const BODY_MAX: usize = 64 * 1024;
@@ -456,7 +455,7 @@ pub fn merge(groups: Vec<Vec<Event>>) -> Vec<Event> {
 fn clean(v: &mut Value) -> bool {
     match v {
         Value::String(s) => {
-            let masked = mask_secrets(s);
+            let masked = redact::mask(s);
             let (text, cut) = cut_at(&masked, BODY_MAX);
             *s = text;
             cut
@@ -976,23 +975,6 @@ mod tests {
                 wrote: None
             })
         );
-    }
-
-    #[test]
-    fn the_answer_masks_every_text() {
-        let ghp = format!("ghp_{}", "a".repeat(36));
-        let e = Event::new(
-            0,
-            Some(PERSON),
-            "comment",
-            json!({"body": format!("GITHUB_TOKEN={ghp}\nfine"),
-                   "plan_line": {"input": format!("Authorization: Bearer {ghp}")}}),
-        );
-        let v = answer(1, &[e], ANSWER_MAX);
-        let text = v.to_string();
-        assert!(!text.contains(&ghp), "{text}");
-        assert!(text.contains("[hidden]"));
-        assert_eq!(v["capped"], false);
     }
 
     #[test]

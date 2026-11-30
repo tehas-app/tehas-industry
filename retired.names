@@ -1564,3 +1564,9 @@ provision::Bound::Unbounded	IND-G1 B1
 machines::Bound::Unbounded	IND-G1 B1
 \bHow::RunEnv\b	IND-G1 B1
 \bHow::RunLastError\b	IND-G1 B1
+
+# IND-G10 N7.3 slice 2: the workshop's callers ask redact (`mask`, `Known`,
+# `HIDDEN`, `REMOVED`), and workshop-sessions' scrub module went with its
+# mask_secrets.
+\bworkshop_sessions::scrub\b	IND-G10 N7.3 S2
+\bmask_secrets\b	IND-G10 N7.3 S2

@@ -2,8 +2,6 @@
 //! issue's text, laid out and masked here, and what a filing may hold. The
 //! write is the route's (`POST /obeya/f/<factory>/report`).
 
-use workshop_sessions::scrub::mask_secrets;
-
 /// The one repository a debug output is filed in: Obeya's, as its release
 /// layout names it. A fork changes it there.
 pub const REPO: &str = provision::layout::release::OBEYA_REPO;
@@ -87,7 +85,7 @@ fn newest_lines(text: &str, max: usize) -> (String, usize) {
 
 /// The issue's title, masked.
 pub fn title(r: &Report) -> String {
-    mask_secrets(&r.title)
+    redact::mask(&r.title)
 }
 
 /// The issue's body: what the person expected, what happened instead (left
@@ -98,16 +96,16 @@ pub fn title(r: &Report) -> String {
 pub fn body(r: &Report) -> String {
     let mut head = format!(
         "## What did you expect to happen?\n\n{}\n\n",
-        mask_secrets(&r.expected)
+        redact::mask(&r.expected)
     );
     if !r.instead.is_empty() {
         head.push_str(&format!(
             "## What happened instead?\n\n{}\n\n",
-            mask_secrets(&r.instead)
+            redact::mask(&r.instead)
         ));
     }
     head.push_str("## Debug output\n\n");
-    let output = mask_secrets(&r.output);
+    let output = redact::mask(&r.output);
     let output = output.trim_end_matches('\n');
     let f = fence(output);
     let whole = format!("{head}{f}\n{output}\n{f}\n");
@@ -161,19 +159,6 @@ mod tests {
     fn the_fence_is_longer_than_the_backticks_inside() {
         let b = body(&report("a ```` b"));
         assert!(b.contains("\n`````\na ```` b\n`````\n"), "{b}");
-    }
-
-    #[test]
-    fn every_part_is_masked() {
-        let ghp = format!("ghp_{}", "b".repeat(36));
-        let r = Report {
-            title: format!("token {ghp}"),
-            expected: format!("TOKEN={ghp}"),
-            instead: format!("Bearer {ghp}"),
-            output: format!("GITHUB_TOKEN={ghp}"),
-        };
-        assert!(!title(&r).contains(&ghp));
-        assert!(!body(&r).contains(&ghp));
     }
 
     #[test]
