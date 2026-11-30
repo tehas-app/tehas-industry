@@ -17,7 +17,7 @@ factory-api = { path = "../factory-api" }
 model-client = { path = "../model-client" }
 net = { path = "../net" }
 queue = { path = "../queue" }
-regex.workspace = true
+redact = { path = "../redact" }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
