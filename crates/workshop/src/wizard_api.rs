@@ -814,6 +814,19 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     if body.len() > BODY_MAX {
         return fail(400, "the body is too long");
     }
+    // A stranger's and a model's words, bound for an issue that may be
+    // public: one that looks secret is refused before anything is asked,
+    // naming its shape and never its value, so the person takes it out.
+    for (part, text) in [("title", title), ("body", body)] {
+        if let Some(shape) = redact::holds_secret(text) {
+            return fail(
+                422,
+                &format!(
+                    "the {part} holds what looks like a secret ({shape:?}): take it out and file again"
+                ),
+            );
+        }
+    }
     let repo = match repo_of(env, factory) {
         Ok(r) => r,
         Err(r) => return r,
