@@ -519,7 +519,6 @@ fn copy_headers(from: &HeaderMap, to: &mut HeaderMap) {
     }
 }
 
-/// The gateway's own answers, in the shape model servers use.
 /// The `Authorization` that carries `server`'s token, marked sensitive so a
 /// printed request or header map does not show it and HTTP/2 does not
 /// index it. `Err` when the token cannot be a header value: the call is
@@ -542,6 +541,7 @@ fn unsendable(pool: &str, server: &Server) {
     );
 }
 
+/// The gateway's own answers, in the shape model servers use.
 fn refuse(status: StatusCode, message: &str) -> Response<Out> {
     let body = serde_json::json!({"error": {"message": message, "type": "gateway"}}).to_string();
     Response::builder()

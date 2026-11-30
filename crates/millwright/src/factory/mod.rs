@@ -28,8 +28,9 @@
 //! (`redact::mask`), since a pass's transcript keeps our stderr and a
 //! remote error can print a value. What a read prints that we pass on as
 //! it came (`print_raw`, `print_text`) is masked the same way, since the
-//! transcript keeps our stdout too. A verb that hands the child our own
-//! output (`inherit`) is not masked.
+//! transcript keeps our stdout too. The gate's last lines that `disk` and
+//! `clean` pass on over MCP are not masked yet, and neither is a verb that
+//! hands the child our own output (`inherit`).
 
 mod backend;
 mod board;
