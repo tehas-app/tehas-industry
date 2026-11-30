@@ -316,7 +316,7 @@ fork, with the changes since named. Lines of `src/` in brackets.
 
 **Adapters:**
 
-- github-client (3,142): net, redact (since G10 slice S4, for GitHub's token prefixes; github-app folded in as `app` at I7; web-kit before I7 step 3)
+- github-client (3,142): files, net, queue, redact (redact since G10 slice S4, for GitHub's token prefixes; queue since slice 5b, for the names of industry's own markers; github-app folded in as `app` at I7; web-kit before I7 step 3)
 - gate-client (134): factory-api, wire (since I8's second part)
 - model-client (400): net (web-kit before I7 step 3)
 - mcp (3,385 since `industry-mcp failing-scores` went with the engineer in 2.0; 3,904 before it, 4,809 before industry's own MCP server went in I12): factory-api, net, queue, settings (site until I12, for the server's bearer; web-kit until I7 step 5; it also holds a CLI)
