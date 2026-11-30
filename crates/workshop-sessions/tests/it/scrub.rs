@@ -79,7 +79,8 @@ fn a_new_token_joins_and_old_ones_leave_in_time() {
 #[test]
 fn every_character_is_found_as_serde_json_writes_it() {
     // Scrub is redact's Known, which escapes as serde_json does with no JSON
-    // crate of its own; this holds the two to the same bytes.
+    // crate of its own; this shows each character is found as serde_json
+    // writes it.
     let chars = (1u32..0x80)
         .chain([0x85, 0xa0, 0xe9, 0x2028, 0x1f600])
         .filter_map(char::from_u32)
