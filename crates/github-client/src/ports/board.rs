@@ -73,7 +73,7 @@ use tehas_ports::{
     At, Blueprint, BlueprintNo, Board, BoardAsk, Bound, ChangeAsk, ChangeDigest, ChangeFilter,
     ChangeItem, ChangeNo, ChangeState, ChangeStates, ChangedFile, Depth, Filter, Got, HappenedKind,
     OpenWork, Outcome, Ref, Refusal, RepoPath, Report, Reports, TargetId, Ticket, TicketDigest,
-    TicketEvent, TicketKey, TicketState, Tickets, Took, WebLink, Whole, Window, WorkItem,
+    TicketEvent, TicketKey, Tickets, Took, WebLink, Whole, Window, WorkItem,
 };
 
 use super::REST_PAGE;
@@ -911,57 +911,9 @@ impl Items {
         whole: &Typed,
     ) -> Got<Ticket> {
         let key = ticket_key(n)?;
-        let digest = self.digest(&node.digest)?;
-        let closer = match digest.state {
-            TicketState::Open => None,
-            _ => match node.closes.whole()?.last() {
-                Some(e) => match self.event(e, None)?.what {
-                    tehas_ports::Happened::Closed { closer, .. } => closer,
-                    _ => None,
-                },
-                None => None,
-            },
-        };
-        let bot = self.h.shared.bot();
-        let assignees = node
-            .assignees
-            .one_page()?
-            .iter()
-            .map(|a| account(a, bot))
-            .collect();
-        let parts = node
-            .sub_issues
-            .one_page()?
-            .iter()
-            .map(|p| self.part(p))
-            .collect::<Got<Vec<_>>>()?;
-        let blockers = node
-            .blocked_by
-            .one_page()?
-            .iter()
-            .map(|b| self.blocker(b))
-            .collect::<Got<Vec<_>>>()?;
-        let mentioned_by = self.mentions_of(n, node.mentions)?;
-        let history = self.history_from(n, ask, whole, node.events)?;
-        let read = marker_text::read(&node.digest.body, key.same_item());
-        let mut ticket = Ticket::new(digest);
-        ticket.text = match ask.depth {
-            Depth::Cut { .. } => issue_reads::cut(&read.text),
-            _ => read.text,
-        };
-        ticket.closed = match (&ticket.digest.state, &node.digest.closed_at) {
-            (TicketState::Open, _) => None,
-            (_, Some(t)) => Some(at(t)?),
-            (_, None) => return Err(MALFORMED),
-        };
-        ticket.closer = closer;
-        ticket.parts = parts;
-        ticket.blockers = blockers;
-        ticket.assignees = assignees;
-        ticket.markers = read.markers;
-        ticket.mentioned_by = mentioned_by;
-        ticket.history = history;
-        Ok(ticket)
+        self.assemble_ticket(n, &key, ask.depth, node, |items, first| {
+            items.history_from(n, ask, whole, first.events)
+        })
     }
 
     /// The blueprint of item `no` from its node, as slice 5's `blueprint`
