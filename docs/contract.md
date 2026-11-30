@@ -2544,15 +2544,17 @@ because an operator sees it.
 | --- | --- | --- |
 | A variable whose name starts with `MW_` and whose name or value is not UTF-8 stops the verb with exit 78 and `industry-millwright: the variable "<name>" is not UTF-8: the millwright's settings must be, so nothing starts until it is set again or unset`, which never prints the value. Read as unset, a key such as `MW_SSH_KEY` would have let ssh run without it. Any other such variable is left out, unsaid, as if unset. `audit-agent` still covers a path such a variable names, UTF-8 or not, and passes only UTF-8 variables to the agent | exit status, log line | Operators and the millwright's agent. A pass with only UTF-8 variables runs as before |
 
-The other verbs (`reserved`, `pseudonym`, `mem`, `file-issue` and
-`audit-agent`'s own reads of its settings) still read an `MW_` setting
+The other verbs (`reserved`, `pseudonym`, `mem`, `file-issue`,
+`approvals`, `release`, `stuck`, `stale`, `titles`, `overlap` and `held`
+when not run through `factory`, and `audit-agent`'s own reads of its
+settings) still read an `MW_` setting
 that is not UTF-8 as unset, with no panic: `file-issue` in an audit's
 agent then does not refuse a write when `MW_AUDIT` is such a value. A
 written departure to 2.1 (G10 A7, #2013).
 
 ### What looks like a secret is refused or hidden at the exits
 
-Each exit that sends text to GitHub, to a person or to a pass's
+The exits below, which send text to GitHub, to a person or to a pass's
 transcript, and the settings load, ask crates/redact, the one owner of
 what a secret looks like (IND-G10 N7, slices S2 to S6): GitHub's,
 GitLab's, Slack's and AWS's tokens, a model key's `sk-`, a private key
@@ -2570,9 +2572,9 @@ answer, the exit masks it, each match `[hidden]`. What changes:
 | `POST /wizard/file` answers 422 to a draft whose title or body looks like it holds a secret, before it asks GitHub anything: `the <title or body> holds what looks like a secret (<shape>): take it out and file again`. `POST /obeya/f/<factory>/file` gives the same 422, and checks every ticket of a filing before the first is filed, so a secret in a later sub-ticket files none. `/wizard/change` and Obeya's added point are not checked | status and refusal of `POST /wizard/file` and `POST /obeya/f/<factory>/file` | The wizard and Obeya, which show a refusal's sentence to the person as they show the workshop's other refusals. 422 is among a refusal's classes already, and the sentence is for a person, not one of the four `obeya-sentence`s |
 | `industry om intake` refuses a draft whose title or body looks like it holds a secret, as written and again after the neutral pass: `<file>: skipped: the <title or body> holds what looks like a secret (<shape>)`, said once. Nothing is filed and the draft stays in the outbox, as for any refused draft. Before, it was filed with the neutral pass alone | behaviour, log line | Operators reading `om intake`'s pass |
 | The millwright's decision comment on a factory's issue masks the model's text, the reason, the note, the question and each answer. A question is known as asked before by its masked words, so one that holds a secret still goes to a person when it is asked again. Before, only mentions and HTML comments were broken | issue comment | People reading a factory's issues, which may be public |
-| The workshop's chat masks each line it keeps and shows, and the answer a sender takes away over `POST /api/<factory>/messages`, after it takes out the known secrets as before. The transcript, the shift record and the handover still take out the known secrets only | the chat's lines, the senders' answer | People in the chat and the senders. No field changes |
+| The workshop's chat masks each line it keeps and shows, and the answer a sender takes away over `GET /api/<factory>/messages/<id>`, after it takes out the known secrets as before. The transcript, the shift record and the handover still take out the known secrets only | the chat's lines, the senders' answer | People in the chat and the senders. No field changes |
 | Three of the workshop's masks also hide a private key block, from its BEGIN line to its END line or a BEGIN line alone, and a JWT: the report filed from a debug output (its title and body), a factory's console as the ticket page shows it, and every text of the debug output's answer. The console is masked one read at a time, so a block is hidden only in the read that holds its BEGIN line | the report's issue, the ticket page, `debug.json` | People and Obeya, behind `[obeya] experimental` for the debug output |
-| `industry-millwright factory` masks what a read's child (ssh to the factory or the gate, `industry-mcp`) says on standard error before it passes it on. Bytes that are not UTF-8 pass on as U+FFFD. A verb that hands the child the terminal, such as `failing`, is not masked yet | log line | Operators reading a pass's transcript |
+| `industry-millwright factory` masks what a read's child (ssh to the factory or the gate, `industry-mcp`) says on standard error before it passes it on. Bytes that are not UTF-8 pass on as U+FFFD. A verb that hands the child the terminal, such as `status` over MCP or `park-evidence`, is not masked yet | log line | Operators reading a pass's transcript |
 
 No public name of the surface changes. `workshop_sessions::scrub`,
 `mask_secrets`, file-issue's `holds_token` and `TOKEN_PREFIXES` are
