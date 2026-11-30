@@ -160,7 +160,7 @@ write them.
 | `industry-gateway.service` | The model gateway, from the settings' `[gateway]` |
 | `industry-loop.service` | The loop: every factory's limit, every 30 seconds |
 | `industry-pull.timer` | `git pull --ff-only` in the settings checkout, every five minutes, then `industry init --units-only` |
-| `industry-disk.timer` | `industry disk guard --once`, every minute: reads the disk that holds the Incus pool and what each running cycle writes (`tehas disk --cycles --json` as the factory's user when its `tehas api` lists `cycle-writes`; industry makes no Docker call inside a factory), and writes the finding to `/var/lib/industry/state/disk/disk.json`. When the prune step is on, at most once an hour, it runs each factory's own cleaner, `tehasbot clean`, as the factory's user when its `tehas api` lists `clean`: the factory prunes its build cache and keeps its two newest sandbox images by its own rules. While its hold step is on, the disk cannot be read, or the finding is more than five minutes old (the guard may have stopped), the loop reads the finding and gives every factory a limit of 0: running cycles go on and no new one starts, until the guard reads the disk back under the hold's undo line and reports again. On a low disk the factory's own stop acts: tehas ends the cycle whose scratch is the largest at the cap `disk` (`TEHAS_CYCLE_STOP_FREE`, `TEHAS_SCRATCH_MAX`) and starts none under `TEHAS_CYCLE_MIN_FREE`. Each turn the guard reads what ended since the last one (`tehas history --json --after <cursor>`), and a factory that stopped a cycle at the cap `disk` runs its cleaner on that turn, whatever the prune step says; a run that fails is tried again an hour later. The guard freezes nothing (#828) |
+| `industry-disk.timer` | `industry disk guard --once`, every minute: reads the disk that holds the Incus pool and what each running cycle writes (`tehas disk --cycles --json` as the factory's user when its `tehas api` names a factory industry manages; industry makes no Docker call inside a factory), and writes the finding to `/var/lib/industry/state/disk/disk.json`. When the prune step is on, at most once an hour, it runs each factory's own cleaner, `tehasbot clean`, as the factory's user when industry manages it: the factory prunes its build cache and keeps its two newest sandbox images by its own rules. While its hold step is on, the disk cannot be read, or the finding is more than five minutes old (the guard may have stopped), the loop reads the finding and gives every factory a limit of 0: running cycles go on and no new one starts, until the guard reads the disk back under the hold's undo line and reports again. On a low disk the factory's own stop acts: tehas ends the cycle whose scratch is the largest at the cap `disk` (`TEHAS_CYCLE_STOP_FREE`, `TEHAS_SCRATCH_MAX`) and starts none under `TEHAS_CYCLE_MIN_FREE`. Each turn the guard reads what ended since the last one (`tehas history --json --after <cursor>`), and a factory that stopped a cycle at the cap `disk` runs its cleaner on that turn, whatever the prune step says; a run that fails is tried again an hour later. The guard freezes nothing (#828) |
 | `industry-millwright.timer` | One run of millwright, every hour, when the settings have `[millwright]` |
 | `industry-archive@<project>.timer` | `industry factory archive <project>`, once a day at a random time in the first four hours after midnight. A template: every host has it and `init` enables no instance. See "Archiving a factory's history" |
 | `industry-om.timer` | `industry om intake` every five minutes: files tehas-om's field reports for each factory with `[om]`. Every host has it and `init` does not enable it. See "Field reports from tehas-om" |
@@ -246,8 +246,8 @@ checks it, and a name the layer does not set is an error that names the
 layer. Every name is checked first: when one fails, nothing is written and
 the command exits 1. Add `--factory PROJECT` for names in that factory's
 layer. It is meant for the names industry no longer uses (see "Names that are
-no longer used"), whose warnings name the command; with two or more of them,
-the last warning names them all in one call. Give them in one call rather
+no longer used"); the upgrade names the command when it leaves
+`INDUSTRY_GITHUB_APP_ID` in a layer. Give several names in one call rather
 than one call each: each call restarts the units, and several restarts in a
 row can hit systemd's start limit.
 It changes the layer only: a copy that `workshop create` put in the
@@ -811,10 +811,9 @@ Industry acts as the one app of `[github]`, never as a user: `GH_TOKEN` in
 `industry.env` or a factory's layer is refused with 78, so a host stops
 before it touches a machine.
 
-One is still warned of, with `; remove it with industry secrets unset
-<name>`: `GH_CYCLE_TOKEN`, which an older industry put in a factory's layer
-and `factory create` leaves out of a factory's tokens (tehas v0.27.0 refuses
-it there). `INDUSTRY_GITHUB_APP_ID`, where 1.0's wizard kept the app's ID
+`GH_CYCLE_TOKEN`, which an older industry put in a factory's layer, is not
+read: `industry upgrade` unsets it, and `factory create` never pushes it to
+a factory (tehas v0.27.0 refuses it there). `INDUSTRY_GITHUB_APP_ID`, where 1.0's wizard kept the app's ID
 until `[github] app_id` was merged, is not read. The move into `[github]
 app_id` and the unset run only when 2.0 or later runs `industry upgrade`.
 The jump from 1.0.x is run by the 1.0.x program: merge `[github] app_id`

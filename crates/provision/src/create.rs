@@ -2871,11 +2871,8 @@ pub fn install<R: Runner>(
     let model_lines = settings.model_lines(f)?;
     let env_text = settings::view::push::with_lines(&repo_text, &model_lines);
     let all_tokens = tokens(secrets, repo, name)?;
-    // What is no longer used is said first, once; what is refused stops the
-    // command before it touches a machine or GitHub.
-    for line in settings::obsolete(&all_tokens) {
-        say(&line);
-    }
+    // What is refused stops the command before it touches a machine or
+    // GitHub.
     let refused = settings::refused_secrets(&all_tokens);
     if !refused.is_empty() {
         return Err(refused.join("\n"));

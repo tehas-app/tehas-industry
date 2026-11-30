@@ -241,3 +241,15 @@ impl Runner for OnPort {
         &self.port
     }
 }
+
+/// A factory's `tehas api --json`, naming every word of
+/// [`factory_api::NEEDED`] but `without`: with none left out it is a factory
+/// industry manages, and with one it is a factory it does not.
+pub fn api_needed(without: &[&str]) -> String {
+    let features: Vec<&str> = factory_api::NEEDED
+        .into_iter()
+        .filter(|f| !without.contains(f))
+        .collect();
+    serde_json::json!({"api": 1, "tehas": "v2.0.0", "repo": "acme/web", "features": features})
+        .to_string()
+}

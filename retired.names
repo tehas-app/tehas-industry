@@ -1277,6 +1277,10 @@ github_client::usage	I4 slice 23
 \bNO_VERB\b	I12 item 17
 AnswerRefused::NoVerb	I12 item 17
 \bDiskUnread\b	I12 item 17
+\brefuses_history\b	I12 item 17
+Read::NoHistory	I12 item 17
+Via::Feature	I12 item 17
+\bLACKS\b	I12 item 17
 
 # Removed settings are ignored, not refused, through 2.x (owner,
 # 2026-11-25; docs/contract.md, "Removed settings are ignored"): a key 1.0
@@ -1584,3 +1588,8 @@ Secret::bytes	G10 N8-3
 # and from the audit here, so no table of that name is left.
 \bholds_token\b	IND-G10 N7.3 S3
 \bTOKEN_PREFIXES\b	IND-G10 N7.3 S3
+
+# I12: GH_CYCLE_TOKEN's warning went (clean-house annex row and step 12).
+# The upgrade unsets the secret and factory create leaves it out, so the
+# name itself stays off this list.
+settings::obsolete	I12 GH_CYCLE_TOKEN
