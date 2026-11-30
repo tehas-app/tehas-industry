@@ -2611,12 +2611,11 @@ before anything stops. The millwright's `clean` runs the factory API's
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | A machine without `state-check` | refusal | Operators. `factory adopt` stops before a unit stops or a byte is copied: `the machine's tehas lacks "state-check"; move the machine to a release industry manages first`. Every tehas industry manages lists it |
-| A store that fails its check | output | Operators. tehas prints no object and exits 1, so adopt stops with `the state is on the machine, but tehas state check on <side>: exit 1: <tehas's words>`, where it read a report out of the store's own answer |
+| A store that fails its check | output | Operators. tehas prints no object and exits 1, so adopt stops with `the state is on the machine, but tehas state check --json on the machine: exit 1: <tehas's words>` (or `on the source`), where it read a report out of the store's own answer |
 | `clean`'s standard error | output | The millwright's agent. The cleaner's standard error comes on to the millwright's, whole, and the last 60 lines printed are its standard output alone, where 1.x folded both into the 60. The exit is the cleaner's, as before |
 
-Five public names are added to `api/surface-2.0.txt`, none changed or
-removed: `factory_api::STORE_CHECK`, the module `factory_api::store` with
-`StoreCheck` (`schema`, `rows`, `parse`, `read`) and `store_check_args`,
+These are added to `api/surface-2.0.txt`, none changed or removed: `factory_api::STORE_CHECK`, the module `factory_api::store` with
+`StoreCheck` (`schema`, `rows`, `parse`) and `store_check_args`,
 and `factory_api::factory::clean_args`. The names #1591 retired stay
 retired. Nothing the end-to-end tests use changes, since the change only
 adds names, so they are not affected.

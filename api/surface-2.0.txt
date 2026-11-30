@@ -438,7 +438,6 @@ factory-api method settings_rules::Rules::read
 factory-api method settings_rules::Rules::to_check
 factory-api method settings_rules::Rules::unset_required
 factory-api method store::StoreCheck::parse
-factory-api method store::StoreCheck::read
 factory-api struct Api
 factory-api struct Cycle
 factory-api struct CycleWrites

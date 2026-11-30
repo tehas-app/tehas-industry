@@ -47,14 +47,13 @@ impl StoreCheck {
         if !raw.ok || raw.integrity != "ok" {
             return refuse(format!("the store did not check: {}", raw.integrity));
         }
+        // tehas's schema holds both: a store has a version and a table.
+        if raw.schema == 0 || raw.rows.is_empty() {
+            return refuse("no schema version or no table".to_owned());
+        }
         Ok(StoreCheck {
             schema: raw.schema,
             rows: raw.rows,
         })
-    }
-
-    /// What the command printed, `shown` naming it in the reason.
-    pub fn read(shown: &str, stdout: &[u8]) -> Result<Self, String> {
-        crate::read_answer(shown, stdout, Self::parse)
     }
 }

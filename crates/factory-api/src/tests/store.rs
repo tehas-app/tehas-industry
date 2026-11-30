@@ -19,10 +19,8 @@ fn tehas_sample_reads() {
 
 #[test]
 fn a_store_that_checked_reads_its_schema_and_rows() {
-    let s = StoreCheck::read(
-        "tehas state check --json",
-        br#"{"api":1,"verb":"check","ok":true,"schema":9,"integrity":"ok","rows":{"issues":3,"meta":6}}
-"#,
+    let s = StoreCheck::parse(
+        r#"{"api":1,"verb":"check","ok":true,"schema":9,"integrity":"ok","rows":{"issues":3,"meta":6}}"#,
     )
     .unwrap();
     assert_eq!(s.schema, 9);
@@ -49,10 +47,10 @@ fn anything_but_a_store_that_checked_is_refused() {
         (good.replace(r#""schema":9,"#, ""), "no schema"),
         (good.replace(r#","rows":{"a":1}"#, ""), "no rows"),
         (good.replace(r#""a":1"#, r#""a":-1"#), "a negative count"),
+        (good.replace(r#""schema":9"#, r#""schema":0"#), "schema 0"),
+        (good.replace(r#"{"a":1}"#, "{}"), "no table"),
         (String::new(), "nothing"),
     ] {
         assert!(StoreCheck::parse(&bad).is_err(), "{why}: {bad}");
     }
-    let err = StoreCheck::read("tehas state check --json", b"").unwrap_err();
-    assert!(err.starts_with("tehas state check --json: "), "{err}");
 }
