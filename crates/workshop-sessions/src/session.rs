@@ -4,7 +4,9 @@
 //! The session is the only writer to pi's stdin. The records pi writes go
 //! to `<state>/transcripts/<factory>.jsonl`, with known secrets taken out
 //! (`scrub`) and the streaming ones left out (`streaming`); only the lines a
-//! turn gives (`rpc::Turn`) reach the store and the page.
+//! turn gives (`rpc::Turn`) reach the store and the page, and they and a
+//! sender's answer also have what looks secret hidden
+//! (`Known::clean_and_mask`): pi reads tokens no one told the workshop of.
 //!
 //! The session also carries out a shift change, once the pacer asks for one:
 //! the handover turn gives no lines, and the next pi starts from it.
@@ -1285,13 +1287,14 @@ impl Keeper {
     }
 
     /// Answers the senders' messages of the turn that ended with `reply`,
-    /// scrubbed as every line is.
+    /// cleaned and masked as every line is: the answer leaves for a program
+    /// outside.
     fn answer_senders(&mut self, reply: &str) {
         let ids = self.pacer.take_asked();
         if ids.is_empty() {
             return;
         }
-        let reply = self.spec.scrub.clean(reply);
+        let reply = self.spec.scrub.clean_and_mask(reply);
         for id in ids {
             if let Err(e) = self.store.set_answer(&self.spec.factory, id, &reply) {
                 eprintln!("industry-workshop: {}: {e}", self.spec.factory);
@@ -1309,9 +1312,11 @@ impl Keeper {
         });
     }
 
+    /// Keeps `line` with known secrets taken out and what looks secret
+    /// hidden: people read it on the page.
     fn append(&self, line: &Line) {
         let line = Line {
-            text: self.spec.scrub.clean(&line.text),
+            text: self.spec.scrub.clean_and_mask(&line.text),
             ..line.clone()
         };
         self.tell_waits(&line);

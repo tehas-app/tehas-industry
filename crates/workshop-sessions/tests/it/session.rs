@@ -554,6 +554,78 @@ async fn a_known_secret_is_kept_out_of_the_transcript_and_the_lines() {
     assert!(lines.iter().any(|l| l.text.contains(REMOVED)), "{lines:?}");
 }
 
+/// A session whose pi answers a sender's message with `reply`, settled:
+/// the chat's lines and the sender's answer, once both are kept.
+async fn answered_with(reply: &str) -> (Vec<Line>, String) {
+    let d = dir();
+    // The reply is read from the deltas, and the settle ends the turn.
+    let text = serde_json::to_string(reply).unwrap();
+    let records = [
+        r#"{"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}"#
+            .to_owned(),
+        format!(
+            r#"{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","delta":{text}}}}}"#
+        ),
+        r#"{"type":"agent_settled"}"#.to_owned(),
+    ]
+    .join("\n");
+    // A new agent's first prompt is where it left off; the sender's message
+    // goes in the turn after, so this pi answers every prompt alike.
+    let program = d.path().join("answering-pi");
+    write_exe(
+        &program,
+        &format!(
+            "#!/usr/bin/env bash\nwhile read -r _; do\ncat <<'RECORDS'\n{records}\nRECORDS\ndone\n"
+        ),
+    );
+    let r = start_with(program, &[]);
+    let id = send_as_sender(&r, "what does the log say?");
+    for _ in 0..200 {
+        if let Some(answer) = r.store.answer(FACTORY, id).unwrap() {
+            let lines = r.until("both replies", |l| said(l) == 2).await;
+            return (lines, answer);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no answer for the sender: {:?}", r.lines());
+}
+
+/// pi reads tokens the workshop was never told of: every shape of secret
+/// in its reply is hidden in the chat's line and in the answer a sender
+/// takes away (IND-G10 N7.2 X4, X5).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_shows_and_answers_no_secret_of_any_shape() {
+    let samples = redact::secret_samples();
+    let reply = samples
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let (lines, answer) = answered_with(&reply).await;
+    let shown: Vec<&Line> = lines
+        .iter()
+        .filter(|l| l.kind == Kind::Millwright)
+        .collect();
+    for s in &samples {
+        assert!(!answer.contains(&s.value), "{:?}: {answer}", s.shape);
+        for l in &lines {
+            assert!(!l.text.contains(&s.value), "{:?}: {l:?}", s.shape);
+        }
+    }
+    assert!(answer.contains(redact::HIDDEN), "{answer}");
+    assert!(shown[0].text.contains(redact::HIDDEN), "{shown:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_of_plain_lines_is_shown_and_answered_as_it_was() {
+    let plain = redact::plain_lines().join("\n");
+    let (lines, answer) = answered_with(&plain).await;
+    assert_eq!(answer, plain);
+    for l in lines.iter().filter(|l| l.kind == Kind::Millwright) {
+        assert_eq!(l.text, plain);
+    }
+}
+
 #[test]
 fn the_kept_environment_asks_for_four_names_and_no_other() {
     let asked = std::cell::RefCell::new(Vec::new());
