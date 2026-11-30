@@ -8,7 +8,7 @@ Changes since v2.0.0-beta.6.
 
 ### The millwright's helper
 
-- `industry-millwright factory`, `industry-millwright industry` and `industry-millwright audit-agent` run past an environment variable whose name or value is not UTF-8. They stopped with a panic that printed that name or value on standard error, where a pass's transcript keeps it. Such a variable is now left out, unsaid, as if it were unset; the UTF-8 ones are read as before. `audit-agent` still covers over a path that a variable of its kind names, UTF-8 or not, and still passes only UTF-8 variables to the agent (IND-G10 N8-1).
+- `industry-millwright factory`, `industry-millwright industry` and `industry-millwright audit-agent` no longer panic on an environment variable whose name or value is not UTF-8. The panic printed that name or value on standard error, where a pass's transcript keeps it. A setting of the millwright's, a variable whose name starts with `MW_`, that is not UTF-8 now stops the verb with exit 78 and a message that names the variable and never prints its value: read as unset, a key such as `MW_SSH_KEY` would have let ssh run without it. Any other such variable is left out, unsaid, as if it were unset; the UTF-8 ones are read as before. `audit-agent` still covers over a path that a variable of its kind names, UTF-8 or not, and still passes only UTF-8 variables to the agent (IND-G10 N8-1).
 
 ## v2.0.0-beta.6 (2026-11-30)
 

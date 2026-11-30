@@ -592,8 +592,17 @@ pub fn run(args: &[String], var: impl Fn(&str) -> Option<String>) -> u8 {
         return 64;
     }
     // Every path that forbidden covers is covered, one that is not Unicode
-    // too. Only the Unicode variables can reach the agent.
+    // too. Only the Unicode variables can reach the agent, and a setting of
+    // the millwright's that is not Unicode stops the audit before anything
+    // is written or started.
     let parent: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let passed = match unicode_vars(parent.clone()) {
+        Ok(p) => p,
+        Err(why) => {
+            eprintln!("{why}");
+            return 78;
+        }
+    };
     let forbidden = forbidden(
         &home,
         parent
@@ -699,12 +708,7 @@ pub fn run(args: &[String], var: impl Fn(&str) -> Option<String>) -> u8 {
         );
         return 64;
     }
-    let env = environment(
-        unicode_vars(parent),
-        &named,
-        &home.join(".config/gh"),
-        &git_config,
-    );
+    let env = environment(passed, &named, &home.join(".config/gh"), &git_config);
     // Pipes, not this process's own output: through /proc/self/fd the agent
     // could reopen a file this writes to (a pass's log) to read it.
     let child = Command::new(BWRAP)

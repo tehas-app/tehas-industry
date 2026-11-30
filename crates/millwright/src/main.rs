@@ -368,7 +368,14 @@ fn number(n: &str) -> Result<u64, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "factory") {
-        return match factory::run(&args[1..], &factory::Env::from_process()) {
+        let env = match factory::Env::from_process() {
+            Ok(env) => env,
+            Err(why) => {
+                eprintln!("{why}");
+                return ExitCode::from(78);
+            }
+        };
+        return match factory::run(&args[1..], &env) {
             factory::Next::Exit(code) => ExitCode::from(code),
             factory::Next::Verb { args, stdin } => dispatch(&args, stdin),
         };
@@ -388,7 +395,13 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
         }
         Some(("file-issue", rest)) => return file_issue_verb(rest),
         Some(("industry", rest)) => {
-            let env = millwright::process_vars().collect();
+            let env = match millwright::process_vars() {
+                Ok(env) => env.into_iter().collect(),
+                Err(why) => {
+                    eprintln!("{why}");
+                    return ExitCode::from(78);
+                }
+            };
             return ExitCode::from(sweep::run(rest, &env, &held_line));
         }
         Some(("audit-agent", rest)) => {

@@ -3,20 +3,69 @@
 //! `std::env::vars` panics on a variable whose name or value is not Unicode,
 //! and its panic message prints that name or value: a secret's, as like as
 //! not, into a pass's transcript. These read `vars_os` instead.
+//!
+//! A setting of the millwright's that is not Unicode stops the read. Left
+//! out, it would read as unset, and an unset setting is often a default: no
+//! `-i` for ssh, the default reach or folder. The verb fails closed instead
+//! (AGENTS.md hard rule 2).
 
 use std::ffi::OsString;
+use std::fmt;
 
-/// The pairs of `vars` whose name and value are both Unicode. The others
-/// are left out unsaid: a verb that needs one finds it unset, as it would
-/// any other missing setting.
+/// Where the millwright's settings start: a dropped variable named so stops
+/// the read.
+const OURS: &str = "MW_";
+
+/// A variable of the millwright's whose name or value is not Unicode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotUnicode {
+    name: String,
+}
+
+impl NotUnicode {
+    /// The variable's name, read lossily. Never its value.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl fmt::Display for NotUnicode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Quoted with escapes, so a name with a line break or a terminal
+        // control cannot write a line of its own.
+        write!(
+            f,
+            "industry-millwright: the variable {:?} is not UTF-8: the millwright's settings must be, so nothing starts until it is set again or unset",
+            self.name
+        )
+    }
+}
+
+/// The pairs of `vars` whose name and value are both Unicode. Another pair
+/// is left out unsaid, and a verb that needs it finds it unset, unless its
+/// name, read lossily, starts with `MW_`: that one is the error.
 pub fn unicode_vars(
     vars: impl IntoIterator<Item = (OsString, OsString)>,
-) -> impl Iterator<Item = (String, String)> {
-    vars.into_iter()
-        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+) -> Result<Vec<(String, String)>, NotUnicode> {
+    let mut out = Vec::new();
+    for (k, v) in vars {
+        match (k.into_string(), v.into_string()) {
+            (Ok(k), Ok(v)) => out.push((k, v)),
+            (k, _) => {
+                let name = match k {
+                    Ok(k) => k,
+                    Err(k) => k.to_string_lossy().into_owned(),
+                };
+                if name.starts_with(OURS) {
+                    return Err(NotUnicode { name });
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// [`unicode_vars`] of this process's environment.
-pub fn process_vars() -> impl Iterator<Item = (String, String)> {
+pub fn process_vars() -> Result<Vec<(String, String)>, NotUnicode> {
     unicode_vars(std::env::vars_os())
 }
