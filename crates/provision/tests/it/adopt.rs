@@ -2,7 +2,7 @@
 //! the machine port's fake, in what order, and what it refuses before it
 //! runs any.
 
-use crate::common::{OnPort, step_line, words};
+use crate::common::{OnPort, api_needed, step_line, words};
 
 use std::process;
 
@@ -28,10 +28,6 @@ const IDS: Ids = Ids {
     gid: 1001,
 };
 
-const API: &str =
-    r#"{"api":1,"tehas":"v0.18.0","repo":"acme/web","features":["status","state-move"]}"#;
-const API_OLD: &str = r#"{"api":1,"tehas":"v0.17.0","repo":"acme/web","features":["status"]}"#;
-
 /// What a step runs: its command on the host, or its run on the machine.
 fn line(step: &Step) -> String {
     match &step.act {
@@ -50,7 +46,7 @@ fn target() -> Target {
 
 /// The machine, running with its user, whose tehas answers `tehas api` with
 /// `api`; and a source that lists its units and checks its store.
-fn host(api: &'static str) -> OnPort {
+fn host(api: String) -> OnPort {
     let h = OnPort::default();
     h.port.machine(&target(), Presence::Running).user(
         &target(),
@@ -120,7 +116,7 @@ fn a_bad_source_is_not_a_valid_source() {
 
 #[test]
 fn a_factory_without_state_move_is_refused() {
-    let h = host(API_OLD);
+    let h = host(api_needed(&["state-move"]));
     let err = run(&h, false).0.unwrap_err();
     assert!(err.contains("state-move"), "{err}");
     assert!(!h.ran("bash"), "nothing is copied");
@@ -130,7 +126,7 @@ fn a_factory_without_state_move_is_refused() {
 
 #[test]
 fn adopt_runs_the_steps_when_the_machine_has_state_move() {
-    let h = host(API);
+    let h = host(api_needed(&[]));
     run(&h, false).0.unwrap();
     let calls = h.all();
     let stop = calls
@@ -144,7 +140,7 @@ fn adopt_runs_the_steps_when_the_machine_has_state_move() {
 
 #[test]
 fn a_failed_pipe_fails_the_adopt() {
-    let h = host(API);
+    let h = host(api_needed(&[]));
     h.answer("bash -c", 3, "");
     let err = run(&h, false).0.unwrap_err();
     assert!(err.contains("192.0.2.7"), "{err}");
@@ -266,7 +262,7 @@ fn a_source_whose_units_cannot_be_read_stops_before_anything_moves() {
         (0, "", "no enabled tehas unit"),
         (0, "evil;id enabled enabled\n", "evil;id"),
     ] {
-        let h = host(API);
+        let h = host(api_needed(&[]));
         h.answer_containing("list-unit-files", status, listing);
         let err = run(&h, false).0.unwrap_err();
         assert!(err.contains(says), "{err}");
@@ -295,7 +291,7 @@ fn the_units_are_the_names_of_tehas_alone() {
 
 #[test]
 fn after_the_move_the_tools_docs_and_units_follow() {
-    let h = host(API);
+    let h = host(api_needed(&[]));
     let (r, said) = run(&h, false);
     r.unwrap();
     let calls = h.all();
@@ -361,7 +357,7 @@ fn nothing_after_the_move_starts_a_unit() {
 
 #[test]
 fn a_rehearsal_reports_the_store_and_does_nothing_more() {
-    let h = host(API);
+    let h = host(api_needed(&[]));
     let (r, said) = run(&h, true);
     r.unwrap();
     assert!(
@@ -386,7 +382,7 @@ fn a_rehearsal_reports_the_store_and_does_nothing_more() {
 /// of the source.
 #[test]
 fn no_machine_stops_before_the_source_is_asked() {
-    let h = host(API);
+    let h = host(api_needed(&[]));
     h.port.machine(&target(), Presence::Missing);
     let err = run(&h, false).0.unwrap_err();
     assert!(
@@ -399,7 +395,7 @@ fn no_machine_stops_before_the_source_is_asked() {
 
 #[test]
 fn a_store_that_differs_stops_before_the_rest() {
-    let h = host(API);
+    let h = host(api_needed(&[]));
     h.answer_containing(
         "ssh -o BatchMode=yes -- boss@192.0.2.7 TEHAS_HOME",
         0,

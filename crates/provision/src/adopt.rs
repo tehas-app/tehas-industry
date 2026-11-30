@@ -20,10 +20,6 @@ use crate::create::{
     tehas_cmd,
 };
 
-/// The feature `tehas api --json` lists on a release that has `state pack`
-/// and `state unpack`.
-pub use factory_api::STATE_MOVE as FEATURE;
-
 /// Whether `from` is `user@host`, with nothing in either that ssh or a shell
 /// could read as more: letters, digits, `.`, `_` and `-`, and not a leading
 /// `-`.
@@ -243,8 +239,9 @@ fn on_source<R: Runner>(runner: &R, from: &str, what: &str, cmd: &str) -> Result
 const STORE_CHECK: &str = "TEHAS_HOME=$HOME/tehas $HOME/tehas/libexec/store check";
 
 /// Move `from`'s state into `m`, then what the move leaves behind: `tree` is
-/// the tehas tree on the machine. Refuses a machine whose tehas lacks
-/// `state-move` before anything is stopped or copied, and a source whose
+/// the tehas tree on the machine. Refuses a machine whose tehas industry does
+/// not manage, which lacks `state-move` among others, before anything is
+/// stopped or copied, and a source whose
 /// units cannot be read too.
 pub fn adopt<R: Runner>(
     runner: &R,
@@ -260,11 +257,10 @@ pub fn adopt<R: Runner>(
     let probe = m.user_run(ids, &m.home(), &tehas_cmd(&api))?;
     let out = m.ask_in(runner, "tehas api", &probe)?;
     let api = factory_api::Api::read("tehas api", &out)?;
-    if !api.has(FEATURE) {
-        return Err(format!(
-            "the machine's tehas has no {FEATURE}; move it to a release that has it first"
-        ));
-    }
+    // `state-move` is in NEEDED, so a machine industry manages has it.
+    api.check_manageable().map_err(|e| {
+        format!("not managed: {e}; move the machine to a release industry manages first")
+    })?;
     // A rehearsal is rebuilt, so it enables nothing and owes nothing.
     let units = if rehearse {
         Vec::new()

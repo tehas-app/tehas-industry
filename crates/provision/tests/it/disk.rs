@@ -117,7 +117,7 @@ fn host(total: u64, free: u64, held: u64) -> OnPort {
             cycles_answer(&[])
         };
         says(&h, &disk_cycles(f), 0, &cycles);
-        says(&h, &tehas(f, "api --json"), 0, API_CYCLES);
+        says(&h, &tehas(f, "api --json"), 0, &common::api_needed(&[]));
         says(&h, &tehas(f, "history --json"), 0, NO_HISTORY);
     }
     h
@@ -818,14 +818,20 @@ fn a_cleaner_already_running_is_no_failure() {
     assert!(said(&f, "holds its lock"), "{:#?}", f.lines);
 }
 
-/// A factory whose tehas does not list `clean` is asked nothing but
-/// `tehas api`, and is said; one whose `tehas api` cannot be read is a
-/// failure and is not cleaned either. Neither stops the other factory.
+/// A factory industry does not manage, here one without `clean`, is asked
+/// nothing but `tehas api`, and is said; one whose `tehas api` cannot be
+/// read is a failure and is not cleaned either. Neither stops the other
+/// factory.
 #[test]
-fn only_a_factory_with_the_cleaner_is_cleaned() {
+fn only_a_factory_industry_manages_is_cleaned() {
     let s = settings();
     let h = at(80);
-    says(&h, &tehas("acme-web", "api --json"), 0, API_OLD);
+    says(
+        &h,
+        &tehas("acme-web", "api --json"),
+        0,
+        &common::api_needed(&["clean"]),
+    );
     let mut f = disk::read(&h, &s, T, None);
     assert!(disk::act(&h, &s, &mut f), "{:#?}", f.lines);
     assert!(!(cleaned(&h, "acme-web") > 0));
@@ -833,7 +839,7 @@ fn only_a_factory_with_the_cleaner_is_cleaned() {
     assert!(
         said(
             &f,
-            r#"acme-web: clean (tehasbot clean): not run: its tehas does not list the feature "clean""#
+            r#"acme-web: clean (tehasbot clean): not run: not managed: the factory lacks "clean", so it was not asked"#
         ),
         "{:#?}",
         f.lines
@@ -1070,10 +1076,6 @@ fn count(h: &OnPort, line: &str) -> usize {
     h.all().iter().filter(|c| c.starts_with(line)).count()
 }
 
-/// `cycle-writes` and `history` without `clean`.
-const API_NO_CLEAN: &str =
-    r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit", "history", "cycle-writes"]}"#;
-const API_OLD: &str = r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit"]}"#;
 /// An empty `tehas history --json`.
 const NO_HISTORY: &str = r#"{"api": 1, "runs": [], "next": null}"#;
 
@@ -1356,13 +1358,19 @@ fn a_prune_clean_settles_an_owed_run_not_yet_ready() {
     assert!(g.owed.is_empty(), "{:#?}", g.owed);
 }
 
-/// A stop in a factory without the cleaner owes nothing: it is said, not
-/// run, and settled.
+/// The history of a factory industry does not manage, here one without
+/// `clean`, is not asked: its cursor is kept, it owes nothing and nothing is
+/// cleaned. The read says it once.
 #[test]
-fn a_disk_stop_without_the_cleaner_is_settled() {
+fn the_history_of_a_factory_industry_does_not_manage_is_not_read() {
     let s = settings();
     let h = at(50);
-    says(&h, &tehas("acme-web", "api --json"), 0, API_NO_CLEAN);
+    says(
+        &h,
+        &tehas("acme-web", "api --json"),
+        0,
+        &common::api_needed(&["clean"]),
+    );
     says(
         &h,
         &tehas("acme-web", "history --json --after 1-1-1"),
@@ -1371,20 +1379,22 @@ fn a_disk_stop_without_the_cleaner_is_settled() {
     );
     let (f, ok) = turn(&h, &s, T, Some(&with_cursors(&s)));
     assert!(ok, "{:#?}", f.lines);
+    assert!(!ran(&h, &tehas("acme-web", "history")));
+    assert_eq!(f.cursors["acme-web"], "1-1-1");
+    assert!(f.stops.is_empty() && f.owed.is_empty(), "{:#?}", f.owed);
     assert!(!(cleaned(&h, "acme-web") > 0));
-    assert!(f.owed.is_empty());
-    assert!(
-        said(
-            &f,
-            r#"clean after a disk stop (tehasbot clean): not run: its tehas does not list the feature "clean""#
-        ),
+    let lacks = r#"acme-web: not managed: the factory lacks "clean""#;
+    assert_eq!(
+        f.unread.iter().filter(|u| u.starts_with(lacks)).count(),
+        1,
         "{:#?}",
-        f.lines
+        f.unread
     );
 }
 
 /// A history that does not answer is said, keeps its cursor, and cleans
-/// nothing; a factory without `history` is said too.
+/// nothing; a factory industry does not manage, here one without `history`,
+/// is said once and not asked.
 #[test]
 fn an_unread_history_keeps_its_cursor() {
     let s = settings();
@@ -1407,12 +1417,17 @@ fn an_unread_history_keeps_its_cursor() {
     );
 
     let h = at(50);
-    says(&h, &tehas("acme-docs", "api --json"), 0, API_OLD);
+    says(
+        &h,
+        &tehas("acme-docs", "api --json"),
+        0,
+        &common::api_needed(&["history"]),
+    );
     let (f, _) = turn(&h, &s, T, None);
-    assert!(
-        f.unread
-            .iter()
-            .any(|u| u.starts_with(r#"acme-docs: its tehas does not list the feature "history""#)),
+    let lacks = r#"acme-docs: not managed: the factory lacks "history""#;
+    assert_eq!(
+        f.unread.iter().filter(|u| u.starts_with(lacks)).count(),
+        1,
         "{:#?}",
         f.unread
     );
@@ -1438,12 +1453,8 @@ fn only_a_work_line_at_the_cap_disk_is_a_stop() {
     assert_eq!(again[0].since, T);
 }
 
-// The read of who writes: a factory whose tehas lists `cycle-writes` is read
-// with `tehas disk --cycles --json`, and no Docker call is made inside it.
-
-/// A factory's `tehas api --json` with the cleaner, the history and
-/// `cycle-writes`.
-const API_CYCLES: &str = r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit", "history", "clean", "cycle-writes"]}"#;
+// The read of who writes: a factory industry manages is read with `tehas
+// disk --cycles --json`, and no Docker call is made inside it.
 
 /// tehas's own answer, from the vendored samples: #1872 wrote 1.2 GB, and
 /// the writable layer of #1873 could not be read.
@@ -1564,17 +1575,23 @@ fn the_cycles_read_has_its_own_bound() {
     assert_eq!(others, 0, "only the cycles read is limited in a read");
 }
 
-/// A factory whose tehas does not list `cycle-writes` is asked nothing more,
-/// with no Docker call in its place: who writes there is unknown, and the
-/// finding says so. The other factory's writer is still named.
+/// A factory industry does not manage, here one without `cycle-writes`, is
+/// asked nothing more, with no Docker call in its place: who writes there is
+/// unknown, and the finding says so. The other factory's writer is still
+/// named.
 #[test]
-fn a_factory_without_cycle_writes_is_asked_nothing_more() {
+fn a_factory_industry_does_not_manage_is_asked_nothing_more() {
     let h = all_on_cycles(
         50,
         &cycles_answer(&[(12, Some(GIB), Some(3 * GIB), None)]),
         &cycles_answer(&[]),
     );
-    says(&h, &tehas("acme-docs", "api --json"), 0, API_OLD);
+    says(
+        &h,
+        &tehas("acme-docs", "api --json"),
+        0,
+        &common::api_needed(&["cycle-writes"]),
+    );
     let f = disk::read(&h, &settings(), T, None);
     assert_eq!(docker_calls_in(&h, "acme-docs"), Vec::<String>::new());
     assert!(!ran(&h, &disk_cycles("acme-docs")));
@@ -1583,14 +1600,12 @@ fn a_factory_without_cycle_writes_is_asked_nothing_more() {
         .iter()
         .map(|x| (x.name.as_str(), x.via))
         .collect();
-    assert_eq!(
-        via,
-        [("acme-docs", Via::Feature), ("acme-web", Via::Cycles)]
-    );
+    assert_eq!(via, [("acme-docs", Via::Api), ("acme-web", Via::Cycles)]);
     assert!(
         said(
             &f,
-            r#"who writes is unknown in acme-docs: its tehas api does not list "cycle-writes""#
+            "who writes is unknown in acme-docs: its tehas api could not be read, \
+             or names a factory industry does not manage"
         ),
         "{:#?}",
         f.lines
@@ -1598,8 +1613,7 @@ fn a_factory_without_cycle_writes_is_asked_nothing_more() {
     assert!(
         f.unread
             .iter()
-            .any(|u| u
-                .starts_with(r#"acme-docs: its tehas does not list the feature "cycle-writes""#)),
+            .any(|u| u.starts_with(r#"acme-docs: not managed: the factory lacks "cycle-writes""#)),
         "{:#?}",
         f.unread
     );
@@ -1866,4 +1880,67 @@ fn the_hold_beside_the_loop_s_state_is_the_finding_s() {
         h.holding && h.why.contains("no state directory above it"),
         "{h:?}"
     );
+}
+
+/// A finding whose factory was read `"via": "feature"`, the word 1.0 wrote
+/// for a factory without `cycle-writes`, no longer reads: every tehas industry
+/// manages lists the word, so 2.0 dropped the arm. The loop holds on it, and
+/// the guard's next turn says the last finding did not read, counts its steps
+/// as unknown and writes a finding that reads. On a disk under the hold's undo
+/// line, as here, that ends the hold.
+#[test]
+fn a_finding_read_via_the_feature_word_reads_as_lost() {
+    let d = testing::TestDir::new("industry-disk-feature");
+    let state = d.join("loop");
+    let dir = d.join("disk");
+    std::fs::create_dir_all(&dir).unwrap();
+    let s = settings();
+
+    let f = disk::read(&at(50), &s, T - 30, None);
+    disk::save(&dir, &f).unwrap();
+    assert!(!disk::hold_beside(&state, T).holding);
+
+    let path = dir.join(disk::FINDING);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(r#""via": "cycles""#), "{text}");
+    std::fs::write(
+        &path,
+        text.replacen(r#""via": "cycles""#, r#""via": "feature""#, 1),
+    )
+    .unwrap();
+    let last = disk::load(&dir);
+    assert!(last.is_err(), "{last:?}");
+    let h = disk::hold_beside(&state, T);
+    assert!(h.holding, "{h:?}");
+    assert!(
+        h.why.contains("the disk guard's finding does not read"),
+        "{h:?}"
+    );
+
+    let lost = disk::read_after(
+        &at(82),
+        &s,
+        T,
+        last.as_ref().map(Option::as_ref).map_err(String::as_str),
+    );
+    assert!(
+        said(&lost, "could not read: the last finding"),
+        "{:#?}",
+        lost.lines
+    );
+    assert_eq!(
+        lost.steps,
+        steps(On, On),
+        "unknown, not off: {:#?}",
+        lost.lines
+    );
+
+    let next = disk::read_after(
+        &at(50),
+        &s,
+        T + 60,
+        last.as_ref().map(Option::as_ref).map_err(String::as_str),
+    );
+    disk::save(&dir, &next).unwrap();
+    assert!(!disk::hold_beside(&state, T + 60).holding);
 }
