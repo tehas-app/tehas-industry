@@ -44,6 +44,11 @@ fn target() -> Target {
     Target::Factory(MachineName::new("acme-web").unwrap())
 }
 
+/// `tehas state check --json`, as factory-api names it.
+fn check() -> String {
+    factory_api::factory::shown(&factory_api::store::store_check_args())
+}
+
 /// What `tehas api` answers on a machine adopt can move into: every
 /// feature industry needs and `state-check`, but those in `without`.
 fn api(without: &[&str]) -> String {
@@ -75,7 +80,7 @@ fn host(api: String) -> OnPort {
         })
     });
     h.answer_containing("list-unit-files", 0, UNITS);
-    h.answer_containing("tehas state check --json", 0, STORE);
+    h.answer_containing(&check(), 0, STORE);
     h
 }
 
@@ -409,7 +414,7 @@ fn no_machine_stops_before_the_source_is_asked() {
 fn a_store_that_differs_stops_before_the_rest() {
     let h = host(api(&[]));
     h.answer_containing(
-        SOURCE_CHECK,
+        &source_check(),
         0,
         &STORE.replace(r#""issues":3"#, r#""issues":4"#),
     );
@@ -466,10 +471,7 @@ fn the_store_is_checked_by_the_factory_api_on_both_sides() {
     run(&h, false).0.unwrap();
     let all = h.all();
     assert!(!all.iter().any(|c| c.contains("libexec")), "{all:?}");
-    let checks: Vec<String> = all
-        .into_iter()
-        .filter(|r| r.contains("tehas state check --json"))
-        .collect();
+    let checks: Vec<String> = all.into_iter().filter(|r| r.contains(&check())).collect();
     assert_eq!(checks.len(), 2, "{checks:?}");
     assert!(
         checks
@@ -491,7 +493,11 @@ fn a_machine_without_state_check_is_refused_before_anything_moves() {
     assert!(!ran_in(&h, "systemctl"));
 }
 
-const SOURCE_CHECK: &str = "ssh -o BatchMode=yes -- boss@192.0.2.7 . ~/tehas/env.sh && ~/tehas/bin/tehas state check --json";
+/// The store check over ssh on the source.
+fn source_check() -> String {
+    let args = factory_api::store::store_check_args().join(" ");
+    format!("ssh -o BatchMode=yes -- boss@192.0.2.7 . ~/tehas/env.sh && ~/tehas/bin/tehas {args}")
+}
 
 /// A store that fails its check prints no object and exits 1, with the
 /// store's words on standard error: the adopt stops on the failure, never
@@ -499,14 +505,14 @@ const SOURCE_CHECK: &str = "ssh -o BatchMode=yes -- boss@192.0.2.7 . ~/tehas/env
 #[test]
 fn a_store_that_fails_its_check_on_the_machine_stops_the_adopt() {
     let h = host(api(&[]));
-    h.answer_containing("tehas state check --json", 1, "");
-    h.answer_containing(SOURCE_CHECK, 0, STORE);
+    h.answer_containing(&check(), 1, "");
+    h.answer_containing(&source_check(), 0, STORE);
     let err = run(&h, false).0.unwrap_err();
     assert!(
         err.starts_with("the state is on the machine, but "),
         "{err}"
     );
-    assert!(err.contains("tehas state check"), "{err}");
+    assert!(err.contains(&check()), "{err}");
     assert!(err.contains("exit 1"), "{err}");
     assert!(!ran_in(&h, "bootstrap.sh"));
 }
@@ -514,7 +520,7 @@ fn a_store_that_fails_its_check_on_the_machine_stops_the_adopt() {
 #[test]
 fn a_store_that_fails_its_check_on_the_source_stops_the_adopt() {
     let h = host(api(&[]));
-    h.answer_containing(SOURCE_CHECK, 1, "");
+    h.answer_containing(&source_check(), 1, "");
     let err = run(&h, false).0.unwrap_err();
     assert!(
         err.starts_with("the state is on the machine, but "),

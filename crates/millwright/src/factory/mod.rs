@@ -283,26 +283,6 @@ fn inherit(cmd: &mut Command) -> u8 {
     }
 }
 
-/// Runs `cmd` with no time limit, its stderr ours, and prints the last 60
-/// lines of its stdout: the cleaner logs a line per removal, and its closing
-/// lines are what a pass reads. Unbounded, since a clean that is cut off
-/// stops between steps it would have finished.
-fn closing_lines(cmd: &mut Command) -> u8 {
-    cmd.stdin(Stdio::null()).stderr(Stdio::inherit());
-    match cmd.output() {
-        Ok(o) => {
-            let out = String::from_utf8_lossy(&o.stdout);
-            let lines: Vec<&str> = out.lines().collect();
-            print_lines(&lines[lines.len().saturating_sub(60)..]);
-            code_of(o.status)
-        }
-        Err(e) => {
-            say(format!("{}: {e}", cmd.get_program().to_string_lossy()));
-            127
-        }
-    }
-}
-
 fn print_lines<S: AsRef<str>>(lines: &[S]) {
     let mut out = std::io::stdout().lock();
     for l in lines {
@@ -1107,8 +1087,14 @@ impl<'a> Tehas<'a> {
                         return exit(64);
                     }
                 };
-                let args = factory_api::factory::clean_args(dry_run);
-                exit(closing_lines(&mut self.loud.tehasbot(&args)))
+                // The cleaner logs a line per removal: its closing lines are
+                // what a pass reads.
+                let r = self
+                    .loud
+                    .tehasbot(&factory_api::factory::clean_args(dry_run));
+                let lines: Vec<&str> = r.out.lines().collect();
+                print_lines(&lines[lines.len().saturating_sub(60)..]);
+                exit(r.code)
             }
             "eras" => self.eras(),
             _ => exit(64),

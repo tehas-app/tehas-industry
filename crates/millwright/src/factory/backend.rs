@@ -8,12 +8,12 @@
 use std::future::Future;
 use std::io;
 use std::pin::pin;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::task::{Context, Poll, Waker};
 
 use factory_api::factory::{Backend, Output, quote};
 
-use super::{Env, Read, capture, say};
+use super::{Env, Read, capture, code_of, say};
 
 /// The factory's host, as `MW_SSH_HOST`, `MW_SSH_USER` and `MW_SSH_KEY`
 /// name it. What a command says on stderr goes on to ours, unless `quiet`.
@@ -56,10 +56,26 @@ impl<'a> Ssh<'a> {
     }
 
     /// `tehasbot <args>`, a command of the factory API that is not `tehas`'s
-    /// (host/docs/api.md, "tehasbot clean"), each argument quoted.
-    pub(super) fn tehasbot(&self, args: &[String]) -> Command {
+    /// (host/docs/api.md, "tehasbot clean"), each argument quoted: its exit
+    /// and its standard output, its stderr ours. No time limit, since a
+    /// clean that is cut off stops between steps it would have finished.
+    pub(super) fn tehasbot(&self, args: &[String]) -> Read {
         let words: Vec<String> = args.iter().map(|a| quote(a)).collect();
-        self.shell(&format!("tehas/bin/tehasbot {}", words.join(" ")))
+        let mut cmd = self.shell(&format!("tehas/bin/tehasbot {}", words.join(" ")));
+        cmd.stdin(Stdio::null()).stderr(Stdio::inherit());
+        match cmd.output() {
+            Ok(o) => Read {
+                code: code_of(o.status),
+                out: String::from_utf8_lossy(&o.stdout).into_owned(),
+            },
+            Err(e) => {
+                say(format!("ssh: {e}"));
+                Read {
+                    code: 127,
+                    out: String::new(),
+                }
+            }
+        }
     }
 }
 
