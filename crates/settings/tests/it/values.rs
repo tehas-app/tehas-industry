@@ -278,6 +278,82 @@ fn words_beside_an_expansion_that_look_secret_are_refused() {
     }
 }
 
+/// The problems of `line` after [`ENV`] in instance.env, with the place
+/// each must name, checked to name it and never print `secret`.
+fn refused_at(line: &str, place: &str, secret: &str) {
+    let repo = Repo::new();
+    repo.write("factories/acme-web/instance.env", &format!("{ENV}{line}\n"));
+    let problems = repo.problems();
+    let says = format!("factories/acme-web/instance.env: {place} holds what looks like a secret");
+    assert!(
+        problems.iter().any(|p| p.starts_with(&says)),
+        "{says:?} not in {problems:#?} for {line:?}"
+    );
+    assert!(
+        problems.iter().all(|p| !p.contains(secret)),
+        "the value is printed in {problems:#?}"
+    );
+}
+
+#[test]
+fn a_token_written_as_an_expansion_s_name_is_refused() {
+    // A token is made of a variable's letters, so the form alone would pass
+    // it as read from elsewhere.
+    let token = token();
+    for line in [
+        format!("NOTE=\"Bearer ${token}\""),
+        format!("NOTE='Bearer ${token}'"),
+        format!("NOTE='apiKey: ${{{token}}}'"),
+        format!("TEHAS_HEADER='Authorization: Bearer ${token}'"),
+    ] {
+        let name = &line[..line.find('=').unwrap()];
+        refused_at(&line, name, &token);
+    }
+}
+
+#[test]
+fn a_token_given_as_an_expansion_s_default_is_refused() {
+    let token = token();
+    for op in [":-", ":=", ":+", ":?", "-", "="] {
+        refused_at(&format!("NOTE=\"${{TEHAS_X{op}{token}}}\""), "NOTE", &token);
+        refused_at(&format!("NOTE=${{TEHAS_X{op}{token}}}"), "NOTE", &token);
+        refused_at(&format!("# NOTE=${{TEHAS_X{op}{token}}}"), "line 3", &token);
+    }
+}
+
+#[test]
+fn a_word_written_straight_after_an_expansion_counts() {
+    refused_at(
+        "NOTE=\"--password ${TEHAS_X}MadeUpPassw0rd\"",
+        "NOTE",
+        "MadeUpPassw0rd",
+    );
+    refused_at(
+        "NOTE=\"apiKey: ${TEHAS_K}MadeUpKey0\"",
+        "NOTE",
+        "MadeUpKey0",
+    );
+}
+
+#[test]
+fn a_commented_copy_of_a_variable_names_its_line() {
+    // The comment's `NOTE=` is no assignment, though a real one has the
+    // same value, so the line is named beside the variable.
+    let token = token();
+    let repo = Repo::new();
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}NOTE={token}\nA=1 # NOTE={token}\n"),
+    );
+    let problems = repo.problems();
+    let at = |place: &str| {
+        format!(
+            "factories/acme-web/instance.env: {place} holds what looks like a secret (GithubToken); secrets go in industry's secrets, never in the repository"
+        )
+    };
+    assert_eq!(problems, [at("NOTE"), at("line 4")]);
+}
+
 #[test]
 fn a_token_in_a_comment_or_after_a_secret_name_is_refused() {
     // secrets_in_env reads no comment and says a name, not a token beside

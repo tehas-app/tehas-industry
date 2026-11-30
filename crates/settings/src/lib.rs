@@ -329,6 +329,7 @@ use secrets::is_industry_env;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use decision::Priority;
@@ -3289,8 +3290,8 @@ const SCHEMES: [&str; 3] = ["bearer", "basic", "token"];
 /// runs, such as `Bearer ${TEHAS_NAME}`: it holds an expansion, and with
 /// each expansion taken out what is left is only quotes, spaces and
 /// [`SCHEMES`]. Any other word left is the file's own, so the span counts.
-/// An expansion is `$NAME` or `${NAME}`, and `${NAME` when the span ends
-/// there, as redact ends a value before `}`.
+/// An expansion is `$NAME` or `${NAME}` whose name redact does not take
+/// for a secret: a token is made of a variable's letters.
 fn is_expansion(span: &str) -> bool {
     let mut left = String::new();
     let mut expansions = 0;
@@ -3306,12 +3307,12 @@ fn is_expansion(span: &str) -> bool {
         let name = &inner[..len];
         let tail = &inner[len..];
         let closed = if braced {
-            tail.strip_prefix('}').or(tail.is_empty().then_some(tail))
+            tail.strip_prefix('}')
         } else {
             Some(tail)
         };
         match closed {
-            Some(tail) if is_variable_name(name) => {
+            Some(tail) if is_variable_name(name) && redact::holds_secret(name).is_none() => {
                 expansions += 1;
                 rest = tail;
             }
@@ -3328,6 +3329,52 @@ fn is_expansion(span: &str) -> bool {
             .map(|w| w.trim_matches(['"', '\'']))
             .filter(|w| !w.is_empty())
             .all(|w| SCHEMES.contains(&w.to_ascii_lowercase().as_str()))
+}
+
+/// Each default or alternative written in an expansion of `text`, the
+/// `word` of `${NAME:-word}`, `${NAME=word}` and the like, up to the first
+/// `}`. redact takes no token right after a `-`, so it reads each alone.
+fn expansion_defaults(text: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    for (at, _) in text.match_indices("${") {
+        let inner = &text[at + 2..];
+        let len = inner.len() - inner.trim_start_matches(is_variable_char).len();
+        let op = &inner[len..];
+        let op = op.strip_prefix(':').unwrap_or(op);
+        if !op.starts_with(['-', '=', '+', '?']) {
+            continue;
+        }
+        let start = text.len() - op.len() + 1;
+        let end = text[start..]
+            .find(['}', '\n'])
+            .map_or(text.len(), |i| start + i);
+        if start < end {
+            found.push(start..end);
+        }
+    }
+    found
+}
+
+/// The spans of `text`, a file the shell sources or one value of it, that
+/// look secret and are not read from elsewhere when it runs. A span is read
+/// on to the end of its word, so that redact's end of a value at `}` keeps
+/// no word written straight after an expansion out of it.
+fn secret_spans(text: &str) -> Vec<(redact::Shape, Range<usize>)> {
+    let defaults = expansion_defaults(text).into_iter().flat_map(|d| {
+        redact::find(&text[d.clone()])
+            .into_iter()
+            .map(move |(shape, r)| (shape, d.start + r.start..d.start + r.end))
+    });
+    redact::find(text)
+        .into_iter()
+        .chain(defaults)
+        .filter(|(_, r)| {
+            let end = text[r.end..]
+                .find(char::is_whitespace)
+                .map_or(text.len(), |i| r.end + i);
+            !is_expansion(&text[r.start..end])
+        })
+        .collect()
 }
 
 /// Whether a `#` before the end of `line` opens a comment: one at the
@@ -3370,18 +3417,11 @@ fn secret_values_in_env(text: &str) -> Vec<(String, redact::Shape)> {
             continue;
         }
         let value = unquoted(value);
-        let shape = redact::find(&value)
-            .into_iter()
-            .find(|(_, r)| !is_expansion(&value[r.clone()]));
-        if let Some((shape, _)) = shape {
+        if let Some((shape, _)) = secret_spans(&value).into_iter().next() {
             found_at(&mut found, name.clone(), shape);
         }
     }
-    for (shape, r) in redact::find(text) {
-        let span = &text[r.clone()];
-        if is_expansion(span) {
-            continue;
-        }
+    for (shape, r) in secret_spans(text) {
         let line_start = text[..r.start].rfind('\n').map_or(0, |i| i + 1);
         let before: Vec<(&str, &str)> = names_set_in(&text[line_start..r.start]).collect();
         // The nearest `NAME=` before the span whose value, as the shell
