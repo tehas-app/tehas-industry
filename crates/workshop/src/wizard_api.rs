@@ -809,6 +809,25 @@ async fn may_walk_back(
     Ok((t.may_withdraw(person, s), t.may_change(person, s)))
 }
 
+/// A 422 for a title or body that holds what looks like a secret, naming
+/// its shape and never its value. A stranger's and a model's words, bound
+/// for an issue that may be public, are refused before anything is asked,
+/// so the person takes the value out.
+pub(crate) fn secret_refused(title: &str, body: &str) -> Option<Reply> {
+    [("title", title), ("body", body)]
+        .into_iter()
+        .find_map(|(part, text)| {
+            redact::holds_secret(text).map(|shape| {
+                fail(
+                    422,
+                    &format!(
+                        "the {part} holds what looks like a secret ({shape:?}): take it out and file again"
+                    ),
+                )
+            })
+        })
+}
+
 /// `POST /wizard/file`, and each issue of an Obeya filing: one issue as the
 /// person, once per draft.
 pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
@@ -830,18 +849,8 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     if body.len() > BODY_MAX {
         return fail(400, "the body is too long");
     }
-    // A stranger's and a model's words, bound for an issue that may be
-    // public: one that looks secret is refused before anything is asked,
-    // naming its shape and never its value, so the person takes it out.
-    for (part, text) in [("title", title), ("body", body)] {
-        if let Some(shape) = redact::holds_secret(text) {
-            return fail(
-                422,
-                &format!(
-                    "the {part} holds what looks like a secret ({shape:?}): take it out and file again"
-                ),
-            );
-        }
+    if let Some(r) = secret_refused(title, body) {
+        return r;
     }
     let repo = match repo_of(env, factory) {
         Ok(r) => r,

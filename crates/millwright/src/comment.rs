@@ -18,8 +18,8 @@ const OPTIONS_HEAD: &str = "**The answers I see**";
 
 /// Hide what looks secret ([`redact::mask`]), then break `@mentions` and
 /// HTML comments, so the model's text leaks no token, pings nobody and
-/// hides nothing. The mask goes first: a broken mention would cut the
-/// address a password stands in.
+/// hides nothing. The mask goes first, so it reads the model's text as
+/// it was written.
 pub fn defuse(text: &str) -> String {
     let text = redact::mask(text);
     let mut out = String::with_capacity(text.len());

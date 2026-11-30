@@ -932,6 +932,31 @@ fn a_question_is_carried_out_once() {
     assert_eq!(d[0].demoted.as_deref(), Some("it asked this before"));
 }
 
+/// The comment shows a question masked, and the question read back from it
+/// is masked too, so one that holds a secret is still known as asked.
+#[test]
+fn a_question_that_holds_a_secret_is_carried_out_once() {
+    for s in redact::secret_samples() {
+        let mut asked = decision(Action::Ask);
+        asked.question = format!("Should the run use this: {}?", s.text);
+        let mut i = parked();
+        i.comments.push(mine(7, Action::Ask, 12, 101, &asked));
+        let f = decide(&i);
+        let ask = serde_json::json!({"decisions": [{
+            "issue": 7, "action": "ask", "why": "Two readings.",
+            "question": asked.question, "options": ["Yes.", "No."],
+        }]})
+        .to_string();
+        let d = checked(&ask, &f);
+        assert_eq!(
+            d[0].demoted.as_deref(),
+            Some("it asked this before"),
+            "{:?}",
+            s.shape
+        );
+    }
+}
+
 #[test]
 fn a_question_needs_two_to_five_answers() {
     let f = decide(&parked());

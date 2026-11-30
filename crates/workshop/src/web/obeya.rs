@@ -1881,13 +1881,27 @@ impl App {
         let joins = rules::joins_epic(&filing);
         let mut filed: Vec<Value> = Vec::new();
         let head = (!joins).then_some((None, &filing.title, &filing.body));
-        let issues = head.into_iter().chain(
-            filing
-                .subs
-                .iter()
-                .enumerate()
-                .map(|(i, (t, b))| (Some(i + 1), t, b)),
-        );
+        let issues: Vec<_> = head
+            .into_iter()
+            .chain(
+                filing
+                    .subs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (t, b))| (Some(i + 1), t, b)),
+            )
+            .collect();
+        // Every ticket before the first is filed, so a secret in a later
+        // one leaves no earlier one filed and unlinked.
+        if let Some(r) = issues
+            .iter()
+            .find_map(|(_, t, b)| wizard_api::secret_refused(t.trim(), b))
+        {
+            return json_answer(
+                StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                &r.body,
+            );
+        }
         for (sub, t, b) in issues {
             let one = json!({
                 "factory": f,

@@ -117,20 +117,21 @@ pub fn marker(fingerprint: &str) -> Result<Marker, String> {
 /// A title or body that holds what looks like a secret is refused too,
 /// naming its shape and never its value: a draft quotes the live product's
 /// logs, and a masked one would file a report with a hole in it, so the
-/// draft stays in the outbox for a person.
+/// draft stays in the outbox for a person. It is checked as written and
+/// again after the pass: the pass drops hidden characters, which can join
+/// a value split in two, and its quoting of a mention can cut an address
+/// that holds a password.
 pub fn text(d: &Draft, repo: &str) -> Result<(String, String), String> {
-    for (part, raw) in [("title", &d.title), ("body", &d.body)] {
-        if let Some(shape) = redact::holds_secret(raw) {
+    let title = ticket_text::neutral(&d.title, repo);
+    let body = ticket_text::neutral(&d.body, repo);
+    for (part, raw, passed) in [("title", &d.title, &title), ("body", &d.body, &body)] {
+        if let Some(shape) = redact::holds_secret(raw).or_else(|| redact::holds_secret(passed)) {
             return Err(format!(
                 "the {part} holds what looks like a secret ({shape:?})"
             ));
         }
     }
-    let title: String = ticket_text::neutral(&d.title, repo)
-        .chars()
-        .take(ticket_text::TITLE_CHARS)
-        .collect();
-    let body = ticket_text::neutral(&d.body, repo);
+    let title: String = title.chars().take(ticket_text::TITLE_CHARS).collect();
     if body.chars().count() > BODY_CHARS {
         return Err(format!("the body is over {BODY_CHARS} characters"));
     }

@@ -330,6 +330,29 @@ fn a_draft_that_holds_a_secret_is_refused() {
     }
 }
 
+/// A value split by a character the neutral pass drops is joined again by
+/// that pass, so the draft is refused all the same: as written it may hold
+/// no secret, but as filed it would.
+#[test]
+fn a_secret_split_by_a_hidden_character_is_refused() {
+    for hidden in ['\u{200b}', '\u{200d}', '\u{ad}', '\u{2060}', '\u{feff}'] {
+        for s in redact::secret_samples() {
+            let half = s.value.chars().count() / 2;
+            let at = s.value.char_indices().nth(half).map(|(i, _)| i).unwrap();
+            let split = format!("{}{hidden}{}", &s.value[..at], &s.value[at..]);
+            let text = s.text.replace(&s.value, &split);
+            assert_ne!(text, s.text, "{:?}", s.shape);
+            for d in [
+                draft_with("shop: a title", &text),
+                draft_with(&text, "## What the live product shows\n"),
+            ] {
+                let why = om::text(&d, REPO).expect_err(&format!("{:?} {hidden:?}", s.shape));
+                assert!(!why.contains(&s.value), "{why}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_draft_of_plain_lines_is_filed_as_it_was() {
     let plain = redact::plain_lines().join("\n");

@@ -3113,6 +3113,27 @@ async fn a_filing_that_cannot_be_placed_files_nothing() {
     assert_eq!(status, 409, "{body}");
 }
 
+/// A secret in a later sub-ticket is refused before the first is filed, so
+/// no ticket is left filed and unlinked (IND-G10 N7.2 X11).
+#[tokio::test]
+async fn a_filing_with_a_secret_in_any_ticket_files_nothing() {
+    let r = rig().await;
+    let session = r.session().await;
+    for s in redact::secret_samples() {
+        let filing = json!({
+            "draft": "d1", "kind": "idea", "title": "Export", "body": "Export the list.",
+            "subs": [{"title": "CSV", "body": "As CSV."}, {"title": "PDF", "body": s.text}],
+        });
+        let (status, body) = r.obeya(&session, "POST", "file", Some(filing)).await;
+        assert_eq!(status, 422, "{:?}: {body}", s.shape);
+        let why = body["error"].as_str().unwrap();
+        assert!(why.contains(&format!("{:?}", s.shape)), "{why}");
+        assert!(!why.contains(&s.value), "{why}");
+    }
+    assert!(posted(&r).is_empty());
+    assert!(sub_links(&r).is_empty());
+}
+
 /// The next event named `name` on an open stream, as (name, data).
 async fn next_event(body: &mut Incoming, buf: &mut String, name: &str) -> Value {
     tokio::time::timeout(Duration::from_secs(10), async {
