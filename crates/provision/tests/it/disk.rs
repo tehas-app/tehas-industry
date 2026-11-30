@@ -839,7 +839,7 @@ fn only_a_factory_industry_manages_is_cleaned() {
     assert!(
         said(
             &f,
-            r#"acme-web: clean (tehasbot clean): not run: tehas api: the factory lacks "clean", so industry does not manage it"#
+            r#"acme-web: clean (tehasbot clean): not run: not managed: the factory lacks "clean", so it was not asked"#
         ),
         "{:#?}",
         f.lines
@@ -1383,7 +1383,7 @@ fn the_history_of_a_factory_industry_does_not_manage_is_not_read() {
     assert_eq!(f.cursors["acme-web"], "1-1-1");
     assert!(f.stops.is_empty() && f.owed.is_empty(), "{:#?}", f.owed);
     assert!(!(cleaned(&h, "acme-web") > 0));
-    let lacks = r#"acme-web: tehas api: the factory lacks "clean""#;
+    let lacks = r#"acme-web: not managed: the factory lacks "clean""#;
     assert_eq!(
         f.unread.iter().filter(|u| u.starts_with(lacks)).count(),
         1,
@@ -1424,7 +1424,7 @@ fn an_unread_history_keeps_its_cursor() {
         &common::api_needed(&["history"]),
     );
     let (f, _) = turn(&h, &s, T, None);
-    let lacks = r#"acme-docs: tehas api: the factory lacks "history""#;
+    let lacks = r#"acme-docs: not managed: the factory lacks "history""#;
     assert_eq!(
         f.unread.iter().filter(|u| u.starts_with(lacks)).count(),
         1,
@@ -1613,7 +1613,7 @@ fn a_factory_industry_does_not_manage_is_asked_nothing_more() {
     assert!(
         f.unread
             .iter()
-            .any(|u| u.starts_with(r#"acme-docs: tehas api: the factory lacks "cycle-writes""#)),
+            .any(|u| u.starts_with(r#"acme-docs: not managed: the factory lacks "cycle-writes""#)),
         "{:#?}",
         f.unread
     );

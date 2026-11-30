@@ -129,7 +129,7 @@ async fn ask<B: Backend>(backend: &B, project: &str, cursor: &Cursor, api: ApiOu
     if let ApiOutcome::Named(features) = &api
         && let Err(e) = features.check_manageable()
     {
-        return Read::NoAnswer(format!("tehas api: {e}"));
+        return Read::NoAnswer(format!("not managed: {e}"));
     }
     // The cursor is a Cursor, whose constructor is tehas's own shape rule
     // ([`factory_api::cursor_shaped`]), so a Cursor that is not one cannot be

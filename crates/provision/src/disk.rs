@@ -1054,12 +1054,8 @@ fn api_of<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Result<Api, String>
 /// [`factory_api::NEEDED`] (false).
 fn manageable(api: &Result<Api, String>) -> Result<(), (bool, String)> {
     let api = api.as_ref().map_err(|e| (true, e.clone()))?;
-    api.check_manageable().map_err(|e| {
-        (
-            false,
-            format!("tehas api: {e}, so industry does not manage it and it was not asked"),
-        )
-    })
+    api.check_manageable()
+        .map_err(|e| (false, format!("not managed: {e}, so it was not asked")))
 }
 
 /// The disk guard's state directory beside the loop's `--state`: the units

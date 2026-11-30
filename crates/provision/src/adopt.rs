@@ -259,7 +259,7 @@ pub fn adopt<R: Runner>(
     let api = factory_api::Api::read("tehas api", &out)?;
     // `state-move` is in NEEDED, so a machine industry manages has it.
     api.check_manageable().map_err(|e| {
-        format!("tehas api: {e}; move the machine to a release industry manages first")
+        format!("not managed: {e}; move the machine to a release industry manages first")
     })?;
     // A rehearsal is rebuilt, so it enables nothing and owes nothing.
     let units = if rehearse {

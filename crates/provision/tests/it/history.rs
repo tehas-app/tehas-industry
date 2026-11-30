@@ -635,7 +635,7 @@ async fn a_factory_industry_does_not_manage_is_not_asked() {
     f.answer("tehas@acme-web api --json", vec![api(&unmanaged)]);
     let kept = read(&f, d.path(), at(1_762_000_000)).await.unwrap();
     assert!(
-        why(&kept).contains(r#"tehas api: the factory lacks "history""#),
+        why(&kept).contains(r#"not managed: the factory lacks "history""#),
         "{}",
         why(&kept)
     );
