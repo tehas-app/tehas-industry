@@ -2,6 +2,14 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## Unreleased
+
+Changes since v2.0.0-alpha.1.
+
+### The millwright's helper
+
+- `industry-millwright factory`, `industry-millwright industry` and `industry-millwright audit-agent` no longer panic on an environment variable whose name or value is not UTF-8. The panic printed that name or value on standard error, where a pass's transcript keeps it. A setting of the millwright's, a variable whose name starts with `MW_`, that is not UTF-8 now stops the verb with exit 78 and a message that names the variable and never prints its value: read as unset, a key such as `MW_SSH_KEY` would have let ssh run without it. Any other such variable is left out, unsaid, as if it were unset; the UTF-8 ones are read as before. `audit-agent` still covers over a path that a variable of its kind names, UTF-8 or not, and still passes only UTF-8 variables to the agent (IND-G10 N8-1).
+
 ## v2.0.0-alpha.1 (2026-11-25)
 
 This is an alpha, a pre-release for testing industry 2.0 with tehas 2.0 and Obeya. It is not for production: upgrade a test host only. It is published as a pre-release, never as the latest, so `industry upgrade` moves a host to it only when it is named. Industry 2.0 is the coding standard v2 refactor of industry: it adopts tehas 2.0's ports for its GitHub reads and writes (the concierge's and the ticket wizard's stranger reads stay outside them until 2.1, see Known gaps), and it manages tehas 2.0 factories only. It upgrades from 1.0.x only. Every change a reader of industry sees is listed, with its readers, in [docs/contract.md, "Changed in 2.0"](docs/contract.md#changed-in-20); the steps to move a host are in [docs/upgrade-2.0.md](docs/upgrade-2.0.md).

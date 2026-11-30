@@ -20,6 +20,8 @@ pub mod audit_agent;
 pub mod bounded;
 pub mod check;
 pub mod comment;
+// The process environment as text (IND-G10 N8-1).
+mod environment;
 pub mod factory;
 pub mod facts;
 pub mod file_issue;
@@ -38,6 +40,7 @@ pub mod stale;
 pub mod sweep;
 pub mod tickets;
 
+pub use environment::{NotUnicode, process_vars, unicode_vars};
 pub use site::{
     API_SETTING, BATCH, OPERATOR, Operator, Said, read_hold, runtime as site_runtime,
     say as say_once,
