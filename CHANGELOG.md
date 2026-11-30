@@ -12,7 +12,7 @@ Changes since v2.0.0-beta.6.
 
 ### The workshop's masks
 
-- Three exits of the workshop now also hide a private key block and a JWT, where they hid named values, `Authorization` and `Bearer` values, a password in an address and the token shapes before: an issue filed from a debug output (its title and body), a factory's console as the ticket page shows it, and every text of the debug route's answer. A private key block is hidden from its BEGIN line to its END line, a BEGIN line alone too; a JWT is `eyJ` and two more base64url parts with dots. They mask with `redact::mask`, where they used `workshop_sessions::scrub::mask_secrets` (IND-G10 N7.3 slice 2).
+- Three exits of the workshop now also hide a private key block and a JWT, where they hid named values, `Authorization` and `Bearer` values, a password in an address and the token shapes before: an issue filed from a debug output (its title and body), a factory's console as the ticket page shows it, and every text of the debug route's answer. A private key block is hidden from its BEGIN line to its END line, a BEGIN line alone too; a JWT is `eyJ` and two more base64url parts with dots. They mask with `redact::mask`, where they used `workshop_sessions::scrub::mask_secrets`. That function is gone with workshop-sessions' scrub module; the chat's known secrets are `redact::Known`, as they were under scrub's name, and are taken out as before (IND-G10 N7.3 slice 2).
 
 ## v2.0.0-beta.6 (2026-11-30)
 
