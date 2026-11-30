@@ -814,18 +814,28 @@ async fn may_walk_back(
 /// for an issue that may be public, are refused before anything is asked,
 /// so the person takes the value out.
 pub(crate) fn secret_refused(title: &str, body: &str) -> Option<Reply> {
-    [("title", title), ("body", body)]
-        .into_iter()
-        .find_map(|(part, text)| {
-            redact::holds_secret(text).map(|shape| {
-                fail(
-                    422,
-                    &format!(
-                        "the {part} holds what looks like a secret ({shape:?}): take it out and file again"
-                    ),
-                )
-            })
+    refused_for_secret(&[("title", title), ("body", body)], "file again")
+}
+
+/// The same for Obeya's "Add to the ticket": the point as it was sent and
+/// as it is added, since making it one line joins what a check reads apart.
+pub(crate) fn point_refused(sent: &str, point: &str) -> Option<Reply> {
+    refused_for_secret(&[("point", sent), ("point", point)], "add it again")
+}
+
+/// The 422 for the first of `parts` that holds what looks like a secret,
+/// which ends by telling the person to take it out and `again`.
+fn refused_for_secret(parts: &[(&str, &str)], again: &str) -> Option<Reply> {
+    parts.iter().find_map(|(part, text)| {
+        redact::holds_secret(text).map(|shape| {
+            fail(
+                422,
+                &format!(
+                    "the {part} holds what looks like a secret ({shape:?}): take it out and {again}"
+                ),
+            )
         })
+    })
 }
 
 /// `POST /wizard/file`, and each issue of an Obeya filing: one issue as the

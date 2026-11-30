@@ -3,7 +3,9 @@
 //! filing refused it, what that filing let through still let through, and a
 //! person's prose not refused though the mask would hide a word of it.
 
-use redact::{GITHUB_PREFIXES, Shape, find, holds_secret, plain_lines, secret_samples};
+use redact::{
+    GITHUB_PREFIXES, Shape, find, holds_secret, inside_words, plain_lines, secret_samples,
+};
 
 #[test]
 fn every_sample_is_refused_with_its_shape() {
@@ -35,6 +37,36 @@ fn a_prefix_inside_a_word_with_twenty_after_it_is_refused() {
         format!("task-{short}"),
     ] {
         assert_eq!(holds_secret(&text), None, "{text}");
+    }
+}
+
+#[test]
+fn inside_words_gives_the_span_from_the_prefix_to_the_word_s_end() {
+    let tail = "abcdefghijklmnopqrst";
+    let p = GITHUB_PREFIXES[0];
+    let text = format!("NOTE=abc_{p}{tail}u y");
+    let start = text.find(p).unwrap();
+    let end = text.find(' ').unwrap();
+    assert_eq!(inside_words(&text), [(Shape::GithubToken, start..end)]);
+    assert_eq!(&text[start..end], format!("{p}{tail}u"));
+    assert_eq!(
+        inside_words(&format!("x-sk-{tail}")),
+        [(Shape::ModelKey, 2..5 + tail.len())]
+    );
+    assert!(inside_words(&format!("abc_{p}{}", &tail[..19])).is_empty());
+    assert!(find(&text).is_empty(), "the mask leaves a prefix in a word");
+}
+
+#[test]
+fn the_gate_refuses_each_sample_joined_to_a_word_where_inside_words_finds_it() {
+    for s in secret_samples() {
+        for word in ["abc_", "x-", "Note9"] {
+            let text = format!("{word}{}", s.value);
+            if let Some((shape, r)) = inside_words(&text).into_iter().next() {
+                assert_eq!(holds_secret(&text), Some(shape), "{text}");
+                assert!(text[r].starts_with(&s.value[..3]), "{text}");
+            }
+        }
     }
 }
 

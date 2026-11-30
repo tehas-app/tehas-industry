@@ -151,6 +151,104 @@ fn each_sample_as_a_value_is_refused_naming_its_key_and_shape() {
     }
 }
 
+/// Each sample's value joined to a word before it, which the gate refuses:
+/// the value, the joined text and the shape the gate gives. A token's
+/// prefix inside a word with 20 or more after it counts for the gate, not
+/// for the mask.
+fn joined_samples() -> Vec<(String, String, redact::Shape)> {
+    let mut out = Vec::new();
+    for sample in redact::secret_samples() {
+        for word in ["abc_", "x-", "Note9"] {
+            let text = format!("{word}{}", sample.value);
+            if let Some(shape) = redact::holds_secret(&text) {
+                out.push((sample.value.clone(), text, shape));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_sample_joined_to_a_word_is_refused_as_the_gate_refuses_it() {
+    let joined = joined_samples();
+    // The shapes the gate reads inside a word each have a case that the
+    // mask's find misses, so the test is not empty.
+    let shapes = [
+        redact::Shape::GithubToken,
+        redact::Shape::GithubFineGrained,
+        redact::Shape::ModelKey,
+    ];
+    for shape in shapes {
+        assert!(
+            joined
+                .iter()
+                .any(|(_, text, s)| *s == shape && redact::find(text).is_empty()),
+            "no joined {shape:?} that find misses"
+        );
+    }
+    for (value, text, shape) in joined {
+        for (file, written, key) in places(&text) {
+            let repo = Repo::new();
+            repo.write(file, &written);
+            let problems = repo.problems();
+            let says = format!("{file}: {key} holds what looks like a secret ({shape:?})");
+            assert!(
+                problems.iter().any(|p| p.starts_with(&says)),
+                "{says:?} not in {problems:#?} for {text:?}"
+            );
+            assert!(
+                problems.iter().all(|p| !p.contains(&value)),
+                "the value is printed in {problems:#?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_joined_token_in_a_comment_or_unquoted_names_its_place() {
+    for (value, text, shape) in joined_samples() {
+        let cases = [
+            (format!("NOTE={text}"), "NOTE"),
+            (format!("A=1 # see {text}"), "line 3"),
+            (format!("# NOTE={text}"), "line 3"),
+        ];
+        for (line, place) in cases {
+            let repo = Repo::new();
+            repo.write("factories/acme-web/instance.env", &format!("{ENV}{line}\n"));
+            let problems = repo.problems();
+            let says = format!(
+                "factories/acme-web/instance.env: {place} holds what looks like a secret ({shape:?})"
+            );
+            assert!(
+                problems.iter().any(|p| p.starts_with(&says)),
+                "{says:?} not in {problems:#?} for {line:?}"
+            );
+            assert!(
+                problems.iter().all(|p| !p.contains(&value)),
+                "the value is printed in {problems:#?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_short_tail_or_an_expansion_after_a_prefix_in_a_word_passes() {
+    // Under 20 word characters after the prefix, or the rest read from
+    // elsewhere when the file runs: the gate refuses neither.
+    let short = format!("abc_{}{}", redact::GITHUB_PREFIXES[0], "x".repeat(19));
+    let lines = [
+        format!("NOTE={short}"),
+        format!("NOTE=\"abc_{}${{TEHAS_X}}\"", redact::GITHUB_PREFIXES[0]),
+        format!("NOTE=abc_{}$TEHAS_REST", redact::GITHUB_PREFIXES[3]),
+        "NOTE=\"task-${TEHAS_NAME}\"".to_owned(),
+    ];
+    for line in lines {
+        let repo = Repo::new();
+        repo.write("factories/acme-web/instance.env", &format!("{ENV}{line}\n"));
+        assert_eq!(repo.problems(), Vec::<String>::new(), "{line}");
+    }
+}
+
 #[test]
 fn plain_values_pass_the_check() {
     for line in redact::plain_lines() {
