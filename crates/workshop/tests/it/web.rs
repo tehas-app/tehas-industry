@@ -76,17 +76,17 @@ async fn server() -> Server {
     app.senders_with(vec![
         Sender {
             name: "work-session".into(),
-            key: KEY.into(),
+            key: redact::Secret::new(KEY),
             factories: BTreeSet::from([FACTORY.to_owned()]),
         },
         Sender {
             name: "release-script".into(),
-            key: SCRIPT_KEY.into(),
+            key: redact::Secret::new(SCRIPT_KEY),
             factories: BTreeSet::from([FACTORY.to_owned()]),
         },
         Sender {
             name: "elsewhere".into(),
-            key: ELSEWHERE_KEY.into(),
+            key: redact::Secret::new(ELSEWHERE_KEY),
             factories: BTreeSet::from(["acme-api".to_owned()]),
         },
     ]);

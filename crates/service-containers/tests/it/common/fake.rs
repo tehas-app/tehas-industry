@@ -284,6 +284,8 @@ impl Fake {
                         .find(|(at, p, _)| at == t && *p == to.path)
                         .map(|(_, _, b)| b.clone())
                         .unwrap_or_default();
+                    // Every body a service puts is text: a unit, an env file.
+                    let body = String::from_utf8(body).expect("a body put as text");
                     adapter.put(t, to, &Secret::new(body))
                 }
                 Call::Exec(t, run, input) => {

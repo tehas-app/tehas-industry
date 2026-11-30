@@ -16,6 +16,7 @@ mcp = { path = "../mcp" }
 model-client = { path = "../model-client" }
 net = { path = "../net" }
 queue = { path = "../queue" }
+redact = { path = "../redact" }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

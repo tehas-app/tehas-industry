@@ -77,8 +77,8 @@ fn parse(args: &[String]) -> Result<Serve, String> {
 
 struct Ready {
     config: Config,
-    gateway_key: String,
-    workshop_key: String,
+    gateway_key: Secret,
+    workshop_key: Secret,
 }
 
 fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
@@ -101,8 +101,8 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     }
     Ok(Ready {
         config,
-        gateway_key,
-        workshop_key,
+        gateway_key: Secret::new(gateway_key),
+        workshop_key: Secret::new(workshop_key),
     })
 }
 
@@ -153,11 +153,11 @@ async fn serve(s: Serve) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let reach = |key: &str| {
+    let reach = |key: &Secret| {
         Workshop::new(
             &r.config.workshop.url,
             &r.config.workshop.landing,
-            Secret::new(key),
+            key.clone(),
         )
     };
     // One client for the people's calls, one for the read tokens.
@@ -168,7 +168,12 @@ async fn serve(s: Serve) -> ExitCode {
             return ExitCode::from(78);
         }
     };
-    let model = Gateway::new(&r.config.gateway_url, &w.pool, r.gateway_key, &w.model);
+    let model = Gateway::new(
+        &r.config.gateway_url,
+        &w.pool,
+        r.gateway_key.expose().to_owned(),
+        &w.model,
+    );
     let mut app = App::new(model, store, workshop, w.limits);
     for (name, f) in &r.config.factories {
         let checkout = Checkout::at(&checkouts.join(name), &f.repo);

@@ -1,7 +1,7 @@
 //! A secret never reaches a command line: not a body put in a machine, not
 //! a run's standard input. Both the typed calls and the lines they become
 //! are walked, no record keeps more of it than its length, and its Debug
-//! shows only that.
+//! shows none of it.
 
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ fn answering(argv: Vec<String>, stdin: &Secret) -> Sample {
     Sample {
         from: "written for the secrecy test".to_owned(),
         argv,
-        stdin_len: Some(stdin.len()),
+        stdin_len: Some(stdin.expose().len()),
         status: Some(0),
         stdout: String::new(),
         stderr: String::new(),
@@ -90,13 +90,27 @@ fn a_secret_reaches_no_call_of_the_fake() {
 }
 
 #[test]
-fn a_secret_shows_only_its_length() {
+fn a_secret_shows_none_of_itself() {
     let shown = format!("{:?}", fed());
     assert!(!shown.contains(TOKEN), "{shown}");
-    assert!(
-        shown.contains(&format!("Secret({} bytes)", TOKEN.len())),
-        "{shown}"
-    );
+    assert!(shown.contains("Secret(..)"), "{shown}");
+}
+
+/// Every sample of redact's corpus, fed to a run, prints as `Secret(..)`
+/// (G10, N8-3).
+#[test]
+fn a_run_fed_any_sample_prints_none_of_it() {
+    for s in redact::secret_samples() {
+        let mut run = fed();
+        run.stdin = Some(Secret::new(s.value.clone()));
+        let shown = format!("{run:?}");
+        assert!(!shown.contains(&s.value), "{shown}");
+        assert!(shown.contains("Secret(..)"), "{shown}");
+        assert_eq!(
+            run.stdin.as_ref().map(|s| s.expose().len()),
+            Some(s.value.len())
+        );
+    }
 }
 
 /// A file root's and read through a group, as the wizard's and Obeya's
@@ -137,7 +151,7 @@ fn a_file_read_through_a_group_is_put_root_s_and_its_body_on_stdin() {
     let asked = m.transport().asked();
     assert_eq!(
         asked,
-        [(argv, Some(body.len()))],
+        [(argv, Some(body.expose().len()))],
         "the line whole, and the input's length alone"
     );
     assert!(!asked[0].0.iter().any(|w| w.contains(TOKEN)));

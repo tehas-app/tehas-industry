@@ -19,6 +19,7 @@ use queue::release::{self, Board, CAP, Facts, Slot, Slots, Stage};
 use queue::ticket::Ticket;
 use queue::ticket::label::{PLAN, PLANNING, READY, REFINE, RUNNING};
 use queue::{Order, Pin, State, View};
+use redact::Secret;
 use serde::Serialize;
 use serde_json::{Value, json};
 use settings::secrets::same;
@@ -845,11 +846,12 @@ pub fn text_frozen(view: &View, n: u64) -> Option<String> {
 /// What lets Obeya call the workshop's `/obeya/` routes, and the one origin
 /// besides the wizard's that a frame's code may be posted to. It is here,
 /// beside Obeya's sentences, and not with the wizard's access in `auth`:
-/// the sentence that says Obeya is not on is one of [`says`].
+/// the sentence that says Obeya is not on is one of [`says`]. Its `Debug`
+/// shows the key as `Secret(..)`.
 pub struct ObeyaAccess {
     /// `[obeya] url`.
     pub origin: String,
-    key: String,
+    key: Secret,
     /// The factories Obeya is on for. None given, none served.
     on: BTreeSet<String>,
     /// Where the workshop asks Obeya itself: its fixed address on the
@@ -861,7 +863,7 @@ impl ObeyaAccess {
     pub fn new(origin: String, key: String) -> ObeyaAccess {
         ObeyaAccess {
             origin,
-            key,
+            key: Secret::new(key),
             on: BTreeSet::new(),
             door: None,
         }
@@ -907,12 +909,13 @@ impl ObeyaAccess {
 
     /// Whether an `X-Industry-Obeya` header holds Obeya's key.
     pub fn admits(&self, header: Option<&str>) -> bool {
-        !self.key.is_empty() && header.is_some_and(|h| same(h.as_bytes(), self.key.as_bytes()))
+        let key = self.key.expose();
+        !key.is_empty() && header.is_some_and(|h| same(h.as_bytes(), key.as_bytes()))
     }
 
     /// The key, for the workshop's own asks of Obeya: its bridge fragment.
     pub fn key(&self) -> &str {
-        &self.key
+        self.key.expose()
     }
 }
 
@@ -925,11 +928,12 @@ impl Served for ObeyaAccess {
     }
 }
 
-// The key is left out (rule 5).
+// The key shows as `Secret(..)` (rule 5).
 impl fmt::Debug for ObeyaAccess {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ObeyaAccess")
             .field("origin", &self.origin)
+            .field("key", &self.key)
             .finish_non_exhaustive()
     }
 }

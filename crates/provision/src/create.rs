@@ -3117,6 +3117,10 @@ pub fn factory_settings_check<R: Runner>(
         let name = EnvName::new(name).map_err(|e| format!("{checked}: {e}"))?;
         check.env.push((name, path.clone()));
     }
+    // Names and values joined by NULs, all from `&str`: text, which
+    // redact's Secret holds.
+    let input =
+        String::from_utf8(input).map_err(|_| format!("{checked}: the input is not text"))?;
     check.stdin = Some(Secret::new(input));
     let out = m.ask_in(runner, checked, &check)?;
     let answers = valid_answers(&out, pairs.len()).map_err(|e| format!("{checked}: {e}"))?;
