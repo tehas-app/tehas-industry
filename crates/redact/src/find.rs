@@ -461,10 +461,21 @@ fn words(line: &str, part: fn(char) -> bool) -> Vec<Range<usize>> {
     out
 }
 
+/// What follows the name of an ssh key type of OpenSSH's own, such as
+/// `sk-ecdsa-sha2-nistp256@openssh.com`. A word that starts `sk-` there is
+/// a public key's kind, not a model key. Only `sk-` gives way: no other
+/// token's prefix starts an ssh key type.
+const SSH_KEY_TYPE: &str = "@openssh.com";
+const SSH_SECURITY_KEY: &str = "sk-";
+
 /// Words in a known token shape, whole.
 fn tokens(line: &str) -> Vec<(Shape, Range<usize>)> {
     words(line, is_word)
         .into_iter()
+        .filter(|r| {
+            !(line[r.clone()].starts_with(SSH_SECURITY_KEY)
+                && line[r.end..].starts_with(SSH_KEY_TYPE))
+        })
         .filter_map(|r| {
             let word = &line[r.clone()];
             TOKENS
