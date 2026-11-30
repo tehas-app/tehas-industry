@@ -39,7 +39,9 @@ echo "$*" >>"$STUB/tehas.log"
 [ ! -e "$STUB/tehas.err" ] || cat "$STUB/tehas.err" >&2
 case "$1 $2" in
   "status --json") cat "$STUB/status.json" 2>/dev/null; exit "${STATUS_RC:-$(cat "$STUB/status.rc" 2>/dev/null || echo 0)}" ;;
-  "status ") echo "the factory, in short"; exit "$(cat "$STUB/status.rc" 2>/dev/null || echo 0)" ;;
+  "status ")
+    if [ -e "$STUB/status.txt" ]; then cat "$STUB/status.txt"; else echo "the factory, in short"; fi
+    exit "$(cat "$STUB/status.rc" 2>/dev/null || echo 0)" ;;
   "history --json") cat "$STUB/history.json" 2>/dev/null || exit 1 ;;
   "api --json") cat "$STUB/api.json" 2>/dev/null || exit 1 ;;
   # One file system with 1 KiB free of 9 KiB, unless the case says it cannot
@@ -74,7 +76,8 @@ case "$1" in
   decisions|park-evidence) [ "${MCP_CALL_RC:-0}" -eq 0 ] || exit "$MCP_CALL_RC"; echo "mcp $*" ;;
   status-sweep)
     [ "${MCP_SWEEP_RC:-0}" -eq 0 ] || exit "$MCP_SWEEP_RC"
-    echo "mcp $*" ;;
+    echo "mcp $*"
+    [ ! -e "$STUB/mcp.sweep" ] || cat "$STUB/mcp.sweep" ;;
   refused)
     cat "$STUB/mcp.refused" 2>/dev/null
     exit "${MCP_REFUSED_RC:-0}" ;;
@@ -405,6 +408,59 @@ fn the_factory_s_stderr_comes_on_with_no_secret() {
     f.put("tehas.err", &plain);
     let o = f.run(&["status", "--json"]);
     assert!(o.err.contains(&plain), "{}", o.err);
+}
+
+/// What the factory's status prints comes on to our stdout, which a pass's
+/// transcript keeps too, with every shape of secret hidden and plain lines
+/// as they were (IND-G10 A8): the object, the text and over MCP the sweep
+/// and the hold note.
+#[test]
+fn the_factory_s_status_comes_on_with_no_secret() {
+    let f = F::new();
+    let hidden = |o: &Out, s: &redact::Sample, what: &str| {
+        assert!(!o.out.contains(&s.value), "{what} {:?}: {}", s.shape, o.out);
+        assert!(
+            o.out.contains(redact::HIDDEN),
+            "{what} {:?}: {}",
+            s.shape,
+            o.out
+        );
+    };
+    for s in redact::secret_samples() {
+        f.put("status.json", &s.text);
+        let o = f.run(&["status", "--json"]);
+        assert_eq!(o.code, 0, "{:?}", s.shape);
+        hidden(&o, &s, "--json");
+        f.put("status.txt", &s.text);
+        let o = f.run(&["status"]);
+        assert_eq!(o.code, 0, "{:?}", s.shape);
+        hidden(&o, &s, "the text");
+    }
+    let plain = format!("{}\n", redact::plain_lines().join("\n"));
+    f.put("status.json", &plain);
+    assert_eq!(f.run(&["status", "--json"]).out, plain);
+    f.put("status.txt", &plain);
+    assert_eq!(f.run(&["status"]).out, plain);
+
+    f.mcp(&["MW_GATE=gate"]);
+    for s in redact::secret_samples() {
+        f.put("mcp.sweep", &s.text);
+        hidden(&f.run(&["status", "--sweep"]), &s, "the sweep");
+        f.rm("mcp.sweep");
+        // The hold note is one line: a sample of more is not one.
+        if !s.text.trim_end().contains('\n') {
+            f.put("gate.hold", &format!("held stopped by tehas: {}", s.text));
+            hidden(&f.run(&["status", "--sweep"]), &s, "the hold");
+            f.rm("gate.hold");
+        }
+    }
+    f.put("mcp.sweep", &plain);
+    let o = f.run(&["status", "--sweep"]);
+    assert!(
+        o.out.starts_with(&format!("mcp status-sweep\n{plain}")),
+        "{}",
+        o.out
+    );
 }
 
 #[test]
