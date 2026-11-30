@@ -35,6 +35,7 @@ wire = { path = "../wire" }
 # `industry om intake`: the neutral pass on a field report's text.
 ticket-text = { path = "../ticket-text" }
 queue = { path = "../queue" }
+redact = { path = "../redact" }
 remanufacture = { path = "../remanufacture" }
 tokio.workspace = true
 github-client = { path = "../github-client" }
