@@ -5961,10 +5961,280 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
             (404, &json!(NO_RELEASES)),
             "{mode:?}"
         );
+        // The words themselves, as Obeya matches them: the constant alone
+        // would follow a change to them.
+        assert_eq!(body["error"], "This factory plans no releases.", "{mode:?}");
         if mode == settings::Milestones::None {
             samples::check("releases.unplanned.json", answer(status, body));
         }
     }
+}
+
+// Obeya's D33: a field industry 2.0 always sends is one Obeya requires.
+// An answer without it does not read, and a field there with another type
+// makes the whole answer unreadable. These hold each such field on the
+// live routes, whatever the samples say: a sample written again after a
+// field is dropped would still match its route.
+
+/// Field `key` of `v`, which must be there. Indexing a `Value` gives null
+/// for a field left out, so `v[key].is_null()` cannot tell "none" from
+/// "not sent", and Obeya reads only the first.
+#[track_caller]
+fn sent<'a>(v: &'a Value, key: &str) -> &'a Value {
+    v.get(key)
+        .unwrap_or_else(|| panic!("\"{key}\" is not sent: {v}"))
+}
+
+#[track_caller]
+fn sent_text<'a>(v: &'a Value, key: &str) -> &'a str {
+    sent(v, key)
+        .as_str()
+        .unwrap_or_else(|| panic!("\"{key}\" is not text: {v}"))
+}
+
+#[track_caller]
+fn sent_flag(v: &Value, key: &str) -> bool {
+    sent(v, key)
+        .as_bool()
+        .unwrap_or_else(|| panic!("\"{key}\" is not true or false: {v}"))
+}
+
+#[track_caller]
+fn sent_count(v: &Value, key: &str) -> u64 {
+    sent(v, key)
+        .as_u64()
+        .unwrap_or_else(|| panic!("\"{key}\" is not a count: {v}"))
+}
+
+/// Field `key` of `v`: sent, and null or text.
+#[track_caller]
+fn sent_text_or_null<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    match sent(v, key) {
+        Value::Null => None,
+        Value::String(s) => Some(s),
+        _ => panic!("\"{key}\" is neither text nor null: {v}"),
+    }
+}
+
+/// Field `key` of `v`: sent, and null or an object.
+#[track_caller]
+fn sent_object_or_null<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    match sent(v, key) {
+        Value::Null => None,
+        o @ Value::Object(_) => Some(o),
+        _ => panic!("\"{key}\" is neither an object nor null: {v}"),
+    }
+}
+
+/// A ticket row as Obeya requires it: `pulls`, a list of numbers, and
+/// `preview`, null or `{url: text or null, state: text}`. Gives the row's
+/// pulls and whether it has a preview.
+#[track_caller]
+fn d33_row(row: &Value) -> (Vec<u64>, bool) {
+    let pulls = sent(row, "pulls")
+        .as_array()
+        .unwrap_or_else(|| panic!("\"pulls\" is not a list: {row}"))
+        .iter()
+        .map(|n| {
+            n.as_u64()
+                .unwrap_or_else(|| panic!("a pull is not a number: {row}"))
+        })
+        .collect();
+    let preview = sent_object_or_null(row, "preview");
+    if let Some(p) = preview {
+        sent_text_or_null(p, "url");
+        sent_text(p, "state");
+    }
+    (pulls, preview.is_some())
+}
+
+/// Every row of a tickets answer, as [`d33_row`] holds it.
+#[track_caller]
+fn d33_rows(body: &Value) -> Vec<(u64, Vec<u64>, bool)> {
+    let rows = sent(body, "tickets")
+        .as_array()
+        .unwrap_or_else(|| panic!("\"tickets\" is not a list: {body}"));
+    rows.iter()
+        .map(|row| {
+            let (pulls, preview) = d33_row(row);
+            (sent_count(row, "issue"), pulls, preview)
+        })
+        .collect()
+}
+
+/// A ticket view's `pending` as Obeya requires it: null, or `{kind: text,
+/// choice: text or null, by: text, at: a number, stale: true or false}`.
+#[track_caller]
+fn d33_pending(view: &Value) -> Option<&Value> {
+    let p = sent_object_or_null(view, "pending")?;
+    sent_text(p, "kind");
+    sent_text_or_null(p, "choice");
+    sent_text(p, "by");
+    assert!(sent(p, "at").is_i64(), "\"at\" is not a number: {view}");
+    sent_flag(p, "stale");
+    Some(p)
+}
+
+/// The roll of both release offers of a board, as Obeya requires it: null,
+/// or `{mode, state, at: text or null, why: text or null, auto}` with the
+/// words it knows.
+fn d33_rolls(board: &Value) -> Vec<Option<&Value>> {
+    let offers = sent(board, "release");
+    ["minor", "patch"]
+        .iter()
+        .map(|kind| {
+            let roll = sent_object_or_null(sent(offers, kind), "roll")?;
+            let mode = sent_text(roll, "mode");
+            assert!(["off", "prepare"].contains(&mode), "{kind}: {roll}");
+            let state = sent_text(roll, "state");
+            assert!(
+                ["off", "waiting", "due", "prepared"].contains(&state),
+                "{kind}: {roll}"
+            );
+            sent_text_or_null(roll, "at");
+            sent_text_or_null(roll, "why");
+            sent_flag(roll, "auto");
+            Some(roll)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn d33_every_ticket_row_carries_its_pulls_and_preview() {
+    let r = rig().await;
+    let session = r.session().await;
+    // A view reads the factory's status, so the list has a preview to carry.
+    let (status, _) = r.obeya(&session, "GET", "ticket/433", None).await;
+    assert_eq!(status, 200);
+    let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 200, "{body}");
+    let rows = d33_rows(&body);
+    assert!(rows.contains(&(433, vec![512], true)), "{body}");
+    assert!(rows.contains(&(431, vec![], false)), "{body}");
+    // A sync that left tickets out still sends both on each row it has.
+    let r = rig_left_out().await;
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(d33_rows(&body).contains(&(433, vec![512], false)), "{body}");
+}
+
+#[tokio::test]
+async fn d33_every_ticket_view_carries_its_pending_press() {
+    let r = rig().await;
+    let session = r.session().await;
+    for n in [431, 406, 433] {
+        let (status, v) = r.obeya(&session, "GET", &format!("ticket/{n}"), None).await;
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(d33_pending(&v), None, "#{n}");
+    }
+    let (status, v) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/act",
+            Some(json!({"kind": "start"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    let p = d33_pending(&v).unwrap_or_else(|| panic!("no press waits: {v}"));
+    assert_eq!((&p["kind"], &p["choice"]), (&json!("start"), &Value::Null));
+
+    let r = rig().await;
+    r.plan_434();
+    let session = r.session().await;
+    let press = json!({"issue": 434, "choice": "option:1", "by": "jules"});
+    let (status, v) = r
+        .obeya(&session, "POST", "ticket/434/act", Some(press))
+        .await;
+    assert_eq!(status, 200, "{v}");
+    let p = d33_pending(&v).unwrap_or_else(|| panic!("no press waits: {v}"));
+    assert_eq!(p["choice"], "option:1");
+    let (status, v) = r.obeya(&session, "GET", "ticket/434", None).await;
+    assert_eq!(status, 200, "{v}");
+    assert!(d33_pending(&v).is_some(), "{v}");
+}
+
+#[tokio::test]
+async fn d33_every_release_offer_carries_its_roll() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, board) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(status, 200, "{board}");
+    for roll in d33_rolls(&board) {
+        let roll = roll.unwrap_or_else(|| panic!("no roll: {board}"));
+        assert_eq!(roll["mode"], "off", "{board}");
+    }
+    let r = rig_rolling(true, true, settings::Roll::Prepare).await;
+    r.app.milestones_read(FACTORY, Ok(offered()));
+    let session = r.session().await;
+    let (status, board) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(status, 200, "{board}");
+    for roll in d33_rolls(&board) {
+        let roll = roll.unwrap_or_else(|| panic!("no roll: {board}"));
+        assert_eq!(roll["mode"], "prepare", "{board}");
+    }
+}
+
+#[tokio::test]
+async fn d33_a_console_piece_carries_its_size() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "ticket/406/session", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        sent_count(&body, "size"),
+        sent_count(&body, "next"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn d33_a_close_an_apply_and_a_move_say_what_they_did() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, v) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/433/act",
+            Some(json!({"kind": "close", "reason": "not_planned",
+                        "note": "The vendor's export covers it."})),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert!(!sent_text(&v, "said").is_empty(), "{v}");
+    d33_pending(&v);
+
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, plan) = r
+        .obeya(&session, "POST", "releases/plan", Some(json!({})))
+        .await;
+    assert_eq!(status, 200, "{plan}");
+    let (status, v) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/apply",
+            Some(json!({"basis": plan["plan"]["basis"]})),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert!(sent_flag(&v, "ok"), "{v}");
+    assert!(!sent_text(&v, "said").is_empty(), "{v}");
+    assert_eq!(sent_count(&v, "moved"), 1, "{v}");
+    let (status, v) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/move",
+            Some(json!({"pin": {"issue": 431}, "to": "next", "at": 0})),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert!(sent_flag(&v, "ok"), "{v}");
+    assert!(!sent_text(&v, "said").is_empty(), "{v}");
 }
 
 /// The next server-sent event on an open stream, whatever its name, as the
