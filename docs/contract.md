@@ -898,6 +898,10 @@ here keeps no old form beside the new one. A removed setting is the one
 exception: it is ignored, not refused, through 2.x ("Removed settings are
 ignored").
 
+The 1.x lines that ran beside industry 1.0, tehas-factory 1.4.x and
+tehas-obeya 0.6.x, get security fixes only for 30 days after the finals
+of the 2.0 trio. Then their support ends (OD 28).
+
 ### The Protolab is gone
 
 tehas 2.0 removes the Protolab (tehas step T14, tehas#2826, the owner's
@@ -2100,7 +2104,7 @@ At the trio's signed pull (tehas v2.0.0-alpha.1, I9 step 5 and I12 item
 tehas 2.0 lists are needed. A factory that lacks one is not managed: the
 loop says "not managed: the factory lacks \"<word>\"", the batch
 millwright skips it, and the workshop's sync refuses it whole. `analytics`
-alone stays optional: tehas 2.0's beta takes out its cost and its views
+alone stays optional: tehas 2.0 takes out its cost and its views
 (tehas TF-B50), so industry does not hold a factory to it. The end-to-end
 tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState` of
 `factory-api`, and call `Api::check_manageable` on a factory made from
@@ -2445,7 +2449,7 @@ changes:
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| A run on a machine has a bound | behaviour | Operators. The install's runs, a service container's runs, `useradd` and `daemon-reload`, a start, the disk guard's cycles read and archive's removal of its export each end at a bound, where they had none or the host's alone; the machine ends a run a little before the host does. A launch, a push, a program's install, a resize, a device change and the bridge probe's launch each end at a bound of their own since IND-G1 B1, where they ended at the host's 30 min alone: a launch and a push keep 30 min, and the others end sooner. A copy down keeps the bound it had until IND-B1. The figures are in CHANGELOG.md |
+| A run on a machine has a bound | behaviour | Operators. The install's runs, a service container's runs, `useradd` and `daemon-reload`, a start, the disk guard's cycles read and archive's removal of its export each end at a bound, where they had none or the host's alone; the machine ends a run a little before the host does. A launch, a push, a program's install, a resize, a device change and the bridge probe's launch each end at a bound of their own since IND-G1 B1, where they ended at the host's 30 min alone: a launch and a push keep 30 min, and the others end sooner. A copy down keeps the bound it had until IND-B1. The figures are in CHANGELOG.md. A written limit: five of these bounds are not measured on a real host, `RESIZE_BOUND`, `NIC_BOUND` and `PROGRAM_MOVE_BOUND` at 2 min and `PROBE_LAUNCH_BOUND` and `PROGRAM_PUSH_BOUND` at 5 min (provision/src/machines/call_bounds.rs), each sized from what its write does. A write that takes longer than its bound fails closed: the step stops, says the bound it ran past, and counts the write as one that may have happened |
 | The words of a failed machine step | log line | Operators. A call with no answer says `<what>: incus: no answer in <bound>`, and a write with a bound of its own adds `, the bound on <the write>`, a run ended in the machine `<what>: ended by its limit: <its last line>`, and a failed start quotes Incus's own words. A limit Incus would not take stops `factory create` |
 | What is asked of Incus | behaviour | Operators reading Incus's log. The doctor, init's next lines and the workshop's container check ask an instance's state (`query /1.0/instances/<n>/state`), where they asked `incus info`; the network device step runs a `device set` after an override |
 | How long a failure's words are | log line | Operators. A failed machine step says one line: what it was about, then the exit and the first line of Incus's standard error, that text cut at 256 characters. The doctor, init and the upgrade say their machine failures this way since they went through the port |
