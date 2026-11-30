@@ -191,7 +191,11 @@ fn the_backend_is_required_and_checked() {
         "industry.toml",
         "[backend]\nkind = \"incus\"\nuser = \"tehas\"\nplatform = \"https://bot:ghp_x@github.com/acme/tehas.git\"\n",
     );
-    refused(&repo, "without a password");
+    // The value check stops it first, so the password is not printed.
+    refused(
+        &repo,
+        "industry.toml: backend.platform holds what looks like a secret (UrlPassword)",
+    );
     repo.write(
         "industry.toml",
         "[backend]\nkind = \"incus\"\nuser = \"tehas\"\nplatform = \"/srv/tehas\"\nimage = \"--force\"\n",
@@ -1417,7 +1421,10 @@ fn gateway_settings_fail_closed() {
             .unwrap()
             .replace("https://llm.example/v1", "https://user:pw@llm.example/v1"),
     );
-    refused(&repo, "is not an http(s) URL without a user or a query");
+    refused(
+        &repo,
+        "industry.toml: pool.main.servers[0].url holds what looks like a secret (UrlPassword)",
+    );
 }
 
 /// Pool main under a `[gateway]`, with both endpoints left empty.
@@ -4738,12 +4745,16 @@ fn warehouse_refuses_a_url_that_is_not_one() {
             "industry.toml",
             &format!("{INDUSTRY}{ARCHIVE}\n[warehouse]\nurl = {bad:?}\n"),
         );
-        refused(
-            &repo,
-            &format!(
+        // A key in the query looks like a secret, and that check stops the
+        // load before the URL is printed.
+        let says = if bad.contains("key=") {
+            "industry.toml: warehouse.url holds what looks like a secret (NamedValue)".to_owned()
+        } else {
+            format!(
                 "industry.toml: warehouse url {bad:?} is not an http(s) URL without a user or a query"
-            ),
-        );
+            )
+        };
+        refused(&repo, &says);
     }
 }
 

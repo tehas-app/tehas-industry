@@ -1555,6 +1555,7 @@ dependencies = [
  "files",
  "net",
  "queue",
+ "redact",
  "ring",
  "serde",
  "serde_json",

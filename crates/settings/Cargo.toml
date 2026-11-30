@@ -12,6 +12,7 @@ decision = { path = "../decision" }
 files = { path = "../files" }
 net = { path = "../net" }
 queue = { path = "../queue" }
+redact = { path = "../redact" }
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true

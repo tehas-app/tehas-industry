@@ -3266,6 +3266,153 @@ fn credential(file: &str, place: &str) -> String {
     )
 }
 
+/// The problem of a value at `place` in `file` that looks like a secret. It
+/// names where and the shape, never the value.
+fn secret_value(file: &str, place: &str, shape: redact::Shape) -> String {
+    format!(
+        "{file}: {place} holds what looks like a secret ({shape:?}); secrets go in industry's secrets, never in the repository"
+    )
+}
+
+/// Adds `place` to `found` once.
+fn found_at(found: &mut Vec<(String, redact::Shape)>, place: String, shape: redact::Shape) {
+    if !found.iter().any(|(p, _)| *p == place) {
+        found.push((place, shape));
+    }
+}
+
+/// Whether a span that looks secret is only expansions and words, such as
+/// `Bearer ${TEHAS_NAME}`: the shell reads the secret from elsewhere when the
+/// file runs, so the file does not hold it.
+fn is_expansion(span: &str) -> bool {
+    let words: Vec<&str> = span
+        .split_whitespace()
+        .map(|w| w.trim_matches(['"', '\'']))
+        .collect();
+    let expansion = |w: &&str| {
+        w.strip_prefix('$').is_some_and(|n| {
+            let n = n
+                .strip_prefix('{')
+                .and_then(|n| n.strip_suffix('}'))
+                .unwrap_or(n);
+            is_variable_name(n)
+        })
+    };
+    words.iter().any(expansion)
+        && words
+            .iter()
+            .all(|w| expansion(w) || w.chars().all(|c| c.is_ascii_alphabetic()))
+}
+
+/// The places in a file the shell sources whose value looks like a secret:
+/// the variable the line gives a value to, or the line when it gives none. A
+/// variable whose name already looks like a secret is left to
+/// [`secrets_in_env`], so it is said once. Each value is read as written and
+/// without its quotes, as the command it reaches gets it, since a quote
+/// before `--password` hides the flag.
+fn secret_values_in_env(text: &str) -> Vec<(String, redact::Shape)> {
+    let mut found = Vec::new();
+    for (name, value) in assignments(text) {
+        let value = unquoted(&value);
+        if looks_secret(&name, &value) {
+            continue;
+        }
+        let shape = redact::find(&value)
+            .into_iter()
+            .find(|(_, r)| !is_expansion(&value[r.clone()]));
+        if let Some((shape, _)) = shape {
+            found_at(&mut found, name, shape);
+        }
+    }
+    for (shape, r) in redact::find(text) {
+        let span = &text[r.clone()];
+        if is_expansion(span) {
+            continue;
+        }
+        let line_start = text[..r.start].rfind('\n').map_or(0, |i| i + 1);
+        let place = match names_set_in(&text[line_start..r.start]).next() {
+            Some((name, _)) if looks_secret(name, span) => continue,
+            Some((name, _)) => name.to_owned(),
+            None => format!("line {}", text[..r.start].matches('\n').count() + 1),
+        };
+        found_at(&mut found, place, shape);
+    }
+    found
+}
+
+/// How a committed file is read for the value check.
+#[derive(Clone, Copy)]
+enum Kind {
+    Toml,
+    Json,
+    Env,
+}
+
+/// The problems of the values in `text`, the file `file` of the settings
+/// repository, that look like a secret. Text that does not parse has none
+/// here: its own reader says why, masked ([`parse_error`]).
+fn secret_values(file: &str, text: &str, kind: Kind) -> Vec<String> {
+    let mut found = Vec::new();
+    let tree = match kind {
+        Kind::Toml => text
+            .parse::<toml::Table>()
+            .ok()
+            .and_then(|t| serde_json::to_value(t).ok()),
+        Kind::Json => serde_json::from_str(text).ok(),
+        Kind::Env => {
+            found = secret_values_in_env(text);
+            None
+        }
+    };
+    // Each key and string of the tree, by the path [`credentials`] names it
+    // with, in the file's order.
+    let mut stack: Vec<(String, &serde_json::Value)> =
+        tree.iter().map(|v| (String::new(), v)).collect();
+    while let Some((path, v)) = stack.pop() {
+        let mut under = Vec::new();
+        match v {
+            serde_json::Value::Object(fields) => {
+                for (key, value) in fields {
+                    let at = if path.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{path}.{key}")
+                    };
+                    if let Some(shape) = redact::holds_secret(key) {
+                        found_at(&mut found, at.clone(), shape);
+                    }
+                    under.push((at, value));
+                }
+            }
+            serde_json::Value::Array(items) => {
+                under.extend(
+                    items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, item)| (format!("{path}[{i}]"), item)),
+                );
+            }
+            serde_json::Value::String(s) => {
+                if let Some(shape) = redact::holds_secret(s) {
+                    found_at(&mut found, path, shape);
+                }
+            }
+            _ => {}
+        }
+        stack.extend(under.into_iter().rev());
+    }
+    found
+        .into_iter()
+        .map(|(place, shape)| secret_value(file, &place, shape))
+        .collect()
+}
+
+/// A parser's error about `file`, with what looks secret in it hidden: the
+/// error quotes the line it stopped at.
+fn parse_error(file: &str, e: impl std::fmt::Display) -> String {
+    redact::mask(&format!("{file}: {e}"))
+}
+
 /// The factories of the tree under `root`, by name and directory, in name
 /// order, and what refuses the rest: the one reading of `factories/` that
 /// [`load_each`] and [`rewrite`] share. An entry is a factory when it is a
@@ -3347,9 +3494,18 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         Ok(text) => text,
         Err(e) => return Err(Problems(vec![format!("industry.toml: {e}")])),
     };
+    // A value that looks secret stops the load before any check that would
+    // print a value.
+    let mut secrets = secret_values("industry.toml", &text, Kind::Toml);
+    if let Ok(models) = std::fs::read_to_string(root.join(MODELS)) {
+        secrets.extend(secret_values(MODELS, &models, Kind::Json));
+    }
+    if !secrets.is_empty() {
+        return Err(Problems(secrets));
+    }
     let file: IndustryFile = match toml::from_str(&text) {
         Ok(f) => f,
-        Err(e) => return Err(Problems(vec![format!("industry.toml: {e}")])),
+        Err(e) => return Err(Problems(vec![parse_error("industry.toml", e)])),
     };
     let ignored = ignored_notes("industry.toml", &text, &INDUSTRY_IGNORED);
 
@@ -4045,6 +4201,26 @@ fn factory(
         }
     };
 
+    // A value that looks secret stops the factory before any check that
+    // would print a value.
+    let committed = [
+        ("factory.toml", Kind::Toml),
+        ("instance.env", Kind::Env),
+        ("millwright.env", Kind::Env),
+        (MODELS, Kind::Json),
+        ("settings.json", Kind::Json),
+    ];
+    for (f, kind) in committed {
+        if present.iter().any(|p| p == f)
+            && let Ok(t) = read(f)
+        {
+            problems.extend(secret_values(&format!("{at}/{f}"), &t, kind));
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+
     let env = text("instance.env", &mut problems);
     if let Some(env) = &env {
         if !env_is_readable(env) {
@@ -4114,7 +4290,7 @@ fn factory(
         return Err(problems);
     };
     let file: Option<FactoryFile> = toml::from_str(&raw)
-        .map_err(|e| problems.push(format!("{at}/factory.toml: {e}")))
+        .map_err(|e| problems.push(parse_error(&format!("{at}/factory.toml"), e)))
         .ok();
     let Some(file) = file else {
         return Err(problems);
