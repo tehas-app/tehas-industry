@@ -8,13 +8,15 @@
 //! out. The first layer stays: a process is not given a secret it does not
 //! need.
 
+mod corpus;
 mod find;
 mod known;
 mod secret;
 
+// The shared corpus, at the root: a public module would widen what the
+// tests reach (`tests-reach`).
 #[doc(hidden)]
-pub mod corpus;
-
+pub use corpus::{Sample, plain_lines, secret_samples};
 pub use find::{Shape, find, holds_secret, mask};
 pub use known::Known;
 pub use secret::Secret;
@@ -24,9 +26,6 @@ pub const REMOVED: &str = "[secret removed]";
 /// What stands where a value that looks secret was.
 pub const HIDDEN: &str = "[hidden]";
 
-/// GitHub's tokens.
-pub mod github {
-    /// How GitHub's tokens start: a person's, an OAuth app's, a user-to-server
-    /// one, an installation's, a refresh token and a fine-grained one.
-    pub const PREFIXES: [&str; 6] = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
-}
+/// How GitHub's tokens start: a person's, an OAuth app's, a user-to-server
+/// one, an installation's, a refresh token and a fine-grained one.
+pub const GITHUB_PREFIXES: [&str; 6] = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];

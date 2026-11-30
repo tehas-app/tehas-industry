@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use crate::{HIDDEN, github};
+use crate::{GITHUB_PREFIXES, HIDDEN};
 
 /// A shape of secret, for a refusal that says which kind without the value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -59,12 +59,12 @@ impl Shape {
 /// The prefixes of known token shapes, how long the rest must be to count as
 /// one, and the shape.
 const TOKENS: [(&str, usize, Shape); 11] = [
-    (github::PREFIXES[5], 16, Shape::GithubFineGrained),
-    (github::PREFIXES[0], 16, Shape::GithubToken),
-    (github::PREFIXES[1], 16, Shape::GithubToken),
-    (github::PREFIXES[2], 16, Shape::GithubToken),
-    (github::PREFIXES[3], 16, Shape::GithubToken),
-    (github::PREFIXES[4], 16, Shape::GithubToken),
+    (GITHUB_PREFIXES[5], 16, Shape::GithubFineGrained),
+    (GITHUB_PREFIXES[0], 16, Shape::GithubToken),
+    (GITHUB_PREFIXES[1], 16, Shape::GithubToken),
+    (GITHUB_PREFIXES[2], 16, Shape::GithubToken),
+    (GITHUB_PREFIXES[3], 16, Shape::GithubToken),
+    (GITHUB_PREFIXES[4], 16, Shape::GithubToken),
     ("glpat-", 16, Shape::GitlabToken),
     ("xoxb-", 10, Shape::SlackToken),
     ("xoxp-", 10, Shape::SlackToken),

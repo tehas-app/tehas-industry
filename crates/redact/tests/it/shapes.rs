@@ -1,11 +1,11 @@
 //! Each shape of secret, from the shared corpus: found with its shape, named
 //! by `holds_secret`, and masked whole. Every plain line stays as it was.
 
-use redact::corpus::{self, Sample};
 use redact::{HIDDEN, Shape, find, holds_secret, mask};
+use redact::{Sample, plain_lines, secret_samples};
 
 fn samples_of(shape: Shape) -> Vec<Sample> {
-    let all: Vec<Sample> = corpus::secrets()
+    let all: Vec<Sample> = secret_samples()
         .into_iter()
         .filter(|s| s.shape == shape)
         .collect();
@@ -106,7 +106,7 @@ fn every_shape_has_a_test_and_a_sample() {
 
 #[test]
 fn plain_lines_stay_as_they_are() {
-    for line in corpus::plain() {
+    for line in plain_lines() {
         assert_eq!(find(&line), [], "{line}");
         assert_eq!(holds_secret(&line), None, "{line}");
         assert_eq!(mask(&line), line);
@@ -138,7 +138,7 @@ fn a_private_key_as_json_writes_it_goes_whole() {
 
 #[test]
 fn a_jwt_after_bearer_goes_once() {
-    let jwt = corpus::secrets()
+    let jwt = secret_samples()
         .into_iter()
         .find(|s| s.shape == Shape::Jwt)
         .map(|s| s.value)
@@ -152,26 +152,26 @@ fn a_jwt_after_bearer_goes_once() {
 
 #[test]
 fn spans_are_in_order_and_apart() {
-    let text = corpus::secrets()
+    let text = secret_samples()
         .into_iter()
         .map(|s| s.text)
         .collect::<Vec<_>>()
         .join("\n");
     let found = find(&text);
-    assert!(found.len() >= corpus::secrets().len(), "{found:?}");
+    assert!(found.len() >= secret_samples().len(), "{found:?}");
     for pair in found.windows(2) {
         assert!(pair[0].1.end <= pair[1].1.start, "{pair:?}");
     }
     let masked = mask(&text);
-    for s in corpus::secrets() {
+    for s in secret_samples() {
         assert!(!masked.contains(&s.value), "{:?} in {masked}", s.shape);
     }
 }
 
 #[test]
 fn github_prefixes_are_the_six_and_each_is_a_github_shape() {
-    assert_eq!(redact::github::PREFIXES.len(), 6);
-    for p in redact::github::PREFIXES {
+    assert_eq!(redact::GITHUB_PREFIXES.len(), 6);
+    for p in redact::GITHUB_PREFIXES {
         let token = format!("{p}{}", "Ab1".repeat(8));
         assert!(
             matches!(

@@ -28,9 +28,9 @@ fn alone(shape: Shape, value: String) -> Sample {
 }
 
 /// Samples of every shape.
-pub fn secrets() -> Vec<Sample> {
+pub fn secret_samples() -> Vec<Sample> {
     let mut out = Vec::new();
-    for p in crate::github::PREFIXES.iter().take(5) {
+    for p in crate::GITHUB_PREFIXES.iter().take(5) {
         out.push(alone(
             Shape::GithubToken,
             format!("{p}{}", "MadeUp0Tok3n".repeat(3)),
@@ -38,13 +38,13 @@ pub fn secrets() -> Vec<Sample> {
     }
     out.push(alone(
         Shape::GithubToken,
-        format!("{}{}", crate::github::PREFIXES[0], "x".repeat(16)),
+        format!("{}{}", crate::GITHUB_PREFIXES[0], "x".repeat(16)),
     ));
     out.push(alone(
         Shape::GithubFineGrained,
         format!(
             "{}11MADEUP0_{}",
-            crate::github::PREFIXES[5],
+            crate::GITHUB_PREFIXES[5],
             "Fake9".repeat(12)
         ),
     ));
@@ -139,14 +139,14 @@ pub fn secrets() -> Vec<Sample> {
 }
 
 /// Lines that look a little like a secret and are not one.
-pub fn plain() -> Vec<String> {
+pub fn plain_lines() -> Vec<String> {
     [
         "risk-free sk-short task-runner",
         "the bearer of news",
         "theghs_word and ghp_short",
         "sk-ssh-ed25519@openssh.com AAAAmadeup someone@host",
         "git@github.com:o/r",
-        "https://github.com/o/r and https://example.org/a:b",
+        "https://example.org/o/r and https://example.org/a:b",
         "max_tokens: 4096",
         "input_tokens=9000",
         "token_count: 12",

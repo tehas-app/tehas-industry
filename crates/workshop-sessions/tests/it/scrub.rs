@@ -100,9 +100,9 @@ fn every_character_is_found_as_serde_json_writes_it() {
 fn redact_mask_is_mask_secrets_with_private_keys_and_jwts() {
     use redact::Shape;
     use workshop_sessions::scrub::mask_secrets;
-    let mut same: Vec<String> = redact::corpus::plain();
+    let mut same: Vec<String> = redact::plain_lines();
     let mut more = Vec::new();
-    for s in redact::corpus::secrets() {
+    for s in redact::secret_samples() {
         if matches!(s.shape, Shape::PrivateKey | Shape::Jwt) {
             more.push(s);
         } else {

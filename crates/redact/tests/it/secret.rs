@@ -1,11 +1,11 @@
 //! A `Secret` never prints its value.
 
 use redact::Secret;
-use redact::corpus;
+use redact::secret_samples;
 
 #[test]
 fn debug_prints_no_value() {
-    for s in corpus::secrets() {
+    for s in secret_samples() {
         let secret = Secret::new(s.value.clone());
         assert_eq!(format!("{secret:?}"), "Secret(..)");
         assert_eq!(format!("{secret:#?}"), "Secret(..)");
