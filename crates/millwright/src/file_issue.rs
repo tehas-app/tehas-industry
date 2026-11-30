@@ -20,11 +20,10 @@
 use std::io::Write;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use github_client::ports;
 use queue::ticket::industry;
-use regex::Regex;
 use tehas_ports::{
     Actor, Body, Caller, Colour, Got, MarkName, MarkSpec, NewTicket, Outcome, Priority, Report,
     Sent, Site, TicketKey, TicketState, Unread, Within,
@@ -51,7 +50,8 @@ pub const GH_FAILED: u8 = 1;
 /// An open backlog issue has this title.
 pub const ALREADY_OPEN: u8 = 3;
 pub const BAD_USAGE: u8 = 64;
-/// The body looks like it holds a token.
+/// The title, the body or the search words look like they hold a token or
+/// key.
 pub const TOKEN: u8 = 65;
 /// The body holds a marker of tehas's or industry's, which only the
 /// adapter writes: the same refusal of a body as [`TOKEN`].
@@ -302,18 +302,15 @@ fn issue_number(n: &str) -> Option<u64> {
     digits.then(|| n.parse().ok()).flatten()
 }
 
-static TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY",
-    )
-    .expect("the token pattern compiles")
-});
-
-/// The text looks like it holds a GitHub token, an API key or a private key.
-/// Both verbs that write refuse such a body through this one check, so the
-/// two cannot drift apart.
-pub fn holds_token(text: &str) -> bool {
-    TOKEN_RE.is_match(text)
+/// The refusal of `place` (a title, a body, the search words) when its
+/// `text` looks like it holds a secret, as redact's gate says: exit
+/// [`TOKEN`], naming the shape and never the value. Every verb refuses
+/// through this one check, so they cannot drift apart.
+fn secret(place: &str, text: &str, not: &str) -> Option<Stop> {
+    redact::holds_secret(text).map(|shape| Stop {
+        code: TOKEN,
+        why: format!("{place}: looks like a token or key ({shape:?}); not {not}"),
+    })
 }
 
 /// The labels a new issue gets, in the order triage reads them.
@@ -444,8 +441,12 @@ pub async fn search_repo(
 /// The open and closed issues that hold `words` in their title or text,
 /// in the backlog, then in each component's repository, the first
 /// [`SEARCH_FIRST`] of each: what is found up to a repository that fails,
-/// and why it failed.
+/// and why it failed. Words that look like they hold a token or key are
+/// refused before any search.
 pub async fn search(s: &Settings, at: &impl Places, words: &str) -> (Vec<Found>, Option<Stop>) {
+    if let Some(stop) = secret("the search words", words, "searched") {
+        return (Vec::new(), Some(stop));
+    }
     let mut out = Vec::new();
     for repo in s.searched() {
         match search_repo(at, &repo, words, Within::Everything, None, SEARCH_FIRST).await {
@@ -457,11 +458,11 @@ pub async fn search(s: &Settings, at: &impl Places, words: &str) -> (Vec<Found>,
 }
 
 /// Files `f` in the backlog. Refused first: a component the settings do
-/// not name, a severity, an empty title, a text that looks like it holds
-/// a token. Then an open backlog issue of the same title stops it
-/// ([`ALREADY_OPEN`]); then the component's label is made or put back in
-/// its colour, and the issue is filed with its labels, which are asked
-/// for, not promised. The issue's link, or why not. A filing whose answer
+/// not name, a severity, an empty title, a body or a title that looks like
+/// it holds a token or key. Then an open backlog issue of the same title
+/// stops it ([`ALREADY_OPEN`]); then the component's label is made or put
+/// back in its colour, and the issue is filed with its labels, which are
+/// asked for, not promised. The issue's link, or why not. A filing whose answer
 /// was lost may have been made, and it is never sent again.
 pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<String, Stop> {
     if s.component(&f.component).is_none() {
@@ -476,11 +477,11 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<String,
             why: USAGE.to_owned(),
         });
     }
-    if holds_token(&f.text) {
-        return Err(Stop {
-            code: TOKEN,
-            why: "the body looks like it holds a token or key; not filed".to_owned(),
-        });
+    if let Some(stop) = secret("the body", &f.text, "filed") {
+        return Err(stop);
+    }
+    if let Some(stop) = secret("the title", &f.title, "filed") {
+        return Err(stop);
     }
     let text = filed_body(&f.text, s, &f.component);
     if ports::holds_marker(&text) || ports::holds_marker(&f.title) {
@@ -569,11 +570,8 @@ pub async fn comment(
     issue: u64,
     text: &str,
 ) -> Result<String, Stop> {
-    if holds_token(text) {
-        return Err(Stop {
-            code: TOKEN,
-            why: "the body looks like it holds a token or key; not posted".to_owned(),
-        });
+    if let Some(stop) = secret("the body", text, "posted") {
+        return Err(stop);
     }
     if ports::holds_marker(text) {
         return Err(Stop::marker("posted"));
@@ -678,15 +676,8 @@ pub async fn run(
             let Some(text) = read_body(body) else {
                 return usage(err);
             };
-            if holds_token(&text) {
-                say(
-                    err,
-                    &format!(
-                        "{} looks like it holds a token or key; not filed",
-                        body.display()
-                    ),
-                );
-                return TOKEN;
+            if let Some(why) = secret(&body.display().to_string(), &text, "filed") {
+                return stop(err, why);
             }
             if ports::holds_marker(&text) {
                 say(
@@ -717,15 +708,8 @@ pub async fn run(
             let Some(text) = read_body(body) else {
                 return usage(err);
             };
-            if holds_token(&text) {
-                say(
-                    err,
-                    &format!(
-                        "{} looks like it holds a token or key; not posted",
-                        body.display()
-                    ),
-                );
-                return TOKEN;
+            if let Some(why) = secret(&body.display().to_string(), &text, "posted") {
+                return stop(err, why);
             }
             if ports::holds_marker(&text) {
                 say(
@@ -778,7 +762,7 @@ pub async fn run(
 }
 
 /// The body file's text, or `None` when it does not read. Bytes that are not
-/// UTF-8 are replaced, and still checked for a token.
+/// UTF-8 are replaced, and still checked for a token or key.
 fn read_body(path: &Path) -> Option<String> {
     std::fs::read(path)
         .ok()

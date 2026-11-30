@@ -1564,3 +1564,7 @@ provision::Bound::Unbounded	IND-G1 B1
 machines::Bound::Unbounded	IND-G1 B1
 \bHow::RunEnv\b	IND-G1 B1
 \bHow::RunLastError\b	IND-G1 B1
+
+# IND-G10 N7.3 slice 3: file-issue refuses through redact's gate,
+# redact::holds_secret, where it matched a pattern of its own.
+\bholds_token\b	IND-G10 N7.3 S3
