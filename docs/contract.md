@@ -2544,6 +2544,46 @@ because an operator sees it.
 | --- | --- | --- |
 | A variable whose name starts with `MW_` and whose name or value is not UTF-8 stops the verb with exit 78 and `industry-millwright: the variable "<name>" is not UTF-8: the millwright's settings must be, so nothing starts until it is set again or unset`, which never prints the value. Read as unset, a key such as `MW_SSH_KEY` would have let ssh run without it. Any other such variable is left out, unsaid, as if unset. `audit-agent` still covers a path such a variable names, UTF-8 or not, and passes only UTF-8 variables to the agent | exit status, log line | Operators and the millwright's agent. A pass with only UTF-8 variables runs as before |
 
+The other verbs (`reserved`, `pseudonym`, `mem`, `file-issue`,
+`approvals`, `release`, `stuck`, `stale`, `titles`, `overlap` and `held`
+when not run through `factory`, and `audit-agent`'s own reads of its
+settings) still read an `MW_` setting
+that is not UTF-8 as unset, with no panic: `file-issue` in an audit's
+agent then does not refuse a write when `MW_AUDIT` is such a value. A
+written departure to 2.1 (G10 A7, #2013).
+
+### What looks like a secret is refused or hidden at the exits
+
+The exits below, which send text to GitHub, to a person or to a pass's
+transcript, and the settings load, ask crates/redact, the one owner of
+what a secret looks like (IND-G10 N7, slices S2 to S6): GitHub's,
+GitLab's, Slack's and AWS's tokens, a model key's `sk-`, a private key
+block, a JWT, a `Bearer` or `Authorization` value, a password in an
+address and the value of a name that names a secret. Where a person or a
+model wrote the text and can take the value out, the exit refuses it,
+naming the place and the shape (`GithubToken`, `PrivateKey` and so on,
+redact's `Shape`), never the value. Where the text is a log or a model's
+answer, the exit masks it, each match `[hidden]`. What changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A value or a key that looks like a secret in `industry.toml`, the top `models.json`, or a factory's `factory.toml`, `instance.env`, `millwright.env`, `models.json` or `settings.json` stops the load with 78, before any check that prints a value: `<file>: <place> holds what looks like a secret (<shape>); secrets go in industry's secrets, never in the repository`. The place is the key, the line for a token in a comment or outside any value, and for a key that looks secret the key it stands in. Before, only a name that looked secret stopped it, so `NOTE=ghp_...` passed. A commented-out `# GH_TOKEN=...` with a value after the `=` counts. In `instance.env` and `millwright.env` a span made of `$NAME` or `${NAME}` and only quotes, spaces and `Bearer`, `Basic` or `token`, as in `Bearer ${NAME}`, is read from elsewhere and passes. A URL with a password or a key in its query is refused naming the key, where the message held the URL. A TOML parser's message has what looks secret hidden, and a JSON file that does not parse is refused, industry's own `models.json` among them | `setting` refusals (78) | Operators and settings repository authors, through `industry settings check` and every command that loads the settings. A host whose settings repository holds such a value stops at check until it moves into industry's secrets. CHANGELOG.md has the expansion rules whole |
+| `industry-millwright file-issue` refuses through redact's gate, exit 65 as before: `<place>: looks like a token or key (<shape>); not filed` (`posted` for a comment, `searched` for `search`), with `<place>` `the title`, `the body` or `the search words`. `new` now checks its title, where it checked the body alone, and `search` its words before any search, where it sent them to GitHub. Every shape above is refused; a name's value, a `Bearer` word and an `Authorization` value only when they look like a credential (six or more long with a digit, a name in capitals, quoted or a `--` flag, or a scheme first), so prose such as "the primary key: id" is filed. A GitHub token's or a model key's prefix inside a word with 20 or more after it is still refused | exit status, refusal | The millwright's agent and operators. `industry-millwright` is internal (see "What is internal"); this is here because an operator sees it |
+| `POST /wizard/file` answers 422 to a draft whose title or body looks like it holds a secret, before it asks GitHub anything: `the <title or body> holds what looks like a secret (<shape>): take it out and file again`. `POST /obeya/f/<factory>/file` gives the same 422, and checks every ticket of a filing before the first is filed, so a secret in a later sub-ticket files none. `/wizard/change` and Obeya's added point are not checked | status and refusal of `POST /wizard/file` and `POST /obeya/f/<factory>/file` | The wizard and Obeya, which show a refusal's sentence to the person as they show the workshop's other refusals. 422 is among a refusal's classes already, and the sentence is for a person, not one of the four `obeya-sentence`s |
+| `industry om intake` refuses a draft whose title or body looks like it holds a secret, as written and again after the neutral pass: `<file>: skipped: the <title or body> holds what looks like a secret (<shape>)`, said once. Nothing is filed and the draft stays in the outbox, as for any refused draft. Before, it was filed with the neutral pass alone | behaviour, log line | Operators reading `om intake`'s pass |
+| The millwright's decision comment on a factory's issue masks the model's text, the reason, the note, the question and each answer. A question is known as asked before by its masked words, so one that holds a secret still goes to a person when it is asked again. Before, only mentions and HTML comments were broken | issue comment | People reading a factory's issues, which may be public |
+| The workshop's chat masks each line it keeps and shows, and the answer a sender takes away over `GET /api/<factory>/messages/<id>`, after it takes out the known secrets as before. The transcript, the shift record and the handover still take out the known secrets only | the chat's lines, the senders' answer | People in the chat and the senders. No field changes |
+| Three of the workshop's masks also hide a private key block, from its BEGIN line to its END line or a BEGIN line alone, and a JWT: the report filed from a debug output (its title and body), a factory's console as the ticket page shows it, and every text of the debug output's answer. The console is masked one read at a time, so a block is hidden only in the read that holds its BEGIN line | the report's issue, the ticket page, `debug.json` | People and Obeya, behind `[obeya] experimental` for the debug output |
+| `industry-millwright factory` masks what a read's child (ssh to the factory or the gate, `industry-mcp`) says on standard error before it passes it on. Bytes that are not UTF-8 pass on as U+FFFD. A verb that hands the child the terminal, such as `status` over MCP or `park-evidence`, is not masked yet | log line | Operators reading a pass's transcript |
+
+No public name of the surface changes. `workshop_sessions::scrub`,
+`mask_secrets`, file-issue's `holds_token` and `TOKEN_PREFIXES` are
+internal and in `retired.names`. No `factory-api` item changes, so the
+end-to-end tests are not affected. The other exits G10 found, left for
+2.1, are in its issues: #2007, #2008, #2009, #2010, #2011 (the wizard's
+children), #2012 (the recordings) and #2013 (the millwright's other
+verbs).
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes
@@ -2617,6 +2657,10 @@ means and who reads it, and win where the two differ.
 | 2026-11-29 | #1963 (776fa0c0, in #1967) | Each Incus write has a bound of its own. A launch and a push keep 30 min; a resize and a network device change end at 2 min, a program's push at 5 min and its move into place at 2 min, the bridge probe's launch at 5 min. The line names the write: `incus: no answer in 120s, the bound on a resize`, where it said `incus: no answer in 1800s`. The internal unbounded forms join `retired.names` | yes |
 | 2026-11-29 | #1966 (776fa0c0, in #1967) | The checks fold keeps the newest run of each App, workflow, event and name (Decided 129 as amended, tehas#3251), so a newer run of the same workflow and event supersedes a failed older one. `stuck` can say `checks=unreadable` where it answered before, and the version bump's Release gate and `release.can` can refuse with `Whether the version bump can be merged is not known yet.` where they decided | yes |
 | 2026-11-30 | #1992 (5aadbe89, in #1993) | `industry-millwright factory`, `industry` and `audit-agent` read the environment past a variable that is not UTF-8, where they panicked and printed it. An `MW_` variable that is not UTF-8 stops the verb with exit 78, naming the variable and never its value; any other is left out as if unset | yes |
+| 2026-11-30 | #1999 (99d27850, in #2002) | A filed debug report, a factory's console on the ticket page and the debug output's answer also hide a private key block and a JWT. `workshop_sessions::scrub` and `mask_secrets` (internal) join `retired.names` | yes |
+| 2026-11-30 | #2003 (af249b27, in #2005) | `file-issue` refuses through redact's gate, exit 65 as before: `new`'s title and `search`'s words too, and every shape redact knows. `holds_token` and `TOKEN_PREFIXES` (internal) join `retired.names` | yes |
+| 2026-11-30 | #2004 (af249b27, in #2005) | New refusals: `/wizard/file` and `/obeya/f/<factory>/file` answer 422 to a draft that looks like it holds a secret, and `om intake` skips one. New masks: the decision comment, the chat's lines and a sender's answer, and `millwright factory`'s captured stderr | yes |
+| 2026-11-30 | #2006 (25f5bc49) | A value or key in a committed settings file that looks like a secret stops the load with 78, naming the file, the place and the shape. A URL's password or query key is named by the key, not the URL. A TOML parser's message is masked and a JSON file that does not parse is refused. redact reads `sk-...@openssh.com` as an ssh key type | yes |
 
 The other pull requests that touched the contract, the surface,
 `retired.names` or CHANGELOG.md in that time changed none of what a reader
@@ -2625,7 +2669,9 @@ of the contract reads: the version and changelog of each beta (#1855,
 the 1.0 plan's path in the rules (#1797), the changelog's runbook order
 (#1791), the vendored LICENSE and NOTICE (#1965), a note in
 `retired.names`'s header that the architecture script is not scanned
-(#1777), and internal names joining `retired.names` (#1868, #1894).
+(#1777), internal names joining `retired.names` (#1868, #1894, and
+#2001's `Secret` methods), and the "Changed in 2.0" entries for the rows
+this list had marked no (#1997).
 
 ## Appendix: notes from the first draft
 
