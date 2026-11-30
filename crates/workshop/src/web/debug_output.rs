@@ -20,7 +20,7 @@
 //!     `from` the tool it came from (`mcp::FactoryTool::Sessions` or
 //!     `Status`, by its name).
 //!
-//!   Every text is masked (`scrub::mask_secrets`) and cut at 64 KiB; past
+//!   Every text is masked (`redact::mask`) and cut at 64 KiB; past
 //!   2 MiB the oldest events are left out. `capped` says either happened.
 //!   `unread` names the reads that failed: `states`, `presses`, and the
 //!   factory's sessions and status by their tools' names.

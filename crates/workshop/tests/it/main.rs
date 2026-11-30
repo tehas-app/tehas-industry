@@ -19,6 +19,7 @@ mod issues_kept;
 mod kit;
 mod liveness;
 mod markdown_shown;
+mod masked;
 mod obeya_api;
 mod obeya_routes;
 mod pages;

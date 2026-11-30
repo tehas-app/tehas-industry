@@ -10,6 +10,10 @@ Changes since v2.0.0-beta.6.
 
 - `industry-millwright factory`, `industry-millwright industry` and `industry-millwright audit-agent` no longer panic on an environment variable whose name or value is not UTF-8. The panic printed that name or value on standard error, where a pass's transcript keeps it. A setting of the millwright's, a variable whose name starts with `MW_`, that is not UTF-8 now stops the verb with exit 78 and a message that names the variable and never prints its value: read as unset, a key such as `MW_SSH_KEY` would have let ssh run without it. Any other such variable is left out, unsaid, as if it were unset; the UTF-8 ones are read as before. `audit-agent` still covers over a path that a variable of its kind names, UTF-8 or not, and still passes only UTF-8 variables to the agent (IND-G10 N8-1).
 
+### The workshop's masks
+
+- Three exits of the workshop now also hide a private key block and a JWT, where they hid named values, `Authorization` and `Bearer` values, a password in an address and the token shapes before: an issue filed from a debug output (its title and body), a factory's console as the ticket page shows it, and every text of the debug route's answer. A private key block is hidden from its BEGIN line to its END line, a BEGIN line alone too; a JWT is `eyJ` and two more base64url parts with dots. They mask with `redact::mask`, where they used `workshop_sessions::scrub::mask_secrets` (IND-G10 N7.3 slice 2).
+
 ## v2.0.0-beta.6 (2026-11-30)
 
 The sixth beta, since v2.0.0-beta.5. The release where rules came apart from their effects (IND-G10): the loop's budgets, the wizard's round, the gateway's records, the workshop's sessions and sign-in, the liveness mark and the upgrade's clock each decide on what they are given, and the effects stay at the edge. Every Incus write ends at a bound of its own, the checks fold by workflow and event as Decided 129 is amended, and a downloaded release is checked against its sum. It is a pre-release: upgrade a test host only, and name it, since `latest` never points at a pre-release.

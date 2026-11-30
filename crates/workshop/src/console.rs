@@ -5,9 +5,8 @@
 //!
 //! Everything here but the reads is pure: which run, where a chunk is cut,
 //! and what is taken out of it. The factory masks what it knows to be
-//! secret; [`workshop_sessions::scrub::mask_secrets`] is a second layer for what looks
-//! like one, and like any matching it narrows a leak rather than rules one
-//! out.
+//! secret; [`redact::mask`] is a second layer for what looks like one, and
+//! like any matching it narrows a leak rather than rules one out.
 
 use factory_api::mcp::{LogChunk, SessionDetail, SessionLines, SessionLog, Sessions, StatusAnswer};
 use mcp::{FactoryTool, McpError, SessionsAsk};
@@ -223,7 +222,7 @@ pub fn shown(raw: &str, start: u64, size: u64, live: bool, first: bool) -> Shown
 /// `text` as a page may show it: control characters out, then anything
 /// that looks secret hidden.
 pub fn clean(text: &str) -> String {
-    workshop_sessions::scrub::mask_secrets(&strip_controls(text))
+    redact::mask(&strip_controls(text))
 }
 
 /// `text` without terminal escape sequences and control characters, but
