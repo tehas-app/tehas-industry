@@ -1886,7 +1886,8 @@ fn the_hold_beside_the_loop_s_state_is_the_finding_s() {
 /// for a factory without `cycle-writes`, no longer reads: every tehas industry
 /// manages lists the word, so 2.0 dropped the arm. The loop holds on it, and
 /// the guard's next turn says the last finding did not read, counts its steps
-/// as unknown and writes a finding that reads, so it holds for one turn.
+/// as unknown and writes a finding that reads. On a disk under the hold's undo
+/// line, as here, that ends the hold.
 #[test]
 fn a_finding_read_via_the_feature_word_reads_as_lost() {
     let d = testing::TestDir::new("industry-disk-feature");

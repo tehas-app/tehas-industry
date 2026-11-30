@@ -1277,6 +1277,10 @@ github_client::usage	I4 slice 23
 \bNO_VERB\b	I12 item 17
 AnswerRefused::NoVerb	I12 item 17
 \bDiskUnread\b	I12 item 17
+\brefuses_history\b	I12 item 17
+Read::NoHistory	I12 item 17
+Via::Feature	I12 item 17
+\bLACKS\b	I12 item 17
 
 # Removed settings are ignored, not refused, through 2.x (owner,
 # 2026-11-25; docs/contract.md, "Removed settings are ignored"): a key 1.0
