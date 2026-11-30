@@ -29,6 +29,7 @@ industry-loop = { path = "../industry-loop" }
 minisign-verify.workspace = true
 net = { path = "../net" }
 queue = { path = "../queue" }
+redact = { path = "../redact" }
 serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }

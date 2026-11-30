@@ -612,7 +612,10 @@ impl FakeMachines {
         } = &mut *w;
         let ran = ran.or_else(|| {
             let files = &mut machines.get_mut(t)?.files;
-            let stdin = run.stdin.as_ref().map_or(&[][..], Secret::bytes);
+            let stdin = run
+                .stdin
+                .as_ref()
+                .map_or(&[][..], |s| s.expose().as_bytes());
             guests.iter().rev().find_map(|g| g(t, run, stdin, files))
         });
         Ok(ran.unwrap_or(Ran {
@@ -624,7 +627,7 @@ impl FakeMachines {
 }
 
 fn without_stdin(run: &Run) -> (Run, Option<usize>) {
-    let len = run.stdin.as_ref().map(Secret::len);
+    let len = run.stdin.as_ref().map(|s| s.expose().len());
     let mut kept = run.clone();
     kept.stdin = None;
     (kept, len)
@@ -852,15 +855,16 @@ impl Machines for FakeMachines {
 
     fn put(&self, t: &Target, to: &PutFile, body: &Secret) -> Did {
         self.apply(|| -> Did {
-            self.call(Call::Put(t.clone(), to.clone(), body.len()))?;
+            self.call(Call::Put(t.clone(), to.clone(), body.expose().len()))?;
             self.running(t, |m| {
-                m.files.insert(to.path.clone(), body.bytes().to_vec());
+                m.files
+                    .insert(to.path.clone(), body.expose().as_bytes().to_vec());
                 Ok(())
             })?;
             self.bodies.lock().unwrap_or_else(|e| e.into_inner()).push((
                 t.clone(),
                 to.path.clone(),
-                body.bytes().to_vec(),
+                body.expose().as_bytes().to_vec(),
             ));
             Ok(())
         })

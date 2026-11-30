@@ -29,6 +29,7 @@ use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use queue::{Move, View};
+use redact::Secret;
 use serde_json::{Value, json};
 use tehas_ports::WorkItem;
 use tokio::net::TcpListener;
@@ -349,11 +350,12 @@ pub struct App {
 }
 
 /// A program that may message sessions with a key of its own (spec
-/// `2026-11-01-chat-messages.md`, "Senders"). No `Debug`, as it holds the
-/// key.
+/// `2026-11-01-chat-messages.md`, "Senders"). Its `Debug` shows the key as
+/// `Secret(..)`.
+#[derive(Debug)]
 pub struct Sender {
     pub name: String,
-    pub key: String,
+    pub key: Secret,
     /// The factories whose sessions it may reach.
     pub factories: BTreeSet<String>,
 }
@@ -4850,7 +4852,7 @@ impl App {
         let key = site::bearer(req.headers())?;
         let mut found = None;
         for s in self.senders.get()? {
-            if settings::secrets::same(s.key.as_bytes(), key.as_bytes()) {
+            if settings::secrets::same(s.key.expose().as_bytes(), key.as_bytes()) {
                 found.get_or_insert(s);
             }
         }

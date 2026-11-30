@@ -1029,7 +1029,7 @@ async fn a_call_s_session_is_what_the_read_token_is_asked_with() {
         .expect("the token was asked");
     assert_eq!(ask.headers["x-industry-session"], SESSION);
     let held = app.sites()["acme"].tools.token().await.unwrap();
-    assert_eq!(held.text(), "read-token");
+    assert_eq!(held.expose(), "read-token");
     assert_eq!(workshop.asked("/wizard/token"), 1, "held, not asked again");
 }
 
@@ -1216,7 +1216,7 @@ async fn the_typed_reads_answer_the_bytes_the_fakes_answer() {
     assert_eq!(
         a.token(),
         Some(ReadToken {
-            token: "read-token".into(),
+            token: Secret::new("read-token"),
             expires: 4_070_908_800,
         })
     );

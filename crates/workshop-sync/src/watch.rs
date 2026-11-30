@@ -26,9 +26,9 @@ use crate::ports::{AnswerFault, Answering, Floor, Orders};
 use crate::store::Store;
 use crate::ticket_chat::Fut;
 use crate::tickets;
+use redact::Known;
 use workshop_sessions::pacer::Input;
 use workshop_sessions::scratch::{self, Reading};
-use workshop_sessions::scrub::Scrub;
 use workshop_sessions::session::Sink;
 
 /// How often the factory's events are read.
@@ -598,7 +598,7 @@ pub enum Want {
 pub async fn keep_token(
     sites: SiteOf,
     dir: PathBuf,
-    scrub: Scrub,
+    scrub: Known,
     repos: Vec<String>,
     every: Duration,
 ) {
@@ -615,7 +615,7 @@ pub async fn keep_token(
 pub async fn keep_pull_token(
     sites: SiteOf,
     dir: PathBuf,
-    scrub: Scrub,
+    scrub: Known,
     settings_repo: String,
     every: Duration,
 ) {
@@ -693,7 +693,7 @@ async fn mint(sites: &SiteOf, want: &Want) -> Result<String, String> {
 pub async fn token_once(
     sites: &SiteOf,
     dir: &Path,
-    scrub: &Scrub,
+    scrub: &Known,
     want: &Want,
     written: &str,
 ) -> Result<String, String> {
@@ -705,7 +705,7 @@ pub async fn token_once(
     Ok(token)
 }
 
-async fn keep(sites: &SiteOf, dir: &Path, scrub: &Scrub, want: &Want, every: Duration) {
+async fn keep(sites: &SiteOf, dir: &Path, scrub: &Known, want: &Want, every: Duration) {
     let mut written = String::new();
     loop {
         match token_once(sites, dir, scrub, want, &written).await {
@@ -950,7 +950,7 @@ pub async fn keep_achievements(
     app: Arc<impl Hub>,
     history: Option<Gate>,
     f: Arc<Watched>,
-    scrub: Scrub,
+    scrub: Known,
 ) {
     let mut every = tokio::time::interval(achievements::ACHIEVEMENTS_EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -988,7 +988,7 @@ pub async fn achievements_pass(
     app: &dyn Hub,
     history: Option<&Gate>,
     f: &Watched,
-    scrub: &Scrub,
+    scrub: &Known,
     notice: &mut Notice,
 ) {
     // The clock once, and the window read with it: the window arithmetic is
