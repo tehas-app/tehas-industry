@@ -26,7 +26,9 @@
 //! settings from it. What a read's child says on stderr comes back through
 //! here and goes on to ours with what looks secret hidden
 //! (`redact::mask`), since a pass's transcript keeps our stderr and a
-//! remote error can print a value. A verb that hands the child our own
+//! remote error can print a value. What a read prints that we pass on as
+//! it came (`print_raw`, `print_text`) is masked the same way, since the
+//! transcript keeps our stdout too. A verb that hands the child our own
 //! output (`inherit`) is not masked.
 
 mod backend;
@@ -287,14 +289,17 @@ fn print_lines<S: AsRef<str>>(lines: &[S]) {
     }
 }
 
-/// A command's output as it printed it.
+/// A command's output as it printed it, with what looks secret hidden.
+/// The whole text is masked at once, so a block over lines is seen whole.
 fn print_raw(text: &str) {
+    let text = redact::mask(text);
     let _ = std::io::stdout().lock().write_all(text.as_bytes());
 }
 
 /// `$(...)` and `printf '%s\n'`: the text without its trailing newlines, as
-/// one line more, or nothing when it is empty.
+/// one line more, or nothing when it is empty. Masked as [`print_raw`].
 fn print_text(text: &str) {
+    let text = redact::mask(text);
     let t = text.trim_end_matches('\n');
     if !t.is_empty() {
         print_lines(&[t]);
