@@ -19,6 +19,19 @@ impl Secret {
     }
 }
 
+/// Equal when the values are. Every byte is compared, so the time does not
+/// say where two values differ, though it says whether their lengths do. A key a
+/// caller presents is checked with `settings::secrets::same`, which hides
+/// the length too; this is for holders that derive `PartialEq`.
+impl PartialEq for Secret {
+    fn eq(&self, other: &Self) -> bool {
+        let (a, b) = (self.0.as_bytes(), other.0.as_bytes());
+        a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+    }
+}
+
+impl Eq for Secret {}
+
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Secret(..)")

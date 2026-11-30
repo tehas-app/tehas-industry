@@ -360,7 +360,7 @@ struct ReadyFactory {
     c: FactoryConfig,
     spec: Spec,
     schedule: settings::Schedule,
-    mcp_key: String,
+    mcp_key: redact::Secret,
     /// The name the gate's `factory history <p>` is asked for, checked in
     /// `ready` where it is read.
     project: String,
@@ -375,7 +375,7 @@ struct ReadyFactory {
 struct WebFlow {
     web: String,
     client_id: String,
-    client_secret: String,
+    client_secret: redact::Secret,
 }
 
 /// The sites the workshop's own tokens are minted through, one per
@@ -539,7 +539,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
                 web::Sender {
                     factories: workshop.senders[&name].factories.iter().cloned().collect(),
                     name,
-                    key,
+                    key: redact::Secret::new(key),
                 }
             })
             .collect(),
@@ -697,7 +697,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             c,
             spec,
             schedule,
-            mcp_key,
+            mcp_key: redact::Secret::new(mcp_key),
             project,
             tickets: settings.tickets(name),
             milestones: settings.milestones(name),
@@ -715,7 +715,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     let shift = shift::millwright(workshop.shift_hours, workshop.shift_context_tokens);
     let web_flow = WebFlow {
         client_id: client_id.unwrap_or_default(),
-        client_secret: client_secret.unwrap_or_default(),
+        client_secret: redact::Secret::new(client_secret.unwrap_or_default()),
         web: s
             .github_web
             .clone()
@@ -928,7 +928,7 @@ async fn serve(s: Serve) -> ExitCode {
         ));
         sessions.push(Arc::clone(&started));
         let session: Arc<dyn Sink> = started;
-        let mcp = match mcp::Client::new(&c.mcp_url, mcp_key) {
+        let mcp = match mcp::Client::new(&c.mcp_url, mcp_key.expose().to_owned()) {
             Ok(m) => Arc::new(m),
             Err(e) => {
                 eprintln!("industry-workshop: {}: {e}", c.name);
@@ -989,7 +989,7 @@ async fn serve(s: Serve) -> ExitCode {
                 web: link_root,
                 exchange: r.web_flow.web.clone(),
                 id: r.web_flow.client_id.clone(),
-                secret: tehas_ports::Secret::new(r.web_flow.client_secret.clone()),
+                secret: tehas_ports::Secret::new(r.web_flow.client_secret.expose()),
                 callback: auth::callback(&origin),
             };
             match program.person_site(
