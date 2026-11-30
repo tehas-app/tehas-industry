@@ -171,8 +171,11 @@ pub struct Shown {
 
 /// What of the factory's `raw` text read at `start` of a log of `size`
 /// bytes is shown, cleaned. Only whole lines are shown where more may
-/// follow, so a value is never masked in two halves: a line cut at the
-/// chunk's end waits for the next read. A first read that starts inside the
+/// follow, so a value on one line is never masked in two halves: a line cut
+/// at the chunk's end waits for the next read. A private key block spans
+/// lines and is masked only in the read that holds its BEGIN line, so its
+/// key lines in a later read, or in a first read that starts inside it,
+/// show. A first read that starts inside the
 /// log drops the line it starts in the middle of. A line longer than a
 /// chunk is shown as it comes.
 pub fn shown(raw: &str, start: u64, size: u64, live: bool, first: bool) -> Shown {
