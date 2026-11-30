@@ -811,8 +811,28 @@ impl Items {
         }
         let item: ByNumber = self.query(&question, &vars)?;
         let node: TicketNode = self.issue(item.item, n)?;
+        self.assemble_ticket(n, key, depth, node, |items, first| match window {
+            None => {
+                let mut cut = Took::default();
+                cut.more = true;
+                Ok(cut)
+            }
+            Some(w) => items.history_of(n, None, w, Some(first)),
+        })
+    }
+
+    /// The ticket of item `n` from its node, for every reader of a whole
+    /// ticket. `history` reads its history from the node's first page of
+    /// events, as the reader's ask takes it.
+    pub(crate) fn assemble_ticket(
+        &mut self,
+        n: u64,
+        key: &TicketKey,
+        depth: Depth,
+        node: TicketNode,
+        history: impl FnOnce(&mut Items, HistoryNode) -> Got<Took<TicketEvent>>,
+    ) -> Got<Ticket> {
         let digest = self.digest(&node.digest)?;
-        let milestone = node.digest.milestone;
         let closer = match digest.state {
             TicketState::Open => None,
             _ => match node.closes.whole()?.last() {
@@ -823,11 +843,12 @@ impl Items {
                 None => None,
             },
         };
+        let bot = self.h.shared.bot();
         let assignees = node
             .assignees
             .one_page()?
             .iter()
-            .map(|a| account(a, self.h.shared.bot()))
+            .map(|a| account(a, bot))
             .collect();
         let parts = node
             .sub_issues
@@ -842,22 +863,12 @@ impl Items {
             .map(|b| self.blocker(b))
             .collect::<Got<Vec<_>>>()?;
         let mentioned_by = self.mentions_of(n, node.mentions)?;
-        let history = match window {
-            None => {
-                let mut cut = Took::default();
-                cut.more = true;
-                cut
-            }
-            Some(w) => {
-                let first = HistoryNode {
-                    milestone,
-                    events: node.events,
-                };
-                self.history_of(n, None, w, Some(first))?
-            }
+        let first = HistoryNode {
+            milestone: node.digest.milestone,
+            events: node.events,
         };
-        let body = node.digest.body;
-        let read = marker_text::read(&body, key.same_item());
+        let history = history(self, first)?;
+        let read = marker_text::read(&node.digest.body, key.same_item());
         let mut ticket = Ticket::new(digest);
         ticket.text = match depth {
             Depth::Cut { .. } => issue_reads::cut(&read.text),
