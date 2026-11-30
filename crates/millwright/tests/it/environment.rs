@@ -3,8 +3,8 @@
 //! `std::env::vars` panicked on one and printed its name or value in the
 //! panic message, where a pass's transcript keeps it. One that is not the
 //! millwright's is left out, so they run as they would without it. One whose
-//! name starts with `MW_` is a setting read as unset, so it stops the verb
-//! with 78, naming the variable but never printing a value.
+//! name starts with `MW_` is a setting that would read as unset, so it stops
+//! the verb with 78, naming the variable but never printing a value.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -201,8 +201,8 @@ fn each_verb(dir: &TestDir, run: impl Fn(Command, &str)) {
     run(base(&args, &audit), "audit-agent");
 }
 
-/// A key that is not UTF-8 read as unset, and ssh ran without it: each verb
-/// that reads the whole environment stops instead.
+/// A key that is not UTF-8, read as unset, would let ssh run without it:
+/// each verb that reads the whole environment stops instead.
 #[test]
 fn a_setting_whose_value_is_not_unicode_stops_each_verb_naming_it() {
     let dir = TestDir::new("mw-env-mw-value");
