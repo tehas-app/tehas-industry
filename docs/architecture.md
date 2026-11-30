@@ -749,9 +749,9 @@ Six cells were measured again on 2026-11-30, at 25f5bc49, in the same way:
 - `fake-github-shapes` at fork-era paths is 25, not 31, since #1748 made
   github-client's fake.rs its one file, which maps to
   testing/src/fake_github.rs alone, without fake_github_app.rs.
-- `untyped-fakes` at fork-era paths is 108, not 111, since #1748 changed
-  its files and fake_github_app.rs, mapped to industry's tests/it/common,
-  is no longer one of them.
+- `untyped-fakes` at fork-era paths is 108, not 111, since #1724 deleted
+  testing's fake_github_app.rs, mapped to industry's tests/it/common, so
+  its files no longer take it in.
 - `token-shapes` is new, added at #1994 after this table was written, and
   it had no row; it is 19 at the fork, every place outside crates/redact,
   which did not exist then.
