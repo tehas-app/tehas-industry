@@ -19,6 +19,7 @@ chrono.workspace = true
 model-client = { path = "../model-client" }
 factory-api = { path = "../factory-api" }
 net = { path = "../net" }
+redact = { path = "../redact" }
 wire = { path = "../wire" }
 workshop-auth = { path = "../workshop-auth" }
 workshop-sessions = { path = "../workshop-sessions" }
@@ -32,7 +33,6 @@ mcp = { path = "../mcp" }
 # (`provision::layout::release::OBEYA_REPO`).
 provision = { path = "../provision" }
 queue = { path = "../queue" }
-redact = { path = "../redact" }
 serde_json.workspace = true
 settings = { path = "../settings" }
 sha2.workspace = true

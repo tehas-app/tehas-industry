@@ -32,7 +32,6 @@ use crate::line::{Kind, Line};
 use crate::pacer::{Action, Input, Pacer, Schedule};
 use crate::rpc::{self, FromPi, ToPi, Turn};
 use crate::scratch;
-use crate::scrub::Scrub;
 use crate::shell::PiShell;
 use crate::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift, ShiftEnd, ToolSize};
 use net::now;
@@ -116,7 +115,7 @@ pub struct Spec {
     pub skills: PathBuf,
     /// The secrets to keep out of the transcript, the stored lines, the
     /// shift records and the handover.
-    pub scrub: Scrub,
+    pub scrub: redact::Known,
     /// Told of each pass that settles, for the line's record.
     pub passed: Option<mpsc::UnboundedSender<Passed>>,
     /// The shell pi is to run commands with, set in its settings before each

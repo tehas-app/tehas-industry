@@ -3,11 +3,11 @@ use std::process;
 use std::sync::Arc;
 use std::time::Duration;
 
+use redact::{Known, REMOVED};
 use testing::{TestDir, write_exe};
 use tokio::sync::{broadcast, mpsc};
 use workshop_sessions::line::{Kind, Line};
 use workshop_sessions::pacer::{HELD_LABEL, Input, Schedule, UNANSWERED_PROMPT};
-use workshop_sessions::scrub::{REMOVED, Scrub};
 use workshop_sessions::session::{Keep, KeptEnv, Passed, Session, Spec, pi_args};
 use workshop_sessions::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift};
 
@@ -109,21 +109,21 @@ fn later(n: i64) -> i64 {
 }
 
 fn start_with(program: PathBuf, seed: &[Line]) -> Running {
-    start_keeping(program, seed, Scrub::default(), long_shift())
+    start_keeping(program, seed, Known::default(), long_shift())
 }
 
 /// A session that knows `secret`.
 fn start_scrubbed(program: PathBuf, secret: &str) -> Running {
-    let scrub = Scrub::default();
+    let scrub = Known::default();
     scrub.add(secret);
     start_keeping(program, &[], scrub, long_shift())
 }
 
 fn start_shift(program: PathBuf, seed: &[Line], shift: Shift) -> Running {
-    start_keeping(program, seed, Scrub::default(), shift)
+    start_keeping(program, seed, Known::default(), shift)
 }
 
-fn start_keeping(program: PathBuf, seed: &[Line], scrub: Scrub, shift: Shift) -> Running {
+fn start_keeping(program: PathBuf, seed: &[Line], scrub: Known, shift: Shift) -> Running {
     start_in(dir(), program, seed, scrub, shift)
 }
 
@@ -133,10 +133,10 @@ fn start_over(beat: &serde_json::Value) -> Running {
     let path = workshop_sessions::session::beat_path(&dir.path().join("state"), FACTORY);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, beat.to_string()).unwrap();
-    start_in(dir, fake_pi(), &[], Scrub::default(), long_shift())
+    start_in(dir, fake_pi(), &[], Known::default(), long_shift())
 }
 
-fn start_in(dir: TestDir, program: PathBuf, seed: &[Line], scrub: Scrub, shift: Shift) -> Running {
+fn start_in(dir: TestDir, program: PathBuf, seed: &[Line], scrub: Known, shift: Shift) -> Running {
     start_telling(dir, program, seed, scrub, shift, None)
 }
 
@@ -144,7 +144,7 @@ fn start_telling(
     dir: TestDir,
     program: PathBuf,
     seed: &[Line],
-    scrub: Scrub,
+    scrub: Known,
     shift: Shift,
     passed: Option<mpsc::UnboundedSender<Passed>>,
 ) -> Running {
@@ -156,7 +156,7 @@ fn start_given(
     dir: TestDir,
     program: PathBuf,
     seed: &[Line],
-    scrub: Scrub,
+    scrub: Known,
     shift: Shift,
     passed: Option<mpsc::UnboundedSender<Passed>>,
     kept_env: KeptEnv,
@@ -254,7 +254,7 @@ async fn new_lines_are_announced() {
         )],
         state,
         skills: dir.path().join("skills"),
-        scrub: Scrub::default(),
+        scrub: Known::default(),
         passed: None,
         shell: None,
         pass_max_age: None,
@@ -644,7 +644,7 @@ async fn pi_gets_the_kept_environment_the_session_was_given() {
         "LANG" => None,
         k => Some(format!("/given/{k}")),
     });
-    let (scrub, shift) = (Scrub::default(), long_shift());
+    let (scrub, shift) = (Known::default(), long_shift());
     let r = start_given(dir(), fake_pi(), &[], scrub, shift, None, kept_env);
     let pid = r.file("pid-1").await;
     let environ = std::fs::read(format!("/proc/{}/environ", pid.trim())).unwrap();
@@ -815,7 +815,7 @@ async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
             env: vec![("FAKE_PI_LOG".to_string(), log.display().to_string())],
             state: state.clone(),
             skills: d.path().join("skills"),
-            scrub: Scrub::default(),
+            scrub: Known::default(),
             passed: None,
             shell: None,
             pass_max_age: None,
@@ -1083,7 +1083,7 @@ async fn a_pi_that_stops_after_refusing_leaves_the_first_prompt_for_the_next() {
 /// A shift whose outgoing agent says `KEY` in its handover, in a session that
 /// knows it, after `pad` characters.
 async fn handover_of_the_key(pad: usize) -> Running {
-    let scrub = Scrub::default();
+    let scrub = Known::default();
     scrub.add(KEY);
     let shift = Shift {
         hours: 8,
@@ -1908,7 +1908,7 @@ async fn a_settled_pass_is_told_with_its_shift_for_the_line_record() {
         dir(),
         fake_pi(),
         &[],
-        Scrub::default(),
+        Known::default(),
         long_shift(),
         Some(tx),
     );
@@ -1931,7 +1931,7 @@ async fn a_command_the_merge_guard_held_is_counted_for_the_line_record() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let d = dir();
     std::fs::write(d.path().join("log/guard-hold"), "").unwrap();
-    let r = start_telling(d, fake_pi(), &[], Scrub::default(), long_shift(), Some(tx));
+    let r = start_telling(d, fake_pi(), &[], Known::default(), long_shift(), Some(tx));
     r.log_until("starts", |t| t.trim() == "1").await;
     r.session.input(Input::Tick(later(1)));
     let p = tokio::time::timeout(Duration::from_secs(10), rx.recv())
@@ -2035,7 +2035,7 @@ async fn a_start_removes_scratch_an_earlier_service_left() {
     let stale = dir.path().join("state/tmp").join(FACTORY).join("clone");
     std::fs::create_dir_all(&stale).unwrap();
     std::fs::write(stale.join("pack"), "x".repeat(10_000)).unwrap();
-    let r = start_in(dir, fake_pi(), &[], Scrub::default(), long_shift());
+    let r = start_in(dir, fake_pi(), &[], Known::default(), long_shift());
     r.file("tmpdir-1").await;
     assert!(!stale.exists());
     assert!(scratch_of(&r).join("left-1").is_file());

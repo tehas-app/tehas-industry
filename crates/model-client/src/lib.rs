@@ -17,6 +17,7 @@ use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
+use redact::Secret;
 use serde_json::Value;
 
 pub mod chat;
@@ -33,7 +34,7 @@ pub const ANSWER_MAX: usize = 1 << 20;
 pub struct Gateway {
     client: Client<net::Https, Full<Bytes>>,
     url: String,
-    key: String,
+    key: Secret,
     model: String,
     timeout: Duration,
     answer_max: usize,
@@ -59,7 +60,7 @@ impl Gateway {
         Gateway {
             client: Client::builder(TokioExecutor::new()).build(https),
             url: format!("{}/{pool}/v1/chat/completions", url.trim_end_matches('/')),
-            key,
+            key: Secret::new(key),
             model: model.to_owned(),
             timeout: TIMEOUT,
             answer_max: ANSWER_MAX,
@@ -87,8 +88,8 @@ impl Gateway {
     /// long or broke off: the model ran, and what to make of that is the
     /// caller's.
     async fn post(&self, body: &Value) -> Result<Option<Bytes>, Error> {
-        let mut auth =
-            HeaderValue::from_str(&format!("Bearer {}", self.key)).map_err(|_| Error::Key)?;
+        let mut auth = HeaderValue::from_str(&format!("Bearer {}", self.key.expose()))
+            .map_err(|_| Error::Key)?;
         auth.set_sensitive(true);
         let req = Request::builder()
             .method(Method::POST)

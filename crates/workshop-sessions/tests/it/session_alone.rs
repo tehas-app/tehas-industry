@@ -5,11 +5,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use redact::Known;
 use testing::TestDir;
 use tokio::sync::broadcast;
 use workshop_sessions::line::{Kind, Line};
 use workshop_sessions::pacer::{Input, Schedule};
-use workshop_sessions::scrub::Scrub;
 use workshop_sessions::session::{
     KeptEnv, RESUME_CUT, RESUME_LINE_MAX, RESUME_MAX, Reach, Session, Spec, pi_args, pi_env, resume,
 };
@@ -29,7 +29,7 @@ fn start_on(dir: &TestDir, kept: Arc<Kept>) -> (Session, broadcast::Receiver<(St
         )],
         state,
         skills: dir.path().join("skills"),
-        scrub: Scrub::default(),
+        scrub: Known::default(),
         passed: None,
         shell: None,
         pass_max_age: None,

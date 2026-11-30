@@ -33,3 +33,13 @@ fn a_holder_that_derives_debug_prints_no_value() {
     assert!(!shown.contains("made-up"), "{shown}");
     assert!(h.token.expose().starts_with("gho_"));
 }
+
+#[test]
+fn two_secrets_are_equal_when_their_values_are() {
+    let a = Secret::new("made-up-value");
+    assert_eq!(a, Secret::new("made-up-value"));
+    assert_ne!(a, Secret::new("made-up-valuf"));
+    assert_ne!(a, Secret::new("made-up-value-longer"));
+    assert_ne!(a, Secret::new(""));
+    assert_eq!(Secret::new(""), Secret::new(""));
+}

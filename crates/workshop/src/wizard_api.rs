@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use github_client::ports::{self, People, WORKSHOP_WIZARD};
 use hyper::Method;
 use queue::ticket::{self, Ticket, label};
+use redact::Secret;
 use serde_json::{Value, json};
 use site::param;
 use tehas_ports::{
@@ -64,11 +65,26 @@ const MINT_WINDOW: i64 = 3600;
 /// An answer: a status and a JSON body, and whether GitHub no longer took
 /// the person's sign-in, which ends their sessions. The routes read that
 /// from here, never from the status.
-#[derive(Debug)]
 pub struct Reply {
     pub status: u16,
     pub body: Value,
     pub signed_out: bool,
+}
+
+// The `token` route's body holds a factory's read token: its Debug shows
+// `Secret(..)` in its place, and the body itself stays the answer.
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut body = self.body.clone();
+        if let Some(t) = body.get_mut("token") {
+            *t = Value::String("Secret(..)".to_owned());
+        }
+        f.debug_struct("Reply")
+            .field("status", &self.status)
+            .field("body", &body)
+            .field("signed_out", &self.signed_out)
+            .finish()
+    }
 }
 
 /// What a `who` route with a `factory` answers of a person and a
@@ -97,7 +113,7 @@ pub struct Who {
 /// it ends as GitHub writes it, and that time in seconds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Token {
-    pub token: String,
+    pub token: Secret,
     pub expires_at: String,
     pub expires: u64,
 }
@@ -187,7 +203,7 @@ impl Reply {
     pub fn token(&self) -> Option<Token> {
         let b = &self.body;
         Some(Token {
-            token: b["token"].as_str().filter(|t| !t.is_empty())?.to_owned(),
+            token: Secret::new(b["token"].as_str().filter(|t| !t.is_empty())?),
             expires_at: b["expires_at"].as_str()?.to_owned(),
             expires: b["expires"].as_u64()?,
         })

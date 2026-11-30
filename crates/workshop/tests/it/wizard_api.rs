@@ -1353,7 +1353,7 @@ async fn the_typed_forms_answer_the_bytes_the_routes_answer() {
     assert_eq!(
         answered(status, v).token(),
         Some(wizard_api::Token {
-            token: SCOPED.into(),
+            token: redact::Secret::new(SCOPED),
             expires_at: SCOPED_EXPIRES.into(),
             expires: 4_070_908_800,
         })
