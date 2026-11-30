@@ -333,6 +333,16 @@ fn a_word_written_straight_after_an_expansion_counts() {
         "NOTE",
         "MadeUpKey0",
     );
+    refused_at(
+        "NOTE=\"--password ${TEHAS_X}${TEHAS_Y}MadeUpPassw0rd\"",
+        "NOTE",
+        "MadeUpPassw0rd",
+    );
+    refused_at(
+        "NOTE=\"--password ${TEHAS_X}$TEHAS_Y-MadeUpPassw0rd\"",
+        "NOTE",
+        "MadeUpPassw0rd",
+    );
 }
 
 #[test]

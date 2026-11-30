@@ -3364,8 +3364,9 @@ fn is_credential_char(c: char) -> bool {
 
 /// Where the span of `text` that redact ends at `end` stops for
 /// [`is_expansion`]: past the `}` of an expansion redact cut, then on
-/// through the characters a credential word holds. So a word written
-/// straight after an expansion counts, and punctuation after it, such as
+/// through the characters a credential word holds, stepping over each
+/// closed `$NAME` or `${NAME}` in the run. So a word written straight after
+/// an expansion, or after two, counts, and punctuation after it, such as
 /// a URL's `@host` or a closing quote, does not.
 fn span_end(text: &str, start: usize, end: usize) -> usize {
     let mut end = end;
@@ -3377,9 +3378,23 @@ fn span_end(text: &str, start: usize, end: usize) -> usize {
     {
         end += close + 1;
     }
-    text[end..]
-        .find(|c: char| !is_credential_char(c))
-        .map_or(text.len(), |i| end + i)
+    loop {
+        end = text[end..]
+            .find(|c: char| !is_credential_char(c))
+            .map_or(text.len(), |i| end + i);
+        let Some(after) = text[end..].strip_prefix('$') else {
+            return end;
+        };
+        let (braced, inner) = match after.strip_prefix('{') {
+            Some(inner) => (true, inner),
+            None => (false, after),
+        };
+        let len = inner.len() - inner.trim_start_matches(is_variable_char).len();
+        if len == 0 || (braced && !inner[len..].starts_with('}')) {
+            return end;
+        }
+        end = text.len() - inner.len() + len + usize::from(braced);
+    }
 }
 
 /// The spans of `text`, a file the shell sources or one value of it, that
