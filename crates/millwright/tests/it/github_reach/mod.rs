@@ -76,6 +76,16 @@ pub fn comment(id: u64, on: u64, login: &str, at: &str, body: &str) -> Value {
     })
 }
 
+/// `answer` with an empty list of issues beside what it holds, so the same
+/// answer serves the board's list (`Board::open_work`) and its question of
+/// one issue: each reads its own fields and leaves the others.
+pub fn no_list(mut answer: Value) -> Value {
+    let page = json!({"hasNextPage": false, "endCursor": null});
+    answer["data"]["repository"]["list"] = json!({"totalCount": 0, "pageInfo": page, "nodes": []});
+    answer["data"]["repository"]["keys"] = json!({"nodes": []});
+    answer
+}
+
 /// A `work_item` answer `text` as of the repository the question's
 /// `variables` name, as GitHub answers for the repository asked.
 pub fn of_repo(text: &str, variables: &Value) -> Value {
