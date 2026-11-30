@@ -577,7 +577,9 @@ async fn answered_with(reply: &str) -> (Vec<Line>, String) {
     let program = d.path().join("answering-pi");
     write_exe(
         &program,
-        &format!("#!/usr/bin/env bash\nwhile read -r _; do\ncat <<'RECORDS'\n{records}\nRECORDS\ndone\n"),
+        &format!(
+            "#!/usr/bin/env bash\nwhile read -r _; do\ncat <<'RECORDS'\n{records}\nRECORDS\ndone\n"
+        ),
     );
     let r = start_with(program, &[]);
     let id = send_as_sender(&r, "what does the log say?");
@@ -603,7 +605,10 @@ async fn a_reply_shows_and_answers_no_secret_of_any_shape() {
         .collect::<Vec<_>>()
         .join("\n\n");
     let (lines, answer) = answered_with(&reply).await;
-    let shown: Vec<&Line> = lines.iter().filter(|l| l.kind == Kind::Millwright).collect();
+    let shown: Vec<&Line> = lines
+        .iter()
+        .filter(|l| l.kind == Kind::Millwright)
+        .collect();
     for s in &samples {
         assert!(!answer.contains(&s.value), "{:?}: {answer}", s.shape);
         for l in &lines {
