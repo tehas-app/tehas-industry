@@ -7,8 +7,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use bounded::{Kill, Out};
 
 use crate::{At, Module, Seconds};
+
+/// How long one git read of the clone may take. A read of a large history
+/// takes minutes at most; past this the git is hung, on a lock or a disk,
+/// and the count stops with a line to report instead of waiting for ever.
+pub const GIT_BOUND: Duration = Duration::from_secs(10 * 60);
 
 /// Why a count stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,10 +35,25 @@ impl std::fmt::Display for Stop {
     }
 }
 
+/// A git read that gave no answer: the bound ended it, or git failed.
+enum Git {
+    Hung(String),
+    Failed(String),
+}
+
+impl From<Git> for Stop {
+    fn from(g: Git) -> Stop {
+        match g {
+            Git::Hung(why) | Git::Failed(why) => Stop::Failed(why),
+        }
+    }
+}
+
 /// A clone checked to be `repo`'s, whole, with the commit to read.
 pub struct Product {
     dir: PathBuf,
     git: String,
+    bound: Duration,
     pub at: At,
 }
 
@@ -39,15 +62,17 @@ impl Product {
     /// GitHub's `repo`, at its newest release tag or, with none, at the
     /// branch `origin/HEAD` names.
     pub fn open(dir: &Path, repo: &str) -> Result<Self, Stop> {
-        Self::open_with(dir, repo, "git")
+        Self::open_with(dir, repo, "git", GIT_BOUND)
     }
 
-    /// [`Product::open`] with another git program.
-    pub fn open_with(dir: &Path, repo: &str, git: &str) -> Result<Self, Stop> {
+    /// [`Product::open`] with another git program, each of whose reads may
+    /// take at most `bound`.
+    pub fn open_with(dir: &Path, repo: &str, git: &str, bound: Duration) -> Result<Self, Stop> {
         let at = dir.display();
         let mut p = Product {
             dir: dir.to_path_buf(),
             git: git.to_owned(),
+            bound,
             at: At {
                 kind: "branch",
                 name: String::new(),
@@ -55,15 +80,22 @@ impl Product {
             },
         };
         let refused = |why: String| Stop::Refused(format!("{at}: {why}"));
+        // A git that failed says something of the clone, so it is refused. One
+        // the bound ended says nothing of it: the count failed, and the clone
+        // is not called a bad setting.
+        let stop = |g: Git, why: &dyn Fn(String) -> String| match g {
+            Git::Hung(w) => Stop::Failed(format!("{at}: {w}")),
+            Git::Failed(w) => refused(why(w)),
+        };
         let top = p
             .text(&["rev-parse", "--is-inside-work-tree", "--is-bare-repository"])
-            .map_err(|e| refused(format!("not a git clone: {e}")))?;
+            .map_err(|g| stop(g, &|e| format!("not a git clone: {e}")))?;
         if !top.lines().any(|l| l == "true") {
             return Err(refused("not a git clone".into()));
         }
         let shallow = p
             .text(&["rev-parse", "--is-shallow-repository"])
-            .map_err(refused)?;
+            .map_err(|g| stop(g, &|e| e))?;
         if shallow.trim() != "false" {
             return Err(refused(
                 "a shallow clone: its history is cut, so ages would be wrong".into(),
@@ -71,7 +103,7 @@ impl Product {
         }
         let url = p
             .text(&["remote", "get-url", "origin"])
-            .map_err(|e| refused(format!("no origin: {e}")))?;
+            .map_err(|g| stop(g, &|e| format!("no origin: {e}")))?;
         match crate::repo_of_url(url.trim()) {
             Some(r) if r.eq_ignore_ascii_case(repo) => {}
             _ => {
@@ -81,14 +113,18 @@ impl Product {
                 )));
             }
         }
-        let tags = p.text(&["tag", "--list", "v*"]).map_err(refused)?;
+        let tags = p
+            .text(&["tag", "--list", "v*"])
+            .map_err(|g| stop(g, &|e| e))?;
         let (kind, name, rev) = match crate::newest_tag(tags.lines()) {
             Some(tag) => ("tag", tag.to_owned(), format!("refs/tags/{tag}^{{commit}}")),
             None => {
                 let head = p
                     .text(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
-                    .map_err(|_| {
-                        refused("no release tag, and origin/HEAD names no default branch".into())
+                    .map_err(|g| {
+                        stop(g, &|_| {
+                            "no release tag, and origin/HEAD names no default branch".into()
+                        })
                     })?;
                 let head = head.trim().to_owned();
                 let name = head
@@ -100,7 +136,7 @@ impl Product {
         };
         let commit = p
             .text(&["rev-parse", "--verify", "--quiet", &rev])
-            .map_err(|_| refused(format!("{kind} {name} names no commit")))?;
+            .map_err(|g| stop(g, &|_| format!("{kind} {name} names no commit")))?;
         p.at = At {
             kind,
             name,
@@ -289,13 +325,28 @@ impl Product {
     }
 
     fn bytes(&self, args: &[&str]) -> Result<Vec<u8>, Stop> {
-        let out = self
-            .command(args)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| Stop::Failed(format!("git {}: {e}", args[0])))?;
+        self.git(args).map_err(Stop::from)
+    }
+
+    fn git(&self, args: &[&str]) -> Result<Vec<u8>, Git> {
+        let name = format!("git {}", args[0]);
+        let out = bounded::run(
+            &name,
+            &mut self.command(args),
+            None,
+            self.bound,
+            Kill::Child,
+            Out::Capture,
+        )
+        .map_err(|f| {
+            if f.timed_out {
+                Git::Hung(f.why)
+            } else {
+                Git::Failed(f.why)
+            }
+        })?;
         if !out.status.success() {
-            return Err(Stop::Failed(format!(
+            return Err(Git::Failed(format!(
                 "git {}: {}",
                 args[0],
                 String::from_utf8_lossy(&out.stderr).trim()
@@ -304,9 +355,8 @@ impl Product {
         Ok(out.stdout)
     }
 
-    fn text(&self, args: &[&str]) -> Result<String, String> {
-        self.bytes(args)
+    fn text(&self, args: &[&str]) -> Result<String, Git> {
+        self.git(args)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .map_err(|e| e.to_string())
     }
 }

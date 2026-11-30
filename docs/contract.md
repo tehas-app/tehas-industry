@@ -13,7 +13,9 @@ repository. Each of them breaks with no warning when a public name changes,
 so the names are written down and a test holds them.
 
 2.0 is a major release. What it changed is listed once, in "Changed in
-2.0", each change with its readers.
+2.0", each change with its readers. "Contract changes by date" lists
+them by the day and the pull request that made each, with the changes to
+an answer or refusal that section does not say.
 
 ## The rules
 
@@ -596,10 +598,10 @@ generator's `NOT_PUBLIC` as building.
   `skills`, `labels`), what a chat host appends to its system message from
   the plugin skills. `PluginSkills::shaping` builds it, so it is building
   in 2.x with the skills it serves.
-- Machine setup: `[backend]` (`image`, `kind`, `platform`, `release_repo`,
-  `user`) in industry.toml and `[machine]` (`packages`, `ssh_keys`) in
-  factory.toml. Building in 2.x, so machine setup can move to tehas-infra
-  before 3.0 (the owner, 2026-11-25). They work as before; a 2.x release
+- Machine setup: `[backend]` (`image`, `kind`, `platform`, `project`,
+  `release_repo`, `user`) in industry.toml and `[machine]` (`packages`,
+  `ssh_keys`) in factory.toml. Building in 2.x, so machine setup can move
+  to tehas-infra before 3.0 (the owner, 2026-11-25). They work as before; a 2.x release
   may change or move them. `kind` takes `incus` only today: another kind
   is refused, so a new one is an addition. When machine setup moves, its
   names join tehas-infra's contract, not this list.
@@ -713,8 +715,9 @@ usage text names some of them where it describes a command.
   `TEHAS_FIXER_*` is no longer refused by industry: tehas 2.0 refuses it,
   and `industry upgrade` drops it from `instance.env`. The upgrade unsets
   the per-role apps' secrets and `INDUSTRY_MILLWRIGHT_TOKEN`, and no
-  setting may name one of them for a live key. Still warned of in 1.0,
-  and refused in 1.1: `GH_CYCLE_TOKEN`. 2.0 reads the app's ID from
+  setting may name one of them for a live key. `GH_CYCLE_TOKEN`, warned
+  of in 1.0, is unset by 2.0's `industry upgrade`, and `factory create`
+  never pushes it. 2.0 reads the app's ID from
   `[github] app_id` alone, and from 2.0 on `industry upgrade` moves 1.0's
   `INDUSTRY_GITHUB_APP_ID` there (see "Changed in 2.0").
 - One factory's bad files refuse that factory, not the industry: the loop
@@ -894,6 +897,10 @@ owner supports only the trio of versions that ship together, so a change
 here keeps no old form beside the new one. A removed setting is the one
 exception: it is ignored, not refused, through 2.x ("Removed settings are
 ignored").
+
+The 1.x lines that ran beside industry 1.0, tehas-factory 1.4.x and
+tehas-obeya 0.6.x, get security fixes only for 30 days after the finals
+of the 2.0 trio. Then their support ends (OD 28).
 
 ### The Protolab is gone
 
@@ -1077,9 +1084,11 @@ Not on the list, and gone with it:
 
 `Factory::state_check` ran `tehas state check --json` for one reader,
 `factory adopt`'s `store_schema` and `read_store_schema`, and nothing but
-tests read those. Adopt checks the store through the store's own `store
-check` on both sides, as before. The feature word `state-check` stays
-tehas's; industry no longer asks it (#1591).
+tests read those. Adopt then checked the store through the store's own
+`store check` on both sides, as before. Since the rc.1 batch (#2026) adopt
+asks `tehas state check --json` on both sides again, through
+`factory_api::store` (`StoreCheck`), so it runs no program of tehas's but
+the API, and it refuses a machine whose tehas does not list `state-check`.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
@@ -1305,8 +1314,14 @@ Not on the list, and gone with it, all internal: provision's `disk::thaw`,
 `disk::Act`, which read back a finding written before #1010 or #828; and
 wire's `disk::Frozen` with `Hold::frozen` and `Hold::freezes`. A 1.0.x
 `disk.json` still reads: it holds `frozen` and `freezes`, which the 2.0
-finding ignores, and a `via` and an `act` that 2.0 still knows. The
-distinctive names are in `retired.names`.
+finding ignores, and an `act` that 2.0 still knows. Its `via` reads too,
+but for `feature`: 1.0 wrote it for a factory whose `tehas api` did not
+list `cycle-writes`. Every tehas industry manages lists that word, so 2.0
+reads such a factory as one it does not manage, under `api`, and the
+variant is gone. A finding that holds `feature` does not read. The loop
+then holds for that turn, and the guard's next turn says the last finding
+did not read, counts its steps as unknown and writes a finding that reads.
+The distinctive names are in `retired.names`.
 
 ### The retraction of "blocked by" links cannot be held off
 
@@ -1440,7 +1455,8 @@ Not on the list, and gone with it, all internal: `settings::GITHUB_APP_ID`,
 `settings::app_id_in` and the private `app_id_of` and `app_id_with`, the
 `secrets` argument of `settings::app_id`, of
 `settings::view::push::acting_app_id` and of the engineer's and Obeya's
-views' `app_id`, the `Settings` argument of `settings::obsolete`, the
+views' `app_id`, the `Settings` argument of `settings::obsolete` (the
+function went later, with its warning that `GH_CYCLE_TOKEN` was set), the
 workshop's `config::app_id` and the upgrade's `old_app_id`. No
 `factory-api` item changes, so the end-to-end tests are not affected. The
 distinctive names are in `retired.names`; the secret's name stays off it,
@@ -1983,8 +1999,10 @@ command line on the host is the same: `ssh` to `MW_SSH_USER` at
 `MW_SSH_HOST`, `source ~/tehas/env.sh; tehas/bin/tehas <args>`, the same
 arguments, each now single-quoted for the far side's shell
 (`factory_api::factory::quote`), so a word reaches tehas whole. The GAP reads of the factory's files (`decisions`, `follow`,
-`clean`, the sweep's held issues, `park-evidence`'s workspace sections,
-`eras`' images) are shell lines over the same login, as before. Settings
+the sweep's held issues, `park-evidence`'s workspace sections, `eras`'
+images) are shell lines over the same login, as before, a written
+departure to 2.1 (#2027). `clean` is the factory API's `tehasbot clean`
+(see "Adopt and the millwright's clean ask the factory API"). Settings
 are read as before, so every adapter file loads unchanged. What a reader
 can see:
 
@@ -2090,7 +2108,7 @@ At the trio's signed pull (tehas v2.0.0-alpha.1, I9 step 5 and I12 item
 tehas 2.0 lists are needed. A factory that lacks one is not managed: the
 loop says "not managed: the factory lacks \"<word>\"", the batch
 millwright skips it, and the workshop's sync refuses it whole. `analytics`
-alone stays optional: tehas 2.0's beta takes out its cost and its views
+alone stays optional: tehas 2.0 takes out its cost and its views
 (tehas TF-B50), so industry does not hold a factory to it. The end-to-end
 tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState` of
 `factory-api`, and call `Api::check_manageable` on a factory made from
@@ -2435,9 +2453,13 @@ changes:
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| A run on a machine has a bound | behaviour | Operators. The install's runs, a service container's runs, `useradd` and `daemon-reload`, a start, the disk guard's cycles read and archive's removal of its export each end at a bound, where they had none or the host's alone; the machine ends a run a little before the host does. A launch, a push, a program's install, a resize, a device change and the bridge probe's launch each end at a bound of their own since IND-G1 B1, where they ended at the host's 30 min alone: a launch and a push keep 30 min, and the others end sooner. A copy down keeps the bound it had until IND-B1. The figures are in CHANGELOG.md |
+| A run on a machine has a bound | behaviour | Operators. The install's runs, a service container's runs, `useradd` and `daemon-reload`, a start, the disk guard's cycles read and archive's removal of its export each end at a bound, where they had none or the host's alone; the machine ends a run a little before the host does. A launch, a push, a program's install, a resize, a device change and the bridge probe's launch each end at a bound of their own since IND-G1 B1, where they ended at the host's 30 min alone: a launch and a push keep 30 min, and the others end sooner. A copy down keeps the bound it had until IND-B1. The figures are in CHANGELOG.md. A written limit: five of these bounds are not measured on a real host, `RESIZE_BOUND`, `NIC_BOUND` and `PROGRAM_MOVE_BOUND` at 2 min and `PROBE_LAUNCH_BOUND` and `PROGRAM_PUSH_BOUND` at 5 min (provision/src/machines/call_bounds.rs), each sized from what its write does. A write that takes longer than its bound fails closed: the step stops, says the bound it ran past, and counts the write as one that may have happened |
 | The words of a failed machine step | log line | Operators. A call with no answer says `<what>: incus: no answer in <bound>`, and a write with a bound of its own adds `, the bound on <the write>`, a run ended in the machine `<what>: ended by its limit: <its last line>`, and a failed start quotes Incus's own words. A limit Incus would not take stops `factory create` |
 | What is asked of Incus | behaviour | Operators reading Incus's log. The doctor, init's next lines and the workshop's container check ask an instance's state (`query /1.0/instances/<n>/state`), where they asked `incus info`; the network device step runs a `device set` after an override |
+| How long a failure's words are | log line | Operators. A failed machine step says one line: what it was about, then the exit and the first line of Incus's standard error, that text cut at 256 characters. The doctor, init and the upgrade say their machine failures this way since they went through the port |
+| What reads as a missing machine | behaviour | Operators. Only Incus's own whole line for an instance that is not there: `Error: Instance not found`, or Incus 7.6's `Error: Failed to fetch instance "<n>" in project "<p>": Instance not found`. That second line on an exec reads as a missing machine, where it read as the guest's exit 1. Any other failure of the read is a fault that names the question and quotes Incus's line: `Error: Project not found`, which a host answers when its client has selected a project that is not there, read every machine as missing, and now the destroy question and the resize check say it. The hold read and the upgrade's removal fault on it too, where they took it for a machine gone |
+| A machine read that cannot answer | behaviour, log line | Operators. Whether a machine or container is there is the port's strict read's answer. The doctor fails with `<factory>: <why>`, where a broken read passed the factory as not made yet and skipped its size and slice checks. The upgrade says `cannot tell whether the workshop container is here: <why>; workshop create brings it up`, where it said `no workshop container here`. A state that says a machine is gone while the host's list has it is said, `its state says it is not there and the host's list says it is`, by the doctor, by a factory command's read of its machine and by the resize |
+| A root disk usage of -1 | behaviour | Operators reading the disk guard. Incus's -1 reads in the port as not known, never as 0. The disk guard, which reads that figure through the port since #1854, says `how much of the disk the factories hold is unknown: no usage for <factory>` for it, as it did before, so no answer changed |
 
 No public name of the surface changes. provision's own names that went
 on the way (the old step forms, the boot poll and the sizes of create,
@@ -2456,8 +2478,11 @@ limit, drain, api and status reads and its limit clear, the history gate's
 read of the features, the disk guard's cycles, history and api reads, the
 create, adopt and archive probes that run the command themselves and hold
 only the bytes, and the release's settings rules create reads back. The
-outputs are preserved: the same words, the same exit-code meanings (0 ok,
-3 not yet), and standard input unchanged through `Asked`.
+outputs are preserved: the same words but for adopt's probe, the same
+exit-code meanings (0 ok, 3 not yet), and standard input unchanged
+through `Asked`. IND-G3 slices S2 and S3 moved millwright, industry and
+industry-loop onto the same readers, and S3 changed three of the loop's
+lines. The words that changed are in the table "Changed" below.
 
 | Added | Kind | Readers |
 | --- | --- | --- |
@@ -2466,6 +2491,11 @@ outputs are preserved: the same words, the same exit-code meanings (0 ok,
 | `Api::read`, `History::read`, `DiskCycles::read` and `settings_rules::Rules::read`, and `factory::shown`: reading the bytes of a factory's answer with the command named in the reason, for a caller that runs the command itself through the machine port | `factory-api` methods and fn | provision's disk guard, adopt, archive and create. Not the end-to-end tests |
 | `factory::Factory::status_read_any`, `factory::Asked::run_history` and `factory::Asked::run_history_lines`, with `Status::read`, `HistoryLines::read` and `disk::Disk::read`: the status object read whatever the exit says (tehas prints it on an exit of 1 too), a history ask run and read into its type, and the bytes of a status, history lines or a disk read with the command named in the reason | `factory-api` methods | millwright's sweep, its `factory history` verb, park-evidence and disk. Not the end-to-end tests |
 | `factory::api_read_ok`, `factory::Factory::host_message_list_read`, `factory::Asked::run_answer` and `factory::Asked::run_question`, with `StartAsk::recorded`, `PluginSkills::read` and `RefreshAsk::read`: the api answer read and found fit to manage, the host messages read into their type, an answer or question ask run and settled to its outcome, and the plugin skills of a building and the refresh answers read from the bytes they printed | `factory-api` methods and fn | industry's millwright gate and gate verbs, the loop's tick and alerts. Not the end-to-end tests |
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `factory adopt`'s probe of the machine's `tehas api --json`, on an answer that is not UTF-8, says `tehas api: not UTF-8`, where it read the answer lossily and said why that did not parse | refusal | Operators who run `industry factory adopt` |
+| Three of the loop's lines name the command: the tick's notes `no api answer: tehas api: exit 78: ...` and `no limit read: tehas limit: exit 1: ...`, and the alert `host messages unreadable: tehas host-message list: ...`. On an answer that is not text, the tick's api and limit notes say why it does not parse, where they said `not UTF-8` | log line | Operators reading the loop's log and alerts. No `factory-api` item changes its meaning, so the end-to-end tests are not affected |
 
 ### industry-host asks for a run on the host as a user through the machine port
 
@@ -2481,6 +2511,118 @@ loop, the same failure words.
 | --- | --- | --- |
 | `HostRunner::ask_as` and `provision::host_as_user`: a run of a command on the host as a named user, asked as a question is, its `runuser` line written by the adapter alone | host port method and fn | industry-host's settings phase, for the deploy key, the reachability probe and the settings clone. Internal: neither is on the surface list, and no `factory-api` item changes, so the end-to-end tests are not affected |
 
+### A run on the host has a bound, and the workshop's bring-up is a unit of its own
+
+The host runner waited for ever on a command that gave no bound of its
+own, so a wedged command held a create, an init or an archive open and
+said nothing. From 2.0.0 such a command ends after 30 min. A step meant
+to run longer carries a bound of its own: tehas's installer, `tehas
+update`, `bootstrap.sh`, `tehas setup` and the workshop's bring-up at
+2 h (the machine steps' figures are under "Incus goes through the machine
+port"). With no terminal, as in industry's services, a command ended at
+its bound ends its process group with it; on a terminal it ends alone, so
+it can still ask there and hear Ctrl-C. What runs outside the group does not end with it: for `incus
+exec`, only the client ends.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A command the host runner starts with no bound of its own ends after 30 min, `<program>: no answer in 1800s`, where it had no bound | behaviour, log line | Operators. A command with no bound of its own that ran past 30 min and finished now stops there |
+| `factory adopt`'s move of the state over ssh ends after 2 h | behaviour | Operators who run `industry factory adopt`. A state that takes longer to move on a slow link is not moved |
+| `industry upgrade` brings the workshop's container up to date in a unit of its own, `industry-upgrade-workshop.service`, which systemd ends after 7110 s, and waits for it 2 h, where `systemd-run --wait` had no bound. When the wait runs out, the unit is told to stop and the step says `bring the workshop's container up to date: systemd-run: no answer in 7200s: it may still be running or done; industry-upgrade-workshop.service was told to stop` (or `could not be told to stop`). Any failure of the step then says `upgraded to <tag>, but the workshop's container did not report taking it: <why>` and ``if industry-upgrade-workshop.service is still running, wait for it or `systemctl stop` it first; then sudo industry workshop create brings it up to date again`` | behaviour, log line | Operators who run `industry upgrade`. The step is safe to repeat. A second bring-up refuses to start while the unit still runs. The unit is not on the surface list. No `factory-api` item changes, so the end-to-end tests are not affected |
+
+### Industry's machines can live in an Incus project of their own
+
+A host whose root Incus client had selected another project than
+`default` read every machine of industry's as missing. Where that project
+is not there, Incus answers `Error: Project not found` and the read now
+faults ("What reads as a missing machine", under "Incus goes through the
+machine port"). From 2.0.0 the doctor and init also warn of any other
+selected project, and
+`[backend] project` names the project industry's machines live in. The setting is building, with the rest of
+`[backend]` (see "What is building"); the flags are public.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `flag industry doctor --project`, `flag industry factory create --project` and `flag industry upgrade --project` join `api/surface-2.0.txt`: `--project <name>` for one run, over `[backend] project`. A value that is not a name (lowercase letters, digits and `-`) stops the command with 64, `--project "<value>" is not a name (lowercase letters, digits and -)`, before it reads the settings or asks the host | `flag` | Operators. A run without the flag is as before |
+| `[backend] project` in `industry.toml` names the Incus project of industry's machines. The machine lines of the factory commands, the gate, the disk guard, the loop's holds and the host's doctor and upgrade then carry `--project=<name>`; unset, the lines are as before and the client's own selection answers. A value that is not a name stops the settings, `industry.toml: backend project "<value>" is not a name (lowercase letters, digits and -)`. The workshop, wizard and Obeya creates and `init` ask no project yet, and the host's own questions (the version, the selected project, the storage, the bridge) never do | `industry.toml` setting (building) | Operators and the settings repository. A settings repository that does not set it loads as before |
+| `industry doctor` and `industry init` warn when the host's Incus client has selected another project than the one industry uses: `the incus client's selected project is "<p>", not "default": switch it back with incus project switch default`; with `[backend] project` set, `... not industry's "<name>" ([backend] project): switch to it with incus project switch <name>`, and with `--project`, `(the run's --project)` in its place. A warning only: it stops nothing, and a host that cannot show its selected project is taken to be on no foreign one | log line | Operators. No `factory-api` item changes, so the end-to-end tests are not affected |
+
+### The millwright's helper stops on a setting that is not UTF-8
+
+`industry-millwright factory`, `industry` and `audit-agent` read the
+environment with a call that panicked on a variable whose name or value
+is not UTF-8, and the panic printed that name or value on standard error,
+where a pass's transcript keeps it. From 2.0.0 they read past it.
+`industry-millwright` is internal (see "What is internal"); this is here
+because an operator sees it.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A variable whose name starts with `MW_` and whose name or value is not UTF-8 stops the verb with exit 78 and `industry-millwright: the variable "<name>" is not UTF-8: the millwright's settings must be, so nothing starts until it is set again or unset`, which never prints the value. Read as unset, a key such as `MW_SSH_KEY` would have let ssh run without it. Any other such variable is left out, unsaid, as if unset. `audit-agent` still covers a path such a variable names, UTF-8 or not, and passes only UTF-8 variables to the agent | exit status, log line | Operators and the millwright's agent. A pass with only UTF-8 variables runs as before |
+
+The other verbs (`reserved`, `pseudonym`, `mem`, `file-issue`,
+`approvals`, `release`, `stuck`, `stale`, `titles`, `overlap` and `held`
+when not run through `factory`, and `audit-agent`'s own reads of its
+settings) still read an `MW_` setting
+that is not UTF-8 as unset, with no panic: `file-issue` in an audit's
+agent then does not refuse a write when `MW_AUDIT` is such a value. A
+written departure to 2.1 (G10 A7, #2013).
+
+### What looks like a secret is refused or hidden at the exits
+
+The exits below, which send text to GitHub, to a person or to a pass's
+transcript, and the settings load, ask crates/redact, the one owner of
+what a secret looks like (IND-G10 N7, slices S2 to S6): GitHub's,
+GitLab's, Slack's and AWS's tokens, a model key's `sk-`, a private key
+block, a JWT, a `Bearer` or `Authorization` value, a password in an
+address and the value of a name that names a secret. Where a person or a
+model wrote the text and can take the value out, the exit refuses it,
+naming the place and the shape (`GithubToken`, `PrivateKey` and so on,
+redact's `Shape`), never the value. Where the text is a log or a model's
+answer, the exit masks it, each match `[hidden]`. What changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A value or a key that looks like a secret in `industry.toml`, the top `models.json`, or a factory's `factory.toml`, `instance.env`, `millwright.env`, `models.json` or `settings.json` stops the load with 78, before any check that prints a value: `<file>: <place> holds what looks like a secret (<shape>); secrets go in industry's secrets, never in the repository`. The place is the key, the line for a token in a comment or outside any value, and for a key that looks secret the key it stands in. Before, only a name that looked secret stopped it, so `NOTE=ghp_...` passed. A commented-out `# GH_TOKEN=...` with a value after the `=` counts. In `instance.env` and `millwright.env` a span made of `$NAME` or `${NAME}` and only quotes, spaces and `Bearer`, `Basic` or `token`, as in `Bearer ${NAME}`, is read from elsewhere and passes. A GitHub token's or a model key's prefix inside a word, with 20 or more word characters after it (`NOTE=abc_ghp_...`, `NOTE=x-sk-...`), stops the load in those two files too, as it already did in a TOML or JSON value; an expansion after the prefix still passes (#2014). A URL with a password or a key in its query is refused naming the key, where the message held the URL. A TOML parser's message has what looks secret hidden, and a JSON file that does not parse is refused, industry's own `models.json` among them | `setting` refusals (78) | Operators and settings repository authors, through `industry settings check` and every command that loads the settings. A host whose settings repository holds such a value stops at check until it moves into industry's secrets. CHANGELOG.md has the expansion rules whole |
+| `industry-millwright file-issue` refuses through redact's gate, exit 65 as before: `<place>: looks like a token or key (<shape>); not filed` (`posted` for a comment, `searched` for `search`), with `<place>` `the title`, `the body` or `the search words`. `new` now checks its title, where it checked the body alone, and `search` its words before any search, where it sent them to GitHub. Every shape above is refused; a name's value, a `Bearer` word and an `Authorization` value only when they look like a credential (six or more long with a digit, a name in capitals, quoted or a `--` flag, or a scheme first), so prose such as "the primary key: id" is filed. A GitHub token's or a model key's prefix inside a word with 20 or more after it is still refused | exit status, refusal | The millwright's agent and operators. `industry-millwright` is internal (see "What is internal"); this is here because an operator sees it |
+| `POST /wizard/file` answers 422 to a draft whose title or body looks like it holds a secret, before it asks GitHub anything: `the <title or body> holds what looks like a secret (<shape>): take it out and file again`. `POST /obeya/f/<factory>/file` gives the same 422, and checks every ticket of a filing before the first is filed, so a secret in a later sub-ticket files none. Obeya's added point, `POST /obeya/f/<factory>/ticket/<n>/text`, answers 422 to a point that holds what looks like a secret, checked as sent and as added on one line: `the point holds what looks like a secret (<shape>): take it out and add it again`. It is checked first, before the ticket's number, its frozen state, the sign-in and the person's right to change it, so such a point gets 422 where it got 400, 404, 409, 401 or 403 (#2015). `/wizard/change` is not checked | status and refusal of `POST /wizard/file`, `POST /obeya/f/<factory>/file` and `POST /obeya/f/<factory>/ticket/<n>/text` | The wizard and Obeya, which show a refusal's sentence to the person as they show the workshop's other refusals. 422 is among a refusal's classes already, and the sentence is for a person, not one of the four `obeya-sentence`s |
+| `industry om intake` refuses a draft whose title or body looks like it holds a secret, as written and again after the neutral pass: `<file>: skipped: the <title or body> holds what looks like a secret (<shape>)`, said once. Nothing is filed and the draft stays in the outbox, as for any refused draft. Before, it was filed with the neutral pass alone | behaviour, log line | Operators reading `om intake`'s pass |
+| The millwright's decision comment on a factory's issue masks the model's text, the reason, the note, the question and each answer. A question is known as asked before by its masked words, so one that holds a secret still goes to a person when it is asked again. Before, only mentions and HTML comments were broken | issue comment | People reading a factory's issues, which may be public |
+| The workshop's chat masks each line it keeps and shows, and the answer a sender takes away over `GET /api/<factory>/messages/<id>`, after it takes out the known secrets as before. The transcript, the shift record and the handover still take out the known secrets only | the chat's lines, the senders' answer | People in the chat and the senders. No field changes |
+| Three of the workshop's masks also hide a private key block, from its BEGIN line to its END line or a BEGIN line alone, and a JWT: the report filed from a debug output (its title and body), a factory's console as the ticket page shows it, and every text of the debug output's answer. The console is masked one read at a time, so a block is hidden only in the read that holds its BEGIN line | the report's issue, the ticket page, `debug.json` | People and Obeya, behind `[obeya] experimental` for the debug output |
+| `industry-millwright factory` masks what a read's child (ssh to the factory or the gate, `industry-mcp`) says on standard error before it passes it on. Bytes that are not UTF-8 pass on as U+FFFD. Since #2016 it also masks what `status` and `status --json` over ssh, and `status --sweep` and the hold note over MCP, print on standard output. A verb that hands the child the terminal, such as `status` over MCP or `park-evidence`, is not masked yet, nor what `disk`, `clean` and `follow` print | log line, standard output | Operators reading a pass's transcript |
+| The model gateway sends a pool's token to a model server only as a sensitive header. A token that cannot be a header value stops the call with a recorded 502, `the model server's token cannot be sent`, and nothing goes to that server or the next; `GET models` skips that server. The gateway names the server by its URL on standard error, never the token. Before, the call went out with no key (#2016) | status and refusal of the gateway's model calls | The gateway's callers. The settings already refuse such a token when the gateway starts, so only a token they did not check reaches this |
+
+No public name of the surface changes. `workshop_sessions::scrub`,
+`mask_secrets`, file-issue's `holds_token` and `TOKEN_PREFIXES` are
+internal and in `retired.names`. No `factory-api` item changes, so the
+end-to-end tests are not affected. The other exits G10 found, left for
+2.1, are in its issues: #2007, #2008, #2009, #2010, #2011 (the wizard's
+children), #2012 (the recordings) and #2013 (the millwright's other
+verbs).
+
+### Adopt and the millwright's clean ask the factory API
+
+`industry factory adopt` compares the store on the machine with the
+source's through `tehas state check --json` on each side, where it ran the
+store's own `libexec/store check` in the factory's tree (AGENTS.md hard
+rule 1). Every tehas from 1.0 has the command, and it prints the same
+object. A machine whose `tehas api` does not list `state-check` is refused
+before anything stops. The millwright's `clean` runs the factory API's
+`tehasbot clean` with its arguments from factory-api, not a shell pipe.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A machine without `state-check` | refusal | Operators. `factory adopt` stops before a unit stops or a byte is copied: `the machine's tehas lacks "state-check"; move the machine to a release industry manages first`. Every tehas industry manages lists it |
+| A store that fails its check | output | Operators. tehas prints no object and exits 1, so adopt stops with `the state is on the machine, but tehas state check --json on the machine: exit 1: <tehas's words>` (or `on the source`), where it read a report out of the store's own answer |
+| `clean`'s standard error | output | The millwright's agent. The cleaner's standard error comes on to the millwright's, whole, and the last 60 lines printed are its standard output alone, where 1.x folded both into the 60. The exit is the cleaner's, as before |
+
+These are added to `api/surface-2.0.txt`, none changed or removed: `factory_api::STORE_CHECK`, the module `factory_api::store` with
+`StoreCheck` (`schema`, `rows`, `parse`) and `store_check_args`,
+and `factory_api::factory::clean_args`. The names #1591 retired stay
+retired. Nothing the end-to-end tests use changes, since the change only
+adds names, so they are not affected.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes
@@ -2489,6 +2631,92 @@ and moves its row into a section of its own above. The plan's I9, "What
 tehas 2.0 removes", has the whole list and the order.
 
 None at present.
+
+## Contract changes by date
+
+Every pull request since v2.0.0-alpha.1 that changed this contract, the
+public surface, or an answer or refusal a reader sees, by the day it
+landed (OD 16). A date is that day on `refactor/coding-standard-v2`, in
+UTC. A pull request carried by a merge train names the train's commit and
+the train. The last column says whether "Changed in 2.0" above says the
+change. This list says when; the sections above say what each change
+means and who reads it, and win where the two differ.
+
+| Date | PR | Change | In "Changed in 2.0" |
+| --- | --- | --- | --- |
+| 2026-11-25 | #1772 | Removed 1.0 settings load as ignored (car 0) | yes |
+| 2026-11-25 | #1776 | Patrol removed (B62) | yes |
+| 2026-11-25 | #1780 | changes_unread sample; row unread reserved for 2.2 (B77) | yes |
+| 2026-11-26 | #1781 (57de3bf2) | /tickets, /releases gain `left_out: [{issue, why}]` (B78) | yes |
+| 2026-11-26 | #1778 (d309aa46) | Engineer, scoring, rubrics, `cross-project` label removed (B61) | yes |
+| 2026-11-26 | #1783 (7e236622) | factory-api old twins pub(crate), surface -10 (G9 A) | yes |
+| 2026-11-26 | #1784 (c0bc862c) | Status::planning and StatusLines::planning become Option; whole reads (G11) | yes |
+| 2026-11-26 | #1785 (0d786ed9) | [backend]/[machine] and Shaping building, surface -14 (B75, B73) | yes |
+| 2026-11-26 | #1786 (df22da61) | /auth/frame and gateway pass-through become contract (B76) | yes |
+| 2026-11-26 | #1790 (6b3add81) | 16 factory-api builders Why::Internal, surface -16 (G9 C) | yes |
+| 2026-11-26 | #1795 (5183be37) | LimitSet::args, HostMessageSet::args pub(crate), surface -2 (G9 B) | yes |
+| 2026-11-26 | #1793 (5f67947e) | [release] roll values on the surface (B26) | yes |
+| 2026-11-26 | #1794 (8cab3b4d) | Obeya pin floor v1.0.0-alpha.1, below refused 78 (B71b) | yes |
+| 2026-11-26 | #1799 (8525f57b) | An Obeya act answer is the ticket after the act (contract text; the samples already showed it); ask_candidates retired (B70d) | yes |
+| 2026-11-26 | #1787 (c3fd3504) | Deletions close at beta.1; add-only through 2.x (B19a) | yes |
+| 2026-11-26 | #1788 (29aab7b9) | Refusal sentences: four frozen, others for a person; status gives the class (B79 line) | yes |
+| 2026-11-26 | #1789 (2fbf8d0e) | releases hint on a milestones change (B80) | yes |
+| 2026-11-26 | #1805 (d1493151) | Concierge removed (B60) | yes |
+| 2026-11-26 | #1792 (a9cd555f) | 422 among a refusal's classes | yes |
+| 2026-11-26 | #1798 (9eb2952f) | A ticket hint on the stream when its acts or logbook change (B82) | yes |
+| 2026-11-26 | #1801 (dafad259) | Obeya's install compares .sha256 and takes the program alone (B81) | yes |
+| 2026-11-26 | #1806 (e6c43014) | The version-key rule names the answers that carry none | yes |
+| 2026-11-26 | #1811 (e6ccc081) | MW_PASS_MINUTES wins over [workshop] pass_minutes (text) | yes |
+| 2026-11-26 | #1816 (ddc984f4) | /change refused (409) while the ticket or its epic is built (B84) | yes |
+| 2026-11-26 | #1809 (6228e66a) | om's intake says a failed save of its state on a done draft and stops the pass, as its other saves do, where it dropped the failure and went on | no; a fix, no name changes |
+| 2026-11-26 | #1810 (d7f742e8) | `industry-mcp` opens millwright's tickets index read only. A path with no index is refused, naming the path and saying it is unable to open it, and no file is made, where it left an empty database there and refused it as "not millwright's index" | no; a fix, no name changes |
+| 2026-11-26 | #1821 (ad8aca21) | Incus 7.6's "Instance not found" line on an exec reads as a missing machine, where it read as the guest's exit 1. A root disk usage of -1 reads in the machine port as not known, never as 0. The disk guard, which read its own state then, already said "how much of the disk the factories hold is unknown: no usage for <factory>" for it, so no answer changed there | yes |
+| 2026-11-26 | #1823 (c22f742a) | `factory create`'s machine steps go through the machine port. Its start is a question bounded at 25 s, and a failed start quotes Incus's words. A failed network device write says `give the machine its own network device: ...`. A state that does not read stops the create. A memory limit is said in its largest whole unit (`4GiB`, not `4096MiB`), and one Incus would not take stops the create. `useradd` and `daemon-reload` end after 120 s | yes |
+| 2026-11-26 | #1825 (853df10c) | Releases download with no credential; deploy/install loses its token flags | yes |
+| 2026-11-26 | #1851 (3ac015c1) | The rules name `retired.names`'s exceptions: a setting 2.0 ignores, a secret the upgrade unsets, and a name that moved to building or internal leave the list with no `retired.names` line. New section "A factory without industry". `retired.names` takes four surface lines that had gone with no line: `command industry engineer`, `label cross-project`, `exit industry 69` and `bridge-menu-item concierge`. The internal builders' table, said twice, is said once | no; the removals themselves are |
+| 2026-11-27 | #1850 (f507aba0) | Each run of `factory create`'s install and an upgrade's install on the machine has a bound: 2 h for tehas's installer, `install.sh`, `bootstrap.sh`, `tehas setup` and `tehas update`, 30 min for the rest. A run ended in the machine says `<step>: ended by its limit: <its last line>`, one the host stops waiting for `<step>: incus: no answer in <bound>` | yes |
+| 2026-11-27 | #1853 (d97ae049) | The doctor and init's next lines ask `incus query .../state` where they asked `incus info`, and the doctor no longer runs `exec -- true`. A failure's text is cut at 256 characters | yes |
+| 2026-11-27 | #1854 (0bd8a774) | The disk guard's cycles read ends in the machine at 75 s and its call at 120 s, where it was 90 s on the host. A command it could not run says `<command>: incus: no answer in <bound>`, where it said `incus: incus: ...`. archive's removal of its export ends after 30 min. A machine state whose disk figure does not read is said, `<factory>: its machine's state: <why>` | yes |
+| 2026-11-27 | #1867 (457529ca) | The machine port's contract step: "What is internal" lists provision's machine port, its Incus adapter and its fake, and "Incus goes through the machine port" says the bounds, the failure words and what is asked of Incus. provision's internal names that went are in `retired.names`. No surface line changes | yes |
+| 2026-11-27 | #1871 (4047d9e0) | The example login in two of the contract's samples (the answer press's `by`, a ticket's `author`) is a made-up name. No field or meaning changes | no; it changes nothing a reader reads |
+| 2026-11-27 | #1836 (be7de581) | A command the host runner starts with no bound of its own ends after 30 min with `<program>: no answer in 1800s`, and `factory adopt`'s move of the state over ssh after 2 h. With no terminal, a command ended at its bound ends its process group with it. `industry upgrade` brings the workshop's container up to date in a unit of its own, `industry-upgrade-workshop.service`, waits for it 2 h, and says `bring the workshop's container up to date: systemd-run: no answer in 7200s: ...` when it runs out | yes |
+| 2026-11-27 | #1876 (d2158166) | A machine reads as missing only on Incus's own absence lines. `Error: Project not found` faults the state read, naming the question and quoting Incus's line, where every machine read as missing: the fleet report, the destroy question and the resize check say so. The hold read and the upgrade's removal fault too | yes; the fleet report went with #1932 |
+| 2026-11-27 | #1884 (eb163270) | The doctor fails with `<factory>: <why>` where a broken machine read passed the factory as not made yet. The upgrade says `cannot tell whether the workshop container is here: <why>; workshop create brings it up` where it said `no workshop container here` | yes |
+| 2026-11-27 | #1879 (7bdfc8e5) | `industry doctor` and `industry init` warn when the host's Incus client has selected another project than the one industry uses. A warning only: it stops nothing | yes |
+| 2026-11-27 | #1895 (354addee) | `[backend] project` (building) names the Incus project of industry's machines, and the machine lines carry `--project=<name>`. A name that is not lowercase letters, digits and `-` stops the settings. The surface gains `flag industry doctor --project`, `flag industry factory create --project` and `flag industry upgrade --project` | yes |
+| 2026-11-28 | #1910 (e2c18ea5) | provision reads a factory's answer through factory-api's typed readers. The surface gains 19 `factory-api` lines: `Factory::limit_read`, `drain_read`, `drain_wait_read`, `api_read`, `status_read`, `limit_clear_ok`, `api_outcome`, `ReadFailure`, `ApiOutcome`, `Api::read`, `History::read`, `DiskCycles::read`, `Rules::read` and `factory::shown`, with their variants. The adopt probe on standard output that is not UTF-8 says `tehas api: not UTF-8` | yes |
+| 2026-11-28 | #1911 (3294872d) | millwright reads through the same readers. The surface gains `Factory::status_read_any`, `Asked::run_history`, `Asked::run_history_lines`, `Status::read`, `HistoryLines::read` and `disk::Disk::read` | yes |
+| 2026-11-28 | #1912 (5520bd68) | fleet, industry and industry-loop read through the same readers. The surface gains `factory::api_read_ok`, `Factory::host_message_list_read`, `Asked::run_answer`, `Asked::run_question`, `StartAsk::recorded` and `RefreshAsk::read`. Four failure lines now name the command: fleet's report (`tehas api: ssh: ...`), the loop's tick notes (`no api answer: tehas api: exit 78: ...` and `no limit read: tehas limit: exit 1: ...`) and its alerts (`host messages unreadable: tehas host-message list: ...`). Where a factory's answer is not text, the loop's api and limit notes say why it does not parse, where they said `not UTF-8` | yes; fleet's report went with #1932 |
+| 2026-11-28 | #1915 (cce3e280) | init's settings phase asks the machine port for its runs on the host as a user (`HostRunner::ask_as`, `provision::host_as_user`, internal). The same commands and words | yes |
+| 2026-11-29 | #1924 (406e557a, in #1941) | `industry`'s help names `answer` and `question` among the forms `millwright-gate` takes, and the words an answer's `<choice>` can be. "Borderline names" says the words a gate run carries over SSH are not on the list, and the command with `--repo` and `--state` is. The gate takes what it did | no; no name or answer changes |
+| 2026-11-29 | #1932 (75e2450c, in #1946) | fleet's push and report entry points, which no command called, are gone. "Changed in 2.0" no longer names fleet as a reader of factory-api's builders and readers. 14 internal names join `retired.names`. No surface line changes | yes |
+| 2026-11-29 | #1947 (3bd21c4b) | `LOWEST`'s rule says the v2.0.0 prereleases order by stage, alpha before beta before rc, then by number, so v2.0.0-alpha.1 takes every one from alpha.1 on. No code outside the tests changes | yes |
+| 2026-11-29 | #1954 (9d92101f, in #1956) | A call to `usage.db` that waits for the lock takes its turn behind a caller that calls again at once, so it no longer fails with "database is locked" after its 15 s there | no; a fix, no words change |
+| 2026-11-29 | #1955 (9d92101f, in #1956) | `industry upgrade` and `industry bootstrap` check a downloaded tarball against its `.sha256`, as `sha256sum` writes it, before the signature. New refusals: `<file>.sha256 is not the line sha256sum writes for <file>: ...` and `<file>: its SHA-256 is not the one <file>.sha256 names` | yes |
+| 2026-11-29 | #1963 (776fa0c0, in #1967) | Each Incus write has a bound of its own. A launch and a push keep 30 min; a resize and a network device change end at 2 min, a program's push at 5 min and its move into place at 2 min, the bridge probe's launch at 5 min. The line names the write: `incus: no answer in 120s, the bound on a resize`, where it said `incus: no answer in 1800s`. The internal unbounded forms join `retired.names` | yes |
+| 2026-11-29 | #1966 (776fa0c0, in #1967) | The checks fold keeps the newest run of each App, workflow, event and name (Decided 129 as amended, tehas#3251), so a newer run of the same workflow and event supersedes a failed older one. `stuck` can say `checks=unreadable` where it answered before, and the version bump's Release gate and `release.can` can refuse with `Whether the version bump can be merged is not known yet.` where they decided | yes |
+| 2026-11-30 | #1992 (5aadbe89, in #1993) | `industry-millwright factory`, `industry` and `audit-agent` read the environment past a variable that is not UTF-8, where they panicked and printed it. An `MW_` variable that is not UTF-8 stops the verb with exit 78, naming the variable and never its value; any other is left out as if unset | yes |
+| 2026-11-30 | #1999 (99d27850, in #2002) | A filed debug report, a factory's console on the ticket page and the debug output's answer also hide a private key block and a JWT. `workshop_sessions::scrub` and `mask_secrets` (internal) join `retired.names` | yes |
+| 2026-11-30 | #2003 (af249b27, in #2005) | `file-issue` refuses through redact's gate, exit 65 as before: `new`'s title and `search`'s words too, and every shape redact knows. `holds_token` and `TOKEN_PREFIXES` (internal) join `retired.names` | yes |
+| 2026-11-30 | #2004 (af249b27, in #2005) | New refusals: `/wizard/file` and `/obeya/f/<factory>/file` answer 422 to a draft that looks like it holds a secret, and `om intake` skips one. New masks: the decision comment, the chat's lines and a sender's answer, and `millwright factory`'s captured stderr | yes |
+| 2026-11-30 | #2006 (25f5bc49) | A value or key in a committed settings file that looks like a secret stops the load with 78, naming the file, the place and the shape. A URL's password or query key is named by the key, not the URL. A TOML parser's message is masked and a JSON file that does not parse is refused. redact reads `sk-...@openssh.com` as an ssh key type | yes |
+| 2026-11-30 | #2014 (44967b8a, in #2018) | A GitHub token's or a model key's prefix inside a word with 20 or more word characters after it stops the load in `instance.env` and `millwright.env`, as it already did in a TOML or JSON value. An expansion after the prefix still passes | yes |
+| 2026-11-30 | #2015 (44967b8a, in #2018) | Obeya's added point answers 422 to a point that looks like it holds a secret, checked first, before the ticket, the sign-in and the person's right. The achievements panel's failed reads hide what looks secret on the board and on stderr | yes |
+| 2026-11-30 | #2016 (44967b8a, in #2018) | `industry-millwright factory status`, `status --json` and the MCP sweep mask what they print on standard output. The gateway sends a pool's token only as a sensitive header, and a token that cannot be a header value stops the call with a recorded 502 | yes |
+| 2026-11-30 | #2020 (f421ec83, in #2022) | The disk guard, the gate's `factory history` and `factory adopt` check a factory with `check_manageable`, as the loop does, and a factory that lacks a needed word is said to be not managed, in the loop's words. A 1.0.x `disk.json` whose `via` is `feature` no longer reads: the loop holds for that turn and the guard's next turn writes one that reads | yes |
+| 2026-11-30 | #2021 (f421ec83, in #2022) | The warning that `GH_CYCLE_TOKEN` is set is gone. `industry upgrade` unsets it and `factory create` leaves it out, as before. `settings::obsolete` (internal) joins `retired.names` | yes |
+
+The other pull requests that touched the contract, the surface,
+`retired.names` or CHANGELOG.md in that time changed none of what a reader
+of the contract reads: the version and changelog of each beta (#1855,
+#1875, #1896, #1905, #1918, #1968), the changelog's tests note (#1873),
+the 1.0 plan's path in the rules (#1797), the changelog's runbook order
+(#1791), the vendored LICENSE and NOTICE (#1965), a note in
+`retired.names`'s header that the architecture script is not scanned
+(#1777), internal names joining `retired.names` (#1868, #1894, and
+#2001's `Secret` methods), the "Changed in 2.0" entries for the rows
+this list had marked no (#1997), this list's rows through #2006 with the
+secrets section (#2017), and the rc.1 version and changelog (#2025).
 
 ## Appendix: notes from the first draft
 

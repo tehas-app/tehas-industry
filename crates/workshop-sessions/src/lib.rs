@@ -10,7 +10,6 @@ pub mod pacer;
 pub mod relay;
 pub mod rpc;
 pub mod scratch;
-pub mod scrub;
 pub mod session;
 pub mod shell;
 pub mod shift;

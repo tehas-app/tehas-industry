@@ -1561,10 +1561,10 @@ pub fn as_user(
     ))
 }
 
-/// The command line of a question as the factory's user, for adopt's store
-/// check, which reads the command's answer whatever its exit: through the
-/// machine port Incus's own refusal is a fault, not an answer to read, so it
-/// stays here until IND-G1 slice 13. The adapter writes it.
+/// The command line of a question as the factory's user, for adopt's
+/// `tehas state check`: through the machine port Incus's own refusal is a
+/// fault, and that reading changes adopt's words, so it stays here until
+/// IND-G1 slice 13. The adapter writes it.
 pub fn as_user_line(
     m: &Machine<'_>,
     ids: Ids,
@@ -2871,11 +2871,8 @@ pub fn install<R: Runner>(
     let model_lines = settings.model_lines(f)?;
     let env_text = settings::view::push::with_lines(&repo_text, &model_lines);
     let all_tokens = tokens(secrets, repo, name)?;
-    // What is no longer used is said first, once; what is refused stops the
-    // command before it touches a machine or GitHub.
-    for line in settings::obsolete(&all_tokens) {
-        say(&line);
-    }
+    // What is refused stops the command before it touches a machine or
+    // GitHub.
     let refused = settings::refused_secrets(&all_tokens);
     if !refused.is_empty() {
         return Err(refused.join("\n"));
@@ -3117,6 +3114,10 @@ pub fn factory_settings_check<R: Runner>(
         let name = EnvName::new(name).map_err(|e| format!("{checked}: {e}"))?;
         check.env.push((name, path.clone()));
     }
+    // Names and values joined by NULs, all from `&str`: text, which
+    // redact's Secret holds.
+    let input =
+        String::from_utf8(input).map_err(|_| format!("{checked}: the input is not text"))?;
     check.stdin = Some(Secret::new(input));
     let out = m.ask_in(runner, checked, &check)?;
     let answers = valid_answers(&out, pairs.len()).map_err(|e| format!("{checked}: {e}"))?;

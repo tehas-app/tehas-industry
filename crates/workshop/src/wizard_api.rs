@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use github_client::ports::{self, People, WORKSHOP_WIZARD};
 use hyper::Method;
 use queue::ticket::{self, Ticket, label};
+use redact::Secret;
 use serde_json::{Value, json};
 use site::param;
 use tehas_ports::{
@@ -64,11 +65,26 @@ const MINT_WINDOW: i64 = 3600;
 /// An answer: a status and a JSON body, and whether GitHub no longer took
 /// the person's sign-in, which ends their sessions. The routes read that
 /// from here, never from the status.
-#[derive(Debug)]
 pub struct Reply {
     pub status: u16,
     pub body: Value,
     pub signed_out: bool,
+}
+
+// The `token` route's body holds a factory's read token: its Debug shows
+// `Secret(..)` in its place, and the body itself stays the answer.
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut body = self.body.clone();
+        if let Some(t) = body.get_mut("token") {
+            *t = Value::String("Secret(..)".to_owned());
+        }
+        f.debug_struct("Reply")
+            .field("status", &self.status)
+            .field("body", &body)
+            .field("signed_out", &self.signed_out)
+            .finish()
+    }
 }
 
 /// What a `who` route with a `factory` answers of a person and a
@@ -97,7 +113,7 @@ pub struct Who {
 /// it ends as GitHub writes it, and that time in seconds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Token {
-    pub token: String,
+    pub token: Secret,
     pub expires_at: String,
     pub expires: u64,
 }
@@ -187,7 +203,7 @@ impl Reply {
     pub fn token(&self) -> Option<Token> {
         let b = &self.body;
         Some(Token {
-            token: b["token"].as_str().filter(|t| !t.is_empty())?.to_owned(),
+            token: Secret::new(b["token"].as_str().filter(|t| !t.is_empty())?),
             expires_at: b["expires_at"].as_str()?.to_owned(),
             expires: b["expires"].as_u64()?,
         })
@@ -793,6 +809,35 @@ async fn may_walk_back(
     Ok((t.may_withdraw(person, s), t.may_change(person, s)))
 }
 
+/// A 422 for a title or body that holds what looks like a secret, naming
+/// its shape and never its value. A stranger's and a model's words, bound
+/// for an issue that may be public, are refused before anything is asked,
+/// so the person takes the value out.
+pub(crate) fn secret_refused(title: &str, body: &str) -> Option<Reply> {
+    refused_for_secret(&[("title", title), ("body", body)], "file again")
+}
+
+/// The same for Obeya's "Add to the ticket": the point as it was sent and
+/// as it is added, since making it one line joins what a check reads apart.
+pub(crate) fn point_refused(sent: &str, point: &str) -> Option<Reply> {
+    refused_for_secret(&[("point", sent), ("point", point)], "add it again")
+}
+
+/// The 422 for the first of `parts` that holds what looks like a secret,
+/// which ends by telling the person to take it out and `again`.
+fn refused_for_secret(parts: &[(&str, &str)], again: &str) -> Option<Reply> {
+    parts.iter().find_map(|(part, text)| {
+        redact::holds_secret(text).map(|shape| {
+            fail(
+                422,
+                &format!(
+                    "the {part} holds what looks like a secret ({shape:?}): take it out and {again}"
+                ),
+            )
+        })
+    })
+}
+
 /// `POST /wizard/file`, and each issue of an Obeya filing: one issue as the
 /// person, once per draft.
 pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
@@ -813,6 +858,9 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     }
     if body.len() > BODY_MAX {
         return fail(400, "the body is too long");
+    }
+    if let Some(r) = secret_refused(title, body) {
+        return r;
     }
     let repo = match repo_of(env, factory) {
         Ok(r) => r,

@@ -42,7 +42,7 @@ priority = "high"
 "#;
 
 const ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice bob\"\n\
-PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n# TEHAS_SECRET=commented out\n";
+PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n# TEHAS_SECRET=\n";
 const MODELS: &str = r#"{"providers":{"local":{"baseUrl":"https://models.example/main/v1","apiKey":"$TEHAS_MODEL_KEY_MAIN"}}}"#;
 
 /// A repository in a directory of its own, removed when dropped.
@@ -191,7 +191,21 @@ fn the_backend_is_required_and_checked() {
         "industry.toml",
         "[backend]\nkind = \"incus\"\nuser = \"tehas\"\nplatform = \"https://bot:ghp_x@github.com/acme/tehas.git\"\n",
     );
-    refused(&repo, "without a password");
+    // The value check stops it first, so the password is not printed.
+    refused(
+        &repo,
+        "industry.toml: backend.platform holds what looks like a secret (UrlPassword)",
+    );
+    // A user with an empty password is no secret to redact, so the platform
+    // check is the one that says it.
+    repo.write(
+        "industry.toml",
+        "[backend]\nkind = \"incus\"\nuser = \"tehas\"\nplatform = \"https://bot:@github.com/acme/tehas.git\"\n",
+    );
+    refused(
+        &repo,
+        "industry.toml: backend platform \"https://bot:@github.com/acme/tehas.git\" is not a git URL or path without a password",
+    );
     repo.write(
         "industry.toml",
         "[backend]\nkind = \"incus\"\nuser = \"tehas\"\nplatform = \"/srv/tehas\"\nimage = \"--force\"\n",
@@ -1417,7 +1431,25 @@ fn gateway_settings_fail_closed() {
             .unwrap()
             .replace("https://llm.example/v1", "https://user:pw@llm.example/v1"),
     );
-    refused(&repo, "is not an http(s) URL without a user or a query");
+    refused(
+        &repo,
+        "industry.toml: pool.main.servers[0].url holds what looks like a secret (UrlPassword)",
+    );
+
+    // A user without a password is no secret to redact, so the server check
+    // is the one that says it.
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.write(
+        "industry.toml",
+        &std::fs::read_to_string(repo.path().join("industry.toml"))
+            .unwrap()
+            .replace("https://llm.example/v1", "https://user@llm.example/v1"),
+    );
+    refused(
+        &repo,
+        "industry.toml: pool main: server \"https://user@llm.example/v1\" is not an http(s) URL without a user or a query",
+    );
 }
 
 /// Pool main under a `[gateway]`, with both endpoints left empty.
@@ -3947,6 +3979,58 @@ fn an_unreadable_obeya_release_tag_is_refused() {
     }
 }
 
+/// The settings check takes a release candidate tag, `vX.Y.Z-rc.N`, as a
+/// pin, though Obeya's own releases have no rc stage today. The tag is kept
+/// as written, and a number of two digits reads.
+#[test]
+fn an_obeya_release_candidate_tag_loads() {
+    for tag in ["v1.0.0-rc.1", "v1.0.0-rc.10", "v1.0.0-rc.0", "v2.0.0-rc.1"] {
+        let s = obeya_release_repo(tag, "obeya-minisign.pub")
+            .load()
+            .unwrap_or_else(|p| panic!("{tag} refused: {p:#?}"));
+        let release = Obeya::of(&s).unwrap().section.release.unwrap();
+        assert_eq!(release.tag, tag);
+    }
+}
+
+/// A release candidate of a version below the floor is a release tag, and
+/// is refused for its order, not its shape.
+#[test]
+fn an_obeya_release_candidate_below_the_floor_is_refused() {
+    for below in ["v0.9.0-rc.1", "v0.9.9-rc.10"] {
+        refused(
+            &obeya_release_repo(below, "obeya-minisign.pub"),
+            &format!("[obeya.release] tag {below:?} is below v1.0.0-alpha.1"),
+        );
+    }
+}
+
+/// What the settings check takes as a release candidate is exactly `v`,
+/// three numbers, `-rc.` and a number: the `v` and `rc` in lowercase, a
+/// number after the dot, and no leading zero in any number.
+#[test]
+fn a_malformed_obeya_release_candidate_tag_is_refused() {
+    for bad in [
+        "v1.0.0-rc",
+        "v1.0.0-rc.",
+        "v1.0.0-rc1",
+        "v1.0.0-rc.01",
+        "v1.0.0-rc.1.1",
+        "v1.0.0-rc.x",
+        "v1.0.0-rc.1+build",
+        "1.0.0-rc.1",
+        "V1.0.0-rc.1",
+        "v1.0.0-RC.1",
+        "v1.0.0-Rc.1",
+        "v01.0.0-rc.1",
+    ] {
+        refused(
+            &obeya_release_repo(bad, "obeya-minisign.pub"),
+            &format!("[obeya.release] tag {bad:?} is not a release tag"),
+        );
+    }
+}
+
 #[test]
 fn an_obeya_value_of_yes_stops_loading() {
     let repo = workshop_repo();
@@ -4686,6 +4770,8 @@ fn warehouse_refuses_a_url_that_is_not_one() {
             "industry.toml",
             &format!("{INDUSTRY}{ARCHIVE}\n[warehouse]\nurl = {bad:?}\n"),
         );
+        // `key=x` in the query is no credential to redact's gate (a short
+        // value with no digit), so the URL check says what is wrong.
         refused(
             &repo,
             &format!(
@@ -5414,15 +5500,6 @@ fn the_per_role_apps_secrets_are_not_refused() {
                    INDUSTRY_GITHUB_APP_KEY=k\nGH_CYCLE_TOKEN=ghp_x\n";
     // industry upgrade unsets them (settings::unused_secrets).
     assert_eq!(settings::refused_secrets(secrets), Vec::<String>::new());
-    // The cycle token an older industry wrote in a factory's layer is said,
-    // not refused: factory create leaves it out.
-    assert_eq!(
-        settings::obsolete(secrets),
-        [
-            "GH_CYCLE_TOKEN is no longer used: industry acts as the app in [github]; \
-          remove it with industry secrets unset GH_CYCLE_TOKEN"
-        ]
-    );
 }
 
 #[test]

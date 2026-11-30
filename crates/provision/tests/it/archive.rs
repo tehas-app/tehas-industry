@@ -22,14 +22,21 @@ use provision::{
 };
 use testing::TestDir;
 
+/// What tehas's export prints when it copied nothing: its vendored sample.
+const EXPORT_EMPTY: &str = include_str!("../../../../vendor/tehas/api/export.empty.json");
+
+/// The export's answer with `next` as the cursor it names: tehas's own
+/// sample with that cursor in it.
+fn export_answer(next: &str) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(EXPORT_EMPTY).unwrap();
+    v["next"] = serde_json::json!(next);
+    v.to_string()
+}
+
 /// The answers a run of the export step gives: `next` is the cursor it
-/// names, and the count is what the export says it wrote.
-fn exported(cycles: u64, next: &str) -> Output {
-    out(
-        0,
-        &format!("{{\"cycles\":{cycles},\"next\":\"{next}\"}}"),
-        "",
-    )
+/// names.
+fn exported(next: &str) -> Output {
+    out(0, &export_answer(next), "")
 }
 
 fn out(status: i32, stdout: &str, stderr: &str) -> Output {
@@ -335,7 +342,7 @@ fn run_archive_at(
 /// tehas has no analytics, so the run stops at the cursor.
 fn steps(f: &Fake, tmp: &str, next: &str) {
     mktemp_answers(f, &format!("{tmp}\n"));
-    f.as_user_answer(&["bash", "-c"], exported(2, next));
+    f.as_user_answer(&["bash", "-c"], exported(next));
     no_analytics(f);
 }
 
@@ -593,10 +600,11 @@ fn the_next_of_an_export_is_a_cursor_or_nothing() {
         "not json",
         r#"["next":"1-1-1"]"#,
         "[]",
-        r#"{"next":"1-1"}"#,
-        r#"{"next":"garbage"}"#,
-        r#"{"next":""}"#,
-        r#"{"next":"1-1","cycles":"x"}"#,
+        r#"{"next":"1-1-1"}"#,
+        r#"{"api":1,"next":"1-1"}"#,
+        r#"{"api":1,"next":"garbage"}"#,
+        r#"{"api":1,"next":""}"#,
+        r#"{"api":1}"#,
     ] {
         let d = dir();
         let f = Fake::new();
@@ -835,7 +843,7 @@ fn an_export_with_nothing_new_keeps_the_cursor() {
     let d = dir();
     put_cursor(d.path(), "acme-web", "10-1-1");
     let f = Fake::new();
-    steps_plain(&f, "/tmp/industry-archive.exp", r#"{"cycles":0}"#);
+    steps_plain(&f, "/tmp/industry-archive.exp", &export_answer("10-1-1"));
 
     run_archive(&f, d.path()).unwrap();
 
@@ -922,7 +930,7 @@ fn an_answer_of_mktemp_that_is_not_its_own_name_stops_the_run() {
         let d = dir();
         let f = Fake::new();
         mktemp_answers(&f, answer);
-        f.as_user_answer(&["bash", "-c"], exported(1, "1-1-1"));
+        f.as_user_answer(&["bash", "-c"], exported("1-1-1"));
 
         let e = match run_archive(&f, d.path()) {
             Ok(()) => panic!("{why}: the answer was accepted"),
@@ -946,7 +954,7 @@ fn the_export_directory_mktemp_named_is_the_one_used_and_removed() {
     let d = dir();
     let f = Fake::new();
     mktemp_answers(&f, "/tmp/industry-archive.AbCdEfGh\n");
-    f.as_user_answer(&["bash", "-c"], exported(1, "1-1-1"));
+    f.as_user_answer(&["bash", "-c"], exported("1-1-1"));
     no_analytics(&f);
 
     run_archive(&f, d.path()).unwrap();
@@ -1029,7 +1037,7 @@ fn the_export_is_asked_and_not_run_to_the_terminal() {
 /// A run whose factory has analytics, its export answering as tehas does.
 fn analytics_steps(f: &Fake, tmp: &str) {
     mktemp_answers(f, &format!("{tmp}\n"));
-    f.as_user_answer(&["bash", "-c"], exported(2, "5-1-1"));
+    f.as_user_answer(&["bash", "-c"], exported("5-1-1"));
     f.containing(&api_cmd(), api(&["status", "analytics"]));
     for form in ["tehas analytics copy", "tehas analytics export"] {
         f.containing(

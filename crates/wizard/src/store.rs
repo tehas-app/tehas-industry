@@ -862,6 +862,22 @@ impl Store {
         self.used(factory, login, "filed", 1, now)
     }
 
+    /// Takes back one [`Store::note_filed`] of `now`, for a press that
+    /// filed nothing.
+    pub fn unnote_filed(&self, factory: &str, login: &str, now: i64) -> Result<(), String> {
+        self.db()
+            .execute(
+                "DELETE FROM uses WHERE rowid = (
+                     SELECT rowid FROM uses
+                     WHERE factory = ?1 AND login = ?2 AND at = ?3 AND what = 'filed'
+                     LIMIT 1
+                 )",
+                params![factory, login.to_ascii_lowercase(), now],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
     /// What one model call used, on the draft and on the factory's day.
     pub fn add_tokens(&self, draft: i64, tokens: u64, now: i64) -> Result<(), String> {
         let d = self.draft(draft)?.ok_or("store: no such draft")?;

@@ -34,6 +34,7 @@ pub mod disk;
 pub mod factory;
 pub mod mcp;
 pub mod settings_rules;
+pub mod store;
 
 #[cfg(test)]
 mod tests;
@@ -65,6 +66,8 @@ pub const HISTORY: &str = "history";
 pub const MCP_DASHBOARD_KEYS: &str = "mcp-dashboard-keys";
 /// `tehas state pack` and `tehas state unpack`, for adopting a factory.
 pub const STATE_MOVE: &str = "state-move";
+/// `tehas state check --json`, which adopt compares the two sides with.
+pub const STORE_CHECK: &str = "state-check";
 /// `tehas analytics`.
 pub const ANALYTICS: &str = "analytics";
 /// `tehasbot clean`, the factory's own cleaner (host/docs/api.md, "tehasbot
@@ -1531,6 +1534,28 @@ impl HistoryLines {
     /// holds only the bytes.
     pub fn read(shown: &str, stdout: &[u8]) -> Result<Self, String> {
         read_answer(shown, stdout, HistoryLines::parse)
+    }
+}
+
+/// `tehas export --json --after <cursor> <dir>`: what the archive keeps of
+/// it, the cursor to keep, which is the last run copied or the cursor given
+/// to `--after` when none was. The runs it copied are read from the
+/// directory, not from here.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Export {
+    pub(crate) api: V1,
+    pub next: String,
+}
+
+impl Export {
+    pub(crate) fn parse(json: &str) -> Result<Self, Error> {
+        Ok(serde_json::from_str(json)?)
+    }
+
+    /// What `tehas export --json` printed, read from the bytes it gave,
+    /// `shown` naming the command in the reason.
+    pub fn read(shown: &str, stdout: &[u8]) -> Result<Self, String> {
+        read_answer(shown, stdout, Export::parse)
     }
 }
 

@@ -15,6 +15,7 @@ mod question;
 mod refresh;
 mod settings_rules;
 mod start;
+mod store;
 mod tehas_samples;
 mod unknown_values;
 mod version;

@@ -531,7 +531,6 @@ fn github(args: &[String]) -> Option<ExitCode> {
             return code(1);
         }
     };
-    settings::obsolete(&secrets).iter().for_each(|w| say(w));
     let refused = settings::refused_secrets(&secrets);
     if !refused.is_empty() {
         refused.iter().for_each(|e| say(e));

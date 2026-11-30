@@ -1683,7 +1683,7 @@ fn settings_this_release_cannot_read_are_judged_by_the_new_release() {
             .any(|l| l.starts_with("this release cannot read the settings")),
         "{said:#?}"
     );
-    // What is no longer used is said only of settings this release read.
+    // No line tells a person to unset a name the upgrade unsets itself.
     assert!(
         !said
             .iter()

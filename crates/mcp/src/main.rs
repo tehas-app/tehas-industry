@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use factory_api::mcp as answers;
 use mcp::chat::{self, Answer, Chat, ChatError};
-use mcp::{Client, FactoryTool, McpError, SessionsAsk, records, records::Records, verbs};
+use mcp::{Client, FactoryTool, McpError, SessionsAsk, ToolArgs, records, records::Records, verbs};
 use net::now;
 use serde_json::Value;
 
@@ -113,7 +113,7 @@ const CHAT_POLL: Duration = Duration::from_secs(1);
 enum Command {
     Call {
         tool: String,
-        args: Value,
+        args: ToolArgs,
     },
     Status {
         json: bool,
@@ -221,11 +221,8 @@ fn parse(args: &[String]) -> Result<Command, String> {
     match args {
         [verb, tool, rest @ ..] if verb == "call" && !tool.is_empty() && rest.len() <= 1 => {
             let args = match rest.first() {
-                None => Value::Object(Default::default()),
-                Some(text) => match serde_json::from_str::<Value>(text) {
-                    Ok(v @ Value::Object(_)) => v,
-                    _ => return Err("the arguments are not a JSON object".into()),
-                },
+                None => ToolArgs::none(),
+                Some(text) => ToolArgs::parse(text)?,
             };
             Ok(Command::Call {
                 tool: tool.clone(),
@@ -606,9 +603,9 @@ enum Failure {
     Other(String),
 }
 
-async fn call(client: &Client, tool: &str, args: Value) -> Result<Value, Failure> {
+async fn call(client: &Client, tool: &str, args: &ToolArgs) -> Result<String, Failure> {
     client
-        .call(tool, args)
+        .call_text(tool, args)
         .await
         .map_err(|e| Failure::Mcp(tool.to_owned(), e))
 }
@@ -726,7 +723,7 @@ async fn health_page(client: &Client, code: u16) -> Result<Value, Failure> {
 async fn run(client: &Client, command: Command) -> Result<(), Failure> {
     match command {
         Command::Call { tool, args } => {
-            println!("{}", call(client, &tool, args).await?);
+            println!("{}", call(client, &tool, &args).await?);
         }
         Command::Status { json } => {
             match client.status().await.map_err(failed(FactoryTool::Status)) {

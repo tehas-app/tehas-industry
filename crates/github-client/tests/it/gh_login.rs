@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use github_client::ports::{GhLogin, MILLWRIGHT, api_root, blocking};
+use github_client::ports::{GhLogin, MILLWRIGHT, api_root, blocking, gh_files};
 use tehas_ports::Actor;
 use testing::fake_http::Answer;
 use testing::{TestDir, write_exe};
@@ -186,5 +186,23 @@ fn a_root_with_a_user_part_or_another_host_is_refused() {
         "https://api.github.com",
     ] {
         assert!(api_root(root).is_ok(), "{root} refused");
+    }
+}
+
+/// gh's files hold the token as one word: an empty token, or one that could
+/// add a line or a key to hosts.yml, is refused before any text is made.
+#[test]
+fn gh_files_take_a_token_of_one_word() {
+    let [config, hosts] = gh_files("ghs_abc").unwrap();
+    assert_eq!(config, ("config.yml", "version: \"1\"\n".to_owned()));
+    assert_eq!(
+        hosts,
+        (
+            "hosts.yml",
+            "github.com:\n    oauth_token: ghs_abc\n    git_protocol: https\n".to_owned()
+        )
+    );
+    for bad in ["", "ghs_x\nuser: other", "ghs x", "ghs_\u{e9}", "ghs_\t"] {
+        assert!(gh_files(bad).is_err(), "{bad:?}");
     }
 }

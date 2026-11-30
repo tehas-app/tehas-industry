@@ -238,6 +238,41 @@ async fn a_retry_is_commented_with_the_marker_then_started_from_the_host() {
     );
 }
 
+/// The comment a retry whose reason is `why` writes on a parked issue 7.
+async fn retry_comment(why: &str) -> String {
+    let w = parked(world(), 7, true);
+    let s = site(&w);
+    let index = synced(&s, BASE).await;
+    let answer = serde_json::json!({"decisions": [
+        {"issue": 7, "action": "retry", "why": why, "precedent": [{"issue": 3}]}
+    ]});
+    let model = canned(&answer.to_string());
+    let (report, said) = run(&s, &model, &index, &Host::default()).await;
+    report.unwrap();
+    assert!(said.is_empty(), "{said:?}");
+    let writes = writes(&w);
+    let (_, text, _) = note_of(&writes[0]).expect("a note");
+    text.to_owned()
+}
+
+/// The model's reason reaches the issue, which may be public, with every
+/// shape of secret hidden, as the site receives it (IND-G10 N7.2 X9).
+#[tokio::test(flavor = "current_thread")]
+async fn a_decision_comment_hides_every_secret_the_model_quotes() {
+    for s in redact::secret_samples() {
+        let text = retry_comment(&s.text).await;
+        assert!(!text.contains(&s.value), "{:?}: {text}", s.shape);
+        assert!(text.contains(redact::HIDDEN), "{:?}: {text}", s.shape);
+    }
+    let plain = redact::plain_lines().join("\n");
+    let text = retry_comment(&plain).await;
+    assert!(!text.contains(redact::HIDDEN), "{text}");
+    // A mention is broken as ever; every other line stands as it was.
+    for line in redact::plain_lines().iter().filter(|l| !l.contains('@')) {
+        assert!(text.contains(line.as_str()), "{line}: {text}");
+    }
+}
+
 const RETRY: &str = r#"{"decisions": [{"issue": 7, "action": "retry", "why": "Flaky.", "precedent": [{"issue": 3}]}]}"#;
 
 #[tokio::test(flavor = "current_thread")]

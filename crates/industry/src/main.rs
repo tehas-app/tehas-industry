@@ -100,7 +100,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   the store with the source's, runs bootstrap.sh user,
                   recreates the docs server and enables the units the source
                   had enabled. The source must be stopped and run the same
-                  tag; the machine's tehas must list state-move. Timers and
+                  tag; the machine's tehas must be one industry manages,
+                  which lists state-move among the rest. Timers and
                   paths stay stopped: run factory create next. --rehearse
                   passes --rehearse to pack and unpack, reports the store and
                   does nothing after, and leaves an inconsistent copy: destroy

@@ -19,6 +19,7 @@ chrono.workspace = true
 model-client = { path = "../model-client" }
 factory-api = { path = "../factory-api" }
 net = { path = "../net" }
+redact = { path = "../redact" }
 wire = { path = "../wire" }
 workshop-auth = { path = "../workshop-auth" }
 workshop-sessions = { path = "../workshop-sessions" }
@@ -28,6 +29,9 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 mcp = { path = "../mcp" }
+# Obeya's repository, the one a debug output is filed in, from its owner
+# (`provision::layout::release::OBEYA_REPO`).
+provision = { path = "../provision" }
 queue = { path = "../queue" }
 serde_json.workspace = true
 settings = { path = "../settings" }

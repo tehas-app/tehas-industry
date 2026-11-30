@@ -581,19 +581,17 @@ pub fn rukas_steps() -> Built<Vec<Step>> {
 /// for the token, so it is in no URL and no config. pi's gh directory is not
 /// touched: its token covers the factories only.
 pub fn clone_steps(c: &WorkshopMachine<'_>, token: &str) -> Built<Vec<Step>> {
+    let [config, hosts] = github_client::ports::gh_files(token)?.map(|(name, text)| {
+        put(&Put {
+            path: format!("{PULL_GH}/{name}"),
+            owner: USER,
+            mode: "0600",
+            text,
+        })
+    });
     Ok(vec![
-        put(&Put {
-            path: format!("{PULL_GH}/config.yml"),
-            owner: USER,
-            mode: "0600",
-            text: "version: \"1\"\n".to_owned(),
-        })?,
-        put(&Put {
-            path: format!("{PULL_GH}/hosts.yml"),
-            owner: USER,
-            mode: "0600",
-            text: format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n"),
-        })?,
+        config?,
+        hosts?,
         // A push URL that is no repository: the workshop only reads the clone.
         unless(
             user_step(

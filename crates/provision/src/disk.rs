@@ -33,14 +33,15 @@
 //!    says the share is unknown rather than guessing it.
 //! 3. What each running cycle writes, which names the writer. Each factory
 //!    is asked `tehas api` once a turn, and the answer is kept for [`act`].
-//!    A factory that lists `cycle-writes` is asked `tehas disk
-//!    --cycles --json` as its user, through the factory API: the containers
-//!    `tehas-work-<issue>`, each with its issue, its writable layer and what
-//!    it has written. One whose `tehas api` cannot be read, or does not list
-//!    it, is asked nothing more: who writes there is unknown. Industry makes
+//!    A factory industry manages (`Api::check_manageable`) is asked `tehas
+//!    disk --cycles --json` as its user, through the factory API: the
+//!    containers `tehas-work-<issue>`, each with its issue, its writable
+//!    layer and what it has written. One whose `tehas api` cannot be read,
+//!    or names a factory industry does not manage, is asked nothing more:
+//!    who writes there is unknown. Industry makes
 //!    no Docker call inside a factory to read it (issue #1010).
 //! 4. What ended in each factory since the last turn, by `tehas history
-//!    --json --after <cursor>` when its `tehas api` lists `history`. The
+//!    --json --after <cursor>`, of a factory industry manages. The
 //!    cursor is kept per factory in the finding. A factory with no cursor
 //!    yet, as on the first turn, is read whole once, and only a stop that
 //!    ended within [`ACT_AGAIN`] of the turn counts, so an upgrade does not
@@ -60,7 +61,7 @@
 //!
 //! The prune step's cleaner runs only when the step is on, never when it is
 //! unknown. Every run of the cleaner goes only to a factory whose `tehas api`
-//! lists the feature `clean`. It is bounded by [`STEP_TIMEOUT`] inside the
+//! names a factory industry manages. It is bounded by [`STEP_TIMEOUT`] inside the
 //! factory's machine and by [`STEP_BOUND`] on the call that carries
 //! it, not by the bound on a question. A run that fails is said, and the next
 //! factory still cleans. A clean owed for a stop that fails is tried again no
@@ -75,9 +76,7 @@ use settings::Settings;
 use settings::view::disk::{Line as DiskLine, Section as Disk};
 pub use wire::disk::{Fs, Hold, State, human};
 
-use factory_api::{
-    Api, CAP_DISK, CLEAN, CYCLE_WRITES, CycleKind, Cycles, DiskCycles, HISTORY, History,
-};
+use factory_api::{Api, CAP_DISK, CycleKind, Cycles, DiskCycles, History};
 
 use crate::backend::{Incus, Output};
 // The bound on the call that carries one action is the step bound of
@@ -200,11 +199,9 @@ pub struct Container {
 pub enum Via {
     /// `tehas disk --cycles --json`, through the factory API.
     Cycles,
-    /// Nothing: its `tehas api` could not be read, so it was asked nothing
-    /// more.
+    /// Nothing: its `tehas api` could not be read, or names a factory
+    /// industry does not manage, so it was asked nothing more.
     Api,
-    /// Nothing: its `tehas api` does not list `cycle-writes`.
-    Feature,
 }
 
 /// What `tehas api --json` answered a factory this turn, kept for [`act`]
@@ -243,10 +240,11 @@ impl Factory {
     /// all of it was read.
     fn writers_unread(&self) -> Option<String> {
         match self.via {
-            Via::Api => Some("its tehas api could not be read, so it was asked nothing".to_owned()),
-            Via::Feature => Some(format!(
-                "its tehas api does not list {CYCLE_WRITES:?}, so it was asked nothing"
-            )),
+            Via::Api => Some(
+                "its tehas api could not be read, or names a factory industry does not manage, \
+                 so it was asked nothing"
+                    .to_owned(),
+            ),
             Via::Cycles if !self.read => Some("tehas disk --cycles could not be read".to_owned()),
             Via::Cycles => {
                 let unread: Vec<String> = self
@@ -673,16 +671,12 @@ fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<St
         via: Via::Api,
         api: Asked(Some(api.clone())),
     };
-    match has(&api, CYCLE_WRITES) {
+    match manageable(&api) {
         Ok(()) => {
             f.via = Via::Cycles;
             read_cycles(r, incus, &mut f, unread);
         }
-        Err((true, e)) => unread.push(format!("{name}: {e}")),
-        Err((false, e)) => {
-            f.via = Via::Feature;
-            unread.push(format!("{name}: {e}"));
-        }
+        Err((_, e)) => unread.push(format!("{name}: {e}")),
     }
     f
 }
@@ -753,7 +747,8 @@ pub fn disk_stops(factory: &str, h: &History, had_cursor: bool, at: i64) -> Vec<
 }
 
 /// What ended in `f` since `cursor`, by `tehas history --json`, when its
-/// `tehas api` lists `history`: its stops for the disk and the cursor to keep.
+/// `tehas api` names a factory industry manages: its stops for the disk and
+/// the cursor to keep.
 /// A read that fails is put in `unread` and keeps the cursor.
 fn read_history<R: Runner>(
     r: &R,
@@ -768,14 +763,10 @@ fn read_history<R: Runner>(
         .0
         .clone()
         .unwrap_or_else(|| Err("not asked".to_owned()));
-    match has(&api, HISTORY) {
-        Ok(()) => {}
-        // An unreadable `tehas api` is already said by the read.
-        Err((true, _)) => return (Vec::new(), cursor.cloned()),
-        Err((false, e)) => {
-            unread.push(format!("{}: {e}", f.name));
-            return (Vec::new(), cursor.cloned());
-        }
+    // A `tehas api` that did not read, or names a factory industry does not
+    // manage, is already said by the read.
+    if manageable(&api).is_err() {
+        return (Vec::new(), cursor.cloned());
     }
     let args = match cursor {
         Some(c) => match factory_api::history_after(c) {
@@ -958,7 +949,8 @@ fn clean<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Outcome {
 /// The safe action: every factory's own cleaner when [`due`], and the
 /// cleaner of each factory a stop for its disk owes one whose run is
 /// [`Owed::ready`], whatever the prune step says. Only a factory whose
-/// `tehas api`, as the read asked it, lists `clean` is cleaned. One that does
+/// `tehas api`, as the read asked it, names a factory industry manages is
+/// cleaned. One that does
 /// not is said and left, and owes nothing more; one whose `tehas api` cannot
 /// be read is a failure. Each factory has its own Docker, so one that fails
 /// does not stop the next. Industry makes no Docker call here. Each run is put
@@ -994,7 +986,7 @@ pub fn act<R: Runner>(r: &R, s: &Settings, finding: &mut Finding) -> bool {
             .0
             .clone()
             .unwrap_or_else(|| api_of(r, &incus, &f.name));
-        let outcome = match has(&api, CLEAN) {
+        let outcome = match manageable(&api) {
             Ok(()) => clean(r, &incus, &f.name),
             Err((true, e)) => Outcome::Failed(e),
             Err((false, e)) => Outcome::NotRun(e),
@@ -1056,21 +1048,14 @@ fn api_of<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Result<Api, String>
     Api::read(&shown, &stdout)
 }
 
-/// Whether the factory's `tehas api` lists `feature`: Ok, or the line that
-/// says why not and whether that is a failure to read (true) or a factory
-/// without it.
-fn has(api: &Result<Api, String>, feature: &str) -> Result<(), (bool, String)> {
+/// Whether the factory's `tehas api` names a factory industry manages, by
+/// [`Api::check_manageable`]: Ok, or the line that says why not and whether
+/// that is a failure to read (true) or a factory that lacks a word of
+/// [`factory_api::NEEDED`] (false).
+fn manageable(api: &Result<Api, String>) -> Result<(), (bool, String)> {
     let api = api.as_ref().map_err(|e| (true, e.clone()))?;
-    if api.has(feature) {
-        Ok(())
-    } else {
-        Err((
-            false,
-            format!(
-                "its tehas does not list the feature {feature:?} in tehas api, so it was not asked"
-            ),
-        ))
-    }
+    api.check_manageable()
+        .map_err(|e| (false, format!("not managed: {e}, so it was not asked")))
 }
 
 /// The disk guard's state directory beside the loop's `--state`: the units

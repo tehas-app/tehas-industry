@@ -52,6 +52,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
+use redact::Secret;
 use settings::secrets::{random_id, same};
 use sha2::{Digest, Sha256};
 
@@ -76,30 +77,24 @@ pub const IDLE: i64 = 12 * 3600;
 /// so a flood of starts delays no one but the oldest of them.
 pub const STATES_MAX: usize = 1024;
 /// A signed-in person: their GitHub login and their user token, which the
-/// pages write to GitHub with.
-#[derive(Clone)]
+/// pages write to GitHub with. Its `Debug` shows the token as `Secret(..)`.
+#[derive(Clone, Debug)]
 pub struct Person {
     pub login: String,
-    token: String,
+    token: Secret,
 }
 
 impl Person {
     pub fn new(login: String, token: String) -> Person {
-        Person { login, token }
+        Person {
+            login,
+            token: Secret::new(token),
+        }
     }
 
     /// The person's GitHub token, for a write made as them.
     pub fn token(&self) -> &str {
-        &self.token
-    }
-}
-
-// The token is left out, so a log line of a Person never holds it.
-impl fmt::Debug for Person {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Person")
-            .field("login", &self.login)
-            .finish_non_exhaustive()
+        self.token.expose()
     }
 }
 
@@ -908,11 +903,12 @@ pub trait Served: Send + Sync {
 }
 
 /// What lets the wizard's service call the workshop's `/wizard/` routes, and the
-/// one origin the frame's code may be posted to.
+/// one origin the frame's code may be posted to. Its `Debug` shows the key
+/// as `Secret(..)`.
 pub struct WizardAccess {
     /// `[wizard] url`.
     pub origin: String,
-    key: String,
+    key: Secret,
     /// The factories whose dashboard shows the wizard. None given, none
     /// served: a factory not named here is not filed to.
     on: BTreeSet<String>,
@@ -922,7 +918,7 @@ impl WizardAccess {
     pub fn new(origin: String, key: String) -> WizardAccess {
         WizardAccess {
             origin,
-            key,
+            key: Secret::new(key),
             on: BTreeSet::new(),
         }
     }
@@ -946,7 +942,8 @@ impl WizardAccess {
 
     /// Whether an `X-Industry-Wizard` header holds the wizard's key.
     pub fn admits(&self, header: Option<&str>) -> bool {
-        !self.key.is_empty() && header.is_some_and(|h| same(h.as_bytes(), self.key.as_bytes()))
+        let key = self.key.expose();
+        !key.is_empty() && header.is_some_and(|h| same(h.as_bytes(), key.as_bytes()))
     }
 }
 
@@ -959,11 +956,12 @@ impl Served for WizardAccess {
     }
 }
 
-// The key is left out (rule 5).
+// The key shows as `Secret(..)` (rule 5).
 impl fmt::Debug for WizardAccess {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WizardAccess")
             .field("origin", &self.origin)
+            .field("key", &self.key)
             .finish_non_exhaustive()
     }
 }

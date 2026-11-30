@@ -311,34 +311,6 @@ fn the_script_without_the_binary_on_path_exits_78() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("needs industry-millwright on PATH"));
 }
 
-#[test]
-fn the_token_check_is_the_scripts() {
-    let long = "abcdefghijklmnopqrst";
-    for text in [
-        format!("ghp_{long}"),
-        format!("x gho_{long}u y"),
-        format!("ghs_{long}"),
-        format!("github_pat_{long}_x"),
-        format!("sk-{long}"),
-        format!("sk-ant-{long}"),
-        "-----BEGIN RSA PRIVATE KEY-----".to_owned(),
-        "-----BEGIN OPENSSH PRIVATE KEY-----".to_owned(),
-        "-----BEGIN PRIVATE KEY-----".to_owned(),
-    ] {
-        assert!(file_issue::holds_token(&text), "{text}");
-    }
-    for text in [
-        "ghp_short".to_owned(),
-        format!("ghx_{long}"),
-        format!("sk_{long}"),
-        "-----BEGIN PUBLIC KEY-----".to_owned(),
-        "-----BEGIN RSA\nPRIVATE KEY".to_owned(),
-        "a finding about tokens".to_owned(),
-    ] {
-        assert!(!file_issue::holds_token(&text), "{text}");
-    }
-}
-
 fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
     |k| {
         pairs
@@ -1004,4 +976,108 @@ fn a_component_s_label_is_a_mark_s_name_or_left_out() {
         ("MW_COMPONENTS", &format!("{too_long}=o/l")),
     ]));
     assert_eq!(only, Err("MW_COMPONENTS names no component".to_owned()));
+}
+
+/// Each sample of redact's corpus is refused with 65 at each place it could
+/// leave by: the body of `new` and `comment`, the title of `new`, and the
+/// search words. The refusal names the place, never the value, and nothing
+/// is asked of any site.
+#[tokio::test(flavor = "current_thread")]
+async fn every_sample_is_refused_at_each_field_before_any_request() {
+    let dir = TestDir::new("millwright-file-issue-secret");
+    let w = backlog().ticket(42, |t| t.title("a finding"));
+    let at = Sites::of(vec![(BACKLOG, site(&w))]);
+    let secret = dir.path().join("secret.md");
+    for sample in redact::secret_samples() {
+        let text = sample.text.as_str();
+        std::fs::write(&secret, text).unwrap();
+        let path = secret.display().to_string();
+        for args in [
+            vec!["new", "comp-a", "high", "t", path.as_str()],
+            vec!["comment", "42", path.as_str()],
+            vec!["new", "comp-a", "high", text, "BODY"],
+            vec!["search", text],
+        ] {
+            let (code, out, err) = run(&at, &dir, &args).await;
+            assert_eq!((code, out.as_str()), (file_issue::TOKEN, ""), "{text:?}");
+            assert!(err.contains("looks like a token or key"), "{err}");
+            assert!(!err.contains(&sample.value), "{err}");
+        }
+        let finding = |title: &str, body: &str| file_issue::Finding {
+            component: "comp-a".to_owned(),
+            severity: "high".to_owned(),
+            title: title.to_owned(),
+            text: body.to_owned(),
+            security: false,
+        };
+        for (f, place) in [
+            (finding("t", text), "the body"),
+            (finding(text, "a finding"), "the title"),
+        ] {
+            let stop = file_issue::file(&settings(), &at, &f).await.unwrap_err();
+            assert_eq!(stop.code, file_issue::TOKEN, "{text:?}");
+            assert!(stop.why.starts_with(place), "{stop:?}");
+            assert!(!stop.why.contains(&sample.value), "{stop:?}");
+        }
+        let stop = file_issue::comment(&settings(), &at, 42, text)
+            .await
+            .unwrap_err();
+        assert_eq!(stop.code, file_issue::TOKEN, "{text:?}");
+        let (found, failed) = file_issue::search(&settings(), &at, text).await;
+        let stop = failed.expect("refused");
+        assert!(found.is_empty());
+        assert_eq!(stop.code, file_issue::TOKEN, "{text:?}");
+        assert!(stop.why.starts_with("the search words"), "{stop:?}");
+    }
+    assert!(at.asked.lock().unwrap().is_empty(), "{:?}", at.asked);
+    assert!(writes(&w).is_empty());
+}
+
+/// What the old check refused inside a word is refused still: a GitHub
+/// token's or a model key's prefix with 20 or more after it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_token_inside_a_word_is_refused_as_before() {
+    let dir = TestDir::new("millwright-file-issue-inside");
+    let at = Sites::of(vec![(BACKLOG, site(&backlog()))]);
+    let tail = "abcdefghijklmnopqrst";
+    for p in redact::GITHUB_PREFIXES {
+        let words = format!("x{p}{tail}");
+        let (code, _, err) = run(&at, &dir, &["search", &words]).await;
+        assert_eq!(code, file_issue::TOKEN, "{words}: {err}");
+    }
+    let words = format!("task-{tail}");
+    let (code, _, err) = run(&at, &dir, &["search", &words]).await;
+    assert_eq!(code, file_issue::TOKEN, "{words}: {err}");
+    assert!(at.asked.lock().unwrap().is_empty(), "{:?}", at.asked);
+}
+
+/// A person's prose that names a key, a token or a header is filed and
+/// searched: the gate refuses only what looks like a credential.
+#[tokio::test(flavor = "current_thread")]
+async fn plain_prose_is_filed_commented_and_searched() {
+    let dir = TestDir::new("millwright-file-issue-prose");
+    let w = backlog().ticket(42, |t| t.title("a finding"));
+    let at = Sites::of(vec![
+        (BACKLOG, site(&w)),
+        ("o/a", site(&World::new().named("o/a"))),
+    ]);
+    let title = "the primary key: id is lost after a restart";
+    let body = "uses Bearer authentication.\nAuthorization: needed for every write.\n\
+                set the key=value pair; the token: one per factory.\n";
+    let path = dir.path().join("prose.md");
+    std::fs::write(&path, body).unwrap();
+    let path = path.display().to_string();
+    let (code, _, err) = run(&at, &dir, &["new", "comp-a", "high", title, &path]).await;
+    assert_eq!(code, 0, "{err}");
+    let made = filed(&w);
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].title, title);
+    let (code, _, err) = run(&at, &dir, &["comment", "42", &path]).await;
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = run(&at, &dir, &["search", "the primary key: id"]).await;
+    assert_eq!(code, 0, "{err}");
+    for line in redact::plain_lines() {
+        let (code, _, err) = run(&at, &dir, &["search", &line]).await;
+        assert_eq!(code, 0, "{line}: {err}");
+    }
 }

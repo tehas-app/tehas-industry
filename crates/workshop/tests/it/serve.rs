@@ -724,8 +724,8 @@ async fn serve_starts_pi_when_a_variable_is_not_unicode() {
     assert!(!has("INDUSTRY_TEST_UNRELATED="), "never pi's to read");
 }
 
-/// `Scrub` has tests of its own. This one is of the wiring: that what serve
-/// reads and what it mints reach the session's `Scrub`.
+/// `redact::Known` has tests of its own. This one is of the wiring: that what serve
+/// reads and what it mints reach the session's `Known`.
 #[tokio::test]
 async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
     let gh = fake::start(fake::Script::default());

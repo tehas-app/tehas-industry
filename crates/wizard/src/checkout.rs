@@ -249,7 +249,7 @@ fn write_askpass(dir: &Path, token: &Secret) -> Result<PathBuf, String> {
         .mode(0o600)
         .open(&file)
         .map_err(fail)?;
-    f.write_all(token.text().as_bytes()).map_err(fail)?;
+    f.write_all(token.expose().as_bytes()).map_err(fail)?;
     drop(f);
     let script = dir.join("askpass");
     let mut f = std::fs::OpenOptions::new()

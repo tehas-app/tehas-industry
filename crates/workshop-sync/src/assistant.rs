@@ -17,6 +17,7 @@
 //! no gateway key. What the model writes is data: it is shown as text, or
 //! read for a tool's name in a `match`.
 
+use factory_api::ISSUE_MAX;
 use factory_api::mcp::StatusAnswer;
 use queue::ticket::{self, Action};
 use serde_json::{Map, Value, json};
@@ -26,7 +27,7 @@ use model_client::{Failure, Gateway, Model};
 
 use crate::ports::Reads;
 use crate::store::{ChatKind, ChatRow};
-use crate::ticket_chat::{self, Fut, ISSUE_MAX, proposable};
+use crate::ticket_chat::{self, Fut, proposable};
 use tehas_ports::WorkItem;
 
 /// The rules and the voice the model is given.
@@ -81,7 +82,6 @@ pub const NO_ANSWER: &str =
     "The assistant could not answer just now. Send your message again in a minute.";
 
 const NO_TOOL: &str = "there is no such tool";
-const BAD_NUMBER: &str = "number must be a whole number from 1 to 999999999";
 const NO_TICKET: &str = "there is no such ticket in this project";
 const BAD_ENTRY: &str = "entry must be the id of a logbook entry, as read_ticket or the \
      ticket's logbook gives it";
@@ -526,6 +526,11 @@ fn error(why: &str) -> Value {
     json!({"error": why})
 }
 
+/// The refusal of an issue number, which names factory-api's bound.
+fn bad_number() -> String {
+    format!("number must be a whole number from 1 to {ISSUE_MAX}")
+}
+
 /// One call, run. A proposal comes back beside its result, for the turn to
 /// keep; nothing else comes out of a call. `proposed` is how many presses
 /// the turn has proposed, `edited` whether it proposed a change.
@@ -543,7 +548,7 @@ pub async fn run(
                 .as_u64()
                 .filter(|n| (1..=ISSUE_MAX).contains(n));
             let Some(n) = n else {
-                return (error(BAD_NUMBER), None);
+                return (error(&bad_number()), None);
             };
             match reads.ticket(n).await {
                 Ok(Some(issue)) => (ticket_summary(&issue, scope.number), None),
@@ -556,7 +561,7 @@ pub async fn run(
                 .as_u64()
                 .filter(|n| (1..=ISSUE_MAX).contains(n));
             let Some(n) = n else {
-                return (error(BAD_NUMBER), None);
+                return (error(&bad_number()), None);
             };
             let id = call.args["entry"]
                 .as_str()

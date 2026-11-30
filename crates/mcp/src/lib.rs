@@ -35,6 +35,26 @@ use net::Addrs;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 
+/// The arguments of a tool called by name: a JSON object, the only shape
+/// `tools/call` takes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ToolArgs(serde_json::Map<String, Value>);
+
+impl ToolArgs {
+    /// No arguments.
+    pub fn none() -> ToolArgs {
+        ToolArgs::default()
+    }
+
+    /// The arguments in `text`, refused unless it is a JSON object.
+    pub fn parse(text: &str) -> Result<ToolArgs, String> {
+        match serde_json::from_str::<Value>(text) {
+            Ok(Value::Object(map)) => Ok(ToolArgs(map)),
+            _ => Err("the arguments are not a JSON object".into()),
+        }
+    }
+}
+
 /// The revision the handshake asks for. The server also speaks 2026-07-28,
 /// which has no `initialize`; this client starts with one.
 pub const PROTOCOL: &str = "2025-11-25";
@@ -159,8 +179,17 @@ impl Client {
         })
     }
 
+    /// A tool called by name with `args`, for a person's own call
+    /// (`industry-mcp call`): its `structuredContent` as the server gave
+    /// it, one line of JSON. Industry's own reads go through the named
+    /// reads ([`FactoryTool`]), which type their answers.
+    pub async fn call_text(&self, tool: &str, args: &ToolArgs) -> Result<String, McpError> {
+        let answer = self.call(tool, Value::Object(args.0.clone())).await?;
+        Ok(answer.to_string())
+    }
+
     /// The `structuredContent` of the tool `tool` called with `args`.
-    pub async fn call(&self, tool: &str, args: Value) -> Result<Value, McpError> {
+    pub(crate) async fn call(&self, tool: &str, args: Value) -> Result<Value, McpError> {
         let (mut conn, mut tools, fresh) = self.ready().await?;
         // A list kept from earlier may predate an upgrade that added the
         // tool, so it is asked for once more before the tool is called
