@@ -1443,8 +1443,9 @@ Not on the list, and gone with it, all internal: `settings::GITHUB_APP_ID`,
 `settings::app_id_in` and the private `app_id_of` and `app_id_with`, the
 `secrets` argument of `settings::app_id`, of
 `settings::view::push::acting_app_id` and of the engineer's and Obeya's
-views' `app_id`, `settings::obsolete` (the warning that `GH_CYCLE_TOKEN`
-was set, which the upgrade's unset replaces), the workshop's `config::app_id` and the upgrade's `old_app_id`. No
+views' `app_id`, the `Settings` argument of `settings::obsolete` (the
+function went later, with its warning that `GH_CYCLE_TOKEN` was set), the
+workshop's `config::app_id` and the upgrade's `old_app_id`. No
 `factory-api` item changes, so the end-to-end tests are not affected. The
 distinctive names are in `retired.names`; the secret's name stays off it,
 since the rewrite names it.
