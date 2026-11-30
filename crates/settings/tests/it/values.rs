@@ -336,6 +336,34 @@ fn a_word_written_straight_after_an_expansion_counts() {
 }
 
 #[test]
+fn punctuation_straight_after_an_expansion_is_no_word_of_the_file() {
+    // A credential word holds letters, digits and `_-.+=~`. What follows an
+    // expansion past them, such as a URL's `@host` or a JSON value's closing
+    // quote, is no part of the secret.
+    let lines = [
+        "TEHAS_URL=\"https://user:${TEHAS_PASS}@host\"",
+        "TEHAS_URL=\"https://user:${TEHAS_PASS}@host/path\"",
+        "NOTE='{\"apiKey\":\"${TEHAS_X}\"}'",
+        "NOTE=\"Bearer ${TEHAS_X}\";",
+        "NOTE=\"--password ${TEHAS_X}/path\"",
+    ];
+    let mut refused = Vec::new();
+    for line in lines {
+        for file in ["instance.env", "millwright.env"] {
+            let repo = Repo::new();
+            let text = if file == "instance.env" {
+                format!("{ENV}{line}\n")
+            } else {
+                format!("{line}\n")
+            };
+            repo.write(&format!("factories/acme-web/{file}"), &text);
+            refused.extend(repo.problems().into_iter().map(|p| format!("{line}: {p}")));
+        }
+    }
+    assert_eq!(refused, Vec::<String>::new());
+}
+
+#[test]
 fn a_commented_copy_of_a_variable_names_its_line() {
     // The comment's `NOTE=` is no assignment, though a real one has the
     // same value, so the line is named beside the variable.

@@ -3355,10 +3355,36 @@ fn expansion_defaults(text: &str) -> Vec<Range<usize>> {
     found
 }
 
+/// Whether `c` can stand in a credential word: a letter, a digit or one of
+/// `_-.+=~`. A `/` is left out, so a path after an expansion is no word of
+/// the file.
+fn is_credential_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '=' | '~')
+}
+
+/// Where the span of `text` that redact ends at `end` stops for
+/// [`is_expansion`]: past the `}` of an expansion redact cut, then on
+/// through the characters a credential word holds. So a word written
+/// straight after an expansion counts, and punctuation after it, such as
+/// a URL's `@host` or a closing quote, does not.
+fn span_end(text: &str, start: usize, end: usize) -> usize {
+    let mut end = end;
+    let span = &text[start..end];
+    if let Some(open) = span.rfind("${")
+        && !span[open..].contains('}')
+        && let Some(close) = text[end..].find(['}', '\n'])
+        && text[end + close..].starts_with('}')
+    {
+        end += close + 1;
+    }
+    text[end..]
+        .find(|c: char| !is_credential_char(c))
+        .map_or(text.len(), |i| end + i)
+}
+
 /// The spans of `text`, a file the shell sources or one value of it, that
-/// look secret and are not read from elsewhere when it runs. A span is read
-/// on to the end of its word, so that redact's end of a value at `}` keeps
-/// no word written straight after an expansion out of it.
+/// look secret and are not read from elsewhere when it runs. Each span is
+/// read on to [`span_end`] before [`is_expansion`] sees it.
 fn secret_spans(text: &str) -> Vec<(redact::Shape, Range<usize>)> {
     let defaults = expansion_defaults(text).into_iter().flat_map(|d| {
         redact::find(&text[d.clone()])
@@ -3368,12 +3394,7 @@ fn secret_spans(text: &str) -> Vec<(redact::Shape, Range<usize>)> {
     redact::find(text)
         .into_iter()
         .chain(defaults)
-        .filter(|(_, r)| {
-            let end = text[r.end..]
-                .find(char::is_whitespace)
-                .map_or(text.len(), |i| r.end + i);
-            !is_expansion(&text[r.start..end])
-        })
+        .filter(|(_, r)| !is_expansion(&text[r.start..span_end(text, r.start, r.end)]))
         .collect()
 }
 
