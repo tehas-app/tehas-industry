@@ -558,16 +558,13 @@ async fn a_known_secret_is_kept_out_of_the_transcript_and_the_lines() {
 /// the chat's lines and the sender's answer, once both are kept.
 async fn answered_with(reply: &str) -> (Vec<Line>, String) {
     let d = dir();
-    // The reply is read from the deltas; the end only closes the message.
+    // The reply is read from the deltas, and the settle ends the turn.
     let text = serde_json::to_string(reply).unwrap();
     let records = [
         r#"{"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}"#
             .to_owned(),
         format!(
             r#"{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","delta":{text}}}}}"#
-        ),
-        format!(
-            r#"{{"type":"message_end","message":{{"role":"assistant","stopReason":"stop","content":[{{"type":"text","text":{text}}}]}}}}"#
         ),
         r#"{"type":"agent_settled"}"#.to_owned(),
     ]
