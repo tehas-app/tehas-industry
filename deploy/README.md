@@ -373,11 +373,12 @@ not stop a cycle, so a running cycle stays active and `unpack` refuses with
 its name. Then it runs one pipe: `tehas state pack -`
 on the source over `ssh -o BatchMode=yes` into `tehas state unpack -` on the
 machine as the factory's user. The remote command first sources
-`~/tehas/env.sh`, as a non-interactive ssh must. The source must be stopped,
-and the machine's tehas must list `state-move` and `state-check` in
-`tehas api --json`. The
-checks of tag, schema and active units are `pack`'s and `unpack`'s. A `--from`
-that is not `user@host` exits 78 before anything runs.
+`~/tehas/env.sh`, as a non-interactive ssh must. The source must be
+stopped. The machine's tehas must be one industry manages, listing every
+feature industry needs in `tehas api --json` (`state-move` among them), and
+it must list `state-check` too. The checks of tag, schema and active units
+are `pack`'s and `unpack`'s. A `--from` that is not `user@host` exits 78
+before anything runs.
 
 Once the state has arrived, `adopt`:
 

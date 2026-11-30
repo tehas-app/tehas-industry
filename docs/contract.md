@@ -1086,9 +1086,9 @@ Not on the list, and gone with it:
 `factory adopt`'s `store_schema` and `read_store_schema`, and nothing but
 tests read those. Adopt then checked the store through the store's own
 `store check` on both sides, as before. Since the rc.1 batch (#2026) adopt
-asks `tehas state check --json` on both sides again, through factory-api's
-`state_check` module, so it runs no program of tehas's but the API, and it
-refuses a machine whose tehas does not list `state-check`.
+asks `tehas state check --json` on both sides again, through
+`factory_api::store` (`StoreCheck`), so it runs no program of tehas's but
+the API, and it refuses a machine whose tehas does not list `state-check`.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
@@ -2691,8 +2691,8 @@ the 1.0 plan's path in the rules (#1797), the changelog's runbook order
 `retired.names`'s header that the architecture script is not scanned
 (#1777), internal names joining `retired.names` (#1868, #1894, and
 #2001's `Secret` methods), the "Changed in 2.0" entries for the rows
-this list had marked no (#1997), and this list's rows through #2006 with
-the secrets section (#2017).
+this list had marked no (#1997), this list's rows through #2006 with the
+secrets section (#2017), and the rc.1 version and changelog (#2025).
 
 ## Appendix: notes from the first draft
 
