@@ -2,7 +2,7 @@
 //! the machine port's fake, in what order, and what it refuses before it
 //! runs any.
 
-use crate::common::{OnPort, api_needed, step_line, words};
+use crate::common::{OnPort, step_line, words};
 
 use std::process;
 
@@ -44,6 +44,23 @@ fn target() -> Target {
     Target::Factory(MachineName::new("acme-web").unwrap())
 }
 
+/// `tehas state check --json`, as factory-api names it.
+fn check() -> String {
+    factory_api::factory::shown(&factory_api::store::store_check_args())
+}
+
+/// What `tehas api` answers on a machine adopt can move into: every
+/// feature industry needs and `state-check`, but those in `without`.
+fn api(without: &[&str]) -> String {
+    let features: Vec<&str> = factory_api::NEEDED
+        .into_iter()
+        .chain([factory_api::STORE_CHECK])
+        .filter(|f| !without.contains(f))
+        .collect();
+    serde_json::json!({"api": 1, "tehas": "v2.0.0", "repo": "acme/web", "features": features})
+        .to_string()
+}
+
 /// The machine, running with its user, whose tehas answers `tehas api` with
 /// `api`; and a source that lists its units and checks its store.
 fn host(api: String) -> OnPort {
@@ -63,7 +80,7 @@ fn host(api: String) -> OnPort {
         })
     });
     h.answer_containing("list-unit-files", 0, UNITS);
-    h.answer_containing("libexec/store check", 0, STORE);
+    h.answer_containing(&check(), 0, STORE);
     h
 }
 
@@ -116,7 +133,7 @@ fn a_bad_source_is_not_a_valid_source() {
 
 #[test]
 fn a_factory_without_state_move_is_refused() {
-    let h = host(api_needed(&["state-move"]));
+    let h = host(api(&["state-move"]));
     let err = run(&h, false).0.unwrap_err();
     assert!(err.contains("state-move"), "{err}");
     assert!(!h.ran("bash"), "nothing is copied");
@@ -126,7 +143,7 @@ fn a_factory_without_state_move_is_refused() {
 
 #[test]
 fn adopt_runs_the_steps_when_the_machine_has_state_move() {
-    let h = host(api_needed(&[]));
+    let h = host(api(&[]));
     run(&h, false).0.unwrap();
     let calls = h.all();
     let stop = calls
@@ -140,7 +157,7 @@ fn adopt_runs_the_steps_when_the_machine_has_state_move() {
 
 #[test]
 fn a_failed_pipe_fails_the_adopt() {
-    let h = host(api_needed(&[]));
+    let h = host(api(&[]));
     h.answer("bash -c", 3, "");
     let err = run(&h, false).0.unwrap_err();
     assert!(err.contains("192.0.2.7"), "{err}");
@@ -262,7 +279,7 @@ fn a_source_whose_units_cannot_be_read_stops_before_anything_moves() {
         (0, "", "no enabled tehas unit"),
         (0, "evil;id enabled enabled\n", "evil;id"),
     ] {
-        let h = host(api_needed(&[]));
+        let h = host(api(&[]));
         h.answer_containing("list-unit-files", status, listing);
         let err = run(&h, false).0.unwrap_err();
         assert!(err.contains(says), "{err}");
@@ -291,7 +308,7 @@ fn the_units_are_the_names_of_tehas_alone() {
 
 #[test]
 fn after_the_move_the_tools_docs_and_units_follow() {
-    let h = host(api_needed(&[]));
+    let h = host(api(&[]));
     let (r, said) = run(&h, false);
     r.unwrap();
     let calls = h.all();
@@ -357,7 +374,7 @@ fn nothing_after_the_move_starts_a_unit() {
 
 #[test]
 fn a_rehearsal_reports_the_store_and_does_nothing_more() {
-    let h = host(api_needed(&[]));
+    let h = host(api(&[]));
     let (r, said) = run(&h, true);
     r.unwrap();
     assert!(
@@ -382,7 +399,7 @@ fn a_rehearsal_reports_the_store_and_does_nothing_more() {
 /// of the source.
 #[test]
 fn no_machine_stops_before_the_source_is_asked() {
-    let h = host(api_needed(&[]));
+    let h = host(api(&[]));
     h.port.machine(&target(), Presence::Missing);
     let err = run(&h, false).0.unwrap_err();
     assert!(
@@ -395,11 +412,11 @@ fn no_machine_stops_before_the_source_is_asked() {
 
 #[test]
 fn a_store_that_differs_stops_before_the_rest() {
-    let h = host(api_needed(&[]));
+    let h = host(api(&[]));
     h.answer_containing(
-        "ssh -o BatchMode=yes -- boss@192.0.2.7 TEHAS_HOME",
+        &source_check(),
         0,
-        r#"{"schema":9,"integrity":"ok","rows":{"issues":4,"meta":6}}"#,
+        &STORE.replace(r#""issues":3"#, r#""issues":4"#),
     );
     let err = run(&h, false).0.unwrap_err();
     assert!(err.contains("the state is on the machine"), "{err}");
@@ -409,7 +426,9 @@ fn a_store_that_differs_stops_before_the_rest() {
 
 #[test]
 fn the_report_holds_the_store_to_the_source() {
-    let ok = |rows: &str| format!(r#"{{"schema":9,"integrity":"ok","rows":{rows}}}"#);
+    let ok = |rows: &str| {
+        format!(r#"{{"api":1,"verb":"check","ok":true,"schema":9,"integrity":"ok","rows":{rows}}}"#)
+    };
     let line = store_report(Some(&ok(r#"{"a":1,"b":2}"#)), &ok(r#"{"a":1,"b":2}"#)).unwrap();
     assert_eq!(
         line,
@@ -423,23 +442,91 @@ fn the_report_holds_the_store_to_the_source() {
     let err = store_report(Some(&ok(r#"{"a":1}"#)), &ok(r#"{"a":1,"b":2}"#)).unwrap_err();
     assert!(err.contains("b 0 here 2"), "{err}");
 
-    let bad = r#"{"schema":9,"integrity":"page 3 is corrupt","rows":{}}"#;
+    let bad = r#"{"api":1,"verb":"check","ok":true,"schema":9,"integrity":"page 3 is corrupt","rows":{"a":1}}"#;
     let err = store_report(None, bad).unwrap_err();
     assert!(
         err.contains("the machine") && err.contains("page 3"),
         "{err}"
     );
-    let err = store_report(Some(bad), &ok("{}")).unwrap_err();
+    let err = store_report(Some(bad), &ok(r#"{"a":1}"#)).unwrap_err();
     assert!(
         err.contains("the source") && err.contains("page 3"),
         "{err}"
     );
 
-    let other = r#"{"schema":8,"integrity":"ok","rows":{}}"#;
+    let other = ok(r#"{"a":1}"#).replace(r#""schema":9"#, r#""schema":8"#);
     assert!(
-        store_report(Some(other), &ok("{}"))
+        store_report(Some(&other), &ok(r#"{"a":1}"#))
             .unwrap_err()
             .contains("schema 8")
     );
     assert!(store_report(None, "").unwrap_err().contains("no report"));
+}
+
+/// The store is checked through the factory API on both sides, never by
+/// running the store's own binary in the factory's tree (AGENTS.md rule 1).
+#[test]
+fn the_store_is_checked_by_the_factory_api_on_both_sides() {
+    let h = host(api(&[]));
+    run(&h, false).0.unwrap();
+    let all = h.all();
+    assert!(!all.iter().any(|c| c.contains("libexec")), "{all:?}");
+    let checks: Vec<String> = all.into_iter().filter(|r| r.contains(&check())).collect();
+    assert_eq!(checks.len(), 2, "{checks:?}");
+    assert!(
+        checks
+            .iter()
+            .any(|r| r.starts_with("ssh -o BatchMode=yes -- boss@192.0.2.7 ")),
+        "{checks:?}"
+    );
+}
+
+/// A machine whose tehas cannot answer the check is refused before its
+/// units are stopped or anything is copied: fail closed.
+#[test]
+fn a_machine_without_state_check_is_refused_before_anything_moves() {
+    let h = host(api(&["state-check"]));
+    let err = run(&h, false).0.unwrap_err();
+    assert!(err.contains("state-check"), "{err}");
+    assert!(!h.ran("bash"), "nothing is copied");
+    assert!(!h.ran("ssh"));
+    assert!(!ran_in(&h, "systemctl"));
+}
+
+/// The store check over ssh on the source.
+fn source_check() -> String {
+    let args = factory_api::store::store_check_args().join(" ");
+    format!("ssh -o BatchMode=yes -- boss@192.0.2.7 . ~/tehas/env.sh && ~/tehas/bin/tehas {args}")
+}
+
+/// A store that fails its check prints no object and exits 1, with the
+/// store's words on standard error: the adopt stops on the failure, never
+/// on a report it reads into the exit, and goes no further.
+#[test]
+fn a_store_that_fails_its_check_on_the_machine_stops_the_adopt() {
+    let h = host(api(&[]));
+    h.answer_containing(&check(), 1, "");
+    h.answer_containing(&source_check(), 0, STORE);
+    let err = run(&h, false).0.unwrap_err();
+    assert!(
+        err.starts_with("the state is on the machine, but "),
+        "{err}"
+    );
+    assert!(err.contains(&check()), "{err}");
+    assert!(err.contains("exit 1"), "{err}");
+    assert!(!ran_in(&h, "bootstrap.sh"));
+}
+
+#[test]
+fn a_store_that_fails_its_check_on_the_source_stops_the_adopt() {
+    let h = host(api(&[]));
+    h.answer_containing(&source_check(), 1, "");
+    let err = run(&h, false).0.unwrap_err();
+    assert!(
+        err.starts_with("the state is on the machine, but "),
+        "{err}"
+    );
+    assert!(err.contains("the source"), "{err}");
+    assert!(err.contains("exit 1"), "{err}");
+    assert!(!ran_in(&h, "bootstrap.sh"));
 }

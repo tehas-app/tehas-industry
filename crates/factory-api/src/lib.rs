@@ -34,6 +34,7 @@ pub mod disk;
 pub mod factory;
 pub mod mcp;
 pub mod settings_rules;
+pub mod store;
 
 #[cfg(test)]
 mod tests;
@@ -65,6 +66,8 @@ pub const HISTORY: &str = "history";
 pub const MCP_DASHBOARD_KEYS: &str = "mcp-dashboard-keys";
 /// `tehas state pack` and `tehas state unpack`, for adopting a factory.
 pub const STATE_MOVE: &str = "state-move";
+/// `tehas state check --json`, which adopt compares the two sides with.
+pub const STORE_CHECK: &str = "state-check";
 /// `tehas analytics`.
 pub const ANALYTICS: &str = "analytics";
 /// `tehasbot clean`, the factory's own cleaner (host/docs/api.md, "tehasbot

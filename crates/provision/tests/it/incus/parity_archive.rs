@@ -299,9 +299,24 @@ const FROM: &str = "tehas@old";
 const TREE: &str = "/home/tehas/tehas/current";
 const UNITS: &str = "ssh -o BatchMode=yes -- tehas@old . ~/tehas/env.sh && systemctl --user \
                      list-unit-files --state=enabled --plain --no-legend 'tehas-*'";
-const SOURCE_STORE: &str = "ssh -o BatchMode=yes -- tehas@old TEHAS_HOME=$HOME/tehas \
-                            $HOME/tehas/libexec/store check";
-const STORE: &str = r#"{"integrity":"ok","schema":9,"rows":{"issues":3}}"#;
+/// The store check over ssh on the source.
+fn source_store() -> String {
+    let args = factory_api::store::store_check_args().join(" ");
+    format!("ssh -o BatchMode=yes -- tehas@old . ~/tehas/env.sh && ~/tehas/bin/tehas {args}")
+}
+const STORE: &str =
+    r#"{"api":1,"verb":"check","ok":true,"schema":9,"integrity":"ok","rows":{"issues":3}}"#;
+
+/// The machine's `tehas api --json` answer: every feature industry needs,
+/// and the `state-check` adopt compares the stores with.
+fn api_adopt() -> String {
+    let mut api: serde_json::Value = serde_json::from_str(&crate::common::api_needed(&[])).unwrap();
+    api["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(factory_api::STORE_CHECK.into());
+    api.to_string()
+}
 
 /// The machine's `tehas api --json`, as the factory's user.
 fn probe() -> String {
@@ -312,7 +327,7 @@ fn probe() -> String {
 fn store_check() -> String {
     user(
         "/home/tehas",
-        "env TEHAS_HOME=/home/tehas/tehas /home/tehas/tehas/libexec/store check",
+        &factory_api::factory::shown(&factory_api::store::store_check_args()),
     )
 }
 
@@ -351,10 +366,10 @@ fn source() -> Rec {
     Rec::default()
         .with(ID_U, 0, "1001\n", "")
         .with(ID_G, 0, "1002\n", "")
-        .with(&probe(), 0, &crate::common::api_needed(&[]), "")
+        .with(&probe(), 0, &api_adopt(), "")
         .with(UNITS, 0, "tehas-dispatch.timer enabled enabled\n", "")
         .with(&store_check(), 0, STORE, "")
-        .with(SOURCE_STORE, 0, STORE, "")
+        .with(&source_store(), 0, STORE, "")
 }
 
 fn adopt_saying(r: &Rec) -> (Result<(), String>, Vec<String>) {
@@ -393,7 +408,7 @@ fn an_adopt_asks_and_says_as_at_a5044f55() {
             ),
             ("run_last_error_within 7200s", &pipe()),
             ("ask", &store_check()),
-            ("ask", SOURCE_STORE),
+            ("ask", &source_store()),
             (
                 "run_env_within 7200s",
                 &limited(TREE, "./bootstrap.sh user", 7200)
