@@ -75,3 +75,60 @@ fn a_new_token_joins_and_old_ones_leave_in_time() {
     assert_eq!(s.clean(&token(99)), REMOVED);
     assert_eq!(s.clean(&token(0)), token(0), "the list does not grow");
 }
+
+#[test]
+fn every_character_is_found_as_serde_json_writes_it() {
+    // Scrub is redact's Known, which escapes as serde_json does with no JSON
+    // crate of its own; this shows each character is found as serde_json
+    // writes it.
+    let chars = (1u32..0x80)
+        .chain([0x85, 0xa0, 0xe9, 0x2028, 0x1f600])
+        .filter_map(char::from_u32)
+        // A line break splits a secret into lines, which another test holds.
+        .filter(|c| !matches!(c, '\n' | '\r'));
+    for c in chars {
+        let key = format!("made{c}up-0123456789abcdef");
+        let s = Scrub::default();
+        s.add(&key);
+        let record = serde_json::json!({ "output": format!("x {key} y") }).to_string();
+        let clean = s.clean(&record);
+        assert!(clean.contains(REMOVED), "{:?}: {clean}", c);
+        assert!(!clean.contains("0123456789abcdef"), "{:?}: {clean}", c);
+    }
+}
+
+#[test]
+fn redact_mask_is_mask_secrets_with_private_keys_and_jwts() {
+    use redact::Shape;
+    use workshop_sessions::scrub::mask_secrets;
+    let mut same: Vec<String> = redact::plain_lines();
+    let mut more = Vec::new();
+    for s in redact::secret_samples() {
+        if matches!(s.shape, Shape::PrivateKey | Shape::Jwt) {
+            more.push(s);
+        } else {
+            same.push(s.text);
+        }
+    }
+    same.extend(
+        [
+            "GITHUB_TOKEN=abc123",
+            "export API_KEY='a b c'",
+            r#"{"password": "hunter2", "user": "j"}"#,
+            "apiKey=xyz&page=2",
+            "--password=abc",
+            r#"{\"token\":\"t0k\"}"#,
+            "Authorization: Bearer abc.def",
+            "sent Bearer abc.def.ghi ok",
+            "TOKEN=a TOKEN=b\nkey: c --secret d\n\nhttps://u:p@h/x",
+        ]
+        .map(str::to_owned),
+    );
+    for text in same {
+        assert_eq!(redact::mask(&text), mask_secrets(&text), "{text}");
+    }
+    for s in more {
+        assert!(!redact::mask(&s.text).contains(&s.value), "{:?}", s.shape);
+        assert!(mask_secrets(&s.text).contains(&s.value), "{:?}", s.shape);
+    }
+}

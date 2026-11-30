@@ -4,8 +4,9 @@
 
 use workshop_sessions::scrub::mask_secrets;
 
-/// The one repository a debug output is filed in. A fork changes it here.
-pub const REPO: &str = "tehas-app/tehas-obeya";
+/// The one repository a debug output is filed in: Obeya's, as its release
+/// layout names it. A fork changes it there.
+pub const REPO: &str = provision::layout::release::OBEYA_REPO;
 /// The most characters of a title.
 pub const TITLE_MAX: usize = 200;
 /// The most characters of each of the person's two answers.

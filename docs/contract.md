@@ -598,10 +598,10 @@ generator's `NOT_PUBLIC` as building.
   `skills`, `labels`), what a chat host appends to its system message from
   the plugin skills. `PluginSkills::shaping` builds it, so it is building
   in 2.x with the skills it serves.
-- Machine setup: `[backend]` (`image`, `kind`, `platform`, `release_repo`,
-  `user`) in industry.toml and `[machine]` (`packages`, `ssh_keys`) in
-  factory.toml. Building in 2.x, so machine setup can move to tehas-infra
-  before 3.0 (the owner, 2026-11-25). They work as before; a 2.x release
+- Machine setup: `[backend]` (`image`, `kind`, `platform`, `project`,
+  `release_repo`, `user`) in industry.toml and `[machine]` (`packages`,
+  `ssh_keys`) in factory.toml. Building in 2.x, so machine setup can move
+  to tehas-infra before 3.0 (the owner, 2026-11-25). They work as before; a 2.x release
   may change or move them. `kind` takes `incus` only today: another kind
   is refused, so a new one is an addition. When machine setup moves, its
   names join tehas-infra's contract, not this list.
@@ -2440,6 +2440,10 @@ changes:
 | A run on a machine has a bound | behaviour | Operators. The install's runs, a service container's runs, `useradd` and `daemon-reload`, a start, the disk guard's cycles read and archive's removal of its export each end at a bound, where they had none or the host's alone; the machine ends a run a little before the host does. A launch, a push, a program's install, a resize, a device change and the bridge probe's launch each end at a bound of their own since IND-G1 B1, where they ended at the host's 30 min alone: a launch and a push keep 30 min, and the others end sooner. A copy down keeps the bound it had until IND-B1. The figures are in CHANGELOG.md |
 | The words of a failed machine step | log line | Operators. A call with no answer says `<what>: incus: no answer in <bound>`, and a write with a bound of its own adds `, the bound on <the write>`, a run ended in the machine `<what>: ended by its limit: <its last line>`, and a failed start quotes Incus's own words. A limit Incus would not take stops `factory create` |
 | What is asked of Incus | behaviour | Operators reading Incus's log. The doctor, init's next lines and the workshop's container check ask an instance's state (`query /1.0/instances/<n>/state`), where they asked `incus info`; the network device step runs a `device set` after an override |
+| How long a failure's words are | log line | Operators. A failed machine step says one line: what it was about, then the exit and the first line of Incus's standard error, that text cut at 256 characters. The doctor, init and the upgrade say their machine failures this way since they went through the port |
+| What reads as a missing machine | behaviour | Operators. Only Incus's own whole line for an instance that is not there: `Error: Instance not found`, or Incus 7.6's `Error: Failed to fetch instance "<n>" in project "<p>": Instance not found`. That second line on an exec reads as a missing machine, where it read as the guest's exit 1. Any other failure of the read is a fault that names the question and quotes Incus's line: `Error: Project not found`, which a host answers when its client has selected a project that is not there, read every machine as missing, and now the destroy question and the resize check say it. The hold read and the upgrade's removal fault on it too, where they took it for a machine gone |
+| A machine read that cannot answer | behaviour, log line | Operators. Whether a machine or container is there is the port's strict read's answer. The doctor fails with `<factory>: <why>`, where a broken read passed the factory as not made yet and skipped its size and slice checks. The upgrade says `cannot tell whether the workshop container is here: <why>; workshop create brings it up`, where it said `no workshop container here`. A state that says a machine is gone while the host's list has it is said, `its state says it is not there and the host's list says it is`, by the doctor, by a factory command's read of its machine and by the resize |
+| A root disk usage of -1 | behaviour | Operators reading the disk guard. Incus's -1 reads in the port as not known, never as 0. The disk guard, which reads that figure through the port since #1854, says `how much of the disk the factories hold is unknown: no usage for <factory>` for it, as it did before, so no answer changed |
 
 No public name of the surface changes. provision's own names that went
 on the way (the old step forms, the boot poll and the sizes of create,
@@ -2458,8 +2462,11 @@ limit, drain, api and status reads and its limit clear, the history gate's
 read of the features, the disk guard's cycles, history and api reads, the
 create, adopt and archive probes that run the command themselves and hold
 only the bytes, and the release's settings rules create reads back. The
-outputs are preserved: the same words, the same exit-code meanings (0 ok,
-3 not yet), and standard input unchanged through `Asked`.
+outputs are preserved: the same words but for adopt's probe, the same
+exit-code meanings (0 ok, 3 not yet), and standard input unchanged
+through `Asked`. IND-G3 slices S2 and S3 moved millwright, industry and
+industry-loop onto the same readers, and S3 changed three of the loop's
+lines. The words that changed are in the table "Changed" below.
 
 | Added | Kind | Readers |
 | --- | --- | --- |
@@ -2468,6 +2475,11 @@ outputs are preserved: the same words, the same exit-code meanings (0 ok,
 | `Api::read`, `History::read`, `DiskCycles::read` and `settings_rules::Rules::read`, and `factory::shown`: reading the bytes of a factory's answer with the command named in the reason, for a caller that runs the command itself through the machine port | `factory-api` methods and fn | provision's disk guard, adopt, archive and create. Not the end-to-end tests |
 | `factory::Factory::status_read_any`, `factory::Asked::run_history` and `factory::Asked::run_history_lines`, with `Status::read`, `HistoryLines::read` and `disk::Disk::read`: the status object read whatever the exit says (tehas prints it on an exit of 1 too), a history ask run and read into its type, and the bytes of a status, history lines or a disk read with the command named in the reason | `factory-api` methods | millwright's sweep, its `factory history` verb, park-evidence and disk. Not the end-to-end tests |
 | `factory::api_read_ok`, `factory::Factory::host_message_list_read`, `factory::Asked::run_answer` and `factory::Asked::run_question`, with `StartAsk::recorded`, `PluginSkills::read` and `RefreshAsk::read`: the api answer read and found fit to manage, the host messages read into their type, an answer or question ask run and settled to its outcome, and the plugin skills of a building and the refresh answers read from the bytes they printed | `factory-api` methods and fn | industry's millwright gate and gate verbs, the loop's tick and alerts. Not the end-to-end tests |
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `factory adopt`'s probe of the machine's `tehas api --json`, on an answer that is not UTF-8, says `tehas api: not UTF-8`, where it read the answer lossily and said why that did not parse | refusal | Operators who run `industry factory adopt` |
+| Three of the loop's lines name the command: the tick's notes `no api answer: tehas api: exit 78: ...` and `no limit read: tehas limit: exit 1: ...`, and the alert `host messages unreadable: tehas host-message list: ...`. On an answer that is not text, the tick's api and limit notes say why it does not parse, where they said `not UTF-8` | log line | Operators reading the loop's log and alerts. No `factory-api` item changes its meaning, so the end-to-end tests are not affected |
 
 ### industry-host asks for a run on the host as a user through the machine port
 
@@ -2482,6 +2494,55 @@ loop, the same failure words.
 | Added | Kind | Readers |
 | --- | --- | --- |
 | `HostRunner::ask_as` and `provision::host_as_user`: a run of a command on the host as a named user, asked as a question is, its `runuser` line written by the adapter alone | host port method and fn | industry-host's settings phase, for the deploy key, the reachability probe and the settings clone. Internal: neither is on the surface list, and no `factory-api` item changes, so the end-to-end tests are not affected |
+
+### A run on the host has a bound, and the workshop's bring-up is a unit of its own
+
+The host runner waited for ever on a command that gave no bound of its
+own, so a wedged command held a create, an init or an archive open and
+said nothing. From 2.0.0 such a command ends after 30 min. A step meant
+to run longer carries a bound of its own: tehas's installer, `tehas
+update`, `bootstrap.sh`, `tehas setup` and the workshop's bring-up at
+2 h (the machine steps' figures are under "Incus goes through the machine
+port"). With no terminal, as in industry's services, a command ended at
+its bound ends its process group with it; on a terminal it ends alone, so
+it can still ask there and hear Ctrl-C. What runs outside the group does not end with it: for `incus
+exec`, only the client ends.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A command the host runner starts with no bound of its own ends after 30 min, `<program>: no answer in 1800s`, where it had no bound | behaviour, log line | Operators. A command with no bound of its own that ran past 30 min and finished now stops there |
+| `factory adopt`'s move of the state over ssh ends after 2 h | behaviour | Operators who run `industry factory adopt`. A state that takes longer to move on a slow link is not moved |
+| `industry upgrade` brings the workshop's container up to date in a unit of its own, `industry-upgrade-workshop.service`, which systemd ends after 7110 s, and waits for it 2 h, where `systemd-run --wait` had no bound. When the wait runs out, the unit is told to stop and the step says `bring the workshop's container up to date: systemd-run: no answer in 7200s: it may still be running or done; industry-upgrade-workshop.service was told to stop` (or `could not be told to stop`). Any failure of the step then says `upgraded to <tag>, but the workshop's container did not report taking it: <why>` and ``if industry-upgrade-workshop.service is still running, wait for it or `systemctl stop` it first; then sudo industry workshop create brings it up to date again`` | behaviour, log line | Operators who run `industry upgrade`. The step is safe to repeat. A second bring-up refuses to start while the unit still runs. The unit is not on the surface list. No `factory-api` item changes, so the end-to-end tests are not affected |
+
+### Industry's machines can live in an Incus project of their own
+
+A host whose root Incus client had selected another project than
+`default` read every machine of industry's as missing. Where that project
+is not there, Incus answers `Error: Project not found` and the read now
+faults ("What reads as a missing machine", under "Incus goes through the
+machine port"). From 2.0.0 the doctor and init also warn of any other
+selected project, and
+`[backend] project` names the project industry's machines live in. The setting is building, with the rest of
+`[backend]` (see "What is building"); the flags are public.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `flag industry doctor --project`, `flag industry factory create --project` and `flag industry upgrade --project` join `api/surface-2.0.txt`: `--project <name>` for one run, over `[backend] project`. A value that is not a name (lowercase letters, digits and `-`) stops the command with 64, `--project "<value>" is not a name (lowercase letters, digits and -)`, before it reads the settings or asks the host | `flag` | Operators. A run without the flag is as before |
+| `[backend] project` in `industry.toml` names the Incus project of industry's machines. The machine lines of the factory commands, the gate, the disk guard, the loop's holds and the host's doctor and upgrade then carry `--project=<name>`; unset, the lines are as before and the client's own selection answers. A value that is not a name stops the settings, `industry.toml: backend project "<value>" is not a name (lowercase letters, digits and -)`. The workshop, wizard and Obeya creates and `init` ask no project yet, and the host's own questions (the version, the selected project, the storage, the bridge) never do | `industry.toml` setting (building) | Operators and the settings repository. A settings repository that does not set it loads as before |
+| `industry doctor` and `industry init` warn when the host's Incus client has selected another project than the one industry uses: `the incus client's selected project is "<p>", not "default": switch it back with incus project switch default`; with `[backend] project` set, `... not industry's "<name>" ([backend] project): switch to it with incus project switch <name>`, and with `--project`, `(the run's --project)` in its place. A warning only: it stops nothing, and a host that cannot show its selected project is taken to be on no foreign one | log line | Operators. No `factory-api` item changes, so the end-to-end tests are not affected |
+
+### The millwright's helper stops on a setting that is not UTF-8
+
+`industry-millwright factory`, `industry` and `audit-agent` read the
+environment with a call that panicked on a variable whose name or value
+is not UTF-8, and the panic printed that name or value on standard error,
+where a pass's transcript keeps it. From 2.0.0 they read past it.
+`industry-millwright` is internal (see "What is internal"); this is here
+because an operator sees it.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A variable whose name starts with `MW_` and whose name or value is not UTF-8 stops the verb with exit 78 and `industry-millwright: the variable "<name>" is not UTF-8: the millwright's settings must be, so nothing starts until it is set again or unset`, which never prints the value. Read as unset, a key such as `MW_SSH_KEY` would have let ssh run without it. Any other such variable is left out, unsaid, as if unset. `audit-agent` still covers a path such a variable names, UTF-8 or not, and passes only UTF-8 variables to the agent | exit status, log line | Operators and the millwright's agent. A pass with only UTF-8 variables runs as before |
 
 ### Decided, and not made yet
 
@@ -2530,23 +2591,23 @@ means and who reads it, and win where the two differ.
 | 2026-11-26 | #1816 (ddc984f4) | /change refused (409) while the ticket or its epic is built (B84) | yes |
 | 2026-11-26 | #1809 (6228e66a) | om's intake says a failed save of its state on a done draft and stops the pass, as its other saves do, where it dropped the failure and went on | no; a fix, no name changes |
 | 2026-11-26 | #1810 (d7f742e8) | `industry-mcp` opens millwright's tickets index read only. A path with no index is refused, naming the path and saying it is unable to open it, and no file is made, where it left an empty database there and refused it as "not millwright's index" | no; a fix, no name changes |
-| 2026-11-26 | #1821 (ad8aca21) | Incus 7.6's "Instance not found" line on an exec reads as a missing machine, where it read as the guest's exit 1. A root disk usage of -1 reads in the machine port as not known, never as 0. The disk guard, which read its own state then, already said "how much of the disk the factories hold is unknown: no usage for <factory>" for it, so no answer changed there | no |
+| 2026-11-26 | #1821 (ad8aca21) | Incus 7.6's "Instance not found" line on an exec reads as a missing machine, where it read as the guest's exit 1. A root disk usage of -1 reads in the machine port as not known, never as 0. The disk guard, which read its own state then, already said "how much of the disk the factories hold is unknown: no usage for <factory>" for it, so no answer changed there | yes |
 | 2026-11-26 | #1823 (c22f742a) | `factory create`'s machine steps go through the machine port. Its start is a question bounded at 25 s, and a failed start quotes Incus's words. A failed network device write says `give the machine its own network device: ...`. A state that does not read stops the create. A memory limit is said in its largest whole unit (`4GiB`, not `4096MiB`), and one Incus would not take stops the create. `useradd` and `daemon-reload` end after 120 s | yes |
 | 2026-11-26 | #1825 (853df10c) | Releases download with no credential; deploy/install loses its token flags | yes |
 | 2026-11-26 | #1851 (3ac015c1) | The rules name `retired.names`'s exceptions: a setting 2.0 ignores, a secret the upgrade unsets, and a name that moved to building or internal leave the list with no `retired.names` line. New section "A factory without industry". `retired.names` takes four surface lines that had gone with no line: `command industry engineer`, `label cross-project`, `exit industry 69` and `bridge-menu-item concierge`. The internal builders' table, said twice, is said once | no; the removals themselves are |
 | 2026-11-27 | #1850 (f507aba0) | Each run of `factory create`'s install and an upgrade's install on the machine has a bound: 2 h for tehas's installer, `install.sh`, `bootstrap.sh`, `tehas setup` and `tehas update`, 30 min for the rest. A run ended in the machine says `<step>: ended by its limit: <its last line>`, one the host stops waiting for `<step>: incus: no answer in <bound>` | yes |
-| 2026-11-27 | #1853 (d97ae049) | The doctor and init's next lines ask `incus query .../state` where they asked `incus info`, and the doctor no longer runs `exec -- true`. A failure's text is cut at 256 characters | yes, not the cut at 256 |
+| 2026-11-27 | #1853 (d97ae049) | The doctor and init's next lines ask `incus query .../state` where they asked `incus info`, and the doctor no longer runs `exec -- true`. A failure's text is cut at 256 characters | yes |
 | 2026-11-27 | #1854 (0bd8a774) | The disk guard's cycles read ends in the machine at 75 s and its call at 120 s, where it was 90 s on the host. A command it could not run says `<command>: incus: no answer in <bound>`, where it said `incus: incus: ...`. archive's removal of its export ends after 30 min. A machine state whose disk figure does not read is said, `<factory>: its machine's state: <why>` | yes |
 | 2026-11-27 | #1867 (457529ca) | The machine port's contract step: "What is internal" lists provision's machine port, its Incus adapter and its fake, and "Incus goes through the machine port" says the bounds, the failure words and what is asked of Incus. provision's internal names that went are in `retired.names`. No surface line changes | yes |
 | 2026-11-27 | #1871 (4047d9e0) | The example login in two of the contract's samples (the answer press's `by`, a ticket's `author`) is a made-up name. No field or meaning changes | no; it changes nothing a reader reads |
-| 2026-11-27 | #1836 (be7de581) | A command the host runner starts with no bound of its own ends after 30 min with `<program>: no answer in 1800s`, and `factory adopt`'s move of the state over ssh after 2 h. With no terminal, a command ended at its bound ends its process group with it. `industry upgrade` brings the workshop's container up to date in a unit of its own, `industry-upgrade-workshop.service`, waits for it 2 h, and says `bring the workshop's container up to date: systemd-run: no answer in 7200s: ...` when it runs out | no; it says the host's bound only as "the host's alone" |
-| 2026-11-27 | #1876 (d2158166) | A machine reads as missing only on Incus's own absence lines. `Error: Project not found` faults the state read, naming the question and quoting Incus's line, where every machine read as missing: the fleet report, the destroy question and the resize check say so. The hold read and the upgrade's removal fault too | no |
-| 2026-11-27 | #1884 (eb163270) | The doctor fails with `<factory>: <why>` where a broken machine read passed the factory as not made yet. The upgrade says `cannot tell whether the workshop container is here: <why>; workshop create brings it up` where it said `no workshop container here` | no |
-| 2026-11-27 | #1879 (7bdfc8e5) | `industry doctor` and `industry init` warn when the host's Incus client has selected another project than the one industry uses. A warning only: it stops nothing | no |
-| 2026-11-27 | #1895 (354addee) | `[backend] project` (building) names the Incus project of industry's machines, and the machine lines carry `--project=<name>`. A name that is not lowercase letters, digits and `-` stops the settings. The surface gains `flag industry doctor --project`, `flag industry factory create --project` and `flag industry upgrade --project` | no |
-| 2026-11-28 | #1910 (e2c18ea5) | provision reads a factory's answer through factory-api's typed readers. The surface gains 19 `factory-api` lines: `Factory::limit_read`, `drain_read`, `drain_wait_read`, `api_read`, `status_read`, `limit_clear_ok`, `api_outcome`, `ReadFailure`, `ApiOutcome`, `Api::read`, `History::read`, `DiskCycles::read`, `Rules::read` and `factory::shown`, with their variants. The adopt probe on standard output that is not UTF-8 says `tehas api: not UTF-8` | yes, not the adopt probe's words |
+| 2026-11-27 | #1836 (be7de581) | A command the host runner starts with no bound of its own ends after 30 min with `<program>: no answer in 1800s`, and `factory adopt`'s move of the state over ssh after 2 h. With no terminal, a command ended at its bound ends its process group with it. `industry upgrade` brings the workshop's container up to date in a unit of its own, `industry-upgrade-workshop.service`, waits for it 2 h, and says `bring the workshop's container up to date: systemd-run: no answer in 7200s: ...` when it runs out | yes |
+| 2026-11-27 | #1876 (d2158166) | A machine reads as missing only on Incus's own absence lines. `Error: Project not found` faults the state read, naming the question and quoting Incus's line, where every machine read as missing: the fleet report, the destroy question and the resize check say so. The hold read and the upgrade's removal fault too | yes; the fleet report went with #1932 |
+| 2026-11-27 | #1884 (eb163270) | The doctor fails with `<factory>: <why>` where a broken machine read passed the factory as not made yet. The upgrade says `cannot tell whether the workshop container is here: <why>; workshop create brings it up` where it said `no workshop container here` | yes |
+| 2026-11-27 | #1879 (7bdfc8e5) | `industry doctor` and `industry init` warn when the host's Incus client has selected another project than the one industry uses. A warning only: it stops nothing | yes |
+| 2026-11-27 | #1895 (354addee) | `[backend] project` (building) names the Incus project of industry's machines, and the machine lines carry `--project=<name>`. A name that is not lowercase letters, digits and `-` stops the settings. The surface gains `flag industry doctor --project`, `flag industry factory create --project` and `flag industry upgrade --project` | yes |
+| 2026-11-28 | #1910 (e2c18ea5) | provision reads a factory's answer through factory-api's typed readers. The surface gains 19 `factory-api` lines: `Factory::limit_read`, `drain_read`, `drain_wait_read`, `api_read`, `status_read`, `limit_clear_ok`, `api_outcome`, `ReadFailure`, `ApiOutcome`, `Api::read`, `History::read`, `DiskCycles::read`, `Rules::read` and `factory::shown`, with their variants. The adopt probe on standard output that is not UTF-8 says `tehas api: not UTF-8` | yes |
 | 2026-11-28 | #1911 (3294872d) | millwright reads through the same readers. The surface gains `Factory::status_read_any`, `Asked::run_history`, `Asked::run_history_lines`, `Status::read`, `HistoryLines::read` and `disk::Disk::read` | yes |
-| 2026-11-28 | #1912 (5520bd68) | fleet, industry and industry-loop read through the same readers. The surface gains `factory::api_read_ok`, `Factory::host_message_list_read`, `Asked::run_answer`, `Asked::run_question`, `StartAsk::recorded` and `RefreshAsk::read`. Four failure lines now name the command: fleet's report (`tehas api: ssh: ...`), the loop's tick notes (`no api answer: tehas api: exit 78: ...` and `no limit read: tehas limit: exit 1: ...`) and its alerts (`host messages unreadable: tehas host-message list: ...`). Where a factory's answer is not text, the loop's api and limit notes say why it does not parse, where they said `not UTF-8` | yes, not the four lines |
+| 2026-11-28 | #1912 (5520bd68) | fleet, industry and industry-loop read through the same readers. The surface gains `factory::api_read_ok`, `Factory::host_message_list_read`, `Asked::run_answer`, `Asked::run_question`, `StartAsk::recorded` and `RefreshAsk::read`. Four failure lines now name the command: fleet's report (`tehas api: ssh: ...`), the loop's tick notes (`no api answer: tehas api: exit 78: ...` and `no limit read: tehas limit: exit 1: ...`) and its alerts (`host messages unreadable: tehas host-message list: ...`). Where a factory's answer is not text, the loop's api and limit notes say why it does not parse, where they said `not UTF-8` | yes; fleet's report went with #1932 |
 | 2026-11-28 | #1915 (cce3e280) | init's settings phase asks the machine port for its runs on the host as a user (`HostRunner::ask_as`, `provision::host_as_user`, internal). The same commands and words | yes |
 | 2026-11-29 | #1924 (406e557a, in #1941) | `industry`'s help names `answer` and `question` among the forms `millwright-gate` takes, and the words an answer's `<choice>` can be. "Borderline names" says the words a gate run carries over SSH are not on the list, and the command with `--repo` and `--state` is. The gate takes what it did | no; no name or answer changes |
 | 2026-11-29 | #1932 (75e2450c, in #1946) | fleet's push and report entry points, which no command called, are gone. "Changed in 2.0" no longer names fleet as a reader of factory-api's builders and readers. 14 internal names join `retired.names`. No surface line changes | yes |
@@ -2555,6 +2616,7 @@ means and who reads it, and win where the two differ.
 | 2026-11-29 | #1955 (9d92101f, in #1956) | `industry upgrade` and `industry bootstrap` check a downloaded tarball against its `.sha256`, as `sha256sum` writes it, before the signature. New refusals: `<file>.sha256 is not the line sha256sum writes for <file>: ...` and `<file>: its SHA-256 is not the one <file>.sha256 names` | yes |
 | 2026-11-29 | #1963 (776fa0c0, in #1967) | Each Incus write has a bound of its own. A launch and a push keep 30 min; a resize and a network device change end at 2 min, a program's push at 5 min and its move into place at 2 min, the bridge probe's launch at 5 min. The line names the write: `incus: no answer in 120s, the bound on a resize`, where it said `incus: no answer in 1800s`. The internal unbounded forms join `retired.names` | yes |
 | 2026-11-29 | #1966 (776fa0c0, in #1967) | The checks fold keeps the newest run of each App, workflow, event and name (Decided 129 as amended, tehas#3251), so a newer run of the same workflow and event supersedes a failed older one. `stuck` can say `checks=unreadable` where it answered before, and the version bump's Release gate and `release.can` can refuse with `Whether the version bump can be merged is not known yet.` where they decided | yes |
+| 2026-11-30 | #1992 (5aadbe89, in #1993) | `industry-millwright factory`, `industry` and `audit-agent` read the environment past a variable that is not UTF-8, where they panicked and printed it. An `MW_` variable that is not UTF-8 stops the verb with exit 78, naming the variable and never its value; any other is left out as if unset | yes |
 
 The other pull requests that touched the contract, the surface,
 `retired.names` or CHANGELOG.md in that time changed none of what a reader
