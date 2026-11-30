@@ -1225,23 +1225,10 @@ pub const GITHUB_CLIENT_SECRET: &str = "INDUSTRY_GITHUB_CLIENT_SECRET";
 /// never pushed to the factory as a token.
 pub const FACTORY_APP_KEY: &str = "INDUSTRY_FACTORY_APP_KEY";
 
-/// The token a factory's cycles used before tehas v0.27.0, which refuses it:
-/// `factory create` leaves it out of the factory's tokens.
+/// The token a factory's cycles used before tehas v0.27.0, which refuses it.
+/// `factory create` leaves it out of the factory's tokens, and
+/// `industry upgrade` unsets it (the rewrite's unused secrets).
 pub const CYCLE_TOKEN: &str = "GH_CYCLE_TOKEN";
-
-/// The warnings about what is no longer used, from `secrets` (industry's
-/// shared layer as text): [`CYCLE_TOKEN`], which an older industry wrote in
-/// a factory's own layer and `factory create` leaves out.
-pub fn obsolete(secrets: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    if envfile::value_of(secrets, CYCLE_TOKEN).is_some() {
-        out.push(format!(
-            "{CYCLE_TOKEN} is no longer used: industry acts as the app in [github]; \
-             remove it with industry secrets unset {CYCLE_TOKEN}"
-        ));
-    }
-    out
-}
 
 /// What `secrets` holds that industry refuses: every line the secrets
 /// file's grammar does not take ([`envfile`]), then a person's token, where

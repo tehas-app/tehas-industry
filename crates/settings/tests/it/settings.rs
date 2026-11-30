@@ -5500,15 +5500,6 @@ fn the_per_role_apps_secrets_are_not_refused() {
                    INDUSTRY_GITHUB_APP_KEY=k\nGH_CYCLE_TOKEN=ghp_x\n";
     // industry upgrade unsets them (settings::unused_secrets).
     assert_eq!(settings::refused_secrets(secrets), Vec::<String>::new());
-    // The cycle token an older industry wrote in a factory's layer is said,
-    // not refused: factory create leaves it out.
-    assert_eq!(
-        settings::obsolete(secrets),
-        [
-            "GH_CYCLE_TOKEN is no longer used: industry acts as the app in [github]; \
-          remove it with industry secrets unset GH_CYCLE_TOKEN"
-        ]
-    );
 }
 
 #[test]
