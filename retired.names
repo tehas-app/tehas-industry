@@ -1570,3 +1570,10 @@ machines::Bound::Unbounded	IND-G1 B1
 # mask_secrets.
 \bworkshop_sessions::scrub\b	IND-G10 N7.3 S2
 \bmask_secrets\b	IND-G10 N7.3 S2
+# G10 N8-2/N8-3: the wizard's and provision's own Secret types went for
+# redact's, whose one way to the value is expose(). The methods only they had
+# are named by their paths, so a len() or text() elsewhere is not flagged.
+Secret::text	G10 N8-3
+Secret::len	G10 N8-3
+Secret::is_empty	G10 N8-3
+Secret::bytes	G10 N8-3

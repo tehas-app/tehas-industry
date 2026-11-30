@@ -28,6 +28,7 @@ mod ports_forward;
 mod program;
 mod record;
 mod samples;
+mod secrets;
 mod serve;
 mod shell_command;
 mod support;

@@ -13,6 +13,7 @@ mod news;
 mod obeya;
 mod progress;
 mod queue_ports;
+mod secrets;
 mod store;
 mod support;
 mod tickets;

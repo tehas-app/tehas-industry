@@ -19,6 +19,7 @@ chrono.workspace = true
 model-client = { path = "../model-client" }
 factory-api = { path = "../factory-api" }
 net = { path = "../net" }
+redact = { path = "../redact" }
 wire = { path = "../wire" }
 workshop-auth = { path = "../workshop-auth" }
 workshop-sessions = { path = "../workshop-sessions" }
