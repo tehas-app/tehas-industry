@@ -147,9 +147,10 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
            backlog (MW_BACKLOG, MW_COMPONENTS, MW_REPO, MW_FACTORY,
            MW_INDUSTRY). Its usage is the script's.
   exit: 0 done, 1 GitHub failed, 3 an open backlog issue has the title, 64 bad
-        usage, 65 the body looks like it holds a token, 77 new or comment
-        from an audit's agent (MW_AUDIT set), 78 a setting missing
-        or malformed, or the backlog is one of the components' repositories
+        usage, 65 the title, the body or the search words look like they
+        hold a token or key, 77 new or comment from an audit's agent
+        (MW_AUDIT set), 78 a setting missing or malformed, or the backlog
+        is one of the components' repositories
   release  the release tracked in one issue, as scripts/release documents
            it: show, take, drop, tick and shipped. take, drop and shipped
            log what they did through `PATH act`, the mw-mem script.

@@ -2,11 +2,19 @@
 //! mask (workshop-sessions' scrub module, gone at G10 slice S2) with two
 //! shapes it lacked: private key blocks, which only millwright's filing
 //! refused, and JWTs, which none knew. They keep the mask's word start, its
-//! least lengths and its case, so they do not yet take three rules of the
-//! other tables: millwright's filing
-//! finds `gh[pousr]_`, `github_pat_` and `sk-` inside a word; the audit and
-//! github-client's replay take a GitHub prefix with any length after it; and
-//! the audit lowercases first, so it takes `GHP_` too. S3 and S4 decide them.
+//! least lengths and its case.
+//!
+//! A gate that refuses ([`holds_secret`]) asks for less and more than the
+//! mask. Less: a name's value, a `Bearer` word and an `Authorization` value
+//! are refused only when they look like a credential, so prose such as "the
+//! primary key: id" passes. More: millwright's filing refused `gh[pousr]_`,
+//! `github_pat_` and `sk-` inside a word with 20 or more after them, and the
+//! gate keeps that, so nothing it refused passes now. The mask does not take
+//! a prefix inside a word: it would hide the tail of a long hyphenated word
+//! a person reads. The audit's any-length, any-case GitHub prefix stays the
+//! audit's own: it reads a clone's git configuration, where any trace of a
+//! token is one too many. github-client's replay takes [`GITHUB_PREFIXES`]
+//! since S4 and keeps its own rule after them.
 
 use std::ops::Range;
 
@@ -98,21 +106,22 @@ const BEARER_MIN: usize = 8;
 /// The shortest first part of a JWT: `{"alg":"..."}` encodes to more.
 const JWT_HEAD_MIN: usize = 10;
 
+/// How many word characters after a token's prefix inside a word make a
+/// token for the gate: millwright's filing's least length.
+const INSIDE_MIN: usize = 20;
+
+/// The shortest value with a digit in it that the gate takes for a
+/// credential: "hunter2" is one, "v2" and "4096" in prose are not.
+const CREDENTIAL_MIN: usize = 6;
+
+/// The schemes an `Authorization` value starts with.
+const SCHEMES: &[&str] = &["basic", "bearer", "digest", "negotiate", "ntlm", "token"];
+
 /// Each span of `text` that looks like a secret, with its shape, in order
 /// and apart. Spans that overlap are one span, with the first one's shape.
 /// Lines are read alone, but for a private key block, which spans lines.
 pub fn find(text: &str) -> Vec<(Shape, Range<usize>)> {
-    let mut found = private_keys(text);
-    let mut at = 0;
-    for line in text.split('\n') {
-        found.extend(
-            line_spans(line)
-                .into_iter()
-                .map(|(s, r)| (s, at + r.start..at + r.end)),
-        );
-        at += line.len() + 1;
-    }
-    found.sort_by_key(|(_, r)| (r.start, r.end));
+    let found = spans(text);
     let mut out: Vec<(Shape, Range<usize>)> = Vec::new();
     for (shape, r) in found {
         match out.last_mut() {
@@ -124,9 +133,105 @@ pub fn find(text: &str) -> Vec<(Shape, Range<usize>)> {
     out
 }
 
-/// The first shape of secret `text` holds, for an exit that refuses.
+/// The first shape of secret `text` holds, for a gate that refuses. It
+/// takes every token, key, JWT and password in an address [`find`] takes,
+/// and a token's prefix inside a word with 20 or more word characters after
+/// it. A name's value, a `Bearer` word and an `Authorization` value count
+/// only when they look like a credential: 6 or more long with a digit, or
+/// for a name's value a name written as code writes it, or for
+/// `Authorization` a scheme first. So a person's prose is not refused.
 pub fn holds_secret(text: &str) -> Option<Shape> {
-    find(text).first().map(|(s, _)| *s)
+    let mut found: Vec<(Shape, usize)> = spans(text)
+        .into_iter()
+        .filter(|(shape, r)| credential(text, *shape, r.clone()))
+        .map(|(shape, r)| (shape, r.start))
+        .collect();
+    found.extend(inside_words(text));
+    found.into_iter().min_by_key(|(_, at)| *at).map(|(s, _)| s)
+}
+
+/// Every span of every rule, in order, before overlapping ones are joined.
+fn spans(text: &str) -> Vec<(Shape, Range<usize>)> {
+    let mut found = private_keys(text);
+    let mut at = 0;
+    for line in text.split('\n') {
+        found.extend(
+            line_spans(line)
+                .into_iter()
+                .map(|(s, r)| (s, at + r.start..at + r.end)),
+        );
+        at += line.len() + 1;
+    }
+    found.sort_by_key(|(_, r)| (r.start, r.end));
+    found
+}
+
+/// Whether the span `r` of `shape` in `text` is a credential for the gate.
+/// A shape that only a credential has always is. A name's value is when the
+/// name is written as code writes it (in capitals, quoted, or a `--` flag),
+/// or the value looks like one; `Bearer` when the word after it looks like
+/// one; `Authorization` when its value starts with a scheme, or looks like
+/// one. Looking like one: [`CREDENTIAL_MIN`] long or more, with a digit.
+fn credential(text: &str, shape: Shape, r: Range<usize>) -> bool {
+    let value = &text[r.clone()];
+    let looks = value.len() >= CREDENTIAL_MIN && value.bytes().any(|b| b.is_ascii_digit());
+    match shape {
+        Shape::NamedValue => looks || named_as_code(text, r.start),
+        Shape::Bearer => looks,
+        Shape::Authorization => {
+            let mut words = value.split_whitespace();
+            let scheme = words
+                .next()
+                .is_some_and(|w| SCHEMES.contains(&w.to_ascii_lowercase().as_str()));
+            looks || (scheme && words.next().is_some())
+        }
+        _ => true,
+    }
+}
+
+/// Whether the name before the value at `start` is written as code writes
+/// it: in capitals (`API_KEY=`), quoted (`"password": `) or as a flag
+/// (`--token `).
+fn named_as_code(text: &str, start: usize) -> bool {
+    let line = text[..start].rfind('\n').map_or(0, |i| i + 1);
+    let before = text[line..start].trim_end_matches([' ', '\t', '"', '\'', '\\']);
+    let before = before.strip_suffix(['=', ':']).unwrap_or(before);
+    let before = before.trim_end_matches([' ', '\t', '\\']);
+    let quoted = before.ends_with(['"', '\'']);
+    let before = before.trim_end_matches(['"', '\'', '\\']);
+    let from = before
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| is_name(*c))
+        .last()
+        .map_or(before.len(), |(j, _)| j);
+    let name = &before[from..];
+    let bare = name.trim_start_matches('-');
+    let capitals = bare.bytes().any(|b| b.is_ascii_uppercase())
+        && !bare.bytes().any(|b| b.is_ascii_lowercase());
+    quoted || capitals || name.starts_with("--")
+}
+
+/// A GitHub token's or a model key's prefix anywhere, inside a word too,
+/// with [`INSIDE_MIN`] or more word characters after it: the shape and
+/// where it starts.
+fn inside_words(text: &str) -> Vec<(Shape, usize)> {
+    let mut out = Vec::new();
+    for (prefix, _, shape) in TOKENS {
+        if !matches!(
+            shape,
+            Shape::GithubToken | Shape::GithubFineGrained | Shape::ModelKey
+        ) {
+            continue;
+        }
+        for (i, _) in text.match_indices(prefix) {
+            let rest = &text[i + prefix.len()..];
+            if rest.chars().take_while(|c| is_word(*c)).count() >= INSIDE_MIN {
+                out.push((shape, i));
+            }
+        }
+    }
+    out
 }
 
 /// `text` with each span [`find`] gives replaced by [`HIDDEN`].

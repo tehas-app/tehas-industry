@@ -434,17 +434,16 @@ pub fn bwrap_args(layout: &Layout, look: impl Fn(&Path) -> Option<Kind>) -> Vec<
     a
 }
 
-/// The prefixes of GitHub's tokens.
-pub const TOKEN_PREFIXES: &[&str] = &["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
-
 /// Whether a clone's git configuration carries a credential: a GitHub token
 /// anywhere, a URL anywhere (a remote's `url` or `pushurl`, an `insteadOf`
 /// section's name) with a password, or an http one with a user, or an extra
 /// header (how `actions/checkout` keeps its token). The clone is shown to
-/// the agent.
+/// the agent. A prefix counts in any case and with anything after it, which
+/// redact's gate does not take: in a git configuration any trace of a token
+/// is one too many, and no prose is refused there.
 pub fn credential_in(git_config: &str) -> bool {
     let lower = git_config.to_ascii_lowercase();
-    if lower.contains("extraheader") || TOKEN_PREFIXES.iter().any(|p| lower.contains(p)) {
+    if lower.contains("extraheader") || redact::GITHUB_PREFIXES.iter().any(|p| lower.contains(p)) {
         return true;
     }
     lower.match_indices("://").any(|(i, _)| {

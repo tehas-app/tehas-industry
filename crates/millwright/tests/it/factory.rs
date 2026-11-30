@@ -36,6 +36,7 @@ cd "$STUB/home" && HOME=$STUB/home exec bash -c "$cmd"
 
 const TEHAS: &str = r#"#!/usr/bin/env bash
 echo "$*" >>"$STUB/tehas.log"
+[ ! -e "$STUB/tehas.err" ] || cat "$STUB/tehas.err" >&2
 case "$1 $2" in
   "status --json") cat "$STUB/status.json" 2>/dev/null; exit "${STATUS_RC:-$(cat "$STUB/status.rc" 2>/dev/null || echo 0)}" ;;
   "status ") echo "the factory, in short"; exit "$(cat "$STUB/status.rc" 2>/dev/null || echo 0)" ;;
@@ -384,6 +385,26 @@ fn status_is_the_factorys_own_words() {
     assert!(o.err.contains("no route to host"), "{}", o.err);
     let o = f.run(&["status"]);
     assert_eq!((o.code, o.out.as_str()), (1, ""), "the text");
+}
+
+/// What the factory's command says on stderr comes on to ours, where a
+/// pass's transcript keeps it, with every shape of secret hidden and plain
+/// lines as they were (IND-G10 N8-5).
+#[test]
+fn the_factory_s_stderr_comes_on_with_no_secret() {
+    let f = F::new();
+    f.put("status.json", r#"{"api":1}"#);
+    for s in redact::secret_samples() {
+        f.put("tehas.err", &s.text);
+        let o = f.run(&["status", "--json"]);
+        assert_eq!((o.code, o.lines()), (0, r#"{"api":1}"#.to_owned()));
+        assert!(!o.err.contains(&s.value), "{:?}: {}", s.shape, o.err);
+        assert!(o.err.contains(redact::HIDDEN), "{:?}: {}", s.shape, o.err);
+    }
+    let plain = format!("{}\n", redact::plain_lines().join("\n"));
+    f.put("tehas.err", &plain);
+    let o = f.run(&["status", "--json"]);
+    assert!(o.err.contains(&plain), "{}", o.err);
 }
 
 #[test]
