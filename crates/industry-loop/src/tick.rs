@@ -78,6 +78,10 @@ pub const REFRESH_WITHIN: Duration = Duration::from_secs(REFRESH_TIMEOUT.as_secs
 #[derive(Debug, Default)]
 pub struct Memory {
     pub saved: Saved,
+    /// The machine's CPUs, as the loop's caller read them for this turn:
+    /// the ceiling of a pool that sets none ([`settings::Pool::decision`]).
+    /// 0 when they could not be read, which leaves such a pool 1.
+    pub cpus: u32,
     /// The last limit each factory took.
     pub sent: BTreeMap<String, Sent>,
     /// The factories industry manages, from their answer to `tehas api
@@ -661,7 +665,7 @@ pub async fn tick<B: Backend + Sync>(
             .get(pool_name)
             .cloned()
             .unwrap_or_default();
-        let decision = decision::decide(&pool.decision(), &factories, &previous, now);
+        let decision = decision::decide(&pool.decision(memory.cpus), &factories, &previous, now);
         for f in &factories {
             let stuck_for = decision
                 .state

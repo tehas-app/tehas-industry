@@ -1253,7 +1253,7 @@ impl Dirs {
         s.pools = BTreeMap::from([(
             "main".to_owned(),
             settings::Pool {
-                ceiling: 2,
+                ceiling: Some(2),
                 max_wait: 86_400,
                 stuck_after: settings::STUCK_AFTER_DEFAULT,
                 budget: settings::Budget::default(),

@@ -34,7 +34,10 @@
 //!                        # in; unset, the client's own selection answers
 //!
 //! [pool.main]
-//! ceiling = 4            # the most cycles running at once in the pool
+//! ceiling = 4            # the most cycles running at once in the pool;
+//!                        # optional: unset, the machine's CPUs less 2, at
+//!                        # least 1, read each loop turn, so a resized
+//!                        # machine takes more. Only one pool may leave it out
 //! max_wait = 86400       # seconds; optional, this is the default
 //! stuck_after = 1800     # seconds, a whole number of 30 s loop turns;
 //!                        # optional, this is the default. A factory with
@@ -1731,17 +1734,30 @@ const RELEASE_REPO_RENAMED: &str = "tehas-app/tehas";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pool {
-    pub ceiling: u32,
+    /// The pool's own ceiling; `None` when it sets none and takes the
+    /// machine's CPUs ([`Pool::decision`]).
+    pub ceiling: Option<u32>,
     pub max_wait: i64,
     pub stuck_after: i64,
     /// What the pool may spend; [`Budget::is_none`] when it sets none.
     pub budget: Budget,
 }
 
+/// The CPUs a pool without a ceiling leaves to the machine itself.
+const CEILING_HOST_CPUS: u32 = 2;
+
 impl Pool {
-    pub fn decision(&self) -> decision::Pool {
+    /// The ceiling on a machine with `cpus` CPUs: the pool's own, or the
+    /// machine's CPUs less [`CEILING_HOST_CPUS`], at least 1.
+    fn ceiling_on(&self, cpus: u32) -> u32 {
+        self.ceiling
+            .unwrap_or_else(|| cpus.saturating_sub(CEILING_HOST_CPUS).max(1))
+    }
+
+    /// The pool as the decision takes it, on a machine with `cpus` CPUs.
+    pub fn decision(&self, cpus: u32) -> decision::Pool {
         decision::Pool {
-            ceiling: self.ceiling,
+            ceiling: self.ceiling_on(cpus),
             max_wait: self.max_wait,
             stuck_after: self.stuck_after,
         }
@@ -2337,7 +2353,7 @@ pub const IMAGE_DEFAULT: &str = "images:ubuntu/26.04";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PoolFile {
-    ceiling: u32,
+    ceiling: Option<u32>,
     max_wait: Option<i64>,
     stuck_after: Option<i64>,
     #[serde(default)]
@@ -3732,11 +3748,18 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
 
     let mut pools = BTreeMap::new();
     let mut servers = BTreeMap::new();
+    if file.pool.len() > 1 {
+        for (name, _) in file.pool.iter().filter(|(_, p)| p.ceiling.is_none()) {
+            problems.push(format!(
+                "industry.toml: pool {name}: no ceiling; with more than one pool each names its own, since the machine's CPUs are the default of one"
+            ));
+        }
+    }
     for (name, p) in file.pool {
         if !is_name(&name) {
             problems.push(format!("industry.toml: pool {name:?} is not a name"));
         }
-        if p.ceiling == 0 {
+        if p.ceiling == Some(0) {
             problems.push(format!(
                 "industry.toml: pool {name}: ceiling 0 starts nothing; drain the factories instead"
             ));

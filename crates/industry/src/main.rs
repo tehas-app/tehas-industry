@@ -2323,6 +2323,17 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             project: project.clone(),
         };
         let t = now();
+        let cpus = std::thread::available_parallelism()
+            .map_or(0, |n| u32::try_from(n.get()).unwrap_or(u32::MAX));
+        if cpus != memory.cpus {
+            for (name, pool) in current.pools.iter().filter(|(_, p)| p.ceiling.is_none()) {
+                log(&format!(
+                    "pool {name}: no ceiling set, so {} from the machine's {cpus} CPUs",
+                    pool.decision(cpus).ceiling
+                ));
+            }
+            memory.cpus = cpus;
+        }
         if reader.is_err()
             && let Some(dir) = secrets
             && (current.factories.values().any(|f| f.wip.is_some())

@@ -81,7 +81,7 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
                 .collect();
             Pool {
                 name: name.clone(),
-                ceiling: pool.ceiling,
+                ceiling: pool.decision(memory.cpus).ceiling,
                 max_wait: pool.max_wait,
                 factories,
             }
