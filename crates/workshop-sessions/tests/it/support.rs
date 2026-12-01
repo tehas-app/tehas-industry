@@ -73,6 +73,10 @@ pub struct Kept {
     answers: Mutex<BTreeMap<(String, i64), String>>,
     waits: Mutex<BTreeMap<String, Waits>>,
     refused: Mutex<Vec<String>>,
+    /// `waits` refuses to read, as a row corrupted on disk would.
+    poisoned: Mutex<bool>,
+    /// Each factory whose deck a successful `set_waits` wrote.
+    writes: Mutex<Vec<String>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -92,6 +96,8 @@ impl Kept {
             answers: Mutex::default(),
             waits: Mutex::default(),
             refused: Mutex::default(),
+            poisoned: Mutex::default(),
+            writes: Mutex::default(),
         }
     }
 
@@ -110,6 +116,27 @@ impl Kept {
 
     pub fn refused(&self) -> Vec<String> {
         lock(&self.refused).clone()
+    }
+
+    /// The next `waits` read fails, as a corrupted row would, while the
+    /// deck stays kept underneath: nothing was written.
+    pub fn poison_waits(&self) {
+        *lock(&self.poisoned) = true;
+    }
+
+    /// The deck reads again.
+    pub fn heal_waits(&self) {
+        *lock(&self.poisoned) = false;
+    }
+
+    /// Each factory whose deck a successful `set_waits` wrote, in order.
+    pub fn written(&self) -> Vec<String> {
+        lock(&self.writes).clone()
+    }
+
+    /// The deck `factory` holds, whether it would read or not.
+    pub fn deck(&self, factory: &str) -> Waits {
+        lock(&self.waits).get(factory).cloned().unwrap_or_default()
     }
 
     /// Up to `limit` lines of `factory` after number `after`, oldest first.
@@ -239,12 +266,17 @@ impl Keep for Kept {
 
     fn waits(&self, factory: &str) -> Result<Waits, String> {
         self.check("waits")?;
+        if *lock(&self.poisoned) {
+            lock(&self.refused).push("waits".to_owned());
+            return Err("store: waits: not json".to_owned());
+        }
         Ok(lock(&self.waits).get(factory).cloned().unwrap_or_default())
     }
 
     fn set_waits(&self, factory: &str, w: &Waits) -> Result<(), String> {
         self.check("set_waits")?;
         lock(&self.waits).insert(factory.to_owned(), w.clone());
+        lock(&self.writes).push(factory.to_owned());
         Ok(())
     }
 }

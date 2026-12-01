@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -60,6 +61,8 @@ fn view() -> View {
 struct Server {
     _dir: TestDir,
     addr: SocketAddr,
+    /// The database file, for a test that plants a row under the store.
+    db: PathBuf,
     store: Arc<Store>,
     session: Arc<Double>,
     app: Arc<App>,
@@ -67,7 +70,8 @@ struct Server {
 
 async fn server() -> Server {
     let d = dir();
-    let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
+    let db = d.path().join("chat.db");
+    let store = Arc::new(Store::open(&db).unwrap());
     let (notify, _) = broadcast::channel(64);
     let session = Arc::new(Double::default());
     let sink: Arc<dyn Sink> = session.clone();
@@ -96,6 +100,7 @@ async fn server() -> Server {
     Server {
         _dir: d,
         addr,
+        db,
         store,
         session,
         app,
@@ -370,6 +375,59 @@ async fn the_deck_is_served_and_a_press_takes_its_row() {
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v.as_array().unwrap().len(), 1, "{body}");
     assert_eq!(v[0]["issue"], 1207);
+}
+
+/// A stored deck row the store cannot read is a failure, not a report that
+/// nothing waits: answering it with `[]` would tell every window to empty
+/// the administrator's deck.
+#[tokio::test]
+async fn a_waits_row_that_cannot_be_read_is_not_answered_as_an_empty_deck() {
+    let s = crate::web::server().await;
+    let db = rusqlite::Connection::open(&s.db).unwrap();
+    db.execute(
+        "INSERT INTO kv (factory, key, value) VALUES (?1, 'waits', 'not json')",
+        rusqlite::params![FACTORY],
+    )
+    .unwrap();
+    drop(db);
+    let (status, body) = s
+        .ask("GET", &format!("/api/{FACTORY}/waits"), Some("v1"), None)
+        .await;
+    assert_eq!(status, 500, "{body}");
+    assert_ne!(body.trim(), "[]", "the deck was answered as empty: {body}");
+}
+
+/// A stream whose deck cannot be read sends no waits event, so each window
+/// keeps the deck it already shows rather than emptying it.
+#[tokio::test]
+async fn a_stream_with_an_unreadable_deck_sends_no_waits() {
+    let s = crate::web::server().await;
+    let db = rusqlite::Connection::open(&s.db).unwrap();
+    db.execute(
+        "INSERT INTO kv (factory, key, value) VALUES (?1, 'waits', 'not json')",
+        rusqlite::params![FACTORY],
+    )
+    .unwrap();
+    drop(db);
+    // Open the stream, then bring a line through the App: the store's own
+    // append says nothing to the windows, and a line stored before the
+    // connect is inside the stream's starting number, so only a line kept
+    // through the App after it reaches the page. Its arrival means every
+    // earlier event had its turn.
+    let mut a = s.stream("v1").await;
+    s.app.note(FACTORY, "a line");
+    let mut names: Vec<String> = Vec::new();
+    loop {
+        let (name, _) = a.next().await;
+        if name == "line" {
+            break;
+        }
+        names.push(name);
+    }
+    assert!(
+        !names.contains(&"waits".to_owned()),
+        "waits was sent: {names:?}"
+    );
 }
 
 #[tokio::test]
