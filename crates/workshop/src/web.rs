@@ -2165,19 +2165,14 @@ impl App {
     /// rows live in the store, which the session that reads the reports and
     /// this server both reach, so there is one deck and not two. A row whose
     /// report has gone quiet is not sent, so the deck cannot grow for ever.
-    fn waits_json(&self, f: &str) -> Option<Value> {
+    /// A deck the store cannot read is an error, not an empty deck.
+    fn waits_json(&self, f: &str) -> Result<Option<Value>, String> {
         if !self.board.tabs.contains_key(f) {
-            return None;
+            return Ok(None);
         }
         let at = now();
-        let held = match self.store.waits(f) {
-            Ok(h) => h,
-            Err(e) => {
-                eprintln!("industry-workshop: {f}: {e}");
-                workshop_sessions::ask::Waits::default()
-            }
-        };
-        Some(Value::Array(
+        let held = self.store.waits(f)?;
+        Ok(Some(Value::Array(
             held.kept(at)
                 .iter()
                 .map(|r| {
@@ -2190,7 +2185,7 @@ impl App {
                     })
                 })
                 .collect(),
-        ))
+        )))
     }
 
     /// The administrator pressed a row's choice: it is no longer held. The
@@ -2348,8 +2343,9 @@ impl App {
                         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
                     },
                     (&Method::GET, "waits") => match self.waits_json(&f) {
-                        Some(v) => json_answer(StatusCode::OK, &v),
-                        None => not_found(),
+                        Ok(Some(v)) => json_answer(StatusCode::OK, &v),
+                        Ok(None) => not_found(),
+                        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
                     },
                     (&Method::POST, "say") => self.say(&f, tab, req).await,
                     (&Method::POST, "waits") => self.press_wait(&f, tab, req).await,
@@ -5211,9 +5207,15 @@ impl Stream {
 
     async fn waits(&self) -> Result<(), ()> {
         match self.app.waits_json(&self.factory) {
-            Some(w) => self.send(event("waits", None, &w)).await,
+            Ok(Some(w)) => self.send(event("waits", None, &w)).await,
             // A tab closed between the change and this read is no one's error.
-            None => Ok(()),
+            Ok(None) => Ok(()),
+            // A deck the store cannot read: send nothing, so each window
+            // keeps the deck it shows.
+            Err(e) => {
+                eprintln!("industry-workshop: {}: {e}", self.factory);
+                Ok(())
+            }
         }
     }
 
