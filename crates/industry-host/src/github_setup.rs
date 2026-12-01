@@ -366,12 +366,10 @@ pub fn poll<R: Runner>(
 }
 
 /// `owner/name` of a GitHub URL as git takes it: `git@github.com:o/n.git`,
-/// `ssh://git@github.com/o/n.git` or `https://github.com/o/n`.
+/// `ssh://git@github.com/o/n.git`, the `ssh.github.com` forms (port 443 or
+/// default) or `https://github.com/o/n`.
 fn github_repo(url: &str) -> Option<String> {
-    let rest = url
-        .strip_prefix("git@github.com:")
-        .or_else(|| url.strip_prefix("ssh://git@github.com/"))
-        .or_else(|| url.strip_prefix("https://github.com/"))?;
+    let rest = github_client::remote_repo_path(url)?;
     let rest = rest.trim_end_matches('/');
     let rest = rest.strip_suffix(".git").unwrap_or(rest);
     github_client::app::installation_path(rest).ok()?;

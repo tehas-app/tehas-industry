@@ -72,6 +72,23 @@ pub fn split_repo(repo: &str) -> Result<(&str, &str), String> {
     }
 }
 
+/// The repository path of a GitHub remote, as `git remote get-url` prints
+/// it, before any validation: what follows one of GitHub's five own
+/// prefixes, `git@github.com:`, `ssh://git@github.com/`,
+/// `ssh://git@ssh.github.com:443/` and `ssh://git@ssh.github.com/` (the
+/// forms GitHub documents for SSH over HTTPS) and `https://github.com/`.
+/// None for any other remote. The path keeps a trailing slash and a
+/// `.git` as they came; the caller trims them and validates the halves
+/// with [`split_repo`] or its own rule.
+pub fn remote_repo_path(remote: &str) -> Option<&str> {
+    remote
+        .strip_prefix("git@github.com:")
+        .or_else(|| remote.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| remote.strip_prefix("ssh://git@ssh.github.com:443/"))
+        .or_else(|| remote.strip_prefix("ssh://git@ssh.github.com/"))
+        .or_else(|| remote.strip_prefix("https://github.com/"))
+}
+
 /// Whether `s` can be one half of `owner/name`, or an app's slug.
 pub(crate) fn repo_part(s: &str) -> bool {
     !s.is_empty()

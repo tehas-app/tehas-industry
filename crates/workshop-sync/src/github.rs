@@ -969,14 +969,12 @@ pub fn ticket_reads(items: &[WorkItem], view: &View) -> Vec<Read> {
         .collect()
 }
 
-/// The `owner/name` of a GitHub remote, as `git remote get-url` prints it:
-/// `https://github.com/owner/name(.git)` or `git@github.com:owner/name(.git)`.
-/// None for any other remote.
+/// The `owner/name` of a GitHub remote, as `git remote get-url` prints it,
+/// in every form `github_client::remote_repo_path` reads: the `https://`
+/// and `git@` forms of github.com, `ssh://git@github.com/`, and the two
+/// `ssh.github.com` forms of SSH over HTTPS. None for any other remote.
 pub fn repo_of_remote(url: &str) -> Option<String> {
-    let url = url.trim();
-    let path = url
-        .strip_prefix("https://github.com/")
-        .or_else(|| url.strip_prefix("git@github.com:"))?;
+    let path = github_client::remote_repo_path(url.trim())?;
     let path = path.strip_suffix(".git").unwrap_or(path);
     split_repo(path).ok().map(|_| path.to_owned())
 }

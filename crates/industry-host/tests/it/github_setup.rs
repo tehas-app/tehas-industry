@@ -530,6 +530,33 @@ fn check_lists_a_public_release_repository_as_needing_no_installation() {
     assert!(report.ok(), "{lines}");
 }
 
+#[test]
+fn repos_takes_the_settings_repository_from_the_ssh_github_com_forms() {
+    let (_root, l) = host();
+    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
+    for url in [
+        "ssh://git@ssh.github.com:443/example-org/settings.git",
+        "ssh://git@ssh.github.com/example-org/settings.git",
+    ] {
+        let repos = github_setup::repos(&s, &l.settings(), url);
+        assert!(
+            repos.contains(&"example-org/settings".to_owned()),
+            "{url}: {repos:?}"
+        );
+    }
+    for url in [
+        "https://ssh.github.com.evil.example/example-org/settings.git",
+        "ssh://git@ssh.github.com:22/example-org/settings.git",
+        "ssh://git@ssh.github.com:4434/example-org/settings.git",
+    ] {
+        let repos = github_setup::repos(&s, &l.settings(), url);
+        assert!(
+            !repos.contains(&"example-org/settings".to_owned()),
+            "{url}: {repos:?}"
+        );
+    }
+}
+
 /// `industry github check` of the example, with other-org/releases added
 /// (any TEHAS_*_REPO serves), when GitHub answers its installation look-up
 /// with `status` (0 is a 200), `stdout` and `stderr`; every other

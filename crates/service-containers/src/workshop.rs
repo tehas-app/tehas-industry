@@ -986,13 +986,10 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 }
 
 /// `https://github.com/<owner>/<name>.git` for a GitHub remote, as git
-/// clones it over SSH or HTTPS. None for anything else.
+/// clones it over SSH or HTTPS, including the `ssh.github.com` form GitHub
+/// documents for SSH over HTTPS (port 443 or default). None for anything else.
 pub fn github_https(remote: &str) -> Option<String> {
-    let r = remote.trim();
-    let path = r
-        .strip_prefix("git@github.com:")
-        .or_else(|| r.strip_prefix("ssh://git@github.com/"))
-        .or_else(|| r.strip_prefix("https://github.com/"))?;
+    let path = github_client::remote_repo_path(remote.trim())?;
     let path = path.trim_end_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
     queue::login::is_repo(path).then(|| format!("https://github.com/{path}.git"))
