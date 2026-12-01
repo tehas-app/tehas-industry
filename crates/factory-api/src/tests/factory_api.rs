@@ -206,6 +206,23 @@ fn either_pause_pauses() {
 }
 
 #[test]
+fn pause_label_left_out_is_false() {
+    let s = status_with(|v| {
+        v["paused"].as_object_mut().unwrap().remove("label");
+    })
+    .unwrap();
+    assert!(!s.paused.label);
+    assert!(!s.is_paused());
+}
+
+#[test]
+fn pause_label_keeps_its_value() {
+    let s = status_with(|v| v["paused"]["label"] = json!(true)).unwrap();
+    assert!(s.paused.label);
+    assert!(s.is_paused());
+}
+
+#[test]
 fn stale_is_read() {
     assert!(status_with(|v| v["stale"] = json!(true)).unwrap().stale);
 }
