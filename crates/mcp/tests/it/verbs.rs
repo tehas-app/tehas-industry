@@ -4,6 +4,7 @@
 
 use testing::fake_mcp as fake;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -16,6 +17,12 @@ use testing::TestDir;
 fn key_dir(name: &str) -> TestDir {
     let dir = TestDir::new(&format!("industry-mcp-verbs-{name}"));
     std::fs::write(dir.join("key"), format!("{KEY}\n")).unwrap();
+    // The host writes a key at 600; the reader refuses looser modes.
+    std::fs::set_permissions(
+        dir.join("key"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
     dir
 }
 
@@ -702,6 +709,11 @@ fn a_refused_call_names_the_url_and_the_key_file() {
     let fake = fake::start(sweep_script(status(json!({}))));
     let dir = TestDir::new("industry-mcp-verbs-refused");
     std::fs::write(dir.join("INDUSTRY_MCP_KEY_OTHER"), "wrong\n").unwrap();
+    std::fs::set_permissions(
+        dir.join("INDUSTRY_MCP_KEY_OTHER"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
         .args(["call", "factory_status"])
         .env("MW_MCP_URL", &fake.url)

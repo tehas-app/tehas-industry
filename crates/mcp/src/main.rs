@@ -74,7 +74,7 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
                 once the turn that took it ends. Waits 300 seconds unless
                 --wait says otherwise, at most 3600
   MW_MCP_URL       the factory's MCP URL: https, or plain http to a local address
-  MW_MCP_KEY_FILE  a file that holds the key
+  MW_MCP_KEY_FILE  a file that holds the key, readable by its owner only
   MW_SETTINGS_DIR  a directory holding industry.toml, for the two millwright
                    verbs: the index, millwright's login and the factories
   MW_MILLWRIGHT_LOGIN  the app's login (<slug>[bot]), for the two millwright
@@ -336,13 +336,8 @@ fn client() -> Result<(Client, String), String> {
         .ok()
         .filter(|v| !v.is_empty())
         .ok_or("MW_MCP_KEY_FILE is not set")?;
-    let key = std::fs::read_to_string(&path)
-        .map_err(|e| format!("MW_MCP_KEY_FILE {path}: {e}"))?
-        .trim()
-        .to_owned();
-    if key.is_empty() {
-        return Err(format!("MW_MCP_KEY_FILE {path} is empty"));
-    }
+    let key = settings::secrets::secret(std::path::Path::new(&path))
+        .map_err(|e| format!("MW_MCP_KEY_FILE {e}"))?;
     let client = Client::new(&url, key).map_err(|e| format!("MW_MCP_URL: {e}"))?;
     Ok((client, dialed(&url, &path)))
 }
