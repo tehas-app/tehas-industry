@@ -22,6 +22,7 @@ command industry factory archive
 command industry factory create
 command industry factory destroy
 command industry factory drain
+command industry factory grow
 command industry factory set
 command industry factory start
 command industry factory stop
@@ -648,6 +649,7 @@ flag industry factory destroy --delete-disk
 flag industry factory destroy --repo
 flag industry factory drain --reason
 flag industry factory drain --repo
+flag industry factory grow --repo
 flag industry factory set --app-id
 flag industry factory set --app-slug
 flag industry factory set --no-app
@@ -1255,6 +1257,8 @@ setting factory.toml [workshop] milestones
 setting factory.toml [workshop] obeya
 setting factory.toml [workshop] tickets
 setting factory.toml [workshop] wizard
+setting factory.toml cycle_memory
+setting factory.toml cycles
 setting factory.toml pool
 setting factory.toml priority
 setting factory.toml public

@@ -21,10 +21,10 @@ use provision::create::SLICE_MEMORY_MAX;
 use provision::create::{
     Act, Boot, From, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct, Probe,
     RELEASE_DIR, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step, USER_BOUND,
-    boot_state, check_step, create, endpoint, factory_tokens, factory_trees, forget_steps,
-    install_steps, instance_on_machine, instance_push_steps, keep_steps, machine_extra_steps,
-    machine_steps, merge_tokens, refused_tokens, release_files, release_steps, restore_steps,
-    run_steps, slice_check, tokens, upgrade_files, with_mcp,
+    boot_state, check_step, create, cycles_behind, endpoint, factory_tokens, factory_trees,
+    forget_steps, grow, install_steps, instance_on_machine, instance_push_steps, keep_steps,
+    machine_extra_steps, machine_steps, merge_tokens, refused_tokens, release_files, release_steps,
+    restore_steps, run_steps, slice_check, tokens, upgrade_files, with_mcp,
 };
 use provision::{
     Call, Ended, FakeMachines, Fault as MachineFault, Files, GuestCommand, GuestFile, GuestPath,
@@ -726,6 +726,12 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         tag: "v0.8.0".to_owned(),
         pool: "main".to_owned(),
         size: "small".to_owned(),
+        limits: settings::Size {
+            cpus: 4,
+            memory_gib: 8,
+            concurrency: 3,
+        },
+        cycles: None,
         priority: Priority::Normal,
         wip: None,
         public: false,
@@ -840,6 +846,12 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         tag: "v0.8.0".to_owned(),
         pool: "main".to_owned(),
         size: "small".to_owned(),
+        limits: settings::Size {
+            cpus: 4,
+            memory_gib: 8,
+            concurrency: 3,
+        },
+        cycles: None,
         priority: Priority::Normal,
         wip: None,
         public: false,
@@ -1276,6 +1288,12 @@ impl Dirs {
                 tag: "v2.0.0".to_owned(),
                 pool: "main".to_owned(),
                 size: "small".to_owned(),
+                limits: settings::Size {
+                    cpus: 4,
+                    memory_gib: 8,
+                    concurrency: 1,
+                },
+                cycles: None,
                 priority: Priority::Normal,
                 wip: None,
                 public: false,
@@ -4464,6 +4482,101 @@ fn a_limit_that_cannot_be_read_stops_the_create() {
     );
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("limits.cpu") && e.contains("no such key"), "{e}");
+    assert!(fake.port.never(|c| matches!(c, Call::Resize(..))));
+}
+
+// --- factory grow ------------------------------------------------------------
+
+/// The machine's copy of instance.env, as create pushed it with `n` cycles.
+fn pushed_cycles(fake: &Fake, n: u32) {
+    let path = GuestPath::new(&format!("{}/instance.env", instance_on_machine("tehas"))).unwrap();
+    fake.port.file(
+        &target(),
+        &path,
+        format!("TEHAS_REPO=acme/web\nTEHAS_MAX_CYCLES={n}\n").as_bytes(),
+    );
+}
+
+fn grown(fake: &Fake, concurrency: u32) -> (Result<bool, String>, Vec<String>) {
+    let mut said = Vec::new();
+    let got = grow(fake, &machine(), concurrency, &mut |l: &str| {
+        said.push(l.to_owned())
+    });
+    (got, said)
+}
+
+/// A running machine below its size is given it while it runs, systemd
+/// reloaded and the slice checked; nothing else runs on it.
+#[test]
+fn grow_gives_a_running_machine_its_larger_size() {
+    let fake = made_machine();
+    sized(&fake, 2, 4096);
+    pushed_cycles(&fake, 3);
+    let (got, said) = grown(&fake, 3);
+    assert_eq!(got, Ok(true), "{said:?}");
+    let calls = fake.calls();
+    let at = |start: &str| {
+        calls
+            .iter()
+            .position(|c| c.starts_with(start))
+            .unwrap_or_else(|| panic!("no {start} in {calls:#?}"))
+    };
+    let set = at(RESIZED);
+    let reload = at("port exec acme-web: systemctl daemon-reload");
+    let slice = at("port exec acme-web: systemctl show tehas.slice -p MemoryMax --value");
+    assert!(set < reload && reload < slice, "{calls:#?}");
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains(SETUP) || c.contains("drain")),
+        "no setup and no drain: {calls:#?}"
+    );
+    assert!(
+        said[0].starts_with("grow the machine while it runs"),
+        "{said:?}"
+    );
+    assert!(
+        !said.iter().any(|l| l.contains("cycles at once")),
+        "{said:?}"
+    );
+}
+
+/// The cycles tehas runs at once reach it only at setup: a grow says they
+/// follow at the next create.
+#[test]
+fn grow_says_the_cycles_follow_at_the_next_create() {
+    let fake = made_machine();
+    sized(&fake, 2, 4096);
+    pushed_cycles(&fake, 2);
+    let (got, said) = grown(&fake, 4);
+    assert_eq!(got, Ok(true));
+    assert!(
+        said.iter().any(|l| l
+            == "it runs 2 cycles at once and its size has 4: tehas takes them at setup, so they follow at `industry factory create acme-web`"),
+        "{said:?}"
+    );
+    assert_eq!(cycles_behind(&fake, &machine(), 2), Ok(None));
+}
+
+/// A machine at its size, larger on one limit, stopped or not made is left
+/// alone without a word: a smaller size waits for a drain and a create.
+#[test]
+fn grow_leaves_a_shrink_and_a_machine_at_its_size_alone() {
+    for (cpus, mib) in [(4, 8192), (4, 16384), (8, 8192), (2, 16384)] {
+        let fake = made_machine();
+        sized(&fake, cpus, mib);
+        let (got, said) = grown(&fake, 3);
+        assert_eq!(got, Ok(false), "{cpus} {mib}");
+        assert!(said.is_empty(), "{cpus} {mib}: {said:?}");
+        assert!(
+            fake.port.never(|c| matches!(c, Call::Resize(..))),
+            "{cpus} {mib}"
+        );
+    }
+    let fake = made_machine();
+    sized(&fake, 2, 4096);
+    fake.port.machine(&target(), Presence::Stopped);
+    assert_eq!(grown(&fake, 3).0, Ok(false));
     assert!(fake.port.never(|c| matches!(c, Call::Resize(..))));
 }
 

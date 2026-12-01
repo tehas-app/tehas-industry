@@ -28,6 +28,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
        industry factory undrain|start <project> --repo DIR
        industry factory destroy <project> --repo DIR --delete-disk
        industry factory archive <project> --repo DIR [--secrets DIR]
+       industry factory grow --repo DIR
        industry factory add <project> --repo DIR --instance DIR --tag vX.Y.Z
                 --pool NAME --size NAME [--priority high|normal|low]
                 [--tokens-per-day N | --tokens-per-month N | --no-budget]
@@ -115,6 +116,13 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   drain: since when, who asked, and --reason, at most 200
                   characters on one line. industry status and the
                   millwright's sweep show it as held
+  factory grow    every factory whose size is larger than its running
+                  machine: give the machine the new CPUs and memory while it
+                  runs, reload systemd so tehas.slice takes 75% of it, and
+                  check the slice. A smaller size is said and left to a drain
+                  and factory create. The cycles tehas runs at once follow
+                  at the next factory create, which is said too. The
+                  settings pull runs it after every pull
   factory undrain clear the drain and its hold note; the loop sets the
                   factory's limits again
   factory start   start the factory's machine; a drain and its note still
@@ -392,6 +400,9 @@ enum Args {
         repo: PathBuf,
         state: PathBuf,
     },
+    Grow {
+        repo: PathBuf,
+    },
     Workshop {
         repo: PathBuf,
         secrets: PathBuf,
@@ -614,6 +625,16 @@ fn args() -> Option<Args> {
             if sub == "add" || sub == "set" {
                 return edit_args(Some(sub), it.next()?, it);
             }
+            if sub == "grow" {
+                let mut repo = None;
+                while let Some(a) = it.next() {
+                    match a.as_str() {
+                        "--repo" => repo = Some(PathBuf::from(it.next()?)),
+                        _ => return None,
+                    }
+                }
+                return Some(Args::Grow { repo: repo? });
+            }
             let op = Op::parse(&sub)?;
             Some((op, it.next()?))
         }
@@ -824,6 +845,7 @@ async fn main() -> ExitCode {
         } => om_intake(&repo, &state, &secrets).await,
         Args::Gate { repo, state } => gate(&repo, state.as_deref()).await,
         Args::Disk { repo, state } => disk_guard(&repo, &state),
+        Args::Grow { repo } => grow(&repo),
         Args::Workshop {
             repo,
             secrets,
@@ -990,6 +1012,43 @@ fn first_settings(repo: &Path) -> Result<Settings, ExitCode> {
 /// One turn of the disk guard: read, say, record, then take the safe
 /// actions when the prune step or a stop for the disk calls for them, and
 /// record again.
+/// `industry factory grow`: each factory's machine grown to its size while
+/// it runs, see [`provision::create::grow`]. One factory that cannot be
+/// grown is said and the others go on; the run then fails.
+fn grow(repo: &Path) -> ExitCode {
+    let s = match first_settings(repo) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let Backend::Incus {
+        user,
+        image,
+        project,
+        ..
+    } = &s.backend;
+    let runner = provision::create::OnProject::new(project.clone());
+    let mut failed = false;
+    for (name, f) in &s.factories {
+        let m = provision::create::Machine {
+            name,
+            user,
+            image,
+            cpus: f.limits.cpus,
+            memory_gib: f.limits.memory_gib,
+        };
+        let mut say = |line: &str| log(&format!("{name}: {line}"));
+        if let Err(e) = provision::create::grow(&runner, &m, f.limits.concurrency, &mut say) {
+            log(&format!("{name}: grow stopped: {e}"));
+            failed = true;
+        }
+    }
+    if failed {
+        ExitCode::from(EX_FAILED)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
     let s = match first_settings(repo) {
         Ok(s) => s,
@@ -1167,7 +1226,7 @@ async fn factory(
     let done = match op {
         Op::Adopt => {
             let (from, rehearse) = adopt.unwrap_or_default();
-            let Some(size) = s.factories.get(name).and_then(|f| s.sizes.get(&f.size)) else {
+            let Some(size) = s.factories.get(name).map(|f| &f.limits) else {
                 log(&format!("{name}: no size in the settings"));
                 return ExitCode::from(EX_CONFIG);
             };
@@ -1287,7 +1346,7 @@ async fn factory(
                 }
             };
             let dir = &job.dir;
-            let size = match s.factories.get(name).and_then(|f| s.sizes.get(&f.size)) {
+            let size = match s.factories.get(name).map(|f| &f.limits) {
                 Some(size) => size,
                 None => {
                     log(&format!("{name}: no size in the settings"));

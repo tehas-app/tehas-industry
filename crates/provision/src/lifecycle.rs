@@ -855,10 +855,7 @@ async fn move_at<R: Runner, B: Backend>(
     };
     let stays = stays.as_str();
     // The size is only for the Machine; nothing here changes it.
-    let size = settings
-        .sizes
-        .get(&f.size)
-        .ok_or_else(|| format!("{name}: no size {}", f.size))?;
+    let size = &f.limits;
     let m = create::Machine {
         name,
         user,

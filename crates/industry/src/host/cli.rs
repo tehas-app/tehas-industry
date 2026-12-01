@@ -361,6 +361,20 @@ pub fn want_project(flag: Option<&str>, settings: Option<&settings::Settings>) -
     })
 }
 
+/// The host's memory in whole GiB, from `/proc/meminfo`'s `MemTotal`.
+fn host_memory_gib() -> Option<u32> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kib: u64 = text
+        .lines()
+        .find_map(|l| l.strip_prefix("MemTotal:"))?
+        .trim()
+        .strip_suffix("kB")?
+        .trim()
+        .parse()
+        .ok()?;
+    u32::try_from(kib / (1024 * 1024)).ok()
+}
+
 fn doctor_run(project: Option<&str>) -> ExitCode {
     let l = Layout::system();
     // The settings are read before the host is asked: `[backend] project`
@@ -401,6 +415,14 @@ fn doctor_run(project: Option<&str>) -> ExitCode {
                 bad.extend(lines);
             }
             bad.extend(check::sizes(&r, &s, &mut say));
+            let cpus = std::thread::available_parallelism()
+                .map_or(0, |n| u32::try_from(n.get()).unwrap_or(u32::MAX));
+            match host_memory_gib() {
+                Some(gib) if cpus > 0 => check::fits(&s, cpus, gib).iter().for_each(|n| say(n)),
+                _ => say(
+                    "the host's CPUs or memory could not be read: the factories' sizes are not checked against it",
+                ),
+            }
         }
         Some(Err(e)) => bad.push(e),
         None => bad.push("init has not run on this host".to_owned()),
