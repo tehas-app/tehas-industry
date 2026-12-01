@@ -588,11 +588,11 @@ pub fn refill_size(shipped: usize) -> usize {
 /// into the empty next, by Auto release's rules: urgent units first, then
 /// the rest, each in backlog order, epics whole, fixed units staying. A unit
 /// is taken when the load plus its weight is at most `size`, or the load is
-/// 0; one that does not fit is passed over and the scan goes on. Issues in
-/// `skip` are never taken, urgent or not, and an epic whose own issue is in
-/// `skip` stays whole where it is: as in [`strays_except`], they are not
-/// industry's to place. None when [`wants_refill`] is false or nothing can
-/// move.
+/// 0; one that does not fit is passed over and the scan goes on. A unit
+/// with any of its issues in `skip` is never taken, urgent or not: an
+/// issue held is not industry's to place, and an epic with a held part
+/// stays whole where it is rather than move the held part. None when
+/// [`wants_refill`] is false or nothing can move.
 pub fn refill(
     board: &Board,
     chosen_in_next: usize,
@@ -603,13 +603,9 @@ pub fn refill(
         return None;
     }
     let size = size.clamp(1, CAP);
-    let movable = |u: &&Unit| {
-        !u.fixed()
-            && !match u.pin {
-                Pin::Issue(n) => skip.contains(&n),
-                Pin::Epic(e) => skip.contains(&e),
-            }
-    };
+    // Against all of the unit's issues: an epic's own and its parts'.
+    // A plan move writes the whole unit, so one holding a skipped issue stays.
+    let movable = |u: &&Unit| !u.fixed() && !u.issues().iter().any(|n| skip.contains(n));
     let urgent = board.backlog.iter().filter(movable).filter(|u| u.urgent());
     let rest = board.backlog.iter().filter(movable).filter(|u| !u.urgent());
     let mut taken: Vec<Pin> = Vec::new();

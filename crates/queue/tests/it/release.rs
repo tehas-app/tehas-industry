@@ -512,6 +512,26 @@ fn refill_leaves_an_epic_whose_own_issue_is_skipped() {
 }
 
 #[test]
+fn refill_leaves_an_epic_with_a_skipped_part() {
+    let b = board(
+        vec![],
+        vec![],
+        vec![u(t(1)), epic(100, &[t(2), t(3)]), u(t(4))],
+    );
+    let skip: BTreeSet<u64> = [3].into_iter().collect();
+    let p = refill(&b, 0, 3, &skip).unwrap();
+    assert_eq!(issues(&p.board, Slot::Next), vec![1, 4]);
+    assert_eq!(pins(&p.board, Slot::Backlog), vec![Pin::Epic(100)]);
+    // The heart of it: the writes touch no issue of the held epic, not
+    // even its parts, so none of them loses its milestone to the refill.
+    let to = v("0.11.0");
+    assert_eq!(
+        writes(&p, &three()),
+        vec![Write { issue: 1, to }, Write { issue: 4, to }]
+    );
+}
+
+#[test]
 fn no_refill_when_the_backlog_holds_only_skipped_issues() {
     let b = board(vec![], vec![], vec![u(t(1)), u(hot(2))]);
     let skip: BTreeSet<u64> = [1, 2].into_iter().collect();

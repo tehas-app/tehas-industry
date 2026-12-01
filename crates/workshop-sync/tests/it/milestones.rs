@@ -1448,7 +1448,7 @@ async fn the_refill_never_takes_what_the_pass_skips() {
         .unwrap();
     // Without the skip the first three in backlog order would be the
     // control issue, 5 and 30. The pass takes only the three ordinary
-    // tickets and never a skipped one, urgent or not.
+    // tickets and never a skipped one.
     assert_eq!(got.unwrap().tickets, vec![30, 31, 32]);
     assert_eq!(
         r.wrote(),
