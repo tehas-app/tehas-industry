@@ -106,8 +106,8 @@ pub fn load_key(dir: &Path, industry: &str, repo: Option<&Path>) -> Result<Key, 
     if !meta.is_file() {
         return Err(format!("{at}: not a file"));
     }
-    if meta.permissions().mode() & 0o077 != 0 {
-        return Err(format!("{at}: readable by others; chmod 600 it"));
+    if !settings::secrets::owner_mode_ok(meta.permissions().mode()) {
+        return Err(format!("{at}: not owner-only; chmod 600 it"));
     }
     outside(&file, dir, repo)?;
     let bytes = std::fs::read(&file).map_err(|e| format!("{at}: {e}"))?;
