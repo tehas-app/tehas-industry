@@ -1653,7 +1653,7 @@ async fn a_full_records_file_is_rotated_and_no_line_is_split() {
                 2 * line,
                 rx,
                 Default::default(),
-                chrono::Utc::now,
+                stepping_clock(),
                 |p: &std::path::Path| p.exists(),
             )
             .await
