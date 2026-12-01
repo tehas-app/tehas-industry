@@ -165,7 +165,7 @@ async fn wait_for(what: &str, cond: impl Fn() -> bool) {
 fn ask(kept: &Kept, session: &Session, text: &str) {
     let mut l = line(Kind::Sender, text);
     l.from = Some("work-session".into());
-    let id = Keep::append(&*kept, FACTORY, &l).unwrap();
+    let id = Keep::append(kept, FACTORY, &l).unwrap();
     session.input(Input::Sender {
         id,
         name: "work-session".into(),
@@ -203,6 +203,8 @@ async fn a_waits_row_that_cannot_be_read_is_left_as_it_is() {
         at: now(),
     }]);
     Keep::set_waits(&*kept, FACTORY, &held).unwrap();
+    // The priming write is the test's own, not the session's.
+    kept.clear_writes();
     // The stored row no longer reads.
     kept.poison_waits();
     // A pi that answers every prompt with the report the waits fixtures hold.

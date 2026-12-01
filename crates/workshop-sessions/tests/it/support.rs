@@ -134,6 +134,11 @@ impl Kept {
         lock(&self.writes).clone()
     }
 
+    /// Forget the writes so far: a test's own priming is not the session's.
+    pub fn clear_writes(&self) {
+        lock(&self.writes).clear();
+    }
+
     /// The deck `factory` holds, whether it would read or not.
     pub fn deck(&self, factory: &str) -> Waits {
         lock(&self.waits).get(factory).cloned().unwrap_or_default()
