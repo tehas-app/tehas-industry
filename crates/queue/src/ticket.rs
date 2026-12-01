@@ -29,7 +29,8 @@ pub mod label {
     pub const RUNNING: &str = "tehas:running";
     pub const AWAITING_MERGE: &str = "tehas:awaiting-merge";
     pub const SHIPPED: &str = "tehas:shipped";
-    /// On the control issue: stops all dispatch.
+    /// A hold of the old tehas, the control issue's time: tehas 2.0 pauses
+    /// with the host flag alone. Industry never wrote it.
     pub const PAUSE: &str = "tehas:pause";
     /// A cycle parked and a person is needed.
     pub const NEEDS_PERSON: &str = "needs-human-attention";

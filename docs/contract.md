@@ -1078,7 +1078,7 @@ Not on the list, and gone with it:
   `tehas:all-hands`, and it no longer requires the label in tehas's
   `labels.tsv`. tehas's All hands step dropped it from `labels.tsv`, so
   `label::DROPPED_UPSTREAM` no longer names it. tehas does not delete the
-  label from repositories; a label left on a control issue does nothing.
+  label from repositories.
 
 ### The state check is gone
 
