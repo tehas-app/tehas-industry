@@ -7,6 +7,7 @@ mod app;
 mod command_site;
 mod fake;
 mod gh_login;
+mod remote;
 mod repo_names;
 mod setup;
 mod text;
