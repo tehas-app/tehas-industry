@@ -19,6 +19,7 @@ use std::io;
 use decision::Seconds;
 use factory_api::{HostMessageLevel, HostMessageSet, Status, host_message_link_ok};
 use futures_util::future::join_all;
+use queue::ticket::label::PAUSE;
 use serde::{Deserialize, Serialize};
 pub use wire::alerts::{Alert, Kind};
 
@@ -115,10 +116,18 @@ fn stopped(status: &Status, name: &str) -> Option<(String, String)> {
     };
     let p = status.paused;
     if p.local || p.label {
-        // Both switches stop dispatch, so the way out is the host flag either way.
-        let reason =
-            said("pause").unwrap_or_else(|| "paused by tehas pause on the factory".to_owned());
-        let end = "tehas resume on the factory".to_owned();
+        // Each switch says its own way out: tehas resume lifts the host flag,
+        // and the label holds until a person takes it off on GitHub.
+        let reason = said("pause").unwrap_or_else(|| match (p.local, p.label) {
+            (true, false) => "paused by tehas pause on the factory".to_owned(),
+            (false, true) => format!("paused by the {PAUSE} label"),
+            _ => format!("paused by tehas pause and by the {PAUSE} label"),
+        });
+        let end = match (p.local, p.label) {
+            (true, false) => "tehas resume on the factory".to_owned(),
+            (false, true) => format!("take {PAUSE} off on GitHub"),
+            _ => format!("tehas resume on the factory, and take {PAUSE} off on GitHub"),
+        };
         return Some((reason, end));
     }
     if !crate::control::limit_known(&status.limit) {

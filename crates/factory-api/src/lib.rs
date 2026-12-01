@@ -371,7 +371,7 @@ pub struct RukasVersion {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct Paused {
     pub local: bool,
-    /// tehas stopped writing the field; absent reads as not paused.
+    /// A tehas that holds no label pause may leave the field out; absent reads as not paused.
     #[serde(default)]
     pub label: bool,
 }

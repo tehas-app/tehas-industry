@@ -143,7 +143,7 @@ fn a_limit_in_an_unknown_state_is_paused_and_says_so() {
 }
 
 #[test]
-fn paused_by_either_switch_says_the_way_out() {
+fn paused_by_either_switch_says_its_own_way_out() {
     let local = status(|v| {
         v["paused"] = json!({"local": true, "label": false});
         v["hold"] =
@@ -163,7 +163,7 @@ fn paused_by_either_switch_says_the_way_out() {
     let a = r.turn(&label, T0 + 2 * HOUR).to_vec();
     assert_eq!(
         a[0].text,
-        "Takes no new work: paused by tehas pause on the factory. To end it: tehas resume on the factory."
+        "Takes no new work: paused by the tehas:pause label. To end it: take tehas:pause off on GitHub."
     );
 
     let both = status(|v| v["paused"] = json!({"local": true, "label": true}));
@@ -172,7 +172,7 @@ fn paused_by_either_switch_says_the_way_out() {
     let a = r.turn(&both, T0 + 2 * HOUR).to_vec();
     assert_eq!(
         a[0].text,
-        "Takes no new work: paused by tehas pause on the factory. To end it: tehas resume on the factory."
+        "Takes no new work: paused by tehas pause and by the tehas:pause label. To end it: tehas resume on the factory, and take tehas:pause off on GitHub."
     );
 }
 
