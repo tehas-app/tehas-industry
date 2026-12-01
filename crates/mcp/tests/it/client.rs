@@ -574,7 +574,10 @@ fn cli_exits_78_without_the_key_file() {
 fn cli_exits_78_when_the_key_file_is_loose_or_special() {
     let dir = scratch("loose-key");
     let path = dir.join("key");
-    std::fs::write(&path, format!("{KEY}\n")).unwrap();
+    // A distinctive value, not the one-character fake key, so the guard
+    // that the refusal leaks nothing says something.
+    const BYTES: &str = "loose-key-bytes-must-not-appear";
+    std::fs::write(&path, format!("{BYTES}\n")).unwrap();
     // Group, other or special bits on the key's file are a wrong setting:
     // the key is read through the rule every other secret goes by.
     for loose in [0o640, 0o604, 0o4600, 0o2600] {
@@ -587,7 +590,7 @@ fn cli_exits_78_when_the_key_file_is_loose_or_special() {
         assert_eq!(out.status.code(), Some(78), "{out:?} for {loose:o}");
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains("mode 600"), "{err}");
-        assert!(!err.contains(KEY), "the key's bytes stay out: {err}");
+        assert!(!err.contains(BYTES), "the key's bytes stay out: {err}");
     }
 }
 
