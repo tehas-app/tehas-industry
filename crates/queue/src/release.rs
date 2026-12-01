@@ -807,8 +807,9 @@ pub fn due(handled: Option<Version>, latest: Version) -> Due {
 }
 
 /// [`strays`], leaving out every issue in `skip`: the factory's control
-/// issue, a release's tracking issue, or one in a milestone of the
-/// project's own. An epic's own issue in `skip` leaves its parts alone too.
+/// issue when it has one, a release's tracking issue, or one in a
+/// milestone of the project's own. An epic's own issue in `skip` leaves
+/// its parts alone too.
 pub fn strays_except(view: &View, slots: &Slots, skip: &BTreeSet<u64>) -> Vec<Write> {
     strays(view, slots)
         .into_iter()

@@ -440,7 +440,6 @@ fn with_millwright(l: &Layout, factories: &[&str]) -> settings::Settings {
     let mut s = settings::load(&l.settings()).unwrap();
     let decides = settings::Decides {
         repo: "acme/web".to_owned(),
-        control: 1,
         allowed: Vec::new(),
     };
     s.millwright = Some(settings::Millwright {
