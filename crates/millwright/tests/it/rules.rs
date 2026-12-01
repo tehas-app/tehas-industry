@@ -21,7 +21,6 @@ fn factory() -> Factory {
         bot: "acme-bot".into(),
         me: "acme-millwright".into(),
         allowed: vec!["alice".into(), "carol".into()],
-        control: 1,
         bot_id: Some(tehas_ports::AccountId::new("id-acme-bot")),
     }
 }
@@ -310,10 +309,13 @@ fn a_fresh_park_may_be_retried_left_or_asked_about() {
 }
 
 #[test]
-fn the_control_issue_and_issues_not_parked_or_busy_are_not_millwright_s() {
+fn issues_not_parked_or_busy_are_not_millwright_s() {
+    // Number 1 is the old control issue's: it is millwright's like any parked issue.
     let mut i = parked();
     i.number = 1;
-    assert_eq!(skip(&i), Skip::Control);
+    i.comments = vec![said(100, "acme-bot", 10, &park(1, SIG_A, false))];
+    let f = decide(&i);
+    assert_eq!(f.actions, [Action::Retry, Action::Person, Action::Ask]);
     let mut i = parked();
     i.labels.clear();
     assert_eq!(skip(&i), Skip::NotParked);

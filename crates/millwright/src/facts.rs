@@ -56,7 +56,6 @@ pub struct Factory {
     pub me: String,
     /// `TEHAS_ALLOWED_LABELERS`.
     pub allowed: Vec<String>,
-    pub control: u64,
     /// The site's id of the factory's own App's bot account, where the
     /// factory has one (`bot` is not `me`): read by its login once a run
     /// (`run::run`), so its parks are told by id. None reads none as its.
@@ -72,7 +71,6 @@ pub const MAX_STARTS: u32 = 2;
 /// Why an issue is not for millwright now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Skip {
-    Control,
     NotParked,
     Busy(Mark),
     /// No allowed person applied `tehas:ready` or `tehas:refine` to it:
@@ -94,7 +92,6 @@ pub enum Skip {
 impl Skip {
     pub fn word(&self) -> &'static str {
         match self {
-            Skip::Control => "control",
             Skip::NotParked => "not-parked",
             Skip::Busy(_) => "busy",
             Skip::NotApproved => "not-approved",
@@ -346,9 +343,6 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
     let Some(number) = number_of(item) else {
         return Read::Skip(Skip::NotParked);
     };
-    if number == f.control {
-        return Read::Skip(Skip::Control);
-    }
     let marks = &item.ticket.digest.marks;
     let open = matches!(item.ticket.digest.state, TicketState::Open);
     if !open || !marks.contains(&NEEDS_PERSON) {
