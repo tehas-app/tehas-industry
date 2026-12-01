@@ -1211,7 +1211,6 @@ removes it with its settings and caller key. The `industry-mcp` command,
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
-| `[mcp]` (`listen`, `key_env`, `factories`) in `industry.toml` | `setting` (building) | Settings repository authors. 1.0 accepted the table, so a 2.0 load ignores it with a note, and `industry upgrade` leaves it ("Removed settings are ignored"). A secret a `key_env` named other than the default is unset by hand, with `industry secrets unset <name>` |
 | `INDUSTRY_GATEWAY_KEY_MCP_CALLER` | `secret` (building) | Operators who set it by hand. `industry upgrade` unsets it from every layer, and a factory named `mcp-caller`, whose gateway key it would be, is refused |
 | `mcp` in `features` | value of `industry status --json` (`api/status.schema.json`) | Readers of `features`. A host listed it only while `[mcp]` was set |
 | The tools `factory_status`, `factory_sessions`, `industry_status`, `industry_schedule` and `industry_spend` of industry's endpoint, and their schemas and samples in `api/mcp/` | MCP tools (building) | None: nothing served them. A factory's own MCP tools are tehas's and are not affected |
@@ -1276,7 +1275,7 @@ had moved it from a `tehas panel set` line to an item of the bridge's menu
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
-| The concierge: the commands `industry concierge`, `industry concierge create` and `industry concierge status`, and `create`'s `--repo` and `--secrets`; its routes `GET /f/<project>` and `GET /health`, and the `concierge-route` kind with them; the `concierge` item of `GET /host/bridge.json`'s menu; the secrets `INDUSTRY_GATEWAY_KEY_CONCIERGE` and `INDUSTRY_CONCIERGE_MCP_KEY_<PROJECT>`; the sections `[concierge]`, `[concierge.limits]` and `[concierge.factory.<project>]` of `industry.toml`, with their settings `listen`, `url`, `address_header`, `label`, `model`, `pool`, `tokens_per_day`, `conversations_per_day`, `messages_per_conversation`, `filed_per_day`, `repo`, `dashboard` and `mcp_url`; `concierge` in `industry status --json`'s `features`; the release program `industry-concierge`; the `concierge.<suffix>` site, and every other site's guard against its address; `TEHAS_MCP_DASHBOARD_KEYS` in a factory's env | `command`, `flag`, `concierge-route`, `bridge-menu-item`, `secret`, `section`, `setting`, a `features` value, a release program, behaviour | Operators, settings repository authors, visitors and tehas's dashboard. What to do: put the host on industry v1.0.1 first, since 1.0.0's upgrade fails at the missing `industry-concierge` and rolls back; stop and delete the `concierge` Incus container before `sudo industry upgrade`, which changes nothing and exits 78 while a container of that name is there (and 2.0's settings check, run as root, refuses, so the 1.0.x upgrade stops too); take `[concierge]` out of the settings repository once no host that shares it runs 1.0.x. A 1.0.x `[concierge]` still loads, ignored with the note `[concierge] is ignored, since 2.0 has no concierge`, and nothing in it is checked. `industry upgrade` unsets the two secrets, the next `industry factory upgrade` drops `TEHAS_MCP_DASHBOARD_KEYS`, the next names apply drops the site, and the first `init --units-only` of a release without the program, which every upgrade runs, takes away `/usr/local/bin/industry-concierge` and its `.prev`. 2.0 answers `industry concierge` with its usage and 64. A factory or developer named `concierge` is still refused, and its bridge address stays held. A 1.x status snapshot that lists `concierge` still reads. The `concierge` label on the served repositories stays, for the owner to remove |
+| The concierge: the commands `industry concierge`, `industry concierge create` and `industry concierge status`, and `create`'s `--repo` and `--secrets`; its routes `GET /f/<project>` and `GET /health`, and the `concierge-route` kind with them; the `concierge` item of `GET /host/bridge.json`'s menu; the secrets `INDUSTRY_GATEWAY_KEY_CONCIERGE` and `INDUSTRY_CONCIERGE_MCP_KEY_<PROJECT>`; `concierge` in `industry status --json`'s `features`; the release program `industry-concierge`; the `concierge.<suffix>` site, and every other site's guard against its address; `TEHAS_MCP_DASHBOARD_KEYS` in a factory's env | `command`, `flag`, `concierge-route`, `bridge-menu-item`, `secret`, a `features` value, a release program, behaviour | Operators, settings repository authors, visitors and tehas's dashboard. What to do: put the host on industry v1.0.1 first, since 1.0.0's upgrade fails at the missing `industry-concierge` and rolls back; stop and delete the `concierge` Incus container before `sudo industry upgrade`, which changes nothing and exits 78 while a container of that name is there (and 2.0's settings check, run as root, refuses, so the 1.0.x upgrade stops too); take `[concierge]` out of the settings repository once no host that shares it runs 1.0.x. A 1.0.x `[concierge]` still loads, ignored with the note `[concierge] is ignored, since 2.0 has no concierge`, and nothing in it is checked. `industry upgrade` unsets the two secrets, the next `industry factory upgrade` drops `TEHAS_MCP_DASHBOARD_KEYS`, the next names apply drops the site, and the first `init --units-only` of a release without the program, which every upgrade runs, takes away `/usr/local/bin/industry-concierge` and its `.prev`. 2.0 answers `industry concierge` with its usage and 64. A factory or developer named `concierge` is still refused, and its bridge address stays held. A 1.x status snapshot that lists `concierge` still reads. The `concierge` label on the served repositories stays, for the owner to remove |
 
 Not on the list, and gone with it, all internal: the `concierge` crate,
 its page and scripts, `service_containers::concierge`, `settings::Concierge`
@@ -1335,7 +1334,6 @@ comments could not all be read.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
-| `[workshop] retract_links` in a factory's `factory.toml` | `setting` | Settings repository authors and `industry settings check`. 1.0 accepted it, so a 2.0 load ignores it with a note for each factory that holds it, and `industry upgrade` leaves it |
 | The retraction held off on a factory that set the key `false` | behaviour of the workshop's fields pass | The people of that factory's repository: from 2.0 the workshop retracts the App's links its markers no longer name there too. The load reads no value of the key, so its note says this of every factory that holds it; `docs/upgrade-2.0.md` asks the operator to check which held it `false`. A link a person wants kept is added again by the person, and then stands |
 
 Not on the list, and gone with it, all internal: `Settings::retract_links`,
@@ -1399,7 +1397,6 @@ code, and 2.0 removes the settings with their secret.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
-| `[[app]]` (`name`, `repo`, `factory`, `schema_floor`) in `industry.toml` | `setting` (building) | Settings repository authors. 1.0 accepted any `[[app]]`, loading a malformed one with a note, so a 2.0 load ignores `app`, whatever it holds, with one note, and `industry upgrade` leaves it |
 | `INDUSTRY_DEPLOY_TOKEN` | `secret` (building) | Operators who set it by hand, in the app's own layer `<app>.env`. `industry upgrade` unsets it from the shared layer, millwright's and the 1.x concierge's, each factory's and, while `industry.toml` holds `[[app]]`, each app's. Once `[[app]]` is taken out of the settings repository, a token left in an app's layer is unset by hand, with `industry secrets unset INDUSTRY_DEPLOY_TOKEN --factory <app>` |
 
 Not on the list, and gone with it, all internal: `settings::App`,
@@ -1421,7 +1418,6 @@ keeps each person's chat about a ticket.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
-| `[workshop] terminal_chat` in `industry.toml` | `setting` (building) | Settings repository authors. 1.0 read the key, false by default, so a 2.0 load ignores it with a note, whatever it holds, and `industry upgrade` leaves it. Where it was `true`, no terminal signs in to a factory's site any more |
 | `POST /host/cli/sign-in`, `GET /host/cli/sign-in/<id>`, and `GET /host/cli/ticket/<n>` with `POST` of its `say` and `choose`, on a factory's site | `route` (building) | A `tehas chat` client. No tehas release has one: tehas 2.0's vendored surface names no `tehas chat` command and no `chat` field of the bridge's answer. Each now answers 404 |
 | `GET` and `POST /cli/approve` on a factory's host site | page (building) | A person approving a terminal's code. It now answers 404 |
 | `chat` (`signIn`, `ticket`) in `GET /host/bridge.json` | `field` (building) | A `tehas chat` client, as above. The workshop sent it only while `terminal_chat` was on |
@@ -1477,7 +1473,6 @@ findings needed.
 | --- | --- | --- |
 | `industry engineer` and `industry engineer scores`, with its `--engineer`, `--factory` and `--rubric` | `command`, `flag` | Operators. 2.0 answers them with its usage and 64. Nothing scores a cycle, so there is no trend to read |
 | `--engineer` of `industry status` | `flag` | Operators. `industry status --engineer DIR` exits 64; drop the flag. The status prints no `scoring:` or `findings:` line, also for a 1.x snapshot whose `features` lists `engineer` |
-| `[engineer]` (`score_model`, `check_model`, `pool`, `factories`) and `[engineer.limits]` (`tokens_per_day`) in `industry.toml` | `section`, `setting` | Settings repository authors. 1.0 accepted them, so a 2.0 load ignores them with a note and checks nothing in them ("Removed settings are ignored"); take them out once no host that shares the settings runs 1.0.x |
 | `INDUSTRY_ENGINEER_GATEWAY_KEY` | `secret` | Operators. Nothing reads it, and no host read it before: the engineer's program was in no release. A copy left in a layer does nothing |
 | `engineer` in `features` | value of `industry status --json` (`api/status.schema.json`) | Readers of `features`. A 2.0 host never lists it; a 1.x snapshot that lists it still reads |
 | The reserved factory name `engineer` | behaviour | Operators. It was the engineer's caller name at the gateway. A factory may now be named `engineer` |
@@ -2167,14 +2162,14 @@ App's unnamed "blocked by" links retracted from 2.0 on, and a
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `[mcp]` (`listen`, `key_env`, `factories`) in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[mcp] is ignored, since 2.0 has no MCP server of industry's own`; the note adds that a secret its `key_env` named, other than `INDUSTRY_GATEWAY_KEY_MCP_CALLER`, is unset by hand, with `industry secrets unset <name>` |
-| `[[app]]` and `app = []` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[[app]] is ignored, since industry deploys no apps`, once however many apps it holds |
+| `[[app]]` (`name`, `repo`, `factory`, `schema_floor`) and `app = []` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it, a malformed one too; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[[app]] is ignored, since industry deploys no apps`, once however many apps it holds |
 | `[engineer]` (`score_model`, `check_model`, `pool`, `factories`) with `[engineer.limits]` (`tokens_per_day`) in `industry.toml` | `section` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[engineer] is ignored, since 2.0 scores no cycles`, once for the table and its limits ("The industrial engineer and cycle scoring are gone") |
 | `[disk] pause_above` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[disk] pause_above is ignored, since 2.0 has no pause step and on a low disk the factory's own cycle stop acts` |
 | `[disk] pause_undo` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: the same, with its name |
 | `[disk] pause_free_bytes` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: the same, with its name |
 | `[workshop] host_label` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[workshop] host_label is ignored, since every factory's host site is <factory>-host.<suffix>`, whatever its value: 1.0 refused any but `"-host"` |
-| `[workshop] terminal_chat` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[workshop] terminal_chat is ignored, since 2.0 has no terminal chat; where it was true, no terminal signs in to a factory's site any more` |
-| `[concierge]` in `industry.toml`, the whole table with `[concierge.limits]` (`filed_per_day` among them) and `[concierge.factory.<project>]` | `section` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it, a malformed one too; `industry upgrade` leaves it. Its note: `[concierge] is ignored, since 2.0 has no concierge`, once for the whole table. It took the place of `filed_per_day`'s own note when the concierge went ("The concierge is gone") |
+| `[workshop] terminal_chat` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 read the key, false by default; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[workshop] terminal_chat is ignored, since 2.0 has no terminal chat; where it was true, no terminal signs in to a factory's site any more` |
+| `[concierge]` in `industry.toml`, the whole table with `[concierge.limits]` and `[concierge.factory.<project>]`, and their settings `listen`, `url`, `address_header`, `label`, `model`, `pool`, `tokens_per_day`, `conversations_per_day`, `messages_per_conversation`, `filed_per_day`, `repo`, `dashboard` and `mcp_url` | `section` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it, a malformed one too; `industry upgrade` leaves it. Its note: `[concierge] is ignored, since 2.0 has no concierge`, once for the whole table. It took the place of `filed_per_day`'s own note when the concierge went ("The concierge is gone") |
 | `[workshop] retract_links` in a factory's `factory.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[workshop] retract_links is ignored, since the workshop always retracts a "blocked by" link its app wrote that no blocked marker names; where it was false, those links are now retracted`, one for each factory that holds it |
 
 No public name changes, and no `factory-api` item, so the end-to-end tests
@@ -2182,6 +2177,15 @@ are not affected. Gone with it, in `retired.names`: the rewrite's takes of
 these keys (`rewrite_industry`, `rewrite_factory` and their lists) and its
 drops of the instance.env lines tehas 2.0 tolerates (`ENERGY_SETTINGS`,
 `PLUGIN_SETTINGS`).
+
+### The host panel is gone
+
+The host panel leaves tehas core in 2.0 (tehas#2898): `tehas update`
+removes the `tehas-top.service` unit, and `tehas top` stays as a command.
+`industry upgrade` keeps a `TEHAS_TOP` line in each factory's
+`instance.env`, which tehas 2.0 loads with a warning, since tehas 1.x
+still reads it. `tehas-top.service` is in `retired.names`. No
+`factory-api` item changes, so the end-to-end tests are not affected.
 
 ### The night guard's patrol is gone
 
@@ -2723,6 +2727,7 @@ means and who reads it, and win where the two differ.
 | 2026-11-30 | #2020 (f421ec83, in #2022) | The disk guard, the gate's `factory history` and `factory adopt` check a factory with `check_manageable`, as the loop does, and a factory that lacks a needed word is said to be not managed, in the loop's words. A 1.0.x `disk.json` whose `via` is `feature` no longer reads: the loop holds for that turn and the guard's next turn writes one that reads | yes |
 | 2026-11-30 | #2021 (f421ec83, in #2022) | The warning that `GH_CYCLE_TOKEN` is set is gone. `industry upgrade` unsets it and `factory create` leaves it out, as before. `settings::obsolete` (internal) joins `retired.names` | yes |
 | 2026-11-30 | #2041 (ffea9645) | The rc.1 fix-before-tag batch. adopt checks the stores with `tehas state check --json` and refuses a machine without `state-check`; `factory clean` passes the cleaner's standard error on whole; the wizard refuses a use it cannot count with 503; the relay's 502 after 120 s; remanufacture's git reads bounded; the settings clone refuses a token that is not one word; archive takes an export answer only with `api` 1 and a `next`; the App key's errors say `the app's private key`; factory-api adds `STORE_CHECK`, `store`, `factory::clean_args` and `Export` | yes |
+| 2026-12-01 | #2061 (9b7189be) | A tehas that holds no label pause may leave `label` out of the status answer, and an absent field reads as not paused (`Paused`). The pause alert names each switch and its own way out: `paused by the tehas:pause label` and `take tehas:pause off on GitHub`, where they said `paused by tehas:pause on the control issue` and `take tehas:pause off the control issue` | no; an alert's words and an absent field, not named above |
 
 The other pull requests that touched the contract, the surface,
 `retired.names` or CHANGELOG.md in that time changed none of what a reader
@@ -2734,7 +2739,9 @@ the 1.0 plan's path in the rules (#1797), the changelog's runbook order
 (#1777), internal names joining `retired.names` (#1868, #1894, and
 #2001's `Secret` methods), the "Changed in 2.0" entries for the rows
 this list had marked no (#1997), this list's rows through #2006 with the
-secrets section (#2017), and the rc.1 version and changelog (#2025).
+secrets section (#2017), the rc.1 version and changelog (#2025), and the
+rc.1 release text that carries #2041's batch, which has its own row
+above (#2044).
 
 ## Appendix: notes from the first draft
 
