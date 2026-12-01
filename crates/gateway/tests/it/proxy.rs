@@ -1620,7 +1620,13 @@ async fn records_are_written_as_lines() {
 
 fn a_record() -> Record {
     Record {
-        time: chrono::Utc::now(),
+        // A fixed moment, so every record is byte-identical: the measured
+        // line and the lines sent have the same length. The wall clock
+        // serialises with 0, 3, 6 or 9 fraction digits, and a short sample
+        // undercounts every line by up to six bytes.
+        time: chrono::DateTime::parse_from_rfc3339("2026-11-03T12:00:00.123456789Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc),
         caller: "a".into(),
         project: None,
         issue: None,
@@ -1653,7 +1659,7 @@ async fn a_full_records_file_is_rotated_and_no_line_is_split() {
                 2 * line,
                 rx,
                 Default::default(),
-                chrono::Utc::now,
+                stepping_clock(),
                 |p: &std::path::Path| p.exists(),
             )
             .await
@@ -1832,7 +1838,7 @@ fn a_watched_writer(
                 move || {
                     let _ = handled.send(());
                 },
-                chrono::Utc::now,
+                stepping_clock(),
                 |p: &std::path::Path| p.exists(),
             )
             .await
