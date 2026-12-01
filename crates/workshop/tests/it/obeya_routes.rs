@@ -1252,7 +1252,6 @@ async fn rig_kept(
             roll,
         }),
         mode,
-        control: Some(1),
     };
     app.keep_milestones(
         vec![milestone_setup.clone()],

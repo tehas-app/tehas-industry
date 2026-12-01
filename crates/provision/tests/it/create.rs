@@ -984,7 +984,6 @@ fn setup() -> Setup {
     Setup {
         instance: settings::Instance {
             repo: "acme/web".to_owned(),
-            control: "1".to_owned(),
             labellers: vec!["alice".to_owned(), "bob".to_owned()],
             provider: "local".to_owned(),
             model: "small-model".to_owned(),
@@ -1104,7 +1103,7 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
     assert_eq!(
         args(setup_step),
         "port exec acme-web in /home/tehas as tehas: /home/tehas/tehas/current/bin/tehas setup \
-         --repo acme/web --labelers alice bob --control-issue 1 \
+         --repo acme/web --labelers alice bob \
          --provider local --model small-model --endpoint https://models.example/v1",
         "the release's own command, as a person would run it, with the token already in ~/.config/tehas/env"
     );
@@ -1944,7 +1943,7 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         .position(|c| {
             c.contains(
                 "as tehas: /home/tehas/tehas/current/bin/tehas setup --repo acme/web \
-                 --labelers alice --control-issue 1 --provider local --model small-model \
+                 --labelers alice --provider local --model small-model \
                  --endpoint https://models.example/v1",
             )
         })
@@ -2480,7 +2479,7 @@ fn through_the_gateway_setup_is_pointed_at_the_pools_endpoint() {
     let calls = fake.calls();
     assert!(
         calls.iter().any(|c| c.contains(
-            "tehas setup --repo acme/web --labelers alice --control-issue 1 --provider local \
+            "tehas setup --repo acme/web --labelers alice --provider local \
              --model small-model --endpoint http://192.0.2.1:8480/main/v1"
         )),
         "{calls:#?}"
@@ -2696,7 +2695,7 @@ fn create_passes_app_id_and_key_to_setup() {
     let calls = fake.calls();
     assert!(
         calls.iter().any(|c| c.contains(
-            "tehas setup --repo acme/web --labelers alice --control-issue 1 --provider local \
+            "tehas setup --repo acme/web --labelers alice --provider local \
              --model small-model --endpoint https://models.example/v1 --app-id 5452597 \
              --app-key-file /home/tehas/.config/tehas/github-app.pem.setup"
         )),

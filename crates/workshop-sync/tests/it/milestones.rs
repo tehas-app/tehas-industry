@@ -39,7 +39,6 @@ fn setup(release: bool) -> Setup {
             roll: settings::Roll::Off,
         }),
         mode: settings::Milestones::Industry,
-        control: None,
     }
 }
 
@@ -1025,14 +1024,9 @@ fn the_new_presses_read_as_the_page_sends_them() {
 
 // --- The three releases: the roll, strays and the refill, Obeya or not ----
 
-const CONTROL: u64 = 1;
-
-/// A factory whose milestones industry keeps, with its control issue.
+/// A factory whose milestones industry keeps.
 fn kept() -> Setup {
-    Setup {
-        control: Some(CONTROL),
-        ..setup(true)
-    }
+    setup(true)
 }
 
 /// A factory whose milestones a person keeps by hand.
@@ -1474,14 +1468,14 @@ async fn no_refill_while_the_tracker_counts_open_issues_in_next() {
 }
 
 #[tokio::test]
-async fn strays_go_to_the_backlog_but_not_the_control_issue_or_what_is_skipped() {
+async fn strays_go_to_the_backlog_but_not_what_is_skipped() {
     let d = dir("obeya-strays");
     let s = store(&d);
     let r = three(&s).await;
-    open_tickets(&r, [CONTROL, 5, 7], None);
+    open_tickets(&r, [1, 5, 7], None);
     open_tickets(&r, [8], Some(2));
     let mut l = lineup(
-        &[(CONTROL, None), (5, None), (7, None), (8, Some("0.10.0"))],
+        &[(1, None), (5, None), (7, None), (8, Some("0.10.0"))],
         1500,
     );
     l.skip.insert(5);
@@ -1490,22 +1484,19 @@ async fn strays_go_to_the_backlog_but_not_the_control_issue_or_what_is_skipped()
         .unwrap();
     assert_eq!(
         r.wrote(),
-        vec![Wrote::Placed {
-            who: APP.into(),
-            issue: 7,
-            milestone: 3
-        }]
+        vec![
+            Wrote::Placed {
+                who: APP.into(),
+                issue: 1,
+                milestone: 3
+            },
+            Wrote::Placed {
+                who: APP.into(),
+                issue: 7,
+                milestone: 3
+            }
+        ]
     );
-    // A control issue that did not read: no stray is placed at all.
-    r.clear();
-    let unknown = Setup {
-        control: None,
-        ..kept()
-    };
-    keep_with(&r.sites(), &unknown, &s, 2100, Some(&l))
-        .await
-        .unwrap();
-    assert!(r.wrote().is_empty(), "{:?}", r.wrote());
     // A sync that began before the milestones were made read none of them.
     r.clear();
     l.read_from = 1000;
@@ -2815,10 +2806,7 @@ async fn a_minor_merged_on_github_with_a_new_ticket_is_tagged_and_the_ticket_mov
     // 0.10, milestone 2, finished with #50; the pass prepares it.
     r.ticket(50, "feat: part 50", Some(2), Some(CloseReason::Done));
     r.file("Cargo.toml", "version = \"0.9.0\"\n");
-    let at = Setup {
-        control: Some(CONTROL),
-        ..rolling()
-    };
+    let at = rolling();
     keep_with(&r.sites(), &at, &s, 1100, None).await.unwrap();
     assert_eq!(
         s.releases("acme-web").unwrap().pending.unwrap().holds,

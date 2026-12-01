@@ -405,7 +405,6 @@ fn setup_values() -> Setup {
     Setup {
         instance: settings::Instance {
             repo: "acme/web".to_owned(),
-            control: "1".to_owned(),
             labellers: vec!["alice".to_owned(), "bob".to_owned()],
             provider: "local".to_owned(),
             model: "small-model".to_owned(),
@@ -417,7 +416,7 @@ fn setup_values() -> Setup {
 }
 
 const SETUP: &str = "/home/tehas/tehas/current/bin/tehas setup --repo acme/web \
-                     --labelers alice bob --control-issue 1 --provider local \
+                     --labelers alice bob --provider local \
                      --model small-model --endpoint https://models.example/v1 \
                      --app-id 7 --app-key-file /home/tehas/.config/tehas/github-app.pem.setup";
 

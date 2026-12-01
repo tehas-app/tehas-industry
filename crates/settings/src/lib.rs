@@ -1167,8 +1167,8 @@ pub const OBEYA_KEY: &str = "INDUSTRY_OBEYA_KEY";
 const CONCIERGE: &str = "concierge";
 
 /// Millwright's settings (spec, "Millwright"): `[millwright]` in industry.toml,
-/// and from each factory it decides for, the repository, the control issue
-/// and the allowed labellers its `instance.env` names.
+/// and from each factory it decides for, the repository and the allowed
+/// labellers its `instance.env` names.
 ///
 /// ```toml
 /// [millwright]
@@ -1192,7 +1192,6 @@ pub struct Millwright {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decides {
     pub repo: String,
-    pub control: u64,
     pub allowed: Vec<String>,
 }
 
@@ -4881,8 +4880,6 @@ pub fn is_model(s: &str) -> bool {
 pub struct Instance {
     /// `TEHAS_REPO`, `owner/name`.
     pub repo: String,
-    /// `TEHAS_CONTROL_ISSUE`.
-    pub control: String,
     /// `TEHAS_ALLOWED_LABELERS`, the logins whose labels start work.
     pub labellers: Vec<String>,
     /// `PI_ENSEMBLE_SUBAGENT_PROVIDER`, a provider of the factory's `models.json`.
@@ -4897,7 +4894,6 @@ pub fn instance_in_env(text: &str) -> Instance {
     let value = |name| env_value(text, name).unwrap_or_default();
     Instance {
         repo: value("TEHAS_REPO"),
-        control: value("TEHAS_CONTROL_ISSUE"),
         labellers: value("TEHAS_ALLOWED_LABELERS")
             .split_whitespace()
             .map(str::to_owned)
@@ -4915,10 +4911,6 @@ pub(crate) fn decides_in_env(text: &str) -> Result<Decides, Vec<String>> {
     if repo.is_empty() {
         problems.push("TEHAS_REPO is not set".to_owned());
     }
-    let control = env_value(text, "TEHAS_CONTROL_ISSUE").and_then(|v| v.parse::<u64>().ok());
-    if control.is_none_or(|n| n == 0) {
-        problems.push("TEHAS_CONTROL_ISSUE is not an issue number".to_owned());
-    }
     let allowed: Vec<String> = env_value(text, "TEHAS_ALLOWED_LABELERS")
         .unwrap_or_default()
         .split_whitespace()
@@ -4930,11 +4922,7 @@ pub(crate) fn decides_in_env(text: &str) -> Result<Decides, Vec<String>> {
     if !problems.is_empty() {
         return Err(problems);
     }
-    Ok(Decides {
-        repo,
-        control: control.unwrap_or_default(),
-        allowed,
-    })
+    Ok(Decides { repo, allowed })
 }
 
 fn workshop(

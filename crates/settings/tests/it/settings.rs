@@ -410,7 +410,6 @@ fn the_instance_is_read_from_instance_env() {
         instance_in_env(ENV),
         Instance {
             repo: "acme/web".to_owned(),
-            control: "1".to_owned(),
             labellers: vec!["alice".to_owned(), "bob".to_owned()],
             provider: "local".to_owned(),
             model: "small-model".to_owned(),
@@ -421,7 +420,6 @@ fn the_instance_is_read_from_instance_env() {
         instance_in_env("TEHAS_REPO=web\nTEHAS_ALLOWED_LABELERS=\"a b;rm\"\n"),
         Instance {
             repo: "web".to_owned(),
-            control: String::new(),
             labellers: vec!["a".to_owned(), "b;rm".to_owned()],
             provider: String::new(),
             model: String::new(),
@@ -1567,7 +1565,6 @@ fn good_millwright_settings() {
     assert_eq!((b.model.as_str(), b.pool.as_str()), ("small-model", "main"));
     let d = &b.factories["acme-web"];
     assert_eq!(d.repo, "acme/web");
-    assert_eq!(d.control, 1);
     assert_eq!(d.allowed, ["alice", "bob"]);
 }
 
