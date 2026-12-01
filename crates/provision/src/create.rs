@@ -35,7 +35,7 @@ use crate::bounds::{APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, SETUP_BOUND, STEP
 use crate::incus::IncusMachines;
 use crate::incus::transport::Local;
 use crate::machines::{
-    Boot as MachineBoot, Bound, EnvName, Fault, GIB, GuestCommand, GuestFile, GuestPath,
+    Boot as MachineBoot, Bound, CpuLimit, EnvName, Fault, GIB, GuestCommand, GuestFile, GuestPath,
     HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineSpec,
     MachineState, Machines, MemoryLimit, Mode, Nic, OwnNic, Presence, ProgramName, PutFile, Ran,
     Refusal, Run, Secret, Size, Target, UserName, Who,
@@ -935,17 +935,21 @@ pub fn machine_steps(m: &Machine<'_>) -> Result<Vec<Step>, String> {
             m.name,
             MachineAct::Isolate,
         ),
-        // systemd works out tehas.slice's MemoryMax=75% when it loads the
-        // unit, so a machine given more memory while it runs keeps the old
-        // ceiling until a reload. A reload stops nothing.
-        root_run(
-            "let systemd see the machine's size",
-            m.name,
-            RELOAD_BOUND,
-            "systemctl",
-            &["daemon-reload"],
-        )?,
+        reload_step(m.name)?,
     ])
+}
+
+/// systemd works out tehas.slice's MemoryMax=75% when it loads the unit, so
+/// a machine given more memory while it runs keeps the old ceiling until a
+/// reload. A reload stops nothing.
+fn reload_step(name: &str) -> Result<Step, String> {
+    root_run(
+        "let systemd see the machine's size",
+        name,
+        RELOAD_BOUND,
+        "systemctl",
+        &["daemon-reload"],
+    )
 }
 
 /// The cleaner's timer. tehas's cleaner (`tehasbot clean`) runs every hour
@@ -1091,6 +1095,101 @@ pub fn resize<R: Runner>(
     let what = format!("give the machine its size ({})", off.join("; "));
     say(&what);
     port.resize(&t, size).map_err(|f| format!("{what}: {f}"))
+}
+
+/// Whether `want` is at least `have` on every limit, and more on one: a
+/// grow. A limit not set, or a share of the host, is never grown from.
+fn grows(have: &Limits, want: &Limits) -> Option<bool> {
+    let cpu = match (&have.cpu, &want.cpu) {
+        (CpuLimit::Count(h), CpuLimit::Count(w)) => w.cmp(h),
+        _ => return None,
+    };
+    let memory = match (&have.memory, &want.memory) {
+        (MemoryLimit::Bytes(h), MemoryLimit::Bytes(w)) => w.cmp(h),
+        _ => return None,
+    };
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    match (cpu, memory) {
+        (Less, _) | (_, Less) => None,
+        (Equal, Equal) => Some(false),
+        (Greater | Equal, Greater | Equal) => Some(true),
+    }
+}
+
+/// Grow a factory's machine to its size while it runs, when the size is
+/// larger: `limits.cpu` and `limits.memory`, which Incus applies to a
+/// running machine at once, then a systemd reload so tehas.slice takes 75%
+/// of the new memory, and the slice checked. More CPUs and memory stop no
+/// cycle, and a reload stops nothing (AGENTS.md rule 3).
+///
+/// Anything else is left alone, without a word, for `industry doctor` to
+/// name: a size smaller on any limit (taking memory from a running machine
+/// can kill a cycle, so that waits for a drain and `industry factory
+/// create`), a limit the machine has unset, a machine stopped or not made.
+/// It runs after every settings pull, so it says only what it does.
+///
+/// The cycles tehas runs at once, `TEHAS_MAX_CYCLES` and
+/// `TEHAS_SLICE_CONTAINERS`, reach it only through `tehas setup`, which is
+/// not proven safe under running cycles: after a grow, when the machine's
+/// copy of `instance.env` holds fewer than `concurrency`, that is said
+/// ([`cycles_behind`]). Returns whether it grew.
+pub fn grow<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    concurrency: u32,
+    say: &mut impl FnMut(&str),
+) -> Result<bool, String> {
+    let port = runner.machines();
+    let t = m.target()?;
+    match port.state(&t) {
+        Ok(Presence::Running) => {}
+        Ok(Presence::Stopped | Presence::Missing) => return Ok(false),
+        Err(f) => return Err(format!("read the state of {}: {f}", m.name)),
+    }
+    let want = Limits::of(m.size()?);
+    let have = port.limits(&t).map_err(|e| e.to_string())?;
+    if grows(&have, &want) != Some(true) {
+        return Ok(false);
+    }
+    let what = format!(
+        "grow the machine while it runs ({})",
+        off(&have, &want, m).join("; ")
+    );
+    say(&what);
+    port.resize(&t, m.size()?)
+        .map_err(|f| format!("{what}: {f}"))?;
+    run_steps(runner, &[reload_step(m.name)?], say)?;
+    check_slice(runner, m)?;
+    if let Some(line) = cycles_behind(runner, m, concurrency)? {
+        say(&line);
+    }
+    Ok(true)
+}
+
+/// When the machine's copy of `instance.env` runs fewer cycles at once than
+/// `concurrency`, its size's: a line saying so and that they follow at the
+/// next `industry factory create`. None when it runs as many, or the copy
+/// is not there or names none.
+pub fn cycles_behind<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    concurrency: u32,
+) -> Result<Option<String>, String> {
+    let t = m.target()?;
+    let file = GuestPath::new(&format!("{}/instance.env", instance_on_machine(m.user)))
+        .map_err(|e| e.to_string())?;
+    let have = runner
+        .machines()
+        .read(&t, &file)
+        .map_err(|e| format!("read {}: {e}", file.as_str()))?
+        .and_then(|b| value_of(&String::from_utf8_lossy(&b), MAX_CYCLES))
+        .and_then(|v| v.trim_matches(['"', '\'']).parse::<u32>().ok());
+    Ok(have.filter(|n| *n < concurrency).map(|have| {
+        format!(
+            "it runs {have} cycles at once and its size has {concurrency}: tehas takes them at setup, so they follow at `industry factory create {}`",
+            m.name
+        )
+    }))
 }
 
 /// How long a container gets to boot. A boot takes seconds, so this is long
@@ -1712,6 +1811,7 @@ pub fn upgrade_files(
             app_id,
             millwright,
             concurrency: size.concurrency,
+            slice_containers: f.cycles,
         },
     );
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
@@ -2845,10 +2945,7 @@ pub fn install<R: Runner>(
     if !unset.is_empty() {
         return Err(unset.join("\n"));
     }
-    let size = settings
-        .sizes
-        .get(&f.size)
-        .ok_or_else(|| format!("{name}: no size {}", f.size))?;
+    let size = &f.limits;
     let settings::Backend::Incus {
         user,
         image,
@@ -2939,6 +3036,7 @@ pub fn install<R: Runner>(
                     app_id: app.id,
                     millwright: apps.millwright.as_deref(),
                     concurrency: size.concurrency,
+                    slice_containers: f.cycles,
                 },
             ),
         )

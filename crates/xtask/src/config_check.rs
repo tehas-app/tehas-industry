@@ -245,10 +245,7 @@ fn pushed_form(s: &settings::Settings, f: &settings::Factory) -> Result<Form, St
     let text = std::fs::read_to_string(&env_path).map_err(|e| at(format!("instance.env: {e}")))?;
     let models = s.model_lines(f).map_err(at)?;
     let app_id = settings::view::push::acting_app_id(s, f).map_err(at)?;
-    let size = s
-        .sizes
-        .get(&f.size)
-        .ok_or_else(|| at(format!("no size {}", f.size)))?;
+    let size = &f.limits;
     let env = settings::view::push::instance_env(
         &text,
         &settings::view::push::Pushed {
@@ -258,6 +255,7 @@ fn pushed_form(s: &settings::Settings, f: &settings::Factory) -> Result<Form, St
             // (`settings::view::push::Pushed::millwright`).
             millwright: f.app.as_ref().map(|_| MILLWRIGHT_STAND_IN),
             concurrency: size.concurrency,
+            slice_containers: f.cycles,
         },
     );
     // The pushed copy names a secret by its variable only; one set in it

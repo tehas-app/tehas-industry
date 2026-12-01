@@ -619,7 +619,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         };
         let instance = read("instance.env", &mut problems);
         let millwright = read("millwright.env", &mut problems);
-        let lanes = settings.sizes.get(&f.size).map_or(0, |z| z.concurrency);
+        let lanes = f.limits.concurrency;
         let schedule =
             settings::schedule(name, &millwright, workshop.pass_minutes).unwrap_or_else(|p| {
                 problems.extend(p);
