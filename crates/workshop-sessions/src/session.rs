@@ -1336,7 +1336,9 @@ impl Keeper {
     /// server share. A line that names no waits changes nothing: ordinary
     /// talk does not clear a deck an earlier report raised. A row a report
     /// names again is held by that report's time, so an answer the millwright
-    /// has not settled comes back rather than disappearing.
+    /// has not settled comes back rather than disappearing; a report whose
+    /// deck cannot be read is dropped, and its rows come back with the next
+    /// report.
     fn tell_waits(&self, line: &Line) {
         if !matches!(line.kind, Kind::Millwright | Kind::Question) {
             return;
@@ -1345,10 +1347,15 @@ impl Keeper {
         if rows.is_empty() {
             return;
         }
-        let mut held = self.store.waits(&self.spec.factory).unwrap_or_else(|e| {
-            eprintln!("industry-workshop: {}: {e}", self.spec.factory);
-            crate::ask::Waits::default()
-        });
+        // A deck that cannot be read is left as it is: a report's rows can
+        // come back with the next report, an overwritten deck cannot.
+        let mut held = match self.store.waits(&self.spec.factory) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("industry-workshop: {}: {e}", self.spec.factory);
+                return;
+            }
+        };
         held.record(rows);
         if let Err(e) = self.store.set_waits(&self.spec.factory, &held) {
             eprintln!("industry-workshop: {}: {e}", self.spec.factory);

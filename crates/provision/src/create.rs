@@ -1437,8 +1437,6 @@ impl Setup {
             &i.repo,
             "--labelers",
             &i.labellers.join(" "),
-            "--control-issue",
-            &i.control.to_string(),
             "--provider",
             &i.provider,
             "--model",

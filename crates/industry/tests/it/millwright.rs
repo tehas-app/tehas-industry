@@ -13,7 +13,6 @@ use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
 fn decides(repo: &str) -> Decides {
     Decides {
         repo: repo.to_owned(),
-        control: 1,
         allowed: vec!["alice".to_owned()],
     }
 }

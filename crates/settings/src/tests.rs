@@ -18,6 +18,14 @@ fn millwright_does_not_decide_for_a_factory_without_its_repository() {
 }
 
 #[test]
+fn millwright_does_not_need_a_control_issue_to_decide() {
+    let no_control = ENV.replace("TEHAS_CONTROL_ISSUE=1\n", "");
+    assert!(decides_in_env(&no_control).is_ok());
+    let e = decides_in_env(&no_control.replace("TEHAS_REPO=acme/web", "TEHAS_REPO=")).unwrap_err();
+    assert!(e.iter().any(|p| p == "TEHAS_REPO is not set"), "{e:#?}");
+}
+
+#[test]
 fn which_variables_look_like_secrets() {
     let env = "TEHAS_REPO=a/b\nGH_TOKEN=x\nexport TEHAS_MODEL_KEY_MAIN=k\n  DB_PASSWORD=p\n\
                #COMMENTED_TOKEN=x\nTEHAS_KEYBOARD=1\nNOT A VAR=1\nAPI_SECRET =s\n";

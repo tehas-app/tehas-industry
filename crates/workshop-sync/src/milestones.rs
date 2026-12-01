@@ -63,8 +63,8 @@ pub struct Setup {
     /// reads them. A factory with none has no pass.
     pub mode: settings::Milestones,
     /// The factory's control issue, `TEHAS_CONTROL_ISSUE`, which no release
-    /// takes. None when it does not read as a number: then no stray is
-    /// placed at all (AGENTS.md rule 2).
+    /// takes: an optional skip, read when the factory's `instance.env`
+    /// still carries the line and never required. None places every stray.
     pub control: Option<u64>,
 }
 
@@ -1355,33 +1355,33 @@ impl Pass<'_> {
             return Ok(None);
         };
         let mut view = l.view.clone();
+        let mut skip = l.skip.clone();
         if let Some(control) = self.setup.control {
-            let mut skip = l.skip.clone();
             skip.insert(control);
-            // A few at a time, so a project made managed with hundreds of
-            // tickets in no release does not spend the App's rate limit in
-            // one pass. The rest wait for a sync that read these.
-            let strays = queue::budget::first(
-                release::strays_except(&view, &slots, &skip),
-                |_| 1,
-                queue::budget::WRITES_PER_PASS,
-            );
-            if !strays.is_empty() {
-                // Marked before the writes: one refused by the rate limit
-                // ends the pass, and the next waits for a fresh read.
-                let now = self.now;
-                self.store.update_releases(factory, |r| {
-                    r.slots_at = Some(r.slots_at.map_or(now, |t| t.max(now)));
-                    Ok(())
-                })?;
-            }
-            for w in strays {
-                let Some(m) = self.milestone(w.to) else {
-                    continue;
-                };
-                self.gh.set(&By::App, w.issue, m.number).await?;
-                view.releases.insert(w.issue, w.to);
-            }
+        }
+        // A few at a time, so a project made managed with hundreds of
+        // tickets in no release does not spend the App's rate limit in
+        // one pass. The rest wait for a sync that read these.
+        let strays = queue::budget::first(
+            release::strays_except(&view, &slots, &skip),
+            |_| 1,
+            queue::budget::WRITES_PER_PASS,
+        );
+        if !strays.is_empty() {
+            // Marked before the writes: one refused by the rate limit
+            // ends the pass, and the next waits for a fresh read.
+            let now = self.now;
+            self.store.update_releases(factory, |r| {
+                r.slots_at = Some(r.slots_at.map_or(now, |t| t.max(now)));
+                Ok(())
+            })?;
+        }
+        for w in strays {
+            let Some(m) = self.milestone(w.to) else {
+                continue;
+            };
+            self.gh.set(&By::App, w.issue, m.number).await?;
+            view.releases.insert(w.issue, w.to);
         }
         if due != Due::Released {
             return Ok(None);
