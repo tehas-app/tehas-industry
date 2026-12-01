@@ -18,11 +18,7 @@ fn key_dir(name: &str) -> TestDir {
     let dir = TestDir::new(&format!("industry-mcp-verbs-{name}"));
     std::fs::write(dir.join("key"), format!("{KEY}\n")).unwrap();
     // The host writes a key at 600; the reader refuses looser modes.
-    std::fs::set_permissions(
-        dir.join("key"),
-        std::fs::Permissions::from_mode(0o600),
-    )
-    .unwrap();
+    std::fs::set_permissions(dir.join("key"), std::fs::Permissions::from_mode(0o600)).unwrap();
     dir
 }
 
