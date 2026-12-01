@@ -417,7 +417,7 @@ fn setup_values() -> Setup {
 }
 
 const SETUP: &str = "/home/tehas/tehas/current/bin/tehas setup --repo acme/web \
-                     --labelers alice bob --control-issue 1 --provider local \
+                     --labelers alice bob --provider local \
                      --model small-model --endpoint https://models.example/v1 \
                      --app-id 7 --app-key-file /home/tehas/.config/tehas/github-app.pem.setup";
 

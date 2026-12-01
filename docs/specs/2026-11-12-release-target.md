@@ -102,11 +102,12 @@ Obeya on or off (one code path, `queue::milestone::to_make` and
   same way.
 - **Strays.** Every open ticket in no industry milestone goes to the
   backlog, and an epic's parts to the epic's release
-  (`queue::release::strays_except`). Left alone: the control issue
-  (`TEHAS_CONTROL_ISSUE`; when it does not read as a number, no stray is
-  placed at all), a release's tracking issue, an issue in an open
-  milestone of the project's own, and an issue in a milestone that is no
-  slot. The tracking issue carries no label or marker, so it is known by a
+  (`queue::release::strays_except`). Left alone: the factory's control
+  issue, when its `instance.env` still names one: the number
+  (`TEHAS_CONTROL_ISSUE`) is read when present and never required, and a
+  factory without the line places every stray. Also left alone: a
+  release's tracking issue, an issue in an open milestone of the
+  project's own, and an issue in a milestone that is no slot. The tracking issue carries no label or marker, so it is known by a
   title naming `vX.Y.Z` and a `## Parts` section, as the
   `millwright-release` skill writes it.
 - **The refill.** Once per completed release (`Releases.refilled`), when

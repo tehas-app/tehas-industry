@@ -1567,7 +1567,6 @@ fn good_millwright_settings() {
     assert_eq!((b.model.as_str(), b.pool.as_str()), ("small-model", "main"));
     let d = &b.factories["acme-web"];
     assert_eq!(d.repo, "acme/web");
-    assert_eq!(d.control, 1);
     assert_eq!(d.allowed, ["alice", "bob"]);
 }
 

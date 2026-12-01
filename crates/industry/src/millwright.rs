@@ -109,7 +109,6 @@ pub fn factories(b: &settings::Millwright, me: &str) -> Vec<Factory> {
             bot: me.to_owned(),
             me: me.to_owned(),
             allowed: d.allowed.clone(),
-            control: d.control,
             bot_id: None,
         })
         .collect()

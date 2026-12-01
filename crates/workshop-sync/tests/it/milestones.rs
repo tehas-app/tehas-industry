@@ -1496,20 +1496,41 @@ async fn strays_go_to_the_backlog_but_not_the_control_issue_or_what_is_skipped()
             milestone: 3
         }]
     );
-    // A control issue that did not read: no stray is placed at all.
+    // A factory without the line: the number is never required, so every
+    // stray goes. The pass needs a sync that read these after the last one
+    // placed: the store marks each stray pass.
     r.clear();
-    let unknown = Setup {
+    let uncontrolled = Setup {
         control: None,
         ..kept()
     };
-    keep_with(&r.sites(), &unknown, &s, 2100, Some(&l))
+    let mut l2 = lineup(
+        &[(CONTROL, None), (5, None), (7, None), (8, Some("0.10.0"))],
+        2500,
+    );
+    l2.skip.insert(5);
+    keep_with(&r.sites(), &uncontrolled, &s, 2600, Some(&l2))
         .await
         .unwrap();
-    assert!(r.wrote().is_empty(), "{:?}", r.wrote());
+    assert_eq!(
+        r.wrote(),
+        vec![
+            Wrote::Placed {
+                who: APP.into(),
+                issue: CONTROL,
+                milestone: 3
+            },
+            Wrote::Placed {
+                who: APP.into(),
+                issue: 7,
+                milestone: 3
+            }
+        ]
+    );
     // A sync that began before the milestones were made read none of them.
     r.clear();
-    l.read_from = 1000;
-    keep_with(&r.sites(), &kept(), &s, 2200, Some(&l))
+    l2.read_from = 1000;
+    keep_with(&r.sites(), &kept(), &s, 2700, Some(&l2))
         .await
         .unwrap();
     assert!(r.wrote().is_empty(), "{:?}", r.wrote());
