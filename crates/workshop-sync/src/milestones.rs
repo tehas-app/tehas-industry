@@ -1419,7 +1419,7 @@ impl Pass<'_> {
         // The tracker's own count as well as the sync's: an issue the sync
         // did not read keeps the next release from being taken as empty.
         let plan = (next.open_issues == 0)
-            .then(|| release::refill(&board, chosen, release::refill_size(shipped)))
+            .then(|| release::refill(&board, chosen, release::refill_size(shipped), &skip))
             .flatten();
         let mut told = None;
         if let Some(plan) = plan {
