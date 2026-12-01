@@ -1424,6 +1424,55 @@ async fn the_refill_waits_for_a_sync_after_the_roll_and_fills_next_once() {
 }
 
 #[tokio::test]
+async fn the_refill_never_takes_what_the_pass_skips() {
+    let d = dir("obeya-refill-skips");
+    let s = store(&d);
+    // 0.10 shipped 3 tickets, so the refill would take 3 from the backlog.
+    let r = rolled_three(&s, 3, 30..33).await;
+    // The old control issue and an issue in one of the project's own
+    // milestones sit in the backlog too, first in its order.
+    open_tickets(&r, [CONTROL, 5], Some(3));
+    let mut l = lineup(
+        &[
+            (CONTROL, Some("0.12.0")),
+            (5, Some("0.12.0")),
+            (30, Some("0.12.0")),
+            (31, Some("0.12.0")),
+            (32, Some("0.12.0")),
+        ],
+        2050,
+    );
+    l.skip.insert(5);
+    let (_, got) = keep_with(&r.sites(), &kept(), &s, 2100, Some(&l))
+        .await
+        .unwrap();
+    // Without the skip the first three in backlog order would be the
+    // control issue, 5 and 30. The pass takes only the three ordinary
+    // tickets and never a skipped one.
+    assert_eq!(got.unwrap().tickets, vec![30, 31, 32]);
+    assert_eq!(
+        r.wrote(),
+        vec![
+            Wrote::Placed {
+                who: APP.into(),
+                issue: 30,
+                milestone: 4
+            },
+            Wrote::Placed {
+                who: APP.into(),
+                issue: 31,
+                milestone: 4
+            },
+            Wrote::Placed {
+                who: APP.into(),
+                issue: 32,
+                milestone: 4
+            },
+        ]
+    );
+}
+
+#[tokio::test]
 async fn the_refill_takes_as_many_as_the_release_shipped() {
     let d = dir("obeya-shipped");
     let s = store(&d);
