@@ -16,7 +16,7 @@ serde_json.workspace = true
 tehas-ports.workspace = true
 
 [dev-dependencies]
-# The event-names test reads architecture.toml's pattern and matches it.
+# The event-names test reads .tehas/architecture.toml's pattern and matches it.
 regex.workspace = true
 toml.workspace = true
 
