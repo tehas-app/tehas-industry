@@ -4,6 +4,9 @@
 //! command's usage text at tehas v0.29.0 (console/dispatch/src/usage/refresh.txt
 //! at commit 512023a9), when it was `tehasbot refresh`, its 1.x alias: the
 //! release carries no usage text, so the exit statuses are read there.
+//! The filter line lost its exempted control issue: tehas 2.0 has no
+//! control issue, and the current usage drops the clause from the same
+//! sentence. The exit section is the 1.x text as it is.
 
 use crate::{Api, DECLINE_MAX, NEEDED, OPTIONAL, REFRESH_PR, Refresh, RefreshAsk, refresh_pr_args};
 
