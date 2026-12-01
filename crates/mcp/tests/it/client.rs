@@ -1,5 +1,6 @@
 use testing::fake_mcp as fake;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -515,6 +516,8 @@ fn key_file(name: &str) -> (TestDir, PathBuf) {
     let dir = scratch(name);
     let path = dir.join("key");
     std::fs::write(&path, format!("{KEY}\n")).unwrap();
+    // The host writes a key at 600; the reader refuses looser modes.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     (dir, path)
 }
 
@@ -568,6 +571,46 @@ fn cli_exits_78_without_the_key_file() {
 }
 
 #[test]
+fn cli_exits_78_when_the_key_file_is_loose_or_special() {
+    let dir = scratch("loose-key");
+    let path = dir.join("key");
+    // A distinctive value, not the one-character fake key, so the guard
+    // that the refusal leaks nothing says something.
+    const BYTES: &str = "loose-key-bytes-must-not-appear";
+    std::fs::write(&path, format!("{BYTES}\n")).unwrap();
+    // Group, other or special bits on the key's file are a wrong setting:
+    // the key is read through the rule every other secret goes by.
+    for loose in [0o640, 0o604, 0o4600, 0o2600] {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(loose)).unwrap();
+        let out = cli(
+            Some("http://192.0.2.1/mcp"),
+            Some(&path),
+            &["call", "factory_status"],
+        );
+        assert_eq!(out.status.code(), Some(78), "{out:?} for {loose:o}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("mode 600"), "{err}");
+        assert!(!err.contains(BYTES), "the key's bytes stay out: {err}");
+    }
+}
+
+#[test]
+fn cli_exits_78_when_the_key_path_is_not_a_regular_file() {
+    let dir = scratch("dir-key");
+    let d = dir.join("key");
+    std::fs::create_dir(&d).unwrap();
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let out = cli(
+        Some("http://192.0.2.1/mcp"),
+        Some(&d),
+        &["call", "factory_status"],
+    );
+    assert_eq!(out.status.code(), Some(78), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("not a regular file"), "{err}");
+}
+
+#[test]
 fn cli_exits_64_for_a_bad_argument() {
     let (_dir, key) = key_file("bad");
     let out = cli(
@@ -586,6 +629,7 @@ fn cli_exits_77_when_refused() {
     let dir = scratch("refused");
     let path = dir.join("key");
     std::fs::write(&path, "wrong\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     let out = cli(Some(&fake.url), Some(&path), &["call", "factory_status"]);
     // Its own code, apart from 1: the read path is broken, the factory may
     // well be up.
