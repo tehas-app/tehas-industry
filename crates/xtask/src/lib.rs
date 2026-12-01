@@ -779,7 +779,15 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
 /// The curl flags of a release download. A transient network failure
 /// must not fail a check or a release, so every error is retried.
 fn fetch_args(url: &str) -> [&str; 7] {
-    ["-fsSL", "--proto", "=https", "--retry", "3", "--retry-all-errors", url]
+    [
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--retry",
+        "3",
+        "--retry-all-errors",
+        url,
+    ]
 }
 
 /// The release's files taken from `what` are all there, and carry the
