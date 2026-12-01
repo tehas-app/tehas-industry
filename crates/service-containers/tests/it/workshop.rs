@@ -1603,6 +1603,85 @@ fn settings_not_on_github_are_78() {
 }
 
 #[test]
+fn github_https_takes_the_ssh_github_com_forms() {
+    for remote in [
+        "git@github.com:acme/app.git",
+        "ssh://git@github.com/acme/app.git",
+        "https://github.com/acme/app.git",
+        "ssh://git@ssh.github.com:443/acme/app.git",
+        "ssh://git@ssh.github.com/acme/app.git",
+        "ssh://git@ssh.github.com:443/acme/app",
+        "ssh://git@ssh.github.com/acme/app",
+        "ssh://git@ssh.github.com:443/acme/app/",
+        "ssh://git@ssh.github.com/acme/app/",
+        "ssh://git@ssh.github.com:443/acme/app.git/",
+        "ssh://git@ssh.github.com/acme/app.git/",
+    ] {
+        assert_eq!(
+            workshop::github_https(remote).as_deref(),
+            Some("https://github.com/acme/app.git"),
+            "{remote}"
+        );
+    }
+    for remote in [
+        "https://ssh.github.com.evil.example/acme/app.git",
+        "ssh://git@ssh.github.com:22/acme/app.git",
+        "ssh://git@ssh.github.com:4434/acme/app.git",
+        "ssh://git@ssh.github.com/../app",
+        "ssh://ssh.github.com/acme/app.git",
+        "git@ssh.github.com:acme/app.git",
+        "ssh://git@ssh.github.com:443/acme",
+        "ssh://git@ssh.github.com:443/acme/app/extra",
+        "ssh://git@ssh.github.com:443//acme/app.git",
+    ] {
+        assert_eq!(workshop::github_https(remote), None, "{remote}");
+    }
+}
+
+#[test]
+fn the_settings_origin_on_ssh_github_com_clones_over_https() {
+    let w = full_world();
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    f.answer(
+        &[&format!(
+            "git -C {} -c safe.directory=* remote get-url origin",
+            w.repo.display()
+        )],
+        0,
+        "ssh://git@ssh.github.com:443/example-org/industry-settings.git\n",
+    );
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let clone = &ran[position(&ran, "industry-settings.git")];
+    assert!(
+        clone.contains(
+            "https://github.com/example-org/industry-settings.git /var/lib/industry-workshop/settings"
+        ),
+        "{clone}"
+    );
+}
+
+#[test]
+fn a_settings_origin_that_mimics_ssh_github_com_is_78() {
+    let w = full_world();
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    f.answer(
+        &[&format!(
+            "git -C {} -c safe.directory=* remote get-url origin",
+            w.repo.display()
+        )],
+        0,
+        "https://ssh.github.com.evil.example/example-org/industry-settings.git\n",
+    );
+    assert!(matches!(run(&f, &w), Err(Stop::Settings(_))));
+    assert!(f.ran().is_empty());
+}
+
+#[test]
 fn the_unit_runs_serve_as_millwright() {
     let units = service_containers::workshop::workshop_units(
         "/var/lib/industry-workshop/settings",
