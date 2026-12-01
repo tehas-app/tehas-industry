@@ -4875,11 +4875,16 @@ pub fn is_model(s: &str) -> bool {
 /// What `tehas setup` is given, read from a factory's `instance.env`.
 /// Industry checks none of the values: the factory's own console refuses a
 /// value it would not take before `tehas setup` runs (#809), and each goes
-/// to `tehas setup` as an argument of its own, never through a shell.
+/// to `tehas setup` as an argument of its own, never through a shell. The
+/// control number goes nowhere near setup: the milestones pass reads it as
+/// an optional skip.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Instance {
     /// `TEHAS_REPO`, `owner/name`.
     pub repo: String,
+    /// `TEHAS_CONTROL_ISSUE`, the issue no release takes: an optional skip
+    /// for the milestones pass, read when present, never required.
+    pub control: String,
     /// `TEHAS_ALLOWED_LABELERS`, the logins whose labels start work.
     pub labellers: Vec<String>,
     /// `PI_ENSEMBLE_SUBAGENT_PROVIDER`, a provider of the factory's `models.json`.
@@ -4894,6 +4899,7 @@ pub fn instance_in_env(text: &str) -> Instance {
     let value = |name| env_value(text, name).unwrap_or_default();
     Instance {
         repo: value("TEHAS_REPO"),
+        control: value("TEHAS_CONTROL_ISSUE"),
         labellers: value("TEHAS_ALLOWED_LABELERS")
             .split_whitespace()
             .map(str::to_owned)

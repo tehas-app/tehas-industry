@@ -1284,6 +1284,7 @@ async fn the_milestones_read_the_epics_through_the_queue_site() {
         repo: "acme/acme-web".to_owned(),
         release: None,
         mode: settings::Milestones::Hand,
+        control: None,
     };
     let got = workshop_sync::milestones::keep(&sites, &setup, &s.store, 1000)
         .await

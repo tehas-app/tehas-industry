@@ -62,6 +62,10 @@ pub struct Setup {
     /// release ([`keep_with`]); or a person by hand, when the pass only
     /// reads them. A factory with none has no pass.
     pub mode: settings::Milestones,
+    /// The factory's control issue, `TEHAS_CONTROL_ISSUE`, which no release
+    /// takes: an optional skip, read when the factory's `instance.env`
+    /// still carries the line and never required. None places every stray.
+    pub control: Option<u64>,
 }
 
 /// What the queue's last sync read, for the Obeya part of a pass: the
@@ -73,7 +77,8 @@ pub struct Lineup {
     /// The open issues the caller found urgent (`queue::release::urgent`).
     pub urgent: BTreeSet<u64>,
     /// Issues no pass places in a release: a release's tracking issue, and
-    /// an issue in an open milestone of the project's own.
+    /// an issue in an open milestone of the project's own. The control
+    /// issue is added from [`Setup::control`].
     pub skip: BTreeSet<u64>,
     /// When the sync that read `view` began, in seconds since the epoch.
     pub read_from: i64,
@@ -1350,7 +1355,10 @@ impl Pass<'_> {
             return Ok(None);
         };
         let mut view = l.view.clone();
-        let skip = l.skip.clone();
+        let mut skip = l.skip.clone();
+        if let Some(control) = self.setup.control {
+            skip.insert(control);
+        }
         // A few at a time, so a project made managed with hundreds of
         // tickets in no release does not spend the App's rate limit in
         // one pass. The rest wait for a sync that read these.

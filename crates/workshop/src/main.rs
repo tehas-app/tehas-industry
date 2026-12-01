@@ -650,6 +650,11 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
                 repo: c.repo.clone(),
                 release: f.release.clone(),
                 mode,
+                control: settings::instance_in_env(&instance)
+                    .control
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| *n > 0),
             });
         }
         let mcp_key_name = settings::mcp_key_env(name);

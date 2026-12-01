@@ -1524,6 +1524,7 @@ fn managed(release: bool) -> workshop_sync::milestones::Setup {
             roll: settings::Roll::Off,
         }),
         mode: settings::Milestones::Industry,
+        control: None,
     }
 }
 

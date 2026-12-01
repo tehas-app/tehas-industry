@@ -557,7 +557,8 @@ pub fn in_own_milestone(item: &WorkItem) -> bool {
 
 /// The open tickets a milestones pass never places in a release, of those
 /// the last sync read: the releases' tracking tickets, and tickets in a
-/// target of the project's own.
+/// target of the project's own. The control ticket is the pass's own to
+/// add, from the factory's settings.
 pub fn not_placed(open: &BTreeMap<u64, WorkItem>) -> BTreeSet<u64> {
     open.iter()
         .filter(|(_, i)| release_tracker(i) || in_own_milestone(i))

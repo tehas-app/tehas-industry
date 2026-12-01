@@ -405,6 +405,7 @@ fn setup_values() -> Setup {
     Setup {
         instance: settings::Instance {
             repo: "acme/web".to_owned(),
+            control: "1".to_owned(),
             labellers: vec!["alice".to_owned(), "bob".to_owned()],
             provider: "local".to_owned(),
             model: "small-model".to_owned(),
