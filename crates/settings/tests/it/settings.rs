@@ -1054,6 +1054,117 @@ fn concurrency_above_one_needs_a_size_of_one() {
     refused(&repo, "TEHAS_CONCURRENCY is 2 and the size runs 2 cycles");
 }
 
+// --- A factory's own cycles --------------------------------------------------
+
+/// A factory may name its cycles and the memory each build gets in place of
+/// a size: one CPU a cycle (at least 2), memory so that tehas.slice, 75% of
+/// it, holds each cycle's share, and the cycles as its concurrency.
+#[test]
+fn cycles_make_the_factorys_size() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let factory = FACTORY.replace("size = \"small\"", "cycles = 4\ncycle_memory = 6");
+    repo.write("factories/acme-web/factory.toml", &factory);
+    let s = repo.load().unwrap();
+    let f = &s.factories["acme-web"];
+    assert_eq!(
+        f.limits,
+        settings::Size {
+            cpus: 4,
+            memory_gib: 32,
+            concurrency: 4
+        }
+    );
+    assert_eq!(f.cycles, Some(4));
+    assert_eq!(f.size, "4 cycles of 6 GiB");
+    // Without cycle_memory, 4 GiB a cycle; one cycle still gets 2 CPUs; the
+    // memory is rounded up to a whole GiB.
+    for (cycles, memory, want) in [
+        ("cycles = 3", "", (3, 16, 3)),
+        ("cycles = 1", "", (2, 6, 1)),
+        ("cycles = 2", "\ncycle_memory = 5", (2, 14, 2)),
+    ] {
+        let factory = FACTORY.replace("size = \"small\"", &format!("{cycles}{memory}"));
+        repo.write("factories/acme-web/factory.toml", &factory);
+        let s = repo.load().unwrap();
+        let l = s.factories["acme-web"].limits;
+        assert_eq!(
+            (l.cpus, l.memory_gib, l.concurrency),
+            want,
+            "{cycles}{memory}"
+        );
+    }
+}
+
+#[test]
+fn a_factory_names_a_size_or_cycles() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let both = FACTORY.replace("size = \"small\"", "size = \"small\"\ncycles = 2");
+    repo.write("factories/acme-web/factory.toml", &both);
+    refused(&repo, "size and cycles both");
+    let neither = FACTORY.replace("size = \"small\"\n", "");
+    repo.write("factories/acme-web/factory.toml", &neither);
+    refused(&repo, "no size and no cycles");
+    let stray = FACTORY.replace("size = \"small\"", "size = \"small\"\ncycle_memory = 6");
+    repo.write("factories/acme-web/factory.toml", &stray);
+    refused(&repo, "cycle_memory goes with cycles");
+    for (bad, says) in [
+        ("cycles = 0", "cycles 0 is not 1 to 64"),
+        ("cycles = 65", "cycles 65 is not 1 to 64"),
+        (
+            "cycles = 2\ncycle_memory = 0",
+            "cycle_memory 0 is not 1 to 256",
+        ),
+    ] {
+        let factory = FACTORY.replace("size = \"small\"", bad);
+        repo.write("factories/acme-web/factory.toml", &factory);
+        refused(&repo, says);
+    }
+}
+
+/// With cycles, industry sets TEHAS_SLICE_CONTAINERS, so the factory's file
+/// may not; with a size it is the factory's own, as before.
+#[test]
+fn slice_containers_are_industrys_with_cycles() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}TEHAS_SLICE_CONTAINERS=2\n"),
+    );
+    assert!(repo.load().is_ok(), "a size leaves it to the factory");
+    let factory = FACTORY.replace("size = \"small\"", "cycles = 2");
+    repo.write("factories/acme-web/factory.toml", &factory);
+    refused(
+        &repo,
+        "TEHAS_SLICE_CONTAINERS is set by industry from the factory's cycles",
+    );
+}
+
+#[test]
+fn the_pushed_env_carries_the_slice_containers_of_cycles() {
+    let with = settings::view::push::instance_env(
+        "TEHAS_REPO=a/b\n",
+        &settings::view::push::Pushed {
+            models: &[],
+            app_id: 5,
+            millwright: None,
+            concurrency: 4,
+            slice_containers: Some(4),
+        },
+    );
+    assert!(
+        with.ends_with(
+            "# Set by industry from the factory's cycles.\nTEHAS_SLICE_CONTAINERS=4\n\
+             # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=4\n"
+        ),
+        "{with}"
+    );
+    let without = pushed("TEHAS_REPO=a/b\n", &[], 5, None, 4);
+    assert!(!without.contains("TEHAS_SLICE_CONTAINERS"), "{without}");
+}
+
 #[test]
 fn a_key_in_models_json_is_refused() {
     let repo = Repo::new();
@@ -6076,6 +6187,7 @@ fn pushed(
             app_id,
             millwright,
             concurrency,
+            slice_containers: None,
         },
     )
 }

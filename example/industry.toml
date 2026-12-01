@@ -40,6 +40,10 @@ servers = []
 # so tehas.slice takes 75% of the new memory, and checks that it did. A
 # running machine is only given more memory; for less, drain and stop it
 # first. `industry doctor` names a machine whose limits or slice differ.
+# A factory may instead name its own `cycles` (and `cycle_memory`, GiB for
+# each cycle's build, 4 unless set) in its factory.toml: industry makes its
+# size from them (crates/settings/src/lib.rs). After the settings pull,
+# `industry factory grow` gives a running machine a larger size.
 [size.small]
 cpus = 4
 memory_gib = 16

@@ -178,6 +178,9 @@ pub struct Pushed<'a> {
     pub millwright: Option<&'a str>,
     /// The size's concurrency.
     pub concurrency: u32,
+    /// The factory's own `cycles`, when it names them: its
+    /// `TEHAS_SLICE_CONTAINERS`, so each sandbox gets its `cycle_memory`.
+    pub slice_containers: Option<u32>,
 }
 
 /// `text`, a factory's `instance.env`, as industry pushes it: the lines of
@@ -201,6 +204,12 @@ pub fn instance_env(text: &str, add: &Pushed<'_>) -> String {
     if let Some(login) = add.millwright {
         out.push_str(&format!(
             "# Set by industry: its millwright, industry's app.\n{MILLWRIGHT_APP}={login}\n"
+        ));
+    }
+    if let Some(n) = add.slice_containers {
+        out.push_str(&format!(
+            "# Set by industry from the factory's cycles.\n{}={n}\n",
+            crate::SLICE_CONTAINERS
         ));
     }
     out.push_str(&format!(

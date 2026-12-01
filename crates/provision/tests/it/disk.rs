@@ -44,6 +44,12 @@ fn settings() -> Settings {
                 tag: "v0.8.0".to_owned(),
                 pool: "main".to_owned(),
                 size: "small".to_owned(),
+                limits: settings::Size {
+                    cpus: 4,
+                    memory_gib: 8,
+                    concurrency: 1,
+                },
+                cycles: None,
                 priority: decision::Priority::Normal,
                 wip: None,
                 public: false,

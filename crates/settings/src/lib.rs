@@ -80,7 +80,12 @@
 //! # factories/<project>/factory.toml
 //! tag = "v0.8.0"
 //! pool = "main"
-//! size = "small"
+//! size = "small"         # or, in place of a size, the factory's own:
+//! # cycles = 4           # cycles at once, 1 to 64: TEHAS_MAX_CYCLES and
+//!                        # TEHAS_SLICE_CONTAINERS, set by industry
+//! # cycle_memory = 6     # GiB each cycle's build gets; optional, 4. The
+//!                        # machine gets a CPU a cycle (at least 2) and the
+//!                        # memory tehas.slice's 75% needs for them all
 //! priority = "high"      # high, normal or low; optional, normal by default
 //! wip = 4                # optional; the most cycles running and pull requests
 //!                        # awaiting review at once, 1 to 100. Industry sends
@@ -1772,6 +1777,43 @@ pub struct Size {
     pub concurrency: u32,
 }
 
+/// A factory's `cycle_memory` when it names `cycles` alone: GiB for each
+/// cycle's build.
+const CYCLE_MEMORY_DEFAULT: u32 = 4;
+
+/// The most `cycles` a factory may name, and the most `cycle_memory`: a
+/// bound on a typo, far above any machine.
+const CYCLES_MAX: u32 = 64;
+const CYCLE_MEMORY_MAX: u32 = 256;
+
+/// The fewest CPUs a factory's machine gets: tehas itself runs beside its
+/// cycles.
+const CYCLES_CPUS_MIN: u32 = 2;
+
+/// The size `cycles` cycles of `gib` GiB each make. One CPU a cycle, at
+/// least [`CYCLES_CPUS_MIN`]; memory such that tehas.slice, 75% of the
+/// machine, holds `gib` for each of them, rounded up to a whole GiB; and
+/// `cycles` for the concurrency, the factory's `TEHAS_MAX_CYCLES`.
+pub(crate) fn cycles_size(cycles: u32, gib: u32) -> Result<Size, String> {
+    if !(1..=CYCLES_MAX).contains(&cycles) {
+        return Err(format!("cycles {cycles} is not 1 to {CYCLES_MAX}"));
+    }
+    if !(1..=CYCLE_MEMORY_MAX).contains(&gib) {
+        return Err(format!(
+            "cycle_memory {gib} is not 1 to {CYCLE_MEMORY_MAX} (GiB)"
+        ));
+    }
+    Ok(Size {
+        cpus: cycles.max(CYCLES_CPUS_MIN),
+        memory_gib: (cycles * gib * 100).div_ceil(SLICE_PERCENT),
+        concurrency: cycles,
+    })
+}
+
+/// The share of a factory's machine tehas.slice may use: its
+/// `MemoryMax=75%` (tehas `host/slice/tehas.slice`).
+const SLICE_PERCENT: u32 = 75;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Factory {
     pub name: String,
@@ -1779,7 +1821,15 @@ pub struct Factory {
     pub dir: PathBuf,
     pub tag: String,
     pub pool: String,
+    /// Its named `size`, or for a factory that names its `cycles`, those in
+    /// words (`4 cycles of 6 GiB`), for the lines that name it.
     pub size: String,
+    /// What its machine gets: its named size from industry.toml, or what its
+    /// own `cycles` and `cycle_memory` make (see the module's docs).
+    pub limits: Size,
+    /// Its own `cycles`, when it names them in place of a size: industry then
+    /// sets its `TEHAS_SLICE_CONTAINERS` to them too.
+    pub cycles: Option<u32>,
     pub priority: Priority,
     /// Its `wip`: the most cycles running and pull requests awaiting review
     /// it may have at once. None sets no cap.
@@ -2366,7 +2416,9 @@ struct PoolFile {
 struct FactoryFile {
     tag: String,
     pool: String,
-    size: String,
+    size: Option<String>,
+    cycles: Option<u32>,
+    cycle_memory: Option<u32>,
     priority: Option<String>,
     wip: Option<u32>,
     public: Option<bool>,
@@ -3090,6 +3142,22 @@ pub fn secrets_in_env(text: &str) -> Vec<String> {
     secrets_in(text, 0, &mut found);
     found
 }
+
+/// Why the `instance.env` of a factory that names its `cycles` cannot
+/// carry what it sets: industry sets `TEHAS_SLICE_CONTAINERS` to them.
+pub(crate) fn slice_containers_in_env(text: &str) -> Vec<String> {
+    assignments(text)
+        .into_iter()
+        .filter(|(name, _)| name == SLICE_CONTAINERS)
+        .map(|_| {
+            format!("{SLICE_CONTAINERS} is set by industry from the factory's cycles; take it out")
+        })
+        .collect()
+}
+
+/// The variable tehas splits tehas.slice's memory over: one share for each
+/// sandbox running at once.
+pub(crate) const SLICE_CONTAINERS: &str = "TEHAS_SLICE_CONTAINERS";
 
 /// Why an `instance.env` cannot run at a size with `concurrency` cycles, if
 /// it cannot. The size sets `TEHAS_MAX_CYCLES`, and tehas refuses it above 1
@@ -4480,13 +4548,53 @@ fn factory(
             file.pool
         ));
     }
-    match sizes.get(&file.size) {
-        None => problems.push(format!(
-            "{at}/factory.toml: size {:?} is not in industry.toml",
-            file.size
-        )),
-        Some(size) => {
-            for why in concurrency_in_env(env.as_deref().unwrap_or(""), size.concurrency) {
+    let (size_name, limits) = match (&file.size, file.cycles) {
+        (Some(_), Some(_)) => {
+            problems.push(format!(
+                "{at}/factory.toml: size and cycles both: name one, a size of industry.toml or the factory's own cycles"
+            ));
+            (String::new(), None)
+        }
+        (None, None) => {
+            problems.push(format!(
+                "{at}/factory.toml: no size and no cycles: name one, a size of industry.toml or the factory's own cycles"
+            ));
+            (String::new(), None)
+        }
+        (Some(name), None) => {
+            if file.cycle_memory.is_some() {
+                problems.push(format!(
+                    "{at}/factory.toml: cycle_memory goes with cycles, not with a size"
+                ));
+            }
+            match sizes.get(name) {
+                None => {
+                    problems.push(format!(
+                        "{at}/factory.toml: size {name:?} is not in industry.toml"
+                    ));
+                    (name.clone(), None)
+                }
+                Some(size) => (name.clone(), Some(*size)),
+            }
+        }
+        (None, Some(cycles)) => {
+            let gib = file.cycle_memory.unwrap_or(CYCLE_MEMORY_DEFAULT);
+            match cycles_size(cycles, gib) {
+                Ok(size) => (format!("{cycles} cycles of {gib} GiB"), Some(size)),
+                Err(why) => {
+                    problems.push(format!("{at}/factory.toml: {why}"));
+                    (String::new(), None)
+                }
+            }
+        }
+    };
+    if let Some(size) = &limits {
+        let env = env.as_deref().unwrap_or("");
+        for why in concurrency_in_env(env, size.concurrency) {
+            problems.push(format!("{at}/instance.env: {why}"));
+        }
+        if file.cycles.is_some() {
+            for why in slice_containers_in_env(env) {
                 problems.push(format!("{at}/instance.env: {why}"));
             }
         }
@@ -4613,7 +4721,13 @@ fn factory(
         dir: path.to_path_buf(),
         tag: file.tag,
         pool: file.pool,
-        size: file.size,
+        size: size_name,
+        limits: limits.unwrap_or(Size {
+            cpus: 0,
+            memory_gib: 0,
+            concurrency: 0,
+        }),
+        cycles: file.cycles,
         priority: prio,
         wip: file.wip,
         public: file.public.unwrap_or(false),

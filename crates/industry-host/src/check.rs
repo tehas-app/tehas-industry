@@ -225,10 +225,7 @@ pub fn sizes<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&str)) -> Vec<
     let settings::Backend::Incus { user, image, .. } = &s.backend;
     let mut failed = Vec::new();
     for (name, f) in &s.factories {
-        let Some(size) = s.sizes.get(&f.size) else {
-            failed.push(format!("{name}: no size {} in the settings", f.size));
-            continue;
-        };
+        let size = &f.limits;
         let m = create::Machine {
             name,
             user,
@@ -269,8 +266,42 @@ pub fn sizes<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&str)) -> Vec<
         if let Err(e) = create::check_slice(r, &m) {
             failed.push(format!("{name}: {e}: {fix}"));
         }
+        match create::cycles_behind(r, &m, size.concurrency) {
+            Ok(Some(line)) => failed.push(format!("{name}: {line}")),
+            Ok(None) => {}
+            Err(e) => failed.push(format!("{name}: {e}")),
+        }
     }
     failed
+}
+
+/// What the host keeps for itself beside its factories: CPUs and GiB.
+const HOST_CPUS: u32 = 2;
+const HOST_MEMORY_GIB: u32 = 8;
+
+/// Whether the factories' sizes fit a host of `cpus` CPUs and `memory_gib`
+/// GiB less what it keeps for itself: a line for the cycles and one for the
+/// memory that do not, each a note, since a size is a ceiling, not a
+/// reservation, and the pool's ceiling bounds what runs together.
+pub fn fits(s: &Settings, cpus: u32, memory_gib: u32) -> Vec<String> {
+    let cycles: u32 = s.factories.values().map(|f| f.limits.concurrency).sum();
+    let memory: u32 = s.factories.values().map(|f| f.limits.memory_gib).sum();
+    let (cpus_left, memory_left) = (
+        cpus.saturating_sub(HOST_CPUS),
+        memory_gib.saturating_sub(HOST_MEMORY_GIB),
+    );
+    let mut notes = Vec::new();
+    if cycles > cpus_left {
+        notes.push(format!(
+            "the factories run up to {cycles} cycles at once and the host has {cpus_left} CPUs for them ({cpus} less {HOST_CPUS}): the pool's ceiling bounds what runs together"
+        ));
+    }
+    if memory > memory_left {
+        notes.push(format!(
+            "the factories' machines may use {memory} GiB together and the host has {memory_left} GiB for them ({memory_gib} less {HOST_MEMORY_GIB}): with every factory full, builds can run out of memory"
+        ));
+    }
+    notes
 }
 
 /// Every failure, each on a line; none when the host is well. The check

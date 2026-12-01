@@ -138,6 +138,55 @@ fn limits_behind_the_size_are_reported_with_the_fix() {
     );
 }
 
+/// The cycles the machine's copy of instance.env runs, below its size's,
+/// are named: they follow at the next create.
+#[test]
+fn cycles_behind_the_size_are_reported() {
+    let f = Fake::sized();
+    let size = example().factories["acme-web"].limits.concurrency;
+    let path = GuestPath::new(&format!(
+        "{}/instance.env",
+        provision::create::instance_on_machine("tehas")
+    ))
+    .unwrap();
+    f.port.file(
+        &acme(),
+        &path,
+        format!("TEHAS_MAX_CYCLES={}\n", size - 1).as_bytes(),
+    );
+    let (failed, _) = check(&f);
+    if size > 1 {
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0].contains("cycles at once"), "{failed:?}");
+    }
+    f.port.file(
+        &acme(),
+        &path,
+        format!("TEHAS_MAX_CYCLES={size}\n").as_bytes(),
+    );
+    assert!(check(&f).0.is_empty());
+}
+
+/// The factories' sizes against the host, less its 2 CPUs and 8 GiB: a note
+/// for each that does not fit.
+#[test]
+fn sizes_beyond_the_host_are_noted() {
+    let s = example();
+    let cycles: u32 = s.factories.values().map(|f| f.limits.concurrency).sum();
+    let memory: u32 = s.factories.values().map(|f| f.limits.memory_gib).sum();
+    assert!(industry_host::check::fits(&s, cycles + 2, memory + 8).is_empty());
+    let notes = industry_host::check::fits(&s, cycles + 1, memory + 7);
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(
+        notes[0].contains(&format!("up to {cycles} cycles")),
+        "{notes:?}"
+    );
+    assert!(
+        notes[1].contains(&format!("{memory} GiB together")),
+        "{notes:?}"
+    );
+}
+
 #[test]
 fn a_slice_behind_the_size_is_reported() {
     // The slice still at 75% of the 8 GiB the machine was made with.
