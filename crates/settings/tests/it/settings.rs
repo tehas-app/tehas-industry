@@ -118,12 +118,12 @@ fn good_settings() {
             project: None,
         }
     );
-    assert_eq!(s.pools["main"].ceiling, 4);
+    assert_eq!(s.pools["main"].ceiling, Some(4));
     assert_eq!(s.pools["main"].max_wait, 86_400, "the default");
     assert_eq!(s.pools["main"].stuck_after, 1800, "the default, left unset");
     assert_eq!(settings::STUCK_AFTER_DEFAULT, 1800);
     assert_eq!(
-        s.pools["slow"].decision(),
+        s.pools["slow"].decision(16),
         decision::Pool {
             ceiling: 1,
             max_wait: 3600,
@@ -164,8 +164,12 @@ fn industry_toml_missing_or_malformed() {
     refused(&repo, "industry.toml");
     repo.write("industry.toml", "[pool.main]\nceiling = 4\nextra = 1\n");
     refused(&repo, "unknown field");
-    repo.write("industry.toml", "[pool.main]\nmax_wait = 10\n");
-    refused(&repo, "ceiling");
+    // One pool may leave its ceiling out; of two, each names its own.
+    repo.write(
+        "industry.toml",
+        "[pool.main]\nmax_wait = 10\n[pool.other]\nceiling = 1\n",
+    );
+    refused(&repo, "pool main: no ceiling");
     repo.write("industry.toml", "[pool.main]\nceiling = -1\n");
     refused(&repo, "industry.toml");
 }
@@ -433,6 +437,42 @@ fn the_instance_is_read_from_instance_env() {
 fn a_providers_key_is_named_as_tehas_names_it() {
     assert_eq!(model_key_env("fleet"), "TEHAS_MODEL_KEY_FLEET");
     assert_eq!(model_key_env("example-1"), "TEHAS_MODEL_KEY_EXAMPLE_1");
+}
+
+#[test]
+fn one_pool_may_leave_its_ceiling_to_the_machines_cpus() {
+    let repo = Repo::new();
+    repo.write(
+        "industry.toml",
+        &INDUSTRY.replacen("[pool.main]\nceiling = 4\n", "[pool.main]\n", 1),
+    );
+    refused(&repo, "pool main: no ceiling; with more than one pool");
+
+    repo.write(
+        "industry.toml",
+        &INDUSTRY
+            .replacen("[pool.main]\nceiling = 4\n", "[pool.main]\n", 1)
+            .replacen(
+                "[pool.slow]\nceiling = 1\nmax_wait = 3600\nstuck_after = 600\n",
+                "",
+                1,
+            ),
+    );
+    let s = repo.load().unwrap();
+    let main = &s.pools["main"];
+    assert_eq!(main.ceiling, None);
+    for (cpus, ceiling) in [(16, 14), (8, 6), (3, 1), (2, 1), (1, 1), (0, 1)] {
+        assert_eq!(main.decision(cpus).ceiling, ceiling, "{cpus} CPUs");
+    }
+    assert_eq!(s.pools["main"].max_wait, 86_400);
+}
+
+#[test]
+fn a_ceiling_set_is_kept_whatever_the_cpus() {
+    let s = Repo::new().load().unwrap();
+    for cpus in [0, 1, 16, 128] {
+        assert_eq!(s.pools["main"].decision(cpus).ceiling, 4);
+    }
 }
 
 #[test]

@@ -17,7 +17,8 @@ user = "tehas"
 # from a checkout of tehas instead, for developing tehas, names the checkout
 # as `platform` in place of release_repo (deploy/README.md).
 
-# One pool on this machine, one cycle at a time.
+# One pool on this machine, one cycle at a time. Without a ceiling, the only
+# pool takes the machine's CPUs less 2, at least 1.
 [pool.main]
 ceiling = 1
 # The model servers, tried in order by the gateway: main, then backup. Both

@@ -162,7 +162,7 @@ fn settings_with(
     let pools = BTreeMap::from([(
         "main".to_owned(),
         settings::Pool {
-            ceiling,
+            ceiling: Some(ceiling),
             max_wait: 86_400,
             stuck_after: settings::STUCK_AFTER_DEFAULT,
             budget: budget(pool_budget),
@@ -628,7 +628,7 @@ async fn every_turn_asks_the_ledger_once_whatever_the_budgets() {
     s.pools.insert(
         "other".to_owned(),
         settings::Pool {
-            ceiling: 4,
+            ceiling: Some(4),
             max_wait: 86_400,
             stuck_after: settings::STUCK_AFTER_DEFAULT,
             budget: month_budget(Some(BUDGET_TOKENS)),
@@ -1286,7 +1286,7 @@ async fn a_factory_and_a_pool_of_the_same_name_do_not_spend_each_other_s_budget(
     s.pools.insert(
         "other".to_owned(),
         settings::Pool {
-            ceiling: 4,
+            ceiling: Some(4),
             max_wait: 86_400,
             stuck_after: settings::STUCK_AFTER_DEFAULT,
             budget: budget(Some(BUDGET_TOKENS)),
@@ -1347,7 +1347,7 @@ async fn a_budgeted_factory_does_not_switch_off_its_namesake_pool_s_budget() {
     s.pools.insert(
         "work".to_owned(),
         settings::Pool {
-            ceiling: 4,
+            ceiling: Some(4),
             max_wait: 86_400,
             stuck_after: settings::STUCK_AFTER_DEFAULT,
             budget: budget(None),
@@ -1356,7 +1356,7 @@ async fn a_budgeted_factory_does_not_switch_off_its_namesake_pool_s_budget() {
     s.pools.insert(
         "x".to_owned(),
         settings::Pool {
-            ceiling: 4,
+            ceiling: Some(4),
             max_wait: 86_400,
             stuck_after: settings::STUCK_AFTER_DEFAULT,
             budget: budget(Some(BUDGET_TOKENS)),
@@ -1546,6 +1546,48 @@ async fn priority_gets_the_slot_and_both_get_a_limit() {
         BTreeMap::from([("high".into(), 0), ("normal".into(), 0)])
     );
     assert!(m.saved.pools["main"].factories.contains_key("normal"));
+}
+
+/// A pool without a ceiling takes the machine's CPUs less two, as the
+/// caller read them for the turn: 3 CPUs hold one slot, 4 give two, and the
+/// status says the same number.
+#[tokio::test]
+async fn a_pool_without_a_ceiling_follows_the_machine_s_cpus() {
+    let fake = Fake::default()
+        .with("high", machine())
+        .with("normal", machine());
+    let mut s = settings(1, &[("high", Priority::High), ("normal", Priority::Normal)]);
+    s.pools.get_mut("main").unwrap().ceiling = None;
+
+    let mut m = Memory::default();
+    m.cpus = 3;
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(
+        log.contains(&"normal: 0 cycles, plan on, held for priority".to_owned()),
+        "{log:?}"
+    );
+    assert_eq!(
+        industry_loop::status::snapshot(&s, &m, T).pools[0].ceiling,
+        1
+    );
+
+    let fake = Fake::default()
+        .with("high", machine())
+        .with("normal", machine());
+    let mut m = Memory::default();
+    m.cpus = 4;
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert_eq!(
+        log,
+        [
+            "high: 1 cycles, plan on, given",
+            "normal: 1 cycles, plan on, given"
+        ]
+    );
+    assert_eq!(
+        industry_loop::status::snapshot(&s, &m, T).pools[0].ceiling,
+        2
+    );
 }
 
 #[tokio::test]
