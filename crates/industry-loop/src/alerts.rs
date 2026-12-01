@@ -116,15 +116,17 @@ fn stopped(status: &Status, name: &str) -> Option<(String, String)> {
     };
     let p = status.paused;
     if p.local || p.label {
+        // Each switch says its own way out: tehas resume lifts the host flag,
+        // and the label holds until a person takes it off on GitHub.
         let reason = said("pause").unwrap_or_else(|| match (p.local, p.label) {
             (true, false) => "paused by tehas pause on the factory".to_owned(),
-            (false, true) => format!("paused by {PAUSE} on the control issue"),
-            _ => format!("paused by tehas pause and by {PAUSE} on the control issue"),
+            (false, true) => format!("paused by the {PAUSE} label"),
+            _ => format!("paused by tehas pause and by the {PAUSE} label"),
         });
         let end = match (p.local, p.label) {
             (true, false) => "tehas resume on the factory".to_owned(),
-            (false, true) => format!("take {PAUSE} off the control issue"),
-            _ => format!("tehas resume on the factory, and take {PAUSE} off the control issue"),
+            (false, true) => format!("take {PAUSE} off on GitHub"),
+            _ => format!("tehas resume on the factory, and take {PAUSE} off on GitHub"),
         };
         return Some((reason, end));
     }

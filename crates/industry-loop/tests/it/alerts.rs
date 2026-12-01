@@ -161,9 +161,18 @@ fn paused_by_either_switch_says_its_own_way_out() {
     let mut r = Run::new(defaults());
     r.turn(&label, T0);
     let a = r.turn(&label, T0 + 2 * HOUR).to_vec();
-    assert!(
-        a[0].text
-            .ends_with("To end it: take tehas:pause off the control issue.")
+    assert_eq!(
+        a[0].text,
+        "Takes no new work: paused by the tehas:pause label. To end it: take tehas:pause off on GitHub."
+    );
+
+    let both = status(|v| v["paused"] = json!({"local": true, "label": true}));
+    let mut r = Run::new(defaults());
+    r.turn(&both, T0);
+    let a = r.turn(&both, T0 + 2 * HOUR).to_vec();
+    assert_eq!(
+        a[0].text,
+        "Takes no new work: paused by tehas pause and by the tehas:pause label. To end it: tehas resume on the factory, and take tehas:pause off on GitHub."
     );
 }
 
