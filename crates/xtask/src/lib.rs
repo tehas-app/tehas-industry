@@ -773,7 +773,13 @@ fn run(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
 }
 
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    run("curl", &["-fsSL", "--proto", "=https", "--retry", "2", url])
+    run("curl", &fetch_args(url))
+}
+
+/// The curl flags of a release download. A transient network failure
+/// must not fail a check or a release, so every error is retried.
+fn fetch_args(url: &str) -> [&str; 7] {
+    ["-fsSL", "--proto", "=https", "--retry", "3", "--retry-all-errors", url]
 }
 
 /// The release's files taken from `what` are all there, and carry the
@@ -946,4 +952,25 @@ pub fn write(
     std::fs::write(&to, manifest.name()).map_err(|e| format!("{}: {e}", to.display()))?;
     let to = dir.join(MANIFEST);
     std::fs::write(&to, manifest.render()).map_err(|e| format!("{}: {e}", to.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fetch_retries_every_curl_error() {
+        assert_eq!(
+            fetch_args("u"),
+            [
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--retry",
+                "3",
+                "--retry-all-errors",
+                "u"
+            ]
+        );
+    }
 }
