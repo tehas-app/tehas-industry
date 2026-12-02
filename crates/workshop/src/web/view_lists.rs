@@ -40,6 +40,13 @@ pub(crate) struct Kept {
 
 impl Kept {
     /// The part's last good list, as the poll kept it.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by the shell that draws views from the kept lists (#2098)"
+        )
+    )]
     pub(crate) fn get(&self, part: &str) -> Option<view_list::Read> {
         lock(&self.lists).get(part).cloned()
     }
@@ -87,10 +94,36 @@ impl Kept {
             return;
         }
         for line in left_out {
-            eprintln!("industry-workshop: {part}'s view list leaves out {line}");
+            eprintln!("{}", said_line(part, line));
         }
         said.insert(part.to_owned(), left_out.to_vec());
     }
+}
+
+/// The longest a left-out view is said at, in characters of the line the
+/// reader made. An id and a message from a bad list are not trusted to be
+/// short.
+const LINE_MAX: usize = 200;
+
+/// One left-out line as it is logged. A bad view names itself, so control
+/// characters in an id are escaped and the line is capped: the log keeps
+/// its promise of one line per view.
+fn said_line(part: &str, line: &str) -> String {
+    let mut kept = String::new();
+    for ch in line.chars() {
+        if kept.chars().count() >= LINE_MAX {
+            kept.push('…');
+            break;
+        }
+        match ch {
+            '\n' => kept.push_str("\\n"),
+            '\r' => kept.push_str("\\r"),
+            '\t' => kept.push_str("\\t"),
+            c if c.is_control() => kept.push_str(&format!("\\u({})", c as u32)),
+            c => kept.push(c),
+        }
+    }
+    format!("industry-workshop: {part}'s view list leaves out {kept}")
 }
 
 enum Ask {
@@ -370,5 +403,26 @@ mod tests {
         assert_eq!(read.list.views[0].id, "room");
         assert_eq!(read.left_out.len(), 1);
         assert!(read.left_out[0].starts_with("bad"), "{}", read.left_out[0]);
+    }
+
+    /// An id and a message come from a bad list and are said as they
+    /// came, so a newline or a control character in an id is escaped and
+    /// the line is capped: one line per view, whatever a part answers.
+    #[test]
+    fn a_said_line_is_escaped_and_capped() {
+        let sneaky = format!("a\nb\u{7}{}", "x".repeat(LINE_MAX * 2));
+        let line = said_line("obeya", &sneaky);
+        assert!(!line.contains('\n'), "the said line broke into two");
+        assert!(line.contains("\\n"), "the newline was not escaped");
+        assert!(line.contains("\\u(7)"), "the bell was not escaped");
+        assert!(
+            !line.contains('\u{7}'),
+            "a control character reached the log"
+        );
+        let said = line
+            .strip_prefix("industry-workshop: obeya's view list leaves out ")
+            .expect("the said line lost its head");
+        assert_eq!(said.chars().count(), LINE_MAX + 1, "the cap: {said}");
+        assert!(said.ends_with('…'), "the capped line: {said}");
     }
 }

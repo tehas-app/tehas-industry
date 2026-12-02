@@ -11,9 +11,11 @@
 //! outside the workshop, so nothing here is public either.
 //!
 //! Fail closed, per view and per list (rules 3 and 4 of the spec).
-//! [`read`] refuses a list of another version, not guessed. A view of a
-//! place kind, a `for` value or a source kind this reader does not know is
-//! left out and said, the rest of the list kept. `core` among them: the
+//! [`read`] refuses a list of another version, not guessed, and answers
+//! the version it holds before it types the shape. A view of a place kind,
+//! a `for` value or a source kind this reader does not know is left out
+//! and said, the rest of the list kept; a view with a field this shape
+//! needs missing or of another type is left out too. `core` among them: the
 //! shell's own views are compiled in, so a part's list that names `core`
 //! is answered with that view left out and said. A field this shape does
 //! not name is ignored, the tolerant reader.
@@ -74,8 +76,8 @@ pub(crate) struct Place {
     pub(crate) order: u64,
 }
 
-/// The places the shell knows. A kind outside this set is refused at read,
-/// never guessed.
+/// The places the shell knows. A view of a kind outside this set is left
+/// out and said, never guessed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum PlaceKind {
@@ -137,17 +139,17 @@ fn list_version<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
 }
 
 /// The document as it arrives: the whole-list fields typed, the views raw,
-/// so one bad view is left out and the rest kept.
+/// so one bad view is left out and the rest kept. The list version is not
+/// among them: [`read`] compares it before it types any of this.
 #[derive(Deserialize)]
 struct Wire {
-    list: u64,
     part: String,
     version: String,
     views: Vec<Value>,
 }
 
 /// What a part's list reads into.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Read {
     /// The list, with only the views this reader knows.
     pub(crate) list: ViewList,
@@ -178,14 +180,26 @@ impl std::fmt::Display for Refused {
 }
 
 /// Read a part's list body. A list of another version, or a body that is
-/// not a list, is refused whole. A view of a place kind, a `for` value or a
-/// source kind this reader does not know - `core` among them, which a
-/// part's list does not name - is left out and said, the rest kept.
+/// not a list, is refused whole; the version is compared before the shape
+/// is typed. A view of a place kind, a `for` value or a source kind this
+/// reader does not know - `core` among them, which a part's list does not
+/// name - is left out and said, the rest kept; so is a view with a field
+/// this shape needs missing or of another type.
 pub(crate) fn read(body: &[u8]) -> Result<Read, Refused> {
-    let wire: Wire = serde_json::from_slice(body).map_err(|e| Refused::Malformed(e.to_string()))?;
-    if wire.list != LIST {
-        return Err(Refused::Version(wire.list));
+    let value: Value =
+        serde_json::from_slice(body).map_err(|e| Refused::Malformed(e.to_string()))?;
+    // The version is compared before the shape is typed, so a list of
+    // another version that also changed its shape still answers with the
+    // version it holds and not as a body that is not a list.
+    let given = value
+        .get("list")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| Refused::Malformed("no list version".to_owned()))?;
+    if given != LIST {
+        return Err(Refused::Version(given));
     }
+    let wire: Wire =
+        serde_json::from_value(value).map_err(|e| Refused::Malformed(e.to_string()))?;
     let mut views = Vec::new();
     let mut left_out = Vec::new();
     for (n, v) in wire.views.into_iter().enumerate() {
@@ -287,6 +301,16 @@ mod tests {
         for body in [b"not a list at all".as_slice(), b"{".as_slice()] {
             assert!(matches!(read(body), Err(Refused::Malformed(_))));
         }
+        // A list of another version that also changed its shape still
+        // answers with the version it holds, not as a malformed body.
+        let mut changed = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+        changed["list"] = 2.into();
+        changed.as_object_mut().unwrap().remove("part");
+        let body = serde_json::to_vec(&changed).unwrap();
+        assert!(
+            matches!(read(&body), Err(Refused::Version(2))),
+            "a changed list 2 did not answer its version"
+        );
     }
 
     /// Rule 3 of the spec, per view: a view with a place kind, a `for`
