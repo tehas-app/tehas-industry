@@ -538,7 +538,7 @@ whatever uses it.
   others): tehas owns them, in `host/labels.tsv`.
 - The markers industry only reads: `<!-- tehas:park ...` and
   `<!-- pi-rukas:handoff ...`. They are tehas's and pi-rukas's.
-- State and store shapes, the gateway's records file, the archive's layout
+- State and store shapes, the gateway's records file and its gaps file, the archive's layout
   under `[archive] dir`, `remanufacture-<project>.json`.
 - `remanufacture count --json`. Its one reader is the
   millwright-remanufacture skill, which ships in the same release, so it has
@@ -2748,6 +2748,7 @@ means and who reads it, and win where the two differ.
 | 2026-11-30 | #2041 (ffea9645) | The rc.1 fix-before-tag batch. adopt checks the stores with `tehas state check --json` and refuses a machine without `state-check`; `factory clean` passes the cleaner's standard error on whole; the wizard refuses a use it cannot count with 503; the relay's 502 after 120 s; remanufacture's git reads bounded; the settings clone refuses a token that is not one word; archive takes an export answer only with `api` 1 and a `next`; the App key's errors say `the app's private key`; factory-api adds `STORE_CHECK`, `store`, `factory::clean_args` and `Export` | yes |
 | 2026-12-01 | #2061 (9b7189be) | A tehas that holds no label pause may leave `label` out of the status answer, and an absent field reads as not paused (`Paused`). The pause alert names each switch and its own way out: `paused by the tehas:pause label` and `take tehas:pause off on GitHub`, where they said `paused by tehas:pause on the control issue` and `take tehas:pause off the control issue` | no; an alert's words and an absent field, not named above |
 | 2026-12-02 | #2161 | The pause is the host flag alone (the re-vendor to the signed v2.0.0-rc.1, #2149): `Status::is_paused` and the pause alert read the host flag alone, the retired control issue and `TEHAS_CONTROL_ISSUE` hold no switch, the managed floor and new factories move to rc.1, and the adopter steps name the carry once | yes |
+| 2026-12-02 | #2202 | `industry usage reconcile --from <time> --tokens <n>` is added to the surface; it exits 64, 75, 78 or 1 as the manual says. `live.json` and the health name the gateway's gaps not yet reconciled (`gaps`, `stopped` for one a stop left open), and the loop holds the month's budgets while one is open or unreconciled, or while `gaps.jsonl` does not read (#2170) | no |
 
 The other pull requests that touched the contract, the surface,
 `retired.names` or CHANGELOG.md in that time changed none of what a reader

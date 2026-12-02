@@ -210,3 +210,52 @@ fn a_rotation_moves_past_every_name_that_is_taken() {
     assert_eq!(rotated.len(), 1, "{rotated:?}");
     assert!(rotated[0] > taken[taken.len() - 1], "{rotated:?}");
 }
+
+/// The gateway makes its gaps file and the file's lock, 0600, when it
+/// starts, so a first gap only appends (#2170).
+#[test]
+fn a_start_with_no_gaps_file_makes_it_and_its_lock() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dir("gaps-made");
+    let records = d.join("records.jsonl");
+    let server = SocketAddr::from(([127, 0, 0, 1], free_port()));
+    let (_gw, _socket) = start(d.path(), &records, server);
+    let gaps = records.with_file_name("gaps.jsonl");
+    assert!(gaps.is_file(), "no {}", gaps.display());
+    let lock = records.with_file_name("gaps.jsonl.lock");
+    let mode = std::fs::metadata(&lock).map(|m| m.permissions().mode() & 0o777);
+    assert_eq!(mode.ok(), Some(0o600), "{}", lock.display());
+}
+
+/// A gaps file that cannot be made stops the gateway before it listens: a
+/// gap it could not keep would be lost (#2170).
+#[test]
+fn a_gaps_file_that_cannot_be_made_stops_the_gateway() {
+    let d = dir("gaps-refused");
+    let records = d.join("records.jsonl");
+    // A directory where the file should be: it cannot be opened to append.
+    std::fs::create_dir(records.with_file_name("gaps.jsonl")).unwrap();
+    let unused = SocketAddr::from(([127, 0, 0, 1], free_port()));
+    let path = config(&d, &records, unused, unused);
+    let mut gw = Running(gateway(&path).stderr(Stdio::piped()).spawn().unwrap());
+    let deadline = Instant::now() + PATIENCE;
+    let status = loop {
+        if let Some(status) = gw.0.try_wait().unwrap() {
+            break Some(status);
+        }
+        if Instant::now() > deadline {
+            break None;
+        }
+        sleep(Duration::from_millis(20));
+    };
+    let mut stderr = String::new();
+    if status.is_some() {
+        gw.0.stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+    }
+    assert_eq!(status.and_then(|s| s.code()), Some(78), "{stderr}");
+    assert!(stderr.contains("gaps.jsonl"), "{stderr}");
+}
