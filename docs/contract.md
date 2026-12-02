@@ -1214,7 +1214,8 @@ behind a caller key of its own, was building: no release program started
 it and no Caddy route reached it. The owner decided to drop it, and 2.0
 removes it with its settings and caller key. The `industry-mcp` command,
 `mcp::Client` with its named reads of a factory's own MCP server, and
-`INDUSTRY_MCP_KEY_<PROJECT>` stay.
+`INDUSTRY_MCP_KEY_<PROJECT>` stay. The owner ruled its settings ignored,
+not refused ("Removed settings are ignored").
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
@@ -1278,7 +1279,8 @@ queue. 2.0 removes it with its commands, settings, routes, page, secrets,
 menu item and site (owner, 2026-11-25). Before it went, the ticket wizard
 had taken over its filing (#1619, #1656), and tehas 2.0's removal of panels
 had moved it from a `tehas panel set` line to an item of the bridge's menu
-(tehas#2900). This section takes the place of those two.
+(tehas#2900). This section takes the place of those two. The owner ruled
+its settings ignored, not refused ("Removed settings are ignored").
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
@@ -1303,7 +1305,8 @@ host has run the thawing guard on a one-minute timer since well before
 1.0, so no 1.0.x finding still lists such a cycle. 2.0 removes the thaw,
 what it read and what it showed (I12, the clean-house annex's item 9).
 `tehas freeze` and `tehas thaw` stay tehas's; industry no longer asks for
-the feature word `freeze`.
+the feature word `freeze`. The owner ruled its settings ignored, not
+refused ("Removed settings are ignored").
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
@@ -1337,7 +1340,8 @@ false` in its `factory.toml`. That kept the behaviour from before 1.0, a
 toggle the owner's rule does not keep. 2.0 always retracts (#1622). What
 is retracted does not change: only a link whose newest add was by the
 App's bot, never a person's, and none of an issue's links when its
-comments could not all be read.
+comments could not all be read. The owner ruled its setting ignored, not
+refused ("Removed settings are ignored").
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
@@ -1400,7 +1404,8 @@ Epic #415 planned `industry` commands that deploy an app's release to one
 factory's machine and roll it back, gated on the app's store schema. Only
 the settings and the pieces under them were built, and no command read
 them. The owner decided on 2026-11-22 that industry 2.0 drops the epic's
-code, and 2.0 removes the settings with their secret.
+code, and 2.0 removes the settings with their secret. The owner ruled its
+settings ignored, not refused ("Removed settings are ignored").
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
@@ -1421,7 +1426,8 @@ with `tehas chat <n>`, signed in through a code they approved on the
 factory's host site. It was experimental and off by default. The owner
 decided on 2026-11-22 that industry 2.0 drops it, and 2.0 removes its
 setting, its routes and its field of the bridge's answer. The ticket page
-keeps each person's chat about a ticket.
+keeps each person's chat about a ticket. The owner ruled its setting
+ignored, not refused ("Removed settings are ignored").
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
@@ -1474,7 +1480,8 @@ The owner decided on 2026-11-25 that industry 2.0 drops it. 1.0's
 settings; the `industry-engineer` program itself was in no release, so no
 host runs it. 2.0 removes the frozen 1.0 surface with them, and the
 queue's cross-project hold and the `cross-project` label, which only cycle
-findings needed.
+findings needed. The owner ruled its settings ignored, not refused
+("Removed settings are ignored").
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
@@ -2168,14 +2175,14 @@ App's unnamed "blocked by" links retracted from 2.0 on, and a
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| `[mcp]` (`listen`, `key_env`, `factories`) in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[mcp] is ignored, since 2.0 has no MCP server of industry's own`; the note adds that a secret its `key_env` named, other than `INDUSTRY_GATEWAY_KEY_MCP_CALLER`, is unset by hand, with `industry secrets unset <name>` |
-| `[[app]]` (`name`, `repo`, `factory`, `schema_floor`) and `app = []` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it, a malformed one too; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[[app]] is ignored, since industry deploys no apps`, once however many apps it holds |
+| `[mcp]` (`listen`, `key_env`, `factories`) in `industry.toml` | `setting` (building) | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[mcp] is ignored, since 2.0 has no MCP server of industry's own`; the note adds that a secret its `key_env` named, other than `INDUSTRY_GATEWAY_KEY_MCP_CALLER`, is unset by hand, with `industry secrets unset <name>` |
+| `[[app]]` (`name`, `repo`, `factory`, `schema_floor`) and `app = []` in `industry.toml` | `setting` (building) | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it, a malformed one too; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[[app]] is ignored, since industry deploys no apps`, once however many apps it holds |
 | `[engineer]` (`score_model`, `check_model`, `pool`, `factories`) with `[engineer.limits]` (`tokens_per_day`) in `industry.toml` | `section` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[engineer] is ignored, since 2.0 scores no cycles`, once for the table and its limits ("The industrial engineer and cycle scoring are gone") |
 | `[disk] pause_above` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[disk] pause_above is ignored, since 2.0 has no pause step and on a low disk the factory's own cycle stop acts` |
 | `[disk] pause_undo` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: the same, with its name |
 | `[disk] pause_free_bytes` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: the same, with its name |
 | `[workshop] host_label` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[workshop] host_label is ignored, since every factory's host site is <factory>-host.<suffix>`, whatever its value: 1.0 refused any but `"-host"` |
-| `[workshop] terminal_chat` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 read the key, false by default; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[workshop] terminal_chat is ignored, since 2.0 has no terminal chat; where it was true, no terminal signs in to a factory's site any more` |
+| `[workshop] terminal_chat` in `industry.toml` | `setting` (building) | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 read the key, false by default; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[workshop] terminal_chat is ignored, since 2.0 has no terminal chat; where it was true, no terminal signs in to a factory's site any more` |
 | `[concierge]` in `industry.toml`, the whole table with `[concierge.limits]` and `[concierge.factory.<project>]`, and their settings `listen`, `url`, `address_header`, `label`, `model`, `pool`, `tokens_per_day`, `conversations_per_day`, `messages_per_conversation`, `filed_per_day`, `repo`, `dashboard` and `mcp_url` | `section` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it, a malformed one too; `industry upgrade` leaves it. Its note: `[concierge] is ignored, since 2.0 has no concierge`, once for the whole table. It took the place of `filed_per_day`'s own note when the concierge went ("The concierge is gone") |
 | `[workshop] retract_links` in a factory's `factory.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[workshop] retract_links is ignored, since the workshop always retracts a "blocked by" link its app wrote that no blocked marker names; where it was false, those links are now retracted`, one for each factory that holds it |
 
@@ -2191,7 +2198,9 @@ The host panel leaves tehas core in 2.0 (tehas#2898): `tehas update`
 removes the `tehas-top.service` unit, and `tehas top` stays as a command.
 `industry upgrade` keeps a `TEHAS_TOP` line in each factory's
 `instance.env`, which tehas 2.0 loads with a warning, since tehas 1.x
-still reads it. `tehas-top.service` is in `retired.names`. No
+still reads it. `tehas-top.service` is in `retired.names`, and
+`industry factory create` starts no unit for it: a new factory is given
+only the `tehas-*.timer` and `tehas-*.path` units. No
 `factory-api` item changes, so the end-to-end tests are not affected.
 
 ### The night guard's patrol is gone
@@ -2768,7 +2777,8 @@ the 1.0 plan's path in the rules (#1797), the changelog's runbook order
 this list had marked no (#1997), this list's rows through #2006 with the
 secrets section (#2017), the rc.1 version and changelog (#2025), and the
 rc.1 release text that carries #2041's batch, which has its own row
-above (#2044).
+above (#2044), and the collapse of the duplicate removed-setting rows
+(#2079).
 
 ## Appendix: notes from the first draft
 
