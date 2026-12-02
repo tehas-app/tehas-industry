@@ -184,13 +184,16 @@ async fn h_forward(gw: Gateway, req: Request) -> Response {{
 
 // The `gateway-header authorization` line stands on the caller-key
 // check, not on names: `site::bearer` reads the key and `config.caller`
-// looks the caller up, both in the scrutinee of one match whose failure
-// arm returns the check's 401 answer, and the handler uses the caller.
-// The pool's server-key call shares the name `bearer`; a lookup on
-// another receiver is not the pool's; a lookup whose result goes
-// nowhere guards nothing; a refusal that is not the check's own answer
-// answers nothing. Each absent case below keeps the names and drops one
-// tie of the check.
+// looks the caller up, the lookup hung off the read's own `and_then` in
+// the scrutinee of one match whose failure arm returns the check's 401
+// answer, and the arm that yields the caller does so under a guard
+// comparing its pool with the request's pool; the handler uses the
+// caller. The pool's server-key call shares the name `bearer`; a lookup
+// on another receiver is not the pool's; a lookup not tied to the read
+// never asks about the read key; a lookup whose result goes nowhere
+// guards nothing; a refusal that is not the check's own answer answers
+// nothing; an unguarded accepting arm accepts another pool's key. Each
+// absent case below keeps the names and drops one tie of the check.
 
 /// The pool's server-key call alone: `bearer` is called and no caller
 /// is looked up, so the header is not on the surface.
@@ -259,7 +262,7 @@ fn the_authorization_entry_goes_without_the_site_bearer_read() {
             let caller = match token(req.headers())
                 .and_then(|k| gw.config.caller(k))
             {
-                Some(c) => c.clone(),
+                Some(c) if c.pool == pool.name => c.clone(),
                 _ => {
                     return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
                 }
@@ -373,7 +376,7 @@ fn the_authorization_entry_goes_without_a_bearer_read() {
             let caller = match query_key(req.headers())
                 .and_then(|k| gw.config.caller(k))
             {
-                Some(c)  => c.clone(),
+                Some(c) if c.pool == pool.name => c.clone(),
                 _ => {
                     return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
                 }
@@ -385,6 +388,66 @@ fn the_authorization_entry_goes_without_a_bearer_read() {
 "#,
     );
     assert!(!all.contains(entry), "{entry} with no bearer read: {all:?}");
+}
+
+/// The read, the lookup and the answer are the check's, but the arm
+/// that yields the caller has no pool guard: another pool's key would
+/// be accepted, so the header must not stand on this handler.
+#[test]
+fn the_authorization_entry_goes_without_the_pool_guard() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} with the accepting arm's pool guard gone: {all:?}"
+    );
+}
+
+/// The lookup is not tied to the key read: the caller is looked up
+/// from a constant key and `.and`-ed onto the read, so the read key
+/// never reaches the lookup and another caller would be accepted.
+#[test]
+fn the_authorization_entry_goes_with_the_lookup_off_the_key() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and(gw.config.caller("k"))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} with the lookup off the key read: {all:?}"
+    );
 }
 
 #[test]
