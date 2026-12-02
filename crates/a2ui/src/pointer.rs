@@ -41,8 +41,13 @@ fn tokens(pointer: &str) -> Option<Vec<String>> {
     )
 }
 
-/// The index of an array element, if the token is one.
+/// The index of an array element, if the token is one: `0` or
+/// `[1-9][0-9]*`, as RFC 6901 has it, so `+1` and `01` name no element.
 fn index(token: &str) -> Option<usize> {
+    let first = *token.as_bytes().first()?;
+    if !first.is_ascii_digit() || (token.len() > 1 && first == b'0') {
+        return None;
+    }
     token.parse::<usize>().ok()
 }
 
@@ -140,7 +145,7 @@ pub(crate) fn remove(data: &mut Json, pointer: &str) -> Result<(), PointerError>
 
 #[cfg(test)]
 mod tests {
-    use super::{PointerError, lookup, remove, set};
+    use super::{PointerError, index, lookup, remove, set};
     use crate::json::Json;
 
     fn datum(text: &str) -> Json {
@@ -168,6 +173,19 @@ mod tests {
         assert!(lookup(&data, "/a/c").is_none());
         assert!(lookup(&data, "/a/b/c").is_none());
         assert!(lookup(&data, "a").is_none());
+    }
+
+    #[test]
+    fn only_a_plain_number_is_an_index_token() {
+        assert_eq!(index("0"), Some(0));
+        assert_eq!(index("10"), Some(10));
+        assert_eq!(index("+1"), None);
+        assert_eq!(index("01"), None);
+        assert_eq!(index("-1"), None);
+        assert_eq!(index(""), None);
+        let data = datum(r#"{"items":[1,2]}"#);
+        assert!(lookup(&data, "/items/01").is_none());
+        assert!(lookup(&data, "/items/+1").is_none());
     }
 
     #[test]
