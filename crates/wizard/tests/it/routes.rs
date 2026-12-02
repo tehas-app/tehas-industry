@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use settings::WizardLimits;
 use wizard::Secret;
 use wizard::Workshop;
-use wizard::web::{self, App, WIZARD_CSS};
+use wizard::web::{self, App, THEME_BEESKNEES26_CSS, WIZARD_CSS};
 
 const NOW: i64 = 1_800_000_000;
 const SESSION: &str = "snapshot-session-1";
@@ -33,6 +33,9 @@ const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples");
 /// Every sample. The directory holds these and its README alone.
 const ALL: &[&str] = &[
     "wizard.asset.css.json",
+    "wizard.asset.font.json",
+    "wizard.asset.licence.json",
+    "wizard.asset.theme.json",
     "wizard.asset.unknown.json",
     "wizard.body.bad.json",
     "wizard.body.big.json",
@@ -59,7 +62,7 @@ const ALL: &[&str] = &[
     "wizard.file.pass409.json",
     "wizard.file.workshop500.json",
     "wizard.health.json",
-    "wizard.head.page.json",
+    "wizard.head.notfound.json",
     "wizard.keep.json",
     "wizard.list.cannotfile.json",
     "wizard.list.empty.json",
@@ -371,6 +374,22 @@ async fn the_page_side_answers_as_it_does() {
         "wizard.asset.unknown.json",
         &w.ask_sessionless("GET", "/assets/zzz.00000000.css").await,
     );
+    // The two arms `asset` keeps outside its file list: the theme, whose
+    // bytes the binary rewrites, and the fonts and their licence, which
+    // carry the shorter cache header of their own.
+    check(
+        "wizard.asset.theme.json",
+        &w.ask_sessionless("GET", THEME_BEESKNEES26_CSS).await,
+    );
+    check(
+        "wizard.asset.font.json",
+        &w.ask_sessionless("GET", "/assets/IBMPlexSans-400.woff2")
+            .await,
+    );
+    check(
+        "wizard.asset.licence.json",
+        &w.ask_sessionless("GET", "/assets/IBMPlex-OFL.txt").await,
+    );
     check(
         "wizard.notfound.json",
         &w.ask_sessionless("GET", "/nowhere").await,
@@ -384,7 +403,7 @@ async fn the_page_side_answers_as_it_does() {
         &w.ask_sessionless("GET", "/f/%61cme").await,
     );
     check(
-        "wizard.head.page.json",
+        "wizard.head.notfound.json",
         &w.ask("HEAD", "/f/acme", None).await,
     );
 }
