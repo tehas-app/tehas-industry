@@ -883,6 +883,114 @@ async fn a_missing_gaps_file_after_the_gateway_started_holds() {
     assert!(!budget_held(&m, "spent"), "{log:?}");
 }
 
+/// The lines of `gaps.jsonl` for a gap from `from` to `to` that lost `lost`
+/// records, and a person's reconcile of it.
+fn reconciled_lines(from: &str, to: &str, lost: u64) -> String {
+    format!(
+        "{}{{\"event\":\"reconciled\",\"from\":\"{from}\",\"tokens\":10,\"by\":\"ann\",\"at\":\"{to}\"}}\n",
+        gap_lines(from, to, lost)
+    )
+}
+
+/// A gap that began after the latch does not cover it: gateway A failed at
+/// T1 and died with a gap line unwritten, gateway B started at T3, failed
+/// at T10 and wrote its gap T10 to T11. The latch from T1 still holds, and
+/// says T1 (#2211).
+#[tokio::test]
+async fn a_later_gap_does_not_lift_an_earlier_latch() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let t1 = today(T - 600);
+    live(
+        T,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{t1}","held":3,"lost":0,"started":"{}"}}"#,
+            today(T - 3600)
+        ),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    let b = today(T - 300);
+    live(T + 30, &format!(r#"{{"lost":0,"started":"{b}"}}"#));
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains(&format!("may miss requests from {t1}"))),
+        "{log:?}"
+    );
+
+    std::fs::write(
+        d.join("gaps.jsonl"),
+        reconciled_lines(&today(T - 200), &today(T - 100), 2),
+    )
+    .unwrap();
+    live(T + 60, &format!(r#"{{"lost":0,"started":"{b}"}}"#));
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+    assert!(
+        m.saved.gaps.iter().any(|g| g.from == t1 && g.to.is_none()),
+        "the latch from T1 holds: {:?}",
+        m.saved.gaps
+    );
+}
+
+/// A stale `live.json` latches from its own `at`, the earlier of that and
+/// the failure's `since`. The gap the next gateway closes for the old one
+/// begins later, when its first record was held, so it does not cover the
+/// latch: the budgets hold until a person reconciles the latch (#2211).
+#[tokio::test]
+async fn a_stale_latch_holds_until_a_person_reconciles_it() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let records = d.join("records.jsonl");
+    let at = today(T - 600);
+    live(
+        T - 600,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T - 3600)),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    // The old gateway opened a gap after its last live.json; the new one
+    // closed it, stopped, and it was reconciled.
+    std::fs::write(
+        d.join("gaps.jsonl"),
+        format!(
+            "{{\"event\":\"opened\",\"from\":\"{from}\",\"lost\":0}}\n\
+             {{\"event\":\"closed\",\"from\":\"{from}\",\"to\":\"{to}\",\"lost\":0,\"stopped\":true}}\n\
+             {{\"event\":\"reconciled\",\"from\":\"{from}\",\"tokens\":10,\"by\":\"ann\",\"at\":\"{to}\"}}\n",
+            from = today(T - 500),
+            to = today(T + 10)
+        ),
+    )
+    .unwrap();
+    live(
+        T + 30,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 10)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains(&format!("may miss requests from {at}"))),
+        "{log:?}"
+    );
+
+    let from = chrono::DateTime::from_timestamp(T - 600, 0).unwrap();
+    let now = chrono::DateTime::from_timestamp(T + 40, 0).unwrap();
+    gateway::records::reconcile(&records, from, 10, "ann", now, &m.saved.gaps).unwrap();
+    live(
+        T + 60,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 10)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(!budget_held(&m, "spent"), "{log:?}");
+}
+
 /// The token budgets (spec, "Limits, later"): a factory at its budget is
 /// limited to what runs, and one whose totals cannot be read is held the
 /// same way, because industry starts nothing it cannot pay for.
