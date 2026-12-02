@@ -1467,8 +1467,10 @@ async fn an_api_path_without_a_factory_answers_the_no_wizard_404() {
         .get("content-length")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
+    let size = want.to_string();
+    let size = size.len().to_string();
     assert!(
-        a == want || (a == Value::Null && cl == want.to_string()),
+        a == want || (a == Value::Null && cl == size),
         "HEAD /api/: body {a}, content-length {cl}"
     );
 }
