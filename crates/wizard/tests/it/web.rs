@@ -626,6 +626,26 @@ async fn the_served_socket_answers_from_the_table() {
     );
 }
 
+/// The cached route table must not keep the App alive: the table's arms
+/// hold the App through their state, so a strong cache is a cycle and an
+/// App that never ends. A filled table with no other owner leaves the App
+/// droppable (#2144).
+#[tokio::test]
+async fn an_app_can_end_while_its_table_is_cached() {
+    let w = world(Vec::new());
+    let app = Arc::clone(&w.app);
+    let weak = Arc::downgrade(&app);
+    // One call through handle fills the table.
+    let res = Arc::clone(&app)
+        .handle(Request::get("/health").body(Full::new(Bytes::new())).unwrap())
+        .await;
+    assert_eq!(res.status(), 200);
+    drop(res);
+    drop(w);
+    drop(app);
+    assert!(weak.upgrade().is_none(), "the cached table kept the App alive");
+}
+
 /// The per-draft arms take any method and check it themselves, as the
 /// draft arm of the api did: the method they have is the draft's or
 /// the verb's, and every other method answers "There is no such
