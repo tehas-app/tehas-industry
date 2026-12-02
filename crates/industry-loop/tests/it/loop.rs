@@ -3053,8 +3053,10 @@ struct Draws {
 /// the pool really takes goes over its ceiling, if any.
 ///
 /// After the ceiling is lowered, a limit that landed before cannot be
-/// taken back, and cycles started on it run on. So the pool may take what
-/// those limits and the running cycles come to, and no more.
+/// taken back, and cycles started on it run on. While what runs is over the
+/// ceiling, the decision gives each factory a limit of what it runs, which
+/// lets a cycle that ends be replaced. So the pool may take what those
+/// limits and the running cycles come to, and no more.
 async fn fuzz(seeds: u64, draws: Draws) -> Option<String> {
     for seed in 1..=seeds {
         let mut dice = Dice(seed.wrapping_mul(2_654_435_761) | 1);
@@ -3074,6 +3076,8 @@ async fn fuzz(seeds: u64, draws: Draws) -> Option<String> {
         let mut ceiling = ceiling;
         let mut s = settings(ceiling, &named);
         let mut lowered = None;
+        // What each factory ran when it was read, by when its limit landed.
+        let mut ran: BTreeMap<String, BTreeMap<i64, u32>> = BTreeMap::new();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut pool = Pool::new(&refs);
         let mut m = Memory::default();
@@ -3111,25 +3115,49 @@ async fn fuzz(seeds: u64, draws: Draws) -> Option<String> {
                 };
                 pool.fake.slow.lock().unwrap().insert((*n).to_owned(), slow);
             }
+            let read: BTreeMap<String, (u32, usize)> = pool
+                .real
+                .iter()
+                .map(|(n, r)| (n.clone(), (r.running, r.arrived.len())))
+                .collect();
             let began = tokio::time::Instant::now();
             pool.turn_inside(&s, &mut m, t, &unread, &fail, &starts)
                 .await;
             let took = i64::try_from(began.elapsed().as_secs()).unwrap();
             let next = t + took.max(30);
+            for (n, r) in &pool.real {
+                let (running, sent) = read[n];
+                for (_, at) in &r.arrived[sent..] {
+                    ran.entry(n.clone()).or_default().insert(*at, running);
+                }
+            }
             let before = |at: i64| -> u32 {
                 pool.real
-                    .values()
-                    .map(|r| {
+                    .iter()
+                    .map(|(n, r)| {
                         let old = r
                             .landed(at)
-                            .filter(|(_, when)| lowered.is_some_and(|c| *when < c))
+                            .filter(|(cycles, when)| {
+                                lowered.is_some_and(|c| {
+                                    *when < c
+                                        || ran
+                                            .get(n)
+                                            .and_then(|by| by.get(when))
+                                            .is_some_and(|running| cycles <= running)
+                                })
+                            })
                             .map_or(0, |_| r.limit(at));
                         r.running.max(old)
                     })
                     .sum()
             };
             if let Some(at) = (t..next).find(|at| pool.used(*at) > ceiling.max(before(*at))) {
-                return Some(format!("seed {seed} at T + {}: {:?}", at - T, pool.real));
+                return Some(format!(
+                    "seed {seed} at T + {}, ceiling {ceiling}, lowered at {:?}: {:?}",
+                    at - T,
+                    lowered.map(|c| c - T),
+                    pool.real
+                ));
             }
             for r in pool.real.values_mut() {
                 for _ in 0..r.running {
