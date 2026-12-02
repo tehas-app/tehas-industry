@@ -75,6 +75,46 @@ fn a_gap_is_reconciled_with_who_and_when() {
     assert_eq!(again.status.code(), Some(64), "{}", said(&again));
 }
 
+/// A gap the loop holds in its own state that `gaps.jsonl` lacks, as one
+/// the gateway never wrote, is written with its reconcile: the loop then
+/// finds it reconciled and lets the budgets go (#2211).
+#[test]
+fn a_gap_only_the_loop_holds_is_written_with_its_reconcile() {
+    let d = TestDir::new("industry-reconcile-latch");
+    let (state, records) = setup(&d);
+    let latched = "2026-10-17T13:00:00Z";
+    let (lost_from, lost_to) = ("2026-10-16T09:00:00Z", "2026-10-16T09:30:00Z");
+    std::fs::write(
+        state.join("loop.json"),
+        format!(
+            r#"{{"pools":{{}},"running":{{}},"gaps":[{{"from":"{latched}","lost":0}},{{"from":"{lost_from}","to":"{lost_to}","lost":4}}]}}"#
+        ),
+    )
+    .unwrap();
+
+    let out = reconcile(&state, latched, "300");
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let out = reconcile(&state, lost_from, "40");
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let gaps = gateway::records::read_gaps(&records).unwrap();
+    let of = |from: &str| {
+        gaps.iter()
+            .find(|(g, _)| g.from == from)
+            .cloned()
+            .unwrap_or_else(|| panic!("{from} in {gaps:?}"))
+    };
+    let (gap, tokens) = of(latched);
+    assert_eq!(tokens, Some(300), "{gap:?}");
+    assert!(gap.stopped && gap.to.as_deref().is_some_and(|to| to > latched), "{gap:?}");
+    let (gap, tokens) = of(lost_from);
+    assert_eq!(tokens, Some(40), "{gap:?}");
+    assert_eq!((gap.to.as_deref(), gap.lost), (Some(lost_to), 4), "{gap:?}");
+
+    // Written once: a second reconcile finds it reconciled.
+    let again = reconcile(&state, latched, "300");
+    assert_eq!(again.status.code(), Some(64), "{}", said(&again));
+}
+
 #[test]
 fn a_time_that_begins_no_gap_exits_64() {
     let d = TestDir::new("industry-reconcile-unknown");
