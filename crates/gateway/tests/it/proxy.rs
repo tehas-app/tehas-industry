@@ -2727,6 +2727,56 @@ async fn the_health_names_the_start_and_the_gap_lines_not_yet_written() {
     writer.await.unwrap();
 }
 
+/// A gap the loop holds that `gaps.jsonl` lacks is written with its
+/// reconcile: the loop's open latch closed and stopped at the reconcile, a
+/// closed gap the file lost as it was. A time neither holds is no gap
+/// (#2211).
+#[test]
+fn a_reconcile_of_a_gap_the_file_lacks_writes_it_with_its_reconcile() {
+    use gateway::records::{Gap, Refusal, read_gaps, reconcile};
+    let dir = records_dir("reconcile-loop-held");
+    let path = dir.join("records.jsonl");
+    gateway::records::prepare_gaps(&path).unwrap();
+    let (latched, lost) = ("2026-11-03T10:00:00Z", "2026-11-02T08:00:00Z");
+    let held = [
+        Gap {
+            from: latched.to_owned(),
+            to: None,
+            lost: 0,
+            stopped: false,
+        },
+        Gap {
+            from: lost.to_owned(),
+            to: Some("2026-11-02T08:30:00Z".to_owned()),
+            lost: 4,
+            stopped: false,
+        },
+    ];
+    let at = utc("2026-11-04T09:00:00Z");
+
+    let gap = reconcile(&path, utc(latched), 300, "ann", at, &held).unwrap();
+    let written = Gap {
+        from: latched.to_owned(),
+        to: Some("2026-11-04T09:00:00Z".to_owned()),
+        lost: 0,
+        stopped: true,
+    };
+    assert_eq!(gap, written);
+    assert_eq!(gap_events(&path), ["closed", "reconciled"]);
+    let gap = reconcile(&path, utc(lost), 40, "ann", at, &held).unwrap();
+    assert_eq!(gap, held[1]);
+    assert_eq!(
+        read_gaps(&path).unwrap(),
+        Some(vec![(written, Some(300)), (held[1].clone(), Some(40))])
+    );
+
+    let again = reconcile(&path, utc(latched), 300, "ann", at, &held);
+    assert!(matches!(again, Err(Refusal::NoGap(_))), "{again:?}");
+    let neither = reconcile(&path, utc("2026-11-05T00:00:00Z"), 1, "ann", at, &held);
+    assert!(matches!(neither, Err(Refusal::NoGap(_))), "{neither:?}");
+    assert_eq!(gap_events(&path).len(), 4);
+}
+
 /// A reconcile that cannot take the gaps lock within the bound fails; it
 /// does not wait without end (#2170).
 #[test]
