@@ -1,11 +1,13 @@
 //! The gaps in the records: when the writer lost records it could not hold,
 //! and a person's account of what they cost. One file, `gaps.jsonl` beside
-//! the records, one event a line, each appended and synced: the writer opens
+//! the records, one event a line, each appended whole and synced: the writer opens
 //! a gap with the first record lost and closes it when writing works again,
 //! and `industry usage reconcile` says what it cost. A gap holds the budgets
 //! until it is reconciled (issue #2170).
 
-use std::io::{ErrorKind, Write as _};
+use std::fs::File;
+use std::io::{ErrorKind, Read as _, Write as _};
+use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -125,18 +127,20 @@ pub(crate) fn path(records: &Path) -> PathBuf {
     records.with_file_name(FILE)
 }
 
-/// The file at `path`. None there is no gap. A last line with no newline is
-/// an append in flight, left for the next read.
-pub(crate) fn read(path: &Path) -> Result<Book, String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Book::default()),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
+/// The lines of `file`. Appends are whole lines: a last line with no
+/// newline was cut off, and what it said is not known, so it does not read.
+fn parse(path: &Path, file: &mut File) -> Result<Book, String> {
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let mut book = Book::default();
     for (n, line) in text.split_inclusive('\n').enumerate() {
         if !line.ends_with('\n') {
-            break;
+            return Err(format!(
+                "{} line {}: cut off, with no newline",
+                path.display(),
+                n + 1
+            ));
         }
         let event = serde_json::from_str(line)
             .map_err(|e| format!("{} line {}: {e}", path.display(), n + 1))?;
@@ -145,17 +149,42 @@ pub(crate) fn read(path: &Path) -> Result<Book, String> {
     Ok(book)
 }
 
-/// Append `event` to the file at `path` and sync it, so a gap outlives the
-/// gateway.
-pub(crate) fn append(path: &Path, event: &Event) -> std::io::Result<()> {
-    let mut line = serde_json::to_vec(event).map_err(std::io::Error::other)?;
+/// The file at `path`. None there is no gap.
+pub(crate) fn read(path: &Path) -> Result<Book, String> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Book::default()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    parse(path, &mut file)
+}
+
+/// Append `event` to `file` in one write and sync it, so a gap outlives the
+/// gateway. A last line cut off is ended first, so this one reads.
+fn put(file: &mut File, event: &Event) -> std::io::Result<()> {
+    let mut line = Vec::new();
+    let len = file.metadata()?.len();
+    if len > 0 {
+        let mut last = [0u8];
+        file.read_exact_at(&mut last, len - 1)?;
+        if last[0] != b'\n' {
+            line.push(b'\n');
+        }
+    }
+    serde_json::to_writer(&mut line, event).map_err(std::io::Error::other)?;
     line.push(b'\n');
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
     file.write_all(&line)?;
     file.sync_data()
+}
+
+/// Append `event` to the file at `path`.
+pub(crate) fn append(path: &Path, event: &Event) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(true)
+        .open(path)?;
+    put(&mut file, event)
 }
 
 /// The reconciled gaps beside `records`, each with the tokens a person said
