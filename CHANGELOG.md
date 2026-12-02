@@ -2,6 +2,43 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## v2.0.0-rc.2 (2026-12-02)
+
+The second 2.0 release candidate: for a test host, not for production.
+
+Moves onto the signed tehas-factory v2.0.0-rc.1 kit and retires the
+control-issue pause in one pass: the host's flag is the only pause
+switch, the vendored settings rules no longer name TEHAS_CONTROL_ISSUE,
+and the created factories' settings are pushed without it. Adopter
+steps, in short: take tehas:ready and tehas:plan off the old control
+issue and leave it open until the update has read it, run `tehas pause`
+first if it carries tehas:pause, keep the TEHAS_CONTROL_ISSUE line
+until an update finishes without error (`state/pause-carried` then
+exists), then remove the line and close the issue, check `tehas status`,
+and `tehas resume` when the host should work; the contract's pause
+section gives the rest. The lowest factory release the lifecycle
+accepts rises to v2.0.0-rc.1, so a factory on an older release must
+update first (#2149).
+
+Since rc.1: a factory may name its cycles in place of a size (#2087);
+a pool's ceiling is optional and the only pool then takes the machine's
+CPUs less two (#2085); the settings remote may be ssh.github.com over
+port 443 (#2077); the refill takes the skip set, so a skipped issue
+never enters next again (#2076); a waiting deck that cannot be read is
+kept, not written over (#2068); the MCP key file is read by the mode
+rule every other secret goes by, which refuses special bits and reads
+only regular files (#2074, #2064); release downloads retry transient
+failures before they fail (#2078); the contract collapses duplicate
+removed-setting rows and fills three gaps (#2079).
+
+Known issue: a factory left below the rc.1 floor and paused by the old
+label is shown as running, though it starts nothing. Update it, or
+pause it by the host flag.
+
+Written limits stand as in rc.1: five unmeasured Incus write bounds;
+the end of support for tehas-factory 1.4.x and tehas-obeya 0.6.x is 30
+days after the finals.
+
 ## v2.0.0-rc.1 (2026-11-30)
 
 2.0.0 release candidate 1, since v2.0.0-beta.6. It is a candidate for the 2.0.0 release, for a test host only: name its tag to upgrade one, since `latest` never points at a pre-release. It closes the secret exits (IND-G10): a new crate, redact, is the one owner of what a secret looks like, and the settings check, file-issue, the workshop's exits and chat, Obeya's routes and the millwright's helper ask it. It vendors tehas v2.0.0-beta.2. It ships with two written limits, below: five Incus write bounds that are not measured on a real host, and the end of support for tehas-factory 1.4.x and tehas-obeya 0.6.x 30 days after the finals. The merge trains #1974, #1989, #1991, #1993, #1998, #2002, #2005, #2018 and #2022 carried the pull requests named here. #2041 carried the candidate's fix-before-tag list (#2026) in one batch.
