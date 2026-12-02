@@ -524,8 +524,8 @@ fn a_kept_tarball_changed_since_is_downloaded_again() {
     );
 }
 
-fn refused_before_any_container(f: &Fake, w: &World) -> String {
-    let got = run(f, w);
+fn refused_before_any_container(f: &Fake, w: &World, obeya_pin: &str) -> String {
+    let got = run_pin(f, w, obeya_pin);
     let lines = f.every_line();
     assert!(!lines.iter().any(|l| l.starts_with("incus")), "{lines:#?}");
     match got {
@@ -540,14 +540,14 @@ fn a_release_not_signed_as_obeyas_is_refused_before_any_container() {
     let w = world();
     let f = Fake::default();
     fresh_signed(&f, "obeya-as-industry.txt.minisig");
-    let e = refused_before_any_container(&f, &w);
+    let e = refused_before_any_container(&f, &w, TAG);
     assert!(e.contains("not as \"tehas-obeya v0.1.0"), "{e}");
 
     // Industry's own signature, made with another key.
     let w = world();
     let f = Fake::default();
     fresh_signed(&f, "release.txt.minisig");
-    let e = refused_before_any_container(&f, &w);
+    let e = refused_before_any_container(&f, &w, TAG);
     assert!(e.contains("Obeya v0.1.0"), "{e}");
     assert!(!w.kept().join("bin").exists());
 
@@ -556,7 +556,7 @@ fn a_release_not_signed_as_obeyas_is_refused_before_any_container() {
     std::fs::write(w.repo.join("obeya-minisign.pub"), fixture("test-key.pub")).unwrap();
     let f = Fake::default();
     fresh(&f);
-    let e = refused_before_any_container(&f, &w);
+    let e = refused_before_any_container(&f, &w, TAG);
     assert!(e.contains("the signature does not hold"), "{e}");
 }
 
@@ -566,7 +566,9 @@ fn a_release_not_on_github_is_refused_before_any_container() {
     w.industry_toml("tag = \"v0.1.0\"", "tag = \"v0.2.0\"");
     let f = Fake::default();
     fresh(&f);
-    let e = refused_before_any_container(&f, &w);
+    // The pin is the tag the world names, so the exact-pin check lets the
+    // create through and the missing release on GitHub is what refuses it.
+    let e = refused_before_any_container(&f, &w, "v0.2.0");
     assert!(e.contains("Obeya v0.2.0"), "{e}");
 }
 
@@ -576,7 +578,7 @@ fn a_tarball_without_the_program_is_refused_before_any_container() {
     let f = Fake::default();
     fresh(&f);
     f.empty.set(true);
-    let e = refused_before_any_container(&f, &w);
+    let e = refused_before_any_container(&f, &w, TAG);
     assert!(e.contains("holds no tehas-obeya"), "{e}");
 }
 
@@ -586,7 +588,7 @@ fn an_architecture_with_no_release_is_refused() {
     let f = Fake::default();
     fresh(&f);
     f.answer(&["uname -m"], 0, "riscv64\n");
-    let e = refused_before_any_container(&f, &w);
+    let e = refused_before_any_container(&f, &w, TAG);
     assert!(e.contains("no release is built for riscv64"), "{e}");
     assert_eq!(f.downloads(), 0);
 }
