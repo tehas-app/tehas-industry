@@ -1,7 +1,7 @@
 //! The gaps in the records: when the writer lost records it could not hold,
 //! and a person's account of what they cost. One file, `gaps.jsonl` beside
-//! the records, one event a line, each appended whole and synced: the writer opens
-//! a gap with the first record lost and closes it when writing works again,
+//! the records, one event a line, each appended whole and synced under a
+//! lock: the writer opens a gap with the first record lost and closes it when writing works again,
 //! and `industry usage reconcile` says what it cost. A gap holds the budgets
 //! until it is reconciled (issue #2170).
 
@@ -163,6 +163,8 @@ pub(crate) fn read(path: &Path) -> Result<Book, String> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Book::default()),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
+    file.lock_shared()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     parse(path, &mut file)
 }
 
@@ -184,14 +186,21 @@ fn put(file: &mut File, event: &Event) -> std::io::Result<()> {
     file.sync_data()
 }
 
-/// Append `event` to the file at `path`.
-pub(crate) fn append(path: &Path, event: &Event) -> std::io::Result<()> {
-    let mut file = std::fs::OpenOptions::new()
+/// The file at `path`, locked against every other reader and writer until
+/// it is dropped.
+fn open_locked(path: &Path, create: bool) -> std::io::Result<File> {
+    let file = std::fs::OpenOptions::new()
         .read(true)
         .append(true)
-        .create(true)
+        .create(create)
         .open(path)?;
-    put(&mut file, event)
+    file.lock()?;
+    Ok(file)
+}
+
+/// Append `event` to the file at `path`.
+pub(crate) fn append(path: &Path, event: &Event) -> std::io::Result<()> {
+    put(&mut open_locked(path, true)?, event)
 }
 
 /// The reconciled gaps beside `records`, each with the tokens a person said
@@ -207,7 +216,8 @@ pub fn reconciled(records: &Path) -> Result<Vec<(Gap, u64)>, String> {
 /// Record that the gap beside `records` that began at `from` cost `tokens`,
 /// said by `by` at `at`. Only a closed gap not yet reconciled is: one still
 /// open is still losing records. Of gaps that began in the same second, the
-/// oldest not yet reconciled is.
+/// oldest not yet reconciled is. The file is locked from the read to the
+/// append, so two at once reconcile it once.
 pub fn reconcile(
     records: &Path,
     from: DateTime<Utc>,
@@ -216,12 +226,22 @@ pub fn reconcile(
     at: DateTime<Utc>,
 ) -> Result<Gap, Refusal> {
     let path = path(records);
-    let mut book = read(&path).map_err(Refusal::Failed)?;
+    let failed = |e: std::io::Error| Refusal::Failed(format!("{}: {e}", path.display()));
+    // Locked from the read to the append: of two at once, the second finds
+    // the gap reconciled.
+    let (file, mut book) = match open_locked(&path, false) {
+        Ok(mut file) => {
+            let book = parse(&path, &mut file).map_err(Refusal::Failed)?;
+            (Some(file), book)
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => (None, Book::default()),
+        Err(e) => return Err(failed(e)),
+    };
     let from = stamp(from);
-    if let Some((gap, _)) = book.due(&from, true) {
+    if let (Some((gap, _)), Some(mut file)) = (book.due(&from, true), file) {
         let gap = gap.clone();
-        append(
-            &path,
+        put(
+            &mut file,
             &Event::Reconciled {
                 from,
                 tokens,
@@ -229,7 +249,7 @@ pub fn reconcile(
                 at: stamp(at),
             },
         )
-        .map_err(|e| Refusal::Failed(format!("{}: {e}", path.display())))?;
+        .map_err(failed)?;
         return Ok(gap);
     }
     if book.due(&from, false).is_some() {
