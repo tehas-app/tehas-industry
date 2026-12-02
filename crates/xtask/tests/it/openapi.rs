@@ -314,13 +314,12 @@ fn doc_ops(text: &str) -> BTreeMap<String, Operation> {
                 .last_mut()
                 .unwrap()
                 .push(s.trim().to_owned());
-        } else if resp {
-            if let Some(code) = line.trim().strip_prefix('"')
-                && let Some(rest) = code.strip_suffix("\":")
-                && let Ok(n) = rest.parse::<u16>()
-            {
-                ops.get_mut(r).unwrap().statuses.push(n);
-            }
+        } else if resp
+            && let Some(code) = line.trim().strip_prefix('"')
+            && let Some(rest) = code.strip_suffix("\":")
+            && let Ok(n) = rest.parse::<u16>()
+        {
+            ops.get_mut(r).unwrap().statuses.push(n);
         }
     }
     ops
