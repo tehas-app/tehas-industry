@@ -403,12 +403,26 @@ fn status_name(n: u16) -> Option<&'static str> {
 /// How a file says a fault: the wizard's family answers with a number,
 /// the rest of the doors with the tower's name. The wizard's numbers are
 /// matched with the whitespace gone, so an arm written across lines
-/// still says its number. The text arrives with comments and strings
-/// already gone: see `code_only`.
+/// still says its number, and the digits must end: `status:4220` says
+/// no 422. The text arrives with comments and strings already gone: see
+/// `code_only`.
 fn says(text: &str, file: &str, n: u16) -> bool {
     if file.ends_with("wizard_api.rs") {
         let flat: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-        flat.contains(&format!("fail({n},")) || flat.contains(&format!("status:{n}"))
+        if flat.contains(&format!("fail({n},")) {
+            return true;
+        }
+        // The digits must end: status:4220 says no 422 (#2231).
+        let pat = format!("status:{n}");
+        let mut from = 0usize;
+        while let Some(found) = flat[from..].find(&pat) {
+            let after = from + found + pat.len();
+            if !flat[after..].chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                return true;
+            }
+            from += found + 1;
+        }
+        false
     } else {
         match status_name(n) {
             Some(name) => text.contains(&format!("StatusCode::{name}")),
