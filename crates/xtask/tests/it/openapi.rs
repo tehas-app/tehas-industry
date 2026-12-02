@@ -517,44 +517,189 @@ fn every_operation_declares_the_key_of_its_door() {
     assert!(checked > 20, "the operations checked: {checked}");
 }
 
+const WEB: &str = "crates/workshop/src/web.rs";
+const WIZ: &str = "crates/workshop/src/wizard_api.rs";
+const OBEYA: &str = "crates/workshop/src/web/obeya.rs";
+
 /// The answers a door borrows from a helper it calls: the token the
-/// door's text names, the helper's file, and the function whose text
-/// says the fault where the file holds more than the helper.
-const SHARED: [(&str, &str, Option<&str>); 2] = [
-    // The secret check, whose statuses the wizard's API owns.
-    ("wizard_api::", "crates/workshop/src/wizard_api.rs", None),
-    // The body-size gate every JSON door reads its body through.
-    (
-        "read_body(",
-        "crates/workshop/src/web.rs",
-        Some("read_body_up_to"),
-    ),
+/// door's text names, the helper's file, and the helper function whose
+/// text says the fault. Where the helper answers through a helper of
+/// its own file, that pair is named in `NAMED` as well: nothing in the
+/// check reads the code otherwise.
+const SHARED: [(&str, &str, &str); 7] = [
+    // The body-size gate every JSON door reads its body through: the
+    // 413 past the cap and the 400 of a body that cannot be read.
+    ("read_body(", WEB, "read_body_up_to"),
+    // The wizard's API, which both gated families reach by calling it.
+    // Each gate answers in this file itself or through `refused`, the
+    // GitHub refusal, and the secret checks, all named in `NAMED`.
+    ("wizard_api::serve", WIZ, "serve"),
+    ("wizard_api::token", WIZ, "token"),
+    ("wizard_api::who", WIZ, "who"),
+    ("wizard_api::triage", WIZ, "triage"),
+    ("wizard_api::point_refused", WIZ, "point_refused"),
+    ("wizard_api::secret_refused", WIZ, "secret_refused"),
 ];
 
+/// The pairs a file answers rather than its owning function: the answer
+/// sits in a same-file helper the owner calls, so no function text of
+/// the owner can hold the literal. The file-wide `says` answers a pair
+/// only as listed here, and the list is the whole of its permission:
+/// the per-function check of `answers` stays the rule. A pair the list
+/// does not carry, with no function or named helper answering, fails
+/// the test: that is the document naming a fault no code answers.
+const NAMED: [(&str, &str, u16); 36] = [
+    // The Obeya factory: every door passes the read-gate and the seats'
+    // answers first, and those answer here with the tower's names.
+    (OBEYA, "obeya_factory", 403),
+    (OBEYA, "obeya_factory", 409),
+    (OBEYA, "obeya_factory", 502),
+    (OBEYA, "obeya_factory", 503),
+    (OBEYA, "obeya_factory", 504),
+    // The chat's answers share this file: the sender's door answers
+    // through `post_message` and its helpers, the press through the
+    // operator and the answer helpers, the ticket views through `ticket_view`.
+    (WEB, "chat_data", 401),
+    (WEB, "chat_data", 403),
+    (WEB, "chat_data", 404),
+    (WEB, "chat_data", 429),
+    // The sign-in's table answers through its arms in this file.
+    (WEB, "auth_router", 404),
+    (WEB, "auth_router", 503),
+    // The host bridge's door answers through the bridge's helpers here.
+    (WEB, "factory_site", 404),
+    // Obeya's seat doors answer through the same helpers as the
+    // factory's, and the seats' own: the press, the answers, the console.
+    (WEB, "obeya_route", 403),
+    (WEB, "obeya_route", 404),
+    (WEB, "obeya_route", 409),
+    (WEB, "obeya_route", 502),
+    (WEB, "obeya_route", 503),
+    // The wizard's doors answer through the press and answer helpers
+    // here, and the mint's ceiling an hour answers its 429 here.
+    (WEB, "wizard_route", 403),
+    (WEB, "wizard_route", 409),
+    (WEB, "wizard_route", 502),
+    (WEB, "wizard_route", 503),
+    (WEB, "wizard_route", 429),
+    // The wizard's API owns the family's answers: the doors it
+    // dispatches answer 400, 409 and 500 in this file, and the
+    // standing reads, the presses and the secret checks answer the rest
+    // through `refused`, `refused_for_secret` and `secret_refused`.
+    (WIZ, "serve", 400),
+    (WIZ, "serve", 401),
+    (WIZ, "serve", 403),
+    (WIZ, "serve", 404),
+    (WIZ, "serve", 409),
+    (WIZ, "serve", 422),
+    (WIZ, "serve", 500),
+    (WIZ, "serve", 502),
+    (WIZ, "serve", 503),
+    // The wizard's gates, reached by name through `SHARED`: each answers
+    // the 422 through the standing read's refusal, `refused`, in this file.
+    (WIZ, "triage", 422),
+    (WIZ, "who", 422),
+    (WIZ, "token", 422),
+    (WIZ, "point_refused", 422),
+    (WIZ, "secret_refused", 422),
+];
+
+/// Does the file answer the fault for its owning function: in the
+/// function's own text, or, where `NAMED` carries the pair, in the
+/// file's text where a same-file helper holds the answer.
+fn answers(text: &str, file: &str, func: &str, n: u16) -> bool {
+    answers_named(text, file, func, n, &NAMED)
+}
+
+/// `answers` over a named list, so the red fixture below can hold the
+/// list open and closed. The file-wide `says` fires on the named pair
+/// alone: a fault standing elsewhere in the file answers nothing.
+fn answers_named(text: &str, file: &str, func: &str, n: u16, named: &[(&str, &str, u16)]) -> bool {
+    fn_text(text, func).is_some_and(|body| says(body, file, n))
+        || named.contains(&(file, func, n)) && says(text, file, n)
+}
+
+/// The per-function check bites: a fault written in one function's text
+/// answers that function alone, and the file-wide reading, the second
+/// leg of `answers`, fires only on a pair the list carries. The
+/// synthetic file stands where the real ones stand: `keeper` writes the
+/// fault, `other` writes nothing of its own.
+#[test]
+fn a_fault_said_in_one_function_does_not_answer_for_another() {
+    let text = "fn keeper() {\n    StatusCode::FORBIDDEN\n}\nfn other() {\n    ok()\n}";
+    assert!(
+        fn_text(text, "keeper").is_some_and(|b| says(b, "f.rs", 403)),
+        "the fault stands in the keeper's text",
+    );
+    assert!(
+        !fn_text(text, "other").is_some_and(|b| says(b, "f.rs", 403)),
+        "the fault does not answer for the function that does not write it",
+    );
+    assert!(says(text, "f.rs", 403), "the file says the fault somewhere");
+    assert!(
+        !answers_named(text, "f.rs", "other", 403, &[]),
+        "the file-wide reading stays silent until the pair is named",
+    );
+    assert!(
+        !answers_named(text, "f.rs", "other", 403, &[("f.rs", "keeper", 403)]),
+        "naming another function's pair does not answer for this one",
+    );
+    assert!(
+        answers_named(text, "f.rs", "other", 403, &[("f.rs", "other", 403)]),
+        "the named pair, and only it, answers file-wide",
+    );
+}
+
 /// The faults this test does not read because one hop stands in the
-/// way: the wizard's three POST doors answer 413 in the gate of
+/// way: the wizard's and Obeya's POST doors answer 413 in the gate of
 /// `web.rs` that reads their body, a hop the route reader cannot follow
 /// (#2197), and no text in the reader's vocabulary can name it without
 /// becoming a second owner of the route knowledge. Each pair is proven
-/// at the interface instead, by
-/// `the_wizard_post_doors_answer_413_over_the_body_cap` in
-/// `crates/workshop/tests/it/wizard_api.rs`, which posts an over-cap
-/// body to the running App. Listed by route and number: every other
-/// fault of these doors still answers in the code here.
-const AT_INTERFACE: [(&str, u16); 3] = [
+/// at the interface instead, by `the_wizard_post_doors_answer_413_over_the_body_cap`
+/// in `crates/workshop/tests/it/wizard_api.rs` and
+/// `the_obeya_post_doors_answer_413_over_the_body_cap` in
+/// `crates/workshop/tests/it/obeya_routes.rs`, which post a body of the
+/// cap and one byte to the running App. Listed by route and number:
+/// every other fault of these doors still answers in the code here.
+const AT_INTERFACE: [(&str, u16); 16] = [
     ("POST /wizard/change", 413),
     ("POST /wizard/file", 413),
     ("POST /wizard/withdraw", 413),
+    // Obeya's twelve factory doors and the frame code's door. Their
+    // bodies are read in the handlers behind `obeya_factory`, which the
+    // table names as the routes' owner, so no text it reads can reach
+    // the answer, and the named gate would only answer from the file's
+    // other doors: decorative. The interface proof is the check.
+    ("POST /obeya/f/<factory>/queue", 413),
+    ("POST /obeya/f/<factory>/releases/apply", 413),
+    ("POST /obeya/f/<factory>/releases/move", 413),
+    ("POST /obeya/f/<factory>/releases/prepare", 413),
+    ("POST /obeya/f/<factory>/releases/release", 413),
+    ("POST /obeya/f/<factory>/report", 413),
+    ("POST /obeya/f/<factory>/ticket/<n>/act", 413),
+    ("POST /obeya/f/<factory>/ticket/<n>/change", 413),
+    ("POST /obeya/f/<factory>/ticket/<n>/comment", 413),
+    ("POST /obeya/f/<factory>/ticket/<n>/text", 413),
+    ("POST /obeya/f/<factory>/ticket/<n>/withdraw", 413),
+    ("POST /obeya/f/<factory>/file", 413),
+    ("POST /obeya/take", 413),
 ];
 
 /// Every fault a gated operation documents is said by the code that
 /// answers it: mapped through the table, the literal stands in the
-/// function's text or, where the answer is shared, in its file.
+/// function's own text, or in its file where `NAMED` carries the pair,
+/// or in a named helper of `SHARED` the door reaches by calling it.
 #[test]
 fn the_documented_faults_answer_in_the_code() {
     let ops = doc_ops(&doc_text());
     let owners = route_owners();
-    let mut texts: BTreeMap<&str, String> = BTreeMap::new();
+    let mut texts: BTreeMap<String, String> = BTreeMap::new();
+    let mut file_of = |file: &str| {
+        texts
+            .entry(file.to_owned())
+            .or_insert_with(|| std::fs::read_to_string(root().join(file)).unwrap())
+            .clone()
+    };
     let mut checked = 0;
     for (route, op) in &ops {
         let Some(own) = owners.get(route) else {
@@ -565,32 +710,15 @@ fn the_documented_faults_answer_in_the_code() {
                 continue; // proven at the interface, named above
             }
             let found = own.iter().any(|(file, func)| {
-                let text = texts
-                    .entry(file.as_str())
-                    .or_insert_with(|| std::fs::read_to_string(root().join(file)).unwrap());
-                if fn_text(text, func).is_some_and(|body| says(body, file, *n))
-                    || says(text, file, *n)
-                {
-                    return true;
-                }
+                let text = file_of(file);
                 // A door may borrow a fault's answer from a helper it
-                // calls: where its own text names the token, the
-                // helper's spelling answers for it too. The names are
-                // gathered before, so the text is read once.
-                let borrowed: Vec<(&str, Option<&str>)> = SHARED
-                    .iter()
-                    .filter(|(token, _, _)| text.contains(token))
-                    .map(|(_, helper, body_of)| (*helper, *body_of))
-                    .collect();
-                borrowed.into_iter().any(|(helper, body_of)| {
-                    let w = texts
-                        .entry(helper)
-                        .or_insert_with(|| std::fs::read_to_string(root().join(helper)).unwrap());
-                    match body_of {
-                        Some(f) => fn_text(w, f).is_some_and(|b| says(b, helper, *n)),
-                        None => says(w, helper, *n),
-                    }
-                })
+                // calls: where its text names the token, the named
+                // helper's own answer stands for the door's.
+                answers(&text, file, func, *n)
+                    || SHARED.iter().any(|(token, helper, called)| {
+                        text.contains(token)
+                            && answers(&file_of(helper), helper, called, *n)
+                    })
             });
             assert!(
                 found,
