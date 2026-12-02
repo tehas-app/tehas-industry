@@ -553,7 +553,9 @@ fn an_unreadable_route_registration_stops_the_reader_naming_the_line() {
 /// Registrations a route table makes are read: the literal and the const
 /// of the same file, the `get` and `post` and `any` wrappers, and each
 /// matchit `{name}` as the placeholder a binding gets. A chain reads
-/// every registration in it.
+/// every registration in it, and a trailing `.fallback(handler)` on a
+/// wrapper reads as that wrapper's method: it answers the path's other
+/// methods, which the registration does not (#2090).
 #[test]
 fn route_table_registrations_are_read() {
     let dir = testing::TestDir::new("xtask-surface-table");
@@ -563,7 +565,8 @@ fn route_table_registrations_are_read() {
          fn serve() {\n\
          \x20   let r = router.route(\"/health\", get(h))\n\
          \x20       .route(P_LANDING, any(h2))\n\
-         \x20       .route(\"/take\", post(h3));\n\
+         \x20       .route(\"/take\", post(h3))\n\
+         \x20       .route(\"/signin\", get(h4).fallback(h5));\n\
          }\n",
     )
     .unwrap();
@@ -571,7 +574,12 @@ fn route_table_registrations_are_read() {
     let found = xtask::surface::routes::routes(&code, "web.rs", "serve", "/").unwrap();
     assert_eq!(
         found.iter().map(String::as_str).collect::<Vec<_>>(),
-        ["ANY /landing/<n>", "GET /health", "POST /take",]
+        [
+            "ANY /landing/<n>",
+            "GET /health",
+            "GET /signin",
+            "POST /take",
+        ]
     );
 }
 
