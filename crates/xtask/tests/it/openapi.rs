@@ -60,39 +60,58 @@ fn doc_scan(text: &str) -> DocScan {
     let mut listed = BTreeSet::new();
     let mut other = BTreeSet::new();
     let mut path: Option<String> = None;
-    for line in text.lines() {
+    let mut path_keys = 0;
+    let mut unclassified = Vec::new();
+    let mut region = false;
+    for (n, line) in text.lines().enumerate() {
+        if !region {
+            if line == "paths:" {
+                region = true;
+            }
+            continue;
+        }
         if line == "components:" {
             break;
         }
-        if let Some(rest) = line.strip_prefix("  ")
-            && !rest.starts_with(' ')
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if line.starts_with("    ") {
+            if let Some(key) = line.strip_prefix("    ").and_then(|m| m.strip_suffix(':'))
+                && METHODS.contains(&key)
+                && let Some(p) = &path
+            {
+                let route = format!(
+                    "{} {}",
+                    key.to_uppercase(),
+                    p.replace('{', "<").replace('}', ">")
+                );
+                if key == "get" || key == "post" {
+                    listed.insert(route);
+                } else {
+                    other.insert(route);
+                }
+            }
+            continue;
+        }
+        if line.starts_with("  ")
+            && !line.starts_with("   ")
+            && let Some(rest) = line.strip_prefix("  ")
             && let Some(p) = path_of(rest)
             && p.starts_with('/')
         {
             path = Some(p.to_owned());
+            path_keys += 1;
             continue;
         }
-        if let Some(key) = line.strip_prefix("    ").and_then(|m| m.strip_suffix(':'))
-            && METHODS.contains(&key)
-            && let Some(p) = &path
-        {
-            let route = format!(
-                "{} {}",
-                key.to_uppercase(),
-                p.replace('{', "<").replace('}', ">")
-            );
-            if key == "get" || key == "post" {
-                listed.insert(route);
-            } else {
-                other.insert(route);
-            }
-        }
+        unclassified.push(format!("line {}: {line:?}", n + 1));
     }
     DocScan {
         listed,
         other,
-        path_keys: 0,
-        unclassified: Vec::new(),
+        path_keys,
+        unclassified,
     }
 }
 
