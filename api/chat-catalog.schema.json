@@ -34,24 +34,6 @@
       "allowedParents": ["Surface", "Card"],
       "allowedChildren": ["Card", "Act", "Reply", "Open", "TicketDraft", "ReleasePlan"],
       "properties": {
-        "id": {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentId"},
-        "@catalogId": {
-          "type": "string",
-          "description": "The catalog ID for this component, overriding any surface-level default catalogId."
-        },
-        "@accessibility": {
-          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/AccessibilityAttributes"
-        },
-        "@metadata": {
-          "type": "object",
-          "description": "Optional component-level metadata for vendor extensions.",
-          "properties": {
-            "extensions": {
-              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Extensions"
-            }
-          },
-          "additionalProperties": false
-        },
         "component": {"const": "Card"},
         "text": {
           "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
@@ -62,32 +44,17 @@
           "description": "The parts under the words, in their order."
         }
       },
-      "required": ["component", "id"],
-      "additionalProperties": false
+      "required": ["component"],
+      "unevaluatedProperties": false,
+      "allOf": [
+        {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon"}
+      ]
     },
     "Act": {
       "type": "object",
       "description": "A filled button that changes the ticket when pressed. The label is the table's fixed word for the act, and the act is checked on the press against the state as read then, on the same route as a press on the page.",
       "allowedParents": ["Card"],
       "properties": {
-        "id": {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentId"},
-        "@catalogId": {
-          "type": "string",
-          "description": "The catalog ID for this component, overriding any surface-level default catalogId."
-        },
-        "@accessibility": {
-          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/AccessibilityAttributes"
-        },
-        "@metadata": {
-          "type": "object",
-          "description": "Optional component-level metadata for vendor extensions.",
-          "properties": {
-            "extensions": {
-              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Extensions"
-            }
-          },
-          "additionalProperties": false
-        },
         "component": {"const": "Act"},
         "label": {
           "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
@@ -126,9 +93,10 @@
           "additionalProperties": false
         }
       },
-      "required": ["component", "id", "label", "action"],
-      "additionalProperties": false,
+      "required": ["component", "label", "action"],
+      "unevaluatedProperties": false,
       "allOf": [
+        {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon"},
         {
           "if": {"properties": {"action": {"properties": {"event": {"properties": {"name": {"const": "start"}}}}}}},
           "then": {
@@ -308,56 +276,23 @@
       "description": "A quiet chip with the person's words: pressing one sends the label as their words and nothing else. Three at most an answer; the last may be the fixed Something else and a declined proposal a quiet Not now, which dismiss and send nothing.",
       "allowedParents": ["Card"],
       "properties": {
-        "id": {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentId"},
-        "@catalogId": {
-          "type": "string",
-          "description": "The catalog ID for this component, overriding any surface-level default catalogId."
-        },
-        "@accessibility": {
-          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/AccessibilityAttributes"
-        },
-        "@metadata": {
-          "type": "object",
-          "description": "Optional component-level metadata for vendor extensions.",
-          "properties": {
-            "extensions": {
-              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Extensions"
-            }
-          },
-          "additionalProperties": false
-        },
         "component": {"const": "Reply"},
         "label": {
           "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
           "description": "The words the person would say, bound to the data model, or one of the two fixed ways out."
         }
       },
-      "required": ["component", "id", "label"],
-      "additionalProperties": false
+      "required": ["component", "label"],
+      "unevaluatedProperties": false,
+      "allOf": [
+        {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon"}
+      ]
     },
     "Open": {
       "type": "object",
       "description": "A link with an arrow that opens a view and changes nothing, counted like an act. Its press travels the same route as a press on the page.",
       "allowedParents": ["Card"],
       "properties": {
-        "id": {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentId"},
-        "@catalogId": {
-          "type": "string",
-          "description": "The catalog ID for this component, overriding any surface-level default catalogId."
-        },
-        "@accessibility": {
-          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/AccessibilityAttributes"
-        },
-        "@metadata": {
-          "type": "object",
-          "description": "Optional component-level metadata for vendor extensions.",
-          "properties": {
-            "extensions": {
-              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Extensions"
-            }
-          },
-          "additionalProperties": false
-        },
         "component": {"const": "Open"},
         "target": {
           "enum": ["pullRequest", "preview", "closeDialog", "wizardSplit", "chat"],
@@ -373,9 +308,10 @@
           "description": "The ticket whose chat, only for the chat target."
         }
       },
-      "required": ["component", "id", "target", "label"],
-      "additionalProperties": false,
+      "required": ["component", "target", "label"],
+      "unevaluatedProperties": false,
       "allOf": [
+        {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon"},
         {
           "if": {"properties": {"target": {"const": "pullRequest"}}},
           "then": {"properties": {"label": {"const": "Open the pull request"}}, "not": {"required": ["issue"]}}
@@ -406,24 +342,6 @@
       "description": "A proposed ticket shown before it is written: what the add and change acts would put on the ticket.",
       "allowedParents": ["Card"],
       "properties": {
-        "id": {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentId"},
-        "@catalogId": {
-          "type": "string",
-          "description": "The catalog ID for this component, overriding any surface-level default catalogId."
-        },
-        "@accessibility": {
-          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/AccessibilityAttributes"
-        },
-        "@metadata": {
-          "type": "object",
-          "description": "Optional component-level metadata for vendor extensions.",
-          "properties": {
-            "extensions": {
-              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Extensions"
-            }
-          },
-          "additionalProperties": false
-        },
         "component": {"const": "TicketDraft"},
         "title": {
           "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
@@ -434,32 +352,17 @@
           "description": "The draft's text, plain."
         }
       },
-      "required": ["component", "id", "title", "body"],
-      "additionalProperties": false
+      "required": ["component", "title", "body"],
+      "unevaluatedProperties": false,
+      "allOf": [
+        {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon"}
+      ]
     },
     "ReleasePlan": {
       "type": "object",
       "description": "A release plan card: the release and the entries the plan would move, as the planner drew them.",
       "allowedParents": ["Card"],
       "properties": {
-        "id": {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentId"},
-        "@catalogId": {
-          "type": "string",
-          "description": "The catalog ID for this component, overriding any surface-level default catalogId."
-        },
-        "@accessibility": {
-          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/AccessibilityAttributes"
-        },
-        "@metadata": {
-          "type": "object",
-          "description": "Optional component-level metadata for vendor extensions.",
-          "properties": {
-            "extensions": {
-              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Extensions"
-            }
-          },
-          "additionalProperties": false
-        },
         "component": {"const": "ReleasePlan"},
         "title": {
           "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
@@ -470,8 +373,11 @@
           "description": "The plan's entries, in their order."
         }
       },
-      "required": ["component", "id", "title", "entries"],
-      "additionalProperties": false
+      "required": ["component", "title", "entries"],
+      "unevaluatedProperties": false,
+      "allOf": [
+        {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon"}
+      ]
     }
   },
   "functions": {
