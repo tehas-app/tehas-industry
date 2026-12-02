@@ -6,13 +6,14 @@ cases #2213 names, with tests that show each one first. The fix for #2169
 ceiling stays and no factory starts a cycle inside the loop's turn. This
 plan covers the rest.
 
-**Status:** planned, for 2.0.1 (#2213), from main at 8933ae8b. Nothing here
-is decided until the program manager rules on "Open questions".
+**Status:** ruled by the program manager (tehas-pm7) on 2026-12-02, for
+2.0.1 (#2213), from main at 8933ae8b. See "Rulings": case 4 and case 1 are
+built as planned, case 2 only its step 1, and case 3 is documented, with no
+step guard (that is #2225, for 2.1).
 
 **Where:** `crates/industry-loop/src/tick.rs` (the turn, the fit), its tests
-in `crates/industry-loop/tests/it/loop.rs`, one line of
-`crates/industry/src/main.rs`, the spec's "The loop" and the manual's entry
-on a slot given back. No other crate, no tehas change, no change to
+in `crates/industry-loop/tests/it/loop.rs`, the spec's "The loop" and the
+manual's entry on a slot given back. No other crate, no tehas change, no change to
 `factory-api` (AGENTS.md rule 1, and tehas-e2e is not touched).
 
 ## What was measured
@@ -96,13 +97,13 @@ first:
    hold, down to what it runs.
 2. Then each read factory sent nothing whose limit is industry's (not held
    until cleared, not drained) and above what it runs is given a cut limit
-   too: it joins `rest` with `reason` `the pool is full`. This needs a ruling
-   (question 2).
+   too: it joins `rest` with `reason` `the pool is full`. Ruled out: not
+   built. What it would close stays a known issue on #2213.
 
 A cut in the second pass frees nothing for anyone in the same turn: the
 first pass has already cut every increase to its floor. The log line is the
 one there is: `<name>: limit held at N: <other>'s reduction not confirmed`.
-`fit_limits` takes `rest` as a `Vec` so the second step can add to it.
+Step 1 adds no factory to `rest`.
 
 **Red tests.** `a_lowered_ceiling_cuts_the_others_while_a_reduction_fails`:
 the trace above, which asserts the pool takes at most 2 at T + 30 and
@@ -125,7 +126,12 @@ restart expire for real, as the loop counts them. The count breaks when the
 step falls inside a turn, after the stamp and before the limit lands (the
 trace), and would break for a factory on another clock.
 
-**Fix.** A step guard. The caller gives each turn a reading of a clock that
+**Ruled: documented only.** The spec and the manual say that the loop and
+its factories share one clock, and what a step inside a turn does. The
+guard below is not built; it is #2225, for 2.1. What follows is kept as the
+design for that issue.
+
+**Fix, for 2.1.** A step guard. The caller gives each turn a reading of a clock that
 never steps: `Memory` gains `steady: Option<Seconds>`, set beside `cpus`
 (`main.rs:2502`) from a `std::time::Instant` taken when the loop starts.
 The turn keeps the last pair of readings. When the wall clock moved more
@@ -215,11 +221,11 @@ and the manual entry its behaviour touches.
    change. All loop tests green.
 2. Case 4: `Role::Lowered`, its trace and property test.
 3. Case 1: the stamp when the send returns, its paused-clock trace.
-4. Case 3: `Memory::steady`, the guard, its three tests, and the line in
-   `main.rs`.
-5. Case 2, step 1: the second pass over `rest`, its trace.
-6. Case 2, step 2, only if ruled: the cut sent to a read factory sent
-   nothing. The property test with a changing ceiling.
+4. Case 3: the spec and the manual say the clock is shared. No code.
+5. Case 2, step 1: the second pass over `rest`, its trace, and the
+   property test with a changing ceiling.
+
+Each behaviour commit is two: the red test first, then the fix.
 
 Case 4 goes first: it is the most common in the fuzz, and the smallest
 change.
@@ -234,14 +240,14 @@ change.
   one-period margin covers 30 s of it.
 - A factory whose first issue arrives during the turn (case 4, left open).
 - Factories on another host's clock: no backend has them yet.
+- Case 2 step 2 and the case 3 step guard (#2225), as ruled.
 - tehas, `factory-api` and tehas-e2e.
 
 ## Count impact
 
-Public items: 0 (4443 before and after). `Role::Lowered`, the second pass,
-the guard's state and `set_limits`' return are private. `Memory::steady` is
-a `pub` field, which public-items does not count; the field is set by the
-caller as `cpus` is. `tick`'s signature does not change, so the tests that call
+Public items: 0 (4443 before and after). `Role::Lowered`, the second pass
+and `set_limits`' return are private. With no step guard, `Memory` gains
+no field the caller sets. `tick`'s signature does not change, so the tests that call
 it do not change either. No other count moves: no new
 crate, dependency, path or command.
 
@@ -250,12 +256,14 @@ crate, dependency, path or command.
 - `docs/specs/2026-10-17-industry.md`, "The loop" step 3 (lines 213-242):
   a limit counts from when its send returned; a reduction from a factory
   with issues in line frees its slot the next turn; a cut may go below a
-  factory's hold when a reduction fails; the step guard. Lines 308-317: the
-  wait a lowered factory's slot takes, and the step.
+  factory's hold when a reduction fails; the shared clock. Lines 308-317:
+  the wait a lowered factory's slot takes, the shared clock, and the case
+  of a lowered ceiling that stays a known issue.
 - `deploy/README.md`, "A factory gave back a slot" (line 955): the new
-  reason `<other>'s reduction not yet shown`, and the clock step line.
-- A changelog line under 2.0.1, and the known issue of rc.3 (#2213) taken
-  out of the next notes.
+  reason `<other>'s reduction not yet shown`, the shared clock, and the
+  narrowed known issue.
+- The release notes of 2.0.1 narrow the known issue of rc.3 (#2213) to
+  what stays open.
 
 ## Risks
 
@@ -264,23 +272,21 @@ crate, dependency, path or command.
 - The second pass of case 2 cuts a factory below its limit while another's
   reduction fails, for up to two minutes. The ceiling comes first, as the
   spec says.
-- The step guard over-counts for two minutes after a step, on a host whose
-  clock shares the factories'. That is the safe side.
-- `steady` left unset turns the guard off. Only the loop sets it, in one
-  place, and a test of the loop's run through `main.rs` is not in this
-  plan.
+- With no step guard, a forward step inside a turn can still free a slot
+  early. It needs a step of more than a period inside one turn.
 - The new property tests are slower; seed counts are kept low, and each
   case also has a seeded trace.
 
-## Open questions
+## Rulings
 
-1. Case 4 changes the M1 ruling ("a reduction taken and shown frees its
-   slot at once, as on main") for a factory with issues in line: its slot
-   is given the next turn. Is that accepted?
-2. Case 2 step 2 cuts a read factory that was sent nothing, which the spec
-   now rules out ("Only limits being sent are cut"). Yes, or step 1 alone,
-   which leaves the pool over until the next refresh of the others?
-3. Case 3: is the step guard wanted for 2.0.1, given that the factories
-   share the loop's clock and only a step inside a turn breaks the count?
-   The alternative is to document the shared clock and leave it.
-4. One pull request with six commits, or one per case?
+tehas-pm7, 2026-12-02, on the four questions this plan asked:
+
+1. Case 4: yes, only for a factory with issues waiting, once per
+   reduction, for one turn. The docs say exactly that.
+2. Case 2: step 1 only. Step 2 is not built, and the narrowed case stays a
+   known issue on #2213: a read factory with a fresh limit, sent nothing,
+   is not cut while another's reduction fails, so the pool can stay over
+   until its next refresh.
+3. Case 3: document the shared clock only. No step guard and no `steady`
+   field; the guard is #2225, for 2.1.
+4. One pull request, one commit per case, each red first.
