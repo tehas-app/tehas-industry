@@ -37,6 +37,16 @@ fn reader_routes() -> BTreeSet<String> {
 struct DocScan {
     listed: BTreeSet<String>,
     other: BTreeSet<String>,
+    /// The path keys of the `paths:` region, counted as the scan walks
+    /// them. Two keys of one name are two keys: the reader of a real
+    /// YAML would keep the last, and a count that differs from the
+    /// route table's says the document and the table part ways.
+    path_keys: usize,
+    /// Every line of the region that fits none of the known shapes, as
+    /// `line 57: "\t/hidden:"`. A line the scan cannot classify must
+    /// not pass as nothing: malformed YAML may not hide a path from
+    /// the checks beside it (#2092).
+    unclassified: Vec<String>,
 }
 
 /// The methods a path item may carry. The reader lists routes for two of
@@ -50,35 +60,59 @@ fn doc_scan(text: &str) -> DocScan {
     let mut listed = BTreeSet::new();
     let mut other = BTreeSet::new();
     let mut path: Option<String> = None;
-    for line in text.lines() {
+    let mut path_keys = 0;
+    let mut unclassified = Vec::new();
+    let mut region = false;
+    for (n, line) in text.lines().enumerate() {
+        if !region {
+            if line == "paths:" {
+                region = true;
+            }
+            continue;
+        }
         if line == "components:" {
             break;
         }
-        if let Some(rest) = line.strip_prefix("  ")
-            && !rest.starts_with(' ')
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if line.starts_with("    ") {
+            if let Some(key) = line.strip_prefix("    ").and_then(|m| m.strip_suffix(':'))
+                && METHODS.contains(&key)
+                && let Some(p) = &path
+            {
+                let route = format!(
+                    "{} {}",
+                    key.to_uppercase(),
+                    p.replace('{', "<").replace('}', ">")
+                );
+                if key == "get" || key == "post" {
+                    listed.insert(route);
+                } else {
+                    other.insert(route);
+                }
+            }
+            continue;
+        }
+        if line.starts_with("  ")
+            && !line.starts_with("   ")
+            && let Some(rest) = line.strip_prefix("  ")
             && let Some(p) = path_of(rest)
             && p.starts_with('/')
         {
             path = Some(p.to_owned());
+            path_keys += 1;
             continue;
         }
-        if let Some(key) = line.strip_prefix("    ").and_then(|m| m.strip_suffix(':'))
-            && METHODS.contains(&key)
-            && let Some(p) = &path
-        {
-            let route = format!(
-                "{} {}",
-                key.to_uppercase(),
-                p.replace('{', "<").replace('}', ">")
-            );
-            if key == "get" || key == "post" {
-                listed.insert(route);
-            } else {
-                other.insert(route);
-            }
-        }
+        unclassified.push(format!("line {}: {line:?}", n + 1));
     }
-    DocScan { listed, other }
+    DocScan {
+        listed,
+        other,
+        path_keys,
+        unclassified,
+    }
 }
 
 /// The path of a path key's rest, with the quotes a YAML style may add.
@@ -128,6 +162,63 @@ fn the_document_names_no_route_the_router_does_not_answer() {
         extra.is_empty(),
         "the document names routes the router does not answer: {extra:?}"
     );
+}
+
+/// The scan answers for every line of the `paths:` region: a line it
+/// cannot classify is reported, not skipped. This is the guard a real
+/// YAML parse would give (#2092); there is no YAML reader in the lock.
+#[test]
+fn the_document_hides_no_line_from_the_scan() {
+    let got = doc_scan(&doc_text());
+    assert!(
+        got.path_keys > 0,
+        "the scan counts path keys of the document"
+    );
+    assert!(
+        got.unclassified.is_empty(),
+        "lines of the document the scan cannot classify: {:?}",
+        got.unclassified
+    );
+}
+
+/// The shapes a mistyped document brings: an under-indented path key,
+/// a path key pushed to the margin, a tab before one, and a method
+/// lost on the path level. None may pass as nothing.
+#[test]
+fn a_line_the_scan_cannot_classify_is_reported() {
+    for bad in [
+        "paths:\n /hidden:\n    get:\ncomponents:\n",
+        "paths:\n/x:\n    get:\ncomponents:\n",
+        "paths:\n\t/x:\n    get:\ncomponents:\n",
+        "paths:\n  /x:\n  get:\ncomponents:\n",
+    ] {
+        let got = doc_scan(bad);
+        assert_eq!(got.unclassified.len(), 1, "the odd line of {bad:?}");
+    }
+}
+
+/// One path key per route of the table: the document and the reader's
+/// ROUTES table may not drift apart on how many paths there are, not
+/// only on which ones.
+#[test]
+fn path_keys_count_the_document_against_the_table() {
+    let table = reader_routes();
+    let table_paths: BTreeSet<&str> = table.iter().map(|r| r.split_once(' ').unwrap().1).collect();
+    let got = doc_scan(&doc_text());
+    assert_eq!(
+        got.path_keys,
+        table_paths.len(),
+        "path keys against the route table's paths"
+    );
+}
+
+/// Two keys of one name are two keys: a scan that dedupes would let a
+/// duplicate hide a differing second copy, which the reader of a real
+/// YAML would answer with the last one only.
+#[test]
+fn a_path_key_written_twice_is_counted_twice() {
+    let got = doc_scan("paths:\n  /x:\n    get:\n  /x:\n    get:\ncomponents:\n");
+    assert_eq!(got.path_keys, 2, "a duplicate key is not a single path");
 }
 
 /// OpenAPI 3.1 requires a path parameter for every `{name}` in a path key.

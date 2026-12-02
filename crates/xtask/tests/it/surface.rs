@@ -337,6 +337,25 @@ fn the_authorization_entry_goes_without_the_limit_layer_on_the_table() {
     );
 }
 
+/// Both names are there and neither is on the route: the bound's layer
+/// rides a `.layer` argument and the gate's name is a handler, so they
+/// meet the check only in the receiver chain of the last `route_layer`
+/// call, which adds no layer over the arm (#2219).
+#[test]
+fn the_authorization_entry_goes_for_layers_named_off_the_route() {
+    let entry = "gateway-header authorization";
+    let all = route_surface(
+        CALLER_CHECK,
+        "let _ = Router::new()\n        .layer(middleware::from_fn(limit::layer))\n        \
+         .route(\"/x\", axum::routing::get(h_gate))\n        \
+         .route_layer(middleware::from_fn(plain));\n    ",
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} with both layers off the route: {all:?}"
+    );
+}
+
 /// The server-key call `bearer` stands in for the key read: the name
 /// is there, the reader's `site::bearer` is not.
 #[test]
