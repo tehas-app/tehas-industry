@@ -2090,7 +2090,12 @@ async fn records_lost_leave_a_gap_kept_until_it_is_reconciled() {
     );
     tx.send(a_record()).unwrap();
     caught_up_with(&mut caught_up, 1).await;
-    assert_eq!(watch.get().gaps, [gap.clone()], "{:?}", watch.get());
+    assert_eq!(
+        watch.get().gaps,
+        std::slice::from_ref(gap),
+        "{:?}",
+        watch.get()
+    );
 
     // Reconciled, it is let go.
     let from = chrono::DateTime::parse_from_rfc3339(&since)
