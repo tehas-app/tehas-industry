@@ -100,6 +100,20 @@ impl Fake {
         change(self.machines.lock().unwrap().get_mut(name).unwrap());
     }
 
+    /// The factories sent a limit since the last take, in the order sent.
+    pub(super) fn set_order(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, a)| {
+                a.first().map(String::as_str) == Some("limit")
+                    && a.get(1).map(String::as_str) == Some("set")
+            })
+            .map(|(f, _)| f.clone())
+            .collect()
+    }
+
     /// The calls since the last take, as "factory: args".
     pub(super) fn take(&self) -> Vec<String> {
         let mut calls: Vec<String> = self
@@ -2145,6 +2159,111 @@ async fn a_reduction_that_keeps_failing_frees_its_cycles_when_its_limit_expires(
         "{calls:?}"
     );
     assert!(!log.iter().any(|l| l.contains("held at")), "{log:?}");
+}
+
+/// A machine that holds a limit of `cycles` and has `waiting` issues in line.
+fn holding(cycles: u32, waiting: u32) -> Machine {
+    let mut m = machine();
+    m.status = status(|v| v["demand"]["waiting"] = json!(waiting));
+    m.shown = shown(
+        &json!({"state": "ok", "cycles": cycles, "plan": true, "until": "2030-01-01T00:00:00Z"}),
+    );
+    m
+}
+
+/// A reduction is a limit below the one the factory holds, and it is sent
+/// before the rest: z is reduced from 1 to 0, b raised from 0 to 1, and y
+/// keeps the 1 it holds, which is no reduction.
+#[tokio::test]
+async fn a_reduction_is_sent_before_the_rest() {
+    let fake = Fake::default()
+        .with("b", holding(0, 1))
+        .with("y", holding(1, 1))
+        .with("z", holding(1, 0));
+    let s = settings(
+        2,
+        &[
+            ("b", Priority::Normal),
+            ("y", Priority::Normal),
+            ("z", Priority::Normal),
+        ],
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert_eq!(fake.set_order(), ["z", "b", "y"]);
+    let calls = fake.take();
+    for (name, cycles, reason) in [
+        ("b", 1, "room given"),
+        ("y", 1, "room given"),
+        ("z", 0, "nothing waiting"),
+    ] {
+        assert!(
+            calls.contains(&format!("{name}: {}", limit(cycles, reason))),
+            "{calls:?}"
+        );
+    }
+}
+
+/// b holds 1 and would get 2; a's reduction from 2 failed. The pool is 1
+/// over, and b is cut, but not below the 1 it holds.
+#[tokio::test]
+async fn an_increase_is_not_cut_below_what_it_holds() {
+    let fake = Fake::default()
+        .with("a", holding(2, 0))
+        .with("b", holding(1, 2));
+    fake.set("a", |m| m.limit = failed(1, "tehas: limit: cannot write"));
+    let s = settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert!(
+        calls.contains(&format!("b: {}", limit(1, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 1: a's reduction not confirmed".to_owned()),
+        "{log:?}"
+    );
+    assert!(!m.sent.contains_key("b"));
+}
+
+/// Two increases and one slot left after a's failed reduction: the slot
+/// goes in the decision's order, priority first, so x of lower priority is
+/// the one cut, though its name sorts first.
+#[tokio::test]
+async fn the_last_in_the_decision_s_order_is_cut_first() {
+    let fake = Fake::default()
+        .with("a", holding(1, 0))
+        .with("x", holding(0, 1))
+        .with("y", holding(0, 1));
+    fake.set("a", |m| m.limit = failed(1, "tehas: limit: cannot write"));
+    let s = settings(
+        2,
+        &[
+            ("a", Priority::Normal),
+            ("x", Priority::Low),
+            ("y", Priority::High),
+        ],
+    );
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert!(
+        calls.contains(&format!("y: {}", limit(1, "room given"))),
+        "{calls:?}"
+    );
+    assert!(
+        calls.contains(&format!("x: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert_eq!(
+        log.iter()
+            .filter(|l| l.contains("held at"))
+            .collect::<Vec<_>>(),
+        ["x: limit held at 0: a's reduction not confirmed"]
+    );
+    assert_eq!(m.sent["y"].cycles, 1);
+    assert!(!m.sent.contains_key("x"));
 }
 
 /// Free capacity is given in the same turn as before, whatever failed.

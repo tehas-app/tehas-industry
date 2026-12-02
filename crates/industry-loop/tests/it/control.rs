@@ -2,9 +2,7 @@
 
 use decision::{Allowance, Priority, Why};
 use factory_api::Status;
-use industry_loop::control::{
-    Answer, LIMIT_FOR, Place, Sent, fit, holds, is_reduction, limit_to_send, observe, reason,
-};
+use industry_loop::control::{Answer, LIMIT_FOR, Sent, limit_to_send, observe, reason};
 use serde_json::{Value, json};
 
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
@@ -227,90 +225,4 @@ fn a_disk_hold_is_sent_as_a_limit_of_0_that_expires() {
             "industry: the host's disk is over its hold line",
         ]
     );
-}
-
-fn place(wanted: u32, holds: Option<u32>, unconfirmed: bool) -> Place {
-    Place {
-        wanted,
-        holds,
-        unconfirmed,
-    }
-}
-
-fn limit(v: Value) -> factory_api::Limit {
-    serde_json::from_value(v).unwrap()
-}
-
-#[test]
-fn a_limit_holds_its_cycles_until_it_expires() {
-    let at = unix("2027-01-15T08:01:00Z");
-    let l =
-        limit(json!({"state": "ok", "cycles": 2, "plan": true, "until": "2027-01-15T08:01:00Z"}));
-    assert_eq!(holds(&l, at - 1), Some(2));
-    assert_eq!(holds(&l, at), None, "expired at its until");
-    let expired = limit(json!({"state": "expired", "cycles": 2, "until": "2027-01-15T08:01:00Z"}));
-    assert_eq!(holds(&expired, at - 1), None);
-    assert_eq!(holds(&limit(json!({"state": "none"})), 0), None);
-}
-
-#[test]
-fn a_reduction_gives_fewer_than_the_factory_holds() {
-    assert!(is_reduction(0, Some(1)));
-    assert!(!is_reduction(1, Some(1)));
-    assert!(!is_reduction(2, Some(1)));
-    assert!(!is_reduction(0, None), "no limit held is nothing to reduce");
-}
-
-/// The issue's case: a's reduction to 0 failed and its limit of 1 lasts, so
-/// the one slot is still a's and b is held at what it holds.
-#[test]
-fn an_unconfirmed_reduction_keeps_its_cycles_from_an_increase() {
-    let b = place(1, Some(0), false);
-    let a = place(0, Some(1), true);
-    assert_eq!(fit(1, &[b, a]), [0, 0]);
-}
-
-#[test]
-fn a_confirmed_reduction_frees_its_cycles() {
-    let b = place(1, Some(0), false);
-    let a = place(0, Some(1), false);
-    assert_eq!(fit(1, &[b, a]), [1, 0]);
-}
-
-#[test]
-fn an_expired_limit_holds_nothing() {
-    let b = place(1, Some(0), false);
-    let a = place(0, None, true);
-    assert_eq!(fit(1, &[b, a]), [1, 0]);
-}
-
-#[test]
-fn an_increase_that_fits_is_not_cut() {
-    let b = place(1, Some(0), false);
-    let a = place(0, Some(1), true);
-    assert_eq!(fit(2, &[b, a]), [1, 0]);
-}
-
-#[test]
-fn the_last_in_order_is_cut_first() {
-    let x = place(1, Some(0), false);
-    let y = place(1, Some(0), false);
-    let a = place(0, Some(1), true);
-    assert_eq!(fit(2, &[x, y, a]), [1, 0, 0]);
-}
-
-#[test]
-fn an_increase_is_not_cut_below_what_it_holds() {
-    let b = place(2, Some(1), false);
-    let a = place(0, Some(2), true);
-    assert_eq!(fit(2, &[b, a]), [1, 0]);
-}
-
-/// Cycles that run over the ceiling are the decision's to hold, not the
-/// fit's: with every reduction confirmed nothing is cut.
-#[test]
-fn a_pool_over_its_ceiling_by_what_runs_cuts_nothing() {
-    let b = place(2, Some(1), false);
-    let c = place(0, Some(0), false);
-    assert_eq!(fit(1, &[b, c]), [2, 0]);
 }
