@@ -43,6 +43,13 @@ impl Json {
         }
     }
 
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Json::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
     pub fn get(&self, key: &str) -> Option<&Json> {
         self.as_object()?.get(key)
     }
@@ -85,6 +92,14 @@ impl Serialize for Json {
         match self {
             Json::Null => s.serialize_none(),
             Json::Bool(v) => s.serialize_bool(*v),
+            // A number that came in as an integer leaves as one too: the
+            // datum cannot tell `1` from `1.0` after the parse, but a
+            // drawing handed back `1.0` for `1` has been changed.
+            Json::Number(v)
+                if v.fract() == 0.0 && *v >= i64::MIN as f64 && *v <= i64::MAX as f64 =>
+            {
+                s.serialize_i64(*v as i64)
+            }
             Json::Number(v) => s.serialize_f64(*v),
             Json::String(v) => s.serialize_str(v),
             Json::Array(items) => {
