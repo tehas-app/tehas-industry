@@ -3548,5 +3548,329 @@
    ]
   ],
   "body": "Not found.\n"
+ },
+ {
+  "name": "landing take head",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=<no title> len=0>"
+ },
+ {
+  "name": "chat take head",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "host take head",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/; HttpOnly; SameSite=Lax; Max-Age=600"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "landing frame head",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=<no title> len=0>"
+ },
+ {
+  "name": "chat pass head",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "landing signin head",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=<no title> len=0>"
+ },
+ {
+  "name": "landing callback head",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=<no title> len=0>"
+ },
+ {
+  "name": "landing auth slash",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=967>"
+ },
+ {
+  "name": "chat auth slash",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "host auth slash",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/; HttpOnly; SameSite=Lax; Max-Age=600"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "landing auth root",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=964>"
+ },
+ {
+  "name": "landing signin get",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "https://github.example.org/login/oauth/authorize?client_id=client-id&redirect_uri=http%3A%2F%2Findustry.example.org%2Fauth%2Fcallback&state=<state>&allow_signup=false"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
+   ]
+  ],
+  "body": ""
  }
 ]

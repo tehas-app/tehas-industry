@@ -1695,6 +1695,42 @@ fn cases() -> Vec<Case> {
             None,
         ),
         case("obeya no session", "GET", INDUSTRY, "/obeya/who", OB, None),
+        // The sign-in arms with HEAD, the bare `/auth/` and the sign-in
+        // page signed out: what the old gate's fall-through answered
+        // (read 2 of #2179).
+        case("landing take head", "HEAD", INDUSTRY, "/auth/take", &[], None),
+        case("chat take head", "HEAD", CHAT, "/auth/take", &[], None),
+        case("host take head", "HEAD", HOST_SITE, "/auth/take", &[], None),
+        case(
+            "landing frame head",
+            "HEAD",
+            INDUSTRY,
+            "/auth/frame",
+            &[],
+            None,
+        ),
+        case("chat pass head", "HEAD", CHAT, "/auth/pass", &[], None),
+        case(
+            "landing signin head",
+            "HEAD",
+            INDUSTRY,
+            "/auth/signin",
+            &[],
+            None,
+        ),
+        case(
+            "landing callback head",
+            "HEAD",
+            INDUSTRY,
+            "/auth/callback",
+            &[],
+            None,
+        ),
+        case("landing auth slash", "GET", INDUSTRY, "/auth/", &[], None),
+        case("chat auth slash", "GET", CHAT, "/auth/", &[], None),
+        case("host auth slash", "GET", HOST_SITE, "/auth/", &[], None),
+        case("landing auth root", "GET", INDUSTRY, "/auth", &[], None),
+        case("landing signin get", "GET", INDUSTRY, "/auth/signin", &[], None),
     ];
     for (m, rest, body) in [
         ("GET", "tickets", None),
