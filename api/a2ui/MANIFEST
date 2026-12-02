@@ -1,0 +1,23 @@
+# The A2UI v1.0 protocol schemas and licence copied from the upstream
+# repository. Never edit a file here by hand: the test
+# crates/xtask/tests/it/a2ui.rs compares every hash below against the
+# file beside this manifest, as the vendored rule does for vendor/tehas.
+# A move of the pin replaces this folder, the README and the hashes in
+# one pull request.
+upstream https://github.com/a2ui-project/a2ui
+commit 9319cedd44ba9b0739afc5d2cf65460c9abe63b4
+version v1.0 (specification/v1_0/json/)
+licence Apache-2.0
+file 8c8b5b632d56c4c1658296963c693db5396772a33caaddb9a22593c4155c437a LICENSE
+file 6a4282dfb26af95a73d960572a31b91c5d5c89d1f9e54cbb8d24c599afcbc3a2 agent_capabilities.json
+file 2f575f783fdda0e4d175fe5d331661655e4a4901613262322792dae7e823761d agent_to_renderer.json
+file 3d3fef882fe5cc22932d3a91713defaeeb329126200954c06bf9f2c56df51c56 agent_to_renderer_list.json
+file e306af2521e731db673415115d55b3d0e66453945c071e34298b4cb1dff88014 agent_to_renderer_list_wrapper.json
+file 836a48b2deb7ae76c3b68cb4e79c2faa24cba36d4d5396474894796797364d44 catalog_definition.json
+file c4e78305be1de73eecb37f8179ba169730250611703683af291b18135a6430dc common_types.json
+file 3ebd2889764d892df16d034643ecd9e3a3fc02f298fa05577b95d9e287e703de renderer_capabilities.json
+file 16f7d6a9aa31fed6fd3a1deb924db14a759ff6514bfe386a0dca8c48389cdbc8 renderer_data_model.json
+file 58ecde02101f0f37566b5e238dc6ef6af628c3ff312fce0e17ab7670b7215465 renderer_to_agent.json
+file 98899d7d16222207af3bfd9aab12aa7b8f68dc8b5267dcf76d867236235ec5d8 renderer_to_agent_list.json
+file a0dbcaf2340def4485c287c19888aa81041ddee75e5717129457d4a39fbcc593 renderer_to_agent_list_wrapper.json
+file 7df58a955dfcd5241bfd5631df8fd291eb02d66f2f9a12304d5395517d64202f sample.json
