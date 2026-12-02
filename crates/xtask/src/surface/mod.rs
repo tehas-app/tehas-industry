@@ -1286,7 +1286,7 @@ fn returns_refusal(body: &Expr) -> bool {
     match body {
         Expr::Return(r) => refusal_return(r),
         Expr::Block(b) => b.block.stmts.iter().any(|s| match s {
-            syn::Stmt::Expr(e, _) | syn::Stmt::Semi(e, _) => {
+            syn::Stmt::Expr(e, _) => {
                 matches!(e, Expr::Return(r) if refusal_return(r))
             }
             _ => false,
@@ -1358,7 +1358,7 @@ fn pool_bound_once(sig: &syn::Signature, block: &syn::Block) -> bool {
     }
     let mut c = Counter(0);
     for arg in &sig.inputs {
-        arg.visit_with(&mut c);
+        c.visit_fn_arg(arg);
     }
     block.visit_with(&mut c);
     if c.0 == 0 {
@@ -1373,7 +1373,7 @@ fn pool_bound_once(sig: &syn::Signature, block: &syn::Block) -> bool {
     impl<'a> Visit<'a> for Locals<'a> {
         fn visit_local(&mut self, l: &'a syn::Local) {
             let mut b = Counter(0);
-            l.pat.visit_with(&mut b);
+            b.visit_pat(&l.pat);
             if b.0 > 0 {
                 self.0.push(l);
             }
