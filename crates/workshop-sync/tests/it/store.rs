@@ -9,6 +9,7 @@ use workshop_sessions::line::{Kind, Line};
 use workshop_sessions::session::Keep;
 use workshop_sessions::shift::{ShiftEnd, Why};
 use workshop_sync::store::{ChangeRow, ChatRow, CommentKey, Filed, HistoryRow, Store};
+use workshop_sync::ticket_chat::PENDING_STALE;
 
 fn dir() -> TestDir {
     TestDir::new("chat-store")
@@ -692,24 +693,55 @@ fn a_chat_kept_under_github_s_spelling_is_found_by_the_folded_login() {
 fn a_comment_key_is_claimed_once_and_recorded() {
     let d = dir();
     let store = open(&d.join("chat.db"));
+    let t = 1_000_000;
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9").unwrap(),
+        store.claim("alpha", 7, "ann", "chat-9", t).unwrap(),
         CommentKey::Claimed
     );
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9").unwrap(),
+        store.claim("alpha", 7, "ann", "chat-9", t).unwrap(),
         CommentKey::Pending
     );
     let url = "https://example.com/acme/acme-web/issues/7#issuecomment-1";
     store.record("alpha", 7, "ann", "chat-9", url).unwrap();
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9").unwrap(),
+        store.claim("alpha", 7, "ann", "chat-9", t).unwrap(),
         CommentKey::Posted(url.into())
     );
-    store.drop_key("alpha", 7, "ann", "chat-9").unwrap();
+}
+
+/// A Pending holds a press back only within the pending window: inside it
+/// the repeat is held, past it the key claims afresh and presses again.
+#[test]
+fn a_comment_key_pending_ages_out_past_the_pending_window() {
+    let d = dir();
+    let store = open(&d.join("chat.db"));
+    let t = 1_000_000;
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9").unwrap(),
+        store.claim("alpha", 7, "ann", "chat-9", t).unwrap(),
         CommentKey::Claimed
+    );
+    assert_eq!(
+        store
+            .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE - 1)
+            .unwrap(),
+        CommentKey::Pending
+    );
+    assert_eq!(
+        store
+            .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE)
+            .unwrap(),
+        CommentKey::Claimed
+    );
+    // The reclaimed key presses and records as its own fresh claim.
+    store
+        .record("alpha", 7, "ann", "chat-9", "https://example.com/a#2")
+        .unwrap();
+    assert_eq!(
+        store
+            .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE + 1)
+            .unwrap(),
+        CommentKey::Posted("https://example.com/a#2".into())
     );
 }
 
@@ -720,13 +752,14 @@ fn a_comment_key_is_claimed_once_and_recorded() {
 fn a_comment_key_is_scoped_by_person_ticket_and_factory() {
     let d = dir();
     let store = open(&d.join("chat.db"));
+    let t = 1_000_000;
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9").unwrap(),
+        store.claim("alpha", 7, "ann", "chat-9", t).unwrap(),
         CommentKey::Claimed
     );
     for (factory, issue, login) in [("beta", 7, "ann"), ("alpha", 8, "ann"), ("alpha", 7, "bob")] {
         assert_eq!(
-            store.claim(factory, issue, login, "chat-9").unwrap(),
+            store.claim(factory, issue, login, "chat-9", t).unwrap(),
             CommentKey::Claimed,
             "{factory} #{issue} {login}"
         );
@@ -736,11 +769,11 @@ fn a_comment_key_is_scoped_by_person_ticket_and_factory() {
         .record("alpha", 7, "ann", "chat-9", "https://example.com/a#1")
         .unwrap();
     assert_eq!(
-        store.claim("beta", 7, "ann", "chat-9").unwrap(),
+        store.claim("beta", 7, "ann", "chat-9", t).unwrap(),
         CommentKey::Pending
     );
     assert_eq!(
-        store.claim("alpha", 7, "bob", "chat-9").unwrap(),
+        store.claim("alpha", 7, "bob", "chat-9", t).unwrap(),
         CommentKey::Pending
     );
 }
@@ -751,12 +784,13 @@ fn a_comment_key_is_scoped_by_person_ticket_and_factory() {
 fn a_comment_key_folds_the_login() {
     let d = dir();
     let store = open(&d.join("chat.db"));
+    let t = 1_000_000;
     assert_eq!(
-        store.claim("alpha", 7, "JuleS", "chat-9").unwrap(),
+        store.claim("alpha", 7, "JuleS", "chat-9", t).unwrap(),
         CommentKey::Claimed
     );
     assert_eq!(
-        store.claim("alpha", 7, "jules", "chat-9").unwrap(),
+        store.claim("alpha", 7, "jules", "chat-9", t).unwrap(),
         CommentKey::Pending
     );
     store
@@ -789,15 +823,16 @@ fn an_older_store_opens_and_gains_the_comment_keys_table() {
     .unwrap();
     drop(old);
     let store = Store::open(&d.join("chat.db")).unwrap();
+    let t = 1_000_000;
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9").unwrap(),
+        store.claim("alpha", 7, "ann", "chat-9", t).unwrap(),
         CommentKey::Claimed
     );
     store
         .record("alpha", 7, "ann", "chat-9", "https://example.com/a#1")
         .unwrap();
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9").unwrap(),
+        store.claim("alpha", 7, "ann", "chat-9", t).unwrap(),
         CommentKey::Posted("https://example.com/a#1".into())
     );
     let db = rusqlite::Connection::open(d.join("chat.db")).unwrap();
@@ -805,4 +840,26 @@ fn an_older_store_opens_and_gains_the_comment_keys_table() {
         .query_row("SELECT count(*) FROM lines", [], |r| r.get(0))
         .unwrap();
     assert_eq!(kept, 1);
+}
+
+/// And a store whose comment_keys table predates the claim time gains the
+/// column: its row with no time reads as aged, so a press may go again.
+#[test]
+fn a_store_from_before_the_claim_time_gains_the_column() {
+    let d = dir();
+    let old = rusqlite::Connection::open(d.join("chat.db")).unwrap();
+    old.execute_batch(
+        "CREATE TABLE comment_keys (factory TEXT NOT NULL, issue INTEGER NOT NULL,
+             login TEXT NOT NULL, key TEXT NOT NULL, url TEXT,
+             PRIMARY KEY (factory, issue, login, key));
+         INSERT INTO comment_keys VALUES ('alpha', 7, 'ann', 'chat-9', NULL);",
+    )
+    .unwrap();
+    drop(old);
+    let store = Store::open(&d.join("chat.db")).unwrap();
+    assert_eq!(
+        store.claim("alpha", 7, "ann", "chat-9", 1_000_000).unwrap(),
+        CommentKey::Claimed,
+        "the old row reads as aged and the press may go"
+    );
 }
