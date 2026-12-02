@@ -320,8 +320,8 @@ enum Ask {
     /// The part answers 404: it serves no list, so its views go.
     NotServed,
     /// The whole body refused: by the typed reader (`version <n>`,
-    /// `malformed`) or by the cap (`too large`). Its views go and the
-    /// fault names the kind.
+    /// `malformed`, `unreadable` for kept text that hides) or by the cap
+    /// (`too large`). Its views go and the fault names the kind.
     Refused(String),
     /// The ask itself failed: `timeout`, `refused`, `status <n>`,
     /// `broken body`, `cannot ask` or `no door`. The last good list stays
@@ -402,6 +402,7 @@ async fn ask_view_list(client: &Asker, o: &workshop_sync::obeya::ObeyaAccess) ->
             // poll says the same thing once.
             Err(view_list::Refused::Version(v)) => Ask::Refused(format!("version {v}")),
             Err(view_list::Refused::Malformed(_)) => Ask::Refused("malformed".to_owned()),
+            Err(view_list::Refused::Text) => Ask::Refused("unreadable".to_owned()),
         },
         Ok(Ok((StatusCode::NOT_FOUND, _))) => Ask::NotServed,
         Ok(Ok((status, _))) => Ask::Failed(format!("status {}", status.as_u16())),
@@ -846,6 +847,38 @@ mod tests {
             entries[0]
         );
         assert_eq!(entries[0].fault.as_deref(), Some("malformed"));
+    }
+
+    /// Kept text that hides is `unreadable` for the whole part, the
+    /// status view's rule beside a refused list's: the written file of
+    /// the refusing round says no views with that fault, never stale
+    /// views whose words hide.
+    #[tokio::test]
+    async fn a_list_whose_text_hides_is_written_as_no_views_unreadable() {
+        let (door, says) = fake_obeya().await;
+        let d = testing::TestDir::new("workshop-view-lists-hides");
+        let kept = Kept::default();
+        kept.set_dir(d.to_path_buf());
+        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        let mut hiding =
+            serde_json::from_str::<serde_json::Value>(SAMPLE).expect("the sample reads");
+        hiding["views"][0]["title"] = "Roo\u{202e}m".into();
+        *says.lock().unwrap() = Says {
+            status: 200,
+            body: Some(serde_json::to_string(&hiding).expect("the list is JSON")),
+            delay: std::time::Duration::ZERO,
+        };
+        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.write(NOW);
+        let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
+        let entries = wire::view_list::from_bytes(&body);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert!(
+            entries[0].views.is_empty(),
+            "views whose text hides stayed in the file: {:?}",
+            entries[0]
+        );
+        assert_eq!(entries[0].fault.as_deref(), Some("unreadable"));
     }
 
     /// A transport failure is said as one: the entry keeps its last good

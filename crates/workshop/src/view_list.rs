@@ -100,6 +100,12 @@ pub(crate) enum Refused {
     Version(u64),
     /// A body that is not a view list.
     Malformed(String),
+    /// Kept text that hides: a control or a format character in the part,
+    /// the version or a kept view's id, title or source path. The list is
+    /// refused whole, as one that is not a list: what is kept must be safe
+    /// to print whole, and one such character says the part's text cannot
+    /// be trusted to say anything.
+    Text,
 }
 
 impl std::fmt::Display for Refused {
@@ -109,8 +115,36 @@ impl std::fmt::Display for Refused {
                 write!(f, "view-list list {v}, where this reader knows {LIST}")
             }
             Refused::Malformed(why) => write!(f, "view-list: {why}"),
+            Refused::Text => write!(f, "view-list: unreadable text"),
         }
     }
+}
+
+/// Whether `text` holds a character that must not sit in kept text: the
+/// C0 and C1 controls and the format characters
+/// [`crate::web::view_lists::said_line`] hides from the log of a left-out
+/// view. Checked whole here, so kept text needs no hiding to be safe to
+/// print; text of a view that failed to type never becomes kept text and
+/// is only ever logged through that escape.
+fn hides(text: &str) -> bool {
+    text.chars().any(|ch| {
+        ch.is_control()
+            || matches!(
+                ch,
+                '\u{2028}'..='\u{2029}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{ad}'
+                    | '\u{feff}'
+                    | '\u{61c}'
+                    | '\u{180e}'
+                    | '\u{2060}'..='\u{2064}'
+                    | '\u{206a}'..='\u{206f}'
+                    | '\u{fff9}'..='\u{fffb}'
+                    | '\u{e0020}'..='\u{e007f}'
+            )
+    })
 }
 
 /// Read a part's list body. A list of another version, or a body that is
@@ -118,7 +152,9 @@ impl std::fmt::Display for Refused {
 /// is typed. A view of a place kind, a `for` value or a source kind this
 /// reader does not know - `core` among them, which a part's list does not
 /// name - is left out and said, the rest kept; so is a view with a field
-/// this shape needs missing or of another type.
+/// this shape needs missing or of another type. Kept text that hides, a
+/// control or a format character in the part, the version or a kept view,
+/// refuses the whole list: what is kept must be safe to print whole.
 pub(crate) fn read(body: &[u8]) -> Result<Read, Refused> {
     let value: Value =
         serde_json::from_slice(body).map_err(|e| Refused::Malformed(e.to_string()))?;
@@ -147,6 +183,22 @@ pub(crate) fn read(body: &[u8]) -> Result<Read, Refused> {
             Ok(view) => views.push(view),
             Err(e) => left_out.push(format!("{named}: {e}")),
         }
+    }
+    // Fail closed on text the log would have to hide: one character in
+    // the kept text says the part's words cannot be trusted whole, and
+    // the list is refused like one that is not a list at all. Text of a
+    // view that failed to type is not kept text; it is only ever logged
+    // escaped, as a left-out line.
+    if std::iter::once(wire.part.as_str())
+        .chain(std::iter::once(wire.version.as_str()))
+        .chain(
+            views
+                .iter()
+                .flat_map(|v| [v.id.as_str(), v.title.as_str(), v.source.path.as_str()]),
+        )
+        .any(hides)
+    {
+        return Err(Refused::Text);
     }
     Ok(Read {
         list: ViewList {
@@ -299,5 +351,46 @@ mod tests {
             "{}",
             read.left_out[3]
         );
+    }
+
+    /// Fail closed on text the log would have to hide: a control or a
+    /// format character in the part, the version or a kept view's id,
+    /// title or source path refuses the whole list, not one view left
+    /// out. What is kept must be safe to print whole.
+    #[test]
+    fn text_that_hides_refuses_the_whole_list() {
+        fn assert_hides(mutate: impl FnOnce(&mut Value)) {
+            let mut v = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+            mutate(&mut v);
+            let body = serde_json::to_vec(&v).unwrap();
+            assert!(
+                matches!(read(&body), Err(Refused::Text)),
+                "hiding text read as it is: {v}"
+            );
+        }
+        assert_hides(|v| v["part"] = "o\u{202e}beya".into());
+        assert_hides(|v| v["version"] = "1.0\u{7}".into());
+        assert_hides(|v| v["views"][0]["id"] = "roo\u{200b}m".into());
+        assert_hides(|v| v["views"][0]["title"] = "Roo\u{2066}m".into());
+        assert_hides(|v| v["views"][0]["source"]["path"] = "/o\u{7f}beya/{factory}".into());
+    }
+
+    /// The rule is about kept text alone: a view that fails to type for
+    /// another reason hides nothing by itself, it is left out and said,
+    /// its line escaped where it is logged.
+    #[test]
+    fn hiding_text_in_a_view_that_does_not_type_leaves_it_out_said() {
+        let mut v = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+        v["views"].as_array_mut().unwrap().push(json!({
+            "id": "b\u{202e}ad",
+            "title": "B\u{200b}ad",
+            "place": {"kind": "sidebar", "order": 1},
+            "source": {"kind": "surface", "path": "/x\u{7}"},
+            "for": "admins",
+        }));
+        let body = serde_json::to_vec(&v).unwrap();
+        let read = read(&body).expect("the list reads: the hiding view is not kept");
+        assert_eq!(read.list.views.len(), 1, "kept: {:?}", read.list.views);
+        assert_eq!(read.left_out.len(), 1, "said: {:?}", read.left_out);
     }
 }
