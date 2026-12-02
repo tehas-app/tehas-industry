@@ -47,6 +47,12 @@ pub enum Window {
 /// The most notes or events `Depth::All` takes. More is `Unread(Cut)`.
 pub const ALL_MAX: Bound = Bound(NonZeroU32::new(1000).unwrap());
 
+/// The most pages of open pull requests one read takes, 100 to a page: the
+/// five thousand the manual names (host/docs/tools-dispatch.md). The poll's
+/// and the cycle finish's open reads share it, so they cannot disagree. A
+/// longer list is `Unread(Cut)`, as a bound is.
+pub const OPEN_PULLS_PAGES_MAX: u32 = 50;
+
 /// How much of a ticket or a blueprint a read takes: its notes, and a
 /// ticket's history (`Depth::notes`, `Depth::history`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
