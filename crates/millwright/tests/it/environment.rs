@@ -434,13 +434,6 @@ fn a_setting_whose_value_is_not_unicode_stops_the_remaining_verbs_naming_it() {
             .output()
             .unwrap();
         stopped_naming(verb, &out, "MW_SSH_KEY", MARKS[0]);
-        if verb == "mem" {
-            // The stop is before the verb: it never opened its memory.
-            assert!(
-                !dir.join("memory.db").exists(),
-                "mem opened its memory after the stop: {out:?}"
-            );
-        }
     });
 }
 
@@ -456,14 +449,43 @@ fn a_setting_whose_name_is_not_unicode_stops_the_remaining_verbs_naming_it() {
             .output()
             .unwrap();
         stopped_naming(verb, &out, "MW_REACH_", b"value-of-a-bad-name-89");
-        if verb == "mem" {
-            // The stop is before the verb: it never opened its memory.
-            assert!(
-                !dir.join("memory.db").exists(),
-                "mem opened its memory after the stop: {out:?}"
-            );
-        }
     });
+}
+
+/// The `mem` stop of the test above is said to come before the memory is
+/// opened, so the verb must be one that opens it: `mem init` reaches
+/// `db::open`, which makes the file. With a setting that is not UTF-8 the
+/// verb stops with 78 and the file is not made; with nothing broken the
+/// same call opens it, so the absence above is the stop's doing, not the
+/// arguments'.
+#[test]
+fn mem_init_opens_its_memory_and_a_setting_that_is_not_unicode_stops_it_before() {
+    let dir = TestDir::new("mw-env-mem-init");
+    let home = dir.join("home");
+    std::fs::create_dir_all(home.join(".config/millwright")).unwrap();
+    let memory = dir.join("memory.db");
+    let mem: [(&str, &OsStr); 5] = [
+        ("HOME", home.as_os_str()),
+        ("MW_INDUSTRY", "i1".as_ref()),
+        ("MW_FACTORY", "f1".as_ref()),
+        ("MW_REPO", "o/r".as_ref()),
+        ("MW_MEMORY", memory.as_os_str()),
+    ];
+    let out = base(&["mem", "init"], &mem)
+        .env(
+            "MW_SSH_KEY",
+            OsStr::from_bytes(b"/k/\xff\xfevalue-not-unicode-0123"),
+        )
+        .output()
+        .unwrap();
+    stopped_naming("mem", &out, "MW_SSH_KEY", MARKS[0]);
+    assert!(
+        !memory.exists(),
+        "mem opened its memory after the stop: {out:?}"
+    );
+    let out = base(&["mem", "init"], &mem).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(memory.exists(), "mem init did not open its memory: {out:?}");
 }
 
 /// A variable that is not the millwright's, broken either way, changes
