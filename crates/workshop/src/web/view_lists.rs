@@ -209,8 +209,8 @@ mod tests {
                 };
                 let s = Arc::clone(&s);
                 tokio::spawn(async move {
-                    let service = hyper::service::service_fn(
-                        move |req: Request<hyper::body::Incoming>| {
+                    let service =
+                        hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
                             let s = Arc::clone(&s);
                             async move {
                                 let says = s.lock().unwrap().clone();
@@ -228,8 +228,7 @@ mod tests {
                                         .unwrap(),
                                 )
                             }
-                        },
-                    );
+                        });
                     let _ = hyper::server::conn::http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
                         .await;
@@ -274,7 +273,10 @@ mod tests {
             delay: std::time::Duration::ZERO,
         };
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await);
-        assert!(kept.get("obeya").is_none(), "a part that serves no list keeps one");
+        assert!(
+            kept.get("obeya").is_none(),
+            "a part that serves no list keeps one"
+        );
     }
 
     /// Down, malformed or of another version: the last good list stays.
@@ -295,12 +297,23 @@ mod tests {
                 delay: std::time::Duration::ZERO,
             };
             kept.apply(PART, ask_view_list(&asker(), &access(door)).await);
-            assert_eq!(kept.get("obeya").expect("the last good list"), good, "{body} replaced it");
+            assert_eq!(
+                kept.get("obeya").expect("the last good list"),
+                good,
+                "{body} replaced it"
+            );
         }
-        *says.lock().unwrap() =
-            Says { status: 500, body: None, delay: std::time::Duration::ZERO };
+        *says.lock().unwrap() = Says {
+            status: 500,
+            body: None,
+            delay: std::time::Duration::ZERO,
+        };
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await);
-        assert_eq!(kept.get("obeya").expect("the last good list"), good, "a 500 replaced it");
+        assert_eq!(
+            kept.get("obeya").expect("the last good list"),
+            good,
+            "a 500 replaced it"
+        );
     }
 
     #[tokio::test]
@@ -316,7 +329,10 @@ mod tests {
         };
         let started = std::time::Instant::now();
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await);
-        assert!(started.elapsed() < view_list::TIMEOUT * 2, "the ask outlived its timeout");
+        assert!(
+            started.elapsed() < view_list::TIMEOUT * 2,
+            "the ask outlived its timeout"
+        );
         assert_eq!(kept.get("obeya").expect("the last good list"), good);
     }
 
