@@ -770,8 +770,8 @@ pub async fn tick<B: Backend + Sync>(
         .collect();
     record_limits(&mut log, memory, now, &first, results, &BTreeSet::new());
     // A factory sent nothing in `rest` keeps the limit it has, so the cut
-    // cannot land on it. A limit sent that may still last counts too: a
-    // reduction taken does not end what started under the one before it.
+    // cannot land on it. A factory read counts at the limit its status
+    // shows; one not read at the limits sent to it that may still last.
     let sending: BTreeSet<&str> = rest.iter().map(|(n, _)| n.as_str()).collect();
     let may_last = |n: &str| {
         memory
@@ -793,11 +793,11 @@ pub async fn tick<B: Backend + Sync>(
             } else if statuses.contains_key(n) {
                 (Role::Kept, held.get(n).copied())
             } else {
-                (Role::Unread, None)
+                (Role::Unread, may_last(n))
             };
             let place = Place {
                 wanted: allowances.get(n).map_or(0, |a| a.cycles),
-                holds: holds.max(may_last(n)),
+                holds,
                 running: memory.saved.running.get(n).copied().unwrap_or(0),
                 role,
             };
