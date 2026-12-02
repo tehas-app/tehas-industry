@@ -35,6 +35,7 @@ mod support;
 mod ticket_page;
 mod ticket_parts;
 mod usage;
+mod view_list;
 mod watch;
 mod web;
 mod wizard_api;

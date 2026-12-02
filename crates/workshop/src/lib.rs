@@ -17,5 +17,6 @@ pub mod record;
 pub mod report;
 pub mod ticket_parts;
 pub mod usage;
+pub mod view_list;
 pub mod web;
 pub mod wizard_api;

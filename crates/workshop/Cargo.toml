@@ -33,6 +33,7 @@ mcp = { path = "../mcp" }
 # (`provision::layout::release::OBEYA_REPO`).
 provision = { path = "../provision" }
 queue = { path = "../queue" }
+serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
 sha2.workspace = true
@@ -53,7 +54,7 @@ gate-client = { path = "../gate-client" }
 millwright = { path = "../millwright" }
 rusqlite.workspace = true
 serde.workspace = true
-testing = { path = "../testing", features = ["fakes"] }
+testing = { path = "../testing", features = ["fakes", "schema"] }
 
 [lints]
 workspace = true
