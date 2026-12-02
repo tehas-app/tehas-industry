@@ -1036,12 +1036,16 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
     }
     let arm = code.function(PROXY, "h_forward")?;
     // The header line stands on the caller-key check itself: one match
-    // that reads the key with `site::bearer`, looks the caller up with
-    // `config.caller`, and refuses the forward with the check's own 401
+    // that reads the key with `site::bearer` and hangs the
+    // `config.caller` lookup off the read's own `and_then`, yields the
+    // caller only to an arm guarded by the caller's pool matching the
+    // request's, and refuses the forward with the check's own 401
     // answer. Names mentioned in the handler prove nothing: the pool's
-    // server-key call shares `bearer`, a lookup whose result goes
-    // nowhere guards nothing, and a refusal that is not the check's
-    // answer answers nothing.
+    // server-key call shares `bearer`, a lookup not tied to the read
+    // never asks about the read key, an unguarded accepting arm accepts
+    // another pool's key, a lookup whose result goes nowhere guards
+    // nothing, and a refusal that is not the check's answer answers
+    // nothing.
     if caller_check(arm.block) {
         all.insert("gateway-header authorization".to_owned());
     }
@@ -1108,18 +1112,21 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
 }
 
 /// The caller check the header line stands on: one `match` whose
-/// scrutinee holds the `site::bearer` read of the key and a `caller`
-/// method call on a receiver ending in `config`, and whose arms return
-/// the check's refusal, a `refuse` of `StatusCode::UNAUTHORIZED` with the
-/// pinned answer. The proxy's caller-key check has this shape: Obeya
-/// copies these files, so the shape and the answer words stay fixed.
+/// scrutinee is an `.and_then` on the `site::bearer` read of the key
+/// whose closure looks the caller up with `.caller` on a receiver
+/// ending in `config`; an arm that yields the caller only under a guard
+/// comparing its `.pool` with the request pool's `.name`; and an arm
+/// returning the check's refusal, a `refuse` of `StatusCode::UNAUTHORIZED`
+/// with the pinned answer. The proxy's caller-key check has this shape:
+/// Obeya copies these files, so the shape and the answer words stay
+/// fixed.
 fn caller_check(block: &syn::Block) -> bool {
     struct V(bool);
     impl<'a> Visit<'a> for V {
         fn visit_expr_match(&mut self, m: &'a syn::ExprMatch) {
             if !self.0
-                && calls_path(&m.expr, &["site", "bearer"])
-                && calls_config_caller(&m.expr)
+                && tied_caller_lookup(&m.expr)
+                && m.arms.iter().any(yields_guarded_caller)
                 && m.arms.iter().any(|a| returns_refusal(&a.body))
             {
                 self.0 = true;
@@ -1190,6 +1197,32 @@ fn calls_config_caller(e: &Expr) -> bool {
     v.0
 }
 
+/// The key read tied to the lookup: the scrutinee is a call to
+/// `.and_then` on the `site::bearer` result whose closure hands the read
+/// key to `.caller` on the config. A lookup `.and`-ed on as an eager
+/// argument, or one whose key is not the read's, never asks about the
+/// read key: that is another check, not the pool's.
+fn tied_caller_lookup(e: &Expr) -> bool {
+    struct V(bool);
+    impl<'a> Visit<'a> for V {
+        fn visit_expr_method_call(&mut self, c: &'a syn::ExprMethodCall) {
+            if !self.0
+                && c.method == "and_then"
+                && calls_path(&c.receiver, &["site", "bearer"])
+                && c.args
+                    .iter()
+                    .any(|a| matches!(a, Expr::Closure(cl) if calls_config_caller(&cl.body)))
+            {
+                self.0 = true;
+            }
+            syn::visit::visit_expr_method_call(self, c);
+        }
+    }
+    let mut v = V(false);
+    v.visit_expr(e);
+    v.0
+}
+
 /// Whether `body` returns the caller check's refusal: a `return` of a
 /// `refuse` call carrying `StatusCode::UNAUTHORIZED` and the pinned answer.
 fn returns_refusal(body: &Expr) -> bool {
@@ -1215,6 +1248,25 @@ fn returns_refusal(body: &Expr) -> bool {
     let mut v = V(false);
     v.visit_expr(body);
     v.0
+}
+
+/// The arm that accepts the caller, not the one that refuses it: it
+/// must carry a guard comparing one side's `.pool` with the other's
+/// `.name`, the check that keeps another pool's key out. An arm list
+/// that only refuses has no accepting arm to guard.
+fn yields_guarded_caller(a: &syn::Arm) -> bool {
+    let Some((_, Expr::Binary(b))) = &a.guard else {
+        return false;
+    };
+    !returns_refusal(&a.body)
+        && matches!(b.op, syn::BinOp::Eq(_))
+        && ((field_named(&b.left, "pool") && field_named(&b.right, "name"))
+            || (field_named(&b.right, "pool") && field_named(&b.left, "name")))
+}
+
+/// Whether `e` is a field access named `name`, like `c.pool` or `pool.name`.
+fn field_named(e: &Expr, name: &str) -> bool {
+    matches!(e, Expr::Field(f) if matches!(&f.member, syn::Member::Named(n) if n == name))
 }
 
 fn status_number(name: &str) -> Option<u16> {
