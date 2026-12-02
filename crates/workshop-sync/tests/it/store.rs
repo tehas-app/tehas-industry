@@ -778,6 +778,82 @@ fn a_comment_key_is_scoped_by_person_ticket_and_factory() {
     );
 }
 
+/// Claims of one aged key, released at the same moment from waiting
+/// threads, read the row as aged and without a url together: only one
+/// may take the press over, the rest are held like any repeat inside
+/// the window. Rounds repeat so a lost interleaving cannot hide the bug.
+#[test]
+fn two_racing_reclaims_of_one_aged_key_carry_one_press() {
+    let d = dir();
+    let path = d.join("chat.db");
+    let store = open(&path);
+    let t = 1_000_000;
+    const ROUNDS: u64 = 300;
+    const RACERS: u64 = 8;
+    let gate = std::sync::Barrier::new((RACERS + 1) as usize);
+    let start = std::sync::atomic::AtomicU64::new(0);
+    let won = std::thread::scope(|calls| {
+        let racers: Vec<_> = (0..RACERS)
+            .map(|_| {
+                // Each racer presses through its own handle to the store,
+                // as the workshop's threads do: separate connections, so
+                // one claim's commit window really is open under the
+                // others' reads.
+                let handle = open(&path);
+                let gate = &gate;
+                let start = &start;
+                calls.spawn(move || {
+                    let mut taken = Vec::new();
+                    for round in 0..ROUNDS {
+                        gate.wait();
+                        while start.load(std::sync::atomic::Ordering::Acquire) < round + 1 {
+                            std::hint::spin_loop();
+                        }
+                        taken.push(
+                            handle
+                                .claim(
+                                    "alpha",
+                                    7,
+                                    "ann",
+                                    &format!("chat-{round}"),
+                                    t + PENDING_STALE,
+                                )
+                                .unwrap(),
+                        );
+                    }
+                    taken
+                })
+            })
+            .collect();
+        for round in 0..ROUNDS {
+            assert_eq!(
+                store
+                    .claim("alpha", 7, "ann", &format!("chat-{round}"), t)
+                    .unwrap(),
+                CommentKey::Claimed,
+                "the fresh claim of round {round}"
+            );
+            gate.wait();
+            start.store(round + 1, std::sync::atomic::Ordering::Release);
+        }
+        racers
+            .into_iter()
+            .map(|racer| racer.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    for round in 0..ROUNDS {
+        let taken = won
+            .iter()
+            .filter(|claims| claims[round as usize] == CommentKey::Claimed)
+            .count();
+        assert_eq!(
+            taken, 1,
+            "round {round}: {} of {RACERS} claims of one aged key took the press",
+            taken
+        );
+    }
+}
+
 /// A key is stored under the folded login, as the cut press is: the same
 /// person's spellings share one entry.
 #[test]
