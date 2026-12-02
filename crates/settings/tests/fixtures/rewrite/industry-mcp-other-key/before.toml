@@ -1,7 +1,0 @@
-[archive]
-dir = "/srv/industry/archive"
-
-[mcp]
-listen = "127.0.0.1:8492"
-key_env = "INDUSTRY_MCP_READER"
-factories = ["acme-web", "acme-api"]

@@ -11,7 +11,7 @@ use xtask::types::{
     OPTIONS, TSC_VAR, TSC_VERSION, args, check, check_targets, choose, find_tsc, held_errors,
     parse_version, scripts,
 };
-use xtask::web::{CONCIERGE, TARGETS, WIZARD, WORKSHOP};
+use xtask::web::{TARGETS, WIZARD, WORKSHOP};
 
 /// The pinned `tsc`, or `None` after saying the check did not run: on
 /// stderr past cargo's capture, and in the GitHub Actions job summary.
@@ -122,8 +122,8 @@ fn each_crate_checks_the_scripts_it_serves() {
         !workshop.iter().any(|n| n.ends_with(".css")),
         "no styles: {workshop:?}"
     );
-    // The wizard and the concierge check their own scripts, the workshop's
-    // helpers they import and the kit's they serve.
+    // The wizard checks its own scripts, the workshop's helpers it imports
+    // and the kit's it serves.
     let wizard = names(&scripts(&root(), &WIZARD).unwrap());
     for want in [
         "wizard.js",
@@ -140,23 +140,7 @@ fn each_crate_checks_the_scripts_it_serves() {
     ] {
         assert!(wizard.iter().any(|n| n == want), "{want}: {wizard:?}");
     }
-    let concierge = names(&scripts(&root(), &CONCIERGE).unwrap());
-    for want in [
-        "concierge.js",
-        "industry-concierge.model.js",
-        "industry-concierge.render.js",
-        "industry-concierge.state.js",
-        "industry-concierge.wire.js",
-        "kit.js",
-        "industry-ask.render.js",
-        "feed.js",
-        "press.js",
-    ] {
-        assert!(concierge.iter().any(|n| n == want), "{want}: {concierge:?}");
-    }
-    for site in [&wizard, &concierge] {
-        assert!(!site.iter().any(|n| n.contains(".test.")), "{site:?}");
-    }
+    assert!(!wizard.iter().any(|n| n.contains(".test.")), "{wizard:?}");
 }
 
 #[test]

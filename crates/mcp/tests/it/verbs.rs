@@ -4,6 +4,7 @@
 
 use testing::fake_mcp as fake;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -16,6 +17,8 @@ use testing::TestDir;
 fn key_dir(name: &str) -> TestDir {
     let dir = TestDir::new(&format!("industry-mcp-verbs-{name}"));
     std::fs::write(dir.join("key"), format!("{KEY}\n")).unwrap();
+    // The host writes a key at 600; the reader refuses looser modes.
+    std::fs::set_permissions(dir.join("key"), std::fs::Permissions::from_mode(0o600)).unwrap();
     dir
 }
 
@@ -177,12 +180,28 @@ fn refused_leaves_other_stops_out() {
     }
 }
 
+/// A read that does not answer says the issues as not read, never that
+/// they were not refusals: a key the sessions are closed to, an answer
+/// with no list of runs, or one whose list does not read. No failure: the
+/// command still answers, with the word it does know.
 #[test]
-fn refused_without_the_sessions_says_nothing() {
-    // A key the sessions are closed to: no word, and no failure.
-    let fake = fake::start(Script::default());
-    let out = stdout(&run(&fake, "nosessions", &["refused", "12", "13"]));
-    assert_eq!(out, "");
+fn refused_says_the_issues_whose_runs_were_not_read() {
+    for (name, fake) in [
+        ("closed", fake::start(Script::default())),
+        (
+            "nolist",
+            fake::start(Script::default().tool("factory_sessions", json!({"api": 1}))),
+        ),
+        (
+            "damaged",
+            fake::start(
+                Script::default().tool("factory_sessions", json!({"api": 1, "sessions": 5})),
+            ),
+        ),
+    ] {
+        let out = stdout(&run(&fake, name, &["refused", "12", "13"]));
+        assert_eq!(out, "not read 12\nnot read 13\n", "{name}");
+    }
 }
 
 #[test]
@@ -686,6 +705,11 @@ fn a_refused_call_names_the_url_and_the_key_file() {
     let fake = fake::start(sweep_script(status(json!({}))));
     let dir = TestDir::new("industry-mcp-verbs-refused");
     std::fs::write(dir.join("INDUSTRY_MCP_KEY_OTHER"), "wrong\n").unwrap();
+    std::fs::set_permissions(
+        dir.join("INDUSTRY_MCP_KEY_OTHER"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
         .args(["call", "factory_status"])
         .env("MW_MCP_URL", &fake.url)
@@ -1009,6 +1033,24 @@ fn status_lines_need_a_status() {
     let answer = StatusLines::read(&json!({"queue": {"inLine": 1}})).unwrap();
     let err = mcp::verbs::status_lines(&answer).unwrap_err();
     assert!(err.contains("no status"), "{err}");
+}
+
+/// Planning that did not read is said as not read, never as no planning;
+/// planning left out prints no line, as before.
+#[test]
+fn status_lines_say_planning_not_read() {
+    use factory_api::mcp::StatusLines;
+    let lines = |answer| mcp::verbs::status_lines(&StatusLines::read(&answer).unwrap()).unwrap();
+    let unread = lines(json!({"status": "pass", "planning": {"issue": 7}}));
+    assert!(
+        unread.contains(&"planning not read".to_owned()),
+        "{unread:?}"
+    );
+    let left_out = lines(json!({"status": "pass"}));
+    assert!(
+        !left_out.iter().any(|l| l.starts_with("planning")),
+        "{left_out:?}"
+    );
 }
 
 /// How many times `tool` was called.

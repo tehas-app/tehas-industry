@@ -12,9 +12,6 @@
 //! settings name the client for `call` and the factory verbs, and nothing
 //! else.
 //!
-//! `failing-scores` reads industry's own records too: the engineer's store
-//! of cycle scores, shaped by `mcp::scores`.
-//!
 //! `chat-send` asks no factory either: it posts to the chat (the workshop) as a
 //! sender, with the address from `MW_CHAT_URL` and the sender's key from the
 //! file `MW_CHAT_KEY_FILE`, and waits a bounded time for the answer.
@@ -26,7 +23,7 @@ use std::time::Duration;
 
 use factory_api::mcp as answers;
 use mcp::chat::{self, Answer, Chat, ChatError};
-use mcp::{Client, FactoryTool, McpError, SessionsAsk, records, records::Records, verbs};
+use mcp::{Client, FactoryTool, McpError, SessionsAsk, ToolArgs, records, records::Records, verbs};
 use net::now;
 use serde_json::Value;
 
@@ -41,7 +38,6 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
        industry-mcp millwright-decisions [--repo <project>] [--issue <n>]
                                           [--kind <retry|change|person|ask>]
        industry-mcp millwright-inbox [--repo <project>]
-       industry-mcp failing-scores [--repo <project>]
        industry-mcp chat-send <factory> [--wait <seconds>] < text
   call          the tool's structured content, one line of JSON
   status        factory_status as short lines: health, the health text,
@@ -58,7 +54,8 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
                 is read from GitHub's labels, not from the factory
   refused       `refused <n>` for each issue named whose newest work run
                 was a start the factory refused before any step; an issue
-                whose run cannot be read has no line. At most 100 issues
+                whose run cannot be read says `not read <n>`, never
+                nothing. At most 100 issues
   history       ended runs, one JSON object a line, oldest first
   decisions     the dispatcher's last n decisions (15 unless given, at most
                 200), newest last, the answer whole as one line of JSON
@@ -72,26 +69,18 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
                 ended; read from millwright's tickets index, not the factory
   millwright-inbox      what millwright left to a person, one JSON record a
                 line, of every factory the settings allow
-  failing-scores        programme input from the engineer's store: failing,
-                checked scores grouped by rubric and label, one JSON group
-                a line, the costliest in run time and then tokens first,
-                a group only once it holds 3 cycles. Its reasons quote
-                cycle records: they stay in the passes and the private
-                backlog
   chat-send     the text on standard input, as a message to the factory's
                 chat session from this sender; prints the session's answer
                 once the turn that took it ends. Waits 300 seconds unless
                 --wait says otherwise, at most 3600
   MW_MCP_URL       the factory's MCP URL: https, or plain http to a local address
-  MW_MCP_KEY_FILE  a file that holds the key
+  MW_MCP_KEY_FILE  a file that holds the key, readable by its owner only
   MW_SETTINGS_DIR  a directory holding industry.toml, for the two millwright
                    verbs: the index, millwright's login and the factories
   MW_MILLWRIGHT_LOGIN  the app's login (<slug>[bot]), for the two millwright
                    verbs; the workshop sets it in pi's environment
   MW_TICKETS_DB    millwright's tickets index, for the two millwright verbs,
                    when MW_SETTINGS_DIR does not say where it is
-  MW_ENGINEER_DB   the engineer's store, for failing-scores, when it is not
-                   /var/lib/industry-engineer/engineer.db
   MW_CHAT_URL      the chat's address, https or local http, for chat-send
   MW_CHAT_KEY_FILE a file that holds this sender's key, for chat-send
 exit: 0 done, 1 failed, 64 bad argument, 69 the factory has no such tool,
@@ -124,7 +113,7 @@ const CHAT_POLL: Duration = Duration::from_secs(1);
 enum Command {
     Call {
         tool: String,
-        args: Value,
+        args: ToolArgs,
     },
     Status {
         json: bool,
@@ -152,9 +141,6 @@ enum Command {
         kinds: Vec<String>,
     },
     Inbox {
-        project: Option<String>,
-    },
-    Scores {
         project: Option<String>,
     },
     ChatSend {
@@ -235,11 +221,8 @@ fn parse(args: &[String]) -> Result<Command, String> {
     match args {
         [verb, tool, rest @ ..] if verb == "call" && !tool.is_empty() && rest.len() <= 1 => {
             let args = match rest.first() {
-                None => Value::Object(Default::default()),
-                Some(text) => match serde_json::from_str::<Value>(text) {
-                    Ok(v @ Value::Object(_)) => v,
-                    _ => return Err("the arguments are not a JSON object".into()),
-                },
+                None => ToolArgs::none(),
+                Some(text) => ToolArgs::parse(text)?,
             };
             Ok(Command::Call {
                 tool: tool.clone(),
@@ -311,10 +294,6 @@ fn parse(args: &[String]) -> Result<Command, String> {
             let f = flags(verb, rest, false)?;
             Ok(Command::Inbox { project: f.project })
         }
-        [verb, rest @ ..] if verb == "failing-scores" => {
-            let f = flags(verb, rest, false)?;
-            Ok(Command::Scores { project: f.project })
-        }
         [verb, factory, rest @ ..] if verb == "chat-send" => {
             if !settings::is_name(factory) {
                 return Err(format!("not a factory name: {factory}"));
@@ -357,13 +336,8 @@ fn client() -> Result<(Client, String), String> {
         .ok()
         .filter(|v| !v.is_empty())
         .ok_or("MW_MCP_KEY_FILE is not set")?;
-    let key = std::fs::read_to_string(&path)
-        .map_err(|e| format!("MW_MCP_KEY_FILE {path}: {e}"))?
-        .trim()
-        .to_owned();
-    if key.is_empty() {
-        return Err(format!("MW_MCP_KEY_FILE {path} is empty"));
-    }
+    let key = settings::secrets::secret(std::path::Path::new(&path))
+        .map_err(|e| format!("MW_MCP_KEY_FILE {e}"))?;
     let client = Client::new(&url, key).map_err(|e| format!("MW_MCP_URL: {e}"))?;
     Ok((client, dialed(&url, &path)))
 }
@@ -389,8 +363,6 @@ struct Millwright {
     /// The factories millwright decides for, with the bot whose park ends a
     /// decision: a park comment is the factory's, never millwright's.
     factories: Vec<(String, String)>,
-    /// Whether industry runs the engineer, whose store `failing-scores` reads.
-    engineer: bool,
 }
 
 /// Read the millwright settings from `MW_SETTINGS_DIR`, the directory that
@@ -426,8 +398,8 @@ fn millwright() -> Result<Millwright, String> {
             )
         })?;
     // Each factory's bot is the same app unless the factory has one of its
-    // own (`[github]` in its `factory.toml`): tehas acts as it too, as the
-    // engineer reads it. A park is told from millwright's own comments by
+    // own (`[github]` in its `factory.toml`): tehas acts as it too. A park
+    // is told from millwright's own comments by
     // its marker, which the index reads into park_sig. The factories'
     // `instance.env` no longer names a bot.
     let factories: Vec<(String, String)> = m
@@ -439,7 +411,6 @@ fn millwright() -> Result<Millwright, String> {
         db: db.unwrap_or(m.tickets),
         login,
         factories,
-        engineer: settings.engineer_on(),
     })
 }
 
@@ -474,12 +445,8 @@ async fn main() -> ExitCode {
     // The millwright verbs answer from industry's own records, so they need
     // neither the factory's URL nor its key, and a factory that is down does
     // not hide what was decided.
-    if let Command::Decisions { .. } | Command::Inbox { .. } | Command::Scores { .. } = command {
-        let done = match &command {
-            Command::Scores { project } => scores_verb(project.as_deref()),
-            _ => records_verb(&command),
-        };
-        return match done {
+    if let Command::Decisions { .. } | Command::Inbox { .. } = command {
+        return match records_verb(&command) {
             Ok(()) => ExitCode::SUCCESS,
             Err(why) => {
                 eprintln!("industry-mcp: {why}");
@@ -631,9 +598,9 @@ enum Failure {
     Other(String),
 }
 
-async fn call(client: &Client, tool: &str, args: Value) -> Result<Value, Failure> {
+async fn call(client: &Client, tool: &str, args: &ToolArgs) -> Result<String, Failure> {
     client
-        .call(tool, args)
+        .call_text(tool, args)
         .await
         .map_err(|e| Failure::Mcp(tool.to_owned(), e))
 }
@@ -700,10 +667,12 @@ async fn status_sweep(client: &Client) -> Result<Vec<String>, Failure> {
 }
 
 /// The `refused` lines of `issues`. The word adds to a stop and nothing
-/// else: a key the sessions are closed to, or a read that fails, leaves the
-/// issue without a line, which a pass reads with park-evidence anyway.
+/// else. A read that fails, or an answer that does not list its sessions,
+/// says the issue as not read: a missing line could be read as a refusal
+/// the factory did not make, which no silence in its place can rule out.
 async fn refused_starts(client: &Client, issues: &[u64]) -> Vec<String> {
     let mut newest = std::collections::BTreeMap::new();
+    let mut unread = Vec::new();
     for &n in issues {
         let ask = SessionsAsk {
             issue: Some(n),
@@ -711,13 +680,23 @@ async fn refused_starts(client: &Client, issues: &[u64]) -> Vec<String> {
             limit: Some(1),
             ..SessionsAsk::default()
         };
-        if let Ok(page) = client.sessions(&ask).await
-            && let Some(run) = page.sessions.into_iter().flatten().next()
-        {
-            newest.insert(n, run);
+        match client.sessions(&ask).await {
+            Ok(page) => match page.sessions {
+                // No run at all is the factory's own answer: it started
+                // nothing, so there is no refusal to word.
+                Some(runs) => {
+                    if let Some(run) = runs.into_iter().next() {
+                        newest.insert(n, run);
+                    }
+                }
+                None => unread.push(n),
+            },
+            Err(_) => unread.push(n),
         }
     }
-    verbs::refused(&newest)
+    let mut lines = verbs::refused(&newest);
+    lines.extend(unread.into_iter().map(verbs::not_read));
+    lines
 }
 
 fn print_lines(lines: &[String]) {
@@ -739,7 +718,7 @@ async fn health_page(client: &Client, code: u16) -> Result<Value, Failure> {
 async fn run(client: &Client, command: Command) -> Result<(), Failure> {
     match command {
         Command::Call { tool, args } => {
-            println!("{}", call(client, &tool, args).await?);
+            println!("{}", call(client, &tool, &args).await?);
         }
         Command::Status { json } => {
             match client.status().await.map_err(failed(FactoryTool::Status)) {
@@ -809,8 +788,12 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
             }
             let runs = runs.runs;
             // The server gives the newest first; `tehas history` the oldest.
-            for run in runs.iter().rev().filter(|r| answers::session_ended(r)) {
-                println!("{}", answers::history_line(run, issue));
+            // A run that does not read as a session fails the command:
+            // passing it by would drop a run the factory made.
+            for run in runs.iter().rev() {
+                if answers::session_ended(run).map_err(Failure::Other)? {
+                    println!("{}", answers::history_line(run, issue));
+                }
             }
         }
         Command::FactoryDecisions { limit } => {
@@ -847,10 +830,7 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
             }
         }
         // Handled in `main`, which does not make a client for them.
-        Command::Decisions { .. }
-        | Command::Inbox { .. }
-        | Command::Scores { .. }
-        | Command::ChatSend { .. } => {}
+        Command::Decisions { .. } | Command::Inbox { .. } | Command::ChatSend { .. } => {}
     }
     Ok(())
 }
@@ -894,13 +874,15 @@ fn decision_sql(projects: usize, folded: usize) -> String {
     )
 }
 
-/// The one SQL statement of the inbox: the tickets of `projects` that carry
-/// `label`, newest first, with the last comment written on each. Issues only:
-/// millwright parks issues, so a pull request is not the caller's inbox, as
-/// the reader of the index's own `github` filters them out.
+/// The one SQL statement of the inbox: the tickets of `projects`, newest
+/// first, with the last comment written on each. Which of them carry `label`
+/// the reader decides, from the ticket's own labels: a comment's words park
+/// nothing. Issues only: millwright parks issues, so a pull request is not
+/// the caller's inbox, as the reader of the index's own `github` filters
+/// them out.
 fn inbox_sql(projects: usize) -> String {
     let marks = (0..projects)
-        .map(|i| format!("?{}", i + 3))
+        .map(|i| format!("?{}", i + 2))
         .collect::<Vec<_>>()
         .join(", ");
     format!(
@@ -913,12 +895,10 @@ fn inbox_sql(projects: usize) -> String {
            (SELECT c.created_at FROM comments c WHERE c.project = t.project AND c.number = t.number
              ORDER BY c.created_at DESC, c.id DESC LIMIT 1),
            (SELECT c.body FROM comments c WHERE c.project = t.project AND c.number = t.number
-             ORDER BY c.created_at DESC, c.id DESC LIMIT 1),
-           (SELECT count(*) FROM comments l WHERE l.project = t.project AND l.number = t.number
-             AND l.body LIKE ?1)
+             ORDER BY c.created_at DESC, c.id DESC LIMIT 1)
          FROM tickets t
          WHERE t.project IN ({marks}) AND t.pull = 0
-         ORDER BY t.updated_at DESC, t.number DESC LIMIT ?2"
+         ORDER BY t.updated_at DESC, t.number DESC LIMIT ?1"
     )
 }
 
@@ -1016,8 +996,12 @@ impl Store {
     /// Open the index read of itself. The schema is millwright's: a database
     /// that is not one is refused, not answered empty (rule 2).
     fn open(path: &std::path::Path) -> Result<Store, String> {
+        // Read only, never created: a wrong path says so plainly, and an
+        // open that could write would leave an empty database to be found
+        // by every later run.
         let db =
-            rusqlite::Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
         let tables: i64 = db
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type = 'table'
@@ -1282,11 +1266,10 @@ impl records::Records for Store {
         limit: u64,
     ) -> Result<Vec<records::Left>, String> {
         let projects = bounded(projects)?;
-        let like = format!("%{label}%");
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = self.db.prepare_and_map(
             &inbox_sql(projects.len()),
-            Arguments::new().text(&like).with(&limit).many(&projects),
+            Arguments::new().with(&limit).many(&projects),
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -1409,31 +1392,6 @@ fn asked(settings: &Millwright, project: Option<&String>) -> Result<Vec<String>,
         )),
         None => Ok(settings.names()),
     }
-}
-
-/// `failing-scores`: the groups of failing, checked scores of the asked
-/// factories, from the engineer's store. Without `[engineer]` nothing is
-/// scored, and the verb says so as a missing setting (78), not as an empty
-/// answer that would read as a factory whose cycles all pass.
-fn scores_verb(project: Option<&str>) -> Result<(), String> {
-    let settings = millwright()?;
-    let project = project.map(str::to_owned);
-    let asked = asked(&settings, project.as_ref())?;
-    if !settings.engineer {
-        return Err(format!(
-            "{MISSING}{}",
-            settings::view::engineer::NO_ENGINEER
-        ));
-    }
-    let path = match std::env::var("MW_ENGINEER_DB") {
-        Ok(v) if !v.is_empty() => PathBuf::from(v),
-        _ => PathBuf::from(mcp::scores::ENGINEER_STORE),
-    };
-    let rows = mcp::scores::read(&path, &asked)?;
-    for g in mcp::scores::groups(&rows, mcp::scores::GROUP_MIN) {
-        println!("{}", mcp::scores::line(&g));
-    }
-    Ok(())
 }
 
 fn records_verb(command: &Command) -> Result<(), String> {

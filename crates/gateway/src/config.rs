@@ -15,7 +15,7 @@
 //!   { url = "http://192.0.2.7:8080/v1", token_env = "INDUSTRY_MODEL_TOKEN_LAN" },
 //! ]
 //!
-//! [[caller]]                 # a factory, millwright or the concierge
+//! [[caller]]                 # a factory or millwright
 //! name = "acme-web"
 //! pool = "main"
 //! key_env = "INDUSTRY_GATEWAY_KEY_ACME_WEB"
@@ -133,26 +133,14 @@ impl Pool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Caller {
     pub name: String,
-    /// The project a person's calls count toward. None for a factory,
-    /// millwright and the concierge, whose name says it.
+    /// The project a person's calls count toward. None for a factory and
+    /// millwright, whose name says it.
     pub project: Option<String>,
     pub pool: String,
 }
 
-/// A value that never prints.
-pub struct Secret(String);
-
-impl Secret {
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Debug for Secret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Secret(..)")
-    }
-}
+/// A value that never prints: redact's.
+pub use redact::Secret;
 
 fn digest(key: &str) -> [u8; 32] {
     Sha256::digest(key.as_bytes()).into()
@@ -190,14 +178,10 @@ impl Config {
     /// model servers, and as callers the factories that use industry's
     /// models, each with its key in `INDUSTRY_GATEWAY_KEY_<PROJECT>`, and
     /// millwright when industry runs it or the workshop, with
-    /// `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, and the concierge when industry
-    /// runs it, with `INDUSTRY_GATEWAY_KEY_CONCIERGE`.
+    /// `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, and each person of the settings.
     ///
-    /// The concierge alone may wait for its key. `[concierge]` arrives by the
-    /// settings pull, and `init` makes the key after it. Until then no
-    /// concierge can be running, so a restart in between leaves it out and
-    /// does not stop the factories' models. Every other caller's key is
-    /// required, and so is a concierge key that is there being a good one.
+    /// A person's key may wait: `industry developer key` makes it after the
+    /// settings name the person. Every other caller's key is required.
     pub fn from_settings(
         settings: &settings::Settings,
         env: impl Fn(&str) -> Option<String>,
@@ -254,13 +238,6 @@ impl Config {
                             may_wait: false,
                         }),
                 )
-                .chain(settings.concierge.as_ref().map(|c| CallerFile {
-                    name: settings::CONCIERGE.to_owned(),
-                    project: None,
-                    pool: c.pool.clone(),
-                    key_env: settings::gateway_key_env(settings::CONCIERGE),
-                    may_wait: true,
-                }))
                 // A person's key is made by `industry developer key`, so
                 // one not made yet waits rather than stop the factories.
                 .chain(settings.developers.values().map(|d| CallerFile {
@@ -318,7 +295,7 @@ impl Config {
                     return Err(format!("pool {}: server {why}", p.name));
                 }
                 let token = match &s.token_env {
-                    Some(var) => Some(Secret(secret(var, &format!("pool {}", p.name))?)),
+                    Some(var) => Some(Secret::new(secret(var, &format!("pool {}", p.name))?)),
                     None => None,
                 };
                 if s.models.as_ref().is_some_and(|m| m.is_empty()) {

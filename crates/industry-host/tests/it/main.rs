@@ -17,3 +17,4 @@ mod host_settings;
 mod host_skill_repos;
 mod host_upgrade;
 mod ops;
+mod sums;

@@ -155,23 +155,6 @@ fn state_a_pull_request_is_in_review() {
     );
 }
 
-#[test]
-fn a_cross_project_finding_never_starts_and_either_label_alone_does() {
-    let with = |labels: &[&str]| {
-        let names: Value = labels.iter().map(|n| json!({"name": n})).collect();
-        json!({"number": 40, "labels": {"nodes": names}, "comments": {"nodes": []}})
-    };
-    let both = with(&["tehas:ready", "tehas:improvement", "cross-project"]);
-    assert_eq!(state(&both, &none(), &none(), &markers()), State::Held);
-    for one in ["tehas:improvement", "cross-project"] {
-        assert_eq!(
-            state(&with(&["tehas:ready", one]), &none(), &none(), &markers()),
-            State::CanStart,
-            "{one}"
-        );
-    }
-}
-
 /// An issue in review: `labels` on it, one open pull request from `head`
 /// with `pull_labels`.
 fn in_review(number: u64, labels: &[&str], head: &str, pull_labels: &[&str]) -> Value {
@@ -1205,10 +1188,10 @@ fn a_hold_comment_is_read_until_ready_comes_after_it() {
 fn a_mixed_case_person_s_hold_is_read_with_what_it_waited_on() {
     let mut issue = ticket_issue(7);
     issue["comments"]["nodes"] = json!([{"createdAt": "2026-11-05T11:00:00Z",
-        "author": {"login": "JaniT"}, "editor": null,
-        "body": "<!-- industry:hold by=janit waited_on=423 -->\nHeld by janit: later It waited on #423.\n\nAdd `tehas:ready` again to release it."}]);
+        "author": {"login": "JuleS"}, "editor": null,
+        "body": "<!-- industry:hold by=jules waited_on=423 -->\nHeld by jules: later It waited on #423.\n\nAdd `tehas:ready` again to release it."}]);
     let (hold, posted) = github::hold_of(&item(&issue)).expect("held");
-    assert_eq!(hold.by, "janit");
+    assert_eq!(hold.by, "jules");
     assert_eq!(hold.reason, "later");
     assert_eq!(hold.waited_on, [423]);
     assert_eq!(posted, 1_793_876_400);
@@ -2363,7 +2346,7 @@ fn a_close_is_a_note_then_its_labels_then_its_reason() {
             CloseReason::Duplicate(TicketKey::Number(431.try_into().unwrap())),
         ),
     ] {
-        let step = close(&Ticket::Queued, &c, reason, of, None, "janit")
+        let step = close(&Ticket::Queued, &c, reason, of, None, "jules")
             .unwrap()
             .step;
         let port = workshop_sync::ticket_chat::port_step(&step, of).unwrap();
@@ -2378,7 +2361,7 @@ fn a_close_is_a_note_then_its_labels_then_its_reason() {
         Reason::Duplicate,
         Some(431),
         None,
-        "janit",
+        "jules",
     )
     .unwrap()
     .step;
@@ -2418,12 +2401,6 @@ fn the_queue_and_the_ticket_agree_on_a_plugins_phase() {
         (vec![phase, "tehas:ready"], false, named(), queued()),
         // What only the queue sees does not start a phase.
         (vec![phase], true, named(), queued()),
-        (
-            vec![phase, "tehas:improvement", "cross-project"],
-            false,
-            named(),
-            queued(),
-        ),
         // tehas's own flow says more.
         (
             vec![phase, "tehas:planning"],
@@ -2479,7 +2456,7 @@ fn the_queue_and_the_ticket_agree_on_a_plugins_phase() {
 fn every_label_a_press_writes_is_a_mark() {
     use queue::ticket::{Action, Closing, Hold, Reason, act, close};
     let hold = Hold {
-        by: "janit".into(),
+        by: "jules".into(),
         reason: "later".into(),
         waited_on: vec![4],
     };
@@ -2517,7 +2494,7 @@ fn every_label_a_press_writes_is_a_mark() {
     let mut checked = 0;
     for now in &states {
         for a in &actions {
-            if let Ok(step) = act(now, a, "janit") {
+            if let Ok(step) = act(now, a, "jules") {
                 assert!(
                     workshop_sync::ticket_chat::port_step(&step, None).is_some(),
                     "{now:?} {a:?}: {step:?}"
@@ -2535,7 +2512,7 @@ fn every_label_a_press_writes_is_a_mark() {
                 of_found: true,
             };
             let of = (reason == Reason::Duplicate).then_some(8);
-            if let Ok(closed) = close(now, &c, reason, of, None, "janit") {
+            if let Ok(closed) = close(now, &c, reason, of, None, "jules") {
                 assert!(
                     workshop_sync::ticket_chat::port_step(&closed.step, of).is_some(),
                     "{now:?} {reason:?}"
@@ -2607,5 +2584,51 @@ impl workshop_sync::ports::Orders for FakeOrders {
             }
             self.answer(shown.to_string())
         })
+    }
+}
+
+#[test]
+fn repo_of_remote_takes_every_form_of_a_github_remote() {
+    for remote in [
+        "https://github.com/acme/app.git",
+        "https://github.com/acme/app",
+        "git@github.com:acme/app.git",
+        "git@github.com:acme/app",
+        "ssh://git@github.com/acme/app.git",
+        "ssh://git@ssh.github.com:443/acme/app.git",
+        "ssh://git@ssh.github.com/acme/app.git",
+        "ssh://git@ssh.github.com:443/acme/app",
+        "ssh://git@ssh.github.com/acme/app",
+        " https://github.com/acme/app.git ",
+    ] {
+        assert_eq!(
+            github::repo_of_remote(remote).as_deref(),
+            Some("acme/app"),
+            "{remote}"
+        );
+    }
+    for remote in [
+        "https://github.com/acme",
+        "https://github.com/acme/app/extra",
+        "https://github.com/../app",
+        "https://github.com//acme/app.git",
+        "https://github.com/acme/app.git/",
+        "git@github.com:acme/app.git/",
+        "https://github.com.evil.example/acme/app.git",
+        "https://ssh.github.com.evil.example/acme/app.git",
+        "ssh://github.com/acme/app.git",
+        "ssh://git@github.com:22/acme/app.git",
+        "ssh://git@ssh.github.com.evil.example/acme/app.git",
+        "ssh://git@ssh.github.com:22/acme/app.git",
+        "ssh://git@ssh.github.com:4434/acme/app.git",
+        "ssh://git@ssh.github.com/../app",
+        "ssh://git@ssh.github.com:443/acme",
+        "ssh://git@ssh.github.com:443/acme/app/extra",
+        "ssh://git@ssh.github.com:443//acme/app.git",
+        "ssh://ssh.github.com/acme/app.git",
+        "git@ssh.github.com:acme/app.git",
+        "/srv/git/settings.git",
+    ] {
+        assert_eq!(github::repo_of_remote(remote), None, "{remote}");
     }
 }

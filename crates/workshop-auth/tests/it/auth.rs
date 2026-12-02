@@ -32,7 +32,7 @@ fn each_site_has_its_own_origin_and_callback() {
 
 #[test]
 fn a_person_s_debug_holds_no_token() {
-    let p = Person::new("janit".into(), "gho_secret".into());
+    let p = Person::new("jules".into(), "gho_secret".into());
     assert!(!format!("{p:?}").contains("gho_secret"));
 }
 
@@ -181,10 +181,10 @@ fn a_sign_in_s_code_comes_back_for_the_caller_to_trade() {
         "the code is no log line"
     );
     let id = a
-        .open_session(Person::new("janit".into(), "gho_secret".into()), 1_001)
+        .open_session(Person::new("jules".into(), "gho_secret".into()), 1_001)
         .unwrap();
     let p = a.person(Some(&format!("{COOKIE}={id}")), 1_002).unwrap();
-    assert_eq!((p.login.as_str(), p.token()), ("janit", "gho_secret"));
+    assert_eq!((p.login.as_str(), p.token()), ("jules", "gho_secret"));
     assert!(
         a.finish("http://industry.tehas", "good", &state, Some(&nonce), 1_003)
             .is_err(),
@@ -242,8 +242,8 @@ fn auth() -> Auth {
     Auth::new(sites())
 }
 
-fn janit() -> Person {
-    Person::new("janit".into(), "gho_secret".into())
+fn jules() -> Person {
+    Person::new("jules".into(), "gho_secret".into())
 }
 
 #[test]
@@ -259,14 +259,14 @@ fn a_challenge_is_the_base64url_sha256_of_its_verifier() {
 fn a_frame_code_is_used_once() {
     let a = auth();
     let code = a
-        .frame_code(Seat::Wizard, &janit(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_000)
         .unwrap();
     let id = a
         .frame_take(Seat::Wizard, &code, VERIFIER, 1_010)
         .expect("a frame session");
     assert_eq!(
         a.frame_person(Seat::Wizard, &id, 1_020).unwrap().login,
-        "janit"
+        "jules"
     );
     assert_eq!(
         a.frame_person(Seat::Wizard, &id, 1_020).unwrap().token(),
@@ -279,7 +279,7 @@ fn a_frame_code_is_used_once() {
 fn a_frame_code_needs_its_verifier() {
     let a = auth();
     let code = a
-        .frame_code(Seat::Wizard, &janit(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_000)
         .unwrap();
     let other = "x".repeat(43);
     assert_eq!(a.frame_take(Seat::Wizard, &code, &other, 1_001), None);
@@ -288,7 +288,7 @@ fn a_frame_code_needs_its_verifier() {
     // A verifier too short to be one is refused, even with its own challenge.
     let short = "abc";
     let code = a
-        .frame_code(Seat::Wizard, &janit(), &challenge(short), 1_000)
+        .frame_code(Seat::Wizard, &jules(), &challenge(short), 1_000)
         .unwrap();
     assert_eq!(a.frame_take(Seat::Wizard, &code, short, 1_001), None);
     assert_eq!(
@@ -301,14 +301,14 @@ fn a_frame_code_needs_its_verifier() {
 fn a_frame_code_is_dead_after_a_minute() {
     let a = auth();
     let code = a
-        .frame_code(Seat::Wizard, &janit(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_000)
         .unwrap();
     assert_eq!(
         a.frame_take(Seat::Wizard, &code, VERIFIER, 1_000 + HANDOFF_TTL + 1),
         None
     );
     let code = a
-        .frame_code(Seat::Wizard, &janit(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_000)
         .unwrap();
     assert!(
         a.frame_take(Seat::Wizard, &code, VERIFIER, 1_000 + HANDOFF_TTL)
@@ -320,7 +320,7 @@ fn a_frame_code_is_dead_after_a_minute() {
 fn a_frame_session_ends_when_idle() {
     let a = auth();
     let code = a
-        .frame_code(Seat::Wizard, &janit(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_000)
         .unwrap();
     let id = a.frame_take(Seat::Wizard, &code, VERIFIER, 1_000).unwrap();
     assert!(a.frame_person(Seat::Wizard, &id, 1_000 + IDLE).is_some());
@@ -334,9 +334,9 @@ fn a_frame_session_ends_when_idle() {
 #[test]
 fn sign_out_ends_frame_sessions() {
     let a = auth();
-    let landing = a.session_for(janit(), 1_000).unwrap();
+    let landing = a.session_for(jules(), 1_000).unwrap();
     let code = a
-        .frame_code(Seat::Wizard, &janit(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_000)
         .unwrap();
     let frame = a.frame_take(Seat::Wizard, &code, VERIFIER, 1_001).unwrap();
     let other = Person::new("someone".into(), "gho_other".into());
@@ -357,7 +357,7 @@ fn sign_out_ends_frame_sessions() {
 fn a_frame_session_is_no_cookie_session() {
     let a = auth();
     let code = a
-        .frame_code(Seat::Wizard, &janit(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_000)
         .unwrap();
     let frame = a.frame_take(Seat::Wizard, &code, VERIFIER, 1_001).unwrap();
     assert!(
@@ -386,25 +386,25 @@ fn the_wizard_key_is_compared_whole_and_never_shown() {
 fn a_frame_code_and_session_belong_to_one_seat() {
     let a = auth();
     let code = a
-        .frame_code(Seat::Obeya, &janit(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
         .unwrap();
     // The wrong seat uses the code up, as a wrong verifier does.
     assert_eq!(a.frame_take(Seat::Wizard, &code, VERIFIER, 1_001), None);
     assert_eq!(a.frame_take(Seat::Obeya, &code, VERIFIER, 1_001), None);
     let code = a
-        .frame_code(Seat::Obeya, &janit(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
         .unwrap();
     let id = a.frame_take(Seat::Obeya, &code, VERIFIER, 1_001).unwrap();
     assert_eq!(
         a.frame_person(Seat::Obeya, &id, 1_002).unwrap().login,
-        "janit"
+        "jules"
     );
     assert!(a.frame_person(Seat::Wizard, &id, 1_002).is_none());
     assert!(a.frame_alive(Seat::Obeya, &id, 1_002));
     assert!(!a.frame_alive(Seat::Wizard, &id, 1_002));
     // Ending it takes its own seat too, and ends that one session alone.
     let code = a
-        .frame_code(Seat::Obeya, &janit(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
         .unwrap();
     let other = a.frame_take(Seat::Obeya, &code, VERIFIER, 1_001).unwrap();
     assert!(!a.frame_end(Seat::Wizard, &id));
@@ -472,7 +472,7 @@ fn state_of(url: &str) -> &str {
 #[test]
 fn the_chat_s_hand_off_is_as_before() {
     let a = with_sites();
-    let landing = a.session_for(janit(), 1_000).unwrap();
+    let landing = a.session_for(jules(), 1_000).unwrap();
     let cookie = format!("{COOKIE}={landing}");
     let asked = a
         .ask("http://chat.tehas", "/acme-web/ticket/7", 1_000)
@@ -494,7 +494,7 @@ fn the_chat_s_hand_off_is_as_before() {
 #[test]
 fn a_github_sign_in_s_state_is_no_hand_off() {
     let a = with_sites();
-    let landing = a.session_for(janit(), 1_000).unwrap();
+    let landing = a.session_for(jules(), 1_000).unwrap();
     let started = a
         .start(
             "http://industry.tehas",
@@ -599,7 +599,7 @@ fn an_https_host_site_reads_its_prefixed_cookie_alone() {
         .with_factories(["acme-web".to_owned()])
         .with_host_sites(true);
     let site = "https://acme-web-host.example.org";
-    let landing = a.session_for(janit(), 1_000).unwrap();
+    let landing = a.session_for(jules(), 1_000).unwrap();
     let asked = a.ask(site, "/ticket/7", 1_000).unwrap();
     let to = a
         .pass(
@@ -635,8 +635,233 @@ fn an_https_host_site_reads_its_prefixed_cookie_alone() {
     let mine = format!("{HOST_COOKIE}={id}");
     assert_eq!(
         a.person_at(site, Some(&mine), 1_003).unwrap().login,
-        "janit"
+        "jules"
     );
     a.sign_out_at(site, Some(&mine));
     assert!(a.person_at(site, Some(&mine), 1_004).is_none());
+}
+
+// --- The id source (IND-G10 S8) ------------------------------------------
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use workshop_auth::IdSource;
+
+/// The id `n` takes in the shape the rules keep: 64 lowercase hex
+/// characters, so a cookie holding one reads back.
+fn hid(n: u32) -> String {
+    format!("{n:064x}")
+}
+
+/// A source that counts, so the states, nonces, codes and session ids of a
+/// flow are known to the test.
+#[derive(Default)]
+struct Counting(AtomicU32);
+
+impl IdSource for Counting {
+    fn next_id(&self) -> Result<String, String> {
+        Ok(hid(self.0.fetch_add(1, Ordering::Relaxed)))
+    }
+}
+
+/// A source that has none.
+struct NoIds;
+
+impl IdSource for NoIds {
+    fn next_id(&self) -> Result<String, String> {
+        Err("no ids left".to_owned())
+    }
+}
+
+#[test]
+fn a_sign_in_walks_on_ids_from_the_source_it_was_given() {
+    let a = Auth::new(sites()).with_ids(Counting::default());
+    let site = sites().site(false);
+    let s = a.start(&site, "/acme-web", 1_000, link(&site)).unwrap();
+    assert!(s.url.contains(&format!("state={}", hid(0))), "{}", s.url);
+    assert_eq!(s.nonce, hid(1));
+    let f = a
+        .finish(
+            &site,
+            "good",
+            &hid(0),
+            Some(&format!("{NONCE}={}", s.nonce)),
+            1_001,
+        )
+        .unwrap();
+    assert_eq!((f.code.as_str(), f.path.as_str()), ("good", "/acme-web"));
+    let landing = a.open_session(jules(), 1_002).unwrap();
+    assert_eq!(landing, hid(2));
+    assert_eq!(
+        a.person(Some(&format!("{COOKIE}={landing}")), 1_003)
+            .unwrap()
+            .login,
+        "jules"
+    );
+}
+
+#[test]
+fn a_hand_off_and_a_frame_walk_on_counting_ids() {
+    let a = Auth::new(sites())
+        .with_ids(Counting::default())
+        .with_factories(["acme-web".to_owned()]);
+    let landing = a.session_for(jules(), 1_000).unwrap();
+    assert_eq!(landing, hid(0));
+    let asked = a
+        .ask("http://chat.tehas", "/acme-web/ticket/7", 1_000)
+        .unwrap();
+    assert_eq!(state_of(&asked.url), hid(1));
+    assert_eq!(asked.nonce, hid(2));
+    let to = a
+        .pass(
+            state_of(&asked.url),
+            Some(&format!("{COOKIE}={landing}")),
+            1_001,
+        )
+        .unwrap()
+        .unwrap();
+    let code = to.split("code=").nth(1).unwrap();
+    assert_eq!(code, hid(3));
+    let (chat, back) = a
+        .take(
+            "http://chat.tehas",
+            code,
+            Some(&format!("{NONCE}={}", asked.nonce)),
+            1_002,
+        )
+        .unwrap();
+    assert_eq!(chat, hid(4));
+    assert_eq!(back, "/acme-web/ticket/7");
+    let code = a
+        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_003)
+        .unwrap();
+    assert_eq!(code, hid(5));
+    let frame = a.frame_take(Seat::Wizard, &code, VERIFIER, 1_004).unwrap();
+    assert_eq!(frame, hid(6));
+    assert_eq!(
+        a.frame_person(Seat::Wizard, &frame, 1_005).unwrap().login,
+        "jules"
+    );
+}
+
+#[test]
+fn a_source_without_ids_stops_the_flows_that_need_one() {
+    let a = Auth::new(sites()).with_ids(NoIds);
+    let site = sites().site(false);
+    assert_eq!(
+        a.start(&site, "/", 1_000, link(&site)).unwrap_err(),
+        "no ids left"
+    );
+    assert_eq!(a.pending(), 0, "no state was kept");
+    assert_eq!(
+        a.ask("http://chat.tehas", "/x", 1_000).unwrap_err(),
+        "no ids left"
+    );
+    assert!(a.session_for(jules(), 1_000).is_err());
+    assert_eq!(
+        a.frame_code(Seat::Wizard, &jules(), "c", 1_000)
+            .unwrap_err(),
+        "no ids left"
+    );
+}
+
+/// A source that counts, as [`Counting`] does, and has only so many ids.
+struct Few(AtomicU32, u32);
+
+impl IdSource for Few {
+    fn next_id(&self) -> Result<String, String> {
+        match self.0.fetch_add(1, Ordering::Relaxed) {
+            n if n < self.1 => Ok(hid(n)),
+            _ => Err("no ids left".to_owned()),
+        }
+    }
+}
+
+/// Each flow that draws an id stops at the draw that fails, and keeps
+/// nothing under an id it did not get. What was used up by then stays used.
+#[test]
+fn a_source_that_runs_out_stops_each_flow_and_keeps_nothing() {
+    let few = |n| {
+        Auth::new(sites())
+            .with_ids(Few(AtomicU32::new(0), n))
+            .with_factories(["acme-web".to_owned()])
+    };
+    let site = sites().site(false);
+    let none = "no ids left";
+    let chat = "http://chat.tehas";
+
+    // The state is drawn and the nonce is not.
+    let a = few(1);
+    assert_eq!(a.start(&site, "/", 1_000, link(&site)).unwrap_err(), none);
+    assert_eq!(a.pending(), 0, "no state was kept");
+    let a = few(1);
+    assert_eq!(a.ask(chat, "/acme-web", 1_000).unwrap_err(), none);
+    assert_eq!(a.pending(), 0, "no state was kept");
+
+    // `pass` has no code to give: the session, the state and the nonce took
+    // the three ids. The state is used up.
+    let a = few(3);
+    let landing = a.session_for(jules(), 1_000).unwrap();
+    let cookie = format!("{COOKIE}={landing}");
+    let asked = a.ask(chat, "/acme-web/ticket/7", 1_000).unwrap();
+    let state = state_of(&asked.url);
+    assert_eq!(a.pass(state, Some(&cookie), 1_001).unwrap_err(), none);
+    assert_ne!(a.pass(state, Some(&cookie), 1_001).unwrap_err(), none);
+
+    // `take` has no session to open. The code is used up.
+    let a = few(4);
+    let landing = a.session_for(jules(), 1_000).unwrap();
+    let cookie = format!("{COOKIE}={landing}");
+    let asked = a.ask(chat, "/acme-web/ticket/7", 1_000).unwrap();
+    let to = a
+        .pass(state_of(&asked.url), Some(&cookie), 1_001)
+        .unwrap()
+        .unwrap();
+    let code = to.split("code=").nth(1).unwrap();
+    let nonce = format!("{NONCE}={}", asked.nonce);
+    assert_eq!(a.take(chat, code, Some(&nonce), 1_002).unwrap_err(), none);
+    assert_ne!(a.take(chat, code, Some(&nonce), 1_002).unwrap_err(), none);
+
+    // `frame_take` has no frame session to open, and opens none under an
+    // empty id. The code is used up.
+    let a = few(1);
+    let code = a
+        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_000)
+        .unwrap();
+    assert_eq!(a.frame_take(Seat::Wizard, &code, VERIFIER, 1_001), None);
+    assert!(a.frame_person(Seat::Wizard, "", 1_001).is_none());
+    assert_eq!(a.frame_take(Seat::Wizard, &code, VERIFIER, 1_001), None);
+}
+
+/// Checks the ids' form, that 32 of them from four `Auth`s all differ, and
+/// that each of their 64 places holds more than one digit. A counter fails
+/// this, one for each `Auth` or one for them all. It does not show where the
+/// ids come from, or that they cannot be guessed.
+#[test]
+fn ids_from_auths_made_without_with_ids_differ_and_vary_at_every_place() {
+    let mut ids = Vec::new();
+    for _ in 0..4 {
+        let a = Auth::new(sites());
+        for _ in 0..8 {
+            let id = a.open_session(jules(), 1_000).unwrap();
+            assert_eq!(
+                a.person(Some(&format!("{COOKIE}={id}")), 1_001)
+                    .unwrap()
+                    .login,
+                "jules"
+            );
+            ids.push(id);
+        }
+    }
+    for id in &ids {
+        assert_eq!(id.len(), 64, "the id keeps its shape");
+        let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        assert!(id.bytes().all(hex), "lowercase hex");
+    }
+    let different: std::collections::BTreeSet<&String> = ids.iter().collect();
+    assert_eq!(different.len(), ids.len(), "no id repeats");
+    for place in 0..64 {
+        let digits: std::collections::BTreeSet<u8> =
+            ids.iter().map(|id| id.as_bytes()[place]).collect();
+        assert!(digits.len() > 1, "place {place} is the same in every id");
+    }
 }

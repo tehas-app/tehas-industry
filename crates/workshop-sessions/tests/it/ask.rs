@@ -366,7 +366,7 @@ fn a_link_joined_to_punctuation_still_opens_its_page() {
         ("see (https://github.com/o/r/pull/8).", "o/r/pull/8"),
         ("https://github.com/o/r/pull/7: it waits", "o/r/pull/7"),
         (
-            "Should @janit merge https://github.com/o/r/pull/18: hand-push, or grant the path?",
+            "Should @jules merge https://github.com/o/r/pull/18: hand-push, or grant the path?",
             "o/r/pull/18",
         ),
     ] {

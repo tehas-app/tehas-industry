@@ -25,8 +25,8 @@ pub enum State {
     /// nobody can see on what. For the fields it stands as a wait does.
     Unreadable,
     NeedsApproval,
-    /// Held for someone: the millwright reserves it (`MW_RESERVED`), or it
-    /// carries industry's cross-project hold. Never marked.
+    /// Held for someone: the millwright reserves it (`MW_RESERVED`). Never
+    /// marked.
     Held,
     /// A pull request that closes it is open: it is in review. Never
     /// marked.

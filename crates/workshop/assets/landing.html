@@ -9,7 +9,8 @@
 <link rel="stylesheet" href="{{ crate::assets::PAGES_CSS }}">
 <link rel="stylesheet" href="{{ crate::assets::THEME_INDUSTRY_CSS }}">
 <link rel="stylesheet" href="{{ crate::assets::CHAT_CSS }}">
-<script type="module" src="{{ crate::assets::LANDING_JS }}"></script>
+{% for path in crate::assets::LANDING_JS_IMPORTS %}<link rel="modulepreload" href="{{ path }}">
+{% endfor %}<script type="module" src="{{ crate::assets::LANDING_JS }}"></script>
 </head>
 <body>
 <header class="topbar">

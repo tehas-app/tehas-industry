@@ -74,6 +74,22 @@ fn a_key_others_can_read_is_refused_naming_the_path() {
 }
 
 #[test]
+fn a_key_with_special_bits_is_refused() {
+    let dir = TestDir::new("fleet-init-keys-special");
+    let keys_dir = approval::key_dir(&dir);
+    approval::init_key(&keys_dir, "tehas", None).unwrap();
+    let file = approval::key_file(&keys_dir, "tehas");
+    // A key's file holds bytes and never runs: the setuid, setgid and
+    // sticky bits are refused, though the low nine bits read private.
+    for special in [0o4600, 0o2600, 0o1600, 0o4700] {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(special)).unwrap();
+        let e = approval::load_key(&keys_dir, "tehas", None).unwrap_err();
+        assert!(e.contains(&file.display().to_string()), "{e}");
+        assert!(e.contains("chmod 600"), "{e}");
+    }
+}
+
+#[test]
 fn a_loose_key_stops_the_commit_before_any_command_runs() {
     let dir = TestDir::new("fleet-init-keys-first");
     let keys_dir = approval::key_dir(&dir);

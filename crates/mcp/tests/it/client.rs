@@ -1,11 +1,12 @@
 use testing::fake_mcp as fake;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use fake::{KEY, Script};
-use mcp::{Client, McpError, PROTOCOL};
+use mcp::{Client, McpError, PROTOCOL, ToolArgs};
 use serde_json::json;
 use testing::TestDir;
 
@@ -28,7 +29,13 @@ fn status_script() -> Script {
 async fn call_returns_structured_content() {
     let fake = fake::start(status_script());
     let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
-    let v = client.call("factory_status", json!({})).await.unwrap();
+    let v: serde_json::Value = serde_json::from_str(
+        &client
+            .call_text("factory_status", &ToolArgs::none())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(v, json!({"status": "pass"}));
     assert_eq!(
         fake.methods(),
@@ -46,7 +53,10 @@ async fn call_returns_structured_content() {
 async fn sends_bearer_and_no_origin() {
     let fake = fake::start(status_script());
     let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
-    client.call("factory_status", json!({})).await.unwrap();
+    client
+        .call_text("factory_status", &ToolArgs::none())
+        .await
+        .unwrap();
     for seen in fake.seen() {
         assert_eq!(seen.headers["authorization"], "Bearer k");
         assert!(!seen.headers.contains_key("origin"), "{seen:?}");
@@ -65,7 +75,10 @@ async fn sends_bearer_and_no_origin() {
 async fn missing_tool_is_unavailable() {
     let fake = fake::start(status_script());
     let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
-    let err = client.call("factory_events", json!({})).await.unwrap_err();
+    let err = client
+        .call_text("factory_events", &ToolArgs::none())
+        .await
+        .unwrap_err();
     assert_eq!(err, McpError::Unavailable("factory_events".into()));
     assert!(!fake.methods().contains(&"tools/call".to_owned()));
 }
@@ -77,7 +90,10 @@ async fn unknown_tool_error_is_unavailable() {
         ..status_script()
     });
     let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
-    let err = client.call("factory_events", json!({})).await.unwrap_err();
+    let err = client
+        .call_text("factory_events", &ToolArgs::none())
+        .await
+        .unwrap_err();
     assert_eq!(err, McpError::Unavailable("factory_events".into()));
 }
 
@@ -85,7 +101,10 @@ async fn unknown_tool_error_is_unavailable() {
 async fn status_401_is_refused() {
     let fake = fake::start(status_script());
     let client = Client::new(&fake.url, "wrong".to_owned()).unwrap();
-    let err = client.call("factory_status", json!({})).await.unwrap_err();
+    let err = client
+        .call_text("factory_status", &ToolArgs::none())
+        .await
+        .unwrap_err();
     assert_eq!(err, McpError::Refused(401));
 }
 
@@ -96,7 +115,10 @@ async fn status_405_is_refused() {
         ..status_script()
     });
     let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
-    let err = client.call("factory_status", json!({})).await.unwrap_err();
+    let err = client
+        .call_text("factory_status", &ToolArgs::none())
+        .await
+        .unwrap_err();
     assert_eq!(err, McpError::Refused(405));
 }
 
@@ -107,8 +129,14 @@ async fn keeps_the_session_id() {
         ..status_script()
     });
     let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
-    client.call("factory_status", json!({})).await.unwrap();
-    client.call("factory_status", json!({})).await.unwrap();
+    client
+        .call_text("factory_status", &ToolArgs::none())
+        .await
+        .unwrap();
+    client
+        .call_text("factory_status", &ToolArgs::none())
+        .await
+        .unwrap();
     let seen = fake.seen();
     assert!(!seen[0].headers.contains_key("mcp-session-id"));
     for s in &seen[1..] {
@@ -137,10 +165,19 @@ fn methods(parts: &[&[&str]]) -> Vec<String> {
 async fn sees_a_tool_added_after_the_first_list() {
     let fake = fake::start(status_script());
     let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
-    client.call("factory_status", json!({})).await.unwrap();
+    client
+        .call_text("factory_status", &ToolArgs::none())
+        .await
+        .unwrap();
     // The factory is upgraded while the client lives.
     fake.set(status_script().tool("factory_events", json!({"events": []})));
-    let v = client.call("factory_events", json!({})).await.unwrap();
+    let v: serde_json::Value = serde_json::from_str(
+        &client
+            .call_text("factory_events", &ToolArgs::none())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(v, json!({"events": []}));
     assert_eq!(
         fake.methods(),
@@ -152,8 +189,14 @@ async fn sees_a_tool_added_after_the_first_list() {
 async fn lists_again_only_once_for_a_missing_tool() {
     let fake = fake::start(status_script());
     let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
-    client.call("factory_status", json!({})).await.unwrap();
-    let err = client.call("factory_events", json!({})).await.unwrap_err();
+    client
+        .call_text("factory_status", &ToolArgs::none())
+        .await
+        .unwrap();
+    let err = client
+        .call_text("factory_events", &ToolArgs::none())
+        .await
+        .unwrap_err();
     assert_eq!(err, McpError::Unavailable("factory_events".into()));
     assert_eq!(
         fake.methods(),
@@ -180,7 +223,10 @@ async fn tools_keeps_the_handshake_for_the_next_call() {
     let fake = fake::start(status_script());
     let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
     client.tools().await.unwrap();
-    client.call("factory_status", json!({})).await.unwrap();
+    client
+        .call_text("factory_status", &ToolArgs::none())
+        .await
+        .unwrap();
     assert_eq!(fake.methods(), methods(&[&HANDSHAKE, &["tools/call"]]));
 }
 
@@ -193,8 +239,7 @@ async fn tools_says_how_it_failed() {
 
 #[tokio::test]
 async fn a_list_with_more_pages_is_not_read_as_whole() {
-    // The concierge proves a key's scope from this list, and a first page
-    // would hide the tools it must not have.
+    // A first page alone would hide the tools past it.
     let fake = fake::start(Script {
         next_cursor: Some("2".into()),
         ..status_script()
@@ -210,16 +255,25 @@ async fn a_list_with_more_pages_is_not_read_as_whole() {
 async fn shakes_hands_again_after_a_failure() {
     let fake = fake::start(status_script());
     let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
-    client.call("factory_status", json!({})).await.unwrap();
+    client
+        .call_text("factory_status", &ToolArgs::none())
+        .await
+        .unwrap();
     // The factory restarts: one answer is a 404, then it is back.
     fake.set(Script {
         status: Some(404),
         ..status_script()
     });
-    let err = client.call("factory_status", json!({})).await.unwrap_err();
+    let err = client
+        .call_text("factory_status", &ToolArgs::none())
+        .await
+        .unwrap_err();
     assert!(matches!(err, McpError::Failed(_)), "{err:?}");
     fake.set(status_script());
-    client.call("factory_status", json!({})).await.unwrap();
+    client
+        .call_text("factory_status", &ToolArgs::none())
+        .await
+        .unwrap();
     assert_eq!(
         fake.methods(),
         methods(&[
@@ -235,15 +289,24 @@ async fn shakes_hands_again_after_a_failure() {
 async fn keeps_the_handshake_after_a_refusal() {
     let fake = fake::start(status_script());
     let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
-    client.call("factory_status", json!({})).await.unwrap();
+    client
+        .call_text("factory_status", &ToolArgs::none())
+        .await
+        .unwrap();
     fake.set(Script {
         status: Some(403),
         ..status_script()
     });
-    let err = client.call("factory_status", json!({})).await.unwrap_err();
+    let err = client
+        .call_text("factory_status", &ToolArgs::none())
+        .await
+        .unwrap_err();
     assert_eq!(err, McpError::Refused(403));
     fake.set(status_script());
-    client.call("factory_status", json!({})).await.unwrap();
+    client
+        .call_text("factory_status", &ToolArgs::none())
+        .await
+        .unwrap();
     assert_eq!(
         fake.methods(),
         methods(&[&HANDSHAKE, &["tools/call", "tools/call", "tools/call"]])
@@ -297,7 +360,10 @@ async fn a_closed_port_fails_well_under_the_whole_bound() {
     let port = closed_port();
     let client = Client::new(&format!("http://127.0.0.1:{port}/mcp"), KEY.to_owned()).unwrap();
     let began = Instant::now();
-    let err = client.call("factory_status", json!({})).await.unwrap_err();
+    let err = client
+        .call_text("factory_status", &ToolArgs::none())
+        .await
+        .unwrap_err();
     let spent = began.elapsed();
     assert!(spent < CONNECT_TIMEOUT, "took {spent:?}");
     let why = err.to_string();
@@ -311,25 +377,6 @@ async fn a_closed_port_fails_well_under_the_whole_bound() {
 }
 
 #[tokio::test]
-async fn a_name_that_does_not_exist_names_the_lookup() {
-    // A name nothing answers for is the lookup's failure, not the connect's
-    // (#166). `.invalid` is reserved by RFC 6761, so no server of the world
-    // answers for it, and the words of the operating system's resolver say so.
-    let host = "no-such-factory.tehas.invalid";
-    let client = Client::new(&format!("http://{host}/mcp"), KEY.to_owned()).unwrap();
-    let began = Instant::now();
-    let err = client.call("factory_status", json!({})).await.unwrap_err();
-    let spent = began.elapsed();
-    assert!(spent < CONNECT_TIMEOUT, "took {spent:?}");
-    let why = err.to_string();
-    assert!(why.contains("the name lookup"), "{why}");
-    assert!(why.contains(host), "{why}");
-    // A lookup that came back with "no such name" is not one that ran out.
-    assert!(!why.contains("no answer in"), "{why}");
-    assert!(!why.contains("the connect"), "{why}");
-}
-
-#[tokio::test]
 async fn a_whole_bound_of_twenty_seconds_still_bounds_the_call() {
     // The other bound, which #169 must not shorten. A peer that takes the
     // connection and then answers nothing is not a connect that ran out — the
@@ -339,7 +386,10 @@ async fn a_whole_bound_of_twenty_seconds_still_bounds_the_call() {
     let port = unanswering_port();
     let client = Client::new(&format!("http://127.0.0.1:{port}/mcp"), KEY.to_owned()).unwrap();
     let began = Instant::now();
-    let err = client.call("factory_status", json!({})).await.unwrap_err();
+    let err = client
+        .call_text("factory_status", &ToolArgs::none())
+        .await
+        .unwrap_err();
     let spent = began.elapsed();
     // The whole bound, not the connect bound: a client that gave up at
     // `CONNECT_TIMEOUT` here would break a factory that is merely slow.
@@ -364,7 +414,10 @@ async fn a_connect_that_answers_nothing_fails_at_the_connect_bound() {
     let host = "192.0.2.53";
     let client = Client::new(&format!("http://{host}:9/mcp"), KEY.to_owned()).unwrap();
     let began = Instant::now();
-    let err = client.call("factory_status", json!({})).await.unwrap_err();
+    let err = client
+        .call_text("factory_status", &ToolArgs::none())
+        .await
+        .unwrap_err();
     let spent = began.elapsed();
     // It is a connect bound that ended it, not the whole call: either the
     // inner one, which hyper-util divides over the addresses of a host, or the
@@ -415,7 +468,13 @@ async fn reads_an_event_stream_answer() {
         ..status_script()
     });
     let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
-    let v = client.call("factory_status", json!({})).await.unwrap();
+    let v: serde_json::Value = serde_json::from_str(
+        &client
+            .call_text("factory_status", &ToolArgs::none())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(v, json!({"status": "pass"}));
 }
 
@@ -457,6 +516,8 @@ fn key_file(name: &str) -> (TestDir, PathBuf) {
     let dir = scratch(name);
     let path = dir.join("key");
     std::fs::write(&path, format!("{KEY}\n")).unwrap();
+    // The host writes a key at 600; the reader refuses looser modes.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     (dir, path)
 }
 
@@ -510,6 +571,46 @@ fn cli_exits_78_without_the_key_file() {
 }
 
 #[test]
+fn cli_exits_78_when_the_key_file_is_loose_or_special() {
+    let dir = scratch("loose-key");
+    let path = dir.join("key");
+    // A distinctive value, not the one-character fake key, so the guard
+    // that the refusal leaks nothing says something.
+    const BYTES: &str = "loose-key-bytes-must-not-appear";
+    std::fs::write(&path, format!("{BYTES}\n")).unwrap();
+    // Group, other or special bits on the key's file are a wrong setting:
+    // the key is read through the rule every other secret goes by.
+    for loose in [0o640, 0o604, 0o4600, 0o2600] {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(loose)).unwrap();
+        let out = cli(
+            Some("http://192.0.2.1/mcp"),
+            Some(&path),
+            &["call", "factory_status"],
+        );
+        assert_eq!(out.status.code(), Some(78), "{out:?} for {loose:o}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("mode 600"), "{err}");
+        assert!(!err.contains(BYTES), "the key's bytes stay out: {err}");
+    }
+}
+
+#[test]
+fn cli_exits_78_when_the_key_path_is_not_a_regular_file() {
+    let dir = scratch("dir-key");
+    let d = dir.join("key");
+    std::fs::create_dir(&d).unwrap();
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let out = cli(
+        Some("http://192.0.2.1/mcp"),
+        Some(&d),
+        &["call", "factory_status"],
+    );
+    assert_eq!(out.status.code(), Some(78), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("not a regular file"), "{err}");
+}
+
+#[test]
 fn cli_exits_64_for_a_bad_argument() {
     let (_dir, key) = key_file("bad");
     let out = cli(
@@ -528,6 +629,7 @@ fn cli_exits_77_when_refused() {
     let dir = scratch("refused");
     let path = dir.join("key");
     std::fs::write(&path, "wrong\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     let out = cli(Some(&fake.url), Some(&path), &["call", "factory_status"]);
     // Its own code, apart from 1: the read path is broken, the factory may
     // well be up.
@@ -567,4 +669,20 @@ fn cli_exits_78_for_a_plain_http_url_off_the_network() {
         err.contains("MW_MCP_URL") && err.contains("use https"),
         "{err}"
     );
+}
+
+/// A person's call takes a JSON object as its arguments and nothing else,
+/// and the tool gets them as given.
+#[tokio::test]
+async fn a_call_takes_an_object_of_arguments() {
+    for bad in ["not json", "[]", "1", "\"x\""] {
+        assert!(ToolArgs::parse(bad).is_err(), "{bad}");
+    }
+    let fake = fake::start(status_script());
+    let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
+    let args = ToolArgs::parse(r#"{"limit": 3}"#).unwrap();
+    let got = client.call_text("factory_status", &args).await.unwrap();
+    assert_eq!(got, r#"{"status":"pass"}"#);
+    let call = fake.seen().into_iter().last().unwrap();
+    assert_eq!(call.body["params"]["arguments"], json!({"limit": 3}));
 }

@@ -1,0 +1,14 @@
+[
+  {
+    "from": "query without sudo: the socket refuses a user who may not use it",
+    "argv": [
+      "incus",
+      "query",
+      "/1.0/instances/industry-record-x/state"
+    ],
+    "status": 1,
+    "stdout": "Usage: incus query [<remote>:]<API path>\n                   ┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅\n\n",
+    "stderr": "Error: You don't have the needed permissions to talk to the incus daemon (socket path: /var/lib/incus/unix.socket)",
+    "ms": 482
+  }
+]

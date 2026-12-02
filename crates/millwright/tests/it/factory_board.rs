@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
+use factory_api::{History, Status};
 use millwright::Said;
 use millwright::factory::read::{self, Found};
 use millwright::factory::{self, Chain, Park};
@@ -178,6 +179,174 @@ async fn queued_leaves_out_running_stopped_and_held() {
     );
 }
 
+/// The sweep's reads: the host's answers as given, and GitHub's from the
+/// site, each named in `asked` as the sweep comes to it, and each line the
+/// sweep gives out after the read it came from.
+struct Reads {
+    site: Arc<dyn Site>,
+    rt: tokio::runtime::Runtime,
+    history: String,
+    asked: std::cell::RefCell<Vec<&'static str>>,
+}
+
+impl Reads {
+    fn new(site: Arc<dyn Site>, history: serde_json::Value) -> Reads {
+        Reads {
+            site,
+            rt: millwright::site_runtime().unwrap(),
+            history: serde_json::json!({"api": 1, "runs": history}).to_string(),
+            asked: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    fn ask(&self, what: &'static str) {
+        self.asked.borrow_mut().push(what);
+    }
+
+    /// The sweep's exit code, and its lines as given out joined by `|`,
+    /// each after `>` and the read it came after, so a line held to the
+    /// end shows.
+    fn sweep(&self) -> (u8, String) {
+        self.tagged(|out| factory::sweep(self, "t1", "30", out))
+    }
+
+    /// `verb`'s exit code, and the lines it gave out tagged as
+    /// [`Reads::sweep`] says.
+    fn tagged(&self, verb: impl FnOnce(&mut dyn FnMut(&str)) -> u8) -> (u8, String) {
+        let mut lines = Vec::new();
+        let code = verb(&mut |l| {
+            let after = self.asked.borrow().last().copied().unwrap_or("");
+            lines.push(format!("{after}>{l}"));
+        });
+        (code, lines.join("|"))
+    }
+}
+
+impl factory::SweepReads for Reads {
+    fn status(&self) -> Result<Status, String> {
+        self.ask("status");
+        let mut status: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../vendor/tehas/api/status.quiet.json"
+        ))
+        .unwrap();
+        let changed = serde_json::json!({"api": 1, "stale": false, "state": "warn",
+            "reasons": ["a", "b"], "demand": {"waiting": 1}, "room": {"cycles": 3, "slice": 2}});
+        for (k, v) in changed.as_object().unwrap() {
+            status[k] = v.clone();
+        }
+        Status::parse(&status.to_string()).map_err(|e| e.to_string())
+    }
+
+    fn dispatch_log(&self) -> String {
+        self.ask("log");
+        "2026-01-01T10:00:00Z skip #4: a planning session is open on it\n".into()
+    }
+
+    fn queued(&self, held: &[String]) -> Result<usize, String> {
+        self.ask("queued");
+        self.rt
+            .block_on(factory::queued(&self.site, &Said::default(), held))
+    }
+
+    fn stopped(&self) -> Result<Vec<String>, String> {
+        self.ask("stopped");
+        self.rt
+            .block_on(factory::stops(&self.site, &Said::default()))
+    }
+
+    fn history(&self) -> Result<History, String> {
+        self.ask("history");
+        History::parse(&self.history).map_err(|e| e.to_string())
+    }
+
+    fn disk(&self) -> String {
+        self.ask("disk");
+        "fs /home/tehas 1024 9216 /\n".into()
+    }
+}
+
+/// The sweep's issues: 1 and 4 ready, 4 held by the dispatcher's last
+/// poll; 5 stopped when the factory marked it, 6 stopped with no event of
+/// the mark, its newest work run a start the factory refused.
+fn swept() -> World {
+    world()
+        .ticket(1, |t| t.mark(APPROVE))
+        .ticket(4, |t| t.mark(APPROVE))
+        .ticket(5, |t| {
+            t.mark(NEEDS_PERSON).event(
+                Happened::Marked(NEEDS_PERSON),
+                Some("f-bot"),
+                Some(At::new(JAN1 + 3600)),
+            )
+        })
+        .ticket(6, |t| t.mark(NEEDS_PERSON))
+}
+
+fn refused_6() -> serde_json::Value {
+    serde_json::json!([
+        {"kind": "work", "issue": 5, "outcome": "parked", "progress": {"step": "develop"}},
+        {"kind": "work", "issue": 6, "outcome": "refused"}
+    ])
+}
+
+/// The sweep's lines as the verb prints them, in order, with GitHub
+/// answering: the factory's status, the queue less what the dispatcher
+/// holds, each stop with `refused` where the history says so, the disk,
+/// and 0.
+#[test]
+fn the_sweep_prints_health_room_demand_queue_stops_and_disk_and_exits_0() {
+    let w = swept();
+    let reads = Reads::new(site(&w), refused_6());
+    assert_eq!(
+        reads.sweep(),
+        (
+            0,
+            "status>health warn a; b|status>free 2|status>waiting 1|queued>queued 1|\
+             history>stopped 5 2026-01-01T01:00:00Z|history>stopped 6 2026-01-01T00:00:00Z refused|\
+             disk>disk / 1024 9216 30"
+                .into()
+        )
+    );
+    assert_eq!(
+        *reads.asked.borrow(),
+        ["status", "log", "queued", "stopped", "history", "disk"]
+    );
+    assert!(w.wrote().is_empty(), "the sweep writes nothing");
+    // No stops: the history is not asked, and the disk still comes last.
+    let w = world().ticket(1, |t| t.mark(APPROVE));
+    let reads = Reads::new(site(&w), refused_6());
+    assert_eq!(
+        reads.sweep(),
+        (
+            0,
+            "status>health warn a; b|status>free 2|status>waiting 1|queued>queued 1|\
+             disk>disk / 1024 9216 30"
+                .into()
+        )
+    );
+    assert!(!reads.asked.borrow().contains(&"history"));
+}
+
+/// Stops GitHub did not give end the lines after the queue, with 1: no
+/// stop and no disk line that would read as none.
+#[test]
+fn the_sweep_ends_at_stops_not_read_with_1() {
+    let w = swept();
+    let s = faulty(&w, Op::Board(BoardOp::OpenWork), Fault::Cut);
+    let reads = Reads::new(s, refused_6());
+    assert_eq!(
+        reads.sweep(),
+        (
+            1,
+            "status>health warn a; b|status>free 2|status>waiting 1|queued>queued 1".into()
+        )
+    );
+    assert_eq!(
+        *reads.asked.borrow(),
+        ["status", "log", "queued", "stopped"]
+    );
+}
+
 // park-evidence.
 
 /// Issue 12 after its last run ended on the second: alice put tehas:ready
@@ -249,6 +418,133 @@ async fn park_evidence_names_a_persons_label_changes_since_the_end_and_the_newes
             format!("2026-01-03T00:00:00Z unlabeled {ready} by alice"),
             format!("2026-01-05T00:00:00Z labeled {ready} by alice"),
         ]
+    );
+}
+
+impl Reads {
+    /// park-evidence 12's exit code and its lines, as [`Reads::sweep`].
+    fn park_evidence(&self) -> (u8, String) {
+        self.tagged(|out| factory::park_evidence(self, "t1", 12, "30", out))
+    }
+}
+
+impl factory::ParkReads for Reads {
+    fn disk(&self) -> String {
+        self.ask("disk");
+        "fs /home/tehas 1024 9216 /\n".into()
+    }
+
+    fn runs(&self, n: u64) -> Result<History, String> {
+        assert_eq!(n, 12);
+        self.ask("runs");
+        History::parse(&self.history).map_err(|e| e.to_string())
+    }
+
+    fn park(&self, n: u64, end: Option<At>) -> Result<Park, String> {
+        self.ask("park");
+        self.rt
+            .block_on(factory::park(&self.site, &Said::default(), n, end))
+    }
+
+    fn failing(&self, n: u64, out: &mut dyn FnMut(&str)) -> u8 {
+        self.ask("failing");
+        out(&format!("run /home/tehas/tehas/logs/work-{n}-2.jsonl"));
+        out("      2 FAILED: test/a_test.sh: one");
+        0
+    }
+
+    fn branch(&self, n: u64, out: &mut dyn FnMut(&str)) -> u8 {
+        self.ask("branch");
+        out(&format!("feature/issue-{n}-fix"));
+        // The branch's exit is not the verb's.
+        1
+    }
+
+    fn uncommitted(&self, _: u64, out: &mut dyn FnMut(&str)) -> u8 {
+        self.ask("uncommitted");
+        out("none");
+        // A code no other section gives: the verb's exit is this one's.
+        3
+    }
+}
+
+/// park-evidence's lines as the verb prints them, in order, with GitHub
+/// answering: the disk, the last runs, a person's label changes since the
+/// last end (the second), the newest park comment, and the host's three
+/// sections; the exit is the last section's, 3, not the others' 0 and 1.
+#[test]
+fn park_evidence_reads_the_disk_the_runs_the_labels_and_the_comment() {
+    let w = parked();
+    let ready = site(&w).mark_name(&APPROVE);
+    let reads = Reads::new(site(&w), parked_runs());
+    assert_eq!(
+        reads.park_evidence(),
+        (
+            3,
+            format!(
+                ">== disk now (bytes: mount, free, total, floor)|disk>disk / 1024 9216 30|\
+                 disk>== last runs|\
+                 runs>2026-01-01T00:00:00Z done step=develop cap=- kind=- provider=false|\
+                 runs>2026-01-02T00:00:00Z parked step=review cap=verify-failed kind=test provider=true|\
+                 runs>== label changes by a person since the last end|\
+                 park>2026-01-03T00:00:00Z unlabeled {ready} by alice|\
+                 park>tehas:ready was taken off by a person: leave the issue out of the queue|\
+                 park>== park comment|park>cycle stopped: newest|\
+                 park>== failing checks (gate lines from the newest run)|\
+                 failing>run /home/tehas/tehas/logs/work-12-2.jsonl|\
+                 failing>      2 FAILED: test/a_test.sh: one|\
+                 failing>== the run's branch against main|branch>feature/issue-12-fix|\
+                 branch>== uncommitted work in the kept worktree|uncommitted>none"
+            )
+        )
+    );
+    assert_eq!(
+        *reads.asked.borrow(),
+        ["disk", "runs", "park", "failing", "branch", "uncommitted"]
+    );
+    assert!(w.wrote().is_empty(), "park-evidence writes nothing");
+}
+
+/// Issue 12's runs: done on the first, parked on the second.
+fn parked_runs() -> serde_json::Value {
+    serde_json::json!([
+        {"kind": "work", "issue": 12, "ended": "2026-01-01T00:00:00Z", "outcome": "done",
+         "progress": {"step": "develop"}, "provider": false},
+        {"kind": "work", "issue": 12, "ended": "2026-01-02T00:00:00Z", "outcome": "parked",
+         "progress": {"step": "review"}, "cap": "verify-failed", "failureKind": "test",
+         "provider": true}
+    ])
+}
+
+/// A park read GitHub did not give prints no label change and no comment,
+/// which would read as none, and still the host's sections; 2 whatever
+/// the last section's exit.
+#[test]
+fn park_evidence_with_the_park_not_read_prints_the_host_and_exits_2() {
+    let w = parked();
+    let s = faulty(&w, Op::Board(BoardOp::WorkItem), Fault::Cut);
+    let reads = Reads::new(s, parked_runs());
+    assert_eq!(
+        reads.park_evidence(),
+        (
+            2,
+            ">== disk now (bytes: mount, free, total, floor)|disk>disk / 1024 9216 30|\
+             disk>== last runs|\
+             runs>2026-01-01T00:00:00Z done step=develop cap=- kind=- provider=false|\
+             runs>2026-01-02T00:00:00Z parked step=review cap=verify-failed kind=test provider=true|\
+             runs>== label changes by a person since the last end|\
+             park>== park comment|\
+             park>== failing checks (gate lines from the newest run)|\
+             failing>run /home/tehas/tehas/logs/work-12-2.jsonl|\
+             failing>      2 FAILED: test/a_test.sh: one|\
+             failing>== the run's branch against main|branch>feature/issue-12-fix|\
+             branch>== uncommitted work in the kept worktree|uncommitted>none"
+                .into()
+        )
+    );
+    assert_eq!(
+        *reads.asked.borrow(),
+        ["disk", "runs", "park", "failing", "branch", "uncommitted"]
     );
 }
 

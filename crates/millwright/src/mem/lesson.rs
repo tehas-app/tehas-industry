@@ -59,7 +59,7 @@ fn settings_read(source: &str) -> bool {
 
 /// Whether the text names a setting: MW_ or TEHAS_ before a capital.
 fn names_setting(text: &str) -> bool {
-    ["MW_", "TEHAS_"].iter().any(|p| {
+    [crate::environment::OURS, "TEHAS_"].iter().any(|p| {
         text.match_indices(p).any(|(i, _)| {
             text.as_bytes()
                 .get(i + p.len())
@@ -115,7 +115,7 @@ fn parse_add(mut args: &[String]) -> Result<Add, Stop> {
         "industry" => Scope::Industry,
         "factory" => Scope::Factory,
         s => match s.strip_prefix("trait:") {
-            Some(t) if rubrics::trait_ok(t) => Scope::Trait(t.into()),
+            Some(t) if super::trait_ok(t) => Scope::Trait(t.into()),
             Some(t) => return Err(Stop::bad(format!("not a trait in traits/README.md: {t}"))),
             None => return Err(Stop::usage()),
         },
@@ -357,8 +357,11 @@ fn stale(db: &Connection, s: &Settings, days: i64) -> Result<String, Stop> {
         .collect::<String>();
     let cutoff = format!("strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?{})", n + 4);
     let holds_now = format!("(setting IS NULL OR setting IN ({now_in}))");
-    let names_setting = "((topic || ' ' || rule || ' ' || why) GLOB '*MW_[A-Z]*'
-        OR (topic || ' ' || rule || ' ' || why) GLOB '*TEHAS_[A-Z]*')";
+    let ours = crate::environment::OURS;
+    let names_setting = format!(
+        "((topic || ' ' || rule || ' ' || why) GLOB '*{ours}[A-Z]*'
+        OR (topic || ' ' || rule || ' ' || why) GLOB '*TEHAS_[A-Z]*')"
+    );
     let in_scope = "(scope = 'global' OR (scope = 'industry' AND industry = ?1)
         OR (scope = 'factory' AND industry = ?1 AND factory = ?2)
         OR (scope = 'trait' AND instr(' ' || ?3 || ' ', ' ' || trait || ' ') > 0))";

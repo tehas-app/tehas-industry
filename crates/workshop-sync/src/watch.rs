@@ -26,9 +26,9 @@ use crate::ports::{AnswerFault, Answering, Floor, Orders};
 use crate::store::Store;
 use crate::ticket_chat::Fut;
 use crate::tickets;
+use redact::Known;
 use workshop_sessions::pacer::Input;
 use workshop_sessions::scratch::{self, Reading};
-use workshop_sessions::scrub::Scrub;
 use workshop_sessions::session::Sink;
 
 /// How often the factory's events are read.
@@ -174,6 +174,11 @@ pub trait Hub: Send + Sync {
     fn lineup(&self, f: &str) -> Option<crate::milestones::Lineup>;
     /// The milestones pass filled `f`'s next release from the backlog.
     fn refilled(&self, f: &str, r: crate::milestones::Refilled);
+    /// A sync of `f` read the millwright acts or the logbook of each of
+    /// `issues` changed: each is forgotten from any kept read of it, then
+    /// its streams hear `Change::Ticket`, so the re-read the hint asks for
+    /// is fresh (IND-B82).
+    fn tickets_changed(&self, f: &str, issues: &[u64]);
 }
 
 /// The note for a factory whose tehas has no events tool yet.
@@ -467,7 +472,13 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
     let unsure = tickets::unsure(&r.unread, &unknown);
     let kept = r.view.clone();
     let held = held_says(&r.held, &r.skipped);
-    app.board().open_read(&f.name, r.open);
+    let left_out = r
+        .unread
+        .iter()
+        .map(|(n, o)| (*n, github::outcome_clause(o, github::Speaker::Plain)))
+        .collect();
+    let changed = app.board().open_read(&f.name, r.open, left_out);
+    app.tickets_changed(&f.name, &changed);
     app.board().held_read(&f.name, held.clone());
     app.synced(&f.name, r.view, r.next, r.read_at).await?;
     app.board().line_read(&f.name, r.created, r.running);
@@ -577,8 +588,6 @@ pub enum Want {
     Pi { home: String, projects: Vec<String> },
     /// The settings pull's: code read over `repo` alone (`Scope::Files`).
     Pull { repo: String },
-    /// The patrol's: code read over its targets ([`patrol_grant`]).
-    Patrol { home: String, targets: Vec<String> },
 }
 
 /// Keeps pi's `gh` configuration in `dir` on a fresh token of the
@@ -589,7 +598,7 @@ pub enum Want {
 pub async fn keep_token(
     sites: SiteOf,
     dir: PathBuf,
-    scrub: Scrub,
+    scrub: Known,
     repos: Vec<String>,
     every: Duration,
 ) {
@@ -606,7 +615,7 @@ pub async fn keep_token(
 pub async fn keep_pull_token(
     sites: SiteOf,
     dir: PathBuf,
-    scrub: Scrub,
+    scrub: Known,
     settings_repo: String,
     every: Duration,
 ) {
@@ -641,206 +650,11 @@ pub fn pull_want(settings_repo: &str) -> Result<Want, String> {
     })
 }
 
-/// What the patrol's targets come to: the token over those the factory's
-/// grant covers, those read anonymously because GitHub says they are
-/// public, and those it can read neither way.
-#[derive(Debug, Default)]
-pub struct PatrolGrant {
-    /// The token over the targets in `covered`, if any is.
-    pub token: Option<String>,
-    /// The targets the token covers.
-    pub covered: Vec<String>,
-    /// Targets outside the grant that GitHub says are public: the patrol
-    /// clones them with no token.
-    pub anonymous: Vec<String>,
-    /// Targets outside the grant that read as private (`Forbidden`): the
-    /// patrol cannot clone them. Install the App on each, or leave it out
-    /// of `[patrol] targets`.
-    pub forbidden: Vec<String>,
-}
-
-/// What the patrol last learned of its targets outside the grant: whether
-/// GitHub said each is public, and the token it learned that with. They
-/// are asked again only when a new token is minted, so the anonymous
-/// budget (60 an hour for an address) is not spent every minute.
-#[derive(Debug, Default, Clone)]
-pub struct PatrolSeen {
-    /// The token of the last grant, if it had one.
-    pub token: Option<String>,
-    /// Each target outside the grant: whether GitHub said it is public.
-    pub public: BTreeMap<String, bool>,
-}
-
-/// The patrol's targets as the ports see them (I4 slice 20a). Its token
-/// is minted on `home`'s owner's grant, so a target of another owner is
-/// outside it. The targets of that owner are asked for in one token over
-/// them all (`token_over`, `Scope::Files`), on `home`'s site when `home`
-/// is one of them (the port's set holds the site's own project); when the
-/// grant does not cover one (`Forbidden`, or `NotFound` when GitHub has no
-/// installation for it), each is asked alone. A target outside the grant
-/// is read as `Actor::Anonymous` (`CodeHost::facts`): public, it is cloned
-/// with no token; private, it is `Forbidden` and named, never given a
-/// wider token. That read is made only with a new token or for a target
-/// not read yet (`seen`); a spent or passing failure keeps what `seen`
-/// says, and a target never read is left out until a read answers.
-pub async fn patrol_grant(
-    sites: &SiteOf,
-    home: &str,
-    targets: &[String],
-    seen: &mut PatrolSeen,
-) -> Result<PatrolGrant, String> {
-    use tehas_ports::{Actor, Outcome, ProjectName, Scope};
-    let (owner, _) = github::split_repo(home)?;
-    let mut same: Vec<String> = Vec::new();
-    let mut outside: Vec<String> = Vec::new();
-    for t in targets {
-        let (o, _) = github::split_repo(t)?;
-        let to = if o == owner { &mut same } else { &mut outside };
-        if !to.contains(t) {
-            to.push(t.clone());
-        }
-    }
-    same.sort();
-    outside.sort();
-    let over = |set: Vec<String>| async move {
-        let on = if set.iter().any(|t| t == home) {
-            home.to_owned()
-        } else {
-            set.first().cloned().ok_or_else(|| "no target".to_owned())?
-        };
-        let site = sites(&on)?;
-        let projects: Vec<ProjectName> = set.iter().map(|p| ProjectName::new(p.as_str())).collect();
-        Ok::<_, String>(
-            github_client::ports::blocking(
-                &site,
-                github_client::ports::WORKSHOP_TOKENS,
-                move |h| {
-                    h.identity(&Actor::Ours(Scope::Files))?
-                        .token_over(Scope::Files, &projects)
-                },
-            )
-            .await,
-        )
-    };
-    let not_granted = |o: &Outcome| matches!(o, Outcome::Forbidden | Outcome::NotFound);
-    let mut grant = PatrolGrant::default();
-    if !same.is_empty() {
-        let mut covered = same.clone();
-        let mut got = over(same.clone()).await?;
-        if got.as_ref().err().is_some_and(not_granted) {
-            covered.clear();
-            for t in &same {
-                let site = sites(t)?;
-                let alone = github_client::ports::blocking(
-                    &site,
-                    github_client::ports::WORKSHOP_TOKENS,
-                    |h| h.identity(&Actor::Ours(Scope::Files))?.token(Scope::Files),
-                )
-                .await;
-                match alone {
-                    Ok(_) => covered.push(t.clone()),
-                    Err(o) if not_granted(&o) => outside.push(t.clone()),
-                    Err(o) => {
-                        return Err(format!("the patrol's token for {t}: {}", patrol_words(&o)));
-                    }
-                }
-            }
-            got = if covered.is_empty() {
-                Err(Outcome::Forbidden)
-            } else {
-                over(covered.clone()).await?
-            };
-        }
-        match got {
-            Ok(t) => {
-                grant.token = Some(t.secret.expose().to_owned());
-                grant.covered = covered;
-            }
-            Err(Outcome::Forbidden) if covered.is_empty() => {}
-            Err(o) => return Err(format!("the patrol's token: {}", patrol_words(&o))),
-        }
-    }
-    outside.sort();
-    let fresh = grant.token != seen.token;
-    for t in outside {
-        let public = match seen.public.get(&t).copied() {
-            Some(p) if !fresh => Some(p),
-            last => {
-                let site = sites(&t)?;
-                let facts = github_client::ports::blocking(
-                    &site,
-                    github_client::ports::WORKSHOP_TOKENS,
-                    |h| h.code_host(&Actor::Anonymous)?.facts(),
-                )
-                .await;
-                match facts {
-                    Ok(f) => Some(f.public),
-                    Err(Outcome::NotFound | Outcome::Forbidden) => Some(false),
-                    Err(Outcome::Spent { .. } | Outcome::Unavailable { .. }) => last,
-                    Err(o) => return Err(format!("whether {t} is public: {}", patrol_words(&o))),
-                }
-            }
-        };
-        match public {
-            Some(true) => grant.anonymous.push(t.clone()),
-            Some(false) => grant.forbidden.push(t.clone()),
-            None => {}
-        }
-        if let Some(p) = public {
-            seen.public.insert(t, p);
-        }
-    }
-    seen.token.clone_from(&grant.token);
-    Ok(grant)
-}
-
-/// An outcome of tehas's ports in a log line, in our words.
-fn patrol_words(o: &tehas_ports::Outcome) -> &'static str {
-    use tehas_ports::Outcome;
-    match o {
-        Outcome::NotFound => "GitHub has no such repository or installation",
-        Outcome::Conflict(_) => "it changed meanwhile",
-        Outcome::Refused(_) => "GitHub refused it",
-        Outcome::Forbidden => "the App may not do this",
-        Outcome::SignedOut => "the App's credential is no longer good",
-        Outcome::Spent { .. } => "GitHub's budget for it is spent for now",
-        Outcome::Unavailable { .. } => "GitHub could not be reached",
-        Outcome::Unread(_) => "GitHub's answer could not be read",
-    }
-}
-
-/// Keeps the patrol's own `gh` configuration in `dir` on a fresh token of
-/// [`patrol_grant`]. A session clones its targets with it (`MW_PATROL_GH`);
-/// pi's own token keeps covering the factories alone. pi runs as the same
-/// user, so `scrub` is told each token too.
-pub async fn keep_patrol_token(
-    sites: SiteOf,
-    dir: PathBuf,
-    scrub: Scrub,
-    home: String,
-    targets: Vec<String>,
-    every: Duration,
-) {
-    let want = Want::Patrol { home, targets };
-    keep(&sites, &dir, &scrub, &want, every).await;
-}
-
-/// A token a keeper wrote, and the patrol's targets it cannot read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Minted {
-    pub token: String,
-    /// The patrol's private targets outside the App's grant.
-    pub forbidden: Vec<String>,
-}
-
 /// The token `want` names, minted or kept by the port.
-async fn mint(sites: &SiteOf, want: &Want, seen: &mut PatrolSeen) -> Result<Minted, String> {
+async fn mint(sites: &SiteOf, want: &Want) -> Result<String, String> {
     let token = |t: tehas_ports::Got<tehas_ports::Token>| {
-        t.map(|t| Minted {
-            token: t.secret.expose().to_owned(),
-            forbidden: Vec::new(),
-        })
-        .map_err(|o| format!("the App's token: {o:?}"))
+        t.map(|t| t.secret.expose().to_owned())
+            .map_err(|o| format!("the App's token: {o:?}"))
     };
     use tehas_ports::{Actor, ProjectName, Scope};
     match want {
@@ -870,75 +684,32 @@ async fn mint(sites: &SiteOf, want: &Want, seen: &mut PatrolSeen) -> Result<Mint
                 .await;
             token(got)
         }
-        Want::Patrol { home, targets } => {
-            let grant = patrol_grant(sites, home, targets, seen).await?;
-            let forbidden = grant.forbidden;
-            let token = grant.token.ok_or_else(|| {
-                let names = forbidden.join(", ");
-                format!(
-                    "the patrol gets no token: no target is in the App's grant (forbidden: {names})"
-                )
-            })?;
-            Ok(Minted { token, forbidden })
-        }
     }
 }
 
 /// One check of the token in `dir`: the token `want` names, written when
 /// it is not `written` (the one written last), and told to `scrub` first.
-/// Returns what the directory holds now.
+/// Returns the token the directory holds now.
 pub async fn token_once(
     sites: &SiteOf,
     dir: &Path,
-    scrub: &Scrub,
+    scrub: &Known,
     want: &Want,
     written: &str,
-) -> Result<Minted, String> {
-    token_seen(sites, dir, scrub, want, written, &mut PatrolSeen::default()).await
-}
-
-/// [`token_once`], with what the patrol learned of its targets before:
-/// the keeper's loop holds `seen` from one check to the next.
-pub async fn token_seen(
-    sites: &SiteOf,
-    dir: &Path,
-    scrub: &Scrub,
-    want: &Want,
-    written: &str,
-    seen: &mut PatrolSeen,
-) -> Result<Minted, String> {
-    let m = mint(sites, want, seen).await?;
-    if m.token != written {
-        scrub.rotate(&m.token);
-        github::write_gh_config(dir, &m.token).map_err(|e| format!("{}: {e}", dir.display()))?;
+) -> Result<String, String> {
+    let token = mint(sites, want).await?;
+    if token != written {
+        scrub.rotate(&token);
+        github::write_gh_config(dir, &token).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    Ok(m)
+    Ok(token)
 }
 
-/// The line a patrol target the patrol cannot read is said with, once
-/// while it stays so.
-pub fn forbidden_line(target: &str) -> String {
-    format!(
-        "the patrol cannot read {target}: it is private and the App's grant does not cover it \
-         (Forbidden); install the App on it, or leave it out of [patrol] targets"
-    )
-}
-
-async fn keep(sites: &SiteOf, dir: &Path, scrub: &Scrub, want: &Want, every: Duration) {
+async fn keep(sites: &SiteOf, dir: &Path, scrub: &Known, want: &Want, every: Duration) {
     let mut written = String::new();
-    let mut said: Vec<String> = Vec::new();
-    let mut seen = PatrolSeen::default();
     loop {
-        match token_seen(sites, dir, scrub, want, &written, &mut seen).await {
-            Ok(m) => {
-                if m.forbidden != said {
-                    for t in m.forbidden.iter().filter(|t| !said.contains(t)) {
-                        eprintln!("industry-workshop: {}", forbidden_line(t));
-                    }
-                    said = m.forbidden;
-                }
-                written = m.token;
-            }
+        match token_once(sites, dir, scrub, want, &written).await {
+            Ok(token) => written = token,
             Err(e) => eprintln!("industry-workshop: {e}"),
         }
         tokio::time::sleep(every).await;
@@ -1039,6 +810,29 @@ impl Orders for GateOrders {
     }
 }
 
+/// The file in the workshop's state that holds the time of the last change put
+/// in the chat, so a restart of the workshop does not say it again.
+pub const NOTED: &str = "liveness-noted";
+
+/// Where the mark is kept under the workshop's `state`.
+pub fn noted_path(state: &Path) -> PathBuf {
+    state.join(NOTED)
+}
+
+/// The mark kept in `path`; `now` when there is none, so a first start puts
+/// no old change in the chat.
+pub fn read_mark(path: &Path, now: i64) -> i64 {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(now)
+}
+
+/// Keeps `mark` in `path`, moved into place whole.
+pub fn write_mark(path: &Path, mark: i64) -> std::io::Result<()> {
+    settings::write_atomic(path, format!("{mark}\n").as_bytes(), 0o666)
+}
+
 /// Reads industry's status every `STATUS_EVERY` for the landing page. A
 /// failed read keeps the last one.
 ///
@@ -1046,8 +840,8 @@ impl Orders for GateOrders {
 /// `factories` it is about as it is read, once: the time of the last one
 /// put there is kept in `state`, so a restart does not say it again.
 pub async fn keep_status(app: Arc<impl Hub>, gate: Gate, state: PathBuf, factories: Vec<String>) {
-    let noted = crate::liveness::noted_path(&state);
-    let mut mark = crate::liveness::read_mark(&noted, net::now());
+    let noted = noted_path(&state);
+    let mut mark = read_mark(&noted, net::now());
     loop {
         match gate_client::industry_status(&gate).await {
             Ok(v) => {
@@ -1057,7 +851,7 @@ pub async fn keep_status(app: Arc<impl Hub>, gate: Gate, state: PathBuf, factori
                 }
                 if latest != mark {
                     mark = latest;
-                    if let Err(e) = crate::liveness::write_mark(&noted, mark) {
+                    if let Err(e) = write_mark(&noted, mark) {
                         eprintln!("industry-workshop: {}: {e}", noted.display());
                     }
                 }
@@ -1156,7 +950,7 @@ pub async fn keep_achievements(
     app: Arc<impl Hub>,
     history: Option<Gate>,
     f: Arc<Watched>,
-    scrub: Scrub,
+    scrub: Known,
 ) {
     let mut every = tokio::time::interval(achievements::ACHIEVEMENTS_EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1180,9 +974,10 @@ pub async fn keep_achievements(
 /// so a test can take two passes in a row and see a read fail against what the
 /// pass before it kept.
 ///
-/// A reason is run through `scrub` before it is logged or kept: the readers
-/// name a verb or a status and never a request, and this is the second layer
-/// for that promise, the one the chat's lines are given.
+/// A reason is run through `scrub` before it is logged or kept: the known
+/// secrets taken out, then what looks secret hidden. The readers name a verb
+/// or a status and never a request, and this is the second layer for that
+/// promise, the one the chat's lines are given.
 ///
 /// `history` is the gate to read the history through, or None when the
 /// history reads are off (no `[archive]`): the pass then reads the closed
@@ -1194,7 +989,7 @@ pub async fn achievements_pass(
     app: &dyn Hub,
     history: Option<&Gate>,
     f: &Watched,
-    scrub: &Scrub,
+    scrub: &Known,
     notice: &mut Notice,
 ) {
     // The clock once, and the window read with it: the window arithmetic is
@@ -1224,7 +1019,7 @@ pub async fn achievements_pass(
                 .closed_read(&f.name, achievements::Closed::read(issues, since), at);
         }
         Err(e) => {
-            let why = scrub.clean(&e);
+            let why = scrub.clean_and_mask(&e);
             if let Some(said) = notice.failed(&why) {
                 eprintln!("industry-workshop: {}: closed issues: {said}", f.name);
             }
@@ -1235,7 +1030,7 @@ pub async fn achievements_pass(
         None => {}
         Some(Ok(lines)) => app.board().history_read(&f.name, lines, at),
         Some(Err(e)) => {
-            let why = scrub.clean(&e);
+            let why = scrub.clean_and_mask(&e);
             eprintln!("industry-workshop: {}: history: {why}", f.name);
             app.board().history_failed(&f.name, why, at);
         }

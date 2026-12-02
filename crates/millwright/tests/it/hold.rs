@@ -17,7 +17,6 @@ fn factory() -> Factory {
         bot: "tehas-bot".into(),
         me: "tehas-millwright".into(),
         allowed: vec!["alice".into()],
-        control: 1,
         bot_id: Some(tehas_ports::AccountId::new("id-tehas-bot")),
     }
 }

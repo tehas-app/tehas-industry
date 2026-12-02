@@ -11,6 +11,7 @@ use factory_api::factory::{Backend, Output};
 use industry_loop::control::refresh::{Closing, Open, Outcome};
 use industry_loop::reviews::Read;
 use industry_loop::tick::{Memory, Saved, land_refreshes, send_refreshes, tick, wait_refreshes};
+use industry_loop::usage_db::UsageDb;
 use serde_json::{Value, json};
 use tehas_ports::{Mark, Mergeable, NotMergeable, State};
 
@@ -220,7 +221,7 @@ fn pull(n: u64, head: &str) -> Open {
 async fn turn(fake: &Fake, m: &mut Memory, now: i64, pulls: Vec<Open>) -> Vec<String> {
     read(m, now, pulls);
     let s = settings();
-    let mut log = tick(fake, &s, None, m, now).await;
+    let mut log = tick(fake, &s, None, &UsageDb, m, now).await;
     send_refreshes(fake, m);
     wait_refreshes(m).await;
     log.extend(land_refreshes(&s, m));
@@ -268,7 +269,7 @@ async fn each_head_is_asked_for_once_and_a_new_head_again() {
     assert!(fake.refreshes().is_empty());
 
     // A turn with no new read decides nothing.
-    tick(&fake, &settings(), None, &mut m, T + 150).await;
+    tick(&fake, &settings(), None, &UsageDb, &mut m, T + 150).await;
     assert!(fake.refreshes().is_empty());
 
     // A new head is asked for again.
@@ -467,7 +468,7 @@ async fn an_unread_factory_says_no_refresh_is_asked() {
         let now = T + 120 * n;
         m.reviews
             .insert("web".to_owned(), Read::new(now, Err(past.to_owned())));
-        let log = tick(&fake, &settings(), None, &mut m, now).await;
+        let log = tick(&fake, &settings(), None, &UsageDb, &mut m, now).await;
         said.extend(log.into_iter().filter(|l| l.contains("not read")));
     }
     assert_eq!(
@@ -497,7 +498,7 @@ async fn a_slow_runner_does_not_hold_the_limit_back() {
     let mut m = Memory::default();
     let started = tokio::time::Instant::now();
     read(&mut m, T, vec![pull(1, HEAD), pull(2, HEAD)]);
-    let mut log = tick(&fake, &s, None, &mut m, T).await;
+    let mut log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
     send_refreshes(&fake, &mut m);
     assert!(m.sent.contains_key("web"));
 
@@ -509,10 +510,10 @@ async fn a_slow_runner_does_not_hold_the_limit_back() {
         T + 20,
         vec![pull(1, HEAD), pull(2, HEAD), pull(3, HEAD)],
     );
-    log.extend(tick(&fake, &s, None, &mut m, T + 20).await);
+    log.extend(tick(&fake, &s, None, &UsageDb, &mut m, T + 20).await);
     send_refreshes(&fake, &mut m);
     tokio::time::sleep(Duration::from_secs(40)).await;
-    log.extend(tick(&fake, &s, None, &mut m, T + 60).await);
+    log.extend(tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await);
     assert!(
         started.elapsed() < Duration::from_secs(61),
         "no turn waited on the ask"
@@ -693,7 +694,7 @@ async fn a_refresh_meeting_running_or_ordered_work_is_held_and_said() {
     read(&mut m, T + 120, vec![p.clone()]);
     with_bodies(&mut m, T + 120, &[(7, "src/"), (8, "docs/")]);
     let s = settings();
-    let log = tick(&fake, &s, None, &mut m, T + 120).await;
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 120).await;
     send_refreshes(&fake, &mut m);
     wait_refreshes(&mut m).await;
     assert!(fake.refreshes().is_empty());
@@ -710,10 +711,10 @@ async fn a_refresh_meeting_running_or_ordered_work_is_held_and_said() {
     // #7 leaves the order and #8, which runs, meets it now.
     *fake.order.lock().unwrap() =
         Some(json!({"state": "ok", "issues": [], "only": true, "reason": "industry queue"}));
-    tick(&fake, &s, None, &mut m, T + 150).await;
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 150).await;
     read(&mut m, T + 240, vec![p.clone()]);
     with_bodies(&mut m, T + 240, &[(8, "src/q.rs")]);
-    let log = tick(&fake, &s, None, &mut m, T + 240).await;
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 240).await;
     assert!(
         log.iter()
             .any(|l| l == "web: refresh of #1 held: it changes src/q.rs too, and #8: it runs"),
@@ -722,7 +723,7 @@ async fn a_refresh_meeting_running_or_ordered_work_is_held_and_said() {
 
     // #8 is done and nothing else may start: asked.
     *fake.running.lock().unwrap() = vec![];
-    tick(&fake, &s, None, &mut m, T + 270).await;
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 270).await;
     fake.take();
     turn(&fake, &mut m, T + 360, vec![p.clone()]).await;
     assert_eq!(fake.refreshes(), ["refresh --pr 1"]);
@@ -778,7 +779,7 @@ async fn a_start_order_in_an_unknown_state_holds_a_refresh_with_paths() {
     fake.take();
     read(&mut m, T + 120, vec![p]);
     m.reviews.get_mut("web").unwrap().bodies = BTreeMap::from([(7, vec!["docs/".to_owned()])]);
-    let log = tick(&fake, &settings(), None, &mut m, T + 120).await;
+    let log = tick(&fake, &settings(), None, &UsageDb, &mut m, T + 120).await;
     send_refreshes(&fake, &mut m);
     wait_refreshes(&mut m).await;
     assert!(fake.refreshes().is_empty());

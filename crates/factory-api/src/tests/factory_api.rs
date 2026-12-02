@@ -36,7 +36,7 @@ fn api_parses_the_spec_example() {
     let api = Api::parse(API_JSON).unwrap();
     assert_eq!(api.tehas.as_deref(), Some("v0.8.0"));
     assert_eq!(api.commit.as_deref(), Some("cb6912a"));
-    assert_eq!(api.repo, "janit/tehas");
+    assert_eq!(api.repo, "acme/tehas");
     assert_eq!(api.millwright.as_deref(), Some("tehas-millwright"));
     assert!(api.has("host-start"));
     api.check_manageable().unwrap();
@@ -106,7 +106,7 @@ fn a_factory_without_limit_or_status_is_not_managed() {
 #[test]
 fn unknown_fields_are_ignored() {
     let api = Api::parse(&changed(API_JSON, |v| v["later"] = json!({"x": 1}))).unwrap();
-    assert_eq!(api.repo, "janit/tehas");
+    assert_eq!(api.repo, "acme/tehas");
     status_with(|v| v["later"] = json!([1])).unwrap();
 }
 
@@ -203,6 +203,23 @@ fn either_pause_pauses() {
             .unwrap()
             .is_paused()
     );
+}
+
+#[test]
+fn pause_label_left_out_is_false() {
+    let s = status_with(|v| {
+        v["paused"].as_object_mut().unwrap().remove("label");
+    })
+    .unwrap();
+    assert!(!s.paused.label);
+    assert!(!s.is_paused());
+}
+
+#[test]
+fn pause_label_keeps_its_value() {
+    let s = status_with(|v| v["paused"]["label"] = json!(true)).unwrap();
+    assert!(s.paused.label);
+    assert!(s.is_paused());
 }
 
 #[test]
@@ -553,7 +570,7 @@ fn the_step_comes_only_from_progress() {
         (r.step.as_deref(), r.step_number, r.step_total, r.round),
         (Some("review"), Some(7), Some(9), None)
     );
-    assert!(s.planning.is_empty());
+    assert_eq!(s.planning, Some(Vec::new()));
 
     let h = History::parse(
         r#"{"api": 1, "runs": [
@@ -578,8 +595,7 @@ fn a_damaged_progress_field_is_none_and_the_status_still_reads() {
         v["running"] = json!([{"issue": 12, "since": "2026-10-17T11:20:00Z",
             "progress": {"stepNumber": "7", "stepTotal": 0, "round": -1, "roundLimit": 1.5,
             "stepSince": "soon"}}]);
-        v["planning"] = json!([{"issue": 7, "turn": 0}, {"issue": 8, "turn": 2, "since": 5},
-            "junk", {"turn": 1}]);
+        v["planning"] = json!([{"issue": 8, "turn": 2, "since": 5}]);
     })
     .unwrap();
     let r = &s.running[0];
@@ -593,9 +609,97 @@ fn a_damaged_progress_field_is_none_and_the_status_still_reads() {
         ),
         (None, None, None, None, None)
     );
-    let turns: Vec<(u64, u32)> = s.planning.iter().map(|p| (p.issue, p.turn)).collect();
-    assert_eq!(turns, [(8, 2)], "a turn of 0 or no issue is not a turn");
-    assert_eq!(s.planning[0].since, None);
+    assert_eq!(turns(&s), [(8, 2)]);
+    assert_eq!(
+        s.planning.unwrap()[0].since,
+        None,
+        "a since that does not read is none"
+    );
+}
+
+/// Planning turns left out are none running: some empty list.
+#[test]
+fn planning_left_out_is_no_turn() {
+    let s = status_with(|v| {
+        v.as_object_mut().unwrap().remove("planning");
+    })
+    .unwrap();
+    assert_eq!(s.planning, Some(Vec::new()));
+}
+
+/// A planning list whose every item reads is read whole, in its order.
+#[test]
+fn planning_that_reads_is_the_list() {
+    let s = status_with(|v| {
+        v["planning"] = json!([{"issue": 8, "turn": 2}, {"issue": 9, "turn": 1,
+            "since": "2026-10-17T11:20:00Z"}]);
+    })
+    .unwrap();
+    let turns: Vec<(u64, u32)> = turns(&s);
+    assert_eq!(turns, [(8, 2), (9, 1)]);
+}
+
+/// Planning that is there and does not read whole (not a list, null, or
+/// one item that does not read) is not read, never a shorter list or none,
+/// and the rest of the status still reads.
+#[test]
+fn planning_that_does_not_read_is_not_read_and_the_status_still_reads() {
+    let good = json!({"issue": 8, "turn": 2});
+    let whole = status_with(|v| v["planning"] = json!([good])).unwrap();
+    for bad in [
+        json!([good, {"issue": 7, "turn": 0}]),
+        json!([good, {"turn": 1}]),
+        json!([good, "junk"]),
+        json!(null),
+        json!(good),
+        json!("x"),
+        json!(3),
+    ] {
+        let s = status_with(|v| v["planning"] = bad.clone()).unwrap();
+        assert_eq!(s.planning, None, "{bad}");
+        let rest = Status {
+            planning: None,
+            ..whole.clone()
+        };
+        assert_eq!(s, rest, "{bad}: the rest of the status reads as it did");
+    }
+}
+
+fn turns(s: &Status) -> Vec<(u64, u32)> {
+    let planning = s.planning.as_deref().expect("planning read");
+    planning.iter().map(|p| (p.issue, p.turn)).collect()
+}
+
+/// A history line that does not read makes the history unreadable, so a
+/// reader holding a cursor never moves it past a line it did not see; runs
+/// that are not a list are no history, and runs left out are none either,
+/// since tehas always prints them.
+#[test]
+fn a_history_line_that_does_not_read_makes_the_history_unreadable() {
+    let good = r#"{"kind": "work", "issue": 4}"#;
+    assert_eq!(
+        History::parse(&format!(r#"{{"api": 1, "runs": [{good}, {good}]}}"#))
+            .unwrap()
+            .cycles
+            .len(),
+        2
+    );
+    for bad in [
+        r#"{"kind": "work"}"#,
+        r#"{"kind": 7, "issue": 4}"#,
+        r#"{"kind": "work", "issue": "4"}"#,
+        "7",
+    ] {
+        let got = History::parse(&format!(r#"{{"api": 1, "runs": [{good}, {bad}]}}"#));
+        assert!(got.is_err(), "{bad}: {got:?}");
+    }
+    for bad in [
+        r#"{"api": 1, "runs": null}"#,
+        r#"{"api": 1, "runs": {"kind": "work", "issue": 4}}"#,
+        r#"{"api": 1}"#,
+    ] {
+        assert!(History::parse(bad).is_err(), "{bad}");
+    }
 }
 
 #[test]
@@ -612,12 +716,11 @@ fn history_issue_is_the_shape_of_tehas_history() {
     assert_eq!(history_issue(1_000_000_000), None);
 }
 
+/// A line that reads keeps a damaged optional field as none.
 #[test]
-fn a_history_line_that_does_not_read_is_left_out() {
+fn a_damaged_field_of_a_history_line_is_none() {
     let h = History::parse(
         r#"{"api": 1, "runs": [
-            {"kind": 7, "issue": 4},
-            {"kind": "work"},
             {"kind": "work", "issue": 4, "progress": {"stepNumber": "x"}, "ended": "never"}
         ]}"#,
     )
@@ -633,6 +736,31 @@ fn history_must_say_api_1() {
     assert!(History::parse(r#"{"runs": []}"#).is_err());
 }
 
+/// The refused-read decides by `outcome` and `step`, so one that is there
+/// and does not read fails the line: left as none, a cycle that cannot say
+/// would pass as one that says nothing happened.
+#[test]
+fn a_line_whose_outcome_or_step_does_not_read_fails_the_history() {
+    for bad in [
+        // `step` comes under `progress`, where tehas gives it.
+        r#"{"api": 1, "runs": [{"kind": "work", "issue": 3, "progress": {"step": 5}}]}"#,
+        r#"{"api": 1, "runs": [{"kind": "work", "issue": 3, "progress": {"step": []}}]}"#,
+        r#"{"api": 1, "runs": [{"kind": "work", "issue": 3, "outcome": 5}]}"#,
+        r#"{"api": 1, "runs": [{"kind": "work", "issue": 3, "outcome": {"x": 1}}]}"#,
+    ] {
+        assert!(History::parse(bad).is_err(), "{bad}");
+    }
+    // Left out or null as tehas gives a field with no value is still none.
+    let h = History::parse(
+        r#"{"api": 1, "runs": [{"kind": "work", "issue": 3, "progress": {"step": null}, "outcome": null}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        (h.cycles[0].step.as_deref(), h.cycles[0].outcome.as_deref()),
+        (None, None)
+    );
+}
+
 #[test]
 fn history_lines_keep_each_line_as_it_came() {
     let h = crate::HistoryLines::parse(
@@ -641,10 +769,11 @@ fn history_lines_keep_each_line_as_it_came() {
     .unwrap();
     assert_eq!(h.cycles, [json!({"kind": "refresh", "x": 1}), json!(3)]);
     assert_eq!(h.next.as_deref(), Some("1-2-3"));
-    for none in [r#"{"api": 1}"#, r#"{"api": 1, "runs": null}"#] {
-        assert!(crate::HistoryLines::parse(none).unwrap().cycles.is_empty());
-    }
+    // tehas always gives `runs`: left out, null or not a list, the lines do
+    // not read, as in `History::parse`.
     for bad in [
+        r#"{"api": 1}"#,
+        r#"{"api": 1, "runs": null}"#,
         r#"{"api": 1, "runs": "x"}"#,
         r#"{"api": 1, "runs": {"issue": 1}}"#,
         r#"{"api": 1, "runs": [], "next": 3}"#,

@@ -2,20 +2,18 @@
 
 use crate::common;
 
-use std::io;
 use std::path::{Path, PathBuf};
 
-use common::{Host, Script};
+use common::{Host, Script, gateway};
 use industry_host::check;
-use industry_host::creds::{
-    elevate, elevate_concierge, elevate_obeya, elevate_wizard, elevate_workshop,
-};
-use industry_host::init::{Outcome, Stop, run, units_only};
+use industry_host::creds::{elevate, elevate_obeya, elevate_wizard, elevate_workshop};
+use industry_host::init::{Outcome, Stop, run, take_away_left_behind, units_only};
 use industry_host::prompt::Never;
-use provision::backend::Output;
-use provision::create::Runner;
 use provision::layout::Layout;
 use provision::layout::answers::{Answers, save};
+use provision::{
+    Call, MachineName, Op, Presence, Reach, Refusal, Target, Times, refuses, times_out,
+};
 
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -74,15 +72,9 @@ fn ready() -> (testing::TestDir, Layout, Host) {
     h.answer("systemctl --version", 0, "systemd 257 (257.9)\n");
     h.answer("ip -j -4 addr", 0, "[]");
     h.answer("ip -j -4 route", 0, "[]");
-    h.answer("incus --version", 0, "7.2\n");
     h.answer("sh -c snap list lxd", 1, "");
     h.answer("systemctl is-active --quiet docker", 1, "");
     h.answer("firewall-cmd --state", 1, "");
-    h.answer(
-        "incus network get incusbr0 ipv4.address",
-        0,
-        "192.0.2.1/24\n",
-    );
     h.answer("systemd-creds decrypt", 0, SECRETS);
     (r, l, h)
 }
@@ -127,17 +119,20 @@ fn init_twice_changes_nothing() {
     drop(calls);
 }
 
-/// `[concierge]` in the settings, as a merge brings it.
-fn merge_concierge(l: &Layout) {
-    let toml = l.settings().join("industry.toml");
-    let mut text = std::fs::read_to_string(&toml).unwrap();
-    text.push_str(
-        "\n[concierge]\nlisten = \"0.0.0.0:8491\"\nurl = \"https://concierge.example.org\"\n\
-         address_header = \"cf-connecting-ip\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\
-         [concierge.factory.acme-site]\nrepo = \"acme/site\"\n\
-         dashboard = \"https://acme.example.org\"\nmcp_url = \"https://acme.example.org/mcp\"\n",
-    );
-    std::fs::write(&toml, text).unwrap();
+/// A second factory in the settings, as a merge brings it: init makes its
+/// gateway key in the shared layer.
+fn merge_factory(l: &Layout) {
+    let from = l.settings().join("factories/acme-web");
+    let to = l.settings().join("factories/acme-site");
+    std::fs::create_dir_all(&to).unwrap();
+    for f in ["factory.toml", "instance.env"] {
+        let text = std::fs::read_to_string(from.join(f)).unwrap();
+        std::fs::write(
+            to.join(f),
+            text.replace("example-org/acme-web", "example-org/acme-site"),
+        )
+        .unwrap();
+    }
 }
 
 const GATEWAY_RESTART: &str = "systemctl try-restart industry-gateway.service";
@@ -147,7 +142,7 @@ const LOOP_RESTART: &str = "systemctl try-restart industry-loop.service";
 fn a_new_gateway_key_restarts_the_units_of_the_shared_layer_and_only_them() {
     let (_r, l, h) = ready();
     run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
-    merge_concierge(&l);
+    merge_factory(&l);
     h.calls.borrow_mut().clear();
 
     let out = run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
@@ -202,7 +197,7 @@ fn a_secret_the_gateway_does_not_read_restarts_only_the_loop() {
 fn a_key_written_while_waiting_restarts_the_gateway_when_init_finishes() {
     let (_r, l, h) = ready();
     run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
-    merge_concierge(&l);
+    merge_factory(&l);
     // A pool's token is missing: a restart now would stop a gateway that runs.
     h.answer(
         "systemd-creds decrypt",
@@ -216,10 +211,8 @@ fn a_key_written_while_waiting_restarts_the_gateway_when_init_finishes() {
     assert_eq!(h.count(GATEWAY_RESTART), 0);
 
     // The next run writes nothing new: the key is already there.
-    let keys = format!(
-        "{SECRETS}INDUSTRY_GATEWAY_KEY_CONCIERGE=0123456789abcdef0123456789abcdef9999\n\
-         INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE=0123456789abcdef0123456789abcdef8888\n"
-    );
+    let keys =
+        format!("{SECRETS}INDUSTRY_GATEWAY_KEY_ACME_SITE=0123456789abcdef0123456789abcdef9999\n");
     h.answer("systemd-creds decrypt", 0, &keys);
     h.calls.borrow_mut().clear();
     let out = run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
@@ -246,7 +239,8 @@ fn preflight_problem_stops_before_any_step() {
         }
         other => panic!("{other:?}"),
     }
-    assert!(!h.ran("useradd") && !h.ran("apt-get") && !h.ran("incus admin"));
+    assert!(!h.ran("useradd") && !h.ran("apt-get"));
+    assert!(h.port().never(|c| matches!(c, Call::InitStorage)));
     assert!(!l.units().exists(), "no unit written");
 }
 
@@ -285,18 +279,81 @@ fn units_start_once_the_secrets_are_there() {
 
 #[test]
 fn done_prints_create_lines_for_missing_factories() {
+    let next = "next: sudo industry factory create acme-web".to_owned();
+    let said_of = |h: &Host, l: &Layout| {
+        let mut said = Vec::new();
+        run(h, l, Some(answers()), &mut Never, &mut |s: &str| {
+            said.push(s.to_owned())
+        })
+        .unwrap();
+        said
+    };
     let (_r, l, h) = ready();
-    h.answer("incus info acme-web", 1, "");
-    let mut said = Vec::new();
-    run(&h, &l, Some(answers()), &mut Never, &mut |s: &str| {
-        said.push(s.to_owned())
-    })
-    .unwrap();
+    let said = said_of(&h, &l);
+    assert!(said.contains(&next), "{said:#?}");
+    // A machine that is there, running or not, has nothing next; nor has
+    // one whose state does not read, which answered.
+    let acme = Target::Factory(MachineName::new("acme-web").unwrap());
+    for p in [Presence::Running, Presence::Stopped] {
+        let (_r, l, h) = ready();
+        h.port().machine(&acme, p);
+        assert!(!said_of(&h, &l).contains(&next), "{p:?}");
+    }
+    let (_r, l, h) = ready();
+    h.port().machine(&acme, Presence::Running).fail(
+        Op::State,
+        Times::Always,
+        provision::odd(Op::State, "Frozen"),
+    );
+    assert!(!said_of(&h, &l).contains(&next));
+    // One whose presence the host cannot tell is not said to be made
+    // either: only the strict read's answer says a machine is not there.
+    let (_r, l, h) = ready();
+    h.port()
+        .machine(&acme, Presence::Running)
+        .fail(Op::State, Times::Always, times_out(Op::State));
+    assert!(!said_of(&h, &l).contains(&next));
+}
+
+/// The storage, in init's words at b76a24f5: done already on a host that
+/// has its pool, made where it has none, and failed in front of the reason.
+#[test]
+fn the_storage_says_and_fails_in_init_s_words() {
+    let said_of = |h: &Host, l: &Layout| {
+        let mut said = Vec::new();
+        let done = run(h, l, Some(answers()), &mut Never, &mut |s: &str| {
+            said.push(s.to_owned())
+        });
+        (done, said)
+    };
+    let (_r, l, h) = ready();
+    let (_, said) = said_of(&h, &l);
     assert!(
-        said.iter()
-            .any(|s| s.contains("sudo industry factory create acme-web")),
+        said.contains(&"Incus storage: already done".to_owned()),
         "{said:#?}"
     );
+    assert!(h.port().never(|c| matches!(c, Call::InitStorage)));
+    let no_pool = || {
+        let (r, l, h) = ready();
+        h.incus(false, true);
+        (r, l, h)
+    };
+    let (_r, l, h) = no_pool();
+    let (_, said) = said_of(&h, &l);
+    assert!(said.contains(&"Incus storage".to_owned()), "{said:#?}");
+    assert!(h.port().calls().contains(&Call::InitStorage));
+    // A pool the host cannot be asked about is made too.
+    let (_r, l, h) = ready();
+    h.port().fail(Op::Pool, Times::Always, times_out(Op::Pool));
+    said_of(&h, &l).0.unwrap();
+    assert!(h.port().calls().contains(&Call::InitStorage));
+    let (_r, l, h) = no_pool();
+    h.port()
+        .fail(Op::InitStorage, Times::Always, times_out(Op::InitStorage));
+    match said_of(&h, &l).0 {
+        Err(Stop::Failed(e)) => assert_eq!(e, "Incus storage: incus: no answer in 25s"),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -328,14 +385,10 @@ fn check_collects_every_failure() {
         "",
     );
     h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
-    h.answer("incus exec industry-check -- sh -c", 1, "");
+    h.port().reachable(&[gateway()]);
     let s = settings::load(&l.settings()).unwrap();
     let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
     assert!(e.len() >= 3, "{e:#?}");
-    assert!(
-        h.ran("incus delete --force industry-check"),
-        "the probe is removed"
-    );
 }
 
 #[test]
@@ -343,123 +396,41 @@ fn check_probes_github_and_the_gateway_from_a_container() {
     let (_r, l, h) = ready();
     let s = settings::load(&l.settings()).unwrap();
     check::run(&h, &l, &s, &mut quiet()).unwrap();
-    let calls = h.calls.borrow().join("\n");
-    assert!(calls.contains("https://github.com"), "{calls}");
-    assert!(calls.contains("nc -z -w 3 192.0.2.1 8480"), "{calls}");
-    drop(calls);
-}
-
-/// The fake host, with the probe's launch answered by `launch`: a launch
-/// that cannot spawn, or one that exits with a message.
-struct Launch<'a> {
-    host: &'a Host,
-    launch: fn() -> io::Result<Output>,
-}
-
-impl Runner for Launch<'_> {
-    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        self.host.ask(program, args)
-    }
-
-    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        self.run_last_error(program, args, &[])
-    }
-
-    fn run_last_error(
-        &self,
-        program: &str,
-        args: &[String],
-        env: &[(String, String)],
-    ) -> io::Result<Output> {
-        if program == "incus" && args.first().is_some_and(|a| a == "launch") {
-            self.host
-                .calls
-                .borrow_mut()
-                .push(format!("{program} {}", args.join(" ")));
-            return (self.launch)();
-        }
-        self.host.run_last_error(program, args, env)
-    }
-
-    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
-        self.host.input(program, args, stdin)
-    }
-
-    fn github_api(&self) -> String {
-        self.host.github_api()
-    }
-}
-
-/// The check's failures with no probe container and a launch answered by
-/// `launch`.
-fn no_probe(launch: fn() -> io::Result<Output>) -> (Vec<String>, Host) {
-    let (_r, l, h) = ready();
-    h.answer("incus info industry-check", 1, "");
-    h.answer("incus exec industry-check", 1, "");
-    let s = settings::load(&l.settings()).unwrap();
-    let e = check::run(&Launch { host: &h, launch }, &l, &s, &mut quiet()).unwrap_err();
-    (e, h)
-}
-
-fn no_reach_line(failed: &[String]) {
+    let calls = h.port().calls();
     assert!(
-        !failed.iter().any(|f| f.contains("cannot reach")),
-        "no probe ran, so nothing is said of the network: {failed:#?}"
+        calls.contains(&Call::Reach(vec![Reach::GitHub, gateway()])),
+        "{calls:?}"
     );
 }
 
+/// A probe that cannot be made is the check's failure, in the probe's own
+/// words, and nothing is said of the network.
 #[test]
-fn check_says_why_the_probe_cannot_launch() {
-    let (failed, h) = no_probe(|| {
-        Ok(Output {
-            status: Some(1),
-            stdout: Vec::new(),
-            stderr: "Error: Failed instance creation: no storage pool".to_owned(),
-        })
-    });
-    let launch: Vec<&String> = failed
-        .iter()
-        .filter(|f| f.contains("cannot start a container"))
-        .collect();
-    assert_eq!(launch.len(), 1, "{failed:#?}");
-    assert!(launch[0].contains("no storage pool"), "{failed:#?}");
-    no_reach_line(&failed);
-    assert!(!h.ran("incus exec industry-check"), "no probe to run in");
-    assert!(
-        h.ran("incus delete --force industry-check"),
-        "the probe is still removed"
-    );
-}
-
-#[test]
-fn check_says_incus_cannot_run_for_the_probe() {
-    let (failed, h) = no_probe(|| {
-        Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "incus: No such file or directory",
-        ))
-    });
-    let launch: Vec<&String> = failed
-        .iter()
-        .filter(|f| f.contains("cannot start a container"))
-        .collect();
-    assert_eq!(launch.len(), 1, "{failed:#?}");
-    assert!(launch[0].contains("No such file"), "{failed:#?}");
-    no_reach_line(&failed);
-    assert!(!h.ran("incus exec industry-check"), "no probe to run in");
-}
-
-#[test]
-fn check_with_a_launched_probe_still_says_github_is_out_of_reach() {
+fn check_says_why_the_probe_cannot_be_made() {
     let (_r, l, h) = ready();
-    h.answer("incus info industry-check", 1, "");
-    h.answer("incus exec industry-check -- sh -c", 1, "");
+    h.port()
+        .fail(Op::Reach, Times::Always, refuses(Refusal::Invalid));
     let s = settings::load(&l.settings()).unwrap();
     let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
-    assert!(h.ran("incus launch images:alpine/3.22 industry-check"));
+    assert_eq!(e, ["refused"], "{e:#?}");
+}
+
+#[test]
+fn check_with_a_probe_says_github_is_out_of_reach() {
+    let (_r, l, h) = ready();
+    h.port().reachable(&[gateway()]);
+    let s = settings::load(&l.settings()).unwrap();
+    let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
     assert_eq!(
         e,
         vec!["a container on the bridge cannot reach https://github.com".to_owned()],
+    );
+    let (_r, l, h) = ready();
+    h.port().reachable(&[Reach::GitHub]);
+    let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
+    assert_eq!(
+        e,
+        vec!["a container on the bridge cannot reach the gateway at 192.0.2.1:8480".to_owned()],
     );
 }
 
@@ -469,7 +440,6 @@ fn with_millwright(l: &Layout, factories: &[&str]) -> settings::Settings {
     let mut s = settings::load(&l.settings()).unwrap();
     let decides = settings::Decides {
         repo: "acme/web".to_owned(),
-        control: 1,
         allowed: Vec::new(),
     };
     s.millwright = Some(settings::Millwright {
@@ -590,6 +560,75 @@ fn units_only_reads_the_units_only_when_one_changed() {
 }
 
 #[test]
+fn a_program_the_release_leaves_out_is_taken_away_with_its_prev() {
+    let r = root();
+    let l = Layout::under(&r);
+    std::fs::create_dir_all(l.bin()).unwrap();
+    for p in ["industry", "industry-concierge", "industry-concierge.prev"] {
+        std::fs::write(l.bin().join(p), "x").unwrap();
+    }
+    let mut said = Vec::new();
+    take_away_left_behind(&l, &["industry", "industry-concierge"], &mut |m| {
+        said.push(m.to_owned())
+    });
+    assert!(l.bin().join("industry-concierge").is_file(), "it is listed");
+    assert!(said.is_empty(), "{said:?}");
+    take_away_left_behind(&l, &["industry"], &mut |m| said.push(m.to_owned()));
+    assert!(!l.bin().join("industry-concierge").exists());
+    assert!(!l.bin().join("industry-concierge.prev").exists());
+    assert!(l.bin().join("industry").is_file(), "only the one left out");
+    assert_eq!(said.len(), 2, "{said:?}");
+    take_away_left_behind(&l, &["industry"], &mut |m| said.push(m.to_owned()));
+    assert_eq!(said.len(), 2, "nothing there is nothing said: {said:?}");
+}
+
+#[test]
+fn units_only_takes_away_the_program_left_out_with_its_prev() {
+    let (_r, l, h) = ready();
+    save(&l, &answers()).unwrap();
+    std::fs::create_dir_all(l.bin()).unwrap();
+    std::fs::write(l.bin().join("industry-concierge"), "x").unwrap();
+    std::fs::write(l.bin().join("industry-concierge.prev"), "x").unwrap();
+    let mut said = Vec::new();
+    units_only(&h, &l, &mut |m| said.push(m.to_owned())).unwrap();
+    let listed = industry_host::release::host_programs().unwrap();
+    assert!(
+        !listed.contains(&"industry-concierge"),
+        "this release carries no concierge program"
+    );
+    assert!(!l.bin().join("industry-concierge").exists());
+    assert!(!l.bin().join("industry-concierge.prev").exists());
+    assert!(
+        said.iter()
+            .any(|m| m.contains("/industry-concierge: taken away")),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|m| m.contains("/industry-concierge.prev: taken away")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_left_behind_program_that_cannot_be_taken_away_is_said() {
+    let (_r, l, h) = ready();
+    save(&l, &answers()).unwrap();
+    std::fs::create_dir_all(l.bin()).unwrap();
+    // Something else sits where the program was: the removal fails, and
+    // the run says it rather than pass it by.
+    std::fs::create_dir(l.bin().join("industry-concierge")).unwrap();
+    let mut said = Vec::new();
+    units_only(&h, &l, &mut |m| said.push(m.to_owned())).unwrap();
+    assert!(l.bin().join("industry-concierge").is_dir(), "still there");
+    assert!(
+        said.iter()
+            .any(|m| m.contains("bin/industry-concierge:") && !m.contains("taken away")),
+        "the failed removal was not said: {said:?}"
+    );
+}
+
+#[test]
 fn units_only_writes_nothing_from_settings_that_do_not_load() {
     let (_r, l, h) = ready();
     save(&l, &answers()).unwrap();
@@ -685,31 +724,6 @@ fn elevate_obeya_runs_as_root_with_millwrights_layer_when_there() {
         !elevate_obeya(&l, &l.settings(), false)
             .join(" ")
             .contains("millwright.env")
-    );
-}
-
-#[test]
-fn elevate_concierge_runs_as_industry_with_the_shared_layer() {
-    let l = Layout::system();
-    let line = elevate_concierge(&l, &l.settings()).join(" ");
-    assert!(
-        line.starts_with("--pipe --wait --collect --quiet --uid=industry -p"),
-        "it writes nothing that is root's: {line}"
-    );
-    assert!(
-        line.contains("-p SupplementaryGroups=incus-admin"),
-        "{line}"
-    );
-    assert!(
-        line.contains("-p LoadCredentialEncrypted=industry.env"),
-        "{line}"
-    );
-    assert!(!line.contains("millwright.env"), "{line}");
-    assert!(
-        line.ends_with(
-            "-- /usr/local/bin/industry concierge create --repo /var/lib/industry/settings"
-        ),
-        "{line}"
     );
 }
 

@@ -13,7 +13,6 @@ use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
 fn decides(repo: &str) -> Decides {
     Decides {
         repo: repo.to_owned(),
-        control: 1,
         allowed: vec!["alice".to_owned()],
     }
 }
@@ -106,7 +105,8 @@ fn a_factory_on_a_tehas_older_than_lowest_is_skipped_with_one_line() {
 
 #[test]
 fn a_factory_at_lowest_or_on_a_branch_is_trusted() {
-    // Every 2.0.0 prerelease orders the same, so the lowest takes them all.
+    // The 2.0.0 prereleases order by stage, then by number, so the lowest,
+    // v2.0.0-alpha.1, takes every one from it on.
     for tag in [
         "v2.0.0-alpha.1",
         "v2.0.0-alpha.2",
@@ -214,6 +214,7 @@ fn a_host_start_is_taken_only_from_an_answer_that_records_it() {
 fn incus_runs_tehas_start_as_the_factory_s_user() {
     let i = provision::backend::Incus {
         user: "tehas".to_owned(),
+        project: None,
     };
     assert_eq!(
         i.start_args("acme-web", 7).unwrap(),

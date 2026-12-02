@@ -231,21 +231,53 @@ pub async fn open_work(q: &QueueSite, max_age: i64) -> Result<(Arc<OpenWork>, i6
 /// words. A spent budget and an outage read as `github_client::limit`'s, so
 /// a loop's `Notice` says each once.
 pub fn outcome_says(what: &str, o: &Outcome) -> String {
-    format!("{what}: {}", outcome_clause(o))
+    format!("{what}: {}", outcome_clause(o, Speaker::Operator))
 }
 
-/// What [`outcome_says`] says of `o`, without what failed.
-pub fn outcome_clause(o: &Outcome) -> String {
+/// Who [`outcome_clause`]'s words are for, which decides how they name the
+/// code host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Speaker {
+    /// Industry's own pages, logs and debug output: the code host by its
+    /// product, "GitHub".
+    Operator,
+    /// Obeya's wire, whose words are the tracker's whatever it is: "the
+    /// code host", never its product.
+    Plain,
+}
+
+impl Speaker {
+    fn host(self) -> &'static str {
+        match self {
+            Speaker::Operator => "GitHub",
+            Speaker::Plain => "the code host",
+        }
+    }
+
+    fn host_s(self) -> &'static str {
+        match self {
+            Speaker::Operator => "GitHub's",
+            Speaker::Plain => "the code host's",
+        }
+    }
+}
+
+/// What [`outcome_says`] says of `o`, without what failed, in `speaker`'s
+/// words for the code host.
+pub fn outcome_clause(o: &Outcome, speaker: Speaker) -> String {
+    let host = speaker.host();
     match o {
-        Outcome::Spent { until, .. } => github_client::limit::spent(until.secs()),
-        Outcome::Unavailable { .. } => github_client::limit::UNREACHABLE.to_owned(),
-        Outcome::SignedOut => "GitHub no longer takes the App's token".to_owned(),
-        Outcome::Forbidden => "GitHub does not allow it".to_owned(),
-        Outcome::NotFound => "GitHub has no such project".to_owned(),
+        Outcome::Spent { until, .. } => {
+            github_client::limit::spent_named(speaker.host_s(), until.secs())
+        }
+        Outcome::Unavailable { .. } => github_client::limit::unreachable_named(host),
+        Outcome::SignedOut => format!("{host} no longer takes the App's token"),
+        Outcome::Forbidden => format!("{host} does not allow it"),
+        Outcome::NotFound => format!("{host} has no such project"),
         Outcome::Unread(Unread::Cut) => "more than the read takes".to_owned(),
-        Outcome::Unread(_) => "GitHub's answer could not be read".to_owned(),
+        Outcome::Unread(_) => format!("{} answer could not be read", speaker.host_s()),
         Outcome::Conflict(_) => "it changed meanwhile".to_owned(),
-        Outcome::Refused(_) => "GitHub refused it".to_owned(),
+        Outcome::Refused(_) => format!("{host} refused it"),
     }
 }
 
@@ -555,9 +587,9 @@ pub fn state_live(
     if reserved.contains(&number) {
         return State::Held;
     }
-    // Before the pull request and the cross-project hold, which the ticket
-    // page does not read (`ticket::phase_of`): a plugin's phase may be the
-    // one that reviews the pull request.
+    // Before the pull request, which the ticket page does not read
+    // (`ticket::phase_of`): a plugin's phase may be the one that reviews
+    // the pull request.
     if let Some(p) = ticket::phase_of(marks) {
         return State::Phase(p.to_owned());
     }
@@ -569,12 +601,6 @@ pub fn state_live(
     }
     if carries(item, PLANNING) {
         return State::Planning;
-    }
-    // Industry's cross-project hold, which moved here with the factory's
-    // improvement loop: such a finding is held as one in review is, never
-    // marked to start.
-    if ticket::industry::held(|m| marks.contains(m)) {
-        return State::Held;
     }
     // As the dispatcher reads it, links before the mark: a link to an open
     // issue holds whatever the marks (`links_ok`). A link the queue cannot
@@ -943,14 +969,12 @@ pub fn ticket_reads(items: &[WorkItem], view: &View) -> Vec<Read> {
         .collect()
 }
 
-/// The `owner/name` of a GitHub remote, as `git remote get-url` prints it:
-/// `https://github.com/owner/name(.git)` or `git@github.com:owner/name(.git)`.
-/// None for any other remote.
+/// The `owner/name` of a GitHub remote, as `git remote get-url` prints it,
+/// in every form `github_client::remote_repo_path` reads: the `https://`
+/// and `git@` forms of github.com, `ssh://git@github.com/`, and the two
+/// `ssh.github.com` forms of SSH over HTTPS. None for any other remote.
 pub fn repo_of_remote(url: &str) -> Option<String> {
-    let url = url.trim();
-    let path = url
-        .strip_prefix("https://github.com/")
-        .or_else(|| url.strip_prefix("git@github.com:"))?;
+    let path = github_client::remote_repo_path(url.trim())?;
     let path = path.strip_suffix(".git").unwrap_or(path);
     split_repo(path).ok().map(|_| path.to_owned())
 }
@@ -994,9 +1018,10 @@ pub struct SyncReport {
     /// Each open ticket as read, by number: a ticket page paints first from
     /// it, before it reads the ticket again.
     pub open: BTreeMap<u64, WorkItem>,
-    /// Each open ticket whose read failed, with why: it is in no view, and
-    /// keeps its kept state (never read as closed).
-    pub unread: BTreeMap<u64, String>,
+    /// Each open ticket whose read failed, with how: it is in no view, and
+    /// keeps its kept state (never read as closed). [`outcome_clause`] says
+    /// it to a person.
+    pub unread: BTreeMap<u64, Outcome>,
     /// The answer the sync read, which the fields pass reads too.
     pub work: Arc<OpenWork>,
     /// When the read of `work` began, in Unix seconds: a kept read's own
@@ -1121,10 +1146,6 @@ pub fn overlap_says(o: &Overlap) -> String {
     )
 }
 
-/// The reason the gate gives every order it sends, so a person reading
-/// `tehas order` on the factory knows whose it is.
-pub const ORDER_REASON: &str = "industry queue";
-
 /// The issues to send as the start order: the ranking, cut to what tehas
 /// takes. Empty when nothing ranks: with `--only` the factory then starts no
 /// ready issue, so an issue held for an overlap still waits.
@@ -1191,7 +1212,7 @@ async fn send_order(
         issues,
         only: true,
         for_seconds: None,
-        reason: Some(ORDER_REASON.to_owned()),
+        reason: Some(gate_client::ORDER_REASON.to_owned()),
     };
     if !shown.holds(&asked) {
         return Err(format!(
@@ -1567,10 +1588,6 @@ pub async fn sync(
         .iter()
         .filter_map(|i| Some((number(i)?, created(i))))
         .collect();
-    let unread = unread
-        .into_iter()
-        .map(|(n, o)| (n, outcome_says(&format!("#{n} could not be read"), &o)))
-        .collect();
     let open = items
         .into_iter()
         .filter_map(|i| Some((number(&i)?, i)))
@@ -1602,19 +1619,12 @@ pub async fn sync(
 /// without a restart. The files are mode 600 and replaced atomically, so
 /// `gh` never reads half of one.
 pub fn write_gh_config(dir: &Path, token: &str) -> io::Result<()> {
-    // A token is one word; anything else could add lines to the file.
-    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the token is empty or not one word",
-        ));
-    }
+    let files = github_client::ports::gh_files(token)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     fs::create_dir_all(dir)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    // Version 1 tells gh the hosts file is in its current form. Without it
-    // gh migrates the file, which needs the account's name, and an App's
-    // installation token cannot give it.
-    settings::write_atomic(&dir.join("config.yml"), b"version: \"1\"\n", 0o600)?;
-    let hosts = format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n");
-    settings::write_atomic(&dir.join("hosts.yml"), hosts.as_bytes(), 0o600)
+    for (name, text) in files {
+        settings::write_atomic(&dir.join(name), text.as_bytes(), 0o600)?;
+    }
+    Ok(())
 }

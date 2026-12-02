@@ -19,6 +19,7 @@ use queue::release::{self, Board, CAP, Facts, Slot, Slots, Stage};
 use queue::ticket::Ticket;
 use queue::ticket::label::{PLAN, PLANNING, READY, REFINE, RUNNING};
 use queue::{Order, Pin, State, View};
+use redact::Secret;
 use serde::Serialize;
 use serde_json::{Value, json};
 use settings::secrets::same;
@@ -394,16 +395,50 @@ fn ticket_title(view: &View, n: u64) -> String {
         .unwrap_or_default()
 }
 
+/// An open ticket an answer leaves out because the last sync could not
+/// read it, with why in a person's words (`github::outcome_clause` with
+/// `Speaker::Plain`, which never names the code host's product).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LeftOut {
+    pub issue: u64,
+    pub why: String,
+}
+
+/// An answer's `left_out`, the one place both answers decide it: the
+/// tickets of `unread` by issue number, each once, given to `put` with the
+/// key's name only when there is one. One the answer `shows` as a row is not
+/// listed, so no ticket is both, and with none left the key is absent.
+pub fn put_left_out(
+    unread: &BTreeMap<u64, String>,
+    shows: impl Fn(u64) -> bool,
+    put: impl FnOnce(&'static str, Vec<LeftOut>),
+) {
+    let left: Vec<LeftOut> = unread
+        .iter()
+        .filter(|(n, _)| !shows(**n))
+        .map(|(n, why)| LeftOut {
+            issue: *n,
+            why: why.clone(),
+        })
+        .collect();
+    if !left.is_empty() {
+        put("left_out", left);
+    }
+}
+
 /// The board as Obeya draws it: each slot, current, next and the backlog,
 /// with its milestone (none for current before the first release), its
 /// load and its cap (next's alone), and its units with their tickets.
 /// `chosen` is each issue's last milestone a person put it in, by number.
+/// The open tickets the last sync could not read (`unread`, with why) are
+/// listed as `left_out`, a key absent when there are none.
 pub fn board_json(
     board: &Board,
     r: &Releases,
     view: &View,
     order: &Order,
     chosen: &BTreeMap<u64, u64>,
+    unread: &BTreeMap<u64, String>,
 ) -> Value {
     let slots: Vec<Value> = Slot::ALL
         .into_iter()
@@ -452,10 +487,28 @@ pub fn board_json(
             })
         })
         .collect();
-    json!({
+    let mut v = json!({
         "slots": slots,
         "basis": release::basis(board),
-    })
+    });
+    let shown: BTreeSet<u64> = Slot::ALL
+        .into_iter()
+        .flat_map(|s| board.get(s))
+        .flat_map(|u| {
+            let head = match u.pin {
+                Pin::Epic(e) | Pin::Issue(e) => e,
+            };
+            u.tickets.iter().map(|t| t.issue).chain([head])
+        })
+        .collect();
+    put_left_out(
+        unread,
+        |n| shown.contains(&n),
+        |key, left| {
+            v[key] = json!(left);
+        },
+    );
+    v
 }
 
 /// The unit a person's pin moves: an epic's part or the epic named by its
@@ -554,7 +607,7 @@ pub fn filing(v: &Value) -> Result<Filing, String> {
         Value::Null => None,
         e => Some(
             e.as_u64()
-                .filter(|n| (1..=ticket_chat::ISSUE_MAX).contains(n))
+                .filter(|n| (1..=factory_api::ISSUE_MAX).contains(n))
                 .ok_or("The epic is not a ticket number.")?,
         ),
     };
@@ -793,11 +846,12 @@ pub fn text_frozen(view: &View, n: u64) -> Option<String> {
 /// What lets Obeya call the workshop's `/obeya/` routes, and the one origin
 /// besides the wizard's that a frame's code may be posted to. It is here,
 /// beside Obeya's sentences, and not with the wizard's access in `auth`:
-/// the sentence that says Obeya is not on is one of [`says`].
+/// the sentence that says Obeya is not on is one of [`says`]. Its `Debug`
+/// shows the key as `Secret(..)`.
 pub struct ObeyaAccess {
     /// `[obeya] url`.
     pub origin: String,
-    key: String,
+    key: Secret,
     /// The factories Obeya is on for. None given, none served.
     on: BTreeSet<String>,
     /// Where the workshop asks Obeya itself: its fixed address on the
@@ -809,7 +863,7 @@ impl ObeyaAccess {
     pub fn new(origin: String, key: String) -> ObeyaAccess {
         ObeyaAccess {
             origin,
-            key,
+            key: Secret::new(key),
             on: BTreeSet::new(),
             door: None,
         }
@@ -855,12 +909,13 @@ impl ObeyaAccess {
 
     /// Whether an `X-Industry-Obeya` header holds Obeya's key.
     pub fn admits(&self, header: Option<&str>) -> bool {
-        !self.key.is_empty() && header.is_some_and(|h| same(h.as_bytes(), self.key.as_bytes()))
+        let key = self.key.expose();
+        !key.is_empty() && header.is_some_and(|h| same(h.as_bytes(), key.as_bytes()))
     }
 
     /// The key, for the workshop's own asks of Obeya: its bridge fragment.
     pub fn key(&self) -> &str {
-        &self.key
+        self.key.expose()
     }
 }
 
@@ -873,11 +928,12 @@ impl Served for ObeyaAccess {
     }
 }
 
-// The key is left out (rule 5).
+// The key shows as `Secret(..)` (rule 5).
 impl fmt::Debug for ObeyaAccess {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ObeyaAccess")
             .field("origin", &self.origin)
+            .field("key", &self.key)
             .finish_non_exhaustive()
     }
 }

@@ -3,6 +3,7 @@
 //! `usage --json` verb"). A thin layer: `usage` says what a record adds to and
 //! what the answer is, and this keeps the rows and the place in the file.
 
+use std::cell::Cell;
 use std::fmt::Display;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
@@ -245,7 +246,16 @@ const ADD: &str = "
 /// Longer than a call takes to read `MAX_READ_BYTES`, shorter than the workshop's
 /// 20 seconds. A call that waits this long fails and the next one tries.
 const BUSY: Duration = Duration::from_secs(15);
-const RETRY: Duration = Duration::from_millis(10);
+/// How often a waiting call looks for the lock. SQLite's own wait looks
+/// only every 100 ms once it has waited a while, which a caller that calls
+/// again at once can outlast (`TURN`).
+const RETRY: Duration = Duration::from_millis(1);
+/// How long a caller that calls again at once leaves the lock free first.
+/// Without it the lock was free only for microseconds between one call's
+/// commit and the next one's begin, and a call waiting behind such a caller
+/// failed after `BUSY` (issue #1796). Several `RETRY`s long, so a waiting
+/// call finds it free.
+const TURN: Duration = Duration::from_millis(10);
 
 const OFFSET: &str = "offset";
 const UNREADABLE: &str = "unreadable";
@@ -263,6 +273,8 @@ const HEAD_BYTES: u64 = 64;
 pub struct Store {
     db: Connection,
     name: String,
+    /// When this store's last call committed, for its `TURN`.
+    committed: Option<Instant>,
 }
 
 /// Where a call left the totals.
@@ -280,9 +292,9 @@ impl Store {
         let name = path.display().to_string();
         let failed = |e: rusqlite::Error| format!("{name}: {e}");
         let mut db = Connection::open(path).map_err(failed)?;
-        db.busy_timeout(BUSY).map_err(failed)?;
+        db.busy_handler(Some(wait_for_lock)).map_err(failed)?;
         // Moving a new database to WAL can answer busy at once, past the
-        // timeout, when first calls race, so that wait is made here.
+        // busy handler, when first calls race, so that wait is made here.
         let started = Instant::now();
         let version = loop {
             match prepare(&mut db) {
@@ -293,7 +305,11 @@ impl Store {
         if version != VERSION {
             return Err(format!("{name}: schema version {version} is not {VERSION}"));
         }
-        Ok(Store { db, name })
+        Ok(Store {
+            db,
+            name,
+            committed: None,
+        })
     }
 
     /// Add up to `cap` new bytes of `records`, only whole lines, and move the
@@ -301,7 +317,9 @@ impl Store {
     /// however many calls run or die. The offset is read inside it for the
     /// same reason. What is on disk is read while the transaction holds the
     /// write lock, so a second call waits for the first and then finds
-    /// nothing left of what it read.
+    /// nothing left of what it read. A store whose last call committed less
+    /// than `TURN` ago leaves the lock free for the rest of it first, so a
+    /// call waiting behind a caller that calls again at once takes its turn.
     pub fn catch_up(
         &mut self,
         records: &Path,
@@ -310,6 +328,9 @@ impl Store {
     ) -> Result<Reading, String> {
         let name = self.name.clone();
         let failed = |e: rusqlite::Error| format!("{name}: {e}");
+        if let Some(left) = self.committed.and_then(|at| TURN.checked_sub(at.elapsed())) {
+            std::thread::sleep(left);
+        }
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -389,6 +410,7 @@ impl Store {
         )
         .map_err(failed)?;
         tx.commit().map_err(failed)?;
+        self.committed = Some(Instant::now());
         Ok(reading)
     }
 
@@ -498,6 +520,26 @@ fn prepare(db: &mut Connection) -> rusqlite::Result<i64> {
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
     Ok(VERSION)
+}
+
+/// SQLite's busy handler: look again every `RETRY` until `BUSY` has passed
+/// since the first look of this wait. `tries` counts the looks of one wait
+/// on this thread, so the start is kept beside it.
+fn wait_for_lock(tries: i32) -> bool {
+    thread_local! {
+        static STARTED: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+    let started = STARTED.with(|s| {
+        if tries == 0 || s.get().is_none() {
+            s.set(Some(Instant::now()));
+        }
+        s.get().unwrap_or_else(Instant::now)
+    });
+    if started.elapsed() >= BUSY {
+        return false;
+    }
+    std::thread::sleep(RETRY);
+    true
 }
 
 fn busy(e: &rusqlite::Error) -> bool {
@@ -851,4 +893,21 @@ pub fn answer_at(records: &Path, now: DateTime<Utc>, factory: &str) -> Result<An
         reading.first_error,
         factory,
     ))
+}
+
+/// The ledger the loop's turn asks for its budgets (IND-G10 S1): the
+/// gateway's `usage.db` beside its records file, brought up to date and
+/// totalled for the month. rusqlite stays on this side, and the turn takes
+/// what the budgets have spent from [`crate::tick::Totals`]. This file is not
+/// the only place that knows the names of the gateway's files: `usage` and
+/// the `industry` program hold some of them too. Any doubt here is
+/// [`crate::tick::Totals::Unreadable`], said as the one line [`spending`]
+/// says it in. The turn then counts every budget as spent.
+pub struct UsageDb;
+
+impl crate::tick::Ledger for UsageDb {
+    fn month(&self, records: &Path, at: DateTime<Utc>) -> crate::tick::Totals {
+        spending(records, at)
+            .map_or_else(crate::tick::Totals::Unreadable, crate::tick::Totals::Known)
+    }
 }

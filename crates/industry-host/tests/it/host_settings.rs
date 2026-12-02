@@ -11,6 +11,7 @@ use industry_host::prompt::Never;
 use industry_host::settings_phase::run;
 use provision::layout::Layout;
 use provision::layout::answers::{Answers, parse};
+use provision::{Bridge, BridgeSpec, Call, NameSuffix, Op, Times, times_out};
 
 fn facts() -> Facts {
     Facts {
@@ -24,6 +25,7 @@ fn facts() -> Facts {
         ufw: false,
         firewalld: false,
         nets: Vec::new(),
+        project: None,
     }
 }
 
@@ -74,9 +76,31 @@ fn answers() -> Answers {
     }
 }
 
+/// A host with Incus and its storage, and no bridge yet: the default
+/// profile is on no network.
 fn absent_bridge(h: &Host) {
-    h.answer("incus network show incusbr0", 1, "");
-    h.answer("incus profile device get default eth0", 1, "");
+    h.incus(true, false).with_bridge(None);
+}
+
+fn at() -> std::net::Ipv4Addr {
+    "192.0.2.1".parse().unwrap()
+}
+
+fn tehas() -> NameSuffix {
+    NameSuffix::new("tehas").unwrap()
+}
+
+/// The bridge made at the example's address, with `names`.
+fn made(names: Option<NameSuffix>) -> Call {
+    Call::CreateBridge(BridgeSpec {
+        at: at(),
+        prefix: 24,
+        names,
+    })
+}
+
+fn made_none(h: &Host) -> bool {
+    h.port().never(|c| matches!(c, Call::CreateBridge(_)))
 }
 
 #[test]
@@ -106,24 +130,102 @@ fn bridge_comes_from_gateway_listen() {
     let mut p = Script::default();
     p.hidden.extend(["g".into(), "m".into(), "b".into()]);
     run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
-    assert!(h.ran(
-        "incus network create incusbr0 ipv4.address=192.0.2.1/24 ipv4.nat=true ipv6.address=none"
-    ));
-    assert!(h.ran("incus profile device add default eth0 nic network=incusbr0 name=eth0"));
+    let calls = h.port().calls();
+    assert!(calls.contains(&made(None)), "{calls:?}");
+    assert!(calls.contains(&Call::AttachProfile), "{calls:?}");
 }
 
 #[test]
 fn a_bridge_at_another_address_is_not_changed() {
     let (_root, l) = host();
     let h = Host::default();
-    h.answer(
-        "incus network get incusbr0 ipv4.address",
-        0,
-        "198.51.100.1/24\n",
-    );
+    h.port()
+        .with_bridge(Some(Bridge::At("198.51.100.1".parse().unwrap(), 24)));
     let e = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap_err();
-    assert!(e.contains("198.51.100.1/24"), "{e}");
-    assert!(!h.ran("incus network create"));
+    assert_eq!(
+        e,
+        "incusbr0 is at 198.51.100.1/24, the settings want 192.0.2.1/24; init does not change a bridge"
+    );
+    assert!(made_none(&h));
+}
+
+/// The bridge's address as the host says it, when it is no IPv4 one.
+#[test]
+fn a_bridge_with_no_ipv4_address_is_not_changed() {
+    let (_root, l) = host();
+    let h = Host::default();
+    h.port().with_bridge(Some(Bridge::Other("none".to_owned())));
+    let e = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap_err();
+    assert_eq!(
+        e,
+        "incusbr0 is at none, the settings want 192.0.2.1/24; init does not change a bridge"
+    );
+}
+
+/// What the bridge's steps say, and each one's failure, in init's words at
+/// b76a24f5: what init says in front, then the port's fault.
+#[test]
+fn the_bridge_s_steps_say_and_fail_in_init_s_words() {
+    let named = Answers {
+        names: Some("tehas".to_owned()),
+        ..answers()
+    };
+    let fails = |a: &Answers, arm: &dyn Fn(&Host)| {
+        let (_root, l) = host();
+        let h = Host::default();
+        arm(&h);
+        let mut p = Script::default();
+        p.hidden.extend(["g".into(), "m".into(), "b".into()]);
+        let mut said = Vec::new();
+        let e = run(&h, &l, a, &facts(), &mut p, &mut |s: &str| {
+            said.push(s.to_owned())
+        })
+        .err();
+        (e, said)
+    };
+    let failing = |op| move |h: &Host| _ = h.port().fail(op, Times::Always, times_out(op));
+    for (a, op, want) in [
+        (&answers(), Op::Bridge, "the bridge"),
+        (&named, Op::BridgeNames, "the bridge's names"),
+        (&named, Op::SetBridgeNames, "the bridge's names"),
+        (
+            &answers(),
+            Op::AttachProfile,
+            "the default profile's network",
+        ),
+    ] {
+        let (e, _) = fails(a, &|h: &Host| {
+            h.incus(true, false);
+            failing(op)(h);
+        });
+        assert_eq!(
+            e,
+            Some(format!("{want}: incus: no answer in 25s")),
+            "{op:?}"
+        );
+    }
+    let (e, _) = fails(&answers(), &|h: &Host| {
+        absent_bridge(h);
+        failing(Op::CreateBridge)(h);
+    });
+    assert_eq!(e.as_deref(), Some("the bridge: incus: no answer in 25s"));
+
+    let (e, said) = fails(&named, &|_: &Host| {});
+    assert_eq!(e, None);
+    assert_eq!(
+        said[1..3],
+        [
+            "the bridge: already there",
+            "the bridge answers the factories' names"
+        ],
+        "{said:?}"
+    );
+    let (e, said) = fails(&named, &absent_bridge);
+    assert_eq!(e, None);
+    assert_eq!(
+        said[1], "made the bridge incusbr0 at 192.0.2.1/24",
+        "{said:?}"
+    );
 }
 
 #[test]
@@ -139,7 +241,7 @@ fn a_clash_with_the_host_stops_before_the_bridge() {
     });
     let e = run(&h, &l, &answers(), &f, &mut Never, &mut |_| {}).unwrap_err();
     assert!(e.contains("wg0"), "{e}");
-    assert!(!h.ran("incus network create"));
+    assert!(made_none(&h));
 }
 
 #[test]
@@ -415,33 +517,23 @@ fn init_generates_obeyas_key() {
     );
 }
 
-/// `[concierge]` for acme-web, which is in factories/, and acme-site, which
-/// is not.
-fn with_concierge(l: &Layout, app: &str) {
-    let dir = l.settings();
-    let toml = dir.join("industry.toml");
+/// A 1.0.x `[concierge]`, which 2.0 ignores.
+fn with_concierge(l: &Layout) {
+    let toml = l.settings().join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
-    text.push_str(&format!(
+    text.push_str(
         "\n[concierge]\nlisten = \"0.0.0.0:8491\"\nurl = \"https://concierge.example.org\"\n\
-         address_header = \"cf-connecting-ip\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\
-         {app}\n\
-         [concierge.factory.acme-web]\nrepo = \"example-org/acme-web\"\n\
-         dashboard = \"https://acme-web.example.org\"\n\
-         mcp_url = \"https://acme-web.example.org/mcp\"\n\n\
+         address_header = \"cf-connecting-ip\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\n\
          [concierge.factory.acme-site]\nrepo = \"acme/site\"\n\
          dashboard = \"https://acme.example.org\"\nmcp_url = \"https://acme.example.org/mcp\"\n",
-    ));
+    );
     std::fs::write(&toml, text).unwrap();
-    let env = dir.join("factories/acme-web/instance.env");
-    let mut text = std::fs::read_to_string(&env).unwrap();
-    text.push_str("TEHAS_DOMAIN=acme-web.example.org\n");
-    std::fs::write(&env, text).unwrap();
 }
 
 #[test]
-fn init_generates_concierge_keys() {
+fn init_makes_no_key_for_a_1_0_concierge() {
     let (_root, l) = host();
-    with_concierge(&l, "");
+    with_concierge(&l);
     let h = Host::default();
     absent_bridge(&h);
     let mut said = Vec::new();
@@ -451,44 +543,13 @@ fn init_generates_concierge_keys() {
     .unwrap();
     assert!(
         !needs.secrets.iter().any(|s| s.contains("CONCIERGE")),
-        "keys are generated, not asked: {:?}",
-        needs.secrets
-    );
-    let written = h
-        .input_text("systemd-creds encrypt --name=industry.env")
-        .unwrap();
-    for name in [
-        "INDUSTRY_GATEWAY_KEY_CONCIERGE",
-        "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB",
-        "INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE",
-    ] {
-        let key = settings::envfile::value_of(&written, name)
-            .unwrap_or_else(|| panic!("no {name} in {written}"));
-        assert!(settings::is_mcp_key(&key), "{key}");
-        assert!(
-            key.len() >= settings::GATEWAY_KEY_MIN,
-            "{name} is too short"
-        );
-        assert!(said.iter().any(|m| *m == format!("generated {name}")));
-    }
-}
-
-#[test]
-fn init_never_asks_the_concierge_an_app_key() {
-    // The concierge acts as the industry's app, with no key of its own.
-    let (_root, l) = host();
-    with_concierge(&l, "");
-    let h = Host::default();
-    absent_bridge(&h);
-    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
-    assert!(
-        !needs
-            .secrets
-            .iter()
-            .any(|s| s == "INDUSTRY_CONCIERGE_APP_KEY"),
         "{:?}",
         needs.secrets
     );
+    assert!(!said.iter().any(|m| m.contains("CONCIERGE")), "{said:?}");
+    if let Some(written) = h.input_text("systemd-creds encrypt --name=industry.env") {
+        assert!(!written.contains("CONCIERGE"), "{written}");
+    }
 }
 
 #[test]
@@ -505,7 +566,13 @@ fn preseed_without_clone_waits() {
         needs.deploy_key.as_deref(),
         Some("ssh-ed25519 AAAAexample industry-settings")
     );
-    assert!(h.ran("runuser -u industry -- ssh-keygen -q -t ed25519"));
+    let asked = h.asked_as();
+    assert!(
+        asked
+            .iter()
+            .any(|(u, c)| u == "industry" && c.join(" ").starts_with("ssh-keygen -q -t ed25519")),
+        "the deploy key was not asked for as industry: {asked:?}"
+    );
     assert!(!h.calls.borrow().iter().any(|c| c.contains(" clone ")));
 }
 
@@ -519,13 +586,13 @@ fn the_clone_uses_the_deploy_key_and_keeps_it() {
     let e = run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {});
     // The fake clone makes no files, so the settings do not load.
     assert!(e.is_err());
-    let clone = h
-        .calls
-        .borrow()
-        .iter()
-        .find(|c| c.contains(" clone "))
-        .cloned()
-        .unwrap();
+    let (user, words) = h
+        .asked_as()
+        .into_iter()
+        .find(|(_, c)| c.join(" ").contains(" clone "))
+        .expect("the settings were asked to be cloned");
+    assert_eq!(user, "industry", "the clone runs as the factory's user");
+    let clone = words.join(" ");
     assert!(
         clone.contains("--config core.sshCommand=ssh -i "),
         "{clone}"
@@ -577,55 +644,36 @@ fn with_names_the_bridge_answers_the_suffix() {
     let mut p = Script::default();
     p.hidden.extend(["g".into(), "m".into(), "b".into()]);
     run(&h, &l, &a, &facts(), &mut p, &mut |_| {}).unwrap();
-    assert!(h.ran("incus network create incusbr0 ipv4.address=192.0.2.1/24 ipv4.nat=true ipv6.address=none raw.dnsmasq=address=/tehas/192.0.2.1\nlocal=/tehas/"));
+    let calls = h.port().calls();
+    assert!(calls.contains(&made(Some(tehas()))), "{calls:?}");
 }
 
 #[test]
 fn names_added_later_are_set_on_the_bridge() {
     let (_root, l) = host();
-    let h = Host::default();
-    h.answer(
-        "incus network get incusbr0 ipv4.address",
-        0,
-        "192.0.2.1/24\n",
-    );
-    h.answer("incus network get incusbr0 raw.dnsmasq", 0, "\n");
     let a = Answers {
         names: Some("tehas".to_owned()),
         ..answers()
     };
+    let set = Call::SetBridgeNames(tehas(), at());
+    // No rules yet, then rules that are not the ones industry writes for
+    // this address, such as those of before the zone was local.
+    for other_rules in [false, true] {
+        let h = Host::default();
+        if other_rules {
+            h.port()
+                .with_bridge_names(&tehas(), "192.0.2.9".parse().unwrap());
+        }
+        run(&h, &l, &a, &facts(), &mut Never, &mut |_| {}).unwrap();
+        let calls = h.port().calls();
+        assert_eq!(calls.iter().filter(|c| **c == set).count(), 1, "{calls:?}");
+    }
+    let h = Host::default();
+    h.port().with_bridge_names(&tehas(), at());
     run(&h, &l, &a, &facts(), &mut Never, &mut |_| {}).unwrap();
     assert!(
-        h.ran("incus network set incusbr0 raw.dnsmasq=address=/tehas/192.0.2.1\nlocal=/tehas/")
-    );
-    let h = Host::default();
-    h.answer(
-        "incus network get incusbr0 ipv4.address",
-        0,
-        "192.0.2.1/24\n",
-    );
-    h.answer(
-        "incus network get incusbr0 raw.dnsmasq",
-        0,
-        "address=/tehas/192.0.2.1\nlocal=/tehas/\n",
-    );
-    run(&h, &l, &a, &facts(), &mut Never, &mut |_| {}).unwrap();
-    assert!(!h.ran("incus network set"), "already right");
-    // A bridge from before the zone was local gets the new value.
-    let h = Host::default();
-    h.answer(
-        "incus network get incusbr0 ipv4.address",
-        0,
-        "192.0.2.1/24\n",
-    );
-    h.answer(
-        "incus network get incusbr0 raw.dnsmasq",
-        0,
-        "address=/tehas/192.0.2.1\n",
-    );
-    run(&h, &l, &a, &facts(), &mut Never, &mut |_| {}).unwrap();
-    assert!(
-        h.ran("incus network set incusbr0 raw.dnsmasq=address=/tehas/192.0.2.1\nlocal=/tehas/")
+        h.port().never(|c| matches!(c, Call::SetBridgeNames(..))),
+        "already right"
     );
 }
 

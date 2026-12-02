@@ -148,6 +148,28 @@ fn every_credential_is_scrubbed() {
     );
 }
 
+/// The recordings take GitHub's prefixes from redact and keep their own
+/// rule after them: any length goes, where redact's finder takes 16 or
+/// more, and a token ends at `-`, where redact's runs on.
+#[test]
+fn github_tokens_are_scrubbed_by_redacts_prefixes_with_any_length() {
+    for prefix in redact::GITHUB_PREFIXES {
+        let short = format!("see {prefix}x1 here");
+        assert!(redact::find(&short).is_empty(), "{short}");
+        assert_eq!(scrub(&short, &[]), "see <scrubbed> here", "{short}");
+        let long = format!("{prefix}{}-tail", "Ab1".repeat(8));
+        assert_eq!(scrub(&long, &[]), "<scrubbed>-tail", "{long}");
+    }
+    let github = [redact::Shape::GithubToken, redact::Shape::GithubFineGrained];
+    for sample in redact::secret_samples() {
+        if github.contains(&sample.shape) {
+            let kept = scrub(&sample.text, &[]);
+            assert!(!kept.contains(&sample.value), "{kept}");
+            assert!(kept.contains(SCRUBBED), "{kept}");
+        }
+    }
+}
+
 /// A moved project's `Location` is kept, for the code host's facts to
 /// follow it in a replay; its query is not, since a redirect to a download
 /// can carry a signed one.

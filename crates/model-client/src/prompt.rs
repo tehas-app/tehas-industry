@@ -1,6 +1,6 @@
 //! One question, no tools: the model reads what it is given and answers with
-//! text, so it has no token, repository or network. Millwright and the
-//! engineer ask this way. A schema, when given, constrains the answer.
+//! text, so it has no token, repository or network. Millwright asks this
+//! way. A schema, when given, constrains the answer.
 
 use std::future::Future;
 
@@ -20,10 +20,18 @@ pub trait Prompt {
     /// The model's name, as the settings and the gateway name it.
     fn name(&self) -> &str;
     /// The model's answer to `ask`, constrained to `schema` when there is
-    /// one. An error is the gateway or the model not answering, in words
-    /// that name neither the key nor what the server said.
+    /// one. The schema-less question lives in [`Prompt::ask_text`]. An
+    /// error is the gateway or the model not answering, in words that name
+    /// neither the key nor what the server said.
     fn ask(&self, ask: &str, schema: Option<&Value>)
     -> impl Future<Output = Result<Reply, String>>;
+    /// The model's answer to `ask` as free text, with no schema. It is a
+    /// method of its own so a question that takes no schema does not ride
+    /// the schema-typed seam. The default is `ask` with none, and the
+    /// gateway's request for it never carries a `response_format` key.
+    fn ask_text(&self, ask: &str) -> impl Future<Output = Result<Reply, String>> {
+        self.ask(ask, None)
+    }
 }
 
 impl Prompt for Gateway {

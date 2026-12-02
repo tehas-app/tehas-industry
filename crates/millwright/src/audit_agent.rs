@@ -46,10 +46,9 @@
 //!
 //! A host where bwrap is missing or cannot make the namespaces stops with
 //! 78 and says what to install or allow. There is no run without the
-//! sandbox. patrol's scan sandbox (crates/patrol/src/sandbox.rs) uses
-//! `unshare` as root through sudo; an audit's agent gets no root, and
-//! AppArmor on Ubuntu denies `unshare --user` to a plain user while it lets
-//! bwrap make the same namespaces.
+//! sandbox. An audit's agent gets no root, and AppArmor on Ubuntu denies
+//! `unshare --user` to a plain user while it lets bwrap make the same
+//! namespaces.
 //!
 //! The command is `MW_AUDIT_AGENT`, the harness's headless run (`pi -p`,
 //! `claude -p`), split on whitespace and run with no shell, the brief's text
@@ -57,9 +56,11 @@
 //! cannot start an agent of its own runs no audit.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use crate::unicode_vars;
 
 /// The setting that names the agent's command.
 pub const AGENT_ENV: &str = "MW_AUDIT_AGENT";
@@ -103,8 +104,8 @@ pub const USAGE: &str = "usage: industry-millwright audit-agent <clone> <brief-f
   is or holds ~/.ssh, ~/.config, ~/.gnupg, a secrets folder or a path a
   forge or key variable names is refused. No forge credential: no GH_ or
   GITHUB_ variable, an empty gh configuration, a git configuration that
-  pushes nowhere and has no credential helper, no SSH agent, and none of
-  MW_MCP_KEY_FILE, MW_CHAT_KEY_FILE or MW_PATROL_GH. MW_AUDIT=1 marks it,
+  pushes nowhere and has no credential helper, no SSH agent, and neither
+  MW_MCP_KEY_FILE nor MW_CHAT_KEY_FILE. MW_AUDIT=1 marks it,
   and file-issue refuses new and comment there. What the agent prints is
   the audit's findings, for the parent to file.
 exit: the agent's own; 64 bad usage, a clone that is not a git checkout,
@@ -124,7 +125,6 @@ pub const DROPPED: &[&str] = &[
     "GIT_SSH_COMMAND",
     "MW_MCP_KEY_FILE",
     "MW_CHAT_KEY_FILE",
-    "MW_PATROL_GH",
     "DBUS_SESSION_BUS_ADDRESS",
     "XDG_RUNTIME_DIR",
     "TMPDIR",
@@ -215,7 +215,7 @@ pub fn passed_names(value: Option<&str>) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for name in value.unwrap_or("").split_whitespace() {
         if dropped(name)
-            || name.starts_with("MW_")
+            || crate::environment::is_setting(name)
             || name.ends_with("_FILE")
             || PRIVATE_PATHS.contains(&name)
         {
@@ -301,16 +301,17 @@ pub fn overlap(a: &Path, b: &Path) -> bool {
 /// host's, and every absolute path the parent's environment names in a
 /// dropped variable, one ending in `_FILE` or one of [`PRIVATE_PATHS`],
 /// each also as the disk resolves it.
-pub fn forbidden<'a>(
+pub fn forbidden<K: AsRef<str>, V: AsRef<OsStr>>(
     home: &Path,
-    parent: impl IntoIterator<Item = (&'a str, &'a str)>,
+    parent: impl IntoIterator<Item = (K, V)>,
 ) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = HOME_PRIVATE.iter().map(|p| home.join(p)).collect();
     out.extend(HOST_PRIVATE.iter().map(PathBuf::from));
     for (k, v) in parent {
+        let (k, v) = (k.as_ref(), Path::new(v.as_ref()));
         let named = dropped(k) || k.ends_with("_FILE") || PRIVATE_PATHS.contains(&k);
-        if named && v.starts_with('/') {
-            out.push(lexical(Path::new(v)));
+        if named && v.has_root() {
+            out.push(lexical(v));
         }
     }
     let resolved_too: Vec<PathBuf> = out.iter().map(|p| resolved(p)).collect();
@@ -433,17 +434,16 @@ pub fn bwrap_args(layout: &Layout, look: impl Fn(&Path) -> Option<Kind>) -> Vec<
     a
 }
 
-/// The prefixes of GitHub's tokens.
-pub const TOKEN_PREFIXES: &[&str] = &["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
-
 /// Whether a clone's git configuration carries a credential: a GitHub token
 /// anywhere, a URL anywhere (a remote's `url` or `pushurl`, an `insteadOf`
 /// section's name) with a password, or an http one with a user, or an extra
 /// header (how `actions/checkout` keeps its token). The clone is shown to
-/// the agent.
+/// the agent. A prefix counts in any case and with anything after it, which
+/// redact's gate does not take: in a git configuration any trace of a token
+/// is one too many, and no prose is refused there.
 pub fn credential_in(git_config: &str) -> bool {
     let lower = git_config.to_ascii_lowercase();
-    if lower.contains("extraheader") || TOKEN_PREFIXES.iter().any(|p| lower.contains(p)) {
+    if lower.contains("extraheader") || redact::GITHUB_PREFIXES.iter().any(|p| lower.contains(p)) {
         return true;
     }
     lower.match_indices("://").any(|(i, _)| {
@@ -590,8 +590,24 @@ pub fn run(args: &[String], var: impl Fn(&str) -> Option<String>) -> u8 {
         );
         return 64;
     }
-    let parent: Vec<(String, String)> = std::env::vars().collect();
-    let forbidden = forbidden(&home, parent.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    // Every path that forbidden covers is covered, one that is not Unicode
+    // too. Only the Unicode variables can reach the agent, and a setting of
+    // the millwright's that is not Unicode stops the audit before anything
+    // is written or started.
+    let parent: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let passed = match unicode_vars(parent.clone()) {
+        Ok(p) => p,
+        Err(why) => {
+            eprintln!("{why}");
+            return 78;
+        }
+    };
+    let forbidden = forbidden(
+        &home,
+        parent
+            .iter()
+            .map(|(k, v)| (k.to_string_lossy(), v.as_os_str())),
+    );
     // The clone is bound as it is, so one that holds the home or a private
     // folder would show it. One inside a private folder shows only itself.
     let home_too = [home.clone(), resolved(&home)];
@@ -691,7 +707,7 @@ pub fn run(args: &[String], var: impl Fn(&str) -> Option<String>) -> u8 {
         );
         return 64;
     }
-    let env = environment(parent, &named, &home.join(".config/gh"), &git_config);
+    let env = environment(passed, &named, &home.join(".config/gh"), &git_config);
     // Pipes, not this process's own output: through /proc/self/fd the agent
     // could reopen a file this writes to (a pass's log) to read it.
     let child = Command::new(BWRAP)

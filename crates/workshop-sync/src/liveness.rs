@@ -5,16 +5,12 @@
 //! in the hourly report. The loop decides; the workshop only shows what
 //! `industry status --json` says, so one change is one note.
 //!
-//! This is the read: what to note and the mark that keeps it once. The
-//! panel is drawn by `liveness_panel`.
-
-use std::path::{Path, PathBuf};
+//! This is the pure read: which changes of a status to note, and the time of
+//! the latest of them. The mark that keeps a change said once, its file and
+//! its clock belong to the watch shell that puts the notes in the chat
+//! (`watch::keep_status`). The panel is drawn by `liveness_panel`.
 
 use wire::status::View;
-
-/// The file in the workshop's state that holds the time of the last change put
-/// in the chat, so a restart of the workshop does not say it again.
-pub const NOTED: &str = "liveness-noted";
 
 /// The changes in `status` after `mark` to put in the chat: each as the
 /// factory's chat and its text. A change about no one factory goes to every
@@ -38,23 +34,4 @@ pub fn due(status: &View, mark: i64, factories: &[String]) -> (Vec<(String, Stri
         }
     }
     (out, latest)
-}
-
-/// Where the mark is kept under the workshop's `state`.
-pub fn noted_path(state: &Path) -> PathBuf {
-    state.join(NOTED)
-}
-
-/// The mark kept in `path`; `now` when there is none, so a first start puts
-/// no old change in the chat.
-pub fn read_mark(path: &Path, now: i64) -> i64 {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| t.trim().parse().ok())
-        .unwrap_or(now)
-}
-
-/// Keeps `mark` in `path`, moved into place whole.
-pub fn write_mark(path: &Path, mark: i64) -> std::io::Result<()> {
-    settings::write_atomic(path, format!("{mark}\n").as_bytes(), 0o666)
 }

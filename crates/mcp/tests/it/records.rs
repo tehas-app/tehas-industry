@@ -187,18 +187,10 @@ struct Comment<'a> {
 /// millwright's login, as the settings name it and as its index stores it.
 const MILLWRIGHT: &str = "acme-millwright";
 
-/// The words of a comment millwright wrote on `number`, as the index keeps
-/// them: its decision marker went to the `decision` column when the
-/// adapter read it out of the text.
-fn decided(_number: u64, _action: &str, rest: &str) -> String {
-    rest.to_owned()
-}
-
-/// The bot's park, as the index keeps it: the words of the stop, its
-/// marker's sig in the `park_sig` column.
-fn park(_number: u64) -> String {
-    "Parked at the gate.".to_owned()
-}
+/// The words of the bot's park, as the index keeps them: its marker's sig
+/// went to the `park_sig` column when the adapter read it out of the text,
+/// as a decision's marker went to the `decision` column.
+const PARK: &str = "Parked at the gate.";
 
 /// The comment millwright wrote on `number` of `project` at `at`, deciding
 /// `action` with `rest` as its words. The index's `decision` column holds
@@ -233,7 +225,7 @@ fn decided_as<'a>(
         id,
         author,
         at,
-        body: Box::leak(decided(number, action, rest).into_boxed_str()),
+        body: rest,
         park_sig: None,
         decision: Some(action),
     }
@@ -277,7 +269,7 @@ fn park_by(
         id,
         author: Box::leak(author.to_owned().into_boxed_str()),
         at: Box::leak(at.to_owned().into_boxed_str()),
-        body: Box::leak(park(number).into_boxed_str()),
+        body: PARK,
         park_sig: sig,
         decision: None,
     }
@@ -373,7 +365,7 @@ fn rows(db: &Connection) {
             id: 71,
             author: MILLWRIGHT,
             at: "2026-10-07T02:00:00Z",
-            body: &park(7),
+            body: PARK,
             park_sig: Some(SIG),
             decision: None,
         },
@@ -424,7 +416,7 @@ fn rows(db: &Connection) {
             31,
             "mallory",
             "2026-10-03T01:00:00Z",
-            &decided(3, "retry", "Not mine."),
+            "Not mine.",
         ),
     );
 }
@@ -480,8 +472,9 @@ fn millwright_decisions_print_the_records_newest_first() {
             )
         })
         .collect();
-    // #7's retry came after #4's change; #9's person is left out below, and
-    // the private project's and mallory's never appear.
+    // The action is the word of the index's `decision` column: the bodies
+    // hold no marker. #7's retry came after #4's change; #9's person is left
+    // out below, and the private project's and mallory's never appear.
     assert_eq!(
         got,
         [("acme-web", 7, "retry"), ("acme-web", 4, "change")],
@@ -685,6 +678,38 @@ fn a_missing_or_malformed_setting_stops_the_verb() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert_eq!(out.stdout, Vec::<u8>::new());
+}
+
+#[test]
+fn an_index_that_is_not_there_is_refused_and_not_made() {
+    // The verbs read the index; they never make one. A wrong path says so
+    // and leaves the directory as it was: a read that creates an empty
+    // database would answer "not millwright's index" to every later run too.
+    let dir = settings_dir("noindex");
+    let db = dir.join("tickets.db");
+    let out = Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
+        .args(["millwright-inbox"])
+        .env_remove("MW_MCP_URL")
+        .env_remove("MW_MCP_KEY_FILE")
+        .env("MW_SETTINGS_DIR", &dir)
+        .env("MW_MILLWRIGHT_LOGIN", MILLWRIGHT)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(out.stdout, Vec::<u8>::new());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(&db.display().to_string()),
+        "the refusal names the path it could not open: {err}"
+    );
+    assert!(
+        err.to_lowercase().contains("unable to open"),
+        "the refusal says why: {err}"
+    );
+    assert!(
+        !db.exists(),
+        "the read of the index made one: an open that cannot write cannot make a file"
+    );
 }
 
 #[test]

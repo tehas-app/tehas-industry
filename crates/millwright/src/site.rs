@@ -78,10 +78,6 @@ impl crate::file_issue::Places for Operator {
         Operator::site(self, repo)
     }
 
-    fn actor(&self) -> Actor {
-        OPERATOR
-    }
-
     fn caller(&self) -> Caller {
         ports::FILE_ISSUE
     }
@@ -217,10 +213,7 @@ pub fn read_hold(repo: &str, issue: u64) -> Result<Option<queue::ticket::Hold>, 
     let key = std::num::NonZeroU64::new(issue)
         .map(tehas_ports::TicketKey::Number)
         .ok_or_else(|| format!("#{issue} is no issue number"))?;
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("no runtime to read GitHub on: {e}"))?;
+    let rt = runtime()?;
     rt.block_on(async {
         let site = Operator::default().site(repo)?;
         let said = Said::default();
@@ -233,9 +226,7 @@ pub fn read_hold(repo: &str, issue: u64) -> Result<Option<queue::ticket::Hold>, 
             (got, board.take_reports())
         })
         .await;
-        for line in said.lines() {
-            eprintln!("industry-millwright: {repo}: {line}");
-        }
+        say(repo, &said);
         let item = item.map_err(|o| failed(&format!("{repo}#{issue}"), &o))?;
         Ok(crate::hold::live(&item))
     })

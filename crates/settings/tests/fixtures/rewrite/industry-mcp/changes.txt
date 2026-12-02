@@ -1,1 +1,0 @@
-[mcp] dropped: industry's own MCP server is gone, and no release started it

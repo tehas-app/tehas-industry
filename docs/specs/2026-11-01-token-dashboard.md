@@ -134,7 +134,10 @@ did not read and what the first said. The schema has a version in
 Each call reads only the new bytes and only whole lines, so a line the gateway
 is still writing waits for the next call. The new rows and the new offset go in
 one immediate transaction, so a record is counted once, even if two calls run
-at once or one dies halfway. The database uses WAL, as the chat's does.
+at once or one dies halfway. A call waits up to 15 seconds for another to
+commit, and a caller that calls again at once leaves the lock free for a moment
+first, so a waiting call takes its turn rather than waiting out the 15 seconds
+behind a loop. The database uses WAL, as the chat's does.
 
 **Catching up.** The first read of a large file, or a rebuild, could outlast the
 chat's 20-second timeout, and a killed read that saved nothing would start again

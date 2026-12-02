@@ -1,5 +1,9 @@
 # Cycle scoring: scores for merged cycles
 
+Withdrawn by the owner's decision of 2026-11-25, which dropped the
+industrial engineer, cycle scoring and rubrics from 2.0, removed in
+#1778. Nothing below is built any more; it stays as the record.
+
 Date: 2026-11-09. Issue #720. Status: accepted. Build issue 2 is built
 (`crates/engineer`), build issue 4 (`industry engineer scores` and the
 counts in `industry status`), build issue 5 (`industry-mcp failing-scores`
