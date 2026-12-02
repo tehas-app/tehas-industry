@@ -118,6 +118,17 @@ fn huge_event() -> String {
     s
 }
 
+/// The unfinished event, sent in three chunks.
+fn huge_chunks() -> Vec<String> {
+    let h = huge_event();
+    let third = h.len() / 3;
+    vec![
+        h[..third].to_string(),
+        h[third..2 * third].to_string(),
+        h[2 * third..].to_string(),
+    ]
+}
+
 async fn answer(
     up: Upstream,
     req: Request<Incoming>,
@@ -174,14 +185,22 @@ async fn answer(
     let evs = if model == "huge" {
         // One unfinished event past the read bound, sent in three chunks,
         // then the ordinary answer.
-        let h = huge_event();
-        let third = h.len() / 3;
-        let mut v = vec![
-            h[..third].to_string(),
-            h[third..2 * third].to_string(),
-            h[2 * third..].to_string(),
-        ];
+        let mut v = huge_chunks();
         v.extend(events(asked));
+        v
+    } else if model == "huge_last" {
+        // The event that crosses the bound is the last data: the body ends
+        // inside it, with no ordinary answer after it.
+        huge_chunks()
+    } else if model == "usage_then_huge" {
+        // The usage chunk first, then the unfinished event past the bound:
+        // a usage read before the crossing must not survive it.
+        let usage = events(true)
+            .into_iter()
+            .find(|e| e.contains("\"usage\""))
+            .expect("the usage chunk of the streamed answer");
+        let mut v = vec![usage];
+        v.extend(huge_chunks());
         v
     } else {
         events(asked && model != "nousage")
@@ -988,6 +1007,39 @@ async fn a_stream_past_the_event_bound_passes_whole_and_is_unknown_too_big() {
     assert_eq!(got, huge_event() + &events(true).concat());
     let r = gw.record().await;
     assert!(r.stream);
+    assert_eq!(r.tokens, Tokens::unknown(Unread::TooBig));
+}
+
+#[tokio::test]
+async fn a_stream_that_ends_inside_the_huge_event_is_unknown_too_big() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let resp = chat(&gw, r#"{"model":"huge_last","stream":true}"#).await;
+    assert_eq!(resp.status(), 200);
+    // The frame that crosses the bound is the last data frame: every byte
+    // as it came, and the body then ends.
+    assert_eq!(text(resp).await, huge_event());
+    let r = gw.record().await;
+    assert!(r.stream);
+    // The call that crossed the bound must say so itself: a stream that
+    // ends there leaves no later call to set it.
+    assert_eq!(r.tokens, Tokens::unknown(Unread::TooBig));
+}
+
+#[tokio::test]
+async fn a_usage_read_before_the_bound_is_not_trusted_after_it() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let resp = chat(&gw, r#"{"model":"usage_then_huge","stream":true}"#).await;
+    assert_eq!(resp.status(), 200);
+    // The usage chunk the gateway asked for is stripped before the bound;
+    // past it the bytes pass untouched.
+    assert_eq!(text(resp).await, huge_event());
+    let r = gw.record().await;
+    assert!(r.stream);
+    // Past the bound the answer was not all read: the usage read before
+    // the crossing is a part of it, so the record is unknown, never a
+    // partial count.
     assert_eq!(r.tokens, Tokens::unknown(Unread::TooBig));
 }
 
