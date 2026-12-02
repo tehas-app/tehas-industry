@@ -26,7 +26,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::control::refresh::{self as refreshes, Answer as RefreshAnswer, Ask};
-use crate::control::{Answer, LIMIT_FOR, Sent, limit_known, limit_to_send, observe, reason};
+use crate::control::{
+    Answer, LIMIT_FOR, PERIOD, Sent, limit_known, limit_to_send, observe, reason,
+};
 use decision::{Allowance, Seconds, State, Why};
 use factory_api::{Limit, RefreshAsk, Status};
 use futures_util::FutureExt as _;
@@ -84,6 +86,9 @@ pub struct Memory {
     pub cpus: u32,
     /// The last limit each factory took.
     pub sent: BTreeMap<String, Sent>,
+    /// Each limit sent to a factory that may still last, taken or not: one
+    /// whose send failed may have arrived. Only its expiry takes it out.
+    may_last: BTreeMap<String, Vec<Sent>>,
     /// The factories industry manages, from their answer to `tehas api
     /// --json`. Only an answer that lacks a needed feature takes one out: a
     /// turn that could not read a factory says nothing about what it can do,
@@ -696,6 +701,7 @@ pub async fn tick<B: Backend + Sync>(
     memory.unwritten.retain(|n, _| known(n));
     memory.managed.retain(|n, _| known(n));
     memory.sent.retain(|n, _| known(n));
+    memory.may_last.retain(|n, _| known(n));
     memory.problem.retain(|n, _| known(n));
     memory.drift.retain(|n, _| known(n));
     memory.allowed.retain(|n, _| known(n));
@@ -777,7 +783,10 @@ pub async fn tick<B: Backend + Sync>(
                 (Role::Kept, held.get(n).copied())
             } else {
                 // Not read: it may still hold the last limit sent to it.
-                let sent = memory.sent.get(n).and_then(|s| lasting(*s, now));
+                let sent = memory
+                    .may_last
+                    .get(n)
+                    .and_then(|l| l.iter().filter_map(|s| lasting(*s, now)).max());
                 (Role::Unread, sent)
             };
             let place = Place {
@@ -836,6 +845,13 @@ fn record_limits(
     cut: &BTreeSet<String>,
 ) {
     for ((name, limit), result) in limits.iter().zip(results) {
+        let may_last = memory.may_last.entry((*name).clone()).or_default();
+        may_last.retain(|s| lasting(*s, now).is_some());
+        may_last.push(Sent {
+            cycles: limit.cycles,
+            plan: limit.plan,
+            at: now,
+        });
         match result {
             Ok(()) => {
                 if cut.contains(*name) {
@@ -985,8 +1001,10 @@ fn holds(limit: &Limit, now: Seconds) -> Option<u32> {
 }
 
 /// The cycles of a limit `sent` while it lasts at `now`.
+/// It counts one turn past its `--for`, for a clock a little off; one sent
+/// at a time ahead of `now` counts too.
 fn lasting(sent: Sent, now: Seconds) -> Option<u32> {
-    (now >= sent.at && now - sent.at < Seconds::from(LIMIT_FOR)).then_some(sent.cycles)
+    (now - sent.at <= Seconds::from(LIMIT_FOR) + PERIOD).then_some(sent.cycles)
 }
 
 /// Whether a limit of `cycles` gives fewer than the factory holds now.
