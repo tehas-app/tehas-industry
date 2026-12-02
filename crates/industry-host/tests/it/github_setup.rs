@@ -180,6 +180,7 @@ impl Runner for Fake {
             status: Some(status),
             stdout: stdout.into_bytes(),
             stderr,
+            stderr_bytes: 0,
         })
     }
 

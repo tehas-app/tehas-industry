@@ -77,6 +77,7 @@ impl GitHub {
             status: out.status.code(),
             stdout: out.stdout,
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            stderr_bytes: 0,
         })
     }
 }

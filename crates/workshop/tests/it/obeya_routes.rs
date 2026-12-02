@@ -955,6 +955,7 @@ impl Floor for Floors {
                 status: Some(if printed.is_empty() { 3 } else { 0 }),
                 stdout: printed.into_bytes(),
                 stderr: String::new(),
+                stderr_bytes: 0,
             };
             factory_api::factory::QuestionOutcome::read(n, &out)
         })
@@ -993,6 +994,7 @@ impl Floor for Floors {
                 status: Some(0),
                 stdout: printed.into_bytes(),
                 stderr: String::new(),
+                stderr_bytes: 0,
             };
             ask.outcome(&out).map_err(AnswerFault::Failed)
         })

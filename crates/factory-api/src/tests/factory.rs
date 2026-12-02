@@ -373,6 +373,7 @@ fn answers(status: i32, stdout: &str) -> Answers {
             status: Some(status),
             stdout: stdout.as_bytes().to_vec(),
             stderr: "store busy".to_owned(),
+            stderr_bytes: 0,
         },
         Mutex::default(),
     )
@@ -536,6 +537,7 @@ fn the_api_answer_speaks_for_the_feature_reader() {
             status: Some(0),
             stdout: vec![0xff],
             stderr: String::new(),
+            stderr_bytes: 0,
         },
         Mutex::default(),
     );
@@ -756,6 +758,7 @@ fn an_api_answer_is_ok_only_when_the_factory_can_be_managed() {
         status,
         stdout: stdout.as_bytes().to_vec(),
         stderr: "store busy".to_owned(),
+        stderr_bytes: 0,
     };
     let sample = include_str!("../../../../vendor/tehas/api/api.sample.json");
     assert_eq!(

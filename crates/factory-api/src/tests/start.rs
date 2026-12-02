@@ -101,6 +101,7 @@ fn a_start_is_recorded_only_by_an_answer_that_records_it() {
         status,
         stdout: stdout.to_vec(),
         stderr: stderr.to_owned(),
+        stderr_bytes: 0,
     };
     let approved: &[u8] = br#"{"api": 1, "issue": 7, "approval": {"at": "2026-11-14T10:00:00Z", "by": "host", "how": "host", "body_sha256": "a", "title_sha256": "b"}, "cleared": false}"#;
     assert_eq!(

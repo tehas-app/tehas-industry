@@ -96,6 +96,7 @@ impl Backend for Ssh<'_> {
             status: Some(i32::from(r.code)),
             stdout: r.out.into_bytes(),
             stderr: String::new(),
+            stderr_bytes: 0,
         }))
     }
 }

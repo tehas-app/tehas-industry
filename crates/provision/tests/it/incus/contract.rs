@@ -7,9 +7,10 @@
 use std::time::Duration;
 
 use provision::{
-    Boot, Bridge, Ended, Fault, GuestCommand, GuestPath, HostPath, IncusMachines, Keep, Kind,
-    MachineHost, MachineName, MachineSpec, MachineState, Machines, Nic, Presence, Refusal, Replay,
-    RootUsage, Run, Sample, Size, Target, UserName, Version, Who,
+    Boot, Bridge, Ended, Fault, GuestCommand, GuestPath, HostPath, How, IncusMachines, Keep, Kind,
+    Line, MachineHost, MachineName, MachineSpec, MachineState, Machines, Nic, Presence, Refusal,
+    Replay, RootUsage, Run, Sample, Size, Target, Transport, UserName, Version, Who,
+    backend::Output,
 };
 
 fn floor() -> IncusMachines<Replay> {
@@ -331,8 +332,9 @@ fn a_read_past_the_byte_cap_is_refused_and_a_whole_one_kept() {
 }
 
 /// The byte cap holds the error stream too: a cat that answers a megabyte
-/// and a byte on standard error and nothing on standard out is refused as
-/// a run that does not read, with the end that ran past named.
+/// and a byte on standard error and nothing on standard out is stopped at
+/// the cap, which ends it with a signal, and is refused as a run that does
+/// not read, with the end that ran past named.
 #[test]
 fn a_read_whose_error_goes_past_the_byte_cap_is_refused() {
     let m = IncusMachines::new(Replay::new(&[Sample {
@@ -346,7 +348,7 @@ fn a_read_whose_error_goes_past_the_byte_cap_is_refused() {
             "/etc/noisy".into(),
         ],
         stdin_len: None,
-        status: Some(0),
+        status: None,
         stdout: String::new(),
         stderr: "e".repeat(1024 * 1024 + 1),
         ms: 0,
@@ -361,6 +363,66 @@ fn a_read_whose_error_goes_past_the_byte_cap_is_refused() {
         "{e:?}"
     );
     no_misses(&m);
+}
+
+/// The end that ran past is named however the error reads: a guest stopped
+/// with a short first line and a megabyte behind it says standard error,
+/// as one with a long first line does.
+#[test]
+fn a_read_whose_error_runs_past_the_cap_behind_a_short_first_line_is_refused() {
+    let m = IncusMachines::new(Replay::new(&[Sample {
+        from: "written for the error end name".to_owned(),
+        argv: vec![
+            "incus".into(),
+            "exec".into(),
+            "own".into(),
+            "--".into(),
+            "cat".into(),
+            "/etc/two-faced".into(),
+        ],
+        stdin_len: None,
+        status: None,
+        stdout: String::new(),
+        stderr: format!("{}\n{}", "a word", "e".repeat(1024 * 1024 + 1)),
+        ms: 0,
+        timeout: false,
+        spawn: None,
+    }]));
+    let e = m
+        .read(&factory("own"), &GuestPath::new("/etc/two-faced").unwrap())
+        .expect_err("a megabyte of error behind a short line is no file");
+    assert!(
+        matches!(e, Fault::Unread { .. }) && e.to_string().contains("standard error"),
+        "{e:?}"
+    );
+    no_misses(&m);
+}
+
+/// A way of running that kept the error whole and counted none of it
+/// still faces the cap: what it kept is the floor the refusal measures.
+#[test]
+fn a_capped_answer_that_counted_no_error_still_faces_the_cap() {
+    struct Countless;
+
+    impl Transport for Countless {
+        fn call(&self, _line: &Line, _stdin: Option<&[u8]>, _how: How) -> std::io::Result<Output> {
+            Ok(Output {
+                status: None,
+                stdout: Vec::new(),
+                stderr: "e".repeat(1024 * 1024 + 1),
+                stderr_bytes: 0,
+            })
+        }
+    }
+
+    let m = IncusMachines::new(Countless);
+    let e = m
+        .read(&factory("own"), &GuestPath::new("/etc/uncounted").unwrap())
+        .expect_err("a megabyte of error is no file, counted or not");
+    assert!(
+        matches!(e, Fault::Unread { .. }) && e.to_string().contains("standard error"),
+        "{e:?}"
+    );
 }
 
 /// A size that does not hold names the key that is wrong.

@@ -129,6 +129,7 @@ fn answered(status: i32, stdout: &str, stderr: &str) -> io::Result<Output> {
         status: Some(status),
         stdout: stdout.as_bytes().to_vec(),
         stderr: stderr.to_owned(),
+        stderr_bytes: 0,
     })
 }
 
@@ -178,6 +179,7 @@ fn a_start_needs_host_start_in_the_factory_s_api() {
             status: None,
             stdout: Vec::new(),
             stderr: String::new(),
+            stderr_bytes: 0,
         })),
     ];
     for e in unread {

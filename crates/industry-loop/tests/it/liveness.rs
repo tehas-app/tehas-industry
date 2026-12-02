@@ -284,6 +284,7 @@ fn out(status: i32, stdout: &str) -> io::Result<Output> {
         status: Some(status),
         stdout: stdout.as_bytes().to_vec(),
         stderr: String::new(),
+        stderr_bytes: 0,
     })
 }
 
@@ -405,6 +406,7 @@ async fn a_container_that_does_not_answer_fails_every_part() {
                     status: Some(1),
                     stdout: Vec::new(),
                     stderr: "cat: No such file or directory".to_owned(),
+                    stderr_bytes: 0,
                 }),
             ),
         ],

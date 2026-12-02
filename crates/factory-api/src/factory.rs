@@ -32,6 +32,10 @@ pub struct Output {
     pub stdout: Vec<u8>,
     /// The first line of standard error, for the log.
     pub stderr: String,
+    /// Bytes seen on the error end, counted before the cut to its first
+    /// line: at most one byte past the cap of a capped ask. Zero when the
+    /// way of running kept no error stream to count.
+    pub stderr_bytes: usize,
 }
 
 impl Output {

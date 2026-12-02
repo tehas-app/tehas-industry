@@ -40,6 +40,7 @@ impl Runner for Fake {
             status: self.status,
             stdout: Vec::new(),
             stderr: "logger: socket /dev/log: No such file or directory".to_owned(),
+            stderr_bytes: 0,
         })
     }
 

@@ -370,6 +370,7 @@ impl Fake {
                 status: Some(status),
                 stdout: stdout.as_bytes().to_vec(),
                 stderr: String::new(),
+                stderr_bytes: 0,
             },
         );
     }
@@ -2084,6 +2085,7 @@ fn answered(stdout: Vec<u8>) -> Output {
         status: Some(0),
         stdout,
         stderr: String::new(),
+        stderr_bytes: 0,
     }
 }
 
@@ -3775,6 +3777,7 @@ fn state(status: i32, stdout: &str, stderr: &str) -> Output {
         status: Some(status),
         stdout: stdout.as_bytes().to_vec(),
         stderr: stderr.to_owned(),
+        stderr_bytes: 0,
     }
 }
 

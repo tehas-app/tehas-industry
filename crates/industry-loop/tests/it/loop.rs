@@ -36,6 +36,7 @@ pub(super) fn ok(json: &Value) -> Output {
         status: Some(0),
         stdout: json.to_string().into_bytes(),
         stderr: String::new(),
+        stderr_bytes: 0,
     }
 }
 
@@ -44,6 +45,7 @@ fn failed(status: i32, stderr: &str) -> Output {
         status: Some(status),
         stdout: Vec::new(),
         stderr: stderr.to_owned(),
+        stderr_bytes: 0,
     }
 }
 

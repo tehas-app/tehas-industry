@@ -141,7 +141,8 @@ mod replay {
         #[serde(default)]
         pub stdout: String,
         /// The first line of standard error, or for a call that kept the
-        /// last one, that one.
+        /// last one, that one. For a capped ask, the stream the guest
+        /// wrote: the ask counts it and keeps its first line.
         #[serde(default)]
         pub stderr: String,
         #[serde(default)]
@@ -249,7 +250,19 @@ mod replay {
                 status: s.status,
                 stdout,
                 stderr,
+                stderr_bytes: 0,
             })
+        }
+
+        fn ask_capped(&self, line: &Line, cap: usize) -> io::Result<Output> {
+            // As the runner of today keeps a capped answer: standard out
+            // whole, standard error counted and then cut to its first
+            // line, at most one byte past the cap counted. The sample holds
+            // the stream the guest wrote, as a recording of one does.
+            let mut out = self.call(line, None, How::Ask)?;
+            out.stderr_bytes = out.stderr.len().min(cap + 1);
+            out.stderr = crate::backend::first_line(out.stderr.as_bytes());
+            Ok(out)
         }
     }
 }

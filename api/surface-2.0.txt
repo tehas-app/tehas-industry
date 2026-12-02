@@ -226,6 +226,7 @@ factory-api field Versions::platform
 factory-api field Versions::rukas
 factory-api field factory::Output::status
 factory-api field factory::Output::stderr
+factory-api field factory::Output::stderr_bytes
 factory-api field factory::Output::stdout
 factory-api field mcp::Decision::decision
 factory-api field mcp::Decision::reason

@@ -26,6 +26,7 @@ fn ok(text: String) -> Output {
         status: Some(0),
         stdout: text.into_bytes(),
         stderr: String::new(),
+        stderr_bytes: 0,
     }
 }
 
@@ -34,6 +35,7 @@ fn exit(code: i32, stderr: &str) -> Output {
         status: Some(code),
         stdout: Vec::new(),
         stderr: stderr.to_owned(),
+        stderr_bytes: 0,
     }
 }
 
@@ -308,6 +310,7 @@ async fn exit_3_takes_why_from_the_object() {
         .to_string()
         .into_bytes(),
         stderr: "tehas refresh: pull request #1 is not refreshed: it does not conflict".to_owned(),
+        stderr_bytes: 0,
     });
     let mut m = Memory::default();
     turn(&fake, &mut m, T, vec![pull(1, HEAD)]).await;

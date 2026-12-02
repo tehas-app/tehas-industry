@@ -279,12 +279,13 @@ impl<T: Transport> IncusMachines<T> {
                 ),
             ));
         }
-        if out.stderr.len() > cap {
+        let seen = out.stderr_bytes.max(out.stderr.len());
+        if seen > cap {
             return Err(what.unread(
                 op,
                 &format!(
                     "the guest wrote {} bytes to standard error, more than the {cap} a stream may be",
-                    out.stderr.len()
+                    seen
                 ),
             ));
         }
