@@ -1763,4 +1763,50 @@ mod table_cache {
         let b = app.table();
         assert!(Arc::ptr_eq(&a, &b), "the second call built another table");
     }
+
+    /// A call whose table has ended builds another: the ended table
+    /// leaves the weak slot, and the next call fills it with a live
+    /// table that is not the ended one (#2144). The test comes with
+    /// the change; its red is shown against a weakened table(), not
+    /// against a missing feature.
+    #[test]
+    fn a_call_whose_table_ended_builds_another() {
+        let dir = testing::TestDir::new("wizard-table-rebuild");
+        let store = Store::open(&dir.path().join("wizard.db")).unwrap();
+        let workshop = Workshop::new(
+            "http://workshop.invalid",
+            "http://industry.example.org",
+            crate::Secret::new("k"),
+        )
+        .unwrap();
+        let app = Arc::new(App::new(Silent, store, workshop, WizardLimits::default()));
+        let a = app.table();
+        let weak_a = Arc::downgrade(&a);
+        assert!(
+            app.static_router
+                .lock()
+                .unwrap()
+                .upgrade()
+                .is_some_and(|t| Arc::ptr_eq(&t, &a)),
+            "the live table did not sit in the slot"
+        );
+        drop(a);
+        assert!(
+            app.static_router.lock().unwrap().upgrade().is_none(),
+            "the ended table stayed in the slot"
+        );
+        let b = app.table();
+        assert!(
+            app.static_router
+                .lock()
+                .unwrap()
+                .upgrade()
+                .is_some_and(|t| Arc::ptr_eq(&t, &b)),
+            "the rebuilt table did not fill the slot"
+        );
+        assert!(
+            weak_a.upgrade().is_none(),
+            "the ended table came back to life: the call reused it"
+        );
+    }
 }
