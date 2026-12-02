@@ -234,6 +234,9 @@ pub const PROXY: &str = "crates/gateway/src/proxy.rs";
 /// gateway's answers too, so the statuses are read from here as well.
 /// Public for the surface tests.
 pub const PROXY_RELAY: &str = "crates/gateway/src/proxy/relay.rs";
+/// The body limit, the route's own layer. Its 413 is the gateway's
+/// answer too, so the statuses are read from here as well.
+const PROXY_LIMIT: &str = "crates/gateway/src/limit.rs";
 /// The gateway's recorded answers, including the ones a model server made.
 /// Public for the surface tests.
 pub const GATEWAY_SAMPLES: &str = "crates/gateway/tests/samples";
@@ -338,6 +341,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         GATEWAY_CONFIG,
         PROXY,
         PROXY_RELAY,
+        PROXY_LIMIT,
         WEB,
         FRAGMENT,
         OBEYA,
@@ -1034,15 +1038,17 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
             all.insert(format!("gateway-header {value}"));
         }
     }
-    let arm = code.function(PROXY, "h_forward")?;
     // The header line stands on the caller-key check itself: one match
     // that reads the key with `site::bearer`, looks the caller up with
     // `config.caller`, and refuses the forward with the check's own 401
-    // answer. Names mentioned in the handler prove nothing: the pool's
-    // server-key call shares `bearer`, a lookup whose result goes
-    // nowhere guards nothing, and a refusal that is not the check's
-    // answer answers nothing.
-    if caller_check(arm.block) {
+    // answer. The check sits in `route_of`, the gate's read that the
+    // table's layer and the handler ask alike (#2091): the reader
+    // follows it there. Names mentioned in a function prove nothing:
+    // the pool's server-key call shares `bearer`, a lookup whose result
+    // goes nowhere guards nothing, and a refusal that is not the
+    // check's answer answers nothing.
+    let gate = code.function(PROXY, "route_of")?;
+    if caller_check(gate.block) {
         all.insert("gateway-header authorization".to_owned());
     }
     #[derive(Default)]
@@ -1070,9 +1076,14 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
     let mut v = V::default();
     v.visit_file(code.file(PROXY)?);
     v.visit_file(code.file(PROXY_RELAY)?);
+    // The 413 answers from the limit module, the route's own layer
+    // (#2091): its refusal is the gateway's answer too.
+    v.visit_file(code.file(PROXY_LIMIT)?);
     for name in v.0 {
         let n = status_number(&name).ok_or_else(|| {
-            format!("{PROXY} and {PROXY_RELAY}: StatusCode::{name} has no number here; add it")
+            format!(
+                "{PROXY}, {PROXY_RELAY} and {PROXY_LIMIT}: StatusCode::{name} has no number here; add it"
+            )
         })?;
         if n >= 400 {
             all.insert(format!("gateway-status {n}"));
@@ -1196,18 +1207,31 @@ fn returns_refusal(body: &Expr) -> bool {
     struct V(bool);
     impl<'a> Visit<'a> for V {
         fn visit_expr_return(&mut self, r: &'a syn::ExprReturn) {
-            if let Some(Expr::Call(c)) = r.expr.as_deref()
-                && path_ends_with(&c.func, &["refuse"])
-                && c.args
-                    .iter()
-                    .any(|a| path_ends_with(a, &["StatusCode", "UNAUTHORIZED"]))
-                && c.args.iter().any(|a| {
-                    matches!(a, Expr::Lit(syn::ExprLit {
-                        lit: Lit::Str(s), ..
-                    }) if s.value() == CALLER_REFUSAL)
-                })
-            {
-                self.0 = true;
+            // The answer may travel carried by `Err` and boxed for the
+            // return (#2091): peel those single-argument carriers to
+            // the refusal itself, which still must be the check's own.
+            let mut e = r.expr.as_deref();
+            while let Some(Expr::Call(c)) = e {
+                if c.args.len() == 1
+                    && (path_ends_with(&c.func, &["Err"])
+                        || path_ends_with(&c.func, &["Box", "new"]))
+                {
+                    e = Some(&c.args[0]);
+                    continue;
+                }
+                if path_ends_with(&c.func, &["refuse"])
+                    && c.args
+                        .iter()
+                        .any(|a| path_ends_with(a, &["StatusCode", "UNAUTHORIZED"]))
+                    && c.args.iter().any(|a| {
+                        matches!(a, Expr::Lit(syn::ExprLit {
+                            lit: Lit::Str(s), ..
+                        }) if s.value() == CALLER_REFUSAL)
+                    })
+                {
+                    self.0 = true;
+                }
+                break;
             }
             syn::visit::visit_expr_return(self, r);
         }

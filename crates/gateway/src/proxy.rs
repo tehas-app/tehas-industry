@@ -193,6 +193,7 @@ async fn h_forward(
         Ok(r) => r,
         Err(rsp) => return *rsp,
     };
+    let rest = routed.rest;
     let (parts, _) = req.into_parts();
 
     let prepared = usage::prepare(&body);
@@ -216,7 +217,7 @@ async fn h_forward(
             "no model server of the pool takes this model",
         );
     }
-    if routed.rest == "models" && parts.method == Method::GET && routed.pool.routes_by_model() {
+    if rest == "models" && parts.method == Method::GET && routed.pool.routes_by_model() {
         let resp = gw
             .models_of(&routed.caller.pool, &servers, &parts.headers)
             .await;
@@ -243,7 +244,7 @@ async fn h_forward(
         prepared: &prepared,
         issue: routed.issue,
         method: parts.method,
-        rest: routed.rest,
+        rest,
         query,
         headers: parts.headers,
         body,
@@ -274,14 +275,14 @@ impl Gateway {
         let Some(pool) = self.config.pools.get(pool_name) else {
             return Err(Box::new(refuse(StatusCode::NOT_FOUND, "no such pool")));
         };
-        let Some(caller) = site::bearer(headers)
-            .and_then(|k| self.config.caller(k))
-            .filter(|c| c.pool == pool.name)
-        else {
-            return Err(Box::new(refuse(
-                StatusCode::UNAUTHORIZED,
-                "no valid key for this pool",
-            )));
+        let caller = match site::bearer(headers).and_then(|k| self.config.caller(k)) {
+            Some(c) if c.pool == pool.name => c,
+            _ => {
+                return Err(Box::new(refuse(
+                    StatusCode::UNAUTHORIZED,
+                    "no valid key for this pool",
+                )));
+            }
         };
         // The issue of a factory's request, never of a person's: their
         // tokens are counted toward their project, so a header on their
