@@ -830,10 +830,7 @@ impl<M: Model + 'static> App<M> {
     /// answered there; the serving stops only when the socket itself
     /// fails, and the command says that line and exits failed, so the
     /// unit restarts (#2185).
-    pub async fn serve(
-        self: Arc<Self>,
-        listener: tokio::net::TcpListener,
-    ) -> std::io::Result<()> {
+    pub async fn serve(self: Arc<Self>, listener: tokio::net::TcpListener) -> std::io::Result<()> {
         let table = self
             .static_router
             .get_or_init(|| static_router::<M>().with_state::<()>(Arc::clone(&self)))
