@@ -1,0 +1,14 @@
+{
+  "list": 1,
+  "part": "obeya",
+  "version": "1.1.0",
+  "views": [
+    {
+      "id": "room",
+      "title": "Room",
+      "place": { "kind": "factory-tab", "order": 10 },
+      "source": { "kind": "surface", "path": "/obeya/{factory}/room" },
+      "for": "repository-readers"
+    }
+  ]
+}
