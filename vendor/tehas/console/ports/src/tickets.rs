@@ -136,6 +136,16 @@ pub struct Ticket {
     /// blueprint are one item, the blueprint's body; a caller reads it from
     /// the port it means.
     pub text: String,
+    /// The text as the site holds it, our markers in it, whole at every
+    /// `Depth`. None when the site or the reader gives none. Missing, it
+    /// reads as None. An adapter may fill it from more than one read of the
+    /// site, and two reads of one item may differ in line ends. A rule that
+    /// compares raw texts from two reads compares their sums with carriage
+    /// returns dropped, as core's `approval::body_sum` does, never the
+    /// bytes. The fake keeps one text for every read, so no test on it can
+    /// show the difference.
+    #[serde(default)]
+    pub raw: Option<String>,
     /// When it closed, if it is closed.
     pub closed: Option<At>,
     /// What closed it, from the newest close in its history.
@@ -166,6 +176,7 @@ new!(
         digest: TicketDigest
     },
     text,
+    raw,
     closed,
     closer,
     parts,
@@ -281,9 +292,16 @@ pub struct TicketEvent {
     /// refused. Missing, it reads as None.
     #[serde(default)]
     pub mark_id: Option<MarkId>,
+    /// The site's own id of this event, None where the site gave none. A
+    /// caller that credits an approval treats None as no proof. Two reads
+    /// of one event may give different ids where the site keeps an older
+    /// form of id, so a rule that compares ids from two reads treats a
+    /// mismatch as no proof and refuses. Missing, it reads as None.
+    #[serde(default)]
+    pub event_id: Option<crate::EventId>,
 }
 
-new!(TicketEvent { what: Happened }, by, at, mark_id);
+new!(TicketEvent { what: Happened }, by, at, mark_id, event_id);
 
 /// What happened to a ticket.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

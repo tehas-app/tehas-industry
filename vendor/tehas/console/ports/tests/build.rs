@@ -64,6 +64,7 @@ fn new_leaves_every_other_field_empty() {
     assert!(d.marks.is_empty() && d.target.is_none() && d.author.is_none());
 
     let t = Ticket::new(d.clone());
+    assert_eq!(t.raw, None);
     assert!(t.text.is_empty() && t.parts.is_empty() && t.blockers.is_empty());
     assert_eq!(t.history, Took::default());
     assert!(!t.history.more);
@@ -73,6 +74,7 @@ fn new_leaves_every_other_field_empty() {
     assert!(!c.draft && !c.from_fork && c.size.is_none() && c.body.is_none());
 
     let b = Blueprint::new(no(), at(), Revision::new("r1"), link());
+    assert_eq!(b.raw, None);
     assert!(b.body.is_empty() && !b.open && b.comments.items.is_empty());
 
     let delta = TicketDelta::new(Cursor::new("c1"));
