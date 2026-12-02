@@ -1268,6 +1268,59 @@ fn cases() -> Vec<Case> {
             &[],
             None,
         ),
+        // The gate's own answers for the landing routes, signed out
+        // (#2090, the middleware step): what the gate returns before the
+        // arm, and the releases routes it exempts.
+        case("landing page gate", "GET", INDUSTRY, "/", &[], None),
+        case(
+            "landing usage.json gate",
+            "GET",
+            INDUSTRY,
+            "/usage.json",
+            &[],
+            None,
+        ),
+        case("landing live gate", "GET", INDUSTRY, "/live", &[], None),
+        case(
+            "factory milestones gate",
+            "GET",
+            INDUSTRY,
+            "/factory/acme-web/milestones",
+            &[],
+            None,
+        ),
+        case(
+            "factory milestones.json gate",
+            "GET",
+            INDUSTRY,
+            "/factory/acme-web/milestones.json",
+            &[],
+            None,
+        ),
+        case(
+            "factory releases gate",
+            "GET",
+            INDUSTRY,
+            "/factory/acme-web/releases.json",
+            &[],
+            None,
+        ),
+        case(
+            "factory releases empty name gate",
+            "GET",
+            INDUSTRY,
+            "/factory//releases.json",
+            &[],
+            None,
+        ),
+        case(
+            "factory page empty name gate",
+            "GET",
+            INDUSTRY,
+            "/factory/",
+            &[],
+            None,
+        ),
         case(
             "factory milestones page",
             "GET",
@@ -1465,6 +1518,49 @@ fn cases() -> Vec<Case> {
             &[],
             None,
         ),
+        // An `/auth` path that is not an arm for its site, and an arm
+        // asked with the wrong method, fall through the arms to the
+        // gate's tail: the 401, the hand-off, the sign-in page or the
+        // plain 404 the old match gave (#2090, step 4 pins taken before
+        // the move).
+        case(
+            "landing take",
+            "GET",
+            INDUSTRY,
+            "/auth/take?code=bad",
+            &[],
+            None,
+        ),
+        case(
+            "landing take signed in",
+            "GET",
+            INDUSTRY,
+            "/auth/take?code=bad",
+            COOKIE,
+            None,
+        ),
+        case(
+            "chat frame",
+            "GET",
+            CHAT,
+            &format!(
+                "/auth/frame?origin={}&challenge={}",
+                form(WIZARD),
+                challenge(VERIFIER)
+            ),
+            COOKIE,
+            None,
+        ),
+        case("chat pass", "GET", CHAT, "/auth/pass?state=zz", &[], None),
+        case("chat take post", "POST", CHAT, "/auth/take", &[], None),
+        case(
+            "landing signin post",
+            "POST",
+            INDUSTRY,
+            "/auth/signin",
+            &[],
+            None,
+        ),
         // The wizard's service: the key first, then the session.
         case(
             "wizard no key",
@@ -1599,6 +1695,56 @@ fn cases() -> Vec<Case> {
             None,
         ),
         case("obeya no session", "GET", INDUSTRY, "/obeya/who", OB, None),
+        // The sign-in arms with HEAD, the bare `/auth/` and the sign-in
+        // page signed out: what the old gate's fall-through answered
+        // (read 2 of #2179).
+        case(
+            "landing take head",
+            "HEAD",
+            INDUSTRY,
+            "/auth/take",
+            &[],
+            None,
+        ),
+        case("chat take head", "HEAD", CHAT, "/auth/take", &[], None),
+        case("host take head", "HEAD", HOST_SITE, "/auth/take", &[], None),
+        case(
+            "landing frame head",
+            "HEAD",
+            INDUSTRY,
+            "/auth/frame",
+            &[],
+            None,
+        ),
+        case("chat pass head", "HEAD", CHAT, "/auth/pass", &[], None),
+        case(
+            "landing signin head",
+            "HEAD",
+            INDUSTRY,
+            "/auth/signin",
+            &[],
+            None,
+        ),
+        case(
+            "landing callback head",
+            "HEAD",
+            INDUSTRY,
+            "/auth/callback",
+            &[],
+            None,
+        ),
+        case("landing auth slash", "GET", INDUSTRY, "/auth/", &[], None),
+        case("chat auth slash", "GET", CHAT, "/auth/", &[], None),
+        case("host auth slash", "GET", HOST_SITE, "/auth/", &[], None),
+        case("landing auth root", "GET", INDUSTRY, "/auth", &[], None),
+        case(
+            "landing signin get",
+            "GET",
+            INDUSTRY,
+            "/auth/signin",
+            &[],
+            None,
+        ),
     ];
     for (m, rest, body) in [
         ("GET", "tickets", None),
@@ -1786,6 +1932,32 @@ fn cases() -> Vec<Case> {
             COOKIE,
             None,
         ),
+        // The empty-name tails the last arm answers, asked signed in so
+        // the case pins the arm and not the gate (#2168).
+        case(
+            "factory milestones empty name",
+            "GET",
+            INDUSTRY,
+            "/factory//milestones",
+            COOKIE,
+            None,
+        ),
+        case(
+            "factory milestones.json empty name",
+            "GET",
+            INDUSTRY,
+            "/factory//milestones.json",
+            COOKIE,
+            None,
+        ),
+        case(
+            "factory releases empty name",
+            "GET",
+            INDUSTRY,
+            "/factory//releases",
+            COOKIE,
+            None,
+        ),
         case(
             "factory usage trailing slash",
             "GET",
@@ -1924,6 +2096,14 @@ fn cases() -> Vec<Case> {
             HOST_SITE,
             "/auth/signout",
             &[("cookie", "%HOST3"), ("origin", HOST_ORIGIN)],
+            None,
+        ),
+        case(
+            "host pass",
+            "GET",
+            HOST_SITE,
+            "/auth/pass?state=zz",
+            HOSTC,
             None,
         ),
         case("host not found", "GET", HOST_SITE, "/nonsense", HOSTC, None),

@@ -805,6 +805,182 @@
   "body": "{\"error\":\"sign in first\"}"
  },
  {
+  "name": "landing page gate",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=960>"
+ },
+ {
+  "name": "landing usage.json gate",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "landing live gate",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "factory milestones gate",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=991>"
+ },
+ {
+  "name": "factory milestones.json gate",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "factory releases gate",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"view\":{\"repo\":\"acme/acme-web\",\"latest\":\"0.9.1\",\"own_releases\":false,\"hand\":false,\"current\":{\"number\":1,\"title\":\"0.9 Ripeä Ilves\",\"version\":\"0.9\",\"open_issues\":0,\"closed_issues\":1,\"epics\":[]},\"next\":{\"number\":2,\"title\":\"0.10 Rohkea Karhu\",\"version\":\"0.10\",\"open_issues\":0,\"closed_issues\":1,\"epics\":[]},\"later\":[],\"backlog\":null,\"target\":null,\"epics\":[],\"patch_holds\":[],\"pending\":null,\"buttons\":{\"patch\":null,\"minor\":null}}}"
+ },
+ {
+  "name": "factory releases empty name gate",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory page empty name gate",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=970>"
+ },
+ {
   "name": "factory milestones page",
   "status": 200,
   "headers": [
@@ -1339,6 +1515,152 @@
    ]
   ],
   "body": "<html title=Sign in · tehas industry len=1073>"
+ },
+ {
+  "name": "landing take",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=971>"
+ },
+ {
+  "name": "landing take signed in",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "chat frame",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "chat pass",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "chat take post",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "landing signin post",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=973>"
  },
  {
   "name": "wizard no key",
@@ -2352,6 +2674,352 @@
   "body": "Not found.\n"
  },
  {
+  "name": "factory site ticket percent digits",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory site obeya ticket percent digits",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory site ticket bad percent",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory site ticket double slash",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://acme-web-host.example.org/ticket/42"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "factory page percent",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory page double slash",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory page trailing slash",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory page empty name",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory milestones percent",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory milestones empty name",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory milestones.json empty name",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory releases empty name",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory usage trailing slash",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "chat ticket percent digits",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "chat ticket double slash",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "chat api name ticket",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "chat api api ticket",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "chat api messages get",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
   "name": "host gate ask",
   "status": 303,
   "headers": [
@@ -2635,6 +3303,25 @@
   "body": ""
  },
  {
+  "name": "host pass",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
   "name": "host not found",
   "status": 404,
   "headers": [
@@ -2863,12 +3550,12 @@
   "body": "Not found.\n"
  },
  {
-  "name": "factory site ticket percent digits",
-  "status": 404,
+  "name": "landing take head",
+  "status": 200,
   "headers": [
    [
     "content-type",
-    "text/plain; charset=utf-8"
+    "text/html; charset=utf-8"
    ],
    [
     "cache-control",
@@ -2877,50 +3564,20 @@
    [
     "x-content-type-options",
     "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
    ]
   ],
-  "body": "Not found.\n"
+  "body": "<html title=<no title> len=0>"
  },
  {
-  "name": "factory site obeya ticket percent digits",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
-  "name": "factory site ticket bad percent",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
-  "name": "factory site ticket double slash",
+  "name": "chat take head",
   "status": 303,
   "headers": [
    [
@@ -2933,18 +3590,22 @@
    ],
    [
     "location",
-    "http://acme-web-host.example.org/ticket/42"
+    "http://industry.example.org/auth/pass?state=<state>"
    ],
    [
     "x-content-type-options",
     "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
    ]
   ],
   "body": ""
  },
  {
-  "name": "factory page percent",
-  "status": 404,
+  "name": "host take head",
+  "status": 303,
   "headers": [
    [
     "content-type",
@@ -2955,19 +3616,27 @@
     "no-cache"
    ],
    [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
     "x-content-type-options",
     "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/; HttpOnly; SameSite=Lax; Max-Age=600"
    ]
   ],
-  "body": "Not found.\n"
+  "body": ""
  },
  {
-  "name": "factory page double slash",
-  "status": 404,
+  "name": "landing frame head",
+  "status": 200,
   "headers": [
    [
     "content-type",
-    "text/plain; charset=utf-8"
+    "text/html; charset=utf-8"
    ],
    [
     "cache-control",
@@ -2976,13 +3645,21 @@
    [
     "x-content-type-options",
     "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
    ]
   ],
-  "body": "Not found.\n"
+  "body": "<html title=<no title> len=0>"
  },
  {
-  "name": "factory page trailing slash",
-  "status": 404,
+  "name": "chat pass head",
+  "status": 303,
   "headers": [
    [
     "content-type",
@@ -2993,19 +3670,27 @@
     "no-cache"
    ],
    [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
     "x-content-type-options",
     "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
    ]
   ],
-  "body": "Not found.\n"
+  "body": ""
  },
  {
-  "name": "factory page empty name",
-  "status": 404,
+  "name": "landing signin head",
+  "status": 200,
   "headers": [
    [
     "content-type",
-    "text/plain; charset=utf-8"
+    "text/html; charset=utf-8"
    ],
    [
     "cache-control",
@@ -3014,17 +3699,25 @@
    [
     "x-content-type-options",
     "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
    ]
   ],
-  "body": "Not found.\n"
+  "body": "<html title=<no title> len=0>"
  },
  {
-  "name": "factory milestones percent",
-  "status": 404,
+  "name": "landing callback head",
+  "status": 200,
   "headers": [
    [
     "content-type",
-    "text/plain; charset=utf-8"
+    "text/html; charset=utf-8"
    ],
    [
     "cache-control",
@@ -3033,17 +3726,25 @@
    [
     "x-content-type-options",
     "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
    ]
   ],
-  "body": "Not found.\n"
+  "body": "<html title=<no title> len=0>"
  },
  {
-  "name": "factory usage trailing slash",
-  "status": 404,
+  "name": "landing auth slash",
+  "status": 200,
   "headers": [
    [
     "content-type",
-    "text/plain; charset=utf-8"
+    "text/html; charset=utf-8"
    ],
    [
     "cache-control",
@@ -3052,13 +3753,21 @@
    [
     "x-content-type-options",
     "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
    ]
   ],
-  "body": "Not found.\n"
+  "body": "<html title=Sign in · tehas industry len=967>"
  },
  {
-  "name": "chat ticket percent digits",
-  "status": 404,
+  "name": "chat auth slash",
+  "status": 303,
   "headers": [
    [
     "content-type",
@@ -3069,15 +3778,23 @@
     "no-cache"
    ],
    [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
     "x-content-type-options",
     "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
    ]
   ],
-  "body": "Not found.\n"
+  "body": ""
  },
  {
-  "name": "chat ticket double slash",
-  "status": 404,
+  "name": "host auth slash",
+  "status": 303,
   "headers": [
    [
     "content-type",
@@ -3088,19 +3805,27 @@
     "no-cache"
    ],
    [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
     "x-content-type-options",
     "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/; HttpOnly; SameSite=Lax; Max-Age=600"
    ]
   ],
-  "body": "Not found.\n"
+  "body": ""
  },
  {
-  "name": "chat api name ticket",
-  "status": 404,
+  "name": "landing auth root",
+  "status": 200,
   "headers": [
    [
     "content-type",
-    "text/plain; charset=utf-8"
+    "text/html; charset=utf-8"
    ],
    [
     "cache-control",
@@ -3109,13 +3834,21 @@
    [
     "x-content-type-options",
     "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
    ]
   ],
-  "body": "Not found.\n"
+  "body": "<html title=Sign in · tehas industry len=964>"
  },
  {
-  "name": "chat api api ticket",
-  "status": 404,
+  "name": "landing signin get",
+  "status": 303,
   "headers": [
    [
     "content-type",
@@ -3126,29 +3859,18 @@
     "no-cache"
    ],
    [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
-  "name": "chat api messages get",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
+    "location",
+    "https://github.example.org/login/oauth/authorize?client_id=client-id&redirect_uri=http%3A%2F%2Findustry.example.org%2Fauth%2Fcallback&state=<state>&allow_signup=false"
    ],
    [
     "x-content-type-options",
     "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
    ]
   ],
-  "body": "Not found.\n"
+  "body": ""
  }
 ]

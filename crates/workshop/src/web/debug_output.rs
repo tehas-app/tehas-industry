@@ -240,11 +240,15 @@ impl App {
     /// output filed as an issue in [`report::REPO`] as the person, with
     /// their own token and never the App's, its access asked again first.
     /// `{"url", "number", "repo", "private"}`.
-    pub(super) async fn obeya_report(
+    pub(super) async fn obeya_report<B>(
         &self,
         person: &auth::Person,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+        req: Request<B>,
+    ) -> Response<Out>
+    where
+        B: hyper::body::Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let body = match read_body_up_to(req, REPORT_REQUEST_MAX).await {
             Ok(b) => b,
             Err(r) => return *r,
