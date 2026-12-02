@@ -379,20 +379,28 @@ mod tests {
     /// out. What is kept must be safe to print whole.
     #[test]
     fn text_that_hides_refuses_the_whole_list() {
-        fn assert_hides(mutate: impl FnOnce(&mut Value)) {
-            let mut v = serde_json::from_str::<Value>(SAMPLE).expect("sample");
-            mutate(&mut v);
-            let body = serde_json::to_vec(&v).unwrap();
+        fn assert_hides(body: &[u8]) {
             assert!(
-                matches!(read(&body), Err(Refused::Text)),
-                "hiding text read as it is: {v}"
+                matches!(read(body), Err(Refused::Text)),
+                "hiding text read as it is: {}",
+                String::from_utf8_lossy(body)
             );
         }
-        assert_hides(|v| v["part"] = "o\u{202e}beya".into());
-        assert_hides(|v| v["version"] = "1.0\u{7}".into());
-        assert_hides(|v| v["views"][0]["id"] = "roo\u{200b}m".into());
-        assert_hides(|v| v["views"][0]["title"] = "Roo\u{2066}m".into());
-        assert_hides(|v| v["views"][0]["source"]["path"] = "/o\u{7f}beya/{factory}".into());
+        let mut v = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+        v["part"] = "o\u{202e}beya".into();
+        assert_hides(&serde_json::to_vec(&v).unwrap());
+        let mut v = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+        v["version"] = "1.0\u{7}".into();
+        assert_hides(&serde_json::to_vec(&v).unwrap());
+        let mut v = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+        v["views"][0]["id"] = "roo\u{200b}m".into();
+        assert_hides(&serde_json::to_vec(&v).unwrap());
+        let mut v = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+        v["views"][0]["title"] = "Roo\u{2066}m".into();
+        assert_hides(&serde_json::to_vec(&v).unwrap());
+        let mut v = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+        v["views"][0]["source"]["path"] = "/o\u{7f}beya/{factory}".into();
+        assert_hides(&serde_json::to_vec(&v).unwrap());
     }
 
     /// The rule is about kept text alone: a view that fails to type for
