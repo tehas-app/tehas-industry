@@ -13,9 +13,12 @@ info:
     routes above. The status document is the answer of the status
     command, the view list is what an annex plant serves at its root, and
     the chat catalog is the a2ui vocabulary (docs/specs, UI layer 7.3).
-    The two /api/ routes answer under a named sender's bearer key, the
-    one route pair the contract decides public
-    (docs/contract.md, "Borderline names").
+    The contract decides public the senders' messages under /api/, the
+    routes under /host/, /obeya/ and /wizard/, /health and /auth/frame
+    (docs/contract.md). Public means reachable from outside: the /api/
+    routes answer under a named sender's bearer key, and the wizard's and
+    Obeya's routes under their service keys, as named in the security
+    schemes.
 paths:
   /api/{factory}/messages:
     parameters:
@@ -143,6 +146,9 @@ paths:
     get:
       operationId: getObeyaFactoryActivity
       summary: The factory's activity for the tab.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The activity.
@@ -172,6 +178,9 @@ paths:
     get:
       operationId: getObeyaFactoryEvents
       summary: One person's Obeya change stream of the factory.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The stream, the queue and hints, ending signed_out when the session does.
@@ -199,6 +208,9 @@ paths:
     get:
       operationId: getObeyaFactoryQueue
       summary: The millwright queue of the factory.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The queue.
@@ -221,6 +233,9 @@ paths:
     post:
       operationId: postObeyaFactoryQueue
       summary: Apply a named move in the factory's queue.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The queue, after the move.
@@ -254,6 +269,9 @@ paths:
     get:
       operationId: getObeyaFactoryReleases
       summary: The release view of the factory.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The releases.
@@ -283,6 +301,9 @@ paths:
     post:
       operationId: postObeyaFactoryReleasesApply
       summary: Apply the Auto-release plan. Tickets move, nothing is released.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The plan, applied.
@@ -316,6 +337,9 @@ paths:
     post:
       operationId: postObeyaFactoryReleasesMove
       summary: Move a ticket or an epic into a release slot.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The board, after the move.
@@ -349,6 +373,9 @@ paths:
     post:
       operationId: postObeyaFactoryReleasesPlan
       summary: Plan what Auto release would move. Nothing is written.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: What Auto release would move.
@@ -378,6 +405,9 @@ paths:
     post:
       operationId: postObeyaFactoryReleasesPrepare
       summary: Prepare a release.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The release, after the press.
@@ -411,6 +441,9 @@ paths:
     post:
       operationId: postObeyaFactoryReleasesRelease
       summary: Release a prepared release.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The release, after the press.
@@ -444,6 +477,9 @@ paths:
     get:
       operationId: getObeyaFactoryReport
       summary: Whether a debug report may be filed, and where.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The filing's standing.
@@ -464,6 +500,9 @@ paths:
     post:
       operationId: postObeyaFactoryReport
       summary: File the debug output as an issue.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The filing.
@@ -495,6 +534,9 @@ paths:
     get:
       operationId: getObeyaFactorySkills
       summary: The skills of the factory.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The skills.
@@ -527,6 +569,9 @@ paths:
     get:
       operationId: getObeyaFactoryTicketN
       summary: One ticket as the tab reads it.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The ticket.
@@ -563,6 +608,9 @@ paths:
     post:
       operationId: postObeyaFactoryTicketNAct
       summary: Press a decision word on the ticket.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The ticket, after the press.
@@ -603,6 +651,9 @@ paths:
     post:
       operationId: postObeyaFactoryTicketNChange
       summary: Change a field of the ticket.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The ticket, after the change.
@@ -641,6 +692,9 @@ paths:
     post:
       operationId: postObeyaFactoryTicketNComment
       summary: Comment on the ticket.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The ticket, after the comment.
@@ -679,6 +733,9 @@ paths:
     get:
       operationId: getObeyaFactoryTicketNDebug
       summary: The ticket's debug view.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The debug view.
@@ -718,6 +775,9 @@ paths:
     get:
       operationId: getObeyaFactoryTicketNEntryId
       summary: One entry of the ticket by id.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The entry.
@@ -752,6 +812,9 @@ paths:
     get:
       operationId: getObeyaFactoryTicketNSession
       summary: The ticket's session.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The session.
@@ -788,6 +851,9 @@ paths:
     post:
       operationId: postObeyaFactoryTicketNText
       summary: Save text on the ticket.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The ticket, after the save.
@@ -826,6 +892,9 @@ paths:
     post:
       operationId: postObeyaFactoryTicketNWithdraw
       summary: Withdraw the ticket.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The ticket, after the withdrawal.
@@ -857,6 +926,9 @@ paths:
     get:
       operationId: getObeyaFactoryTickets
       summary: The tickets index of the factory.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The tickets.
@@ -886,6 +958,9 @@ paths:
     post:
       operationId: postObeyaFactoryFile
       summary: File tickets into a release, as the person.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The filed release's draft reference.
@@ -913,15 +988,20 @@ paths:
     get:
       operationId: getObeyaServes
       summary: What this host serves for Obeya.
+      security:
+        - obeyaKey: []
       responses:
         "200":
           description: The served list.
         "401":
-          description: Sign in first.
+          description: Obeya's key is missing or wrong.
   /obeya/signout:
     post:
       operationId: postObeyaSignout
       summary: End the Obeya session.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: Signed out.
@@ -931,19 +1011,25 @@ paths:
     post:
       operationId: postObeyaTake
       summary: Trade the frame's code for the Obeya session.
+      security:
+        - obeyaKey: []
       responses:
         "200":
           description: Signed in.
         "400":
-          description: The code or the verifier is wrong.
+          description: The body is not JSON, or it lacks a code and a verifier.
         "401":
-          description: Sign in first.
+          description: Obeya's key is missing or wrong, or the code is not
+            the one the workshop gave for this verifier, or it took too long.
         "413":
           description: The body is over the limit.
   /obeya/who:
     get:
       operationId: getObeyaWho
       summary: Whose Obeya session is this.
+      security:
+        - obeyaKey: []
+          session: []
       responses:
         "200":
           description: The login.
@@ -967,6 +1053,9 @@ paths:
     post:
       operationId: postWizardChange
       summary: Change a field of a filed issue.
+      security:
+        - wizardKey: []
+          session: []
       responses:
         "200":
           description: The issue, after the change.
@@ -994,6 +1083,9 @@ paths:
     post:
       operationId: postWizardFile
       summary: File the draft as a new issue.
+      security:
+        - wizardKey: []
+          session: []
       responses:
         "200":
           description: The new issue's reference.
@@ -1021,19 +1113,25 @@ paths:
     post:
       operationId: postWizardTake
       summary: Trade the frame's code for the wizard session.
+      security:
+        - wizardKey: []
       responses:
         "200":
           description: Signed in.
         "400":
-          description: The code or the verifier is wrong.
+          description: The body is not JSON, or it lacks a code and a verifier.
         "401":
-          description: Sign in first.
+          description: The wizard's key is missing or wrong, or the code is
+            not the one the workshop gave for this verifier, or it took too long.
         "413":
           description: The body is over the limit.
   /wizard/token:
     post:
       operationId: postWizardToken
       summary: The wizard's token press.
+      security:
+        - wizardKey: []
+          session: []
       responses:
         "200":
           description: The token state.
@@ -1061,6 +1159,9 @@ paths:
     post:
       operationId: postWizardWithdraw
       summary: Withdraw a filed issue.
+      security:
+        - wizardKey: []
+          session: []
       responses:
         "200":
           description: The issue, after the withdrawal.
@@ -1086,15 +1187,20 @@ paths:
     get:
       operationId: getWizardServes
       summary: What this host serves for the wizard.
+      security:
+        - wizardKey: []
       responses:
         "200":
           description: The served list.
         "401":
-          description: Sign in first.
+          description: The wizard's key is missing or wrong.
   /wizard/who:
     get:
       operationId: getWizardWho
       summary: Whose wizard session is this.
+      security:
+        - wizardKey: []
+          session: []
       responses:
         "200":
           description: The login.
@@ -1119,8 +1225,25 @@ components:
     senderKey:
       type: http
       scheme: bearer
-      description: The key of a named sender, from the factory's settings
-        and its secret (docs/contract.md, the senders' messages).
+      description: The key of a named sender, set under
+        [workshop.senders.<name>] with the factories it may reach, and held
+        in that sender's variable of the secrets (docs/contract.md, the
+        senders' messages).
+    wizardKey:
+      type: apiKey
+      in: header
+      name: x-industry-wizard
+      description: The wizard's service key.
+    obeyaKey:
+      type: apiKey
+      in: header
+      name: x-industry-obeya
+      description: Obeya's service key.
+    session:
+      type: apiKey
+      in: header
+      name: x-industry-session
+      description: A person's session id, given by take.
   schemas:
     Status:
       $ref: "status.schema.json"
