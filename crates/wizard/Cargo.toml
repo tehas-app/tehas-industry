@@ -13,6 +13,10 @@ path = "src/main.rs"
 
 [dependencies]
 askama.workspace = true
+# Declared now so the axum move (#2091) has the dependency in the lock and
+# under the advisory check from the start; the route move (W1) is its first
+# caller.
+axum.workspace = true
 bytes.workspace = true
 model-client = { path = "../model-client" }
 factory-api = { path = "../factory-api" }
