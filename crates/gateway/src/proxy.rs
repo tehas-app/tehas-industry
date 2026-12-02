@@ -12,13 +12,15 @@
 
 use std::convert::Infallible;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use axum::Router;
+use axum::extract::{Request as AxumRequest, State};
+use axum::routing::any;
 use bytes::Bytes;
 use http_body::{Body, Frame};
-use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderMap, HeaderValue};
@@ -27,6 +29,7 @@ use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
+use tower_service::Service;
 
 use crate::config::{Caller, Config, Server};
 use crate::live::{InFlight, Open};
@@ -56,7 +59,10 @@ pub const CONNECT: Duration = Duration::from_secs(5);
 /// bounded: a long stream is not the gateway's problem.
 pub const HEAD: Duration = Duration::from_secs(30);
 
-type Out = BoxBody<Bytes, hyper::Error>;
+/// The answer's body. axum's own: the route table below answers with
+/// it, and what the gateway wraps for the caller passes through it
+/// unchanged.
+type Out = axum::body::Body;
 
 pub struct Gateway {
     config: Config,
@@ -67,6 +73,9 @@ pub struct Gateway {
     keyless: Client<net::Https, Full<Bytes>>,
     records: mpsc::UnboundedSender<Record>,
     live: InFlight,
+    /// The route table of #2091, built the first time an answer is asked
+    /// for and kept.
+    static_router: OnceLock<Router<Arc<Gateway>>>,
 }
 
 impl Gateway {
@@ -90,6 +99,7 @@ impl Gateway {
             keyless,
             records,
             live,
+            static_router: OnceLock::new(),
         })
     }
 
@@ -125,229 +135,253 @@ impl Gateway {
     }
 
     async fn handle(self: Arc<Self>, req: Request<Incoming>) -> Result<Response<Out>, Infallible> {
-        let path = req.uri().path().to_owned();
-        let Some((pool_name, rest)) = split(&path) else {
-            return Ok(refuse(StatusCode::NOT_FOUND, "not a pool's /v1 path"));
-        };
-        let Some(pool) = self.config.pools.get(pool_name) else {
-            return Ok(refuse(StatusCode::NOT_FOUND, "no such pool"));
-        };
-        let caller = match site::bearer(req.headers()).and_then(|k| self.config.caller(k)) {
-            Some(c) if c.pool == pool.name => c.clone(),
-            _ => {
-                return Ok(refuse(
-                    StatusCode::UNAUTHORIZED,
-                    "no valid key for this pool",
-                ));
-            }
-        };
-
-        // The issue of a factory's request, never of a person's: their tokens
-        // are counted toward their project, so a header on their key names no
-        // ticket of theirs.
-        let issue = caller
-            .project
-            .is_none()
-            .then(|| issue_of(req.headers()))
-            .flatten();
-
+        // Everything answers from the route table (#2091). The table is
+        // always ready, and its answer is the whole reply.
+        let mut svc = self
+            .static_router
+            .get_or_init(static_router)
+            .clone()
+            .with_state(Arc::clone(&self));
         let (parts, body) = req.into_parts();
-        let body = match Limited::new(body, BODY_MAX).collect().await {
-            Ok(b) => b.to_bytes(),
-            Err(_) => {
-                return Ok(refuse(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "request too large or cut off",
-                ));
-            }
-        };
-        let prepared = usage::prepare(&body);
-        if pool.servers.is_empty() {
-            self.record(&caller, &prepared, issue, 503, Tokens::None);
-            return Ok(refuse(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "the pool has no model server configured",
-            ));
+        let areq = AxumRequest::from_parts(parts, axum::body::Body::new(body));
+        match svc.call(areq).await {
+            Ok(r) => Ok(r),
+            Err(e) => match e {},
         }
-        let servers: Vec<&crate::config::Server> = pool
-            .servers
-            .iter()
-            .filter(|s| s.serves(prepared.model.as_deref()))
-            .collect();
-        if servers.is_empty() {
-            self.record(&caller, &prepared, issue, 404, Tokens::None);
-            return Ok(refuse(
-                StatusCode::NOT_FOUND,
-                "no model server of the pool takes this model",
-            ));
-        }
-        if rest == "models" && parts.method == Method::GET && pool.routes_by_model() {
-            let resp = self.models_of(&caller.pool, &servers, &parts.headers).await;
-            self.record(
-                &caller,
-                &prepared,
-                issue,
-                resp.status().as_u16(),
-                Tokens::None,
-            );
-            return Ok(resp);
-        }
-        let body = prepared.body.clone().map(Bytes::from).unwrap_or(body);
-        // From here, once the model is known. A body that never arrives is
-        // not recorded either: it reached no model.
-        let open = self.live.open(
-            &caller.name,
-            caller.project.as_deref(),
-            &caller.pool,
-            prepared.model.as_deref(),
-        );
-
-        let query = parts
-            .uri
-            .query()
-            .map(|q| format!("?{q}"))
-            .unwrap_or_default();
-        let mut answer = None;
-        let last = servers.len() - 1;
-        for (i, server) in servers.iter().enumerate() {
-            // Nothing has reached a model yet, and nothing goes on without
-            // the server's key.
-            let Ok(bearer) = bearer(server) else {
-                unsendable(&caller.pool, server);
-                self.record(&caller, &prepared, issue, 502, Tokens::None);
-                return Ok(refuse(
-                    StatusCode::BAD_GATEWAY,
-                    "the model server's token cannot be sent",
-                ));
-            };
-            let uri = format!("{}/{rest}{query}", server.url);
-            let mut out = Request::builder().method(parts.method.clone()).uri(&uri);
-            // A URL the builder refuses, which `Config::parse` admits
-            // none of: the 400 the body arm below gives, not a panic.
-            let Some(headers) = out.headers_mut() else {
-                self.record(&caller, &prepared, issue, 400, Tokens::None);
-                return Ok(refuse(
-                    StatusCode::BAD_REQUEST,
-                    "cannot forward this request",
-                ));
-            };
-            copy_headers(&parts.headers, headers);
-            // The usage is read from the answer, so it must not be packed.
-            headers.remove(header::ACCEPT_ENCODING);
-            headers.remove(header::AUTHORIZATION);
-            // The record's, not the model's.
-            headers.remove(ISSUE_HEADER);
-            // The body may have been rewritten; hyper sets the length.
-            headers.remove(header::CONTENT_LENGTH);
-            if let Some(v) = bearer {
-                headers.insert(header::AUTHORIZATION, v);
-            }
-            let out = match out.body(Full::new(body.clone())) {
-                Ok(r) => r,
-                Err(_) => {
-                    self.record(&caller, &prepared, issue, 400, Tokens::None);
-                    return Ok(refuse(
-                        StatusCode::BAD_REQUEST,
-                        "cannot forward this request",
-                    ));
-                }
-            };
-            let waiting = Waiting {
-                gateway: &self,
-                caller: &caller,
-                prepared: &prepared,
-                issue,
-            };
-            let result = match tokio::time::timeout(HEAD, self.client_of(server).request(out)).await
-            {
-                Ok(result) => {
-                    waiting.answered();
-                    result
-                }
-                // No head within `HEAD`: a 502, and the request's one record.
-                // No next server is tried: the request may have been served,
-                // so trying again would run it twice, as for `Err(_)` below.
-                // Only the head is bounded; once it has come the body streams
-                // as long as it likes.
-                Err(_) => {
-                    waiting.answered();
-                    self.record(&caller, &prepared, issue, 502, Tokens::None);
-                    return Ok(refuse(
-                        StatusCode::BAD_GATEWAY,
-                        "the model server did not answer in time",
-                    ));
-                }
-            };
-            match result {
-                // A proxy in front of a server that is down: the request
-                // never reached a model, so the next server may serve it.
-                // Busy answers (429, 503) and a timeout (504), which may
-                // have run, are passed through as they are.
-                Ok(resp) if resp.status() == StatusCode::BAD_GATEWAY && i < last => continue,
-                Ok(resp) => {
-                    answer = Some(resp);
-                    break;
-                }
-                // Not reached within `CONNECT`: the request never left, so the
-                // next server may serve it.
-                Err(e) if e.is_connect() => continue,
-                // It may have been served. Trying again would run it twice.
-                Err(_) => {
-                    self.record(&caller, &prepared, issue, 502, Tokens::None);
-                    return Ok(refuse(
-                        StatusCode::BAD_GATEWAY,
-                        "the model server's answer broke off",
-                    ));
-                }
-            }
-        }
-        let Some(resp) = answer else {
-            self.record(&caller, &prepared, issue, 502, Tokens::None);
-            return Ok(refuse(
-                StatusCode::BAD_GATEWAY,
-                "no model server of the pool could be reached",
-            ));
-        };
-
-        let (rparts, rbody) = resp.into_parts();
-        let mut builder = Response::builder().status(rparts.status);
-        copy_headers(
-            &rparts.headers,
-            builder.headers_mut().expect("a new response"),
-        );
-        let events = rparts
-            .headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|t| t.starts_with("text/event-stream"));
-        let body: Out = Metered {
-            inner: rbody,
-            events: events.then(Events::default),
-            strip_usage: prepared.strip_usage,
-            answer: Vec::new(),
-            too_big: false,
-            broke: false,
-            usage: None,
-            finished: false,
-            record: Some(Record {
-                time: chrono::Utc::now(),
-                caller: caller.name.clone(),
-                project: caller.project.clone(),
-                issue,
-                pool: caller.pool.clone(),
-                model: prepared.model.clone(),
-                status: rparts.status.as_u16(),
-                stream: prepared.stream,
-                tokens: Tokens::None,
-                ended: None,
-            }),
-            records: self.records.clone(),
-            open,
-        }
-        .boxed();
-        Ok(builder.body(body).expect("parts from a response"))
     }
+}
 
+/// The route table (#2091). A shape, not a parse: the handler keeps
+/// [`split`] as the one owner of what a pool path is and of the refusal
+/// words. A method no arm has answers the same refusal, never a 405:
+/// the arms take any method, as `handle` always did.
+fn static_router() -> Router<Arc<Gateway>> {
+    Router::new()
+        .route("/{pool}/v1/{*rest}", any(h_forward))
+        .fallback(|| async { refuse(StatusCode::NOT_FOUND, "not a pool's /v1 path") })
+}
+
+/// One request on a pool's `/v1` path: the pool, the caller's key, then
+/// the model servers. The body limit, the records and the relay loop
+/// stay as they were; the follow-up pieces take the limit to a layer
+/// and the relay to the table's own call shape.
+async fn h_forward(State(gw): State<Arc<Gateway>>, req: AxumRequest) -> Response<Out> {
+    // The table admits the shape; `split` says whether it is one, so the
+    // one case the matcher lets through that `split` does not, an empty
+    // rest, answers the same refusal it always did.
+    let path = req.uri().path().to_owned();
+    let Some((pool_name, rest)) = split(&path) else {
+        return refuse(StatusCode::NOT_FOUND, "not a pool's /v1 path");
+    };
+    let Some(pool) = gw.config.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    let caller = match site::bearer(req.headers()).and_then(|k| gw.config.caller(k)) {
+        Some(c) if c.pool == pool.name => c.clone(),
+        _ => {
+            return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+        }
+    };
+
+    // The issue of a factory's request, never of a person's: their tokens
+    // are counted toward their project, so a header on their key names no
+    // ticket of theirs.
+    let issue = caller
+        .project
+        .is_none()
+        .then(|| issue_of(req.headers()))
+        .flatten();
+
+    let (parts, body) = req.into_parts();
+    let body = match Limited::new(body, BODY_MAX).collect().await {
+        Ok(b) => b.to_bytes(),
+        Err(_) => {
+            return refuse(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "request too large or cut off",
+            );
+        }
+    };
+    let prepared = usage::prepare(&body);
+    if pool.servers.is_empty() {
+        gw.record(&caller, &prepared, issue, 503, Tokens::None);
+        return refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the pool has no model server configured",
+        );
+    }
+    let servers: Vec<&crate::config::Server> = pool
+        .servers
+        .iter()
+        .filter(|s| s.serves(prepared.model.as_deref()))
+        .collect();
+    if servers.is_empty() {
+        gw.record(&caller, &prepared, issue, 404, Tokens::None);
+        return refuse(
+            StatusCode::NOT_FOUND,
+            "no model server of the pool takes this model",
+        );
+    }
+    if rest == "models" && parts.method == Method::GET && pool.routes_by_model() {
+        let resp = gw.models_of(&caller.pool, &servers, &parts.headers).await;
+        gw.record(
+            &caller,
+            &prepared,
+            issue,
+            resp.status().as_u16(),
+            Tokens::None,
+        );
+        return resp;
+    }
+    let body = prepared.body.clone().map(Bytes::from).unwrap_or(body);
+    // From here, once the model is known. A body that never arrives is
+    // not recorded either: it reached no model.
+    let open = gw.live.open(
+        &caller.name,
+        caller.project.as_deref(),
+        &caller.pool,
+        prepared.model.as_deref(),
+    );
+
+    let query = parts
+        .uri
+        .query()
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
+    let mut answer = None;
+    let last = servers.len() - 1;
+    for (i, server) in servers.iter().enumerate() {
+        // Nothing has reached a model yet, and nothing goes on without
+        // the server's key.
+        let Ok(bearer) = bearer(server) else {
+            unsendable(&caller.pool, server);
+            gw.record(&caller, &prepared, issue, 502, Tokens::None);
+            return refuse(
+                StatusCode::BAD_GATEWAY,
+                "the model server's token cannot be sent",
+            );
+        };
+        let uri = format!("{}/{rest}{query}", server.url);
+        let mut out = Request::builder().method(parts.method.clone()).uri(&uri);
+        // A URL the builder refuses, which `Config::parse` admits
+        // none of: the 400 the body arm below gives, not a panic.
+        let Some(headers) = out.headers_mut() else {
+            gw.record(&caller, &prepared, issue, 400, Tokens::None);
+            return refuse(StatusCode::BAD_REQUEST, "cannot forward this request");
+        };
+        copy_headers(&parts.headers, headers);
+        // The usage is read from the answer, so it must not be packed.
+        headers.remove(header::ACCEPT_ENCODING);
+        headers.remove(header::AUTHORIZATION);
+        // The record's, not the model's.
+        headers.remove(ISSUE_HEADER);
+        // The body may have been rewritten; hyper sets the length.
+        headers.remove(header::CONTENT_LENGTH);
+        if let Some(v) = bearer {
+            headers.insert(header::AUTHORIZATION, v);
+        }
+        let out = match out.body(Full::new(body.clone())) {
+            Ok(r) => r,
+            Err(_) => {
+                gw.record(&caller, &prepared, issue, 400, Tokens::None);
+                return refuse(StatusCode::BAD_REQUEST, "cannot forward this request");
+            }
+        };
+        let waiting = Waiting {
+            gateway: &gw,
+            caller: &caller,
+            prepared: &prepared,
+            issue,
+        };
+        let result = match tokio::time::timeout(HEAD, gw.client_of(server).request(out)).await {
+            Ok(result) => {
+                waiting.answered();
+                result
+            }
+            // No head within `HEAD`: a 502, and the request's one record.
+            // No next server is tried: the request may have been served,
+            // so trying again would run it twice, as for `Err(_)` below.
+            // Only the head is bounded; once it has come the body streams
+            // as long as it likes.
+            Err(_) => {
+                waiting.answered();
+                gw.record(&caller, &prepared, issue, 502, Tokens::None);
+                return refuse(
+                    StatusCode::BAD_GATEWAY,
+                    "the model server did not answer in time",
+                );
+            }
+        };
+        match result {
+            // A proxy in front of a server that is down: the request
+            // never reached a model, so the next server may serve it.
+            // Busy answers (429, 503) and a timeout (504), which may
+            // have run, are passed through as they are.
+            Ok(resp) if resp.status() == StatusCode::BAD_GATEWAY && i < last => continue,
+            Ok(resp) => {
+                answer = Some(resp);
+                break;
+            }
+            // Not reached within `CONNECT`: the request never left, so the
+            // next server may serve it.
+            Err(e) if e.is_connect() => continue,
+            // It may have been served. Trying again would run it twice.
+            Err(_) => {
+                gw.record(&caller, &prepared, issue, 502, Tokens::None);
+                return refuse(
+                    StatusCode::BAD_GATEWAY,
+                    "the model server's answer broke off",
+                );
+            }
+        }
+    }
+    let Some(resp) = answer else {
+        gw.record(&caller, &prepared, issue, 502, Tokens::None);
+        return refuse(
+            StatusCode::BAD_GATEWAY,
+            "no model server of the pool could be reached",
+        );
+    };
+
+    let (rparts, rbody) = resp.into_parts();
+    let mut builder = Response::builder().status(rparts.status);
+    copy_headers(
+        &rparts.headers,
+        builder.headers_mut().expect("a new response"),
+    );
+    let events = rparts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| t.starts_with("text/event-stream"));
+    let body: Out = Out::new(Metered {
+        inner: rbody,
+        events: events.then(Events::default),
+        strip_usage: prepared.strip_usage,
+        answer: Vec::new(),
+        too_big: false,
+        broke: false,
+        usage: None,
+        finished: false,
+        record: Some(Record {
+            time: chrono::Utc::now(),
+            caller: caller.name.clone(),
+            project: caller.project.clone(),
+            issue,
+            pool: caller.pool.clone(),
+            model: prepared.model.clone(),
+            status: rparts.status.as_u16(),
+            stream: prepared.stream,
+            tokens: Tokens::None,
+            ended: None,
+        }),
+        records: gw.records.clone(),
+        open,
+    });
+    builder.body(body).expect("parts from a response")
+}
+
+impl Gateway {
     /// `GET models` of a pool whose servers name their models: each
     /// server's list, cut to the models it takes, the first server's entry
     /// for a model offered twice. A server that does not answer, or answers
@@ -432,11 +466,7 @@ impl Gateway {
         Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "application/json")
-            .body(
-                Full::new(Bytes::from(body))
-                    .map_err(|never| match never {})
-                    .boxed(),
-            )
+            .body(axum::body::Body::new(Full::new(Bytes::from(body))))
             .expect("a valid response")
     }
 
@@ -560,11 +590,7 @@ fn refuse(status: StatusCode, message: &str) -> Response<Out> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")
-        .body(
-            Full::new(Bytes::from(body))
-                .map_err(|never| match never {})
-                .boxed(),
-        )
+        .body(axum::body::Body::new(Full::new(Bytes::from(body))))
         .expect("a valid response")
 }
 
