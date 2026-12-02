@@ -3042,12 +3042,19 @@ struct Draws {
     /// minute; the next turn starts once the turn ends. Needs tokio's clock
     /// paused.
     slow: u64,
+    /// The chance in a hundred that the pool's ceiling changes before a
+    /// turn.
+    ceilings: u64,
 }
 
 /// Fixed seeds drive turns of changing demand, failed sends and factories
 /// not read, and what `draws` adds. Between turns cycles end, and start
 /// while a factory's limit has room. Returns the first second at which what
 /// the pool really takes goes over its ceiling, if any.
+///
+/// After the ceiling is lowered, a limit that landed before cannot be
+/// taken back, and cycles started on it run on. So the pool may take what
+/// those limits and the running cycles come to, and no more.
 async fn fuzz(seeds: u64, draws: Draws) -> Option<String> {
     for seed in 1..=seeds {
         let mut dice = Dice(seed.wrapping_mul(2_654_435_761) | 1);
@@ -3064,12 +3071,22 @@ async fn fuzz(seeds: u64, draws: Draws) -> Option<String> {
                 (n.as_str(), p)
             })
             .collect();
-        let s = settings(ceiling, &named);
+        let mut ceiling = ceiling;
+        let mut s = settings(ceiling, &named);
+        let mut lowered = None;
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut pool = Pool::new(&refs);
         let mut m = Memory::default();
         let mut t = T;
         for _ in 0..30 {
+            if draws.ceilings > 0 && dice.chance(draws.ceilings) {
+                let next = 1 + dice.below(3);
+                if next < ceiling {
+                    lowered = Some(t);
+                }
+                ceiling = next;
+                s = settings(ceiling, &named);
+            }
             let mut unread = Vec::new();
             let mut fail = Vec::new();
             let mut starts = Vec::new();
@@ -3099,7 +3116,19 @@ async fn fuzz(seeds: u64, draws: Draws) -> Option<String> {
                 .await;
             let took = i64::try_from(began.elapsed().as_secs()).unwrap();
             let next = t + took.max(30);
-            if let Some(at) = (t..next).find(|at| pool.used(*at) > ceiling) {
+            let before = |at: i64| -> u32 {
+                pool.real
+                    .values()
+                    .map(|r| {
+                        let old = r
+                            .landed(at)
+                            .filter(|(_, when)| lowered.is_some_and(|c| *when < c))
+                            .map_or(0, |_| r.limit(at));
+                        r.running.max(old)
+                    })
+                    .sum()
+            };
+            if let Some(at) = (t..next).find(|at| pool.used(*at) > ceiling.max(before(*at))) {
                 return Some(format!("seed {seed} at T + {}: {:?}", at - T, pool.real));
             }
             for r in pool.real.values_mut() {
@@ -3263,6 +3292,53 @@ async fn the_pool_never_takes_more_than_its_ceiling_when_sends_are_slow() {
         ..Draws::default()
     };
     let over = fuzz(160, draws).await;
+    assert!(over.is_none(), "{over:?}");
+}
+
+/// Ceiling 4, then 2, and b's sends fail from then on. a, higher, keeps its
+/// 2. When a's limit is sent again at T + 60, it is cut below the 2 it holds,
+/// to what it runs, since b's reduction is not confirmed.
+///
+/// Known issue (#2213): at T + 30 a's limit is fresh, so a is sent nothing
+/// and is not cut, and the pool takes 4 until T + 60.
+#[tokio::test]
+async fn a_lowered_ceiling_cuts_a_limit_sent_while_a_reduction_fails() {
+    let named = [("a", Priority::High), ("b", Priority::Normal)];
+    let mut pool = Pool::new(&["a", "b"]);
+    let mut m = started_at(&pool.fake, &settings(4, &named), T - 300).await;
+    pool.real.get_mut("a").unwrap().waiting = 2;
+    pool.real.get_mut("b").unwrap().waiting = 2;
+    pool.turn(&settings(4, &named), &mut m, T, &[], &[]).await;
+    assert_eq!(pool.used(T), 4);
+
+    let s = settings(2, &named);
+    pool.turn(&s, &mut m, T + 30, &[], &["b"]).await;
+    for (n, r) in &pool.real {
+        let mut machine = r.machine(T + 60, true);
+        if n == "b" {
+            machine.limit = failed(1, "tehas: limit: cannot write");
+        }
+        pool.fake.set(n, |x| *x = machine);
+    }
+    let log = tick(&pool.fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    let calls = pool.fake.take();
+    assert_eq!(cycles_set(&calls, "a"), Some(0), "{calls:?}");
+    assert!(
+        log.contains(&"a: limit held at 0: b's reduction not confirmed".to_owned()),
+        "{log:?}"
+    );
+    pool.real.get_mut("a").unwrap().arrived.push((0, T + 60));
+    assert!(pool.used(T + 60) <= 2, "{:?}", pool.real);
+}
+
+/// The ceiling changes as the pool runs.
+#[tokio::test]
+async fn the_pool_never_takes_more_than_its_ceiling_when_it_changes() {
+    let draws = Draws {
+        ceilings: 10,
+        ..Draws::default()
+    };
+    let over = fuzz(120, draws).await;
     assert!(over.is_none(), "{over:?}");
 }
 
