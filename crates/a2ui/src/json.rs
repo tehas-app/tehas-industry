@@ -10,7 +10,10 @@ use serde::ser::{SerializeMap, SerializeSeq, Serializer};
 use serde::{Deserialize, Serialize};
 
 /// A JSON datum, the shape the reader keeps and hands out. Numbers are
-/// `f64`, which is what a drawing needs of them.
+/// `f64`, which is what a drawing needs of them: an integer above 2^53 is
+/// kept as the nearest value an `f64` can hold and is not refused, and a
+/// whole number leaves as an integer, so a value that came in as `1.0`
+/// leaves as `1`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Json {
     Null,
@@ -133,6 +136,19 @@ mod tests {
         let text = r#"{"a":[1,"two",true,null,{"b":-2.5}],"c":{},"d":[]}"#;
         let parsed = datum(text);
         assert_eq!(serde_json::to_string(&parsed).unwrap(), text);
+    }
+
+    #[test]
+    fn f64_holds_the_numbers_the_doc_promises() {
+        // The nearest f64 is kept, nothing is refused.
+        let big: Json = datum("12345678901234567891");
+        assert!(
+            matches!(big, Json::Number(v) if v == 12345678901234567891_f64),
+            "12345678901234567891 did not come back as its nearest f64"
+        );
+        // After the parse there is no difference between 1 and 1.0, and a
+        // whole number leaves as an integer.
+        assert_eq!(serde_json::to_string(&datum("1.0")).unwrap(), "1");
     }
 
     #[test]
