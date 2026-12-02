@@ -590,10 +590,13 @@ pub fn run(args: &[String], var: impl Fn(&str) -> Option<String>) -> u8 {
         );
         return 64;
     }
-    // Every path that forbidden covers is covered, one that is not Unicode
-    // too. Only the Unicode variables can reach the agent, and a setting of
-    // the millwright's that is not Unicode stops the audit before anything
-    // is written or started.
+    // The raw environment, not the map of `main`'s one scan: this is not a
+    // settings getter, and the scan drops the pairs that are not Unicode,
+    // which are exactly the ones a forbidden path could hide in. Every path
+    // that forbidden covers is covered, one that is not Unicode too. Only
+    // the Unicode variables can reach the agent, and a setting of the
+    // millwright's that is not Unicode stops the audit before anything is
+    // written or started (#2131).
     let parent: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     let passed = match unicode_vars(parent.clone()) {
         Ok(p) => p,
