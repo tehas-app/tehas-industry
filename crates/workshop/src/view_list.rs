@@ -20,9 +20,19 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use std::time::Duration;
 
 /// The list document's own version. A reader takes only this one.
 pub(crate) const LIST: u64 = 1;
+
+/// How often the workshop asks each part for its list.
+pub(crate) const POLL: Duration = Duration::from_secs(30);
+
+/// How long one ask may take. A slower part is left out.
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The most of a list that is read.
+pub(crate) const BODY_MAX: usize = 64 * 1024;
 
 /// A part's view list, as the part writes it and the workshop reads it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +147,7 @@ struct Wire {
 }
 
 /// What a part's list reads into.
+#[derive(Clone, Debug)]
 pub(crate) struct Read {
     /// The list, with only the views this reader knows.
     pub(crate) list: ViewList,

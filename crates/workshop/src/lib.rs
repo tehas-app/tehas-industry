@@ -17,16 +17,8 @@ pub mod record;
 pub mod report;
 pub mod ticket_parts;
 pub mod usage;
-// The list poll beside the fragment one, the next part of #2097, is this
-// module's reader; until it lands nothing outside the module's tests reads
-// it.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "read by the view-list reader in the next part of #2097"
-    )
-)]
+// The view list a part publishes and the reader of it, read by the list
+// poll in `web::view_lists` (the parts of #2097).
 pub(crate) mod view_list;
 pub mod web;
 pub mod wizard_api;
