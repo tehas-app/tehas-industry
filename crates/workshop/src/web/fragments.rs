@@ -178,8 +178,19 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_over_the_cap_folds_to_malformed() {
-        let body = vec![b'e'; fragment::BODY_MAX + 64];
-        let door = canned_door(answered(&body)).await;
+        // A real, fresh fragment padded past the cap: the read would
+        // keep it, so only the cap can refuse this answer.
+        let time = chrono::Utc::now().to_rfc3339();
+        let pad = "x".repeat(fragment::BODY_MAX + 512);
+        let body = format!(
+            "{{\"fragment\":{},\"factory\":\"{FACTORY}\",\"time\":\"{time}\",\"pad\":\"{pad}\"}}",
+            fragment::VERSION
+        );
+        assert!(
+            body.len() > fragment::BODY_MAX,
+            "the pad must exceed the cap"
+        );
+        let door = canned_door(answered(body.as_bytes())).await;
         let ask = ask_fragment(&asker(), &access(door, KEY), FACTORY).await;
         assert!(malformed(&ask), "{ask:?}");
     }
