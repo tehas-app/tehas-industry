@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "path": "/v1/models",
+  "authorization": "Bearer the-pool-token",
+  "x-trace": "keep-me",
+  "accept-encoding-dropped": true,
+  "x-tehas-issue-dropped": true,
+  "caller-key-dropped": true
+}

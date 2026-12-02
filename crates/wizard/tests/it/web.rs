@@ -500,10 +500,12 @@ async fn ask_nosession(w: &World, method: &str, path: &str) -> (u16, HeaderMap, 
 #[tokio::test]
 async fn the_fallback_keeps_the_session_check_and_the_page_404() {
     let w = world(Vec::new());
-    let signin = json!({"error": "Sign in to carry on. Your drafts are kept.", "sign_in": true});
     let (s, gh, b) = ask_nosession(&w, "GET", "/api/acme/such-nothing").await;
     assert_eq!(s, 401);
-    assert_eq!(serde_json::from_slice::<Value>(&b).unwrap(), signin);
+    assert_eq!(
+        b.as_ref(),
+        br#"{"error":"Sign in to carry on. Your drafts are kept.","sign_in":true}"#
+    );
     let (hs, hh, hb) = ask_nosession(&w, "HEAD", "/api/acme/such-nothing").await;
     assert_eq!(hs, 401);
     assert!(hb.is_empty());
@@ -515,13 +517,113 @@ async fn the_fallback_keeps_the_session_check_and_the_page_404() {
         hh.get("content-type").unwrap(),
         gh.get("content-type").unwrap()
     );
-    let page = json!({"error": "There is no such page."});
     let (s, _, b) = ask_nosession(&w, "GET", "/no/such/page").await;
     assert_eq!(s, 404);
-    assert_eq!(serde_json::from_slice::<Value>(&b).unwrap(), page);
+    assert_eq!(b.as_ref(), br#"{"error":"There is no such page."}"#);
     let (hs, _, hb) = ask_nosession(&w, "HEAD", "/no/such/page").await;
     assert_eq!(hs, 404);
     assert_eq!(hb, b);
+}
+
+/// The five named per-draft arms keep the session check in front of
+/// the row: without a session each answers the refusal bytes and asks
+/// nothing of workshop or the model, whatever the method and the body,
+/// and whatever the draft id (#2184 L2, #2091).
+#[tokio::test]
+async fn without_a_session_the_per_draft_arms_refuse_and_ask_nothing() {
+    let w = world(Vec::new());
+    for (method, path, body) in [
+        ("GET", "/api/acme/drafts/1", None),
+        ("POST", "/api/acme/drafts/1", Some("{}")),
+        ("DELETE", "/api/acme/drafts/1", None),
+        ("GET", "/api/acme/drafts/1/say", None),
+        ("GET", "/api/acme/drafts/1/change", None),
+        ("GET", "/api/acme/drafts/1/keep", None),
+        ("POST", "/api/acme/drafts/1/file", Some("{}")),
+    ] {
+        let builder = Request::builder().method(method).uri(path);
+        let req = match body {
+            Some(b) => builder
+                .header("content-type", "application/json")
+                .body(Full::new(Bytes::from(b.to_owned())))
+                .unwrap(),
+            None => builder.body(Full::new(Bytes::new())).unwrap(),
+        };
+        let res = Arc::clone(&w.app).handle(req).await;
+        assert_eq!(res.status(), 401, "{method} {path}");
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            bytes.as_ref(),
+            br#"{"error":"Sign in to carry on. Your drafts are kept.","sign_in":true}"#,
+            "{method} {path}"
+        );
+    }
+    assert_eq!(w.workshop.asked("/wizard/who"), 0);
+    assert!(w.model.asked().is_empty());
+}
+
+/// The serve path over a real connection (#2091): the table is the
+/// server, so what answers on the wire is what the arms answer. The
+/// health call, the page 404 with its bytes, and a HEAD that comes back
+/// with the body emptied and the content length standing, as hyper sent
+/// no HEAD body on the wire either.
+#[tokio::test]
+async fn the_served_socket_answers_from_the_table() {
+    let w = world(Vec::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(Arc::clone(&w.app).serve(listener));
+    let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+        .build_http();
+    let get = |path: String, method: &'static str| {
+        let client = client.clone();
+        async move {
+            let res = client
+                .request(
+                    Request::builder()
+                        .method(method)
+                        .uri(format!("http://{addr}{path}"))
+                        .body(Full::new(Bytes::new()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = res.status().as_u16();
+            let headers = res.headers().clone();
+            let bytes = res.into_body().collect().await.unwrap().to_bytes();
+            (status, headers, bytes)
+        }
+    };
+    let (s, hd, b) = get("/health".into(), "GET").await;
+    assert_eq!(s, 200);
+    assert_eq!(b.as_ref(), b"ok");
+    for (name, value) in [
+        ("cache-control", "no-store"),
+        ("x-content-type-options", "nosniff"),
+        ("referrer-policy", "no-referrer"),
+        (
+            "content-security-policy",
+            "default-src 'none'; frame-ancestors 'none'",
+        ),
+    ] {
+        assert_eq!(hd.get(name).unwrap().to_str().unwrap(), value, "{name}");
+    }
+    let (s, _, b) = get("/api/acme/drafts".into(), "GET").await;
+    assert_eq!(s, 401);
+    assert_eq!(
+        b.as_ref(),
+        br#"{"error":"Sign in to carry on. Your drafts are kept.","sign_in":true}"#
+    );
+    let (s, gh, b) = get("/no/such/page".into(), "GET").await;
+    assert_eq!(s, 404);
+    assert_eq!(b.as_ref(), br#"{"error":"There is no such page."}"#);
+    let (s, hh, hb) = get("/no/such/page".into(), "HEAD").await;
+    assert_eq!(s, 404);
+    assert!(hb.is_empty());
+    assert_eq!(
+        hh.get("content-length").unwrap(),
+        gh.get("content-length").unwrap()
+    );
 }
 
 /// The per-draft arms take any method and check it themselves, as the
