@@ -249,6 +249,7 @@ pub async fn write_saying(
         path,
         book: gaps::Book::default(),
         gaps_read: false,
+        mine: None,
         unread: None,
         unread_said: None,
         unsaved: Vec::new(),
@@ -317,6 +318,10 @@ struct Out<'a, S: FnMut(&str)> {
     /// Whether `gaps.jsonl` has been read since the start. Until it is, it
     /// is read again each `retry`, and nothing is appended to it.
     gaps_read: bool,
+    /// When the gap this writer opened began, while it is open. Another
+    /// gap open in the file is not its own: a person wrote it, as in a
+    /// mend, and it is closed as a start closes one.
+    mine: Option<String>,
     /// Lines of `gaps.jsonl` not yet written, oldest first: the disk that
     /// loses records may lose these too.
     unsaved: Vec<Event>,
@@ -519,11 +524,12 @@ impl<S: FnMut(&str)> Out<'_, S> {
 
     /// The open gap, the writer's own.
     fn open(&self) -> Option<Gap> {
+        let mine = self.mine.as_deref()?;
         self.book
             .unreconciled()
             .into_iter()
             .rev()
-            .find(|g| g.to.is_none())
+            .find(|g| g.to.is_none() && g.from == mine)
     }
 
     /// Read `gaps.jsonl`, made first if it is missing. One left open by a
@@ -573,8 +579,10 @@ impl<S: FnMut(&str)> Out<'_, S> {
         if self.open().is_some() {
             return;
         }
+        let from = stamp(self.since);
+        self.mine = Some(from.clone());
         self.note(Event::Opened {
-            from: stamp(self.since),
+            from,
             lost: self.lost,
         });
         self.save();
@@ -599,6 +607,7 @@ impl<S: FnMut(&str)> Out<'_, S> {
             return;
         };
         let to = stamp((self.clock)());
+        self.mine = None;
         self.note(Event::Closed {
             from: gap.from,
             to,
@@ -650,7 +659,33 @@ impl<S: FnMut(&str)> Out<'_, S> {
             book.apply(event.clone());
         }
         self.book = book;
+        self.close_others();
         self.show_gaps();
+    }
+
+    /// Close every gap open in the file that is not this writer's own, as
+    /// a start closes one: a person wrote it while the gateway ran, as in a
+    /// mend, and what it lost is not known, so it waits to be reconciled.
+    fn close_others(&mut self) {
+        let others: Vec<Gap> = self
+            .book
+            .unreconciled()
+            .into_iter()
+            .filter(|g| g.to.is_none() && self.mine.as_deref() != Some(g.from.as_str()))
+            .collect();
+        if others.is_empty() {
+            return;
+        }
+        let to = stamp((self.clock)());
+        for g in others {
+            self.note(Event::Closed {
+                from: g.from,
+                to: to.clone(),
+                lost: g.lost,
+                stopped: true,
+            });
+        }
+        self.save();
     }
 
     /// `gaps.jsonl` does not read, for `why`: said when the failure begins

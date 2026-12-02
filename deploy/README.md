@@ -1072,12 +1072,11 @@ when that begins or changes and every 10 minutes while it lasts. (Said of
 `gaps.jsonl.lock` instead, the lock was held by another for over 2
 seconds, as by a reconcile that hangs: it clears when that ends.)
 
-A gateway that is running when the file is mended may take a gap left open
-in it for its own and close it at its next record written, with the records
-lost in its own failure then, usually none, and then that gap holds
-nothing; or leave it open. A gateway that starts closes every gap left
-open, its loss not known, and that gap waits to be reconciled. So mend the
-file with the gateway stopped. To recover:
+A gateway closes every gap left open in the file that is not its own,
+its loss not known, and that gap waits to be reconciled: when it starts,
+and, while it runs, when it next reads the file. It never takes such a gap
+for its own. Still mend the file with the gateway stopped, so it does not
+append while you edit. To recover:
 
 1. If the gateway's records are failing too (`records: cannot write ...`),
    free the disk first and wait until it writes again, so it can write

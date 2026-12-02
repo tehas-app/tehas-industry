@@ -86,7 +86,8 @@ a failure, never a wait without end. The gateway makes both files before it
 listens and does not start when it cannot (exit 78), so a gap only
 appends. A line cut off, as by a crash mid-write, is ended before the next
 line, and does not read. The gateway reads the file when it starts, and
-closes a gap left open with `"stopped":true`: what it lost after its last
+closes a gap left open with `"stopped":true` (and, while it runs, any gap
+open in the file that it did not open itself, as a person's mend): what it lost after its last
 line is not known, so it waits for a person whatever its `lost`. A file
 that does not read there, or whose lock is not won, is said, and read
 again each 5 seconds until it does; nothing is appended to it meanwhile.
