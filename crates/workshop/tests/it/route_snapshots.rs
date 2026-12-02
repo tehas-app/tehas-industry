@@ -7,12 +7,14 @@
 //! the route under test wants it: a gated route signed in, so the case
 //! pins the arm and not the gate. The gate itself has cases of its own.
 //!
-//! What is not pinned here: the relay's answers, which belong to
-//! workshop-sessions' own tests/it/relay.rs (its 400 arm is unreachable
-//! through hyper, as #2116 says of the gateway's forwarder); a stream,
-//! past its first frame; HTML, past its title and length; and the
-//! sign-ins GitHub answers, which need GitHub, so `/auth/callback` is
-//! pinned refusing a bad code and not taking a good one.
+//! What is not pinned here: a stream, past its first frame; HTML, past
+//! its title and length; and the sign-in GitHub accepts, which needs
+//! GitHub, so `/auth/callback` is pinned refusing a bad code and not
+//! taking a good one. The sign-in, pass and hand-off arms answer against
+//! a made-up GitHub app, as web.rs does. The relay's two arms are pinned
+//! below; its 400 has no case because none can reach it through hyper,
+//! and `tests/fixtures/README.md` names it, as #2116 does for the
+//! gateway's forwarder.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -29,10 +31,12 @@ use queue::{Epic, State, View};
 use redact::Secret;
 use serde_json::{Value, json};
 use testing::TestDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, Sender, person_key};
 use workshop_auth::{Auth, Person, Sites, WizardAccess, challenge, form};
+use workshop_sessions::relay::Relay;
 use workshop_sessions::session::Sink;
 use workshop_sync::board::Known;
 use workshop_sync::obeya::ObeyaAccess;
@@ -55,6 +59,11 @@ const PERSON: &str = "snap-person";
 /// session of the family and every frame of the login, so it must not be
 /// the person the other cases read with.
 const PERSON_OUT: &str = "snap-person-gone";
+/// One person per sign-out case: a sign-out ends the whole family and
+/// every frame session of the login, so no case may sign out a session
+/// an earlier case has ended.
+const PERSON_OUT2: &str = "snap-person-gone-2";
+const PERSON_OUT3: &str = "snap-person-gone-3";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const KEY: &str = "key-of-work-session";
 /// The session and nonce cookie names over http, where the `__Host-`
@@ -125,15 +134,21 @@ fn milestone_view() -> workshop_sync::milestones::View {
 
 struct Rig {
     _dir: TestDir,
+    /// The made-up GitHub app sites, kept while the sign-in arms answer.
+    _sign_dirs: Vec<TestDir>,
     addr: SocketAddr,
-    #[allow(dead_code)]
-    app: Arc<App>,
     /// The landing site's cookie of the test person.
     cookie: String,
-    /// The second person's landing session, signed out by the sign-out
-    /// cases, and the host site session handed off from it alone.
+    /// The sign-out persons' landing sessions, one per sign-out case.
     out_cookie: String,
+    out2_cookie: String,
+    /// The host site session for the sign-out case, handed off from the
+    /// third person alone.
     host_cookie3: String,
+    /// A sign-in started at the rig: the state of the landing site's
+    /// `/auth/pass` link and the nonce cookie that answers it.
+    pass_state: String,
+    pass_nonce: String,
     wizard_session: String,
     obeya_session: String,
     /// A second Obeya frame session, ended by the sign-out case.
@@ -212,6 +227,47 @@ impl Rig {
             )]),
             None,
         );
+        // The sign-in arms answer against a made-up GitHub app, as web.rs
+        // does: the token exchange points at a closed port, so GitHub is
+        // never reached and a callback cannot finish here.
+        let pem = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../github-client/tests/fixtures/test-app-key.pem"),
+        )
+        .unwrap();
+        let people = github_client::ports::People::new();
+        let closed = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://127.0.0.1:{}", l.local_addr().unwrap().port())
+        };
+        let mut sign_sites = BTreeMap::new();
+        let mut sign_dirs = Vec::new();
+        for origin in [LANDING_ORIGIN, CHAT_ORIGIN] {
+            let dir = TestDir::new("route-snapshots-signin");
+            let site = github_client::ports::Program::new(dir.path())
+                .person_site(
+                    "industry-workshop-test",
+                    REPO,
+                    github_client::app::App {
+                        id: 1,
+                        pem: pem.clone(),
+                    },
+                    Some(&closed),
+                    None,
+                    &people,
+                    Some(github_client::ports::SignInClient {
+                        web: "https://github.example.org".into(),
+                        exchange: closed.clone(),
+                        id: "client-id".into(),
+                        secret: tehas_ports::Secret::new("client-secret"),
+                        callback: workshop_auth::callback(origin),
+                    }),
+                )
+                .unwrap();
+            sign_sites.insert(origin.to_owned(), site);
+            sign_dirs.push(dir);
+        }
+        app.sign_in_sites(sign_sites, people);
         let id = auth
             .session_for(Person::new(PERSON.into(), "gho_secret".into()), net::now())
             .unwrap();
@@ -219,6 +275,16 @@ impl Rig {
         let out_cookie = format!(
             "{SESSION}={}",
             auth.session_for(Person::new(PERSON_OUT.into(), "gho".into()), net::now())
+                .unwrap()
+        );
+        let out2_cookie = format!(
+            "{SESSION}={}",
+            auth.session_for(Person::new(PERSON_OUT2.into(), "gho".into()), net::now())
+                .unwrap()
+        );
+        let out3_cookie = format!(
+            "{SESSION}={}",
+            auth.session_for(Person::new(PERSON_OUT3.into(), "gho".into()), net::now())
                 .unwrap()
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -255,22 +321,43 @@ impl Rig {
         .await
         .expect("Obeya's second frame session");
         // The host site signs in by the hand-off alone; two sessions go
-        // through it, and a third hand-off is kept for the take case.
+        // through it for the cases, one from the third sign-out person
+        // for its sign-out case, and a further hand-off is kept for the
+        // take case.
         let (nonce, code) = hand_off(addr, &cookie, HOST_SITE, "/ticket/42").await;
         let host_cookie = take_hand_off(addr, HOST_SITE, &nonce, &code).await;
-        let (nonce, code) = hand_off(addr, &out_cookie, HOST_SITE, "/ticket/42").await;
+        let (nonce, code) = hand_off(addr, &out3_cookie, HOST_SITE, "/ticket/42").await;
         let host_cookie3 = take_hand_off(addr, HOST_SITE, &nonce, &code).await;
         let (host_nonce, host_code) = hand_off(addr, &cookie, HOST_SITE, "/ticket/42").await;
         let (chat_nonce, chat_code) = hand_off(addr, &cookie, CHAT, "/nonsense").await;
         let wiz_code = fresh_code(addr, &cookie, WIZARD).await;
         let obeya_code = fresh_code(addr, &cookie, OBEYA).await;
+        // A sign-in the landing site started, kept for the pass case:
+        // the state of the pass link and the nonce cookie that answers.
+        let (status, headers, _) =
+            raw(addr, "GET", INDUSTRY, "/auth/signin?back=%2F", &[], None).await;
+        assert_eq!(status, 303, "the made-up sign-in starts");
+        let location = headers
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .expect("the sign-in names the pass")
+            .to_owned();
+        let pass_state = location
+            .rsplit_once("state=")
+            .expect("a state in the pass link")
+            .1
+            .to_owned();
+        let pass_nonce = format!("{NONCE}={}", set_cookie_value(&headers, NONCE));
         Rig {
             _dir: dir,
+            _sign_dirs: sign_dirs,
             addr,
-            app,
             cookie,
             out_cookie,
+            out2_cookie,
             host_cookie3,
+            pass_state,
+            pass_nonce,
             wizard_session,
             obeya_session,
             obeya_session2,
@@ -286,12 +373,13 @@ impl Rig {
 
     /// One request with the table's headers. `%COOKIE`, `%WIZARD`,
     /// `%OBEYA` and `%OBEYA2` stand for the rig's own sign-in and frame
-    /// sessions, `%OUT` for the sign-out person's landing session,
-    /// `%HOST` and `%HOST3` for its host site's sessions, `%HOSTNONCE`
-    /// and `%CHATNONCE` for a hand-off's nonce cookie. `%ETAG:<path>`
+    /// sessions, `%OUT` and `%OUT2` for the sign-out persons' landing
+    /// sessions, `%HOST` and `%HOST3` for its host site's sessions,
+    /// `%HOSTNONCE` and `%CHATNONCE` for a hand-off's nonce cookie,
+    /// `%PASS` for the nonce cookie of the kept sign-in. `%ETAG:<path>`
     /// stands for the entity tag that asset answers with. A path or body
-    /// naming `%HOSTCODE`, `%CHATCODE`, `%WIZCODE` or `%OBEYACODE`
-    /// carries a one-use code kept for its case alone.
+    /// naming `%HOSTCODE`, `%CHATCODE`, `%WIZCODE`, `%OBEYACODE` or
+    /// `%STATE` carries a one-use value kept for its case alone.
     async fn send(&self, c: &Case) -> Response<Incoming> {
         let stream = TcpStream::connect(self.addr).await.unwrap();
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
@@ -306,6 +394,8 @@ impl Rig {
             let v = match *v {
                 "%COOKIE" => self.cookie.clone(),
                 "%OUT" => self.out_cookie.clone(),
+                "%OUT2" => self.out2_cookie.clone(),
+                "%PASS" => self.pass_nonce.clone(),
                 "%WIZARD" => self.wizard_session.clone(),
                 "%OBEYA" => self.obeya_session.clone(),
                 "%OBEYA2" => self.obeya_session2.clone(),
@@ -346,6 +436,7 @@ impl Rig {
             .replace("%CHATCODE", &self.chat_code)
             .replace("%WIZCODE", &self.wiz_code)
             .replace("%OBEYACODE", &self.obeya_code)
+            .replace("%STATE", &self.pass_state)
     }
 }
 
@@ -403,12 +494,22 @@ async fn take_hand_off(addr: SocketAddr, site_host: &str, nonce: &str, code: &st
     format!("{SESSION}={}", set_cookie_value(&headers, SESSION))
 }
 
-/// A frame code for `origin`, fresh for one take.
-async fn fresh_code(addr: SocketAddr, cookie: &str, origin: &str) -> String {
+/// The code on `origin`'s frame login page, when the page is there.
+async fn frame_page_code(addr: SocketAddr, cookie: &str, origin: &str) -> Option<String> {
     let path = frame_path(origin, &challenge(VERIFIER));
     let (status, _, page) = raw(addr, "GET", INDUSTRY, &path, &[("cookie", cookie)], None).await;
-    assert_eq!(status, 200, "the frame page answers");
-    code_in(&String::from_utf8_lossy(&page))
+    if status != 200 {
+        return None;
+    }
+    let page = String::from_utf8_lossy(&page).into_owned();
+    page.contains("{code:\"").then(|| code_in(&page))
+}
+
+/// A frame code for `origin`, fresh for one take.
+async fn fresh_code(addr: SocketAddr, cookie: &str, origin: &str) -> String {
+    frame_page_code(addr, cookie, origin)
+        .await
+        .expect("the frame page answers")
 }
 
 /// The value of the cookie `name` among a reply's `Set-Cookie` headers.
@@ -432,16 +533,7 @@ async fn frame_session(
     header: &str,
     key: &str,
 ) -> Option<String> {
-    let path = frame_path(origin, &challenge(VERIFIER));
-    let (status, _, page) = raw(addr, "GET", INDUSTRY, &path, &[("cookie", cookie)], None).await;
-    if status != 200 {
-        return None;
-    }
-    let page = String::from_utf8_lossy(&page).into_owned();
-    if !page.contains("{code:\"") {
-        return None;
-    }
-    let code = code_in(&page);
+    let code = frame_page_code(addr, cookie, origin).await?;
     let (status, _, body) = raw(
         addr,
         "POST",
@@ -571,6 +663,13 @@ async fn read_answer(mut resp: Response<Incoming>) -> Got {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_owned();
+    // Compressed bytes depend on the compressor build, so the gzip
+    // answer keeps its length and the content-encoding header, not bytes.
+    let gzipped = resp
+        .headers()
+        .get("content-encoding")
+        .and_then(|v| v.to_str().ok())
+        == Some("gzip");
     let body = if ct.starts_with("text/event-stream") {
         match tokio::time::timeout(Duration::from_secs(2), resp.frame()).await {
             Ok(Some(Ok(frame))) => {
@@ -610,7 +709,9 @@ async fn read_answer(mut resp: Response<Incoming>) -> Got {
             .map(|c| c.unwrap().to_bytes())
             .unwrap_or_else(|_| Bytes::from("<timed out>"));
         let text = String::from_utf8_lossy(&bytes).into_owned();
-        if ct.starts_with("application/json") {
+        if gzipped {
+            format!("{} compressed bytes", bytes.len())
+        } else if ct.starts_with("application/json") {
             match serde_json::from_str::<Value>(&text) {
                 Ok(mut v) => {
                     redact(&mut v);
@@ -712,9 +813,15 @@ fn defuse_csp(v: &str) -> String {
 fn defuse_state(v: &str) -> String {
     match v.find("state=") {
         Some(at) => {
-            let token = &v[at + "state=".len()..];
+            // The token ends at the next parameter, as in the authorize
+            // link's `state=<hex>&allow_signup=false`.
+            let token = v[at + "state=".len()..].split('&').next().unwrap_or("");
             if !token.is_empty() && token.bytes().all(|b| b.is_ascii_hexdigit()) {
-                format!("{}state=<state>", &v[..at])
+                format!(
+                    "{}state=<state>{}",
+                    &v[..at],
+                    &v[at + "state=".len() + token.len()..]
+                )
             } else {
                 v.to_owned()
             }
@@ -954,6 +1061,14 @@ fn cases() -> Vec<Case> {
             None,
         ),
         case(
+            "chat message answer keyed",
+            "GET",
+            CHAT,
+            "/api/acme-web/messages/gone",
+            &[("authorization", "Bearer key-of-work-session")],
+            None,
+        ),
+        case(
             "chat lines",
             "GET",
             CHAT,
@@ -1017,7 +1132,7 @@ fn cases() -> Vec<Case> {
             COOKIE,
             empty(),
         ),
-        case("chat not found", "GET", CHAT, "/nonsense", &[], None),
+        case("chat not found", "GET", CHAT, "/nonsense", COOKIE, None),
         // The millwright's path: with no viewer header, and only from this
         // machine, the queue moves without a session. And the framed page
         // with no session, which the frame exemption leaves to the gate.
@@ -1157,7 +1272,7 @@ fn cases() -> Vec<Case> {
             "factory live unknown",
             "GET",
             INDUSTRY,
-            "/factory/acme-api/live",
+            "/factory/acme-none/live",
             COOKIE,
             None,
         ),
@@ -1198,9 +1313,12 @@ fn cases() -> Vec<Case> {
             None,
         ),
         // The sign-in arms and the hand-off, on both sites that hold a
-        // session. A sign-out ends its own session, so it has one of its
-        // own; GitHub's side of the dance is out of reach here, so the
-        // callback is pinned refusing, not accepting.
+        // session, against a made-up GitHub app: the sign-ins go to the
+        // pass, the pass goes on to GitHub's made-up web, and only the
+        // exchange with GitHub itself is out of reach, so the callback is
+        // pinned refusing, not accepting. A sign-out ends its whole
+        // family, so each has a session of its own, ended by no earlier
+        // case.
         case("chat signin", "GET", CHAT, "/auth/signin", &[], None),
         case("landing signin", "GET", INDUSTRY, "/auth/signin", &[], None),
         case(
@@ -1216,7 +1334,7 @@ fn cases() -> Vec<Case> {
             "POST",
             INDUSTRY,
             "/auth/signout",
-            &[("cookie", "%OUT"), ("origin", LANDING_ORIGIN)],
+            &[("cookie", "%OUT2"), ("origin", LANDING_ORIGIN)],
             None,
         ),
         case(
@@ -1233,6 +1351,14 @@ fn cases() -> Vec<Case> {
             CHAT,
             "/auth/take?code=%CHATCODE",
             &[("cookie", "%CHATNONCE")],
+            None,
+        ),
+        case(
+            "landing pass",
+            "GET",
+            INDUSTRY,
+            "/auth/pass?state=%STATE",
+            &[("cookie", "%PASS")],
             None,
         ),
         case(
@@ -1618,18 +1744,19 @@ fn cases() -> Vec<Case> {
             None,
         ),
         case("host not found", "GET", HOST_SITE, "/nonsense", HOSTC, None),
-        // The shared facets: HEAD falls to no arm, a trailing slash is a
-        // route of its own, the percent-decoded path is refused whole, and a
-        // host that names no site gets the plain 404.
-        case("HEAD on chat", "HEAD", CHAT, "/", &[], None),
-        case("HEAD on health", "HEAD", INDUSTRY, "/health", &[], None),
-        case("PUT on health", "PUT", INDUSTRY, "/health", &[], None),
+        // The shared facets, asked as their route wants it: HEAD falls to
+        // no arm, a trailing slash is a route of its own, the
+        // percent-decoded path is refused whole, and a host that names no
+        // site gets the plain 404.
+        case("HEAD on chat", "HEAD", CHAT, "/", COOKIE, None),
+        case("HEAD on health", "HEAD", INDUSTRY, "/health", COOKIE, None),
+        case("PUT on health", "PUT", INDUSTRY, "/health", COOKIE, None),
         case(
             "usage trailing slash",
             "GET",
             INDUSTRY,
             "/usage.json/",
-            &[],
+            COOKIE,
             None,
         ),
         case(
@@ -1657,12 +1784,208 @@ fn cases() -> Vec<Case> {
     v
 }
 
-// The workshop binary's second HTTP surface, `industry-workshop relay`,
-// is not answered here: workshop-sessions' own tests/it/relay.rs pins it
-// beside the code — the pass-through of GET and POST, the stripped hop
-// headers, the 502 of a gateway that is gone and the 502 of one that
-// never answers. Its 400, "not a path the gateway can take", has no case
-// because no setup reaches it: hyper's own parser takes the request apart
-// before the relay sees it, and nothing hyper admits as a request leaves
-// a target the URI builder cannot make — the same narrowing as the
-// gateway's forwarder in #2116.
+/// The workshop binary's second HTTP surface: `industry-workshop relay`,
+/// the key-holder in front of the model gateway (main.rs). Its two arms
+/// are a pass-through, so the snapshot pins what the gateway is shown and
+/// what the caller is given back. Its 400, "not a path the gateway can
+/// take", has no case because no request reaches it: hyper's own parser
+/// takes the request apart before the relay sees it, and nothing hyper
+/// admits as a request leaves a target the URI builder cannot make, the
+/// same narrowing as the gateway's forwarder in #2116. workshop-sessions'
+/// own tests/it/relay.rs pins the same server beside the code and stays
+/// as it is.
+const GATEWAY_KEY: &str = "gateway-key-not-real";
+
+async fn relay_in_front_of(gateway: &str) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    tokio::spawn(Relay::new(gateway, GATEWAY_KEY).unwrap().serve(listener));
+    at
+}
+
+/// Reads one request: its head and a body of `content-length` bytes.
+async fn read_one(s: &mut TcpStream) -> String {
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let text = String::from_utf8_lossy(&got).to_string();
+        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+            let want = head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().unwrap())
+                })
+                .unwrap_or(0);
+            if body.len() >= want {
+                return text;
+            }
+        }
+        let n = s.read(&mut buf).await.unwrap();
+        if n == 0 {
+            return text;
+        }
+        got.extend_from_slice(&buf[..n]);
+    }
+}
+
+/// One round trip through a relay: `request` from the caller, `answer`
+/// from a one-shot gateway. Returns the head lines the gateway saw, the
+/// body it saw, and the bytes the caller got back.
+async fn relay_roundtrip(request: &str, answer: &str) -> (Vec<String>, String, String) {
+    let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_at = gateway.local_addr().unwrap();
+    let relay = relay_in_front_of(&format!("http://{gw_at}")).await;
+    // The gateway holds its connection open until the caller has read the
+    // answer, as a real one would.
+    let answer = answer.to_owned();
+    let (hold_tx, hold_rx) = tokio::sync::oneshot::channel::<()>();
+    let seen = tokio::spawn(async move {
+        let (mut s, _) = gateway.accept().await.unwrap();
+        let seen = read_one(&mut s).await;
+        s.write_all(answer.as_bytes()).await.unwrap();
+        let _ = hold_rx.await;
+        seen
+    });
+    let mut caller = TcpStream::connect(relay).await.unwrap();
+    caller.write_all(request.as_bytes()).await.unwrap();
+    let mut got = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), caller.read_to_end(&mut got))
+        .await
+        .expect("the relay answers")
+        .unwrap();
+    let _ = hold_tx.send(());
+    let seen = tokio::time::timeout(Duration::from_secs(5), seen)
+        .await
+        .expect("the gateway sees the request")
+        .unwrap();
+    let (head, body) = seen.split_once("\r\n\r\n").unwrap_or((seen.as_str(), ""));
+    let head = head
+        .lines()
+        .map(|l| {
+            if l.to_ascii_lowercase().starts_with("host:") {
+                // The relay sets the gateway's own host; its ephemeral
+                // port is not part of the pin.
+                "host: 127.0.0.1:<port>".to_owned()
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect();
+    (
+        head,
+        body.to_owned(),
+        String::from_utf8_lossy(&got).into_owned(),
+    )
+}
+
+/// An answer as the caller keeps it: the status line, the header lines
+/// without the framing the relay's own server adds (`date`, `connection`),
+/// and the body.
+fn pinned(got: &str) -> (String, Vec<String>, String) {
+    let (head, body) = got.split_once("\r\n\r\n").expect("a head and a body");
+    let mut lines = head.lines();
+    let status = lines.next().expect("a status line").to_owned();
+    let headers = lines
+        .filter(|l| {
+            let l = l.to_ascii_lowercase();
+            !l.starts_with("date:") && !l.starts_with("connection:")
+        })
+        .map(str::to_owned)
+        .collect();
+    (status, headers, body.to_owned())
+}
+
+/// GET and POST pass through: the caller's key is replaced by the
+/// gateway's, hop headers are taken out on the way in, and the answer
+/// comes back as the gateway gave it.
+#[tokio::test]
+async fn relay_passes_get_and_post_to_the_gateway() {
+    let (seen, body, got) = relay_roundtrip(
+        "GET /v1/models?q=1 HTTP/1.1\r\nhost: relay\r\nauthorization: Bearer pi-holds-none\r\nconnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 28\r\n\r\n{\"models\":[\"small\",\"large\"]}",
+    )
+    .await;
+    assert_eq!(
+        seen,
+        vec![
+            "GET /v1/models?q=1 HTTP/1.1".to_owned(),
+            "host: 127.0.0.1:<port>".to_owned(),
+            format!("authorization: Bearer {GATEWAY_KEY}"),
+        ],
+        "what the gateway saw of the GET"
+    );
+    assert_eq!(body, "", "the GET has no body");
+    assert_eq!(
+        pinned(&got),
+        (
+            "HTTP/1.1 200 OK".to_owned(),
+            vec![
+                "content-type: application/json".to_owned(),
+                "content-length: 28".to_owned(),
+            ],
+            "{\"models\":[\"small\",\"large\"]}".to_owned(),
+        ),
+        "what the caller got of the GET"
+    );
+
+    let (seen, body, got) = relay_roundtrip(
+        "POST /main/v1/chat/completions HTTP/1.1\r\nhost: relay\r\ncontent-type: application/json\r\ncontent-length: 9\r\nconnection: close\r\n\r\n{\"ask\":1}",
+        "HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\n{\"ok\":true}",
+    )
+    .await;
+    assert_eq!(
+        seen,
+        vec![
+            "POST /main/v1/chat/completions HTTP/1.1".to_owned(),
+            "host: 127.0.0.1:<port>".to_owned(),
+            "content-type: application/json".to_owned(),
+            "content-length: 9".to_owned(),
+            format!("authorization: Bearer {GATEWAY_KEY}"),
+        ],
+        "what the gateway saw of the POST"
+    );
+    assert_eq!(body, "{\"ask\":1}", "the POST body goes through");
+    assert_eq!(
+        pinned(&got),
+        (
+            "HTTP/1.1 201 Created".to_owned(),
+            vec![
+                "content-type: application/json".to_owned(),
+                "content-length: 11".to_owned(),
+            ],
+            "{\"ok\":true}".to_owned(),
+        ),
+        "what the caller got of the POST"
+    );
+}
+
+/// A gateway that is not there: the relay says so, in plain.
+#[tokio::test]
+async fn relay_refuses_when_the_gateway_is_gone() {
+    let closed = {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap()
+    };
+    let relay = relay_in_front_of(&format!("http://{closed}")).await;
+    let mut caller = TcpStream::connect(relay).await.unwrap();
+    caller
+        .write_all(b"GET /v1/models HTTP/1.1\r\nhost: relay\r\nconnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut got = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), caller.read_to_end(&mut got))
+        .await
+        .expect("the relay answers")
+        .unwrap();
+    let got = String::from_utf8_lossy(&got).into_owned();
+    let (head, body) = got.split_once("\r\n\r\n").expect("a head and a body");
+    let head: Vec<&str> = head.lines().collect();
+    assert_eq!(head[0], "HTTP/1.1 502 Bad Gateway");
+    assert!(
+        head.iter().skip(1).any(|l| *l == "content-length: 32"),
+        "the length of the saying: {head:?}"
+    );
+    assert_eq!(body, "the gateway could not be reached");
+}

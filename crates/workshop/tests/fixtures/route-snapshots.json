@@ -286,6 +286,25 @@
   "body": "{\"error\":\"a sender's key is needed\"}"
  },
  {
+  "name": "chat message answer keyed",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
   "name": "chat lines",
   "status": 200,
   "headers": [
@@ -439,7 +458,7 @@
  },
  {
   "name": "chat not found",
-  "status": 303,
+  "status": 404,
   "headers": [
    [
     "content-type",
@@ -450,19 +469,11 @@
     "no-cache"
    ],
    [
-    "location",
-    "http://industry.example.org/auth/pass?state=<state>"
-   ],
-   [
     "x-content-type-options",
     "nosniff"
-   ],
-   [
-    "set-cookie",
-    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
    ]
   ],
-  "body": ""
+  "body": "Not found.\n"
  },
  {
   "name": "chat queue millwright",
@@ -638,7 +649,7 @@
     "gzip"
    ]
   ],
-  "body": "\u001f�\b\u0000\u0000\u0000\u0000\u0000\u0002��][��F�~�� \u001c\u0004qg%Z�nK������<\f\u0006ؙ�>\u0018Y�\u0012K\u0012�\u0014����=����KU��,�d%���-�X�S���;������(��1(�sp\u0010^��^\u0001Ob�#J\u000e�p�\t=�\n�?'���+�g��^��y��$�]��ޟ?���ۥqz�F^�z\u0016�`\u0007U�P֞\u001f�0�zQ�\u0005\\��\u0006��nl�\u001cJbKEz�_\u0019���CꝂ���DĹ��>M\u000b/�\u0004�����\"�.�A~ܦA\u0016���w�%\u0016�a�$J\u0012\u0011z��\u00054�CN\u0003�q\b�:(䠼\\d0\u001e�'���Sj\b:��b�ˣB��4���\u001f����O\u000f#/O�㝬(N�gj8�f�Nxר8�\u000f�Sh\\����\u0017�b��qz�i^���6�$~�NE�c�\u0013\u000f�\"�X�/�\u0017�\n�����{�4\u000e��5Us�G!��+���TcU��j\u0016�����҃��\t��S�{��GX>Lw���,����l5�NƳ\u000f�S\u0014��\f{5�\n��\u0007��8ž���7o����\u0016G��R���?Gy��i�⥗\"�\u0012��>\u0007ٻ�^?l��q���X{������f����>M����0�YR\u001f&�\u000fx\r\u001fo���!K/I���/\u0019\u0012���K$\n,�f���[��\u0007X�8\n�\u0013�\u0018]l�\u0005at���.�w�d\u0001z���fP�\u001c��g�Kނ;�\u0006/�\u0019������\u0017/��s\u001c���},�t\u0010G�d\f�t�6DR�l�\u001d�3������tu~\u0019y3��:�\u0016��\u000b�x��1�\u0001L��[��M�\u000f�g\u000b�l>�Ͼ��q;�)\u001c_e\r��d�O��ְ�^�8q\u001b��S\u0010�@�X#T\u0012�\u0002�8����\u001a\u001cO��\\�6��\b���PG�^��\\6\u0019�\u000e�,�\u0018�%\u0002��I��4s���:D�����\u0011n��k\u0014��٥'$�,=1\u000b��H��m���/\\~�\u0005�\"�xj�f+^\u001e.Nアr�Ʊ�C��\u0014�@�\u0003�1?��7E���g.Ԃf\u001c�{�DS�Ý�z�\u001eAe)��=���`��`\u0007\u0002y�R<EL\u001a���k//2Q쎪+C��\u0011Gě&J��DE���\u0018LJY\"� �כ\u0007������x\u0000j�M�fڦE��hG�-WdA\u0002D�A�-2�=朗�%˱\u0007�4�Q򔬏8�01�\u000e\u0016� �\u000f���q(vi\u0016\u0014Q��$��/\u0017;|�)\n��>cI\u0015��a\u0000\u0013IKP� �\u0002\\'�H�?�-��x�s�'��.M��l��b�4\r��N;T.�\u001f¹�\t��V�7��p���{\u0017K�\u0006!3\u0004���\u0010j�>5.Lo���\u0006��R�ԲJ�q��j�\u0019\u0010\u0019\u001e-������\\��1m�\u001b��a�ࠂRL\u0017�Q���\u000b,n��+��n�?M\u0007\u0015��~PYg���`hޔ�ֵ��nwN�l�e�\u0014��\b�i�\u0013N� ������O�\t�|��\u0017Q\u000b����8S�W��ʹ�Ι�E�\u0013�*⣳���\u0001̝=P\u0010�Pf\u0016R\f��(B\u0016A!x�\u0011\u001d7z�E\t\u0011^?�m\u001c�=�<m`�Ԡ�\u0016Se�:2�\u000f\u000e��z~�>|pN����\u0012��}4�w���Z��H�0?��޾�(F�2\u0019�\u000f#�M���\u001fq\u0018��OaP\u0000+�E��mvI:�xm��\u000e\u0017>c\u001c��%�ߦ/c֗�n�Ej���\u000e�du5\\�^����\u000b/\u000fb��ϑ���6\n��t�T}�?7՞���R7�.k\u000e�6\u0014�����*\"{�=ᦅ��<^o�C\u0016�\u001b�?��\t�\u0001!�(.�\u0004�\f\u0004=ܓs��G�r�=�G���\b?�f��|���vEִ\u0017����7&�\u001f�Q�O\n<!�N\u000f��aG��z�\u001f=f�#�|��V�c���\u001c壟u��܀�\u001f�Q����㙱5��:`Ǥ�\u000e�=fZ�z\u0016���77�\u0010j{힇[�g'G���yV/Z�j\u001c��y�I,�HI��2�tN��\b\u001b���u�im����t��|~�������)���\u001fHfzQ����{��\u000f���3o�k}\n�\u0011�n�zE*�\u001f��f\u0005Z�@�\u0004U\u0012�\u001fd�\"�{�%�ؠ��g��\u0002\u0014K�\u0014�\u0000<��\u0014�C�}���(���\u0011š��X+੒���i����y؁�1V�1�\u000e4�\u001c�\u001aX��\u0006Z)�|^\u001f]�\n�u$i\u0006���ޚF�\u0007�\u0007\r��m\f�_/i\u0001\u001f�\tUeT��#����\u0000��\"��5\u00076��.lAi��~]�r�\u0005����R�?y*�b��ߴ���fe��\b�\u001cG\\\u0016~|�\u001f�\u000f��R��O�\u0019iP�%��VO���,��A���Tz�/\u001d�&���\u0019ݓ�1훺��[\u0018���U�\u001b�\u001eI�[�~_j�\u001a����61��x��Q�e�am2��z_r�88�\u0018\u0011�5LE�\u001a�L^E��\u000b:��\u001e��ƃ~\u0014\u0011�%�\u0014\u0016���\r��'\t���e�k��P-�__�S�hD\f\u0019Ħ���YT�.p\"�M��9��H�M�\u001c\\'�4)ed�\u001bl���\u000fV�{+Q͊�d4�E��h�4|�B4,\u0001:\t�[�\u0018�\u0006 u;Վ�dm\u000b\u0015�\u000f��_�E��g���.�{���#ӚW6�2�X�~]\u001e�/�E�7\b�|��1J���0�Z�\u0018T2Dͯw�!���*�F\u00055�k5��\u0010�Ȃ����\u001b6�\u0018seZ���gY|\r��<\u0017�c�\u0007񊎙��.\u0004?�%.\u001a�k�xӡ� e'r����+Ge\u0010�\u0010\u001b��\u0016��m\u0004^>0\u0018ioA&� \u0007�04������Z��A��P�\u0003�-�i�\u001f��\r$gh\u0001(�\n�{\u0002MH9�\u0005����\\\u0017\u0002����T���4g��Q��\u0018la�J��.S��\u0004���\u0014�d�(G�+�PC�\f&>e\u0011�\u0006;V��i\u0014\u001a it\u001f\u0004��?Ӧ�����]�t��P$?��TS%�˗�T\u0004�ؔ���\u0005ⰷ�=�2�~���A�z�k�>��P�G(�g�\u0002Õ&�ծ�\u0007�b��op��b:�\u001b�E�44\u0014\r47L���>6V?a��<T�i�P%?̾�Xr�*s�NX�RSg�}\\w�T�(\u0001g�\u0007-&���f7��K��]QN��\u0004�d�&�gT��bDl-P~\u000ex�Kϯ�D�R���#j�i�L�ɌF�|\u000f�\u001f!��:�k�J,\u001c�!��\u0011�m\u0002�!R�\u0006��\u0010\u001b�SU\u0014X(��7�{�a��lQ� $����yA��5�\u0013Ak�h���\u0015\u0017��먐nkA�E�J\u0006�i*�������s���OʿY�\u0011�\u001eS���\u0019\\\u0016%;���5\u0010�;x�\u0000\u001a��\f�����M\u0014h��p�41�.J��qK��uEI�#(��\u0006\u0006k8�a��rɋh�:�.\u0006Sr�\u000e�\u0010y�X��&��p�I3#�_�����\u001el�9:\u0017���h9�{�\u001a',��l���\u0006��F�X\u0016�݉�,��'\u0011F���*^3�\u0001�\u0017p\u001e���i)W\f?◲3Td�O\u0018��p-�5��쌮g��h΀+�x$�\u0019������Q>\u0006B:\b`����\u0003\u0013\n5�؞��^�D��\u0017Z���byG2^J��b'<I\u0010)Gr&\u001cL�B�\b\u0007��X����\u0004iL�V�\r'liD���\u0015&\r \u000e9a�|��$v�ڍ�$����2�\u0010\u0007\u0001��3J�n`��])@\u000e�ɩ����!�`)\u001b9\u0017U]\u001a�ώ_��(Ռ�AyEU�\u0000g�\u00064\r��R�3��m\u0019�1�T��H+�G����\u0019�7ٴi�m�M�F\u0013x�EA�H A���{�=�N\u000e�&7?�\u0014\u0003@��,!�\u0000�D`��\u0019��H��F8S(3�8\u000eE��W�lT|R�T\u0010��G/\"�T����\u001e�7�}��A��jJ\u0010�>�a\u0016�P+%y��v���0\u0010�/�\u001b�u�^�W�s�2�\u000b+c����2�\\\u0015\u001d�uZ��uRzk\u001clYi.�T�E�qkL|rj\u0010U��\b�|��]�`$�\u0005(BtY\f�R'\f�`�\u0001��\u000e�\u000597�\"�:��\u0014�S:P�q���c\u00103�\u0019XNt�%#I\u0000\u0005�\u0019���\u0004}\u0004��\u0002����\u0013\u0001\b�ETĈJM�$ȰRXe4�\u00106�[�_\b�,\u0002\u0004=g)\b��0���\u0011\u0001�I\bf�]�5xv\u0004��K�Pκ\u0017\u0000�0��`�\u0001�M�\u001a.��\u000fm(\r�Q�cAn���\u001b�\u0016\u0015�e���4\u0005\u0015�\u0016L8��\"�Vo?\u0018�DP�CJ����\u001f����\u000e\u0003�_3F\u0003Pw\u0000���x8\b\u001f�D\u0004D��yVY'��:�\u001as��>�\u0006sAa��\u0001�8�\r���\u0005���O\u000e�\u0014\u0000ң��m\u001bu�>�-���Ԓ\u001b��=���\n��$�>ju^\rc�槒�Pv;\u0007��x�]02�4�R�ĭ���|(\u0010e�4V��x�Z;$����Uu߬&}]��\u0003\u0015UKE��~{2��բAF��'��o��X5H��>�Bk�)-�6y��k�oq>�\t��T��\u001c�`[\u0015������\u001e��ч�>���>\u0013�4\u001a�B�t\u0011?̂Á�!C�Y�\u0002��\u0000�Z?�\u0005�.������\u0013۪~��/�\u000eμ\u000f ��u�\bx��:�R`K�ģ\u001bv��r�\u0002u\u001b5����KG;�,�X�9�_��#�N���̗̒�\u0010\u000b�\u001d�$���;d?���ش:N���\u0006%�\u001da�����LP�\u0013�xTF\u000e\u0013z\u0007^�(G�\u0007�V���Ei�d�6�Zz�^�f�>a�k+t�|�O��\u0001V7$���4�x���c�hѠ#�d�&�I���4;���zP6��?i�QL\u001c��g�7\u0013\u0010�h�\u0001�'?�1\u0019M7GP\u0004@�#�2�>\"����8b�n\u0007r\u001fx\f�����o��3\u001d�9i�lr�2���ݍ%;�-~��o��}\u000f�\u001b%G7\u0016�Ɵ�x\fV7�� \u001a�R=��\fv\u001d!�\n��$� 8�hS\u0014���\u000fAN��H\u0019H��$�Q����2�v��V��J?6j�\u00121\u0019�{�\bj\u0005�\u0004�\u001c�o����Pr�p�ҫ��R�P2P�kB2������*'�srH\u0004��&8�T�H�\u0002Uj\n��Sĸ\u00006�飇r\u0015���%�u11��cW˾��4�+5N6\u0015�`���\u001c�\u0006��e48�Ȓѻ:\u001e�\u0002��M{B�X����\u0011�U=\"0��T�>�\u001d�M\f�.|��\u001e��\u0006E�$�&�0��Q���\u0013�f�1��|�5�E�nZ�ێ+ː�&;�A߿d���Ф'k��\u0010\u0000;�\u0017��p�\u001d*\u0004�Zh:�[���G'D���]���\u0006��\u0014��\u0014*���&x=@��f��ޘ�aM;��f�u\u001ch\u001c��YU\rL���\u0006�օfɍ2)�7��V����]��,\u0005�<9��f ����]0\u0017�\u0012U�(�r��\u0015��\u0002��gH��j%6Ъc��I:s�n\u001fİ�p�\u0003�!��\u0011\u001c�'37��G�Ñ*\b�D{�4\u0011��9-J��\u0019\u0016Y��t���\u0006)�`�Z�v��Y���u|y���\u0006H���\\g�j��쵊jT��\u0018|�a+\u0012��i�\u0006l�U�o\u0017�\"Í\u0014��R@�\u0005\t+\u001f)+�\u001e#�*�|\u000e�쮖;�{M�b�,̅���U֪;�R�]g>�X�jM�|�i�(��3�-\u001bbw�{Ԏ�\u0002!5:[��Y-Q\u0007$�a��'X(�\u001f\u0014hG\"}���2\u0003�s'w4\u0003��pr�(GK&���s\u0019���\u0019��k\u0005!��{:\t�A�(��\u0011NM\u0003^A�]�Ih����PI����\u001c�D�,�m�V���RH-\u0011��!�Q�\u0017ʙ�����!��A�\b�J@%��\u0016�go�ϥ2 G��\u0011�H�k�\t\u0010]>R݊�A$�\u000e`�\u0005\u001cX�{\u0007�M\tXf�{\b{����AH7b��\u000f�)\u00031����R±�`]䨨��ι\u0010|�?MI��l\u001d�\r~��\u0006W%g\r%�\u0019�(;o(��D�խ�.��\u001dP:�����\u001e��\f�,�v���U��w׹�_'\u000f\u0012�SG���$U\u0011�\\\u0012M\t�ho��OoOd&@W��\b+��\u0012�\u0001�/�\u0000Y���R���\u0019�=uy\u0018\u001a0��Y= �$��\u0001�O��\u001a�n�X\u0001c��`���`���\f\u0013C�q�������4�]HR�w�}�e}�&����_f�X}{�.aE��\u0018\u0005�\u0001�ߔ&�����G3��p�*G/\u001b\u0007�d\u001cXRf�'ǡ�l��/Q��\u001d���ψ\u0010���\u000b���\u001aO�K\f�A�An�>\u00117�򨧳�/;-\u0000�.�>E\u0017�\u0015�\u001at�\fjt�K\u0006ɸ��\u0006��Ã\bj�}�Fdx�����ۼ&fm~\u0016\u0014��ɍ�>`�*�\u0012�q\u001e�F�{\u0010��.�m\\>`\u0001�x@�\u001b�\t:�o՗�9A�v��0 ��\\��T�W%\u0000H!Ge�B�*HX\r+�\u0014*D�W�\u0001��_i�%^=��\u0005Q��\" ^r�g!�y�=�\u0010�ȱa+x6%�t\u001b|���?\u001f\u001c\u0006\u0002˔U�����\u000f|X�yn�&\u000eL�\u000b��\u0002o��Ȃ)\u0011\"�Q%�.A�I@\u000e\u0006\f,�D\b\u0000U�\t6g`�N��L\u0003����E5�`e�'̀\u0007GC�*��I��J�\u001e\u001c�&J_Z�\rAml���nR���m��\u0000�s�3��7�g�ݿ�fZ\u0015�k��1��4�l;�����5�h:I%�p\u0005^݅Kj�W�\tL/P\u001fy��\u0015CM�N*���;\u0018\u000bc\u001a1ܲ�q���\u000f4�n:-�\u001d����#\u001d�7�Ǎ��\u000er\u001e��)�a>\r�d#M��\u0002%%��qPD\\��aW�t\u0018�E�1H�=���a?$@�b��\u001a婨�d��\u001f��\u0011~��m������_҈��.IX=\u0001a�w��r��f�\u0016YD���V\u0014W!���k�v��\u001b���j\u0004t���].\t���V4\u0004r\t���wjFT�S2`R�����<��u�Z�ti���Ā�C�X�H�(�\u001f˒azCJ\u0018\b�\r�\\�ţ\u0004,f\b\u0016n6KW� ���H�zy��\u001e3�b氲T���\t\u001bsŊՇ��K��\u00028�\u0000��\u001a�fp+�\u000f7%�sƬ�1��lJ4��\u0019+n�\u001a�V\u0019�nď`�\f�dP\t\u001e���U\u0005�h@��\u001bJ��@�f�I#�Zܻ�͂�����'X�ǩ�n}\u0002��\u0005�D!�\u0005\u0003�H/�L \bm��\u0016�\u0014x9�B\u0016s���;�\u0017H�2-�Abh�C���vQ��)u+E�\u0013yQY(Ӝq�p=���٢gz�U�.z\u00182�q�\u0010N\u001a�+x��Z�q�]!c\u0017\f�u�4�쑍\u001b��3C)�\u0006�U�'7��X���%�_wϷ��\u0004Ǎ�Rܫ��ڒ���,\u0017���բ%V�,z�ʙ����*3\u0003/��\u00003������=b2��KD��\u001cf��\u00154�֎k���\u0007\t\u000f�eș�N\b���Nl��Z����\u001d�@\"�F�6��3�p��\u0004\u001c�յ�w\u0018��4.�'�#*���C�\u0004\u0007��o������uS&\u0005����F�2]\u001f�W\u0016*j���2�\u0006��J�?��\fʙg7�}~6�ɶ��T�j�\u001d\u0003V�;�u\u0010q\f2\u000bܣ\"#\u0014%8\u0015�����A\u000f\u001c��e�$\u001aF)1\t�\u0004\t�,1�|i�\u0014���i\u0019\u0012�\f��x\u000e!u,VA�c��s��4sJDX�֛jg�\t\u0002%\u0013*Acg�>p=�\u001c�\u001d���������?\u0006�d��h\\���\n�q�\n/Jh�\u0018e5ۖE���1\u001a�S�X�z�oe\u0014]�[�\"�9'�*q�\u0006��f�\rX\f2�u��E\u0013�؀|ԥ1y�\u001dر�:�loM�C�j�T�/ꊨ[\rqR�����\u0012'�f\u0011s�\u001b�BF��v\b�\u00042\b3 m���D�Uf�\u000e�?�}��ܰe7\u001b6\t0%Q\f\u001eE�t��CW�7gLl�y��;�\f��N]����(cgu�\u0016hb�\b�\b��$\u0010t%�^�\u001b���3��')\u0018��=_c\u0006��:e\u0015\u0001������\\��S��1M�\u0002da\b>$���?r��K��z\"�%uº8�\u0015�����Y�)⌆�25lG\u0018׫y���\u0014Z��\u000bXT^(\\\u0015\u000br\u0018�\u0001�v��\"\u001c\u0018��\u0012����*�D[��F�w����~)ѭ�\u000b�\f\f�0�n|7]L?LU\t�qA�\u000e�����1\u0004��(da�m�&�b�ۣ?[O\t>6��\t�)��\u001f�/�\u001fO��\n)�^�'*�ml�\u000b\u000f�\u0014�\u001d`�]\u0010��sK�]��GbUk#p�\u000f�JV\t0?p�����\fo�g\u0012�\u0007�<�79Zc2�F>�v�/\u001a\u000e��ࣿ�h��l?��ϫ\"��]\u00048��\u0000��ͱ�\fp��\u0000�\u001f\u0019ਰ��1\t�\n[�AX\u0006���\u0016:�\u001d�b\u0007̦\u0016��t��c\"h�\nI�߄��&�H��<�����H�Ho�nP�Ũ\u0002+x��tA�\f<��X���&�z����չf8(d:\u0002t����\u0006�׌��~�k��ÿU�n��(�/�o4�jH0}K�n�\u001e�\u0002i����{\n{�և6,\u00196��.�� �|:رt��\u0012��ԯ���{��!�E\u0003ܱ\\(��}r�t��\f�/9�7��<�V+����\u001d�'@�/l\u000f�j9К4����B�X�\u0007;\u0013���\u0001������1���e\u0007�M\u0011e}�K��Ж��,A���(\u001d�5���\u0010�\fh\u000e�Ц~A.\u0015�=\t���\u0012�\u00023�m�f;���`\u0011Lg\u00062�T�tVu\u0002\u000b��\u001d�ob�H�\u0011\u0018�#љ.\u000b;�\u0007��\\�EU\u001d�N��g\u0014�B�`\"\u0003�Y\t\u0003��\u0004�\u0005�A�\u001f0D��\u0014�\u001d�TA�5i���z]�����j\b���(-��*RH\f�F�\u0006�.��\u000e��\\P\u0018?�K�&\u001b�\\\u0010\u001a�*\\\u000e7\u0012驵ey�fSE�$\b��K�*�!x���Je,M����b�Ik-�T^�;����]��\u001a���ym��OT����Jj\u0001$vfY\u0003�\u0001��zH\u0013J����&��\u0004��>}�\u0001�{��?��\u0000�\u001b\u0012d\u001a\u001b��߭�\u000b�\u0004���u���<���O��T��\u0018\u001bd���,�W-@�-�*E��.�s'P�\\}�]�p�r\u0006�y\u001a\u0017R���X+\u000b��Uo���\\}����F\u0006VL����\u0019�#���uS\u001e�\t�WԺ̡�s��\u0003���3�,/�lǁ�n��k�Vƚ�;�� ���x��bK0�?f�1QC*%\u0006v\\�\rlmQ^���۱�85�8�u,U��Ojw<�[H�N+�3L�[�\n?\u001fe+V��\u001d�2�y^y_^���)��kG�\u0011�+�����ߑ1��~z2�H\u001e�H]\u000e\u0013!�q�����\bL� *r�\u0019��\u0002���;3���ע�B�C�4c���ws�\u0014�e���O�\u0006b$\b�ڱhs���ƕJ3(��\u001d�\u0016a�\u001e6�c�qՍ��}�kX��=G\u001f�m�Wݮ��d\u0016\u000fә �;\\���\u0013\u0015��R���&]\u0013�\u001d\u0010[�|1�+\nXhA��\u0019�gG*�d��ӧΡ���!\u0007@5��q@K�\u0017\u0002Y[5�BJ\rFc��F^S@�bN�\u0000��hw�c���G_˄Iԕ�\u0017�&%\u000b��5#\u001c�ꕈ�֚X��Q�@�\u0004���\u0003Z\t�9ɸ\t��|�/�2\"ZO��Do�2\u0015\bf\f�(+7�\u000b̈́\u0001��\u0013�\u000eN\\��e\u001f�|��\b-��ěU�z�\u001b4�&H��<\bUǤER.n��x1ca���e�\u0001_�ib�I�v\u0013\u0016\u0017{e��&2:YB�]\u0017\u0003U��ыN\u0007#\u0001Ӭ�-�\t�%C��p�)�̊�Ӟ�,��\u0004�\u001b��ΤNG���l\u0010��U�̎�cQ�*�U�m\u0005cY�V���Ȝ>\u001f|�U0h,�v��+i��a�[c<�7;>�5�\t\u0006�\u001d�JSoy���=XU&�lI�z���]f�\u0001)\u0010g��䪼���ّ̨�乀\u0000\u0003KI�\t\u000e�!K(�]�(��I��\u0012�˗�]:K\u0013]�g9��!;�M�p1S>,���#_8��ω��.�Yy��[�XtGr�KX14K��\u0010`iÞ׍~�&�\u001bb�hk(~L��D�\r�[\u0012���k��W\u0011nFu���\u000e*\u0018t��W�j7�Z�żDb¶�j�:\u0003፤(��\u0018r��\u001d����`��\u0001�.7��6{�K_�dN\u0004�n�� Kh��\u001d�?}�G}.�F}��w\u001c�D��L܄p���\t���\u000b\u0006Ϝ�\u0000\u0000"
+  "body": "8364 compressed bytes"
  },
  {
   "name": "asset not modified",
@@ -921,18 +932,22 @@
  },
  {
   "name": "factory live unknown",
-  "status": 200,
+  "status": 404,
   "headers": [
    [
     "content-type",
-    "text/event-stream"
+    "text/plain; charset=utf-8"
    ],
    [
     "cache-control",
     "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
    ]
   ],
-  "body": "<stream \"event: second\\ndata: {\\\"flight\\\":\\\"<h3>Requests in flight</h3><p class=\\\\\\\"usage-figure\\\\\\\">3</p><ul class=\\\\\\\"usage-split\\\\\\\"><li><i class=\\\\\\\"swatch m2\\\\\\\"></i><span>large</span><span class=\\\\\\\"n\\\\\\\">2</span></li><li><i class=\\\\\\\"swatch m1\\\\\\\"></i><span>m</span><span class=\\\\\\\"n\\\\\\\">1</span></li></ul>\\\",\\\"html\\\":\\\"<h3>Output tokens per second, last 5 minutes</h3><div class=\\\\\\\"usage-pair\\\\\\\"><div class=\\\\\\\"usage-figures\\\\\\\"><div class=\\\\\\\"usage-now-rate\\\\\\\"><p class=\\\\\\\"usage-rate\\\\\\\"><b>–</b><small>t/s</small></p><p class=\\\\\\\"usage-sub\\\\\\\">now, 3 requests in flight</p></div><div class=\\\\\\\"usage-avg\\\\\\\"><p class=\\\\\\\"usage-rate\\\\\\\"><b>0</b><small>t/s</small></p><p class=\\\\\\\"usage-sub\\\\\\\">5-minute average</p></div></div><p class=\\\\\\\"usage-noline\\\\\\\">No line: no seconds have come from the gateway.</p></div>\\\"}\\n\\n\">"
+  "body": "Not found.\n"
  },
  {
   "name": "press milestone",
@@ -1016,41 +1031,57 @@
  },
  {
   "name": "chat signin",
-  "status": 503,
+  "status": 303,
   "headers": [
    [
     "content-type",
-    "application/json"
+    "text/plain; charset=utf-8"
    ],
    [
     "cache-control",
     "no-cache"
    ],
    [
+    "location",
+    "https://github.example.org/login/oauth/authorize?client_id=client-id&redirect_uri=http%3A%2F%2Fchat.example.org%2Fauth%2Fcallback&state=<state>&allow_signup=false"
+   ],
+   [
     "x-content-type-options",
     "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
    ]
   ],
-  "body": "{\"error\":\"no one signs in here\"}"
+  "body": ""
  },
  {
   "name": "landing signin",
-  "status": 503,
+  "status": 303,
   "headers": [
    [
     "content-type",
-    "application/json"
+    "text/plain; charset=utf-8"
    ],
    [
     "cache-control",
     "no-cache"
    ],
    [
+    "location",
+    "https://github.example.org/login/oauth/authorize?client_id=client-id&redirect_uri=http%3A%2F%2Findustry.example.org%2Fauth%2Fcallback&state=<state>&allow_signup=false"
+   ],
+   [
     "x-content-type-options",
     "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
    ]
   ],
-  "body": "{\"error\":\"no one signs in here\"}"
+  "body": ""
  },
  {
   "name": "chat signout",
@@ -1155,6 +1186,25 @@
    ]
   ],
   "body": ""
+ },
+ {
+  "name": "landing pass",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the hand-off is not one a site of ours started, or it took too long\"}"
  },
  {
   "name": "landing pass bad state",
@@ -2574,7 +2624,7 @@
  },
  {
   "name": "HEAD on chat",
-  "status": 303,
+  "status": 404,
   "headers": [
    [
     "content-type",
@@ -2585,27 +2635,19 @@
     "no-cache"
    ],
    [
-    "location",
-    "http://industry.example.org/auth/pass?state=<state>"
-   ],
-   [
     "x-content-type-options",
     "nosniff"
-   ],
-   [
-    "set-cookie",
-    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
    ]
   ],
   "body": ""
  },
  {
   "name": "HEAD on health",
-  "status": 200,
+  "status": 404,
   "headers": [
    [
     "content-type",
-    "text/html; charset=utf-8"
+    "text/plain; charset=utf-8"
    ],
    [
     "cache-control",
@@ -2614,25 +2656,17 @@
    [
     "x-content-type-options",
     "nosniff"
-   ],
-   [
-    "content-security-policy",
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-   ],
-   [
-    "etag",
-    "<set>"
    ]
   ],
-  "body": "<html title=<no title> len=0>"
+  "body": ""
  },
  {
   "name": "PUT on health",
-  "status": 200,
+  "status": 404,
   "headers": [
    [
     "content-type",
-    "text/html; charset=utf-8"
+    "text/plain; charset=utf-8"
    ],
    [
     "cache-control",
@@ -2641,25 +2675,17 @@
    [
     "x-content-type-options",
     "nosniff"
-   ],
-   [
-    "content-security-policy",
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-   ],
-   [
-    "etag",
-    "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=966>"
+  "body": "Not found.\n"
  },
  {
   "name": "usage trailing slash",
-  "status": 200,
+  "status": 404,
   "headers": [
    [
     "content-type",
-    "text/html; charset=utf-8"
+    "text/plain; charset=utf-8"
    ],
    [
     "cache-control",
@@ -2668,17 +2694,9 @@
    [
     "x-content-type-options",
     "nosniff"
-   ],
-   [
-    "content-security-policy",
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-   ],
-   [
-    "etag",
-    "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=973>"
+  "body": "Not found.\n"
  },
  {
   "name": "trailing slash on api",
