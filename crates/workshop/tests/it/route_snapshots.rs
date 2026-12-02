@@ -22,7 +22,8 @@ use testing::TestDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::web::{App, ConciergeItem, Sender, person_key};
+use redact::Secret;
+use workshop::web::{App, Sender, person_key};
 use workshop_auth::{Auth, Person, Sites, WizardAccess, challenge, form};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::relay::Relay;
@@ -140,7 +141,7 @@ impl Rig {
         app.synced(FACTORY, view(), vec![2]).await.unwrap();
         app.senders_with(vec![Sender {
             name: "work-session".into(),
-            key: KEY.into(),
+            key: Secret::new(KEY),
             factories: BTreeSet::from([FACTORY.to_owned()]),
         }]);
         let auth = Arc::new(
@@ -158,11 +159,6 @@ impl Rig {
         app.obeya_with(
             ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_owned()]),
         );
-        app.concierge_with(ConciergeItem {
-            label: "Concierge".into(),
-            url: "http://concierge.tehas".into(),
-            factories: BTreeSet::from([FACTORY.to_owned()]),
-        });
         app.set_known(Known {
             factories: BTreeSet::from([FACTORY.to_owned(), "acme-api".to_owned()]),
             repos: BTreeMap::from([(FACTORY.to_owned(), REPO.to_owned())]),

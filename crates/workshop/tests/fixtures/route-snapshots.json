@@ -24,7 +24,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Millwright chat len=2025>"
+  "body": "<html title=Millwright chat len=2022>"
  },
  {
   "name": "chat api factories",
@@ -70,7 +70,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=#1 · acme-web len=2777>"
+  "body": "<html title=#1 · acme-web len=2774>"
  },
  {
   "name": "chat ticket page framed",
@@ -523,7 +523,7 @@
     "<set>"
    ]
   ],
-  "body": "// The small helpers every page script uses, defined once. The workshop's\n// pages, the ticket wizard and the concierge each serve this file, and their\n// scripts import it.\n\nexport const Kit = (() => {\n  // An element built with text only: what GitHub, a model or a person wrote\n  // is never read as markup. `props` sets the class, the text, listeners\n  // (`on: { click: fn }`) and attributes; a null, undefined or false prop or\n  // kid is left out, and arrays of kids are flattened.\n  /**\n   * @template {keyof HTMLElementTagNameMap} K\n   * @param {K} tag\n   * @param {Record<string, any> | null} [props]\n   * @param {...(Node | string | null | undefined | false | (Node | string | null | undefined | false)[])} kids\n   * @returns {HTMLElementTagNameMap[K]}\n   */\n  function el(tag, props, ...kids) {\n    const e = document.createElement(tag);\n    for (const [k, v] of Object.entries(props || {})) {\n      if (v === null || v === undefined || v === false) continue;\n      if (k === \"class\") e.className = v;\n      else if (k === \"text\") e.textContent = v;\n      else if (k === \"on\") for (const [ev, fn] of Object.entries(v)) e.addEventListener(ev, fn);\n      else e.setAttribute(k, v === true ? \"\" : String(v));\n    }\n    for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) e.append(kid);\n    return e;\n  }\n\n  // What may stand next to a #N. Anything else makes it part of something\n  // bigger: a URL's fragment, another repository's issue, an entity.\n  const BEFORE = /[\\s(\\[{\"',;:]/u;\n  const AFTER = /[\\p{L}\\p{N}_/#-]/u;\n\n  // `text` as text nodes, with each #N of it the node `link(n, \"#N\")` makes.\n  /**\n   * @param {unknown} value\n   * @param {(n: string, label: string) => Node} link\n   * @returns {Node[]}\n   */\n  function linked(value, link) {\n    const text = String(value);\n    const out = [];\n    let from = 0;\n    for (const m of text.matchAll(/#([1-9]\\d{0,8})/g)) {\n      const end = m.index + m[0].length;\n      const before = text[m.index - 1];\n      if (before !== undefined && !BEFORE.test(before)) continue;\n      if (AFTER.test([...text.slice(end, end + 2)][0] || \"\")) continue;\n      out.push(document.createTextNode(text.slice(from, m.index)));\n      out.push(link(m[1], m[0]));\n      from = end;\n    }\n    out.push(document.createTextNode(text.slice(from)));\n    return out;\n  }\n\n  // How long ago `at` was, at `now`, both in Unix seconds, as people say it:\n  // just now, 5 min ago, 2 h ago, 3 d ago, 3 weeks ago, 4 months ago.\n  /**\n   * @param {number} at\n   * @param {number} now\n   * @returns {string}\n   */\n  function ago(at, now) {\n    const m = Math.floor(Math.max(0, now - at) / 60);\n    if (m < 1) return \"just now\";\n    if (m < 60) return m + \" min ago\";\n    if (m < 60 * 24) return Math.floor(m / 60) + \" h ago\";\n    const days = Math.floor(m / 60 / 24);\n    if (days < 14) return days + \" d ago\";\n    if (days < 60) return Math.floor(days / 7) + \" weeks ago\";\n    return Math.floor(days / 30) + \" months ago\";\n  }\n\n  return { el, linked, ago };\n})();\n"
+  "body": "// The small helpers every page script uses, defined once. The workshop's\n// pages and the ticket wizard each serve this file, and their scripts import\n// it.\n\nexport const Kit = (() => {\n  // An element built with text only: what GitHub, a model or a person wrote\n  // is never read as markup. `props` sets the class, the text, listeners\n  // (`on: { click: fn }`) and attributes; a null, undefined or false prop or\n  // kid is left out, and arrays of kids are flattened.\n  /**\n   * @template {keyof HTMLElementTagNameMap} K\n   * @param {K} tag\n   * @param {Record<string, any> | null} [props]\n   * @param {...(Node | string | null | undefined | false | (Node | string | null | undefined | false)[])} kids\n   * @returns {HTMLElementTagNameMap[K]}\n   */\n  function el(tag, props, ...kids) {\n    const e = document.createElement(tag);\n    for (const [k, v] of Object.entries(props || {})) {\n      if (v === null || v === undefined || v === false) continue;\n      if (k === \"class\") e.className = v;\n      else if (k === \"text\") e.textContent = v;\n      else if (k === \"on\") for (const [ev, fn] of Object.entries(v)) e.addEventListener(ev, fn);\n      else e.setAttribute(k, v === true ? \"\" : String(v));\n    }\n    for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) e.append(kid);\n    return e;\n  }\n\n  // What may stand next to a #N. Anything else makes it part of something\n  // bigger: a URL's fragment, another repository's issue, an entity.\n  const BEFORE = /[\\s(\\[{\"',;:]/u;\n  const AFTER = /[\\p{L}\\p{N}_/#-]/u;\n\n  // `text` as text nodes, with each #N of it the node `link(n, \"#N\")` makes.\n  /**\n   * @param {unknown} value\n   * @param {(n: string, label: string) => Node} link\n   * @returns {Node[]}\n   */\n  function linked(value, link) {\n    const text = String(value);\n    const out = [];\n    let from = 0;\n    for (const m of text.matchAll(/#([1-9]\\d{0,8})/g)) {\n      const end = m.index + m[0].length;\n      const before = text[m.index - 1];\n      if (before !== undefined && !BEFORE.test(before)) continue;\n      if (AFTER.test([...text.slice(end, end + 2)][0] || \"\")) continue;\n      out.push(document.createTextNode(text.slice(from, m.index)));\n      out.push(link(m[1], m[0]));\n      from = end;\n    }\n    out.push(document.createTextNode(text.slice(from)));\n    return out;\n  }\n\n  // How long ago `at` was, at `now`, both in Unix seconds, as people say it:\n  // just now, 5 min ago, 2 h ago, 3 d ago, 3 weeks ago, 4 months ago.\n  /**\n   * @param {number} at\n   * @param {number} now\n   * @returns {string}\n   */\n  function ago(at, now) {\n    const m = Math.floor(Math.max(0, now - at) / 60);\n    if (m < 1) return \"just now\";\n    if (m < 60) return m + \" min ago\";\n    if (m < 60 * 24) return Math.floor(m / 60) + \" h ago\";\n    const days = Math.floor(m / 60 / 24);\n    if (days < 14) return days + \" d ago\";\n    if (days < 60) return Math.floor(days / 7) + \" weeks ago\";\n    return Math.floor(days / 30) + \" months ago\";\n  }\n\n  return { el, linked, ago };\n})();\n"
  },
  {
   "name": "landing",
@@ -550,7 +550,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=example.org len=13908>"
+  "body": "<html title=example.org len=13956>"
  },
  {
   "name": "usage.json",
@@ -611,7 +611,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=981>"
+  "body": "<html title=Sign in · tehas industry len=978>"
  },
  {
   "name": "factory milestones page",
@@ -638,7 +638,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=994>"
+  "body": "<html title=Sign in · tehas industry len=991>"
  },
  {
   "name": "factory milestones.json",
@@ -684,7 +684,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=acme-web releases len=1871>"
+  "body": "<html title=acme-web releases len=1868>"
  },
  {
   "name": "factory releases.json",
@@ -806,7 +806,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=978>"
+  "body": "<html title=Sign in · tehas industry len=975>"
  },
  {
   "name": "landing not found",
@@ -833,7 +833,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=971>"
+  "body": "<html title=Sign in · tehas industry len=968>"
  },
  {
   "name": "auth frame",
@@ -1730,7 +1730,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"bridge\":1,\"host\":\"industry\",\"time\":\"<time>\",\"ticketLink\":\"/host/ticket/{n}\",\"menu\":[{\"id\":\"ticket\",\"label\":\"New ticket\",\"url\":\"http://wizard.tehas/f/acme-web\"},{\"id\":\"releases\",\"label\":\"Releases\",\"url\":\"http://industry.example.org/factory/acme-web/releases\"},{\"id\":\"concierge\",\"label\":\"Concierge\",\"url\":\"http://concierge.tehas/f/acme-web\"}]}"
+  "body": "{\"bridge\":1,\"host\":\"industry\",\"time\":\"<time>\",\"ticketLink\":\"/host/ticket/{n}\",\"menu\":[{\"id\":\"ticket\",\"label\":\"New ticket\",\"url\":\"http://wizard.tehas/f/acme-web\"},{\"id\":\"releases\",\"label\":\"Releases\",\"url\":\"http://industry.example.org/factory/acme-web/releases\"}]}"
  },
  {
   "name": "factory site obeya ticket",
@@ -2044,7 +2044,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=969>"
+  "body": "<html title=Sign in · tehas industry len=966>"
  },
  {
   "name": "usage trailing slash",
@@ -2071,7 +2071,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=976>"
+  "body": "<html title=Sign in · tehas industry len=973>"
  },
  {
   "name": "trailing slash on api",
