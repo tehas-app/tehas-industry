@@ -115,6 +115,14 @@ CREATE TABLE IF NOT EXISTS cut_presses (
     cut TEXT NOT NULL,
     PRIMARY KEY (factory, issue, login)
 );
+CREATE TABLE IF NOT EXISTS comment_keys (
+    factory TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    login TEXT NOT NULL,
+    key TEXT NOT NULL,
+    url TEXT,
+    PRIMARY KEY (factory, issue, login, key)
+);
 CREATE TABLE IF NOT EXISTS holds (
     factory TEXT NOT NULL,
     issue INTEGER NOT NULL,
@@ -305,6 +313,19 @@ impl Drop for Pressing<'_> {
 
 fn sqlerr(e: rusqlite::Error) -> String {
     format!("store: {e}")
+}
+
+/// What one Obeya comment's key was when the store was asked about it.
+/// See [`Store::claim`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommentKey {
+    /// The row was not there: this call claimed it, its press to make.
+    Claimed,
+    /// The row was there with no url: a press of it may still be on its
+    /// way, or ended without one.
+    Pending,
+    /// The row was there with its url: the comment was posted.
+    Posted(String),
 }
 
 impl Store {
@@ -962,6 +983,90 @@ impl Store {
             .execute(
                 "DELETE FROM cut_presses WHERE factory = ?1 AND issue = ?2 AND login = ?3",
                 params![factory, issue_key(issue)?, login.to_ascii_lowercase()],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
+    /// Claims `key` as `login`'s Obeya comment key on `factory`'s `issue`:
+    /// [`CommentKey::Claimed`] when this call inserted the row,
+    /// [`CommentKey::Pending`] when a row was there with no url, and
+    /// [`CommentKey::Posted`] with that url when it carried one. `ON
+    /// CONFLICT DO NOTHING` keeps two concurrent claims from both finding
+    /// the row absent.
+    pub fn claim(
+        &self,
+        factory: &str,
+        issue: u64,
+        login: &str,
+        key: &str,
+    ) -> Result<CommentKey, String> {
+        let made = self
+            .db()
+            .execute(
+                "INSERT INTO comment_keys (factory, issue, login, key, url)
+                 VALUES (?1, ?2, ?3, ?4, NULL)
+                 ON CONFLICT (factory, issue, login, key) DO NOTHING",
+                params![factory, issue_key(issue)?, login.to_ascii_lowercase(), key],
+            )
+            .map_err(sqlerr)?;
+        if made == 1 {
+            return Ok(CommentKey::Claimed);
+        }
+        let url = self
+            .db()
+            .query_row(
+                "SELECT url FROM comment_keys
+                 WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND key = ?4",
+                params![factory, issue_key(issue)?, login.to_ascii_lowercase(), key],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(sqlerr)?;
+        Ok(url
+            .flatten()
+            .map_or(CommentKey::Pending, CommentKey::Posted))
+    }
+
+    /// Records that `login`'s comment keyed `key` on `factory`'s `issue`
+    /// was posted at `url`.
+    pub fn record(
+        &self,
+        factory: &str,
+        issue: u64,
+        login: &str,
+        key: &str,
+        url: &str,
+    ) -> Result<(), String> {
+        self.db()
+            .execute(
+                "UPDATE comment_keys SET url = ?5
+                 WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND key = ?4",
+                params![
+                    factory,
+                    issue_key(issue)?,
+                    login.to_ascii_lowercase(),
+                    key,
+                    url
+                ],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
+    /// `login` has no comment keyed `key` on `factory`'s `issue` any more.
+    pub fn drop_key(
+        &self,
+        factory: &str,
+        issue: u64,
+        login: &str,
+        key: &str,
+    ) -> Result<(), String> {
+        self.db()
+            .execute(
+                "DELETE FROM comment_keys
+                 WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND key = ?4",
+                params![factory, issue_key(issue)?, login.to_ascii_lowercase(), key],
             )
             .map(|_| ())
             .map_err(sqlerr)
