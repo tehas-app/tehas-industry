@@ -197,7 +197,14 @@ async fn serve(s: Serve) -> ExitCode {
         }
     };
     tokio::spawn(keep_up(Arc::clone(&app)));
-    app.serve(listener).await;
+    // axum's serve does not return: its loop answers accept errors
+    // inside itself, and `LoudListener` says them (#2185). A serving
+    // that ever does return is named and exits failed, so the unit
+    // restarts.
+    if let Err(e) = app.serve(listener).await {
+        eprintln!("industry-wizard: serving: {e}");
+        return ExitCode::from(1);
+    }
     ExitCode::SUCCESS
 }
 

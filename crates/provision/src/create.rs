@@ -261,11 +261,11 @@ impl Step {
 pub trait Runner {
     /// Run quietly and return what it printed.
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output>;
-    /// `ask`, reading its standard output no further than one byte past
-    /// `cap`: a command that keeps answering past it is ended there, and
-    /// the answer is the byte past the cap it kept. A runner that reads
-    /// everything keeps `ask`; the reader of the answer checks the cap
-    /// either way.
+    /// `ask`, reading neither end further than one byte past `cap`: a
+    /// command that keeps producing on either end past it is ended there,
+    /// and the answer is the byte past the cap it kept. A runner that
+    /// reads everything keeps `ask`; the reader of the answer checks the
+    /// cap either way.
     fn ask_capped(&self, program: &str, args: &[String], cap: usize) -> io::Result<Output> {
         let _ = cap;
         self.ask(program, args)

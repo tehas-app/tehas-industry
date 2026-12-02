@@ -29,11 +29,11 @@ use std::time::{Duration, Instant};
 pub enum Out {
     /// Read both of its pipes here, and keep them.
     Capture,
-    /// [`Capture`], but the standard output is read no further than one
-    /// byte past `cap`: an answer that keeps coming is cut short there
-    /// and the command is ended, so it is never taken into memory whole.
-    /// The byte past the cap is what the run reports, which is how the
-    /// reader of the answer says it did not read.
+    /// [`Capture`], but neither pipe is read further than one byte past
+    /// `cap`: an answer that keeps coming on either end is cut short
+    /// there and the command is ended, so it is never taken into memory
+    /// whole. The byte past the cap is what the run reports, which is how
+    /// the reader of the answer says it did not read.
     CaptureUpTo(usize),
     /// Keep nothing: the program's output goes on to our own stdout and
     /// stderr as it comes.
@@ -190,7 +190,7 @@ pub fn run_with_group(
         Out::Capture => Some((reader(child.stdout.take()), reader(child.stderr.take()))),
         Out::CaptureUpTo(cap) => Some((
             reader_capped(child.stdout.take(), cap, Arc::clone(&past_cap)),
-            reader(child.stderr.take()),
+            reader_capped(child.stderr.take(), cap, Arc::clone(&past_cap)),
         )),
         Out::Stream | Out::LastLine => None,
     };

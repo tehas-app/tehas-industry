@@ -45,8 +45,8 @@ impl How {
 pub trait Transport {
     fn call(&self, line: &Line, stdin: Option<&[u8]>, how: How) -> io::Result<Output>;
 
-    /// Ask `line`, reading its standard output no further than one byte
-    /// past `cap`: an answer that keeps coming is cut short and the
+    /// Ask `line`, reading neither end further than one byte past `cap`:
+    /// an answer that keeps coming on either end is cut short and the
     /// command is stopped, so it is never buffered whole. A transport
     /// that reads everything keeps `call`; the reader of the answer
     /// checks the cap either way.
