@@ -17,8 +17,9 @@ pub mod record;
 pub mod report;
 pub mod ticket_parts;
 pub mod usage;
-// The reader is this lane's next PR, the list poll beside the fragment one
-// (#2097); until it lands nothing outside the module's tests reads it.
+// The list poll beside the fragment one, the next part of #2097, is this
+// module's reader; until it lands nothing outside the module's tests reads
+// it.
 #[cfg_attr(
     not(test),
     expect(
