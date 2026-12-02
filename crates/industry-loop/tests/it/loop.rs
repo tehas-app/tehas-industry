@@ -2582,7 +2582,8 @@ async fn a_failed_reduction_does_not_forget_the_limit_before_it() {
 }
 
 /// Ceiling 2. a runs 1 and is sent 2 at `T`. At `T + 30` its reduction to
-/// 1 is taken and its status shows it, so b is given the slot at once. At
+/// 1 is taken and its status shows it, so b is given the one free slot of
+/// the two it wants at once. At
 /// `T + 60` a is not read and counts at the 2 it was sent, but b's limit is
 /// fresh and nothing is sent.
 #[tokio::test]
@@ -2606,7 +2607,7 @@ async fn a_reduction_taken_frees_its_slot_at_once() {
             0,
             2,
             &[],
-            vec![a(1, "nothing waiting"), b(1, "room given")],
+            vec![a(1, "nothing waiting"), b(1, "the pool is full")],
         ),
         (60, 0, 2, &["a"], vec![]),
     ];
