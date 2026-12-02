@@ -1062,13 +1062,22 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
     Ok(())
 }
 
+/// Whether `block` calls something named `name`: the callee of a call is
+/// a path (`site::bearer`) or a dotted field chain (`config.caller`),
+/// and the reader asks for the last word of either.
 fn calls(block: &syn::Block, name: &str) -> bool {
     struct V<'n>(&'n str, bool);
     impl<'a> Visit<'a> for V<'_> {
         fn visit_expr_call(&mut self, c: &'a syn::ExprCall) {
-            if let Expr::Path(f) = &*c.func
-                && f.path.segments.last().is_some_and(|s| s.ident == self.0)
-            {
+            let last = match &*c.func {
+                Expr::Path(f) => f.path.segments.last().map(|s| &s.ident),
+                Expr::Field(f) => match &f.member {
+                    syn::Member::Named(i) => Some(i),
+                    syn::Member::Unnamed(_) => None,
+                },
+                _ => None,
+            };
+            if last.is_some_and(|i| *i == self.0) {
                 self.1 = true;
             }
             syn::visit::visit_expr_call(self, c);
