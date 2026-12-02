@@ -984,14 +984,19 @@ and the hold lifts on the loop's next turn after they are written. A
 gateway that is stopped holds the budgets the same way until it starts.
 
 **The loop says `records lost from <time> to <time> (<n>): the budget is
-held until the gap is reconciled`.** The gateway could not write its records
-for so long that it held 1024 of them and lost the rest. The requests were
-answered, so their tokens were spent and no record counts them. The gateway
-keeps each such gap in `gaps.jsonl` beside its records, past a restart, and
-`live.json` names those not yet reconciled. A gap that reaches into this
-month holds every factory's and pool's budget, the day budgets too, until a
-person says what it cost. Estimate the tokens from the gap's length and the
-mesh's usual rate (Token use shows the hours around it), then run, as the
+held until the gap is reconciled`.** The gateway could not write records it
+had answered: it held them, up to 1024, and lost the rest, or it stopped or
+crashed while it held some. Their tokens were spent and no record counts
+them. The gateway keeps each such gap in `gaps.jsonl` beside its records,
+past a restart: it opens the gap with the first record it holds and closes
+it once every held record is written. A gap closed with none lost holds
+nothing. One a stop or a crash left open is closed when the gateway starts
+again, and the message says `(<n> and those held when the gateway stopped)`:
+how many were lost is not known. The loop reads `gaps.jsonl` itself, and
+`live.json` names the gaps too. A gap that reaches into this month holds
+every factory's and pool's budget, the day budgets too, until a person says
+what it cost. Estimate the tokens from the gap's length and the mesh's
+usual rate (Token use shows the hours around it), then run, as the
 gateway's user:
 
 ```
@@ -999,20 +1004,45 @@ sudo -u industry industry usage reconcile --from <time> --tokens <n> \
   --repo /var/lib/industry/settings --state /var/lib/industry/state/loop
 ```
 
-`--from` is the gap's first time, as the message names it. The command
-appends a line with the tokens, who ran it and when. The tokens count
-against every factory's and pool's budget on the day the gap began, since a
-lost record names no one. The hold lifts within a few seconds, on the
-loop's next turn. A gap that ended before this month holds nothing.
-Nothing is written unless it exits 0. Its exit statuses:
+`--from` is the gap's first time, as the message names it. Two gaps may
+begin in the same second, as across a restart: `--from` then names the
+oldest still waiting, and running it again reconciles the next. The
+command appends a line with the tokens, who ran it and when. Who is a
+note, not a check: it is `INDUSTRY_BY`, then `SUDO_USER`, then `USER`,
+which under `sudo -u industry` is the administrator who ran it. The file is
+locked while the command reads and appends, so of two run at once the
+second finds the gap reconciled and exits 64. The tokens count against
+every factory's and pool's budget on the day the gap began, or on the
+month's first day for a gap that began before the month, since a lost
+record names no one. The hold lifts within a few seconds, on the loop's
+next turn. A gap that ended before this month holds nothing. Nothing is
+written unless it exits 0. Its exit statuses:
 
 - 78: the settings are malformed, or name no records file the loop reads.
 - 64: `--from` is not a time, `--tokens` is not a count of 0 or more, or
   `--from` begins no closed gap waiting to be reconciled (one already
-  reconciled included).
+  reconciled, or one closed with none lost, included).
 - 75: the gap is still open, as the gateway is still losing records. Free
   the disk and try again once it writes again.
 - 1: `gaps.jsonl` cannot be read or written.
+
+**The loop says `gaps.jsonl line <n>: ...: the budget is held until the
+gaps file reads`.** A line of the gaps file does not read, most often one
+cut off when the gateway crashed or the disk filled as it wrote. Every
+budget is held, and `usage reconcile` exits 1, until it reads. The gateway
+says `cannot read the gaps` in its journal and reads the file again every 5
+seconds. To recover, as the gateway's user:
+
+1. Copy the file aside: `cp gaps.jsonl gaps.jsonl.broken` in
+   `/var/lib/industry/state/gateway`.
+2. Look at the line named. If it is the start of an `opened` or `closed`
+   line, a gap began or ended then: replace the line with a whole one,
+   `{"event":"opened","from":"<time>","lost":0}` with the `from` the cut
+   line shows, or the failure's start from the gateway's journal, so the
+   gap is kept. If it is the start of a `reconciled` line, delete it and
+   run `usage reconcile` again.
+3. Save the file with a newline at its end. The gateway reads it within 5
+   seconds; a gap left open is closed then, and waits to be reconciled.
 
 **The gateway's records files.** Past 64 MiB the gateway renames
 `records.jsonl` to `records-<UTC stamp>.jsonl` beside it and starts a new one.

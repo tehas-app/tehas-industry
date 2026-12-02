@@ -301,22 +301,27 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   and unchanged since exits 3; a <backlog#> that is not a
                   positive integer exits 64
   usage reconcile a person's account of a gap in the gateway's records:
-                  records it lost when it could not write them, from the
-                  time its failure began (--from, as the loop names it,
-                  RFC 3339) to when it wrote again. A gap that reaches into
-                  this month holds every budget, the day budgets too, until
-                  it is reconciled. Appends to gaps.jsonl beside the
-                  records the tokens the lost requests cost (--tokens, a
-                  count of 0 or more), who ran it and when. They count
-                  against every factory's and pool's budget on the day the
-                  gap began, as a lost record names no one. --state is the
+                  records it lost when it could not write them, or held
+                  when it stopped, from the time its failure began (--from,
+                  as the loop names it, RFC 3339) to when it wrote again.
+                  A gap that reaches into this month holds every budget,
+                  the day budgets too, until it is reconciled. Appends to
+                  gaps.jsonl beside the records the tokens the lost
+                  requests cost (--tokens, a count of 0 or more), who ran
+                  it (INDUSTRY_BY, then SUDO_USER, then USER) and when,
+                  with the file locked from its read to its append. They
+                  count against every factory's and pool's budget on the
+                  day the gap began, or the month's first day for a gap
+                  that began before the month, as a lost record names no
+                  one. Of two gaps that begin in the same second, the
+                  oldest still waiting is reconciled. --state is the
                   loop's, and the records are found as the loop finds them.
                   Nothing is written unless it exits 0. It exits
                   78 for malformed settings, or settings that name no
                   records file the loop reads;
                   64 for a --from that is not a time, --tokens that is
-                  not a count, or a --from that begins no closed gap not
-                  yet reconciled;
+                  not a count, or a --from that begins no closed gap
+                  waiting to be reconciled;
                   75 for a gap still open: try again once it closes;
                   1 for a gaps file that cannot be read or written
   pool set        change a pool in industry.toml, or add one
