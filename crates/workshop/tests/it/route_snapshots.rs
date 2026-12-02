@@ -19,11 +19,11 @@ use hyper_util::rt::TokioIo;
 use queue::{Epic, Item, State, View};
 use serde_json::{Value, json};
 use testing::TestDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, ConciergeItem, Sender, person_key};
 use workshop_auth::{Auth, Person, Sites, WizardAccess, challenge, form};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::relay::Relay;
 use workshop_sessions::session::Sink;
@@ -1309,7 +1309,11 @@ async fn relay_roundtrip(request: &str, answer: &str) -> (Vec<String>, String, S
             }
         })
         .collect();
-    (head, body.to_owned(), String::from_utf8_lossy(&got).into_owned())
+    (
+        head,
+        body.to_owned(),
+        String::from_utf8_lossy(&got).into_owned(),
+    )
 }
 
 /// An answer as the caller keeps it: the status line, the header lines
@@ -1416,9 +1420,7 @@ async fn relay_refuses_when_the_gateway_is_gone() {
     let head: Vec<&str> = head.lines().collect();
     assert_eq!(head[0], "HTTP/1.1 502 Bad Gateway");
     assert!(
-        head.iter()
-            .skip(1)
-            .any(|l| *l == "content-length: 32"),
+        head.iter().skip(1).any(|l| *l == "content-length: 32"),
         "the length of the saying: {head:?}"
     );
     assert_eq!(body, "the gateway could not be reached");
