@@ -1056,12 +1056,13 @@ async fn h_health(req: AxumRequest) -> Response<Out> {
     full(StatusCode::OK, "text/plain; charset=utf-8", "ok")
 }
 
+/// A site's asset lookup: the table that turns a path into a kind and
+/// bytes.
+type AssetLookup = fn(&str) -> Option<(&'static str, &'static [u8])>;
+
 /// The two asset arms' three steps: check GET, look the path up with the
 /// site's lookup, answer with [`asset_reply`] or not-found (#2151).
-fn asset_arm(
-    req: &AxumRequest,
-    lookup: fn(&str) -> Option<(&'static str, &'static [u8])>,
-) -> Response<Out> {
+fn asset_arm(req: &AxumRequest, lookup: AssetLookup) -> Response<Out> {
     if req.method() != Method::GET {
         return not_found();
     }
@@ -2671,7 +2672,10 @@ impl App {
         // Health and the files both sites load ride the route table now.
         // The old GET arms below take the one method and the shapes the
         // table was just asked for, so they answer nothing until the
-        // contraction deletes them (#2090, read 1 of #2146).
+        // contraction deletes them (#2090, read 1 of #2146) — except
+        // GET /factory/ with an empty name and the per-factory
+        // usage.json and live, which never went to the table and stay
+        // live old arms until that step takes them (#2163).
         if method == Method::GET && asked_of_table(&path) {
             return Ok(self.ask_site(req).await);
         }
