@@ -7,13 +7,11 @@
 //! own key answers, so the refusals below are the key and not a rig
 //! that 401s everything.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
-use hyper::body::Incoming;
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
@@ -28,9 +26,22 @@ use workshop_sessions::session::Sink;
 
 use crate::support::{Quiet, FACTORY, LANDING, OBEYA, OBEYA_KEY, WIZARD, WIZARD_KEY};
 
+/// Every `<placeholder>` segment filled with `1`. The table spells them
+/// from the bindings' names, which the test does not and must not know.
+fn fill(path: &str) -> String {
+    let mut out = path.to_owned();
+    while let Some(open) = out.find('<') {
+        let Some(close) = out[open..].find('>') else {
+            break;
+        };
+        out.replace_range(open..open + close + 1, "1");
+    }
+    out
+}
+
 /// The table's routes under the two prefixes, as `(METHOD, path)` with
-/// every `<placeholder>` filled with `1`: the key gate answers before
-/// any handler reads the path, so a placeholder's value cannot matter.
+/// every placeholder filled: the key gate answers before any handler
+/// reads the path, so a placeholder's value cannot matter.
 fn gated_routes() -> Vec<(String, String)> {
     let surface = xtask::surface::generate(&xtask::root()).expect("the surface reads");
     let mut routes: Vec<(String, String)> = surface
@@ -40,9 +51,8 @@ fn gated_routes() -> Vec<(String, String)> {
         .filter_map(|r| {
             let (method, path) = r.split_once(' ')?;
             (path.starts_with("/wizard/") || path.starts_with("/obeya/"))
-                .then(|| (method.to_owned(), path.replace("<factory>", "1")))
+                .then(|| (method.to_owned(), fill(path)))
         })
-        .map(|(m, p)| (m, p.replace("<n>", "1").replace("<id>", "1")))
         .collect();
     routes.sort();
     routes
@@ -58,7 +68,7 @@ async fn rig() -> Rig {
     let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(8);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
-    let app = Arc::new(App::new(store, notify, vec![(FACTORY.to_string(), sink)]));
+    let app = App::new(store, notify, vec![(FACTORY.to_string(), sink)]);
     app.sign_in_with(Arc::new(Auth::new(Sites {
         origin: format!("http://{LANDING}"),
     })));
