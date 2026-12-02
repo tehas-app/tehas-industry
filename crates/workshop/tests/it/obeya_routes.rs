@@ -30,7 +30,7 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::App;
-use workshop::web::{page_ask, person_key};
+use workshop::web::{BODY_MAX, page_ask, person_key};
 use workshop_auth::{Auth, Person, Sites, challenge, form};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
@@ -45,7 +45,7 @@ use workshop_sync::store::Store;
 use workshop_sync::ticket_chat::{Fut, Setup};
 
 use crate::samples;
-use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item};
+use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item, padded};
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const TOKEN: &str = fake::USER_TOKEN;
@@ -5910,6 +5910,93 @@ async fn a_long_output_is_filed_with_its_newest_lines() {
     assert!(sent.contains("<details>"));
     assert!(sent.contains("event 19999\n```"));
     assert!(!sent.contains("\nevent 0\n"));
+}
+
+/// Obeya's POST doors read their bodies through the size gate of
+/// `web.rs`, in the handlers behind `obeya_factory`: the route table
+/// names the dispatcher as their owner, so no text it reads reaches the
+/// answer, and the doors are proven here instead, in the running App, as
+/// the wizard's doors are in `wizard_api.rs` (#2197). The cap is read
+/// from its owner, `BODY_MAX`, not copied, and each body is padded to
+/// exactly its byte count: the cap passes, the cap and one is refused.
+/// The report door reads through the gate of its output, whose cap the
+/// two consts that own it rebuild, and `POST /obeya/take` through the
+/// plain gate before its seat trades the code.
+#[tokio::test]
+async fn the_obeya_post_doors_answer_413_over_the_body_cap() {
+    let r = rig().await;
+    let session = r.session().await;
+    let doors: [(&str, Value); 11] = [
+        ("queue", json!({})),
+        ("releases/apply", json!({})),
+        ("releases/move", json!({})),
+        ("releases/prepare", json!({})),
+        ("releases/release", json!({})),
+        ("ticket/431/act", json!({})),
+        ("ticket/431/text", json!({})),
+        ("ticket/431/change", json!({})),
+        ("ticket/431/withdraw", json!({})),
+        ("ticket/431/comment", json!({})),
+        ("file", json!({})),
+    ];
+    for (rest, base) in doors {
+        let (status, v) = r
+            .obeya(
+                &session,
+                "POST",
+                rest,
+                Some(padded(base.clone(), BODY_MAX + 1)),
+            )
+            .await;
+        assert_eq!(status, 413, "POST {rest}: {v}");
+        assert_eq!(v["error"], "the request is too big", "POST {rest}");
+        let (status, v) = r
+            .obeya(&session, "POST", rest, Some(padded(base, BODY_MAX)))
+            .await;
+        assert_ne!(status, 413, "POST {rest}: the cap itself passes: {v}");
+    }
+    // The report door reads through the bigger gate of its output, so a
+    // BODY_MAX body is read there and only the gate's own cap and one is
+    // refused. `REPORT_REQUEST_MAX` is private; the consts that own it
+    // rebuild it.
+    let gate = workshop::report::OUTPUT_MAX * 2 + (64 << 10);
+    let filing = || {
+        json!({"title": "The answer was taken as a reply", "expected": "E",
+               "instead": "", "body": ""})
+    };
+    let (status, v) = r
+        .obeya(&session, "POST", "report", Some(padded(filing(), BODY_MAX)))
+        .await;
+    assert_ne!(status, 413, "the report door reads a BODY_MAX body: {v}");
+    let (status, v) = r
+        .obeya(&session, "POST", "report", Some(padded(filing(), gate)))
+        .await;
+    assert_ne!(status, 413, "the report gate: the cap itself passes: {v}");
+    let (status, v) = r
+        .obeya(&session, "POST", "report", Some(padded(filing(), gate + 1)))
+        .await;
+    assert_eq!(status, 413, "the report gate: {v}");
+    assert_eq!(v["error"], "the request is too big", "the report gate");
+    // The frame code's door, asked with the key alone.
+    let (status, v) = r
+        .send(
+            "POST",
+            "/obeya/take",
+            &[("x-industry-obeya", OBEYA_KEY)],
+            Some(padded(json!({}), BODY_MAX + 1)),
+        )
+        .await;
+    assert_eq!(status, 413, "POST /obeya/take: {v}");
+    assert_eq!(v["error"], "the request is too big", "POST /obeya/take");
+    let (status, v) = r
+        .send(
+            "POST",
+            "/obeya/take",
+            &[("x-industry-obeya", OBEYA_KEY)],
+            Some(padded(json!({}), BODY_MAX)),
+        )
+        .await;
+    assert_ne!(status, 413, "POST /obeya/take: the cap itself passes: {v}");
 }
 
 /// Each route Obeya calls on a factory, as (method, the path under
