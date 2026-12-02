@@ -1,14 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use queue::milestone::Standing;
 use queue::milestone::to_make;
-use queue::milestone::{Standing, Version};
 use queue::release::{
     self, Board, CAP, Due, Facts, Moved, Plan, Slot, Slots, Stage, Ticket, Unit, Write, auto,
     basis, chosen_in, due, extra, in_review, moved_tickets, order_after, order_after_auto, place,
     refill, refill_size, roll, slots, strays, strays_except, underway, wants_refill, writes,
 };
 use queue::ticket::{Hold, Ticket as Now};
-use queue::{Epic, Item, Order, Pin, State, View};
+use queue::{Order, Pin, State};
+
+use super::support::{v, view};
 
 fn t(issue: u64) -> Ticket {
     Ticket {
@@ -85,10 +87,6 @@ fn issues(b: &Board, s: Slot) -> Vec<u64> {
         .iter()
         .flat_map(|u| u.tickets.iter().map(|t| t.issue))
         .collect()
-}
-
-fn v(s: &str) -> Version {
-    Version::parse(s).unwrap()
 }
 
 // Auto release.
@@ -422,7 +420,7 @@ fn auto_holds_its_rules_on_many_boards() {
 #[test]
 fn refills_an_empty_next_from_the_backlog_up_to_size() {
     let b = board(loose(1..=3), vec![], loose(10..=20));
-    let p = refill(&b, 0, 4).unwrap();
+    let p = refill(&b, 0, 4, &BTreeSet::new()).unwrap();
     assert_eq!(issues(&p.board, Slot::Next), vec![10, 11, 12, 13]);
     assert_eq!(
         issues(&p.board, Slot::Backlog),
@@ -435,7 +433,7 @@ fn refills_an_empty_next_from_the_backlog_up_to_size() {
 #[test]
 fn refill_takes_urgent_first_then_order() {
     let b = board(vec![], vec![], vec![u(t(1)), u(t(2)), u(hot(3)), u(t(4))]);
-    let p = refill(&b, 0, 3).unwrap();
+    let p = refill(&b, 0, 3, &BTreeSet::new()).unwrap();
     assert_eq!(issues(&p.board, Slot::Next), vec![3, 1, 2]);
     assert_eq!(issues(&p.board, Slot::Backlog), vec![4]);
 }
@@ -447,7 +445,7 @@ fn refill_keeps_epics_whole_and_passes_over_what_does_not_fit() {
         vec![],
         vec![u(t(1)), epic(100, &[t(2), t(3), t(4)]), u(busy(5)), u(t(6))],
     );
-    let p = refill(&b, 0, 3).unwrap();
+    let p = refill(&b, 0, 3, &BTreeSet::new()).unwrap();
     assert_eq!(issues(&p.board, Slot::Next), vec![1, 6]);
     assert_eq!(
         pins(&p.board, Slot::Backlog),
@@ -459,7 +457,7 @@ fn refill_keeps_epics_whole_and_passes_over_what_does_not_fit() {
 fn refill_puts_a_big_epic_alone() {
     let big: Vec<Ticket> = (1..=12).map(t).collect();
     let b = board(vec![], vec![], vec![epic(100, &big), u(t(20))]);
-    let p = refill(&b, 0, 10).unwrap();
+    let p = refill(&b, 0, 10, &BTreeSet::new()).unwrap();
     assert_eq!(pins(&p.board, Slot::Next), vec![Pin::Epic(100)]);
     assert_eq!(p.board.load(Slot::Next), 12);
 }
@@ -468,9 +466,9 @@ fn refill_puts_a_big_epic_alone() {
 fn no_refill_when_next_holds_a_ticket() {
     let b = board(vec![], loose([1]), loose([2]));
     assert!(!wants_refill(&b, 0));
-    assert_eq!(refill(&b, 0, 5), None);
+    assert_eq!(refill(&b, 0, 5, &BTreeSet::new()), None);
     let b = board(vec![], vec![epic(9, &[done(1)])], loose([2]));
-    assert_eq!(refill(&b, 0, 5), None);
+    assert_eq!(refill(&b, 0, 5, &BTreeSet::new()), None);
 }
 
 #[test]
@@ -478,21 +476,85 @@ fn no_refill_when_a_person_chose_for_next() {
     let b = board(vec![], vec![], loose([2]));
     assert!(wants_refill(&b, 0));
     assert!(!wants_refill(&b, 1));
-    assert_eq!(refill(&b, 1, 5), None);
+    assert_eq!(refill(&b, 1, 5, &BTreeSet::new()), None);
 }
 
 #[test]
 fn no_refill_when_the_backlog_has_nothing_movable() {
     let b = board(vec![], vec![], vec![u(busy(1)), epic(9, &[done(2), t(3)])]);
-    assert_eq!(refill(&b, 0, 5), None);
-    assert_eq!(refill(&Board::default(), 0, 5), None);
+    assert_eq!(refill(&b, 0, 5, &BTreeSet::new()), None);
+    assert_eq!(refill(&Board::default(), 0, 5, &BTreeSet::new()), None);
+}
+
+#[test]
+fn refill_never_takes_a_skipped_issue() {
+    let b = board(vec![], vec![], vec![u(t(1)), u(t(2)), u(t(3)), u(hot(4))]);
+    let skip: BTreeSet<u64> = [2, 4].into_iter().collect();
+    let p = refill(&b, 0, 4, &skip).unwrap();
+    assert_eq!(issues(&p.board, Slot::Next), vec![1, 3]);
+    assert_eq!(
+        pins(&p.board, Slot::Backlog),
+        vec![Pin::Issue(2), Pin::Issue(4)]
+    );
+}
+
+#[test]
+fn refill_leaves_an_epic_whose_own_issue_is_skipped() {
+    let b = board(
+        vec![],
+        vec![],
+        vec![u(t(1)), epic(100, &[t(2), t(3)]), u(t(4))],
+    );
+    let skip: BTreeSet<u64> = [100].into_iter().collect();
+    let p = refill(&b, 0, 3, &skip).unwrap();
+    assert_eq!(issues(&p.board, Slot::Next), vec![1, 4]);
+    assert_eq!(pins(&p.board, Slot::Backlog), vec![Pin::Epic(100)]);
+}
+
+#[test]
+fn refill_leaves_an_epic_with_a_skipped_part() {
+    let b = board(
+        vec![],
+        vec![],
+        vec![u(t(1)), epic(100, &[t(2), t(3)]), u(t(4))],
+    );
+    let skip: BTreeSet<u64> = [3].into_iter().collect();
+    let p = refill(&b, 0, 3, &skip).unwrap();
+    assert_eq!(issues(&p.board, Slot::Next), vec![1, 4]);
+    assert_eq!(pins(&p.board, Slot::Backlog), vec![Pin::Epic(100)]);
+    // The heart of it: the writes touch no issue of the held epic, not
+    // even its parts, so none of them loses its milestone to the refill.
+    let to = v("0.11.0");
+    assert_eq!(
+        writes(&p, &three()),
+        vec![Write { issue: 1, to }, Write { issue: 4, to }]
+    );
+}
+
+#[test]
+fn no_refill_when_the_backlog_holds_only_skipped_issues() {
+    let b = board(vec![], vec![], vec![u(t(1)), u(hot(2))]);
+    let skip: BTreeSet<u64> = [1, 2].into_iter().collect();
+    assert_eq!(refill(&b, 0, 5, &skip), None);
 }
 
 #[test]
 fn size_is_clamped_to_one_through_ten() {
     let b = board(vec![], vec![], loose(1..=20));
-    assert_eq!(refill(&b, 0, 0).unwrap().board.load(Slot::Next), 1);
-    assert_eq!(refill(&b, 0, 50).unwrap().board.load(Slot::Next), 10);
+    assert_eq!(
+        refill(&b, 0, 0, &BTreeSet::new())
+            .unwrap()
+            .board
+            .load(Slot::Next),
+        1
+    );
+    assert_eq!(
+        refill(&b, 0, 50, &BTreeSet::new())
+            .unwrap()
+            .board
+            .load(Slot::Next),
+        10
+    );
     assert_eq!(refill_size(0), 1);
     assert_eq!(refill_size(4), 4);
     assert_eq!(refill_size(25), CAP);
@@ -679,35 +741,6 @@ fn nothing_is_written_to_current_before_it_is_open() {
 }
 
 // The board from the queue's view, and the strays.
-
-fn item(issue: u64, state: State) -> Item {
-    Item {
-        issue,
-        title: format!("issue {issue}"),
-        state,
-    }
-}
-
-fn view(epics: Vec<(u64, Vec<(u64, State)>)>, loose: Vec<(u64, State)>) -> View {
-    View {
-        epics: epics
-            .into_iter()
-            .map(|(epic, parts)| {
-                let parts = parts.into_iter().map(|(n, s)| item(n, s)).collect();
-                (
-                    epic,
-                    Epic {
-                        epic,
-                        title: format!("epic {epic}"),
-                        parts,
-                    },
-                )
-            })
-            .collect(),
-        loose: loose.into_iter().map(|(n, s)| (n, item(n, s))).collect(),
-        ..View::default()
-    }
-}
 
 fn three() -> Slots {
     Slots {
@@ -1304,7 +1337,7 @@ fn a_refill_tells_the_open_tickets_it_moved() {
         vec![],
         vec![epic(100, &[t(1), t(2)]), u(t(3)), u(busy(4))],
     );
-    let p = refill(&b, 0, 5).unwrap();
+    let p = refill(&b, 0, 5, &BTreeSet::new()).unwrap();
     assert_eq!(moved_tickets(&p), vec![1, 2, 3]);
     let still = auto(&board(loose([1]), vec![], vec![]), CAP);
     assert!(moved_tickets(&still).is_empty());

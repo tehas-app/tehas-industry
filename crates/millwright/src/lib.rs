@@ -17,7 +17,6 @@
 
 pub mod approvals;
 pub mod audit_agent;
-pub mod bounded;
 pub mod check;
 pub mod comment;
 // The process environment as text (IND-G10 N8-1).

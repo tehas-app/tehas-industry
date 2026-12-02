@@ -4,8 +4,11 @@
 //! when the workshop's container is there, `workshop create` gives it the new
 //! programs and skills and restarts the workshop. It never touches a factory.
 
+use std::io;
 use std::path::Path;
+use std::time::Duration;
 
+use super::HostRunner;
 use super::check;
 use super::creds::{self, elevate_workshop};
 use super::release;
@@ -14,6 +17,7 @@ use super::skill_repos;
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
 use provision::layout::answers;
+use provision::{MachineState, Target};
 
 /// The programs every release has had, there on any host `init` set up.
 const PROGRAMS: [&str; 2] = ["industry", "industry-gateway"];
@@ -38,6 +42,38 @@ pub fn programs() -> Result<Vec<&'static str>, String> {
 /// against this release's settings and state, so going back to one is
 /// refused too.
 const OLDEST: &str = "v1.0.0";
+
+/// The 1.x concierge's one name on a host: its container, and the secrets
+/// layer that held its tokens ([`crate::creds::UPGRADE_ONLY_LAYER`]). 2.0
+/// has no concierge and looks after neither, so no upgrade goes ahead
+/// beside the container.
+pub(crate) const CONCIERGE: &str = "concierge";
+
+/// Why an upgrade is refused on this host before anything is read or
+/// changed, or None: a container named `concierge`, the 1.x concierge's,
+/// is here. `industry upgrade` exits 78 on it, and so does the settings
+/// check a 1.0.x upgrade asks this release, so the jump from 1.0.x stops
+/// too. An error is the check itself unable to answer: a host cannot be
+/// told it is clear on a question that was not answered, so an error is
+/// refused with 78 as well (fail closed).
+pub fn container_left<R: Runner>(r: &R) -> Result<Option<String>, String> {
+    let unanswered = |e: &dyn std::fmt::Display| {
+        format!(
+            "cannot tell whether the container {CONCIERGE} is on this host: {e}; \
+             nothing was changed"
+        )
+    };
+    let t = Target::of(CONCIERGE).map_err(|e| unanswered(&e))?;
+    match r.machines().exists(&t) {
+        Ok(true) => Ok(Some(format!(
+            "the container {CONCIERGE}, the 1.x concierge's, is still on this host: \
+             stop and delete it first (incus stop {CONCIERGE}; incus delete \
+             {CONCIERGE}), as docs/upgrade-2.0.md says; nothing was changed"
+        ))),
+        Ok(false) => Ok(None),
+        Err(e) => Err(unanswered(&e)),
+    }
+}
 
 /// What was in place before the swap, so a rollback puts back only that and
 /// takes away what the host did not have.
@@ -151,7 +187,7 @@ type Unset = Vec<(String, String)>;
 struct Pending {
     rewrite: settings::Rewrite,
     /// Each layer's names to unset: `None` is the shared layer, else
-    /// millwright's or the concierge's, a factory's, under the name the
+    /// millwright's or the 1.x concierge's, a factory's, under the name the
     /// settings checked, or the own layer of an app of 1.0's `[[app]]`.
     unset: Vec<(Option<String>, Unset)>,
     /// The settings rewritten, on a copy: what this release loads and the
@@ -176,9 +212,11 @@ fn plan_rewrite<R: Runner>(r: &R, l: &Layout, dir: &Path) -> Result<Pending, Str
     // found from: the shared one, industry's own, each factory's, and each
     // app's, where 1.0 kept its deploy token. 1.0 read the app's ID from
     // all of them but the apps'.
-    let read_id = 1 + creds::OWN_LAYERS.len() + rewrite.factories().len();
-    let named = creds::OWN_LAYERS
+    let own = creds::OWN_LAYERS
         .iter()
+        .chain(std::iter::once(&creds::UPGRADE_ONLY_LAYER));
+    let read_id = 1 + own.clone().count() + rewrite.factories().len();
+    let named = own
         .map(|n| (*n).to_owned())
         .chain(rewrite.factories().iter().cloned())
         .chain(rewrite.app_layers().iter().cloned());
@@ -272,9 +310,11 @@ fn apply_rewrite<R: Runner>(
 
 /// Upgrade to `wanted`, or the newest release. `current` is this
 /// program's version, the binary's (`industry::version`), which a release
-/// is compared with. `verify` checks the downloaded files of a tag and an
-/// architecture in a directory: the release key in use, a stub in the tests.
-pub fn run<R: Runner>(
+/// is compared with. The tarball is checked against its `.sha256` here
+/// ([`release::sum_holds`]); `verify` then checks the downloaded files of a
+/// tag and an architecture in a directory: the release key in use, a stub
+/// in the tests.
+pub fn run<R: HostRunner>(
     r: &R,
     l: &Layout,
     current: &str,
@@ -290,27 +330,12 @@ pub fn run<R: Runner>(
     // Settings this program cannot read (a table a newer release added,
     // merged before the upgrade) do not stop it before the new release's
     // `settings check` has judged them: the release is read with the ID
-    // written in `[github] app_id` meanwhile. What is no longer used is said
-    // only of settings this program read.
+    // written in `[github] app_id` meanwhile.
     // This release reads the settings as the rewrite leaves them, the app's
     // ID moved into `[github]`.
     let loaded = settings_phase::load(&pending.copy.0);
     let app_id = match &loaded {
-        Ok(s) => {
-            // A name the rewrite unsets is not told to a person to unset.
-            let unsets = |line: &String| {
-                pending
-                    .unset
-                    .iter()
-                    .filter(|(f, _)| f.is_none())
-                    .flat_map(|(_, names)| names)
-                    .any(|(n, _)| line.starts_with(n))
-            };
-            for line in settings::obsolete(&tokens).iter().filter(|l| !unsets(l)) {
-                say(line);
-            }
-            settings::app_id(s)?
-        }
+        Ok(s) => settings::app_id(s)?,
         Err(e) => {
             say(&format!(
                 "this release cannot read the settings; the new release's check judges them: {}",
@@ -318,7 +343,7 @@ pub fn run<R: Runner>(
             ));
             pending.app_id.ok_or(
                 "this release cannot read the settings, and industry.toml has no [github] \
-                 app_id to read the release with",
+                 app_id to read the skills repositories with",
             )?
         }
     };
@@ -334,8 +359,9 @@ pub fn run<R: Runner>(
 
     let tag = match wanted {
         Some(t) => t.to_owned(),
-        None => provision::github::latest_release(r, provision::layout::release::REPO, &reach)
-            .map_err(|e| format!("the newest release: {e}"))?,
+        None => {
+            provision::layout::release::latest(r).map_err(|e| format!("the newest release: {e}"))?
+        }
     };
     let older = newer(&tag, current)?;
     // A change of `[[skills]]` takes effect on the next upgrade, which may
@@ -394,14 +420,13 @@ pub fn run<R: Runner>(
         say,
     )?;
     say(&format!("download {tag} for {arch}"));
-    provision::github::download_release(
+    provision::layout::release::download(
         r,
-        provision::layout::release::REPO,
         &tag,
         &provision::layout::release::files(&tag, arch),
         &work,
-        &reach,
     )
+    .and_then(|()| release::sum_holds(&work, &tag, arch))
     .map_err(|e| format!("download {tag} for {arch}: {e}"))?;
     verify(&work, &tag, arch)?;
     run_steps(
@@ -530,10 +555,16 @@ pub fn run<R: Runner>(
             } else {
                 skill_repos::put_lines(&fetched).iter().for_each(|l| say(l));
             }
+            // A failure that ran out its bound says the bring-up may still
+            // be running or done, and names its unit to wait for or stop,
+            // so the words here claim only that it did not report taking
+            // the new release; a create run once the unit is gone settles
+            // it either way, as it is safe to repeat.
             workshop(r, l, &s, &dir, say).map_err(|e| {
                 format!(
-                    "upgraded to {tag}, but the workshop's container did not take it: {e}\n\
-                     the workshop still runs the old release: sudo industry workshop create"
+                    "upgraded to {tag}, but the workshop's container did not report taking it: \
+                     {e}\nif {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` \
+                     it first; then sudo industry workshop create brings it up to date again"
                 )
             })
         }
@@ -546,10 +577,11 @@ pub fn run<R: Runner>(
             let off: Vec<Step> = enabled
                 .iter()
                 .map(|u| {
+                    let off = provision::systemd_argv("disable", &["--now"], u);
                     Step::new(
                         &format!("turn off {u}, which was off before"),
-                        "systemctl",
-                        vec!["disable".into(), "--now".into(), (*u).to_owned()],
+                        off[0],
+                        strs(&off[1..]),
                     )
                 })
                 .collect();
@@ -716,31 +748,83 @@ fn workshop<R: Runner>(
     if current.workshop.is_none() {
         return Ok(());
     }
-    if !service_containers::workshop::has_container(r) {
-        say("no workshop container here; workshop create makes it");
-        return Ok(());
+    match service_containers::workshop::has_container(r) {
+        Ok(true) => {}
+        Ok(false) => {
+            say("no workshop container here; workshop create makes it");
+            return Ok(());
+        }
+        Err(e) => {
+            say(&format!(
+                "cannot tell whether the workshop container is here: {e}; \
+                 workshop create brings it up"
+            ));
+            return Ok(());
+        }
     }
     let layer = l
         .credstore()
         .join(creds::layer(Some(settings::MILLWRIGHT)))
         .is_file();
-    run_steps(
-        r,
-        &[Step::new(
-            "bring the workshop's container up to date",
-            "systemd-run",
-            elevate_workshop(l, dir, layer),
-        )],
-        say,
-    )
+    let what = "bring the workshop's container up to date";
+    // The unit is named, so it can be stopped and told apart, and it has a
+    // bound of its own: what `systemd-run --wait` runs lives in PID 1's
+    // cgroup, which the end of the wait does not reach. systemd ends it a
+    // little before the host stops waiting, as a machine ends a run
+    // (`guest_limit`).
+    let limit = provision::guest_limit(CONTAINER_BUILD_BOUND)
+        .ok_or("the bring-up's bound leaves no limit for its unit")?;
+    let mut args = vec![
+        format!("--unit={BRING_UP_UNIT}"),
+        "-p".to_owned(),
+        format!("RuntimeMaxSec={}", limit.as_secs()),
+    ];
+    args.extend(elevate_workshop(l, dir, layer));
+    say(what);
+    match r.run_env_within("systemd-run", &args, &[], CONTAINER_BUILD_BOUND) {
+        Ok(out) if out.ok() => Ok(()),
+        Ok(out) => Err(format!("{what}: {}", out.failure())),
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+            // The wait is over and the unit may still run: it is told to
+            // stop, and the words say which unit, since a create run while
+            // it still runs would race it.
+            let stop = provision::systemd_argv("stop", &["--no-block"], BRING_UP_UNIT);
+            let told = r.ask(stop[0], &strs(&stop[1..])).is_ok_and(|o| o.ok());
+            let asked = if told {
+                format!("{BRING_UP_UNIT} was told to stop")
+            } else {
+                format!("{BRING_UP_UNIT} could not be told to stop")
+            };
+            Err(format!(
+                "{what}: {e}: it may still be running or done; {asked}"
+            ))
+        }
+        Err(e) => Err(format!("{what}: {e}")),
+    }
 }
+
+/// The unit `systemd-run` runs the bring-up as, named so that it can be
+/// stopped at the bound and so that a second bring-up refuses to start
+/// beside one still running.
+const BRING_UP_UNIT: &str = "industry-upgrade-workshop.service";
+
+/// How long `workshop create` under `systemd-run --wait` may take before
+/// the host says it may still be running. What it runs is the workshop's
+/// container steps on the machine port, each ended at its own bound: the
+/// package index and the tool packages (`APT_BOUND`, 30 min each), then
+/// node, bun, pi and pi-rukas's clone (`STEP_BOUND`, 30 min each). On the
+/// container an upgrade brings up to date those are there and skipped,
+/// and the rest is files, units and a restart; 2 h is for a container
+/// that has lost its tools and runs both apt steps and an install or two
+/// whole.
+const CONTAINER_BUILD_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// The units from the program in place, restarted, then the check. With
 /// `enabled`, a unit the host runs that is not enabled yet, such as one the
 /// release adds, is enabled and started as `init` does, and named there so
 /// a rollback can turn it off again. Without it, as in a rollback, nothing
 /// is turned on.
-fn settle<R: Runner>(
+fn settle<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &settings::Settings,
@@ -755,30 +839,19 @@ fn settle<R: Runner>(
         return Err(format!("the units: {}", out.failure()));
     }
     for u in check::running(s) {
-        let on = enabled.is_some()
-            && !r
-                .ask(
-                    "systemctl",
-                    &["is-enabled".to_owned(), "--quiet".to_owned(), u.to_owned()],
-                )
-                .is_ok_and(|o| o.ok());
+        let probe = provision::systemd_argv("is-enabled", &["--quiet"], u);
+        let on = enabled.is_some() && !r.ask(probe[0], &strs(&probe[1..])).is_ok_and(|o| o.ok());
         let step = if on {
             // Named before the step, so a step that fails halfway is
             // still turned off by the rollback.
             if let Some(e) = enabled.as_deref_mut() {
                 e.push(u);
             }
-            Step::new(
-                &format!("enable and start {u}"),
-                "systemctl",
-                vec!["enable".into(), "--now".into(), u.to_owned()],
-            )
+            let on = provision::systemd_argv("enable", &["--now"], u);
+            Step::new(&format!("enable and start {u}"), on[0], strs(&on[1..]))
         } else {
-            Step::new(
-                &format!("restart {u}"),
-                "systemctl",
-                vec!["try-restart".into(), u.to_owned()],
-            )
+            let again = provision::systemd_argv("try-restart", &[], u);
+            Step::new(&format!("restart {u}"), again[0], strs(&again[1..]))
         };
         run_steps(r, &[step], say)?;
     }

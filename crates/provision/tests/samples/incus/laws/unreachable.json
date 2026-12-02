@@ -1,0 +1,45 @@
+[
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "query",
+   "/1.0/instances/a/state"
+  ],
+  "status": null,
+  "stdout": "",
+  "stderr": "",
+  "ms": 0,
+  "spawn": "No such file or directory (os error 2)"
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "info",
+   "a"
+  ],
+  "status": null,
+  "stdout": "",
+  "stderr": "",
+  "ms": 0,
+  "spawn": "No such file or directory (os error 2)"
+ },
+ {
+  "from": "written in Incus's words, as the concierge check read them; no recording holds this line",
+  "argv": [
+   "incus",
+   "list",
+   "--format",
+   "csv",
+   "-c",
+   "n",
+   "^a$"
+  ],
+  "status": null,
+  "stdout": "",
+  "stderr": "",
+  "ms": 0,
+  "spawn": "No such file or directory (os error 2)"
+ }
+]

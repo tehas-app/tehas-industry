@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
-use crate::{readable, readable_items};
+use crate::{nothing_listed, readable, readable_items, readable_needed, whole_or_unread};
 
 /// `factory_status`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -40,7 +40,7 @@ pub struct Status {
     pub limit: StatusLimit,
     #[serde(default, deserialize_with = "object_or_default")]
     pub queue: Queue,
-    /// A cycle that is not an object is left out.
+    /// A cycle that is not an object makes the answer unreadable.
     #[serde(default, deserialize_with = "readable_items")]
     pub cycles: Vec<StatusCycle>,
     #[serde(default, deserialize_with = "object_or_default")]
@@ -91,7 +91,7 @@ impl Status {
 /// has no list of cycles, or a cycle is not an object or names no issue.
 /// A reader that would take an issue for idle when no cycle names it
 /// (#1094) reads the labels instead on none.
-pub fn cycle_issues(answer: &Value) -> Option<BTreeSet<u64>> {
+pub(crate) fn cycle_issues(answer: &Value) -> Option<BTreeSet<u64>> {
     if answer["stale"].as_bool() != Some(false) {
         return None;
     }
@@ -106,24 +106,30 @@ pub fn cycle_issues(answer: &Value) -> Option<BTreeSet<u64>> {
 /// (tehas `host/docs/mcp-server.md`, "Tools").
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Decisions {
-    /// A decision that does not read as an object is left out.
-    #[serde(deserialize_with = "list_of_decisions")]
+    /// A decision that does not read, or decisions that are not a list,
+    /// make the answer unreadable: the stall rule decides from the newest
+    /// decision of each issue, and one left out would let an older one pass
+    /// for it.
+    #[serde(deserialize_with = "readable_items")]
     pub(crate) decisions: Vec<Decision>,
     /// Whether the read reached the start of the log.
     #[serde(default, deserialize_with = "readable")]
     pub(crate) whole: Option<bool>,
 }
 
-/// One of `factory_decisions` `decisions`. Each field is none when it is
-/// left out or does not read.
+/// One of `factory_decisions` `decisions`. `issue` and `time` are what the
+/// stall rule reads a decision by, so one that is there and does not read
+/// (an issue of `"12"`, a time of "soon") makes the decision, and with it
+/// the answer, unreadable: left out of the newest, an older one would pass
+/// for it. Each other field is none when it is left out or does not read.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Decision {
     /// RFC 3339, as the server gives it.
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "decision_time")]
     pub(crate) time: Option<String>,
     #[serde(default = "unknown_decision", deserialize_with = "decision_kind")]
     pub decision: DecisionKind,
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub(crate) issue: Option<u64>,
     /// The dispatcher's reason, masked and cut by the server.
     #[serde(default, deserialize_with = "readable")]
@@ -156,19 +162,23 @@ fn decision_kind<'de, D: Deserializer<'de>>(d: D) -> Result<DecisionKind, D::Err
     Ok(readable::<D, DecisionKind>(d)?.unwrap_or(DecisionKind::Unknown))
 }
 
-fn list_of_decisions<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Decision>, D::Error> {
-    match Option::<Value>::deserialize(d)? {
-        Some(Value::Array(items)) => Ok(items
-            .into_iter()
-            .filter_map(|v| serde_json::from_value(v).ok())
-            .collect()),
-        _ => Err(serde::de::Error::custom("decisions is not a list")),
+/// `Decision`'s `time`: a string that reads as RFC 3339. One that is
+/// there and does not is an error, as the newest decision of an issue is
+/// chosen by it.
+fn decision_time<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    match readable_needed::<D, String>(d)? {
+        Some(t) => {
+            DateTime::parse_from_rfc3339(&t).map_err(serde::de::Error::custom)?;
+            Ok(Some(t))
+        }
+        None => Ok(None),
     }
 }
 
 impl Decision {
-    /// When, in seconds since the epoch, or none when the time does not
-    /// read.
+    /// When, in seconds since the epoch, or none when the answer gave no
+    /// time. A time that is there always reads: the field fails the
+    /// answer when it does not.
     pub fn at(&self) -> Option<i64> {
         DateTime::parse_from_rfc3339(self.time.as_deref()?)
             .ok()
@@ -183,16 +193,21 @@ impl Decisions {
         serde_json::from_value(answer.clone()).map_err(|e| format!("factory_decisions: {e}"))
     }
 
-    /// The newest decision of each issue, of those that name an issue and a
-    /// time that reads.
+    /// The newest decision of each issue: the last one in the list that
+    /// names it, the list running old to new. A newest one that carries no
+    /// time leaves the issue unknown: an older decision does not stand for
+    /// it, as the rule that reads by it would decide on a stale word.
     pub fn newest(&self) -> BTreeMap<u64, &Decision> {
-        let mut out = BTreeMap::new();
+        let mut newest: BTreeMap<u64, Option<&Decision>> = BTreeMap::new();
         for d in &self.decisions {
-            if let (Some(n), Some(_)) = (d.issue, d.at()) {
-                out.insert(n, d);
+            if let Some(n) = d.issue {
+                newest.insert(n, d.at().is_some().then_some(d));
             }
         }
-        out
+        newest
+            .into_iter()
+            .filter_map(|(n, d)| d.map(|d| (n, d)))
+            .collect()
     }
 }
 
@@ -234,14 +249,17 @@ pub struct StatusDemand {
     pub waiting: Option<u64>,
 }
 
-/// One of `factory_status` `cycles`. Each field is none when it is left out
-/// or does not read.
+/// One of `factory_status` `cycles`. `issue` and `running` are what the
+/// answer is read by, so one that is there and does not read makes the
+/// answer unreadable: a cycle counted as not running would show a busy
+/// factory as idle. Each other field is none when it is left out or does
+/// not read, as it is shown to a person.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusCycle {
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub issue: Option<u64>,
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub running: Option<bool>,
     #[serde(default, deserialize_with = "readable")]
     pub status: Option<String>,
@@ -301,8 +319,11 @@ fn waiting<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
 /// A page of `factory_sessions`, newest first.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Sessions {
-    /// None when the answer has no list of sessions. A session that is not
-    /// an object is left out.
+    /// None when the answer leaves the list out; its readers say so, never
+    /// that the factory made no run. A list that is there must be a list
+    /// (null among them) whose every run reads: the workshop's runs page
+    /// and `industry-mcp refused` answer from these runs, and a run left
+    /// out would be a run the factory never made.
     #[serde(default, deserialize_with = "sessions")]
     pub sessions: Option<Vec<Session>>,
     /// The last id when more remain: pass it as `before`.
@@ -317,34 +338,32 @@ impl Sessions {
 }
 
 fn sessions<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<Session>>, D::Error> {
-    Ok(match Option::<Value>::deserialize(d)? {
-        Some(Value::Array(items)) => Some(
-            items
-                .into_iter()
-                .filter_map(|v| serde_json::from_value(v).ok())
-                .collect(),
-        ),
-        _ => None,
-    })
+    // The list is read whole or the answer does not; only the field left
+    // out is none, which serde's `default` gives, never this.
+    readable_items::<D, Session>(d).map(Some)
 }
 
-/// One run of `factory_sessions`. Each field is none when it is left out or
-/// does not read.
+/// One run of `factory_sessions`. The fields its readers decide by, `id`,
+/// `kind`, `issue`, `outcome`, `failed_step` and `ended`, fail the page
+/// when they are there and do not read: a run left out of the page would
+/// be a run the factory never made, and a run whose time does not read
+/// would pass for one still running. Each other field is none when it is
+/// left out or does not read, as it is shown to a person.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     /// The factory's session id.
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub id: Option<String>,
     /// `work` or `plan`.
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub(crate) kind: Option<String>,
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub issue: Option<u64>,
     /// How it ended, as a word: `pr`, `refused` and so on.
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub(crate) outcome: Option<String>,
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub(crate) failed_step: Option<String>,
     /// The kind of failure, in tehas's words.
     #[serde(default, deserialize_with = "readable")]
@@ -358,11 +377,26 @@ pub struct Session {
     #[serde(default, deserialize_with = "readable")]
     pub pr_url: Option<String>,
     /// When it ended, RFC 3339; none or empty while it runs.
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "ended_time")]
     pub ended: Option<String>,
     /// Its logs, when the page lists them; none when it does not.
     #[serde(default, deserialize_with = "items_or_none")]
     pub logs: Option<Vec<SessionLog>>,
+}
+
+/// `Session`'s `ended`: empty while the run runs, else a string that reads
+/// as RFC 3339. A time that is there and does not is an error: the run
+/// would pass for one still running, and a refused answer would rest on
+/// that.
+fn ended_time<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    match readable_needed::<D, String>(d)? {
+        Some(t) if t.is_empty() => Ok(Some(t)),
+        Some(t) => {
+            DateTime::parse_from_rfc3339(&t).map_err(serde::de::Error::custom)?;
+            Ok(Some(t))
+        }
+        None => Ok(None),
+    }
 }
 
 impl Session {
@@ -392,11 +426,14 @@ impl Session {
 }
 
 /// A page of `factory_sessions` with each run kept as the server gave it,
-/// for a reader that passes the runs on. A list left out or not a list is
-/// no runs.
+/// for a reader that passes the runs on. The list is read whole, as in
+/// [`Sessions`]: left out, null or not a list, the answer does not read.
+/// A reader that filters the runs does it by [`session_ended`], which does
+/// not read for a run that is not a [`Session`], so one is never dropped
+/// without a word.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct SessionLines {
-    #[serde(default, deserialize_with = "list_or_empty")]
+    #[serde(deserialize_with = "readable_items")]
     pub sessions: Vec<Value>,
     #[serde(default, deserialize_with = "readable")]
     pub next: Option<String>,
@@ -408,16 +445,14 @@ impl SessionLines {
     }
 }
 
-fn list_or_empty<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Value>, D::Error> {
-    Ok(match Option::<Value>::deserialize(d)? {
-        Some(Value::Array(items)) => items,
-        _ => Vec::new(),
-    })
-}
-
 /// Whether a `factory_sessions` run kept as the server gave it has ended.
-pub fn session_ended(run: &Value) -> bool {
-    serde_json::from_value::<Session>(run.clone()).is_ok_and(|s| s.has_ended())
+/// A run that does not read as a [`Session`] does not read: its deciding
+/// fields are read whole there, so a reader that filters runs by this
+/// never passes a bad one by as one still running.
+pub fn session_ended(run: &Value) -> Result<bool, String> {
+    serde_json::from_value::<Session>(run.clone())
+        .map(|s| s.has_ended())
+        .map_err(|e| format!("factory_sessions: {e}"))
 }
 
 /// One run of `factory_sessions`, kept as the server gave it, with the keys
@@ -459,11 +494,14 @@ pub struct StatusLines {
     pub limit: Map<String, Value>,
     #[serde(default, deserialize_with = "object_or_default")]
     pub queue: Map<String, Value>,
-    /// A cycle that is not an object is left out.
+    /// A cycle that is not an object makes the answer unreadable.
     #[serde(default, deserialize_with = "readable_items")]
     pub cycles: Vec<StatusCycle>,
-    #[serde(default, deserialize_with = "readable_items")]
-    pub planning: Vec<Planning>,
+    /// The planning turns, as [`crate::Status::planning`] reads them: some
+    /// empty list when left out, none when there and not read whole, and
+    /// the rest of the answer still reads.
+    #[serde(default = "nothing_listed", deserialize_with = "whole_or_unread")]
+    pub planning: Option<Vec<Planning>>,
     #[serde(default, deserialize_with = "object_or_default")]
     pub demand: Map<String, Value>,
     /// Whether the factory's tehas is behind its upstream, and the like.
@@ -551,28 +589,43 @@ pub fn status_of_health(page: &Value, now: i64) -> Result<Value, String> {
         || !pause["flag"].is_null()
         || pause["label"].as_bool() == Some(true)
         || pause["lifted"].as_bool() == Some(true);
-    Ok(serde_json::json!({
+    let mut answer = serde_json::json!({
         "status": state,
         "output": page["output"],
         "stale": stale,
         "paused": paused,
         "limit": checks["limit"],
         "queue": checks["queue"],
-        "cycles": checks["cycles"],
         "demand": checks["demand"],
-    }))
+    });
+    // Cycles the page leaves out stay left out, which reads as none; any
+    // value it gives, null among them, must read as a list.
+    if let Some(cycles) = checks.get("cycles") {
+        answer["cycles"] = cycles.clone();
+    }
+    Ok(answer)
 }
 
 /// A page of `factory_events`, oldest first, with each event kept as the
 /// server gave it, for a reader that passes the events on. A list left out
-/// or not a list is no events.
+/// or not a list is no events: the live watch shows events as they come,
+/// and one damaged page is no events on it. The page's cursor comes from
+/// `next` alone when it is there (see [`Events::cursor`]), so a damaged
+/// list never moves the watch past events by the list's own last cursor.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Events {
-    #[serde(default, deserialize_with = "list_or_empty")]
+    #[serde(default, deserialize_with = "events_as_given")]
     pub events: Vec<Value>,
     /// Where the next read starts: pass it as `after`.
     #[serde(default, deserialize_with = "readable")]
     pub(crate) next: Option<String>,
+}
+
+fn events_as_given<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Value>, D::Error> {
+    Ok(match Option::<Value>::deserialize(d)? {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    })
 }
 
 impl Events {
@@ -619,7 +672,7 @@ impl Event {
 /// The repository `factory_status` names, read alone, so a damaged count
 /// elsewhere in the answer does not hide it. None when it is left out or is
 /// not a string.
-pub fn status_repo(answer: &Value) -> Option<String> {
+pub(crate) fn status_repo(answer: &Value) -> Option<String> {
     #[derive(Deserialize)]
     struct Repo {
         #[serde(default, deserialize_with = "readable")]
@@ -637,7 +690,7 @@ pub(crate) const OVERVIEW: [&str; 6] = ["paused", "planning", "queue", "stale", 
 
 /// The [`OVERVIEW`] keys of a `factory_status` answer, each as given. A key
 /// left out stays out, and an answer that is not an object gives none.
-pub fn overview(answer: &Value) -> Map<String, Value> {
+pub(crate) fn overview(answer: &Value) -> Map<String, Value> {
     OVERVIEW
         .into_iter()
         .filter_map(|k| answer.get(k).map(|v| (k.to_owned(), v.clone())))

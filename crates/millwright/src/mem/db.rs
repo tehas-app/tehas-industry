@@ -39,8 +39,8 @@ fn lessons_ddl(name: &str) -> String {
     )
 }
 
-/// The lenses an audit takes, and patrol, which is only a lock (mw-mem's
-/// `audit`).
+/// The lenses an audit takes (mw-mem's `audit`), and patrol: 1.x's patrol
+/// rows are kept; nothing writes new ones.
 const LENSES: &[&str] = &[
     "security",
     "error-handling",

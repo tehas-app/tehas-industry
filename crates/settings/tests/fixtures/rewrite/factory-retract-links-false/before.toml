@@ -1,9 +1,0 @@
-tag = "v1.0.0"
-pool = "main"
-size = "small"
-
-[workshop]
-tickets = "managed"
-# Held off until a person has read industry queue check.
-retract_links = false
-milestones = "hand"

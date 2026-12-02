@@ -18,7 +18,7 @@ use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{
     Actor, At, BlueprintWrites, Blueprints, Board, Body, Caller, CloseReason, CodeHost,
     CodeHostWrites, Colour, Got, Identity, Mark, MarkName, MarkSpec, MeterRow, Outcome, Passing,
-    Realm, Scope, Sent, Site, State, TicketKey, TicketWrites, Tickets, Write,
+    Realm, Sent, Site, TicketKey, TicketWrites, Tickets, Write,
 };
 use testing::TestDir;
 use testing::fake_http::{Answer, Fake, Seen};
@@ -311,34 +311,6 @@ fn the_script_without_the_binary_on_path_exits_78() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("needs industry-millwright on PATH"));
 }
 
-#[test]
-fn the_token_check_is_the_scripts() {
-    let long = "abcdefghijklmnopqrst";
-    for text in [
-        format!("ghp_{long}"),
-        format!("x gho_{long}u y"),
-        format!("ghs_{long}"),
-        format!("github_pat_{long}_x"),
-        format!("sk-{long}"),
-        format!("sk-ant-{long}"),
-        "-----BEGIN RSA PRIVATE KEY-----".to_owned(),
-        "-----BEGIN OPENSSH PRIVATE KEY-----".to_owned(),
-        "-----BEGIN PRIVATE KEY-----".to_owned(),
-    ] {
-        assert!(file_issue::holds_token(&text), "{text}");
-    }
-    for text in [
-        "ghp_short".to_owned(),
-        format!("ghx_{long}"),
-        format!("sk_{long}"),
-        "-----BEGIN PUBLIC KEY-----".to_owned(),
-        "-----BEGIN RSA\nPRIVATE KEY".to_owned(),
-        "a finding about tokens".to_owned(),
-    ] {
-        assert!(!file_issue::holds_token(&text), "{text}");
-    }
-}
-
 fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
     |k| {
         pairs
@@ -398,31 +370,11 @@ fn parse_takes_the_scripts_shapes() {
             title: "t".into(),
             body: "b.md".into(),
             security: true,
-            marks: vec![],
-        })
-    );
-    assert_eq!(
-        file_issue::parse(&a(&[
-            "new",
-            "c",
-            "low",
-            "t",
-            "b.md",
-            "improvement",
-            "cross-project"
-        ])),
-        Some(Verb::New {
-            component: "c".into(),
-            severity: "low".into(),
-            title: "t".into(),
-            body: "b.md".into(),
-            security: false,
-            marks: vec!["tehas:improvement", "cross-project"],
         })
     );
     for bad in [
-        &["new", "c", "low", "t", "b.md", "improvement", "improvement"][..],
-        &["new", "c", "low", "t", "b.md", "security", "security"],
+        &["new", "c", "low", "t", "b.md", "security", "security"][..],
+        &["new", "c", "low", "t", "b.md", "improvement"],
         &["new", "c", "low", "t", "b.md", "ready"],
         &["new", "c", "low", "t", "b.md", "tehas:ready"],
     ] {
@@ -491,13 +443,11 @@ fn a_component_whose_label_is_too_long_is_left_out_and_said() {
 
 const BACKLOG: &str = "o/backlog";
 
-/// The places of the tests: one site per repository, as the operator
-/// (or as the App, `by_app`), and every repository a verb asked for.
+/// The places of the tests: one site per repository, as the operator,
+/// and every repository a verb asked for.
 struct Sites {
     sites: HashMap<String, Arc<dyn Site>>,
     asked: Mutex<Vec<String>>,
-    actor: Actor,
-    now: At,
 }
 
 impl Sites {
@@ -505,16 +455,7 @@ impl Sites {
         Sites {
             sites: sites.into_iter().map(|(r, s)| (r.to_owned(), s)).collect(),
             asked: Mutex::new(Vec::new()),
-            actor: Actor::Operator,
-            now: At::new(0),
         }
-    }
-
-    /// As the App's agent, as the engineer files, at `now`.
-    fn by_app(mut self, now: At) -> Sites {
-        self.actor = Actor::Ours(Scope::Agent);
-        self.now = now;
-        self
     }
 }
 
@@ -527,16 +468,8 @@ impl Places for Sites {
             .ok_or_else(|| format!("{repo}: no site"))
     }
 
-    fn actor(&self) -> Actor {
-        self.actor.clone()
-    }
-
     fn caller(&self) -> Caller {
         Caller::new("test")
-    }
-
-    fn now(&self) -> At {
-        self.now
     }
 }
 
@@ -699,27 +632,11 @@ async fn new_files_in_the_backlog_with_its_labels_after_its_component_s_colour()
     );
     assert!(made[0].markers.is_empty() && made[0].kind.is_none() && made[0].parent.is_none());
 
-    // security after untriaged; a cycle finding with tehas's improvement
-    // mark and industry's own, and says who filed it.
+    // security after untriaged.
     let (code, _, err) = run(
         &at,
         &dir,
         &["new", "comp-a", "high", "t3", "BODY", "security"],
-    )
-    .await;
-    assert_eq!(code, 0, "{err}");
-    let (code, _, err) = run(
-        &at,
-        &dir,
-        &[
-            "new",
-            "comp-a",
-            "low",
-            "t4",
-            "BODY",
-            "improvement",
-            "cross-project",
-        ],
     )
     .await;
     assert_eq!(code, 0, "{err}");
@@ -728,18 +645,6 @@ async fn new_files_in_the_backlog_with_its_labels_after_its_component_s_colour()
         made[1].marks[3..],
         [project("untriaged"), project("security")]
     );
-    assert_eq!(
-        made[2].marks[3..],
-        [
-            project("untriaged"),
-            Mark::State(State::Proposal),
-            project("cross-project"),
-        ]
-    );
-    let Body::Text(text) = &made[2].text else {
-        panic!("a summed text")
-    };
-    assert!(text.contains("Filed by the cycle findings of f1"), "{text}");
     // Each filing put its component's colour back before it filed: a
     // label recoloured on the site is recoloured again.
     let ensured: Vec<Write> = writes(&w)
@@ -750,7 +655,6 @@ async fn new_files_in_the_backlog_with_its_labels_after_its_component_s_colour()
         ensured,
         [
             Write::EnsureMark(component_spec("comp-b")),
-            Write::EnsureMark(component_spec("comp-a")),
             Write::EnsureMark(component_spec("comp-a")),
         ]
     );
@@ -817,75 +721,13 @@ async fn a_search_that_fails_files_nothing() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_filing_whose_answer_was_lost_is_found_never_sent_again() {
+async fn a_filing_whose_answer_was_lost_may_have_been_filed_never_sent_again() {
     let dir = TestDir::new("millwright-file-issue-lost");
     let lost = |applied| Fault::TimeoutMaybe { applied };
     let new = ["new", "comp-a", "high", "t", "BODY"];
-    // As the App, made before the time ran out: found among the newest,
-    // ours and made since the attempt, and said.
-    let w = backlog().ticket(3, |t| t.title("older"));
-    let at = Sites::of(vec![(
-        BACKLOG,
-        faulty(&w, Op::Tickets(TicketsOp::File), lost(true)),
-    )])
-    .by_app(w.now());
-    let (code, out, err) = run(&at, &dir, &new).await;
-    assert_eq!(code, 0, "{err}");
-    assert_eq!(out, "https://fake.test/o/backlog/t/4\n");
-    assert!(err.contains("the issue was found filed"), "{err}");
-    assert_eq!(filed(&w).len(), 1);
-    // Not made: not found, and not sent again.
-    let w = backlog();
-    let at = Sites::of(vec![(
-        BACKLOG,
-        faulty(&w, Op::Tickets(TicketsOp::File), lost(false)),
-    )])
-    .by_app(w.now());
-    let (code, out, err) = run(&at, &dir, &new).await;
-    assert_eq!((code, out.as_str()), (1, ""));
-    assert!(
-        err.contains("it may have been filed")
-            && err.contains("search the backlog before filing again"),
-        "{err}"
-    );
-    assert!(filed(&w).is_empty());
-    // An open issue of ours of the title as the adapter compares titles
-    // (its space trimmed, so the exact same-title check before filing
-    // passes it), made before the attempt, is not this filing.
-    let w = backlog();
-    w.set_now(At::new(1_000));
-    let w = w.ticket(3, |t| t.title("u "));
-    w.set_now(At::new(2_000));
-    let at = Sites::of(vec![(
-        BACKLOG,
-        faulty(&w, Op::Tickets(TicketsOp::File), lost(false)),
-    )])
-    .by_app(At::new(2_000));
-    let (code, _, err) = run(&at, &dir, &["new", "comp-a", "high", "u", "BODY"]).await;
-    assert_eq!(code, 1, "{err}");
-    assert!(err.contains("it may have been filed"), "{err}");
-    // One made since the attempt by a person is no filing of ours either.
-    let w = backlog().ticket(3, |t| t.title("v ").author("alice"));
-    let at = Sites::of(vec![(
-        BACKLOG,
-        faulty(&w, Op::Tickets(TicketsOp::File), lost(false)),
-    )])
-    .by_app(w.now());
-    let (code, _, err) = run(&at, &dir, &["new", "comp-a", "high", "v", "BODY"]).await;
-    assert_eq!(code, 1, "{err}");
-    assert!(err.contains("it may have been filed"), "{err}");
-    // The same, by the App, is the filing.
-    let w = backlog().ticket(3, |t| t.title("v "));
-    let at = Sites::of(vec![(
-        BACKLOG,
-        faulty(&w, Op::Tickets(TicketsOp::File), lost(false)),
-    )])
-    .by_app(w.now());
-    let (code, out, err) = run(&at, &dir, &["new", "comp-a", "high", "v", "BODY"]).await;
-    assert_eq!(code, 0, "{err}");
-    assert_eq!(out, "https://fake.test/o/backlog/t/3\n");
-    // As the operator, who is never ours: made or not, it may have been,
-    // and it is never sent again.
+    // The operator files, and an operator's issue cannot be told from
+    // another person's: made or not, it may have been, and it is never
+    // sent again.
     for applied in [true, false] {
         let w = backlog();
         let at = Sites::of(vec![(
@@ -895,12 +737,13 @@ async fn a_filing_whose_answer_was_lost_is_found_never_sent_again() {
         let (code, out, err) = run(&at, &dir, &new).await;
         assert_eq!((code, out.as_str()), (1, ""), "{applied}");
         assert!(
-            err.contains("it may have been filed") && err.contains("is not ours"),
+            err.contains("it may have been filed")
+                && err.contains("search the backlog before filing again"),
             "{applied}: {err}"
         );
         assert_eq!(filed(&w).len(), usize::from(applied));
     }
-    // A filing the site refused is no lost answer: nothing is read.
+    // A filing the site refused is no lost answer.
     let w = backlog();
     let at = Sites::of(vec![(
         BACKLOG,
@@ -913,17 +756,16 @@ async fn a_filing_whose_answer_was_lost_is_found_never_sent_again() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_pass_lost_around_the_filing_is_settled_by_a_read() {
+async fn a_pass_lost_around_the_filing_may_have_been_filed() {
     let dir = TestDir::new("millwright-file-issue-lost-pass");
-    // The pass answers `sent: Maybe`: settled as a lost answer, never a
-    // plain failure. Nothing of ours of the title is there, so it may
-    // have been filed.
-    let w = backlog().ticket(3, |t| t.title("older"));
+    // The pass answers `sent: Maybe`: a lost answer, never a plain
+    // failure. An open issue of the title as the adapter compares titles
+    // (its space trimmed) is not taken for the filing.
+    let w = backlog().ticket(3, |t| t.title("t "));
     let at = Sites::of(vec![(
         BACKLOG,
         Arc::new(LostPass(FakeSite::new(&w))) as Arc<dyn Site>,
-    )])
-    .by_app(w.now());
+    )]);
     let (code, out, err) = run(&at, &dir, &["new", "comp-a", "high", "t", "BODY"]).await;
     assert_eq!((code, out.as_str()), (1, ""), "{err}");
     assert!(
@@ -931,17 +773,6 @@ async fn a_pass_lost_around_the_filing_is_settled_by_a_read() {
         "{err}"
     );
     assert!(filed(&w).is_empty());
-    // One of ours of the title, made since the attempt, is the filing.
-    let w = backlog().ticket(3, |t| t.title("t2 "));
-    let at = Sites::of(vec![(
-        BACKLOG,
-        Arc::new(LostPass(FakeSite::new(&w))) as Arc<dyn Site>,
-    )])
-    .by_app(w.now());
-    let (code, out, err) = run(&at, &dir, &["new", "comp-a", "high", "t2", "BODY"]).await;
-    assert_eq!(code, 0, "{err}");
-    assert_eq!(out, "https://fake.test/o/backlog/t/3\n");
-    assert!(err.contains("the issue was found filed"), "{err}");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -965,14 +796,13 @@ async fn a_body_or_title_with_a_marker_is_refused_before_any_request() {
         assert_eq!(code, file_issue::MARKER, "{args:?}: {err}");
         assert!(err.contains("holds a marker"), "{err}");
     }
-    // The library's own route, as the engineer files, refuses it too.
+    // The library's own route refuses it too.
     let finding = file_issue::Finding {
         component: "comp-a".to_owned(),
         severity: "high".to_owned(),
         title: "t".to_owned(),
         text: format!("a finding\n{marker}"),
         security: false,
-        marks: Vec::new(),
     };
     let stop = file_issue::file(&settings(), &at, &finding)
         .await
@@ -1146,4 +976,108 @@ fn a_component_s_label_is_a_mark_s_name_or_left_out() {
         ("MW_COMPONENTS", &format!("{too_long}=o/l")),
     ]));
     assert_eq!(only, Err("MW_COMPONENTS names no component".to_owned()));
+}
+
+/// Each sample of redact's corpus is refused with 65 at each place it could
+/// leave by: the body of `new` and `comment`, the title of `new`, and the
+/// search words. The refusal names the place, never the value, and nothing
+/// is asked of any site.
+#[tokio::test(flavor = "current_thread")]
+async fn every_sample_is_refused_at_each_field_before_any_request() {
+    let dir = TestDir::new("millwright-file-issue-secret");
+    let w = backlog().ticket(42, |t| t.title("a finding"));
+    let at = Sites::of(vec![(BACKLOG, site(&w))]);
+    let secret = dir.path().join("secret.md");
+    for sample in redact::secret_samples() {
+        let text = sample.text.as_str();
+        std::fs::write(&secret, text).unwrap();
+        let path = secret.display().to_string();
+        for args in [
+            vec!["new", "comp-a", "high", "t", path.as_str()],
+            vec!["comment", "42", path.as_str()],
+            vec!["new", "comp-a", "high", text, "BODY"],
+            vec!["search", text],
+        ] {
+            let (code, out, err) = run(&at, &dir, &args).await;
+            assert_eq!((code, out.as_str()), (file_issue::TOKEN, ""), "{text:?}");
+            assert!(err.contains("looks like a token or key"), "{err}");
+            assert!(!err.contains(&sample.value), "{err}");
+        }
+        let finding = |title: &str, body: &str| file_issue::Finding {
+            component: "comp-a".to_owned(),
+            severity: "high".to_owned(),
+            title: title.to_owned(),
+            text: body.to_owned(),
+            security: false,
+        };
+        for (f, place) in [
+            (finding("t", text), "the body"),
+            (finding(text, "a finding"), "the title"),
+        ] {
+            let stop = file_issue::file(&settings(), &at, &f).await.unwrap_err();
+            assert_eq!(stop.code, file_issue::TOKEN, "{text:?}");
+            assert!(stop.why.starts_with(place), "{stop:?}");
+            assert!(!stop.why.contains(&sample.value), "{stop:?}");
+        }
+        let stop = file_issue::comment(&settings(), &at, 42, text)
+            .await
+            .unwrap_err();
+        assert_eq!(stop.code, file_issue::TOKEN, "{text:?}");
+        let (found, failed) = file_issue::search(&settings(), &at, text).await;
+        let stop = failed.expect("refused");
+        assert!(found.is_empty());
+        assert_eq!(stop.code, file_issue::TOKEN, "{text:?}");
+        assert!(stop.why.starts_with("the search words"), "{stop:?}");
+    }
+    assert!(at.asked.lock().unwrap().is_empty(), "{:?}", at.asked);
+    assert!(writes(&w).is_empty());
+}
+
+/// What the old check refused inside a word is refused still: a GitHub
+/// token's or a model key's prefix with 20 or more after it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_token_inside_a_word_is_refused_as_before() {
+    let dir = TestDir::new("millwright-file-issue-inside");
+    let at = Sites::of(vec![(BACKLOG, site(&backlog()))]);
+    let tail = "abcdefghijklmnopqrst";
+    for p in redact::GITHUB_PREFIXES {
+        let words = format!("x{p}{tail}");
+        let (code, _, err) = run(&at, &dir, &["search", &words]).await;
+        assert_eq!(code, file_issue::TOKEN, "{words}: {err}");
+    }
+    let words = format!("task-{tail}");
+    let (code, _, err) = run(&at, &dir, &["search", &words]).await;
+    assert_eq!(code, file_issue::TOKEN, "{words}: {err}");
+    assert!(at.asked.lock().unwrap().is_empty(), "{:?}", at.asked);
+}
+
+/// A person's prose that names a key, a token or a header is filed and
+/// searched: the gate refuses only what looks like a credential.
+#[tokio::test(flavor = "current_thread")]
+async fn plain_prose_is_filed_commented_and_searched() {
+    let dir = TestDir::new("millwright-file-issue-prose");
+    let w = backlog().ticket(42, |t| t.title("a finding"));
+    let at = Sites::of(vec![
+        (BACKLOG, site(&w)),
+        ("o/a", site(&World::new().named("o/a"))),
+    ]);
+    let title = "the primary key: id is lost after a restart";
+    let body = "uses Bearer authentication.\nAuthorization: needed for every write.\n\
+                set the key=value pair; the token: one per factory.\n";
+    let path = dir.path().join("prose.md");
+    std::fs::write(&path, body).unwrap();
+    let path = path.display().to_string();
+    let (code, _, err) = run(&at, &dir, &["new", "comp-a", "high", title, &path]).await;
+    assert_eq!(code, 0, "{err}");
+    let made = filed(&w);
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].title, title);
+    let (code, _, err) = run(&at, &dir, &["comment", "42", &path]).await;
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = run(&at, &dir, &["search", "the primary key: id"]).await;
+    assert_eq!(code, 0, "{err}");
+    for line in redact::plain_lines() {
+        let (code, _, err) = run(&at, &dir, &["search", &line]).await;
+        assert_eq!(code, 0, "{line}: {err}");
+    }
 }

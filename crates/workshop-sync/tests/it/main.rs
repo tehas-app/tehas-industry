@@ -5,6 +5,7 @@
 mod achievements;
 mod achievements_kept;
 mod fields;
+mod flow;
 mod github;
 mod milestones;
 mod milestones_site;
@@ -12,6 +13,7 @@ mod news;
 mod obeya;
 mod progress;
 mod queue_ports;
+mod secrets;
 mod store;
 mod support;
 mod tickets;

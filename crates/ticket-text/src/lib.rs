@@ -1,7 +1,7 @@
 //! The text of a ticket: what a stranger or a model shaped, to be public
 //! under the project's name and read by agents. So it is made neutral before
-//! it is stored, and the person sees exactly what would be sent (concierge
-//! spec, "The neutral pass"). The ticket wizard proposes tickets this way.
+//! it is stored, and the person sees exactly what would be sent. The ticket
+//! wizard proposes tickets this way.
 //!
 //! Pure, and no Markdown parser. Code is kept as it was written, so `Vec<a>`
 //! stays that, and this pass decides what is code. It must never call code what

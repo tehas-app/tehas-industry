@@ -635,6 +635,18 @@ impl World {
 
     /// A published release of a tag, with its files.
     pub fn release(self, tag: &str, files: &[(&str, &[u8])]) -> Self {
+        self.release_as(tag, false, false, files)
+    }
+
+    /// A release of a tag the site holds as a draft or a prerelease, with
+    /// its files. A draft is not published; a prerelease is.
+    pub fn release_as(
+        self,
+        tag: &str,
+        draft: bool,
+        prerelease: bool,
+        files: &[(&str, &[u8])],
+    ) -> Self {
         let now = self.now();
         {
             let mut s = self.lock();
@@ -645,9 +657,9 @@ impl World {
                 id,
                 tag: tag.clone(),
                 title: tag.as_str().to_string(),
-                draft: false,
-                prerelease: false,
-                published: Some(now),
+                draft,
+                prerelease,
+                published: (!draft).then_some(now),
                 notes: String::new(),
                 files: Vec::new(),
                 link,
@@ -684,6 +696,21 @@ impl World {
     /// its id, and every ticket and event that named it names `to`.
     pub fn rename_mark(&self, from: &Mark, to: &Mark) {
         self.lock().rename_mark(from, to);
+    }
+
+    /// Put a label on a ticket by the site's own name, one no mark need
+    /// give, such as `won't fix`, as a person does on the site. It stands
+    /// after the marks the ticket carries now, and before any put on
+    /// later. Names are one whatever their case, as on the site: a name
+    /// the ticket holds already, by a mark or by name, is held once, and
+    /// a mark of that name put on later takes its place. An empty name
+    /// is no label. Only `TicketDigest.labels` shows it: `marks` leaves
+    /// it out, and no write, event or revision follows (Decided 130).
+    pub fn label(&self, key: &TicketKey, name: &str) {
+        let mut s = self.lock();
+        if let Some(at) = s.ticket_at(key) {
+            s.items[at].label(name);
+        }
     }
 
     /// Edit an item's text as another account does, between a caller's

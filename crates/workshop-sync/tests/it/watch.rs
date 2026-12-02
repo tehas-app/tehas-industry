@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use queue::ticket::{Source, Ticket};
+use redact::Known;
 use serde_json::{Value, json};
 use settings::Tickets;
 use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op, World};
@@ -12,12 +13,13 @@ use testing::TestDir;
 use tokio::sync::broadcast;
 use workshop_sessions::line::Kind;
 use workshop_sessions::pacer::Input;
-use workshop_sessions::scrub::Scrub;
 use workshop_sessions::session::Sink;
 use workshop_sync::achievements;
 use workshop_sync::github::{self, QueueSite};
 use workshop_sync::store::Store;
-use workshop_sync::watch::{self, Gate, Hub as _, NO_WATCH, Watched};
+use workshop_sync::watch::{
+    self, Gate, Hub as _, NO_WATCH, Watched, noted_path, read_mark, write_mark,
+};
 
 use crate::support::{self, Hubbed};
 
@@ -160,7 +162,7 @@ async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
         &*s.app,
         Some(&gate),
         &s.watched,
-        &Scrub::default(),
+        &Known::default(),
         &mut Default::default(),
     )
     .await;
@@ -172,7 +174,7 @@ async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
         &*s.app,
         Some(&gate),
         &s.watched,
-        &Scrub::default(),
+        &Known::default(),
         &mut Default::default(),
     )
     .await;
@@ -200,7 +202,7 @@ async fn a_pass_with_the_history_off_reads_the_closed_issues_alone() {
         &*s.app,
         None,
         &s.watched,
-        &Scrub::default(),
+        &Known::default(),
         &mut Default::default(),
     )
     .await;
@@ -209,6 +211,57 @@ async fn a_pass_with_the_history_off_reads_the_closed_issues_alone() {
     assert_eq!(kept.closed.as_ref().unwrap().failure(), None);
     assert_eq!(kept.history, None);
     assert_eq!(kept.history_at, None);
+}
+
+/// A history read that fails reaches the board with what looks secret
+/// hidden, not only the secrets the workshop knows (G10 A3). The gate is a
+/// program that cannot start, named by each sample: its name is the one
+/// text of a gate's failure that the reason carries. A known secret is
+/// still taken out, and a plain line stays.
+///
+/// The closed issues' read has no such text: its reasons are fixed words
+/// and a number (`github::outcome_says`), so no sample can reach that exit
+/// through the queue site.
+#[tokio::test]
+async fn a_failed_history_read_hides_every_sample_on_the_board() {
+    let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
+    let scrub = Known::default();
+    let known = "known-to-the-workshop-only";
+    scrub.add(known);
+    for sample in redact::secret_samples() {
+        let why = history_failure(&s, &scrub, &sample.text).await;
+        assert!(
+            !why.contains(&sample.value),
+            "{:?} reached the board: {why}",
+            sample.shape
+        );
+    }
+    let why = history_failure(&s, &scrub, &format!("found {known} here")).await;
+    assert!(!why.contains(known), "{why}");
+    for line in redact::plain_lines() {
+        let why = history_failure(&s, &scrub, &line).await;
+        assert!(why.contains(&line), "{line:?} was changed: {why}");
+    }
+}
+
+/// The reason the board keeps after one pass whose gate is a program named
+/// `name` that does not exist.
+async fn history_failure(s: &Setup, scrub: &Known, name: &str) -> String {
+    let gate = Gate {
+        program: PathBuf::from(name),
+        args: Vec::new(),
+    };
+    watch::achievements_pass(
+        &*s.app,
+        Some(&gate),
+        &s.watched,
+        scrub,
+        &mut Default::default(),
+    )
+    .await;
+    let kept = s.app.board().achievements_view(FACTORY).unwrap();
+    let (why, _) = kept.history.as_ref().unwrap().failure().cloned().unwrap();
+    why
 }
 
 fn setup(script: fake_mcp::Script) -> Setup {
@@ -486,7 +539,7 @@ async fn keep_achievements_keeps_what_github_and_the_gate_gave() {
         s.app.clone(),
         Some(gate_running(&format!("cat {}", fixture.display()))),
         s.watched.clone(),
-        Scrub::default(),
+        Known::default(),
     ));
     until("the closed issues", || {
         s.app
@@ -543,7 +596,7 @@ async fn a_failed_history_read_keeps_the_last_lines() {
         s.app.clone(),
         Some(gate_running("exit 77")),
         s.watched.clone(),
-        Scrub::default(),
+        Known::default(),
     ));
     until("the failure", || {
         s.app
@@ -563,13 +616,13 @@ async fn a_failed_history_read_keeps_the_last_lines() {
 }
 
 /// The readers' reasons name a verb or a status and never a request, and the
-/// second layer of that rule is `Scrub`: what a pass logs and what the panel
+/// second layer of that rule is `Known`: what a pass logs and what the panel
 /// keeps both have every known secret taken out of them, as a chat line does.
 #[tokio::test]
 async fn a_failed_read_records_its_reason_scrubbed() {
     let s = setup(fake_mcp::Script::default());
     let secret = "ghs_the_gate_printed_one_of_these";
-    let scrub = Scrub::default();
+    let scrub = Known::default();
     scrub.add(secret);
     // A gate that echoes a token in its own error line: the pass must keep the
     // reason of the read, not what the gate printed.
@@ -618,7 +671,7 @@ async fn a_failed_closed_issue_read_keeps_the_last_issues() {
         s.app.clone(),
         Some(gate_running(r#"echo '{"api":1,"lines":[]}'"#)),
         s.watched.clone(),
-        Scrub::default(),
+        Known::default(),
     ));
     until("the failure", || {
         s.app
@@ -1031,13 +1084,13 @@ async fn chat_agent_token_is_scoped() {
     let t = watch::token_once(
         &app_sites(&fake),
         &d.path().join("gh"),
-        &Scrub::default(),
+        &Known::default(),
         &want,
         "",
     )
     .await
     .unwrap();
-    assert_eq!(t.token, fake::TOKEN);
+    assert_eq!(t, fake::TOKEN);
     let want = github_client::app::Scope::agents(&["acme-api".to_owned(), "acme-web".to_owned()]);
     let bodies = fake.record.lock().unwrap().mint_bodies.clone();
     assert_eq!(bodies, vec![(77, want.json())]);
@@ -1051,7 +1104,7 @@ async fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
     let fake = fake::start(fake::Script::default());
     let d = dir();
     let sites = app_sites(&fake);
-    let scrub = Scrub::default();
+    let scrub = Known::default();
     let want = watch::pi_want(&["acme/acme-web".into()]).unwrap();
     watch::token_once(&sites, &d.path().join("gh"), &scrub, &want, "")
         .await
@@ -1084,253 +1137,6 @@ async fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
     assert!(watch::pull_want("not a repo").is_err());
 }
 
-/// The patrol clones its targets with a token of its own: code read over
-/// the targets of the installation pi's token is minted on, so a private
-/// target that is no factory can be read without pi's token reaching it.
-#[tokio::test]
-async fn the_patrol_gets_a_token_of_its_own_that_reads_its_targets() {
-    let fake = fake::start(fake::Script::default());
-    let d = dir();
-    let want = watch::Want::Patrol {
-        home: "acme/acme-web".into(),
-        targets: vec![
-            "acme/acme-web".into(),
-            "acme/acme-store".into(),
-            "acme/acme-store".into(),
-        ],
-    };
-    watch::token_once(
-        &app_sites(&fake),
-        &d.path().join("patrol-gh"),
-        &Scrub::default(),
-        &want,
-        "",
-    )
-    .await
-    .unwrap();
-    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
-    // Read only, over the targets of acme, each once.
-    assert_eq!(
-        bodies,
-        vec![(
-            77,
-            json!({"repositories": ["acme-store", "acme-web"],
-                   "permissions": {"contents": "read"}})
-        )]
-    );
-    let hosts = std::fs::read_to_string(d.path().join("patrol-gh").join("hosts.yml")).unwrap();
-    assert!(hosts.contains(fake::TOKEN), "{hosts}");
-}
-
-/// The patrol's targets on tehas's fake sites: `acme-store` in the App's
-/// grant; `acme-lib` and `acme-secret` of the same owner but outside it,
-/// one public, one private; and two of another owner, one public, one
-/// private.
-fn patrol_sites() -> watch::SiteOf {
-    use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, IdentityOp, Op, World};
-    use tehas_ports::{At, Pool};
-    Arc::new(|repo: &str| {
-        let world = World::new().named(repo);
-        let site: Arc<dyn tehas_ports::Site> = match repo {
-            "acme/acme-store" => Arc::new(FakeSite::new(&world)),
-            // Outside the grant: a token of its own is refused, as GitHub
-            // refuses a mint over a repository the App is not installed on.
-            "acme/acme-lib" | "elsewhere/public-lib" => Arc::new(
-                Faulty::new(FakeSite::new(&world))
-                    .on(Op::Identity(IdentityOp::Token), Fault::Forbidden)
-                    .on(Op::Identity(IdentityOp::TokenOver), Fault::Forbidden),
-            ),
-            // Public, but the anonymous budget is spent just now.
-            "elsewhere/spent-lib" => Arc::new(Faulty::new(FakeSite::new(&world)).on(
-                Op::CodeHost(CodeHostOp::Facts),
-                Fault::Spent {
-                    pool: Pool::Calls,
-                    until: At::new(4_000_000_000),
-                },
-            )),
-            "acme/acme-secret" | "elsewhere/private-lib" => {
-                let world = world.private();
-                Arc::new(
-                    Faulty::new(FakeSite::new(&world))
-                        .on(Op::Identity(IdentityOp::Token), Fault::Forbidden)
-                        .on(Op::Identity(IdentityOp::TokenOver), Fault::Forbidden),
-                )
-            }
-            other => return Err(format!("no site of {other}")),
-        };
-        Ok(site)
-    })
-}
-
-/// A target outside the App's grant is read anonymously when GitHub says
-/// it is public, and is `Forbidden` when it is private: the token covers
-/// the targets in the grant alone, never a wider set (I4 slice 20a).
-#[tokio::test]
-async fn a_patrol_target_outside_the_grant_is_public_and_read_anonymously_or_private_and_forbidden()
-{
-    let targets: Vec<String> = [
-        "acme/acme-store",
-        "acme/acme-lib",
-        "acme/acme-secret",
-        "elsewhere/public-lib",
-        "elsewhere/private-lib",
-    ]
-    .map(String::from)
-    .to_vec();
-    let grant = watch::patrol_grant(
-        &patrol_sites(),
-        "acme/acme-web",
-        &targets,
-        &mut watch::PatrolSeen::default(),
-    )
-    .await
-    .unwrap();
-    assert!(grant.token.is_some(), "{grant:?}");
-    assert_eq!(grant.covered, ["acme/acme-store"]);
-    assert_eq!(grant.anonymous, ["acme/acme-lib", "elsewhere/public-lib"]);
-    assert_eq!(
-        grant.forbidden,
-        ["acme/acme-secret", "elsewhere/private-lib"]
-    );
-}
-
-/// With no target in the grant the patrol has no token, and says why.
-#[tokio::test]
-async fn a_patrol_with_no_target_in_the_grant_gets_no_token() {
-    let targets = vec![
-        "elsewhere/public-lib".to_owned(),
-        "acme/acme-secret".to_owned(),
-    ];
-    let grant = watch::patrol_grant(
-        &patrol_sites(),
-        "acme/acme-web",
-        &targets,
-        &mut watch::PatrolSeen::default(),
-    )
-    .await
-    .unwrap();
-    assert!(grant.token.is_none());
-    assert_eq!(grant.anonymous, ["elsewhere/public-lib"]);
-    assert_eq!(grant.forbidden, ["acme/acme-secret"]);
-    let d = dir();
-    let e = watch::token_once(
-        &patrol_sites(),
-        &d.path().join("patrol-gh"),
-        &Scrub::default(),
-        &watch::Want::Patrol {
-            home: "acme/acme-web".into(),
-            targets,
-        },
-        "",
-    )
-    .await
-    .unwrap_err();
-    assert!(e.contains("no target is in the App's grant"), "{e}");
-    assert!(
-        watch::patrol_grant(
-            &patrol_sites(),
-            "not a repo",
-            &[],
-            &mut watch::PatrolSeen::default(),
-        )
-        .await
-        .is_err()
-    );
-}
-
-/// A target outside the grant is read anonymously with a new token alone:
-/// with the token unchanged, what the patrol learned stands, so it spends
-/// no anonymous budget every minute.
-#[tokio::test]
-async fn a_patrol_target_outside_the_grant_is_read_again_only_with_a_new_token() {
-    let targets: Vec<String> = ["acme/acme-store", "elsewhere/public-lib"]
-        .map(String::from)
-        .to_vec();
-    let mut seen = watch::PatrolSeen::default();
-    let grant = watch::patrol_grant(&patrol_sites(), "acme/acme-web", &targets, &mut seen)
-        .await
-        .unwrap();
-    assert_eq!(grant.anonymous, ["elsewhere/public-lib"]);
-    assert_eq!(seen.token, grant.token);
-    // Marked private as if learned so: the same token reads nothing again.
-    seen.public.insert("elsewhere/public-lib".into(), false);
-    let again = watch::patrol_grant(&patrol_sites(), "acme/acme-web", &targets, &mut seen)
-        .await
-        .unwrap();
-    assert!(again.anonymous.is_empty(), "{again:?}");
-    assert_eq!(again.forbidden, ["elsewhere/public-lib"]);
-    // A new token reads it again.
-    seen.token = Some("an older token".into());
-    let fresh = watch::patrol_grant(&patrol_sites(), "acme/acme-web", &targets, &mut seen)
-        .await
-        .unwrap();
-    assert_eq!(fresh.anonymous, ["elsewhere/public-lib"]);
-}
-
-/// A spent budget for the anonymous read keeps what the patrol learned
-/// last, and the grant stands; a target never read is left out until a
-/// read answers.
-#[tokio::test]
-async fn a_spent_read_of_an_outside_target_keeps_the_last_word() {
-    let targets: Vec<String> = ["acme/acme-store", "elsewhere/spent-lib"]
-        .map(String::from)
-        .to_vec();
-    let mut seen = watch::PatrolSeen::default();
-    let grant = watch::patrol_grant(&patrol_sites(), "acme/acme-web", &targets, &mut seen)
-        .await
-        .unwrap();
-    assert!(grant.token.is_some(), "{grant:?}");
-    assert!(
-        grant.anonymous.is_empty() && grant.forbidden.is_empty(),
-        "{grant:?}"
-    );
-    assert!(seen.public.is_empty());
-    let mut seen = watch::PatrolSeen {
-        token: Some("an older token".into()),
-        public: [("elsewhere/spent-lib".to_owned(), true)].into(),
-    };
-    let grant = watch::patrol_grant(&patrol_sites(), "acme/acme-web", &targets, &mut seen)
-        .await
-        .unwrap();
-    assert!(grant.token.is_some(), "{grant:?}");
-    assert_eq!(grant.anonymous, ["elsewhere/spent-lib"]);
-    assert_eq!(seen.public.get("elsewhere/spent-lib"), Some(&true));
-}
-
-/// Over the adapter: GitHub has no installation for a repository the
-/// App's installation does not select (404), and refuses a mint over it.
-/// That target is outside the grant, and the token over the others is
-/// still minted, never the whole grant lost.
-#[tokio::test]
-async fn a_target_github_has_no_installation_for_leaves_the_others_their_token() {
-    let fake = fake::start(fake::Script::default());
-    let targets: Vec<String> = ["acme/acme-store", "acme/acme-web", "acme/unlisted"]
-        .map(String::from)
-        .to_vec();
-    // The shared fake answers no anonymous read, so the target's word is
-    // the one learned with this token before: private.
-    let mut seen = watch::PatrolSeen {
-        token: Some(fake::TOKEN.to_owned()),
-        public: [("acme/unlisted".to_owned(), false)].into(),
-    };
-    let grant = watch::patrol_grant(&app_sites(&fake), "acme/acme-web", &targets, &mut seen)
-        .await
-        .unwrap();
-    assert_eq!(grant.token.as_deref(), Some(fake::TOKEN), "{grant:?}");
-    assert_eq!(grant.covered, ["acme/acme-store", "acme/acme-web"]);
-    assert_eq!(grant.forbidden, ["acme/unlisted"]);
-    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
-    assert_eq!(
-        bodies.last(),
-        Some(&(
-            77,
-            json!({"repositories": ["acme-store", "acme-web"],
-                   "permissions": {"contents": "read"}})
-        )),
-        "{bodies:?}"
-    );
-}
-
 #[tokio::test]
 async fn chat_agent_token_keeps_to_the_installation_of_the_first_repository() {
     // A repository of another owner is another installation, which a scope
@@ -1340,7 +1146,7 @@ async fn chat_agent_token_keeps_to_the_installation_of_the_first_repository() {
     let task = tokio::spawn(watch::keep_token(
         app_sites(&fake),
         d.path().join("gh"),
-        Scrub::default(),
+        Known::default(),
         vec!["acme/acme-web".into(), "other-owner/x".into()],
         Duration::from_millis(10),
     ));
@@ -1363,7 +1169,7 @@ async fn keep_token_refreshes_the_scoped_token() {
     let task = tokio::spawn(watch::keep_token(
         app_sites(&fake),
         d.path().join("gh"),
-        Scrub::default(),
+        Known::default(),
         vec!["acme/acme-web".into()],
         Duration::from_millis(10),
     ));
@@ -1409,6 +1215,10 @@ async fn a_spent_budget_fails_the_sync_in_words_said_once() {
     }
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("the open tickets' read: "), "{lines:?}");
+    // No count of the requests here: the fake site counts none. That a spent
+    // pool sends no request until its reset, and then reads again, is
+    // github-client's `a_spent_pool_holds_its_calls_until_it_resets`, in
+    // `crates/github-client/src/ports/health.rs`.
     queue_pass(&s).await;
     assert_eq!(notice.worked(), Some(limit::RENEWED));
     assert_eq!(notice.worked(), None);
@@ -1565,4 +1375,16 @@ fn a_stalled_issue_is_said_with_its_reason() {
             "web: #7 held out of the start order: the factory refused it on 2 syncs running while it was first and a lane was free: its question on record could not be read"
         ]
     );
+}
+
+/// The status pass's mark survives a restart, and a first start begins at
+/// now: moved with the mark io into the watch shell at IND-G10 S3.
+#[test]
+fn the_mark_survives_a_restart_and_starts_at_now() {
+    const T: i64 = 1_763_000_000;
+    let d = TestDir::new("workshop-liveness");
+    let path = noted_path(d.path());
+    assert_eq!(read_mark(&path, T), T, "a first start says nothing old");
+    write_mark(&path, T - 300).unwrap();
+    assert_eq!(read_mark(&path, T + 3600), T - 300);
 }

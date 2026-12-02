@@ -1,0 +1,311 @@
+//! The port's names and paths. Each is checked when it is built and refuses
+//! what it cannot hold, so nothing past the port checks a name or a path
+//! again.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+/// Why a value was refused when it was built.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Invalid {
+    what: &'static str,
+    value: String,
+    rule: &'static str,
+}
+
+impl Invalid {
+    pub(super) fn new(what: &'static str, value: &str, rule: &'static str) -> Invalid {
+        Invalid {
+            what,
+            value: value.chars().take(80).collect(),
+            rule,
+        }
+    }
+}
+
+impl fmt::Display for Invalid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {:?}: {}", self.what, self.value, self.rule)
+    }
+}
+
+impl std::error::Error for Invalid {}
+
+pub(super) fn no_nul(what: &'static str, s: &str) -> Result<(), Invalid> {
+    if s.contains('\0') {
+        return Err(Invalid::new(what, s, "holds a NUL"));
+    }
+    Ok(())
+}
+
+/// A machine's name: `[a-z0-9-]`, 1 to 63 characters, starting with a
+/// letter. A factory's machine is named after its project.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MachineName(String);
+
+impl MachineName {
+    pub fn new(name: &str) -> Result<MachineName, Invalid> {
+        let ok = (1..=63).contains(&name.len())
+            && name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !ok {
+            return Err(Invalid::new(
+                "a machine name",
+                name,
+                "is not [a-z0-9-], 1 to 63 characters, starting with a letter",
+            ));
+        }
+        Ok(MachineName(name.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The three service containers, each named by the module that owns it.
+/// 2.0 has no concierge, so the port does not name one either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Service {
+    Workshop,
+    Wizard,
+    Obeya,
+}
+
+impl Service {
+    const ALL: [Service; 3] = [Service::Workshop, Service::Wizard, Service::Obeya];
+
+    /// The service whose container is named `name`.
+    pub fn named(name: &str) -> Option<Service> {
+        Service::ALL.into_iter().find(|s| s.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Service::Workshop => settings::WORKSHOP_CONTAINER,
+            Service::Wizard => settings::WIZARD_NAME,
+            Service::Obeya => settings::view::obeya::NAME,
+        }
+    }
+}
+
+/// A machine the port acts on: a factory's, or a service container.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Target {
+    Factory(MachineName),
+    Service(Service),
+}
+
+impl Target {
+    /// The machine named `name`. The variant follows the name: a service's
+    /// container's name is always that service, since the host has one
+    /// machine of a name, and any other valid name is a factory's machine.
+    /// A factory named as a service would be taken for its container; the
+    /// settings refuse the workshop's name, not the wizard's or Obeya's.
+    pub fn of(name: &str) -> Result<Target, Invalid> {
+        match Service::named(name) {
+            Some(s) => Ok(Target::Service(s)),
+            None => MachineName::new(name).map(Target::Factory),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Target::Factory(m) => m.as_str(),
+            Target::Service(s) => s.name(),
+        }
+    }
+}
+
+/// An absolute path in a machine, with no NUL and no `..`. A trailing `/`
+/// names a directory to push into.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GuestPath(String);
+
+impl GuestPath {
+    pub fn new(path: &str) -> Result<GuestPath, Invalid> {
+        no_nul("a guest path", path)?;
+        if !path.starts_with('/') {
+            return Err(Invalid::new("a guest path", path, "is not absolute"));
+        }
+        if path.split('/').any(|p| p == "..") {
+            return Err(Invalid::new("a guest path", path, "holds .."));
+        }
+        if path.contains(['\n', '\r']) {
+            return Err(Invalid::new("a guest path", path, "holds a line break"));
+        }
+        Ok(GuestPath(path.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// An absolute path on the host, in UTF-8, with no NUL: never read as a
+/// flag on a command line.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HostPath(PathBuf);
+
+impl HostPath {
+    pub fn new(path: &Path) -> Result<HostPath, Invalid> {
+        let Some(text) = path.to_str() else {
+            return Err(Invalid::new(
+                "a host path",
+                &path.display().to_string(),
+                "is not UTF-8",
+            ));
+        };
+        no_nul("a host path", text)?;
+        if !path.is_absolute() {
+            return Err(Invalid::new("a host path", text, "is not absolute"));
+        }
+        if text.contains(['\n', '\r']) {
+            return Err(Invalid::new("a host path", text, "holds a line break"));
+        }
+        Ok(HostPath(path.to_path_buf()))
+    }
+
+    /// The path as text: it is UTF-8.
+    pub fn as_str(&self) -> &str {
+        self.0.to_str().unwrap_or_default()
+    }
+
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// A user's login in a machine: `[a-z_][a-z0-9_-]*`, at most 32 characters.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UserName(String);
+
+impl UserName {
+    pub fn new(name: &str) -> Result<UserName, Invalid> {
+        let ok = (1..=32).contains(&name.len())
+            && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+        if !ok {
+            return Err(Invalid::new(
+                "a user name",
+                name,
+                "is not [a-z_][a-z0-9_-]*, at most 32 characters",
+            ));
+        }
+        Ok(UserName(name.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The name of a variable set for a run: `[A-Z_][A-Z0-9_]*`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EnvName(String);
+
+impl EnvName {
+    pub fn new(name: &str) -> Result<EnvName, Invalid> {
+        let ok = !name.is_empty()
+            && name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+            && name
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+        if !ok {
+            return Err(Invalid::new(
+                "a variable name",
+                name,
+                "is not [A-Z_][A-Z0-9_]*",
+            ));
+        }
+        Ok(EnvName(name.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A program's name in `/usr/local/bin`: one plain word of
+/// `[A-Za-z0-9._-]`, not starting with `.` or `-`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProgramName(String);
+
+impl ProgramName {
+    pub fn new(name: &str) -> Result<ProgramName, Invalid> {
+        let ok = (1..=64).contains(&name.len())
+            && !name.starts_with(['.', '-'])
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        if !ok {
+            return Err(Invalid::new(
+                "a program name",
+                name,
+                "is not one plain word of [A-Za-z0-9._-]",
+            ));
+        }
+        Ok(ProgramName(name.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The image a machine is launched from: no space, not starting with `-`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image(String);
+
+impl Image {
+    pub fn new(image: &str) -> Result<Image, Invalid> {
+        let ok = !image.is_empty()
+            && !image.starts_with('-')
+            && !image.chars().any(|c| c.is_whitespace() || c == '\0');
+        if !ok {
+            return Err(Invalid::new(
+                "an image",
+                image,
+                "is empty, starts with - or holds a space",
+            ));
+        }
+        Ok(Image(image.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The suffix the factories' names end in: lowercase DNS labels joined by
+/// dots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameSuffix(String);
+
+impl NameSuffix {
+    pub fn new(suffix: &str) -> Result<NameSuffix, Invalid> {
+        let label = |l: &str| {
+            (1..=63).contains(&l.len())
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        };
+        if suffix.len() > 253 || !suffix.split('.').all(label) {
+            return Err(Invalid::new(
+                "a name suffix",
+                suffix,
+                "is not lowercase DNS labels joined by dots",
+            ));
+        }
+        Ok(NameSuffix(suffix.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}

@@ -1,123 +1,206 @@
-//! bootstrap's download of industry's release from the code host, tehas's
-//! fake site over a `World` (I4 slice 22b): as the operator, with the token
-//! `gh` is signed in with on a laptop, or as a stranger.
+//! bootstrap's download of industry's release, from object storage with no
+//! credential (#1824): the laptop's `gh` sign-in is never asked.
 
+use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use industry_host::bootstrap::download;
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::github::Reach;
-use provision::layout::release::{REPO, files};
-use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::{Actor, Site};
+use provision::layout::release::files;
+use tehas_ports::Site;
 
-/// A laptop whose `gh auth token` answers `gh` (its exit status and what it
-/// prints), or does not run at all when `gh` is None, against the code
-/// host `world`.
+use crate::sums::sum_line;
+
+const ROOT: &str = "https://downloads.example/tehas-industry";
+
+/// A laptop that downloads from `shelf`, each URL's body, and runs no
+/// program at all.
 struct Laptop {
-    world: World,
-    gh: Option<(i32, &'static str)>,
-    asked: std::cell::RefCell<Vec<String>>,
-    /// The credential each site was made with, if any.
-    tokens: Mutex<Vec<Option<String>>>,
+    shelf: HashMap<String, Vec<u8>>,
+    /// A URL whose fetch fails, as a connection cut short does.
+    broken: Option<String>,
+    asked: Mutex<Vec<String>>,
+    ran: Mutex<Vec<String>>,
 }
 
 impl Laptop {
-    fn new(world: World, gh: Option<(i32, &'static str)>) -> Laptop {
+    /// The release `tag` carrying `names`, each file's body its name but a
+    /// `.sha256`'s, which is `sha256sum`'s line for its file.
+    fn new(tag: &str, names: &[String]) -> Laptop {
         Laptop {
-            world,
-            gh,
-            asked: std::cell::RefCell::new(Vec::new()),
-            tokens: Mutex::default(),
+            shelf: names
+                .iter()
+                .map(|n| (format!("{ROOT}/{tag}/{n}"), body(n).into_bytes()))
+                .collect(),
+            broken: None,
+            asked: Mutex::default(),
+            ran: Mutex::default(),
         }
     }
 }
 
+/// The body [`Laptop::new`] gives the file `name`.
+fn body(name: &str) -> String {
+    match name.strip_suffix(".sha256") {
+        Some(file) => sum_line(file, file),
+        None => name.to_owned(),
+    }
+}
+
 impl Runner for Laptop {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        self.asked
-            .borrow_mut()
+        self.ran
+            .lock()
+            .unwrap()
             .push(format!("{program} {}", args.join(" ")));
-        match (program, self.gh) {
-            ("gh", Some((status, stdout))) if args == ["auth", "token"] => Ok(Output {
-                status: Some(status),
-                stdout: stdout.as_bytes().to_vec(),
-                stderr: String::new(),
-            }),
-            _ => Err(io::Error::new(io::ErrorKind::NotFound, "not here")),
-        }
+        Err(io::Error::new(io::ErrorKind::NotFound, "not here"))
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
         self.ask(program, args)
     }
 
-    fn code_host_site(&self, repo: &str, reach: Reach) -> Result<Arc<dyn Site>, String> {
-        assert_eq!(repo, REPO);
-        let token = match reach {
-            Reach::Operator(t) => Some(t.expose().to_owned()),
-            Reach::Anonymous => None,
-            Reach::App(_) => panic!("a laptop has no App"),
-        };
-        self.tokens.lock().unwrap().push(token);
-        Ok(Arc::new(FakeSite::new(&self.world)))
+    fn code_host_site(&self, repo: &str, _: Reach) -> Result<Arc<dyn Site>, String> {
+        panic!("no code host is asked for a release: {repo}")
+    }
+
+    fn downloads_root(&self) -> String {
+        ROOT.to_owned()
+    }
+
+    fn fetch(&self, url: &str, _: u64, _: Duration) -> Result<Option<Vec<u8>>, String> {
+        self.asked.lock().unwrap().push(url.to_owned());
+        if self.broken.as_deref() == Some(url) {
+            return Err(format!("{url}: the connection was cut"));
+        }
+        Ok(self.shelf.get(url).cloned())
     }
 }
 
-const GH_TOKEN: &str = "gho_laptop_token_0123456789";
-
-/// Industry's release repository with the release `tag` carrying `files`.
-fn release(tag: &str, files: &[String]) -> World {
-    let bodies: Vec<(&str, &[u8])> = files.iter().map(|n| (n.as_str(), n.as_bytes())).collect();
-    World::new().named(REPO).release(tag, &bodies)
-}
-
 #[test]
-fn bootstrap_downloads_the_release_as_the_operator() {
+fn bootstrap_downloads_the_release_with_no_credential() {
     let names = files("v0.2.0", "x86_64").to_vec();
     let dir = testing::TestDir::new("industry-bootstrap-download");
-    let l = Laptop::new(
-        release("v0.2.0", &names),
-        Some((0, "gho_laptop_token_0123456789\n")),
-    );
+    let l = Laptop::new("v0.2.0", &names);
     download(&l, "v0.2.0", "x86_64", &dir).unwrap();
     for n in &names {
-        assert_eq!(std::fs::read_to_string(dir.join(n)).unwrap(), *n);
+        assert_eq!(std::fs::read_to_string(dir.join(n)).unwrap(), body(n));
     }
-    assert_eq!(*l.tokens.lock().unwrap(), [Some(GH_TOKEN.to_owned())]);
-    assert!(l.world.sent_by(&Actor::Operator) > 0);
-    assert_eq!(l.world.sent_by(&Actor::Anonymous), 0);
-    assert!(l.asked.borrow().iter().all(|c| !c.contains(GH_TOKEN)));
+    let want: Vec<String> = names.iter().map(|n| format!("{ROOT}/v0.2.0/{n}")).collect();
+    assert_eq!(*l.asked.lock().unwrap(), want);
+    assert!(l.ran.lock().unwrap().is_empty(), "gh is never asked");
 }
 
 #[test]
-fn bootstrap_without_a_gh_sign_in_downloads_as_a_stranger() {
-    let names = files("v0.2.0", "aarch64").to_vec();
+fn bootstrap_stops_when_the_release_lacks_a_file() {
+    let [tarball, sha, sig] = files("v0.2.0", "x86_64");
     let dir = testing::TestDir::new("industry-bootstrap-download");
-    let l = Laptop::new(release("v0.2.0", &names), Some((1, "")));
-    download(&l, "v0.2.0", "aarch64", &dir).unwrap();
-    assert_eq!(*l.tokens.lock().unwrap(), [None]);
-    assert_eq!(l.world.sent_by(&Actor::Operator), 0);
-    for n in &names {
-        assert!(dir.join(n).is_file(), "{n} downloaded");
-    }
-}
-
-#[test]
-fn bootstrap_stops_before_any_download_when_the_release_lacks_a_file() {
-    let [tarball, sha, _] = files("v0.2.0", "x86_64");
-    let dir = testing::TestDir::new("industry-bootstrap-download");
-    let l = Laptop::new(release("v0.2.0", &[tarball, sha]), None);
+    let l = Laptop::new("v0.2.0", &[tarball, sha]);
     let e = download(&l, "v0.2.0", "x86_64", &dir).unwrap_err();
     assert!(
-        e.contains("download v0.2.0 for x86_64") && e.contains(".minisig"),
+        e.contains("download v0.2.0 for x86_64") && e.contains(&format!("has no {sig}")),
         "{e}"
     );
+    assert!(!dir.join(&sig).exists());
+}
+
+#[test]
+fn bootstrap_refuses_a_tag_that_is_no_release_tag_before_any_download() {
+    let dir = testing::TestDir::new("industry-bootstrap-download");
+    for tag in ["../v0.2.0", "v0.2", "main", "v0.2.0-dev.1", "v01.2.0"] {
+        let l = Laptop::new(tag, &files(tag, "x86_64"));
+        let e = download(&l, tag, "x86_64", &dir).unwrap_err();
+        assert!(e.contains("is not a release tag"), "{tag}: {e}");
+        assert!(l.asked.lock().unwrap().is_empty(), "{tag}");
+    }
+}
+
+#[test]
+fn a_fetch_that_fails_midway_leaves_nothing_written() {
+    let names = files("v0.2.0", "x86_64").to_vec();
+    let dir = testing::TestDir::new("industry-bootstrap-download");
+    let mut l = Laptop::new("v0.2.0", &names);
+    l.broken = Some(format!("{ROOT}/v0.2.0/{}", names[2]));
+    let e = download(&l, "v0.2.0", "x86_64", &dir).unwrap_err();
+    assert!(e.contains("the connection was cut"), "{e}");
+    let left: Vec<_> = std::fs::read_dir(&*dir).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_symlink_left_as_a_part_file_is_not_written_through() {
+    let names = files("v0.2.0", "x86_64").to_vec();
+    let dir = testing::TestDir::new("industry-bootstrap-download");
+    let elsewhere = dir.join("elsewhere");
+    std::fs::write(&elsewhere, "kept").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.join(format!("{}.part", names[0]))).unwrap();
+    let l = Laptop::new("v0.2.0", &names);
+    download(&l, "v0.2.0", "x86_64", &dir).unwrap();
+    assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "kept");
     assert_eq!(
-        std::fs::read_dir(&dir).unwrap().count(),
-        0,
-        "nothing downloaded"
+        std::fs::read_to_string(dir.join(&names[0])).unwrap(),
+        names[0]
     );
+    assert!(!dir.join(format!("{}.part", names[0])).exists());
+}
+
+/// What bootstrap's download stops with when the release's `.sha256` holds
+/// `sum`. bootstrap copies and installs only after the download, so a
+/// refusal here installs nothing.
+fn refused_for_its_sum(sum: &str) -> String {
+    let names = files("v0.2.0", "x86_64").to_vec();
+    let dir = testing::TestDir::new("industry-bootstrap-download");
+    let mut l = Laptop::new("v0.2.0", &names);
+    l.shelf.insert(
+        format!("{ROOT}/v0.2.0/{}", names[1]),
+        sum.as_bytes().to_vec(),
+    );
+    download(&l, "v0.2.0", "x86_64", &dir).unwrap_err()
+}
+
+#[test]
+fn bootstrap_refuses_a_tarball_whose_sum_is_not_its_own() {
+    let [tarball, _, _] = files("v0.2.0", "x86_64");
+    let e = refused_for_its_sum(&sum_line(&tarball, "another file"));
+    assert_eq!(
+        e,
+        format!(
+            "download v0.2.0 for x86_64: {tarball}: its SHA-256 is not the one \
+             {tarball}.sha256 names"
+        )
+    );
+}
+
+#[test]
+fn bootstrap_refuses_a_sum_that_is_not_sha256sums_line() {
+    let [tarball, _, _] = files("v0.2.0", "x86_64");
+    let want = format!(
+        "download v0.2.0 for x86_64: {tarball}.sha256 is not the line sha256sum writes for \
+         {tarball}"
+    );
+    let good = sum_line(&tarball, &tarball);
+    let hex = good[..64].to_owned();
+    for bad in [
+        String::new(),
+        format!("{hex}\n"),
+        format!("{hex}  other.tar.gz\n"),
+        format!("{}  {tarball}\n", hex.to_uppercase()),
+        format!("{good}{good}"),
+        "\u{fffd}\n".to_owned(),
+    ] {
+        let e = refused_for_its_sum(&bad);
+        assert!(e.starts_with(&want), "{bad:?}: {e}");
+    }
 }

@@ -55,6 +55,22 @@ import {
   ticketUrl,
 } from "./industry-wizard.model.js";
 
+// The shape a call to the wizard's API answers with, as the service builds
+// it (crates/wizard/src/web.rs: list, draft_json and show, and the
+// refusals). A reply carries some of these fields: an error carries
+// `error`, and a refusal may add `version`, `stale` or `busy`. The draft
+// and its lines are the store's shapes (industry-wizard.state.js).
+/**
+ * @typedef {{ error?: string, sign_in?: boolean, stale?: boolean, busy?: boolean,
+ *   version?: number, step?: number, superseded?: number, card_cleared?: boolean,
+ *   session?: string, id?: number, number?: number, url?: string,
+ *   count?: number, discarded?: boolean | number, filing?: number, kept?: boolean,
+ *   draft?: import("./industry-wizard.state.js").Draft,
+ *   lines?: import("./industry-wizard.state.js").Line[],
+ *   login?: string, can_file?: boolean, audience?: string, notice?: string,
+ *   drafts?: import("./industry-wizard.state.js").Draft[] }} Reply
+ */
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export const mount = view((props) => {
@@ -81,7 +97,7 @@ export const mount = view((props) => {
   let filingNow = false;
   let loads = 0;
   const signin = { verifier: /** @type {string | null} */ (null), popup: /** @type {Window | null} */ (null) };
-  /** @type {{ id: number, stop: (() => void) | null, timer: any, rest: number } | null} */
+  /** @type {{ id: number, stop: (() => void) | null, timer: ReturnType<typeof setTimeout>, rest: number } | null} */
   let following = null;
   /** @type {HTMLTextAreaElement} */
   let box;
@@ -102,7 +118,7 @@ export const mount = view((props) => {
     return yield call(method, api + path, body);
   });
 
-  /** @returns {Promise<{ status: number, body: any }>} */
+  /** @returns {Promise<{ status: number, body: Reply }>} */
   async function post(method, path, body, sign) {
     const r = await pressing(method, path, body, sign);
     if (r.status === 401) signedOut(r.body.error);
@@ -111,7 +127,7 @@ export const mount = view((props) => {
 
   // A read, through the kit's feed of its address (industry-ask.render.js).
   const ask = asks(owner);
-  /** @returns {Promise<{ status: number, body: any }>} */
+  /** @returns {Promise<{ status: number, body: Reply }>} */
   async function get(path) {
     const a = await ask(api + path, GET);
     const r = a.ok ? { status: a.status, body: a.data } : { status: 0, body: { error: UNREACHABLE } };
@@ -516,7 +532,7 @@ export const mount = view((props) => {
           () => live.error(),
           (e) => {
             const status = e && /** @type {{ status?: number }} */ (e).status;
-            if (status === 401) signedOut(/** @type {{ data?: any }} */ (e).data?.error);
+            if (status === 401) signedOut(/** @type {{ data?: { error?: string } }} */ (e).data?.error);
             else if (status === 404) gone();
           },
         );

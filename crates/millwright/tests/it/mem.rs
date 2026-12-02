@@ -568,6 +568,50 @@ fn a_trait_lesson_stores_its_trait() {
 }
 
 #[test]
+fn the_vocabulary_matches_mw_trait_ok() {
+    for w in [
+        "lang=rust",
+        "lang=c++",
+        "lang=c#",
+        "shape=platform",
+        "tests=vitest",
+        "tests=2e2",
+        "gate=long",
+        "ui=no",
+    ] {
+        assert!(mem::trait_ok(w), "{w}");
+    }
+    for w in [
+        "lang",
+        "lang=",
+        "lang=Rust",
+        "lang=1c",
+        "shape=app",
+        "tests=-x",
+        "gate=medium",
+        "ui=maybe",
+        "os=linux",
+        "=rust",
+    ] {
+        assert!(!mem::trait_ok(w), "{w}");
+    }
+}
+
+#[test]
+fn the_shapes_match_the_millwright_scripts() {
+    let env = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/millwright/scripts/mw-env.sh"),
+    )
+    .unwrap();
+    let line = env
+        .lines()
+        .find_map(|l| l.strip_prefix("mw_trait_shapes=\""))
+        .and_then(|l| l.strip_suffix('"'))
+        .expect("mw_trait_shapes in mw-env.sh");
+    assert_eq!(line.split(' ').collect::<Vec<_>>(), mem::SHAPES);
+}
+
+#[test]
 fn stale_lists_this_factorys_old_lessons_oldest_first() {
     let m = Mem::new();
     let add = |f: &Factory, scope: &str, topic: &str| {
@@ -1952,57 +1996,47 @@ fn an_audit_takes_one_lens_at_a_time_and_the_oldest_lens_next() {
     assert_eq!(m.code(&["audit", "next"]), 64);
 }
 
+/// 1.x's patrol lock is gone: `patrol` is no lens, and a repository is no
+/// target.
 #[test]
-fn a_patrol_is_a_lock_per_repository_in_the_industry() {
+fn a_patrol_is_no_lens_and_a_repository_no_target() {
     let m = Mem::new();
-    let p1 = m.ok(&[
-        "audit",
-        "start",
-        "o/tools",
-        "patrol",
-        "2026-11-08T12:00:00Z",
-    ]);
-    let o = m.run(&[
-        "audit",
-        "start",
-        "o/tools",
-        "patrol",
-        "2026-11-08T12:00:00Z",
-    ]);
+    let o = m.run(&["audit", "start", "o/tools", "patrol", "d"]);
     assert_eq!(
         (o.code, o.stderr.trim()),
-        (1, "millwright: a patrol of o/tools is running already")
+        (64, "millwright: not a target: o/tools")
     );
+    let o = m.run(&["audit", "start", "comp-a", "patrol", "d"]);
     assert_eq!(
-        m.run_as(&F2, &[], &["audit", "start", "o/tools", "patrol", "d"])
-            .code,
-        1
+        (o.code, o.stderr.trim()),
+        (
+            64,
+            "millwright: not a lens: patrol (security error-handling type-safety performance \
+             architecture simplicity)"
+        )
     );
-    m.ok_as(&F3, &[], &["audit", "start", "o/tools", "patrol", "d"]);
-    let p2 = m.ok(&["audit", "start", "o/other", "patrol", "d"]);
-    assert_eq!(m.code(&["audit", "start", "comp-a", "patrol", "d"]), 64);
+    assert_eq!(m.code(&["audit", "list", "o/tools"]), 64);
+}
+
+/// A 1.x patrol row is kept, but `audit list` leaves it out, and `audit end
+/// <id> abandoned` ends one 1.x left running.
+#[test]
+fn a_1x_patrol_row_stays_out_of_the_list_and_can_be_abandoned() {
+    let m = Mem::new();
+    m.ok(&["audit", "start", "comp-a", "security", "r1"]);
+    m.sql()
+        .execute("INSERT INTO audits (at, industry, factory, target, lens, rev) VALUES ('t', 'i1', 'f1', 'o/r', 'patrol', 'd')", [])
+        .expect("the audits table takes a patrol");
+    let list = m.ok(&["audit", "list"]);
+    assert!(list.starts_with("comp-a | security | never"), "{list}");
+    assert!(!list.contains("patrol"), "{list}");
+    let id = m.one("SELECT id FROM audits WHERE lens = 'patrol'");
+    m.ok(&["audit", "end", &id, "abandoned"]);
     assert_eq!(
-        m.code(&["audit", "start", "o/tools", "security", "abc"]),
-        64
+        m.one("SELECT status FROM audits WHERE lens = 'patrol'"),
+        "abandoned"
     );
-    assert_eq!(
-        m.ok(&["audit", "next", "comp-a"]),
-        "security",
-        "next never names the patrol"
-    );
-    assert_eq!(
-        m.ok(&["audit", "list", "o/tools"]),
-        "o/tools | patrol | never | - | 1 running"
-    );
-    m.ok(&["audit", "end", &p1, "done", "backlog#9"]);
-    m.ok(&["audit", "end", &p2, "abandoned"]);
-    m.ok(&[
-        "audit",
-        "start",
-        "o/tools",
-        "patrol",
-        "2026-11-09T12:00:00Z",
-    ]);
+    assert!(!m.ok(&["audit", "list"]).contains("patrol"));
 }
 
 #[test]

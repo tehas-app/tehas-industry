@@ -10,28 +10,22 @@
 
 use std::collections::BTreeSet;
 
-use serde::Deserialize;
 use tehas_ports::{Bound, ChangeNo, ChangedFile, Outcome, RepoPath, Unread, Whole};
 
+use super::super::issue_reads::MALFORMED;
+use super::super::rest_shapes::RestFile;
 use super::super::site::Handle;
-
-/// The most a page of GitHub's asks for.
-const PAGE: u32 = 100;
+use super::super::{REST_PAGE, per_page};
 
 /// The most files GitHub lists of one pull request.
 pub(crate) const LISTED_MAX: usize = 3000;
 
 /// The path of page `page` of the files of pull request `no`, `per` a page.
 pub(crate) fn files_path(owner: &str, name: &str, no: u64, per: u32, page: u32) -> String {
-    format!("/repos/{owner}/{name}/pulls/{no}/files?per_page={per}&page={page}")
-}
-
-/// A file as GitHub's REST list answers it.
-#[derive(Deserialize)]
-struct RestFile {
-    filename: String,
-    additions: u32,
-    deletions: u32,
+    format!(
+        "/repos/{owner}/{name}/pulls/{no}/files{}",
+        per_page(per, page)
+    )
 }
 
 impl Handle {
@@ -42,7 +36,7 @@ impl Handle {
         bound: Bound,
     ) -> Result<Whole<ChangedFile>, Outcome> {
         let want = bound.get() as usize;
-        let per = u32::try_from(want + 1).unwrap_or(u32::MAX).min(PAGE);
+        let per = u32::try_from(want + 1).unwrap_or(u32::MAX).min(REST_PAGE);
         let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
         let mut files = Vec::new();
         let mut paths = BTreeSet::new();
@@ -54,8 +48,7 @@ impl Handle {
                 if !paths.insert(f.filename.clone()) {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
-                let path =
-                    RepoPath::new(f.filename).map_err(|_| Outcome::Unread(Unread::Malformed))?;
+                let path = RepoPath::new(f.filename).map_err(|_| MALFORMED)?;
                 let mut file = ChangedFile::new(path);
                 file.added = f.additions;
                 file.deleted = f.deletions;

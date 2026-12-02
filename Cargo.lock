@@ -150,6 +150,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bounded"
+version = "0.1.0"
+dependencies = [
+ "testing",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -287,31 +294,6 @@ dependencies = [
  "slug",
  "typed-arena",
  "unicode_categories",
-]
-
-[[package]]
-name = "concierge"
-version = "0.1.0"
-dependencies = [
- "askama",
- "bytes",
- "factory-api",
- "github-client",
- "http-body-util",
- "hyper",
- "hyper-util",
- "mcp",
- "model-client",
- "net",
- "queue",
- "ring",
- "rusqlite",
- "serde",
- "serde_json",
- "settings",
- "site",
- "testing",
- "tokio",
 ]
 
 [[package]]
@@ -492,28 +474,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "engineer"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "factory-api",
- "github-client",
- "mcp",
- "millwright",
- "model-client",
- "net",
- "queue",
- "rubrics",
- "rusqlite",
- "serde",
- "serde_json",
- "settings",
- "tehas-ports",
- "testing",
- "tokio",
-]
-
-[[package]]
 name = "entities"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -546,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "factory-api"
-version = "2.0.0-alpha.1"
+version = "2.0.0-rc.1"
 dependencies = [
  "chrono",
  "serde",
@@ -609,10 +569,7 @@ dependencies = [
 name = "fleet"
 version = "0.1.0"
 dependencies = [
- "factory-api",
  "provision",
- "queue",
- "regex",
  "ring",
  "serde_json",
  "settings",
@@ -688,6 +645,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "net",
+ "redact",
  "serde",
  "serde_json",
  "settings",
@@ -747,6 +705,7 @@ dependencies = [
  "hyper-util",
  "net",
  "queue",
+ "redact",
  "ring",
  "serde",
  "serde_json",
@@ -918,14 +877,14 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "2.0.0-alpha.1"
+version = "2.0.0-rc.1"
 dependencies = [
  "base64",
  "chrono",
- "engineer",
  "factory-api",
  "fleet",
  "futures-util",
+ "gate-client",
  "gateway",
  "github-client",
  "industry-host",
@@ -934,8 +893,8 @@ dependencies = [
  "net",
  "provision",
  "queue",
+ "redact",
  "remanufacture",
- "rusqlite",
  "serde",
  "serde_json",
  "service-containers",
@@ -1107,14 +1066,14 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "millwright"
 version = "0.1.0"
 dependencies = [
+ "bounded",
  "chrono",
  "factory-api",
  "github-client",
  "model-client",
  "net",
  "queue",
- "regex",
- "rubrics",
+ "redact",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1162,6 +1121,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "net",
+ "redact",
  "serde_json",
  "testing",
  "tokio",
@@ -1221,27 +1181,6 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
-
-[[package]]
-name = "patrol"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "chrono",
- "http-body-util",
- "hyper",
- "hyper-util",
- "net",
- "rusqlite",
- "serde",
- "serde_json",
- "settings",
- "sha2",
- "testing",
- "tokio",
- "toml",
- "zip",
-]
 
 [[package]]
 name = "pdf-extract"
@@ -1304,17 +1243,24 @@ name = "provision"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "bounded",
  "chrono",
  "decision",
  "factory-api",
  "github-client",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "industry-loop",
  "minisign-verify",
  "net",
+ "provision",
  "queue",
+ "redact",
  "serde",
  "serde_json",
  "settings",
+ "sha2",
  "tehas-ports",
  "testing",
  "tokio",
@@ -1380,6 +1326,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a611d15b50743feb4c76b7d03edcb0e64f399c26961e4efe6975bc398be6aa3d"
 
 [[package]]
+name = "redact"
+version = "0.1.0"
+
+[[package]]
 name = "regex"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1412,6 +1362,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 name = "remanufacture"
 version = "0.1.0"
 dependencies = [
+ "bounded",
  "chrono",
  "queue",
  "serde",
@@ -1462,13 +1413,6 @@ checksum = "9a1efe12a1469752d0e6ff5ebec0b6ef4924cc5c4c71046b0ec730040535819d"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "rubrics"
-version = "0.1.0"
-dependencies = [
- "testing",
 ]
 
 [[package]]
@@ -1597,15 +1541,14 @@ name = "service-containers"
 version = "0.1.0"
 dependencies = [
  "base64",
- "concierge",
- "factory-api",
+ "flate2",
  "github-client",
- "patrol",
  "provision",
  "queue",
  "serde_json",
  "settings",
  "sha2",
+ "tar",
  "tehas-ports",
  "testing",
  "wizard",
@@ -1619,6 +1562,7 @@ dependencies = [
  "files",
  "net",
  "queue",
+ "redact",
  "ring",
  "serde",
  "serde_json",
@@ -2275,6 +2219,7 @@ dependencies = [
  "model-client",
  "net",
  "queue",
+ "redact",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2283,6 +2228,7 @@ dependencies = [
  "testing",
  "ticket-text",
  "tokio",
+ "wire",
 ]
 
 [[package]]
@@ -2305,8 +2251,10 @@ dependencies = [
  "model-client",
  "net",
  "pdf-extract",
+ "provision",
  "queue",
  "quick-xml",
+ "redact",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2328,6 +2276,7 @@ name = "workshop-auth"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "redact",
  "settings",
  "sha2",
  "tokio",
@@ -2344,6 +2293,7 @@ dependencies = [
  "hyper-util",
  "net",
  "queue",
+ "redact",
  "serde",
  "serde_json",
  "settings",
@@ -2363,6 +2313,7 @@ dependencies = [
  "model-client",
  "net",
  "queue",
+ "redact",
  "rusqlite",
  "serde",
  "serde_json",

@@ -30,13 +30,11 @@ use tehas_ports::{
     Step as PortStep, StepPart, TicketKey, TicketState, WorkItem,
 };
 
+use factory_api::ISSUE_MAX;
 use factory_api::factory::{Offered, QuestionKind, QuestionOutcome};
 
 use crate::store::{ChatKind, ChatRow, HistoryRow};
 
-/// The largest issue number a page is asked for: nine digits, which
-/// GitHub's GraphQL `Int` holds.
-pub const ISSUE_MAX: u64 = 999_999_999;
 /// The longest message a person may send in the chat, in characters.
 pub const SAY_MAX: usize = 4000;
 /// The longest text one logbook entry shows, in characters.

@@ -22,83 +22,237 @@
 //! the tokens and tehas's own commands are applied each time, as tehas runs
 //! them.
 
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::backend::{Output, first_line};
+use crate::bounds::guest_limit;
+use crate::bounds::{APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, SETUP_BOUND, STEP_BOUND};
+use crate::incus::IncusMachines;
+use crate::incus::transport::Local;
+use crate::machines::{
+    Boot as MachineBoot, Bound, CpuLimit, EnvName, Fault, GIB, GuestCommand, GuestFile, GuestPath,
+    HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineSpec,
+    MachineState, Machines, MemoryLimit, Mode, Nic, OwnNic, Presence, ProgramName, PutFile, Ran,
+    Refusal, Run, Secret, Size, Target, UserName, Who,
+};
+use crate::systemd;
 use settings::envfile::{sets, value_of};
-use settings::view::push::{MAX_CYCLES, MCP_DASHBOARD_KEYS, MCP_KEYS, mcp_readers, providers};
+use settings::view::push::{MAX_CYCLES, MCP_KEYS, mcp_readers, providers};
+
+/// A command on the host: a program and its arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostLine {
+    pub program: &'static str,
+    pub args: Vec<String>,
+}
+
+/// What a step does: a command on the host, or a change on a factory's
+/// machine through the machine port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Act {
+    Host(HostLine),
+    Machine { on: String, act: MachineAct },
+}
+
+/// A change on a machine: a factory's, or a service's container.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MachineAct {
+    /// Made as `spec` says when it is not there; one that is there is
+    /// already done.
+    Launch(MachineSpec),
+    Start,
+    /// Asked until it has booted, each state seen said.
+    WaitBooted,
+    /// Its own network device, isolated from the other machines.
+    Isolate,
+    /// Its network device set to `nic`, made its own first while it is its
+    /// profile's.
+    SetNic(Nic),
+    Exec(Run),
+    /// A file of the host, or with `tree` its directory, put at `to`.
+    Push {
+        from: HostPath,
+        to: GuestFile,
+        tree: bool,
+    },
+    /// `body` written beside `to` and renamed over it. The body is never
+    /// shown: its `Debug` is its length.
+    Put {
+        to: PutFile,
+        body: Secret,
+    },
+    /// The host's program at `from` as `/usr/local/bin/<name>`, put in place
+    /// in one rename. Said as two steps: the step's own words, then `put
+    /// <name> in place` once it is.
+    InstallProgram {
+        from: HostPath,
+        name: ProgramName,
+    },
+}
+
+/// What a step is skipped for: a command that exits 0, or a network
+/// device that has what the step would give it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Probe {
+    Host(HostLine),
+    Machine {
+        on: String,
+        run: Run,
+    },
+    /// The machine's device is its own, and has each setting `has` names:
+    /// isolation when it asks for it, its address and the filter there.
+    Nic {
+        on: String,
+        has: Option<Nic>,
+    },
+}
 
 /// One command, with what it is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     pub what: String,
-    pub program: &'static str,
-    pub args: Vec<String>,
+    pub act: Act,
     /// Variables set for the command alone. A secret travels here, never in
-    /// `args` (AGENTS.md rule 5).
+    /// its arguments (AGENTS.md rule 5).
     pub env: Vec<(String, String)>,
-    /// Skip the step when this command of `check` exits 0: what it makes
-    /// is there already.
-    pub unless: Option<Vec<String>>,
-    /// The program `unless` runs: incus, unless a step says otherwise.
-    pub check: &'static str,
+    /// Skip the step when this exits 0: what it makes is there already.
+    pub unless: Option<Probe>,
     /// Given on its standard input, and never shown: a secret on its way
     /// into a credential or a file of the workshop's container travels here.
     pub stdin: Option<String>,
-    /// The container whose boot this step waits for: the step asks for its
-    /// state, again and again, until [`boot_state`] says it has booted.
-    pub boot_of: Option<String>,
     /// Its failure quotes the last line it printed on standard error: tehas
     /// names there what it refused.
     pub last_error: bool,
+    /// End the command at this bound: for a host command that means to do
+    /// work past the bound on a run, such as adopt's move of a factory's
+    /// state. A step given its input on standard input takes no bound:
+    /// [`run_steps`] carries none through that way, and refuses the
+    /// combination before anything runs. A step on the machine carries its
+    /// limit in its `Run`.
+    pub within: Option<Duration>,
+}
+
+pub(crate) fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|a| (*a).to_owned()).collect()
 }
 
 impl Step {
+    /// `program args` on the host.
     pub fn new(what: &str, program: &'static str, args: Vec<String>) -> Step {
-        Step {
-            what: what.to_owned(),
-            program,
-            args,
-            env: Vec::new(),
-            unless: None,
-            check: "incus",
-            stdin: None,
-            boot_of: None,
-            last_error: false,
-        }
+        Step::of(what, Act::Host(HostLine { program, args }))
     }
 
-    /// Skip it when `program args` exits 0.
-    pub fn unless_cmd(mut self, program: &'static str, args: &[&str]) -> Step {
-        self.check = program;
-        self.unless = Some(args.iter().map(|a| (*a).to_owned()).collect());
-        self
-    }
-
-    /// Give it `text` on its standard input.
-    pub fn input(mut self, text: String) -> Step {
-        self.stdin = Some(text);
-        self
-    }
-
-    /// `incus` with `args`: the shape every part of industry uses to talk to
-    /// a machine.
-    pub fn incus(what: &str, args: &[&str]) -> Step {
-        Step::new(
+    /// `act` on the machine `on`.
+    pub fn machine(what: &str, on: &str, act: MachineAct) -> Step {
+        Step::of(
             what,
-            "incus",
-            args.iter().map(|a| (*a).to_owned()).collect(),
+            Act::Machine {
+                on: on.to_owned(),
+                act,
+            },
         )
     }
 
-    fn unless(mut self, args: &[&str]) -> Step {
-        self.unless = Some(args.iter().map(|a| (*a).to_owned()).collect());
+    fn of(what: &str, act: Act) -> Step {
+        Step {
+            what: what.to_owned(),
+            act,
+            env: Vec::new(),
+            unless: None,
+            stdin: None,
+            last_error: false,
+            within: None,
+        }
+    }
+
+    /// The host command it runs; none for a step on the machine port.
+    pub fn line(&self) -> Option<&HostLine> {
+        match &self.act {
+            Act::Host(line) => Some(line),
+            Act::Machine { .. } => None,
+        }
+    }
+
+    /// Skip it when `program args` exits 0 on the host.
+    pub fn unless_cmd(mut self, program: &'static str, args: &[&str]) -> Step {
+        self.unless = Some(Probe::Host(HostLine {
+            program,
+            args: strings(args),
+        }));
+        self
+    }
+
+    /// Skip it when `run` exits 0 on the machine `on`.
+    pub fn unless_in(mut self, on: &str, run: Run) -> Step {
+        self.unless = Some(Probe::Machine {
+            on: on.to_owned(),
+            run,
+        });
+        self
+    }
+
+    /// Skip it when the device of the machine `on` is its own and, with
+    /// `has`, has those settings.
+    pub fn unless_nic(mut self, on: &str, has: Option<Nic>) -> Step {
+        self.unless = Some(Probe::Nic {
+            on: on.to_owned(),
+            has,
+        });
+        self
+    }
+
+    /// Give it `text` on its standard input. A run on the machine given one
+    /// keeps its output, and its bound, whichever was given first.
+    pub fn input(mut self, text: String) -> Step {
+        match &mut self.act {
+            Act::Machine {
+                act: MachineAct::Exec(run),
+                ..
+            } => {
+                run.stdin = Some(Secret::new(text));
+                run.keep = Keep::FirstLine;
+            }
+            _ => self.stdin = Some(text),
+        }
+        self
+    }
+
+    /// A run on the machine ended at `bound`, and in the machine a little
+    /// before; a host command ended at `bound`, past the bound on a run, for
+    /// one that means to do work, such as adopt's move of a factory's state.
+    /// Refused for any other step: a push or a put on the machine has no
+    /// bound to give.
+    pub fn within(mut self, bound: Duration) -> Result<Step, String> {
+        match &mut self.act {
+            Act::Machine {
+                act: MachineAct::Exec(run),
+                ..
+            } => {
+                *run = ended_at(run.clone(), bound);
+                Ok(self)
+            }
+            Act::Host(_) => {
+                self.within = Some(bound);
+                Ok(self)
+            }
+            Act::Machine { .. } => Err(format!("{}: only a run takes a bound", self.what)),
+        }
+    }
+
+    /// Its failure quotes the last line it printed on standard error.
+    pub fn last_line(mut self) -> Step {
+        match &mut self.act {
+            Act::Machine {
+                act: MachineAct::Exec(run),
+                ..
+            } => run.keep = Keep::LastLine,
+            _ => self.last_error = true,
+        }
         self
     }
 }
@@ -107,10 +261,14 @@ impl Step {
 pub trait Runner {
     /// Run quietly and return what it printed.
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output>;
-    /// Run with its output on the terminal, for the long steps.
+    /// Run with its output on the terminal, for the long steps. The real
+    /// runner ends a command that outlives the bound on a run, the way its
+    /// [`Runner::run_env`] does.
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output>;
     /// `run`, with `env` set for the command. A runner that does not care
-    /// about the environment keeps `run`.
+    /// about the environment keeps `run`. The real runner ends a command
+    /// that outlives the bound on a run; one that means to do more work
+    /// takes [`Runner::run_env_within`].
     fn run_env(
         &self,
         program: &str,
@@ -128,6 +286,30 @@ pub trait Runner {
         args: &[String],
         env: &[(String, String)],
     ) -> io::Result<Output> {
+        self.run_env(program, args, env)
+    }
+    /// `run_last_error`, ended at `bound`. A fake that has no clock keeps
+    /// `run_last_error`.
+    fn run_last_error_within(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        let _ = bound;
+        self.run_last_error(program, args, env)
+    }
+    /// `run_env`, ended at `bound`. A fake that has no clock keeps
+    /// `run_env`.
+    fn run_env_within(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        let _ = bound;
         self.run_env(program, args, env)
     }
     /// `ask`, with `env` set for the command: a token for a command whose
@@ -179,6 +361,21 @@ pub trait Runner {
     fn github_api(&self) -> String {
         github_client::API.to_owned()
     }
+    /// Where industry's releases are downloaded from with no credential:
+    /// [`crate::downloads::ROOT`]. A test gives its own.
+    fn downloads_root(&self) -> String {
+        crate::downloads::ROOT.to_owned()
+    }
+    /// GET `url` with no credential, as [`crate::downloads::fetch`]: its
+    /// body, or None when there is nothing there. A test gives its own.
+    fn fetch(
+        &self,
+        url: &str,
+        limit: u64,
+        within: std::time::Duration,
+    ) -> Result<Option<Vec<u8>>, String> {
+        crate::downloads::fetch(url, limit, within)
+    }
     /// The code host's site of `repo` (`owner/name`) acting as `reach`,
     /// which [`crate::github`] reads releases, tags and tarballs through:
     /// the adapter's, on [`Runner::github_api`]. A fake gives tehas's fake
@@ -195,11 +392,146 @@ pub trait Runner {
     fn app_login(&self, app: &crate::github::App) -> Result<String, String> {
         github_client::app::login(&self.github_api(), crate::github::AGENT, app)
     }
+    /// The machine port this runner reaches. [`System`] passes the Incus
+    /// adapter in; a fake gives a fake world, or the adapter over itself.
+    fn machines(&self) -> impl Machines + '_
+    where
+        Self: Sized;
+    /// The machine host's side of the port, as [`Runner::machines`] is.
+    fn machine_host(&self) -> impl MachineHost + '_
+    where
+        Self: Sized;
+    /// The Incus project the run names, if any: what [`Runner::machines`]
+    /// puts on its lines, and what the two host lines built outside the
+    /// port ([`as_user_line`], [`as_user_fed`]) must name too, so a run
+    /// reads one project and not two. [`System`] asks as before.
+    fn project(&self) -> Option<&str> {
+        None
+    }
+}
+
+/// [`System`] for a run that names the Incus project its machines live in:
+/// every machine-port line carries `--project=<name>`, so a host whose root
+/// client selected another project still reads industry's machines (the
+/// argv owner writes the flag). None asks as [`System`] does. The host's
+/// commands make one from `[backend] project` or a `--project` flag.
+pub struct OnProject {
+    pub project: Option<String>,
+}
+
+impl OnProject {
+    pub fn new(project: Option<String>) -> OnProject {
+        OnProject { project }
+    }
+
+    /// The machine port on the run's project.
+    fn adapter(&self) -> IncusMachines<Local> {
+        IncusMachines::new(Local).with_project(self.project.clone())
+    }
+}
+
+impl Runner for OnProject {
+    fn machines(&self) -> impl Machines + '_ {
+        self.adapter()
+    }
+
+    fn machine_host(&self) -> impl MachineHost + '_ {
+        self.adapter()
+    }
+
+    fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        System.ask(program, args)
+    }
+
+    fn ask_within(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
+        System.ask_within(program, args, bound)
+    }
+
+    fn ask_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        System.ask_env(program, args, env)
+    }
+
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        System.input(program, args, stdin)
+    }
+
+    fn input_within(
+        &self,
+        program: &str,
+        args: &[String],
+        stdin: &[u8],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        System.input_within(program, args, stdin, bound)
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        System.run(program, args)
+    }
+
+    fn run_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        System.run_env(program, args, env)
+    }
+
+    fn run_env_within(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        System.run_env_within(program, args, env, bound)
+    }
+
+    fn run_last_error(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        System.run_last_error(program, args, env)
+    }
+
+    fn run_last_error_within(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        System.run_last_error_within(program, args, env, bound)
+    }
+
+    fn pause(&self, time: Duration) {
+        System.pause(time);
+    }
 }
 
 pub struct System;
 
 impl Runner for System {
+    fn machines(&self) -> impl Machines + '_ {
+        IncusMachines::new(Local)
+    }
+
+    fn machine_host(&self) -> impl MachineHost + '_ {
+        IncusMachines::new(Local)
+    }
+
     fn pause(&self, time: Duration) {
         std::thread::sleep(time);
     }
@@ -214,14 +546,14 @@ impl Runner for System {
         command
             .args(args)
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        bounded(program, command, None, ASK_BOUND)
+        asked(program, command, None, ASK_BOUND)
     }
 
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         // A secret on its way in: written to the child, never through a shell.
         let mut command = Command::new(program);
         command.args(args);
-        bounded(program, command, Some(stdin.to_vec()), ASK_BOUND)
+        asked(program, command, Some(stdin), ASK_BOUND)
     }
 
     fn input_within(
@@ -233,77 +565,124 @@ impl Runner for System {
     ) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
-        bounded(program, command, Some(stdin.to_vec()), bound)
+        asked(program, command, Some(stdin), bound)
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
-        bounded(program, command, None, ASK_BOUND)
+        asked(program, command, None, ASK_BOUND)
     }
 
     fn ask_within(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
-        bounded(program, command, None, bound)
+        asked(program, command, None, bound)
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
         self.run_env(program, args, &[])
     }
 
+    /// Ended at the bound on a run, [`crate::bounds::STEP_BOUND`], as a
+    /// streamed run is: a run that keeps its last line has no way of its
+    /// own to go on for ever.
     fn run_last_error(
         &self,
         program: &str,
         args: &[String],
         env: &[(String, String)],
     ) -> io::Result<Output> {
-        let mut child = Command::new(program)
-            .args(args)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .stdin(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
-        // Each line still reaches the terminal as it comes.
-        let mut last = String::new();
-        if let Some(pipe) = child.stderr.take() {
-            let mut terminal = io::stderr();
-            for line in io::BufReader::new(pipe).split(b'\n') {
-                let line = line?;
-                let _ = terminal.write_all(&line);
-                let _ = terminal.write_all(b"\n");
-                let text = first_line(&line);
-                if !text.is_empty() {
-                    last = text;
-                }
-            }
-        }
-        let status = child.wait()?;
-        Ok(Output {
-            status: status.code(),
-            stdout: Vec::new(),
-            stderr: last,
-        })
+        last_error(program, args, env, STEP_BOUND)
     }
 
+    fn run_last_error_within(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        last_error(program, args, env, bound)
+    }
+
+    fn run_env_within(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        bounded::run(
+            program,
+            &mut command,
+            None,
+            bound,
+            bounded::Kill::Group,
+            bounded::Out::Stream,
+        )
+        .map(|r| Output {
+            status: r.status.code(),
+            ..Output::default()
+        })
+        .map_err(|f| io::Error::new(f.kind, f.why))
+    }
+
+    /// Ended at the bound on a run, [`crate::bounds::STEP_BOUND`]: a wedged
+    /// daemon is what ends it. A command that means to run past it carries
+    /// a bound of its own ([`Step::within`]).
     fn run_env(
         &self,
         program: &str,
         args: &[String],
         env: &[(String, String)],
     ) -> io::Result<Output> {
-        let status = Command::new(program)
-            .args(args)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .stdin(Stdio::null())
-            .status()
-            .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
-        Ok(Output {
-            status: status.code(),
-            ..Output::default()
-        })
+        self.run_env_within(program, args, env, STEP_BOUND)
     }
+}
+
+/// `program args` with its standard error on the terminal as it comes, its
+/// last line kept for the failure, killed and reaped at `bound`: the words
+/// are those of the bounded helper, and what it said last is the likeliest
+/// reason it did not finish.
+fn last_error(
+    program: &str,
+    args: &[String],
+    env: &[(String, String)],
+    bound: Duration,
+) -> io::Result<Output> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    bounded::run(
+        program,
+        &mut command,
+        None,
+        bound,
+        bounded::Kill::Group,
+        bounded::Out::LastLine,
+    )
+    .map(|r| Output {
+        status: r.status.code(),
+        stdout: Vec::new(),
+        stderr: first_line(r.last_line.unwrap_or_default().as_bytes()),
+    })
+    .map_err(|f| match f.last_line.as_deref() {
+        Some(said) => {
+            let said = first_line(said.as_bytes());
+            if said.is_empty() {
+                io::Error::new(f.kind, f.why)
+            } else {
+                io::Error::new(f.kind, format!("{}: {said}", f.why))
+            }
+        }
+        None => io::Error::new(f.kind, f.why),
+    })
 }
 
 /// What a factory's machine is made from.
@@ -331,94 +710,246 @@ impl Machine<'_> {
         format!("{}/tehas/current", self.home())
     }
 
-    /// `incus exec` as root.
-    pub fn root(&self, args: &[&str]) -> Vec<String> {
-        let mut out = vec!["exec", self.name, "--"];
-        out.extend_from_slice(args);
-        out.into_iter().map(str::to_owned).collect()
+    /// Its size as the port takes it.
+    fn size(&self) -> Result<Size, String> {
+        size_of(self.cpus, self.memory_gib)
+    }
+
+    /// The machine on the port.
+    pub(crate) fn target(&self) -> Result<Target, String> {
+        factory_target(self.name)
+    }
+
+    /// `program args` as root on the machine, asked as a question is: what
+    /// it printed, or why the machine could not run it.
+    fn ask_root<R: Runner>(&self, runner: &R, program: &str, args: &[&str]) -> Result<Ran, String> {
+        self.exec(runner, &root_ask(program, args)?)
+    }
+
+    /// `run` on the machine: what it did, or why the machine could not run it.
+    pub(crate) fn exec<R: Runner>(&self, runner: &R, run: &Run) -> Result<Ran, String> {
+        exec_on(runner, self.name, run)
+    }
+
+    /// `cmd` as the factory's user in `cwd`, asked as a question is, with its
+    /// systemd user manager reachable: tehas enables and restarts its units.
+    /// runuser is no login, so the tools tehas's bootstrap puts in the
+    /// user's home are named on PATH: `gh` and the pinned tools in
+    /// `~/tehas/bin` and `~/.local/bin`, and the cargo that builds tehas's
+    /// programs from a checkout in `~/.cargo/bin`.
+    pub(crate) fn user_run(&self, ids: Ids, cwd: &str, cmd: &[&str]) -> Result<Run, String> {
+        let home = self.home();
+        let path = format!(
+            "{home}/tehas/bin:{home}/.local/bin:{home}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        );
+        let bad = |e: Invalid| e.to_string();
+        Ok(Run {
+            who: Who::User {
+                name: UserName::new(self.user).map_err(bad)?,
+                session: Some(ids.uid),
+            },
+            cwd: Some(GuestPath::new(cwd).map_err(bad)?),
+            env: vec![(EnvName::new("PATH").map_err(bad)?, path)],
+            ..Run::new(Who::Root, guest(cmd)?, ASK_BOUND)
+        })
+    }
+
+    /// `run` on the machine, its output when it exits 0, or why not in the
+    /// words of `what`.
+    pub(crate) fn ask_in<R: Runner>(
+        &self,
+        runner: &R,
+        what: &str,
+        run: &Run,
+    ) -> Result<Vec<u8>, String> {
+        let ran = self.exec(runner, run).map_err(|e| format!("{what}: {e}"))?;
+        if !ran.ended.ok() {
+            return Err(format!("{what}: {}", ran.failure()));
+        }
+        Ok(ran.stdout)
     }
 }
 
-/// Make the container and the user, and wait for systemd. Each only when
-/// missing.
+/// `run` on the machine of the factory `name`, however it ended, or why the
+/// machine could not run it.
+pub(crate) fn exec_on<R: Runner>(runner: &R, name: &str, run: &Run) -> Result<Ran, String> {
+    runner
+        .machines()
+        .exec(&factory_target(name)?, run)
+        .map_err(|e| e.to_string())
+}
+
+/// The machine of the factory `name` on the port.
+fn factory_target(name: &str) -> Result<Target, String> {
+    crate::hold::machine(name).map(Target::Factory)
+}
+
 /// Machines on one bridge reach each other directly, past the host's
 /// firewall. With port isolation a factory's machine reaches only the host
 /// and the outside: a cycle in one factory cannot read another's dashboard
 /// or previews, which listen without a login on the machine's address for
-/// the front proxy on the host.
-const ISOLATION: &str = "security.port_isolation=true";
-const ISOLATED: &str = "eth0,security.port_isolation=true";
+/// the front proxy on the host. Its device has no pinned address.
+pub const ISOLATED: Nic = Nic {
+    port_isolated: true,
+    ipv4: None,
+    ipv4_filtered: false,
+};
 
-pub fn machine_steps(m: &Machine<'_>) -> Vec<Step> {
-    let cpus = m.cpus.to_string();
-    let memory = format!("limits.memory={}GiB", m.memory_gib);
-    let cpu = format!("limits.cpu={cpus}");
-    let id = m.root(&["id", "-u", m.user]);
-    let id: Vec<&str> = id.iter().map(String::as_str).collect();
-    vec![
+/// Said once the machine's device is isolated: the second half of
+/// [`MachineAct::Isolate`].
+pub const ISOLATE_SAID: &str = "isolate it from the other machines";
+
+/// `cmd` as root on the machine, asked as a question is.
+fn root_ask(program: &str, args: &[&str]) -> Result<Run, String> {
+    let cmd = GuestCommand::new(program, args).map_err(|e| e.to_string())?;
+    Ok(Run::new(Who::Root, cmd, ASK_BOUND))
+}
+
+/// A command for the machine: a program and its arguments.
+fn guest(cmd: &[&str]) -> Result<GuestCommand, String> {
+    let (program, args) = cmd.split_first().ok_or("a command names a program")?;
+    GuestCommand::new(program, args).map_err(|e| e.to_string())
+}
+
+/// `run` with its output on the terminal, ended at `within`, and in the
+/// machine a little before ([`guest_limit`]).
+pub(crate) fn streamed(run: Run, within: Duration) -> Run {
+    Run {
+        keep: Keep::Stream,
+        ..ended_at(run, within)
+    }
+}
+
+fn ended_at(run: Run, within: Duration) -> Run {
+    Run {
+        within: Bound::Within(within),
+        guest_limit: guest_limit(within),
+        ..run
+    }
+}
+
+/// `cmd` as root on the machine, its output on the terminal, ended at
+/// [`STEP_BOUND`] unless the step says otherwise ([`Step::within`]).
+fn root_step(m: &Machine<'_>, what: &str, cmd: &[&str]) -> Result<Step, String> {
+    let run = guest(cmd)
+        .map(|c| Run::new(Who::Root, c, ASK_BOUND))
+        .map_err(|e| format!("{what}: {e}"))?;
+    Ok(Step::machine(
+        what,
+        m.name,
+        MachineAct::Exec(streamed(run, STEP_BOUND)),
+    ))
+}
+
+/// `from`, a directory of the host, put in `to` on the machine.
+fn push_tree(m: &Machine<'_>, what: &str, from: &Path, to: &str) -> Result<Step, String> {
+    push_step(m, what, from, to, None, true)
+}
+
+/// `from`, a file of the host, put at `to` on the machine, the factory
+/// user's and mode 0600.
+fn push_private(
+    m: &Machine<'_>,
+    ids: Ids,
+    what: &str,
+    from: &Path,
+    to: &str,
+) -> Result<Step, String> {
+    push_step(m, what, from, to, Some(ids), false)
+}
+
+fn push_step(
+    m: &Machine<'_>,
+    what: &str,
+    from: &Path,
+    to: &str,
+    owner: Option<Ids>,
+    tree: bool,
+) -> Result<Step, String> {
+    let bad = |e: Invalid| format!("{what}: {e}");
+    let to = GuestFile {
+        path: GuestPath::new(to).map_err(bad)?,
+        owner,
+        mode: owner.map(|_| Mode::new(0o600)).transpose().map_err(bad)?,
+    };
+    let from = HostPath::new(from).map_err(bad)?;
+    Ok(Step::machine(
+        what,
+        m.name,
+        MachineAct::Push { from, to, tree },
+    ))
+}
+
+/// How long making the factory user may take: `useradd` with a new home
+/// finishes in a second; this leaves room for a loaded host and a slow disk.
+pub const USER_BOUND: Duration = Duration::from_secs(120);
+
+/// How long systemd's reload may take: seconds, even with many units.
+pub const RELOAD_BOUND: Duration = Duration::from_secs(120);
+
+/// `cmd` as root on the machine, its output on the terminal, ended at
+/// `within`.
+fn root_run(
+    what: &str,
+    on: &str,
+    within: Duration,
+    program: &str,
+    args: &[&str],
+) -> Result<Step, String> {
+    let cmd = GuestCommand::new(program, args).map_err(|e| format!("{what}: {e}"))?;
+    let run = Run::streamed(Who::Root, cmd, within);
+    Ok(Step::machine(what, on, MachineAct::Exec(run)))
+}
+
+/// Make the container and the user, and wait for systemd. Each only when
+/// missing. A word no command can hold stops it before anything runs.
+pub fn machine_steps(m: &Machine<'_>) -> Result<Vec<Step>, String> {
+    let user = root_run(
+        "make the factory user",
+        m.name,
+        USER_BOUND,
+        "useradd",
+        &["--create-home", "--shell", "/bin/bash", m.user],
+    )?
+    .unless_in(m.name, root_ask("id", &["-u", m.user])?);
+    let start = Step::machine("start it", m.name, MachineAct::Start)
+        .unless_in(m.name, root_ask("true", &[])?);
+    Ok(vec![
         // Nesting, and the two system calls Docker in a container needs
         // answered by the host, give the factory its own Docker daemon.
-        Step::incus(
+        Step::machine(
             "make the container",
-            &[
-                "launch",
-                m.image,
-                m.name,
-                "-c",
-                "security.nesting=true",
-                "-c",
-                "security.syscalls.intercept.mknod=true",
-                "-c",
-                "security.syscalls.intercept.setxattr=true",
-                "-c",
-                &cpu,
-                "-c",
-                &memory,
-                "--device",
-                ISOLATED,
-            ],
-        )
-        .unless(&["info", m.name]),
-        Step::incus("start it", &["start", m.name]).unless(&["exec", m.name, "--", "true"]),
-        boot_step(m.name),
-        Step::incus(
-            "make the factory user",
-            &m.root(&["useradd", "--create-home", "--shell", "/bin/bash", m.user])
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-        )
-        .unless(&id),
-        // A machine made before isolation, or by hand, gets it too. Its
-        // network device comes from the profile until it is overridden,
-        // and only its own device can be read.
-        Step::incus(
-            "give the machine its own network device",
-            &["config", "device", "override", m.name, "eth0", ISOLATION],
-        )
-        .unless(&[
-            "config",
-            "device",
-            "get",
             m.name,
-            "eth0",
-            "security.port_isolation",
-        ]),
-        Step::incus(
-            "isolate it from the other machines",
-            &["config", "device", "set", m.name, "eth0", ISOLATION],
+            MachineAct::Launch(
+                factory_spec(m.image, m.cpus, m.memory_gib)
+                    .map_err(|e| format!("make the container: {e}"))?,
+            ),
         ),
-        // systemd works out tehas.slice's MemoryMax=75% when it loads the
-        // unit, so a machine given more memory while it runs keeps the old
-        // ceiling until a reload. A reload stops nothing.
-        Step::incus(
-            "let systemd see the machine's size",
-            &m.root(&["systemctl", "daemon-reload"])
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
+        start,
+        boot_step(m.name),
+        user,
+        // A machine made before isolation, or by hand, gets it too. Its
+        // network device comes from the profile until it is overridden.
+        Step::machine(
+            "give the machine its own network device",
+            m.name,
+            MachineAct::Isolate,
         ),
-    ]
+        reload_step(m.name)?,
+    ])
+}
+
+/// systemd works out tehas.slice's MemoryMax=75% when it loads the unit, so
+/// a machine given more memory while it runs keeps the old ceiling until a
+/// reload. A reload stops nothing.
+fn reload_step(name: &str) -> Result<Step, String> {
+    root_run(
+        "let systemd see the machine's size",
+        name,
+        RELOAD_BOUND,
+        "systemctl",
+        &["daemon-reload"],
+    )
 }
 
 /// The cleaner's timer. tehas's cleaner (`tehasbot clean`) runs every hour
@@ -428,33 +959,6 @@ pub const CLEAN_TIMER: &str = "tehas-clean.timer";
 /// The share of the machine's memory tehas.slice may use: its
 /// `MemoryMax=75%` (tehas `host/slice/tehas.slice`).
 pub const SLICE_SHARE: u64 = 75;
-
-const GIB: u64 = 1 << 30;
-
-/// Bytes of an Incus memory value: a number with an optional unit, as
-/// `limits.memory` takes it. None for anything else, a percentage among
-/// them.
-pub fn memory_bytes(value: &str) -> Option<u64> {
-    let value = value.trim();
-    let split = value
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(value.len());
-    let (number, unit) = value.split_at(split);
-    let number: u64 = number.parse().ok()?;
-    let scale: u64 = match unit {
-        "" | "B" => 1,
-        "kB" => 1000,
-        "MB" => 1000u64.pow(2),
-        "GB" => 1000u64.pow(3),
-        "TB" => 1000u64.pow(4),
-        "KiB" => 1 << 10,
-        "MiB" => 1 << 20,
-        "GiB" => 1 << 30,
-        "TiB" => 1 << 40,
-        _ => return None,
-    };
-    number.checked_mul(scale)
-}
 
 fn gib(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / GIB as f64)
@@ -485,58 +989,55 @@ pub fn slice_check(memory_max: &str, memory_gib: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// The command that answers tehas.slice's `MemoryMax` in the machine.
-pub fn slice_memory_max(m: &Machine<'_>) -> Vec<String> {
-    m.root(&[
-        "systemctl",
-        "show",
-        "tehas.slice",
-        "-p",
-        "MemoryMax",
-        "--value",
-    ])
-}
+/// The command that answers tehas.slice's `MemoryMax` in the machine:
+/// `systemctl` with these arguments.
+pub const SLICE_MEMORY_MAX: [&str; 5] = ["show", "tehas.slice", "-p", "MemoryMax", "--value"];
 
 /// Ask the machine for its slice and check it, see [`slice_check`].
 pub fn check_slice<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<(), String> {
-    let out = runner
-        .ask("incus", &slice_memory_max(m))
+    let ran = m
+        .ask_root(runner, "systemctl", &SLICE_MEMORY_MAX)
         .map_err(|e| format!("read tehas.slice: {e}"))?;
-    if !out.ok() {
-        return Err(format!("read tehas.slice: {}", out.failure()));
+    if !ran.ended.ok() {
+        return Err(format!("read tehas.slice: {}", ran.failure()));
     }
-    slice_check(&String::from_utf8_lossy(&out.stdout), m.memory_gib)
+    slice_check(&String::from_utf8_lossy(&ran.stdout), m.memory_gib)
 }
 
-/// One `limits.*` key of the machine, as `incus config get` answers it.
-fn limit<R: Runner>(runner: &R, m: &Machine<'_>, key: &str) -> Result<String, String> {
-    let args = ["config", "get", m.name, key].map(str::to_owned);
-    let out = runner
-        .ask("incus", &args)
-        .map_err(|e| format!("read {key} of {}: {e}", m.name))?;
-    if !out.ok() {
-        return Err(format!("read {key} of {}: {}", m.name, out.failure()));
-    }
-    Ok(first_line(&out.stdout))
-}
-
-/// How a machine's limits differ from its size: a line for each key that
-/// does, naming what the machine has and what the size wants.
-pub fn limits_off<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Vec<String>, String> {
-    let cpu = limit(runner, m, "limits.cpu")?;
-    let memory = limit(runner, m, "limits.memory")?;
+/// How a machine's limits differ from `want`, the limits of its size: a
+/// line for each that does, naming what the machine has and what the size
+/// wants.
+fn off(limits: &Limits, want: &Limits, m: &Machine<'_>) -> Vec<String> {
     let mut off = Vec::new();
-    if cpu != m.cpus.to_string() {
-        off.push(format!("limits.cpu is {cpu:?}, its size has {}", m.cpus));
-    }
-    if memory_bytes(&memory) != Some(u64::from(m.memory_gib) * GIB) {
+    if limits.cpu != want.cpu {
         off.push(format!(
-            "limits.memory is {memory:?}, its size has {}GiB",
+            "limits.cpu is {:?}, its size has {}",
+            limits.cpu.to_string(),
+            m.cpus
+        ));
+    }
+    if limits.memory != want.memory {
+        off.push(format!(
+            "limits.memory is {:?}, its size has {}GiB",
+            limits.memory.to_string(),
             m.memory_gib
         ));
     }
-    Ok(off)
+    off
 }
+
+/// How a machine's limits differ from its size, see [`off`].
+pub fn limits_off<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Vec<String>, String> {
+    let limits = runner
+        .machines()
+        .limits(&m.target()?)
+        .map_err(|e| e.to_string())?;
+    Ok(off(&limits, &Limits::of(m.size()?), m))
+}
+
+/// One read says the machine is gone and the strict read says it is there:
+/// nothing is guessed from a pair that disagrees.
+const GONE_AND_THERE: &str = "its state says it is not there and the host's list says it is";
 
 /// Bring a machine that is there to its size: `limits.cpu` and
 /// `limits.memory`, which Incus applies to a running machine at once. A
@@ -544,186 +1045,204 @@ pub fn limits_off<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Vec<String>,
 ///
 /// Less memory under a running machine can kill a cycle's processes, so a
 /// running machine is only ever given more (AGENTS.md rule 3); a smaller
-/// size waits for the machine to be stopped. A limit that cannot be read
-/// stops the create (rule 2).
+/// size waits for the machine to be stopped. A memory limit not set, or a
+/// share of the host, counts as more. A limit that cannot be read stops the
+/// create (rule 2).
 pub fn resize<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    let there = |args: &[&str]| {
-        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-        runner.ask("incus", &args).is_ok_and(|o| o.ok())
+    let port = runner.machines();
+    let t = m.target()?;
+    let running = match port.state(&t) {
+        Ok(Presence::Running) => true,
+        Ok(Presence::Stopped) => false,
+        // The answer that the machine is not there is the port's strict
+        // read's: the size check is not skipped on a read that cannot
+        // answer (rule 2).
+        Ok(Presence::Missing) => match port.exists(&t) {
+            Ok(false) => return Ok(()),
+            Ok(true) => {
+                return Err(format!("read the state of {}: {GONE_AND_THERE}", m.name));
+            }
+            Err(f) => return Err(format!("read the state of {}: {f}", m.name)),
+        },
+        Err(f) => return Err(format!("read the state of {}: {f}", m.name)),
     };
-    if !there(&["info", m.name]) {
-        return Ok(());
-    }
-    let off = limits_off(runner, m)?;
+    let size = m.size()?;
+    let want = Limits::of(size);
+    let limits = port.limits(&t).map_err(|e| e.to_string())?;
+    let off = off(&limits, &want, m);
     if off.is_empty() {
         say("the machine is at its size");
         return Ok(());
     }
-    let memory = limit(runner, m, "limits.memory")?;
-    let shrinks = memory_bytes(&memory).is_none_or(|have| have > u64::from(m.memory_gib) * GIB);
-    if shrinks && there(&["exec", m.name, "--", "true"]) {
+    let shrinks = !matches!(
+        (limits.memory, want.memory),
+        (MemoryLimit::Bytes(have), MemoryLimit::Bytes(w)) if have <= w
+    );
+    if shrinks && running {
         return Err(format!(
             "limits.memory of {name} is {memory:?} and its size has {gib}GiB: less memory under a \
              running machine can kill its cycles. Drain it (industry factory drain {name}), stop it \
              (industry factory stop {name}), then create it again",
             name = m.name,
+            memory = limits.memory.to_string(),
             gib = m.memory_gib,
         ));
     }
-    let cpu = format!("limits.cpu={}", m.cpus);
-    let memory = format!("limits.memory={}GiB", m.memory_gib);
-    run_steps(
-        runner,
-        &[Step::incus(
-            &format!("give the machine its size ({})", off.join("; ")),
-            &["config", "set", m.name, &cpu, &memory],
-        )],
-        say,
-    )
+    let what = format!("give the machine its size ({})", off.join("; "));
+    say(&what);
+    port.resize(&t, size).map_err(|f| format!("{what}: {f}"))
+}
+
+/// Whether `want` is at least `have` on every limit, and more on one: a
+/// grow. A limit not set, or a share of the host, is never grown from.
+fn grows(have: &Limits, want: &Limits) -> Option<bool> {
+    let cpu = match (&have.cpu, &want.cpu) {
+        (CpuLimit::Count(h), CpuLimit::Count(w)) => w.cmp(h),
+        _ => return None,
+    };
+    let memory = match (&have.memory, &want.memory) {
+        (MemoryLimit::Bytes(h), MemoryLimit::Bytes(w)) => w.cmp(h),
+        _ => return None,
+    };
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    match (cpu, memory) {
+        (Less, _) | (_, Less) => None,
+        (Equal, Equal) => Some(false),
+        (Greater | Equal, Greater | Equal) => Some(true),
+    }
+}
+
+/// Grow a factory's machine to its size while it runs, when the size is
+/// larger: `limits.cpu` and `limits.memory`, which Incus applies to a
+/// running machine at once, then a systemd reload so tehas.slice takes 75%
+/// of the new memory, and the slice checked. More CPUs and memory stop no
+/// cycle, and a reload stops nothing (AGENTS.md rule 3).
+///
+/// Anything else is left alone, without a word, for `industry doctor` to
+/// name: a size smaller on any limit (taking memory from a running machine
+/// can kill a cycle, so that waits for a drain and `industry factory
+/// create`), a limit the machine has unset, a machine stopped or not made.
+/// It runs after every settings pull, so it says only what it does.
+///
+/// The cycles tehas runs at once, `TEHAS_MAX_CYCLES` and
+/// `TEHAS_SLICE_CONTAINERS`, reach it only through `tehas setup`, which is
+/// not proven safe under running cycles: after a grow, when the machine's
+/// copy of `instance.env` holds fewer than `concurrency`, that is said
+/// ([`cycles_behind`]). Returns whether it grew.
+pub fn grow<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    concurrency: u32,
+    say: &mut impl FnMut(&str),
+) -> Result<bool, String> {
+    let port = runner.machines();
+    let t = m.target()?;
+    match port.state(&t) {
+        Ok(Presence::Running) => {}
+        Ok(Presence::Stopped | Presence::Missing) => return Ok(false),
+        Err(f) => return Err(format!("read the state of {}: {f}", m.name)),
+    }
+    let want = Limits::of(m.size()?);
+    let have = port.limits(&t).map_err(|e| e.to_string())?;
+    if grows(&have, &want) != Some(true) {
+        return Ok(false);
+    }
+    let what = format!(
+        "grow the machine while it runs ({})",
+        off(&have, &want, m).join("; ")
+    );
+    say(&what);
+    port.resize(&t, m.size()?)
+        .map_err(|f| format!("{what}: {f}"))?;
+    run_steps(runner, &[reload_step(m.name)?], say)?;
+    check_slice(runner, m)?;
+    if let Some(line) = cycles_behind(runner, m, concurrency)? {
+        say(&line);
+    }
+    Ok(true)
+}
+
+/// When the machine's copy of `instance.env` runs fewer cycles at once than
+/// `concurrency`, its size's: a line saying so and that they follow at the
+/// next `industry factory create`. None when it runs as many, or the copy
+/// is not there or names none.
+pub fn cycles_behind<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    concurrency: u32,
+) -> Result<Option<String>, String> {
+    let t = m.target()?;
+    let file = GuestPath::new(&format!("{}/instance.env", instance_on_machine(m.user)))
+        .map_err(|e| e.to_string())?;
+    let have = runner
+        .machines()
+        .read(&t, &file)
+        .map_err(|e| format!("read {}: {e}", file.as_str()))?
+        .and_then(|b| value_of(&String::from_utf8_lossy(&b), MAX_CYCLES))
+        .and_then(|v| v.trim_matches(['"', '\'']).parse::<u32>().ok());
+    Ok(have.filter(|n| *n < concurrency).map(|have| {
+        format!(
+            "it runs {have} cycles at once and its size has {concurrency}: tehas takes them at setup, so they follow at `industry factory create {}`",
+            m.name
+        )
+    }))
 }
 
 /// How long a container gets to boot. A boot takes seconds, so this is long
 /// enough for a loaded host, and short enough to tell a person soon.
 const BOOT_LIMIT: Duration = Duration::from_secs(300);
-const BOOT_PAUSE: Duration = Duration::from_secs(2);
+pub(crate) const BOOT_PAUSE: Duration = Duration::from_secs(2);
 /// The two bounds on one question about the boot, and what each covers:
 /// [`ASK_BOUND`] is industry's own, on the call to `incus` (a wedged daemon
 /// never answers it); these two are `timeout`'s, on the program `incus exec`
 /// runs inside the container, which `incus` has no limit of its own for.
 /// [`BOOT_LIMIT`] is looked at only between questions, so a question with no
 /// answer at all is ended by [`ASK_BOUND`], not by it.
-const BOOT_ASK: &str = "20s";
-const BOOT_KILL: &str = "--kill-after=2s";
-/// How long any one question waits: past what `timeout` gives the program
-/// `incus exec` runs inside the container (`BOOT_ASK`, then `BOOT_KILL` more
-/// to one that ignored the TERM), with room left for the transport.
-const ASK_BOUND: Duration = Duration::from_secs(25);
-/// How often the wait looks to see whether the child has exited.
-const ASK_POLL: Duration = Duration::from_millis(20);
+pub(crate) const BOOT_ASK: &str = "20s";
+pub(crate) const BOOT_KILL: &str = "--kill-after=2s";
+/// How long any one question waits. The machine port owns it, beside the
+/// bound of each write its adapter carries; it stays named here for the
+/// callers that ask through this module.
+pub use crate::machines::ASK_BOUND;
 
-/// What a question that outlived its bound says. The same shape as
-/// backend's timed-out `incus`, so a caller reads one form of failure.
-fn no_answer(program: &str, bound: Duration) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::TimedOut,
-        format!("{program}: no answer in {bound:?}"),
-    )
-}
-
-/// Run `command` with `stdin` as its input, or none, and return what it
-/// printed within `bound`, [`ASK_BOUND`] for a question. A child still
-/// running at the bound is killed and reaped, so nothing of the question is
-/// left behind.
-///
-/// The input and both outputs each have a thread: a child that prints more
-/// than a pipe holds, or takes none of its input, still leaves this thread
-/// free to watch the clock. Killing the child closes its pipes, which ends
-/// those threads.
-fn bounded(
+/// Run `command`, named `program` in what it reports, with `stdin` as its
+/// input or none, and return what it printed within `bound`, [`ASK_BOUND`]
+/// for a question: the bounded helper's words kept as an [`io::Error`], so
+/// a run that outlived `bound` is a question with no answer.
+fn asked(
     program: &str,
     mut command: Command,
-    stdin: Option<Vec<u8>>,
+    stdin: Option<&[u8]>,
     bound: Duration,
 ) -> io::Result<Output> {
-    let named = |e: io::Error| io::Error::new(e.kind(), format!("{program}: {e}"));
-    let mut child = command
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(named)?;
-    let began = Instant::now();
-    // The writer owns the only end of the input, so the child sees its end
-    // when the write is done.
-    let writer = match (child.stdin.take(), stdin) {
-        (Some(mut pipe), Some(text)) => Some(thread::spawn(move || pipe.write_all(&text))),
-        _ => None,
-    };
-    let out = reader(child.stdout.take());
-    let err = reader(child.stderr.take());
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if began.elapsed() < bound => thread::sleep(ASK_POLL),
-            ended => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = (out.join(), err.join());
-                return Err(match ended {
-                    Err(e) => named(e),
-                    _ => no_answer(program, bound),
-                });
-            }
-        }
-    };
-    let joined = |t: thread::JoinHandle<io::Result<Vec<u8>>>| {
-        t.join()
-            .unwrap_or_else(|_| Err(io::Error::other("the reader panicked")))
-            .map_err(named)
-    };
-    let stdout = joined(out)?;
-    let stderr = joined(err)?;
-    // A child that exits before taking all of its input breaks the pipe, and
-    // its exit status is the answer to report. A broken write counts only when
-    // the child says it succeeded.
-    if let Some(writer) = writer {
-        let wrote = writer
-            .join()
-            .unwrap_or_else(|_| Err(io::Error::other("the writer panicked")));
-        if status.success() {
-            wrote.map_err(named)?;
-        }
-    }
-    Ok(Output {
-        status: status.code(),
-        stdout,
-        stderr: first_line(&stderr),
+    bounded::run(
+        program,
+        &mut command,
+        stdin,
+        bound,
+        bounded::Kill::Group,
+        bounded::Out::Capture,
+    )
+    .map(|r| Output {
+        status: r.status.code(),
+        stdout: r.stdout,
+        stderr: first_line(&r.stderr),
     })
-}
-
-fn reader<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<io::Result<Vec<u8>>> {
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
-            pipe.read_to_end(&mut bytes)?;
-        }
-        Ok(bytes)
-    })
+    .map_err(|f| io::Error::new(f.kind, f.why))
 }
 
 /// How `timeout` exits when it ended the question, by TERM or by KILL.
-const TIMED_OUT: [i32; 2] = [124, 137];
+pub(crate) const TIMED_OUT: [i32; 2] = [124, 137];
 
 /// Wait until `container` has booted, see [`boot_state`]. `--wait` cannot do
 /// this: it blocks for as long as the boot lasts, and it returns at once
 /// when the bus is not up yet.
 pub fn boot_step(container: &str) -> Step {
-    let args = [
-        BOOT_KILL,
-        BOOT_ASK,
-        "incus",
-        "exec",
-        container,
-        "--",
-        "systemctl",
-        "is-system-running",
-    ];
-    Step {
-        boot_of: Some(container.to_owned()),
-        ..Step::new(
-            "wait for systemd",
-            "timeout",
-            args.map(str::to_owned).to_vec(),
-        )
-    }
+    Step::machine("wait for systemd", container, MachineAct::WaitBooted)
 }
 
 /// Where a boot stands, from one answer of `systemctl is-system-running`.
@@ -758,59 +1277,8 @@ pub fn boot_state(out: &Output) -> Boot {
     Boot::Waiting(state)
 }
 
-/// Ask until the boot is over. Stops when it does not end within
-/// [`BOOT_LIMIT`]: the steps after this one need a machine that is up.
-fn wait_for_boot<R: Runner>(
-    runner: &R,
-    step: &Step,
-    container: &str,
-    say: &mut impl FnMut(&str),
-) -> Result<(), String> {
-    let mut spent = Duration::ZERO;
-    let mut seen = String::new();
-    loop {
-        let began = Instant::now();
-        let out = runner
-            .ask(step.program, &step.args)
-            // A question the runner could not answer at all ends the wait:
-            // asking again would wait as long, and the machine is not there
-            // to say anything. The line names the step and the timeout.
-            .map_err(|e| format!("{}: {container}: {e}", step.what))?;
-        let state = match boot_state(&out) {
-            Boot::Done => return Ok(()),
-            Boot::Degraded => {
-                say(&format!(
-                    "{}: {container} is degraded, a unit failed",
-                    step.what
-                ));
-                return Ok(());
-            }
-            Boot::Waiting(state) => state,
-        };
-        if state != seen {
-            say(&format!("{}: {state}", step.what));
-            seen = state;
-        }
-        spent += began.elapsed() + BOOT_PAUSE;
-        if spent >= BOOT_LIMIT {
-            return Err(format!(
-                "{}: container {container} has not booted after {} seconds, \
-                 last state: {seen}; `incus exec {container} -- systemctl list-jobs` \
-                 shows what it waits for",
-                step.what,
-                BOOT_LIMIT.as_secs(),
-            ));
-        }
-        runner.pause(BOOT_PAUSE);
-    }
-}
-
 /// The user's numeric ids on the machine, for the files pushed to it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Ids {
-    pub uid: u32,
-    pub gid: u32,
-}
+pub use crate::machines::Ids;
 
 /// Where a machine offering SSH keeps its rules for sshd.
 pub const SSHD_RULES: &str = "/etc/ssh/sshd_config.d/10-industry.conf";
@@ -822,11 +1290,7 @@ pub fn machine_extra_steps(
     m: &Machine<'_>,
     ids: Ids,
     extra: &settings::FactoryMachine,
-) -> Vec<Step> {
-    let incus = |what: &str, cmd: &[&str]| {
-        let args = m.root(cmd);
-        Step::new(what, "incus", args)
-    };
+) -> Result<Vec<Step>, String> {
     let mut packages: Vec<&str> = extra.packages.iter().map(String::as_str).collect();
     let ssh = !extra.ssh_keys.is_empty();
     if ssh && !packages.contains(&"openssh-server") {
@@ -834,9 +1298,7 @@ pub fn machine_extra_steps(
     }
     let mut steps = Vec::new();
     if !packages.is_empty() {
-        let installed = [&["dpkg", "-s"][..], &packages[..]].concat();
-        let installed = m.root(&installed);
-        let installed: Vec<&str> = installed.iter().map(String::as_str).collect();
+        let installed = root_ask("dpkg", &[&["-s"][..], &packages[..]].concat())?;
         let install = [
             &[
                 "env",
@@ -851,9 +1313,15 @@ pub fn machine_extra_steps(
         ]
         .concat();
         steps.push(
-            incus("refresh the package index", &["apt-get", "update", "-q"]).unless(&installed),
+            root_step(m, "refresh the package index", &["apt-get", "update", "-q"])?
+                .within(APT_BOUND)?
+                .unless_in(m.name, installed.clone()),
         );
-        steps.push(incus("install the factory's packages", &install).unless(&installed));
+        steps.push(
+            root_step(m, "install the factory's packages", &install)?
+                .within(APT_BOUND)?
+                .unless_in(m.name, installed),
+        );
     }
     if ssh {
         let home = m.home();
@@ -866,8 +1334,8 @@ pub fn machine_extra_steps(
         let authorized = format!("{home}/.ssh/authorized_keys");
         let dot_ssh = format!("{home}/.ssh");
         steps.extend([
-            incus("write sshd's rules", &["tee", SSHD_RULES]).input(rules),
-            incus("check sshd's rules", &["sshd", "-t"]),
+            root_step(m, "write sshd's rules", &["tee", SSHD_RULES])?.input(rules),
+            root_step(m, "check sshd's rules", &["sshd", "-t"])?,
             // As the factory's user: root writing in a directory that user
             // owns would follow a link planted there.
             as_user(
@@ -876,14 +1344,14 @@ pub fn machine_extra_steps(
                 &home,
                 "make ~/.ssh",
                 &["install", "-d", "-m", "700", "--", &dot_ssh],
-            ),
+            )?,
             as_user(
                 m,
                 ids,
                 &home,
                 "write the keys that may log in",
                 &["tee", "--", &authorized],
-            )
+            )?
             .input(keys),
             as_user(
                 m,
@@ -891,15 +1359,16 @@ pub fn machine_extra_steps(
                 &home,
                 "close the keys file",
                 &["chmod", "600", "--", &authorized],
-            ),
-            incus("offer SSH", &["systemctl", "enable", "--now", "ssh"]),
-            incus(
+            )?,
+            root_step(m, "offer SSH", &systemd::argv("enable", &["--now"], "ssh"))?,
+            root_step(
+                m,
                 "start sshd with its rules",
-                &["systemctl", "restart", "ssh"],
-            ),
+                &systemd::argv("restart", &[], "ssh"),
+            )?,
         ]);
     }
-    steps
+    Ok(steps)
 }
 
 /// The key every tehas release is signed with: tehas `host/release/minisign.pub`,
@@ -950,39 +1419,23 @@ pub fn check_step(dir: &Path, key: &Path) -> Step {
 /// checks the tarball, makes the user and prepares the machine with that
 /// release's `bootstrap.sh`, then puts the release in `~/tehas/versions/<tag>`
 /// with `~/tehas/current` pointing at it.
-pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Vec<Step> {
+pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Result<Vec<Step>, String> {
     let install = format!("{RELEASE_DIR}/install");
-    vec![
-        Step::incus(
+    Ok(vec![
+        root_step(
+            m,
             "clear the release directory on the machine",
-            &m.root(&["rm", "-rf", "--", RELEASE_DIR])
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-        ),
+            &["rm", "-rf", "--", RELEASE_DIR],
+        )?,
         // The installer apt-gets minisign before that release's bootstrap.sh
         // refreshes the package index, and a fresh image has none.
-        Step::incus(
-            "refresh the package index",
-            &m.root(&["apt-get", "update", "-q"])
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-        ),
-        Step::new(
-            "push the release",
-            "incus",
-            vec![
-                "file".into(),
-                "push".into(),
-                "--recursive".into(),
-                dir.display().to_string(),
-                format!("{}/var/tmp/", m.name),
-            ],
-        ),
-        Step::incus(
+        root_step(m, "refresh the package index", &["apt-get", "update", "-q"])?
+            .within(APT_BOUND)?,
+        push_tree(m, "push the release", dir, "/var/tmp/")?,
+        root_step(
+            m,
             &format!("install tehas {tag}"),
-            &m.root(&[
+            &[
                 "sh",
                 &install,
                 "--version",
@@ -990,22 +1443,19 @@ pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Vec<Step> {
                 "--from",
                 RELEASE_DIR,
                 m.user,
-            ])
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-        ),
-    ]
+            ],
+        )?
+        .within(INSTALL_BOUND)?,
+    ])
 }
 
-/// The incus command that exits 0 when the machine runs tehas `tag` from a
-/// release: `~/tehas/current` is the installer's link to it.
-pub fn at_tag(m: &Machine<'_>, tag: &str) -> Vec<String> {
-    m.root(&[
-        "sh",
-        "-c",
-        &format!("test \"$(readlink -- {})\" = versions/{tag}", m.current()),
-    ])
+/// Whether the machine runs tehas `tag` from a release: `~/tehas/current`
+/// is the installer's link to it. A machine that is not there yet answers
+/// no.
+pub fn at_tag<R: Runner>(runner: &R, m: &Machine<'_>, tag: &str) -> bool {
+    let test = format!("test \"$(readlink -- {})\" = versions/{tag}", m.current());
+    m.ask_root(runner, "sh", &["-c", &test])
+        .is_ok_and(|ran| ran.ended.ok())
 }
 
 /// What `tehas setup` is given: the factory's required settings, from its
@@ -1086,8 +1536,6 @@ impl Setup {
             &i.repo,
             "--labelers",
             &i.labellers.join(" "),
-            "--control-issue",
-            &i.control.to_string(),
             "--provider",
             &i.provider,
             "--model",
@@ -1138,8 +1586,8 @@ pub struct Sources<'a> {
     pub env: &'a Path,
     /// The private key of the factory's GitHub App, when it names one.
     pub app_key: Option<&'a Path>,
-    /// Switch the factory's MCP server on: it is in `[workshop]` or a managed
-    /// factory of `[concierge]`, and its tokens carry the switch and the keys.
+    /// Switch the factory's MCP server on: it is in `[workshop]`, and its
+    /// tokens carry the switch and the key.
     pub mcp: bool,
 }
 
@@ -1166,23 +1614,8 @@ pub fn instance_on_machine(user: &str) -> String {
     format!("/home/{user}/.config/tehas/instance")
 }
 
-/// Ask `step` and return its standard output, or say why it failed: the
-/// `what` of the step is the name said when the command did not work. The
-/// step is asked, not run, so a caller that needs its answer keeps it instead
-/// of sending it to the terminal. `ask_as_user` is this for a step built by
-/// [`as_user`], which is the common case.
-pub fn ask_step<R: Runner>(runner: &R, step: &Step) -> Result<Vec<u8>, String> {
-    let out = runner
-        .ask(step.program, &step.args)
-        .map_err(|e| format!("{}: {e}", step.what))?;
-    if !out.ok() {
-        return Err(format!("{}: {}", step.what, out.failure()));
-    }
-    Ok(out.stdout)
-}
-
-/// One command as the factory's user, whose answer the command needs: the
-/// step `as_user` builds, asked rather than run.
+/// One command as the factory's user, whose answer the command needs: what
+/// it printed when it exits 0, or why not in the words of `what`.
 pub fn ask_as_user<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -1191,7 +1624,10 @@ pub fn ask_as_user<R: Runner>(
     what: &str,
     cmd: &[&str],
 ) -> Result<Vec<u8>, String> {
-    ask_step(runner, &as_user(m, ids, cwd, what, cmd))
+    let run = m
+        .user_run(ids, cwd, cmd)
+        .map_err(|e| format!("{what}: {e}"))?;
+    m.ask_in(runner, what, &run)
 }
 
 /// `tehas <args>` as a command for [`as_user`], the arguments built by
@@ -1202,38 +1638,67 @@ pub fn tehas_cmd(args: &[String]) -> Vec<&str> {
         .collect()
 }
 
-/// A command as the factory's user, in `cwd`, with its systemd user manager
-/// reachable: tehas enables and restarts its units. runuser is no login, so
-/// the tools tehas's bootstrap puts in the user's home are named on PATH:
-/// `gh` and the pinned tools in `~/tehas/bin` and `~/.local/bin`, and the
-/// cargo that builds tehas's programs from a checkout in `~/.cargo/bin`.
-pub fn as_user(m: &Machine<'_>, ids: Ids, cwd: &str, what: &str, cmd: &[&str]) -> Step {
-    let runtime = format!("/run/user/{}", ids.uid);
-    let home = m.home();
-    let path = format!(
-        "PATH={home}/tehas/bin:{home}/.local/bin:{home}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-    );
-    let mut args: Vec<String> = [
-        "exec",
+/// A command as the factory's user, in `cwd`, its output on the terminal:
+/// as a question of [`ask_as_user`] does, with the same reach of the
+/// user's systemd manager and the same PATH.
+pub fn as_user(
+    m: &Machine<'_>,
+    ids: Ids,
+    cwd: &str,
+    what: &str,
+    cmd: &[&str],
+) -> Result<Step, String> {
+    let run = m
+        .user_run(ids, cwd, cmd)
+        .map_err(|e| format!("{what}: {e}"))?;
+    Ok(Step::machine(
+        what,
         m.name,
-        "--cwd",
-        cwd,
-        "--env",
-        &format!("XDG_RUNTIME_DIR={runtime}"),
-        "--env",
-        &format!("DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus"),
-        "--env",
-        &path,
-        "--",
-        "runuser",
-        "-u",
-        m.user,
-        "--",
-    ]
-    .map(str::to_owned)
-    .to_vec();
-    args.extend(cmd.iter().map(|a| (*a).to_owned()));
-    Step::new(what, "incus", args)
+        MachineAct::Exec(streamed(run, STEP_BOUND)),
+    ))
+}
+
+/// The command line of a question as the factory's user, for adopt's
+/// `tehas state check`: through the machine port Incus's own refusal is a
+/// fault, and that reading changes adopt's words, so it stays here until
+/// IND-G1 slice 13. The adapter writes it.
+pub fn as_user_line(
+    m: &Machine<'_>,
+    ids: Ids,
+    cwd: &str,
+    cmd: &[&str],
+    project: Option<&str>,
+) -> Result<HostLine, String> {
+    let run = m.user_run(ids, cwd, cmd)?;
+    let p = crate::incus::argv::Project::new(project.map(str::to_owned));
+    let line = crate::incus::argv::exec(&p, m.name, &run)
+        .ok_or("a limit in the machine is at least one second")?;
+    Ok(HostLine {
+        program: line.program(),
+        args: line.args().to_vec(),
+    })
+}
+
+/// A shell line on the host that pipes the output of `feed`, a host command
+/// quoted by its caller, into `cmd` as the factory's user in `cwd`, and fails
+/// when either side does: adopt's move of the state. The adapter writes it.
+pub fn as_user_fed(
+    m: &Machine<'_>,
+    ids: Ids,
+    cwd: &str,
+    feed: &str,
+    cmd: &[&str],
+    project: Option<&str>,
+) -> Result<HostLine, String> {
+    let run = m.user_run(ids, cwd, cmd)?;
+    let feed = HostCommand::shell(feed).map_err(|e| e.to_string())?;
+    let p = crate::incus::argv::Project::new(project.map(str::to_owned));
+    let line = crate::incus::argv::run_fed(&p, &feed, m.name, &run)
+        .ok_or("a limit in the machine is at least one second")?;
+    Ok(HostLine {
+        program: line.program(),
+        args: line.args().to_vec(),
+    })
 }
 
 /// The install in three parts, for what a failure puts back.
@@ -1253,9 +1718,9 @@ pub struct Parts {
 /// commands: for a checkout `bootstrap.sh` and `install.sh`, as root and
 /// then as the factory's user; for a release `tehas setup` as the user, the
 /// release itself having been installed by [`release_steps`].
-pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> {
-    let p = install_parts(m, ids, src);
-    [p.prepare, p.apply, p.finish].concat()
+pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Vec<Step>, String> {
+    let p = install_parts(m, ids, src)?;
+    Ok([p.prepare, p.apply, p.finish].concat())
 }
 
 /// The instance files tehas reads, and where each is taken from. Only what
@@ -1284,25 +1749,12 @@ pub struct InstancePush<'a> {
 /// image on what the factory's files say now and not on what they said
 /// before. A name outside [`settings::instance_files`] pushes nothing: it would be an
 /// absolute path or a `../` on the destination of an `incus file push`.
-pub fn instance_push_steps(m: &Machine<'_>, ids: Ids, push: &InstancePush<'_>) -> Vec<Step> {
-    let uid = ids.uid.to_string();
-    let gid = ids.gid.to_string();
+pub fn instance_push_steps(
+    m: &Machine<'_>,
+    ids: Ids,
+    push: &InstancePush<'_>,
+) -> Result<Vec<Step>, String> {
     let instance = instance_on_machine(m.user);
-    let incus = |what: &str, args: Vec<String>| Step::new(what, "incus", args);
-    let push_step = |from: &Path, to: &str, mode: &str| {
-        vec![
-            "file".into(),
-            "push".into(),
-            from.display().to_string(),
-            format!("{}{to}", m.name),
-            "--uid".into(),
-            uid.clone(),
-            "--gid".into(),
-            gid.clone(),
-            "--mode".into(),
-            mode.into(),
-        ]
-    };
     push.files
         .iter()
         .filter(|f| settings::instance_files().any(|n| n == f.as_str()))
@@ -1312,9 +1764,12 @@ pub fn instance_push_steps(m: &Machine<'_>, ids: Ids, push: &InstancePush<'_>) -
                 (settings::MODELS, Some(models)) => models.to_path_buf(),
                 _ => push.dir.join(f),
             };
-            incus(
+            push_private(
+                m,
+                ids,
                 &format!("push {f}"),
-                push_step(&from, &format!("{instance}/{f}"), "0600"),
+                &from,
+                &format!("{instance}/{f}"),
             )
         })
         .collect()
@@ -1356,6 +1811,7 @@ pub fn upgrade_files(
             app_id,
             millwright,
             concurrency: size.concurrency,
+            slice_containers: f.cycles,
         },
     );
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
@@ -1416,67 +1872,42 @@ impl UpgradeFiles {
         ids: Ids,
         say: &mut impl FnMut(&str),
     ) -> Result<(), String> {
-        run_steps(runner, &self.push_steps(m, ids), say)
+        run_steps(runner, &self.push_steps(m, ids)?, say)
     }
 
     /// The pushes themselves, for a test that names each step. A caller that
     /// runs them runs them with [`run_steps`] while holding `self`: steps
     /// outliving `self` name a file that is gone, so production goes through
     /// [`UpgradeFiles::run`], which keeps them in one statement.
-    pub fn push_steps(&self, m: &Machine<'_>, ids: Ids) -> Vec<Step> {
+    pub fn push_steps(&self, m: &Machine<'_>, ids: Ids) -> Result<Vec<Step>, String> {
         let instance = InstancePush {
             dir: &self.dir,
             files: &self.files,
             instance_env: &self.work.0.join("instance.env"),
             models: None,
         };
-        let mut steps = instance_push_steps(m, ids, &instance);
-        steps.push(Step::new(
+        let mut steps = instance_push_steps(m, ids, &instance)?;
+        steps.push(push_private(
+            m,
+            ids,
             "push the tokens",
-            "incus",
-            vec![
-                "file".into(),
-                "push".into(),
-                self.work.0.join("env").display().to_string(),
-                format!("{}{}/.config/tehas/env", m.name, m.home()),
-                "--uid".into(),
-                ids.uid.to_string(),
-                "--gid".into(),
-                ids.gid.to_string(),
-                "--mode".into(),
-                "0600".into(),
-            ],
-        ));
-        steps
+            &self.work.0.join("env"),
+            &format!("{}/.config/tehas/env", m.home()),
+        )?);
+        Ok(steps)
     }
 }
 
 /// [`install_steps`], in its [`Parts`].
-pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
+pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Parts, String> {
     let home = m.home();
     let platform = m.platform();
     let current = m.current();
     let config = format!("{home}/.config/tehas");
     let instance = instance_on_machine(m.user);
     let owner = format!("{}:{}", m.user, m.user);
-    let uid = ids.uid.to_string();
-    let gid = ids.gid.to_string();
-    let root = |args: &[&str]| m.root(args);
-    let push = |from: &Path, to: &str, mode: &str| {
-        vec![
-            "file".into(),
-            "push".into(),
-            from.display().to_string(),
-            format!("{}{to}", m.name),
-            "--uid".into(),
-            uid.clone(),
-            "--gid".into(),
-            gid.clone(),
-            "--mode".into(),
-            mode.into(),
-        ]
-    };
-    let incus = |what: &str, args: Vec<String>| Step::new(what, "incus", args);
+    let root = |what: &str, cmd: &[&str]| root_step(m, what, cmd);
+    let user = |cwd: &str, what: &str, cmd: &[&str]| as_user(m, ids, cwd, what, cmd);
 
     let mut steps = Vec::new();
     if let From::Checkout {
@@ -1484,22 +1915,11 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
         replace,
     } = &src.from
     {
-        let push_checkout = |what: &str, to: &str| {
-            incus(
-                what,
-                vec![
-                    "file".into(),
-                    "push".into(),
-                    "--recursive".into(),
-                    from.display().to_string(),
-                    format!("{}{to}/", m.name),
-                ],
-            )
-        };
+        let push_checkout = |what: &str, to: &str| push_tree(m, what, from, &format!("{to}/"));
         let staging = staging(m.user);
-        steps.push(incus(
+        steps.push(root(
             "make ~/tehas",
-            root(&[
+            &[
                 "install",
                 "-d",
                 "-o",
@@ -1507,42 +1927,43 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
                 "-g",
                 m.user,
                 &format!("{home}/tehas"),
-            ]),
-        ));
+            ],
+        )?);
         if *replace {
             steps.extend([
-                incus(
+                root(
                     "clear the staging directory",
-                    root(&["rm", "-rf", "--", &staging]),
-                ),
-                incus(
+                    &["rm", "-rf", "--", &staging],
+                )?,
+                root(
                     "make the staging directory",
-                    root(&["install", "-d", "-o", m.user, "-g", m.user, &staging]),
-                ),
-                push_checkout("push the new platform checkout", &staging),
-                incus(
+                    &["install", "-d", "-o", m.user, "-g", m.user, &staging],
+                )?,
+                push_checkout("push the new platform checkout", &staging)?,
+                root(
                     "set the old checkout aside",
-                    root(&["mv", "-T", &platform, &format!("{staging}/old")]),
-                ),
-                incus(
+                    &["mv", "-T", &platform, &format!("{staging}/old")],
+                )?,
+                root(
                     "put the new checkout in place",
-                    root(&["mv", "-T", &format!("{staging}/platform"), &platform]),
-                ),
+                    &["mv", "-T", &format!("{staging}/platform"), &platform],
+                )?,
             ]);
         } else {
-            steps.push(Step {
-                unless: Some(root(&["test", "-d", &format!("{platform}/.git")])),
-                ..push_checkout("push the platform checkout", &format!("{home}/tehas"))
-            });
+            let there = root_ask("test", &["-d", &format!("{platform}/.git")])?;
+            steps.push(
+                push_checkout("push the platform checkout", &format!("{home}/tehas"))?
+                    .unless_in(m.name, there),
+            );
         }
-        steps.push(incus(
+        steps.push(root(
             "give the checkout to the factory user",
-            root(&["chown", "-R", &owner, &platform]),
-        ));
+            &["chown", "-R", &owner, &platform],
+        )?);
     }
-    steps.push(incus(
+    steps.push(root(
         "make ~/.config/tehas",
-        root(&[
+        &[
             "install",
             "-d",
             "-m",
@@ -1554,17 +1975,15 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
             &format!("{home}/.config"),
             &config,
             &instance,
-        ]),
-    ));
+        ],
+    )?);
     let prepare = std::mem::take(&mut steps);
     let mut finish = Vec::new();
     // Starts what `adopt` stopped, as tehas's operating.md does after a
     // restore: every enabled timer and path. A unit
     // that runs is left alone. The MCP unit is not in the list: it is
     // started below, with its key.
-    let start_units = as_user(
-        m,
-        ids,
+    let start_units = user(
         &home,
         "start the enabled timers and paths",
         &[
@@ -1574,23 +1993,19 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
              'tehas-*.timer' 'tehas-*.path' \
              | cut -d' ' -f1 | xargs -r systemctl --user start",
         ],
-    );
+    )?;
     // The cleaner makes the state store's daily backup (tehas `store
     // upkeep`), and install.sh installs its timer without enabling it, as
     // tehas setup does. Enabled here, the start below runs it.
-    let enable_cleaner = as_user(
-        m,
-        ids,
+    let enable_cleaner = user(
         &home,
         "enable the cleaner's timer",
         &["systemctl", "--user", "enable", CLEAN_TIMER],
-    );
+    )?;
     // tehas never starts the router, and it is what serves the previews
     // (tehas host/docs/edge.md). Their timer says it is wanted.
     // A router that runs is left alone unless its address changed.
-    let start_router = as_user(
-        m,
-        ids,
+    let start_router = user(
         &home,
         "start the edge router where it is wanted",
         &[
@@ -1602,23 +2017,23 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
                  docker compose -f {home}/tehas/edge/router.compose.yaml up -d"
             ),
         ],
-    );
+    )?;
     let instance = InstancePush {
         dir: src.instance,
         files: src.instance_files,
         instance_env: src.instance_env,
         models: src.models,
     };
-    steps.extend(instance_push_steps(m, ids, &instance));
+    steps.extend(instance_push_steps(m, ids, &instance)?);
     steps.extend([
-        incus(
+        push_private(
+            m,
+            ids,
             "point tehas at the instance",
-            push(src.instance_dir, &format!("{config}/instance-dir"), "0600"),
-        ),
-        incus(
-            "push the tokens",
-            push(src.env, &format!("{config}/env"), "0600"),
-        ),
+            src.instance_dir,
+            &format!("{config}/instance-dir"),
+        )?,
+        push_private(m, ids, "push the tokens", src.env, &format!("{config}/env"))?,
     ]);
     if let Some(key) = src.app_key {
         // From a release, tehas setup installs the key; from a checkout
@@ -1627,38 +2042,34 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
             From::Release { .. } => app_key_for_setup(m.user),
             From::Checkout { .. } => app_key_on_machine(m.user),
         };
-        steps.push(incus("push the app's key", push(key, &to, "0600")));
+        steps.push(push_private(m, ids, "push the app's key", key, &to)?);
     }
     match &src.from {
         From::Checkout { .. } => {
-            let user = |what: &str, cmd: &[&str]| as_user(m, ids, &platform, what, cmd);
+            let user = |what: &str, cmd: &[&str]| user(&platform, what, cmd);
+            let bootstrap = Run {
+                cwd: Some(GuestPath::new(&platform).map_err(|e| e.to_string())?),
+                ..root_ask("./bootstrap.sh", &["root", m.user])?
+            };
             steps.extend([
-                Step {
-                    args: [
-                        "exec",
-                        m.name,
-                        "--cwd",
-                        &platform,
-                        "--",
-                        "./bootstrap.sh",
-                        "root",
-                        m.user,
-                    ]
-                    .map(str::to_owned)
-                    .to_vec(),
-                    ..incus("bootstrap.sh root", Vec::new())
-                },
-                user("bootstrap.sh user", &["./bootstrap.sh", "user"]),
-                user("bootstrap.sh check", &["./bootstrap.sh", "check"]),
-                Step {
-                    last_error: true,
-                    ..user("install.sh", &["./install.sh"])
-                },
+                Step::machine(
+                    "bootstrap.sh root",
+                    m.name,
+                    MachineAct::Exec(streamed(bootstrap, BOOTSTRAP_BOUND)),
+                ),
+                user("bootstrap.sh user", &["./bootstrap.sh", "user"])?.within(BOOTSTRAP_BOUND)?,
+                user("bootstrap.sh check", &["./bootstrap.sh", "check"])?
+                    .within(BOOTSTRAP_BOUND)?,
+                user("install.sh", &["./install.sh"])?
+                    .within(INSTALL_BOUND)?
+                    .last_line(),
             ]);
             finish.push(enable_cleaner.clone());
             finish.push(start_units.clone());
             finish.push(start_router.clone());
-            finish.push(user("install.sh --check", &["./install.sh", "--check"]));
+            finish.push(
+                user("install.sh --check", &["./install.sh", "--check"])?.within(INSTALL_BOUND)?,
+            );
         }
         From::Release { setup } => {
             // tehas is not on the user's PATH before its first install, so
@@ -1667,37 +2078,32 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
             let mut cmd = vec![tehas.as_str()];
             let args = setup.args();
             cmd.extend(args.iter().map(String::as_str));
-            steps.push(Step {
-                last_error: true,
-                ..as_user(m, ids, &home, "tehas setup", &cmd)
-            });
+            steps.push(
+                user(&home, "tehas setup", &cmd)?
+                    .within(SETUP_BOUND)?
+                    .last_line(),
+            );
             if src.app_key.is_some() {
-                finish.push(incus(
+                finish.push(root(
                     "remove the app key setup was given",
-                    root(&["rm", "-f", "--", &app_key_for_setup(m.user)]),
-                ));
+                    &["rm", "-f", "--", &app_key_for_setup(m.user)],
+                )?);
             }
             finish.push(enable_cleaner);
             finish.push(start_units);
             finish.push(start_router);
-            let check = as_user(
-                m,
-                ids,
-                &current,
-                "install.sh --check",
-                &["./install.sh", "--check"],
-            );
+            let check = ["./install.sh", "--check"];
             // tehas setup on a machine that has a tehas, and tehas update,
             // leave the tools at the pins of the tree before: a release that
             // moves host/versions.env names `./bootstrap.sh user` as its
             // adopter action, and the check fails on Dependencies until it
             // runs. It runs only when the check does not pass, so a machine
             // at its pins is not rebuilt.
-            finish.push(Step {
-                unless: Some(check.args.clone()),
-                ..as_user(m, ids, &current, LEVEL_TOOLS, &["./bootstrap.sh", "user"])
-            });
-            finish.push(check);
+            let passes = m.user_run(ids, &current, &check)?;
+            let level = user(&current, LEVEL_TOOLS, &["./bootstrap.sh", "user"])?
+                .within(BOOTSTRAP_BOUND)?;
+            finish.push(level.unless_in(m.name, passes));
+            finish.push(user(&current, "install.sh --check", &check)?.within(INSTALL_BOUND)?);
         }
     }
     if src.mcp {
@@ -1706,39 +2112,33 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
         // enable --now, so a run again starts it with the key it was given.
         let unit = "tehas-mcp.service";
         finish.extend([
-            as_user(
-                m,
-                ids,
+            user(
                 &home,
                 "switch the MCP server on",
                 &["systemctl", "--user", "enable", unit],
-            ),
-            as_user(
-                m,
-                ids,
+            )?,
+            user(
                 &home,
                 "start the MCP server with the key",
                 &["systemctl", "--user", "restart", unit],
-            ),
+            )?,
         ]);
     } else {
-        // A factory taken out of [workshop] and [concierge] has an env with no
+        // A factory taken out of [workshop] has an env with no
         // keys, but its server keeps the ones it started with until it is
         // restarted, and then stays stopped. One the factory's own env
         // switches on starts again on that env. Nothing that is off starts.
-        finish.push(as_user(
-            m,
-            ids,
+        finish.push(user(
             &home,
             "restart a running MCP server on the new env",
             &["sh", "-c", RESTART_MCP_SH],
-        ));
+        )?);
     }
-    Parts {
+    Ok(Parts {
         prepare,
         apply: steps,
         finish,
-    }
+    })
 }
 
 /// The step of a release's install that brings the tools level with the
@@ -1768,29 +2168,25 @@ pub fn kept_on_machine(user: &str) -> String {
 pub fn previous<R: Runner>(runner: &R, m: &Machine<'_>, ids: Ids) -> Result<Vec<String>, String> {
     let config = format!("{}/.config/tehas", m.home());
     let kept = kept_on_machine(m.user);
-    let list = as_user(
-        m,
-        ids,
-        &m.home(),
-        "list the factory's files",
-        &[
-            "find",
-            &config,
-            "-mindepth",
-            "1",
-            "-maxdepth",
-            "2",
-            "-printf",
-            "%P\n",
-        ],
-    );
-    let out = runner
-        .ask(list.program, &list.args)
-        .map_err(|e| format!("{}: {e}", list.what))?;
-    if !out.ok() {
-        return Err(format!("{}: {}", list.what, out.failure()));
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
+    let what = "list the factory's files";
+    let list = m
+        .user_run(
+            ids,
+            &m.home(),
+            &[
+                "find",
+                &config,
+                "-mindepth",
+                "1",
+                "-maxdepth",
+                "2",
+                "-printf",
+                "%P\n",
+            ],
+        )
+        .map_err(|e| format!("{what}: {e}"))?;
+    let out = m.ask_in(runner, what, &list)?;
+    let text = String::from_utf8_lossy(&out);
     let found: Vec<&str> = text.lines().collect();
     let left = "industry-kept";
     if found
@@ -1815,9 +2211,9 @@ pub fn previous<R: Runner>(runner: &R, m: &Machine<'_>, ids: Ids) -> Result<Vec<
 
 /// Copy `kept`, of [`REPLACED`], aside as the factory's user, before anything
 /// is pushed. Nothing when there is nothing to keep: a first create.
-pub fn keep_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Vec<Step> {
+pub fn keep_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Result<Vec<Step>, String> {
     if kept.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let config = format!("{}/.config/tehas", m.home());
     let dir = kept_on_machine(m.user);
@@ -1826,22 +2222,22 @@ pub fn keep_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Vec<Step> {
     cp.push(format!("{dir}/"));
     let cp: Vec<&str> = cp.iter().map(String::as_str).collect();
     let home = m.home();
-    vec![
+    Ok(vec![
         as_user(
             m,
             ids,
             &home,
             "make the place for the previous files",
             &["mkdir", "-m", "700", "--", &dir],
-        ),
-        as_user(m, ids, &home, "keep the previous files", &cp),
-    ]
+        )?,
+        as_user(m, ids, &home, "keep the previous files", &cp)?,
+    ])
 }
 
 /// Remove what this run pushed and put `kept` back, as the factory's user.
 /// With nothing kept, the first create's files are removed and nothing is
 /// put back.
-pub fn restore_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Vec<Step> {
+pub fn restore_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Result<Vec<Step>, String> {
     let config = format!("{}/.config/tehas", m.home());
     let dir = kept_on_machine(m.user);
     let home = m.home();
@@ -1855,39 +2251,39 @@ pub fn restore_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Vec<Step> {
         &home,
         "remove the files this run pushed",
         &rm,
-    )];
+    )?];
     if !kept.is_empty() {
         let mut mv = vec!["mv".to_owned(), "-t".to_owned(), config, "--".to_owned()];
         mv.extend(kept.iter().map(|k| format!("{dir}/{k}")));
         let mv: Vec<&str> = mv.iter().map(String::as_str).collect();
         steps.extend([
-            as_user(m, ids, &home, "put the previous files back", &mv),
+            as_user(m, ids, &home, "put the previous files back", &mv)?,
             as_user(
                 m,
                 ids,
                 &home,
                 "remove the empty place they were kept",
                 &["rmdir", "--", &dir],
-            ),
+            )?,
         ]);
     }
-    steps
+    Ok(steps)
 }
 
 /// Remove the copies once tehas has taken the new files, or when keeping
 /// them failed before anything was pushed.
-pub fn forget_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Vec<Step> {
+pub fn forget_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Result<Vec<Step>, String> {
     if kept.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let dir = kept_on_machine(m.user);
-    vec![as_user(
+    Ok(vec![as_user(
         m,
         ids,
         &m.home(),
         "remove the copies of the previous files",
         &["rm", "-rf", "--", &dir],
-    )]
+    )?])
 }
 
 /// Run the install, keeping the factory's previous files until tehas has
@@ -1901,44 +2297,48 @@ fn apply<R: Runner>(
     src: &Sources<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    let parts = install_parts(m, ids, src);
+    let parts = install_parts(m, ids, src)?;
     run_steps(runner, &parts.prepare, say)?;
     let kept = previous(runner, m, ids)?;
-    if let Err(e) = run_steps(runner, &keep_steps(m, ids, &kept), say) {
+    // The steps that put the files back are made before any is pushed: a
+    // failure is put back by steps that cannot fail to be made.
+    let restore = restore_steps(m, ids, &kept)?;
+    let forget = forget_steps(m, ids, &kept)?;
+    if let Err(e) = run_steps(runner, &keep_steps(m, ids, &kept)?, say) {
         // Nothing is pushed yet: the files in place are the previous ones.
-        return Err(match run_steps(runner, &forget_steps(m, ids, &kept), say) {
+        return Err(match run_steps(runner, &forget, say) {
             Ok(()) => e,
             Err(f) => format!("{e}; {f}"),
         });
     }
     if let Err(e) = run_steps(runner, &parts.apply, say) {
-        return Err(
-            match (
-                run_steps(runner, &restore_steps(m, ids, &kept), say),
-                kept.is_empty(),
-            ) {
-                (Ok(()), false) => format!(
-                    "{e}; the previous files are back in place ({})",
-                    kept.join(", ")
-                ),
-                (Ok(()), true) => {
-                    format!("{e}; nothing was there before, so the files pushed are removed")
-                }
-                (Err(r), false) => format!(
-                    "{e}; putting the previous files back failed too ({r}): they are in {} on {}",
-                    kept_on_machine(m.user),
-                    m.name
-                ),
-                (Err(r), true) => format!("{e}; removing the files pushed failed too ({r})"),
-            },
-        );
+        return Err(match (run_steps(runner, &restore, say), kept.is_empty()) {
+            (Ok(()), false) => format!(
+                "{e}; the previous files are back in place ({})",
+                kept.join(", ")
+            ),
+            (Ok(()), true) => {
+                format!("{e}; nothing was there before, so the files pushed are removed")
+            }
+            (Err(r), false) => format!(
+                "{e}; putting the previous files back failed too ({r}): they are in {} on {}",
+                kept_on_machine(m.user),
+                m.name
+            ),
+            (Err(r), true) => format!("{e}; removing the files pushed failed too ({r})"),
+        });
     }
-    run_steps(runner, &forget_steps(m, ids, &kept), say)?;
+    run_steps(runner, &forget, say)?;
     // Before the timers start: a slice behind the size gives each cycle
     // less memory than its gate needs.
     say("check tehas.slice against the size");
     check_slice(runner, m)?;
     run_steps(runner, &parts.finish, say)
+}
+
+/// What a step says when what it makes is there already.
+pub fn already_done(what: &str) -> String {
+    format!("{what}: already done")
 }
 
 /// Run `steps` in order. Stops at the first that fails and says which.
@@ -1948,24 +2348,64 @@ pub fn run_steps<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     for step in steps {
-        if let Some(check) = &step.unless {
-            let there = runner.ask(step.check, check).is_ok_and(|o| o.ok());
-            if there {
-                say(&format!("{}: already done", step.what));
-                continue;
-            }
-        }
-        say(&step.what);
-        if let Some(container) = &step.boot_of {
-            wait_for_boot(runner, step, container, say)?;
+        if step.unless.as_ref().is_some_and(|p| holds(runner, p)) {
+            say(&already_done(&step.what));
             continue;
         }
-        let out = match &step.stdin {
-            Some(text) => runner.input(step.program, &step.args, text.as_bytes()),
-            None if step.last_error => runner.run_last_error(step.program, &step.args, &step.env),
-            None => runner.run_env(step.program, &step.args, &step.env),
+        let line = match &step.act {
+            Act::Host(line) => line,
+            Act::Machine { on, act } => {
+                // The port takes none of these: a secret given here would be
+                // dropped, not sent, and a bound belongs to the `Run` the
+                // act carries.
+                if !step.env.is_empty()
+                    || step.stdin.is_some()
+                    || step.last_error
+                    || step.within.is_some()
+                {
+                    return Err(format!(
+                        "{}: a step on the machine takes no environment, input, last line or bound",
+                        step.what
+                    ));
+                }
+                on_machine(&runner.machines(), &step.what, on, act, say)?;
+                continue;
+            }
+        };
+        // A bound is not kept with an input: the step runs through `input`,
+        // which this loop gives no bound, and the bound would go unheard.
+        // Refused like the machine guard above: a caller that wants both
+        // says which one it means.
+        if step.within.is_some() && step.stdin.is_some() {
+            return Err(format!(
+                "{}: a step with a bound of its own takes no input",
+                step.what
+            ));
         }
-        .map_err(|e| format!("{}: {e}", step.what))?;
+        say(&step.what);
+        let (program, args) = (line.program, &line.args);
+        let out = match &step.stdin {
+            Some(text) => runner
+                .input(program, args, text.as_bytes())
+                .map_err(|e| format!("{}: {e}", step.what))?,
+            // A run that keeps its last line waits its own bound, or the
+            // bound on a run: it is asked with one either way, so a runner
+            // without a clock of its own still sees it.
+            None if step.last_error => runner
+                .run_last_error_within(program, args, &step.env, step.within.unwrap_or(STEP_BOUND))
+                .map_err(|e| match step.within {
+                    Some(_) => bound_failure(&step.what, e),
+                    None => format!("{}: {e}", step.what),
+                })?,
+            None => match step.within {
+                Some(bound) => runner
+                    .run_env_within(program, args, &step.env, bound)
+                    .map_err(|e| bound_failure(&step.what, e))?,
+                None => runner
+                    .run_env(program, args, &step.env)
+                    .map_err(|e| format!("{}: {e}", step.what))?,
+            },
+        };
         if !out.ok() {
             return Err(format!("{}: {}", step.what, out.failure()));
         }
@@ -1973,24 +2413,142 @@ pub fn run_steps<R: Runner>(
     Ok(())
 }
 
+/// How the failure of a step that carries a bound of its own is said. A
+/// command cut off at its bound is a write whose end no one saw: it may
+/// still be running, or its work may be done. The machine port carries the
+/// same truth in `Sent::Maybe`; a host step says it in its line, so a
+/// retry or a rollback after a bound starts from that reading. Any other
+/// failure keeps its own words: a command that could not start did not run.
+fn bound_failure(what: &str, e: io::Error) -> String {
+    if e.kind() == io::ErrorKind::TimedOut {
+        format!("{what}: {e}: it may still be running or done")
+    } else {
+        format!("{what}: {e}")
+    }
+}
+
+/// Whether what `probe` asks holds.
+fn holds<R: Runner>(runner: &R, probe: &Probe) -> bool {
+    match probe {
+        Probe::Host(line) => runner.ask(line.program, &line.args).is_ok_and(|o| o.ok()),
+        Probe::Machine { on, run } => Target::of(on).is_ok_and(|t| {
+            runner
+                .machines()
+                .exec(&t, run)
+                .is_ok_and(|ran| ran.ended.ok())
+        }),
+        Probe::Nic { on, has } => Target::of(on).is_ok_and(|t| {
+            runner
+                .machines()
+                .nic(&t)
+                .is_ok_and(|nic| nic.is_some_and(|n| has.is_none_or(|w| n.covers(&w))))
+        }),
+    }
+}
+
+/// One change on a factory's machine, said as a step of its own is. A
+/// launch and the device say what they did once the port has answered,
+/// since the port asks first whether there is anything to do.
+fn on_machine(
+    port: &impl Machines,
+    what: &str,
+    on: &str,
+    act: &MachineAct,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let failed = |f: Fault| format!("{what}: {f}");
+    let t = Target::of(on).map_err(|e| format!("{what}: {e}"))?;
+    let done = already_done(what);
+    match act {
+        MachineAct::Launch(spec) => match port.launch(&t, spec) {
+            Ok(()) => say(what),
+            Err(Fault::Refused(Refusal::Exists, _)) => say(&done),
+            Err(f) => {
+                say(what);
+                return Err(failed(f));
+            }
+        },
+        MachineAct::Start => {
+            say(what);
+            port.start(&t).map_err(failed)?;
+        }
+        MachineAct::WaitBooted => {
+            say(what);
+            let booted = port
+                .wait_booted(&t, BOOT_LIMIT, &mut |state| {
+                    say(&format!("{what}: {state}"))
+                })
+                .map_err(failed)?;
+            if booted == MachineBoot::Degraded {
+                say(&format!("{what}: {on} is degraded, a unit failed"));
+            }
+        }
+        MachineAct::Isolate => {
+            match port.set_nic(&t, &ISOLATED) {
+                Ok(OwnNic::Had) => say(&done),
+                Ok(OwnNic::Made) => say(what),
+                Err(f) => {
+                    say(what);
+                    return Err(failed(f));
+                }
+            }
+            say(ISOLATE_SAID);
+        }
+        MachineAct::SetNic(nic) => {
+            say(what);
+            port.set_nic(&t, nic).map_err(failed)?;
+        }
+        MachineAct::Exec(run) => {
+            say(what);
+            let ran = port.exec(&t, run).map_err(failed)?;
+            if !ran.ended.ok() {
+                return Err(format!("{what}: {}", ran.failure()));
+            }
+        }
+        MachineAct::Push { from, to, tree } => {
+            say(what);
+            port.push(&t, from, to, *tree).map_err(failed)?;
+        }
+        MachineAct::Put { to, body } => {
+            say(what);
+            port.put(&t, to, body).map_err(failed)?;
+        }
+        MachineAct::InstallProgram { from, name } => {
+            say(what);
+            port.install_program(&t, from, name).map_err(failed)?;
+            say(&format!("put {} in place", name.as_str()));
+        }
+    }
+    Ok(())
+}
+
+/// A machine of `cpus` and `memory_gib` as the port takes it.
+fn size_of(cpus: u32, memory_gib: u32) -> Result<Size, String> {
+    let cpus = u16::try_from(cpus).map_err(|_| format!("{cpus} CPUs is too many"))?;
+    let mib = memory_gib
+        .checked_mul(1024)
+        .ok_or_else(|| format!("{memory_gib} GiB is too much"))?;
+    Size::new(cpus, mib).map_err(|e| e.to_string())
+}
+
+/// What a factory's machine is launched with.
+fn factory_spec(image: &str, cpus: u32, memory_gib: u32) -> Result<MachineSpec, String> {
+    Ok(MachineSpec {
+        image: Image::new(image).map_err(|e| e.to_string())?,
+        size: size_of(cpus, memory_gib)?,
+        apparmor: None,
+        nic: ISOLATED,
+        kind: Kind::Factory,
+    })
+}
+
 /// The user's ids on the machine.
 pub fn ids<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Ids, String> {
-    let read = |flag: &str| -> Result<u32, String> {
-        let out = runner
-            .ask("incus", &m.root(&["id", flag, m.user]))
-            .map_err(|e| e.to_string())?;
-        if !out.ok() {
-            return Err(format!("id {flag} {}: {}", m.user, out.failure()));
-        }
-        String::from_utf8_lossy(&out.stdout)
-            .trim()
-            .parse()
-            .map_err(|_| format!("id {flag} {}: not a number", m.user))
-    };
-    Ok(Ids {
-        uid: read("-u")?,
-        gid: read("-g")?,
-    })
+    let user = UserName::new(m.user).map_err(|e| e.to_string())?;
+    runner
+        .machines()
+        .ids(&m.target()?, &user)
+        .map_err(|e| e.to_string())
 }
 
 /// The tokens every factory gets, in industry's secrets.
@@ -2134,61 +2692,29 @@ pub fn check_mcp_keys(
     secrets: &Path,
     name: &str,
 ) -> Result<(), String> {
-    let (chat, concierge) = mcp_readers(settings, name);
-    if chat || concierge {
+    if mcp_readers(settings, name) {
         let all = tokens(secrets, repo, name)?;
-        with_mcp("", &all, name, chat, concierge)?;
+        with_mcp("", &all, name)?;
     }
     Ok(())
 }
 
-/// The tokens of a factory that is in `[workshop]`, or is a managed factory of
-/// `[concierge]`: `tokens` with its MCP server switched on and given the
-/// factory's keys from industry's secrets (`all`), a full key that the chat
-/// reads with and a dashboard key that the concierge reads with. tehas reads
-/// them from `~/.config/tehas/env`; a line of the secrets that sets any of
-/// [`settings::MCP_SETTINGS`] is left out, so the server has industry's keys
+/// The tokens of a factory that is in `[workshop]`: `tokens` with its MCP
+/// server switched on and given the factory's key from industry's secrets
+/// (`all`), a full key that the chat reads with. tehas reads it from
+/// `~/.config/tehas/env`; a line of the secrets that sets any of
+/// [`settings::MCP_SETTINGS`] is left out, so the server has industry's key
 /// alone.
-pub fn with_mcp(
-    tokens: &str,
-    all: &str,
-    name: &str,
-    chat: bool,
-    concierge: bool,
-) -> Result<String, String> {
-    let full = chat
-        .then(|| mcp_key(all, name, "[workshop]", &settings::mcp_key_env(name)))
-        .transpose()?;
-    let dashboard_env = settings::concierge_mcp_key_env(name);
-    let dashboard = concierge
-        .then(|| mcp_key(all, name, "[concierge]", &dashboard_env))
-        .transpose()?;
-    // tehas stops its server on a key in both lists.
-    if dashboard.is_some() && dashboard == full {
-        return Err(format!(
-            "{dashboard_env}: this is the factory's full MCP key too; a key has one scope"
-        ));
-    }
+pub fn with_mcp(tokens: &str, all: &str, name: &str) -> Result<String, String> {
+    let full = mcp_key(all, name, "[workshop]", &settings::mcp_key_env(name))?;
     let mut out: String = tokens
         .lines()
         .filter(|l| sets(l).is_none_or(|n| !settings::MCP_SETTINGS.contains(&n)))
         .map(|l| format!("{l}\n"))
         .collect();
-    if chat {
-        out.push_str("# Set by industry: the chat reads this factory through its MCP server.\n");
-    }
-    if concierge {
-        out.push_str(
-            "# Set by industry: the concierge reads this factory through its MCP server.\n",
-        );
-    }
+    out.push_str("# Set by industry: the chat reads this factory through its MCP server.\n");
     out.push_str("TEHAS_MCP=1\n");
-    if let Some(key) = full {
-        out.push_str(&format!("{}={key}\n", MCP_KEYS));
-    }
-    if let Some(key) = dashboard {
-        out.push_str(&format!("{}={key}\n", MCP_DASHBOARD_KEYS));
-    }
+    out.push_str(&format!("{}={full}\n", MCP_KEYS));
     Ok(out)
 }
 
@@ -2325,7 +2851,7 @@ pub fn pool_has_servers(
 
 /// The factory's `~/.config/tehas/env` from industry's tokens (`all`), as
 /// `create` pushes it: [`factory_tokens`], the MCP switch and keys when
-/// `[workshop]` or `[concierge]` reads the factory, and `industry_version`,
+/// `[workshop]` reads the factory, and `industry_version`,
 /// the release industry runs.
 fn env_tokens(
     settings: &settings::Settings,
@@ -2335,9 +2861,8 @@ fn env_tokens(
     industry_version: &str,
 ) -> Result<String, String> {
     let mut tokens = factory_tokens(all, name, gateway)?;
-    let (chat, concierge) = mcp_readers(settings, name);
-    if chat || concierge {
-        tokens = with_mcp(&tokens, all, name, chat, concierge)?;
+    if mcp_readers(settings, name) {
+        tokens = with_mcp(&tokens, all, name)?;
     }
     Ok(with_industry_version(&tokens, industry_version))
 }
@@ -2420,14 +2945,12 @@ pub fn install<R: Runner>(
     if !unset.is_empty() {
         return Err(unset.join("\n"));
     }
-    let size = settings
-        .sizes
-        .get(&f.size)
-        .ok_or_else(|| format!("{name}: no size {}", f.size))?;
+    let size = &f.limits;
     let settings::Backend::Incus {
         user,
         image,
         source,
+        ..
     } = &settings.backend;
     pool_has_servers(settings, f)?;
     let models = settings::view::push::models(settings, f)?;
@@ -2443,11 +2966,8 @@ pub fn install<R: Runner>(
     let model_lines = settings.model_lines(f)?;
     let env_text = settings::view::push::with_lines(&repo_text, &model_lines);
     let all_tokens = tokens(secrets, repo, name)?;
-    // What is no longer used is said first, once; what is refused stops the
-    // command before it touches a machine or GitHub.
-    for line in settings::obsolete(&all_tokens) {
-        say(&line);
-    }
+    // What is refused stops the command before it touches a machine or
+    // GitHub.
     let refused = settings::refused_secrets(&all_tokens);
     if !refused.is_empty() {
         return Err(refused.join("\n"));
@@ -2463,8 +2983,7 @@ pub fn install<R: Runner>(
         gateway_providers.as_deref(),
         industry_version,
     )?;
-    let (chat, concierge) = mcp_readers(settings, name);
-    let mcp = chat || concierge;
+    let mcp = mcp_readers(settings, name);
     let instance_files = settings::view::push::files(f, true);
     let m = Machine {
         name,
@@ -2517,6 +3036,7 @@ pub fn install<R: Runner>(
                     app_id: app.id,
                     millwright: apps.millwright.as_deref(),
                     concurrency: size.concurrency,
+                    slice_containers: f.cycles,
                 },
             ),
         )
@@ -2527,28 +3047,28 @@ pub fn install<R: Runner>(
         settings::Source::Checkout { platform } => {
             let checkout = work.0.join("platform");
             say(&format!("clone the platform at {}", f.tag));
-            let clone: Vec<String> = [
+            let checkout_text = checkout.display().to_string();
+            let words = crate::git::argv(&[
                 "clone",
                 "--quiet",
                 "--branch",
                 &f.tag,
                 "--",
                 platform,
-                &checkout.display().to_string(),
-            ]
-            .map(str::to_owned)
-            .to_vec();
+                &checkout_text,
+            ]);
+            let clone = strings(&words[1..]);
             let out = runner
-                .run("git", &clone)
+                .run(words[0], &clone)
                 .map_err(|e| format!("clone the platform: {e}"))?;
             if !out.ok() {
                 return Err(format!("clone the platform: {}", out.failure()));
             }
             write_instance_env()?;
             resize(runner, &m, say)?;
-            run_steps(runner, &machine_steps(&m), say)?;
+            run_steps(runner, &machine_steps(&m)?, say)?;
             let ids = ids(runner, &m)?;
-            run_steps(runner, &machine_extra_steps(&m, ids, &f.machine), say)?;
+            run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
             let src = Sources {
                 from: From::Checkout {
                     platform: &checkout,
@@ -2584,10 +3104,8 @@ pub fn install<R: Runner>(
             };
             // A machine already at the tag needs no download and no
             // installer: tehas update moved it there, or an earlier create
-            // did. A machine that is not there yet answers no.
-            let installed = runner
-                .ask("incus", &at_tag(&m, &f.tag))
-                .is_ok_and(|o| o.ok());
+            // did.
+            let installed = at_tag(runner, &m, &f.tag);
             let dir = work.0.join("tehas-release");
             if !installed {
                 std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -2603,18 +3121,18 @@ pub fn install<R: Runner>(
             }
             write_instance_env()?;
             resize(runner, &m, say)?;
-            run_steps(runner, &machine_steps(&m), say)?;
+            run_steps(runner, &machine_steps(&m)?, say)?;
             if installed {
                 say(&format!("tehas {} is installed", f.tag));
             } else {
-                run_steps(runner, &release_steps(&m, &dir, &f.tag), say)?;
+                run_steps(runner, &release_steps(&m, &dir, &f.tag)?, say)?;
             }
             let ids = ids(runner, &m)?;
             let pushed = std::fs::read_to_string(&instance_env_file)
                 .map_err(|e| format!("{}: {e}", instance_env_file.display()))?;
             factory_settings_check(runner, &m, ids, &f.tag, &pushed, say)
                 .map_err(|e| format!("{}: {e}", repo_env.display()))?;
-            run_steps(runner, &machine_extra_steps(&m, ids, &f.machine), say)?;
+            run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
             let src = Sources {
                 from: From::Release { setup: &setup },
                 instance: &f.dir,
@@ -2656,20 +3174,15 @@ pub fn factory_settings_check<R: Runner>(
     };
     let console = format!("{}/{CONSOLE}", m.current());
     let home = m.home();
-    let step = |what: &str, args: Vec<String>| {
+    let run = |what: &str, args: Vec<String>| {
         let mut cmd = vec![console.as_str()];
         cmd.extend(args.iter().map(String::as_str));
-        as_user(m, ids, &home, what, &cmd)
+        m.user_run(ids, &home, &cmd)
+            .map_err(|e| format!("{what}: {e}"))
     };
-    let ask = step("ask tehas for its settings rules", rules_args());
-    let out = runner
-        .ask(ask.program, &ask.args)
-        .map_err(|e| format!("{}: {e}", ask.what))?;
-    if !out.ok() {
-        return Err(format!("{}: {}", ask.what, out.failure()));
-    }
-    let rules = Rules::parse(&String::from_utf8_lossy(&out.stdout))
-        .map_err(|e| format!("{}: {e}", ask.what))?;
+    let asked = "ask tehas for its settings rules";
+    let out = m.ask_in(runner, asked, &run(asked, rules_args())?)?;
+    let rules = Rules::read(&out).map_err(|e| format!("{asked}: {e}"))?;
     let values = settings::envfile::parse(pushed);
     let mut refused: Vec<String> = rules
         .unset_required(&values)
@@ -2689,26 +3202,21 @@ pub fn factory_settings_check<R: Runner>(
     let pairs = rules.to_check(&values);
     let input =
         valid_input(&pairs).ok_or("a value holds a NUL, which tehas cannot be asked about")?;
-    let mut check = step("check instance.env with tehas's rules", valid_args());
+    let checked = "check instance.env with tehas's rules";
+    let mut check = run(checked, valid_args())?;
     // The console checks a path against the factory's trees only when it is
     // told them, and it is told them on its own environment.
-    let at = check
-        .args
-        .iter()
-        .position(|a| a == "--")
-        .ok_or("the command as the factory's user has no end of options")?;
-    let told = trees
-        .iter()
-        .flat_map(|(name, path)| ["--env".to_owned(), format!("{name}={path}")]);
-    check.args.splice(at..at, told);
-    let out = runner
-        .input(check.program, &check.args, &input)
-        .map_err(|e| format!("{}: {e}", check.what))?;
-    if !out.ok() {
-        return Err(format!("{}: {}", check.what, out.failure()));
+    for (name, path) in &trees {
+        let name = EnvName::new(name).map_err(|e| format!("{checked}: {e}"))?;
+        check.env.push((name, path.clone()));
     }
-    let answers =
-        valid_answers(&out.stdout, pairs.len()).map_err(|e| format!("{}: {e}", check.what))?;
+    // Names and values joined by NULs, all from `&str`: text, which
+    // redact's Secret holds.
+    let input =
+        String::from_utf8(input).map_err(|_| format!("{checked}: the input is not text"))?;
+    check.stdin = Some(Secret::new(input));
+    let out = m.ask_in(runner, checked, &check)?;
+    let answers = valid_answers(&out, pairs.len()).map_err(|e| format!("{checked}: {e}"))?;
     for ((name, _), why) in pairs.iter().zip(answers) {
         if let Some(why) = why {
             refused.push(format!("{name}: {why}"));

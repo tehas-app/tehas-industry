@@ -1,4 +1,4 @@
-//! What industry-fleet reads of the settings: the industries of `[fleet]`,
+//! The fleet's part of the settings: the industries of `[fleet]`,
 //! the factories of each with the release each is set to, and the
 //! factories' user on their machines.
 //!
@@ -37,7 +37,7 @@ pub struct Industry {
     pub tag: Option<String>,
 }
 
-/// The fleet as industry-fleet reads it.
+/// The fleet, as the settings give it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fleet {
     /// The industries, by name. Never empty.

@@ -55,6 +55,26 @@ fn the_store_holds_one_deck_for_the_session_and_the_page() {
     );
 }
 
+/// A row that does not read is an error, not an empty deck: a caller told
+/// "nothing waits" by a corrupted row would answer that or, worse, write
+/// the emptiness back. An absent key stays the ordinary empty.
+#[test]
+fn a_waits_row_that_does_not_read_is_an_error() {
+    let d = dir("waits-poison");
+    let db = d.join("chat.db");
+    Store::open(&db).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute(
+        "INSERT INTO kv (factory, key, value) VALUES ('acme', 'waits', 'not json')",
+        [],
+    )
+    .unwrap();
+    let store = Store::open(&db).unwrap();
+    let e = store.waits("acme").err().unwrap();
+    assert!(e.contains("waits"), "{e}");
+    assert!(store.waits("other").unwrap().kept(1_700_000_000).is_empty());
+}
+
 fn dir(tag: &str) -> testing::TestDir {
     testing::TestDir::new(&format!("industry-waits-{tag}"))
 }

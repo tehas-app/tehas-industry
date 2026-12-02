@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use decision::Priority;
 use factory_api::{History, LimitShow};
 use industry_loop::tick::{Memory, raise_events, tick};
+use industry_loop::usage_db::UsageDb;
 use serde_json::{Value, json};
 use wire::events::witness::{LimitSource, Witness, line_events};
 use wire::events::{Builder, Dispatcher, Envelope, Heard, Name, rfc3339};
@@ -96,7 +97,7 @@ fn history_reads(fake: &Fake) -> usize {
 /// One turn and its events.
 async fn turn(fake: &Fake, m: &mut Memory, at: i64, events: &Dispatcher) -> Vec<String> {
     let s = settings(1, &[("a", Priority::Normal)]);
-    let mut log = tick(fake, &s, None, m, at).await;
+    let mut log = tick(fake, &s, None, &UsageDb, m, at).await;
     log.extend(raise_events(fake, m, at, events).await);
     log
 }

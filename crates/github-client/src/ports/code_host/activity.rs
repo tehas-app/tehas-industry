@@ -32,14 +32,13 @@ use tehas_ports::{
     Account, At, ChangeEvent, ChangeHappened, ChangeNo, Outcome, Refusal, Took, Unread, Window,
 };
 
+use super::super::REST_PAGE;
 use super::super::identity::account_of;
-use super::super::issue_reads::ACCOUNT;
+use super::super::issue_reads::{ACCOUNT, MALFORMED};
+use super::super::rest_shapes::Who;
 use super::super::site::Handle;
 use super::super::words;
-use super::changes::{at, malformed};
-
-/// The most events one question gives.
-const PAGE: u32 = 100;
+use super::changes::at;
 
 /// The timeline's kinds this question asks who and when of, beside the
 /// commit, the review, the comment and the two mark events, which it asks
@@ -149,15 +148,6 @@ struct Timeline {
 }
 
 #[derive(Deserialize)]
-struct Who {
-    #[serde(rename = "__typename")]
-    kind: String,
-    login: String,
-    #[serde(rename = "databaseId", default)]
-    id: Option<u64>,
-}
-
-#[derive(Deserialize)]
 struct Author {
     user: Option<Who>,
 }
@@ -194,7 +184,7 @@ type Item = (ChangeHappened, Option<Account>, Option<At>, Option<At>);
 /// How many events a window asks in one question, or `Unsupported`.
 fn last_of(window: Window) -> Result<u32, Outcome> {
     match window {
-        Window::Last(n) if n.get() <= PAGE => Ok(n.get()),
+        Window::Last(n) if n.get() <= REST_PAGE => Ok(n.get()),
         _ => Err(Outcome::Refused(Refusal::Unsupported)),
     }
 }
@@ -214,11 +204,7 @@ impl Handle {
         // GitHub names a number it holds no pull request of in an error,
         // which `graphql_read` reads as `NotFound`; a null with none is no
         // answer.
-        let pull = data
-            .repository
-            .ok_or_else(malformed)?
-            .pull
-            .ok_or_else(malformed)?;
+        let pull = data.repository.ok_or(MALFORMED)?.pull.ok_or(MALFORMED)?;
         if pull.number != no.get() {
             return Err(Outcome::Unread(Unread::Inconsistent));
         }
@@ -232,7 +218,7 @@ impl Handle {
         for e in &pull.timeline.nodes {
             match e.kind.as_str() {
                 "PullRequestCommit" => {
-                    let c = e.commit.as_ref().ok_or_else(malformed)?;
+                    let c = e.commit.as_ref().ok_or(MALFORMED)?;
                     let when = c.committed_date.as_deref().map(at).transpose()?;
                     let by = account(c.author.as_ref().and_then(|a| a.user.as_ref()));
                     read.push((ChangeHappened::Pushed, by, when, when));
@@ -301,7 +287,7 @@ pub(crate) fn dated(times: &[Option<At>]) -> Result<Vec<At>, Outcome> {
     let mut before = None;
     let mut out = Vec::with_capacity(times.len());
     for (i, t) in times.iter().enumerate() {
-        let when = t.or(next[i]).or(before).ok_or_else(malformed)?;
+        let when = t.or(next[i]).or(before).ok_or(MALFORMED)?;
         if t.is_some() {
             before = *t;
         }

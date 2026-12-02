@@ -44,6 +44,37 @@ fn foreman_and_chat_create_are_unknown_commands() {
     }
 }
 
+/// The concierge's commands went with it in 2.0: each falls to the usage,
+/// as any unknown command does.
+#[test]
+fn the_concierges_commands_are_unknown_commands() {
+    let w = World::new();
+    let with_repo = |verb: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_industry"))
+            .args(["concierge", verb, "--repo"])
+            .arg(&w.repo)
+            .arg("--secrets")
+            .arg(&w.secrets)
+            .output()
+            .unwrap()
+    };
+    let bare = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_industry"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for out in [
+        with_repo("create"),
+        bare(&["concierge", "status"]),
+        bare(&["concierge"]),
+    ] {
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(64), "{err}");
+        assert!(err.contains("usage"), "{err}");
+    }
+}
+
 /// main.rs reads the host's record of the skills repositories,
 /// `host::skill_repos::installed`, and gives it to the workshop's container:
 /// service-containers reads no host record of its own (I7 step 13), so a

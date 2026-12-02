@@ -22,3 +22,41 @@ pub mod release;
 pub mod settings_phase;
 pub mod skill_repos;
 pub mod upgrade;
+
+use std::io;
+
+use provision::backend::Output;
+use provision::create::{Runner, System};
+use provision::{BridgeProbe, IncusMachines, Local, MachineHost};
+
+/// provision's runner, with the host's side of the machine port: its tools,
+/// storage, bridge and profile, and the probe on the bridge. [`System`]
+/// passes the Incus adapter in; a test gives a fake world, or the adapter
+/// over its own runner.
+pub trait HostRunner: Runner {
+    fn host(&self) -> impl MachineHost + BridgeProbe + '_
+    where
+        Self: Sized;
+
+    /// Run `cmd` on the host as `user`, quietly, and return what it
+    /// printed: the same outcome as [`Runner::ask`]. `cmd`'s first word is
+    /// the program. The line it runs is the adapter's to write
+    /// ([`provision::host_as_user`]): a caller asks who and what, never how
+    /// (IND-G3 host rows S2).
+    fn ask_as(&self, user: &str, cmd: &[String]) -> io::Result<Output> {
+        let line = provision::host_as_user(user, cmd);
+        self.ask(line.program, &line.args)
+    }
+}
+
+impl HostRunner for System {
+    fn host(&self) -> impl MachineHost + BridgeProbe + '_ {
+        IncusMachines::new(Local)
+    }
+}
+
+impl HostRunner for provision::create::OnProject {
+    fn host(&self) -> impl MachineHost + BridgeProbe + '_ {
+        IncusMachines::new(Local).with_project(self.project.clone())
+    }
+}

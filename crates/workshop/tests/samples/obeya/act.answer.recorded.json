@@ -5,7 +5,7 @@
     "issue": 434,
     "title": "Issue 434",
     "url": "https://github.com/acme/acme-web/issues/434",
-    "you": "janit",
+    "you": "jules",
     "managed": true,
     "state": {
       "says": "Waiting on an answer",
@@ -86,8 +86,8 @@
         "id": 1,
         "at": 0,
         "kind": "press",
-        "who": "janit",
-        "text": "janit answered: option:1",
+        "who": "jules",
+        "text": "jules answered: option:1",
         "logged": null
       }
     ],
@@ -99,7 +99,7 @@
       {
         "id": "opened",
         "at": 1000000,
-        "who": "janit",
+        "who": "jules",
         "kind": "opened",
         "text": "Shaped with the ticket wizard.\n\nWhat issue 434 asks for.",
         "url": "https://github.com/acme/acme-web/issues/434",
@@ -131,7 +131,7 @@
     "pending": {
       "kind": "answer",
       "choice": "option:1",
-      "by": "janit",
+      "by": "jules",
       "at": 0,
       "stale": false
     },

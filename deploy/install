@@ -1,18 +1,15 @@
 #!/bin/sh
 # Install industry's programs from a signed release, as root.
 #
-#   sh install [--version vX.Y.Z] --app-id N --app-key-file FILE
-#   sh install [--version vX.Y.Z] [--token-file FILE]
+#   sh install [--version vX.Y.Z]
 #
-# The release repository is private, so the download needs a token that can
-# read it. Give the industry's GitHub App: --app-id and --app-key-file (the
-# app's .pem file) make a token of its installation here, with openssl and
-# curl. That is how industry itself reads its releases from then on.
-# --token-file (or GH_TOKEN) is a user's token, for the first download of a
-# host that has no app yet; industry never keeps or uses it after that. A
-# token is never a command-line argument, and neither is the key: the files
-# are named, not read into one. Needs gh, minisign, tar and sha256sum; on
-# Debian and Ubuntu it installs gh and minisign when they are missing.
+# The release is downloaded with no credential, from the object storage the
+# release workflow copies each release to (tehas-industry#1824): public
+# read, listing off. Its root is provision::layout::release::ROOT;
+# crates/provision/tests/it/downloads.rs checks that they match. Without
+# --version, the newest stable release, which <root>/latest names. Needs
+# curl, minisign, tar and sha256sum; on Debian and Ubuntu it installs curl
+# and minisign when they are missing.
 #
 # The tarball is checked against its sha256 file and against industry's
 # release key, written below, with a trusted comment that must name this
@@ -23,12 +20,12 @@
 # Exit: 0 installed, 64 a bad argument, 77 not root, 1 a failure.
 set -eu
 
-REPO=tehas-app/tehas-industry
+ROOT=https://idfq4.upcloudobjects.com/tehas-releases/tehas-industry
 # deploy/minisign.pub; scripts/pack-release_test.sh checks that they match.
 KEY=RWTyiIpr7n8pMvilZm9foZBFAh1WzqZhuKSmHvN55msS4+pNfml9KMw1
 # The host's programs of crates/industry/src/release-programs, in its order;
 # crates/industry-host/tests/it/host_release.rs checks that they match.
-PROGRAMS="industry industry-gateway industry-workshop industry-mcp industry-millwright industry-concierge industry-wizard industry-patrol"
+PROGRAMS="industry industry-gateway industry-workshop industry-mcp industry-millwright industry-wizard"
 # Where industry workshop create takes workshop's skills from.
 SKILLS=/usr/local/share/industry/skills
 
@@ -38,67 +35,23 @@ die() {
 }
 
 version=
-token_file=
-app_id=
-app_key_file=
 while [ $# -gt 0 ]; do
   case $1 in
     --version) [ $# -ge 2 ] || die "--version needs a tag" 64; version=$2; shift 2 ;;
-    --token-file) [ $# -ge 2 ] || die "--token-file needs a file" 64; token_file=$2; shift 2 ;;
-    --app-id) [ $# -ge 2 ] || die "--app-id needs the app's ID" 64; app_id=$2; shift 2 ;;
-    --app-key-file) [ $# -ge 2 ] || die "--app-key-file needs a file" 64; app_key_file=$2; shift 2 ;;
     *) die "unknown argument: $1" 64 ;;
   esac
 done
 
 [ "$(id -u)" = 0 ] || die "run it as root" 77
-case $app_id in '' | *[!0-9]*) [ -z "$app_id" ] || die "--app-id is a number" 64 ;; esac
-[ -z "$app_id$app_key_file" ] || { [ -n "$app_id" ] && [ -n "$app_key_file" ]; } ||
-  die "--app-id and --app-key-file go together" 64
-[ -z "$app_id" ] || [ -z "$token_file" ] || die "give the app or --token-file, not both" 64
-
-# The URL-safe base64 of stdin, without padding, as a JSON Web Token has it.
-b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
-
-# A token of the app's installation on the release repository's owner. The
-# app's JSON Web Token goes to curl on its stdin, never on a command line.
-app_token() {
-  command -v openssl >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 ||
-    die "--app-id needs openssl and curl"
-  [ -r "$app_key_file" ] || die "cannot read $app_key_file"
-  now=$(date +%s)
-  head=$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | b64url)
-  body=$(printf '{"iat":%s,"exp":%s,"iss":"%s"}' $((now - 60)) $((now + 540)) "$app_id" | b64url)
-  sig=$(printf '%s.%s' "$head" "$body" | openssl dgst -sha256 -sign "$app_key_file" -binary | b64url) ||
-    die "cannot sign with $app_key_file"
-  [ -n "$sig" ] || die "cannot sign with $app_key_file"
-  auth="Authorization: Bearer $head.$body.$sig"
-  inst=$(printf '%s\n' "$auth" | curl -fsS --max-time 30 -H @- -H 'Accept: application/vnd.github+json' \
-    "https://api.github.com/repos/$REPO/installation") || die "the app is not installed on $REPO's owner"
-  id=$(printf '%s' "$inst" | sed -n 's/^[^0-9]*"id": *\([0-9][0-9]*\).*/\1/p' | head -n 1)
-  [ -n "$id" ] || die "GitHub's answer has no installation"
-  made=$(printf '%s\n' "$auth" | curl -fsS --max-time 30 -X POST -H @- -H 'Accept: application/vnd.github+json' \
-    "https://api.github.com/app/installations/$id/access_tokens") || die "cannot make a token of the app"
-  printf '%s' "$made" | sed -n 's/.*"token": *"\([^"]*\)".*/\1/p' | head -n 1
-}
-
-if [ -n "$app_id" ]; then
-  GH_TOKEN=$(app_token)
-  [ -n "$GH_TOKEN" ] || die "GitHub's answer has no token"
-elif [ -n "$token_file" ]; then
-  GH_TOKEN=$(cat "$token_file") || die "cannot read $token_file"
-fi
-[ -n "${GH_TOKEN:-}" ] || die "no token: give --app-id and --app-key-file, or set GH_TOKEN or give --token-file"
-export GH_TOKEN
 
 missing=
-for tool in gh minisign tar sha256sum; do
+for tool in curl minisign tar sha256sum; do
   command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
 done
 if [ -n "$missing" ] && [ -e /etc/debian_version ]; then
-  apt-get update -q && apt-get install -y -q gh minisign
+  apt-get update -q && apt-get install -y -q curl minisign
 fi
-for tool in gh minisign tar sha256sum; do
+for tool in curl minisign tar sha256sum; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
 done
 
@@ -107,16 +60,24 @@ case $(uname -m) in
   aarch64 | arm64) arch=aarch64 ;;
   *) die "no release is built for $(uname -m)" ;;
 esac
+get() { curl -fsS --proto '=https' --tlsv1.2 --retry 3 --max-time 900 "$@"; }
 if [ -z "$version" ]; then
-  version=$(gh release view -R "$REPO" --json tagName -q .tagName) || die "cannot read the latest release"
+  version=$(get "$ROOT/latest") || die "cannot read the newest release from $ROOT/latest"
+  # latest names a stable release only, as industry upgrade reads it.
+  case $version in *-*) die "$ROOT/latest names a pre-release: $version" ;; esac
 fi
-case $version in v[0-9]*.[0-9]*.[0-9]*) ;; *) die "not a release tag: $version" 64 ;; esac
+case $version in
+  v[0-9]*.[0-9]*.[0-9]* | v[0-9]*.[0-9]*.[0-9]*-alpha.[0-9]* | v[0-9]*.[0-9]*.[0-9]*-beta.[0-9]* | v[0-9]*.[0-9]*.[0-9]*-rc.[0-9]*) ;;
+  *) die "not a release tag: $version" 64 ;;
+esac
+case $version in *[!0-9A-Za-z.-]*) die "not a release tag: $version" 64 ;; esac
 
 name=industry-$version-linux-$arch.tar.gz
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-gh release download "$version" -R "$REPO" -D "$dir" -p "$name" -p "$name.sha256" -p "$name.minisig" ||
-  die "cannot download $name"
+for f in "$name" "$name.sha256" "$name.minisig"; do
+  get -o "$dir/$f" "$ROOT/$version/$f" || die "cannot download $ROOT/$version/$f"
+done
 (cd "$dir" && sha256sum -c "$name.sha256" >/dev/null) || die "$name does not match its sha256"
 said=$(minisign -V -P "$KEY" -m "$dir/$name" -x "$dir/$name.minisig") || die "$name: the signature does not hold"
 printf '%s\n' "$said" | grep -qx "Trusted comment: industry $version $name" ||

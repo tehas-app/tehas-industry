@@ -73,9 +73,10 @@ use tehas_ports::{
     At, Blueprint, BlueprintNo, Board, BoardAsk, Bound, ChangeAsk, ChangeDigest, ChangeFilter,
     ChangeItem, ChangeNo, ChangeState, ChangeStates, ChangedFile, Depth, Filter, Got, HappenedKind,
     OpenWork, Outcome, Ref, Refusal, RepoPath, Report, Reports, TargetId, Ticket, TicketDigest,
-    TicketEvent, TicketKey, TicketState, Tickets, Took, WebLink, Whole, Window, WorkItem,
+    TicketEvent, TicketKey, Tickets, Took, WebLink, Whole, Window, WorkItem,
 };
 
+use super::REST_PAGE;
 use super::blueprints::{BlueprintNode, Take, comments_page, edited};
 use super::board_cache::{self, BoardCache, Served};
 use super::code_host::changes::{Node as PullNode, Paged, changes_query, read_whole};
@@ -85,6 +86,7 @@ use super::issue_reads::{
 };
 use super::marker_text;
 use super::pools::Asked;
+use super::rest_shapes::RestFile;
 use super::site::Cred;
 use super::tickets::{
     HistoryNode, Narrow, TicketNode, beside_fields, digest_fields, history_fields, narrow, number,
@@ -119,7 +121,7 @@ pub(crate) const OPEN_PULLS: u32 = 1000;
 const ACTIVITY_LAST_MAX: u32 = 100;
 
 /// The files one REST page of a change gives.
-pub(crate) const FILES_PAGE: u32 = 100;
+pub(crate) const FILES_PAGE: u32 = REST_PAGE;
 
 /// The open changes one page of `open_changes` asks when it asks their
 /// files or closing blueprints with them, as 1.x's reviews read: GitHub
@@ -559,14 +561,6 @@ struct HeadNode {
     head_ref_oid: String,
 }
 
-/// One file of a REST answer of a change's files.
-#[derive(Deserialize)]
-struct FileNode {
-    filename: String,
-    additions: u32,
-    deletions: u32,
-}
-
 /// The blueprints a change closes, each with its ticket's digest.
 type Closed = Vec<(Blueprint, Option<TicketDigest>)>;
 
@@ -917,57 +911,9 @@ impl Items {
         whole: &Typed,
     ) -> Got<Ticket> {
         let key = ticket_key(n)?;
-        let digest = self.digest(&node.digest)?;
-        let closer = match digest.state {
-            TicketState::Open => None,
-            _ => match node.closes.whole()?.last() {
-                Some(e) => match self.event(e, None)?.what {
-                    tehas_ports::Happened::Closed { closer, .. } => closer,
-                    _ => None,
-                },
-                None => None,
-            },
-        };
-        let bot = self.h.shared.bot();
-        let assignees = node
-            .assignees
-            .one_page()?
-            .iter()
-            .map(|a| account(a, bot))
-            .collect();
-        let parts = node
-            .sub_issues
-            .one_page()?
-            .iter()
-            .map(|p| self.part(p))
-            .collect::<Got<Vec<_>>>()?;
-        let blockers = node
-            .blocked_by
-            .one_page()?
-            .iter()
-            .map(|b| self.blocker(b))
-            .collect::<Got<Vec<_>>>()?;
-        let mentioned_by = self.mentions_of(n, node.mentions)?;
-        let history = self.history_from(n, ask, whole, node.events)?;
-        let read = marker_text::read(&node.digest.body, key.same_item());
-        let mut ticket = Ticket::new(digest);
-        ticket.text = match ask.depth {
-            Depth::Cut { .. } => issue_reads::cut(&read.text),
-            _ => read.text,
-        };
-        ticket.closed = match (&ticket.digest.state, &node.digest.closed_at) {
-            (TicketState::Open, _) => None,
-            (_, Some(t)) => Some(at(t)?),
-            (_, None) => return Err(MALFORMED),
-        };
-        ticket.closer = closer;
-        ticket.parts = parts;
-        ticket.blockers = blockers;
-        ticket.assignees = assignees;
-        ticket.markers = read.markers;
-        ticket.mentioned_by = mentioned_by;
-        ticket.history = history;
-        Ok(ticket)
+        self.assemble_ticket(n, &key, ask.depth, node, |items, first| {
+            items.history_from(n, ask, whole, first.events)
+        })
     }
 
     /// The blueprint of item `no` from its node, as slice 5's `blueprint`
@@ -1397,7 +1343,7 @@ impl Work {
             let path = files_path(&owner, &name, no, page);
             let key = format!("{path} at {}", head.as_str());
             let body = self.rest_tagged(path, &key)?;
-            let nodes: Vec<FileNode> = serde_json::from_slice(&body).map_err(|_| MALFORMED)?;
+            let nodes: Vec<RestFile> = serde_json::from_slice(&body).map_err(|_| MALFORMED)?;
             let last = (nodes.len() as u32) < FILES_PAGE;
             for f in nodes {
                 let mut file = ChangedFile::new(RepoPath::new(f.filename).map_err(|_| MALFORMED)?);

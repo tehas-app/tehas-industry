@@ -1,7 +1,7 @@
 //! The gateway as a host runs it: what `main` wires together that no library
 //! test can see.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -142,4 +142,71 @@ fn the_gateway_writes_what_is_in_flight_beside_its_records() {
     });
 
     drop(gw);
+}
+
+/// A rotation must not rename over an older records file. Every name the
+/// gateway could pick for the next 30 s is taken, so it has to pick a later
+/// one. A probe in `main` that never finds a name taken renames over one of
+/// them.
+#[test]
+fn a_rotation_moves_past_every_name_that_is_taken() {
+    let d = dir("rotates");
+    let records = d.join("records.jsonl");
+    // Full already, so the first record rotates it. The file is sparse.
+    let full = std::fs::File::create(&records).unwrap();
+    full.set_len(gateway::records::ROTATE_BYTES).unwrap();
+    drop(full);
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = server.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for socket in server.incoming() {
+            let Ok(mut socket) = socket else { return };
+            let _ = socket.read(&mut [0; 4096]);
+            let _ = socket.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                  content-length: 2\r\nconnection: close\r\n\r\n{}",
+            );
+        }
+    });
+    let (gw, mut socket) = start(&d, &records, address);
+
+    let from = chrono::Utc::now();
+    let mut taken: Vec<PathBuf> = Vec::new();
+    for ms in 0..30_000 {
+        let at = from + chrono::TimeDelta::milliseconds(ms);
+        let name = format!("records-{}.jsonl", at.format("%Y%m%dT%H%M%S%.3fZ"));
+        taken.push(d.join(name));
+    }
+    for path in &taken {
+        std::fs::write(path, "").unwrap();
+    }
+
+    let body = r#"{"model":"m"}"#;
+    write!(
+        socket,
+        "POST /main/v1/chat/completions HTTP/1.1\r\nhost: gw\r\n\
+         authorization: Bearer {KEY}\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    // The full file is renamed away and a new one begun.
+    let deadline = Instant::now() + PATIENCE;
+    while std::fs::metadata(&records).map_or(true, |m| m.len() >= gateway::records::ROTATE_BYTES) {
+        assert!(Instant::now() < deadline, "the records were never rotated");
+        sleep(Duration::from_millis(20));
+    }
+    drop(gw);
+
+    for path in &taken {
+        let len = std::fs::metadata(path).unwrap().len();
+        assert_eq!(len, 0, "{} was renamed over", path.display());
+    }
+    let rotated: Vec<PathBuf> = std::fs::read_dir(&*d)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| std::fs::metadata(p).unwrap().len() == gateway::records::ROTATE_BYTES)
+        .collect();
+    assert_eq!(rotated.len(), 1, "{rotated:?}");
+    assert!(rotated[0] > taken[taken.len() - 1], "{rotated:?}");
 }

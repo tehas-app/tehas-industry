@@ -66,11 +66,11 @@ laptop on the tailnet
         │
         ▼
 Caddy on the bridge address ── gateway.<suffix> ──► industry-gateway ([gateway] listen)
-                                                       │ key → caller janit, project tehas-tehas
+                                                       │ key → caller jules, project tehas-tehas
                                                        ▼
                                                   the pool's servers
                                                        │
-                                     records.jsonl ◄───┘  caller janit, project tehas-tehas
+                                     records.jsonl ◄───┘  caller jules, project tehas-tehas
                                           │
                                      usage.db ── landing page, /factory/tehas-tehas
 ```
@@ -80,7 +80,7 @@ Caddy on the bridge address ── gateway.<suffix> ──► industry-gateway (
 ```toml
 # industry.toml
 [[developer]]
-name = "janit"            # a name, as a factory's is
+name = "jules"            # a name, as a factory's is
 project = "tehas-tehas"   # a factory of factories/; its numbers get these tokens
 pool = "main"             # the gateway pool the calls go through
 ```
@@ -107,7 +107,7 @@ apart from the factories' keys even if a person and a factory later share a
 name in another industry.
 
 ```
-sudo industry developer key janit
+sudo industry developer key jules
 ```
 
 makes a new random key, stores it with `secrets set`, restarts the gateway, and
@@ -157,7 +157,7 @@ today.
 A record gains an optional `project`, written only for a person's calls:
 
 ```json
-{"time":"...","caller":"janit","project":"tehas-tehas","pool":"main","model":"m","status":200,...}
+{"time":"...","caller":"jules","project":"tehas-tehas","pool":"main","model":"m","status":200,...}
 ```
 
 An old line has no `project` and reads as before. What is forwarded does not

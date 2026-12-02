@@ -1,1 +1,0 @@
-[mcp] dropped: industry's own MCP server is gone, and no release started it; its key_env named INDUSTRY_MCP_READER, which nothing reads now: unset it with industry secrets unset INDUSTRY_MCP_READER

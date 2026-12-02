@@ -40,7 +40,7 @@ impl Issues {
     ) -> Result<Value, String> {
         check(repo)?;
         self.github
-            .search_as(repo, words, token.map(Secret::text))
+            .search_as(repo, words, token.map(Secret::expose))
             .await
     }
 
@@ -54,7 +54,7 @@ impl Issues {
     ) -> Result<Value, String> {
         check(repo)?;
         self.github
-            .issue_as(repo, number, token.map(Secret::text))
+            .issue_as(repo, number, token.map(Secret::expose))
             .await
     }
 }

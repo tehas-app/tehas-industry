@@ -88,3 +88,52 @@ fn each_exit_the_usage_names_reads() {
     assert_eq!(StartAsk::from_exit(78, "x"), StartAsk::Broken(78));
     assert_eq!(StartAsk::from_exit(2, ""), StartAsk::Broken(2));
 }
+
+/// What `tehas start <issue> --json` gave back, read whole: nothing is a
+/// start until the exit approves, the answer reads and it records the
+/// host's approval of the issue asked for; every other case is the words
+/// that say why nothing was recorded, naming the command. millwright's
+/// start calls this instead of decoding and parsing the answer by hand.
+#[test]
+fn a_start_is_recorded_only_by_an_answer_that_records_it() {
+    use crate::factory::Output;
+    let out = |status: Option<i32>, stdout: &[u8], stderr: &str| Output {
+        status,
+        stdout: stdout.to_vec(),
+        stderr: stderr.to_owned(),
+    };
+    let approved: &[u8] = br#"{"api": 1, "issue": 7, "approval": {"at": "2026-11-14T10:00:00Z", "by": "host", "how": "host", "body_sha256": "a", "title_sha256": "b"}, "cleared": false}"#;
+    assert_eq!(
+        StartAsk::recorded(7, Ok(out(Some(0), approved, ""))),
+        Ok(())
+    );
+    // An approval of another issue is not the start asked for.
+    assert_eq!(
+        StartAsk::recorded(8, Ok(out(Some(0), approved, ""))).unwrap_err(),
+        "tehas start 8: its answer records no host approval of #8"
+    );
+    assert_eq!(
+        StartAsk::recorded(7, Ok(out(Some(1), b"", "#7 is closed"))).unwrap_err(),
+        "tehas start 7: refused: #7 is closed"
+    );
+    assert_eq!(
+        StartAsk::recorded(7, Ok(out(Some(78), b"", "TEHAS_REPO unset"))).unwrap_err(),
+        "tehas start 7: exit 78: TEHAS_REPO unset"
+    );
+    assert!(
+        StartAsk::recorded(7, Ok(out(Some(0), b"approved #7", "")))
+            .unwrap_err()
+            .starts_with("tehas start 7: "),
+        "an answer that does not read is said as the start's"
+    );
+    let bytes = [0xff];
+    assert_eq!(
+        StartAsk::recorded(7, Ok(out(Some(0), &bytes, ""))).unwrap_err(),
+        "tehas start 7: its answer is not UTF-8"
+    );
+    // A command that did not run at all says so named.
+    assert_eq!(
+        StartAsk::recorded(7, Err(std::io::Error::other("incus: gone"))).unwrap_err(),
+        "tehas start 7: incus: gone"
+    );
+}

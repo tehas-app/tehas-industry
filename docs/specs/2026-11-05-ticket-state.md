@@ -373,9 +373,9 @@ wide screen: side by side on a wide one, a Chat and Logbook switch on a phone.
   line goes and the buttons open. The server checks this again when a press
   arrives.
 - **No label names on the page.** The chat and the logbook say what a label
-  change means, in plain words, never the label: "janit assigned this to be
-  worked on" for `tehas:ready`, "janit asked for a blueprint" for `tehas:plan`,
-  "janit held this" for a hold, "the factory started work" for
+  change means, in plain words, never the label: "jules assigned this to be
+  worked on" for `tehas:ready`, "jules asked for a blueprint" for `tehas:plan`,
+  "jules held this" for a hold, "the factory started work" for
   `tehas:running`, "waiting on an answer" for `tehas:question`. The words for
   each label live in one table in the code, so the page and the assistant say
   the same thing. A hold comment on GitHub still names `tehas:ready`, since
@@ -478,6 +478,7 @@ last stage, has one too.
 | Prototype | "A prototype is up", a link to it, and when it was built |
 | In line | Its place in foreman's order ("3rd in line") and the tickets ahead, as links |
 | Planning, a turn runs | The turn ("turn 2") and how long this turn has run |
+| Planning, the turns not read | "The factory's planning turns could not be read." and "not read" under the stage, when the status read but its `planning` did not read whole |
 | Planning, a question waits | "Waiting on an answer. The plan has one open question, in the chat below." |
 | Production | The step in plain words ("Reviewing through lenses"); the round as "round 2 of 3" with one segment per round; how long this step has run; a row of one tick per step, the current one strong ("step 9 of 11") |
 | Review | "Waiting for a person to merge" and the pull request, as a link. No tick row |
@@ -502,7 +503,7 @@ last stage, has one too.
 **States outside the table** (builder's call, 2026-11-05, for the owner to
 check):
 
-- Held: In line is current, and the box says "Held by janit" and the reason.
+- Held: In line is current, and the box says "Held by jules" and the reason.
 - Waiting on other tickets (`State::Waits`): In
   line is current, and the box names what it waits on, as links, as the
   chat's waits line does.

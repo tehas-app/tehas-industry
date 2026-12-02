@@ -22,7 +22,7 @@ pub struct Record {
     /// When the answer's headers arrived, or the failure, for a request with
     /// no answer.
     pub time: DateTime<Utc>,
-    /// The factory, millwright, the concierge or the person whose key it was.
+    /// The factory, millwright or the person whose key it was.
     pub caller: String,
     /// The project a person's call counts toward. Absent for every other
     /// caller, and in lines an older gateway wrote.
@@ -173,7 +173,19 @@ impl Watch {
 ///
 /// A file that cannot be rotated keeps taking records up to twice `max`, and
 /// past that a record is held rather than the disk filled.
-pub async fn write(path: &Path, max: u64, records: mpsc::UnboundedReceiver<Record>, watch: Watch) {
+///
+/// The clock and the probe that asks whether a name is taken come in from
+/// the caller: `clock` for each wall-clock moment, and `exists` for each name
+/// `rotated_name` would give. How often a failure is said again and when held
+/// records are tried again still go by the monotonic clock.
+pub async fn write(
+    path: &Path,
+    max: u64,
+    records: mpsc::UnboundedReceiver<Record>,
+    watch: Watch,
+    clock: impl Fn() -> DateTime<Utc> + Send + Sync + 'static,
+    exists: impl Fn(&Path) -> bool + Send + Sync + 'static,
+) {
     write_saying(
         path,
         max,
@@ -185,6 +197,8 @@ pub async fn write(path: &Path, max: u64, records: mpsc::UnboundedReceiver<Recor
         },
         |what| eprintln!("records: {what}"),
         || {},
+        clock,
+        exists,
     )
     .await;
 }
@@ -203,6 +217,7 @@ pub struct Saying {
 /// `handled` once each record has been tried, and once each time held
 /// records are tried again with no new one. A test waits on `handled` to
 /// know the writer has caught up, rather than on a clock.
+#[allow(clippy::too_many_arguments)]
 pub async fn write_saying(
     path: &Path,
     max: u64,
@@ -210,6 +225,8 @@ pub async fn write_saying(
     saying: Saying,
     say: impl FnMut(&str),
     mut handled: impl FnMut(),
+    clock: impl Fn() -> DateTime<Utc> + Send + Sync + 'static,
+    exists: impl Fn(&Path) -> bool + Send + Sync + 'static,
 ) {
     let mut out = Out {
         path,
@@ -217,7 +234,7 @@ pub async fn write_saying(
         file: None,
         size: 0,
         failing: None,
-        since: Utc::now(),
+        since: clock(),
         held: VecDeque::new(),
         lost: 0,
         said: None,
@@ -225,6 +242,8 @@ pub async fn write_saying(
         again: saying.again,
         watch: saying.watch,
         say,
+        clock: Box::new(clock),
+        exists: Box::new(exists),
     };
     out.reopen().await;
     loop {
@@ -279,6 +298,12 @@ struct Out<'a, S: FnMut(&str)> {
     again: Duration,
     watch: Watch,
     say: S,
+    /// The wall-clock moments, from the caller. How often a failure is said
+    /// again still goes by [`Instant`].
+    clock: Box<dyn Fn() -> DateTime<Utc> + Send + Sync>,
+    /// Whether a path is taken, from the caller: `rotated_name` decides on
+    /// it, not on the filesystem itself.
+    exists: Box<dyn Fn(&Path) -> bool + Send + Sync>,
 }
 
 impl<S: FnMut(&str)> Out<'_, S> {
@@ -370,7 +395,7 @@ impl<S: FnMut(&str)> Out<'_, S> {
         if let Some(mut f) = self.file.take() {
             let _ = f.flush().await;
         }
-        let to = rotated_name(self.path, Utc::now());
+        let to = rotated_name(self.path, (self.clock)(), &*self.exists);
         match tokio::fs::rename(self.path, &to).await {
             Ok(()) => self.rotate_said = None,
             Err(e) => {
@@ -400,7 +425,7 @@ impl<S: FnMut(&str)> Out<'_, S> {
         }
         self.lost = 0;
         self.said = None;
-        let now = wrote.then(|| stamp(Utc::now()));
+        let now = wrote.then(|| stamp((self.clock)()));
         self.watch.set(|h| {
             *h = Health {
                 written: now.or(h.written.take()),
@@ -413,7 +438,7 @@ impl<S: FnMut(&str)> Out<'_, S> {
     /// lasts, with what it holds and has lost.
     fn fail(&mut self, what: &str) {
         if self.failing.is_none() {
-            self.since = Utc::now();
+            self.since = (self.clock)();
         }
         let held = self.held.len() as u64;
         if self.failing.is_none() || due(self.said, self.again) {
@@ -461,8 +486,14 @@ fn stamp(at: DateTime<Utc>) -> String {
 /// Where a rotated file goes: `records-20261103T120007.123Z.jsonl` beside
 /// `records.jsonl`. The stamp is when it was rotated, so names sort by age
 /// and a reader can tell which files may hold a given day. A name that is
-/// taken moves on a millisecond, which keeps that order.
-pub fn rotated_name(path: &Path, at: DateTime<Utc>) -> std::path::PathBuf {
+/// taken moves on a millisecond, which keeps that order. `exists` says
+/// whether a name is taken: the caller answers it, so the name is decided
+/// without a filesystem here.
+pub fn rotated_name(
+    path: &Path,
+    at: DateTime<Utc>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> std::path::PathBuf {
     let stem = path
         .file_stem()
         .map_or("records".into(), |s| s.to_string_lossy());
@@ -470,7 +501,7 @@ pub fn rotated_name(path: &Path, at: DateTime<Utc>) -> std::path::PathBuf {
     let mut at = at;
     loop {
         let to = dir.join(format!("{stem}-{}.jsonl", at.format("%Y%m%dT%H%M%S%.3fZ")));
-        if !to.exists() {
+        if !exists(&to) {
             return to;
         }
         at += chrono::TimeDelta::milliseconds(1);

@@ -8,6 +8,7 @@
 //! goes to the workshop's own address on this machine. Each carries the wizard's
 //! key, which no error, log line or URL holds.
 
+use std::fmt;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -33,16 +34,114 @@ pub const SESSION_HEADER: &str = "x-industry-session";
 pub const SESSION_GONE: &str = "the workshop does not take the session";
 
 /// What the workshop answered: its status and its JSON, or `{}`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Answer {
     pub status: u16,
     pub body: Value,
+}
+
+// The `token` route's body holds the read token: its Debug shows
+// `Secret(..)` in its place, and the body itself stays the wire.
+impl fmt::Debug for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut body = self.body.clone();
+        if let Some(t) = body.get_mut("token") {
+            *t = Value::String("Secret(..)".to_owned());
+        }
+        f.debug_struct("Answer")
+            .field("status", &self.status)
+            .field("body", &body)
+            .finish()
+    }
+}
+
+/// What the workshop's `who` route answers of a person and a factory's
+/// repository, typed (IND-G4a, tehas-obeya#329): the four fields the
+/// wizard reads, as plain Rust types. The loose [`Answer::body`] stays
+/// the wire: the loose reads take their fields from it as they did, and
+/// this reads beside it. A standing field missing or of another shape
+/// than the route writes is refused typed, exactly what the loose read
+/// fails closed over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Standing {
+    /// The person's account, as answered: the wizard's loose gate
+    /// lowercases it before using it as a store key, and a caller of
+    /// [`Answer::standing`] does its own. Never empty: the wizard's read
+    /// refuses an empty one, and so does this.
+    pub login: String,
+    pub can_read: bool,
+    pub can_file: bool,
+    /// One of the two words of [`wire::Visibility`], which the
+    /// workshop's `who` route writes.
+    pub visibility: wire::Visibility,
+}
+
+/// The read token as the workshop's `token` route answers it: the secret
+/// and when it ends, in seconds, what [`Workshop::token`] reads.
+/// `expires_at`, which the route answers beside them, is no field here:
+/// the wizard never reads it, only has the body pass it by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadToken {
+    pub token: Secret,
+    pub expires: u64,
+}
+
+/// The issue a filing opened, as the workshop's `file` route answers it
+/// and [`Workshop::file`]'s press reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Filed {
+    pub number: u64,
+    pub url: String,
 }
 
 impl Answer {
     /// The workshop's own sentence, when it gave one.
     pub fn error(&self) -> Option<&str> {
         self.body["error"].as_str()
+    }
+
+    /// The standing the workshop's `who` route answered, typed. [`None`]
+    /// for a body that is not one: a field missing, empty as a login, or
+    /// of another shape than the route writes.
+    pub fn standing(&self) -> Option<Standing> {
+        let b = &self.body;
+        Some(Standing {
+            login: b["login"].as_str().filter(|l| !l.is_empty())?.to_owned(),
+            can_read: b["can_read"].as_bool()?,
+            can_file: b["can_file"].as_bool()?,
+            visibility: wire::Visibility::of(b["visibility"].as_str()?)?,
+        })
+    }
+
+    /// The read token the workshop answered, typed: what [`Workshop::token`]
+    /// reads of the body, required the way it requires it.
+    pub fn token(&self) -> Option<ReadToken> {
+        let b = &self.body;
+        Some(ReadToken {
+            token: Secret::new(
+                b["token"]
+                    .as_str()
+                    .filter(|t| !t.is_empty() && t.bytes().all(|c| c.is_ascii_graphic()))?,
+            ),
+            expires: b["expires"].as_u64()?,
+        })
+    }
+
+    /// The issue a filing opened, typed. The press reads an issue's number
+    /// only above zero, and the workshop answers the url it was given.
+    /// Stricter than the press, which makes do with an empty url: a body
+    /// without one answers [`None`].
+    pub fn filed(&self) -> Option<Filed> {
+        let b = &self.body;
+        Some(Filed {
+            number: b["number"].as_u64().filter(|n| *n > 0)?,
+            url: b["url"].as_str()?.to_owned(),
+        })
+    }
+
+    /// The session a take opened, when the workshop answered one.
+    pub fn session(&self) -> Option<&str> {
+        self.body["session"].as_str()
     }
 }
 
@@ -94,7 +193,7 @@ impl Workshop {
         body: Option<Value>,
     ) -> Result<Answer, String> {
         let unreachable = || "workshop could not be reached".to_owned();
-        let mut key = HeaderValue::from_str(self.key.text()).map_err(|_| unreachable())?;
+        let mut key = HeaderValue::from_str(self.key.expose()).map_err(|_| unreachable())?;
         key.set_sensitive(true);
         let mut req = Request::builder()
             .method(method)

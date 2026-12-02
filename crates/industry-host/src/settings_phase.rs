@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use settings::{Settings, envfile};
 
+use super::HostRunner;
 use super::creds;
 use super::github_setup::{self, RealClock};
 use super::preflight::{self, BRIDGE, Facts};
@@ -15,6 +16,7 @@ use super::prompt::Prompt;
 use provision::create::Runner;
 use provision::layout::answers::Answers;
 use provision::layout::{Layout, USER};
+use provision::{Bridge, BridgeSpec, MachineHost, NameSuffix, git_argv};
 
 /// What a preseeded run is left waiting for.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -55,10 +57,16 @@ fn must<R: Runner>(r: &R, what: &str, program: &str, args: &[String]) -> Result<
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn as_user(args: &[String]) -> Vec<String> {
-    let mut a = s(&["-u", USER, "--"]);
-    a.extend_from_slice(args);
-    a
+fn ok_as<R: HostRunner>(r: &R, user: &str, cmd: &[String]) -> bool {
+    r.ask_as(user, cmd).is_ok_and(|o| o.ok())
+}
+
+fn must_as<R: HostRunner>(r: &R, what: &str, user: &str, cmd: &[String]) -> Result<String, String> {
+    let out = r.ask_as(user, cmd).map_err(|e| format!("{what}: {e}"))?;
+    if !out.ok() {
+        return Err(format!("{what}: {}", out.failure()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn by_ssh(url: &str) -> bool {
@@ -78,7 +86,7 @@ fn ssh_command(l: &Layout) -> String {
 
 /// The checkout, made when it is not there. Some(public key) when the
 /// repository does not answer and no one is there to add the key.
-fn checkout<R: Runner, P: Prompt>(
+fn checkout<R: HostRunner, P: Prompt>(
     r: &R,
     l: &Layout,
     a: &Answers,
@@ -102,11 +110,11 @@ fn checkout<R: Runner, P: Prompt>(
             )?;
         }
         if !ok(r, "test", &s(&["-e", &key_path])) {
-            must(
+            must_as(
                 r,
                 "the deploy key",
-                "runuser",
-                &as_user(&s(&[
+                USER,
+                &s(&[
                     "ssh-keygen",
                     "-q",
                     "-t",
@@ -117,14 +125,13 @@ fn checkout<R: Runner, P: Prompt>(
                     "industry-settings",
                     "-f",
                     &key_path,
-                ])),
+                ]),
             )?;
             say("made a deploy key for the settings repository");
         }
     }
     let ssh = format!("core.sshCommand={}", ssh_command(l));
-    let reach = as_user(&s(&[
-        "git",
+    let reach = s(&git_argv(&[
         "-c",
         &ssh,
         "ls-remote",
@@ -132,11 +139,11 @@ fn checkout<R: Runner, P: Prompt>(
         "HEAD",
     ]));
     let mut tries = 0;
-    while !ok(r, "runuser", &reach) {
+    while !ok_as(r, USER, &reach) {
         tries += 1;
         if tries > 5 || !by_ssh(&a.settings_url) {
             let why = r
-                .ask("runuser", &reach)
+                .ask_as(USER, &reach)
                 .map(|o| o.failure())
                 .unwrap_or_else(|e| e.to_string());
             return Err(format!(
@@ -156,12 +163,11 @@ fn checkout<R: Runner, P: Prompt>(
             return Ok(Some(public));
         }
     }
-    must(
+    must_as(
         r,
         "clone the settings",
-        "runuser",
-        &as_user(&s(&[
-            "git",
+        USER,
+        &s(&git_argv(&[
             "clone",
             "--quiet",
             "--config",
@@ -182,85 +188,47 @@ pub fn settings_dir(l: &Layout, a: &Answers) -> PathBuf {
     }
 }
 
-fn network<R: Runner>(
-    r: &R,
+fn network(
+    h: &impl MachineHost,
     b: (Ipv4Addr, u8),
     names: Option<&str>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    let want = format!("{}/{}", b.0, b.1);
-    // Every name under the suffix is the bridge's address, where Caddy is.
-    // `address=` answers A only. `local=` makes dnsmasq answer every other
-    // type for the zone itself: forwarded, an AAAA query comes back through
-    // the tailnet's split DNS and hangs for 20 s, the MCP client's whole
-    // budget.
-    let dnsmasq = names.map(|n| format!("address=/{n}/{}\nlocal=/{n}/", b.0));
-    if ok(r, "incus", &s(&["network", "show", BRIDGE])) {
-        let have = must(
-            r,
-            "the bridge",
-            "incus",
-            &s(&["network", "get", BRIDGE, "ipv4.address"]),
-        )?;
-        if have.trim() != want {
+    let want = Bridge::At(b.0, b.1);
+    let names = names
+        .map(NameSuffix::new)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let bridge = |f| format!("the bridge: {f}");
+    let named = |f| format!("the bridge's names: {f}");
+    match h.bridge().map_err(bridge)? {
+        Some(have) if have != want => {
             return Err(format!(
-                "{BRIDGE} is at {}, the settings want {want}; init does not change a bridge",
-                have.trim()
+                "{BRIDGE} is at {have}, the settings want {want}; init does not change a bridge"
             ));
         }
-        say("the bridge: already there");
-        if let Some(d) = &dnsmasq {
-            let have = must(
-                r,
-                "the bridge's names",
-                "incus",
-                &s(&["network", "get", BRIDGE, "raw.dnsmasq"]),
-            )?;
-            if have.trim() != d {
-                must(
-                    r,
-                    "the bridge's names",
-                    "incus",
-                    &s(&["network", "set", BRIDGE, &format!("raw.dnsmasq={d}")]),
-                )?;
+        Some(_) => {
+            say("the bridge: already there");
+            if let Some(n) = &names
+                && h.bridge_names(b.0).map_err(named)?.as_ref() != Some(n)
+            {
+                h.set_bridge_names(n, b.0).map_err(named)?;
                 say("the bridge answers the factories' names");
             }
         }
-    } else {
-        let mut args = s(&[
-            "network",
-            "create",
-            BRIDGE,
-            &format!("ipv4.address={want}"),
-            "ipv4.nat=true",
-            "ipv6.address=none",
-        ]);
-        if let Some(d) = &dnsmasq {
-            args.push(format!("raw.dnsmasq={d}"));
+        None => {
+            let spec = BridgeSpec {
+                at: b.0,
+                prefix: b.1,
+                names,
+            };
+            h.create_bridge(&spec).map_err(bridge)?;
+            say(&format!("made the bridge {BRIDGE} at {want}"));
         }
-        must(r, "the bridge", "incus", &args)?;
-        say(&format!("made the bridge {BRIDGE} at {want}"));
     }
-    if !ok(
-        r,
-        "incus",
-        &s(&["profile", "device", "get", "default", "eth0", "network"]),
-    ) {
-        must(
-            r,
-            "the default profile's network",
-            "incus",
-            &s(&[
-                "profile",
-                "device",
-                "add",
-                "default",
-                "eth0",
-                "nic",
-                &format!("network={BRIDGE}"),
-                "name=eth0",
-            ]),
-        )?;
+    if !matches!(h.profile_on_bridge(), Ok(true)) {
+        h.attach_profile()
+            .map_err(|f| format!("the default profile's network: {f}"))?;
     }
     Ok(())
 }
@@ -312,9 +280,6 @@ fn secrets<R: Runner, P: Prompt>(
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    for line in settings::obsolete(&first) {
-        say(&line);
-    }
     let no_app = s.github.is_none();
     if no_app {
         if settings::app_key(&first).is_err() {
@@ -357,17 +322,6 @@ fn secrets<R: Runner, P: Prompt>(
     // factory's server, and the workshop reads with it.
     if let Some(workshop) = &s.workshop {
         generated.extend(workshop.factories.iter().map(|f| settings::mcp_key_env(f)));
-    }
-    // The concierge's keys are industry's too: factory create gives each
-    // factory its dashboard key.
-    if let Some(concierge) = &s.concierge {
-        generated.push(settings::gateway_key_env(settings::CONCIERGE));
-        generated.extend(
-            concierge
-                .factories
-                .keys()
-                .map(|f| settings::concierge_mcp_key_env(f)),
-        );
     }
     // The key the workshop takes the wizard's calls with: both get it, from
     // `workshop create` and `wizard create`.
@@ -422,7 +376,7 @@ fn secrets<R: Runner, P: Prompt>(
 
 /// The settings phase. `facts` is the preflight's, for the bridge's clash
 /// check now that its address is known.
-pub fn run<R: Runner, P: Prompt>(
+pub fn run<R: HostRunner, P: Prompt>(
     r: &R,
     l: &Layout,
     a: &Answers,
@@ -442,7 +396,7 @@ pub fn run<R: Runner, P: Prompt>(
     if !clashes.is_empty() {
         return Err(clashes.join("\n"));
     }
-    network(r, b, a.names.as_deref(), say)?;
+    network(&r.host(), b, a.names.as_deref(), say)?;
     let dir = settings_dir(l, a);
     let (secrets, github, app_key) = secrets(r, l, &s, &dir, &a.settings_url, p, say)?;
     Ok(Needs {

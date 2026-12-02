@@ -1,0 +1,358 @@
+[
+ {
+  "from": "provision/tests/it/disk.rs: a factory's machine state with its root disk; the usage figure is chosen here",
+  "argv": [
+   "incus",
+   "query",
+   "/1.0/instances/acme-web/state"
+  ],
+  "status": 0,
+  "stdout": "{\"status\":\"Running\",\"disk\":{\"root\":{\"usage\":7340032,\"total\":0}}}",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "fleet/tests/it/report.rs: a stopped factory (its answer; fleet asks over ssh)",
+  "argv": [
+   "incus",
+   "query",
+   "/1.0/instances/beta/state"
+  ],
+  "status": 0,
+  "stdout": "{\"status\":\"Stopped\"}",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "query",
+   "/1.0/instances/odd/state"
+  ],
+  "status": 0,
+  "stdout": "{\"status\":\"Frozen\"}",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "provision/tests/it/archive.rs: Fake's ids",
+  "argv": [
+   "incus",
+   "exec",
+   "acme-web",
+   "--",
+   "id",
+   "-u",
+   "tehas"
+  ],
+  "status": 0,
+  "stdout": "1000",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "provision/tests/it/archive.rs: Fake's ids",
+  "argv": [
+   "incus",
+   "exec",
+   "acme-web",
+   "--",
+   "id",
+   "-g",
+   "tehas"
+  ],
+  "status": 0,
+  "stdout": "1000",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "provision/tests/it/archive.rs: no_machine",
+  "argv": [
+   "incus",
+   "exec",
+   "gone",
+   "--",
+   "id",
+   "-u",
+   "tehas"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "incus: Instance not found",
+  "ms": 0
+ },
+ {
+  "from": "industry-host/tests/it/host_init.rs: ready",
+  "argv": [
+   "incus",
+   "--version"
+  ],
+  "status": 0,
+  "stdout": "7.2\n",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "industry-host/tests/it/host_init.rs: ready (unanswered lines exit 0)",
+  "argv": [
+   "incus",
+   "network",
+   "show",
+   "incusbr0"
+  ],
+  "status": 0,
+  "stdout": "",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "industry-host/tests/it/host_init.rs: ready",
+  "argv": [
+   "incus",
+   "network",
+   "get",
+   "incusbr0",
+   "ipv4.address"
+  ],
+  "status": 0,
+  "stdout": "192.0.2.1/24\n",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "industry-host/tests/it/host_init.rs: ready (unanswered lines exit 0)",
+  "argv": [
+   "incus",
+   "network",
+   "get",
+   "incusbr0",
+   "raw.dnsmasq"
+  ],
+  "status": 0,
+  "stdout": "",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "industry-host/tests/it/host_settings.rs: no profile device yet",
+  "argv": [
+   "incus",
+   "profile",
+   "device",
+   "get",
+   "default",
+   "eth0",
+   "network"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "provision/tests/it/create.rs: boot_state's degraded machine",
+  "argv": [
+   "timeout",
+   "--kill-after=2s",
+   "20s",
+   "incus",
+   "exec",
+   "acme-web",
+   "--",
+   "systemctl",
+   "is-system-running"
+  ],
+  "status": 1,
+  "stdout": "degraded\n",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "config",
+   "device",
+   "get",
+   "prof",
+   "eth0",
+   "security.port_isolation"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: Device from profile(s) cannot be retrieved for individual instance",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "config",
+   "device",
+   "get",
+   "own",
+   "eth0",
+   "security.port_isolation"
+  ],
+  "status": 0,
+  "stdout": "true\n",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "config",
+   "device",
+   "get",
+   "own",
+   "eth0",
+   "ipv4.address"
+  ],
+  "status": 0,
+  "stdout": "192.0.2.7\n",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "config",
+   "device",
+   "get",
+   "own",
+   "eth0",
+   "security.ipv4_filtering"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: something new",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "info",
+   "b"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: Instance not found",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "launch",
+   "images:debian/13",
+   "b",
+   "-c",
+   "security.nesting=true",
+   "-c",
+   "security.syscalls.intercept.mknod=true",
+   "-c",
+   "security.syscalls.intercept.setxattr=true",
+   "-c",
+   "limits.cpu=4",
+   "-c",
+   "limits.memory=8GiB",
+   "--device",
+   "eth0,security.port_isolation=true"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: Failed instance creation: something",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "exec",
+   "beta",
+   "--",
+   "true"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: Instance is not running",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "config",
+   "device",
+   "get",
+   "bare",
+   "eth0",
+   "security.port_isolation"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: Device doesn't exist",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "exec",
+   "own",
+   "--",
+   "cat",
+   "/etc/x"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "cat: /etc/x: permission denied",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "config",
+   "get",
+   "zero",
+   "limits.cpu"
+  ],
+  "status": 0,
+  "stdout": "4\n",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "config",
+   "get",
+   "zero",
+   "limits.memory"
+  ],
+  "status": 0,
+  "stdout": "0MiB\n",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; the client's selected project marked in the table",
+  "argv": [
+   "incus",
+   "project",
+   "list"
+  ],
+  "status": 0,
+  "stdout": "+------------+-------------+---------+\n|    NAME    | DESCRIPTION | USED BY |\n+------------+-------------+---------+\n|* default   |             |    10   |\n|  lab       | a tenant    |     2   |\n+------------+-------------+---------+\n",
+  "stderr": "",
+  "ms": 0
+ }
+]

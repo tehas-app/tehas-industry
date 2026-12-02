@@ -151,15 +151,7 @@ fn the_recordings_hold_no_credential_and_ask_what_the_questions_ask() {
     ];
     assert_eq!(all.len(), questions().len());
     for text in all {
-        for word in [
-            "ghs_",
-            "ghp_",
-            "gho_",
-            "ghu_",
-            "github_pat_",
-            "Bearer",
-            "eyJ",
-        ] {
+        for word in redact::GITHUB_PREFIXES.into_iter().chain(["Bearer", "eyJ"]) {
             assert!(!text.contains(word), "{word}");
         }
         // Small: each read is bounded.

@@ -4,7 +4,9 @@
 //! The session is the only writer to pi's stdin. The records pi writes go
 //! to `<state>/transcripts/<factory>.jsonl`, with known secrets taken out
 //! (`scrub`) and the streaming ones left out (`streaming`); only the lines a
-//! turn gives (`rpc::Turn`) reach the store and the page.
+//! turn gives (`rpc::Turn`) reach the store and the page, and they and a
+//! sender's answer also have what looks secret hidden
+//! (`Known::clean_and_mask`): pi reads tokens no one told the workshop of.
 //!
 //! The session also carries out a shift change, once the pacer asks for one:
 //! the handover turn gives no lines, and the next pi starts from it.
@@ -30,7 +32,6 @@ use crate::line::{Kind, Line};
 use crate::pacer::{Action, Input, Pacer, Schedule};
 use crate::rpc::{self, FromPi, ToPi, Turn};
 use crate::scratch;
-use crate::scrub::Scrub;
 use crate::shell::PiShell;
 use crate::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift, ShiftEnd, ToolSize};
 use net::now;
@@ -64,6 +65,27 @@ const TICK: Duration = Duration::from_secs(30);
 /// container's `/tmp` is memory.
 const KEPT_ENV: [&str; 4] = ["PATH", "HOME", "USER", "LANG"];
 
+/// The values of `KEPT_ENV`, and of nothing else: [`KeptEnv::read`] is the
+/// only way to make one. A session is given it and reads no environment
+/// itself.
+#[derive(Clone)]
+pub struct KeptEnv(Vec<(&'static str, String)>);
+
+impl KeptEnv {
+    /// Asks `read` for each of `KEPT_ENV` once, and for no other name. One
+    /// `read` has no value for is left out. The caller reads the process one
+    /// name at a time (`std::env::var`): `std::env::vars` panics when any
+    /// variable is not Unicode, one pi never gets among them.
+    pub fn read(read: impl Fn(&str) -> Option<String>) -> KeptEnv {
+        KeptEnv(
+            KEPT_ENV
+                .iter()
+                .filter_map(|k| read(k).map(|v| (*k, v)))
+                .collect(),
+        )
+    }
+}
+
 /// How the note on a message not sent again begins. The summary leaves the
 /// note out, as it does the message: it names the message.
 const NOT_SENT_AGAIN: &str = "Millwright stopped twice while handling your message";
@@ -83,8 +105,8 @@ pub struct Spec {
     pub factory: String,
     pub program: PathBuf,
     pub args: Vec<String>,
-    /// pi's environment beside `KEPT_ENV`. No secret goes here or in `args`:
-    /// pi's tools read both.
+    /// pi's environment beside the [`KeptEnv`] given to `Session::start`. No
+    /// secret goes here or in `args`: pi's tools read both.
     pub env: Vec<(String, String)>,
     /// The state directory: `system.md`, `transcripts/` and `shifts/` are
     /// written here, and pi's scratch is `tmp/<factory>` in it.
@@ -93,7 +115,7 @@ pub struct Spec {
     pub skills: PathBuf,
     /// The secrets to keep out of the transcript, the stored lines, the
     /// shift records and the handover.
-    pub scrub: Scrub,
+    pub scrub: redact::Known,
     /// Told of each pass that settles, for the line's record.
     pub passed: Option<mpsc::UnboundedSender<Passed>>,
     /// The shell pi is to run commands with, set in its settings before each
@@ -141,10 +163,6 @@ pub struct Reach {
     pub mcp_key_file: PathBuf,
     /// `gh`'s configuration, which holds the App's token (`write_gh_config`).
     pub gh_config_dir: PathBuf,
-    /// The patrol's own `gh` configuration, when industry.toml has a
-    /// `[patrol]`: its token reads the patrol's targets, which need not be
-    /// factories (`watch::keep_patrol_token`).
-    pub patrol_gh: Option<PathBuf>,
 }
 
 /// The logins pi is told once the workshop knows the app's (`GET /app`):
@@ -158,25 +176,27 @@ pub fn app_logins(login: &str, factory: &str) -> [(String, String); 2] {
     ]
 }
 
-/// Where the install puts pi's skills, under pi's home.
-pub fn skills_dir() -> PathBuf {
-    pi_agent_dir().join("skills")
+/// Where the install puts pi's skills, under pi's home. The caller reads
+/// `HOME` once, at the edge, and passes it: the builders read no process
+/// value.
+pub fn skills_dir(home: &Path) -> PathBuf {
+    pi_agent_dir(home).join("skills")
 }
 
 /// pi's settings, where the session names the shell pi runs commands with.
-pub fn pi_settings() -> PathBuf {
-    pi_agent_dir().join("settings.json")
+pub fn pi_settings(home: &Path) -> PathBuf {
+    pi_agent_dir(home).join("settings.json")
 }
 
-fn pi_agent_dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".pi/agent")
+fn pi_agent_dir(home: &Path) -> PathBuf {
+    home.join(".pi/agent")
 }
 
 /// pi's environment for `factory`: the skill's settings for the chat. It
 /// names the files that hold secrets and holds none: anything here can be
 /// printed by pi's tools.
 pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
-    let mut env = vec![
+    vec![
         ("MW_FACTORY".to_string(), factory.to_string()),
         ("MW_REACH".to_string(), "mcp".to_string()),
         // The chat keeps the watch, so the skill's `factory follow` stops.
@@ -190,11 +210,7 @@ pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
             "GH_CONFIG_DIR".to_string(),
             reach.gh_config_dir.display().to_string(),
         ),
-    ];
-    if let Some(dir) = &reach.patrol_gh {
-        env.push(("MW_PATROL_GH".to_string(), dir.display().to_string()));
-    }
-    env
+    ]
 }
 
 /// What a session keeps: its lines and the answers to senders, the waits
@@ -278,9 +294,11 @@ pub struct Session {
 impl Session {
     /// Starts pi for `spec.factory` and the task that keeps it. Must be
     /// called within a tokio runtime. New lines go to `store`, and each new
-    /// line's sequence number is announced on `notify`.
+    /// line's sequence number is announced on `notify`. `kept_env` is what
+    /// each pi gets of the workshop's environment, read once by the caller.
     pub fn start(
         spec: Spec,
+        kept_env: KeptEnv,
         store: Arc<dyn Keep>,
         schedule: Schedule,
         shift: Shift,
@@ -295,6 +313,7 @@ impl Session {
         let beat = carried(before, now());
         let keeper = Keeper {
             spec,
+            kept_env,
             store,
             notify,
             pacer: Pacer::new(schedule, shift),
@@ -373,6 +392,7 @@ type FromChild = (u64, Option<String>);
 
 struct Keeper {
     spec: Spec,
+    kept_env: KeptEnv,
     store: Arc<dyn Keep>,
     notify: broadcast::Sender<(String, i64)>,
     pacer: Pacer,
@@ -646,11 +666,7 @@ impl Keeper {
         command
             .args(&self.spec.args)
             .env_clear()
-            .envs(
-                KEPT_ENV
-                    .iter()
-                    .filter_map(|k| std::env::var(k).ok().map(|v| (*k, v))),
-            )
+            .envs(self.kept_env.0.iter().map(|(k, v)| (k, v)))
             .envs(self.spec.env.iter().map(|(k, v)| (k, v)))
             .env("TMPDIR", scratch::dir(&self.spec.state, &self.spec.factory))
             .envs(commit.iter().map(|c| ("MW_SKILLS_COMMIT", c)))
@@ -1271,13 +1287,14 @@ impl Keeper {
     }
 
     /// Answers the senders' messages of the turn that ended with `reply`,
-    /// scrubbed as every line is.
+    /// cleaned and masked as every line is: the answer leaves for a program
+    /// outside.
     fn answer_senders(&mut self, reply: &str) {
         let ids = self.pacer.take_asked();
         if ids.is_empty() {
             return;
         }
-        let reply = self.spec.scrub.clean(reply);
+        let reply = self.spec.scrub.clean_and_mask(reply);
         for id in ids {
             if let Err(e) = self.store.set_answer(&self.spec.factory, id, &reply) {
                 eprintln!("industry-workshop: {}: {e}", self.spec.factory);
@@ -1295,9 +1312,11 @@ impl Keeper {
         });
     }
 
+    /// Keeps `line` with known secrets taken out and what looks secret
+    /// hidden: people read it on the page.
     fn append(&self, line: &Line) {
         let line = Line {
-            text: self.spec.scrub.clean(&line.text),
+            text: self.spec.scrub.clean_and_mask(&line.text),
             ..line.clone()
         };
         self.tell_waits(&line);
@@ -1317,7 +1336,9 @@ impl Keeper {
     /// server share. A line that names no waits changes nothing: ordinary
     /// talk does not clear a deck an earlier report raised. A row a report
     /// names again is held by that report's time, so an answer the millwright
-    /// has not settled comes back rather than disappearing.
+    /// has not settled comes back rather than disappearing; a report whose
+    /// deck cannot be read is dropped, and its rows come back with the next
+    /// report.
     fn tell_waits(&self, line: &Line) {
         if !matches!(line.kind, Kind::Millwright | Kind::Question) {
             return;
@@ -1326,10 +1347,15 @@ impl Keeper {
         if rows.is_empty() {
             return;
         }
-        let mut held = self.store.waits(&self.spec.factory).unwrap_or_else(|e| {
-            eprintln!("industry-workshop: {}: {e}", self.spec.factory);
-            crate::ask::Waits::default()
-        });
+        // A deck that cannot be read is left as it is: a report's rows can
+        // come back with the next report, an overwritten deck cannot.
+        let mut held = match self.store.waits(&self.spec.factory) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("industry-workshop: {}: {e}", self.spec.factory);
+                return;
+            }
+        };
         held.record(rows);
         if let Err(e) = self.store.set_waits(&self.spec.factory, &held) {
             eprintln!("industry-workshop: {}: {e}", self.spec.factory);

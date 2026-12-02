@@ -20,6 +20,17 @@
 //! `MW_MCP_URL`, `MW_MCP_KEY_FILE`, `MW_FOLLOW_EVERY` (seconds between
 //! follow's polls, 15 unset) and `MW_GATE` for the reads that go through
 //! industry's gate. `MW_FACTORY_LOGIN` for stuck, titles and stale.
+//!
+//! The adapter's children, ssh, `industry-mcp` and an adapter script,
+//! inherit this process's environment: the scripts read their `MW_`
+//! settings from it. What a read's child says on stderr comes back through
+//! here and goes on to ours with what looks secret hidden
+//! (`redact::mask`), since a pass's transcript keeps our stderr and a
+//! remote error can print a value. What a read prints that we pass on as
+//! it came (`print_raw`, `print_text`) is masked the same way, since the
+//! transcript keeps our stdout too. The gate's last lines that `disk` and
+//! `clean` pass on over MCP are not masked yet, and neither is a verb that
+//! hands the child our own output (`inherit`).
 
 mod backend;
 mod board;
@@ -36,11 +47,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use factory_api::factory::{Asked, Factory};
+use factory_api::{History, HistoryLines, Status};
 use tehas_ports::Site;
 
-use crate::bounded::{self, Kill};
 use crate::site::{self, Operator, Said};
 use backend::{Ssh, answer, now, ran};
+use bounded::{self, Kill, Out};
 
 /// What `industry-millwright` does after a factory verb: exit, or run one of
 /// its own verbs in this process, with `stdin` as its input where given.
@@ -221,14 +233,24 @@ impl Read {
     }
 }
 
+/// A child's stderr, on to ours with what looks secret hidden. Bytes that
+/// are not UTF-8 go on as U+FFFD: the mask reads text.
+fn forward(stderr: &[u8]) {
+    if stderr.is_empty() {
+        return;
+    }
+    let text = redact::mask(&String::from_utf8_lossy(stderr));
+    let _ = std::io::stderr().write_all(text.as_bytes());
+}
+
 /// Runs `cmd` with its output read here. What it says on stderr goes on to
-/// ours, unless `quiet`.
+/// ours, masked ([`forward`]), unless `quiet`.
 fn capture(cmd: &mut Command, input: Option<&[u8]>, quiet: bool) -> Read {
     let name = cmd.get_program().to_string_lossy().into_owned();
-    match bounded::run(&name, cmd, input, READ_BOUND, Kill::Child) {
+    match bounded::run(&name, cmd, input, READ_BOUND, Kill::Child, Out::Capture) {
         Ok(ran) => {
             if !quiet {
-                let _ = std::io::stderr().write_all(&ran.stderr);
+                forward(&ran.stderr);
             }
             Read {
                 code: code_of(ran.status),
@@ -237,7 +259,7 @@ fn capture(cmd: &mut Command, input: Option<&[u8]>, quiet: bool) -> Read {
         }
         Err(fail) => {
             if !quiet {
-                let _ = std::io::stderr().write_all(&fail.stderr);
+                forward(&fail.stderr);
                 if fail.timed_out {
                     say(&fail.why);
                 }
@@ -268,14 +290,17 @@ fn print_lines<S: AsRef<str>>(lines: &[S]) {
     }
 }
 
-/// A command's output as it printed it.
+/// A command's output as it printed it, with what looks secret hidden.
+/// The whole text is masked at once, so a block over lines is seen whole.
 fn print_raw(text: &str) {
+    let text = redact::mask(text);
     let _ = std::io::stdout().lock().write_all(text.as_bytes());
 }
 
 /// `$(...)` and `printf '%s\n'`: the text without its trailing newlines, as
-/// one line more, or nothing when it is empty.
+/// one line more, or nothing when it is empty. Masked as [`print_raw`].
 fn print_text(text: &str) {
+    let text = redact::mask(text);
     let t = text.trim_end_matches('\n');
     if !t.is_empty() {
         print_lines(&[t]);
@@ -390,6 +415,247 @@ pub fn run(args: &[String], env: &Env) -> Next {
     t.verb(verb, args)
 }
 
+/// What `status --sweep` reads, each asked when the sweep comes to it:
+/// the factory's host over SSH, and GitHub on the operator's site.
+pub trait SweepReads {
+    /// The factory's status: `tehas status --json`'s object, read whatever
+    /// its exit says: tehas exits 3 on fail or stale and still prints the
+    /// object, and so does it on 1. Err when the answer did not read.
+    fn status(&self) -> Result<Status, String>;
+    /// The dispatcher log's last `wait` and `skip` lines.
+    fn dispatch_log(&self) -> String;
+    /// The ready issues the dispatcher could start ([`board::queued`]),
+    /// less those `held`.
+    fn queued(&self, held: &[String]) -> Result<usize, String>;
+    /// The `stopped` lines ([`board::stops`]).
+    fn stopped(&self) -> Result<Vec<String>, String>;
+    /// `tehas history --json`'s answer, read; Err when it did not read.
+    fn history(&self) -> Result<History, String>;
+    /// The disk lines of `tehas disk --json`; empty when it did not read.
+    fn disk(&self) -> String;
+}
+
+/// `status --sweep` of `factory`, each line given to `out` as it is read,
+/// so a person watching sees the sweep go and a sweep cut short keeps what
+/// it read: the factory's status lines, the queued count and the stops
+/// from GitHub, a stop marked `refused` when its newest work run was a
+/// start the factory refused, and the disk against `floor`; 0. A status
+/// that does not read, or a count or stops GitHub did not give, ends the
+/// lines there with 1: none would read as an empty queue or no stops
+/// (rule 2).
+pub fn sweep(reads: &dyn SweepReads, factory: &str, floor: &str, out: &mut dyn FnMut(&str)) -> u8 {
+    let Ok(status) = reads.status() else {
+        say("no status from the factory");
+        return 1;
+    };
+    read::status_lines(&status).iter().for_each(|l| out(l));
+    // Queued is what the dispatcher could start: demand.waiting counts
+    // issues it holds (an open planning session, a blocker still open).
+    // Ready issues that are not running or stopped, less those its last
+    // poll named with skip or wait.
+    let held = read::held(&reads.dispatch_log());
+    match reads.queued(&held) {
+        Ok(n) => out(&format!("queued {n}")),
+        Err(why) => {
+            say(format!("{factory}: the ready issues not read: {why}"));
+            return 1;
+        }
+    }
+    let stops = match reads.stopped() {
+        Ok(s) => s,
+        Err(why) => {
+            stops_not_read(factory, &why);
+            return 1;
+        }
+    };
+    if !stops.is_empty() {
+        // A stop whose newest work run was a start the factory refused
+        // before any step says `refused`: its cause is only in the park
+        // comment. The word is all the history adds, so a history that
+        // cannot be read leaves the stops as they are.
+        let refused = reads
+            .history()
+            .map(|h| read::refused(&read::cycles(&h)))
+            .unwrap_or_default();
+        read::mark_refused(&stops, &refused)
+            .iter()
+            .for_each(|l| out(l));
+    }
+    disk_line(&reads.disk(), floor).iter().for_each(|l| out(l));
+    0
+}
+
+/// Says that the stops of `factory` were not read, over SSH or MCP alike.
+fn stops_not_read(factory: &str, why: &str) {
+    say(format!("{factory}: the stops not read: {why}"));
+}
+
+/// The disk lines against `floor`, or `disk unknown` when there are none:
+/// a disk not read is said, never left out.
+fn disk_line(disk: &str, floor: &str) -> Vec<String> {
+    let lines = read::disk_lines(disk, floor);
+    if lines.is_empty() {
+        vec!["disk unknown".into()]
+    } else {
+        lines
+    }
+}
+
+impl SweepReads for Tehas<'_> {
+    fn status(&self) -> Result<Status, String> {
+        now(self.tehas(false).status_read_any())
+            .ok_or_else(|| "the factory did not answer".to_owned())?
+            .map_err(|e| e.to_string())
+    }
+
+    fn dispatch_log(&self) -> String {
+        // -a: one non-text byte in the log would make grep report "binary
+        // file matches" and print no lines, so the count would read as
+        // none held.
+        capture(
+            &mut self.on_host("grep -aE ' (wait|skip) #' ~/tehas/logs/dispatch.log | tail -n 200"),
+            None,
+            false,
+        )
+        .out
+    }
+
+    fn queued(&self, held: &[String]) -> Result<usize, String> {
+        self.on_site(async |site, said| board::queued(site, said, held).await)
+    }
+
+    fn stopped(&self) -> Result<Vec<String>, String> {
+        self.on_site(async |site, said| board::stops(site, said).await)
+    }
+
+    fn history(&self) -> Result<History, String> {
+        // A history that did not answer reads as none, as it always did.
+        now(self.tehas(true).history_read(None))
+            .ok_or_else(|| "the factory did not answer".to_owned())?
+            .map_err(|e| e.to_string())
+    }
+
+    fn disk(&self) -> String {
+        self.disk_brief()
+    }
+}
+
+/// What `park-evidence <n>` reads, each asked when the verb comes to it:
+/// the factory's host over SSH, and GitHub on the operator's site.
+pub trait ParkReads {
+    /// The disk lines of `tehas disk --json`; empty when it did not read.
+    fn disk(&self) -> String;
+    /// `tehas history --json --issue <n>`'s answer, read; Err when the
+    /// command did not answer or the answer did not read.
+    fn runs(&self, n: u64) -> Result<History, String>;
+    /// Issue `n`'s label changes since `end` and its park comment
+    /// ([`board::park`]).
+    fn park(&self, n: u64, end: Option<tehas_ports::At>) -> Result<Park, String>;
+    /// The failing gate lines of issue `n`'s newest run, and the read's exit.
+    /// The host's own lines go to `out`, or straight to our stdout.
+    fn failing(&self, n: u64, out: &mut dyn FnMut(&str)) -> u8;
+    /// The run's branch against main in its kept workspace, as
+    /// [`failing`](ParkReads::failing).
+    fn branch(&self, n: u64, out: &mut dyn FnMut(&str)) -> u8;
+    /// The uncommitted work in the kept worktree, as
+    /// [`failing`](ParkReads::failing).
+    fn uncommitted(&self, n: u64, out: &mut dyn FnMut(&str)) -> u8;
+}
+
+/// `park-evidence <n>` of `factory`, each line given to `out` as it is
+/// read: the disk against `floor`, the last runs, a person's label changes
+/// since the last end, the park comment, then the host's sections: the
+/// failing checks, the branch and the uncommitted work. The exit is the
+/// last host section's; 2 when GitHub did not give the label changes and
+/// the comment, which are then never printed as none (rule 2).
+pub fn park_evidence(
+    reads: &dyn ParkReads,
+    factory: &str,
+    n: u64,
+    floor: &str,
+    out: &mut dyn FnMut(&str),
+) -> u8 {
+    // GAP: the failing checks of a parked run are only in its workspace
+    // and logs; the API gives the cap, not the assertion.
+    // A build that ran out of room fails like a bad change: read this
+    // first.
+    out("== disk now (bytes: mount, free, total, floor)");
+    disk_line(&reads.disk(), floor).iter().for_each(|l| out(l));
+    out("== last runs");
+    let history = reads.runs(n).map(|h| read::cycles(&h)).unwrap_or_default();
+    read::last_runs(&history).iter().for_each(|l| out(l));
+    // A person who took tehas:ready off after the run ended took the
+    // issue out of the queue on purpose (a hand build, a hold): do not
+    // requeue it.
+    out("== label changes by a person since the last end");
+    let end = read::last_end(&history)
+        .as_deref()
+        .and_then(read::epoch)
+        .map(tehas_ports::At::new);
+    let park = match reads.park(n, end) {
+        Ok(p) => {
+            p.label_changes.iter().for_each(|l| out(l));
+            out("== park comment");
+            out(&p.comment);
+            true
+        }
+        Err(why) => {
+            say(format!("{factory}: #{n} not read: {why}"));
+            out("== park comment");
+            false
+        }
+    };
+    // The newest run only: an older run's failures under a new park
+    // mislead.
+    out("== failing checks (gate lines from the newest run)");
+    reads.failing(n, out);
+    out("== the run's branch against main");
+    reads.branch(n, out);
+    // Work a developer left uncommitted sits in the workspace's own
+    // worktree, whose git link names the container's path: read it
+    // against main with a scratch index, so nothing in the workspace
+    // changes.
+    out("== uncommitted work in the kept worktree");
+    let rc = reads.uncommitted(n, out);
+    // The host's sections are printed all the same; a label change or a
+    // park comment not read is never taken for none.
+    if park { rc } else { 2 }
+}
+
+// The host's sections inherit our stdout, so a long one shows as it comes
+// and is not cut to a bound; `out` is not theirs.
+impl ParkReads for Tehas<'_> {
+    fn disk(&self) -> String {
+        self.disk_brief()
+    }
+
+    fn runs(&self, n: u64) -> Result<History, String> {
+        // park_evidence checked the number before any section.
+        match self.tehas(false).history_issue(n) {
+            Some(asked) => now(asked.run_history())
+                .ok_or_else(|| "the factory did not answer".to_owned())?
+                .map_err(|e| e.to_string()),
+            None => Err(format!("not an issue number tehas takes: {n}")),
+        }
+    }
+
+    fn park(&self, n: u64, end: Option<tehas_ports::At>) -> Result<Park, String> {
+        self.on_site(async |site, said| board::park(site, said, n, end).await)
+    }
+
+    fn failing(&self, n: u64, _: &mut dyn FnMut(&str)) -> u8 {
+        inherit(&mut self.on_host(&FAILING.replace("@N@", &n.to_string())))
+    }
+
+    fn branch(&self, n: u64, _: &mut dyn FnMut(&str)) -> u8 {
+        inherit(&mut self.on_host(&BRANCH.replace("@N@", &n.to_string())))
+    }
+
+    fn uncommitted(&self, n: u64, _: &mut dyn FnMut(&str)) -> u8 {
+        inherit(&mut self.on_host(&UNCOMMITTED.replace("@N@", &n.to_string())))
+    }
+}
+
 /// The tehas adapter, its settings read and checked.
 struct Tehas<'a> {
     env: &'a Env,
@@ -501,31 +767,20 @@ impl<'a> Tehas<'a> {
     /// industry's gate too. A command that failed, or an answer that does not
     /// read, is an error and never an empty disk.
     fn disk_read(&self, full: bool) -> Result<Vec<String>, String> {
-        let shown = format!("tehas {}", factory_api::disk::disk_args(full).join(" "));
+        let shown = factory_api::factory::shown(&factory_api::disk::disk_args(full));
         let r = ran(self.tehas(false).disk(full));
         if !r.ok() {
             return Err(format!("{shown}: exit {}", r.code));
         }
-        factory_api::disk::Disk::parse(r.out.trim())
-            .map(|d| d.lines())
-            .map_err(|e| format!("{shown}: {e}"))
+        factory_api::disk::Disk::read(&shown, r.out.as_bytes()).map(|d| d.lines())
     }
 
     /// The sweep's disk lines over ssh: none when the read failed, which
-    /// [`Self::disk_line`] says as `disk unknown`.
+    /// [`disk_line`] says as `disk unknown`.
     fn disk_brief(&self) -> String {
         self.disk_read(false)
             .map(|l| l.join("\n"))
             .unwrap_or_default()
-    }
-
-    fn disk_line(&self, disk: &str) -> Vec<String> {
-        let lines = read::disk_lines(disk, self.floor());
-        if lines.is_empty() {
-            vec!["disk unknown".into()]
-        } else {
-            lines
-        }
     }
 
     fn mcp(&self, args: &[&str]) -> Command {
@@ -643,11 +898,10 @@ impl<'a> Tehas<'a> {
     /// The `stopped` lines, from GitHub (`board::stops`). Stops that cannot
     /// be read fail the sweep, since none would read as no stops (rule 2).
     fn stops(&self) -> Result<Vec<String>, Next> {
-        self.on_site(async |site, said| board::stops(site, said).await)
-            .map_err(|why| {
-                say(format!("{}: the stops not read: {why}", self.factory));
-                exit(1)
-            })
+        self.stopped().map_err(|why| {
+            stops_not_read(self.factory, &why);
+            exit(1)
+        })
     }
 
     fn mcp_sweep(&self) -> Next {
@@ -682,8 +936,11 @@ impl<'a> Tehas<'a> {
         }
         // Which issues are stopped is read from GitHub, as over SSH: the
         // factory's ticket lists are not read (#826). The factory adds only
-        // the word `refused`, and a read of it that fails leaves the stops
-        // plain.
+        // its words: `refused` for a start it refused before any step, and
+        // `not read` for a stop whose newest run the sessions did not
+        // give. A stop plain would read as one whose run was not a
+        // refusal, so the words of every stop are kept, and a `refused`
+        // read that fails at large says so of every stop.
         let stops = match self.stops() {
             Ok(s) => s,
             Err(next) => return next,
@@ -696,13 +953,26 @@ impl<'a> Tehas<'a> {
             let mut args = vec!["refused"];
             args.extend(&numbers);
             let r = capture(&mut self.mcp(&args), None, true);
-            let out = if r.ok() { r.out } else { String::new() };
-            let refused: HashSet<String> = out
-                .lines()
-                .filter_map(|l| l.strip_prefix("refused "))
-                .map(|n| n.trim().to_owned())
-                .collect();
-            print_lines(&read::mark_refused(&stops, &refused));
+            let (refused, unread) = if r.ok() {
+                let mut refused = HashSet::new();
+                let mut unread = HashSet::new();
+                for l in r.out.lines() {
+                    if let Some(n) = l.strip_prefix("refused ") {
+                        refused.insert(n.trim().to_owned());
+                    } else if let Some(n) = l.strip_prefix("not read ") {
+                        unread.insert(n.trim().to_owned());
+                    }
+                }
+                (refused, unread)
+            } else {
+                // The read itself did not answer: every stop's word is
+                // unknown, and none of them is said as not refused.
+                (
+                    HashSet::new(),
+                    numbers.iter().map(|n| (*n).to_owned()).collect(),
+                )
+            };
+            print_lines(&read::mark_words(&stops, &refused, &unread));
         }
         if !self.has_gate() {
             return exit(0);
@@ -712,7 +982,7 @@ impl<'a> Tehas<'a> {
             None,
             false,
         );
-        print_lines(&self.disk_line(&disk.out));
+        print_lines(&disk_line(&disk.out, self.floor()));
         exit(0)
     }
 
@@ -809,18 +1079,22 @@ impl<'a> Tehas<'a> {
                 }
             }
             "clean" => {
-                // GAP: tehasbot's, not yet in the factory API. The cleaner
-                // takes only what the host can make again, and holds each
-                // issue's lock while it does.
-                let a = arg(1);
-                if !a.is_empty() && a != "--dry-run" {
-                    say(format!("clean: unknown argument: {a}"));
-                    return exit(64);
-                }
-                let remote = format!(
-                    "tehas/bin/tehasbot clean {a} 2>&1 | tail -n 60; exit ${{PIPESTATUS[0]}}"
-                );
-                exit(inherit(&mut self.on_host(&remote)))
+                let dry_run = match arg(1) {
+                    "" => false,
+                    "--dry-run" => true,
+                    other => {
+                        say(format!("clean: unknown argument: {other}"));
+                        return exit(64);
+                    }
+                };
+                // The cleaner logs a line per removal: its closing lines are
+                // what a pass reads.
+                let r = self
+                    .loud
+                    .tehasbot(&factory_api::factory::clean_args(dry_run));
+                let lines: Vec<&str> = r.out.lines().collect();
+                print_lines(&lines[lines.len().saturating_sub(60)..]);
+                exit(r.code)
             }
             "eras" => self.eras(),
             _ => exit(64),
@@ -866,72 +1140,33 @@ impl<'a> Tehas<'a> {
     }
 
     fn sweep(&self) -> Next {
-        // tehas status --json exits 3 on fail or stale
-        // and still prints the object, so the output decides, not the exit
-        // status.
-        let status = ran(self.tehas(false).status());
-        match read::status_lines(&status.out) {
-            Ok(lines) => print_lines(&lines),
-            Err(_) => {
-                say("no status from the factory");
-                return exit(1);
-            }
-        }
-        // Queued is what the dispatcher could start: demand.waiting counts
-        // issues it holds (an open planning session, a blocker still open).
-        // Ready issues that are not running or stopped, less those its last
-        // poll named with skip or wait. -a: one non-text byte in the log
-        // would make grep report "binary file matches" and print no lines,
-        // so the count would read as none held.
-        let log = capture(
-            &mut self.on_host("grep -aE ' (wait|skip) #' ~/tehas/logs/dispatch.log | tail -n 200"),
-            None,
-            false,
-        );
-        let held = read::held(&log.out);
-        let queued = self.on_site(async |site, said| board::queued(site, said, &held).await);
-        match queued {
-            Ok(n) => print_lines(&[format!("queued {n}")]),
-            // A count that was not read is no count: zero would read as an
-            // empty queue (rule 2).
-            Err(why) => {
-                say(format!(
-                    "{}: the ready issues not read: {why}",
-                    self.factory
-                ));
-                return exit(1);
-            }
-        }
-        let stops = match self.stops() {
-            Ok(s) => s,
-            Err(next) => return next,
-        };
-        if !stops.is_empty() {
-            // A stop whose newest work run was a start the factory refused
-            // before any step says `refused`: its cause is only in the park
-            // comment. The word is all the history adds, so a history that
-            // cannot be read leaves the stops as they are.
-            let history = ran(self.tehas(true).history());
-            let refused = read::refused(&read::cycles(&history.out));
-            print_lines(&read::mark_refused(&stops, &refused));
-        }
-        print_lines(&self.disk_line(&self.disk_brief()));
-        exit(0)
+        exit(sweep(self, self.factory, self.floor(), &mut |l| {
+            print_lines(&[l]);
+        }))
     }
 
     fn history(&self, issue: &str) -> Next {
-        let r = if issue.is_empty() {
-            ran(self.tehas(false).history())
+        let lines = if issue.is_empty() {
+            let r = ran(self.tehas(false).history());
+            Some(&r).filter(|r| r.ok()).ok_or(()).and_then(|r| {
+                let shown = factory_api::factory::shown(&factory_api::history_all());
+                HistoryLines::read(&shown, r.out.as_bytes())
+                    .map(|h| read::cycle_lines(&h))
+                    .map_err(|_| ())
+            })
         } else {
-            match num(issue).and_then(|n| self.history_issue(n)) {
-                Ok(asked) => ran(asked.run()),
+            let n = match num(issue) {
+                Ok(n) => n,
+                Err(next) => return next,
+            };
+            match self.history_issue(n) {
+                Ok(asked) => match now(asked.run_history_lines()) {
+                    Some(Ok(h)) => Ok(read::cycle_lines(&h)),
+                    _ => Err(()),
+                },
                 Err(next) => return next,
             }
         };
-        let lines = Some(&r)
-            .filter(|r| r.ok())
-            .ok_or(())
-            .and_then(|r| read::cycle_lines(&r.out).map_err(|_| ()));
         match lines {
             Ok(lines) => {
                 print_lines(&lines);
@@ -943,56 +1178,18 @@ impl<'a> Tehas<'a> {
 
     fn park_evidence(&self, n: u64) -> Next {
         // Refused before any section, as a number that is not one.
-        let history = match self.history_issue(n) {
-            Ok(asked) => asked,
-            Err(next) => return next,
-        };
-        // GAP: the failing checks of a parked run are only in its workspace
-        // and logs; the API gives the cap, not the assertion.
-        // A build that ran out of room fails like a bad change: read this
-        // first.
-        print_lines(&["== disk now (bytes: mount, free, total, floor)"]);
-        print_lines(&self.disk_line(&self.disk_brief()));
-        print_lines(&["== last runs"]);
-        let history = read::cycles(&ran(history.run()).out);
-        print_lines(&read::last_runs(&history));
-        // A person who took tehas:ready off after the run ended took the
-        // issue out of the queue on purpose (a hand build, a hold): do not
-        // requeue it.
-        print_lines(&["== label changes by a person since the last end"]);
-        let end = read::last_end(&history)
-            .as_deref()
-            .and_then(read::epoch)
-            .map(tehas_ports::At::new);
-        let park = self.on_site(async |site, said| board::park(site, said, n, end).await);
-        let park = match park {
-            Ok(p) => {
-                print_lines(&p.label_changes);
-                print_lines(&["== park comment"]);
-                print_lines(&[p.comment]);
-                true
-            }
-            Err(why) => {
-                say(format!("{}: #{n} not read: {why}", self.factory));
-                print_lines(&["== park comment"]);
-                false
-            }
-        };
-        // The newest run only: an older run's failures under a new park
-        // mislead.
-        print_lines(&["== failing checks (gate lines from the newest run)"]);
-        inherit(&mut self.on_host(&FAILING.replace("@N@", &n.to_string())));
-        print_lines(&["== the run's branch against main"]);
-        inherit(&mut self.on_host(&BRANCH.replace("@N@", &n.to_string())));
-        // Work a developer left uncommitted sits in the workspace's own
-        // worktree, whose git link names the container's path: read it
-        // against main with a scratch index, so nothing in the workspace
-        // changes.
-        print_lines(&["== uncommitted work in the kept worktree"]);
-        let rc = inherit(&mut self.on_host(&UNCOMMITTED.replace("@N@", &n.to_string())));
-        // The host's sections are printed all the same; a label change or a
-        // park comment not read is never taken for none.
-        exit(if park { rc } else { 2 })
+        if let Err(next) = self.history_issue(n) {
+            return next;
+        }
+        exit(park_evidence(
+            self,
+            self.factory,
+            n,
+            self.floor(),
+            &mut |l| {
+                print_lines(&[l]);
+            },
+        ))
     }
 
     fn chain(&self, n: u64) -> Next {

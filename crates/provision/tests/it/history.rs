@@ -45,7 +45,7 @@ fn out(status: i32, stdout: &str, stderr: &str) -> Output {
     }
 }
 
-/// A factory's `tehas api --json`, with or without the `history` feature.
+/// A factory's `tehas api --json`, naming `features`.
 fn api(features: &[&str]) -> Output {
     out(
         0,
@@ -189,10 +189,7 @@ fn put_cursor(dir: &Path, text: &str) {
 /// read that gave `lines` and named `next`.
 fn speaks(lines: Vec<Value>, next: Option<&str>) -> Fake {
     let f = Fake::default();
-    f.answer(
-        "tehas@acme-web api --json",
-        vec![api(&["status", "history"])],
-    );
+    f.answer("tehas@acme-web api --json", vec![api(&factory_api::NEEDED)]);
     f.answer(
         "tehas@acme-web history --json --after",
         vec![history_answer(lines, next)],
@@ -418,10 +415,7 @@ async fn a_next_that_is_not_a_cursor_is_no_answer_at_all() {
     let d = dir();
     put_cursor(d.path(), "9-1-1");
     let f = Fake::default();
-    f.answer(
-        "tehas@acme-web api --json",
-        vec![api(&["status", "history"])],
-    );
+    f.answer("tehas@acme-web api --json", vec![api(&factory_api::NEEDED)]);
     f.answer(
         "tehas@acme-web history --json --after",
         vec![out(0, r#"{"api":1,"runs":[],"next":"1-1"}"#, "")],
@@ -631,12 +625,20 @@ async fn a_zero_new_line_read_rewrites_nothing() {
 // --- what the factory answers ---------------------------------------------
 
 #[tokio::test]
-async fn a_factory_without_the_history_feature_is_told_so() {
+async fn a_factory_industry_does_not_manage_is_not_asked() {
     let d = dir();
     let f = Fake::default();
-    f.answer("tehas@acme-web api --json", vec![api(&["status", "limit"])]);
+    let unmanaged: Vec<&str> = factory_api::NEEDED
+        .into_iter()
+        .filter(|w| *w != "history")
+        .collect();
+    f.answer("tehas@acme-web api --json", vec![api(&unmanaged)]);
     let kept = read(&f, d.path(), at(1_762_000_000)).await.unwrap();
-    assert!(why(&kept).contains("history"), "{}", why(&kept));
+    assert!(
+        why(&kept).contains(r#"not managed: the factory lacks "history""#),
+        "{}",
+        why(&kept)
+    );
     assert_eq!(kept.print(), r#"{"api":1,"lines":null}"#);
     assert_eq!(kept.status(), 1);
     assert!(
@@ -648,19 +650,17 @@ async fn a_factory_without_the_history_feature_is_told_so() {
 }
 
 #[tokio::test]
-async fn a_factory_whose_history_refuses_the_command_has_no_history() {
+async fn a_refusal_that_names_the_feature_is_no_answer_like_any_other() {
     let d = dir();
     let f = Fake::default();
-    f.answer(
-        "tehas@acme-web api --json",
-        vec![api(&["status", "history"])],
-    );
+    f.answer("tehas@acme-web api --json", vec![api(&factory_api::NEEDED)]);
     f.answer(
         "tehas@acme-web history --json --after",
         vec![out(64, "", r#"tehas: the factory lacks "history""#)],
     );
     let kept = read(&f, d.path(), at(1_762_000_000)).await.unwrap();
     assert!(why(&kept).contains("lacks"), "{}", why(&kept));
+    assert_eq!(kept.print(), r#"{"api":1,"lines":null}"#);
     assert_eq!(kept.status(), 1);
     assert_eq!(cursor_of(d.path()), None);
 }
@@ -669,10 +669,7 @@ async fn a_factory_whose_history_refuses_the_command_has_no_history() {
 async fn a_factory_that_fails_for_another_reason_is_not_said_to_lack_it() {
     let d = dir();
     let f = Fake::default();
-    f.answer(
-        "tehas@acme-web api --json",
-        vec![api(&["status", "history"])],
-    );
+    f.answer("tehas@acme-web api --json", vec![api(&factory_api::NEEDED)]);
     // Exit 1 with no object is how tehas says "not yet"; a refusal that names
     // another reason must not be shown as a factory with no history, since the
     // panel reads that as a factory that did no work.
@@ -690,13 +687,10 @@ async fn a_factory_that_fails_for_another_reason_is_not_said_to_lack_it() {
 }
 
 #[tokio::test]
-async fn a_history_command_that_fails_by_the_tool_itself_is_no_history() {
+async fn a_history_command_that_fails_by_the_tool_itself_is_no_answer() {
     let d = dir();
     let f = Fake::default();
-    f.answer(
-        "tehas@acme-web api --json",
-        vec![api(&["status", "history"])],
-    );
+    f.answer("tehas@acme-web api --json", vec![api(&factory_api::NEEDED)]);
     // Exit 64, tehas's own refusal: a tool that could not read its state has no
     // history to give, whatever it said while saying so.
     f.answer(
@@ -704,7 +698,7 @@ async fn a_history_command_that_fails_by_the_tool_itself_is_no_history() {
         vec![out(64, "", "tehas: no state database")],
     );
     let kept = read(&f, d.path(), at(1_762_000_000)).await.unwrap();
-    assert!(why(&kept).contains("history"), "{}", why(&kept));
+    assert!(why(&kept).contains("no state database"), "{}", why(&kept));
     assert_eq!(kept.status(), 1);
 }
 
@@ -780,15 +774,15 @@ fn an_answer_with_no_cycles_has_no_lines_rather_than_none_to_read() {
         }
         other => panic!("{other:?}"),
     }
-    match answer_of(&out(0, r#"{"api":1,"runs":null,"next":null}"#, "")) {
-        Read::Lines { lines, .. } => assert!(lines.is_empty()),
-        other => panic!("{other:?}"),
-    }
 }
 
 #[test]
 fn an_answer_whose_cycles_are_not_a_list_is_no_answer() {
+    // tehas always prints `runs`: left out, null or not a list, the window
+    // is no answer, not a window with nothing in it.
     for bad in [
+        r#"{"api":1}"#,
+        r#"{"api":1,"runs":null,"next":null}"#,
         r#"{"api":1,"runs":"x"}"#,
         r#"{"api":1,"runs":3}"#,
         r#"{"api":1,"runs":{"issue":1}}"#,
@@ -919,29 +913,33 @@ fn a_refusal_shows_a_bounded_line_of_what_tehas_printed() {
 }
 
 #[test]
-fn only_the_words_tehas_says_for_a_missing_command_is_no_history() {
-    // The phrase `factory_api::Error::Missing` prints, in either half of the
-    // answer; a tehas that used the two words apart failed for another reason.
-    // The refusal of a command tehas does not have arrives with no object, so
-    // it is the empty answer that carries it.
-    for (status, stdout, stderr, history) in [
-        (64, "", r#"tehas: the factory lacks "history""#, true),
+fn every_refusal_is_no_answer_and_keeps_what_tehas_said() {
+    // A refusal that names a missing command is no answer like any other:
+    // every factory industry manages has the command, so the gate prints no
+    // lines for it and logs what tehas said.
+    for (stdout, stderr, kept) in [
+        ("", r#"tehas: the factory lacks "history""#, "lacks"),
         (
-            64,
             "",
             "tehas: history is not a command of this release",
-            false,
+            "not a command",
         ),
-        (64, "", "tehas: the log lacks a history of its own", false),
-        (64, r#"the factory lacks "history""#, "", true),
+        (
+            "",
+            "tehas: the log lacks a history of its own",
+            "the log lacks",
+        ),
+        (r#"the factory lacks "history""#, "", "lacks"),
     ] {
         let a = Output {
-            status: Some(status),
+            status: Some(64),
             stdout: stdout.as_bytes().to_vec(),
             stderr: stderr.to_owned(),
         };
-        let is_no_history = matches!(answer_of(&a), Read::NoHistory);
-        assert_eq!(is_no_history, history, "{stdout} / {stderr}");
+        match answer_of(&a) {
+            Read::NoAnswer(why) => assert!(why.contains(kept), "{why}"),
+            other => panic!("{stdout} / {stderr}: {other:?}"),
+        }
     }
 }
 

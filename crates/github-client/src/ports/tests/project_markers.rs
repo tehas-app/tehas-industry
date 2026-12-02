@@ -47,33 +47,33 @@ fn a_one_zero_hold_comment_reads_as_a_project_marker() {
     let o = open();
     let ready = mark_name(&Mark::Act(Act::Approve));
     let text = format!(
-        "{o}{HOLD} by=janit waited_on=1,2 -->\nHeld by janit: later It waited on #1 and #2.\n\nAdd `{ready}` again to release it."
+        "{o}{HOLD} by=jules waited_on=1,2 -->\nHeld by jules: later It waited on #1 and #2.\n\nAdd `{ready}` again to release it."
     );
-    let want = held(&[("by", "janit"), ("waited_on", "1,2")]);
+    let want = held(&[("by", "jules"), ("waited_on", "1,2")]);
     let r = read(&text, None);
     assert_eq!(r.markers, std::slice::from_ref(&want));
-    assert!(r.text.starts_with("Held by janit: later"), "{}", r.text);
+    assert!(r.text.starts_with("Held by jules: later"), "{}", r.text);
     let (m, rest) = project_line(&text, &hold()).unwrap();
     assert_eq!(m, want);
-    assert!(rest.starts_with("Held by janit: later"));
+    assert!(rest.starts_with("Held by jules: later"));
     // The same comment as GitHub's web editor keeps it, with CRLF endings.
-    let crlf = format!("{o}{HOLD} by=janit waited_on=1,2 -->\r\nHeld by janit: later\r\n");
+    let crlf = format!("{o}{HOLD} by=jules waited_on=1,2 -->\r\nHeld by jules: later\r\n");
     let r = read(&crlf, None);
     assert_eq!(r.markers, [want]);
-    assert!(r.text.starts_with("Held by janit: later"), "{}", r.text);
+    assert!(r.text.starts_with("Held by jules: later"), "{}", r.text);
     for text in [
-        format!("\n{o}{HOLD} by=janit -->\nHeld by janit: later"),
-        format!("> {o}{HOLD} by=janit -->\n> Held by janit: later"),
-        format!("{o}{HOLD} by=janit"),
-        format!("{o}{HOLD} by janit -->"),
+        format!("\n{o}{HOLD} by=jules -->\nHeld by jules: later"),
+        format!("> {o}{HOLD} by=jules -->\n> Held by jules: later"),
+        format!("{o}{HOLD} by=jules"),
+        format!("{o}{HOLD} by jules -->"),
     ] {
         assert_eq!(read(&text, None).markers, [unreadable(HOLD)], "{text:?}");
     }
     for text in [
-        "Held by janit: later".to_owned(),
+        "Held by jules: later".to_owned(),
         String::new(),
-        format!("We talked about `{o}{HOLD} by=janit -->` here."),
-        format!("first\n{o}{HOLD} by=janit -->\nHeld by janit: later"),
+        format!("We talked about `{o}{HOLD} by=jules -->` here."),
+        format!("first\n{o}{HOLD} by=jules -->\nHeld by jules: later"),
     ] {
         assert!(read(&text, None).markers.is_empty(), "{text:?}");
     }
@@ -84,20 +84,20 @@ fn a_one_zero_hold_comment_reads_as_a_project_marker() {
 #[test]
 fn a_hold_as_one_zero_wrote_it_reads_back() {
     let text = format!(
-        "{}{HOLD} by=janit waited_on=4 -->\nHeld by janit: later",
+        "{}{HOLD} by=jules waited_on=4 -->\nHeld by jules: later",
         open()
     );
     let r = read(&text, None);
-    assert_eq!(r.markers, [held(&[("by", "janit"), ("waited_on", "4")])]);
-    assert_eq!(r.text, "Held by janit: later");
+    assert_eq!(r.markers, [held(&[("by", "jules"), ("waited_on", "4")])]);
+    assert_eq!(r.text, "Held by jules: later");
 }
 
 #[test]
 fn a_hold_stands_beside_tehas_markers_in_order() {
     let row = marker_row_of(&MarkerKind::HoldCleared).unwrap();
-    let text = format!("{}{HOLD} by=janit -->\nHeld.\n\n{}", open(), row.open);
+    let text = format!("{}{HOLD} by=jules -->\nHeld.\n\n{}", open(), row.open);
     let r = read(&text, None);
-    assert_eq!(r.markers, [held(&[("by", "janit")]), Marker::HoldCleared]);
+    assert_eq!(r.markers, [held(&[("by", "jules")]), Marker::HoldCleared]);
     assert_eq!(r.text, "Held.");
 }
 

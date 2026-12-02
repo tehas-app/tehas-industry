@@ -1,5 +1,10 @@
 # Spec: the concierge
 
+Withdrawn by the owner's decision of 2026-11-25, which dropped the
+concierge from 2.0, removed in #1805. Its drafting and filing had gone to
+the ticket wizard, as the section below records. Nothing below is built
+any more; it stays as the record.
+
 > **Note, 2026-11-10.** Superseded where it gives the concierge a GitHub App of its own (`app_id`, `installation`, `login`, `INDUSTRY_CONCIERGE_APP_KEY`). The industry has one app, set by `[github] app_id` (`docs/specs/2026-11-10-one-github-app.md`). The old TOML keys are refused at load as unknown keys. `INDUSTRY_CONCIERGE_APP_KEY` is not a load error: `industry upgrade` unsets it (#1598, "the per-role app refusals go").
 
 **Status**: Drafted 2026-10-30, and built, with the ticket wizard taking over
