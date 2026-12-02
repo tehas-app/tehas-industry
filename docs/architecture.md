@@ -214,7 +214,7 @@ or the wrong one.
 | `om::Tracker` (industry) | find, open, raise a field report | `OnPorts`, tehas's ports (`Tickets::find_marked`, `search`, `TicketWrites::file`, `note`, `mark`) since I4 slice 21 | a unit-test Record | ours |
 | warehouse (no trait) | post analytics copies | Runner("curl") | archive test Runner | the supplier's; named outcomes Taken, Refused, Down |
 | journal (no trait) | host journal lines | Runner("logger") | journal test Runner | the supplier's |
-| `tick::Ledger` (industry-loop, since IND-G10 S1) | what the budgets are read from: the gateway's month totals, as one typed answer (`Totals::{Known, Unreadable}`) | `usage_db::UsageDb` (rusqlite, `usage.db` beside the records file, its rotated files and the gateway's `live.json`) | loop tests' `FakeLedger`; the budget tests also drive the real one | ours: `usage::Spending` |
+| `tick::Ledger` (industry-loop, since IND-G10 S1) | what the budgets are read from: the gateway's month totals, as one typed answer (`Totals::{Known, Unreadable}`), keeping the loop's own copy of the gaps waiting (`Saved::gaps`, #2211) | `usage_db::UsageDb` (rusqlite, `usage.db` beside the records file, its rotated files and the gateway's `live.json`) | loop tests' `FakeLedger`; the budget tests also drive the real one | ours: `usage::Spending` |
 | `usage_db::Store` (industry, no trait) | token totals | rusqlite | real files | ours |
 | ~~millwright `GitHub` (github.rs:23)~~ | gone at I4 slice 14: the batch run reads `WorkItem`s and writes through tehas's ports | | | |
 | ~~millwright `pulls::Titles`~~ | gone at I4 slice 16: titles and marks are the code host's writes on tehas's ports | | | |

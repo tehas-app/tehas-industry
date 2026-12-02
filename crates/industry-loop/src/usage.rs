@@ -687,25 +687,45 @@ fn overlaps(gap: &Gap, start: DateTime<Utc>) -> bool {
 /// says nothing either way.
 ///
 /// A gap in the records waiting to be reconciled, from `gaps` as
-/// `gaps.jsonl` holds them or from `live.json`, that reaches into the
+/// `gaps.jsonl` holds them (each with the tokens a person reconciled it
+/// with, or none while it waits) or from `live.json`, that reaches into the
 /// period from `from` holds it too, until a person reconciles the gap
 /// (`industry usage reconcile`, issue #2170). One wholly before `from` does
 /// not.
+///
+/// `seen` is the loop's own copy of the closed gaps waiting, kept in its
+/// state: one the file no longer holds, deleted or mended away, or never
+/// written, holds until the file shows it reconciled (issue #2211).
 pub fn records_trusted(
     text: Option<&str>,
     path: &Path,
-    gaps: &[Gap],
+    gaps: &[(Gap, Option<u64>)],
+    seen: &mut Vec<Gap>,
     from: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Result<(), String> {
-    let mut gaps = gaps.to_vec();
-    if let Some(text) = text {
-        for g in live_gaps(text, path, now)? {
-            if !gaps.iter().any(|h| h.from == g.from && h.to == g.to) {
-                gaps.push(g);
-            }
+    let live = text.map(|text| live_gaps(text, path, now)).transpose();
+    let mut waiting: Vec<Gap> = gaps
+        .iter()
+        .filter(|(_, tokens)| tokens.is_none())
+        .map(|(g, _)| g.clone())
+        .collect();
+    let add = |waiting: &mut Vec<Gap>, g: &Gap| {
+        if !waiting.iter().any(|h| h.from == g.from && h.to == g.to) {
+            waiting.push(g.clone());
         }
+    };
+    for g in live.as_ref().ok().into_iter().flatten().flatten() {
+        add(&mut waiting, g);
     }
+    // Kept before a live.json that does not trust the records is said, so
+    // a gap seen then is not lost with it.
+    keep_seen(seen, gaps, &waiting, from);
+    live?;
+    for g in seen.iter() {
+        add(&mut waiting, g);
+    }
+    let gaps = waiting;
     let held: Vec<String> = gaps
         .iter()
         .filter(|g| overlaps(g, from))
@@ -732,6 +752,36 @@ pub fn records_trusted(
             "{}: the budget is held until the gaps are reconciled",
             held.join("; ")
         )),
+    }
+}
+
+/// Keep in `seen` each closed gap of `waiting` that reaches into the period
+/// from `start`, and let go of each that ended before it or that `file`
+/// shows reconciled. An open gap is not kept: it may close with nothing
+/// lost, which holds nothing.
+fn keep_seen(
+    seen: &mut Vec<Gap>,
+    file: &[(Gap, Option<u64>)],
+    waiting: &[Gap],
+    start: DateTime<Utc>,
+) {
+    seen.retain(|g| {
+        overlaps(g, start)
+            && !file
+                .iter()
+                .any(|(f, tokens)| tokens.is_some() && f.from == g.from)
+    });
+    for g in waiting {
+        let reconciled = file
+            .iter()
+            .any(|(f, tokens)| tokens.is_some() && f.from == g.from && f.to == g.to);
+        if g.to.is_some()
+            && !reconciled
+            && overlaps(g, start)
+            && !seen.iter().any(|h| h.from == g.from && h.to == g.to)
+        {
+            seen.push(g.clone());
+        }
     }
 }
 

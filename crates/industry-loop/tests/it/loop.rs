@@ -545,6 +545,48 @@ async fn the_gaps_the_loop_saw_outlast_its_restart() {
     assert!(budget_held(&m, "spent"), "{log:?}");
 }
 
+/// A gap the loop keeps is let go once the file shows it reconciled, and
+/// its tokens count (#2211).
+#[tokio::test]
+async fn a_gap_the_loop_saw_lifts_once_it_is_reconciled() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "spent", 1)).unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::High)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let gaps = d.join("gaps.jsonl");
+    let lines = gap_lines(&today(T - 7200), &today(T - 3600), 4);
+    std::fs::write(&gaps, &lines).unwrap();
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    std::fs::remove_file(&gaps).unwrap();
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+    assert_eq!(m.saved.gaps.len(), 1, "{:?}", m.saved.gaps);
+
+    std::fs::write(&gaps, &lines).unwrap();
+    let at = chrono::DateTime::from_timestamp(T, 0).unwrap();
+    let start = chrono::DateTime::from_timestamp(T - 7200, 0).unwrap();
+    gateway::records::reconcile(&records, start, 10, "ann", at).unwrap();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(!budget_held(&m, "spent"), "{log:?}");
+    assert!(m.saved.gaps.is_empty(), "{:?}", m.saved.gaps);
+}
+
+/// A `loop.json` an older loop left has no gaps: it loads with none, and a
+/// loop with none saves the file as an older loop would (#2211).
+#[test]
+fn an_old_loop_json_reads_with_no_gaps() {
+    let state = dir();
+    std::fs::write(state.join(industry_loop::SAVED), r#"{"pools":{},"running":{}}"#).unwrap();
+    let saved = industry_loop::load(&state).unwrap();
+    assert!(saved.gaps.is_empty());
+    industry_loop::save(&state, &saved).unwrap();
+    let text = std::fs::read_to_string(state.join(industry_loop::SAVED)).unwrap();
+    assert!(!text.contains("gaps"), "{text}");
+}
+
 /// The token budgets (spec, "Limits, later"): a factory at its budget is
 /// limited to what runs, and one whose totals cannot be read is held the
 /// same way, because industry starts nothing it cannot pay for.
@@ -675,7 +717,12 @@ impl FakeLedger {
 }
 
 impl Ledger for FakeLedger {
-    fn month(&self, _records: &std::path::Path, _at: chrono::DateTime<chrono::Utc>) -> Totals {
+    fn month(
+        &self,
+        _records: &std::path::Path,
+        _at: chrono::DateTime<chrono::Utc>,
+        _seen: &mut Vec<gateway::records::Gap>,
+    ) -> Totals {
         *self.asked.lock().unwrap() += 1;
         self.answer
             .lock()

@@ -826,7 +826,13 @@ const CATCH_UP_CALLS: usize = 64;
 /// and one that does not read is a doubt too. The tokens of the gaps a
 /// person reconciled count against every budget
 /// (`usage::Spending::add_reconciled`).
-pub fn spending(records: &Path, now: DateTime<Utc>) -> Result<Spending, String> {
+/// `seen` is the loop's own copy of the gaps waiting, kept in its state
+/// (`usage::records_trusted`).
+pub fn spending(
+    records: &Path,
+    now: DateTime<Utc>,
+    seen: &mut Vec<gateway::records::Gap>,
+) -> Result<Spending, String> {
     if identity(records)?.is_none() {
         return Err(format!("{}: no such file", records.display()));
     }
@@ -849,12 +855,7 @@ pub fn spending(records: &Path, now: DateTime<Utc>) -> Result<Spending, String> 
     // does not read holds the budgets as a gap would, until it reads.
     let gaps = gateway::records::read_gaps(records)
         .map_err(|e| format!("{e}: the budget is held until the gaps file reads"))?;
-    let waiting: Vec<gateway::records::Gap> = gaps
-        .iter()
-        .filter(|(_, tokens)| tokens.is_none())
-        .map(|(g, _)| g.clone())
-        .collect();
-    usage::records_trusted(text.as_deref(), &live, &waiting, start, now)?;
+    usage::records_trusted(text.as_deref(), &live, &gaps, seen, start, now)?;
     let mut store = Store::open(&dir.join("usage.db"))?;
     let mut reading = store.catch_up(records, MAX_READ_BYTES, now)?;
     for _ in 1..CATCH_UP_CALLS {
@@ -932,8 +933,13 @@ pub fn answer_at(records: &Path, now: DateTime<Utc>, factory: &str) -> Result<An
 pub struct UsageDb;
 
 impl crate::tick::Ledger for UsageDb {
-    fn month(&self, records: &Path, at: DateTime<Utc>) -> crate::tick::Totals {
-        spending(records, at)
+    fn month(
+        &self,
+        records: &Path,
+        at: DateTime<Utc>,
+        seen: &mut Vec<gateway::records::Gap>,
+    ) -> crate::tick::Totals {
+        spending(records, at, seen)
             .map_or_else(crate::tick::Totals::Unreadable, crate::tick::Totals::Known)
     }
 }

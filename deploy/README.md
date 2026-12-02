@@ -1015,7 +1015,9 @@ lost: how many were lost is not known. The gateway makes `gaps.jsonl` and
 its lock file `gaps.jsonl.lock` (0600) when it starts, and does not start
 when it cannot (`records: cannot make ...`, exit 78), so a first gap only
 appends. The loop reads `gaps.jsonl` itself, and `live.json` names the
-gaps too.
+gaps too. The loop also keeps each closed gap it has seen waiting in its
+own state (`loop.json`), until the file shows it reconciled: a gap the
+file loses, deleted or mended away, still holds the budgets.
 
 A full disk can lose a gap: a gateway whose records are failing may not be
 able to write the gap's line either, and keeps it in memory until it can.
