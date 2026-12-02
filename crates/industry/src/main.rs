@@ -1545,8 +1545,8 @@ fn wizard_create(repo: &Path, secrets: &Path) -> ExitCode {
     }
 }
 
-/// `obeya create`: 78 for a setting, a secret or the release key, before any
-/// machine.
+/// `obeya create`: 78 for a setting, a secret, the release key or a tag
+/// that is not the pinned Obeya release, before any machine.
 fn obeya_create(repo: &Path, secrets: &Path) -> ExitCode {
     let s = match first_settings(repo) {
         Ok(s) => s,
@@ -1561,7 +1561,10 @@ fn obeya_create(repo: &Path, secrets: &Path) -> ExitCode {
         &s,
         repo,
         secrets,
-        industry::version(),
+        service_containers::obeya::Pair {
+            industry_version: industry::version(),
+            obeya_pin: industry::COMPATIBLE_OBEYA,
+        },
         &mut say,
     ) {
         Ok(()) => {

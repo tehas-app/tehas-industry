@@ -530,18 +530,29 @@ fn ask_served<R: Runner>(
     service::ask_served(&recipe(), r, landing, w.port, key)
 }
 
+/// The releases of the pair, as [`create`] is given them.
+/// `industry_version` goes into Obeya's `config.json` ([`config_json`]);
+/// `obeya_pin` is the one tehas-obeya release this industry runs
+/// (`industry::COMPATIBLE_OBEYA`): a `[obeya.release]` tag other than it
+/// stops the command as a setting (tehas-industry#2105).
+#[derive(Clone, Copy, Debug)]
+pub struct Pair<'a> {
+    pub industry_version: &'a str,
+    pub obeya_pin: &'a str,
+}
+
 /// Make Obeya's container or bring it up to date. `repo` is the settings
 /// directory, `secrets` industry's secrets (the shared layer with
 /// millwright's over it). No factory is touched: the Obeya item reaches each
 /// dashboard through the host bridge, which the workshop answers.
-/// `industry_version` goes into its `config.json` ([`config_json`]).
+/// `pair` carries the releases of the pair ([`Pair`]).
 pub fn create<R: Runner>(
     r: &R,
     l: &Layout,
     s: &Settings,
     repo: &Path,
     secrets: &Path,
-    industry_version: &str,
+    pair: Pair<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     // `s` itself only for Caddy's names, which every container writes.
@@ -550,7 +561,7 @@ pub fn create<R: Runner>(
     // before any machine and any download.
     let container = match &obeya {
         Some(o) if !o.factories.is_empty() => {
-            let config = config_json(o, industry_version)?;
+            let config = config_json(o, pair.industry_version)?;
             let answers = provision::layout::answers::load(l).map_err(Stop::Settings)?;
             if let Some(suffix) = answers.and_then(|a| a.names) {
                 let problems = names_problems(o, &suffix);
@@ -559,6 +570,14 @@ pub fn create<R: Runner>(
                 }
             }
             let (rel, release_key) = release_key(o, repo)?;
+            if rel.tag != pair.obeya_pin {
+                return Err(Stop::Settings(format!(
+                    "industry.toml: [obeya.release] tag {} is not the Obeya release this \
+                     industry runs, {}: set the tag to {} \
+                     (deploy/README.md, \"Obeya\")",
+                    rel.tag, pair.obeya_pin, pair.obeya_pin
+                )));
+            }
             let tokens =
                 create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
             let (secret_files, key) = service_secrets(&tokens)?;

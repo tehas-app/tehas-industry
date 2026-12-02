@@ -178,7 +178,8 @@ fn fresh_with(f: &Fake, signature: &[u8], sum: Option<&[u8]>) {
     common::well_host(f, &SUITE, ADDRESS);
 }
 
-fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
+/// create with the obeya pin the caller names, for the pair's exactness.
+fn run_pin(f: &Fake, w: &World, obeya_pin: &str) -> Result<Vec<String>, Stop> {
     let mut said = Vec::new();
     obeya::create(
         f,
@@ -186,12 +187,19 @@ fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
         &w.settings(),
         &w.repo,
         &w.secrets,
-        INDUSTRY_VERSION,
+        obeya::Pair {
+            industry_version: INDUSTRY_VERSION,
+            obeya_pin,
+        },
         &mut |l: &str| {
             said.push(l.to_owned());
         },
     )
     .map(|()| said)
+}
+
+fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
+    run_pin(f, w, TAG)
 }
 
 /// What the running workshop serves Obeya for.
@@ -382,8 +390,8 @@ fn a_kept_sha256_changed_since_is_downloaded_again() {
     );
 }
 
-fn refused_before_any_container(f: &Fake, w: &World) -> String {
-    let got = run(f, w);
+fn refused_before_any_container(f: &Fake, w: &World, obeya_pin: &str) -> String {
+    let got = run_pin(f, w, obeya_pin);
     let calls = f.port().calls();
     assert!(calls.is_empty(), "{calls:#?}");
     match got {
@@ -398,14 +406,14 @@ fn a_release_not_signed_as_obeyas_is_refused_before_any_container() {
     let w = world();
     let f = fake();
     fresh_signed(&f, &obeya_fixture("as-industry.minisig"));
-    let e = refused_before_any_container(&f, &w);
+    let e = refused_before_any_container(&f, &w, TAG);
     assert!(e.contains("not as \"tehas-obeya v1.0.0"), "{e}");
 
     // Industry's own signature, made with another key.
     let w = world();
     let f = fake();
     fresh_signed(&f, fixture("release.txt.minisig").as_bytes());
-    let e = refused_before_any_container(&f, &w);
+    let e = refused_before_any_container(&f, &w, TAG);
     assert!(e.contains("Obeya v1.0.0"), "{e}");
     assert!(!w.kept().join("bin").exists());
 
@@ -414,7 +422,7 @@ fn a_release_not_signed_as_obeyas_is_refused_before_any_container() {
     std::fs::write(w.repo.join("obeya-minisign.pub"), fixture("test-key.pub")).unwrap();
     let f = fake();
     fresh(&f);
-    let e = refused_before_any_container(&f, &w);
+    let e = refused_before_any_container(&f, &w, TAG);
     assert!(e.contains("the signature does not hold"), "{e}");
 }
 
@@ -424,7 +432,9 @@ fn a_release_not_on_github_is_refused_before_any_container() {
     w.industry_toml("tag = \"v1.0.0\"", "tag = \"v2.0.0\"");
     let f = fake();
     fresh(&f);
-    let e = refused_before_any_container(&f, &w);
+    // The pin is the tag the world names, so the exact-pin check lets the
+    // create through and the missing release on GitHub is what refuses it.
+    let e = refused_before_any_container(&f, &w, "v2.0.0");
     assert!(e.contains("Obeya v2.0.0"), "{e}");
 }
 
@@ -449,7 +459,7 @@ fn a_release_signed_for_another_tag_is_refused_before_anything_is_unpacked() {
         ],
     );
     fresh(&f);
-    let e = refused_before_any_container(&f, &w);
+    let e = refused_before_any_container(&f, &w, "v1.0.1");
     assert!(
         e.contains(&format!("not as \"tehas-obeya v1.0.1 {tarball}\"")),
         "{e}"
@@ -458,8 +468,8 @@ fn a_release_signed_for_another_tag_is_refused_before_anything_is_unpacked() {
 }
 
 /// Refused before any container, with nothing unpacked.
-fn refused_unpacked_nothing(f: &Fake, w: &World) -> String {
-    let e = refused_before_any_container(f, w);
+fn refused_unpacked_nothing(f: &Fake, w: &World, obeya_pin: &str) -> String {
+    let e = refused_before_any_container(f, w, obeya_pin);
     assert!(!w.kept().join("bin").exists(), "{e}");
     e
 }
@@ -470,7 +480,7 @@ fn refused_for_sum(sum: Option<&str>, want: &str) {
     let f = fake();
     let [_, _, sig] = provision::layout::release::obeya_files(TAG, "x86_64");
     fresh_with(&f, &obeya_fixture(&sig), sum.map(str::as_bytes));
-    let e = refused_unpacked_nothing(&f, &w);
+    let e = refused_unpacked_nothing(&f, &w, TAG);
     assert!(e.starts_with("Obeya v1.0.0: "), "{e}");
     assert!(e.contains(want), "{sum:?}: {e}");
 }
@@ -532,7 +542,7 @@ fn a_signed_tarball_that_holds_more_than_the_program_is_refused_before_any_conta
     let sum = sum_line(&tarball, &obeya_fixture(&tarball));
     released(&f, "v1.0.1", &obeya_fixture(&sig), Some(sum.as_bytes()));
     fresh(&f);
-    let e = refused_before_any_container(&f, &w);
+    let e = refused_before_any_container(&f, &w, "v1.0.1");
     assert!(
         e.contains(&format!(
             "{tarball} holds more than tehas-obeya: \"README\" too"
@@ -550,7 +560,7 @@ fn an_architecture_with_no_release_is_refused() {
     let f = fake();
     fresh(&f);
     f.answer(&["uname -m"], 0, "riscv64\n");
-    let e = refused_before_any_container(&f, &w);
+    let e = refused_before_any_container(&f, &w, TAG);
     assert!(e.contains("no release is built for riscv64"), "{e}");
     assert_eq!(downloads(&f), 0);
 }
@@ -657,13 +667,45 @@ fn a_bad_setting_stops_create_before_any_machine() {
         &loaded,
         &w.repo,
         &w.secrets,
-        INDUSTRY_VERSION,
+        obeya::Pair {
+            industry_version: INDUSTRY_VERSION,
+            obeya_pin: TAG,
+        },
         &mut |_| {},
     ) {
         Err(Stop::Settings(e)) => assert!(e.contains("obeya-minisign.pub"), "{e}"),
         other => panic!("not refused as a setting: {other:?}"),
     }
     assert!(f.every_line().is_empty(), "{:#?}", f.every_line());
+}
+
+/// The pair is exact (tehas-industry#2105): industry names the one obeya
+/// release it runs, so a `[obeya.release]` tag other than that release is
+/// refused as a setting, naming both versions, before any machine or
+/// download. The match is every other test here: they run with the tag the
+/// pin names; a missing tag has its own refusal above.
+#[test]
+fn a_tag_that_is_not_the_pinned_release_is_refused_before_any_machine() {
+    let w = world();
+    let toml = w.repo.join("industry.toml");
+    std::fs::write(
+        &toml,
+        std::fs::read_to_string(&toml)
+            .unwrap()
+            .replace("tag = \"v1.0.0\"", "tag = \"v9.9.9\""),
+    )
+    .unwrap();
+    let f = fake();
+    fresh(&f);
+    let e = match run_pin(&f, &w, TAG) {
+        Err(Stop::Settings(e)) => e,
+        other => panic!("not refused as a setting: {other:?}"),
+    };
+    assert!(f.every_line().is_empty(), "{:#?}", f.every_line());
+    assert!(
+        e.contains("v9.9.9") && e.contains(TAG) && e.contains("[obeya.release]"),
+        "{e}"
+    );
 }
 
 // --- The container -------------------------------------------------------------
@@ -824,7 +866,10 @@ fn the_config_has_the_specs_names_and_no_more() {
         &w.settings(),
         &w.repo,
         &w.secrets,
-        "9.8.7",
+        obeya::Pair {
+            industry_version: "9.8.7",
+            obeya_pin: TAG,
+        },
         &mut |_: &str| {},
     )
     .unwrap_or_else(|e| panic!("{e:?}"));

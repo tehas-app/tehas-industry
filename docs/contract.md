@@ -2320,6 +2320,21 @@ change that takes the host to industry 2.0, and no sooner
 | --- | --- | --- |
 | `[obeya.release] tag` gains a floor, `v1.0.0-alpha.1`: below it the settings check refuses with 78 | `industry.toml` setting | industry obeya create and the host, which install it; the settings repository, whose check runs must set the pin when they take the host to 2.0. Obeya's lead (tehas-obeya-02) heard before this landed. No adopter runs an Obeya below the floor with industry 2.0 |
 
+### An Obeya release other than the one industry names is refused
+
+The pair is exact. The program names the one tehas-obeya release it runs,
+`industry::COMPATIBLE_OBEYA`, beside the version code; the settings pin it.
+`industry obeya create`, the command that also brings the container up to
+date, refuses a `[obeya.release] tag` other than that release with 78,
+naming the tag that is set and the one to set, before any machine and any
+download. The pin and the tag move together at each Obeya release: the
+const changes with the program, and the settings repository pins the same
+tag in the same change (deploy/README.md, "Obeya").
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `[obeya.release] tag` gains an exact pin: a tag other than the release industry names is refused by `industry obeya create` with 78, naming both versions | `industry.toml` setting | industry obeya create and the host, which install Obeya; the settings repository, whose tag must be the one the program names once the host runs this release (docs/upgrade-2.0.md). No `factory-api` item changes, so the end-to-end tests are not affected |
+
 ### A refusal's words are for a person
 
 From 2.0.0 the contract says what a program may read of an `/obeya/*`
@@ -2728,6 +2743,7 @@ means and who reads it, and win where the two differ.
 | 2026-11-30 | #2021 (f421ec83, in #2022) | The warning that `GH_CYCLE_TOKEN` is set is gone. `industry upgrade` unsets it and `factory create` leaves it out, as before. `settings::obsolete` (internal) joins `retired.names` | yes |
 | 2026-11-30 | #2041 (ffea9645) | The rc.1 fix-before-tag batch. adopt checks the stores with `tehas state check --json` and refuses a machine without `state-check`; `factory clean` passes the cleaner's standard error on whole; the wizard refuses a use it cannot count with 503; the relay's 502 after 120 s; remanufacture's git reads bounded; the settings clone refuses a token that is not one word; archive takes an export answer only with `api` 1 and a `next`; the App key's errors say `the app's private key`; factory-api adds `STORE_CHECK`, `store`, `factory::clean_args` and `Export` | yes |
 | 2026-12-01 | #2061 (9b7189be) | A tehas that holds no label pause may leave `label` out of the status answer, and an absent field reads as not paused (`Paused`). The pause alert names each switch and its own way out: `paused by the tehas:pause label` and `take tehas:pause off on GitHub`, where they said `paused by tehas:pause on the control issue` and `take tehas:pause off the control issue` | no; an alert's words and an absent field, not named above |
+| 2026-12-02 | #2115 | An Obeya release other than the one industry names is refused: `industry obeya create` stops a `[obeya.release] tag` other than `industry::COMPATIBLE_OBEYA` with 78, naming both versions, before any machine and any download | yes |
 
 The other pull requests that touched the contract, the surface,
 `retired.names` or CHANGELOG.md in that time changed none of what a reader
