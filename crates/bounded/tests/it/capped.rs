@@ -15,7 +15,10 @@ use super::support;
 fn an_error_that_keeps_coming_past_the_cap_is_stopped_at_it() {
     let cap = 4096usize;
     let d = support::dir("errcap");
-    let mut c = d.script("run", &format!("head -c {} /dev/zero >&2; sleep 30", cap * 4));
+    let mut c = d.script(
+        "run",
+        &format!("head -c {} /dev/zero >&2; sleep 30", cap * 4),
+    );
     let began = Instant::now();
     let ran = run(
         "talker",
