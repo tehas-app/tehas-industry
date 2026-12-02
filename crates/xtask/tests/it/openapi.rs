@@ -1186,6 +1186,50 @@ fn neither_a_comment_nor_a_string_holds_an_answer() {
     );
 }
 
+/// A raw string head may carry a byte or a char prefix: `br"a\"` holds
+/// `a\`, it does not open a plain string whose `\"` swallows the
+/// closing quote and everything after it. The code that follows such a
+/// head still answers (#2231).
+#[test]
+fn a_prefixed_raw_string_head_opens_a_raw_string() {
+    let byte = "fn keeper() {\n    let p = br\"a\\\";\n    StatusCode::FORBIDDEN\n}";
+    assert!(
+        says(&code_only(byte), "f.rs", 403),
+        "a byte raw string with a backslash swallows no code",
+    );
+    let ch = "fn keeper() {\n    let c = cr\"a\\\";\n    StatusCode::FORBIDDEN\n}";
+    assert!(
+        says(&code_only(ch), "f.rs", 403),
+        "a char raw string with a backslash swallows no code",
+    );
+    let tail = "fn keeper() {\n    let p = br\"a\\\";\n    ok()\n}";
+    assert!(
+        !says(&code_only(tail), "f.rs", 403),
+        "a fault inside the raw string answers nothing, prefix or not",
+    );
+}
+
+/// The wizard's number answers on its whole digits: `status:4220` says
+/// no 422. The `fail(` side is already anchored by its comma (#2231).
+#[test]
+fn the_wizard_number_needs_a_boundary_after_its_digits() {
+    let near = "fn keeper() {\n    let f = Fault { status: 4220, body: none() };\n}";
+    assert!(
+        !says(&code_only(near), "wizard_api.rs", 422),
+        "status:4220 does not say 422",
+    );
+    let far = "fn keeper() {\n    let f = fail(4220, none());\n}";
+    assert!(
+        !says(&code_only(far), "wizard_api.rs", 422),
+        "fail(4220, does not say 422",
+    );
+    let said = "fn keeper() {\n    let f = Fault { status: 422, body: none() };\n}";
+    assert!(
+        says(&code_only(said), "wizard_api.rs", 422),
+        "status:422 still says 422",
+    );
+}
+
 /// A borrowed gate must be called by the door itself: the token answers
 /// only inside the owning function's own text. A call another function
 /// makes, or one that stands only in a comment, borrows nothing.
