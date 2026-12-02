@@ -154,8 +154,7 @@ impl Rig {
                 .with_factories([FACTORY.to_owned()]),
         );
         app.obeya_with(
-            ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into())
-                .with_factories([FACTORY.to_owned()]),
+            ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_owned()]),
         );
         app.concierge_with(ConciergeItem {
             label: "Concierge".into(),
@@ -171,8 +170,11 @@ impl Rig {
         app.milestones_read(FACTORY, Ok(milestone_view()));
         let status: wire::status::View = serde_json::from_value(fixture("status.json")).unwrap();
         app.set_status(status);
-        app.set_usage(serde_json::from_value(fixture("usage.json")).unwrap(), 1_762_000_000)
-            .unwrap();
+        app.set_usage(
+            serde_json::from_value(fixture("usage.json")).unwrap(),
+            1_762_000_000,
+        )
+        .unwrap();
         let world = tehas_ports::fake::World::new()
             .private()
             .person(person_key("janit").as_str(), "janit");
@@ -760,7 +762,14 @@ fn cases() -> Vec<Case> {
             &[],
             None,
         ),
-        case("chat lines", "GET", CHAT, "/api/acme-web/lines", COOKIE, None),
+        case(
+            "chat lines",
+            "GET",
+            CHAT,
+            "/api/acme-web/lines",
+            COOKIE,
+            None,
+        ),
         case(
             "chat events",
             "GET",
@@ -769,8 +778,22 @@ fn cases() -> Vec<Case> {
             COOKIE,
             None,
         ),
-        case("chat queue", "GET", CHAT, "/api/acme-web/queue", COOKIE, None),
-        case("chat waits", "GET", CHAT, "/api/acme-web/waits", COOKIE, None),
+        case(
+            "chat queue",
+            "GET",
+            CHAT,
+            "/api/acme-web/queue",
+            COOKIE,
+            None,
+        ),
+        case(
+            "chat waits",
+            "GET",
+            CHAT,
+            "/api/acme-web/waits",
+            COOKIE,
+            None,
+        ),
         case(
             "chat say",
             "POST",
@@ -812,7 +835,14 @@ fn cases() -> Vec<Case> {
         case("landing", "GET", INDUSTRY, "/", COOKIE, None),
         case("usage.json", "GET", INDUSTRY, "/usage.json", COOKIE, None),
         case("live stream", "GET", INDUSTRY, "/live", COOKIE, None),
-        case("factory page", "GET", INDUSTRY, "/factory/acme-web", &[], None),
+        case(
+            "factory page",
+            "GET",
+            INDUSTRY,
+            "/factory/acme-web",
+            &[],
+            None,
+        ),
         case(
             "factory milestones page",
             "GET",
@@ -877,7 +907,14 @@ fn cases() -> Vec<Case> {
             COOKIE,
             Some(json!({"kind": "patch"})),
         ),
-        case("factory unknown", "GET", INDUSTRY, "/factory/other", &[], None),
+        case(
+            "factory unknown",
+            "GET",
+            INDUSTRY,
+            "/factory/other",
+            &[],
+            None,
+        ),
         case("landing not found", "GET", INDUSTRY, "/nonsense", &[], None),
         case(
             "auth frame",
@@ -892,7 +929,14 @@ fn cases() -> Vec<Case> {
             None,
         ),
         // The wizard's service: the key first, then the session.
-        case("wizard no key", "GET", INDUSTRY, "/wizard/serves", &[], None),
+        case(
+            "wizard no key",
+            "GET",
+            INDUSTRY,
+            "/wizard/serves",
+            &[],
+            None,
+        ),
         case("wizard serves", "GET", INDUSTRY, "/wizard/serves", WZ, None),
         case(
             "wizard skills",
@@ -934,8 +978,22 @@ fn cases() -> Vec<Case> {
             WZS,
             Some(json!({"factory": "acme-web"})),
         ),
-        case("wizard who", "GET", INDUSTRY, "/wizard/who?factory=acme-web", WZS, None),
-        case("wizard no session", "GET", INDUSTRY, "/wizard/who", WZ, None),
+        case(
+            "wizard who",
+            "GET",
+            INDUSTRY,
+            "/wizard/who?factory=acme-web",
+            WZS,
+            None,
+        ),
+        case(
+            "wizard no session",
+            "GET",
+            INDUSTRY,
+            "/wizard/who",
+            WZ,
+            None,
+        ),
         case(
             "wizard file",
             "POST",
@@ -979,7 +1037,14 @@ fn cases() -> Vec<Case> {
             OB,
             Some(json!({"code": "short", "verifier": VERIFIER})),
         ),
-        case("obeya who", "GET", INDUSTRY, "/obeya/who?factory=acme-web", OBS, None),
+        case(
+            "obeya who",
+            "GET",
+            INDUSTRY,
+            "/obeya/who?factory=acme-web",
+            OBS,
+            None,
+        ),
         case("obeya no session", "GET", INDUSTRY, "/obeya/who", OB, None),
         case(
             "obeya signout",
