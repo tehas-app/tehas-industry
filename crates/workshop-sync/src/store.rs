@@ -1051,21 +1051,28 @@ impl Store {
         }
         if now - at >= crate::ticket_chat::PENDING_STALE {
             // A press of it ended without a url: the next call may make
-            // it, so the row is claimed afresh at this time.
-            self.db()
+            // it. The one UPDATE takes the row only from the state just
+            // read, so two claims of one aged key leave one winner and
+            // the other sees a fresh Pending.
+            let taken = self
+                .db()
                 .execute(
                     "UPDATE comment_keys SET at = ?5
-                     WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND key = ?4",
+                     WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND key = ?4
+                       AND url IS NULL AND at = ?6",
                     params![
                         factory,
                         issue_key(issue)?,
                         login.to_ascii_lowercase(),
                         key,
-                        now
+                        now,
+                        at
                     ],
                 )
                 .map_err(sqlerr)?;
-            return Ok(CommentKey::Claimed);
+            if taken == 1 {
+                return Ok(CommentKey::Claimed);
+            }
         }
         Ok(CommentKey::Pending)
     }
