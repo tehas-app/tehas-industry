@@ -8,10 +8,10 @@
 //! stops serving its list, leave that part's views out at once, as the
 //! spec's rule 3 says; a body that breaks mid-read is a transport failure,
 //! and keeps its list until the age. What the poll keeps it writes whole
-//! to [`wire::view_list::FILE`] under the state directory, and
-//! `industry status --json` reads that file: the name, the path and the
-//! typed entries are `wire`'s `view_list` module, so the writer and the
-//! reader cannot part.
+//! to [`wire::view_list::FILE`] under the workshop's own state, and the
+//! host's `industry status` reads that file read-only through the machine
+//! port: the name, the path and the typed entries are `wire`'s
+//! `view_list` module, so the writer and the reader cannot part.
 //!
 //! The part industry asks today is Obeya, at `GET /view-list` under the
 //! address `[obeya] url` gives, over the bridge's own door with the `Host`

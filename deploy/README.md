@@ -177,7 +177,13 @@ them, and systemd keeps its result until the timer starts the next one.
 
 `journalctl -u industry-loop` and the like show what each did.
 `industry status --state /var/lib/industry/state/loop` shows what the loop
-decided on its last turn.
+decided on its last turn, and the parts' view lists the workshop's list
+poll keeps: the poll writes them inside the workshop's own state, and the
+command reads that file read-only through the machine port. `--repo DIR`
+names the settings to read the lists against, the same files the other
+commands take; none named, the host's own settings answer. A host whose
+settings name no `[workshop]` says no lists and asks nothing of any
+container.
 
 ### Docker on the host
 
