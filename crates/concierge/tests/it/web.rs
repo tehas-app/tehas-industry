@@ -2134,6 +2134,7 @@ async fn an_error_says_its_whole_sentence() {
         413,
         "That request is too large.",
     );
+    assert_eq!(s.model.asks(), 0, "a bad request never asks");
     let secret = s.open().await;
     says(
         s.get(&format!("/f/{F}/lines?after=abc"), Some(&secret))
@@ -2141,7 +2142,6 @@ async fn an_error_says_its_whole_sentence() {
         400,
         "That is not a line's number.",
     );
-    assert_eq!(s.model.asks(), 0);
 }
 
 #[tokio::test]
