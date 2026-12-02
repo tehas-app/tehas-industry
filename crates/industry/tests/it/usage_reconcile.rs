@@ -1,6 +1,7 @@
 //! `industry usage reconcile`, run as the command: a person's account of
 //! the tokens a gap in the gateway's records cost, recorded with who and
-//! when, and what it refuses before anything is written (#2170).
+//! when, and what it refuses before anything is written (#2170). Each exit
+//! status has a test of its own: 0, 64, 75, 78 and 1.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -28,10 +29,14 @@ fn setup(d: &TestDir) -> (PathBuf, PathBuf) {
 
 fn reconcile(state: &Path, from: &str, tokens: &str) -> Output {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    reconcile_in(&example, state, from, tokens)
+}
+
+fn reconcile_in(repo: &Path, state: &Path, from: &str, tokens: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_industry"))
         .args(["usage", "reconcile", "--from", from, "--tokens", tokens])
         .arg("--repo")
-        .arg(example)
+        .arg(repo)
         .arg("--state")
         .arg(state)
         .env_remove("INDUSTRY_BY")
@@ -65,19 +70,19 @@ fn a_gap_is_reconciled_with_who_and_when() {
     assert_eq!(last["by"], "ann", "{text}");
     assert!(last["at"].as_str().is_some_and(|at| at > FROM), "{text}");
 
-    // Once reconciled it is no gap to reconcile again.
+    // Once reconciled it is no gap to reconcile again: the caller's mistake.
     let again = reconcile(&state, FROM, "5000");
-    assert_eq!(again.status.code(), Some(78), "{}", said(&again));
+    assert_eq!(again.status.code(), Some(64), "{}", said(&again));
 }
 
 #[test]
-fn a_time_that_begins_no_gap_is_refused() {
+fn a_time_that_begins_no_gap_exits_64() {
     let d = TestDir::new("industry-reconcile-unknown");
     let (state, records) = setup(&d);
     let gaps = records.with_file_name("gaps.jsonl");
     let before = std::fs::read_to_string(&gaps).unwrap();
     let out = reconcile(&state, "2026-10-17T12:00:01Z", "5000");
-    assert_eq!(out.status.code(), Some(78), "{}", said(&out));
+    assert_eq!(out.status.code(), Some(64), "{}", said(&out));
     assert!(
         said(&out).contains("2026-10-17T12:00:01Z"),
         "{}",
@@ -87,7 +92,7 @@ fn a_time_that_begins_no_gap_is_refused() {
 }
 
 #[test]
-fn tokens_that_are_not_a_count_are_refused() {
+fn tokens_or_a_time_that_do_not_read_exit_64() {
     let d = TestDir::new("industry-reconcile-tokens");
     let (state, records) = setup(&d);
     let gaps = records.with_file_name("gaps.jsonl");
@@ -99,4 +104,48 @@ fn tokens_that_are_not_a_count_are_refused() {
     let out = reconcile(&state, "yesterday", "5");
     assert_eq!(out.status.code(), Some(64), "{}", said(&out));
     assert_eq!(std::fs::read_to_string(&gaps).unwrap(), before);
+}
+
+#[test]
+fn a_gap_still_open_exits_75() {
+    let d = TestDir::new("industry-reconcile-open");
+    let (state, records) = setup(&d);
+    let gaps = records.with_file_name("gaps.jsonl");
+    let open = "2026-10-18T09:00:00Z";
+    let mut text = std::fs::read_to_string(&gaps).unwrap();
+    text.push_str(&format!(
+        "{{\"event\":\"opened\",\"from\":\"{open}\",\"lost\":1}}\n"
+    ));
+    std::fs::write(&gaps, &text).unwrap();
+    let out = reconcile(&state, open, "5000");
+    assert_eq!(out.status.code(), Some(75), "{}", said(&out));
+    assert!(said(&out).contains("still open"), "{}", said(&out));
+    assert_eq!(std::fs::read_to_string(&gaps).unwrap(), text);
+}
+
+#[test]
+fn malformed_settings_exit_78() {
+    let d = TestDir::new("industry-reconcile-settings");
+    let (state, records) = setup(&d);
+    let gaps = records.with_file_name("gaps.jsonl");
+    let before = std::fs::read_to_string(&gaps).unwrap();
+    let repo = d.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("industry.toml"), "this is [not toml\n").unwrap();
+    let out = reconcile_in(&repo, &state, FROM, "5000");
+    assert_eq!(out.status.code(), Some(78), "{}", said(&out));
+    assert_eq!(std::fs::read_to_string(&gaps).unwrap(), before);
+}
+
+#[test]
+fn a_gaps_file_that_cannot_be_read_exits_1() {
+    let d = TestDir::new("industry-reconcile-unreadable");
+    let (state, records) = setup(&d);
+    let gaps = records.with_file_name("gaps.jsonl");
+    std::fs::remove_file(&gaps).unwrap();
+    // A directory where the file should be: every read fails.
+    std::fs::create_dir(&gaps).unwrap();
+    let out = reconcile(&state, FROM, "5000");
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(said(&out).contains("gaps.jsonl"), "{}", said(&out));
 }

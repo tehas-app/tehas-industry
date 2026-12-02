@@ -311,10 +311,14 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   against every factory's and pool's budget on the day the
                   gap began, as a lost record names no one. --state is the
                   loop's, and the records are found as the loop finds them.
-                  A --from or --tokens that does not read exits 64; a
-                  --from that begins no closed gap not yet reconciled, or
-                  malformed settings, exit 78 before anything is written;
-                  a gaps file that cannot be read or written exits 1
+                  Nothing is written unless it exits 0. It exits
+                  78 for malformed settings, or settings that name no
+                  records file the loop reads;
+                  64 for a --from that is not a time, --tokens that is
+                  not a count, or a --from that begins no closed gap not
+                  yet reconciled;
+                  75 for a gap still open: try again once it closes;
+                  1 for a gaps file that cannot be read or written
   pool set        change a pool in industry.toml, or add one
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is
@@ -1045,8 +1049,9 @@ fn remanufacture_sent(
     }
 }
 
-/// `industry usage reconcile`: 78 for settings that do not load or a gap
-/// that is not one to reconcile, 1 for the gaps file failing.
+/// `industry usage reconcile`: 78 for the settings, 64 for a gap that is
+/// not one to reconcile, 75 for a gap still open, 1 for the gaps file
+/// failing.
 fn usage_reconcile(from: DateTime<Utc>, tokens: u64, repo: &Path, state: &Path) -> ExitCode {
     let s = match first_settings(repo) {
         Ok(s) => s,
@@ -1075,7 +1080,11 @@ fn usage_reconcile(from: DateTime<Utc>, tokens: u64, repo: &Path, state: &Path) 
         }
         Err(gateway::records::Refusal::NoGap(why)) => {
             log(&format!("usage reconcile: {why}"));
-            ExitCode::from(EX_CONFIG)
+            ExitCode::from(EX_USAGE)
+        }
+        Err(gateway::records::Refusal::Open(why)) => {
+            log(&format!("usage reconcile: {why}"));
+            ExitCode::from(EX_BUSY)
         }
         Err(gateway::records::Refusal::Failed(why)) => {
             log(&format!("usage reconcile: {why}"));

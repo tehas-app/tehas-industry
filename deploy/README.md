@@ -1003,9 +1003,16 @@ sudo -u industry industry usage reconcile --from <time> --tokens <n> \
 appends a line with the tokens, who ran it and when. The tokens count
 against every factory's and pool's budget on the day the gap began, since a
 lost record names no one. The hold lifts within a few seconds, on the
-loop's next turn. A `--from` that begins no closed gap waiting to be
-reconciled exits 78, and so does a gap still open: free the disk first. A
-gap that ended before this month holds nothing.
+loop's next turn. A gap that ended before this month holds nothing.
+Nothing is written unless it exits 0. Its exit statuses:
+
+- 78: the settings are malformed, or name no records file the loop reads.
+- 64: `--from` is not a time, `--tokens` is not a count of 0 or more, or
+  `--from` begins no closed gap waiting to be reconciled (one already
+  reconciled included).
+- 75: the gap is still open, as the gateway is still losing records. Free
+  the disk and try again once it writes again.
+- 1: `gaps.jsonl` cannot be read or written.
 
 **The gateway's records files.** Past 64 MiB the gateway renames
 `records.jsonl` to `records-<UTC stamp>.jsonl` beside it and starts a new one.

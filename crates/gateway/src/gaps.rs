@@ -28,8 +28,11 @@ pub struct Gap {
 /// Why a gap was not reconciled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// No gap that is closed and not yet reconciled begins then.
+    /// No gap that is not yet reconciled begins then.
     NoGap(String),
+    /// The gap that begins then is still open: the gateway is still losing
+    /// records. It can be reconciled once it closes.
+    Open(String),
     /// The file could not be read or written.
     Failed(String),
 }
@@ -191,7 +194,7 @@ pub fn reconcile(
         }));
     };
     if gap.to.is_none() {
-        return Err(Refusal::NoGap(format!(
+        return Err(Refusal::Open(format!(
             "the gap from {from} is still open: reconcile it once the gateway writes its records again"
         )));
     }
