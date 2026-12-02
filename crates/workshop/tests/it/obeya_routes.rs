@@ -5969,6 +5969,10 @@ async fn the_obeya_post_doors_answer_413_over_the_body_cap() {
         .await;
     assert_ne!(status, 413, "the report door reads a BODY_MAX body: {v}");
     let (status, v) = r
+        .obeya(&session, "POST", "report", Some(padded(filing(), gate)))
+        .await;
+    assert_ne!(status, 413, "the report gate: the cap itself passes: {v}");
+    let (status, v) = r
         .obeya(&session, "POST", "report", Some(padded(filing(), gate + 1)))
         .await;
     assert_eq!(status, 413, "the report gate: {v}");

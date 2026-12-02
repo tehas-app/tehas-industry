@@ -16,7 +16,7 @@ use tehas_ports::{AccountKind, Standing};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::assets::{KIT_JS, MILESTONES_JS};
-use workshop::web::{App, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender, TAIL_MAX};
+use workshop::web::{App, BODY_MAX, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender, TAIL_MAX};
 use workshop_sessions::line::{Kind, Line};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::{Keep, Sink};
@@ -24,7 +24,7 @@ use workshop_sync::store::Store;
 
 use crate::support::{
     Double, FACTORY, LANDING, REPO, WIZARD, WIZARD_KEY, code_in, frame_path, item,
-    made_up_sign_ins, seconds_now,
+    made_up_sign_ins, padded, seconds_now,
 };
 
 const CHAT: &str = "chat.example.org";
@@ -202,6 +202,31 @@ impl Server {
         let body = json!({ "text": text }).to_string();
         let resp = tx
             .send_request(req.body(Full::new(Bytes::from(body))).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    /// `POST /api/<factory>/messages` with `key` and `body` sent as it is,
+    /// for bodies the padding helper made to an exact byte count.
+    async fn message_padded(&self, key: Option<&str>, body: Value) -> (u16, Value) {
+        let stream = TcpStream::connect(self.addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/{FACTORY}/messages"))
+            .header("host", CHAT)
+            .header("content-type", "application/json");
+        if let Some(k) = key {
+            req = req.header("authorization", format!("Bearer {k}"));
+        }
+        let resp = tx
+            .send_request(req.body(Full::new(Bytes::from(body.to_string()))).unwrap())
             .await
             .unwrap();
         let status = resp.status().as_u16();
@@ -2181,6 +2206,24 @@ async fn a_sender_reads_only_its_own_messages() {
     assert_eq!(s.answer(Some("key-of-work-sessio"), &id).await.0, 401);
     assert_eq!(s.answer(Some(ELSEWHERE_KEY), &id).await.0, 403);
     assert_eq!(s.answer(Some(KEY), &id).await.0, 200);
+}
+
+/// The messages door reads its body through the shared gate of `web.rs`:
+/// one byte past the cap answers 413 before any parse, and the cap itself
+/// passes. The document says the fault; the gate sits behind the reader's
+/// hop, where the route reader cannot follow it, so the proof stands at
+/// the interface, as the wizard and Obeya POST doors' 413s do (#2189).
+#[tokio::test]
+async fn the_messages_door_answers_413_over_the_body_cap() {
+    let s = server().await;
+    let base = json!({ "text": "a message at the cap" });
+    let (status, v) = s
+        .message_padded(Some(KEY), padded(base.clone(), BODY_MAX + 1))
+        .await;
+    assert_eq!(status, 413, "one byte past the cap: {v}");
+    assert_eq!(v["error"], "the request is too big");
+    let (status, v) = s.message_padded(Some(KEY), padded(base, BODY_MAX)).await;
+    assert_ne!(status, 413, "the cap itself passes: {v}");
 }
 
 // --- The raw path (behind Caddy's door, which reads the cleaned one) ---------
