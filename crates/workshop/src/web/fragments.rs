@@ -70,6 +70,7 @@ impl App {
     }
 }
 
+#[derive(Debug)]
 enum Ask {
     Read(fragment::Kept),
     NotServed,
@@ -103,5 +104,109 @@ async fn ask_fragment(client: &Asker, o: &workshop_sync::obeya::ObeyaAccess, f: 
         ask::Raw::Refused => failed("refused"),
         ask::Raw::NoDoor => failed("no door"),
         ask::Raw::Status(status) => Ask::Failed(format!("status {status}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::asker;
+    use std::net::SocketAddr;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use workshop_sync::obeya::ObeyaAccess;
+
+    const ORIGIN: &str = "https://obeya.example.org";
+    const KEY: &str = "test-key";
+    const FACTORY: &str = "acme-api";
+
+    /// A door answering every ask with these bytes, then closing.
+    async fn canned_door(response: Vec<u8>) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let door = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let response = response.clone();
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        if stream.read(&mut byte).await.unwrap_or(0) == 0 {
+                            break;
+                        }
+                        head.push(byte[0]);
+                    }
+                    let _ = stream.write_all(&response).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        door
+    }
+
+    fn access(door: SocketAddr, key: &str) -> ObeyaAccess {
+        ObeyaAccess::new(ORIGIN.to_owned(), key.to_owned())
+            .with_factories(vec![FACTORY.to_owned()])
+            .with_door(door)
+    }
+
+    /// A 200 answer with this body, head included.
+    fn answered(body: &[u8]) -> Vec<u8> {
+        let mut response =
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
+        response.extend_from_slice(body);
+        response
+    }
+
+    fn malformed(ask: &Ask) -> bool {
+        matches!(ask, Ask::Failed(kind) if kind == "malformed")
+    }
+
+    #[tokio::test]
+    async fn a_fresh_answer_is_read() {
+        let time = chrono::Utc::now().to_rfc3339();
+        let body = format!(
+            "{{\"fragment\":{},\"factory\":\"{FACTORY}\",\"time\":\"{time}\"}}",
+            fragment::VERSION
+        );
+        let door = canned_door(answered(body.as_bytes())).await;
+        assert!(matches!(
+            ask_fragment(&asker(), &access(door, KEY), FACTORY).await,
+            Ask::Read(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_answer_over_the_cap_folds_to_malformed() {
+        let body = vec![b'e'; fragment::BODY_MAX + 64];
+        let door = canned_door(answered(&body)).await;
+        let ask = ask_fragment(&asker(), &access(door, KEY), FACTORY).await;
+        assert!(malformed(&ask), "{ask:?}");
+    }
+
+    #[tokio::test]
+    async fn an_answer_broken_mid_read_folds_to_malformed() {
+        // The head promises 1000 bytes; ten come, then the door closes.
+        let mut response = b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n".to_vec();
+        response.extend_from_slice(b"0123456789");
+        let door = canned_door(response).await;
+        let ask = ask_fragment(&asker(), &access(door, KEY), FACTORY).await;
+        assert!(malformed(&ask), "{ask:?}");
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_answer_folds_to_malformed() {
+        let door = canned_door(answered(b"not json")).await;
+        let ask = ask_fragment(&asker(), &access(door, KEY), FACTORY).await;
+        assert!(malformed(&ask), "{ask:?}");
+    }
+
+    #[tokio::test]
+    async fn an_ask_that_cannot_be_made_folds_to_malformed() {
+        // A key the header builder cannot take: no request goes out, and
+        // the poll still reads the fault as malformed.
+        let door = canned_door(Vec::new()).await;
+        let ask = ask_fragment(&asker(), &access(door, "bad key\n"), FACTORY).await;
+        assert!(malformed(&ask), "{ask:?}");
     }
 }
