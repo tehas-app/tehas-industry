@@ -7,10 +7,11 @@
 //! what it cost. A gap holds the budgets until it is reconciled, unless it
 //! closed with nothing lost (issue #2170).
 
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io::{ErrorKind, Read as _, Write as _};
-use std::os::unix::fs::FileExt as _;
+use std::os::unix::fs::{FileExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -173,15 +174,15 @@ fn parse(path: &Path, file: &mut File) -> Result<Book, String> {
     Ok(book)
 }
 
-/// The file at `path`. None there is no gap.
+/// The file at `path`, read under its lock. None there is no gap. A lock not
+/// won within [`LOCK_WAIT`] is a failure.
 pub(crate) fn read(path: &Path) -> Result<Book, String> {
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Book::default()),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    file.lock_shared()
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let _lock = lock(path, true)?;
     parse(path, &mut file)
 }
 
@@ -203,21 +204,64 @@ fn put(file: &mut File, event: &Event) -> std::io::Result<()> {
     file.sync_data()
 }
 
-/// The file at `path`, locked against every other reader and writer until
-/// it is dropped.
-fn open_locked(path: &Path, create: bool) -> std::io::Result<File> {
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .append(true)
-        .create(create)
-        .open(path)?;
-    file.lock()?;
-    Ok(file)
+/// How long a lock of the gaps file is tried for before it is a failure, so
+/// nothing waits on another holder without end.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+/// The pause between two tries of the lock.
+const LOCK_TRY: Duration = Duration::from_millis(20);
+
+/// The lock file beside the gaps file at `path`: `gaps.jsonl.lock`.
+fn lock_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    PathBuf::from(name)
 }
 
-/// Append `event` to the file at `path`.
+/// The lock beside the gaps file at `path`, made 0600 if missing, taken
+/// within [`LOCK_WAIT`], shared when `shared`. Held until it is dropped.
+fn lock(path: &Path, shared: bool) -> Result<File, String> {
+    let at = lock_path(path);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&at)
+        .map_err(|e| format!("{}: {e}", at.display()))?;
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        let tried = if shared {
+            file.try_lock_shared()
+        } else {
+            file.try_lock()
+        };
+        match tried {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(LOCK_TRY);
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(format!(
+                    "{}: held by another for over {} s",
+                    at.display(),
+                    LOCK_WAIT.as_secs()
+                ));
+            }
+            Err(TryLockError::Error(e)) => return Err(format!("{}: {e}", at.display())),
+        }
+    }
+}
+
+/// Append `event` to the file at `path`, under its lock.
 pub(crate) fn append(path: &Path, event: &Event) -> std::io::Result<()> {
-    put(&mut open_locked(path, true)?, event)
+    let _lock = lock(path, false).map_err(std::io::Error::other)?;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(true)
+        .open(path)?;
+    put(&mut file, event)
 }
 
 /// The gaps beside `records` that hold or held a budget, oldest first, each
@@ -236,8 +280,9 @@ pub fn read_gaps(records: &Path) -> Result<Vec<(Gap, Option<u64>)>, String> {
 /// said by `by` at `at`. Only a closed gap waiting to be reconciled is: one
 /// still open is still losing records, and one closed with nothing lost
 /// holds nothing. Of gaps that began in the same second, the
-/// oldest not yet reconciled is. The file is locked from the read to the
-/// append, so two at once reconcile it once.
+/// oldest not yet reconciled is. The file's lock is held from the read to
+/// the append, so two at once reconcile it once, and a lock not won within
+/// [`LOCK_WAIT`] is a failure.
 pub fn reconcile(
     records: &Path,
     from: DateTime<Utc>,
@@ -247,14 +292,19 @@ pub fn reconcile(
 ) -> Result<Gap, Refusal> {
     let path = path(records);
     let failed = |e: std::io::Error| Refusal::Failed(format!("{}: {e}", path.display()));
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .open(&path);
     // Locked from the read to the append: of two at once, the second finds
     // the gap reconciled.
-    let (file, mut book) = match open_locked(&path, false) {
+    let (file, mut book, _lock) = match opened {
         Ok(mut file) => {
+            let held = lock(&path, false).map_err(Refusal::Failed)?;
             let book = parse(&path, &mut file).map_err(Refusal::Failed)?;
-            (Some(file), book)
+            (Some(file), book, Some(held))
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => (None, Book::default()),
+        Err(e) if e.kind() == ErrorKind::NotFound => (None, Book::default(), None),
         Err(e) => return Err(failed(e)),
     };
     let from = stamp(from);
