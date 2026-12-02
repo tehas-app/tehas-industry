@@ -1,9 +1,10 @@
 //! The poll of the view lists the annex parts publish
 //! ([`crate::view_list`]), beside the bridge-fragment poll it follows as
 //! the precedent (docs/specs/2026-12-01-ui-layer.md, section 7.2). It asks
-//! in the background and keeps each part's last good list, so a part that
-//! is down, slow or malformed keeps its views until it stops serving them
-//! at all, as [`super::fragments`] does for fragments.
+//! in the background and keeps each part's last good list while the part
+//! is down or slow, as [`super::fragments`] does for fragments. A list
+//! that fails to read whole, and a part that stops serving its list,
+//! leaves that part's views out at once, as the spec's rule 3 says.
 //!
 //! The part industry asks today is Obeya, at `GET /view-list` under the
 //! address `[obeya] url` gives, over the bridge's own door with the `Host`
@@ -51,9 +52,11 @@ impl Kept {
         lock(&self.lists).get(part).cloned()
     }
 
-    /// One answer of the ask: the list kept, the views said, or the fault
-    /// named. A failure keeps the last good list; a part that stops
-    /// serving its list at all loses it.
+    /// One answer of the ask. A read list is kept and its left-out views
+    /// said. A part that stops serving its list, or whose list fails to
+    /// read whole, loses its views at once: the spec's rule that a list
+    /// that fails to read leaves that part's views out. A transport
+    /// failure keeps the last good list, as the fragment poll does.
     fn apply(&self, part: &str, ask: Ask) {
         match ask {
             Ask::Read(read) => {
@@ -63,7 +66,11 @@ impl Kept {
             }
             Ask::NotServed => {
                 lock(&self.lists).remove(part);
-                self.fault(part, None);
+                self.fault(part, Some("not served".to_owned()));
+            }
+            Ask::Refused(why) => {
+                lock(&self.lists).remove(part);
+                self.fault(part, Some(why));
             }
             Ask::Failed(kind) => self.fault(part, Some(kind)),
         }
@@ -105,32 +112,55 @@ impl Kept {
 /// short.
 const LINE_MAX: usize = 200;
 
-/// One left-out line as it is logged. A bad view names itself, so control
-/// characters in an id are escaped and the line is capped: the log keeps
-/// its promise of one line per view.
+/// One left-out line as it is logged. A bad view names itself, so nothing
+/// but plain printable text passes: line and paragraph separators, bidi
+/// controls and other format characters are escaped with the controls, and
+/// the line is capped at exactly [`LINE_MAX`] characters. The log keeps its
+/// promise of one line per view, whatever a part answers.
 fn said_line(part: &str, line: &str) -> String {
     let mut kept = String::new();
     for ch in line.chars() {
-        if kept.chars().count() >= LINE_MAX {
-            kept.push('…');
-            break;
+        let plain = matches!(ch, ' '..='~') || {
+            // Everything above ASCII passes except what can break a line,
+            // hide text or end a format run: U+2028 and U+2029 are
+            // printable but break lines in the languages of logs and
+            // JSON readers, and the format controls are not printable.
+            ch > '\u{7f}'
+                && !ch.is_whitespace()
+                && !ch.is_control()
+                && !matches!(
+                    ch,
+                    '\u{2028}'..='\u{2029}'
+                        | '\u{200b}'..='\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{ad}'
+                        | '\u{feff}'
+                )
+        };
+        if plain {
+            kept.push(ch);
+        } else {
+            kept.push_str(&format!("\\u({})", ch as u32));
         }
-        match ch {
-            '\n' => kept.push_str("\\n"),
-            '\r' => kept.push_str("\\r"),
-            '\t' => kept.push_str("\\t"),
-            c if c.is_control() => kept.push_str(&format!("\\u({})", c as u32)),
-            c => kept.push(c),
-        }
+    }
+    if kept.chars().count() > LINE_MAX {
+        kept = kept.chars().take(LINE_MAX - 1).collect();
+        kept.push('…');
     }
     format!("industry-workshop: {part}'s view list leaves out {kept}")
 }
 
 enum Ask {
+    /// A list that read: kept, with its left-out views said.
     Read(view_list::Read),
+    /// The part answers 404: it serves no list, so its views go.
     NotServed,
-    /// Why, in a few words: `timeout`, `refused`, `status <n>`,
-    /// `malformed`, `no door`, or the refused list named.
+    /// The whole body refused by the reader, typed: its views go and the
+    /// fault names the kind, `version <n>` or `malformed`.
+    Refused(String),
+    /// The ask itself failed: `timeout`, `refused`, `status <n>`,
+    /// `malformed` or `no door`. The last good list stays.
     Failed(String),
 }
 
@@ -147,13 +177,6 @@ impl App {
             self.view_lists_round(&client).await;
             tokio::time::sleep(view_list::POLL).await;
         }
-    }
-
-    /// One round of [`App::keep_view_lists`], for a test that will not
-    /// wait for the poll.
-    pub async fn read_view_lists(&self) {
-        let client: Asker = Client::builder(TokioExecutor::new()).build(net::https());
-        self.view_lists_round(&client).await;
     }
 
     async fn view_lists_round(&self, client: &Asker) {
@@ -194,7 +217,11 @@ async fn ask_view_list(client: &Asker, o: &workshop_sync::obeya::ObeyaAccess) ->
         Ok(Err(kind)) => failed(kind),
         Ok(Ok((StatusCode::OK, body))) => match view_list::read(&body) {
             Ok(read) => Ask::Read(read),
-            Err(refused) => failed(&refused.to_string()),
+            // The fault names the kind only, never the body, as the
+            // fragment poll logs its kind only: a body that changes each
+            // poll says the same thing once.
+            Err(view_list::Refused::Version(v)) => Ask::Refused(format!("version {v}")),
+            Err(view_list::Refused::Malformed(_)) => Ask::Refused("malformed".to_owned()),
         },
         Ok(Ok((StatusCode::NOT_FOUND, _))) => Ask::NotServed,
         Ok(Ok((status, _))) => Ask::Failed(format!("status {}", status.as_u16())),
@@ -312,30 +339,15 @@ mod tests {
         );
     }
 
-    /// Down, malformed or of another version: the last good list stays.
+    /// A transport failure keeps the last good list: a part that is down
+    /// or answers in error keeps its views, as the fragment poll keeps a
+    /// fragment.
     #[tokio::test]
     async fn a_failed_ask_keeps_the_last_good_list() {
         let (door, says) = fake_obeya().await;
         let kept = Kept::default();
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await);
         let good = kept.get("obeya").expect("the sample list is kept");
-        let bad_bodies = [
-            "not json",
-            "{\"list\": 2, \"part\": \"obeya\", \"version\": \"1\", \"views\": []}",
-        ];
-        for body in bad_bodies {
-            *says.lock().unwrap() = Says {
-                status: 200,
-                body: Some(body.to_owned()),
-                delay: std::time::Duration::ZERO,
-            };
-            kept.apply(PART, ask_view_list(&asker(), &access(door)).await);
-            assert_eq!(
-                kept.get("obeya").expect("the last good list"),
-                good,
-                "{body} replaced it"
-            );
-        }
         *says.lock().unwrap() = Says {
             status: 500,
             body: None,
@@ -347,6 +359,31 @@ mod tests {
             good,
             "a 500 replaced it"
         );
+    }
+
+    /// The spec's rule 3 of the list: a list that fails to read whole
+    /// leaves that part's views out, not keeps them stale. A body that is
+    /// not a list, and a list of another version, each clear the kept
+    /// list, whatever the last good one held.
+    #[tokio::test]
+    async fn a_list_that_fails_to_read_loses_its_views() {
+        let (door, says) = fake_obeya().await;
+        let kept = Kept::default();
+        kept.apply(PART, ask_view_list(&asker(), &access(door)).await);
+        assert!(kept.get("obeya").is_some());
+        let refused_bodies = [
+            "not json",
+            "{\"list\": 2, \"part\": \"obeya\", \"version\": \"1\", \"views\": []}",
+        ];
+        for body in refused_bodies {
+            *says.lock().unwrap() = Says {
+                status: 200,
+                body: Some(body.to_owned()),
+                delay: std::time::Duration::ZERO,
+            };
+            kept.apply(PART, ask_view_list(&asker(), &access(door)).await);
+            assert!(kept.get("obeya").is_none(), "{body} left a stale list kept");
+        }
     }
 
     #[tokio::test]
@@ -406,23 +443,30 @@ mod tests {
     }
 
     /// An id and a message come from a bad list and are said as they
-    /// came, so a newline or a control character in an id is escaped and
-    /// the line is capped: one line per view, whatever a part answers.
+    /// came, so only plain printable text passes the escaper: a newline,
+    /// a control, a line or paragraph separator and a bidi control are
+    /// each escaped, and the capped line is exactly as long as the cap.
     #[test]
     fn a_said_line_is_escaped_and_capped() {
-        let sneaky = format!("a\nb\u{7}{}", "x".repeat(LINE_MAX * 2));
+        let sneaky = format!("a\nb\u{7}\u{2028}\u{202e}{}", "x".repeat(LINE_MAX * 2));
         let line = said_line("obeya", &sneaky);
         assert!(!line.contains('\n'), "the said line broke into two");
-        assert!(line.contains("\\n"), "the newline was not escaped");
-        assert!(line.contains("\\u(7)"), "the bell was not escaped");
-        assert!(
-            !line.contains('\u{7}'),
-            "a control character reached the log"
-        );
+        for (what, ch) in [
+            ("newline", '\n'),
+            ("bell", '\u{7}'),
+            ("separator", '\u{2028}'),
+            ("bidi", '\u{202e}'),
+        ] {
+            assert!(!line.contains(ch), "a {what} reached the log");
+            assert!(
+                line.contains(&format!("\\u({})", ch as u32)),
+                "the {what} was not escaped: {line}"
+            );
+        }
         let said = line
             .strip_prefix("industry-workshop: obeya's view list leaves out ")
             .expect("the said line lost its head");
-        assert_eq!(said.chars().count(), LINE_MAX + 1, "the cap: {said}");
+        assert_eq!(said.chars().count(), LINE_MAX, "the cap: {said}");
         assert!(said.ends_with('…'), "the capped line: {said}");
     }
 }

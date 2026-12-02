@@ -8,7 +8,7 @@ Changes since v2.0.0-rc.1.
 
 - `industry-millwright` now reads the whole environment through the one reader before a verb runs: a variable whose name starts with `MW_` and whose name or value is not UTF-8 stops every verb with exit 78, naming it and never printing its value. Before, the verbs that read their settings one at a time (`reserved`, `pseudonym`, `mem`, `file-issue`, `audit-agent`'s own reads, and the site verbs' API root) read such a setting as unset and ran on. `file-issue` in an audit's agent with such a `MW_AUDIT` now stops with 78, where the audit read as unset and the write was filed; with `MW_AUDIT` set it refuses the write with 77 as before (IND-G10 A7, #2013).
 - The gateway config refuses a model server URL a request cannot be made with (a path holding `<`, `>` or a backtick), with exit 78 and a why; `handle` answers the 400 `cannot forward this request` and records it, where the connection task used to panic, and a `GET models` call goes on past a server with such a URL, as past one that does not answer (#2119, #2126).
-- `industry-workshop` with Obeya set now asks it for its view list (`GET /view-list` under `[obeya] url`) every 30 seconds and keeps each part's last good list: a part that is down, slow or malformed keeps its views, and a failed ask is said once per kind. Nothing draws from the kept lists yet (#2097).
+- `industry-workshop` with Obeya set now asks it for its view list (`GET /view-list` under `[obeya] url`) every 30 seconds: a part that is down or slow keeps the views of its last good list, a list that fails to read whole leaves that part's views out, and a failed ask is said once per kind. Nothing draws from the kept lists yet (#2097).
 
 ## v2.0.0-rc.1 (2026-11-30)
 
