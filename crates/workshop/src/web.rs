@@ -1056,26 +1056,29 @@ async fn h_health(req: AxumRequest) -> Response<Out> {
     full(StatusCode::OK, "text/plain; charset=utf-8", "ok")
 }
 
-async fn h_asset(req: AxumRequest) -> Response<Out> {
+/// A site's asset lookup: the table that turns a path into a kind and
+/// bytes.
+type AssetLookup = fn(&str) -> Option<(&'static str, &'static [u8])>;
+
+/// The two asset arms' three steps: check GET, look the path up with the
+/// site's lookup, answer with [`asset_reply`] or not-found (#2151).
+fn asset_arm(req: &AxumRequest, lookup: AssetLookup) -> Response<Out> {
     if req.method() != Method::GET {
         return not_found();
     }
     let path = req.uri().path();
-    match pages::asset(path) {
+    match lookup(path) {
         Some((kind, bytes)) => asset_reply(path, kind, Bytes::from_static(bytes), req.headers()),
         None => not_found(),
     }
 }
 
+async fn h_asset(req: AxumRequest) -> Response<Out> {
+    asset_arm(&req, pages::asset)
+}
+
 async fn h_ticket_asset(req: AxumRequest) -> Response<Out> {
-    if req.method() != Method::GET {
-        return not_found();
-    }
-    let path = req.uri().path();
-    match pages::ticket_asset(path) {
-        Some((kind, bytes)) => asset_reply(path, kind, Bytes::from_static(bytes), req.headers()),
-        None => not_found(),
-    }
+    asset_arm(&req, pages::ticket_asset)
 }
 
 async fn h_bridge(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
@@ -1088,18 +1091,29 @@ async fn h_bridge(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out
     }
 }
 
-async fn h_obeya_link(
-    State(app): State<Arc<App>>,
-    AxumPath(n): AxumPath<String>,
-    parts: Parts,
+/// The two link arms' three steps: check GET, read the factory from the
+/// door's extension, answer with the pair's method (#2151).
+fn link_arm(
+    app: &App,
+    n: &str,
+    parts: &Parts,
+    answer: fn(&App, &str, &str) -> Response<Out>,
 ) -> Response<Out> {
     if parts.method != Method::GET {
         return not_found();
     }
     match parts.extensions.get::<FactorySite>() {
-        Some(FactorySite(f)) => app.obeya_ticket_link(f, &n),
+        Some(FactorySite(f)) => answer(app, f, n),
         None => not_found(),
     }
+}
+
+async fn h_obeya_link(
+    State(app): State<Arc<App>>,
+    AxumPath(n): AxumPath<String>,
+    parts: Parts,
+) -> Response<Out> {
+    link_arm(&app, &n, &parts, App::obeya_ticket_link)
 }
 
 async fn h_host_link(
@@ -1107,13 +1121,7 @@ async fn h_host_link(
     AxumPath(n): AxumPath<String>,
     parts: Parts,
 ) -> Response<Out> {
-    if parts.method != Method::GET {
-        return not_found();
-    }
-    match parts.extensions.get::<FactorySite>() {
-        Some(FactorySite(f)) => app.host_ticket_link(f, &n),
-        None => not_found(),
-    }
+    link_arm(&app, &n, &parts, App::host_ticket_link)
 }
 
 /// The landing page, from the table (#2090). The domain rides the `Host`
@@ -2664,7 +2672,10 @@ impl App {
         // Health and the files both sites load ride the route table now.
         // The old GET arms below take the one method and the shapes the
         // table was just asked for, so they answer nothing until the
-        // contraction deletes them (#2090, read 1 of #2146).
+        // contraction deletes them (#2090, read 1 of #2146) — except
+        // GET /factory/ with an empty name and the per-factory
+        // usage.json and live, which never went to the table and stay
+        // live old arms until that step takes them (#2163).
         if method == Method::GET && asked_of_table(&path) {
             return Ok(self.ask_site(req).await);
         }

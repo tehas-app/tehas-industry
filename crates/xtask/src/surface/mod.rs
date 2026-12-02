@@ -176,13 +176,14 @@ pub const ROUTES: [RouteSource; 8] = [
         public: Some(&["GET /auth/frame"]),
     },
     // The workshop's own pages and their scripts' routes are internal; the
-    // health check and the senders' messages are another program's.
+    // health check is another program's. The senders' messages answer in
+    // `chat_data`, so only the source below lists them (#2163).
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
         func: "handle",
         prefix: "/",
-        public: Some(&["GET /health", "* /api/<factory>/messages*"]),
+        public: Some(&["GET /health"]),
     },
     // The chat family's answers moved to the one method that owns them
     // (#2090); the reader follows the answers to where they are, as it
