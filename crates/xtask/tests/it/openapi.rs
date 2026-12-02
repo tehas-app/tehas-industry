@@ -58,18 +58,17 @@ fn doc_scan(text: &str) -> DocScan {
         }
         if let Some(key) = line.strip_prefix("    ").and_then(|m| m.strip_suffix(':'))
             && METHODS.contains(&key)
+            && let Some(p) = &path
         {
-            if let Some(p) = &path {
-                let route = format!(
-                    "{} {}",
-                    key.to_uppercase(),
-                    p.replace('{', "<").replace('}', ">")
-                );
-                if key == "get" || key == "post" {
-                    listed.insert(route);
-                } else {
-                    other.insert(route);
-                }
+            let route = format!(
+                "{} {}",
+                key.to_uppercase(),
+                p.replace('{', "<").replace('}', ">")
+            );
+            if key == "get" || key == "post" {
+                listed.insert(route);
+            } else {
+                other.insert(route);
             }
         }
     }
