@@ -499,6 +499,34 @@ async fn h_api<M: Model + 'static>(
     State(app): State<Arc<App<M>>>,
     req: AxumRequest,
 ) -> Response<Out> {
+    api_answer(app, req).await
+}
+
+/// Whether the path has the api shape: the api word and a factory word
+/// after it. `handle` decides a `HEAD`'s side with it, and the fallback
+/// sends such paths to the api's answers (#2091).
+fn api_shape(parts: &[&str]) -> bool {
+    matches!(parts, ["api", _, ..])
+}
+
+/// The fallback of the table (#2091): a path with the api shape is a
+/// call no arm answers, and answers from `App::api` as the catch-all
+/// arm had it answer; every other path is the page's 404. Empty
+/// segments, a trailing slash included, reach here too and answer what
+/// they always did.
+async fn h_fallback<M: Model + 'static>(
+    State(app): State<Arc<App<M>>>,
+    req: AxumRequest,
+) -> Response<Out> {
+    if !api_shape(&site::segments(req.uri().path())) {
+        return page_gone();
+    }
+    api_answer(app, req).await
+}
+
+/// Read the call and let `App::api` answer it, as the catch-all arm
+/// did: the api side's one route into the call dispatcher (#2091).
+async fn api_answer<M: Model + 'static>(app: Arc<App<M>>, req: AxumRequest) -> Response<Out> {
     let (ac, site) = match api_call(&app, req).await {
         Ok(v) => v,
         Err(r) => return *r,
@@ -676,26 +704,29 @@ fn static_router<M: Model + 'static>() -> Router<Arc<App<M>>> {
         // [`crate::assets::PLAIN`] holds beyond the hashed ones.
         .route("/crates/{*rest}", any(h_plain))
         .route("/vendor/{*rest}", any(h_plain))
-        // The per-draft calls (#2091), named before the catch-all so the
-        // table routes them, not the rest: the draft and its four verbs,
-        // answering from the same functions the draft arm of `App::api`
-        // called. A non-numeric id is not a draft and rides to `App::api`
-        // in the handler, which keeps the collection answers
-        // (`discard-all`) and the made-up-id 404 where they were. The
-        // arms take `any` and check the method themselves, as here.
+        // The api side (#2091): the table says which paths are calls,
+        // `App::api` says what each one answers. The collection words
+        // keep one arm, and the draft and its four verbs have arms of
+        // their own, answering from the same functions the draft arm of
+        // `App::api` called. A non-numeric id is not a draft and rides
+        // to `App::api` in the handler, which keeps the made-up-id 404
+        // where it was. The api word alone keeps its own arm, as the
+        // matcher's catch-all took no empty rest: the hand-written
+        // branch read it as an empty factory and gave the api's 404,
+        // not the page's. Every other api shape, a deeper spelling of a
+        // draft path included, answers through [`h_fallback`] as the
+        // catch-all arm had it answer: the matcher lets no catch-all
+        // sit beside named routes, so the fallback carries the rest.
+        // The arms take `any` and check the method themselves, as here.
+        .route("/api/", any(h_api))
+        .route("/api/{factory}/drafts", any(h_api))
+        .route("/api/{factory}/drafts/discard-all", any(h_api))
         .route("/api/{factory}/drafts/{id}", any(h_draft))
         .route("/api/{factory}/drafts/{id}/say", any(h_say))
         .route("/api/{factory}/drafts/{id}/change", any(h_change))
         .route("/api/{factory}/drafts/{id}/keep", any(h_keep))
         .route("/api/{factory}/drafts/{id}/file", any(h_file))
-        // The api side as one arm: the table says which paths are calls,
-        // `App::api` says what each one answers (#2091). The catch-all
-        // takes no empty rest, so the api word alone is named as well:
-        // the hand-written branch read it as an empty factory and gave
-        // the api's 404, not the page's.
-        .route("/api/", any(h_api))
-        .route("/api/{*rest}", any(h_api))
-        .fallback(|| async { page_gone() })
+        .fallback(h_fallback)
 }
 
 impl<M: Model + 'static> App<M> {
@@ -830,8 +861,7 @@ impl<M: Model + 'static> App<M> {
         // so what the client sees does not change. A HEAD on the api
         // side is an api answer, not a page answer, and goes to the
         // table with the rest.
-        let api_shape = matches!(parts.as_slice(), ["api", _, ..]);
-        if method == Method::HEAD && !api_shape {
+        if method == Method::HEAD && !api_shape(&parts) {
             return page_gone();
         }
         // Everything else answers from the route table (#2091): the page
