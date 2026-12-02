@@ -39,6 +39,8 @@ site = { path = "../site" }
 wire = { path = "../wire" }
 
 [dev-dependencies]
+# A paused clock for web.rs's `start_paused` accept test.
+tokio = { workspace = true, features = ["test-util"] }
 testing = { path = "../testing", features = ["fakes"] }
 
 [lints]

@@ -141,6 +141,77 @@ fn error(status: StatusCode, why: &str) -> Response<Out> {
     kit(site::error(status, why))
 }
 
+/// One accept of a serve listener: Ok carries the new connection.
+trait AcceptSource: Send + 'static {
+    type Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static;
+    type Addr: Send;
+    fn accept(&mut self) -> impl Future<Output = std::io::Result<(Self::Io, Self::Addr)>> + Send;
+    fn local_addr(&self) -> std::io::Result<Self::Addr>;
+}
+
+impl AcceptSource for tokio::net::TcpListener {
+    type Io = tokio::net::TcpStream;
+    type Addr = std::net::SocketAddr;
+    async fn accept(&mut self) -> std::io::Result<(Self::Io, Self::Addr)> {
+        tokio::net::TcpListener::accept(self).await
+    }
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        tokio::net::TcpListener::local_addr(self)
+    }
+}
+
+/// The accept loop of the serve, with the base's line: every accept
+/// error is said, and the loop goes on. The errors that end one
+/// connection pass straight to the next try; the ones that outlive it
+/// rest a second first, the backoff axum's own loop gives (it logs
+/// through tracing, which is off here, so without this they are
+/// silent).
+async fn accept_again<S: AcceptSource>(
+    source: &mut S,
+    mut report: impl FnMut(&str),
+) -> (S::Io, S::Addr) {
+    loop {
+        match source.accept().await {
+            Ok(pair) => return pair,
+            Err(e) => {
+                report(&format!("industry-wizard: accept: {e}"));
+                if is_connection_error(&e) {
+                    continue;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
+}
+
+/// The kinds that end one connection, not the serving. Copied from
+/// axum 0.8.9's own filter, so the rest matches its loop.
+fn is_connection_error(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+    )
+}
+
+/// The listener axum's serve accepts on: its own loop shape, with the
+/// errors said on stderr as the hand-written loop said them (#2185).
+struct LoudListener<S> {
+    source: S,
+}
+
+impl<S: AcceptSource> axum::serve::Listener for LoudListener<S> {
+    type Io = S::Io;
+    type Addr = S::Addr;
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        accept_again(&mut self.source, |line| eprintln!("{line}")).await
+    }
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.source.local_addr()
+    }
+}
+
 /// A draft that is not there, or not the asker's: the same answer for both.
 fn no_draft() -> Response<Out> {
     error(StatusCode::NOT_FOUND, NO_DRAFT)
@@ -821,28 +892,22 @@ impl<M: Model + 'static> App<M> {
         }
     }
 
-    /// Answers connections on `listener` for ever.
-    pub async fn serve(self: Arc<Self>, listener: tokio::net::TcpListener) {
-        loop {
-            let (stream, _) = match listener.accept().await {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("industry-wizard: accept: {e}");
-                    continue;
-                }
-            };
-            let app = Arc::clone(&self);
-            tokio::spawn(async move {
-                let service = hyper::service::service_fn(move |req| {
-                    let app = Arc::clone(&app);
-                    async move { Ok::<_, Infallible>(app.handle(req).await) }
-                });
-                // A page that went away is not the server's error.
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
-                    .await;
-            });
-        }
+    /// Answers connections on `listener` for ever. The route table is
+    /// the server now (#2091): as in the gateway (#2181), its own
+    /// accept loop and HTTP/1 serving answer with the arms' replies,
+    /// the workspace builds axum without the http2 feature so this is
+    /// HTTP/1 only, and no arm reads the peer. A connection the caller
+    /// dropped is not the wizard's error. An accept error is answered
+    /// inside the loop too: `LoudListener` says it on stderr, as the
+    /// hand-written loop did, and accepts again (#2185). axum's serve
+    /// does not return; the command names a serving that ever does and
+    /// exits failed, so the unit restarts.
+    pub async fn serve(self: Arc<Self>, listener: tokio::net::TcpListener) -> std::io::Result<()> {
+        let table = self
+            .static_router
+            .get_or_init(|| static_router::<M>().with_state::<()>(Arc::clone(&self)))
+            .clone();
+        axum::serve(LoudListener { source: listener }, table.into_make_service()).await
     }
 
     pub async fn handle<B>(self: Arc<Self>, req: Request<B>) -> Response<Out>
@@ -1593,4 +1658,53 @@ struct Call<'a> {
     query: &'a str,
     session: Option<&'a str>,
     body: &'a Value,
+}
+
+#[cfg(test)]
+mod loud_accept {
+    use super::*;
+    use std::collections::VecDeque;
+
+    struct Flaky {
+        fails: VecDeque<std::io::Error>,
+    }
+
+    impl AcceptSource for Flaky {
+        type Io = tokio::io::DuplexStream;
+        type Addr = std::net::SocketAddr;
+        async fn accept(&mut self) -> std::io::Result<(Self::Io, Self::Addr)> {
+            match self.fails.pop_front() {
+                Some(e) => Err(e),
+                None => Ok((tokio::io::duplex(8).0, "127.0.0.1:9".parse().unwrap())),
+            }
+        }
+        fn local_addr(&self) -> std::io::Result<Self::Addr> {
+            Ok("127.0.0.1:9".parse().unwrap())
+        }
+    }
+
+    /// The serve's loop keeps the base's line for every accept error
+    /// and rests only on the errors that outlive the connection, the
+    /// backoff axum's own loop gives (#2185).
+    #[tokio::test(start_paused = true)]
+    async fn an_accept_error_is_said_and_only_the_standing_ones_rest() {
+        let reset = || std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        let mut said: Vec<String> = Vec::new();
+        let mut source = Flaky {
+            fails: VecDeque::from([std::io::Error::other("the socket is tired"), reset()]),
+        };
+        let start = tokio::time::Instant::now();
+        let (io, _addr) = accept_again(&mut source, |line| said.push(line.to_owned())).await;
+        drop(io);
+        assert_eq!(
+            said,
+            vec![
+                "industry-wizard: accept: the socket is tired".to_owned(),
+                format!("industry-wizard: accept: {}", reset()),
+            ]
+        );
+        // One second for the standing error, nothing for the one that
+        // ends a connection.
+        assert_eq!(tokio::time::Instant::now() - start, Duration::from_secs(1));
+    }
 }
