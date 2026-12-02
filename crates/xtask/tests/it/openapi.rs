@@ -526,7 +526,25 @@ fn the_documented_faults_answer_in_the_code() {
                 let text = texts
                     .entry(file.as_str())
                     .or_insert_with(|| std::fs::read_to_string(root().join(file)).unwrap());
-                fn_text(text, func).is_some_and(|body| says(body, file, *n)) || says(text, file, *n)
+                if fn_text(text, func).is_some_and(|body| says(body, file, *n))
+                    || says(text, file, *n)
+                {
+                    return true;
+                }
+                // The Obeya door borrows some faults from the wizard's
+                // API helper: where a file says so, the helper's
+                // spelling answers for it too.
+                text.contains("wizard_api::") && {
+                    let w = texts
+                        .entry("crates/workshop/src/wizard_api.rs")
+                        .or_insert_with(|| {
+                            std::fs::read_to_string(
+                                root().join("crates/workshop/src/wizard_api.rs"),
+                            )
+                            .unwrap()
+                        });
+                    says(w, "crates/workshop/src/wizard_api.rs", *n)
+                }
             });
             assert!(
                 found,
