@@ -334,6 +334,9 @@ impl Reader {
             Error::Surface(format!("no surface {} was ever created", update.surface_id))
         })?;
         if update.path.as_deref().is_none_or(|path| path == ROOT) {
+            if update.value.as_object().is_none() {
+                return Err(Error::Data("the data model is not an object".to_string()));
+            }
             surface.data_model = update.value.clone();
             return Ok(());
         }

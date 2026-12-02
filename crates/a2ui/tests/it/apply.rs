@@ -208,6 +208,15 @@ fn a_data_model_must_be_an_object() {
         ),
         Err(Error::Data(_))
     ));
+    apply(&mut reader, ROOT_TEXT).expect("the surface");
+    for value in ["1", "\"text\"", "true", "[]", "null"] {
+        let text =
+            format!(r#"{{"version":"1.0","updateDataModel":{{"surfaceId":"s","value":{value}}}}}"#);
+        assert!(
+            matches!(apply(&mut reader, &text), Err(Error::Data(_))),
+            "a root model of {value} was accepted"
+        );
+    }
 }
 
 #[test]
