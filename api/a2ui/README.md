@@ -2,7 +2,12 @@
 
 The A2UI v1.0 JSON Schema documents of the `specification/v1_0/json/`
 folder, copied unchanged. Nothing is fetched at runtime: the reader and
-the edge check read these files (issue #2099, the UI layer spec §7.3).
+the edge check of this lane will read these files (issue #2099, the UI
+layer spec §7.3). `MANIFEST` holds the sha256 of every file here, which
+the gate checks, as the vendored rule does for `vendor/tehas`.
+`sample.json` is upstream's own sample document, kept so the folder
+matches upstream; the streams of `crates/xtask/tests/it/a2ui.rs` are
+this repository's fixtures.
 
     upstream: https://github.com/a2ui-project/a2ui
     commit:   9319cedd44ba9b0739afc5d2cf65460c9abe63b4

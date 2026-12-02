@@ -27,6 +27,7 @@ mod ports_fake;
 mod ports_forward;
 mod program;
 mod record;
+mod route_snapshots;
 mod samples;
 mod secrets;
 mod serve;

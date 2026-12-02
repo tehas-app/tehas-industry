@@ -23,6 +23,8 @@ use tokio::process::{Child, ChildStderr};
 use github_client::fake;
 use testing::fake_mcp;
 
+use crate::support::app_key_pem;
+
 const GATEWAY_KEY: &str = "gw-key-0123456789abcdef0123456789abcdef";
 const MCP_KEY: &str = "mcp-key-fedcba9876543210fedcba9876543210";
 const REPLY: &str = "It printed `hello-from-shell`.";
@@ -136,12 +138,7 @@ impl Setup {
     fn secrets(&self) -> PathBuf {
         let s = self.d.path().join("secrets");
         std::fs::create_dir_all(&s).unwrap();
-        let pem = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../github-client/tests/fixtures/test-app-key.pem"),
-        )
-        .unwrap();
-        write_mode(&s.join("INDUSTRY_GITHUB_APP_KEY"), &pem, 0o600);
+        write_mode(&s.join("INDUSTRY_GITHUB_APP_KEY"), &app_key_pem(), 0o600);
         write_mode(&s.join("INDUSTRY_MCP_KEY_ACME_WEB"), fake_mcp::KEY, 0o600);
         write_mode(
             &s.join("INDUSTRY_WORKSHOP_GATE_KEY"),

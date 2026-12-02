@@ -12,6 +12,8 @@ name = "industry-gateway"
 path = "src/main.rs"
 
 [dependencies]
+# The route table of #2091 answers from axum (proxy.rs).
+axum.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 http-body.workspace = true
@@ -25,6 +27,8 @@ settings = { path = "../settings" }
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
+# The route table is called as a tower service (proxy.rs).
+tower-service.workspace = true
 toml.workspace = true
 site = { path = "../site" }
 
