@@ -229,6 +229,10 @@ const GATEWAY_CONFIG: &str = "crates/gateway/src/config.rs";
 /// The gateway's proxy, read for its routes, headers, statuses and
 /// pass-through. Public for the surface tests.
 pub const PROXY: &str = "crates/gateway/src/proxy.rs";
+/// The relay loop, moved out of the proxy file. Its refusals are the
+/// gateway's answers too, so the statuses are read from here as well.
+/// Public for the surface tests.
+pub const PROXY_RELAY: &str = "crates/gateway/src/proxy/relay.rs";
 /// The gateway's recorded answers, including the ones a model server made.
 /// Public for the surface tests.
 pub const GATEWAY_SAMPLES: &str = "crates/gateway/tests/samples";
@@ -332,6 +336,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         WORKSHOP_RS,
         GATEWAY_CONFIG,
         PROXY,
+        PROXY_RELAY,
         WEB,
         FRAGMENT,
         OBEYA,
@@ -1063,9 +1068,11 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
     }
     let mut v = V::default();
     v.visit_file(code.file(PROXY)?);
+    v.visit_file(code.file(PROXY_RELAY)?);
     for name in v.0 {
-        let n = status_number(&name)
-            .ok_or_else(|| format!("{PROXY}: StatusCode::{name} has no number here; add it"))?;
+        let n = status_number(&name).ok_or_else(|| {
+            format!("{PROXY} and {PROXY_RELAY}: StatusCode::{name} has no number here; add it")
+        })?;
         if n >= 400 {
             all.insert(format!("gateway-status {n}"));
         }
