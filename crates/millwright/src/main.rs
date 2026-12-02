@@ -418,7 +418,7 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
             }));
         }
         Some(("pseudonym", rest)) => {
-            let places = pseudonym::Places::read(|k| millwright::setting(k));
+            let places = pseudonym::Places::read(millwright::setting);
             return ExitCode::from(pseudonym::run(rest, &places));
         }
         _ => {}
@@ -446,7 +446,7 @@ fn mem_verb(args: &[String]) -> ExitCode {
     let subjects = mem::subject::SiteSubjects::new(tehas_ports::Actor::Operator, move |repo| {
         operator.site(repo)
     });
-    let done = mem::Settings::read(|k| millwright::setting(k))
+    let done = mem::Settings::read(millwright::setting)
         .and_then(|s| mem::run(args, &s, &subjects, &mut std::io::stderr()));
     match done {
         Ok(out) => {
@@ -466,7 +466,7 @@ fn mem_verb(args: &[String]) -> ExitCode {
 /// The settings come first, so a missing one stops even a malformed call
 /// before anything is read (rule 2), as the script did.
 fn file_issue_verb(args: &[String]) -> ExitCode {
-    let settings = match file_issue::Settings::read(|k| millwright::setting(k)) {
+    let settings = match file_issue::Settings::read(millwright::setting) {
         Ok(s) => s,
         Err(why) => {
             eprintln!("millwright: {why}");
@@ -477,7 +477,7 @@ fn file_issue_verb(args: &[String]) -> ExitCode {
         eprintln!("{}", file_issue::USAGE);
         return ExitCode::from(file_issue::BAD_USAGE);
     };
-    if let Some(why) = file_issue::refused_in_audit(&verb, |k| millwright::setting(k)) {
+    if let Some(why) = file_issue::refused_in_audit(&verb, millwright::setting) {
         eprintln!("{why}");
         return ExitCode::from(file_issue::IN_AUDIT);
     }
