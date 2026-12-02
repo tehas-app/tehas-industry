@@ -267,7 +267,7 @@
   "body": "{\"error\":\"this sender may not message this factory\"}"
  },
  {
-  "name": "chat message answer",
+  "name": "chat message answer no key",
   "status": 401,
   "headers": [
    [
@@ -1212,11 +1212,11 @@
  },
  {
   "name": "landing pass signed out",
-  "status": 400,
+  "status": 200,
   "headers": [
    [
     "content-type",
-    "application/json"
+    "text/html; charset=utf-8"
    ],
    [
     "cache-control",
@@ -1225,9 +1225,17 @@
    [
     "x-content-type-options",
     "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
    ]
   ],
-  "body": "{\"error\":\"the hand-off is not one a site of ours started, or it took too long\"}"
+  "body": "<html title=Sign in · tehas industry len=1046>"
  },
  {
   "name": "landing pass bad state",
