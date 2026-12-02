@@ -434,6 +434,13 @@ fn a_setting_whose_value_is_not_unicode_stops_the_remaining_verbs_naming_it() {
             .output()
             .unwrap();
         stopped_naming(verb, &out, "MW_SSH_KEY", MARKS[0]);
+        if verb == "mem" {
+            // The stop is before the verb: it never opened its memory.
+            assert!(
+                !dir.join("memory.db").exists(),
+                "mem opened its memory after the stop: {out:?}"
+            );
+        }
     });
 }
 
@@ -449,6 +456,13 @@ fn a_setting_whose_name_is_not_unicode_stops_the_remaining_verbs_naming_it() {
             .output()
             .unwrap();
         stopped_naming(verb, &out, "MW_REACH_", b"value-of-a-bad-name-89");
+        if verb == "mem" {
+            // The stop is before the verb: it never opened its memory.
+            assert!(
+                !dir.join("memory.db").exists(),
+                "mem opened its memory after the stop: {out:?}"
+            );
+        }
     });
 }
 
@@ -492,25 +506,4 @@ fn file_issue_refuses_an_audit_and_stops_on_an_audit_setting_that_is_not_unicode
     );
     let out = cmd.output().unwrap();
     stopped_naming("file-issue", &out, "MW_AUDIT", MARKS[0]);
-}
-
-/// The one reader's single setting: unset reads unset, a set value reads,
-/// and a value that is not UTF-8 reads unset, unsaid: it is the whole
-/// environment read, `process_vars`, that stops the verb on one.
-#[test]
-fn one_setting_reads_unset_as_unset_and_a_foreign_value_that_is_not_unicode_as_unset() {
-    // The child's environment is the test's, so the name is the harness's,
-    // and not one of the millwright's: it is left out, unsaid.
-    let out = Command::new(BIN)
-        .args(["held", "--repo", "o/r", "5"])
-        .env("HARNESS_UNSET_STYLE", OsStr::from_bytes(b"\xff"))
-        .output()
-        .unwrap();
-    // A broken foreign value reads as unset: the verb runs as without it.
-    let without = Command::new(BIN)
-        .args(["held", "--repo", "o/r", "5"])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), without.status.code(), "{out:?}");
-    assert_eq!(out.stderr, without.stderr, "{out:?}");
 }

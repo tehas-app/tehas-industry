@@ -39,7 +39,7 @@ pub mod stale;
 pub mod sweep;
 pub mod tickets;
 
-pub use environment::{NotUnicode, process_vars, setting, unicode_vars};
+pub use environment::{NotUnicode, process_vars, unicode_vars};
 pub use site::{
     API_SETTING, BATCH, OPERATOR, Operator, Said, read_hold, runtime as site_runtime,
     say as say_once,
