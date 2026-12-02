@@ -937,6 +937,44 @@ fn factory_asked_of_table(path: &str) -> bool {
     }
 }
 
+/// The landing table's shapes, each written once (#2163): the consult
+/// admits exactly these, the table registers exactly these, and each arm
+/// matches the raw path against the shape it answers. `{name}` stands for
+/// one non-empty segment as the door sent it.
+const P_LANDING: &str = "/";
+const P_USAGE_JSON: &str = "/usage.json";
+const P_LIVE: &str = "/live";
+const P_FACTORY_PAGE: &str = "/factory/{name}";
+const P_MILESTONES: &str = "/factory/{name}/milestones";
+const P_MILESTONES_JSON: &str = "/factory/{name}/milestones.json";
+const P_RELEASES: &str = "/factory/{name}/releases";
+const P_RELEASES_JSON: &str = "/factory/{name}/releases.json";
+
+/// The `{name}` that `path` binds where it has the shape `pattern`, and
+/// `None` where it has another: the raw segments as `site::segments`
+/// splits them, equal except that `{x}` stands for one non-empty
+/// segment. A shape with no `{x}` binds nothing and answers `Some("")`.
+/// The consult asks this for every shape and the arms for their own, so
+/// the consts above are the one owner of the landing shapes (#2163).
+/// Nothing decodes: the answers go on the raw segments, as `handle` had
+/// them (#2090, read 1 of #2146).
+fn landing_shape<'a>(path: &'a str, pattern: &str) -> Option<&'a str> {
+    let got = site::segments(path);
+    let want = site::segments(pattern);
+    if got.len() != want.len() {
+        return None;
+    }
+    let mut name = None;
+    for (seg, want) in got.iter().zip(&want) {
+        match want.strip_prefix('{').and_then(|w| w.strip_suffix('}')) {
+            Some(_) if !seg.is_empty() => name = Some(*seg),
+            None if want == seg => {}
+            _ => return None,
+        }
+    }
+    Some(name.unwrap_or(""))
+}
+
 /// Whether the landing table answers `method` and `path`: the page, the
 /// usage file, the stream, and the factory's page and its four tails. It
 /// is asked only in these shapes and with the method each one takes, as
@@ -945,35 +983,29 @@ fn factory_asked_of_table(path: &str) -> bool {
 /// table never decodes one (#2090, as `factory_asked_of_table`). It lives
 /// outside `handle` for the same reader as `asked_of_table`.
 fn landing_asked_of_table(method: &Method, path: &str) -> bool {
-    if *method != Method::GET {
-        return false;
-    }
-    match path {
-        "/" | "/usage.json" | "/live" => return true,
-        _ => {}
-    }
-    let Some(rest) = path.strip_prefix("/factory/") else {
-        return false;
-    };
-    match rest.split('/').collect::<Vec<&str>>().as_slice() {
-        [name] => !name.is_empty(),
-        [name, tail] => {
-            !name.is_empty()
-                && matches!(
-                    *tail,
-                    "milestones" | "milestones.json" | "releases" | "releases.json"
-                )
-        }
-        _ => false,
-    }
+    *method == Method::GET
+        && [
+            P_LANDING,
+            P_USAGE_JSON,
+            P_LIVE,
+            P_FACTORY_PAGE,
+            P_MILESTONES,
+            P_MILESTONES_JSON,
+            P_RELEASES,
+            P_RELEASES_JSON,
+        ]
+        .iter()
+        .any(|shape| landing_shape(path, shape).is_some())
 }
 
 /// Whether the chat table answers `method` and `path`: every shape of the
-/// chat family, with the method the old match took for it, as the raw
-/// path came. An empty segment keeps the old answer, and percent and dot
-/// spellings are refused before the ask (#2090, as the two readers
-/// above). It decides only which road asks `App::chat_data`: the table's
-/// one arm handler, or the old path directly.
+/// chat family, as the raw path came. Where the old match took a method,
+/// the consult takes it too; where it took any, every method is admitted,
+/// because both roads ask `chat_data` and it holds the answers either way
+/// (#2090, as the two readers above). An empty segment keeps the old
+/// answer, and percent and dot spellings are refused before the ask. It
+/// decides only which road asks `App::chat_data`: the table's one arm
+/// handler, or the old path directly.
 fn chat_asked_of_table(method: &Method, path: &str) -> bool {
     let parts = site::segments(path);
     let get = *method == Method::GET;
@@ -1019,21 +1051,22 @@ fn factory_router() -> Router<Arc<App>> {
 }
 
 /// The landing site's table: the page, the usage file, the stream, and
-/// the factory's page with its four static tails (#2090, step 3). No
-/// shape overlaps another, which is why this site can use exact patterns
-/// where the chat cannot. The door asks it only in the shapes and with
-/// the method `landing_asked_of_table` admits, and the fallback answers
-/// nothing the old path would not have.
+/// the factory's page with its four static tails (#2090, step 3). The
+/// patterns are the consts above, the one owner of the shapes (#2163).
+/// No shape overlaps another, which is why this site can use exact
+/// patterns where the chat cannot. The door asks it only in the shapes
+/// and with the method `landing_asked_of_table` admits, and the fallback
+/// answers nothing the old path would not have.
 fn landing_router() -> Router<Arc<App>> {
     Router::new()
-        .route("/", get(h_landing))
-        .route("/usage.json", get(h_usage_json))
-        .route("/live", get(h_landing_live))
-        .route("/factory/{name}", get(h_factory_page))
-        .route("/factory/{name}/milestones", get(h_milestones_page))
-        .route("/factory/{name}/milestones.json", get(h_milestones_json))
-        .route("/factory/{name}/releases", get(h_releases_page))
-        .route("/factory/{name}/releases.json", get(h_releases_json))
+        .route(P_LANDING, get(h_landing))
+        .route(P_USAGE_JSON, get(h_usage_json))
+        .route(P_LIVE, get(h_landing_live))
+        .route(P_FACTORY_PAGE, get(h_factory_page))
+        .route(P_MILESTONES, get(h_milestones_page))
+        .route(P_MILESTONES_JSON, get(h_milestones_json))
+        .route(P_RELEASES, get(h_releases_page))
+        .route(P_RELEASES_JSON, get(h_releases_json))
         .fallback(|| async { not_found() })
 }
 
@@ -1151,18 +1184,16 @@ async fn h_landing_live(State(app): State<Arc<App>>) -> Response<Out> {
 /// spelling, and the answers go on the raw segments, as `handle` had
 /// them (#2090, read 1 of #2146).
 async fn h_factory_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let parts = site::segments(req.uri().path());
-    match parts.as_slice() {
-        ["factory", name] => app.factory_page(name),
-        _ => not_found(),
+    match landing_shape(req.uri().path(), P_FACTORY_PAGE) {
+        Some(name) => app.factory_page(name),
+        None => not_found(),
     }
 }
 
 /// A factory's milestones page, asked only while its setup is there, as
 /// the old arm answered it (#2090).
 async fn h_milestones_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let parts = site::segments(req.uri().path());
-    let ["factory", name, "milestones"] = parts.as_slice() else {
+    let Some(name) = landing_shape(req.uri().path(), P_MILESTONES) else {
         return not_found();
     };
     match app.milestone_setup(name) {
@@ -1173,8 +1204,7 @@ async fn h_milestones_page(State(app): State<Arc<App>>, req: AxumRequest) -> Res
 
 /// A factory's milestone rows as JSON (#2090).
 async fn h_milestones_json(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let parts = site::segments(req.uri().path());
-    let ["factory", name, "milestones.json"] = parts.as_slice() else {
+    let Some(name) = landing_shape(req.uri().path(), P_MILESTONES_JSON) else {
         return not_found();
     };
     app.milestones_json(name)
@@ -1183,8 +1213,7 @@ async fn h_milestones_json(State(app): State<Arc<App>>, req: AxumRequest) -> Res
 /// A factory's releases page, which stands outside the sign-in, as the
 /// gate says (#2090).
 async fn h_releases_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let parts = site::segments(req.uri().path());
-    let ["factory", name, "releases"] = parts.as_slice() else {
+    let Some(name) = landing_shape(req.uri().path(), P_RELEASES) else {
         return not_found();
     };
     app.releases_page(name)
@@ -1192,8 +1221,7 @@ async fn h_releases_page(State(app): State<Arc<App>>, req: AxumRequest) -> Respo
 
 /// A factory's releases as JSON, exempt as its page is (#2090).
 async fn h_releases_json(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let parts = site::segments(req.uri().path());
-    let ["factory", name, "releases.json"] = parts.as_slice() else {
+    let Some(name) = landing_shape(req.uri().path(), P_RELEASES_JSON) else {
         return not_found();
     };
     app.releases_json(name)
@@ -2669,29 +2697,10 @@ impl App {
                 .host_site(&site, f, &method, &path, &query, req, peer)
                 .await);
         }
-        // Health and the files both sites load ride the route table now.
-        // The old GET arms below take the one method and the shapes the
-        // table was just asked for, so they answer nothing until the
-        // contraction deletes them (#2090, read 1 of #2146) — except
-        // GET /factory/ with an empty name and the per-factory
-        // usage.json and live, which never went to the table and stay
-        // live old arms until that step takes them (#2163).
+        // Health and the files both sites load ride the route table
+        // (#2090, steps 1-2); the old GET arms that mirrored it are gone.
         if method == Method::GET && asked_of_table(&path) {
             return Ok(self.ask_site(req).await);
-        }
-        if method == Method::GET && path == "/health" {
-            return Ok(full(StatusCode::OK, "text/plain; charset=utf-8", "ok"));
-        }
-        // Both sites load the same theme and fonts.
-        if method == Method::GET
-            && let Some((kind, bytes)) = pages::asset(&path)
-        {
-            return Ok(asset_reply(
-                &path,
-                kind,
-                Bytes::from_static(bytes),
-                req.headers(),
-            ));
         }
         // The wizard's service has no cookie: its routes hold their own gate.
         if site == Site::Industry && path.starts_with("/wizard/") {
@@ -2708,18 +2717,13 @@ impl App {
             // The landing table's arms answer the page and the factory's
             // pages, asked only in the shapes they have and with the
             // method each one takes; every other spelling and method
-            // keeps the old path. The GET arms below take the one method
-            // and the shapes the table was just asked for, so they answer
-            // nothing until the contraction deletes them (#2090, as the
-            // health and asset GETs above).
+            // keeps the old path (#2090). The arms below answer the
+            // press and the two roads that never rode the table: a
+            // factory's usage file and its stream (#2163).
             if landing_asked_of_table(&method, &path) {
                 return Ok(self.ask_landing(req).await);
             }
-            let domain = domain_of(host);
             return Ok(match (&method, path.as_str()) {
-                (&Method::GET, "/") => self.landing(domain.as_deref(), self.login(&req)),
-                (&Method::GET, "/usage.json") => json_answer(StatusCode::OK, &self.usage_json()),
-                (&Method::GET, "/live") => Arc::clone(&self).live_stream(None),
                 (&Method::POST, p) => match site::segments(p).as_slice() {
                     ["factory", name, "milestones"] => {
                         let name = (*name).to_owned();
@@ -2728,17 +2732,6 @@ impl App {
                     _ => not_found(),
                 },
                 (&Method::GET, p) => match site::segments(p).as_slice() {
-                    ["factory", name] => self.factory_page(name),
-                    ["factory", name, "milestones"] => match self.milestone_setup(name) {
-                        Some(_) => page(pages::milestones(
-                            name,
-                            self.factory_origin(name).as_deref(),
-                        )),
-                        None => not_found(),
-                    },
-                    ["factory", name, "milestones.json"] => self.milestones_json(name),
-                    ["factory", name, "releases"] => self.releases_page(name),
-                    ["factory", name, "releases.json"] => self.releases_json(name),
                     ["factory", name, "usage.json"] => self.factory_usage(name),
                     ["factory", name, "live"] => {
                         if !lock(&self.board.known).factories.contains(*name) {
