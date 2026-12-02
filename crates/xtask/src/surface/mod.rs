@@ -1334,8 +1334,24 @@ fn layer_wired(block: &syn::Block, words: &'static [&'static str]) -> bool {
 /// statement sequence or its tail. A refusal a nested `if`, loop or
 /// `match` returns answers its own branch, not the arm: the arm that
 /// yields the caller on the path that skips it is an accepting arm and
-/// keeps the guard rule.
+/// keeps the guard rule. A body that carries a value-bearing `break` is
+/// not the arm's own refusal either: that break hands a caller to the
+/// arm's value on a path the return does not answer (#2221).
 fn returns_refusal(body: &Expr) -> bool {
+    struct ValueBreak(usize);
+    impl<'a> Visit<'a> for ValueBreak {
+        fn visit_expr_break(&mut self, b: &'a syn::ExprBreak) {
+            if b.expr.is_some() {
+                self.0 += 1;
+            }
+            syn::visit::visit_expr_break(self, b);
+        }
+    }
+    let mut vb = ValueBreak(0);
+    vb.visit_expr(body);
+    if vb.0 > 0 {
+        return false;
+    }
     match body {
         Expr::Return(r) => refusal_return(r),
         Expr::Block(b) => b.block.stmts.iter().any(|s| match s {
@@ -1402,13 +1418,14 @@ fn guards_bound_pool(a: &syn::Arm) -> bool {
 
 /// The single meaning of the name the guards compare against. Where the
 /// gate binds `pool` at all - the signature or the body - it binds it
-/// exactly once, and that binding's initializer is the pools lookup, a
-/// `.get` on a receiver ending in `pools`. A second binding shadows the
-/// lookup's value and a foreign one replaces it, leaving the guard's
-/// request-pool side comparing fields of a value the source cannot name.
-/// Where the gate never binds the name, only the types can say what
-/// the guard compares, and [`caller_check`]'s comment says so rather
-/// than pretending a source read can see it.
+/// exactly once, never assigns it again, and that binding's initializer
+/// is the pools lookup ([`pools_lookup`]). A second binding shadows the
+/// lookup's value, a reassignment replaces it, and a lookup of another
+/// map or of another key reads a value the request never named, each
+/// leaving the guard's request-pool side comparing fields the source
+/// cannot name. Where the gate never binds the name, only the types can
+/// say what the guard compares, as [`guards_bound_pool`]'s doc says
+/// (#2221).
 fn pool_bound_once(sig: &syn::Signature, block: &syn::Block) -> bool {
     struct Counter(usize);
     impl<'a> Visit<'a> for Counter {
@@ -1428,6 +1445,28 @@ fn pool_bound_once(sig: &syn::Signature, block: &syn::Block) -> bool {
         return true;
     }
     if c.0 != 1 {
+        return false;
+    }
+    // A reassignment replaces what the one binding looked up, and a
+    // plain assignment is not a binding the count would see (#2221).
+    struct Assigned(usize);
+    impl<'a> Visit<'a> for Assigned {
+        fn visit_expr_assign(&mut self, a: &'a syn::ExprAssign) {
+            if assigns_name(&a.left, "pool") {
+                self.0 += 1;
+            }
+            syn::visit::visit_expr_assign(self, a);
+        }
+        fn visit_expr_assign_op(&mut self, a: &'a syn::ExprAssignOp) {
+            if assigns_name(&a.left, "pool") {
+                self.0 += 1;
+            }
+            syn::visit::visit_expr_assign_op(self, a);
+        }
+    }
+    let mut v = Assigned(0);
+    block.visit_with(&mut v);
+    if v.0 > 0 {
         return false;
     }
     // The one binding must be a local whose initializer is the lookup.
@@ -1451,17 +1490,30 @@ fn pool_bound_once(sig: &syn::Signature, block: &syn::Block) -> bool {
     one.init.as_ref().is_some_and(|i| pools_lookup(&i.expr))
 }
 
-/// Whether `e` is the pools lookup: a call to `.get` whose receiver
-/// ends in `pools`, like `gw.config.pools.get(pool_name)`.
+/// Whether `e` is the pools lookup: a `.get` of one single-name key on
+/// the gate's own map, `.pools` on a `.config` receiver, like
+/// `gw.config.pools.get(pool_name)`. Any other receiver ending in
+/// `pools` is another map, and a key that is not a single name is not
+/// the name the request gave (#2221).
 fn pools_lookup(e: &Expr) -> bool {
     let Expr::MethodCall(m) = e else {
         return false;
     };
-    m.method == "get"
-        && match &*m.receiver {
-            Expr::Field(f) => matches!(&f.member, syn::Member::Named(n) if n == "pools"),
-            other => path_ends_with(other, &["pools"]),
-        }
+    if m.method != "get" || m.args.len() != 1 {
+        return false;
+    }
+    let Expr::Field(f) = &*m.receiver else {
+        return false;
+    };
+    if !matches!(&f.member, syn::Member::Named(n) if n == "pools") {
+        return false;
+    }
+    if !matches!(&*f.base, Expr::Field(b)
+        if matches!(&b.member, syn::Member::Named(n) if n == "config"))
+    {
+        return false;
+    }
+    matches!(&m.args[0], Expr::Path(p) if p.path.segments.len() == 1)
 }
 
 /// The single name a pattern binds, the `c` of `Some(c)`: the guard may
@@ -1480,6 +1532,15 @@ fn bound_name(pat: &syn::Pat) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Whether `e` is the plain single-name place `name`, the left side of
+/// an assignment to that name rather than to one of its fields.
+fn assigns_name(e: &Expr, name: &str) -> bool {
+    let Expr::Path(p) = e else {
+        return false;
+    };
+    p.path.segments.len() == 1 && p.path.segments[0].ident == name
 }
 
 /// Whether `e` is a field access `.field` on a plain single-name base
