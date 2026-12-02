@@ -55,6 +55,10 @@ const ALL: &[&str] = &[
     "gateway.fallthrough.json",
     "gateway.forwarded.json",
     "gateway.head-timeout.json",
+    "gateway.head.models.json",
+    "gateway.head.no-key.json",
+    "gateway.head.not-v1.json",
+    "gateway.head.relayed.json",
     "gateway.model.not-taken.json",
     "gateway.models.down.json",
     "gateway.models.fanout.json",
@@ -457,6 +461,53 @@ async fn the_refusals_answer_as_they_do() {
         )
         .await,
     );
+    // HEAD is refused where it is refused today, before a model server
+    // is asked: no arm takes the verb, and the refusals do not look at
+    // it. #2091 moves the request path; these are its answers before it
+    // moves.
+    check(
+        "gateway.head.not-v1.json",
+        &ask(&gw, "HEAD", "/main/chat/completions", None, &[], "").await,
+    );
+    check(
+        "gateway.head.no-key.json",
+        &ask(&gw, "HEAD", "/main/v1/chat/completions", None, &[], "").await,
+    );
+}
+
+#[tokio::test]
+async fn the_head_verb_answers_as_it_does() {
+    // HEAD past the refusals today: the relay takes it verbatim and the
+    // models fan-out does not. A follow-up of #2091 moves the relay and
+    // the serve; these hold what the caller sees now.
+    let a = upstream(MODELS_A).await;
+    let gw = gateway_at(&[(&format!("http://{}/v1", a.addr), Some(&["chat"][..]))]).await;
+    check(
+        "gateway.head.relayed.json",
+        &ask(
+            &gw,
+            "HEAD",
+            "/main/v1/chat/completions",
+            Some(KEY),
+            &[],
+            CHAT,
+        )
+        .await,
+    );
+    let seen = a.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].method, "HEAD", "the relay lost the verb");
+    assert_eq!(seen[0].path, "/v1/chat/completions");
+    // The models side: the fan-out takes GET alone, so a HEAD reaches
+    // the first server of the pool as a relay call, not as the list.
+    check(
+        "gateway.head.models.json",
+        &ask(&gw, "HEAD", "/main/v1/models", Some(KEY), &[], "").await,
+    );
+    let seen = a.seen();
+    assert_eq!(seen.len(), 2, "the fan-out answered a HEAD");
+    assert_eq!(seen[1].method, "HEAD");
+    assert_eq!(seen[1].path, "/v1/models");
 }
 
 #[tokio::test]
