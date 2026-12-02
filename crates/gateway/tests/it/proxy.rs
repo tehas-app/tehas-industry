@@ -2177,3 +2177,135 @@ async fn a_server_with_no_token_is_dialled_in_plain_http_off_the_network() {
     );
     gw.record().await;
 }
+
+// --- The upgrade ask no arm answers (#2182) ---------------------------------
+
+/// One hand-written request, answered whole: `connection: close` lets the
+/// gateway end it, so the read runs to the end. The status line, the head
+/// lines lowercased, and the body are what the test compares.
+async fn raw_closed(gw: &Gw, request: &str) -> (String, Vec<String>, String) {
+    let mut s = TcpStream::connect(gw.addr).await.unwrap();
+    s.write_all(request.as_bytes()).await.unwrap();
+    s.flush().await.unwrap();
+    let mut got = Vec::new();
+    timeout(Duration::from_secs(5), s.read_to_end(&mut got))
+        .await
+        .expect("the gateway answers the request")
+        .unwrap();
+    let got = String::from_utf8(got).expect("the answer is text");
+    let (head, body) = got.split_once("\r\n\r\n").expect("a head and a body");
+    let mut lines = head.lines();
+    let status = lines.next().unwrap().to_owned();
+    // hyper stamps the answer with its own clock, so the date is not part
+    // of what the gateway answers: two answers taken a second apart would
+    // differ on it alone.
+    let headers = lines
+        .filter(|l| !l.starts_with("date:") && !l.starts_with("Date:"))
+        .map(str::to_ascii_lowercase)
+        .collect();
+    (status, headers, body.to_owned())
+}
+
+/// The same request written by hand, once plain and once with an upgrade
+/// ask on the wire. Written by hand because hyper's own client reshapes
+/// `connection` as it sees fit. The body is the two bytes `{}`.
+fn ask_pair(path: &str) -> (String, String) {
+    let plain = format!(
+        "POST {path} HTTP/1.1\r\nhost: gw\r\ncontent-type: application/json\r\n\
+         content-length: 2\r\nconnection: close\r\n\r\n{{}}",
+    );
+    let upgrade = format!(
+        "POST {path} HTTP/1.1\r\nhost: gw\r\ncontent-type: application/json\r\n\
+         content-length: 2\r\nconnection: close, upgrade\r\nupgrade: websocket\r\n\r\n{{}}",
+    );
+    (plain, upgrade)
+}
+
+/// The serving takes the connection's upgrade road, but no arm answers an
+/// upgrade ask, and hyper hands a connection to an upgrade only when an
+/// answer is a `101`, which no arm sends: the ask gets the very same
+/// answer the same request gets without it, refusal for refusal (#2182).
+#[tokio::test]
+async fn an_upgrade_ask_answers_as_the_same_request_without_it() {
+    let up = upstream().await;
+    let gw = gateway(&[up.addr]).await;
+    for path in ["/main/v1/chat/completions", "/not-a-pool/v1/anything"] {
+        let (plain, upgrade) = ask_pair(path);
+        let a = raw_closed(&gw, &plain).await;
+        let b = raw_closed(&gw, &upgrade).await;
+        assert_eq!(a.0, b.0, "the status line of {path}");
+        assert_eq!(a.1, b.1, "the head lines of {path}");
+        assert_eq!(a.2, b.2, "the body of {path}");
+    }
+    assert!(
+        up.seen().is_empty(),
+        "the refusals answered before the model server was asked"
+    );
+}
+
+/// A refused upgrade ask treats its connection as any other answer does:
+/// the refusal comes, the connection stays open, and the next request on
+/// it is answered. hyper closes on `connection: close` or its own reason,
+/// not on a refused ask: the ask is just a request no arm upgrades (#2182).
+#[tokio::test]
+async fn a_refused_upgrade_ask_leaves_the_connection_open() {
+    let up = upstream().await;
+    let gw = gateway(&[up.addr]).await;
+    let mut s = TcpStream::connect(gw.addr).await.unwrap();
+    let ask = "POST /main/v1/chat/completions HTTP/1.1\r\nhost: gw\r\n\
+               content-type: application/json\r\ncontent-length: 2\r\n\
+               connection: keep-alive, upgrade\r\nupgrade: websocket\r\n\r\n{}";
+    s.write_all(ask.as_bytes()).await.unwrap();
+    s.flush().await.unwrap();
+    let first = read_one(&mut s).await;
+    assert!(
+        first.starts_with("HTTP/1.1 401"),
+        "the ask is refused: {first:?}"
+    );
+    let plain = "GET /nope/v1/x HTTP/1.1\r\nhost: gw\r\nconnection: keep-alive\r\n\r\n";
+    s.write_all(plain.as_bytes()).await.unwrap();
+    s.flush().await.unwrap();
+    let second = read_one(&mut s).await;
+    assert!(
+        second.starts_with("HTTP/1.1 404"),
+        "the connection stayed open for the next request: {second:?}"
+    );
+}
+
+/// Read one whole HTTP answer on a live connection: the head to the empty
+/// line, then the body to its `content-length`. `<closed>` when the
+/// gateway closed the connection instead.
+async fn read_one(s: &mut TcpStream) -> String {
+    let mut got: Vec<u8> = Vec::new();
+    let mut byte = [0u8; 1];
+    while !got.ends_with(b"\r\n\r\n") {
+        let n = timeout(Duration::from_secs(5), s.read(&mut byte))
+            .await
+            .expect("no answer in time")
+            .unwrap();
+        if n == 0 {
+            return format!(
+                "<closed at {} bytes: {:?}>",
+                got.len(),
+                String::from_utf8_lossy(&got)
+            );
+        }
+        got.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&got).to_lowercase();
+    let len: usize = head
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length: "))
+        .unwrap_or("0")
+        .trim()
+        .parse()
+        .unwrap();
+    let mut body = vec![0u8; len];
+    timeout(Duration::from_secs(5), s.read_exact(&mut body))
+        .await
+        .expect("no body in time")
+        .unwrap();
+    let mut all = String::from_utf8_lossy(&got).into_owned();
+    all.push_str(&String::from_utf8_lossy(&body));
+    all
+}

@@ -4,7 +4,10 @@ What the gateway answers a caller, as `{status, body}`, written by
 `crates/gateway/tests/it/samples.rs`. tehas-obeya copies them and reads
 each through its own model client. Every sample is taken through the
 route table's own serving (#2091): its accept loop and HTTP/1
-connections, the same road a live caller takes.
+connections, the same road a live caller takes. The serving takes the
+connection's upgrade road too; no arm answers an upgrade ask, so such an
+ask gets the very same answer the same request gets without it (#2182,
+pinned in `../it/proxy.rs`).
 
 The gateway passes a model server's answer on as it came, so most samples
 are a fake model server's answer as the gateway sent it on:

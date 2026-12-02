@@ -10,7 +10,8 @@
 //! to `live.json` beside the records file.
 //!
 //! Exit: 64 a bad argument, 78 a missing or malformed setting, 1 the
-//! address cannot be listened on.
+//! address cannot be listened on or the serving stopped without answering,
+//! with the step named.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -148,6 +149,41 @@ async fn main() -> ExitCode {
         live.clone(),
         gateway::live::EVERY,
     ));
-    Gateway::new(config, tx, live).serve(listener).await;
-    ExitCode::SUCCESS
+    match Gateway::new(config, tx, live).serve(listener).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => serve_stopped(&why),
+    }
+}
+
+/// The one line a serving that never answers says: the gateway's word and
+/// the step that failed, which `serve` names.
+fn stop_line(why: &str) -> String {
+    format!("gateway: {why}")
+}
+
+/// A serving that could not start, or stopped, exits failed: it answered
+/// nothing, so a success would say otherwise, and the unit's
+/// `Restart=on-failure` takes the restart from there (#2182).
+fn serve_stopped(why: &str) -> ExitCode {
+    eprintln!("{}", stop_line(why));
+    ExitCode::FAILURE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ExitCode, serve_stopped, stop_line};
+
+    /// A gateway whose serving stopped without answering says the failed
+    /// step and exits failed (#2182). The dead socket behind the failed
+    /// hand-offs cannot be made in a test without racing a closed fd
+    /// against the reactor's fd use, so the step-to-exit mapping stands
+    /// pinned here instead.
+    #[test]
+    fn a_stopped_serve_names_its_step_and_exits_failed() {
+        assert_eq!(
+            stop_line("socket hand-off: bad fd"),
+            "gateway: socket hand-off: bad fd"
+        );
+        assert_eq!(serve_stopped("socket hand-off: bad fd"), ExitCode::FAILURE);
+    }
 }
