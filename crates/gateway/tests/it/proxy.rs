@@ -2657,19 +2657,21 @@ async fn the_health_names_the_start_and_the_gap_lines_not_yet_written() {
     let dir = records_dir("health-start-unsaved");
     let path = dir.join("records.jsonl");
     std::fs::create_dir(&path).unwrap();
-    let (tx, _said, mut caught_up, watch, writer) = a_watched_writer(
+    let (tx, _said, _caught_up, watch, writer) = a_watched_writer(
         &path,
         gateway::records::ROTATE_BYTES,
         Duration::from_secs(3600),
         Duration::from_millis(50),
     );
     let shown = || serde_json::to_value(watch.get()).unwrap();
-    let mut caught_up_until = async |done: &dyn Fn(&Value) -> bool| {
-        for _ in 0..500 {
+    // The writer tends the gaps file between records too, with no word to
+    // wait on: the health is watched instead, within a bound.
+    let caught_up_until = async |done: &dyn Fn(&Value) -> bool| {
+        for _ in 0..1000 {
             if done(&shown()) {
                 return;
             }
-            caught_up_with(&mut caught_up, 1).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
 

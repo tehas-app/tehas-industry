@@ -94,6 +94,11 @@ gateway cannot append, for the disk or the lock, waits in memory and in
 reconciled as `"gaps":[{"from":...,"to":...,"lost":n}]`, with no `to`
 while it is open and `"stopped":true` for one a stop left open; `failing`,
 `held` and `lost` keep their meaning and clear when writing works again.
+`records` also says when this gateway's writer started (`started`) and,
+while any wait, how many lines of `gaps.jsonl` it has noted and not yet
+written (`unsaved`). An older gateway writes neither. The loop reads them
+to tell a gateway that wrote every gap line from one that started since
+(issue #2211).
 
 A gap that reaches into the period a budget is read for holds it, the day
 budgets of the month too, until a person reconciles it with `industry usage

@@ -146,6 +146,13 @@ pub struct Health {
     /// they cost.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<Gap>,
+    /// When this gateway's writer started. None from an older gateway. A
+    /// reader tells by it whether the gateway that saw a failure still runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<String>,
+    /// Lines of `gaps.jsonl` noted and not yet written: a stop loses them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unsaved: u64,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -270,6 +277,9 @@ pub async fn write_saying(
         clock: Box::new(clock),
         exists: Box::new(exists),
     };
+    // `since` is the clock's first moment: the writer's start.
+    let started = stamp(out.since);
+    out.watch.set(|h| h.started = Some(started));
     out.start_gaps();
     out.reopen().await;
     let mut tended = Instant::now();
@@ -483,6 +493,8 @@ impl<S: FnMut(&str)> Out<'_, S> {
             *h = Health {
                 written: now.or(h.written.take()),
                 gaps,
+                started: h.started.take(),
+                unsaved: h.unsaved,
                 ..Health::default()
             }
         });
@@ -517,6 +529,12 @@ impl<S: FnMut(&str)> Out<'_, S> {
     fn note(&mut self, event: Event) {
         self.book.apply(event.clone());
         self.unsaved.push(event);
+        self.show_unsaved();
+    }
+
+    fn show_unsaved(&self) {
+        let n = self.unsaved.len() as u64;
+        self.watch.set(|h| h.unsaved = n);
     }
 
     /// The open gap, the writer's own.
@@ -620,11 +638,13 @@ impl<S: FnMut(&str)> Out<'_, S> {
                     (self.say)(&format!("cannot write the gaps: {e}"));
                     self.gaps_said = Some(Instant::now());
                 }
+                self.show_unsaved();
                 return;
             }
             self.unsaved.remove(0);
         }
         self.gaps_said = None;
+        self.show_unsaved();
     }
 
     /// Read `gaps.jsonl` again, or for the first time, with the lines not
