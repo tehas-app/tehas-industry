@@ -26,7 +26,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::control::refresh::{self as refreshes, Answer as RefreshAnswer, Ask};
-use crate::control::{Answer, Sent, limit_known, limit_to_send, observe, reason};
+use crate::control::{Answer, LIMIT_FOR, Sent, limit_known, limit_to_send, observe, reason};
 use decision::{Allowance, Seconds, State, Why};
 use factory_api::{Limit, RefreshAsk, Status};
 use futures_util::FutureExt as _;
@@ -748,19 +748,52 @@ pub async fn tick<B: Backend + Sync>(
         .into_iter()
         .partition(|(n, l)| is_reduction(l.cycles, held.get(n.as_str()).copied()));
     let results = set_limits(backend, &first).await;
-    let unconfirmed: BTreeSet<&str> = first
-        .iter()
-        .zip(&results)
-        .filter(|(_, r)| r.is_err())
+    let (confirmed, unconfirmed): (Vec<_>, Vec<_>) =
+        first.iter().zip(&results).partition(|(_, r)| r.is_ok());
+    let confirmed: BTreeMap<&str, u32> = confirmed
+        .into_iter()
+        .map(|((n, l), _)| (n.as_str(), l.cycles))
+        .collect();
+    let unconfirmed: BTreeSet<&str> = unconfirmed
+        .into_iter()
         .map(|((n, _), _)| n.as_str())
         .collect();
     record_limits(&mut log, memory, now, &first, results, &BTreeSet::new());
+    // A factory sent nothing in `rest` keeps the limit it has, so the cut
+    // cannot land on it.
+    let sending: BTreeSet<&str> = rest.iter().map(|(n, _)| n.as_str()).collect();
+    let places: BTreeMap<&str, Place> = settings
+        .factories
+        .keys()
+        .map(|n| {
+            let n = n.as_str();
+            let (role, holds) = if sending.contains(n) {
+                (Role::Sent, held.get(n).copied())
+            } else if unconfirmed.contains(n) {
+                (Role::Unconfirmed, held.get(n).copied())
+            } else if let Some(&cycles) = confirmed.get(n) {
+                (Role::Kept, Some(cycles))
+            } else if statuses.contains_key(n) {
+                (Role::Kept, held.get(n).copied())
+            } else {
+                // Not read: it may still hold the last limit sent to it.
+                let sent = memory.sent.get(n).and_then(|s| lasting(*s, now));
+                (Role::Unread, sent)
+            };
+            let place = Place {
+                wanted: allowances.get(n).map_or(0, |a| a.cycles),
+                holds,
+                running: memory.saved.running.get(n).copied().unwrap_or(0),
+                role,
+            };
+            (n, place)
+        })
+        .collect();
     let cut = fit_limits(
         settings,
         memory.cpus,
         &allowances,
-        &held,
-        &unconfirmed,
+        &places,
         &mut rest,
         &mut log,
     );
@@ -827,51 +860,38 @@ fn record_limits(
     }
 }
 
-/// Cut the limits in `rest` to what each pool's ceiling leaves while a
-/// reduction is `unconfirmed`, and say why. Returns the factories cut.
+/// Cut the limits in `rest` to what each pool's ceiling leaves beside the
+/// factories sent nothing, and say why. Returns the factories cut.
 fn fit_limits(
     settings: &Settings,
     cpus: u32,
     allowances: &BTreeMap<String, Allowance>,
-    held: &BTreeMap<&str, u32>,
-    unconfirmed: &BTreeSet<&str>,
+    places: &BTreeMap<&str, Place>,
     rest: &mut [(&String, factory_api::LimitSet)],
     log: &mut Vec<String>,
 ) -> BTreeSet<String> {
     let mut cut = BTreeSet::new();
-    if unconfirmed.is_empty() {
-        return cut;
-    }
     for (pool_name, pool) in &settings.pools {
         // The decision's order: the waiting limit, then priority.
-        let mut order: Vec<(&settings::Factory, &Allowance)> = settings
+        let mut order: Vec<(&settings::Factory, &Allowance, Place)> = settings
             .factories
             .values()
             .filter(|f| &f.pool == pool_name)
-            .filter_map(|f| Some((f, allowances.get(&f.name)?)))
+            .filter_map(|f| {
+                let a = allowances.get(&f.name)?;
+                Some((f, a, *places.get(f.name.as_str())?))
+            })
             .collect();
-        order.sort_by_key(|(f, a)| {
+        order.sort_by_key(|(f, a, _)| {
             (
                 std::cmp::Reverse(a.why == Why::WaitingLimit),
                 std::cmp::Reverse(f.priority),
                 f.name.as_str(),
             )
         });
-        let places: Vec<Place> = order
-            .iter()
-            .map(|(f, a)| Place {
-                wanted: a.cycles,
-                holds: held.get(f.name.as_str()).copied(),
-                unconfirmed: unconfirmed.contains(f.name.as_str()),
-            })
-            .collect();
-        let waits: Vec<String> = order
-            .iter()
-            .filter(|(f, _)| unconfirmed.contains(f.name.as_str()))
-            .map(|(f, _)| format!("{}'s", f.name))
-            .collect();
-        let fitted = fit(pool.decision(cpus).ceiling, &places);
-        for ((f, a), cycles) in order.iter().zip(fitted) {
+        let in_order: Vec<Place> = order.iter().map(|(_, _, p)| *p).collect();
+        let fitted = fit(pool.decision(cpus).ceiling, &in_order);
+        for ((f, a, _), cycles) in order.iter().zip(fitted) {
             if cycles >= a.cycles {
                 continue;
             }
@@ -881,14 +901,36 @@ fn fit_limits(
             limit.cycles = cycles;
             limit.reason = Some(reason(Why::PoolFull).to_owned());
             log.push(format!(
-                "{}: limit held at {cycles}: {} reduction not confirmed",
+                "{}: limit held at {cycles}: {}",
                 f.name,
-                waits.join(" and ")
+                held_by(&order)
             ));
             cut.insert(f.name.clone());
         }
     }
     cut
+}
+
+/// What a cut waits for: the factories sent nothing that keep more than
+/// the decision gave them, by why.
+fn held_by(order: &[(&settings::Factory, &Allowance, Place)]) -> String {
+    let names = |role: Role| -> Option<String> {
+        let names: Vec<String> = order
+            .iter()
+            .filter(|(_, _, p)| p.role == role && p.keeps() > p.planned())
+            .map(|(f, _, _)| format!("{}'s", f.name))
+            .collect();
+        (!names.is_empty()).then(|| names.join(" and "))
+    };
+    [
+        (Role::Unconfirmed, "reduction not confirmed"),
+        (Role::Unread, "status not read"),
+        (Role::Kept, "limit not yet lowered"),
+    ]
+    .into_iter()
+    .filter_map(|(role, why)| Some(format!("{} {why}", names(role)?)))
+    .collect::<Vec<_>>()
+    .join(" and ")
 }
 
 /// One factory of a pool as its limits are fitted under the ceiling.
@@ -898,8 +940,40 @@ struct Place {
     wanted: u32,
     /// The cycles of the limit it holds now, while that lasts.
     holds: Option<u32>,
-    /// A reduction sent to it this turn was not confirmed.
-    unconfirmed: bool,
+    /// The cycles it runs.
+    running: u32,
+    role: Role,
+}
+
+/// Whether the loop sends a factory a limit in `rest`, and if not, why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    /// Sent a limit in `rest`, which may be cut.
+    Sent,
+    /// Sent a reduction this turn that was not confirmed.
+    Unconfirmed,
+    /// Not read this turn: down, refused or not managed. It may hold the
+    /// last limit sent to it.
+    Unread,
+    /// Read and sent nothing more: its reduction was confirmed, its limit
+    /// is fresh, or it is held until cleared.
+    Kept,
+}
+
+impl Place {
+    /// The cycles it may run once this turn's limits are set, before a cut.
+    /// One sent nothing keeps what it holds and what it runs.
+    fn keeps(&self) -> u32 {
+        match self.role {
+            Role::Sent => self.planned(),
+            _ => self.planned().max(self.holds.unwrap_or(0)),
+        }
+    }
+
+    /// The cycles the decision gave it room for.
+    fn planned(&self) -> u32 {
+        self.wanted.max(self.running)
+    }
 }
 
 /// The cycles of `limit` while it lasts at `now`. One held until cleared is
@@ -910,6 +984,11 @@ fn holds(limit: &Limit, now: Seconds) -> Option<u32> {
     lasts.then_some(limit.cycles).flatten()
 }
 
+/// The cycles of a limit `sent` while it lasts at `now`.
+fn lasting(sent: Sent, now: Seconds) -> Option<u32> {
+    (now >= sent.at && now - sent.at < Seconds::from(LIMIT_FOR)).then_some(sent.cycles)
+}
+
 /// Whether a limit of `cycles` gives fewer than the factory holds now.
 fn is_reduction(cycles: u32, holds: Option<u32>) -> bool {
     holds.is_some_and(|h| cycles < h)
@@ -917,24 +996,24 @@ fn is_reduction(cycles: u32, holds: Option<u32>) -> bool {
 
 /// The cycles each factory of a pool may be sent, in the decision's order.
 ///
-/// The decision counts free slots from what runs. A factory whose reduction
-/// was not confirmed keeps its limit until it expires, so its cycles are
-/// still its own: the increases give back that excess, the last in the
-/// order first, and none below what it holds now. Only that excess is cut;
-/// a pool over its ceiling by what runs is the decision's to hold.
+/// The decision counts free slots from what runs. A factory sent nothing
+/// this turn keeps the limit it holds until that expires: one whose
+/// reduction was not confirmed, one not read, one whose limit is fresh.
+/// What those keep above what the decision gave them is taken back from
+/// the limits being sent, the last in the order first, and none below what
+/// it holds or runs now. A factory sent nothing is never cut. Only that
+/// excess is cut; a pool over its ceiling by what runs is the decision's to
+/// hold.
 fn fit(ceiling: u32, places: &[Place]) -> Vec<u32> {
-    let wanted: u64 = places.iter().map(|p| u64::from(p.wanted)).sum();
-    let held: u64 = places
-        .iter()
-        .map(|p| match p.holds {
-            Some(h) if p.unconfirmed => u64::from(h.max(p.wanted)),
-            _ => u64::from(p.wanted),
-        })
-        .sum();
-    let mut over = held.saturating_sub(wanted.max(u64::from(ceiling)));
+    let planned: u64 = places.iter().map(|p| u64::from(p.planned())).sum();
+    let keeps: u64 = places.iter().map(|p| u64::from(p.keeps())).sum();
+    let mut over = keeps.saturating_sub(planned.max(u64::from(ceiling)));
     let mut out: Vec<u32> = places.iter().map(|p| p.wanted).collect();
     for (p, cycles) in places.iter().zip(out.iter_mut()).rev() {
-        let floor = p.holds.unwrap_or(0).min(p.wanted);
+        if p.role != Role::Sent {
+            continue;
+        }
+        let floor = p.holds.unwrap_or(0).max(p.running).min(p.wanted);
         let cut = u32::try_from(over.min(u64::from(p.wanted - floor))).unwrap_or(0);
         *cycles -= cut;
         over -= u64::from(cut);
