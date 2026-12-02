@@ -27,7 +27,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 
-use wire::view_list::View;
+use wire::view_list::{View, hides};
 
 /// The list document's own version. A reader takes only this one.
 pub(crate) const LIST: u64 = 1;
@@ -77,6 +77,7 @@ fn list_version<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
 /// so one bad view is left out and the rest kept. The list version is not
 /// among them: [`read`] compares it before it types any of this.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Wire {
     part: String,
     version: String,
@@ -121,33 +122,6 @@ impl std::fmt::Display for Refused {
     }
 }
 
-/// Whether `text` holds a character that must not sit in kept text: the
-/// C0 and C1 controls and the format characters
-/// [`crate::web::view_lists::said_line`] hides from the log of a left-out
-/// view. Checked whole here, so kept text needs no hiding to be safe to
-/// print; text of a view that failed to type never becomes kept text and
-/// is only ever logged through that escape.
-fn hides(text: &str) -> bool {
-    text.chars().any(|ch| {
-        ch.is_control()
-            || matches!(
-                ch,
-                '\u{2028}'..='\u{2029}'
-                    | '\u{200b}'..='\u{200f}'
-                    | '\u{202a}'..='\u{202e}'
-                    | '\u{2066}'..='\u{2069}'
-                    | '\u{ad}'
-                    | '\u{feff}'
-                    | '\u{61c}'
-                    | '\u{180e}'
-                    | '\u{2060}'..='\u{2064}'
-                    | '\u{206a}'..='\u{206f}'
-                    | '\u{fff9}'..='\u{fffb}'
-                    | '\u{e0020}'..='\u{e007f}'
-            )
-    })
-}
-
 /// Read a part's list body. A list of another version, or a body that is
 /// not a list, is refused whole; the version is compared before the shape
 /// is typed. A view of a place kind, a `for` value or a source kind this
@@ -157,7 +131,7 @@ fn hides(text: &str) -> bool {
 /// control or a format character in the part, the version or a kept view,
 /// refuses the whole list: what is kept must be safe to print whole.
 pub(crate) fn read(body: &[u8]) -> Result<Read, Refused> {
-    let value: Value =
+    let mut value: Value =
         serde_json::from_slice(body).map_err(|e| Refused::Malformed(e.to_string()))?;
     // The version is compared before the shape is typed, so a list of
     // another version that also changed its shape still answers with the
@@ -168,6 +142,11 @@ pub(crate) fn read(body: &[u8]) -> Result<Read, Refused> {
         .ok_or_else(|| Refused::Malformed("no list version".to_owned()))?;
     if given != LIST {
         return Err(Refused::Version(given));
+    }
+    // The version is the reader's, not the shape's: it is out of the
+    // document before the closed shape types the rest of it.
+    if let Some(map) = value.as_object_mut() {
+        map.remove("list");
     }
     let wire: Wire =
         serde_json::from_value(value).map_err(|e| Refused::Malformed(e.to_string()))?;
@@ -370,6 +349,53 @@ mod tests {
             read.left_out[3].starts_with("view 3"),
             "{}",
             read.left_out[3]
+        );
+    }
+
+    /// The closed shape holds to its depth: a field the document does not
+    /// name inside a place or a source is not the shape, and the view is
+    /// left out and said, as one with a field of its own unnamed.
+    #[test]
+    fn a_field_inside_a_place_or_a_source_leaves_the_view_out() {
+        let sample = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+        let mut v = sample.clone();
+        let mut bad_place = sample["views"][0].clone();
+        bad_place["id"] = "bad-place".into();
+        bad_place["place"]["orderx"] = 1.into();
+        let mut bad_source = sample["views"][0].clone();
+        bad_source["id"] = "bad-source".into();
+        bad_source["source"]["kindx"] = "surface".into();
+        v["views"] = json!([bad_place, bad_source]);
+        let body = serde_json::to_vec(&v).unwrap();
+        let read = read(&body).expect("the list reads");
+        assert!(read.list.views.is_empty(), "kept: {:?}", read.list.views);
+        assert_eq!(read.left_out.len(), 2, "said: {:?}", read.left_out);
+        assert!(
+            read.left_out[0].starts_with("bad-place") && read.left_out[0].contains("unknown field"),
+            "{}",
+            read.left_out[0]
+        );
+        assert!(
+            read.left_out[1].starts_with("bad-source")
+                && read.left_out[1].contains("unknown field"),
+            "{}",
+            read.left_out[1]
+        );
+    }
+
+    /// A field the closed document does not name at its top says the body
+    /// is not a list at all: the whole list is refused, as one of another
+    /// version is.
+    #[test]
+    fn a_field_at_the_top_of_the_document_refuses_the_list() {
+        let mut v = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+        v["extra"] = true.into();
+        assert!(
+            matches!(
+                read(&serde_json::to_vec(&v).unwrap()),
+                Err(Refused::Malformed(_))
+            ),
+            "a top-level field outside the document read"
         );
     }
 

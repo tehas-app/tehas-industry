@@ -264,27 +264,11 @@ fn said_line(part: &str, line: &str) -> String {
     for ch in line.chars() {
         let plain = matches!(ch, ' '..='~') || {
             // Everything above ASCII passes except what can break a line,
-            // hide text or end a format run: U+2028 and U+2029 are
-            // printable but break lines in the languages of logs and
-            // JSON readers, and the format controls are not printable.
-            ch > '\u{7f}'
-                && !ch.is_whitespace()
-                && !ch.is_control()
-                && !matches!(
-                    ch,
-                    '\u{2028}'..='\u{2029}'
-                        | '\u{200b}'..='\u{200f}'
-                        | '\u{202a}'..='\u{202e}'
-                        | '\u{2066}'..='\u{2069}'
-                        | '\u{ad}'
-                        | '\u{feff}'
-                        | '\u{61c}'
-                        | '\u{180e}'
-                        | '\u{2060}'..='\u{2064}'
-                        | '\u{206a}'..='\u{206f}'
-                        | '\u{fff9}'..='\u{fffb}'
-                        | '\u{e0020}'..='\u{e007f}'
-                )
+            // hide text or end a format run: whitespace of any width, and
+            // every character the one hides check in `wire::view_list`
+            // refuses in kept text. The check has one owner, so what the
+            // log escapes and what the reader refuses cannot part.
+            ch > '\u{7f}' && !ch.is_whitespace() && !wire::view_list::hides_char(ch)
         };
         if plain {
             pieces.push(ch.to_string());

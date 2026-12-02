@@ -38,8 +38,11 @@ pub struct View {
     pub audience: Audience,
 }
 
-/// Where a view sits, and its place among the views of that kind.
+/// Where a view sits, and its place among the views of that kind. The
+/// shape is closed here too, as [`View`]'s is: the schema names no other
+/// field of a place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Place {
     pub kind: PlaceKind,
     /// Smaller first.
@@ -61,8 +64,9 @@ pub enum PlaceKind {
     Landing,
 }
 
-/// Where a view's content comes from.
+/// Where a view's content comes from. Closed as [`Place`]'s is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Source {
     pub kind: SourceKind,
     /// For a surface where on the part's API the stream is, for a plugin
@@ -146,19 +150,54 @@ pub fn unreadable() -> Entry {
     }
 }
 
+/// Whether `ch` must not sit in kept text: a control character (the C0
+/// and C1 controls) or a Unicode format character (category Cf), plus
+/// the line and paragraph separators, which are printable but break a
+/// line wherever the text is printed. The one owner of the check, run
+/// where text is kept (the workshop's read of a part's list) and where
+/// kept text is read back ([`from_bytes`] on the host), and by the
+/// poll's log of a left-out view, which escapes what this says.
+pub fn hides_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(ch, '\u{2028}' | '\u{2029}')
+        || unicode_general_category::get_general_category(ch)
+            == unicode_general_category::GeneralCategory::Format
+}
+
+/// Whether `text` holds a character [`hides_char`] refuses.
+pub fn hides(text: &str) -> bool {
+    text.chars().any(hides_char)
+}
+
 /// What the poll wrote, as the status command reads it. A body that is
 /// not the array of entries it promises is neither a failure nor silent:
-/// the list becomes the one [`unreadable`] entry. Only the bytes of a
-/// file that was there come here; an absent file is not this, it is the
-/// caller's empty list.
+/// the list becomes the one [`unreadable`] entry. So does kept text that
+/// hides: the file is written inside a container, and the container is
+/// not trusted at this edge, so the host re-checks what the writer's own
+/// check should have refused rather than print what it holds. Only the
+/// bytes of a file that was there come here; an absent file is not this,
+/// it is the caller's empty list.
 pub fn from_bytes(body: &[u8]) -> Vec<Entry> {
-    serde_json::from_slice(body).unwrap_or_else(|_| vec![unreadable()])
+    let Ok(entries) = serde_json::from_slice::<Vec<Entry>>(body) else {
+        return vec![unreadable()];
+    };
+    if entries.iter().any(|e| {
+        hides(&e.part)
+            || e.fault.as_deref().is_some_and(hides)
+            || e.views
+                .iter()
+                .any(|v| hides(&v.id) || hides(&v.title) || hides(&v.source.path))
+    }) {
+        return vec![unreadable()];
+    }
+    entries
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Audience, Entry, Place, PlaceKind, Source, SourceKind, UNREADABLE_PART, from_bytes,
+        Audience, Entry, Place, PlaceKind, Source, SourceKind, UNREADABLE_PART, from_bytes, hides,
+        hides_char, unreadable,
     };
 
     fn entry() -> Entry {
@@ -225,5 +264,109 @@ mod tests {
             assert!(entries[0].views.is_empty(), "a fault entry carries views");
             assert_eq!(entries[0].at, None);
         }
+    }
+
+    /// The host re-checks what the writer kept: text that hides in the
+    /// part, the fault or a view's id, title or source path says the file
+    /// did not read, the same entry a body that is not the array says.
+    #[test]
+    fn kept_text_that_hides_says_unreadable() {
+        let mut e = entry();
+        e.part = "o\u{1b}beya".to_owned(); // ESC: no output channel shows it
+        assert_eq!(
+            from_bytes(&serde_json::to_vec(&[e]).unwrap()),
+            vec![unreadable()],
+            "a part name with ESC read as it is"
+        );
+        let mut e = entry();
+        e.fault = Some("refus\u{202e}ed".to_owned()); // RLE: a bidi control
+        assert_eq!(
+            from_bytes(&serde_json::to_vec(&[e]).unwrap()),
+            vec![unreadable()],
+            "a fault with a bidi control read as it is"
+        );
+        let hidden = |field: &str, ch: char| {
+            let mut e = entry();
+            match field {
+                "id" => e.views[0].id = format!("v{ch}"),
+                "title" => e.views[0].title = format!("T{ch}"),
+                _ => e.views[0].source.path = format!("/p/{ch}"),
+            }
+            assert_eq!(
+                from_bytes(&serde_json::to_vec(&[e]).unwrap()),
+                vec![unreadable()],
+                "a view {field} with U+{:04X} read as it is",
+                ch as u32
+            );
+        };
+        for ch in [
+            '\u{85}',    // C1
+            '\n',        // C0
+            '\u{200e}',  // LRM
+            '\u{200f}',  // RLM
+            '\u{61c}',   // Arabic letter mark
+            '\u{605}',   // Arabic number mark above, missing from the hand list
+            '\u{180e}',  // Mongolian vowel separator
+            '\u{110bd}', // Brahmi number joiner
+            '\u{1bca0}', // Shorthand format overlay
+            '\u{1d17a}', // Musical fret
+        ] {
+            for field in ["id", "title", "path"] {
+                hidden(field, ch);
+            }
+        }
+    }
+
+    /// The check is the category, not a hand list: one sample from each
+    /// block the old list missed answers with hides and hides_char, and
+    /// ordinary text answers without them.
+    #[test]
+    fn the_check_is_the_format_category() {
+        for ch in [
+            '\u{605}',
+            '\u{110bd}',
+            '\u{110cd}',
+            '\u{13430}',
+            '\u{1bca0}',
+            '\u{1d17a}',
+            '\u{e0001}',
+            '\u{e0020}',
+            '\u{e007f}',
+            '\u{6dd}',
+            '\u{70f}',
+            '\u{890}',
+            '\u{8e2}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{ad}',
+        ] {
+            assert!(hides_char(ch), "U+{:04X} hides nothing", ch as u32);
+        }
+        for ch in ['a', '9', '-', 'ä', '日', ' ', '.', '/'] {
+            assert!(!hides_char(ch), "U+{:04X} hides", ch as u32);
+        }
+        assert!(!hides("Room 12 /acme/{factory}"));
+        assert!(hides("Room\u{200b} 12")); // ZWSP prints as a space
+    }
+
+    /// The closed shape holds to its depth: a field the schema does not
+    /// name inside a place or a source is not the file either, the whole
+    /// list saying it did not read.
+    #[test]
+    fn a_field_inside_a_place_or_a_source_says_unreadable() {
+        let mut v = serde_json::to_value(vec![entry()]).unwrap();
+        v[0]["views"][0]["place"]["orderx"] = 1.into();
+        assert_eq!(
+            from_bytes(&serde_json::to_vec(&v).unwrap()),
+            vec![unreadable()],
+            "a place with an unnamed field read as it is"
+        );
+        let mut v = serde_json::to_value(vec![entry()]).unwrap();
+        v[0]["views"][0]["source"]["kindx"] = "surface".into();
+        assert_eq!(
+            from_bytes(&serde_json::to_vec(&v).unwrap()),
+            vec![unreadable()],
+            "a source with an unnamed field read as it is"
+        );
     }
 }
