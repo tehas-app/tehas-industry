@@ -243,7 +243,10 @@ mod tests {
         let head = head.to_lowercase();
         assert!(head.starts_with("get /bridge/one.json"), "{head}");
         assert!(head.contains("host: obeya.example.org"), "{head}");
-        assert!(head.contains("x-industry-obeya: test-key"), "{head}");
+        assert!(
+            head.contains(&format!("{OBEYA_KEY_HEADER}: test-key")),
+            "{head}"
+        );
     }
 
     #[tokio::test]
@@ -252,7 +255,7 @@ mod tests {
         assert!(matches!(raw, Raw::Ok(_)));
         let head = head.to_lowercase();
         assert!(head.contains("host: obeya.example.org"), "{head}");
-        assert!(!head.contains("x-industry-obeya"), "{head}");
+        assert!(!head.contains(OBEYA_KEY_HEADER), "{head}");
     }
 
     #[tokio::test]
