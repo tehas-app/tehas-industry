@@ -65,7 +65,8 @@ model client, these are not.
 - `gateway.limit.*`: the body limit as the route's layer (#2091). The
   bound sits past the gate's shape, pool and key checks, which answer
   oversized calls with their own refusal and never read the body: a call
-  with no key keeps its 401, an off-path call its 404. Past them the
+  with no key keeps its 401 and another pool's key its 401, an off-path
+  call and a pool that is not there keep their 404. Past them the
   bound takes any verb: a `PUT` is refused as a `POST` is, the models
   call is refused before the fan-out or the relay, and a pool with no
   server gets the 413 before its 503.
