@@ -997,9 +997,25 @@ answered requests that no record holds, so the budgets cannot know what was
 spent. Its journal says why (`records: cannot write ...`) when it begins and
 every 10 minutes while it lasts, with the records it holds and has lost so
 far. Most often the disk of `/var/lib/industry/state/gateway` is full. Free
-space there; the gateway tries the records it holds again every 5 seconds,
-and the hold lifts on the loop's next turn after they are written. A
-gateway that is stopped holds the budgets the same way until it starts.
+space there; the gateway tries the records it holds again every 5 seconds.
+The loop keeps the hold in its own state (`loop.json`), from when the
+failure began, or from the last time `live.json` was written. The hold lifts
+on the loop's next turn once the same gateway has written its records and
+every line of `gaps.jsonl`, or once `gaps.jsonl` holds a gap for that time.
+A gateway that is stopped holds the budgets the same way. When it was
+stopped long enough for the loop to see `live.json` old, the new gateway
+cannot tell what the old one lost, and the hold stays until a person
+reconciles it (next entry).
+
+**The loop says `the gateway's records may miss requests from <time>, and
+gaps.jsonl holds no gap for it`.** The loop saw the gateway's records fail,
+or `live.json` go old, and the gateway that runs now did not write a gap
+for that time: it was restarted, or it is an older gateway. A gap the
+old gateway held in memory, as on a full disk, may have been lost with it.
+Find what ran in that time (Token use shows the hours around it, and the
+gateway's journal says when it stopped), and reconcile it with `--from`
+set to the time the message names, as below. With nothing lost, as after a
+planned stop, the tokens are 0.
 
 **The loop says `records lost from <time> to <time> (<n>): the budget is
 held until the gap is reconciled`.** The gateway could not write records it
@@ -1021,9 +1037,11 @@ file loses, deleted or mended away, still holds the budgets.
 
 A full disk can lose a gap: a gateway whose records are failing may not be
 able to write the gap's line either, and keeps it in memory until it can.
-Free the disk before you stop or restart a gateway whose records are
-failing, or that gap is lost with it
-([#2211](https://github.com/tehas-app/tehas-industry/issues/2211)). A gap that reaches into this month holds
+The loop holds the budgets for that time all the same (the entry above),
+so a restart before the disk is freed loses no hold. The loop keeps that
+hold in `loop.json`, on the same disk by default: a reboot of the host
+while the disk is still full can lose both. Free the disk before you
+reboot. A gap that reaches into this month holds
 every factory's and pool's budget, the day budgets too, until a person says
 what it cost. Estimate the tokens from the gap's length and the mesh's
 usual rate (Token use shows the hours around it), then run, as the

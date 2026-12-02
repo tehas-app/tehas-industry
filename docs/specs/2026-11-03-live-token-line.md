@@ -89,8 +89,9 @@ again each 5 seconds until it does; nothing is appended to it meanwhile.
 One that stops reading later is said too, when that begins or changes and
 each 10 minutes while it lasts, and the gaps known are kept. A line the
 gateway cannot append, for the disk or the lock, waits in memory and in
-`live.json` and is written later; a gateway stopped before then loses it
-(issue #2211). `records` carries every gap waiting to be
+`live.json` and is written later; a gateway stopped before then loses it.
+The loop holds the budgets for that time in its own state until it sees
+the gap in the file, or a person reconciles it (issue #2211). `records` carries every gap waiting to be
 reconciled as `"gaps":[{"from":...,"to":...,"lost":n}]`, with no `to`
 while it is open and `"stopped":true` for one a stop left open; `failing`,
 `held` and `lost` keep their meaning and clear when writing works again.

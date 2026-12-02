@@ -695,7 +695,13 @@ fn overlaps(gap: &Gap, start: DateTime<Utc>) -> bool {
 ///
 /// `seen` is the loop's own copy of the closed gaps waiting, kept in its
 /// state: one the file no longer holds, deleted or mended away, or never
-/// written, holds until the file shows it reconciled (issue #2211).
+/// written, holds until the file shows it reconciled (issue #2211). An open
+/// one in `seen` is the loop's latch: `live.json` said the records failed,
+/// or went stale, from then, and a gap the gateway kept in memory only may
+/// have gone with a restart. It holds until `live.json` is fresh and
+/// trusts the records again and either `gaps` holds a gap reaching into it,
+/// or the gateway that saw it still runs (it started no later) and has
+/// written every gap line. A person reconciles it otherwise ([`latch`]).
 pub fn records_trusted(
     text: Option<&str>,
     path: &Path,
@@ -704,7 +710,16 @@ pub fn records_trusted(
     from: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Result<(), String> {
-    let live = text.map(|text| live_gaps(text, path, now)).transpose();
+    let parsed = text
+        .map(|text| {
+            serde_json::from_str::<LiveFile>(text).map_err(|e| format!("{}: {e}", path.display()))
+        })
+        .transpose();
+    let file = parsed.as_ref().ok().and_then(Option::as_ref);
+    if let Some(file) = file {
+        latch(seen, file, gaps, now);
+    }
+    let live = file.map(|file| live_gaps(file, path, now)).transpose();
     let mut waiting: Vec<Gap> = gaps
         .iter()
         .filter(|(_, tokens)| tokens.is_none())
@@ -721,7 +736,16 @@ pub fn records_trusted(
     // Kept before a live.json that does not trust the records is said, so
     // a gap seen then is not lost with it.
     keep_seen(seen, gaps, &waiting, from);
+    parsed?;
     live?;
+    if let Some(open) = seen.iter().find(|g| g.to.is_none()) {
+        return Err(format!(
+            "the gateway's records may miss requests from {from}, and gaps.jsonl holds no gap \
+             for it: the budget is held until a person reconciles it (industry usage \
+             reconcile --from {from} --tokens <n>)",
+            from = open.from
+        ));
+    }
     for g in seen.iter() {
         add(&mut waiting, g);
     }
@@ -766,10 +790,11 @@ fn keep_seen(
     start: DateTime<Utc>,
 ) {
     seen.retain(|g| {
-        overlaps(g, start)
-            && !file
-                .iter()
-                .any(|(f, tokens)| tokens.is_some() && f.from == g.from)
+        g.to.is_none()
+            || overlaps(g, start)
+                && !file
+                    .iter()
+                    .any(|(f, tokens)| tokens.is_some() && f.from == g.from)
     });
     for g in waiting {
         let reconciled = file
@@ -787,9 +812,7 @@ fn keep_seen(
 
 /// The gaps `live.json`'s `text` names, once it says the records can be
 /// trusted otherwise.
-fn live_gaps(text: &str, path: &Path, now: DateTime<Utc>) -> Result<Vec<Gap>, String> {
-    let file =
-        serde_json::from_str::<LiveFile>(text).map_err(|e| format!("{}: {e}", path.display()))?;
+fn live_gaps(file: &LiveFile, path: &Path, now: DateTime<Utc>) -> Result<Vec<Gap>, String> {
     let age = (now - file.at).num_seconds();
     if age.abs() > LIVE_MAX_AGE_SECONDS {
         return Err(format!(
@@ -798,10 +821,10 @@ fn live_gaps(text: &str, path: &Path, now: DateTime<Utc>) -> Result<Vec<Gap>, St
             path.display()
         ));
     }
-    let Some(records) = file.records else {
+    let Some(records) = &file.records else {
         return Ok(Vec::new());
     };
-    if let Some(failing) = records.failing {
+    if let Some(failing) = &records.failing {
         return Err(format!(
             "the gateway cannot write its records since {}: {failing}; {} held and {} lost",
             records.since.as_deref().unwrap_or("an unknown time"),
@@ -809,7 +832,61 @@ fn live_gaps(text: &str, path: &Path, now: DateTime<Utc>) -> Result<Vec<Gap>, St
             records.lost
         ));
     }
-    Ok(records.gaps)
+    Ok(records.gaps.clone())
+}
+
+/// Set or lift the loop's latch in `seen` by `live.json` (`file`) and the
+/// gaps file (`gaps`) at `now`. It is set while the file says the records
+/// fail, from their `since`, or while it is stale, from the earlier of its
+/// `at` and that `since`: the gateway's own stamps, so its start compares
+/// on one clock. One set keeps its start. It lifts once the file is fresh
+/// and does not say they fail, and either a gap of `gaps`, waiting or
+/// reconciled, reaches into it, or the gateway's writer started no later
+/// than it and has no gap line left to write. A gap that closed with none
+/// lost is not among `gaps`, and the gateway that wrote it vouches for it.
+fn latch(seen: &mut Vec<Gap>, file: &LiveFile, gaps: &[(Gap, Option<u64>)], now: DateTime<Utc>) {
+    let health = file.records.as_ref();
+    let fresh = (now - file.at).num_seconds().abs() <= LIVE_MAX_AGE_SECONDS;
+    let failing = health.and_then(|h| h.failing.as_ref().and(h.since.as_deref()));
+    let open = seen.iter().position(|g| g.to.is_none());
+    if !fresh || health.is_some_and(|h| h.failing.is_some()) {
+        if open.is_none() {
+            let at = file.at;
+            let since = failing.and_then(utc_of);
+            let from = match since {
+                Some(since) if fresh => since,
+                Some(since) => since.min(at),
+                None => at,
+            };
+            seen.push(Gap {
+                from: stamp(from),
+                to: None,
+                lost: 0,
+                stopped: false,
+            });
+        }
+        return;
+    }
+    let Some(i) = open else {
+        return;
+    };
+    let Some(from) = utc_of(&seen[i].from) else {
+        return;
+    };
+    let in_file = gaps.iter().any(|(g, _)| overlaps(g, from));
+    let same_run = health.is_some_and(|h| {
+        h.unsaved == 0 && h.started.as_deref().and_then(utc_of).is_some_and(|s| s <= from)
+    });
+    if in_file || same_run {
+        seen.remove(i);
+    }
+}
+
+/// A stamp of the gateway's, read.
+fn utc_of(stamp: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(stamp)
+        .ok()
+        .map(|t| t.with_timezone(&Utc))
 }
 
 #[derive(Deserialize)]

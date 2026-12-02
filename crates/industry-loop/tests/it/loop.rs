@@ -711,6 +711,81 @@ async fn an_older_gateway_lifts_only_on_a_gap_in_the_file() {
     assert!(!budget_held(&m, "spent"), "{log:?}");
 }
 
+/// A failure that ended with every held record written leaves a gap that
+/// holds nothing: the gateway that saw it still runs and has written every
+/// gap line, so the latch lifts with no person (#2211).
+#[tokio::test]
+async fn a_failure_the_same_gateway_ended_with_every_line_written_lifts() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let (since, started) = (today(T - 600), today(T - 3600));
+    live(
+        T,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{since}","held":3,"lost":0,"started":"{started}"}}"#
+        ),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    std::fs::write(d.join("gaps.jsonl"), gap_lines(&since, &today(T + 10), 0)).unwrap();
+    live(T + 30, &format!(r#"{{"lost":0,"started":"{started}"}}"#));
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(!budget_held(&m, "spent"), "{log:?}");
+    assert!(m.saved.gaps.is_empty(), "{:?}", m.saved.gaps);
+}
+
+/// After a restart the latch lifts once `gaps.jsonl` holds a gap for that
+/// time: the gap then holds until it is reconciled, as any gap does (#2211).
+#[tokio::test]
+async fn a_failure_written_as_a_gap_lifts_once_the_gap_is_in_the_file() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let records = d.join("records.jsonl");
+    let since = today(T - 600);
+    live(
+        T,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{since}","held":3,"lost":0,"started":"{}"}}"#,
+            today(T - 3600)
+        ),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+
+    // The new gateway closed the gap the old one left open.
+    std::fs::write(
+        d.join("gaps.jsonl"),
+        format!(
+            "{{\"event\":\"opened\",\"from\":\"{since}\",\"lost\":0}}\n\
+             {{\"event\":\"closed\",\"from\":\"{since}\",\"to\":\"{}\",\"lost\":0,\"stopped\":true}}\n",
+            today(T + 20)
+        ),
+    )
+    .unwrap();
+    live(T + 30, &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 20)));
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "the gap holds: {log:?}");
+    assert!(
+        log.iter().any(|l| l.contains(&format!("records lost from {since}"))),
+        "{log:?}"
+    );
+    assert!(
+        m.saved.gaps.iter().all(|g| g.to.is_some()),
+        "the latch is lifted: {:?}",
+        m.saved.gaps
+    );
+
+    let at = chrono::DateTime::from_timestamp(T + 40, 0).unwrap();
+    let from = chrono::DateTime::from_timestamp(T - 600, 0).unwrap();
+    gateway::records::reconcile(&records, from, 10, "ann", at).unwrap();
+    live(T + 60, &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 20)));
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(!budget_held(&m, "spent"), "{log:?}");
+    assert!(m.saved.gaps.is_empty(), "{:?}", m.saved.gaps);
+}
+
 /// The token budgets (spec, "Limits, later"): a factory at its budget is
 /// limited to what runs, and one whose totals cannot be read is held the
 /// same way, because industry starts nothing it cannot pay for.
