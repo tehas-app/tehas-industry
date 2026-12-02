@@ -910,9 +910,16 @@ issue and required the `TEHAS_CONTROL_ISSUE` setting; from rc.1 the
 label stops nothing and the setting is accepted and ignored, and
 industry writes neither. The alert, `Status::is_paused` and the manual
 name the host flag alone, and a new factory's `instance.env` no longer
-holds the setting. A line an older factory left in does nothing, and
-`tehas update` carries any live pause to the flag once, so an existing
-factory has nothing to do.
+holds the setting. For an existing factory the update's carry reads the
+`TEHAS_CONTROL_ISSUE` line once, so rc.1's adopter action stands: before
+updating, take `tehas:ready` and `tehas:plan` off the old control issue,
+see that no answered retry waits on it and leave it open until the update
+has read it, and run `tehas pause` first if it holds `tehas:pause`. Keep
+the `TEHAS_CONTROL_ISSUE` line until an update has finished without error
+(`state/pause-carried` exists), then take it out and close the issue.
+After updating, check `tehas status` for a carried pause and run
+`tehas resume` when the host should work; a leftover `tehas:pause` label
+does nothing.
 
 ### The Protolab is gone
 
@@ -2740,6 +2747,7 @@ means and who reads it, and win where the two differ.
 | 2026-11-30 | #2021 (f421ec83, in #2022) | The warning that `GH_CYCLE_TOKEN` is set is gone. `industry upgrade` unsets it and `factory create` leaves it out, as before. `settings::obsolete` (internal) joins `retired.names` | yes |
 | 2026-11-30 | #2041 (ffea9645) | The rc.1 fix-before-tag batch. adopt checks the stores with `tehas state check --json` and refuses a machine without `state-check`; `factory clean` passes the cleaner's standard error on whole; the wizard refuses a use it cannot count with 503; the relay's 502 after 120 s; remanufacture's git reads bounded; the settings clone refuses a token that is not one word; archive takes an export answer only with `api` 1 and a `next`; the App key's errors say `the app's private key`; factory-api adds `STORE_CHECK`, `store`, `factory::clean_args` and `Export` | yes |
 | 2026-12-01 | #2061 (9b7189be) | A tehas that holds no label pause may leave `label` out of the status answer, and an absent field reads as not paused (`Paused`). The pause alert names each switch and its own way out: `paused by the tehas:pause label` and `take tehas:pause off on GitHub`, where they said `paused by tehas:pause on the control issue` and `take tehas:pause off the control issue` | no; an alert's words and an absent field, not named above |
+| 2026-12-02 | #2161 | The pause is the host flag alone (the re-vendor to the signed v2.0.0-rc.1, #2149): `Status::is_paused` and the pause alert read the host flag alone, the retired control issue and `TEHAS_CONTROL_ISSUE` hold no switch, the managed floor and new factories move to rc.1, and the adopter steps name the carry once | yes |
 
 The other pull requests that touched the contract, the surface,
 `retired.names` or CHANGELOG.md in that time changed none of what a reader
