@@ -805,6 +805,182 @@
   "body": "{\"error\":\"sign in first\"}"
  },
  {
+  "name": "landing page gate",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=960>"
+ },
+ {
+  "name": "landing usage.json gate",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "landing live gate",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "factory milestones gate",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=991>"
+ },
+ {
+  "name": "factory milestones.json gate",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "factory releases gate",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"view\":{\"repo\":\"acme/acme-web\",\"latest\":\"0.9.1\",\"own_releases\":false,\"hand\":false,\"current\":{\"number\":1,\"title\":\"0.9 Ripeä Ilves\",\"version\":\"0.9\",\"open_issues\":0,\"closed_issues\":1,\"epics\":[]},\"next\":{\"number\":2,\"title\":\"0.10 Rohkea Karhu\",\"version\":\"0.10\",\"open_issues\":0,\"closed_issues\":1,\"epics\":[]},\"later\":[],\"backlog\":null,\"target\":null,\"epics\":[],\"patch_holds\":[],\"pending\":null,\"buttons\":{\"patch\":null,\"minor\":null}}}"
+ },
+ {
+  "name": "factory releases empty name gate",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory page empty name gate",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=970>"
+ },
+ {
   "name": "factory milestones page",
   "status": 200,
   "headers": [
@@ -2352,6 +2528,295 @@
   "body": "Not found.\n"
  },
  {
+  "name": "factory site ticket percent digits",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory site obeya ticket percent digits",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory site ticket bad percent",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory site ticket double slash",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://acme-web-host.example.org/ticket/42"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "factory page percent",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory page double slash",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory page trailing slash",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory page empty name",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory milestones percent",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory usage trailing slash",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "chat ticket percent digits",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "chat ticket double slash",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "chat api name ticket",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "chat api api ticket",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "chat api messages get",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
   "name": "host gate ask",
   "status": 303,
   "headers": [
@@ -2845,295 +3310,6 @@
  },
  {
   "name": "unknown host",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
-  "name": "factory site ticket percent digits",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
-  "name": "factory site obeya ticket percent digits",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
-  "name": "factory site ticket bad percent",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
-  "name": "factory site ticket double slash",
-  "status": 303,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "location",
-    "http://acme-web-host.example.org/ticket/42"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": ""
- },
- {
-  "name": "factory page percent",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
-  "name": "factory page double slash",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
-  "name": "factory page trailing slash",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
-  "name": "factory page empty name",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
-  "name": "factory milestones percent",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
-  "name": "factory usage trailing slash",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
-  "name": "chat ticket percent digits",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
-  "name": "chat ticket double slash",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
-  "name": "chat api name ticket",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
-  "name": "chat api api ticket",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
-  "name": "chat api messages get",
   "status": 404,
   "headers": [
    [
