@@ -19,6 +19,7 @@
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,6 +29,12 @@ use std::time::{Duration, Instant};
 pub enum Out {
     /// Read both of its pipes here, and keep them.
     Capture,
+    /// [`Capture`], but the standard output is read no further than one
+    /// byte past `cap`: an answer that keeps coming is cut short there
+    /// and the command is ended, so it is never taken into memory whole.
+    /// The byte past the cap is what the run reports, which is how the
+    /// reader of the answer says it did not read.
+    CaptureUpTo(usize),
     /// Keep nothing: the program's output goes on to our own stdout and
     /// stderr as it comes.
     Stream,
@@ -151,7 +158,7 @@ pub fn run_with_group(
         Stdio::null()
     });
     match out {
-        Out::Capture => {
+        Out::Capture | Out::CaptureUpTo(_) => {
             command.stdout(Stdio::piped()).stderr(Stdio::piped());
         }
         Out::Stream => {}
@@ -175,8 +182,16 @@ pub fn run_with_group(
     };
     // Each pipe has a thread of its own, so this one is free to watch the
     // clock; killing the child closes the pipes, which ends the readers.
+    // A capped reader that passed the cap says so here, and the watch
+    // loop ends the child instead of waiting out the bound on a pipe
+    // that will keep feeding it.
+    let past_cap = Arc::new(AtomicBool::new(false));
     let mut captured = match out {
         Out::Capture => Some((reader(child.stdout.take()), reader(child.stderr.take()))),
+        Out::CaptureUpTo(cap) => Some((
+            reader_capped(child.stdout.take(), cap, Arc::clone(&past_cap)),
+            reader(child.stderr.take()),
+        )),
         Out::Stream | Out::LastLine => None,
     };
     let mut last_line = match out {
@@ -187,6 +202,28 @@ pub fn run_with_group(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
+            // Past the cap there is no answer to wait for: end the command
+            // now. What the capped reader kept, one byte past the cap, is
+            // what the caller reads as the refusal.
+            Ok(None) if past_cap.load(Ordering::Relaxed) => {
+                if group {
+                    end_group(&child);
+                }
+                let _ = child.kill();
+                match child.wait() {
+                    Ok(status) => break status,
+                    Err(e) => {
+                        let (stdout, stderr, last_line) =
+                            kept(&mut captured, &mut last_line, Instant::now() + READER_GRACE);
+                        return Err(Fail {
+                            stdout,
+                            stderr,
+                            last_line,
+                            ..failed(name, &e)
+                        });
+                    }
+                }
+            }
             Ok(None) if !left().is_zero() => thread::sleep(POLL.min(left())),
             Ok(None) => {
                 // At the bound the group is ended while the child still
@@ -383,6 +420,51 @@ fn reader<R: Read + Send + 'static>(pipe: Option<R>) -> Pipe {
                     .lock()
                     .map(|mut b| b.extend_from_slice(&chunk[..n]))
                     .unwrap_or(()),
+                Err(x) if x.kind() == io::ErrorKind::Interrupted => {}
+                Err(x) => {
+                    if let Ok(mut e) = e.lock() {
+                        *e = Some(x);
+                    }
+                    break;
+                }
+            }
+        }
+    });
+    Pipe {
+        bytes,
+        error,
+        handle: Some(handle),
+    }
+}
+
+/// The reader of a capped capture: it keeps at most `cap` bytes plus one,
+/// says so when the answer passed the cap, and stops reading. What keeps
+/// coming after that is the child's own business, and its end belongs to
+/// the watch loop.
+fn reader_capped<R: Read + Send + 'static>(pipe: Option<R>, cap: usize, past: Arc<AtomicBool>) -> Pipe {
+    let bytes: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let error: Arc<Mutex<Option<io::Error>>> = Arc::default();
+    let (b, e) = (Arc::clone(&bytes), Arc::clone(&error));
+    let handle = thread::spawn(move || {
+        let Some(mut pipe) = pipe else { return };
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let passed = b
+                        .lock()
+                        .map(|mut b| {
+                            let want = (cap + 1).saturating_sub(b.len());
+                            b.extend_from_slice(&chunk[..n.min(want)]);
+                            b.len() > cap
+                        })
+                        .unwrap_or(true);
+                    if passed {
+                        past.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
                 Err(x) if x.kind() == io::ErrorKind::Interrupted => {}
                 Err(x) => {
                     if let Ok(mut e) = e.lock() {
