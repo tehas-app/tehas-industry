@@ -336,7 +336,7 @@ async fn raw(
 #[derive(Clone)]
 struct Case {
     /// The arm this covers, read with the case.
-    name: &'static str,
+    name: String,
     method: &'static str,
     host: &'static str,
     path: String,
@@ -345,7 +345,7 @@ struct Case {
 }
 
 fn case(
-    name: &'static str,
+    name: impl Into<String>,
     method: &'static str,
     host: &'static str,
     path: &str,
@@ -353,7 +353,7 @@ fn case(
     body: Option<Value>,
 ) -> Case {
     Case {
-        name,
+        name: name.into(),
         method,
         host,
         path: path.to_owned(),
@@ -373,18 +373,6 @@ struct Got {
     body: String,
 }
 
-impl std::fmt::Display for Got {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let headers = self
-            .headers
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        write!(f, "status {} | {headers} | body {}", self.status, self.body)
-    }
-}
-
 async fn read_answer(mut resp: Response<Incoming>) -> Got {
     let status = resp.status().as_u16();
     let mut headers = Vec::new();
@@ -398,7 +386,14 @@ async fn read_answer(mut resp: Response<Incoming>) -> Got {
         "content-encoding",
     ] {
         if let Some(v) = resp.headers().get(name).and_then(|v| v.to_str().ok()) {
-            headers.push((name.to_owned(), v.to_owned()));
+            let v = if name == "location" {
+                defuse_state(v)
+            } else if name == "content-security-policy" {
+                defuse_csp(v)
+            } else {
+                v.to_owned()
+            };
+            headers.push((name.to_owned(), v));
         }
     }
     if resp.headers().contains_key("set-cookie") {
@@ -471,6 +466,9 @@ fn redact(v: &mut Value) {
         "read_at",
         "ts",
         "since",
+        "generatedAt",
+        "age",
+        "time",
     ];
     match v {
         Value::Object(m) => {
@@ -488,12 +486,138 @@ fn redact(v: &mut Value) {
                 redact(child);
             }
         }
+        Value::String(s) => {
+            let defused = defuse_ago(s);
+            if defused != *s {
+                *s = defused;
+            }
+        }
         _ => {}
     }
 }
 
-/// Prints the answer of every case, to fill the table by hand. Run with
-/// `SNAP_DUMP=1 cargo test -p workshop route_snapshots -- --ignored --nocapture`.
+/// An inline script's sha256 covers its random code, so it goes to a
+/// marker; the rest of the policy is pinned as it is.
+fn defuse_csp(v: &str) -> String {
+    let mut out = String::new();
+    let mut rest = v;
+    while let Some(at) = rest.find("'sha256-") {
+        out.push_str(&rest[..at]);
+        match rest[at + "'sha256-".len()..].find('\'') {
+            Some(end) => {
+                out.push_str("'sha256-<set>'");
+                rest = &rest[at + "'sha256-".len() + end..];
+            }
+            None => {
+                out.push_str(&rest[at..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A hand-off's state token is random, so the location keeps it as a marker.
+fn defuse_state(v: &str) -> String {
+    match v.find("state=") {
+        Some(at) => {
+            let token = &v[at + "state=".len()..];
+            if !token.is_empty() && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+                format!("{}state=<state>", &v[..at])
+            } else {
+                v.to_owned()
+            }
+        }
+        None => v.to_owned(),
+    }
+}
+
+/// `395 days ago` and its kind speak the wall clock: the age goes to a
+/// marker, the phrase itself stays.
+fn defuse_ago(s: &str) -> String {
+    let mut out = s.to_owned();
+    for unit in ["days", "min", "h", "s"] {
+        let tail = format!(" {unit} ago");
+        let mut from = 0;
+        while let Some(rel) = out[from..].find(&tail) {
+            let at = from + rel;
+            let mut start = at;
+            while start > 0 && out.as_bytes()[start - 1].is_ascii_digit() {
+                start -= 1;
+            }
+            if start < at && (start == 0 || out.as_bytes()[start - 1] == b' ') {
+                out.replace_range(start..at, "<time>");
+                from = start + "<time>".len() + tail.len();
+            } else {
+                from = at + tail.len();
+            }
+        }
+    }
+    out
+}
+
+async fn answer(r: &Rig, c: &Case) -> Got {
+    match tokio::time::timeout(Duration::from_secs(10), r.send(c)).await {
+        Ok(resp) => read_answer(resp).await,
+        Err(_) => Got {
+            status: 0,
+            headers: vec![],
+            body: "<timed out>".to_owned(),
+        },
+    }
+}
+
+/// One recorded case: the request it covers, by name, and its answer.
+#[derive(serde::Deserialize, Debug)]
+struct Record {
+    name: String,
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+/// The recorded answers, as the dump wrote them.
+fn recorded() -> Vec<Record> {
+    serde_json::from_value(fixture("route-snapshots.json")).expect("the route snapshot fixture")
+}
+
+/// The route table as it answers today, pinned case by case. A route that
+/// changes its status, its meaning-carrying headers or its body fails here,
+/// so the move to another HTTP framework cannot change one in silence.
+/// Regenerate the fixture with the dump below after a deliberate change.
+#[tokio::test]
+async fn every_route_answers_as_recorded() {
+    let records = recorded();
+    let r = Rig::build().await;
+    let mut names = Vec::new();
+    for c in cases() {
+        let got = answer(&r, &c).await;
+        let rec = records
+            .iter()
+            .find(|x| x.name == c.name)
+            .unwrap_or_else(|| panic!("no recorded answer for the case {}", c.name));
+        let want = Got {
+            status: rec.status,
+            headers: rec.headers.clone(),
+            body: rec.body.clone(),
+        };
+        assert_eq!(got, want, "the case {}", c.name);
+        names.push(c.name.to_owned());
+    }
+    for rec in &records {
+        assert!(
+            names.contains(&rec.name),
+            "the recorded case {} is not in the table",
+            rec.name
+        );
+    }
+}
+
+/// Prints one JSON line per case, the shape of the fixture. Run with
+/// `SNAP_DUMP=1 cargo test -p workshop route_snapshots -- --ignored --nocapture`
+/// and keep the `{`-lines as `tests/fixtures/route-snapshots.json`, a JSON
+/// array of them.
 #[tokio::test]
 #[ignore]
 async fn dump_the_route_table() {
@@ -502,15 +626,16 @@ async fn dump_the_route_table() {
     }
     let r = Rig::build().await;
     for c in cases() {
-        let got = match tokio::time::timeout(Duration::from_secs(10), r.send(&c)).await {
-            Ok(resp) => read_answer(resp).await,
-            Err(_) => Got {
-                status: 0,
-                headers: vec![],
-                body: "<timed out>".to_owned(),
-            },
-        };
-        println!("{} {} {} {}\t{got}", c.name, c.method, c.host, c.path);
+        let got = answer(&r, &c).await;
+        println!(
+            "{}",
+            json!({
+                "name": c.name,
+                "status": got.status,
+                "headers": got.headers,
+                "body": got.body,
+            })
+        );
     }
 }
 
@@ -892,7 +1017,7 @@ fn cases() -> Vec<Case> {
         ("GET", "events", None),
     ] {
         v.push(case(
-            "obeya f",
+            format!("obeya f {m} {rest}"),
             m,
             INDUSTRY,
             &format!("/obeya/f/{FACTORY}/{rest}"),

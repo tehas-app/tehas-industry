@@ -1,0 +1,2209 @@
+[
+ {
+  "name": "chat /",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Millwright chat len=2025>"
+ },
+ {
+  "name": "chat api factories",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "[{\"name\":\"acme-web\",\"waiting\":\"<time>\",\"repo\":\"acme/acme-web\",\"origin\":\"http://acme-web.example.org\"}]"
+ },
+ {
+  "name": "chat ticket page",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=#1 · acme-web len=2777>"
+ },
+ {
+  "name": "chat ticket page framed",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors http://acme-web.example.org http://wizard.tehas"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=#1 · acme-web len=2358>"
+ },
+ {
+  "name": "chat api ticket",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"factory\":\"acme-web\",\"issue\":1,\"title\":\"Add the snapshot\",\"url\":\"https://fake.test/fake/project/t/1\",\"you\":\"janit\",\"managed\":false,\"state\":{\"says\":\"Not assigned\",\"tone\":\"idle\"},\"lock\":null,\"waits\":null,\"question\":null,\"stop\":null,\"actions\":[],\"chat\":[],\"assistant\":{\"on\":false,\"thinking\":false},\"logbook\":[{\"id\":\"opened\",\"at\":\"<time>\",\"who\":\"factory\",\"kind\":\"opened\",\"text\":\"\",\"url\":\"https://fake.test/fake/project/t/1\",\"more\":0}],\"changes_unread\":false,\"pending\":null,\"progress\":{\"stages\":[{\"key\":\"idea\",\"name\":\"Idea\",\"mark\":\"now\",\"fact\":{\"text\":\"\"}},{\"key\":\"line\",\"name\":\"In line\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"plan\",\"name\":\"Blueprint\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"prod\",\"name\":\"Production\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"review\",\"name\":\"Review\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"ship\",\"name\":\"Shipped\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}}],\"detail\":{\"at\":\"<time>\",\"tone\":\"idea\",\"ask\":false,\"rows\":[[{\"kind\":\"what\",\"text\":\"Not assigned to be worked on yet\"}]],\"ticks\":null}},\"walk\":{\"may_withdraw\":false,\"may_change\":false}}"
+ },
+ {
+  "name": "chat api ticket events",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/event-stream"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ]
+  ],
+  "body": "<stream \"event: head\\ndata: \\\"<div class=\\\\\\\"tk-head\\\\\\\" data-part=\\\\\\\"head\\\\\\\" data-partial><h1>#1 Add the snapshot</h1><span class=\\\\\\\"tk-state\\\\\\\" data-tone=\\\\\\\"idle\\\\\\\">Not assigned</span></div>\\\"\\n\\n\">"
+ },
+ {
+  "name": "chat ticket say",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"press from the site itself\"}"
+ },
+ {
+  "name": "chat ticket act",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"press from the site itself\"}"
+ },
+ {
+  "name": "chat ticket withdraw",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"press from the site itself\"}"
+ },
+ {
+  "name": "chat ticket change",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"press from the site itself\"}"
+ },
+ {
+  "name": "chat post messages",
+  "status": 202,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"id\":1}"
+ },
+ {
+  "name": "chat post messages no key",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"a sender's key is needed\"}"
+ },
+ {
+  "name": "chat post messages other factory",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"this sender may not message this factory\"}"
+ },
+ {
+  "name": "chat message answer",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"a sender's key is needed\"}"
+ },
+ {
+  "name": "chat lines",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "[{\"seq\":1,\"line\":{\"kind\":\"sender\",\"text\":\"hello from the snapshot\",\"links\":[],\"at\":\"<time>\",\"from\":\"work-session\"},\"html\":\"<p>hello from the snapshot</p>\"}]"
+ },
+ {
+  "name": "chat events",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"viewer is missing or not a viewer id\"}"
+ },
+ {
+  "name": "chat queue",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"order\":{\"priority\":[],\"epics\":[1],\"loose\":[9,10]},\"view\":{\"epics\":{\"1\":{\"epic\":1,\"title\":\"Maps\",\"parts\":[{\"issue\":2,\"title\":\"Issue 2\",\"state\":\"CanStart\"},{\"issue\":3,\"title\":\"Issue 3\",\"state\":\"NeedsApproval\"}]}},\"loose\":{\"9\":{\"issue\":9,\"title\":\"Issue 9\",\"state\":\"CanStart\"},\"10\":{\"issue\":10,\"title\":\"Issue 10\",\"state\":\"CanStart\"}}},\"next\":[2],\"held\":{},\"paused\":null,\"generatedAt\":\"<time>\",\"age\":\"<time>\"}"
+ },
+ {
+  "name": "chat waits",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "[]"
+ },
+ {
+  "name": "chat say",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"Only the factory's allowed labellers may act in its chat. Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\"}"
+ },
+ {
+  "name": "chat press waits",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"Only the factory's allowed labellers may act in its chat. Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\"}"
+ },
+ {
+  "name": "chat move queue",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the body is not a queue move\"}"
+ },
+ {
+  "name": "chat control",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"Only the factory's allowed labellers may act in its chat. Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\"}"
+ },
+ {
+  "name": "chat not found",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "x1"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "health on chat",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "ok"
+ },
+ {
+  "name": "health on industry",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "ok"
+ },
+ {
+  "name": "asset kit.js",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/javascript; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "// The small helpers every page script uses, defined once. The workshop's\n// pages, the ticket wizard and the concierge each serve this file, and their\n// scripts import it.\n\nexport const Kit = (() => {\n  // An element built with text only: what GitHub, a model or a person wrote\n  // is never read as markup. `props` sets the class, the text, listeners\n  // (`on: { click: fn }`) and attributes; a null, undefined or false prop or\n  // kid is left out, and arrays of kids are flattened.\n  /**\n   * @template {keyof HTMLElementTagNameMap} K\n   * @param {K} tag\n   * @param {Record<string, any> | null} [props]\n   * @param {...(Node | string | null | undefined | false | (Node | string | null | undefined | false)[])} kids\n   * @returns {HTMLElementTagNameMap[K]}\n   */\n  function el(tag, props, ...kids) {\n    const e = document.createElement(tag);\n    for (const [k, v] of Object.entries(props || {})) {\n      if (v === null || v === undefined || v === false) continue;\n      if (k === \"class\") e.className = v;\n      else if (k === \"text\") e.textContent = v;\n      else if (k === \"on\") for (const [ev, fn] of Object.entries(v)) e.addEventListener(ev, fn);\n      else e.setAttribute(k, v === true ? \"\" : String(v));\n    }\n    for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) e.append(kid);\n    return e;\n  }\n\n  // What may stand next to a #N. Anything else makes it part of something\n  // bigger: a URL's fragment, another repository's issue, an entity.\n  const BEFORE = /[\\s(\\[{\"',;:]/u;\n  const AFTER = /[\\p{L}\\p{N}_/#-]/u;\n\n  // `text` as text nodes, with each #N of it the node `link(n, \"#N\")` makes.\n  /**\n   * @param {unknown} value\n   * @param {(n: string, label: string) => Node} link\n   * @returns {Node[]}\n   */\n  function linked(value, link) {\n    const text = String(value);\n    const out = [];\n    let from = 0;\n    for (const m of text.matchAll(/#([1-9]\\d{0,8})/g)) {\n      const end = m.index + m[0].length;\n      const before = text[m.index - 1];\n      if (before !== undefined && !BEFORE.test(before)) continue;\n      if (AFTER.test([...text.slice(end, end + 2)][0] || \"\")) continue;\n      out.push(document.createTextNode(text.slice(from, m.index)));\n      out.push(link(m[1], m[0]));\n      from = end;\n    }\n    out.push(document.createTextNode(text.slice(from)));\n    return out;\n  }\n\n  // How long ago `at` was, at `now`, both in Unix seconds, as people say it:\n  // just now, 5 min ago, 2 h ago, 3 d ago, 3 weeks ago, 4 months ago.\n  /**\n   * @param {number} at\n   * @param {number} now\n   * @returns {string}\n   */\n  function ago(at, now) {\n    const m = Math.floor(Math.max(0, now - at) / 60);\n    if (m < 1) return \"just now\";\n    if (m < 60) return m + \" min ago\";\n    if (m < 60 * 24) return Math.floor(m / 60) + \" h ago\";\n    const days = Math.floor(m / 60 / 24);\n    if (days < 14) return days + \" d ago\";\n    if (days < 60) return Math.floor(days / 7) + \" weeks ago\";\n    return Math.floor(days / 30) + \" months ago\";\n  }\n\n  return { el, linked, ago };\n})();\n"
+ },
+ {
+  "name": "landing",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=example.org len=13908>"
+ },
+ {
+  "name": "usage.json",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"at\":\"<time>\",\"live_at\":\"<time>\",\"behind_bytes\":0,\"unreadable\":0,\"age_seconds\":\"<time>\",\"panel\":\"<div class=\\\"panel-head\\\"><h2>Token use</h2><span>Through the gateway. Times are UTC. Read <time> days ago.</span></div>\\n<p class=\\\"usage-note\\\">The last numbers, read <time> days ago.</p>\\n<div class=\\\"usage-nows\\\"><div class=\\\"usage-now\\\" id=\\\"usage-flight\\\"><h3>Requests in flight</h3><p class=\\\"usage-figure\\\">6</p><ul class=\\\"usage-split\\\"><li><i class=\\\"swatch m1\\\"></i><span>m</span><span class=\\\"n\\\">4</span></li><li><i class=\\\"swatch m2\\\"></i><span>large</span><span class=\\\"n\\\">2</span></li></ul></div><div class=\\\"usage-now usage-graph-now\\\" id=\\\"usage-second\\\"><h3>Output tokens per second, last 5 minutes</h3><div class=\\\"usage-pair\\\"><div class=\\\"usage-figures\\\"><div class=\\\"usage-now-rate\\\"><p class=\\\"usage-rate\\\"><b>–</b><small>t/s</small></p><p class=\\\"usage-sub\\\">now, 6 requests in flight</p></div><div class=\\\"usage-avg\\\"><p class=\\\"usage-rate\\\"><b>1</b><small>t/s</small></p><p class=\\\"usage-sub\\\">5-minute average</p></div></div><p class=\\\"usage-noline\\\">No line: no seconds have come from the gateway.</p></div></div><div class=\\\"usage-hour\\\"><h3>Tokens, last 60 minutes</h3><p class=\\\"usage-figure\\\">8,000</p><ul class=\\\"usage-split\\\"><li><i class=\\\"swatch m1\\\"></i><span>m</span><span class=\\\"n\\\">7,500</span></li><li><i class=\\\"swatch m2\\\"></i><span>large</span><span class=\\\"n\\\">500</span></li></ul><p class=\\\"usage-unknown\\\">61% of input from the cache</p><p class=\\\"usage-unknown\\\">2 requests with unknown usage</p></div></div>\\n<div class=\\\"usage-graph\\\">\\n<fieldset class=\\\"usage-switch\\\"><legend>Span shown</legend><label><input type=\\\"radio\\\" name=\\\"usage-span\\\" value=\\\"hours\\\" checked>24 hours</label><label><input type=\\\"radio\\\" name=\\\"usage-span\\\" value=\\\"days\\\">30 days</label></fieldset>\\n<div class=\\\"usage-span\\\" data-span=\\\"hours\\\"><p class=\\\"usage-total\\\"><b>2,220</b> tokens, 16 requests, in these 24 hours. <b>44%</b> of input came from the cache. <span class=\\\"usage-unknown\\\">4 requests with unknown usage.</span></p><ul class=\\\"usage-legend\\\"><li><i class=\\\"swatch m1\\\"></i>m</li><li><i class=\\\"swatch m2\\\"></i>large</li></ul><div class=\\\"usage-plot\\\"><svg class=\\\"usage-axis\\\" width=\\\"46\\\" height=\\\"196\\\" aria-hidden=\\\"true\\\"><text x=\\\"38\\\" y=\\\"174.0\\\">0</text><text x=\\\"38\\\" y=\\\"93.0\\\">2,500</text><text x=\\\"38\\\" y=\\\"12.0\\\">5,000</text></svg><svg class=\\\"usage-bars\\\" width=\\\"100%\\\" height=\\\"196\\\" role=\\\"group\\\" aria-label=\\\"Tokens per hour, by model\\\"><line class=\\\"base\\\" x1=\\\"0\\\" x2=\\\"100%\\\" y1=\\\"170.0\\\" y2=\\\"170.0\\\"/><line class=\\\"grid\\\" x1=\\\"0\\\" x2=\\\"100%\\\" y1=\\\"89.0\\\" y2=\\\"89.0\\\"/><line class=\\\"grid\\\" x1=\\\"0\\\" x2=\\\"100%\\\" y1=\\\"8.0\\\" y2=\\\"8.0\\\"/><text class=\\\"tick\\\" x=\\\"22.917%\\\" y=\\\"190\\\">18:00</text><text class=\\\"tick\\\" x=\\\"47.917%\\\" y=\\\"190\\\">00:00</text><text class=\\\"tick\\\" x=\\\"72.917%\\\" y=\\\"190\\\">06:00</text><text class=\\\"tick\\\" x=\\\"97.917%\\\" y=\\\"190\\\">12:00</text><g class=\\\"bar\\\" data-bar=\\\"2026-11-01T11\\\" role=\\\"img\\\"><title>2026-11-01 11:00 UTC\\nm: 1,500 tokens, 1,200 input (800 cached, 67%), 300 output, 9 requests\\nlarge: 600 tokens, 500 input, 100 output, 4 requests, 2 unknown</title><rect class=\\\"hit\\\" x=\\\"91.667%\\\" width=\\\"4.167%\\\" y=\\\"0.0\\\" height=\\\"170.0\\\"/><rect class=\\\"m1\\\" x=\\\"92.500%\\\" width=\\\"2.500%\\\" y=\\\"121.4\\\" height=\\\"48.6\\\"/><rect class=\\\"m2\\\" x=\\\"92.500%\\\" width=\\\"2.500%\\\" y=\\\"102.0\\\" height=\\\"17.4\\\" rx=\\\"3\\\"/><rect class=\\\"m2\\\" x=\\\"92.500%\\\" width=\\\"2.500%\\\" y=\\\"105.0\\\" height=\\\"14.4\\\"/></g><g class=\\\"bar\\\" data-bar=\\\"2026-11-01T12\\\" role=\\\"img\\\"><title>2026-11-01 12:00 UTC\\nm: 120 tokens, 100 input, 20 output, 1 request</title><rect class=\\\"hit\\\" x=\\\"95.833%\\\" width=\\\"4.167%\\\" y=\\\"0.0\\\" height=\\\"170.0\\\"/><rect class=\\\"m1\\\" x=\\\"96.667%\\\" width=\\\"2.500%\\\" y=\\\"166.1\\\" height=\\\"3.9\\\" rx=\\\"3\\\"/><rect class=\\\"m1\\\" x=\\\"96.667%\\\" width=\\\"2.500%\\\" y=\\\"169.1\\\" height=\\\"0.9\\\"/></g></svg></div><p class=\\\"usage-detail\\\" aria-live=\\\"polite\\\" hidden></p><div class=\\\"usage-models table-wrap\\\"><table><thead><tr><th>Model</th><th class=\\\"n\\\">Requests</th><th class=\\\"n\\\">Input a request</th><th class=\\\"n\\\">Output a request</th><th class=\\\"n\\\">Cache hits</th><th class=\\\"n\\\">Tokens/s a request</th></tr></thead><tbody>\\n<tr><td data-label=\\\"Model\\\"><i class=\\\"swatch m1\\\"></i>m</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">10</td><td class=\\\"n\\\" data-label=\\\"Input\\\">130</td><td class=\\\"n\\\" data-label=\\\"Output\\\">32</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">62%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td></tr>\\n<tr><td data-label=\\\"Model\\\"><i class=\\\"swatch m2\\\"></i>large</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">4</td><td class=\\\"n\\\" data-label=\\\"Input\\\">250</td><td class=\\\"n\\\" data-label=\\\"Output\\\">50</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">0%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td></tr>\\n</tbody></table></div><details class=\\\"usage-table\\\"><summary>Every bar by model</summary><div class=\\\"table-wrap\\\"><table><thead><tr><th>Hour</th><th>Model</th><th class=\\\"n\\\">Input</th><th class=\\\"n\\\">Output</th><th class=\\\"n\\\">Cached</th><th class=\\\"n\\\">Hits</th><th class=\\\"n\\\">Tokens/s</th><th class=\\\"n\\\">Requests</th><th class=\\\"n\\\">Unknown</th></tr></thead><tbody>\\n<tr><td data-label=\\\"Hour\\\">2026-11-01 12:00 UTC</td><td data-label=\\\"Model\\\">m</td><td class=\\\"n\\\" data-label=\\\"Input\\\">100</td><td class=\\\"n\\\" data-label=\\\"Output\\\">20</td><td class=\\\"n\\\" data-label=\\\"Cached\\\">0</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">0%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">1</td><td class=\\\"n\\\" data-label=\\\"Unknown\\\">0</td></tr>\\n<tr><td data-label=\\\"Hour\\\">2026-11-01 11:00 UTC</td><td data-label=\\\"Model\\\">large</td><td class=\\\"n\\\" data-label=\\\"Input\\\">500</td><td class=\\\"n\\\" data-label=\\\"Output\\\">100</td><td class=\\\"n\\\" data-label=\\\"Cached\\\">0</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">0%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">4</td><td class=\\\"n\\\" data-label=\\\"Unknown\\\">2</td></tr>\\n<tr><td data-label=\\\"Hour\\\">2026-11-01 11:00 UTC</td><td data-label=\\\"Model\\\">m</td><td class=\\\"n\\\" data-label=\\\"Input\\\">1,200</td><td class=\\\"n\\\" data-label=\\\"Output\\\">300</td><td class=\\\"n\\\" data-label=\\\"Cached\\\">800</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">67%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">9</td><td class=\\\"n\\\" data-label=\\\"Unknown\\\">0</td></tr>\\n</tbody></table></div></details></div>\\n<div class=\\\"usage-span\\\" data-span=\\\"days\\\"><p class=\\\"usage-total\\\"><b>103,620</b> tokens, 50 requests, in these 30 days. <b>45%</b> of input came from the cache. <span class=\\\"usage-unknown\\\">5 requests with unknown usage.</span></p><ul class=\\\"usage-legend\\\"><li><i class=\\\"swatch m2\\\"></i>large</li><li><i class=\\\"swatch m1\\\"></i>m</li></ul><div class=\\\"usage-plot\\\"><svg class=\\\"usage-axis\\\" width=\\\"46\\\" height=\\\"196\\\" aria-hidden=\\\"true\\\"><text x=\\\"38\\\" y=\\\"174.0\\\">0</text><text x=\\\"38\\\" y=\\\"93.0\\\">100K</text><text x=\\\"38\\\" y=\\\"12.0\\\">200K</text></svg><svg class=\\\"usage-bars\\\" width=\\\"100%\\\" height=\\\"196\\\" role=\\\"group\\\" aria-label=\\\"Tokens per day, by model\\\"><line class=\\\"base\\\" x1=\\\"0\\\" x2=\\\"100%\\\" y1=\\\"170.0\\\" y2=\\\"170.0\\\"/><line class=\\\"grid\\\" x1=\\\"0\\\" x2=\\\"100%\\\" y1=\\\"89.0\\\" y2=\\\"89.0\\\"/><line class=\\\"grid\\\" x1=\\\"0\\\" x2=\\\"100%\\\" y1=\\\"8.0\\\" y2=\\\"8.0\\\"/><text class=\\\"tick\\\" x=\\\"5.000%\\\" y=\\\"190\\\">4 Oct</text><text class=\\\"tick\\\" x=\\\"28.333%\\\" y=\\\"190\\\">11 Oct</text><text class=\\\"tick\\\" x=\\\"51.667%\\\" y=\\\"190\\\">18 Oct</text><text class=\\\"tick\\\" x=\\\"75.000%\\\" y=\\\"190\\\">25 Oct</text><text class=\\\"tick\\\" x=\\\"98.333%\\\" y=\\\"190\\\">1 Nov</text><g class=\\\"bar\\\" data-bar=\\\"2026-10-31\\\" role=\\\"img\\\"><title>2026-10-31 UTC\\nlarge: 102,000 tokens, 90,000 input (40,000 cached, 44%), 12,000 output, 40 requests, 5 unknown</title><rect class=\\\"hit\\\" x=\\\"93.333%\\\" width=\\\"3.333%\\\" y=\\\"0.0\\\" height=\\\"170.0\\\"/><rect class=\\\"m2\\\" x=\\\"94.000%\\\" width=\\\"2.000%\\\" y=\\\"87.4\\\" height=\\\"82.6\\\" rx=\\\"3\\\"/><rect class=\\\"m2\\\" x=\\\"94.000%\\\" width=\\\"2.000%\\\" y=\\\"90.4\\\" height=\\\"79.6\\\"/></g><g class=\\\"bar\\\" data-bar=\\\"2026-11-01\\\" role=\\\"img\\\"><title>2026-11-01 UTC\\nm: 1,620 tokens, 1,300 input (800 cached, 62%), 320 output, 10 requests</title><rect class=\\\"hit\\\" x=\\\"96.667%\\\" width=\\\"3.333%\\\" y=\\\"0.0\\\" height=\\\"170.0\\\"/><rect class=\\\"m1\\\" x=\\\"97.333%\\\" width=\\\"2.000%\\\" y=\\\"168.7\\\" height=\\\"1.3\\\"/></g></svg></div><p class=\\\"usage-detail\\\" aria-live=\\\"polite\\\" hidden></p><div class=\\\"usage-models table-wrap\\\"><table><thead><tr><th>Model</th><th class=\\\"n\\\">Requests</th><th class=\\\"n\\\">Input a request</th><th class=\\\"n\\\">Output a request</th><th class=\\\"n\\\">Cache hits</th><th class=\\\"n\\\">Tokens/s a request</th></tr></thead><tbody>\\n<tr><td data-label=\\\"Model\\\"><i class=\\\"swatch m2\\\"></i>large</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">40</td><td class=\\\"n\\\" data-label=\\\"Input\\\">2,571</td><td class=\\\"n\\\" data-label=\\\"Output\\\">342</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">44%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td></tr>\\n<tr><td data-label=\\\"Model\\\"><i class=\\\"swatch m1\\\"></i>m</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">10</td><td class=\\\"n\\\" data-label=\\\"Input\\\">130</td><td class=\\\"n\\\" data-label=\\\"Output\\\">32</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">62%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td></tr>\\n</tbody></table></div><details class=\\\"usage-table\\\"><summary>Every bar by model</summary><div class=\\\"table-wrap\\\"><table><thead><tr><th>Day</th><th>Model</th><th class=\\\"n\\\">Input</th><th class=\\\"n\\\">Output</th><th class=\\\"n\\\">Cached</th><th class=\\\"n\\\">Hits</th><th class=\\\"n\\\">Tokens/s</th><th class=\\\"n\\\">Requests</th><th class=\\\"n\\\">Unknown</th></tr></thead><tbody>\\n<tr><td data-label=\\\"Day\\\">2026-11-01 UTC</td><td data-label=\\\"Model\\\">m</td><td class=\\\"n\\\" data-label=\\\"Input\\\">1,300</td><td class=\\\"n\\\" data-label=\\\"Output\\\">320</td><td class=\\\"n\\\" data-label=\\\"Cached\\\">800</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">62%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">10</td><td class=\\\"n\\\" data-label=\\\"Unknown\\\">0</td></tr>\\n<tr><td data-label=\\\"Day\\\">2026-10-31 UTC</td><td data-label=\\\"Model\\\">large</td><td class=\\\"n\\\" data-label=\\\"Input\\\">90,000</td><td class=\\\"n\\\" data-label=\\\"Output\\\">12,000</td><td class=\\\"n\\\" data-label=\\\"Cached\\\">40,000</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">44%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">40</td><td class=\\\"n\\\" data-label=\\\"Unknown\\\">5</td></tr>\\n</tbody></table></div></details></div>\\n</div>\\n\"}"
+ },
+ {
+  "name": "live stream",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/event-stream"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ]
+  ],
+  "body": "<stream \"event: second\\ndata: {\\\"flight\\\":\\\"<h3>Requests in flight</h3><p class=\\\\\\\"usage-figure\\\\\\\">6</p><ul class=\\\\\\\"usage-split\\\\\\\"><li><i class=\\\\\\\"swatch m1\\\\\\\"></i><span>m</span><span class=\\\\\\\"n\\\\\\\">4</span></li><li><i class=\\\\\\\"swatch m2\\\\\\\"></i><span>large</span><span class=\\\\\\\"n\\\\\\\">2</span></li></ul>\\\",\\\"html\\\":\\\"<h3>Output tokens per second, last 5 minutes</h3><div class=\\\\\\\"usage-pair\\\\\\\"><div class=\\\\\\\"usage-figures\\\\\\\"><div class=\\\\\\\"usage-now-rate\\\\\\\"><p class=\\\\\\\"usage-rate\\\\\\\"><b>–</b><small>t/s</small></p><p class=\\\\\\\"usage-sub\\\\\\\">now, 6 requests in flight</p></div><div class=\\\\\\\"usage-avg\\\\\\\"><p class=\\\\\\\"usage-rate\\\\\\\"><b>1</b><small>t/s</small></p><p class=\\\\\\\"usage-sub\\\\\\\">5-minute average</p></div></div><p class=\\\\\\\"usage-noline\\\\\\\">No line: no seconds have come from the gateway.</p></div>\\\"}\\n\\n\">"
+ },
+ {
+  "name": "factory page",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=981>"
+ },
+ {
+  "name": "factory milestones page",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=994>"
+ },
+ {
+  "name": "factory milestones.json",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "factory releases page",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors http://acme-web.example.org"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=acme-web releases len=1871>"
+ },
+ {
+  "name": "factory releases.json",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"view\":{\"repo\":\"acme/acme-web\",\"latest\":\"0.9.1\",\"own_releases\":false,\"hand\":false,\"current\":{\"number\":1,\"title\":\"0.9 Ripeä Ilves\",\"version\":\"0.9\",\"open_issues\":0,\"closed_issues\":1,\"epics\":[]},\"next\":{\"number\":2,\"title\":\"0.10 Rohkea Karhu\",\"version\":\"0.10\",\"open_issues\":0,\"closed_issues\":1,\"epics\":[]},\"later\":[],\"backlog\":null,\"target\":null,\"epics\":[],\"patch_holds\":[],\"pending\":null,\"buttons\":{\"patch\":null,\"minor\":null}}}"
+ },
+ {
+  "name": "factory usage.json",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "factory live",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "factory live unknown",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "press milestone",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"press from the site itself\"}"
+ },
+ {
+  "name": "factory unknown",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=978>"
+ },
+ {
+  "name": "landing not found",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=971>"
+ },
+ {
+  "name": "auth frame",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-store"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'sha256-<set>''; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ]
+  ],
+  "body": "<html title=Signing in · tehas industry len=359>"
+ },
+ {
+  "name": "wizard no key",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the wizard's key is missing or wrong\"}"
+ },
+ {
+  "name": "wizard serves",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"factories\":[\"acme-web\"]}"
+ },
+ {
+  "name": "wizard skills",
+  "status": 503,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the factory's skills could not be read: the factory is not read here\"}"
+ },
+ {
+  "name": "wizard skills bad chat",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"chat is wizard or assistant\"}"
+ },
+ {
+  "name": "wizard skills not served",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the wizard is not on for that factory\"}"
+ },
+ {
+  "name": "wizard take bad body",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the code is not one the workshop gave for this verifier, or it took too long\"}"
+ },
+ {
+  "name": "wizard token",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"token\":\"minted-1\",\"expires_at\":\"1970-01-12T14:46:40Z\",\"expires\":1003600}"
+ },
+ {
+  "name": "wizard who",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"login\":\"janit\",\"can_read\":true,\"can_file\":true,\"visibility\":\"private\"}"
+ },
+ {
+  "name": "wizard no session",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "wizard file",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the body needs a factory, a draft, a title and a body\"}"
+ },
+ {
+  "name": "wizard withdraw",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the body needs the issue's number\"}"
+ },
+ {
+  "name": "wizard change",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the body needs a title and a body\"}"
+ },
+ {
+  "name": "wizard unknown",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "obeya no key",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"Obeya's key is missing or wrong\"}"
+ },
+ {
+  "name": "obeya serves",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"factories\":[\"acme-web\"]}"
+ },
+ {
+  "name": "obeya take bad body",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the code is not one the workshop gave for this verifier, or it took too long\"}"
+ },
+ {
+  "name": "obeya who",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"login\":\"janit\",\"can_read\":true,\"can_file\":true,\"visibility\":\"private\",\"allowed\":false}"
+ },
+ {
+  "name": "obeya no session",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya signout",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"signed_out\":true}"
+ },
+ {
+  "name": "obeya f GET tickets",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f GET queue",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f POST queue",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f GET releases",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f GET skills",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f POST releases/prepare",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f POST releases/release",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f POST releases/plan",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f POST releases/apply",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f POST releases/move",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f GET ticket/1",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f GET ticket/1/entry/e1",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f GET ticket/1/debug",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f GET report",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f POST report",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f GET ticket/1/session",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f POST ticket/1/act",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f POST ticket/1/comment",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f POST ticket/1/withdraw",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f POST ticket/1/change",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f POST ticket/1/text",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f GET activity",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f POST file",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f GET events",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f unknown",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f not served",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "factory site bridge.json",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-store"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"bridge\":1,\"host\":\"industry\",\"time\":\"<time>\",\"ticketLink\":\"/host/ticket/{n}\",\"menu\":[{\"id\":\"ticket\",\"label\":\"New ticket\",\"url\":\"http://wizard.tehas/f/acme-web\"},{\"id\":\"releases\",\"label\":\"Releases\",\"url\":\"http://industry.example.org/factory/acme-web/releases\"},{\"id\":\"concierge\",\"label\":\"Concierge\",\"url\":\"http://concierge.tehas/f/acme-web\"}]}"
+ },
+ {
+  "name": "factory site obeya ticket",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://obeya.tehas/f/acme-web/t/42"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "factory site ticket",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://acme-web-host.example.org/ticket/42"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "factory site root",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory site other",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory site ticket letters",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "host ticket",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "x1"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "host api ticket",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "host api ticket events",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "host auth take bad",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the hand-off is not one this browser asked for, or it took too long\"}"
+ },
+ {
+  "name": "host signout foreign origin",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign out from the site itself\"}"
+ },
+ {
+  "name": "host not found",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "x1"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "HEAD on chat",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "x1"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "HEAD on health",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=<no title> len=0>"
+ },
+ {
+  "name": "PUT on health",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=969>"
+ },
+ {
+  "name": "usage trailing slash",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=976>"
+ },
+ {
+  "name": "trailing slash on api",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "dot dot",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the path is not a plain one\"}"
+ },
+ {
+  "name": "dot",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the path is not a plain one\"}"
+ },
+ {
+  "name": "percent slash",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the path is not a plain one\"}"
+ },
+ {
+  "name": "percent dot",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the path is not a plain one\"}"
+ },
+ {
+  "name": "percent percent",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the path is not a plain one\"}"
+ },
+ {
+  "name": "unknown host",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ }
+]
