@@ -62,7 +62,9 @@ const ALL: &[&str] = &[
     "gateway.limit.empty-pool.json",
     "gateway.limit.models.json",
     "gateway.limit.no-key.json",
+    "gateway.limit.no-pool.json",
     "gateway.limit.not-v1.json",
+    "gateway.limit.other-key.json",
     "gateway.limit.put.json",
     "gateway.model.not-taken.json",
     "gateway.models.down.json",
@@ -837,6 +839,50 @@ async fn an_oversized_body_with_no_key_is_answered_as_it_does() {
     assert!(
         up.seen().is_empty(),
         "an oversized call with no key reached the model server"
+    );
+}
+
+#[tokio::test]
+async fn an_oversized_body_of_a_pool_that_is_not_there_is_answered_as_it_does() {
+    let up = upstream("").await;
+    let gw = gateway_at(&[(&format!("http://{}/v1", up.addr), None)]).await;
+    check(
+        "gateway.limit.no-pool.json",
+        &ask(
+            &gw,
+            "POST",
+            "/ghost/v1/chat/completions",
+            Some(KEY),
+            &[],
+            overlarge(),
+        )
+        .await,
+    );
+    assert!(
+        up.seen().is_empty(),
+        "an oversized call to a pool that is not there reached the model server"
+    );
+}
+
+#[tokio::test]
+async fn an_oversized_body_of_another_pool_is_answered_as_it_does() {
+    let up = upstream("").await;
+    let gw = gateway_at(&[(&format!("http://{}/v1", up.addr), None)]).await;
+    check(
+        "gateway.limit.other-key.json",
+        &ask(
+            &gw,
+            "POST",
+            "/main/v1/chat/completions",
+            Some(OTHER_POOL_KEY),
+            &[],
+            overlarge(),
+        )
+        .await,
+    );
+    assert!(
+        up.seen().is_empty(),
+        "an oversized call with another pool's key reached the model server"
     );
 }
 
