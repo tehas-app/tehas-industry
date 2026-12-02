@@ -671,12 +671,15 @@ later 2.x release sends it as written here, and a reader accepts it now.
   is the workshop's `queue_json` (its rows are the view's items), and
   `releases` is `workshop_sync::obeya::board_json` (the tickets of each
   unit). 2.2 needs the flags in all three, or one row builder first.
-- **`entry` on a comment.** `POST /obeya/f/<f>/ticket/<n>/comment` may take
-  an optional client id, `entry`, beside `text`. A repeat of an id is
-  answered with the first entry, and nothing new is posted, as a filing's
-  `draft` is. Planned for 2.2. 2.0 ignores `entry`; a client must not rely
-  on it to stop a repeat before 2.2. Under 2.0 a repeat with the same
-  `entry` posts a second comment.
+- **`key` on a comment.** `POST /obeya/f/<f>/ticket/<n>/comment` may take
+  an optional client id, `key`, beside `text`. It is what Obeya presses
+  with: trimmed, at most 200 bytes; empty, over that or not a word, the
+  answer is 400. A repeat of the same key by the same person on the same
+  ticket answers with the first press's `url` and posts nothing more.
+  While a press of the key has no end yet, a repeat posts nothing and
+  answers 409, already on its way; past the pending window the claim ages
+  out and a press may go again. A comment without a `key` presses every
+  time, as before.
 
 ## Exit statuses
 
