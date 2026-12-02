@@ -47,6 +47,10 @@ model client, these are not.
   forwarded whole and the server's own list comes back as it came.
 - `gateway.models.down.json`: the gateway's own 502 where no server
   answers its list.
+- `gateway.models.refused-url.json`: `GET models` of a pool where one
+  server's URL is one the request builder refuses: that server is not
+  asked, as one that does not answer, and the other server's list is the
+  answer (#2126).
 - `gateway.forwarded.json`: what one forwarded call looks like at the
   model server: the caller's key become the pool's token, the caller's
   trace header kept, `accept-encoding` and `x-tehas-issue` dropped, the

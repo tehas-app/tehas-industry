@@ -43,12 +43,6 @@ pub struct Operator {
     sites: Mutex<HashMap<String, Arc<dyn Site>>>,
 }
 
-impl Default for Operator {
-    fn default() -> Self {
-        Operator::new(GhLogin::new(), std::env::var(API_SETTING).ok())
-    }
-}
-
 impl Operator {
     /// The sites of `login`, on `api` when given.
     pub fn new(login: GhLogin, api: Option<String>) -> Operator {
@@ -209,13 +203,17 @@ pub async fn pass<T: Send + 'static>(
 /// The live hold on issue `issue` of `repo`, read whole as the operator:
 /// what `held` prints and `reserved` and the sweep ask. What the read met
 /// is said once on stderr; a read that failed is an error, never no hold.
-pub fn read_hold(repo: &str, issue: u64) -> Result<Option<queue::ticket::Hold>, String> {
+pub fn read_hold(
+    api: Option<String>,
+    repo: &str,
+    issue: u64,
+) -> Result<Option<queue::ticket::Hold>, String> {
     let key = std::num::NonZeroU64::new(issue)
         .map(tehas_ports::TicketKey::Number)
         .ok_or_else(|| format!("#{issue} is no issue number"))?;
     let rt = runtime()?;
     rt.block_on(async {
-        let site = Operator::default().site(repo)?;
+        let site = Operator::new(GhLogin::new(), api).site(repo)?;
         let said = Said::default();
         let item = pass(&site, &said, move |h| {
             let mut board = match h.board(&OPERATOR) {
