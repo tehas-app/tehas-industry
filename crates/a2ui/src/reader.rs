@@ -204,11 +204,11 @@ fn common_types() -> &'static Json {
         .get_or_init(|| serde_json::from_str(COMMON_TYPES).expect("the copied common types parse"))
 }
 
-/// One surface: its components, its data model, its catalog.
+/// One surface: its components and its data model. The catalog every
+/// check runs against belongs to the reader, not to the surface.
 #[derive(Debug, Clone)]
 pub struct Surface {
     id: String,
-    catalog_id: Option<String>,
     components: Option<Vec<Component>>,
     data_model: Json,
 }
@@ -216,10 +216,6 @@ pub struct Surface {
 impl Surface {
     pub fn id(&self) -> &str {
         &self.id
-    }
-
-    pub fn catalog_id(&self) -> Option<&str> {
-        self.catalog_id.as_deref()
     }
 
     /// The components the surface has, once a message has set them.
@@ -247,10 +243,6 @@ impl Reader {
             surfaces: BTreeMap::new(),
             seen: HashSet::new(),
         }
-    }
-
-    pub fn catalog(&self) -> &Catalog {
-        &self.catalog
     }
 
     pub fn surface(&self, surface_id: &str) -> Option<&Surface> {
@@ -296,12 +288,19 @@ impl Reader {
         {
             return Err(Error::Data("the data model is not an object".to_string()));
         }
+        if let Some(named) = &create.catalog_id
+            && let Some(own) = self.catalog.catalog_id()
+            && own != named
+        {
+            return Err(Error::Surface(format!(
+                "the surface names the catalog {named}, not the one the reader holds"
+            )));
+        }
         self.seen.insert(create.surface_id.clone());
         self.surfaces.insert(
             create.surface_id.clone(),
             Surface {
                 id: create.surface_id.clone(),
-                catalog_id: create.catalog_id.clone(),
                 components: create.components.clone(),
                 data_model: create.data_model.clone().unwrap_or(Json::Null),
             },

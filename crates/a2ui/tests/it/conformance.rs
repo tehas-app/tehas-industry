@@ -27,11 +27,13 @@ pub(crate) fn catalog(name: &str) -> Catalog {
 }
 
 /// Parse the message and apply it, on a reader of its own. An update
-/// arrives with its surface already created.
-pub(crate) fn apply_case(catalog: &Catalog, data: &str) -> Result<(), a2ui::Error> {
-    let message = Message::parse(data)?;
+/// arrives with its surface already created. The id is read from the
+/// raw case data, so the harness needs nothing beyond parse and apply.
+pub(crate) fn apply_case(catalog: &Catalog, data: &Value) -> Result<(), a2ui::Error> {
+    let text = serde_json::to_string(data).expect("the case carries data");
+    let message = Message::parse(&text)?;
     let mut reader = Reader::new(catalog.clone());
-    if let Some(surface_id) = seed_surface(&message) {
+    if let Some(surface_id) = seed_id(data) {
         let seed = serde_json::json!({
             "version": "1.0",
             "createSurface": { "surfaceId": surface_id },
@@ -41,15 +43,22 @@ pub(crate) fn apply_case(catalog: &Catalog, data: &str) -> Result<(), a2ui::Erro
     reader.apply(&message)
 }
 
-/// The surface an update needs, when the message is an update.
-fn seed_surface(message: &Message) -> Option<String> {
-    match message {
-        Message::UpdateComponents(update) => Some(update.surface_id.clone()),
-        Message::UpdateDataModel(update) => Some(update.surface_id.clone()),
-        Message::DeleteSurface(delete) => Some(delete.surface_id.clone()),
-        Message::CallRendererFunction(call) => call.surface_id.clone(),
-        Message::CreateSurface(_) | Message::AgentFunctionResponse(_) => None,
+/// The surface an update or a call names, read from the raw datum.
+fn seed_id(data: &Value) -> Option<String> {
+    for kind in [
+        "updateComponents",
+        "updateDataModel",
+        "deleteSurface",
+        "callRendererFunction",
+    ] {
+        if let Some(body) = data.get(kind) {
+            return body
+                .get("surfaceId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+        }
     }
+    None
 }
 
 #[test]
@@ -94,8 +103,7 @@ fn every_copied_case_is_applied_or_refused() {
                 .unwrap_or("a case")
                 .to_string();
             let expected = case.get("valid").and_then(Value::as_bool).unwrap_or(true);
-            let data = serde_json::to_string(&case["data"]).expect("the case carries data");
-            let outcome = apply_case(&catalog, &data);
+            let outcome = apply_case(&catalog, &case["data"]);
             let applied = outcome.is_ok();
             if applied != expected {
                 let why = match &outcome {

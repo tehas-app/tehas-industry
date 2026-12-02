@@ -7,7 +7,7 @@ use crate::json::Json;
 
 /// Why a pointer did not land on the data.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PointerError {
+pub(crate) enum PointerError {
     /// A token names a key or an index the data does not have.
     Missing(String),
     /// A token names a child of something that is neither object nor array.
@@ -46,8 +46,11 @@ fn index(token: &str) -> Option<usize> {
     token.parse::<usize>().ok()
 }
 
-/// The value a pointer names, if the data has it.
-pub fn lookup<'a>(data: &'a Json, pointer: &str) -> Option<&'a Json> {
+/// The value a pointer names, if the data has it. The reader sets and
+/// removes through pointers and reads through the datum's own keys, so
+/// the lookup stands with the tests until a consumer asks for it.
+#[cfg(test)]
+pub(crate) fn lookup<'a>(data: &'a Json, pointer: &str) -> Option<&'a Json> {
     let mut current = data;
     for token in tokens(pointer)? {
         current = match current {
@@ -80,7 +83,7 @@ fn parent<'a>(
 /// Set the value a pointer names. Every token above the last must already
 /// name a container; a missing one is refused, not built. An array token
 /// replaces an element in place; one past the end is refused.
-pub fn set(data: &mut Json, pointer: &str, value: Json) -> Result<(), PointerError> {
+pub(crate) fn set(data: &mut Json, pointer: &str, value: Json) -> Result<(), PointerError> {
     let parts = tokens(pointer).ok_or_else(|| PointerError::Missing(pointer.to_string()))?;
     if parts.is_empty() {
         *data = value;
@@ -108,7 +111,7 @@ pub fn set(data: &mut Json, pointer: &str, value: Json) -> Result<(), PointerErr
 
 /// Remove the value a pointer names. The whole document at once is not a
 /// removable key: that removal is the reader's, not the pointer's.
-pub fn remove(data: &mut Json, pointer: &str) -> Result<(), PointerError> {
+pub(crate) fn remove(data: &mut Json, pointer: &str) -> Result<(), PointerError> {
     let parts = tokens(pointer).ok_or_else(|| PointerError::Missing(pointer.to_string()))?;
     if parts.is_empty() {
         return Err(PointerError::Missing(pointer.to_string()));
@@ -200,6 +203,21 @@ mod tests {
         assert_eq!(
             remove(&mut data, "/gone"),
             Err(PointerError::Missing("/gone".to_string()))
+        );
+    }
+
+    #[test]
+    fn tilde_digits_unescape_in_order_and_the_whole_document_is_only_for_set() {
+        // `~01` unescapes to `~1`, not to `/`: the order of the two is
+        // the rule of the RFC.
+        let data = datum(r#"{"~1":3}"#);
+        assert!(matches!(lookup(&data, "/~01"), Some(Json::Number(_))));
+        let mut data = datum(r#"{"a":1}"#);
+        set(&mut data, "", Json::Number(0.0)).expect("the whole document");
+        assert!(matches!(lookup(&data, ""), Some(Json::Number(_))));
+        assert!(
+            remove(&mut data, "").is_err(),
+            "the whole is not a removable key"
         );
     }
 }

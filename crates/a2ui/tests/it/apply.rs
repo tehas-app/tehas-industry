@@ -143,7 +143,7 @@ fn the_data_model_grows_under_its_pointers() {
     )
     .expect("a set beside an existing key");
     assert_eq!(
-        a2ui::lookup(&model(&reader), "/a/c").and_then(Json::as_str),
+        at(&model(&reader), "/a/c").and_then(Json::as_str),
         Some("new")
     );
     apply(
@@ -151,7 +151,7 @@ fn the_data_model_grows_under_its_pointers() {
         r#"{"version":"1.0","updateDataModel":{"surfaceId":"s","path":"/a/b","value":null}}"#,
     )
     .expect("a null removes");
-    assert!(a2ui::lookup(&model(&reader), "/a/b").is_none());
+    assert!(at(&model(&reader), "/a/b").is_none());
     assert!(
         matches!(
             apply(
@@ -177,8 +177,8 @@ fn the_data_model_grows_under_its_pointers() {
         r#"{"version":"1.0","updateDataModel":{"surfaceId":"s","path":"/","value":{"only":true}}}"#,
     )
     .expect("the root path replaces the whole model");
-    assert!(a2ui::lookup(&model(&reader), "/only").is_some());
-    assert!(a2ui::lookup(&model(&reader), "/a").is_none());
+    assert!(at(&model(&reader), "/only").is_some());
+    assert!(at(&model(&reader), "/a").is_none());
 }
 
 /// The data model of the one surface these cases keep.
@@ -188,6 +188,14 @@ fn model(reader: &Reader) -> Json {
         .expect("the surface")
         .data_model()
         .clone()
+}
+
+/// An object path read off the data model. These cases name object
+/// paths only; the full RFC 6901 grammar is tested beside its source.
+fn at<'d>(data: &'d Json, path: &str) -> Option<&'d Json> {
+    path.trim_start_matches('/')
+        .split('/')
+        .try_fold(data, |current, token| current.get(token))
 }
 
 #[test]

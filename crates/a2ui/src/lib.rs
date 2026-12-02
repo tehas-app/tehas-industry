@@ -25,5 +25,4 @@ pub use message::{
     CallRendererFunction, ChildList, Component, CreateSurface, DeleteSurface, FunctionCall,
     FunctionError, FunctionResponse, Message, Metadata, UpdateComponents, UpdateDataModel, VERSION,
 };
-pub use pointer::{PointerError, lookup, remove, set};
 pub use reader::{Catalog, Error, Reader, Surface};

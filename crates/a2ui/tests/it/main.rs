@@ -5,4 +5,3 @@
 mod apply;
 mod conformance;
 mod envelope;
-mod pointer;

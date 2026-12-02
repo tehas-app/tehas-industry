@@ -1,11 +1,9 @@
 //! The envelopes: the six kinds, the version tag, the closed keys, and
 //! the call and response shapes of the protocol.
 
-use a2ui::{ChildList, FunctionCall, FunctionResponse, Json, Message};
+use a2ui::{FunctionResponse, Json, Message, Reader};
 
-fn datum(text: &str) -> Json {
-    serde_json::from_str(text).expect("the test datum parses")
-}
+use crate::conformance::{BASIC, catalog};
 
 fn kind(message: &Message) -> &'static str {
     match message {
@@ -83,41 +81,6 @@ fn the_envelope_is_closed() {
 }
 
 #[test]
-fn a_function_call_has_three_keys_and_optional_args() {
-    let bare = FunctionCall::parse(&datum(r#"{"@call":"f"}"#)).expect("args are optional");
-    assert_eq!(bare.call, "f");
-    assert!(bare.args.is_none());
-    let with = FunctionCall::parse(&datum(r#"{"@call":"f","catalogId":"cat","args":{"a":1}}"#))
-        .expect("the three keys are the shape");
-    assert_eq!(with.catalog_id.as_deref(), Some("cat"));
-    assert!(with.args.is_some());
-    // Anything else, `returnType` among them, is not a call.
-    assert!(FunctionCall::parse(&datum(r#"{"@call":"f","returnType":"string"}"#)).is_err());
-    assert!(FunctionCall::parse(&datum(r#"{"@call":"f","extra":1}"#)).is_err());
-    assert!(FunctionCall::parse(&datum(r#"{"call":"f"}"#)).is_err());
-    FunctionCall::parse(&datum(r#"{"@call":"f","args":"a string"}"#))
-        .expect("args are a datum the reader judges, not the envelope");
-}
-
-#[test]
-fn a_child_list_is_ids_or_a_template() {
-    match ChildList::parse(&datum(r#"["a","b"]"#)).expect("a list of ids") {
-        ChildList::Ids(ids) => assert_eq!(ids, ["a", "b"]),
-        other => panic!("not ids: {other:?}"),
-    }
-    match ChildList::parse(&datum(r#"{"componentId":"t","path":"/items"}"#)).expect("a template") {
-        ChildList::Template { component_id, path } => {
-            assert_eq!(component_id, "t");
-            assert_eq!(path, "/items");
-        }
-        other => panic!("not a template: {other:?}"),
-    }
-    assert!(ChildList::parse(&datum(r#"{"componentId":"t"}"#)).is_err());
-    assert!(ChildList::parse(&datum(r#"{"componentId":"t","path":"/i","extra":1}"#)).is_err());
-    assert!(ChildList::parse(&datum(r#"["a",1]"#)).is_err());
-}
-
-#[test]
 fn a_response_carries_exactly_one_of_value_and_error() {
     match Message::parse(
         r#"{"version":"1.0","agentFunctionResponse":{"functionCallId":"c","value":[1,2]}}"#,
@@ -166,14 +129,20 @@ fn a_response_carries_exactly_one_of_value_and_error() {
 
 #[test]
 fn a_component_keeps_its_catalog_properties_along_the_envelope() {
-    let message = Message::parse(
-        r#"{"version":"1.0","updateComponents":{"surfaceId":"s","components":[{"id":"t","component":"Text","text":"hi","@catalogId":"cat"}]}}"#,
-    )
-    .expect("the update parses");
-    let Message::UpdateComponents(update) = message else {
-        panic!("the update is the update");
-    };
-    let component = &update.components[0];
+    let mut reader = Reader::new(catalog(BASIC));
+    reader
+        .apply(&Message::parse(r#"{"version":"1.0","createSurface":{"surfaceId":"s"}}"#).unwrap())
+        .expect("the surface is born");
+    reader
+        .apply(
+            &Message::parse(
+                r#"{"version":"1.0","updateComponents":{"surfaceId":"s","components":[{"id":"t","component":"Text","text":"hi","@catalogId":"cat"}]}}"#,
+            )
+            .expect("the update parses"),
+        )
+        .expect("the update is applied");
+    let surface = reader.surface("s").expect("the surface");
+    let component = &surface.components().expect("a list")[0];
     assert_eq!(component.id, "t");
     assert_eq!(component.name, "Text");
     assert_eq!(component.catalog_id.as_deref(), Some("cat"));

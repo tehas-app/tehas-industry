@@ -212,35 +212,35 @@ fn closed_object(data: &Json, allowed: &[&str], what: &str) -> Result<(), Error>
 /// later messages; the reader holds both once they have arrived.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateSurface {
-    pub surface_id: String,
-    pub catalog_id: Option<String>,
-    pub send_data_model: bool,
-    pub components: Option<Vec<Component>>,
-    pub data_model: Option<Json>,
-    pub metadata: Option<Metadata>,
+    pub(crate) surface_id: String,
+    pub(crate) catalog_id: Option<String>,
+    pub(crate) send_data_model: bool,
+    pub(crate) components: Option<Vec<Component>>,
+    pub(crate) data_model: Option<Json>,
+    pub(crate) metadata: Option<Metadata>,
 }
 
 /// A new component list for an existing surface. The list replaces the
 /// one the surface had.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateComponents {
-    pub surface_id: String,
-    pub components: Vec<Component>,
+    pub(crate) surface_id: String,
+    pub(crate) components: Vec<Component>,
 }
 
 /// A piece of the data model of an existing surface. A value of `Null`
 /// at a path removes what the path names.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateDataModel {
-    pub surface_id: String,
-    pub path: Option<String>,
-    pub value: Json,
+    pub(crate) surface_id: String,
+    pub(crate) path: Option<String>,
+    pub(crate) value: Json,
 }
 
 /// A surface to delete.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeleteSurface {
-    pub surface_id: String,
+    pub(crate) surface_id: String,
 }
 
 /// A function call the renderer is to run. A call of this kind names its
@@ -313,7 +313,7 @@ pub struct FunctionCall {
 impl FunctionCall {
     /// A function call from a datum, refusing any key beyond `@call`,
     /// `catalogId` and `args`.
-    pub fn parse(data: &Json) -> Result<FunctionCall, Error> {
+    pub(crate) fn parse(data: &Json) -> Result<FunctionCall, Error> {
         from_data::<FunctionCallWire>(data).map(FunctionCall::from)
     }
 }
@@ -329,7 +329,7 @@ pub enum ChildList {
 impl ChildList {
     /// A child list from a datum: an array of ids, or a template with a
     /// `componentId` and a `path`, and nothing else.
-    pub fn parse(data: &Json) -> Result<ChildList, Error> {
+    pub(crate) fn parse(data: &Json) -> Result<ChildList, Error> {
         from_data::<ChildListWire>(data).map(ChildList::from)
     }
 }
@@ -502,5 +502,51 @@ impl ResponseWire {
                 "a function response carries neither a value nor an error".to_string(),
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ChildList, FunctionCall, Json};
+
+    fn datum(text: &str) -> Json {
+        serde_json::from_str(text).expect("the test datum parses")
+    }
+
+    #[test]
+    fn a_function_call_has_three_keys_and_optional_args() {
+        let bare = FunctionCall::parse(&datum(r#"{"@call":"f"}"#)).expect("args are optional");
+        assert_eq!(bare.call, "f");
+        assert!(bare.args.is_none());
+        let with = FunctionCall::parse(&datum(r#"{"@call":"f","catalogId":"cat","args":{"a":1}}"#))
+            .expect("the three keys are the shape");
+        assert_eq!(with.catalog_id.as_deref(), Some("cat"));
+        assert!(with.args.is_some());
+        // Anything else, `returnType` among them, is not a call.
+        assert!(FunctionCall::parse(&datum(r#"{"@call":"f","returnType":"string"}"#)).is_err());
+        assert!(FunctionCall::parse(&datum(r#"{"@call":"f","extra":1}"#)).is_err());
+        assert!(FunctionCall::parse(&datum(r#"{"call":"f"}"#)).is_err());
+        FunctionCall::parse(&datum(r#"{"@call":"f","args":"a string"}"#))
+            .expect("args are a datum the reader judges, not the envelope");
+    }
+
+    #[test]
+    fn a_child_list_is_ids_or_a_template() {
+        match ChildList::parse(&datum(r#"["a","b"]"#)).expect("a list of ids") {
+            ChildList::Ids(ids) => assert_eq!(ids, ["a", "b"]),
+            other => panic!("not ids: {other:?}"),
+        }
+        match ChildList::parse(&datum(r#"{"componentId":"t","path":"/items"}"#))
+            .expect("a template")
+        {
+            ChildList::Template { component_id, path } => {
+                assert_eq!(component_id, "t");
+                assert_eq!(path, "/items");
+            }
+            other => panic!("not a template: {other:?}"),
+        }
+        assert!(ChildList::parse(&datum(r#"{"componentId":"t"}"#)).is_err());
+        assert!(ChildList::parse(&datum(r#"{"componentId":"t","path":"/i","extra":1}"#)).is_err());
+        assert!(ChildList::parse(&datum(r#"["a",1]"#)).is_err());
     }
 }
