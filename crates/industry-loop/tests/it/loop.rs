@@ -3124,6 +3124,100 @@ async fn the_pool_never_takes_more_than_its_ceiling() {
     assert!(over.is_none(), "{over:?}");
 }
 
+/// Ceiling 2. a holds 2, runs 1 and has 2 in line; b, higher, has 1. The
+/// free slot goes to b and a is lowered to 1, but a starts its second
+/// cycle on the 2 it held before the 1 lands. So b waits for a's next read,
+/// and is given the slot once a's running count falls.
+#[tokio::test]
+async fn a_slot_a_busy_factory_gives_up_waits_for_its_read() {
+    let s = settings(2, &[("a", Priority::Normal), ("b", Priority::High)]);
+    let mut pool = Pool::new(&["a", "b"]);
+    let mut m = started_at(&pool.fake, &s, T - 300).await;
+    *pool.real.get_mut("a").unwrap() = Real {
+        arrived: vec![(2, T - 30)],
+        running: 1,
+        waiting: 2,
+    };
+    pool.real.get_mut("b").unwrap().waiting = 1;
+    let a = |cycles, why| format!("a: {}", limit(cycles, why));
+    let b = |cycles, why| format!("b: {}", limit(cycles, why));
+
+    let calls = pool.turn_inside(&s, &mut m, T, &[], &[], &["a"]).await;
+    assert_eq!(
+        sets(&calls),
+        [
+            a(1, "held for a higher-priority project"),
+            b(0, "the pool is full"),
+        ],
+    );
+    assert_eq!(pool.real["a"].running, 2);
+    assert!(pool.used(T) <= 2, "{:?}", pool.real);
+
+    let log = tick_logged(&mut pool, &s, &mut m, T + 30).await;
+    assert!(pool.used(T + 30) <= 2, "{:?}", pool.real);
+    assert_eq!(cycles_set(&log.0, "b"), Some(0), "{:?}", log.0);
+
+    pool.real.get_mut("a").unwrap().running = 1;
+    let calls = pool.turn(&s, &mut m, T + 60, &[], &[]).await;
+    assert_eq!(sets(&calls), [b(1, "room given")]);
+    assert!(pool.used(T + 60) <= 2, "{:?}", pool.real);
+}
+
+/// The log of the slot a busy factory gave up, on the turn that lowers it.
+#[tokio::test]
+async fn the_log_says_a_lowered_factory_has_not_shown_its_reduction() {
+    let s = settings(2, &[("a", Priority::Normal), ("b", Priority::High)]);
+    let mut pool = Pool::new(&["a", "b"]);
+    let mut m = started_at(&pool.fake, &s, T - 300).await;
+    *pool.real.get_mut("a").unwrap() = Real {
+        arrived: vec![(2, T - 30)],
+        running: 1,
+        waiting: 2,
+    };
+    pool.real.get_mut("b").unwrap().waiting = 1;
+    let (_, log) = tick_logged(&mut pool, &s, &mut m, T).await;
+    assert!(
+        log.contains(&"b: limit held at 0: a's reduction not yet shown".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// One turn of `pool` at `t` with nothing unread or failing: the calls and
+/// the log.
+async fn tick_logged(
+    pool: &mut Pool,
+    s: &Settings,
+    m: &mut Memory,
+    t: i64,
+) -> (Vec<String>, Vec<String>) {
+    for (n, r) in &pool.real {
+        let machine = r.machine(t, true);
+        pool.fake.set(n, |x| *x = machine);
+    }
+    let log = tick(&pool.fake, s, None, &UsageDb, m, t).await;
+    let calls = pool.fake.take();
+    for (n, r) in &mut pool.real {
+        if let Some(cycles) = cycles_set(&calls, n) {
+            r.arrived.push((cycles, t));
+        }
+    }
+    (calls, log)
+}
+
+/// With priorities drawn, factories start cycles inside a turn on the
+/// limit they held before. A factory lowered while it has issues in line
+/// keeps its slot until a read shows the lower limit.
+#[tokio::test]
+async fn the_pool_never_takes_more_than_its_ceiling_when_cycles_start_in_the_turn() {
+    let draws = Draws {
+        priorities: true,
+        starts: 50,
+        ..Draws::default()
+    };
+    let over = fuzz(120, draws).await;
+    assert!(over.is_none(), "{over:?}");
+}
+
 #[tokio::test]
 async fn no_container_is_no_answer() {
     let fake = Fake::default();
