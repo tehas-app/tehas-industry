@@ -592,7 +592,7 @@ fn the_landing_and_handle_sources_list_no_public_routes() {
     let mut checked = 0;
     for r in xtask::surface::ROUTES
         .iter()
-        .filter(|r| r.func == "landing_router" || r.func == "handle")
+        .filter(|r| r.func == "landing_router" || r.func == "dispatch")
     {
         let code = xtask::surface::code::Code::load(&root, &[r.file]).unwrap();
         let found = xtask::surface::routes::routes(&code, r.file, r.func, r.prefix)

@@ -138,7 +138,11 @@ fn told(c: &Change, f: &str) -> Option<Bytes> {
 }
 
 /// The body as a JSON object, or the answer that says it is not one.
-async fn object(req: Request<Incoming>) -> Result<Value, Box<Response<Out>>> {
+async fn object<B>(req: Request<B>) -> Result<Value, Box<Response<Out>>>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     let body = read_body(req).await?;
     serde_json::from_slice::<Value>(&body)
         .ok()
@@ -156,14 +160,18 @@ fn tickets_said(n: usize) -> String {
 
 impl App {
     /// `/obeya/f/<factory>/<rest>`, once the key and the session are known.
-    pub(super) async fn obeya_factory(
+    pub(super) async fn obeya_factory<B>(
         self: Arc<Self>,
         method: &Method,
         rest: &str,
-        req: Request<Incoming>,
+        req: Request<B>,
         person: auth::Person,
         session: String,
-    ) -> Response<Out> {
+    ) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let parts: Vec<&str> = rest.split('/').collect();
         let Some((f, tail)) = parts.split_first() else {
             return not_found();
@@ -471,12 +479,11 @@ impl App {
 
     /// `POST .../queue`: a move in the work order as the person, as a drag on
     /// the queue makes it, named by their login.
-    async fn obeya_move(
-        &self,
-        f: &str,
-        person: &auth::Person,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+    async fn obeya_move<B>(&self, f: &str, person: &auth::Person, req: Request<B>) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let Some(tab) = self.board.tabs.get(f) else {
             return not_found();
         };
@@ -709,11 +716,15 @@ impl App {
     }
 
     /// The kind of release a press names, and the sites to make it through.
-    async fn release_press(
+    async fn release_press<B>(
         &self,
         f: &str,
-        req: Request<Incoming>,
-    ) -> Result<(Kind, Option<Sites>, Offer), Box<Response<Out>>> {
+        req: Request<B>,
+    ) -> Result<(Kind, Option<Sites>, Offer), Box<Response<Out>>>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let asked = object(req).await?;
         let kind = match asked["kind"].as_str() {
             Some("minor") => Kind::Minor,
@@ -759,12 +770,16 @@ impl App {
     /// `POST .../releases/prepare {"kind"}`: the first step of a release,
     /// the Milestones page's own press. It opens the version bump pull
     /// request as the person, and nothing is merged.
-    async fn obeya_prepare(
+    async fn obeya_prepare<B>(
         &self,
         f: &str,
         person: &auth::Person,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+        req: Request<B>,
+    ) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let (kind, gh, offer) = match self.release_press(f, req).await {
             Ok(k) => k,
             Err(r) => return *r,
@@ -818,12 +833,16 @@ impl App {
     /// the prepared bump as the person. The person presses it, so a person
     /// still merges every release. Read again from GitHub first; the pass
     /// then tags the merge commit.
-    async fn obeya_release(
+    async fn obeya_release<B>(
         &self,
         f: &str,
         person: &auth::Person,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+        req: Request<B>,
+    ) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let (kind, gh, offer) = match self.release_press(f, req).await {
             Ok(k) => k,
             Err(r) => return *r,
@@ -978,12 +997,11 @@ impl App {
 
     /// `POST .../releases/apply {"basis"}`: Auto release, written as the
     /// person, only on the board its plan was made from.
-    async fn obeya_apply(
-        &self,
-        f: &str,
-        person: &auth::Person,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+    async fn obeya_apply<B>(&self, f: &str, person: &auth::Person, req: Request<B>) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let asked = match object(req).await {
             Ok(v) => v,
             Err(r) => return *r,
@@ -1035,12 +1053,11 @@ impl App {
     /// a ticket, or its epic whole, in a release at a place, work being
     /// planned or built included. Refused, with `basis`, when the board is
     /// no longer the one the person moved on.
-    async fn obeya_place(
-        &self,
-        f: &str,
-        person: &auth::Person,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+    async fn obeya_place<B>(&self, f: &str, person: &auth::Person, req: Request<B>) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let asked = match object(req).await {
             Ok(v) => v,
             Err(r) => return *r,
@@ -1362,13 +1379,17 @@ impl App {
 
     /// `POST .../ticket/<n>/act`: a press, checked and written exactly as the
     /// ticket page's. A comment has its own route, with the ask's guard.
-    async fn obeya_act(
+    async fn obeya_act<B>(
         &self,
         f: &str,
         n: &str,
         person: &auth::Person,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+        req: Request<B>,
+    ) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let asked = match object(req).await {
             Ok(v) => v,
             Err(r) => return *r,
@@ -1456,13 +1477,17 @@ impl App {
     /// an answer, a comment would be taken as it, so it is posted only when
     /// the request says it answers; otherwise the answer is 409 with the
     /// ask, so Obeya can offer its choices.
-    async fn obeya_comment(
+    async fn obeya_comment<B>(
         &self,
         f: &str,
         n: &str,
         person: &auth::Person,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+        req: Request<B>,
+    ) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let asked = match object(req).await {
             Ok(v) => v,
             Err(r) => return *r,
@@ -1533,14 +1558,18 @@ impl App {
     /// change is refused while the ticket or its epic is being planned or
     /// built, as "Add to the ticket" is: its text is kept (A13). The answer
     /// is the wizard's: `{"number","closed"}` or `{"number","changed"}`.
-    async fn obeya_walk(
+    async fn obeya_walk<B>(
         &self,
         f: &str,
         n: &str,
         what: &str,
         person: &auth::Person,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+        req: Request<B>,
+    ) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let asked = match object(req).await {
             Ok(v) => v,
             Err(r) => return *r,
@@ -1611,13 +1640,17 @@ impl App {
     /// kept (A13), and before the first sync, since that cannot be told.
     /// A point that holds what looks like a secret is refused (422), as a
     /// filing is. The answer is `{"ok": true, "url"}`.
-    async fn obeya_text(
+    async fn obeya_text<B>(
         &self,
         f: &str,
         n: &str,
         person: &auth::Person,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+        req: Request<B>,
+    ) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let asked = match object(req).await {
             Ok(v) => v,
             Err(r) => return *r,
@@ -1847,12 +1880,11 @@ impl App {
     /// their own. The answer's `number` and `url` then name the epic they
     /// joined. Outside an epic, sub-tickets are filed under a parent of
     /// their own, which is an epic from then on.
-    async fn obeya_file(
-        &self,
-        f: &str,
-        person: &auth::Person,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+    async fn obeya_file<B>(&self, f: &str, person: &auth::Person, req: Request<B>) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let asked = match object(req).await {
             Ok(v) => v,
             Err(r) => return *r,

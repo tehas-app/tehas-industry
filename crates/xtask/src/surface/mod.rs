@@ -165,13 +165,13 @@ pub const ROUTES: [RouteSource; 10] = [
         prefix: "/host/",
         public: None,
     },
-    // The landing site's `/auth/frame`: the one-use code its page posts to
-    // one named origin alone is public. The rest of the `/auth/` routes are
-    // the workshop's own.
+    // The sign-in's table: the landing site's `/auth/frame`, the one-use
+    // code its page posts to one named origin alone, is public. The rest
+    // of the `/auth/` routes are the workshop's own.
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
-        func: "gate",
+        func: "auth_router",
         prefix: "/",
         public: Some(&["GET /auth/frame"]),
     },
@@ -198,12 +198,13 @@ pub const ROUTES: [RouteSource; 10] = [
     },
     // The workshop's own dispatcher is internal: what remains of it after
     // the contraction is the press and the two roads that never rode the
-    // table (#2163). The senders' messages answer in `chat_data`, so only
-    // the source below lists them.
+    // table (#2163). The door asks it as its fallback; the gate's layer
+    // and the sign-in's table ride the door (#2090). The senders'
+    // messages answer in `chat_data`, so only the source below lists them.
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
-        func: "handle",
+        func: "dispatch",
         prefix: "/",
         public: Some(&[]),
     },
