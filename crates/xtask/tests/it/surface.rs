@@ -167,15 +167,15 @@ async fn h_forward(gw: Gateway, req: Request) -> Response {{
     all
 }
 
-/// The `gateway-header authorization` line stands on the caller-key
-/// check, not on names: `site::bearer` reads the key and `config.caller`
-/// looks the caller up, both in the scrutinee of one match whose failure
-/// arm returns the check's 401 answer, and the handler uses the caller.
-/// The pool's server-key call shares the name `bearer`; a lookup on
-/// another receiver is not the pool's; a lookup whose result goes
-/// nowhere guards nothing; a refusal that is not the check's own answer
-/// answers nothing. Each absent case keeps the names and drops one tie
-/// of the check.
+// The `gateway-header authorization` line stands on the caller-key
+// check, not on names: `site::bearer` reads the key and `config.caller`
+// looks the caller up, both in the scrutinee of one match whose failure
+// arm returns the check's 401 answer, and the handler uses the caller.
+// The pool's server-key call shares the name `bearer`; a lookup on
+// another receiver is not the pool's; a lookup whose result goes
+// nowhere guards nothing; a refusal that is not the check's own answer
+// answers nothing. Each absent case below keeps the names and drops one
+// tie of the check.
 
 /// The pool's server-key call alone: `bearer` is called and no caller
 /// is looked up, so the header is not on the surface.
