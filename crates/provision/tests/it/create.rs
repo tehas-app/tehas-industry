@@ -2481,7 +2481,7 @@ fn a_new_factory_without_the_retired_control_issue_setting_is_pushed_without_it(
     let d = Dirs::new();
     std::fs::write(
         d.repo.join("factories/acme-web/instance.env"),
-        "TEHAS_REPO=acme/web\nTEHAS_ALLOWED_LABELERS=\"alice\"\n",
+        ENV.replace("TEHAS_CONTROL_ISSUE=1\n", ""),
     )
     .unwrap();
     let fake = fresh_release_machine();
