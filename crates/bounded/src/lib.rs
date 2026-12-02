@@ -196,7 +196,7 @@ pub fn run_with_group(
     };
     let mut last_line = match out {
         Out::LastLine => Some(last_line_reader(child.stderr.take())),
-        Out::Capture | Out::Stream => None,
+        Out::Capture | Out::CaptureUpTo(_) | Out::Stream => None,
     };
     let left = || bound.saturating_sub(began.elapsed());
     let status = loop {
