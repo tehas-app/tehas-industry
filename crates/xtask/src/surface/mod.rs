@@ -129,7 +129,7 @@ pub struct RouteSource {
     pub public: Option<&'static [&'static str]>,
 }
 
-pub const ROUTES: [RouteSource; 8] = [
+pub const ROUTES: [RouteSource; 10] = [
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
@@ -175,15 +175,37 @@ pub const ROUTES: [RouteSource; 8] = [
         prefix: "/",
         public: Some(&["GET /auth/frame"]),
     },
-    // The workshop's own pages and their scripts' routes are internal; the
-    // health check is another program's. The senders' messages answer in
-    // `chat_data`, so only the source below lists them (#2163).
+    // The site's health check rides the route table now, and the surface
+    // lists it as one route of that table (#2090). The files the pages
+    // load answer in the fallback and stay internal.
+    RouteSource {
+        kind: "route",
+        file: "crates/workshop/src/web.rs",
+        func: "site_router",
+        prefix: "/",
+        public: Some(&["GET /health"]),
+    },
+    // The landing shapes have one owner in `web.rs`: the consts the
+    // consult, this table and the arms share. None of their routes was
+    // ever on the surface, so this source lists nothing; it reads them
+    // so the old arms cannot come back unread (#2163).
+    RouteSource {
+        kind: "route",
+        file: "crates/workshop/src/web.rs",
+        func: "landing_router",
+        prefix: "/",
+        public: Some(&[]),
+    },
+    // The workshop's own dispatcher is internal: what remains of it after
+    // the contraction is the press and the two roads that never rode the
+    // table (#2163). The senders' messages answer in `chat_data`, so only
+    // the source below lists them.
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
         func: "handle",
         prefix: "/",
-        public: Some(&["GET /health"]),
+        public: Some(&[]),
     },
     // The chat family's answers moved to the one method that owns them
     // (#2090); the reader follows the answers to where they are, as it
