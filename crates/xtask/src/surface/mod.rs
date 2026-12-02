@@ -984,7 +984,9 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
         .ok_or_else(|| format!("{PROXY}: split takes no v1/ path"))?;
     let prefix = format!("/<pool>/{v1}");
     all.insert(format!("gateway-route ANY {prefix}<path>"));
-    for r in routes::routes(code, PROXY, "handle", &prefix)? {
+    // The route table's arm handler answers what `handle` did before the
+    // move (#2091); the reader follows the answers to where they are.
+    for r in routes::routes(code, PROXY, "h_forward", &prefix)? {
         all.insert(format!("gateway-route {r}"));
     }
     for (name, value) in code.str_consts(PROXY)? {
@@ -992,8 +994,8 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
             all.insert(format!("gateway-header {value}"));
         }
     }
-    let handle = code.function(PROXY, "handle")?;
-    if calls(handle.block, "bearer") {
+    let arm = code.function(PROXY, "h_forward")?;
+    if calls(arm.block, "bearer") {
         all.insert("gateway-header authorization".to_owned());
     }
     #[derive(Default)]
