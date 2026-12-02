@@ -2055,7 +2055,8 @@ async fn records_lost_leave_a_gap_kept_until_it_is_reconciled() {
         [gateway::records::Gap {
             from: since.clone(),
             to: None,
-            lost: 2
+            lost: 2,
+            stopped: false,
         }],
         "{health:?}"
     );

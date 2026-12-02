@@ -1,9 +1,11 @@
-//! The gaps in the records: when the writer lost records it could not hold,
-//! and a person's account of what they cost. One file, `gaps.jsonl` beside
-//! the records, one event a line, each appended whole and synced under a
-//! lock: the writer opens a gap with the first record lost and closes it when writing works again,
-//! and `industry usage reconcile` says what it cost. A gap holds the budgets
-//! until it is reconciled (issue #2170).
+//! The gaps in the records: when the writer could not write records it had
+//! answered, and a person's account of what they cost. One file,
+//! `gaps.jsonl` beside the records, one event a line, each appended whole
+//! and synced under a lock: the writer opens a gap with the first record it
+//! holds, so a stop or a crash with records held leaves it open, and closes
+//! it once every held record is written. `industry usage reconcile` says
+//! what it cost. A gap holds the budgets until it is reconciled, unless it
+//! closed with nothing lost (issue #2170).
 
 use std::fs::File;
 use std::io::{ErrorKind, Read as _, Write as _};
@@ -17,14 +19,19 @@ use crate::records::stamp;
 
 const FILE: &str = "gaps.jsonl";
 
-/// Records lost from `from`, when the failure that lost them began, to `to`,
-/// when writing worked again. No `to` while it is open.
+/// Records held or lost from `from`, when the failure began, to `to`, when
+/// every held record was written. No `to` while it is open.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gap {
     pub from: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// Records lost past those held.
     pub lost: u64,
+    /// Left open by a gateway that stopped, records held or not, and closed
+    /// when it started again: what it lost is not known.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
 }
 
 /// Why a gap was not reconciled.
@@ -51,6 +58,8 @@ pub(crate) enum Event {
         from: String,
         to: String,
         lost: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stopped: bool,
     },
     Reconciled {
         from: String,
@@ -66,6 +75,12 @@ pub(crate) enum Event {
 #[derive(Debug, Default)]
 pub(crate) struct Book(Vec<(Gap, Option<u64>)>);
 
+/// Whether `gap` waits for a person: open, or closed with records lost or
+/// not known. One closed with every held record written holds nothing.
+fn waits(gap: &Gap) -> bool {
+    gap.to.is_none() || gap.lost > 0 || gap.stopped
+}
+
 impl Book {
     fn apply(&mut self, event: Event) {
         match event {
@@ -74,10 +89,16 @@ impl Book {
                     from,
                     to: None,
                     lost,
+                    stopped: false,
                 },
                 None,
             )),
-            Event::Closed { from, to, lost } => match self
+            Event::Closed {
+                from,
+                to,
+                lost,
+                stopped,
+            } => match self
                 .0
                 .iter_mut()
                 .rev()
@@ -86,6 +107,7 @@ impl Book {
                 Some((gap, _)) => {
                     gap.to = Some(to);
                     gap.lost = lost;
+                    gap.stopped = stopped;
                 }
                 // The open line could not be written, as on a full disk.
                 None => self.0.push((
@@ -93,6 +115,7 @@ impl Book {
                         from,
                         to: Some(to),
                         lost,
+                        stopped,
                     },
                     None,
                 )),
@@ -105,13 +128,13 @@ impl Book {
         }
     }
 
-    /// The oldest gap that began at `from` not yet reconciled, closed only
-    /// when `closed`. A reconcile and the line it appends name the same
-    /// one, so the file reads back as it was decided.
+    /// The oldest gap that began at `from` waiting to be reconciled, closed
+    /// only when `closed`. A reconcile and the line it appends name the
+    /// same one, so the file reads back as it was decided.
     fn due(&mut self, from: &str, closed: bool) -> Option<&mut (Gap, Option<u64>)> {
-        self.0
-            .iter_mut()
-            .find(|(g, done)| g.from == from && done.is_none() && (!closed || g.to.is_some()))
+        self.0.iter_mut().find(|(g, done)| {
+            g.from == from && done.is_none() && waits(g) && (!closed || g.to.is_some())
+        })
     }
 
     /// Whether the gap that began at `from` is reconciled.
@@ -121,10 +144,11 @@ impl Book {
             .any(|(g, done)| g.from == from && done.is_some())
     }
 
+    /// The gaps waiting to be reconciled, oldest first.
     pub(crate) fn unreconciled(&self) -> Vec<Gap> {
         self.0
             .iter()
-            .filter(|(_, done)| done.is_none())
+            .filter(|(g, done)| done.is_none() && waits(g))
             .map(|(g, _)| g.clone())
             .collect()
     }
@@ -214,8 +238,9 @@ pub fn reconciled(records: &Path) -> Result<Vec<(Gap, u64)>, String> {
 }
 
 /// Record that the gap beside `records` that began at `from` cost `tokens`,
-/// said by `by` at `at`. Only a closed gap not yet reconciled is: one still
-/// open is still losing records. Of gaps that began in the same second, the
+/// said by `by` at `at`. Only a closed gap waiting to be reconciled is: one
+/// still open is still losing records, and one closed with nothing lost
+/// holds nothing. Of gaps that began in the same second, the
 /// oldest not yet reconciled is. The file is locked from the read to the
 /// append, so two at once reconcile it once.
 pub fn reconcile(

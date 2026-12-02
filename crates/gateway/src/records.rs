@@ -180,10 +180,13 @@ impl Watch {
 /// holds and has lost, and the first write that works again says so.
 /// `watch` holds the same for `live.json`.
 ///
-/// The first record lost opens a gap and the first write that works again
-/// closes it, each a line of `gaps.jsonl` beside `path` (`gaps`). The gaps
-/// not yet reconciled are read back at the start, and while there are any
-/// the file is read again each `retry` to let go of those reconciled.
+/// The first record held opens a gap and the write of the last one held
+/// closes it, each a line of `gaps.jsonl` beside `path` (`gaps`): a gap
+/// closed with nothing lost holds nothing, and one left open by a stop or a
+/// crash is closed at the next start, lost records not known, and waits for
+/// a person. The gaps not yet reconciled are read back at the start, and
+/// while there are any the file is read again each `retry` to let go of
+/// those reconciled.
 ///
 /// A file that cannot be rotated keeps taking records up to twice `max`, and
 /// past that a record is held rather than the disk filled.
@@ -382,6 +385,7 @@ impl<S: FnMut(&str)> Out<'_, S> {
                 Err(e) => {
                     self.held.push_front(line);
                     self.fail(&e);
+                    self.open_gap();
                     return;
                 }
             }
@@ -445,9 +449,7 @@ impl<S: FnMut(&str)> Out<'_, S> {
     /// Every held record written, `wrote` when any was: a failure that was
     /// said is said to be over.
     fn written(&mut self, wrote: bool) {
-        if self.lost > 0 {
-            self.close_gap();
-        }
+        self.close_gap();
         self.save();
         if self.failing.take().is_some() {
             (self.say)(&format!(
@@ -491,11 +493,17 @@ impl<S: FnMut(&str)> Out<'_, S> {
                     gap.to = Some(to.clone());
                 }
             }
+            for gap in &mut self.gaps {
+                if gap.to.is_none() {
+                    gap.stopped = true;
+                }
+            }
             for g in open {
                 self.unsaved.push(Event::Closed {
                     from: g.from,
                     to: to.clone(),
                     lost: g.lost,
+                    stopped: true,
                 });
             }
             self.save();
@@ -504,25 +512,34 @@ impl<S: FnMut(&str)> Out<'_, S> {
         self.watch.set(|h| h.gaps = gaps);
     }
 
-    /// One more record lost: the first opens a gap from when the failure
-    /// began.
+    /// The first record held opens a gap from when the failure began,
+    /// written at once: a stop or a crash before it closes leaves it open.
+    fn open_gap(&mut self) {
+        if self.gaps.last().is_some_and(|g| g.to.is_none()) {
+            return;
+        }
+        let from = stamp(self.since);
+        self.gaps.push(Gap {
+            from: from.clone(),
+            to: None,
+            lost: self.lost,
+            stopped: false,
+        });
+        self.unsaved.push(Event::Opened {
+            from,
+            lost: self.lost,
+        });
+        self.save();
+        let gaps = self.gaps.clone();
+        self.watch.set(|h| h.gaps = gaps);
+    }
+
+    /// One more record lost, past those held.
     fn lose(&mut self) {
         self.lost = self.lost.saturating_add(1);
-        match self.gaps.last_mut() {
-            Some(gap) if gap.to.is_none() => gap.lost = self.lost,
-            _ => {
-                let from = stamp(self.since);
-                self.gaps.push(Gap {
-                    from: from.clone(),
-                    to: None,
-                    lost: self.lost,
-                });
-                self.unsaved.push(Event::Opened {
-                    from,
-                    lost: self.lost,
-                });
-                self.save();
-            }
+        self.open_gap();
+        if let Some(gap) = self.gaps.last_mut() {
+            gap.lost = self.lost;
         }
         let (gaps, lost) = (self.gaps.clone(), self.lost);
         self.watch.set(|h| {
@@ -531,17 +548,23 @@ impl<S: FnMut(&str)> Out<'_, S> {
         });
     }
 
-    /// Writing works again: the open gap ends now.
+    /// Every held record written: the open gap ends now. With nothing lost
+    /// it holds nothing.
     fn close_gap(&mut self) {
+        let Some(gap) = self.gaps.last_mut().filter(|g| g.to.is_none()) else {
+            return;
+        };
         let to = stamp((self.clock)());
-        if let Some(gap) = self.gaps.last_mut().filter(|g| g.to.is_none()) {
-            gap.to = Some(to.clone());
-            gap.lost = self.lost;
-            self.unsaved.push(Event::Closed {
-                from: gap.from.clone(),
-                to,
-                lost: self.lost,
-            });
+        gap.to = Some(to.clone());
+        gap.lost = self.lost;
+        self.unsaved.push(Event::Closed {
+            from: gap.from.clone(),
+            to,
+            lost: self.lost,
+            stopped: false,
+        });
+        if self.lost == 0 {
+            self.gaps.pop();
         }
     }
 
