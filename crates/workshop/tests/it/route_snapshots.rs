@@ -815,13 +815,20 @@ fn defuse_state(v: &str) -> String {
     }
 }
 
-/// A hand-off's one-use code is a fresh id, so a pass's location keeps it
-/// as a marker.
+/// A hand-off's one-use code is a fresh 64-character lowercase hex id, as
+/// the auth rules make it, so a pass's location keeps it as a marker. The
+/// marker is that named parameter's one-use shape only: stable hex, an
+/// asset hash in a path or a short or mixed-case code, stays recorded in
+/// full.
 fn defuse_code(v: &str) -> String {
     match v.find("code=") {
         Some(at) => {
             let token = v[at + "code=".len()..].split('&').next().unwrap_or("");
-            if !token.is_empty() && token.bytes().all(|b| b.is_ascii_digit()) {
+            if token.len() == 64
+                && token
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
                 format!(
                     "{}code=<id>{}",
                     &v[..at],
@@ -833,6 +840,26 @@ fn defuse_code(v: &str) -> String {
         }
         None => v.to_owned(),
     }
+}
+
+#[test]
+fn a_location_masks_only_the_one_use_hand_off_code() {
+    let code = "e4d4".repeat(16);
+    assert_eq!(
+        defuse_code(&format!("{HOST_ORIGIN}/auth/take?code={code}&next=/x")),
+        format!("{HOST_ORIGIN}/auth/take?code=<id>&next=/x")
+    );
+    // Stable hex is not a hand-off code: the same shape in a path, and a
+    // short or mixed-case code=, stay recorded in full.
+    assert_eq!(
+        defuse_code(&format!("{HOST_ORIGIN}/assets/chat-{code}.css")),
+        format!("{HOST_ORIGIN}/assets/chat-{code}.css")
+    );
+    assert_eq!(defuse_code("/auth/take?code=bad"), "/auth/take?code=bad");
+    assert_eq!(
+        defuse_code(&format!("/auth/take?code={}", code.to_uppercase())),
+        format!("/auth/take?code={}", code.to_uppercase())
+    );
 }
 
 /// `395 days ago` and its kind speak the wall clock: the age goes to a
