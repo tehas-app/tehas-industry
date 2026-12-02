@@ -2649,6 +2649,46 @@ async fn a_held_gaps_lock_opens_the_gap_within_the_bound() {
     writer.await.unwrap();
 }
 
+/// Wait, within a bound, until `done` holds.
+async fn until(done: impl Fn() -> bool) {
+    for _ in 0..1000 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// A gap line not written because the gaps lock was held waits in memory,
+/// and a later try writes it once the lock is let go (#2211).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gap_line_that_missed_the_lock_is_written_at_the_next_tend() {
+    let dir = records_dir("gaps-lock-append");
+    let path = dir.join("records.jsonl");
+    std::fs::create_dir(&path).unwrap();
+    let (tx, _said, mut caught_up, watch, writer) = a_watched_writer(
+        &path,
+        gateway::records::ROTATE_BYTES,
+        Duration::from_secs(3600),
+        Duration::from_millis(50),
+    );
+    // The records cannot open, so the writer tries again each 50 ms: once
+    // it has, its start has read the gaps file.
+    caught_up_with(&mut caught_up, 1).await;
+    let held = hold_gaps_lock(&path);
+    tx.send(a_record()).unwrap();
+    until(|| !watch.get().gaps.is_empty()).await;
+    assert_eq!(watch.get().gaps.len(), 1, "{:?}", watch.get());
+    assert!(gap_events(&path).is_empty(), "written past the lock");
+
+    drop(held);
+    std::fs::remove_dir(&path).unwrap();
+    until(|| gap_events(&path).len() == 2).await;
+    assert_eq!(gap_events(&path), ["opened", "closed"]);
+    drop(tx);
+    writer.await.unwrap();
+}
+
 /// A reconcile that cannot take the gaps lock within the bound fails; it
 /// does not wait without end (#2170).
 #[test]
