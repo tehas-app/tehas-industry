@@ -525,6 +525,43 @@ async fn the_fallback_keeps_the_session_check_and_the_page_404() {
     assert_eq!(hb, b);
 }
 
+/// The five named per-draft arms keep the session check in front of
+/// the row: without a session each answers the refusal bytes and asks
+/// nothing of workshop or the model, whatever the method and the body,
+/// and whatever the draft id (#2184 L2, #2091).
+#[tokio::test]
+async fn without_a_session_the_per_draft_arms_refuse_and_ask_nothing() {
+    let w = world(Vec::new());
+    for (method, path, body) in [
+        ("GET", "/api/acme/drafts/1", None),
+        ("POST", "/api/acme/drafts/1", Some("{}")),
+        ("DELETE", "/api/acme/drafts/1", None),
+        ("GET", "/api/acme/drafts/1/say", None),
+        ("GET", "/api/acme/drafts/1/change", None),
+        ("GET", "/api/acme/drafts/1/keep", None),
+        ("POST", "/api/acme/drafts/1/file", Some("{}")),
+    ] {
+        let builder = Request::builder().method(method).uri(path);
+        let req = match body {
+            Some(b) => builder
+                .header("content-type", "application/json")
+                .body(Full::new(Bytes::from(b.to_owned())))
+                .unwrap(),
+            None => builder.body(Full::new(Bytes::new())).unwrap(),
+        };
+        let res = Arc::clone(&w.app).handle(req).await;
+        assert_eq!(res.status(), 401, "{method} {path}");
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            bytes.as_ref(),
+            br#"{"error":"Sign in to carry on. Your drafts are kept.","sign_in":true}"#,
+            "{method} {path}"
+        );
+    }
+    assert_eq!(w.workshop.asked("/wizard/who"), 0);
+    assert!(w.model.asked().is_empty());
+}
+
 /// The serve path over a real connection (#2091): the table is the
 /// server, so what answers on the wire is what the arms answer. The
 /// health call, the page 404 with its bytes, and a HEAD that comes back
