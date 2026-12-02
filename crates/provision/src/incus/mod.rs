@@ -39,6 +39,13 @@ use argv::{Line, PROGRAM};
 use factory::Output;
 use transport::{How, OverRunner, Transport};
 
+/// The most bytes a guest `cat` may answer. The files read this way are
+/// written by the factory's own parts and capped at their writers: the
+/// view-list file at 64 KiB, the milestone files at a few hundred bytes.
+/// An answer past this is not a file anyone kept, and is refused rather
+/// than taken into the host's memory.
+const READ_MAX: usize = 1024 * 1024;
+
 /// How a caller of today words a failure of one operation: in front of an
 /// error that kept the command from answering (`io`), and in front of an
 /// answer that failed or did not read (`exit`).
@@ -543,6 +550,15 @@ impl<T: Transport> Machines for IncusMachines<T> {
         let what = What::none();
         let out = self.root_ask(Op::Read, &what, &argv::cat(&self.project, t.name(), p))?;
         if out.ok() {
+            if out.stdout.len() > READ_MAX {
+                return Err(what.unread(
+                    Op::Read,
+                    &format!(
+                        "the guest answered {} bytes, more than the {READ_MAX} a file may be",
+                        out.stdout.len()
+                    ),
+                ));
+            }
             Ok(Some(out.stdout))
         } else if classify::missing_file(&out) {
             Ok(None)
