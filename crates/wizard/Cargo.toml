@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 askama.workspace = true
 # Declared now so the axum move (#2091) has the dependency in the lock and
-# under the advisory check from the start; the route move (W1) is its first
+# under the advisory check from the start; the route move is its first
 # caller.
 axum.workspace = true
 bytes.workspace = true
@@ -33,6 +33,8 @@ serde_json.workspace = true
 settings = { path = "../settings" }
 ticket-text = { path = "../ticket-text" }
 tokio.workspace = true
+# The route table is called as a tower service (web.rs).
+tower-service.workspace = true
 site = { path = "../site" }
 wire = { path = "../wire" }
 

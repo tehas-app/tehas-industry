@@ -13,14 +13,16 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::convert::Infallible;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use askama::Template;
+use axum::Router;
+use axum::extract::{Request as AxumRequest, State};
+use axum::routing::any;
 use bytes::Bytes;
 use factory_api::{ChatHost, PluginSkills};
-use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Limited};
 use hyper::body::{Body, Frame};
 use hyper::header::{self, HeaderMap, HeaderValue};
@@ -29,6 +31,7 @@ use model_client::Model;
 use serde_json::{Value, json};
 use settings::WizardLimits;
 use tokio::sync::mpsc;
+use tower_service::Service;
 
 // The hashed paths the page tests ask for. Named one by one, so the set
 // grows only when someone decides it does.
@@ -45,7 +48,10 @@ use crate::workshop::{self, Workshop};
 use net::now;
 use site::param;
 
-pub type Out = BoxBody<Bytes, Infallible>;
+/// The body every arm answers with: axum's boxed body, which is what its
+/// route table answers with too, so an answer passes through the table
+/// unchanged. No arm can fail to answer.
+pub type Out = axum::body::Body;
 
 const BODY_MAX: usize = 64 << 10;
 const STREAM_POLL: Duration = Duration::from_millis(300);
@@ -97,12 +103,14 @@ pub struct App<M> {
     /// One lock per draft, held from reading it to marking it filed, so two
     /// presses on one draft file once.
     filing: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
+    /// The page side as a route table, built on first use (#2091).
+    static_router: OnceLock<Router<Arc<App<M>>>>,
 }
 
 /// `r` with the wizard's headers: never kept, never sniffed, no referrer,
 /// and nothing loaded or framed. The reply's shape is site's.
 fn kit(r: Response<http_body_util::Full<Bytes>>) -> Response<Out> {
-    let mut r = r.map(BodyExt::boxed);
+    let mut r = r.map(axum::body::Body::new);
     let h = r.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
@@ -347,6 +355,66 @@ fn version_of(v: &Value) -> Option<u32> {
     v["version"].as_u64().and_then(|n| u32::try_from(n).ok())
 }
 
+/// The page side as a route table (#2091). Each arm keeps its answer in
+/// the function it had; the table says which path shape reaches which.
+/// The arms take `any` and check the method themselves: a method no arm
+/// has answers the page 404, as it always did, and never a 405.
+fn page_gone() -> Response<Out> {
+    error(StatusCode::NOT_FOUND, "There is no such page.")
+}
+
+async fn h_health(req: AxumRequest) -> Response<Out> {
+    if req.method() != Method::GET {
+        return page_gone();
+    }
+    full(StatusCode::OK, "text/plain; charset=utf-8", "ok")
+}
+
+async fn h_page<M: Model>(State(app): State<Arc<App<M>>>, req: AxumRequest) -> Response<Out> {
+    if req.method() != Method::GET {
+        return page_gone();
+    }
+    match site::segments(req.uri().path()).as_slice() {
+        [_, factory] => match app.sites.get(*factory) {
+            Some(site) => page(factory, site, app.workshop.landing()),
+            None => error(StatusCode::NOT_FOUND, "There is no wizard here."),
+        },
+        _ => page_gone(),
+    }
+}
+
+async fn h_assets(req: AxumRequest) -> Response<Out> {
+    if req.method() != Method::GET {
+        return page_gone();
+    }
+    let path = req.uri().path();
+    // The plain names live under /assets/ too and are checked first, as
+    // they were before the table.
+    if let Some(r) = plain(path, req.headers()) {
+        return r;
+    }
+    asset(path, req.headers()).unwrap_or_else(page_gone)
+}
+
+async fn h_plain(req: AxumRequest) -> Response<Out> {
+    if req.method() != Method::GET {
+        return page_gone();
+    }
+    plain(req.uri().path(), req.headers()).unwrap_or_else(page_gone)
+}
+
+fn static_router<M: Model + 'static>() -> Router<Arc<App<M>>> {
+    Router::new()
+        .route("/health", any(h_health))
+        .route("/f/{factory}", any(h_page))
+        .route("/assets/{name}", any(h_assets))
+        // The plain names outside /assets/, all the ones
+        // [`crate::assets::PLAIN`] holds beyond the hashed ones.
+        .route("/crates/{*rest}", any(h_plain))
+        .route("/vendor/{*rest}", any(h_plain))
+        .fallback(|| async { page_gone() })
+}
+
 impl<M: Model + 'static> App<M> {
     pub fn new(model: M, store: Store, workshop: Workshop, limits: WizardLimits) -> App<M> {
         App {
@@ -358,6 +426,7 @@ impl<M: Model + 'static> App<M> {
             clock: Box::new(now),
             running: Mutex::new(HashSet::new()),
             filing: Mutex::new(HashMap::new()),
+            static_router: OnceLock::new(),
         }
     }
 
@@ -464,58 +533,64 @@ impl<M: Model + 'static> App<M> {
 
     pub async fn handle<B>(self: Arc<Self>, req: Request<B>) -> Response<Out>
     where
-        B: Body<Data = Bytes>,
+        B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
         let method = req.method().clone();
         let path = req.uri().path().to_owned();
-        let query = req.uri().query().unwrap_or("").to_owned();
-        if method == Method::GET && path == "/health" {
-            return full(StatusCode::OK, "text/plain; charset=utf-8", "ok");
-        }
-        if method == Method::GET
-            && let Some(r) = plain(&path, req.headers())
-        {
-            return r;
-        }
         let parts = site::segments(&path);
-        match parts.as_slice() {
-            ["f", factory] if method == Method::GET => match self.sites.get(*factory) {
-                Some(site) => page(factory, site, self.workshop.landing()),
-                None => error(StatusCode::NOT_FOUND, "There is no wizard here."),
-            },
-            ["assets", _] if method == Method::GET => asset(&path, req.headers())
-                .unwrap_or_else(|| error(StatusCode::NOT_FOUND, "There is no such page.")),
-            ["api", factory, rest @ ..] => {
-                let Some(site) = self.sites.get(*factory) else {
-                    return error(StatusCode::NOT_FOUND, "There is no wizard here.");
-                };
-                let rest: Vec<String> = rest.iter().map(|s| (*s).to_owned()).collect();
-                let session = req
-                    .headers()
-                    .get(workshop::SESSION_HEADER)
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_owned);
-                let body = if method == Method::POST {
-                    match read_body(req.into_body()).await {
-                        Ok(v) => v,
-                        Err(r) => return *r,
-                    }
-                } else {
-                    json!({})
-                };
-                let call = Call {
-                    factory,
-                    site,
-                    method: &method,
-                    rest: &rest,
-                    query: &query,
-                    session: session.as_deref(),
-                    body: &body,
-                };
-                Arc::clone(&self).api(&call).await
-            }
-            _ => error(StatusCode::NOT_FOUND, "There is no such page."),
+        if let ["api", factory, rest @ ..] = parts.as_slice() {
+            let query = req.uri().query().unwrap_or("").to_owned();
+            let Some(site) = self.sites.get(*factory) else {
+                return error(StatusCode::NOT_FOUND, "There is no wizard here.");
+            };
+            let rest: Vec<String> = rest.iter().map(|s| (*s).to_owned()).collect();
+            let session = req
+                .headers()
+                .get(workshop::SESSION_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let body = if method == Method::POST {
+                match read_body(req.into_body()).await {
+                    Ok(v) => v,
+                    Err(r) => return *r,
+                }
+            } else {
+                json!({})
+            };
+            let call = Call {
+                factory,
+                site,
+                method: &method,
+                rest: &rest,
+                query: &query,
+                session: session.as_deref(),
+                body: &body,
+            };
+            return Arc::clone(&self).api(&call).await;
+        }
+        // A HEAD on the page side answers here, before the table: every
+        // arm takes GET and gives the rest the page 404, and axum's
+        // route future empties the body of any HEAD it answers at the
+        // top level (its RouteFuture poll), while the kept sample pins
+        // the body in-process. hyper never sent a HEAD body on the wire,
+        // so what the client sees does not change.
+        if method == Method::HEAD {
+            return page_gone();
+        }
+        // Everything that is not the api and not a HEAD answers from the
+        // route table (#2091).
+        let mut svc = self
+            .static_router
+            .get_or_init(|| static_router::<M>())
+            .clone()
+            .with_state(Arc::clone(&self));
+        let (parts, body) = req.into_parts();
+        let areq = AxumRequest::from_parts(parts, axum::body::Body::new(body));
+        // The table is always ready, and its answer is the whole reply.
+        match svc.call(areq).await {
+            Ok(r) => r,
+            Err(e) => match e {},
         }
     }
 
@@ -839,7 +914,7 @@ impl<M: Model + 'static> App<M> {
                 }
             }
         });
-        let mut r = Response::new(Lines(rx).boxed());
+        let mut r = Response::new(axum::body::Body::new(Lines(rx)));
         let h = r.headers_mut();
         h.insert(
             header::CONTENT_TYPE,
