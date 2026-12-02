@@ -91,6 +91,7 @@ fn the_list_holds_every_kind() {
         "field",
         "file",
         "flag",
+        "gateway-content-type",
         "gateway-header",
         "gateway-passthrough",
         "gateway-route",
@@ -155,6 +156,12 @@ fn authorization_surface(body: &str) -> BTreeSet<String> {
             r#"fn split(path: &str) -> Option<(&str, &str)> {{
     let _ = "v1/";
     None
+}}
+fn refuse() {{
+    let _ = "application/json";
+}}
+fn static_router() {{
+    refuse_problem();
 }}
 async fn h_forward(gw: Gateway, req: Request) -> Response {{
 {body}}}"#

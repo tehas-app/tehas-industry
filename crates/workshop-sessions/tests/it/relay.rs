@@ -146,6 +146,10 @@ async fn a_gateway_that_cannot_be_reached_is_a_502_without_the_key() {
     let mut answer = String::new();
     pi.read_to_string(&mut answer).await.unwrap();
     assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
+    assert!(
+        answer.contains("content-type: text/plain; charset=utf-8"),
+        "{answer}"
+    );
     assert!(!answer.contains(KEY), "{answer}");
 }
 
@@ -182,6 +186,10 @@ async fn a_gateway_that_never_answers_is_a_502_at_the_bound() {
     .expect("the relay answered within 5 s")
     .unwrap();
     assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
+    assert!(
+        answer.contains("content-type: text/plain; charset=utf-8"),
+        "{answer}"
+    );
     assert!(answer.contains("did not answer in time"), "{answer}");
     assert!(!answer.contains(KEY), "{answer}");
     let took = started.elapsed();

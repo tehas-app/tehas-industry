@@ -20,7 +20,7 @@ use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
-use hyper::header::{AUTHORIZATION, HOST, HeaderMap, HeaderName, HeaderValue};
+use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Request, Response, StatusCode, Uri};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -185,11 +185,19 @@ fn drop_hop(headers: &mut HeaderMap) {
     }
 }
 
+/// The relay's own refusals, for pi to show a person: plain text, now
+/// with the content type it always meant (#2093). The relay is plumbing
+/// to the gateway, not an industry API, so these do not take the
+/// problem shape.
 fn refuse(status: StatusCode, why: &'static str) -> Response<Out> {
     let body = Full::new(Bytes::from_static(why.as_bytes()))
         .map_err(|never| match never {})
         .boxed();
     let mut r = Response::new(body);
     *r.status_mut() = status;
+    r.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
     r
 }
