@@ -1,0 +1,28 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json",
+    "x-upstream": null,
+    "retry-after": null
+  },
+  "body": {
+    "object": "list",
+    "data": [
+      {
+        "id": "chat",
+        "object": "model",
+        "owned_by": "a"
+      },
+      {
+        "id": "coder",
+        "object": "model",
+        "owned_by": "a"
+      },
+      {
+        "id": "vision",
+        "object": "model",
+        "owned_by": "a"
+      }
+    ]
+  }
+}

@@ -7,12 +7,13 @@
 //! routes::` writes them again; without it a sample that differs fails its
 //! test. The shapes a live relay makes while it streams are asserted in
 //! `proxy.rs`; here every arm that a request can reach answers once, so a
-//! snapshot is one call's shape, not a race. Two arms of `handle` have no
-//! sample because no setup reaches them: the 400 "cannot forward this
-//! request" is the request builder's own error, which nothing hyper
-//! admits as a request can make, and the 502 "the model server's token
+//! snapshot is one call's shape, not a race. One arm of `handle` has no
+//! sample because no setup reaches it: the 502 "the model server's token
 //! cannot be sent" needs a token that `config` would accept, while
-//! `config` accepts only what a header value can hold.
+//! `config` accepts only what a header value can hold. The 400 "cannot
+//! forward this request" keeps one, made by setting on a parsed config a
+//! URL the parse refuses, and the models call past such a server keeps
+//! one too.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -58,6 +59,7 @@ const ALL: &[&str] = &[
     "gateway.models.down.json",
     "gateway.models.fanout.json",
     "gateway.models.passthrough.json",
+    "gateway.models.refused-url.json",
     "gateway.refuse.no-key.json",
     "gateway.refuse.no-pool.json",
     "gateway.refuse.not-v1.json",
@@ -267,8 +269,9 @@ async fn stalled() -> SocketAddr {
 
 struct Gw {
     addr: SocketAddr,
-    /// Held so the gateway's records have somewhere to go.
-    _records: mpsc::UnboundedReceiver<gateway::records::Record>,
+    /// The gateway's records: held so they have somewhere to go, and read
+    /// where a test asks what was recorded.
+    records: mpsc::UnboundedReceiver<gateway::records::Record>,
 }
 
 /// `main` on `servers` as written (the first with a token), `empty` with no
@@ -327,7 +330,7 @@ async fn gw_start(config: Config) -> Gw {
     let addr = listener.local_addr().unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(Gateway::new(config, tx, InFlight::default()).serve(listener));
-    Gw { addr, _records: rx }
+    Gw { addr, records: rx }
 }
 
 /// [`gateway_of`] with each server's URL as given and the models it names,
@@ -738,7 +741,8 @@ async fn a_server_that_never_sends_a_head_answers_as_it_does() {
 async fn a_server_url_a_parse_refused_answers_the_400() {
     // `Config::parse` refuses a URL a request cannot be made with
     // (#2119). Set one on a parsed config to reach the backstop arm:
-    // the caller gets the 400 and the connection task stands.
+    // the caller gets the 400, it is recorded like the other refusals
+    // (#2126), and the connection task stands.
     let mut config = Config::parse(
         &config_text(vec![
             "{ url = \"http://192.0.2.7:8080/v1\", token_env = \"TOKEN\" }".into(),
@@ -750,7 +754,7 @@ async fn a_server_url_a_parse_refused_answers_the_400() {
     config.pools.get_mut("main").unwrap().servers[0]
         .url
         .push('<');
-    let gw = gw_start(config).await;
+    let mut gw = gw_start(config).await;
     check(
         "gateway.400.cannot-forward.json",
         &ask(
@@ -763,6 +767,13 @@ async fn a_server_url_a_parse_refused_answers_the_400() {
         )
         .await,
     );
+    let record = gw
+        .records
+        .try_recv()
+        .expect("the 400 is recorded like the other refusals");
+    assert_eq!(record.status, 400);
+    assert_eq!(record.pool, "main");
+    assert_eq!(record.caller, "factory-a");
 }
 
 #[tokio::test]
@@ -774,6 +785,35 @@ async fn a_models_call_of_a_pool_that_does_not_route_by_model_goes_to_a_server()
     let gw = gateway_at(&[(&format!("http://{}/v1", up.addr), None)]).await;
     check(
         "gateway.models.passthrough.json",
+        &ask(&gw, "GET", "/main/v1/models", Some(KEY), &[], "").await,
+    );
+    assert_eq!(up.seen()[0].path, "/v1/models");
+}
+
+#[tokio::test]
+async fn a_models_call_goes_on_past_a_server_it_cannot_make_a_request_to() {
+    // `Config::parse` admits none of these URLs, so set one on a parsed
+    // config: that server is not asked, as one that does not answer, and
+    // the next server's list is the answer (#2126).
+    let up = upstream(MODELS_A).await;
+    let mut config = Config::parse(
+        &config_text(vec![
+            "{ url = \"http://192.0.2.7:8080/v1\", models = [\"chat\"] }".into(),
+            format!(
+                "{{ url = \"http://{}/v1\", models = [\"chat\", \"coder\", \"vision\"] }}",
+                up.addr
+            ),
+        ])
+        .await,
+        test_env,
+    )
+    .unwrap();
+    config.pools.get_mut("main").unwrap().servers[0]
+        .url
+        .push('<');
+    let gw = gw_start(config).await;
+    check(
+        "gateway.models.refused-url.json",
         &ask(&gw, "GET", "/main/v1/models", Some(KEY), &[], "").await,
     );
     assert_eq!(up.seen()[0].path, "/v1/models");
