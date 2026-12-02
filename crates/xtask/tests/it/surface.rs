@@ -496,6 +496,85 @@ fn serve(method: &Method, path: &str, parts: &[&str], get: bool) {
     );
 }
 
+/// The error of reading `body`, a one-function file, as its routes.
+fn route_read_err(body: &str) -> String {
+    let dir = testing::TestDir::new("xtask-surface-unreadable");
+    std::fs::write(dir.join("web.rs"), body).unwrap();
+    let code = xtask::surface::code::Code::load(&dir, &["web.rs"]).unwrap();
+    xtask::surface::routes::routes(&code, "web.rs", "serve", "/")
+        .err()
+        .unwrap_or_else(|| panic!("read what it must not: {body}"))
+}
+
+/// A `.route` registration the reader cannot read stops it with the file
+/// and the line named, rather than dropping its route without a word.
+#[test]
+fn an_unreadable_route_registration_stops_the_reader_naming_the_line() {
+    for (src, why) in [
+        (
+            "fn serve() {\n    router.route(other::P, get(h));\n}\n",
+            "its path is not a literal or a const of this file naming it",
+        ),
+        (
+            "fn serve() {\n    router.route(NOT_A_PATH, get(h));\n}\n",
+            "its path is not a literal or a const of this file naming it",
+        ),
+        (
+            "fn serve() {\n    router.route(\"/x\", get(h).post(h2));\n}\n",
+            "its handler is not get(), post() or any()",
+        ),
+        (
+            "fn serve() {\n    router.route(\"/x\", other(h));\n}\n",
+            "its handler is not get(), post() or any()",
+        ),
+        (
+            "fn serve() {\n    router.route(\"/x\");\n}\n",
+            "its arguments are not the path and the handler",
+        ),
+    ] {
+        let err = route_read_err(src);
+        assert_eq!(
+            err,
+            format!("web.rs:2: serve cannot read .route: {why}"),
+            "{src}"
+        );
+    }
+    for what in ["nest", "route_service"] {
+        let src = format!("fn serve() {{\n    router.{what}(\"/x\", inner);\n}}\n");
+        let err = route_read_err(&src);
+        assert_eq!(
+            err,
+            format!("web.rs:2: serve cannot read .{what}: it registers routes this cannot read"),
+            "{src}"
+        );
+    }
+}
+
+/// Registrations a route table makes are read: the literal and the const
+/// of the same file, the `get` and `post` and `any` wrappers, and each
+/// matchit `{name}` as the placeholder a binding gets. A chain reads
+/// every registration in it.
+#[test]
+fn route_table_registrations_are_read() {
+    let dir = testing::TestDir::new("xtask-surface-table");
+    std::fs::write(
+        dir.join("web.rs"),
+        "const P_LANDING: &str = \"/landing/{n}\";\n\
+         fn serve() {\n\
+         \x20   let r = router.route(\"/health\", get(h))\n\
+         \x20       .route(P_LANDING, any(h2))\n\
+         \x20       .route(\"/take\", post(h3));\n\
+         }\n",
+    )
+    .unwrap();
+    let code = xtask::surface::code::Code::load(&dir, &["web.rs"]).unwrap();
+    let found = xtask::surface::routes::routes(&code, "web.rs", "serve", "/").unwrap();
+    assert_eq!(
+        found.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["ANY /landing/<n>", "GET /health", "POST /take",]
+    );
+}
+
 #[test]
 fn a_factory_api_module_it_does_not_read_stops_it() {
     use xtask::surface::factory_api::{MODULES, lines};

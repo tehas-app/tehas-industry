@@ -62,7 +62,8 @@ hyper-rustls = { version = "0.27", default-features = false, features = ["http1"
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 minisign-verify = "0.2"
 pdf-extract = "0.12.1"
-proc-macro2 = "1"
+# `span-locations`: the surface reader names the line of what it cannot read.
+proc-macro2 = { version = "1", features = ["span-locations"] }
 quick-xml = "0.42.0"
 regex = "1"
 ring = "0.17"
