@@ -64,6 +64,9 @@ serde.workspace = true
 # The prototype's oracle kit is checked against its hash list.
 sha2.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }
+# The gated-route test reads the surface's own route table, the one owner
+# of the route list (#2189).
+xtask = { path = "../xtask" }
 
 [lints]
 workspace = true
