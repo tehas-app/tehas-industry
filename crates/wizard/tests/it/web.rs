@@ -594,9 +594,23 @@ async fn the_served_socket_answers_from_the_table() {
             (status, headers, bytes)
         }
     };
-    let (s, _, b) = get("/health".into(), "GET").await;
+    let (s, hd, b) = get("/health".into(), "GET").await;
     assert_eq!(s, 200);
     assert_eq!(b.as_ref(), b"ok");
+    for (name, value) in [
+        ("cache-control", "no-store"),
+        ("x-content-type-options", "nosniff"),
+        ("referrer-policy", "no-referrer"),
+        ("content-security-policy", "default-src 'none'; frame-ancestors 'none'"),
+    ] {
+        assert_eq!(hd.get(name).unwrap().to_str().unwrap(), value, "{name}");
+    }
+    let (s, _, b) = get("/api/acme/drafts".into(), "GET").await;
+    assert_eq!(s, 401);
+    assert_eq!(
+        b.as_ref(),
+        br#"{"error":"Sign in to carry on. Your drafts are kept.","sign_in":true}"#
+    );
     let (s, gh, b) = get("/no/such/page".into(), "GET").await;
     assert_eq!(s, 404);
     assert_eq!(b.as_ref(), br#"{"error":"There is no such page."}"#);
