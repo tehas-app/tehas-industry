@@ -2105,7 +2105,7 @@ async fn a_percent_stays_a_percent_in_a_name() {
 
 #[tokio::test]
 async fn an_error_says_its_whole_sentence() {
-    fn says(got: &Got, status: u16, sentence: &str) {
+    fn says(got: Got, status: u16, sentence: &str) {
         assert_eq!(got.status, status, "{}", got.body);
         assert_eq!(got.json(), json!({"error": sentence}), "{sentence}");
         assert_eq!(got.header("content-type"), Some("application/json"));
