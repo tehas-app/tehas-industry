@@ -6,12 +6,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use redact::Known;
 use testing::{TestDir, write_exe};
 use tokio::sync::broadcast;
 use workshop_sessions::line::Kind;
 use workshop_sessions::pacer::{Input, Schedule};
-use workshop_sessions::scrub::Scrub;
-use workshop_sessions::session::{Session, Spec, pi_args};
+use workshop_sessions::session::{KeptEnv, Session, Spec, pi_args};
 use workshop_sessions::shell::PiShell;
 use workshop_sessions::shift;
 
@@ -107,7 +107,7 @@ fn start(d: TestDir, shell: Option<PiShell>, pass_max_age: Option<u32>) -> Runni
         )],
         state,
         skills: d.path().join("skills"),
-        scrub: Scrub::default(),
+        scrub: Known::default(),
         passed: None,
         shell,
         pass_max_age,
@@ -115,6 +115,7 @@ fn start(d: TestDir, shell: Option<PiShell>, pass_max_age: Option<u32>) -> Runni
     let (notify, _) = broadcast::channel(64);
     let session = Session::start(
         spec,
+        KeptEnv::read(|k| std::env::var(k).ok()),
         store.clone(),
         Schedule::default(),
         shift::millwright(8, 56000),

@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use model_client::{Answer, Call, Failure, Model};
+use model_client::{Answer, Call, Failure, Message, Model, Part, Tool};
 use serde_json::{Value, json};
 use wizard::Store;
 use wizard::Token;
@@ -21,7 +21,7 @@ use wizard::tools::Tools;
 #[derive(Default)]
 pub struct Script {
     answers: Mutex<VecDeque<Answer>>,
-    pub asked: Mutex<Vec<Vec<Value>>>,
+    pub asked: Mutex<Vec<Vec<Message>>>,
     pub offered: Mutex<Vec<Vec<String>>>,
 }
 
@@ -41,7 +41,7 @@ impl Script {
         self.offered.lock().unwrap().clone()
     }
 
-    pub fn asked(&self) -> Vec<Vec<Value>> {
+    pub fn asked(&self) -> Vec<Vec<Message>> {
         self.asked.lock().unwrap().clone()
     }
 
@@ -51,20 +51,64 @@ impl Script {
 }
 
 impl Model for Script {
-    async fn ask(&self, messages: &[Value], tools: &[Value]) -> Result<Answer, Failure> {
+    async fn ask(&self, messages: &[Message], tools: &[Tool]) -> Result<Answer, Failure> {
         self.asked.lock().unwrap().push(messages.to_vec());
-        self.offered.lock().unwrap().push(
-            tools
-                .iter()
-                .map(|t| t["function"]["name"].as_str().unwrap_or("").to_owned())
-                .collect(),
-        );
+        self.offered
+            .lock()
+            .unwrap()
+            .push(tools.iter().map(|t| t.name.clone()).collect());
         self.answers
             .lock()
             .unwrap()
             .pop_front()
             .ok_or(Failure::Other)
     }
+}
+
+/// The content of a system message, as the model was given it.
+pub fn system(message: &Message) -> &str {
+    match message {
+        Message::System(text) => text,
+        other => panic!("not a system message: {other:?}"),
+    }
+}
+
+/// The content of a tool result, as the model was given it.
+pub fn tool_result(message: &Message) -> &str {
+    match message {
+        Message::ToolResult { content, .. } => content,
+        other => panic!("not a tool result: {other:?}"),
+    }
+}
+
+/// Every word of a request: the prompts, the person's lines, the
+/// assistant's words and call arguments, and the tool results. A test looks
+/// for a phrase in it, or for one that must not be there.
+pub fn all_text(messages: &[Message]) -> String {
+    messages
+        .iter()
+        .map(|m| match m {
+            Message::System(text) | Message::User(text) => text.clone(),
+            Message::UserContent(parts) => parts
+                .iter()
+                .map(|p| match p {
+                    Part::Text(text) => text.clone(),
+                    Part::ImageUrl(url) => url.clone(),
+                })
+                .collect::<Vec<String>>()
+                .join(" "),
+            Message::Assistant { text, calls } => {
+                let mut words = text.clone().unwrap_or_default();
+                for c in calls {
+                    words.push_str(&c.name);
+                    words.push_str(&c.args.to_string());
+                }
+                words
+            }
+            Message::ToolResult { id, content } => format!("{id} {content}"),
+        })
+        .collect::<Vec<String>>()
+        .join("\n")
 }
 
 pub fn call(name: &str, args: Value) -> Call {
@@ -95,6 +139,11 @@ pub fn says(text: &str) -> Answer {
 
 pub fn memory_call() -> Call {
     call("search_memory", json!({"topic": "token panel"}))
+}
+
+/// The call of `offer_choices` with these buttons.
+pub fn offer(choices: Value) -> Call {
+    call("offer_choices", json!({"choices": choices}))
 }
 
 pub fn propose_call() -> Call {
@@ -187,7 +236,7 @@ pub fn store(dir: &Path) -> Store {
 pub struct Shared(pub Arc<Script>, pub Option<Arc<tokio::sync::Semaphore>>);
 
 impl Model for Shared {
-    async fn ask(&self, messages: &[Value], tools: &[Value]) -> Result<Answer, Failure> {
+    async fn ask(&self, messages: &[Message], tools: &[Tool]) -> Result<Answer, Failure> {
         if let Some(gate) = &self.1 {
             gate.acquire().await.map_err(|_| Failure::Other)?.forget();
         }

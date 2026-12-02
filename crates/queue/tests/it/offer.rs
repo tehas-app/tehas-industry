@@ -2,7 +2,7 @@ use queue::ticket::{Hold, Ticket, may_change, may_withdraw};
 
 fn held() -> Ticket {
     Ticket::Held(Hold {
-        by: "janit".into(),
+        by: "jules".into(),
         reason: "later".into(),
         waited_on: Vec::new(),
     })

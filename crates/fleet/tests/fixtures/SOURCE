@@ -10,7 +10,3 @@ plan.hex  HMAC-SHA256 over plan.bin with the key bytes 0 to 31, as
 
 A change to the serialiser or the plan type changes these on purpose:
 remake both and name the new commit here.
-
-report.txt  the lines of fixture_report() in tests/it/report.rs, one per line
-            with a trailing newline: written by hand from the report's
-            wording. A change to the wording changes it on purpose.

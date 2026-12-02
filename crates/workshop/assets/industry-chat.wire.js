@@ -43,11 +43,20 @@ function json(text) {
   }
 }
 
+/**
+ * A post's answer: the status, and the body as JSON, or `{}` when it does
+ * not read. What the chat page reads: `error` says in words why it failed
+ * (`site::error` and the unreachable case below), `holder` names who has
+ * the controls on a 423 and on a taken control, and `order` says the
+ * answer carries the queue itself, as `queue_json` writes it.
+ * @typedef {{ status: number, answer: { error?: string, holder?: string, order?: unknown } }} Post
+ */
+
 // A press to tab `current`, its body as JSON, an empty one when there is
 // none. Every status is an answer the caller says; a request that never
 // reached the server answers status 0, so every caller gets its button back
 // and says why.
-/** @returns {Promise<{ status: number, answer: any }>} */
+/** @returns {Promise<Post>} */
 export async function post(current, path, body) {
   try {
     const r = await press(api(current, path), {

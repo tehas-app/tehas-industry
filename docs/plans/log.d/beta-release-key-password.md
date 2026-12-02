@@ -1,0 +1,1 @@
+| 2026-11-25 | release.yml gives the signing key its password on standard input, so no secret sits in a command line, and its header says no other workflow names the signing secrets. Release infrastructure, not a plan step | beta/release-key-password |

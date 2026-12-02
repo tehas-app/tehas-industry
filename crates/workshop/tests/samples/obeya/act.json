@@ -5,7 +5,7 @@
     "issue": 432,
     "title": "Issue 432",
     "url": "https://github.com/acme/acme-web/issues/432",
-    "you": "janit",
+    "you": "jules",
     "managed": true,
     "state": {
       "says": "Assigned to be worked on",
@@ -64,8 +64,8 @@
         "id": 1,
         "at": 0,
         "kind": "press",
-        "who": "janit",
-        "text": "janit assigned this to be worked on",
+        "who": "jules",
+        "text": "jules assigned this to be worked on",
         "logged": "https://fake.test/fake/project/n/comment-2"
       }
     ],
@@ -77,7 +77,7 @@
       {
         "id": "opened",
         "at": 1000000,
-        "who": "janit",
+        "who": "jules",
         "kind": "opened",
         "text": "Shaped with the ticket wizard.\n\nWhat issue 432 asks for.",
         "url": "https://github.com/acme/acme-web/issues/432",
@@ -87,19 +87,19 @@
       {
         "id": "2",
         "at": 1000000,
-        "who": "janit",
+        "who": "jules",
         "kind": "",
-        "text": "janit assigned this to be worked on.",
+        "text": "jules assigned this to be worked on.",
         "url": "https://github.com/acme/acme-web/issues/432#issuecomment-2",
         "more": 0,
-        "html": "<p>janit assigned this to be worked on.</p>"
+        "html": "<p>jules assigned this to be worked on.</p>"
       }
     ],
     "changes_unread": false,
     "pending": {
       "kind": "start",
       "choice": null,
-      "by": "janit",
+      "by": "jules",
       "at": 0,
       "stale": false
     },

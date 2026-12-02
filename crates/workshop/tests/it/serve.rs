@@ -2,6 +2,8 @@
 //! fake-pi, a fake MCP server, a fake GitHub and a fake `ssh` for the gate.
 
 use mcp::FactoryTool;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -116,6 +118,7 @@ fn setup(mcp_url: &str) -> Setup {
     std::fs::create_dir_all(d.path().join("state")).unwrap();
     std::fs::create_dir_all(d.path().join("log")).unwrap();
     std::fs::create_dir_all(d.path().join("bin")).unwrap();
+    std::fs::create_dir_all(d.path().join("home")).unwrap();
     Setup {
         d,
         repo,
@@ -125,6 +128,11 @@ fn setup(mcp_url: &str) -> Setup {
 }
 
 impl Setup {
+    /// serve's HOME, where it writes pi's settings.
+    fn home(&self) -> PathBuf {
+        self.d.path().join("home")
+    }
+
     fn secrets(&self) -> PathBuf {
         let s = self.d.path().join("secrets");
         std::fs::create_dir_all(&s).unwrap();
@@ -200,7 +208,7 @@ impl Setup {
     }
 
     fn command(&self, secrets: &Path, github: &str) -> tokio::process::Command {
-        let mut c = tokio::process::Command::new(env!("CARGO_BIN_EXE_industry-workshop"));
+        let mut c = tokio::process::Command::from(crate::program::workshop(&self.home()));
         let bin = self.d.path().join("bin");
         c.arg("serve")
             .arg("--repo")
@@ -371,9 +379,18 @@ impl Setup {
     /// ago, and another test can bind it first, so when serve cannot listen
     /// there it starts again on another one, as `free_port` asks.
     async fn serve(&self, secrets: &Path, github: &str) -> Served {
+        self.serve_with(secrets, github, &[]).await
+    }
+
+    /// `serve` with `env` set too, in the child alone.
+    async fn serve_with(&self, secrets: &Path, github: &str, env: &[(&str, &OsStr)]) -> Served {
         let toml = self.repo.join("industry.toml");
         for _ in 0..10 {
-            let mut child = self.command(secrets, github).spawn().unwrap();
+            let mut child = self
+                .command(secrets, github)
+                .envs(env.iter().copied())
+                .spawn()
+                .unwrap();
             let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
             let mut said = String::new();
             let listening = tokio::time::timeout(Duration::from_secs(30), async {
@@ -544,14 +561,14 @@ async fn serves_a_factory_end_to_end() {
                 json!({"events": [], "next": "c1"}),
             ),
     );
-    let page = json!({"data": {"repository": {"issues": {
-        "pageInfo": {"hasNextPage": false, "endCursor": null},
-        "nodes": [{"__typename": "Issue", "number": 9, "title": "Fix <b>map</b>",
-                   "state": "OPEN", "body": "", "labels": {"nodes": [{"name": "tehas:ready"}]},
-                   "subIssues": {"nodes": []}, "comments": {"nodes": []},
-                   "closedByPullRequestsReferences": {"nodes": []}}]}}}});
+    // Issue 9, open and ready, as the board's question of the open work
+    // reads it. GitHub answers no GraphQL question anonymously, so the fake
+    // writes the node in the question's shape (tickets::digest_fields,
+    // beside_fields and board::item_fields), not from a recording.
+    let mut nine = fake::OpenIssue::new(9, "Fix <b>map</b>");
+    nine.labels = vec!["tehas:ready".to_owned()];
     let gh = fake::start(fake::Script {
-        pages: vec![page],
+        open_work: Some(vec![nine]),
         ..Default::default()
     });
     let s = setup(&mcp.url);
@@ -588,28 +605,20 @@ async fn serves_a_factory_end_to_end() {
     );
     assert!(headers.get("set-cookie").is_none(), "{headers:?}");
 
-    // The queue is read through tehas's ports (I4 slice 18): the board's
-    // question is the adapter's, which the shared stand-in does not answer,
-    // so the sync pauses in our words and sends the factory no order. The
-    // queue's sync itself is tested on tehas's fake World (workshop-sync's
-    // queue_ports and github tests), and the board's questions on the
-    // adapter's replays.
+    // The queue is read from GitHub, and the rule's ranking goes to the
+    // factory as its start order.
     let mut q = Value::Null;
     for _ in 0..200 {
         q = serde_json::from_str(&s.ask("GET", "/api/acme-web/queue", None).await.1).unwrap();
-        if !q["paused"].is_null() {
+        if !q["view"].is_null() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let paused = q["paused"].as_str().unwrap_or_default();
-    assert!(paused.starts_with("the open tickets' read: "), "{q}");
+    assert_eq!(q["view"]["loose"]["9"]["title"], "Fix <b>map</b>", "{q}");
+    assert_eq!(q["next"], json!([9]));
     assert!(
-        !paused.contains("GraphQL"),
-        "our words, never GitHub's: {q}"
-    );
-    assert!(
-        !gate_asked(&s).contains("factory order acme-web --issues"),
+        gate_asked(&s).contains("factory order acme-web --issues 9 --only"),
         "{}",
         gate_asked(&s)
     );
@@ -650,8 +659,73 @@ async fn serves_a_factory_end_to_end() {
     assert!(hosts.contains(fake::TOKEN));
 }
 
-/// `Scrub` has tests of its own. This one is of the wiring: that what serve
-/// reads and what it mints reach the session's `Scrub`.
+/// pi's settings are written under the HOME serve is given, and so never
+/// under the user's real home when a test runs serve.
+#[tokio::test]
+async fn pi_s_settings_are_written_under_serve_s_home() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let gh = fake::start(fake::Script::default());
+    let s = setup(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let _served = s.serve(&secrets, &gh.url).await;
+    let settings = s.home().join(".pi/agent/settings.json");
+    let mut doc = Value::Null;
+    for _ in 0..600 {
+        if let Ok(text) = std::fs::read_to_string(&settings)
+            && let Ok(v) = serde_json::from_str::<Value>(&text)
+        {
+            doc = v;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        doc["shellPath"],
+        env!("CARGO_BIN_EXE_industry-workshop"),
+        "{}: {doc}",
+        settings.display()
+    );
+}
+
+/// A variable that is not Unicode stops nothing, whether pi would get it or
+/// not. One of the four is left out, and the others still reach pi.
+#[tokio::test]
+async fn serve_starts_pi_when_a_variable_is_not_unicode() {
+    let gh = fake::start(fake::Script::default());
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let bad = OsStr::from_bytes(b"bad-\xff");
+    let env = [
+        ("LANG", bad),
+        ("INDUSTRY_TEST_UNRELATED", bad),
+        ("USER", OsStr::new("ann")),
+    ];
+    let _served = s.serve_with(&s.secrets(), &gh.url, &env).await;
+
+    let pid = s.d.path().join("log/pid-1");
+    let mut environ = Vec::new();
+    for _ in 0..200 {
+        if let Ok(pid) = std::fs::read_to_string(&pid)
+            && let Ok(e) = std::fs::read(format!("/proc/{}/environ", pid.trim()))
+            && !e.is_empty()
+        {
+            environ = e;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let vars: Vec<&[u8]> = environ.split(|b| *b == 0).collect();
+    let has = |start: &str| vars.iter().any(|v| v.starts_with(start.as_bytes()));
+    assert!(has("PATH="), "pi was started with its PATH");
+    assert!(vars.contains(&format!("HOME={}", s.home().display()).as_bytes()));
+    assert!(vars.contains(&b"USER=ann".as_slice()));
+    assert!(!has("LANG="), "a value that is not Unicode is left out");
+    assert!(!has("INDUSTRY_TEST_UNRELATED="), "never pi's to read");
+}
+
+/// `redact::Known` has tests of its own. This one is of the wiring: that what serve
+/// reads and what it mints reach the session's `Known`.
 #[tokio::test]
 async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
     let gh = fake::start(fake::Script::default());

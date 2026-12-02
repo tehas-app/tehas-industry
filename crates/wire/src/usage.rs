@@ -10,8 +10,7 @@ use serde::{Deserialize, Serialize};
 // A 1.0.x gate already sends each of them; the defaults keep the answer
 // readable as its version only adds fields.
 
-/// The `person` of a row that is a factory's own, or millwright's, or the
-/// concierge's.
+/// The `person` of a row that is a factory's own, or millwright's.
 pub const NO_PERSON: &str = "-";
 
 /// The requests and tokens of one factory, pool and model in one span: a

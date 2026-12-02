@@ -3,6 +3,8 @@
 
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeZone, Utc};
 use gateway::records::{Record, Tokens};
@@ -258,6 +260,157 @@ fn first_calls_on_a_new_database_all_open() {
             }
         });
     }
+}
+
+/// Each call holds the lock a while, as a large read does, so a call that
+/// asks for it while another holds it finds it held nearly always.
+const SLOW_ON_THE_OFFSET: &str = "
+    CREATE TABLE slow (x INTEGER);
+    WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 1500)
+        INSERT INTO slow SELECT x FROM n;
+    CREATE TRIGGER slow_i AFTER INSERT ON kv WHEN NEW.key = 'offset'
+        BEGIN SELECT count(*) FROM slow a, slow b; END;
+    CREATE TRIGGER slow_u AFTER UPDATE ON kv WHEN NEW.key = 'offset'
+        BEGIN SELECT count(*) FROM slow a, slow b; END;";
+
+/// Issue #1796: a caller that calls again the moment its last call commits
+/// left the lock free for only microseconds at a time, and a call waiting
+/// for it ran out its wait and failed with "database is locked".
+#[test]
+fn a_call_takes_its_turn_behind_a_caller_that_calls_again_at_once() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    append(&records, &line(1));
+    let mut first = Store::open(&d.join("usage.db")).unwrap();
+    Connection::open(d.join("usage.db"))
+        .unwrap()
+        .execute_batch(SLOW_ON_THE_OFFSET)
+        .unwrap();
+    let waited = AtomicBool::new(false);
+    let answer = std::thread::scope(|s| {
+        let looping = s.spawn(|| {
+            let started = Instant::now();
+            // Longer than a call waits, so a call that never finds the lock
+            // free fails before this stops.
+            while !waited.load(Ordering::Relaxed) && started.elapsed() < Duration::from_secs(20) {
+                first.catch_up(&records, MAX_READ_BYTES, now()).unwrap();
+            }
+        });
+        // The loop holds the lock before the second call asks for it.
+        std::thread::sleep(Duration::from_millis(200));
+        // No bound on the time it takes: on a busy host each call is slow.
+        // On the store as it was, with SQLite's wait and no turn, the call
+        // failed with "locked". Either half of the fix alone lets it pass
+        // most of the time, so the two tests below pin one half each.
+        let answer = Store::open(&d.join("usage.db"))
+            .and_then(|mut store| store.catch_up(&records, MAX_READ_BYTES, now()));
+        waited.store(true, Ordering::Relaxed);
+        looping.join().unwrap();
+        answer
+    });
+    answer.unwrap();
+    assert_eq!(today(&d).requests, 1);
+}
+
+/// The wait for a call that holds the lock is a real one, not only a turn
+/// between calls.
+#[test]
+fn a_call_waits_for_a_long_one_to_commit() {
+    let d = dir();
+    append(&d.join("records.jsonl"), &line(1));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    let mut side = Connection::open(d.join("usage.db")).unwrap();
+    let held = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let tx = side
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+            held.wait();
+            std::thread::sleep(Duration::from_millis(500));
+            tx.commit().unwrap();
+        });
+        held.wait();
+        let started = Instant::now();
+        store
+            .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+            .unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(400));
+    });
+    assert_eq!(today(&d).requests, 1);
+}
+
+/// A store that calls again at once leaves the lock free for 10 ms after each
+/// commit, timed from the commit. The clock starts before the first commit,
+/// so twenty calls in a row take at least nineteen turns, however slow the
+/// host. Without the turn they take a few milliseconds.
+#[test]
+fn calls_in_a_row_leave_the_lock_free_between_them() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    append(&records, &line(1));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    let started = Instant::now();
+    for _ in 0..20 {
+        store.catch_up(&records, MAX_READ_BYTES, now()).unwrap();
+    }
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(190), "took {took:?}");
+    assert_eq!(today(&d).requests, 1);
+}
+
+/// A call that has waited a while still looks for the lock often enough to
+/// find a short gap. The test holds the lock, frees it for 5 ms four times,
+/// 100 ms apart, and then for good. SQLite's own wait looks only every 100 ms
+/// by then, at 428, 528, 628 and 728 ms, in the middle of the holds, so it
+/// would find the lock only once it is free for good.
+#[test]
+fn a_call_that_has_waited_a_while_finds_a_short_gap() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    append(&records, &line(1));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    let side = Connection::open(d.join("usage.db")).unwrap();
+    // The test's own retake waits for the store's call, if it took a gap.
+    side.busy_timeout(Duration::from_secs(15)).unwrap();
+    let held = std::sync::Barrier::new(2);
+    let done = AtomicBool::new(false);
+    let free_for_good = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let (held, done, free_for_good) = (&held, &done, &free_for_good);
+        s.spawn(move || {
+            side.execute_batch("BEGIN IMMEDIATE").unwrap();
+            held.wait();
+            let started = Instant::now();
+            // Times from the start, so the gaps do not drift as sleeps run
+            // long.
+            let at = |ms: u64| {
+                let when = started + Duration::from_millis(ms);
+                std::thread::sleep(when.saturating_duration_since(Instant::now()));
+            };
+            for gap in [375, 475, 575, 675] {
+                at(gap);
+                side.execute_batch("COMMIT").unwrap();
+                at(gap + 5);
+                side.execute_batch("BEGIN IMMEDIATE").unwrap();
+                if done.load(Ordering::SeqCst) {
+                    side.execute_batch("COMMIT").unwrap();
+                    return;
+                }
+            }
+            at(775);
+            free_for_good.store(true, Ordering::SeqCst);
+            side.execute_batch("COMMIT").unwrap();
+        });
+        held.wait();
+        store.catch_up(&records, MAX_READ_BYTES, now()).unwrap();
+        done.store(true, Ordering::SeqCst);
+        assert!(
+            !free_for_good.load(Ordering::SeqCst),
+            "the call found none of the gaps"
+        );
+    });
+    assert_eq!(today(&d).requests, 1);
 }
 
 // --- Catching up --------------------------------------------------------------

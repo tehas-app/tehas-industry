@@ -3,14 +3,14 @@
 # the script. The script is one file, the same in every repository of the
 # tehas system; it changes in all of them together, never in one copy.
 #
-# The script runs only where .tehas/coding-standard says v2 and skips at v1,
-# except on pull requests into refactor/coding-standard-v2, the branch that
-# moves the code to v2, where it runs with --force. On a pull request it also
-# compares with the base, so a limit is not raised or a check narrowed
-# without its reason. Main is unchanged: where the script is not in the tree
-# yet, this job says so and passes, and at v1 the script itself skips.
-# Pushes to the branch get no run of their own: everything reaches it through
-# a pull request, which is checked here first.
+# The script enforces where tehas.toml's [standard] version says v2 and skips
+# at v1. On pull requests into refactor/coding-standard-v2, the branch that
+# moved the code to v2, it runs with --force. On every pull request it also
+# compares with the base, so a limit is not raised or a check narrowed without
+# its reason. On main the script enforces v2 (since a07fbaa6, 2.0.0-alpha.1);
+# where it is not in the tree, this job says so and passes. Pushes to the
+# branch get no run of their own: everything reaches it through a pull
+# request, which is checked here first.
 #
 # The org is on GitHub Free, so a private repository cannot require this
 # check: a red run warns, it does not block a merge.

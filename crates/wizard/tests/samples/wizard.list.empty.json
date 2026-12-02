@@ -1,0 +1,15 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json",
+    "cache-control": "no-store",
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+    "x-content-type-options": "nosniff"
+  },
+  "body": {
+    "login": "ann",
+    "can_file": true,
+    "audience": "This will be public on GitHub.",
+    "drafts": []
+  }
+}

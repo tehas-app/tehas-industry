@@ -5,7 +5,7 @@
     "issue": 431,
     "title": "Issue 431",
     "url": "https://github.com/acme/acme-web/issues/431",
-    "you": "janit",
+    "you": "jules",
     "managed": true,
     "state": {
       "says": "Stopped, needs a person",
@@ -71,7 +71,7 @@
       {
         "id": "opened",
         "at": 1000000,
-        "who": "janit",
+        "who": "jules",
         "kind": "opened",
         "text": "Shaped with the ticket wizard.\n\nWhat issue 431 asks for.",
         "url": "https://github.com/acme/acme-web/issues/431",

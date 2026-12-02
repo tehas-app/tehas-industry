@@ -27,15 +27,6 @@ pub enum FactoryTool {
 }
 
 impl FactoryTool {
-    /// The tools a dashboard key has (tehas `TEHAS_MCP_DASHBOARD_KEYS`). A
-    /// key that lists any other sees more than a dashboard shows.
-    pub const DASHBOARD: [FactoryTool; 4] = [
-        FactoryTool::Status,
-        FactoryTool::Issues,
-        FactoryTool::Endings,
-        FactoryTool::Stats,
-    ];
-
     /// Its name on the server.
     pub const fn name(self) -> &'static str {
         match self {
@@ -50,11 +41,6 @@ impl FactoryTool {
             FactoryTool::Endings => "factory_endings",
             FactoryTool::Stats => "factory_stats",
         }
-    }
-
-    /// Whether a name the server lists is a dashboard's tool.
-    pub fn on_dashboard(name: &str) -> bool {
-        FactoryTool::DASHBOARD.iter().any(|t| t.name() == name)
     }
 }
 

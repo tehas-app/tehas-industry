@@ -122,6 +122,13 @@ pub struct Disk {
 }
 
 impl Disk {
+    /// What `tehas disk [--full] --json` printed, read from the bytes it
+    /// gave, `shown` naming the command in the reason: for a caller that
+    /// runs the read itself and holds only the bytes.
+    pub fn read(shown: &str, stdout: &[u8]) -> Result<Self, String> {
+        crate::read_answer(shown, stdout, Disk::parse)
+    }
+
     pub fn parse(json: &str) -> Result<Self, Error> {
         let d: Disk = serde_json::from_str(json)?;
         let refuse = |why: String| Err(Error::Json(serde::de::Error::custom(why)));

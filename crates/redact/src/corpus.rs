@@ -1,0 +1,169 @@
+//! The shared corpus: samples of each shape, and plain lines that must stay.
+//! Public so every exit's test pushes the same list through, and a shape
+//! added here is tested at each of them. Every value is made up, and a
+//! token is joined to its prefix when asked, so no file holds one whole.
+
+use crate::Shape;
+
+/// A text that holds a secret: its shape, the whole text, and the value in
+/// it that must not survive.
+#[derive(Clone, Debug)]
+pub struct Sample {
+    pub shape: Shape,
+    pub text: String,
+    pub value: String,
+}
+
+fn sample(shape: Shape, text: String, value: &str) -> Sample {
+    Sample {
+        shape,
+        value: value.to_owned(),
+        text,
+    }
+}
+
+/// A value standing alone, padded by words.
+fn alone(shape: Shape, value: String) -> Sample {
+    sample(shape, format!("found {value} in the log"), &value)
+}
+
+/// Samples of every shape.
+pub fn secret_samples() -> Vec<Sample> {
+    let mut out = Vec::new();
+    for p in crate::GITHUB_PREFIXES.iter().take(5) {
+        out.push(alone(
+            Shape::GithubToken,
+            format!("{p}{}", "MadeUp0Tok3n".repeat(3)),
+        ));
+    }
+    out.push(alone(
+        Shape::GithubToken,
+        format!("{}{}", crate::GITHUB_PREFIXES[0], "x".repeat(16)),
+    ));
+    out.push(alone(
+        Shape::GithubFineGrained,
+        format!(
+            "{}11MADEUP0_{}",
+            crate::GITHUB_PREFIXES[5],
+            "Fake9".repeat(12)
+        ),
+    ));
+    out.push(alone(
+        Shape::GitlabToken,
+        format!("glpat-{}", "fakeGL4b".repeat(3)),
+    ));
+    out.push(alone(Shape::SlackToken, format!("xoxb-{}", "1234-made-up")));
+    out.push(alone(
+        Shape::SlackToken,
+        format!("xoxp-{}", "98765-not-real"),
+    ));
+    out.push(alone(
+        Shape::ModelKey,
+        format!("sk-{}", "madeupkey".repeat(4)),
+    ));
+    out.push(alone(
+        Shape::ModelKey,
+        format!("sk-proj-{}", "Not_A-Real1".repeat(3)),
+    ));
+    out.push(alone(
+        Shape::AwsKeyId,
+        format!("AKIA{}", "MADEUP0EXAMPLE00"),
+    ));
+
+    let body = "TWFkZVVwS2V5Qm9keU5vdEFSZWFsS2V5QXRBbGwwMDAw";
+    for label in ["RSA PRIVATE KEY", "PRIVATE KEY", "OPENSSH PRIVATE KEY"] {
+        out.push(sample(
+            Shape::PrivateKey,
+            format!("-----BEGIN {label}-----\n{body}\n{body}\n-----END {label}-----\n"),
+            body,
+        ));
+    }
+    out.push(sample(
+        Shape::PrivateKey,
+        format!("-----BEGIN EC PRIVATE KEY-----\n{body}\n{body}==\n(cut)"),
+        body,
+    ));
+    out.push(sample(
+        Shape::PrivateKey,
+        format!(r#"-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n"#),
+        body,
+    ));
+    out.push(sample(
+        Shape::PrivateKey,
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----".to_owned(),
+        "BEGIN ENCRYPTED PRIVATE KEY",
+    ));
+
+    // {"alg":"HS256"}, {"sub":"made-up"} and a made-up signature.
+    let jwt = format!(
+        "eyJ{}.eyJ{}.{}",
+        "hbGciOiJIUzI1NiJ9", "zdWIiOiJtYWRlLXVwIn0", "bWFkZS11cC1zaWduYXR1cmU"
+    );
+    out.push(alone(Shape::Jwt, jwt.clone()));
+    out.push(sample(Shape::Jwt, format!("({jwt})."), &jwt));
+    out.push(sample(
+        Shape::Bearer,
+        format!("sent Bearer {} upstream", "q1w2e3r4t5-fake"),
+        "q1w2e3r4t5-fake",
+    ));
+    out.push(sample(
+        Shape::Authorization,
+        format!("Authorization: Basic {}", "bWFkZTp1cA=="),
+        "bWFkZTp1cA==",
+    ));
+    out.push(sample(
+        Shape::Authorization,
+        format!(
+            r#"curl -H "proxy-authorization: token {}" url"#,
+            "not-real-at-all"
+        ),
+        "not-real-at-all",
+    ));
+    out.push(sample(
+        Shape::UrlPassword,
+        format!(
+            "git clone https://someone:{}@example.org/o/r",
+            "made-up-pass"
+        ),
+        "made-up-pass",
+    ));
+    for (text, value) in [
+        ("GITHUB_TOKEN=abc123madeup", "abc123madeup"),
+        (r#"{"client_secret": "s3cr3t-fake"}"#, "s3cr3t-fake"),
+        ("--password hunter2-fake --verbose", "hunter2-fake"),
+        ("export API_KEY='made up value'", "made up value"),
+    ] {
+        out.push(sample(Shape::NamedValue, text.to_owned(), value));
+    }
+    out
+}
+
+/// Lines that look a little like a secret and are not one.
+pub fn plain_lines() -> Vec<String> {
+    [
+        "risk-free sk-short task-runner",
+        "the bearer of news",
+        "theghs_word and ghp_short",
+        "sk-ssh-ed25519@openssh.com AAAAmadeup someone@host",
+        "sk-ecdsa-sha2-nistp256@openssh.com AAAAmadeup someone@host",
+        "git@github.com:o/r",
+        "https://example.org/o/r and https://example.org/a:b",
+        "max_tokens: 4096",
+        "input_tokens=9000",
+        "token_count: 12",
+        "monkey: banana",
+        "keyboard=us",
+        "crate::key::Thing",
+        "--token-file /run/f",
+        "test result: ok. 12 passed",
+        "a basic test",
+        "AKIAshort xoxb-short glpat-short",
+        "-----BEGIN PUBLIC KEY-----",
+        "-----BEGIN CERTIFICATE-----",
+        "-----END PRIVATE KEY-----",
+        "eyJ alone, a.b.c and eyJhbGciOiJIUzI1NiJ9.only-two",
+        "version 1.2.3.4",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}

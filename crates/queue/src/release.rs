@@ -588,14 +588,24 @@ pub fn refill_size(shipped: usize) -> usize {
 /// into the empty next, by Auto release's rules: urgent units first, then
 /// the rest, each in backlog order, epics whole, fixed units staying. A unit
 /// is taken when the load plus its weight is at most `size`, or the load is
-/// 0; one that does not fit is passed over and the scan goes on. None when
+/// 0; one that does not fit is passed over and the scan goes on. A unit
+/// with any of its issues in `skip` is never taken, urgent or not: an
+/// issue held is not industry's to place, and an epic with a held part
+/// stays whole where it is rather than move the held part. None when
 /// [`wants_refill`] is false or nothing can move.
-pub fn refill(board: &Board, chosen_in_next: usize, size: usize) -> Option<Plan> {
+pub fn refill(
+    board: &Board,
+    chosen_in_next: usize,
+    size: usize,
+    skip: &BTreeSet<u64>,
+) -> Option<Plan> {
     if !wants_refill(board, chosen_in_next) {
         return None;
     }
     let size = size.clamp(1, CAP);
-    let movable = |u: &&Unit| !u.fixed();
+    // Against all of the unit's issues: an epic's own and its parts'.
+    // A plan move writes the whole unit, so one holding a skipped issue stays.
+    let movable = |u: &&Unit| !u.fixed() && !u.issues().iter().any(|n| skip.contains(n));
     let urgent = board.backlog.iter().filter(movable).filter(|u| u.urgent());
     let rest = board.backlog.iter().filter(movable).filter(|u| !u.urgent());
     let mut taken: Vec<Pin> = Vec::new();
@@ -807,8 +817,9 @@ pub fn due(handled: Option<Version>, latest: Version) -> Due {
 }
 
 /// [`strays`], leaving out every issue in `skip`: the factory's control
-/// issue, a release's tracking issue, or one in a milestone of the
-/// project's own. An epic's own issue in `skip` leaves its parts alone too.
+/// issue when it has one, a release's tracking issue, or one in a
+/// milestone of the project's own. An epic's own issue in `skip` leaves
+/// its parts alone too.
 pub fn strays_except(view: &View, slots: &Slots, skip: &BTreeSet<u64>) -> Vec<Write> {
     strays(view, slots)
         .into_iter()

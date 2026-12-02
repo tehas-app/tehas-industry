@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use github_client::app::Installation;
 use queue::login::is_login;
 use settings::{Backend, Settings, Source, envfile};
 
@@ -29,7 +30,6 @@ use super::settings_phase;
 use provision::create::Runner;
 use provision::github::{self, App};
 use provision::layout::Layout;
-use provision::layout::release;
 
 /// The app's repository permissions (spec, "App permissions"): the same
 /// seven a standalone factory's app holds. No workflows, no administration,
@@ -366,12 +366,10 @@ pub fn poll<R: Runner>(
 }
 
 /// `owner/name` of a GitHub URL as git takes it: `git@github.com:o/n.git`,
-/// `ssh://git@github.com/o/n.git` or `https://github.com/o/n`.
+/// `ssh://git@github.com/o/n.git`, the `ssh.github.com` forms (port 443 or
+/// default) or `https://github.com/o/n`.
 fn github_repo(url: &str) -> Option<String> {
-    let rest = url
-        .strip_prefix("git@github.com:")
-        .or_else(|| url.strip_prefix("ssh://git@github.com/"))
-        .or_else(|| url.strip_prefix("https://github.com/"))?;
+    let rest = github_client::remote_repo_path(url)?;
     let rest = rest.trim_end_matches('/');
     let rest = rest.strip_suffix(".git").unwrap_or(rest);
     github_client::app::installation_path(rest).ok()?;
@@ -381,7 +379,10 @@ fn github_repo(url: &str) -> Option<String> {
 /// Every repository the app must reach, once each, in order: each factory's
 /// `TEHAS_REPO` and the `TEHAS_*_REPO` its `instance.env` sets (the
 /// improve, review, release and backlog repositories), the settings
-/// repository, and the release repositories of tehas and of industry.
+/// repository, and tehas's release repository. Industry's own releases are
+/// downloaded with no credential (tehas-industry#1824), so its repository
+/// is not among them: an App installed there would hold write access to
+/// industry's source.
 pub fn repos(s: &Settings, dir: &Path, settings_url: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut add = |r: &str| {
@@ -400,20 +401,17 @@ pub fn repos(s: &Settings, dir: &Path, settings_url: &str) -> Vec<String> {
         Source::Release { repo } => add(repo),
         Source::Checkout { .. } => add(settings::RELEASE_REPO_DEFAULT),
     }
-    add(release::REPO);
     out
 }
 
 /// The release repositories of `repos`: those industry only downloads
-/// releases from. A public one needs no installation.
+/// releases from, tehas's. A public one needs no installation.
 pub fn release_repos(s: &Settings) -> Vec<String> {
     let Backend::Incus { source, .. } = &s.backend;
-    let mut out = vec![release::REPO.to_owned()];
-    out.push(match source {
+    vec![match source {
         Source::Release { repo } => repo.clone(),
         Source::Checkout { .. } => settings::RELEASE_REPO_DEFAULT.to_owned(),
-    });
-    out
+    }]
 }
 
 /// The repositories a factory works on, once each, in order: its
@@ -505,12 +503,11 @@ fn check_app<R: Runner>(
             continue;
         }
         match github::installation(r, app, &repo) {
-            Ok(_) => {
+            Ok(Installation::On(_)) => {
                 report.lines.push(format!("{repo}: ok"));
                 reached.get_or_insert(repo);
             }
-            // GitHub answers 404 for an owner the app is not installed on.
-            Err(e) if e.trim_end().ends_with("(404)") => report.bad(format!(
+            Ok(Installation::Missing) => report.bad(format!(
                 "{repo}: missing — install: {}",
                 install_link(&slug)
             )),

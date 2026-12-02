@@ -1,6 +1,7 @@
 //! The comment millwright writes for a decision, and what it reads back from
-//! its own earlier ones. The model's text goes in with every mention broken
-//! and every HTML comment shown. Its markers, the decision the dispatcher
+//! its own earlier ones. The model's text goes in with what looks secret
+//! hidden, every mention broken and every HTML comment shown: it was read
+//! from logs, and the issue may be public. Its markers, the decision the dispatcher
 //! reads and the script's question, go beside the text, for the adapter to
 //! write ([`markers`]).
 
@@ -15,9 +16,12 @@ const NOTE_HEAD: &str = "**What a person needs to decide**";
 const QUESTION_HEAD: &str = "**The question**";
 const OPTIONS_HEAD: &str = "**The answers I see**";
 
-/// Break `@mentions` and HTML comments, so the model's text pings nobody
-/// and hides nothing.
+/// Hide what looks secret ([`redact::mask`]), then break `@mentions` and
+/// HTML comments, so the model's text leaks no token, pings nobody and
+/// hides nothing. The mask goes first, so it reads the model's text as
+/// it was written.
 pub fn defuse(text: &str) -> String {
+    let text = redact::mask(text);
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {

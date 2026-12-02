@@ -1,6 +1,6 @@
 // The small helpers every page script uses, defined once. The workshop's
-// pages, the ticket wizard and the concierge each serve this file, and their
-// scripts import it.
+// pages and the ticket wizard each serve this file, and their scripts import
+// it.
 
 export const Kit = (() => {
   // An element built with text only: what GitHub, a model or a person wrote

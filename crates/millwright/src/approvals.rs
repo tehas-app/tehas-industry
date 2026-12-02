@@ -190,6 +190,63 @@ pub fn parse_record(text: &str) -> Result<BTreeMap<u64, String>, String> {
     Ok(out)
 }
 
+/// Why `industry-millwright approvals` stopped.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// The record did not read.
+    Record(String),
+    /// The queue did not read.
+    Queue(String),
+    /// GitHub was not read.
+    NotRead(String),
+}
+
+/// What the verb gives: the record's text to write, then the lines to
+/// print. The record goes first: a digest the record does not hold would
+/// be asked again as if new.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Done {
+    pub record: String,
+    pub lines: Vec<String>,
+}
+
+/// The verb, with no file or stream of its own: `record` is the record's
+/// text (empty when there is none yet), `queue` the answer of
+/// `industry-workshop queue`, and `read` reads the waiting issues (none
+/// asked when none waits). A record that does not read stops it before
+/// anything is read: asking without it would ask again for a body that
+/// changed (rule 2).
+pub fn verb(
+    record: &str,
+    queue: &str,
+    read: impl FnOnce(&[u64]) -> Result<Vec<Waiting>, String>,
+) -> Result<Done, Stop> {
+    let asked = parse_record(record).map_err(Stop::Record)?;
+    let (order, view) = queue_of(queue).map_err(Stop::Queue)?;
+    let awaiting = queue::awaiting(&order, &view);
+    let (numbers, unread) = split(&awaiting);
+    let waiting = if numbers.is_empty() {
+        Vec::new()
+    } else {
+        read(numbers).map_err(Stop::NotRead)?
+    };
+    let digest = digest(&waiting, unread, &asked);
+    Ok(Done {
+        record: digest.record_text(),
+        lines: digest.lines(),
+    })
+}
+
+/// The queue's order and view out of `industry-workshop queue`'s answer.
+fn queue_of(text: &str) -> Result<(queue::Order, queue::View), String> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let order = serde_json::from_value(v["order"].clone()).map_err(|e| format!("order: {e}"))?;
+    // Null before the workshop's first read of GitHub: nothing is known yet,
+    // which is not the same as nothing waiting.
+    let view = serde_json::from_value(v["view"].clone()).map_err(|e| format!("view: {e}"))?;
+    Ok((order, view))
+}
+
 /// The issues to read, in queue order, at most [`READ_MAX`], and the rest.
 pub fn split(awaiting: &[u64]) -> (&[u64], &[u64]) {
     awaiting.split_at(awaiting.len().min(READ_MAX))

@@ -4,7 +4,7 @@
 
 mod file;
 
-pub use file::{group_mode_ok, group_secret, secret};
+pub use file::{group_mode_ok, group_secret, owner_mode_ok, secret};
 
 use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};

@@ -11,10 +11,11 @@ use wire::status::View;
 use workshop::alerts;
 use workshop::pages;
 use workshop::web::App;
-use workshop_sessions::pacer::Input;
 use workshop_sessions::session::{Keep, Sink};
 use workshop_sync::board::Known;
 use workshop_sync::store::Store;
+
+use crate::support::Quiet;
 
 const NOW: i64 = 1_793_280_000;
 
@@ -140,12 +141,6 @@ fn the_chat_is_told_once_when_an_alert_starts_and_when_it_ends() {
     );
 }
 
-struct Nothing;
-
-impl Sink for Nothing {
-    fn input(&self, _: Input) {}
-}
-
 fn dir() -> TestDir {
     TestDir::new("workshop-alerts")
 }
@@ -155,7 +150,7 @@ fn a_status_read_puts_the_lines_in_the_factory_chat() {
     let d = dir();
     let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
-    let sink: Arc<dyn Sink> = Arc::new(Nothing);
+    let sink: Arc<dyn Sink> = Arc::new(Quiet);
     // Only acme-web has a chat; acme-api's alert is on the page only.
     let app = App::new(
         Arc::clone(&store),

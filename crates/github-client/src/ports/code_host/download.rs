@@ -19,6 +19,7 @@
 
 use tehas_ports::{CommitId, FileName, Outcome, Passing, Sent, TagName, Unread};
 
+use super::super::issue_reads::MALFORMED;
 use super::super::outcome;
 use super::super::pools::Asked;
 use super::super::site::Handle;
@@ -38,10 +39,6 @@ pub(crate) fn tarball_path(owner: &str, name: &str, at: &CommitId) -> String {
     format!("/repos/{owner}/{name}/tarball/{}", encoded(at.as_str()))
 }
 
-fn malformed() -> Outcome {
-    Outcome::Unread(Unread::Malformed)
-}
-
 /// A redirect's target, if `answer` is a redirect; one with no target is
 /// no answer to read.
 fn redirected_to(answer: &Answer) -> Result<Option<String>, Outcome> {
@@ -52,7 +49,7 @@ fn redirected_to(answer: &Answer) -> Result<Option<String>, Outcome> {
         .headers
         .get("location")
         .and_then(|v| v.to_str().ok())
-        .ok_or_else(malformed)?;
+        .ok_or(MALFORMED)?;
     Ok(Some(location.to_owned()))
 }
 
@@ -68,7 +65,7 @@ fn elsewhere(answer: &Answer) -> Result<(), Outcome> {
             why: Passing::Server,
             sent: Sent::Maybe,
         }),
-        _ => Err(malformed()),
+        _ => Err(MALFORMED),
     }
 }
 
@@ -101,13 +98,13 @@ impl Handle {
         if asset.size > limit {
             return Err(Outcome::Unread(Unread::TooLarge));
         }
-        let id = asset.id.ok_or_else(malformed)?;
+        let id = asset.id.ok_or(MALFORMED)?;
         let size = asset.size;
         let path = asset_path(&self.shared.owner, &self.shared.name, id);
         let bytes = self.fetched(path, Some(BYTES), limit)?;
         // Fewer or more bytes than GitHub said: cut off, or not that file.
         if bytes.len() as u64 != size {
-            return Err(malformed());
+            return Err(MALFORMED);
         }
         Ok(bytes)
     }
@@ -146,11 +143,11 @@ impl Handle {
                     elsewhere(&answer)?;
                 }
                 if answer.status != 200 {
-                    return Err(malformed());
+                    return Err(MALFORMED);
                 }
                 return Ok(answer.body);
             };
-            let next = hop(&start, &at, &location).ok_or_else(malformed)?;
+            let next = hop(&start, &at, &location).ok_or(MALFORMED)?;
             ours = next.credential;
             let path = match next.url.strip_prefix(api.as_str()) {
                 Some(rest) if ours && rest.starts_with('/') => rest.to_owned(),
@@ -159,7 +156,7 @@ impl Handle {
             ask = download_ask(path, accept, limit);
             at = next.url;
         }
-        Err(malformed())
+        Err(MALFORMED)
     }
 
     /// `ask` sent to a host that is not the site's, with no credential and

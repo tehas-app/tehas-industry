@@ -56,7 +56,6 @@ pub struct Factory {
     pub me: String,
     /// `TEHAS_ALLOWED_LABELERS`.
     pub allowed: Vec<String>,
-    pub control: u64,
     /// The site's id of the factory's own App's bot account, where the
     /// factory has one (`bot` is not `me`): read by its login once a run
     /// (`run::run`), so its parks are told by id. None reads none as its.
@@ -72,7 +71,6 @@ pub const MAX_STARTS: u32 = 2;
 /// Why an issue is not for millwright now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Skip {
-    Control,
     NotParked,
     Busy(Mark),
     /// No allowed person applied `tehas:ready` or `tehas:refine` to it:
@@ -86,10 +84,6 @@ pub enum Skip {
     Decided,
     /// A person held it on GitHub: only their `tehas:ready` releases it.
     Held,
-    /// A finding about another repository of the stack: industry's
-    /// cross-project hold keeps it from starting, so millwright grants it
-    /// nothing.
-    CrossProject,
     /// Its notes or history came back cut: an approval or a park may be
     /// missing, so nothing is decided on it.
     Cut,
@@ -98,7 +92,6 @@ pub enum Skip {
 impl Skip {
     pub fn word(&self) -> &'static str {
         match self {
-            Skip::Control => "control",
             Skip::NotParked => "not-parked",
             Skip::Busy(_) => "busy",
             Skip::NotApproved => "not-approved",
@@ -106,7 +99,6 @@ impl Skip {
             Skip::Waiting => "waiting",
             Skip::Decided => "decided",
             Skip::Held => "held",
-            Skip::CrossProject => "held-cross-project",
             Skip::Cut => "cut",
         }
     }
@@ -351,9 +343,6 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
     let Some(number) = number_of(item) else {
         return Read::Skip(Skip::NotParked);
     };
-    if number == f.control {
-        return Read::Skip(Skip::Control);
-    }
     let marks = &item.ticket.digest.marks;
     let open = matches!(item.ticket.digest.state, TicketState::Open);
     if !open || !marks.contains(&NEEDS_PERSON) {
@@ -361,9 +350,6 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
     }
     if let Some(m) = marks.iter().find(|m| BUSY.contains(m)) {
         return Read::Skip(Skip::Busy(m.clone()));
-    }
-    if queue::ticket::industry::held(|m| marks.contains(m)) {
-        return Read::Skip(Skip::CrossProject);
     }
     // A window that held more may have left out an approval or a park.
     if item.ticket.history.more || item.ticket_comments().more {

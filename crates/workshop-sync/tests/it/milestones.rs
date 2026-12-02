@@ -1424,6 +1424,55 @@ async fn the_refill_waits_for_a_sync_after_the_roll_and_fills_next_once() {
 }
 
 #[tokio::test]
+async fn the_refill_never_takes_what_the_pass_skips() {
+    let d = dir("obeya-refill-skips");
+    let s = store(&d);
+    // 0.10 shipped 3 tickets, so the refill would take 3 from the backlog.
+    let r = rolled_three(&s, 3, 30..33).await;
+    // The old control issue and an issue in one of the project's own
+    // milestones sit in the backlog too, first in its order.
+    open_tickets(&r, [CONTROL, 5], Some(3));
+    let mut l = lineup(
+        &[
+            (CONTROL, Some("0.12.0")),
+            (5, Some("0.12.0")),
+            (30, Some("0.12.0")),
+            (31, Some("0.12.0")),
+            (32, Some("0.12.0")),
+        ],
+        2050,
+    );
+    l.skip.insert(5);
+    let (_, got) = keep_with(&r.sites(), &kept(), &s, 2100, Some(&l))
+        .await
+        .unwrap();
+    // Without the skip the first three in backlog order would be the
+    // control issue, 5 and 30. The pass takes only the three ordinary
+    // tickets and never a skipped one.
+    assert_eq!(got.unwrap().tickets, vec![30, 31, 32]);
+    assert_eq!(
+        r.wrote(),
+        vec![
+            Wrote::Placed {
+                who: APP.into(),
+                issue: 30,
+                milestone: 4
+            },
+            Wrote::Placed {
+                who: APP.into(),
+                issue: 31,
+                milestone: 4
+            },
+            Wrote::Placed {
+                who: APP.into(),
+                issue: 32,
+                milestone: 4
+            },
+        ]
+    );
+}
+
+#[tokio::test]
 async fn the_refill_takes_as_many_as_the_release_shipped() {
     let d = dir("obeya-shipped");
     let s = store(&d);
@@ -1432,7 +1481,7 @@ async fn the_refill_takes_as_many_as_the_release_shipped() {
             version: "0.10.0".into(),
             kind: Kind::Minor,
             pull: 100,
-            pressed_by: "janit".into(),
+            pressed_by: "jules".into(),
             merged_by: None,
             sha: "sha".into(),
             tagged_at: 1900,
@@ -1496,20 +1545,41 @@ async fn strays_go_to_the_backlog_but_not_the_control_issue_or_what_is_skipped()
             milestone: 3
         }]
     );
-    // A control issue that did not read: no stray is placed at all.
+    // A factory without the line: the number is never required, so every
+    // stray goes. The pass needs a sync that read these after the last one
+    // placed: the store marks each stray pass.
     r.clear();
-    let unknown = Setup {
+    let uncontrolled = Setup {
         control: None,
         ..kept()
     };
-    keep_with(&r.sites(), &unknown, &s, 2100, Some(&l))
+    let mut l2 = lineup(
+        &[(CONTROL, None), (5, None), (7, None), (8, Some("0.10.0"))],
+        2500,
+    );
+    l2.skip.insert(5);
+    keep_with(&r.sites(), &uncontrolled, &s, 2600, Some(&l2))
         .await
         .unwrap();
-    assert!(r.wrote().is_empty(), "{:?}", r.wrote());
+    assert_eq!(
+        r.wrote(),
+        vec![
+            Wrote::Placed {
+                who: APP.into(),
+                issue: CONTROL,
+                milestone: 3
+            },
+            Wrote::Placed {
+                who: APP.into(),
+                issue: 7,
+                milestone: 3
+            }
+        ]
+    );
     // A sync that began before the milestones were made read none of them.
     r.clear();
-    l.read_from = 1000;
-    keep_with(&r.sites(), &kept(), &s, 2200, Some(&l))
+    l2.read_from = 1000;
+    keep_with(&r.sites(), &kept(), &s, 2700, Some(&l2))
         .await
         .unwrap();
     assert!(r.wrote().is_empty(), "{:?}", r.wrote());
@@ -2637,15 +2707,7 @@ async fn a_held_ticket_or_an_open_pull_request_keeps_a_minor_back() {
         Some("#51 is closed, but pull request #77 for it is still open.")
     );
     r.close_pull(77);
-    r.held(52, "feat: part 52", 2);
-    keep(&r.sites(), &rolling(), &s, 1100).await.unwrap();
-    assert!(bumps(&r).is_empty());
-    assert_eq!(
-        rolled(&s).minor.roll.why.as_deref(),
-        Some("#52 in 0.10 is held.")
-    );
-    // A person's hold, kept in the store, holds the same, and is said
-    // first: #50 comes first.
+    // A person's hold, kept in the store, holds it too.
     let hold = queue::ticket::Ticket::Held(queue::ticket::Hold {
         by: "alice".into(),
         reason: "wait".into(),

@@ -6,6 +6,8 @@
 # reads them only when one changed. The + runs that as root: industry
 # cannot write units. Settings that do not load write nothing and fail
 # this run.
+# Then each factory whose size grew is given it while it runs (industry
+# factory grow): more CPUs and memory stop no cycle.
 [Unit]
 Description=industry: pull the settings checkout
 
@@ -15,3 +17,4 @@ User=industry
 SupplementaryGroups=incus-admin
 ExecStart=/usr/bin/git -C @CHECKOUT@ pull --ff-only --quiet
 ExecStartPost=+@BIN@/industry init --units-only
+ExecStartPost=@BIN@/industry factory grow --repo @SETTINGS@

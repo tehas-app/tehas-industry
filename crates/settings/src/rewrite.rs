@@ -1,96 +1,24 @@
 //! `industry upgrade`'s rewrite of a 1.0.x settings tree to the 2.0 form
 //! (plan `docs/plans/2026-11-22-clean-house.md`, "The config check").
 //!
-//! 1.0 accepts some keys that 2.0 does not read. Deleting them from the
-//! loader outright would refuse a tree that loads today, so the upgrade
-//! takes each out and says so. A key the rewrite does not know is left as
-//! it is, for the loader to judge.
+//! Through 2.x a key that 1.0 accepted and 2.0 removes is ignored, not
+//! refused (owner, 2026-11-25): the loader takes it with a note and reads
+//! nothing of it, so the rewrite leaves industry.toml and factory.toml as
+//! they are. A 1.0.x program's upgrade runs no rewrite at all, only the new
+//! release's settings check, and then the new release loads the tree as it
+//! is: a key the rewrite took out would load in the check and be refused
+//! after the swap. So the rewrite changes a file only where 2.0 reads the
+//! new form and 1.0.x reads it too, or nothing reads the old one:
 //!
-//! The rewrite holds only keys that no release reads for what it does: 1.0
-//! loads each to say it is no longer used, so taking it out changes
-//! nothing that runs. A key that is still read gets its rewrite in the pull
-//! request that removes it.
-//!
-//! - `[disk] pause_above`, `pause_undo` and `pause_free_bytes` in
-//!   industry.toml: dropped. The pause step went in #828.
-//! - `[workshop] host_label` set to `-host` in industry.toml: dropped. The
-//!   host site is always `<factory>-host`. Any other value is left for the
-//!   loader to refuse, as 1.0 refuses it; 2.0 refuses the key as unknown.
-//!
-//! 2.0's loader no longer knows these two: it refuses each as an unknown
-//! key, so the rewrite is the one way a 1.0.x tree that sets them loads.
-//! - `GH_CYCLE_TOKEN` in any layer of industry's secrets: unset
-//!   ([`unused_secrets`]).
-//!   `factory create` already keeps it out of a factory's tokens.
-//! - A secret under the workshop's names before the renames, foreman's or
-//!   the chat era's, in any layer: unset ([`unused_secrets`]). Nothing reads
-//!   one.
-//! - `[mcp]` in industry.toml: dropped. Industry's own MCP server was
-//!   building and no release started it, and 2.0 removes it. Its caller key,
-//!   `INDUSTRY_GATEWAY_KEY_MCP_CALLER`, in any layer: unset
-//!   ([`unused_secrets`]). 1.0 let `[mcp] key_env` name another variable, so
-//!   the change names that one for the operator to unset.
-//! - `[concierge.limits] filed_per_day` in industry.toml: dropped. The concierge files no
-//!   issues: the ticket wizard took filing over, and 1.0 read the key only to
-//!   refuse a 0.
-//! - `TEHAS_ENERGY`, `TEHAS_ENERGY_URL` and `TEHAS_ENERGY_SOURCE_URL` in a
-//!   factory's `instance.env`: dropped ([`rewrite_instance_env`]). Energy use
-//!   left tehas core in 2.0 (tehas#2864): a 2.0 factory loads such a line with
-//!   a warning and drops it, and its rules no longer name the settings.
-//! - `TEHAS_WORK_DESCRIBE`, `TEHAS_WORK_FILES`, `TEHAS_WORK_ZIPS`,
-//!   `TEHAS_WORK_COMMENTS`, `TEHAS_REVIEW` and `TEHAS_REVIEW_REPO` in a
-//!   factory's `instance.env`: dropped ([`rewrite_instance_env`]). A cycle's
-//!   describe, text files, zips and comment links (tehas#2875) and the review
-//!   loop (tehas#2857) left tehas core in 2.0 the same way. A cycle is given
-//!   images only, so `TEHAS_WORK_IMAGES` stays.
-//! - `TEHAS_WIKI` in a factory's `instance.env`: dropped. The product wiki
-//!   left tehas core at the pull of #1593, and tehas 2.0 ignores the line.
-//! - `TEHAS_PROTOLAB_URL`, `TEHAS_PROTOLAB_ZIP_URL`,
-//!   `TEHAS_PROTOLAB_ZIP_HOSTS` and `TEHAS_PROTOTYPE_FILE` in a factory's
-//!   `instance.env`: dropped ([`rewrite_instance_env`]). tehas 2.0 parked
-//!   the prototype lab (tehas#2877) and loads such a line the same way.
-//! - `TEHAS_MILLWRIGHT_FEED`, `TEHAS_MILLWRIGHT_MAX_FEEDS` and
-//!   `TEHAS_MILLWRIGHT_MAX_RETRIES` in a factory's `instance.env`: dropped
-//!   ([`rewrite_instance_env`]). tehas 2.0 dropped the millwright's grant
-//!   (tehas#2894) and loads such a line the same way. Millwright's start
-//!   limit is its own now. `TEHAS_MILLWRIGHT_APP` was not the grant's and
-//!   stays.
-//! - `TEHAS_TOP` in a factory's `instance.env`: dropped
-//!   ([`rewrite_instance_env`]). The host panel left tehas core in 2.0
-//!   (tehas#2898) and tehas loads such a line the same way. `tehas top`
-//!   stays.
 //! - A setting under millwright's name before the rename
 //!   ([`OLD_MILLWRIGHT_NAME`]) in a factory's `instance.env`: dropped
-//!   ([`rewrite_instance_env`]). 1.0 refused one only in a factory
-//!   millwright decides for, so another factory may still hold one, which
-//!   nothing reads.
-//! - `[workshop] retract_links` in a factory's factory.toml: dropped
-//!   ([`rewrite_factory`]). The workshop always retracts a "blocked by" link
-//!   its app wrote that no blocked marker names any more. 1.0 read the key,
-//!   true by default, so a factory that held it `false` is named in the
-//!   change: its behaviour changes. A value that is not a bool is left for
-//!   the loader, as 1.0 refused it.
-//! - `[[app]]` in industry.toml, each with its `schema_floor`: dropped, each
-//!   app by name, and an empty `app = []` too. Epic #415's deploy and
-//!   rollback were never built, and 1.0 loaded a malformed app with a note,
-//!   so every `[[app]]` goes whatever it holds. Its deploy token,
-//!   `INDUSTRY_DEPLOY_TOKEN`, in any layer: unset ([`unused_secrets`]). 1.0
-//!   kept it in the app's own layer, `<app>.env`, which is no factory's, so
-//!   the upgrade reads each app's layer too ([`Rewrite::app_layers`]) while
-//!   industry.toml still holds `[[app]]`. Each app's change line names the
-//!   command that unsets the token by hand, for a tree whose `[[app]]` was
-//!   merged away before the upgrade.
-//! - `[workshop] terminal_chat` in industry.toml: dropped. The terminal
-//!   chat experiment (`tehas chat <n>` signing in to the workshop) is gone.
-//!   1.0 read the key, false by default, so when it was `true` the change
-//!   names each factory of `[workshop]`, where a terminal no longer signs
-//!   in. A value that is not a bool is left for the loader, as 1.0 refused
-//!   it.
-//! - A secret of the per-role apps before the one app in `[github]`, and
-//!   millwright's own token, in any layer: unset ([`unused_secrets`]). 1.0
-//!   refused each in the shared layer at upgrade and in a factory's tokens
-//!   at create, but `industry secrets set` took one and an upgrade read no
-//!   factory's layer, so a 1.0.x layer may still hold one.
+//!   ([`rewrite_instance_env`]). tehas 2.0 refuses one. 1.0 refused one
+//!   only in a factory millwright decides for, so another factory may still
+//!   hold one, which nothing reads. Every other line a 1.0.x factory may
+//!   hold that tehas 2.0 no longer reads (energy use, the cycle's
+//!   attachments, the review loop, the wiki, the prototype lab, outsource,
+//!   the millwright's grant, the host panel, the spec mark) stays: tehas 2.0
+//!   loads it with a warning, and tehas 1.x still reads it.
 //! - `INDUSTRY_GITHUB_APP_ID`, the secret 1.0 read the app's ID from while
 //!   industry.toml had no `[github]`: moved into `[github] app_id` in
 //!   industry.toml when that is absent ([`Rewrite::move_app_id`]), then unset
@@ -102,23 +30,37 @@
 //!   a part's layer that held another value, or a value only outside the
 //!   shared layer, stops the upgrade: 2.0 acts as one app.
 //!
-//! `[fleet]` lives in industry.toml, and no key here is in a fleet table or a
-//! unit, so the rewrite reads industry.toml and each factory's
-//! `factory.toml` and `instance.env`.
+//! The secrets 2.0 reads none of are unset from every layer of industry's
+//! secrets ([`unused_secrets`]):
 //!
-//! The rewrite of a file's text is pure ([`rewrite_industry`],
-//! [`rewrite_factory`], [`rewrite_instance_env`], [`move_app_id`]). [`rewrite`]
-//! reads a tree, and [`Rewrite::write`] and [`rewritten_copy`] are the
-//! places that write.
+//! - `GH_CYCLE_TOKEN`. `factory create` already keeps it out of a factory's
+//!   tokens.
+//! - A secret under the workshop's names before the renames, foreman's or
+//!   the chat era's. Nothing reads one.
+//! - `INDUSTRY_GATEWAY_KEY_MCP_CALLER`, the caller key of industry's own MCP
+//!   server, which 2.0 removes with `[mcp]`.
+//! - `INDUSTRY_DEPLOY_TOKEN`, the deploy token of an app of `[[app]]`, which
+//!   2.0 removes. 1.0 kept it in the app's own layer, `<app>.env`, which is
+//!   no factory's, so the upgrade reads each app's layer too
+//!   ([`Rewrite::app_layers`]) while industry.toml holds `[[app]]`.
+//! - The concierge's gateway key and its keys to the factories' MCP
+//!   servers ([`GONE_CONCIERGE_KEY`], [`GONE_CONCIERGE_MCP_KEYS`]), which
+//!   2.0 removes with the concierge.
+//! - A secret of the per-role apps before the one app in `[github]`, and
+//!   millwright's own token. 1.0 refused each in the shared layer at upgrade
+//!   and in a factory's tokens at create, but `industry secrets set` took
+//!   one and an upgrade read no factory's layer, so a 1.0.x layer may still
+//!   hold one.
+//!
+//! The rewrite of a file's text is pure ([`rewrite_instance_env`],
+//! [`move_app_id`]). [`rewrite`] reads a tree, and [`Rewrite::write`] and
+//! [`rewritten_copy`] are the places that write.
 
 use std::fmt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use toml_edit::{DocumentMut, Item};
-
-/// A file's text in the 2.0 form, and what changed, or why it is refused.
-type Rewritten = Result<(String, Vec<String>), String>;
 
 /// One change the rewrite made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,40 +77,12 @@ impl fmt::Display for Change {
     }
 }
 
-/// Take `key` out of the table at `path`, a `[table]` or an inline one,
-/// when `when` holds for its value. An inline table is laid out again, so
-/// it keeps its spaces.
-fn take(
-    doc: &mut DocumentMut,
-    path: &[&str],
-    key: &str,
-    when: impl Fn(&Item) -> bool,
-) -> Option<Item> {
-    let mut at = doc.as_item_mut();
-    for p in path {
-        at = at.as_table_like_mut()?.get_mut(p)?;
-    }
-    if !at.as_table_like()?.get(key).is_some_and(&when) {
-        return None;
-    }
-    let taken = at.as_table_like_mut()?.remove(key);
-    if let Some(t) = at.as_inline_table_mut() {
-        t.fmt();
-    }
-    taken
-}
-
-const PAUSE_KEYS: [&str; 3] = ["pause_above", "pause_undo", "pause_free_bytes"];
-
-/// The table of industry's own MCP server, which 2.0 removes.
-const MCP_TABLE: &str = "mcp";
-
 /// The variable 1.0 named for the caller's key of industry's own MCP server.
 /// An operator set it by hand, so a 1.0.x layer may hold it.
 const MCP_CALLER_KEY: &str = "INDUSTRY_GATEWAY_KEY_MCP_CALLER";
 
 /// The array of tables of the apps epic #415 would deploy, which 2.0
-/// removes with `schema_floor`, a key of each app.
+/// ignores.
 const APP_TABLE: &str = "app";
 
 /// The variable 1.0 named for an app's deploy token, in the app's own layer.
@@ -179,8 +93,6 @@ const DEPLOY_TOKEN: &str = "INDUSTRY_DEPLOY_TOKEN";
 struct App {
     /// Its `name`, as written, when it is a string.
     name: Option<String>,
-    /// Whether it set `schema_floor`.
-    floor: bool,
 }
 
 impl App {
@@ -194,8 +106,8 @@ impl App {
 }
 
 /// The apps in industry.toml's `[[app]]`, in file order. An entry without a
-/// name, or with one that is no project name, is still an app the rewrite
-/// drops.
+/// name, or with one that is no project name, is still an app, with no
+/// layer.
 fn apps_of(doc: &DocumentMut) -> Vec<App> {
     let Some(apps) = doc.get(APP_TABLE) else {
         return Vec::new();
@@ -205,7 +117,6 @@ fn apps_of(doc: &DocumentMut) -> Vec<App> {
             .and_then(|t| t.get("name"))
             .and_then(Item::as_str)
             .map(str::to_owned),
-        floor: t.is_some_and(|t| t.contains_key("schema_floor")),
     };
     if let Some(a) = apps.as_array_of_tables() {
         a.iter()
@@ -218,236 +129,6 @@ fn apps_of(doc: &DocumentMut) -> Vec<App> {
     } else {
         Vec::new()
     }
-}
-
-/// The change line for one dropped app. An app whose layer 1.0 could read
-/// names the command that unsets its deploy token: once the operator merges
-/// the drop into the settings repository, the upgrade no longer finds that
-/// layer from `[[app]]`.
-fn app_dropped(app: &App) -> String {
-    let who = app.name.as_ref().map_or_else(
-        || "an app without a name".to_owned(),
-        |n| format!("app {n:?}"),
-    );
-    let floor = if app.floor {
-        ", with its schema_floor"
-    } else {
-        ""
-    };
-    let mut what = format!(
-        "[[{APP_TABLE}]] {who} dropped{floor}: industry deploys no apps, \
-         and 2.0 does not read [[{APP_TABLE}]]"
-    );
-    if let Some(layer) = app.layer() {
-        what.push_str(&format!(
-            "; if {layer}.env holds {DEPLOY_TOKEN}, unset it with \
-             industry secrets unset {DEPLOY_TOKEN} --factory {layer}"
-        ));
-    }
-    what
-}
-
-/// The concierge's limit of filings a day, which 2.0 removes: the concierge
-/// files no issues. The rewrite names the key to take it out, so it stays off
-/// retired.names, as `[mcp]` and the instance.env settings below do.
-const FILED_PER_DAY: &str = "filed_per_day";
-
-/// The key of industry.toml's `[workshop]` that let a terminal on a factory
-/// sign in and chat about its tickets, which 2.0 removes. The rewrite names
-/// the key to take it out, so it stays off retired.names, as `[mcp]` does.
-const TERMINAL_CHAT: &str = "terminal_chat";
-
-/// What is said of a `[workshop] terminal_chat` the rewrite took out, from
-/// its value and the factories of `[workshop]`.
-fn terminal_chat_dropped(on: bool, factories: &[String]) -> String {
-    if !on {
-        return format!(
-            "[workshop] {TERMINAL_CHAT} = false dropped: the terminal chat experiment is gone, \
-             and the key held it off"
-        );
-    }
-    let covered = if factories.is_empty() {
-        "no factory, as [workshop] names none".to_owned()
-    } else {
-        factories.join(", ")
-    };
-    format!(
-        "[workshop] {TERMINAL_CHAT} = true dropped: the terminal chat experiment is gone; \
-         it covered {covered}; the ticket page still holds each person's chat"
-    )
-}
-
-/// industry.toml in the 2.0 form, and what changed. The text comes back as
-/// it was when nothing did. A file that is not TOML is refused.
-pub(crate) fn rewrite_industry(text: &str) -> Rewritten {
-    let mut doc = text.parse::<DocumentMut>().map_err(|e| e.to_string())?;
-    let mut changes = Vec::new();
-    for key in PAUSE_KEYS {
-        if take(&mut doc, &["disk"], key, |_| true).is_some() {
-            changes.push(format!(
-                "[disk] {key} dropped: the pause step is gone, and on a low disk the \
-                 factory's own cycle stop acts"
-            ));
-        }
-    }
-    let fixed = |v: &Item| v.as_str() == Some(crate::HOST_LABEL);
-    if take(&mut doc, &["workshop"], "host_label", fixed).is_some() {
-        changes.push(format!(
-            "[workshop] host_label dropped: every factory's host site is \
-             <factory>{}.<suffix>, as the key said",
-            crate::HOST_LABEL
-        ));
-    }
-    let factories: Vec<String> = doc
-        .get("workshop")
-        .and_then(|w| w.get("factories"))
-        .and_then(Item::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|f| f.as_str().map(str::to_owned))
-        .collect();
-    let chat = take(&mut doc, &["workshop"], TERMINAL_CHAT, |v| {
-        v.as_bool().is_some()
-    });
-    if let Some(on) = chat.as_ref().and_then(Item::as_bool) {
-        changes.push(terminal_chat_dropped(on, &factories));
-    }
-    if let Some(mcp) = doc.remove(MCP_TABLE) {
-        let mut what = format!(
-            "[{MCP_TABLE}] dropped: industry's own MCP server is gone, and no release started it"
-        );
-        let named = mcp.get("key_env").and_then(Item::as_str);
-        if let Some(var) = named.filter(|v| !is_unused_secret(v)) {
-            what.push_str(&format!(
-                "; its key_env named {var}, which nothing reads now: unset it with \
-                 industry secrets unset {var}"
-            ));
-        }
-        changes.push(what);
-    }
-    // 1.0 read `app` as a list of any values, so an `[[app]]` or an inline
-    // array; anything else it refused, and the loader still does.
-    let apps = apps_of(&doc);
-    let listed = doc
-        .get(APP_TABLE)
-        .is_some_and(|a| a.is_array_of_tables() || a.is_array());
-    if listed {
-        doc.remove(APP_TABLE);
-        changes.extend(apps.iter().map(app_dropped));
-        // 1.0 loaded `app = []` with no apps; 2.0 refuses the key all the same.
-        if apps.is_empty() {
-            changes.push(format!(
-                "[[{APP_TABLE}]] dropped: an empty list of apps; industry deploys no apps, \
-                 and 2.0 does not read [[{APP_TABLE}]]"
-            ));
-        }
-    }
-    if take(&mut doc, &["concierge", "limits"], FILED_PER_DAY, |_| true).is_some() {
-        changes.push(format!(
-            "[concierge.limits] {FILED_PER_DAY} dropped: the concierge files no issues, \
-             and the ticket wizard that files them has [wizard.limits] of its own"
-        ));
-    }
-    if changes.is_empty() {
-        Ok((text.to_owned(), changes))
-    } else {
-        Ok((doc.to_string(), changes))
-    }
-}
-
-/// The key of a factory's `[workshop]` that held off the retraction of its
-/// app's "blocked by" links, which 2.0 removes. The rewrite names the key to
-/// take it out, so it stays off retired.names, as `[mcp]` and the
-/// instance.env settings do.
-const RETRACT_LINKS: &str = "retract_links";
-
-/// Factory `name`'s factory.toml in the 2.0 form, and what changed, as
-/// [`rewrite_industry`]. A `[workshop] retract_links` that is a bool goes;
-/// when it was `false`, the change names the factory, whose links the
-/// workshop now retracts.
-fn rewrite_factory(name: &str, text: &str) -> Rewritten {
-    let mut doc = text.parse::<DocumentMut>().map_err(|e| e.to_string())?;
-    let mut changes = Vec::new();
-    let taken = take(&mut doc, &["workshop"], RETRACT_LINKS, |v| {
-        v.as_bool().is_some()
-    });
-    match taken.as_ref().and_then(Item::as_bool) {
-        Some(true) => changes.push(format!(
-            "[workshop] {RETRACT_LINKS} dropped: the workshop always retracts a \"blocked by\" \
-             link its app wrote that no blocked marker names any more, as the key said"
-        )),
-        Some(false) => changes.push(format!(
-            "[workshop] {RETRACT_LINKS} = false dropped: on {name}'s tickets the workshop now \
-             retracts each \"blocked by\" link its app wrote that no blocked marker names any \
-             more, which the key held off; a person's link still stands"
-        )),
-        None => {}
-    }
-    if changes.is_empty() {
-        Ok((text.to_owned(), changes))
-    } else {
-        Ok((doc.to_string(), changes))
-    }
-}
-
-/// The settings of energy use, which left tehas core in 2.0.
-const ENERGY_SETTINGS: [&str; 3] = [
-    "TEHAS_ENERGY",
-    "TEHAS_ENERGY_URL",
-    "TEHAS_ENERGY_SOURCE_URL",
-];
-
-/// The settings of the features that left tehas core in 2.0, besides energy
-/// use: for a plugin, parked as the prototype lab (tehas's T14), or dropped
-/// as outsource (tehas#2886), the millwright's grant (tehas#2894) and the
-/// host panel (tehas#2898). Each comes with the feature as the change names
-/// it.
-const PLUGIN_SETTINGS: [(&str, &str); 26] = [
-    ("TEHAS_WORK_DESCRIBE", "a cycle's describe"),
-    ("TEHAS_WORK_FILES", "a cycle's text files"),
-    ("TEHAS_WORK_ZIPS", "a cycle's zips"),
-    ("TEHAS_WORK_COMMENTS", "a cycle's comment links"),
-    ("TEHAS_REVIEW", "the review loop"),
-    ("TEHAS_REVIEW_REPO", "the review loop"),
-    ("TEHAS_WIKI", "the product wiki"),
-    ("TEHAS_PROTOLAB_URL", PARKED_LAB),
-    ("TEHAS_PROTOLAB_ZIP_URL", PARKED_LAB),
-    ("TEHAS_PROTOLAB_ZIP_HOSTS", PARKED_LAB),
-    ("TEHAS_PROTOTYPE_FILE", PARKED_LAB),
-    ("TEHAS_OUTSOURCE", OUTSOURCE),
-    ("TEHAS_OUTSOURCE_TIMEOUT", OUTSOURCE),
-    ("TEHAS_OUTSOURCE_GRACE", OUTSOURCE),
-    ("TEHAS_OUTSOURCE_RETRIES", OUTSOURCE),
-    ("TEHAS_OUTSOURCE_REST", OUTSOURCE),
-    ("TEHAS_OUTSOURCE_REPOS", OUTSOURCE),
-    ("TEHAS_OUTSOURCE_CONTRACTORS", OUTSOURCE),
-    ("TEHAS_OUTSOURCE_JOIN_TTL", OUTSOURCE),
-    ("TEHAS_OUTSOURCE_PROXY_ADDR", OUTSOURCE),
-    ("TEHAS_OUTSOURCE_PROXY_IDLE", OUTSOURCE),
-    ("TEHAS_MILLWRIGHT_FEED", GRANT),
-    ("TEHAS_MILLWRIGHT_MAX_FEEDS", GRANT),
-    ("TEHAS_MILLWRIGHT_MAX_RETRIES", GRANT),
-    ("TEHAS_TOP", "the host panel"),
-    ("TEHAS_SPEC_PIPE", "the spec mark"),
-];
-
-/// The prototype lab, as a change names it.
-const PARKED_LAB: &str = "the prototype lab";
-
-/// Outsource, with its model proxy and contractors (tehas#2886), as a
-/// change names it.
-const OUTSOURCE: &str = "outsource";
-
-/// The millwright's grant (tehas#2894), as a change names it.
-/// `TEHAS_MILLWRIGHT_APP` was not the grant's and stays.
-const GRANT: &str = "the millwright's grant";
-
-/// What is said of a line that sets one of [`PLUGIN_SETTINGS`], or None.
-fn dropped_plugin_setting(name: &str) -> Option<String> {
-    let (_, feature) = PLUGIN_SETTINGS.iter().find(|(n, _)| *n == name)?;
-    Some(format!(
-        "{name} dropped: {feature} left tehas core in 2.0, and tehas no longer reads it"
-    ))
 }
 
 /// millwright's name before the rename, as a factory's setting carries it:
@@ -465,23 +146,14 @@ fn under_old_millwright_name(name: &str) -> bool {
 /// What is said of a line of a factory's `instance.env` that 2.0 drops, or
 /// None for a line that stays.
 fn dropped_from_instance_env(name: &str) -> Option<String> {
-    if ENERGY_SETTINGS.contains(&name) {
-        Some(format!(
-            "{name} dropped: energy use left tehas core in 2.0, and tehas no longer reads it"
-        ))
-    } else if under_old_millwright_name(name) {
-        Some(format!(
-            "{name} dropped: millwright's name before the rename, which nothing reads"
-        ))
-    } else {
-        dropped_plugin_setting(name)
-    }
+    under_old_millwright_name(name).then(|| {
+        format!("{name} dropped: millwright's name before the rename, which nothing reads")
+    })
 }
 
 /// A factory's `instance.env` in the 2.0 form, and what changed: every line
-/// that sets one of [`ENERGY_SETTINGS`] or [`PLUGIN_SETTINGS`], or a name
-/// under [`OLD_MILLWRIGHT_NAME`], goes, and every other line stays as it
-/// was. A commented line sets nothing and stays.
+/// that sets a name under [`OLD_MILLWRIGHT_NAME`] goes, and every other line
+/// stays as it was. A commented line sets nothing and stays.
 pub(crate) fn rewrite_instance_env(text: &str) -> (String, Vec<String>) {
     let mut changes: Vec<String> = Vec::new();
     let mut kept = String::with_capacity(text.len());
@@ -510,6 +182,12 @@ const ROLE_APP_SECRETS: [&str; 7] = [
     "INDUSTRY_MILLWRIGHT_TOKEN",
 ];
 
+/// The concierge's key at the gateway, under its caller name.
+const GONE_CONCIERGE_KEY: &str = "INDUSTRY_GATEWAY_KEY_CONCIERGE";
+/// What each of the concierge's keys to a factory's MCP server was named
+/// with, the factory's name after it.
+const GONE_CONCIERGE_MCP_KEYS: &str = "INDUSTRY_CONCIERGE_MCP_KEY_";
+
 /// The workshop's names before the renames, as a secret's name carries them:
 /// `INDUSTRY_<old>_<rest>`. 1.0 refused such a secret with a workshop but not
 /// without one, so a 1.0.x layer may still hold one.
@@ -527,8 +205,9 @@ fn under_old_workshop_name(name: &str) -> bool {
 /// refuses since v0.27.0, every secret under the workshop's names before
 /// the renames, which no release since 0.37.x reads, and the secrets of the
 /// per-role apps ([`ROLE_APP_SECRETS`]), which 1.0 refused, the caller
-/// key of industry's own MCP server ([`MCP_CALLER_KEY`]) and an app's deploy
-/// token ([`DEPLOY_TOKEN`]). A commented line sets nothing.
+/// key of industry's own MCP server ([`MCP_CALLER_KEY`]), an app's deploy
+/// token ([`DEPLOY_TOKEN`]) and the concierge's keys. A commented line sets
+/// nothing.
 pub fn unused_secrets(text: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let set = text
@@ -563,6 +242,14 @@ fn why_unused(name: &str) -> Option<String> {
     } else if name == MCP_CALLER_KEY {
         Some(format!(
             "{name} unset: the caller key of industry's own MCP server, which 2.0 removes"
+        ))
+    } else if name == GONE_CONCIERGE_KEY
+        || name
+            .strip_prefix(GONE_CONCIERGE_MCP_KEYS)
+            .is_some_and(|f| !f.is_empty())
+    {
+        Some(format!(
+            "{name} unset: a key of the concierge, which 2.0 removes"
         ))
     } else if name == DEPLOY_TOKEN {
         Some(format!(
@@ -760,8 +447,9 @@ impl Rewrite {
 
     /// The apps of 1.0's `[[app]]` whose own layer of the secrets may hold
     /// a deploy token: each a project name that is no factory's and none of
-    /// industry's own, as 1.0 checked them, in file order. Empty once the
-    /// rewrite is written.
+    /// industry's own, as 1.0 checked them, in file order. 2.0 ignores
+    /// `[[app]]` and the rewrite leaves it, so the upgrade reads these
+    /// layers until it is taken out of the settings repository.
     pub fn app_layers(&self) -> &[String] {
         &self.app_layers
     }
@@ -895,30 +583,21 @@ fn write_files(files: &[(String, PathBuf, String)]) -> Result<(), String> {
 pub fn rewrite(root: &Path) -> Result<Rewrite, String> {
     let file = "industry.toml";
     let text = std::fs::read_to_string(root.join(file)).map_err(|e| format!("{file}: {e}"))?;
-    let (new, said) = rewrite_industry(&text).map_err(|e| format!("{file}: {e}"))?;
+    let doc = text
+        .parse::<DocumentMut>()
+        .map_err(|e| format!("{file}: {e}"))?;
     let (dirs, problems) = crate::factory_dirs(root);
     if !problems.is_empty() {
         return Err(problems.join("; "));
     }
     let mut out = Rewrite {
         files: Vec::new(),
-        industry: (root.join(file), new.clone()),
+        industry: (root.join(file), text),
         factories: Vec::new(),
         app_layers: Vec::new(),
         changes: Vec::new(),
     };
-    out.add(file.to_owned(), root.join(file), new, said);
     for (name, dir) in dirs {
-        let file = format!("factories/{name}/factory.toml");
-        let path = dir.join("factory.toml");
-        // A factory with no factory.toml, or one that is not TOML, is the
-        // loader's to judge, so a settings check keeps its full list.
-        if path.is_file() {
-            let text = std::fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))?;
-            if let Ok((new, said)) = rewrite_factory(&name, &text) {
-                out.add(file, path, new, said);
-            }
-        }
         let file = format!("factories/{name}/instance.env");
         let path = dir.join("instance.env");
         // A factory with no instance.env of its own is the loader's to judge.
@@ -929,9 +608,6 @@ pub fn rewrite(root: &Path) -> Result<Rewrite, String> {
         }
         out.factories.push(name);
     }
-    let doc = text
-        .parse::<DocumentMut>()
-        .map_err(|e| format!("{file}: {e}"))?;
     for app in apps_of(&doc) {
         let Some(layer) = app.layer() else { continue };
         let known = out
@@ -1001,16 +677,11 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    //! The rewrite of each file, on the cleaned fixtures in
-    //! tests/fixtures/rewrite: each case is an industry.toml (`before.toml`),
-    //! a factory's factory.toml (`before.toml` in a case named `factory-*`,
-    //! of the factory [`FACTORY`]) or a factory's instance.env (`before.env`)
-    //! before, the file after and the changes said, one a line.
+    //! The rewrite of a factory's instance.env, on the cleaned fixtures in
+    //! tests/fixtures/rewrite: each case is the file before (`before.env`),
+    //! the file after and the changes said, one a line.
 
     use super::*;
-
-    /// The factory a `factory-*` case is the factory.toml of.
-    const FACTORY: &str = "acme-web";
 
     fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rewrite")
@@ -1027,38 +698,20 @@ mod tests {
             .map(|e| e.unwrap().path())
             .collect();
         cases.sort();
-        assert!(cases.len() >= 8, "{cases:#?}");
-        fn env(text: &str) -> Rewritten {
-            Ok(rewrite_instance_env(text))
-        }
-        fn factory(text: &str) -> Rewritten {
-            rewrite_factory(FACTORY, text)
-        }
+        assert!(cases.len() >= 9, "{cases:#?}");
         for case in cases {
             let name = case.file_name().unwrap().to_string_lossy().into_owned();
-            let (rewrite, ext): (fn(&str) -> Rewritten, _) = if case.join("before.env").is_file() {
-                (env, "env")
-            } else if name.starts_with("factory-") {
-                (factory, "toml")
-            } else {
-                (rewrite_industry, "toml")
-            };
-            let before = read(&case.join(format!("before.{ext}")));
-            let (text, changes) = rewrite(&before).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert_eq!(text, read(&case.join(format!("after.{ext}"))), "{name}");
+            let before = read(&case.join("before.env"));
+            let (text, changes) = rewrite_instance_env(&before);
+            assert_eq!(text, read(&case.join("after.env")), "{name}");
             let want: Vec<String> = read(&case.join("changes.txt"))
                 .lines()
                 .map(str::to_owned)
                 .collect();
             assert_eq!(changes, want, "{name}");
             // The 2.0 form is a fixed point.
-            let (again, more) = rewrite(&text).unwrap();
+            let (again, more) = rewrite_instance_env(&text);
             assert_eq!((again.as_str(), more.len()), (text.as_str(), 0), "{name}");
         }
-    }
-
-    #[test]
-    fn a_file_that_is_not_toml_is_refused() {
-        assert!(rewrite_industry("[disk\npause_above = 1\n").is_err());
     }
 }

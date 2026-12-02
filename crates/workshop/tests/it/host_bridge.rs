@@ -16,13 +16,13 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::{
-    App, CONCIERGE_ITEM, RELEASES_ITEM, RELEASES_LABEL, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL,
-    bridge_answer,
+    App, RELEASES_ITEM, RELEASES_LABEL, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer,
 };
 use workshop_auth::{Auth, Sites};
-use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 use workshop_sync::store::Store;
+
+use crate::support::{FACTORY, Quiet, seconds};
 
 const FULL: &str = include_str!("../../../../vendor/tehas/api/host-bridge.full.json");
 const BARE: &str = include_str!("../../../../vendor/tehas/api/host-bridge.bare.json");
@@ -138,15 +138,6 @@ fn breaches(b: &Bridge, now: i64) -> Vec<&'static str> {
     out
 }
 
-fn seconds() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        .try_into()
-        .unwrap()
-}
-
 /// The samples' own clock: the time they were written at.
 fn sample_now(b: &Bridge) -> i64 {
     chrono::DateTime::parse_from_rfc3339(&b.time)
@@ -240,7 +231,7 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         (false, Some(page), None),
         (false, None, Some(releases)),
     ] {
-        let v = bridge_answer(tickets, wizard, rel, None, now);
+        let v = bridge_answer(tickets, wizard, rel, now);
         // Every field is one the contract names, as the full sample has it.
         for k in v.as_object().unwrap().keys() {
             assert!(full.get(k).is_some(), "{k} is not the contract's");
@@ -274,50 +265,11 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         );
     }
     assert_eq!(TICKET_LINK, "/host/ticket/{n}");
-    let with: Bridge = serde_json::from_value(bridge_answer(true, None, None, None, now)).unwrap();
+    let with: Bridge = serde_json::from_value(bridge_answer(true, None, None, now)).unwrap();
     assert_eq!(with.ticket_link.as_deref(), Some(TICKET_LINK));
 }
 
-/// A factory the concierge serves has its item in the menu, labelled with
-/// `[concierge] label`, which the dashboard opens in its dock; one it does
-/// not serve has none (tehas#2900 took the panel away).
-#[test]
-fn a_factory_the_concierge_serves_has_its_item_with_its_label() {
-    let now = seconds();
-    let c = workshop::web::ConciergeItem {
-        label: "Ask us".into(),
-        url: "https://concierge.example".into(),
-        factories: ["acme-web".to_owned()].into(),
-    };
-    assert_eq!(
-        c.page("acme-web").as_deref(),
-        Some("https://concierge.example/f/acme-web")
-    );
-    assert_eq!(c.page("acme-site"), None);
-    let page = c.page("acme-web").unwrap();
-    let v = bridge_answer(true, None, None, Some((&c.label, &page)), now);
-    let b: Bridge = serde_json::from_value(v.clone()).unwrap();
-    assert_eq!(breaches(&b, now), Vec::<&str>::new(), "{v}");
-    let got: Vec<(&str, &str, &str)> = b
-        .menu
-        .iter()
-        .flatten()
-        .map(|m| (m.id.as_str(), m.label.as_str(), m.url.as_str()))
-        .collect();
-    assert_eq!(got, [(CONCIERGE_ITEM, "Ask us", page.as_str())], "{v}");
-    let none = bridge_answer(true, None, None, None, now);
-    assert!(none.get("menu").is_none(), "{none}");
-}
-
 // --- served on a factory site ------------------------------------------------
-
-const FACTORY: &str = "acme-web";
-
-struct Quiet;
-
-impl Sink for Quiet {
-    fn input(&self, _: Input) {}
-}
 
 /// The workshop with one factory of [workshop] and its sign-in, but no
 /// ticket pages: those are in `ticket_page.rs`.
@@ -539,7 +491,7 @@ fn the_merged_answer_has_the_samples_fields_and_passes_every_rule() {
         (false, None, None),
     ] {
         let v = workshop::fragment::merge(
-            bridge_answer(tickets, wizard, rel, None, now),
+            bridge_answer(tickets, wizard, rel, now),
             Some(&kept),
             origin,
             FACTORY,

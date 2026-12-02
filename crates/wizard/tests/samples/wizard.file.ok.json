@@ -1,0 +1,13 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json",
+    "cache-control": "no-store",
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+    "x-content-type-options": "nosniff"
+  },
+  "body": {
+    "number": 12,
+    "url": "https://github.com/acme/app/issues/12"
+  }
+}

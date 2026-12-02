@@ -6,21 +6,15 @@
 #
 # A placeholder is written <like-this>. ANY is a route that takes any method.
 
-bridge-menu-item concierge
 bridge-menu-item obeya
 bridge-menu-item releases
 bridge-menu-item ticket
 command industry bootstrap
-command industry concierge
-command industry concierge create
-command industry concierge status
 command industry developer
 command industry developer key
 command industry disk
 command industry disk guard
 command industry doctor
-command industry engineer
-command industry engineer scores
 command industry factory
 command industry factory add
 command industry factory adopt
@@ -28,6 +22,7 @@ command industry factory archive
 command industry factory create
 command industry factory destroy
 command industry factory drain
+command industry factory grow
 command industry factory set
 command industry factory start
 command industry factory stop
@@ -63,8 +58,6 @@ command industry wizard
 command industry wizard create
 command industry workshop
 command industry workshop create
-concierge-route GET /f/<project>
-concierge-route GET /health
 exit industry 0
 exit industry 1
 exit industry 3
@@ -93,6 +86,7 @@ factory-api const QUESTION
 factory-api const SETTINGS_RULES
 factory-api const START_ORDER
 factory-api const STATE_MOVE
+factory-api const STORE_CHECK
 factory-api const factory::REFRESH_TIMEOUT
 factory-api const factory::TEXT_MAX
 factory-api const settings_rules::CONSOLE
@@ -107,11 +101,13 @@ factory-api enum OrderState
 factory-api enum RefreshAsk
 factory-api enum StartAsk
 factory-api enum factory::AnswerOutcome
+factory-api enum factory::ApiOutcome
 factory-api enum factory::Choice
 factory-api enum factory::HistoryFailure
 factory-api enum factory::OrderAsk
 factory-api enum factory::QuestionKind
 factory-api enum factory::QuestionOutcome
+factory-api enum factory::ReadFailure
 factory-api enum mcp::DecisionKind
 factory-api field Api::repo
 factory-api field Api::tehas
@@ -152,6 +148,7 @@ factory-api field Demand::waiting
 factory-api field DiskCycles::cycles
 factory-api field Drain::drained
 factory-api field Drain::running
+factory-api field Export::next
 factory-api field History::cycles
 factory-api field History::next
 factory-api field HistoryLines::cycles
@@ -212,9 +209,6 @@ factory-api field Running::step
 factory-api field Running::step_number
 factory-api field Running::step_since
 factory-api field Running::step_total
-factory-api field Shaping::labels
-factory-api field Shaping::section
-factory-api field Shaping::skills
 factory-api field Status::demand
 factory-api field Status::hold
 factory-api field Status::limit
@@ -307,89 +301,87 @@ factory-api field mcp::StatusLines::platform
 factory-api field mcp::StatusLines::queue
 factory-api field mcp::StatusLines::repo
 factory-api field mcp::StatusLines::stale
+factory-api field store::StoreCheck::rows
+factory-api field store::StoreCheck::schema
 factory-api fn cursor_seq
 factory-api fn cursor_shaped
-factory-api fn disk::disk_args
-factory-api fn disk_cycles_args
-factory-api fn factory::api_args
-factory-api fn factory::quote
-factory-api fn factory::state_pack_args
-factory-api fn factory::state_unpack_args
-factory-api fn factory::status_args
-factory-api fn factory::status_text_args
-factory-api fn factory::update_args
-factory-api fn history_after
-factory-api fn history_all
-factory-api fn history_issue
-factory-api fn host_message_clear
+factory-api fn factory::api_read_ok
+factory-api fn factory::clean_args
+factory-api fn factory::shown
 factory-api fn host_message_link_ok
-factory-api fn host_message_list
 factory-api fn host_message_text
 factory-api fn issue_list
 factory-api fn line_ended
-factory-api fn mcp::cycle_issues
-factory-api fn mcp::history_line
-factory-api fn mcp::overview
-factory-api fn mcp::session_ended
-factory-api fn mcp::status_of_health
-factory-api fn mcp::status_repo
-factory-api fn order_clear
-factory-api fn order_show
 factory-api fn refresh_pr_args
-factory-api fn settings_rules::rules_args
 factory-api fn settings_rules::valid_answers
-factory-api fn settings_rules::valid_args
 factory-api fn settings_rules::valid_input
 factory-api fn speaks_v1
-factory-api fn start_args
+factory-api fn store::store_check_args
 factory-api method Api::check_manageable
 factory-api method Api::has
 factory-api method Api::parse
+factory-api method Api::read
 factory-api method DiskCycles::parse
+factory-api method DiskCycles::read
 factory-api method Drain::parse
+factory-api method Export::read
 factory-api method History::parse
+factory-api method History::read
 factory-api method HistoryLines::parse
-factory-api method HostMessageSet::args
+factory-api method HistoryLines::read
 factory-api method HostMessageSet::shown_by
 factory-api method HostMessages::parse
 factory-api method Limit::lasts
-factory-api method LimitSet::args
 factory-api method LimitShow::parse
-factory-api method OrderSet::args
 factory-api method OrderShow::holds
 factory-api method OrderShow::parse
 factory-api method RefreshAsk::from_exit
+factory-api method RefreshAsk::read
 factory-api method Room::least
 factory-api method Start::approved
 factory-api method Start::parse
 factory-api method StartAsk::from_exit
+factory-api method StartAsk::recorded
 factory-api method Status::is_paused
 factory-api method Status::last_start
 factory-api method Status::parse
+factory-api method Status::read
 factory-api method disk::Disk::lines
 factory-api method disk::Disk::parse
+factory-api method disk::Disk::read
 factory-api method factory::AnswerAsk::by
 factory-api method factory::AnswerAsk::choice
 factory-api method factory::AnswerAsk::issue
 factory-api method factory::AnswerAsk::new
 factory-api method factory::AnswerAsk::outcome
 factory-api method factory::Asked::run
+factory-api method factory::Asked::run_answer
+factory-api method factory::Asked::run_history
+factory-api method factory::Asked::run_history_lines
+factory-api method factory::Asked::run_question
 factory-api method factory::Choice::from_word
 factory-api method factory::Choice::word
 factory-api method factory::Factory::answer
 factory-api method factory::Factory::api
+factory-api method factory::Factory::api_outcome
+factory-api method factory::Factory::api_read
 factory-api method factory::Factory::disk
 factory-api method factory::Factory::drain
+factory-api method factory::Factory::drain_read
 factory-api method factory::Factory::drain_wait
+factory-api method factory::Factory::drain_wait_read
 factory-api method factory::Factory::history
 factory-api method factory::Factory::history_after
 factory-api method factory::Factory::history_issue
 factory-api method factory::Factory::history_read
 factory-api method factory::Factory::host_message_clear
 factory-api method factory::Factory::host_message_list
+factory-api method factory::Factory::host_message_list_read
 factory-api method factory::Factory::host_message_set
 factory-api method factory::Factory::limit
 factory-api method factory::Factory::limit_clear
+factory-api method factory::Factory::limit_clear_ok
+factory-api method factory::Factory::limit_read
 factory-api method factory::Factory::limit_set
 factory-api method factory::Factory::new
 factory-api method factory::Factory::order
@@ -397,6 +389,8 @@ factory-api method factory::Factory::question
 factory-api method factory::Factory::refresh
 factory-api method factory::Factory::start
 factory-api method factory::Factory::status
+factory-api method factory::Factory::status_read
+factory-api method factory::Factory::status_read_any
 factory-api method factory::Factory::status_text
 factory-api method factory::Offered::choice
 factory-api method factory::Offered::label
@@ -443,14 +437,17 @@ factory-api method mcp::StatusLines::health
 factory-api method mcp::StatusLines::more
 factory-api method mcp::StatusLines::read
 factory-api method settings_rules::Rules::parse
+factory-api method settings_rules::Rules::read
 factory-api method settings_rules::Rules::to_check
 factory-api method settings_rules::Rules::unset_required
+factory-api method store::StoreCheck::parse
 factory-api struct Api
 factory-api struct Cycle
 factory-api struct CycleWrites
 factory-api struct Demand
 factory-api struct DiskCycles
 factory-api struct Drain
+factory-api struct Export
 factory-api struct History
 factory-api struct HistoryLines
 factory-api struct Hold
@@ -470,7 +467,6 @@ factory-api struct Preview
 factory-api struct Room
 factory-api struct RukasVersion
 factory-api struct Running
-factory-api struct Shaping
 factory-api struct Start
 factory-api struct Status
 factory-api struct Versions
@@ -503,6 +499,7 @@ factory-api struct mcp::StatusDemand
 factory-api struct mcp::StatusLimit
 factory-api struct mcp::StatusLines
 factory-api struct settings_rules::Rules
+factory-api struct store::StoreCheck
 factory-api trait factory::Backend
 factory-api variant CycleKind::Plan
 factory-api variant CycleKind::Unknown
@@ -551,6 +548,9 @@ factory-api variant factory::AnswerOutcome::NotAllowed
 factory-api variant factory::AnswerOutcome::NothingWaits
 factory-api variant factory::AnswerOutcome::Recorded
 factory-api variant factory::AnswerOutcome::StoreFailed
+factory-api variant factory::ApiOutcome::Broken
+factory-api variant factory::ApiOutcome::Named
+factory-api variant factory::ApiOutcome::Silent
 factory-api variant factory::Choice::End
 factory-api variant factory::Choice::Option
 factory-api variant factory::Choice::Park
@@ -569,6 +569,8 @@ factory-api variant factory::QuestionKind::Plan
 factory-api variant factory::QuestionKind::Unknown
 factory-api variant factory::QuestionOutcome::NothingWaits
 factory-api variant factory::QuestionOutcome::Waits
+factory-api variant factory::ReadFailure::Failed
+factory-api variant factory::ReadFailure::Unreadable
 factory-api variant mcp::DecisionKind::Drop
 factory-api variant mcp::DecisionKind::Finish
 factory-api variant mcp::DecisionKind::Hold
@@ -619,14 +621,10 @@ file settings industry.toml
 file settings models.json
 flag industry bootstrap --preseed
 flag industry bootstrap --version
-flag industry concierge create --repo
-flag industry concierge create --secrets
 flag industry disk guard --once
 flag industry disk guard --repo
 flag industry disk guard --state
-flag industry engineer scores --engineer
-flag industry engineer scores --factory
-flag industry engineer scores --rubric
+flag industry doctor --project
 flag industry factory add --app-id
 flag industry factory add --app-slug
 flag industry factory add --instance
@@ -644,12 +642,14 @@ flag industry factory adopt --rehearse
 flag industry factory adopt --repo
 flag industry factory archive --repo
 flag industry factory archive --secrets
+flag industry factory create --project
 flag industry factory create --repo
 flag industry factory create --secrets
 flag industry factory destroy --delete-disk
 flag industry factory destroy --repo
 flag industry factory drain --reason
 flag industry factory drain --repo
+flag industry factory grow --repo
 flag industry factory set --app-id
 flag industry factory set --app-slug
 flag industry factory set --no-app
@@ -709,12 +709,12 @@ flag industry secrets set --factory
 flag industry secrets unset --factory
 flag industry settings check --repo
 flag industry settings check --secrets
-flag industry status --engineer
 flag industry status --json
 flag industry status --line
 flag industry status --records
 flag industry status --state
 flag industry upgrade --force
+flag industry upgrade --project
 flag industry upgrade --version
 flag industry wizard create --repo
 flag industry wizard create --secrets
@@ -723,6 +723,7 @@ flag industry workshop create --secrets
 flag industry workshop create --skills
 gateway-header authorization
 gateway-header x-tehas-issue
+gateway-passthrough model-status
 gateway-route ANY /<pool>/v1/<path>
 gateway-route GET /<pool>/v1/models
 gateway-status 400
@@ -734,7 +735,6 @@ gateway-status 503
 header x-industry-obeya
 header x-industry-session
 header x-industry-wizard
-label cross-project
 label tehas:millwright-escalated
 marker <!-- industry:hold by=<login> -->
 marker <!-- industry:hold by=<login> waited_on=<n>,<n> -->
@@ -1152,6 +1152,7 @@ obeya-sentence Your account cannot read this factory's repository.
 release-tracker section ## Parts
 release-tracker title vX.Y.Z
 route GET /api/<factory>/messages/<id>
+route GET /auth/frame
 route GET /health
 route GET /host/bridge.json
 route GET /host/obeya/ticket/<n>
@@ -1192,11 +1193,8 @@ route POST /wizard/file
 route POST /wizard/take
 route POST /wizard/token
 route POST /wizard/withdraw
-secret INDUSTRY_CONCIERGE_MCP_KEY_<PROJECT>
-secret INDUSTRY_ENGINEER_GATEWAY_KEY
 secret INDUSTRY_FACTORY_APP_KEY
 secret INDUSTRY_GATEWAY_KEY_<NAME>
-secret INDUSTRY_GATEWAY_KEY_CONCIERGE
 secret INDUSTRY_GATEWAY_KEY_DEV_<NAME>
 secret INDUSTRY_GATEWAY_KEY_MILLWRIGHT
 secret INDUSTRY_GITHUB_APP_KEY
@@ -1211,9 +1209,7 @@ secret INDUSTRY_WORKSHOP_SENDER_<NAME>
 section factory.toml [alerts]
 section factory.toml [budget]
 section factory.toml [github]
-section factory.toml [machine]
 section factory.toml [models]
-section factory.toml [patrol]
 section factory.toml [release]
 section factory.toml [remanufacture]
 section factory.toml [workshop]
@@ -1222,13 +1218,7 @@ section industry.toml [[pool.<name>.servers]]
 section industry.toml [[skills]]
 section industry.toml [alerts]
 section industry.toml [archive]
-section industry.toml [backend]
-section industry.toml [concierge.factory.<project>]
-section industry.toml [concierge.limits]
-section industry.toml [concierge]
 section industry.toml [disk]
-section industry.toml [engineer.limits]
-section industry.toml [engineer]
 section industry.toml [fleet.<industry>]
 section industry.toml [front]
 section industry.toml [gateway]
@@ -1238,7 +1228,6 @@ section industry.toml [models]
 section industry.toml [obeya.limits]
 section industry.toml [obeya.release]
 section industry.toml [obeya]
-section industry.toml [patrol]
 section industry.toml [pool.<name>.budget]
 section industry.toml [pool.<name>]
 section industry.toml [size.<name>]
@@ -1254,15 +1243,12 @@ setting factory.toml [budget] tokens_per_day
 setting factory.toml [budget] tokens_per_month
 setting factory.toml [github] app_id
 setting factory.toml [github] slug
-setting factory.toml [machine] packages
-setting factory.toml [machine] ssh_keys
 setting factory.toml [models] adversarial_developer
 setting factory.toml [models] code_review_specialist
 setting factory.toml [models] default
 setting factory.toml [models] developer
 setting factory.toml [models] explore
 setting factory.toml [models] ops
-setting factory.toml [patrol] product
 setting factory.toml [release] files
 setting factory.toml [release] pattern
 setting factory.toml [release] roll
@@ -1271,6 +1257,8 @@ setting factory.toml [workshop] milestones
 setting factory.toml [workshop] obeya
 setting factory.toml [workshop] tickets
 setting factory.toml [workshop] wizard
+setting factory.toml cycle_memory
+setting factory.toml cycles
 setting factory.toml pool
 setting factory.toml priority
 setting factory.toml public
@@ -1289,23 +1277,6 @@ setting industry.toml [[skills]] repo
 setting industry.toml [alerts] freeze_after
 setting industry.toml [alerts] pause_after
 setting industry.toml [archive] dir
-setting industry.toml [backend] image
-setting industry.toml [backend] kind
-setting industry.toml [backend] platform
-setting industry.toml [backend] release_repo
-setting industry.toml [backend] user
-setting industry.toml [concierge.factory.<project>] dashboard
-setting industry.toml [concierge.factory.<project>] mcp_url
-setting industry.toml [concierge.factory.<project>] repo
-setting industry.toml [concierge.limits] conversations_per_day
-setting industry.toml [concierge.limits] messages_per_conversation
-setting industry.toml [concierge.limits] tokens_per_day
-setting industry.toml [concierge] address_header
-setting industry.toml [concierge] label
-setting industry.toml [concierge] listen
-setting industry.toml [concierge] model
-setting industry.toml [concierge] pool
-setting industry.toml [concierge] url
 setting industry.toml [disk] hold_above
 setting industry.toml [disk] hold_free_bytes
 setting industry.toml [disk] hold_undo
@@ -1313,11 +1284,6 @@ setting industry.toml [disk] pool
 setting industry.toml [disk] prune_above
 setting industry.toml [disk] prune_free_bytes
 setting industry.toml [disk] prune_undo
-setting industry.toml [engineer.limits] tokens_per_day
-setting industry.toml [engineer] check_model
-setting industry.toml [engineer] factories
-setting industry.toml [engineer] pool
-setting industry.toml [engineer] score_model
 setting industry.toml [fleet.<industry>] factories
 setting industry.toml [fleet.<industry>] tag
 setting industry.toml [front] domain
@@ -1346,8 +1312,6 @@ setting industry.toml [obeya] memory
 setting industry.toml [obeya] model
 setting industry.toml [obeya] pool
 setting industry.toml [obeya] url
-setting industry.toml [patrol] targets
-setting industry.toml [patrol] toolchain
 setting industry.toml [pool.<name>.budget] tokens_per_day
 setting industry.toml [pool.<name>.budget] tokens_per_month
 setting industry.toml [pool.<name>] ceiling
@@ -1382,6 +1346,8 @@ setting industry.toml [workshop] vision_model
 setting industry.toml [workshop] wizard
 value factory.toml [alerts] freeze_after off
 value factory.toml [alerts] pause_after off
+value factory.toml [release] roll off
+value factory.toml [release] roll prepare
 value factory.toml [workshop] milestones hand
 value factory.toml [workshop] milestones industry
 value factory.toml [workshop] milestones none
@@ -1392,7 +1358,6 @@ value factory.toml priority low
 value factory.toml priority normal
 value industry.toml [alerts] freeze_after off
 value industry.toml [alerts] pause_after off
-value industry.toml [backend] kind incus
 value industry.toml [obeya] memory local
 value industry.toml [obeya] memory vipune
 value industry.toml [workshop] tickets labels

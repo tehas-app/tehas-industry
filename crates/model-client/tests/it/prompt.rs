@@ -50,18 +50,39 @@ async fn it_asks_the_pool_under_its_key_with_the_schema() {
 }
 
 #[tokio::test]
-async fn without_a_schema_the_answer_is_free_text() {
+async fn ask_text_sends_no_schema_and_answers_with_free_text() {
     let fake = fake::start();
     fake.set(
         PATH,
         200,
         &json!({"choices": [{"message": {"content": "Sure: {\"a\": 1}"}}]}),
     );
-    let a = gateway(&fake, "mw-1").ask("Decide.", None).await.unwrap();
+    let a = gateway(&fake, "mw-1").ask_text("Decide.").await.unwrap();
     assert_eq!(a.text, "Sure: {\"a\": 1}");
     let body: Value = serde_json::from_str(&fake.seen()[0].body).unwrap();
     assert!(body.get("response_format").is_none());
     assert!(body.get("tools").is_none());
+}
+
+#[tokio::test]
+async fn ask_text_answers_as_ask_without_a_schema_does() {
+    let fake = fake::start();
+    fake.set(
+        PATH,
+        200,
+        &json!({
+            "choices": [{"message": {"content": "Sure: {\"a\": 1}"}}],
+            "usage": {"total_tokens": 77},
+        }),
+    );
+    let gw = gateway(&fake, "mw-1");
+    let with_none = gw.ask("Decide.", None).await.unwrap();
+    let with_text = gw.ask_text("Decide.").await.unwrap();
+    assert_eq!(with_none, with_text);
+    assert_eq!(with_text.tokens, 77);
+    // The two requests differ by nothing: ask_text adds no response_format.
+    let seen = fake.seen();
+    assert_eq!(seen[0].body, seen[1].body);
 }
 
 #[tokio::test]
@@ -84,14 +105,14 @@ async fn a_failing_gateway_is_an_error_without_the_key_or_its_words() {
     let fake = fake::start();
     fake.set_raw(PATH, 502, "traceback at the server", &[]);
     let err = gateway(&fake, "arex-2")
-        .ask("Score this.", None)
+        .ask_text("Score this.")
         .await
         .unwrap_err();
     assert_eq!(err, "the gateway answered 502 for arex-2");
 
     fake.set(PATH, 200, &json!({"choices": []}));
     let err = gateway(&fake, "arex-2")
-        .ask("Score this.", None)
+        .ask_text("Score this.")
         .await
         .unwrap_err();
     assert!(err.contains("no message"), "{err}");
@@ -99,7 +120,7 @@ async fn a_failing_gateway_is_an_error_without_the_key_or_its_words() {
 
     fake.set_raw(PATH, 200, "<html>not json</html>", &[]);
     let err = gateway(&fake, "arex-2")
-        .ask("Score this.", None)
+        .ask_text("Score this.")
         .await
         .unwrap_err();
     assert_eq!(err, "the gateway's answer is not JSON");
@@ -115,7 +136,7 @@ async fn an_answer_past_its_bound_is_an_error() {
     );
     let err = gateway(&fake, "mw-1")
         .answer_max(100)
-        .ask("Decide.", None)
+        .ask_text("Decide.")
         .await
         .unwrap_err();
     assert_eq!(err, "the gateway's answer is too long or broke off");
@@ -128,7 +149,7 @@ async fn a_server_that_says_nothing_times_out() {
     let url = format!("http://{}", silent.local_addr().unwrap());
     let err = Gateway::new(&url, "main", KEY.to_owned(), "mw-1")
         .timeout(Duration::from_secs(1))
-        .ask("Decide.", None)
+        .ask_text("Decide.")
         .await
         .unwrap_err();
     assert_eq!(err, "mw-1 gave no answer in 1 s");

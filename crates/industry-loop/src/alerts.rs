@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use decision::Seconds;
-use factory_api::{HostMessageLevel, HostMessageSet, HostMessages, Status, host_message_link_ok};
+use factory_api::{HostMessageLevel, HostMessageSet, Status, host_message_link_ok};
 use futures_util::future::join_all;
 use queue::ticket::label::PAUSE;
 use serde::{Deserialize, Serialize};
@@ -116,15 +116,17 @@ fn stopped(status: &Status, name: &str) -> Option<(String, String)> {
     };
     let p = status.paused;
     if p.local || p.label {
+        // Each switch says its own way out: tehas resume lifts the host flag,
+        // and the label holds until a person takes it off on GitHub.
         let reason = said("pause").unwrap_or_else(|| match (p.local, p.label) {
             (true, false) => "paused by tehas pause on the factory".to_owned(),
-            (false, true) => format!("paused by {PAUSE} on the control issue"),
-            _ => format!("paused by tehas pause and by {PAUSE} on the control issue"),
+            (false, true) => format!("paused by the {PAUSE} label"),
+            _ => format!("paused by tehas pause and by the {PAUSE} label"),
         });
         let end = match (p.local, p.label) {
             (true, false) => "tehas resume on the factory".to_owned(),
-            (false, true) => format!("take {PAUSE} off the control issue"),
-            _ => format!("tehas resume on the factory, and take {PAUSE} off the control issue"),
+            (false, true) => format!("take {PAUSE} off on GitHub"),
+            _ => format!("tehas resume on the factory, and take {PAUSE} off on GitHub"),
         };
         return Some((reason, end));
     }
@@ -414,14 +416,8 @@ async fn send_messages<B: Backend>(backend: &B, factory: &str, alerts: &[Alert])
         Ok(out) => Err(out.failure()),
         Err(e) => Err(e.to_string()),
     };
-    let shown = match run(factory.host_message_list().await) {
-        Ok(out) => match std::str::from_utf8(&out.stdout)
-            .map_err(|_| "not UTF-8".to_owned())
-            .and_then(|t| HostMessages::parse(t).map_err(|e| e.to_string()))
-        {
-            Ok(list) => list.messages,
-            Err(e) => return Some(format!("host messages unreadable: {e}")),
-        },
+    let shown = match factory.host_message_list_read().await {
+        Ok(list) => list.messages,
         Err(e) => return Some(format!("host messages unreadable: {e}")),
     };
     let mut wanted: Vec<HostMessageSet> = Vec::new();

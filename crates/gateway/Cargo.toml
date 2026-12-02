@@ -19,6 +19,7 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 net = { path = "../net" }
+redact = { path = "../redact" }
 serde.workspace = true
 settings = { path = "../settings" }
 serde_json.workspace = true
@@ -30,6 +31,8 @@ site = { path = "../site" }
 [dev-dependencies]
 decision = { path = "../decision" }
 testing = { path = "../testing" }
+# A paused clock for routes.rs's `start_paused` test.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

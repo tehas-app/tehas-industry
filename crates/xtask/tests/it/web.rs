@@ -369,20 +369,18 @@ fn every_site_serves_what_its_scripts_import() {
         let text = text(&root(), target).unwrap();
         assert!(text.contains("pub const PLAIN:"), "{}", target.generated);
     }
-    // The wizard and the concierge import the workshop's helpers from the
-    // repository's root, so a browser asks for them there from `/assets/`,
-    // and they load the kit and Solid at the kit's path, as the workshop's
-    // pages do.
-    for target in [&TARGETS[1], &TARGETS[2]] {
-        let text = text(&root(), target).unwrap();
-        for want in [
-            "(\"/crates/workshop/assets/kit.js\", KIT_JS)",
-            "\"/crates/workshop/assets/industry-ask.render.js\",\n        INDUSTRY_ASK_RENDER_JS,",
-            "(\"/vendor/tehas/host/fun/kit/feed.js\", FEED_JS)",
-            "(\"/vendor/tehas/host/fun/kit/vendor/solid.js\", SOLID_JS)",
-        ] {
-            assert!(text.contains(want), "{want}: {text}");
-        }
+    // The wizard imports the workshop's helpers from the repository's root,
+    // so a browser asks for them there from `/assets/`, and it loads the kit
+    // and Solid at the kit's path, as the workshop's pages do.
+    let target = &TARGETS[1];
+    let text = text(&root(), target).unwrap();
+    for want in [
+        "(\"/crates/workshop/assets/kit.js\", KIT_JS)",
+        "\"/crates/workshop/assets/industry-ask.render.js\",\n        INDUSTRY_ASK_RENDER_JS,",
+        "(\"/vendor/tehas/host/fun/kit/feed.js\", FEED_JS)",
+        "(\"/vendor/tehas/host/fun/kit/vendor/solid.js\", SOLID_JS)",
+    ] {
+        assert!(text.contains(want), "{want}: {text}");
     }
 }
 

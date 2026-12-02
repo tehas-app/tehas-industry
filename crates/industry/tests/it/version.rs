@@ -2,8 +2,8 @@
 //! and what main.rs and the host's commands give the crates that install or
 //! compare a release, whose own crates are 0.1.0.
 
-/// `industry version` prints this, and industry-fleet reads it over ssh as
-/// the host's release, so it must be a tag `queue::milestone::is_tag` takes.
+/// `industry version` prints this, the host's release, so it must be a tag
+/// `queue::milestone::is_tag` takes.
 #[test]
 fn the_version_command_prints_the_release_tag() {
     let tag = industry::tag();
@@ -33,6 +33,24 @@ fn main_gives_the_installs_this_programs_version() {
             &main[at..end]
         );
     }
+}
+
+/// The pin of the pair (tehas-industry#2105) has one owner, this crate,
+/// beside the version code; main gives create both this program's version
+/// and the exact obeya release it runs, and the pin is a tag.
+#[test]
+fn main_gives_create_the_pinned_obeya() {
+    assert!(queue::milestone::is_tag(industry::COMPATIBLE_OBEYA));
+    let main = include_str!("../../src/main.rs");
+    let at = main
+        .find("service_containers::obeya::create(")
+        .expect("main.rs has no service_containers::obeya::create(");
+    let end = at + main[at..].find(['}', ';']).unwrap();
+    assert!(
+        main[at..end].contains("industry::COMPATIBLE_OBEYA"),
+        "obeya::create is not given the pin: {}",
+        &main[at..end]
+    );
 }
 
 /// `industry upgrade` compares a release with this program's version, the

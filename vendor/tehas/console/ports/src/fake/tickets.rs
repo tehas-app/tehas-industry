@@ -7,15 +7,15 @@ use super::site::{
     comments_of, digest, edit_markers, first, known_mark, list_order, matches, revision, text_of,
     whole, whole_kept, window, writable, Ctx, Handle,
 };
-use super::state::{Layout, State};
+use super::state::{ItemRec, Layout, State};
 use crate::{
-    AccountId, Applied, At, Blocker, BlockerState, Bound, ChangeState, ChangeToken, CloseReason,
-    ClosedTicket, Closer, Comment, CommentId, Cursor, Depth, Did, Edit, Filed, Filter, Got,
-    Happened, HappenedKind, Item, Kind, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey,
-    MarkerKind, NewTicket, Outcome, Part, Pool, Posted, Priority, Ref, Refusal, Step, StepPart,
-    Target, TargetEdit, TargetId, Ticket, TicketChange, TicketDelta, TicketDigest, TicketEvent,
-    TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole, Window, WithCloser, Within,
-    Write,
+    AccountId, Applied, At, Blocker, BlockerState, Bound, ChangeDigest, ChangeState, ChangeToken,
+    CloseReason, Closed, ClosedTicket, Closer, Comment, CommentId, Cursor, Depth, Did, Edit, Filed,
+    Filter, Got, Happened, HappenedKind, Item, Kind, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit,
+    MarkerKey, MarkerKind, NewTicket, Outcome, Part, Pool, Posted, Priority, Ref, Refusal, Step,
+    StepPart, Target, TargetEdit, TargetId, Ticket, TicketChange, TicketDelta, TicketDigest,
+    TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole, Window,
+    WithCloser, Within, Write,
 };
 
 fn at_ticket(s: &State, key: &TicketKey) -> Got<usize> {
@@ -123,26 +123,29 @@ fn closed_tickets(s: &State, when: impl Fn(At) -> bool) -> Vec<ClosedTicket> {
         .filter_map(|d| {
             let at = s.ticket_at(&d.key)?;
             let item = &s.items[at];
-            let merged = match (s.layout, item.blueprint) {
-                (Layout::SameItem, Some(no)) => s
-                    .changes
-                    .iter()
-                    .filter(|c| {
-                        c.closes.contains(&no) && matches!(c.state, ChangeState::Merged { .. })
-                    })
-                    .map(|c| super::code_host::change_digest(s, c, false))
-                    .collect(),
-                _ => Vec::new(),
-            };
             Some(ClosedTicket {
                 closed: item.closed?,
                 closer: item.closer.clone(),
                 part_count: item.parts.len() as u32,
-                merged,
+                merged: merged_closing(s, item),
                 digest: d,
             })
         })
         .collect()
+}
+
+/// The merged changes that close a ticket, where ticket and blueprint are
+/// one item: elsewhere the tickets are not on the code host.
+fn merged_closing(s: &State, item: &ItemRec) -> Vec<ChangeDigest> {
+    match (s.layout, item.blueprint) {
+        (Layout::SameItem, Some(no)) => s
+            .changes
+            .iter()
+            .filter(|c| c.closes.contains(&no) && matches!(c.state, ChangeState::Merged { .. }))
+            .map(|c| super::code_host::change_digest(s, c, false))
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The notes of a ticket: its own where ticket and blueprint are apart,
@@ -343,7 +346,10 @@ impl Tickets for Handle {
             let item = &s.items[at];
             let digest = digest(s, item).ok_or(Outcome::NotFound)?;
             let mut with = WithCloser::new(digest);
-            with.closer = if item.open { None } else { item.closer.clone() };
+            if !item.open {
+                with.closer = item.closer.clone();
+                with.merged = merged_closing(s, item);
+            }
             Ok(with)
         })
     }
@@ -598,8 +604,7 @@ fn mark(s: &mut State, ctx: &Ctx, key: &TicketKey, m: &Mark) -> Did {
     if !s.items[at].open {
         return Err(Outcome::Refused(Refusal::Invalid));
     }
-    if !s.items[at].marks.contains(m) {
-        s.items[at].marks.push(m.clone());
+    if s.items[at].put_mark(m) {
         event(s, at, ctx, Happened::Marked(m.clone()));
     }
     ctx.wrote(
@@ -616,8 +621,7 @@ fn mark(s: &mut State, ctx: &Ctx, key: &TicketKey, m: &Mark) -> Did {
 fn unmark(s: &mut State, ctx: &Ctx, key: &TicketKey, m: &Mark) -> Did {
     known_mark(m)?;
     let at = at_ticket(s, key)?;
-    if let Some(i) = s.items[at].marks.iter().position(|x| x == m) {
-        s.items[at].marks.remove(i);
+    if s.items[at].take_mark(m) {
         event(s, at, ctx, Happened::Unmarked(m.clone()));
     }
     ctx.wrote(
@@ -783,6 +787,10 @@ impl TicketWrites for Handle {
     }
 
     fn close(&mut self, key: &TicketKey, reason: &CloseReason) -> Did {
+        self.close_at(key, reason).map(|_| ())
+    }
+
+    fn close_at(&mut self, key: &TicketKey, reason: &CloseReason) -> Closed {
         self.write(Op::Tickets(TicketsOp::Close), |s, ctx| {
             let at = at_ticket(s, key)?;
             close_item(s, ctx, at, reason);
@@ -793,7 +801,7 @@ impl TicketWrites for Handle {
                     reason: reason.clone(),
                 },
             );
-            Ok(())
+            Ok(s.items[at].closed)
         })
     }
 
@@ -842,8 +850,7 @@ impl TicketWrites for Handle {
             item.priority = new.priority;
             item.target = new.target.clone();
             for m in &new.marks {
-                if !s.items[at].marks.contains(m) {
-                    s.items[at].marks.push(m.clone());
+                if s.items[at].put_mark(m) {
                     event(s, at, ctx, Happened::Marked(m.clone()));
                 }
             }

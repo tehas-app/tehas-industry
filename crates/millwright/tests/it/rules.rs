@@ -21,7 +21,6 @@ fn factory() -> Factory {
         bot: "acme-bot".into(),
         me: "acme-millwright".into(),
         allowed: vec!["alice".into(), "carol".into()],
-        control: 1,
         bot_id: Some(tehas_ports::AccountId::new("id-acme-bot")),
     }
 }
@@ -225,6 +224,57 @@ fn the_model_s_text_pings_nobody_and_hides_nothing() {
     );
 }
 
+/// `text` as `defuse` breaks its mentions, to compare a plain line with.
+fn mentions_broken(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c == '@' && chars.peek().is_some_and(|n| n.is_ascii_alphanumeric()) {
+            out.push('\u{200b}');
+        }
+    }
+    out
+}
+
+/// Each of the model's texts, as a person and an ask render them: the
+/// reason, the note, the question and an answer.
+fn rendered_with(text: &str) -> Vec<String> {
+    let mut person = decision(Action::Person);
+    person.why = text.into();
+    person.note = Some(text.into());
+    let mut ask = decision(Action::Ask);
+    ask.question = text.into();
+    ask.options = vec![text.into(), "No.".into()];
+    [person, ask]
+        .iter()
+        .map(|d| comment::render(d, "acme/web", "m", "alice"))
+        .collect()
+}
+
+/// The model reads logs, and the issue may be public: every shape of
+/// secret in its text is hidden wherever the comment quotes it (IND-G10
+/// N7.2 X9).
+#[test]
+fn the_model_s_text_holds_no_secret() {
+    for s in redact::secret_samples() {
+        for body in rendered_with(&s.text) {
+            assert!(!body.contains(&s.value), "{:?}: {body}", s.shape);
+            assert!(body.contains(redact::HIDDEN), "{:?}: {body}", s.shape);
+        }
+    }
+}
+
+#[test]
+fn the_model_s_plain_text_stays_as_it_was() {
+    for line in redact::plain_lines() {
+        for body in rendered_with(&line) {
+            assert!(body.contains(&mentions_broken(&line)), "{line}: {body}");
+            assert!(!body.contains(redact::HIDDEN), "{line}: {body}");
+        }
+    }
+}
+
 #[test]
 fn a_question_is_read_back_from_the_comment() {
     let body = comment::render(&decision(Action::Ask), "acme/web", "m", "alice");
@@ -259,10 +309,13 @@ fn a_fresh_park_may_be_retried_left_or_asked_about() {
 }
 
 #[test]
-fn the_control_issue_and_issues_not_parked_or_busy_are_not_millwright_s() {
+fn issues_not_parked_or_busy_are_not_millwright_s() {
+    // Number 1 is the old control issue's: it is millwright's like any parked issue.
     let mut i = parked();
     i.number = 1;
-    assert_eq!(skip(&i), Skip::Control);
+    i.comments = vec![said(100, "acme-bot", 10, &park(1, SIG_A, false))];
+    let f = decide(&i);
+    assert_eq!(f.actions, [Action::Retry, Action::Person, Action::Ask]);
     let mut i = parked();
     i.labels.clear();
     assert_eq!(skip(&i), Skip::NotParked);
@@ -273,20 +326,6 @@ fn the_control_issue_and_issues_not_parked_or_busy_are_not_millwright_s() {
         let mut i = parked();
         i.labels.push(github_client::ports::text::label_of(&busy));
         assert_eq!(skip(&i), Skip::Busy(busy));
-    }
-}
-
-#[test]
-fn a_cross_project_finding_gets_no_grant_and_either_label_alone_does() {
-    let mut i = parked();
-    i.labels.push("tehas:improvement".into());
-    i.labels.push("cross-project".into());
-    assert_eq!(skip(&i), Skip::CrossProject);
-    for one in ["tehas:improvement", "cross-project"] {
-        let mut i = parked();
-        i.labels.push(one.into());
-        let got = facts::read(&item::item(&i, &factory()), &factory(), &BTreeSet::new());
-        assert!(matches!(got, Read::Decide(_)), "{one}");
     }
 }
 
@@ -893,6 +932,31 @@ fn a_question_is_carried_out_once() {
     let f = decide(&i);
     let d = checked(ask, &f);
     assert_eq!(d[0].demoted.as_deref(), Some("it asked this before"));
+}
+
+/// The comment shows a question masked, and the question read back from it
+/// is masked too, so one that holds a secret is still known as asked.
+#[test]
+fn a_question_that_holds_a_secret_is_carried_out_once() {
+    for s in redact::secret_samples() {
+        let mut asked = decision(Action::Ask);
+        asked.question = format!("Should the run use this: {}?", s.text);
+        let mut i = parked();
+        i.comments.push(mine(7, Action::Ask, 12, 101, &asked));
+        let f = decide(&i);
+        let ask = serde_json::json!({"decisions": [{
+            "issue": 7, "action": "ask", "why": "Two readings.",
+            "question": asked.question, "options": ["Yes.", "No."],
+        }]})
+        .to_string();
+        let d = checked(&ask, &f);
+        assert_eq!(
+            d[0].demoted.as_deref(),
+            Some("it asked this before"),
+            "{:?}",
+            s.shape
+        );
+    }
 }
 
 #[test]

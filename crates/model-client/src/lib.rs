@@ -2,8 +2,10 @@
 //! key, so its calls are counted with the rest of the model traffic.
 //!
 //! [`chat`] is a conversation with tools, for the bots a visitor or a person
-//! talks to. [`prompt`] is one question answered with text, for the services
-//! that read what they are given and decide.
+//! talks to: it takes typed [`chat::Message`]s and [`chat::Tool`]s, so no
+//! caller builds the chat-completions wire. [`prompt`] is one question
+//! answered with text, for the services that read what they are given and
+//! decide.
 //!
 //! The key goes in one header, marked sensitive, and in no error.
 
@@ -15,12 +17,13 @@ use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
+use redact::Secret;
 use serde_json::Value;
 
 pub mod chat;
 mod prompt;
 
-pub use chat::{Answer, CALLS_KEPT, Call, Failure, Model, USAGE_MISSING};
+pub use chat::{Answer, CALLS_KEPT, Call, Failure, Message, Model, Part, Tool, USAGE_MISSING};
 pub use prompt::{Prompt, Reply};
 
 /// How long a question waits unless the caller sets its own bound.
@@ -31,7 +34,7 @@ pub const ANSWER_MAX: usize = 1 << 20;
 pub struct Gateway {
     client: Client<net::Https, Full<Bytes>>,
     url: String,
-    key: String,
+    key: Secret,
     model: String,
     timeout: Duration,
     answer_max: usize,
@@ -57,7 +60,7 @@ impl Gateway {
         Gateway {
             client: Client::builder(TokioExecutor::new()).build(https),
             url: format!("{}/{pool}/v1/chat/completions", url.trim_end_matches('/')),
-            key,
+            key: Secret::new(key),
             model: model.to_owned(),
             timeout: TIMEOUT,
             answer_max: ANSWER_MAX,
@@ -85,8 +88,8 @@ impl Gateway {
     /// long or broke off: the model ran, and what to make of that is the
     /// caller's.
     async fn post(&self, body: &Value) -> Result<Option<Bytes>, Error> {
-        let mut auth =
-            HeaderValue::from_str(&format!("Bearer {}", self.key)).map_err(|_| Error::Key)?;
+        let mut auth = HeaderValue::from_str(&format!("Bearer {}", self.key.expose()))
+            .map_err(|_| Error::Key)?;
         auth.set_sensitive(true);
         let req = Request::builder()
             .method(Method::POST)

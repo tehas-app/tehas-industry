@@ -5,7 +5,7 @@
     "issue": 433,
     "title": "Issue 433",
     "url": "https://github.com/acme/acme-web/issues/433",
-    "you": "janit",
+    "you": "jules",
     "managed": true,
     "state": {
       "says": "Done",
@@ -64,8 +64,8 @@
         "id": 1,
         "at": 0,
         "kind": "press",
-        "who": "janit",
-        "text": "janit closed this as not planned",
+        "who": "jules",
+        "text": "jules closed this as not planned",
         "logged": "https://fake.test/fake/project/n/comment-2"
       }
     ],
@@ -77,7 +77,7 @@
       {
         "id": "opened",
         "at": 1000000,
-        "who": "janit",
+        "who": "jules",
         "kind": "opened",
         "text": "Shaped with the ticket wizard.\n\nWhat issue 433 asks for.",
         "url": "https://github.com/acme/acme-web/issues/433",
@@ -87,12 +87,12 @@
       {
         "id": "2",
         "at": 1000000,
-        "who": "janit",
+        "who": "jules",
         "kind": "",
-        "text": "The vendor's export covers it.\n\njanit closed this as not planned.",
+        "text": "The vendor's export covers it.\n\njules closed this as not planned.",
         "url": "https://github.com/acme/acme-web/issues/433#issuecomment-2",
         "more": 0,
-        "html": "<p>The vendor&#39;s export covers it.</p><p>janit closed this as not planned.</p>"
+        "html": "<p>The vendor&#39;s export covers it.</p><p>jules closed this as not planned.</p>"
       }
     ],
     "changes_unread": false,
@@ -161,7 +161,7 @@
             {
               "kind": "value",
               "pre": "closed by ",
-              "value": "janit",
+              "value": "jules",
               "post": ""
             }
           ]

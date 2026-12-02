@@ -34,6 +34,7 @@ pub mod disk;
 pub mod factory;
 pub mod mcp;
 pub mod settings_rules;
+pub mod store;
 
 #[cfg(test)]
 mod tests;
@@ -46,8 +47,9 @@ pub const API: u64 = 1;
 /// capability is decided by `"api"` and the features below, never by the tag.
 /// Industry 2.0 manages tehas 2.0 factories only. It is the first 2.0
 /// prerelease, not v2.0.0: `provision::lifecycle` orders a prerelease before
-/// its release, so v2.0.0 would refuse every alpha and beta factory, while
-/// every v2.0.0 prerelease orders the same, so this takes them all.
+/// its release, so v2.0.0 would refuse every alpha and beta factory. The
+/// prereleases order by stage, alpha before beta before rc, then by number,
+/// so this takes every v2.0.0 prerelease from alpha.1 on.
 pub const LOWEST: &str = "v2.0.0-alpha.1";
 
 // Every feature of `tehas api --json` industry reads, in one table. A factory
@@ -64,6 +66,8 @@ pub const HISTORY: &str = "history";
 pub const MCP_DASHBOARD_KEYS: &str = "mcp-dashboard-keys";
 /// `tehas state pack` and `tehas state unpack`, for adopting a factory.
 pub const STATE_MOVE: &str = "state-move";
+/// `tehas state check --json`, which adopt compares the two sides with.
+pub const STORE_CHECK: &str = "state-check";
 /// `tehas analytics`.
 pub const ANALYTICS: &str = "analytics";
 /// `tehasbot clean`, the factory's own cleaner (host/docs/api.md, "tehasbot
@@ -191,6 +195,20 @@ impl Serialize for V1 {
     }
 }
 
+/// Decode what a command printed and read it with `parse`, `shown` naming
+/// the command in the reason: the one way a caller that holds only the
+/// bytes of a factory's answer takes them into a type, so it never decodes
+/// or parses by hand. A caller that runs through the [`factory::Factory`]
+/// handle uses its typed methods instead.
+pub(crate) fn read_answer<T>(
+    shown: &str,
+    stdout: &[u8],
+    parse: fn(&str) -> Result<T, Error>,
+) -> Result<T, String> {
+    let text = std::str::from_utf8(stdout).map_err(|_| format!("{shown}: not UTF-8"))?;
+    parse(text.trim()).map_err(|e| format!("{shown}: {e}"))
+}
+
 /// `tehas api --json`: what the factory speaks.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -212,6 +230,14 @@ pub struct Api {
 impl Api {
     pub fn parse(json: &str) -> Result<Self, Error> {
         Ok(serde_json::from_str(json)?)
+    }
+
+    /// The object `tehas api --json` printed, read from the bytes it gave:
+    /// for a caller that runs the probe itself (a step, a line over ssh)
+    /// and holds only them. `shown` is [`factory::shown`] of the command,
+    /// and names it in the reason: `{shown}: not UTF-8`, `{shown}: <why>`.
+    pub fn read(shown: &str, stdout: &[u8]) -> Result<Api, String> {
+        read_answer(shown, stdout, Api::parse)
     }
 
     pub fn has(&self, feature: &str) -> bool {
@@ -258,12 +284,15 @@ pub struct Status {
     /// say.
     #[serde(default)]
     pub versions: Option<Versions>,
-    /// The planning turns running now, from tehas v0.25.0. Empty from an
-    /// older tehas. An item that does not read is left out, as tehas leaves
-    /// out a field it does not know: it is shown to a person, and a damaged
-    /// one must not cost the loop the factory.
-    #[serde(default, deserialize_with = "readable_items")]
-    pub planning: Vec<Planning>,
+    /// The planning turns running now, from tehas v0.25.0. Some empty list
+    /// when the field is left out, as by an older tehas: no turn runs. None
+    /// when it is there and does not read whole (not a list, null, or one
+    /// item that does not read): the turns were not read, which a reader
+    /// says as such, never as no turn. A list with the item left out would
+    /// say fewer turns run than do. It costs the status nothing, as the
+    /// turns are shown to a person and must not cost the loop the factory.
+    #[serde(default = "nothing_listed", deserialize_with = "whole_or_unread")]
+    pub planning: Option<Vec<Planning>>,
     /// The start order the factory holds, from tehas v0.29.0 (feature
     /// `start-order`), when its health page has it; no order is `{"state":
     /// "none"}`. None from an older tehas, when the page lacks it, or when
@@ -284,6 +313,15 @@ pub struct Status {
 impl Status {
     pub fn parse(json: &str) -> Result<Self, Error> {
         Ok(serde_json::from_str(json)?)
+    }
+
+    /// What `tehas status --json` printed, read from the bytes it gave,
+    /// `shown` naming the command in the reason: for a caller that runs
+    /// the command itself and holds only the bytes. Its siblings on the
+    /// handle, [`factory::Factory::status_read`] and
+    /// [`factory::Factory::status_read_any`], run the command as well.
+    pub fn read(shown: &str, stdout: &[u8]) -> Result<Status, String> {
+        read_answer(shown, stdout, Status::parse)
     }
 
     pub fn is_paused(&self) -> bool {
@@ -333,6 +371,8 @@ pub struct RukasVersion {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct Paused {
     pub local: bool,
+    /// A tehas that holds no label pause may leave the field out; absent reads as not paused.
+    #[serde(default)]
     pub label: bool,
 }
 
@@ -566,21 +606,30 @@ fn preview_url(u: &str) -> Option<&str> {
 /// all. It costs the status nothing, as a damaged field shown to a person
 /// must not cost the loop the factory.
 fn previews<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<Preview>>, D::Error> {
-    let Some(Value::Array(items)) = Option::<Value>::deserialize(d)? else {
+    let Some(got) = whole_or_unread::<D, WholePreview>(d)? else {
         return Ok(None);
     };
+    // One pull request twice is as damaged a list as one item that does
+    // not: the same change would stand under two names.
     let mut seen = std::collections::BTreeSet::new();
-    let mut got = Vec::with_capacity(items.len());
-    for v in &items {
-        let Some(p) = Preview::read(v) else {
-            return Ok(None);
-        };
-        if !seen.insert(p.number) {
-            return Ok(None);
-        }
-        got.push(p);
+    if !got.iter().all(|p| seen.insert(p.0.number)) {
+        return Ok(None);
     }
-    Ok(Some(got))
+    Ok(Some(got.into_iter().map(|p| p.0).collect()))
+}
+
+/// A [`Preview`] read by [`Preview::read`], as an item of [`whole_or_unread`]:
+/// an item that is not a preview as tehas writes it makes the list not
+/// read, so the list is read whole or not at all.
+struct WholePreview(Preview);
+
+impl<'de> Deserialize<'de> for WholePreview {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        Preview::read(&v)
+            .map(WholePreview)
+            .ok_or_else(|| serde::de::Error::custom("not a preview as tehas writes it"))
+    }
 }
 
 /// A value that reads as `T`, or none: for a field shown to a person, where
@@ -588,6 +637,22 @@ fn previews<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<Preview>>, D::
 fn readable<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
     let v = Option::<Value>::deserialize(d)?;
     Ok(v.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+/// The same for a field a decision rests on, where a damaged one left out
+/// would let an older or a neighbouring value pass for it: none when the
+/// server gives no value (a null, like `count`'s), and the value when it
+/// reads; a value that is there and does not read is an error. A field
+/// left out is the caller's `default`, never this.
+fn readable_needed<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    match Option::<Value>::deserialize(d)? {
+        None => Ok(None),
+        Some(v) => serde_json::from_value(v)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+    }
 }
 
 /// A count from 1, as tehas gives a step, a round or a turn; none when it
@@ -606,18 +671,46 @@ fn count_needed<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     count(d)?.ok_or_else(|| serde::de::Error::custom("not a count from 1"))
 }
 
-/// The items of a list that read as `T`; an item that does not is left out,
-/// and a list that is not one is empty.
+/// A list whose every item reads as `T`. An item that does not, or a value
+/// that is not a list, null among them, makes the whole answer unreadable:
+/// a list with an item left out would pass for the factory's whole answer.
+/// A field left out is the caller's `#[serde(default)]`, never this.
 fn readable_items<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     d: D,
 ) -> Result<Vec<T>, D::Error> {
-    Ok(match Option::<Value>::deserialize(d)? {
-        Some(Value::Array(items)) => items
-            .into_iter()
-            .filter_map(|v| serde_json::from_value(v).ok())
-            .collect(),
-        _ => Vec::new(),
-    })
+    let Value::Array(items) = Value::deserialize(d)? else {
+        return Err(serde::de::Error::custom("not a list"));
+    };
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(i, v)| {
+            serde_json::from_value(v)
+                .map_err(|e| serde::de::Error::custom(format!("item {i} does not read: {e}")))
+        })
+        .collect()
+}
+
+/// A list a field left out stands for: nothing listed.
+pub(crate) fn nothing_listed<T>() -> Option<Vec<T>> {
+    Some(Vec::new())
+}
+
+/// A list whose every item reads as `T`, or none, for a list shown to a
+/// person: a value that is not a list, null among them, or one with an item
+/// that does not read is not read, and the rest of the answer still reads.
+/// A field left out is the caller's `default`, never this.
+pub(crate) fn whole_or_unread<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    d: D,
+) -> Result<Option<Vec<T>>, D::Error> {
+    let Value::Array(items) = Value::deserialize(d)? else {
+        return Ok(None);
+    };
+    Ok(items
+        .into_iter()
+        .map(serde_json::from_value)
+        .collect::<Result<_, _>>()
+        .ok())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -729,8 +822,9 @@ pub(crate) const REASON_MAX: usize = 200;
 
 impl LimitSet {
     /// The arguments after `tehas`. None when they would be refused: no
-    /// expiry, or a reason tehas would have to change.
-    pub fn args(&self) -> Option<Vec<String>> {
+    /// expiry, or a reason tehas would have to change. Internal since 2.0:
+    /// a caller sets a limit through `factory::Factory::limit_set`.
+    pub(crate) fn args(&self) -> Option<Vec<String>> {
         if self.for_seconds == 0 {
             return None;
         }
@@ -854,12 +948,12 @@ pub fn issue_list(list: &str) -> Option<Vec<u64>> {
 }
 
 /// The arguments after `tehas` for `tehas order clear --json`.
-pub fn order_clear() -> Vec<String> {
+pub(crate) fn order_clear() -> Vec<String> {
     [ORDER, "clear", "--json"].map(str::to_owned).to_vec()
 }
 
 /// The arguments after `tehas` for `tehas order --json`.
-pub fn order_show() -> Vec<String> {
+pub(crate) fn order_show() -> Vec<String> {
     [ORDER, "--json"].map(str::to_owned).to_vec()
 }
 
@@ -978,14 +1072,14 @@ pub fn history_after(cursor: &str) -> Option<Vec<String>> {
     None
 }
 
-/// The largest issue number `history_issue` asks for: nine digits, as the
+/// The largest issue number factory-api sends to tehas: nine digits, as the
 /// ticket pages take them.
 pub const ISSUE_MAX: u64 = 999_999_999;
 
 /// The arguments after `tehas` for `tehas history --json --issue <n>`: one
 /// issue's lines, from its cycles and its planning turns together. None for
 /// 0 or a number past [`ISSUE_MAX`].
-pub fn history_issue(n: u64) -> Option<Vec<String>> {
+pub(crate) fn history_issue(n: u64) -> Option<Vec<String>> {
     (1..=ISSUE_MAX).contains(&n).then(|| {
         vec![
             "history".to_owned(),
@@ -1094,6 +1188,14 @@ impl PluginSkills {
             78 | 64 => Ok(PluginSkills::none(chat)),
             other => Err(format!("tehas plugin skills exited {other}")),
         }
+    }
+
+    /// What `tehas plugin skills --chat <chat> --json` said, from its exit
+    /// status and the bytes it printed: the same read as
+    /// [`PluginSkills::from_exit`], for a caller that holds only the bytes
+    /// and never decodes them itself.
+    pub fn read(code: i32, stdout: &[u8], chat: ChatHost) -> Result<PluginSkills, String> {
+        Self::from_exit(code, &String::from_utf8_lossy(stdout), chat)
     }
 
     /// What a chat host appends to its system message after its own rules
@@ -1242,6 +1344,41 @@ impl StartAsk {
             other => StartAsk::Broken(other),
         }
     }
+
+    /// What `tehas start <issue> --json` said, from what the command gave
+    /// back, a command that did not run included: nothing is a start until
+    /// the exit approves, the answer reads, and it records the host's
+    /// approval of `issue` ([`Start::approved`]); every other case is the
+    /// words that say why nothing was recorded, naming the command
+    /// `tehas start <issue>`. For a caller that ran the start through the
+    /// handle's raw [`factory::Factory::start`] and holds only the output:
+    /// industry's millwright, which starts work this way alone. Its
+    /// siblings: [`StartAsk::from_exit`] reads the exit and the words of a
+    /// refusal, [`Start::approved`] the answer.
+    pub fn recorded(issue: u64, answer: std::io::Result<factory::Output>) -> Result<(), String> {
+        let out = answer.map_err(|e| format!("tehas start {issue}: {e}"))?;
+        let code = out.status.unwrap_or(-1);
+        match StartAsk::from_exit(code, &out.stderr) {
+            StartAsk::Approved => {}
+            StartAsk::Refused(why) => {
+                return Err(format!("tehas start {issue}: refused: {why}"));
+            }
+            // Broken, or an answer industry does not know: nothing it can
+            // count on was recorded.
+            _ => {
+                return Err(format!("tehas start {issue}: {}", out.failure()));
+            }
+        }
+        let text = std::str::from_utf8(&out.stdout)
+            .map_err(|_| format!("tehas start {issue}: its answer is not UTF-8"))?;
+        let answer = Start::parse(text.trim()).map_err(|e| format!("tehas start {issue}: {e}"))?;
+        if !answer.approved(issue) {
+            return Err(format!(
+                "tehas start {issue}: its answer records no host approval of #{issue}"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// What `tehas refresh --pr N --json` printed (api/refresh.schema.json), on
@@ -1326,6 +1463,14 @@ impl RefreshAsk {
             other => RefreshAsk::Broken(other),
         }
     }
+
+    /// What `tehas refresh --pr <pr> --json` said, from its exit status and
+    /// the bytes it printed: the same read as [`RefreshAsk::from_exit`],
+    /// for a caller that holds only the bytes and never decodes them
+    /// itself.
+    pub fn read(code: i32, stdout: &[u8], stderr: &str) -> RefreshAsk {
+        Self::from_exit(code, &String::from_utf8_lossy(stdout), stderr)
+    }
 }
 
 /// `tehas history --json`: what has ended, oldest first. tehas names the
@@ -1333,8 +1478,9 @@ impl RefreshAsk {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct History {
     pub(crate) api: V1,
-    /// A line that does not read is left out, as tehas leaves out a line of
-    /// its store it cannot read.
+    /// tehas leaves out a line of its store it cannot read. A line it
+    /// prints that does not read here makes the history unreadable, so a
+    /// reader holding a cursor never moves it past a line it did not see.
     #[serde(rename = "runs", deserialize_with = "readable_items")]
     pub cycles: Vec<Cycle>,
     #[serde(default)]
@@ -1344,6 +1490,14 @@ pub struct History {
 impl History {
     pub fn parse(json: &str) -> Result<Self, Error> {
         Ok(serde_json::from_str(json)?)
+    }
+
+    /// What `tehas history --json` printed, read from the bytes it gave,
+    /// `shown` naming the command in the reason: for a caller that runs the
+    /// read itself and holds only the bytes. Its sibling on the handle,
+    /// [`factory::Factory::history_read`], runs the command as well.
+    pub fn read(shown: &str, stdout: &[u8]) -> Result<History, String> {
+        read_answer(shown, stdout, History::parse)
     }
 }
 
@@ -1359,13 +1513,13 @@ pub fn history_all() -> Vec<String> {
 pub const CAP_DISK: &str = "disk";
 
 /// `tehas history --json` with each line kept as tehas printed it, for a
-/// reader that stores or passes on the lines rather than reading them. A
-/// list left out or null is no lines; one that is not a list does not read.
-/// The list is `runs`, as in [`History`].
+/// reader that stores or passes on the lines rather than reading them.
+/// The list is `runs`, as in [`History`]: tehas always gives it, so left
+/// out, null or not a list, the answer does not read.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct HistoryLines {
     pub(crate) api: V1,
-    #[serde(default, rename = "runs", deserialize_with = "list_or_none")]
+    #[serde(rename = "runs", deserialize_with = "readable_items")]
     pub cycles: Vec<Value>,
     #[serde(default)]
     pub next: Option<String>,
@@ -1375,10 +1529,36 @@ impl HistoryLines {
     pub fn parse(json: &str) -> Result<Self, Error> {
         Ok(serde_json::from_str(json)?)
     }
+
+    /// What `tehas history --json` printed, each line kept as tehas
+    /// printed it, read from the bytes it gave, `shown` naming the
+    /// command in the reason: for a caller that runs the read itself and
+    /// holds only the bytes.
+    pub fn read(shown: &str, stdout: &[u8]) -> Result<Self, String> {
+        read_answer(shown, stdout, HistoryLines::parse)
+    }
 }
 
-fn list_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Value>, D::Error> {
-    Ok(Option::<Vec<Value>>::deserialize(d)?.unwrap_or_default())
+/// `tehas export --json --after <cursor> <dir>`: what the archive keeps of
+/// it, the cursor to keep, which is the last run copied or the cursor given
+/// to `--after` when none was. The runs it copied are read from the
+/// directory, not from here.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Export {
+    pub(crate) api: V1,
+    pub next: String,
+}
+
+impl Export {
+    pub(crate) fn parse(json: &str) -> Result<Self, Error> {
+        Ok(serde_json::from_str(json)?)
+    }
+
+    /// What `tehas export --json` printed, read from the bytes it gave,
+    /// `shown` naming the command in the reason.
+    pub fn read(shown: &str, stdout: &[u8]) -> Result<Self, String> {
+        read_answer(shown, stdout, Export::parse)
+    }
 }
 
 /// When a line of [`HistoryLines`] ended: none when it leaves `ended` out
@@ -1438,7 +1618,9 @@ pub enum CycleKind {
 }
 
 /// One line of `tehas history --json`, with the fields the ticket page
-/// reads. Each is none when the line leaves it out or it does not read.
+/// reads. Each is none when the line leaves it out or it does not read,
+/// save `outcome` and `step`: millwright's refused-read decides by them,
+/// so one that is there and does not read fails the line.
 /// Where the step was comes under `progress` ([`hoist_progress`]).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(remote = "Self", rename_all = "camelCase")]
@@ -1458,12 +1640,12 @@ pub struct Cycle {
     /// The exit status of the cycle's unit.
     #[serde(default, deserialize_with = "readable")]
     pub status: Option<i64>,
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub outcome: Option<String>,
     #[serde(default, deserialize_with = "readable")]
     pub pr: Option<String>,
     /// The step a cycle ended in, and where it was.
-    #[serde(default, deserialize_with = "readable")]
+    #[serde(default, deserialize_with = "readable_needed")]
     pub step: Option<String>,
     #[serde(default, deserialize_with = "count")]
     pub step_number: Option<u32>,
@@ -1611,6 +1793,13 @@ struct RawCycle {
 }
 
 impl DiskCycles {
+    /// What `tehas disk --cycles --json` printed, read from the bytes it
+    /// gave, `shown` naming the command in the reason: for a caller that
+    /// runs the read itself and holds only the bytes.
+    pub fn read(shown: &str, stdout: &[u8]) -> Result<DiskCycles, String> {
+        read_answer(shown, stdout, DiskCycles::parse)
+    }
+
     pub fn parse(json: &str) -> Result<Self, Error> {
         let raw: RawDisk = serde_json::from_str(json)?;
         let refuse = |why: String| Error::Json(serde::de::Error::custom(why));
@@ -1744,12 +1933,12 @@ impl HostMessages {
 }
 
 /// The arguments after `tehas` for `tehas host-message list --json`.
-pub fn host_message_list() -> Vec<String> {
+pub(crate) fn host_message_list() -> Vec<String> {
     [HOST_MESSAGE, "list", "--json"].map(str::to_owned).to_vec()
 }
 
 /// `tehas host-message clear <id>`. None when `id` is not one tehas accepts.
-pub fn host_message_clear(id: &str) -> Option<Vec<String>> {
+pub(crate) fn host_message_clear(id: &str) -> Option<Vec<String>> {
     id_ok(id).then(|| [HOST_MESSAGE, "clear", id].map(str::to_owned).to_vec())
 }
 
@@ -1825,7 +2014,9 @@ pub struct HostMessageSet {
 impl HostMessageSet {
     /// The arguments after `tehas`. None when tehas would refuse a field or
     /// change the text, or the level is one industry does not know.
-    pub fn args(&self) -> Option<Vec<String>> {
+    /// Internal since 2.0: a caller sets a message through
+    /// `factory::Factory::host_message_set`.
+    pub(crate) fn args(&self) -> Option<Vec<String>> {
         let level = self.level.word()?;
         let ok = id_ok(&self.id)
             && host_message_text(&self.text).as_deref() == Some(self.text.as_str())

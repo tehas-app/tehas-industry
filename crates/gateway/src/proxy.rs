@@ -28,7 +28,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
-use crate::config::{Caller, Config};
+use crate::config::{Caller, Config, Server};
 use crate::live::{InFlight, Open};
 use crate::records::{Record, Tokens, Unread};
 use crate::usage::{self, Events, Usage};
@@ -182,7 +182,7 @@ impl Gateway {
             ));
         }
         if rest == "models" && parts.method == Method::GET && pool.routes_by_model() {
-            let resp = self.models_of(&servers, &parts.headers).await;
+            let resp = self.models_of(&caller.pool, &servers, &parts.headers).await;
             self.record(
                 &caller,
                 &prepared,
@@ -210,6 +210,16 @@ impl Gateway {
         let mut answer = None;
         let last = servers.len() - 1;
         for (i, server) in servers.iter().enumerate() {
+            // Nothing has reached a model yet, and nothing goes on without
+            // the server's key.
+            let Ok(bearer) = bearer(server) else {
+                unsendable(&caller.pool, server);
+                self.record(&caller, &prepared, issue, 502, Tokens::None);
+                return Ok(refuse(
+                    StatusCode::BAD_GATEWAY,
+                    "the model server's token cannot be sent",
+                ));
+            };
             let uri = format!("{}/{rest}{query}", server.url);
             let mut out = Request::builder().method(parts.method.clone()).uri(&uri);
             let headers = out.headers_mut().expect("a new request");
@@ -221,9 +231,7 @@ impl Gateway {
             headers.remove(ISSUE_HEADER);
             // The body may have been rewritten; hyper sets the length.
             headers.remove(header::CONTENT_LENGTH);
-            if let Some(token) = &server.token
-                && let Ok(v) = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
-            {
+            if let Some(v) = bearer {
                 headers.insert(header::AUTHORIZATION, v);
             }
             let out = match out.body(Full::new(body.clone())) {
@@ -337,12 +345,19 @@ impl Gateway {
     /// with no list, adds nothing; with none answering, 502.
     async fn models_of(
         &self,
+        pool: &str,
         servers: &[&crate::config::Server],
         headers: &HeaderMap,
     ) -> Response<Out> {
         let mut data: Vec<serde_json::Value> = Vec::new();
         let mut answered = false;
         for server in servers {
+            // A server whose key cannot be sent is not asked, as one that
+            // does not answer.
+            let Ok(bearer) = bearer(server) else {
+                unsendable(pool, server);
+                continue;
+            };
             let mut out = Request::builder()
                 .method(Method::GET)
                 .uri(format!("{}/models", server.url));
@@ -352,9 +367,7 @@ impl Gateway {
             h.remove(header::AUTHORIZATION);
             h.remove(ISSUE_HEADER);
             h.remove(header::CONTENT_LENGTH);
-            if let Some(token) = &server.token
-                && let Ok(v) = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
-            {
+            if let Some(v) = bearer {
                 h.insert(header::AUTHORIZATION, v);
             }
             let Ok(out) = out.body(Full::new(Bytes::new())) else {
@@ -504,6 +517,28 @@ fn copy_headers(from: &HeaderMap, to: &mut HeaderMap) {
         }
         to.append(name.clone(), value.clone());
     }
+}
+
+/// The `Authorization` that carries `server`'s token, marked sensitive so a
+/// printed request or header map does not show it and HTTP/2 does not
+/// index it. `Err` when the token cannot be a header value: the call is
+/// then not sent, never sent without the key. The settings refuse such a
+/// token, so this is the second line.
+fn bearer(server: &Server) -> Result<Option<HeaderValue>, ()> {
+    let Some(token) = &server.token else {
+        return Ok(None);
+    };
+    let mut v = HeaderValue::from_str(&format!("Bearer {}", token.expose())).map_err(|_| ())?;
+    v.set_sensitive(true);
+    Ok(Some(v))
+}
+
+/// Says that `server`'s token cannot be sent, by its URL alone.
+fn unsendable(pool: &str, server: &Server) {
+    eprintln!(
+        "pool {pool}: server {}: its token cannot be a header value, so it is sent nothing",
+        server.url
+    );
 }
 
 /// The gateway's own answers, in the shape model servers use.
@@ -677,5 +712,32 @@ impl Drop for Metered {
             record.tokens
         );
         let _ = self.records.send(record);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server(token: Option<&str>) -> Server {
+        Server {
+            url: "https://llm.example/v1".into(),
+            token: token.map(crate::config::Secret::new),
+            models: None,
+        }
+    }
+
+    /// The key never prints, and a token that cannot be a header is an
+    /// error, not a call with no key (IND-G10 A9). Sensitivity is not on
+    /// the wire over HTTP/1, so it is asked here.
+    #[test]
+    fn the_servers_key_is_sensitive_and_a_bad_one_is_an_error() {
+        let v = bearer(&server(Some("the-pool-token"))).unwrap().unwrap();
+        assert!(v.is_sensitive());
+        assert_eq!(v, "Bearer the-pool-token");
+        assert!(!format!("{v:?}").contains("the-pool-token"));
+        assert_eq!(bearer(&server(None)), Ok(None));
+        assert!(bearer(&server(Some("a\nb"))).is_err());
+        assert!(bearer(&server(Some("a\u{7f}b"))).is_err());
     }
 }

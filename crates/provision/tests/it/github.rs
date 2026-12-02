@@ -12,13 +12,12 @@ use github_client::ports::HOST;
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::github::{
-    App, Reach, Scope, ambient_token, download_release, ensure_mark, is_public, mint, mint_read,
+    App, Reach, Scope, ambient_token, download_release, is_public, mint, mint_read,
     release_files_if_any, stranger_facts,
 };
-use tehas_ports::fake::{Asked, FakeSite, MemoryTokens, World};
+use tehas_ports::fake::{Asked, FakeSite, Fault, Faulty, IdentityOp, MemoryTokens, Op, World};
 use tehas_ports::{
-    Actor, Body, Caller, Colour, Covers, MarkName, MarkSpec, NewRelease, ProjectName,
-    Scope as PortScope, Site, SiteId, TagName, Write,
+    Actor, Body, Caller, Covers, NewRelease, ProjectName, Scope as PortScope, Site, SiteId, TagName,
 };
 use testing::TestDir;
 
@@ -38,9 +37,19 @@ struct Host {
     world: World,
     tokens: Arc<MemoryTokens>,
     reaches: Mutex<Vec<&'static str>>,
+    /// What every call of one method answers, if any.
+    fault: Option<(Op, Fault)>,
 }
 
 impl Runner for Host {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn ask(&self, _program: &str, _args: &[String]) -> io::Result<Output> {
         Err(io::Error::other("nothing runs here"))
     }
@@ -56,7 +65,11 @@ impl Runner for Host {
             Reach::Anonymous => "anonymous",
         });
         let tokens: Arc<dyn tehas_ports::TokenStore> = self.tokens.clone();
-        Ok(Arc::new(FakeSite::new(&self.world).with_tokens(tokens)))
+        let site = FakeSite::new(&self.world).with_tokens(tokens);
+        Ok(match self.fault {
+            Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
+            None => Arc::new(site),
+        })
     }
 }
 
@@ -66,6 +79,7 @@ fn host(world: World) -> Host {
         world,
         tokens,
         reaches: Mutex::default(),
+        fault: None,
     }
 }
 
@@ -248,23 +262,6 @@ fn a_strangers_facts_are_read_with_no_credential() {
     );
 }
 
-/// A project's own label is made as the App, with an agent's token over
-/// the one repository.
-#[test]
-fn a_projects_own_label_is_made_as_the_app() {
-    let h = host(World::new().named("acme/w"));
-    let spec = MarkSpec {
-        name: MarkName::new("concierge").unwrap(),
-        colour: Colour::new("ededed").ok(),
-        about: Some("For a visitor".to_owned()),
-    };
-    ensure_mark(&h, &app(), "acme/w", spec.clone()).unwrap();
-    assert_eq!(*h.reaches.lock().unwrap(), ["app"]);
-    let wrote: Vec<Write> = h.world.wrote().into_iter().map(|w| w.what).collect();
-    assert_eq!(wrote, [Write::EnsureMark(spec)]);
-    assert!(h.world.sent_by(&Actor::Ours(PortScope::Agent)) > 0);
-}
-
 /// A laptop whose `gh auth token` answers `gh` (its exit status and what it
 /// prints), or does not run at all when `gh` is None, against the GitHub at
 /// `api`.
@@ -285,6 +282,14 @@ impl Laptop {
 }
 
 impl Runner for Laptop {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         self.asked
             .borrow_mut()
@@ -327,5 +332,24 @@ fn the_ambient_token_is_gh_s_sign_in_or_none() {
     ] {
         let l = Laptop::new("http://127.0.0.1:9", gh);
         assert_eq!(ambient_token(&l), None, "{gh:?}");
+    }
+}
+
+/// A mint the code host fails says why after naming the repository, and
+/// keeps nothing. That no secret is in what GitHub's wire gives back is
+/// the adapter's, tested there (github-client's `command_site`).
+#[test]
+fn a_mint_that_fails_says_why_and_keeps_nothing() {
+    for (fault, says) in [
+        (Fault::SignedOut, "no longer good"),
+        (Fault::Forbidden, "may not do this"),
+        (Fault::Malformed, "the answer does not read"),
+        (Fault::Unreachable, "reached"),
+    ] {
+        let mut h = host(World::new().named("acme/w"));
+        h.fault = Some((Op::Identity(IdentityOp::Token), fault));
+        let e = mint(&h, &app(), "acme/w", None, HOST).unwrap_err();
+        assert!(e.contains("acme/w") && e.contains(says), "{fault:?}: {e}");
+        assert!(kept(&h).is_empty(), "{fault:?}: a token was kept");
     }
 }
