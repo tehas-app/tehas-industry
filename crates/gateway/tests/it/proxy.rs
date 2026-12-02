@@ -2649,6 +2649,58 @@ async fn a_held_gaps_lock_opens_the_gap_within_the_bound() {
     writer.await.unwrap();
 }
 
+/// The health names when the writer started and how many lines of
+/// `gaps.jsonl` it has noted and not yet written, so the loop can tell a
+/// gateway that wrote every gap line from one that started since (#2211).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_health_names_the_start_and_the_gap_lines_not_yet_written() {
+    let dir = records_dir("health-start-unsaved");
+    let path = dir.join("records.jsonl");
+    std::fs::create_dir(&path).unwrap();
+    let (tx, _said, mut caught_up, watch, writer) = a_watched_writer(
+        &path,
+        gateway::records::ROTATE_BYTES,
+        Duration::from_secs(3600),
+        Duration::from_millis(50),
+    );
+    let shown = || serde_json::to_value(watch.get()).unwrap();
+    let mut caught_up_until = async |done: &dyn Fn(&Value) -> bool| {
+        for _ in 0..500 {
+            if done(&shown()) {
+                return;
+            }
+            caught_up_with(&mut caught_up, 1).await;
+        }
+    };
+
+    tx.send(a_record()).unwrap();
+    caught_up_until(&|h| h["gaps"].as_array().is_some_and(|g| !g.is_empty())).await;
+    let first = shown();
+    let started = first["started"].as_str().map(str::to_owned);
+    assert!(started.is_some(), "the start is named: {first}");
+    assert_eq!(gap_events(&path), ["opened"]);
+    assert_eq!(first.get("unsaved"), None, "every line written: {first}");
+
+    // The records write again while the gaps lock is held: the closing line
+    // waits.
+    let held = hold_gaps_lock(&path);
+    std::fs::remove_dir(&path).unwrap();
+    tx.send(a_record()).unwrap();
+    caught_up_until(&|h| h["unsaved"] == 1).await;
+    let waiting = shown();
+    assert_eq!(waiting["unsaved"], 1, "{waiting}");
+    assert_eq!(waiting["started"].as_str(), started.as_deref(), "{waiting}");
+
+    drop(held);
+    caught_up_until(&|h| h.get("unsaved").is_none()).await;
+    let last = shown();
+    assert_eq!(last.get("unsaved"), None, "{last}");
+    assert_eq!(last["started"].as_str(), started.as_deref(), "{last}");
+    assert_eq!(gap_events(&path), ["opened", "closed"]);
+    drop(tx);
+    writer.await.unwrap();
+}
+
 /// A reconcile that cannot take the gaps lock within the bound fails; it
 /// does not wait without end (#2170).
 #[test]
