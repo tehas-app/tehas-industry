@@ -260,6 +260,29 @@ impl<T: Transport> IncusMachines<T> {
         Ok(out)
     }
 
+    /// A question asked in a machine as root, read no further than one
+    /// byte past `cap`: past the cap the answer is refused as one that
+    /// does not read, and the command is already stopped.
+    fn root_ask_capped(&self, op: Op, what: &What, line: &Line, cap: usize) -> Got<Output> {
+        let out = self
+            .t
+            .ask_capped(line, cap)
+            .map_err(|e| classify::io(op, &e, How::Ask.bound(), what.io.as_deref()))?;
+        if out.stdout.len() > cap {
+            return Err(what.unread(
+                op,
+                &format!(
+                    "the guest answered {} bytes, more than the {cap} a file may be",
+                    out.stdout.len()
+                ),
+            ));
+        }
+        if let Some(fault) = classify::exec_refused(&out, what.exit.as_deref()) {
+            return Err(fault);
+        }
+        Ok(out)
+    }
+
     /// A device setting: None only when Incus says the machine has no
     /// device of its own; any other failure is a fault, never "not set".
     fn device(&self, n: &str, key: &str) -> Got<Option<String>> {
@@ -545,29 +568,6 @@ impl<T: Transport> Machines for IncusMachines<T> {
         self.write(Op::InstallProgram, &line, PROGRAM_PUSH_BOUND)?;
         let line = argv::install_move(&self.project, n, name);
         self.write(Op::InstallProgram, &line, PROGRAM_MOVE_BOUND)
-    }
-
-    /// A question asked in a machine as root, read no further than one
-    /// byte past `cap`: past the cap the answer is refused as one that
-    /// does not read, and the command is already stopped.
-    fn root_ask_capped(&self, op: Op, what: &What, line: &Line, cap: usize) -> Got<Output> {
-        let out = self
-            .t
-            .ask_capped(line, cap)
-            .map_err(|e| classify::io(op, &e, How::Ask.bound(), what.io.as_deref()))?;
-        if out.stdout.len() > cap {
-            return Err(what.unread(
-                op,
-                &format!(
-                    "the guest answered {} bytes, more than the {cap} a file may be",
-                    out.stdout.len()
-                ),
-            ));
-        }
-        if let Some(fault) = classify::exec_refused(&out, what.exit.as_deref()) {
-            return Err(fault);
-        }
-        Ok(out)
     }
 
     fn read(&self, t: &Target, p: &GuestPath) -> Got<Option<Vec<u8>>> {
