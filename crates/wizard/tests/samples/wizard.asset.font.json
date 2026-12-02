@@ -1,0 +1,13 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "font/woff2",
+    "cache-control": "max-age=3600",
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+    "x-content-type-options": "nosniff"
+  },
+  "body": {
+    "chars": 21394,
+    "starts": "wOF2\u0000\u0001\u0000\u0000\u0000\u0000X<\u0000\u0012\u0000\u0000\u0000\u0000ް\u0000\u0000W�\u0000\u0001\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u001a4\u001b��0\u001c�b\u0006`?STAT^\u0000�|\b*\t�\u0003\u0011\f\n��\u0018��"
+  }
+}
