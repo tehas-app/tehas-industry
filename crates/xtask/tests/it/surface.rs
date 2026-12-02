@@ -137,41 +137,52 @@ fn the_pass_through_needs_a_relayed_sample() {
     );
 }
 
-/// The `gateway-header authorization` line stands on the caller-key step,
-/// not on any call named `bearer`: the pool's server-key call `bearer
-/// (server)` shares the name, so a handler that only relayed the key
-/// would keep the line while nobody checked the caller. The lookup of
-/// the caller from the key is what puts it there.
-#[test]
-fn the_authorization_entry_needs_the_caller_lookup() {
+/// The surface `gateway` gives for an `h_forward` with this body.
+fn authorization_surface(body: &str) -> BTreeSet<String> {
     let dir = testing::TestDir::new("xtask-surface-authorization");
     let proxy = dir.join(xtask::surface::PROXY);
     std::fs::create_dir_all(proxy.parent().unwrap()).unwrap();
     let samples = dir.join(xtask::surface::GATEWAY_SAMPLES);
     std::fs::create_dir_all(&samples).unwrap();
     std::fs::write(samples.join("gateway.503.relayed.json"), "{}\n").unwrap();
-    let read = |body: &str| {
-        std::fs::write(
-            &proxy,
-            format!(
-                r#"fn split(path: &str) -> Option<(&str, &str)> {{
+    std::fs::write(
+        &proxy,
+        format!(
+            r#"fn split(path: &str) -> Option<(&str, &str)> {{
     let _ = "v1/";
     None
 }}
 async fn h_forward(gw: Gateway, req: Request) -> Response {{
 {body}}}"#
-            ),
-        )
-        .unwrap();
-        let code = xtask::surface::code::Code::load(&dir, &[xtask::surface::PROXY]).unwrap();
-        let mut all = BTreeSet::new();
-        xtask::surface::gateway(&code, &dir, &mut all).unwrap();
-        all
-    };
+        ),
+    )
+    .unwrap();
+    let code = xtask::surface::code::Code::load(&dir, &[xtask::surface::PROXY]).unwrap();
+    let mut all = BTreeSet::new();
+    xtask::surface::gateway(&code, &dir, &mut all).unwrap();
+    assert!(
+        all.contains("gateway-passthrough model-status"),
+        "{all:?} holds no pass-through line"
+    );
+    all
+}
+
+/// The `gateway-header authorization` line stands on the caller-key
+/// check, not on names: `site::bearer` reads the key and `config.caller`
+/// looks the caller up, both in the scrutinee of one match whose failure
+/// arm returns the check's 401 answer, and the handler uses the caller.
+/// The pool's server-key call shares the name `bearer`; a lookup on
+/// another receiver is not the pool's; a lookup whose result goes
+/// nowhere guards nothing; a refusal that is not the check's own answer
+/// answers nothing. Each absent case keeps the names and drops one tie
+/// of the check.
+
+/// The pool's server-key call alone: `bearer` is called and no caller
+/// is looked up, so the header is not on the surface.
+#[test]
+fn the_authorization_entry_goes_without_a_caller_lookup() {
     let entry = "gateway-header authorization";
-    // The pool's server-key call alone: `bearer` is called and no caller
-    // is looked up, so the header is not on the surface.
-    let all = read(
+    let all = authorization_surface(
         r#"    let method = req.method().clone();
     let rest = "models";
     if method == Method::GET && rest == "models" {
@@ -187,27 +198,150 @@ async fn h_forward(gw: Gateway, req: Request) -> Response {{
 "#,
     );
     assert!(
-        all.contains("gateway-passthrough model-status"),
-        "{all:?} holds no pass-through line"
-    );
-    assert!(
         !all.contains(entry),
         "{entry} on a handler with no caller lookup: {all:?}"
     );
-    // The lookup of the caller from the key is what puts it there.
-    let all = read(
-        r#"    let method = req.method().clone();
-    let rest = "models";
-    if method == Method::GET && rest == "models" {
-        let _ = site::bearer(req.headers())
-            .and_then(|k| gw.config.caller(k));
-    }
-    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+}
+
+/// The check as the proxy writes it: the key read and the lookup
+/// together, the refusal the check gives, and the result used.
+#[test]
+fn the_authorization_entry_needs_the_caller_check() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let caller = match site::bearer(req.headers())
+        .and_then(|k| gw.config.caller(k))
+    {
+        Some(c) if c.pool == pool.name => c.clone(),
+        _ => {
+            return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+        }
+    };
+    gw.record(&caller, "models");
+    refuse(StatusCode::OK, "ok")
 "#,
     );
     assert!(
         all.contains(entry),
-        "{entry} missing with the caller lookup: {all:?}"
+        "{entry} missing with the caller check: {all:?}"
+    );
+}
+
+/// The server-key call `bearer` stands in for the key read: the name
+/// is there, the reader's `site::bearer` is not.
+#[test]
+fn the_authorization_entry_goes_without_the_site_bearer_read() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let caller = match token(req.headers())
+        .and_then(|k| gw.config.caller(k))
+    {
+        Some(c) => c.clone(),
+        _ => {
+            return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+        }
+    };
+    for server in &servers {
+        let Ok(key) = bearer(server) else {
+            return refuse(StatusCode::BAD_GATEWAY, "no token");
+        };
+        let _ = key;
+    }
+    gw.record(&caller, "models");
+    refuse(StatusCode::OK, "ok")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} with no site::bearer read: {all:?}"
+    );
+}
+
+/// The lookup on a receiver that is not the pool config: the key is
+/// read and a call named `caller` happens, but not on the config.
+#[test]
+fn the_authorization_entry_goes_with_the_lookup_off_the_config() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let caller = match site::bearer(req.headers())
+        .and_then(|k| db.caller(k))
+    {
+        Some(c) => c.clone(),
+        _ => {
+            return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+        }
+    };
+    gw.record(&caller, "models");
+    refuse(StatusCode::OK, "ok")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} with the lookup off the config: {all:?}"
+    );
+}
+
+/// A lookup whose result goes nowhere and a refusal on its own: the
+/// names are all spoken and nothing guards the forward.
+#[test]
+fn the_authorization_entry_goes_with_the_result_dropped() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let _ = site::bearer(req.headers()).and_then(|k| gw.config.caller(k));
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} on a dropped lookup result: {all:?}"
+    );
+}
+
+/// The check is there and the forward goes, so its answer is gone:
+/// a refusal on another status and words is not the check's answer.
+#[test]
+fn the_authorization_entry_goes_without_the_check_s_answer() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let caller = match site::bearer(req.headers())
+        .and_then(|k| gw.config.caller(k))
+    {
+        Some(c) if c.pool == pool.name => c.clone(),
+        _ => {
+            return refuse(StatusCode::FORBIDDEN, "key not for this pool");
+        }
+    };
+    gw.record(&caller, "models");
+    refuse(StatusCode::OK, "ok")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} with the 401 answer gone: {all:?}"
+    );
+}
+
+/// The lookup is the check's and the answer is too, but no bearer
+/// read of the request headers is part of it.
+#[test]
+fn the_authorization_entry_goes_without_a_bearer_read() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let caller = match query_key(req.headers())
+        .and_then(|k| gw.config.caller(k))
+    {
+        Some(c) => c.clone(),
+        _ => {
+            return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+        }
+    };
+    gw.record(&caller, "models");
+    refuse(StatusCode::OK, "ok")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} with no bearer read: {all:?}"
     );
 }
 
