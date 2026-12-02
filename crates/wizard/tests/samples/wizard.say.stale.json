@@ -1,0 +1,14 @@
+{
+  "status": 409,
+  "headers": {
+    "content-type": "application/json",
+    "cache-control": "no-store",
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+    "x-content-type-options": "nosniff"
+  },
+  "body": {
+    "error": "This draft changed in another tab. It has been loaded again.",
+    "stale": true,
+    "version": 2
+  }
+}
