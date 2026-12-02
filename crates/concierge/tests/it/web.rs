@@ -1979,3 +1979,208 @@ async fn page_look_comes_from_the_factory_release() {
         );
     }
 }
+
+// --- routes a client can twist -----------------------------------------------
+
+#[tokio::test]
+async fn head_and_strange_methods_are_not_routes() {
+    // Only GET and POST are ever matched, so nothing answers a HEAD and a
+    // method out of place is a 404: no 405 exists anywhere.
+    let s = site().await;
+    for path in [
+        "/health",
+        &format!("/f/{F}"),
+        &format!("/f/{F}/lines"),
+        assets::CONCIERGE_JS,
+    ] {
+        let got = request(s.port, "HEAD", path, "", "").await;
+        assert_eq!(got.status, 404, "HEAD {path}");
+    }
+    let got = request(s.port, "HEAD", &format!("/f/{F}/messages"), JSON, "").await;
+    assert_eq!(got.status, 404);
+    for (method, path) in [
+        ("POST", "/health"),
+        ("PUT", "/health"),
+        ("GET", format!("/f/{F}/messages").as_str()),
+        ("DELETE", format!("/f/{F}").as_str()),
+    ] {
+        let got = request(s.port, method, path, "", "").await;
+        assert_eq!(got.status, 404, "{method} {path}");
+    }
+    assert_eq!(s.model.asks(), 0);
+}
+
+#[tokio::test]
+async fn a_trailing_slash_is_a_route_of_its_own() {
+    // segments() keeps the empty last segment, so a slash ends a route of
+    // its own and never reaches the route without it.
+    let s = site().await;
+    let paths = vec![
+        "/health/".to_owned(),
+        format!("/f/{F}/"),
+        format!("/f/{F}/lines/"),
+        format!("{}/", assets::CONCIERGE_JS),
+    ];
+    for path in paths {
+        assert_eq!(s.get(&path, None).await.status, 404, "{path}");
+    }
+    let got = request(
+        s.port,
+        "POST",
+        &format!("/f/{F}/messages/"),
+        JSON,
+        r#"{"text":"hi"}"#,
+    )
+    .await;
+    assert_eq!(got.status, 404);
+    assert_eq!(s.model.asks(), 0);
+    assert_eq!(s.get("/health/", None).await.body, "Not found.\n");
+}
+
+#[tokio::test]
+async fn a_reply_says_what_it_is() {
+    let s = site().await;
+    assert_eq!(
+        s.get("/health", None).await.header("content-type"),
+        Some("text/plain; charset=utf-8")
+    );
+    assert_eq!(
+        s.get(&format!("/f/{F}"), None).await.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    let took = s.say(None, "hello").await;
+    assert_eq!(took.status, 202);
+    assert_eq!(took.header("content-type"), Some("application/json"));
+    let secret = took.json()["secret"].as_str().unwrap().to_owned();
+    s.settled(&secret).await;
+    let lines = s.get(&format!("/f/{F}/lines?after=0"), Some(&secret)).await;
+    assert_eq!(lines.status, 200);
+    assert_eq!(lines.header("content-type"), Some("application/json"));
+}
+
+#[tokio::test]
+async fn not_found_is_plain_and_says_so() {
+    let s = site().await;
+    for path in ["/nothing", "/f/nobody", "/assets/nothing.css"] {
+        let got = s.get(path, None).await;
+        assert_eq!(got.status, 404, "{path}");
+        assert_eq!(got.body, "Not found.\n", "{path}");
+        assert_eq!(
+            got.header("content-type"),
+            Some("text/plain; charset=utf-8"),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_percent_stays_a_percent_in_a_name() {
+    // segments() decodes nothing, so a name that only a decoder would read
+    // as a known one never matches, and it opens no store row either.
+    let s = site().await;
+    for path in [
+        "/f/acme%2Dweb",
+        "/f/acme%2Fweb",
+        "/f/acme%00web",
+        "/f/acme-web/li%6e%65s",
+    ] {
+        assert_eq!(s.get(path, None).await.status, 404, "{path}");
+    }
+    let got = request(
+        s.port,
+        "POST",
+        "/f/acme%2Dweb/messages",
+        JSON,
+        r#"{"text":"hi"}"#,
+    )
+    .await;
+    assert_eq!(got.status, 404);
+    assert_eq!(s.model.asks(), 0);
+    assert_eq!(
+        s.store.stats(store::day(NOW)).unwrap()["factories"],
+        json!({}),
+        "no row for a name a decoder alone would know"
+    );
+}
+
+#[tokio::test]
+async fn an_error_says_its_whole_sentence() {
+    fn says(got: &Got, status: u16, sentence: &str) {
+        assert_eq!(got.status, status, "{}", got.body);
+        assert_eq!(got.json(), json!({"error": sentence}), "{sentence}");
+        assert_eq!(got.header("content-type"), Some("application/json"));
+    }
+    let s = site().await;
+    let path = format!("/f/{F}/messages");
+    says(
+        s.get(&format!("/f/{F}/lines"), None).await,
+        401,
+        "This chat cannot be opened here.",
+    );
+    let plain = "Content-Type: text/plain\r\n";
+    says(
+        request(s.port, "POST", &path, plain, r#"{"text":"hi"}"#).await,
+        415,
+        "A message is sent as JSON.",
+    );
+    says(
+        request(s.port, "POST", &path, JSON, "not json").await,
+        400,
+        "That is not a message.",
+    );
+    let body = format!(r#"{{"text":"{}"}}"#, "x".repeat(BODY_MAX));
+    says(
+        request(s.port, "POST", &path, JSON, &body).await,
+        413,
+        "That request is too large.",
+    );
+    let secret = s.open().await;
+    says(
+        s.get(&format!("/f/{F}/lines?after=abc"), Some(&secret))
+            .await,
+        400,
+        "That is not a line's number.",
+    );
+    assert_eq!(s.model.asks(), 0);
+}
+
+#[tokio::test]
+async fn a_401_names_the_key_it_wants() {
+    let s = site().await;
+    let got = s.get(&format!("/f/{F}/lines"), None).await;
+    assert_eq!(got.status, 401);
+    assert_eq!(got.header("www-authenticate"), Some("Bearer"));
+    let extra = format!("{JSON}Authorization: Basic abc\r\n");
+    let got = request(
+        s.port,
+        "POST",
+        &format!("/f/{F}/messages"),
+        &extra,
+        r#"{"text":"hi"}"#,
+    )
+    .await;
+    assert_eq!(got.status, 401);
+    assert_eq!(got.header("www-authenticate"), Some("Bearer"));
+}
+
+#[tokio::test]
+async fn every_reply_carries_the_guard() {
+    // finish() runs on the health check, a taken message and a 404 the same
+    // way it does on a refusal: the page and an asset set their own policy
+    // and caching first, everything else gets these.
+    const GUARD_CSP: &str =
+        "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    let s = site().await;
+    let took = s.say(None, "hello").await;
+    assert_eq!(took.status, 202);
+    for got in [
+        s.get("/health", None).await,
+        took,
+        s.get("/nothing", None).await,
+    ] {
+        assert_eq!(got.header("x-content-type-options"), Some("nosniff"));
+        assert_eq!(got.header("referrer-policy"), Some("no-referrer"));
+        assert_eq!(got.header("cache-control"), Some("no-store"));
+        assert_eq!(got.header("content-security-policy"), Some(GUARD_CSP));
+    }
+}
