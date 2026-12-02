@@ -14,7 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::{Request as AxumRequest, State};
+use axum::extract::{Extension, Request as AxumRequest, State};
+use axum::middleware::{self, Next};
 use axum::routing::any;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
@@ -25,7 +26,7 @@ use hyper_util::rt::TokioExecutor;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
-use crate::config::{Caller, Config, Server};
+use crate::config::{Caller, Config, Pool, Server};
 use crate::limit;
 use crate::live::InFlight;
 use crate::records::{Record, Tokens};
@@ -123,7 +124,7 @@ impl Gateway {
         socket
             .set_nonblocking(true)
             .map_err(|e| format!("nonblocking mode: {e}"))?;
-        let table = static_router().with_state(Arc::clone(&self));
+        let table = static_router(Arc::clone(&self));
         let next = TcpListener::from_std(socket).map_err(|e| format!("socket take-back: {e}"))?;
         axum::serve(next, table.into_make_service())
             .await
@@ -139,75 +140,90 @@ impl Gateway {
 /// hyper hands a connection to an upgrade only when an answer is a `101`,
 /// which no arm sends: the ask gets the refusal its request gets anyway
 /// (#2182, pinned in `tests/it/proxy.rs`).
-fn static_router() -> Router<Arc<Gateway>> {
+fn static_router(gw: Arc<Gateway>) -> Router {
     Router::new()
         .route("/{pool}/v1/{*rest}", any(h_forward))
+        // The gate is added last, so it reads the request first: shape,
+        // pool and key are refused before the bound reads a body (#2091).
+        .route_layer(middleware::from_fn(limit::layer))
+        .route_layer(middleware::from_fn_with_state(Arc::clone(&gw), h_gate))
         .fallback(|| async { refuse(StatusCode::NOT_FOUND, "not a pool's /v1 path") })
+        .with_state(gw)
 }
 
-/// One request on a pool's `/v1` path: the pool, the caller's key, then
-/// the model servers. The body limit is the `limit` layer's own; the
-/// relay is the `relay` module's own: the handler reads the request
-/// into one `relay::Call`, the table's own call shape, and asks it
-/// (#2091).
-async fn h_forward(State(gw): State<Arc<Gateway>>, req: AxumRequest) -> Response<Out> {
+/// The gate's layer on the route (#2091): a call is refused for its shape,
+/// its pool or its key before the body limit reads a byte, so an
+/// oversized call gets the refusal its request gets anyway. The handler
+/// reads the same facts through the same [`Gateway::route_of`]: a read of
+/// the request, not a state the layer holds.
+async fn h_gate(State(gw): State<Arc<Gateway>>, req: AxumRequest, next: Next) -> Response<Out> {
+    let path = req.uri().path().to_owned();
+    if let Err(rsp) = gw.route_of(&path, req.headers()) {
+        return rsp;
+    }
+    next.run(req).await
+}
+
+/// The request read against the pools, as [`Gateway::route_of`] makes it:
+/// the pool, the caller that may use it, the rest of the pool path and
+/// the issue of a factory's call.
+struct Routed<'a> {
+    pool: &'a Pool,
+    caller: &'a Caller,
+    rest: &'a str,
+    issue: Option<u64>,
+}
+
+/// One request on a pool's `/v1` path: the body has been read by the
+/// `limit` layer, the gate has refused what it refuses, and the handler
+/// reads both for its own use, asks the model servers through the
+/// `relay` module's own call shape, and answers (#2091).
+async fn h_forward(
+    State(gw): State<Arc<Gateway>>,
+    Extension(limit::Bounded(body)): Extension<limit::Bounded>,
+    req: AxumRequest,
+) -> Response<Out> {
     // The table admits the shape; `split` says whether it is one, so the
     // one case the matcher lets through that `split` does not, an empty
-    // rest, answers the same refusal it always did.
+    // rest, answers the same refusal it always did. The gate has run its
+    // own reading of these facts past the bound already: the answer of
+    // this one only answers what the gate did not.
     let path = req.uri().path().to_owned();
-    let Some((pool_name, rest)) = split(&path) else {
-        return refuse(StatusCode::NOT_FOUND, "not a pool's /v1 path");
+    let routed = match gw.route_of(&path, req.headers()) {
+        Ok(r) => r,
+        Err(rsp) => return rsp,
     };
-    let Some(pool) = gw.config.pools.get(pool_name) else {
-        return refuse(StatusCode::NOT_FOUND, "no such pool");
-    };
-    let caller = match site::bearer(req.headers()).and_then(|k| gw.config.caller(k)) {
-        Some(c) if c.pool == pool.name => c.clone(),
-        _ => {
-            return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
-        }
-    };
+    let (parts, _) = req.into_parts();
 
-    // The issue of a factory's request, never of a person's: their tokens
-    // are counted toward their project, so a header on their key names no
-    // ticket of theirs.
-    let issue = caller
-        .project
-        .is_none()
-        .then(|| issue_of(req.headers()))
-        .flatten();
-
-    let (parts, body) = req.into_parts();
-    let body = match limit::bounded(body).await {
-        Ok(b) => b,
-        Err(words) => return refuse(StatusCode::PAYLOAD_TOO_LARGE, words),
-    };
     let prepared = usage::prepare(&body);
-    if pool.servers.is_empty() {
-        gw.record(&caller, &prepared, issue, 503, Tokens::None);
+    if routed.pool.servers.is_empty() {
+        gw.record(routed.caller, &prepared, routed.issue, 503, Tokens::None);
         return refuse(
             StatusCode::SERVICE_UNAVAILABLE,
             "the pool has no model server configured",
         );
     }
-    let servers: Vec<&crate::config::Server> = pool
+    let servers: Vec<&crate::config::Server> = routed
+        .pool
         .servers
         .iter()
         .filter(|s| s.serves(prepared.model.as_deref()))
         .collect();
     if servers.is_empty() {
-        gw.record(&caller, &prepared, issue, 404, Tokens::None);
+        gw.record(routed.caller, &prepared, routed.issue, 404, Tokens::None);
         return refuse(
             StatusCode::NOT_FOUND,
             "no model server of the pool takes this model",
         );
     }
-    if rest == "models" && parts.method == Method::GET && pool.routes_by_model() {
-        let resp = gw.models_of(&caller.pool, &servers, &parts.headers).await;
+    if routed.rest == "models" && parts.method == Method::GET && routed.pool.routes_by_model() {
+        let resp = gw
+            .models_of(&routed.caller.pool, &servers, &parts.headers)
+            .await;
         gw.record(
-            &caller,
+            routed.caller,
             &prepared,
-            issue,
+            routed.issue,
             resp.status().as_u16(),
             Tokens::None,
         );
@@ -223,11 +239,11 @@ async fn h_forward(State(gw): State<Arc<Gateway>>, req: AxumRequest) -> Response
     // runs on: the table's own call shape (#2091).
     let call = relay::Call {
         servers: &servers,
-        caller: &caller,
+        caller: routed.caller,
         prepared: &prepared,
-        issue,
+        issue: routed.issue,
         method: parts.method,
-        rest,
+        rest: routed.rest,
         query,
         headers: parts.headers,
         body,
@@ -236,6 +252,50 @@ async fn h_forward(State(gw): State<Arc<Gateway>>, req: AxumRequest) -> Response
 }
 
 impl Gateway {
+    /// What a request says about itself, or the refusal it gets before a
+    /// body is read: the shape of a pool path, the pool it names and a
+    /// caller of that pool, with the issue of a factory's call. The one
+    /// owner of these checks: the gate's layer asks it to refuse, the
+    /// handler asks it again for the values, so the two readings cannot
+    /// disagree (#2091).
+    fn route_of<'a>(
+        &'a self,
+        path: &'a str,
+        headers: &HeaderMap,
+    ) -> Result<Routed<'a>, Response<Out>> {
+        // The pool path is `split`'s alone: an empty rest, the one shape
+        // the matcher lets through, answers as it always did.
+        let Some((pool_name, rest)) = split(path) else {
+            return Err(refuse(StatusCode::NOT_FOUND, "not a pool's /v1 path"));
+        };
+        let Some(pool) = self.config.pools.get(pool_name) else {
+            return Err(refuse(StatusCode::NOT_FOUND, "no such pool"));
+        };
+        let Some(caller) = site::bearer(headers)
+            .and_then(|k| self.config.caller(k))
+            .filter(|c| c.pool == pool.name)
+        else {
+            return Err(refuse(
+                StatusCode::UNAUTHORIZED,
+                "no valid key for this pool",
+            ));
+        };
+        // The issue of a factory's request, never of a person's: their
+        // tokens are counted toward their project, so a header on their
+        // key names no ticket of theirs.
+        let issue = caller
+            .project
+            .is_none()
+            .then(|| issue_of(headers))
+            .flatten();
+        Ok(Routed {
+            pool,
+            caller,
+            rest,
+            issue,
+        })
+    }
+
     /// `GET models` of a pool whose servers name their models: each
     /// server's list, cut to the models it takes, the first server's entry
     /// for a model offered twice. A server that does not answer, or answers
@@ -419,8 +479,9 @@ fn unsendable(pool: &str, server: &Server) {
     );
 }
 
-/// The gateway's own answers, in the shape model servers use.
-fn refuse(status: StatusCode, message: &str) -> Response<Out> {
+/// The gateway's own answers, in the shape model servers use. The
+/// `limit` layer says the 413 through it, as every refusal here does.
+pub(crate) fn refuse(status: StatusCode, message: &str) -> Response<Out> {
     let body = serde_json::json!({"error": {"message": message, "type": "gateway"}}).to_string();
     Response::builder()
         .status(status)
