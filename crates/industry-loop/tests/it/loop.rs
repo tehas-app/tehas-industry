@@ -2581,61 +2581,49 @@ async fn a_failed_reduction_does_not_forget_the_limit_before_it() {
     );
 }
 
-/// A machine that runs `running` cycles, holds a limit of `cycles` and has
-/// `waiting` issues in line.
-fn busy(cycles: u32, waiting: u32, running: u32) -> Machine {
-    let mut m = holding(cycles, waiting);
-    let list: Vec<Value> = (0..running)
-        .map(|i| json!({"issue": i + 1, "since": "2026-10-17T11:20:00Z", "step": "review"}))
-        .collect();
-    m.status = status(|v| {
-        v["running"] = json!(list);
-        v["demand"]["waiting"] = json!(waiting);
-    });
-    m
-}
-
-/// The cycles of the last limit set on `name` across `turns`.
-fn last_set(turns: &[Vec<String>], name: &str) -> Option<u32> {
-    turns.iter().rev().find_map(|calls| cycles_set(calls, name))
-}
-
 /// Ceiling 2. a runs 1 and is sent 2 at `T`. At `T + 30` its reduction to
-/// 1 is taken, but the limit of 2 may still last, so b gets no slot. At
-/// `T + 60` a is not read and counts at that 2 as well.
+/// 1 is taken and its status shows it, so b is given the slot at once. At
+/// `T + 60` a is not read and counts at the 2 it was sent, but b's limit is
+/// fresh and nothing is sent.
 #[tokio::test]
-async fn a_reduction_taken_does_not_end_the_limit_before_it() {
-    let fake = Fake::default()
-        .with("a", busy(0, 1, 1))
-        .with("b", holding(0, 0));
+async fn a_reduction_taken_frees_its_slot_at_once() {
     let s = settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]);
-    let mut m = started_at(&fake, &s, T - 121).await;
-    let mut turns = Vec::new();
-    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
-    turns.push(fake.take());
-    assert_eq!(cycles_set(&turns[0], "a"), Some(2), "{turns:?}");
-
-    fake.set("a", |m| *m = busy(2, 0, 1));
-    fake.set("b", |m| *m = holding(0, 2));
-    tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
-    turns.push(fake.take());
-    assert_eq!(cycles_set(&turns[1], "a"), Some(1), "{turns:?}");
-
-    fake.set("a", |m| m.status = failed(1, "no answer in time"));
-    tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
-    turns.push(fake.take());
-    let (a_may_hold, b) = (2, last_set(&turns, "b").unwrap_or(0));
-    assert!(a_may_hold + b <= 2, "a may hold 2, b holds {b}: {turns:?}");
+    let mut pool = Pool::new(&["a", "b"]);
+    let mut m = started_at(&pool.fake, &s, T - 300).await;
+    pool.real.get_mut("a").unwrap().running = 1;
+    let a = |cycles, why| format!("a: {}", limit(cycles, why));
+    let b = |cycles, why| format!("b: {}", limit(cycles, why));
+    let turns: [(i64, u32, u32, &[&str], Vec<String>); 3] = [
+        (
+            0,
+            1,
+            0,
+            &[],
+            vec![a(2, "room given"), b(0, "nothing waiting")],
+        ),
+        (
+            30,
+            0,
+            2,
+            &[],
+            vec![a(1, "nothing waiting"), b(1, "room given")],
+        ),
+        (60, 0, 2, &["a"], vec![]),
+    ];
+    for (at, a_waits, b_waits, unread, want) in turns {
+        pool.real.get_mut("a").unwrap().waiting = a_waits;
+        pool.real.get_mut("b").unwrap().waiting = b_waits;
+        let calls = pool.turn(&s, &mut m, T + at, unread, &[]).await;
+        assert_eq!(sets(&calls), want, "at T + {at}");
+        assert!(pool.used(T + at) <= 2, "at T + {at}: {:?}", pool.real);
+    }
 }
 
 /// Ceiling 3, c runs 1. a is sent 2 at `T`, its reduction to 0 is taken at
-/// `T + 30`, and at `T + 60` it is not read. b wants 2 from `T + 30`.
+/// `T + 30`, and at `T + 60` it is not read. b is given 2 at `T + 30`, and at
+/// `T + 60` only c's limit is due, which is not cut below what c runs.
 #[tokio::test]
 async fn a_reduction_taken_then_unread_keeps_the_pool_within_its_ceiling() {
-    let fake = Fake::default()
-        .with("a", holding(0, 2))
-        .with("b", holding(0, 0))
-        .with("c", running_one());
     let s = settings(
         3,
         &[
@@ -2644,26 +2632,40 @@ async fn a_reduction_taken_then_unread_keeps_the_pool_within_its_ceiling() {
             ("c", Priority::Normal),
         ],
     );
-    let mut m = started_at(&fake, &s, T - 121).await;
-    let mut turns = Vec::new();
-    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
-    turns.push(fake.take());
-    assert_eq!(cycles_set(&turns[0], "a"), Some(2), "{turns:?}");
-
-    fake.set("a", |m| *m = holding(2, 0));
-    fake.set("b", |m| *m = holding(0, 2));
-    tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
-    turns.push(fake.take());
-    assert_eq!(cycles_set(&turns[1], "a"), Some(0), "{turns:?}");
-
-    fake.set("a", |m| m.status = failed(1, "no answer in time"));
-    tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
-    turns.push(fake.take());
-    let (a_may_hold, b, c_runs) = (2, last_set(&turns, "b").unwrap_or(0), 1);
-    assert!(
-        a_may_hold + b + c_runs <= 3,
-        "a may hold 2, b holds {b}, c runs 1: {turns:?}"
-    );
+    let mut pool = Pool::new(&["a", "b", "c"]);
+    let mut m = started_at(&pool.fake, &s, T - 300).await;
+    pool.real.get_mut("c").unwrap().running = 1;
+    let a = |cycles, why| format!("a: {}", limit(cycles, why));
+    let b = |cycles, why| format!("b: {}", limit(cycles, why));
+    let c = |cycles, why| format!("c: {}", limit(cycles, why));
+    let turns: [(i64, u32, u32, &[&str], Vec<String>); 3] = [
+        (
+            0,
+            2,
+            0,
+            &[],
+            vec![
+                a(2, "room given"),
+                b(0, "nothing waiting"),
+                c(1, "nothing waiting"),
+            ],
+        ),
+        (
+            30,
+            0,
+            2,
+            &[],
+            vec![a(0, "nothing waiting"), b(2, "room given")],
+        ),
+        (60, 0, 2, &["a"], vec![c(1, "nothing waiting")]),
+    ];
+    for (at, a_waits, b_waits, unread, want) in turns {
+        pool.real.get_mut("a").unwrap().waiting = a_waits;
+        pool.real.get_mut("b").unwrap().waiting = b_waits;
+        let calls = pool.turn(&s, &mut m, T + at, unread, &[]).await;
+        assert_eq!(sets(&calls), want, "at T + {at}");
+        assert!(pool.used(T + at) <= 3, "at T + {at}: {:?}", pool.real);
+    }
 }
 
 /// Ceiling 2, a fresh loop. c holds 2 and is not read: the loop cannot know
