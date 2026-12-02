@@ -1576,7 +1576,7 @@ impl App {
             }
             // The press's own walls, asked before any claim like the
             // ask's guard above: a press they refuse leaves no key behind.
-            if let Err(r) = self.press_local_refusal(f, &setup, number, person, &action) {
+            if let Err(r) = self.press_local_refusal(f, setup, number, person, &action) {
                 return *r;
             }
             // The cut is read once: a press GitHub took part of finishes
@@ -1587,7 +1587,7 @@ impl App {
                 Err(r) => return *r,
             };
             if cut.is_none()
-                && let Err(r) = self.state_refusal(f, number, &setup, &issue, &action, login)
+                && let Err(r) = self.state_refusal(f, number, setup, &issue, &action, login)
             {
                 return *r;
             }
