@@ -1,0 +1,14 @@
+{
+  "status": 429,
+  "headers": {
+    "content-type": "application/json",
+    "x-upstream": "mesh",
+    "retry-after": "7"
+  },
+  "body": {
+    "error": {
+      "message": "the server is busy",
+      "type": "busy"
+    }
+  }
+}

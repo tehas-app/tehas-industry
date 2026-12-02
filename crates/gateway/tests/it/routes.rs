@@ -6,8 +6,13 @@
 //! `UPDATE_GATEWAY_ROUTE_SAMPLES=1 cargo test -p gateway --test it --
 //! routes::` writes them again; without it a sample that differs fails its
 //! test. The shapes a live relay makes while it streams are asserted in
-//! `proxy.rs`; here every arm answers once, so a snapshot is one call's
-//! shape, not a race.
+//! `proxy.rs`; here every arm that a request can reach answers once, so a
+//! snapshot is one call's shape, not a race. Two arms of `handle` have no
+//! sample because no setup reaches them: the 400 "cannot forward this
+//! request" is the request builder's own error, which nothing hyper
+//! admits as a request can make, and the 502 "the model server's token
+//! cannot be sent" needs a token that `config` would accept, while
+//! `config` accepts only what a header value can hold.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -16,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use bytes::Bytes;
 use gateway::config::Config;
 use gateway::live::InFlight;
-use gateway::proxy::Gateway;
+use gateway::proxy::{BODY_MAX, Gateway};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
@@ -39,13 +44,19 @@ const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples-routes");
 /// Every sample. The directory holds these and its README alone.
 const ALL: &[&str] = &[
     "gateway.403.relayed.json",
+    "gateway.413.json",
+    "gateway.429.relayed.json",
     "gateway.502.relayed.json",
     "gateway.all-closed.json",
+    "gateway.brokeoff.json",
     "gateway.empty.pool.json",
+    "gateway.fallthrough.json",
     "gateway.forwarded.json",
+    "gateway.head-timeout.json",
     "gateway.model.not-taken.json",
     "gateway.models.down.json",
     "gateway.models.fanout.json",
+    "gateway.models.passthrough.json",
     "gateway.refuse.no-key.json",
     "gateway.refuse.no-pool.json",
     "gateway.refuse.not-v1.json",
@@ -111,6 +122,9 @@ struct Upstream {
     seen: Arc<Mutex<Vec<Seen>>>,
     /// What `GET */models` answers.
     list: String,
+    /// True for a server behind a broken front: every call comes back as
+    /// that front's 502, whatever the model asked for.
+    front_502: bool,
 }
 
 impl Upstream {
@@ -146,12 +160,26 @@ async fn answer(
         Ok(b.body(Full::new(Bytes::from(text.to_owned())).boxed())
             .unwrap())
     };
+    if up.front_502 {
+        return full(
+            502,
+            "text/plain",
+            "the proxy in front of the model server fell over",
+            &[("x-upstream", "front")],
+        );
+    }
     if parts.uri.path().ends_with("/models") {
         return full(200, "application/json", &up.list, &[]);
     }
     let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     match req["model"].as_str().unwrap_or_default() {
         "deny" => full(403, "application/json", DENIED, &[("x-upstream", "mesh")]),
+        "busy" => full(
+            429,
+            "application/json",
+            r#"{"error":{"message":"the server is busy","type":"busy"}}"#,
+            &[("retry-after", "7"), ("x-upstream", "mesh")],
+        ),
         "down502" => full(
             502,
             "text/plain",
@@ -163,11 +191,21 @@ async fn answer(
 }
 
 async fn upstream(list: &str) -> Arc<Upstream> {
+    upstream_as(list, false).await
+}
+
+/// [`upstream`] with every call answered as a broken front's 502.
+async fn upstream_502(list: &str) -> Arc<Upstream> {
+    upstream_as(list, true).await
+}
+
+async fn upstream_as(list: &str, front_502: bool) -> Arc<Upstream> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let up = Arc::new(Upstream {
         addr: listener.local_addr().unwrap(),
         seen: Arc::default(),
         list: list.to_owned(),
+        front_502,
     });
     let u = Arc::clone(&up);
     tokio::spawn(async move {
@@ -192,6 +230,35 @@ async fn closed() -> SocketAddr {
     s.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = s.local_addr().unwrap();
     std::mem::forget(s);
+    addr
+}
+
+/// A server that hangs up on each call before any head: the connection
+/// was made, so the gateway says the answer broke off.
+async fn hangup() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (s, _) = listener.accept().await.unwrap();
+            drop(s);
+        }
+    });
+    addr
+}
+
+/// A server that accepts each call and never sends a head, so the
+/// gateway's head limit is the only clock the test waits on.
+async fn stalled() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (s, _) = listener.accept().await.unwrap();
+            // Keep the socket open and answer nothing.
+            tokio::spawn(async move { std::mem::forget(s) });
+        }
+    });
     addr
 }
 
@@ -409,8 +476,9 @@ async fn servers_that_cannot_be_reached_or_answer_brokenly_answer_as_they_do() {
         .await,
     );
 
-    // The last server's 502 and 403 are the caller's answer as they came:
-    // the gateway reached a model server and got an answer.
+    // The last server's 502, 403 and busy 429 are the caller's answer as
+    // they came: the gateway reached a model server and got an answer. The
+    // 429 is the one sample whose Retry-After is not null.
     let up = upstream("").await;
     let gw = gateway_at(&[(&format!("http://{}/v1", up.addr), None)]).await;
     check(
@@ -434,6 +502,18 @@ async fn servers_that_cannot_be_reached_or_answer_brokenly_answer_as_they_do() {
             Some(KEY),
             &[],
             r#"{"model":"deny","messages":[]}"#,
+        )
+        .await,
+    );
+    check(
+        "gateway.429.relayed.json",
+        &ask(
+            &gw,
+            "POST",
+            "/main/v1/chat/completions",
+            Some(KEY),
+            &[],
+            r#"{"model":"busy","messages":[]}"#,
         )
         .await,
     );
@@ -545,4 +625,109 @@ async fn what_the_forwarder_sends_is_kept_as_a_sample() {
             "body": body,
         }),
     );
+}
+
+#[tokio::test]
+async fn a_body_past_the_bound_is_refused_as_it_does() {
+    let up = upstream("").await;
+    let gw = gateway_at(&[(&format!("http://{}/v1", up.addr), None)]).await;
+    let pad = "x".repeat(BODY_MAX);
+    check(
+        "gateway.413.json",
+        &ask(
+            &gw,
+            "POST",
+            "/main/v1/chat/completions",
+            Some(KEY),
+            &[],
+            &format!(r#"{{"model":"chat","pad":"{pad}"}}"#),
+        )
+        .await,
+    );
+    assert!(
+        up.seen().is_empty(),
+        "a body the gateway refused reached the model server"
+    );
+}
+
+#[tokio::test]
+async fn a_first_server_that_answers_502_hands_the_call_to_the_next() {
+    let front = upstream_502("").await;
+    let second = upstream("").await;
+    let gw = gateway_at(&[
+        (&format!("http://{}/v1", front.addr), None),
+        (&format!("http://{}/v1", second.addr), None),
+    ])
+    .await;
+    // The sample is the second server's 200: the request never reached a
+    // model behind the broken front, so the first server's 502 stayed
+    // between the gateway and it.
+    check(
+        "gateway.fallthrough.json",
+        &ask(
+            &gw,
+            "POST",
+            "/main/v1/chat/completions",
+            Some(KEY),
+            &[],
+            CHAT,
+        )
+        .await,
+    );
+    assert_eq!(front.seen().len(), 1, "the first server was tried once");
+    assert_eq!(second.seen().len(), 1, "the second server served once");
+}
+
+#[tokio::test]
+async fn a_server_that_hangs_up_before_any_head_answers_as_it_does() {
+    let addr = hangup().await;
+    let gw = gateway_at(&[(&format!("http://{}/v1", addr), None)]).await;
+    check(
+        "gateway.brokeoff.json",
+        &ask(
+            &gw,
+            "POST",
+            "/main/v1/chat/completions",
+            Some(KEY),
+            &[],
+            CHAT,
+        )
+        .await,
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_that_never_sends_a_head_answers_as_it_does() {
+    // The head limit is 30 seconds of the runtime's clock, which runs
+    // fast here: the call, the stalled server and the test are the only
+    // work the paused runtime has, so the clock reaches the limit while
+    // all three wait.
+    let addr = stalled().await;
+    let gw = gateway_at(&[(&format!("http://{}/v1", addr), None)]).await;
+    check(
+        "gateway.head-timeout.json",
+        &ask(
+            &gw,
+            "POST",
+            "/main/v1/chat/completions",
+            Some(KEY),
+            &[],
+            CHAT,
+        )
+        .await,
+    );
+}
+
+#[tokio::test]
+async fn a_models_call_of_a_pool_that_does_not_route_by_model_goes_to_a_server() {
+    // The server names no model, so the pool does not route by model and
+    // the call is forwarded whole: the caller sees the server's own list,
+    // not a list the gateway made.
+    let up = upstream(MODELS_A).await;
+    let gw = gateway_at(&[(&format!("http://{}/v1", up.addr), None)]).await;
+    check(
+        "gateway.models.passthrough.json",
+        &ask(&gw, "GET", "/main/v1/models", Some(KEY), &[], "").await,
+    );
+    assert_eq!(up.seen()[0].path, "/v1/models");
 }

@@ -15,14 +15,31 @@ model client, these are not.
   server.
 - `gateway.all-closed.json`: the gateway's own 502, no server of the pool
   could be reached at all.
-- `gateway.502.relayed.json` and `gateway.403.relayed.json`: the last
-  server's answers, a plain-text 502 from a front proxy and a JSON 403,
-  passed on as they came: status, `x-upstream` and body.
+- `gateway.502.relayed.json`, `gateway.403.relayed.json` and
+  `gateway.429.relayed.json`: the last server's answers, a plain-text 502
+  from a front proxy, a JSON 403 and a busy 429, passed on as they came:
+  status, `x-upstream`, `retry-after` and body. The 429 is the one sample
+  whose Retry-After is not null.
+- `gateway.fallthrough.json`: a pool of two servers where the first
+  answers 502: the request reached no model, so the second serves it. The
+  sample is the caller's answer, the second server's 200; the first
+  server's 502 never leaves the gateway.
+- `gateway.brokeoff.json`: a server that takes the connection and breaks
+  the answer before any head: the gateway's own 502, which says the
+  request may have run, so no next server is tried.
+- `gateway.head-timeout.json`: a server that never sends a head: when the
+  head limit falls, the gateway's own 502, one record, no next server.
+- `gateway.413.json`: a body past the bound: the gateway's own 413, with
+  the whole body it refused. No call leaves; `proxy.rs` asserts the
+  status, here the body is kept too.
 - `gateway.model.not-taken.json`: the gateway's own 404, no server of the
   pool takes the model. No call leaves.
 - `gateway.models.fanout.json`: `GET models` of a pool whose servers name
   their models: each server's list cut to what it takes, the first entry
   winning for a model two servers list.
+- `gateway.models.passthrough.json`: `GET models` of a pool whose servers
+  name no models: the pool does not route by model, so the call is
+  forwarded whole and the server's own list comes back as it came.
 - `gateway.models.down.json`: the gateway's own 502 where no server
   answers its list.
 - `gateway.forwarded.json`: what one forwarded call looks like at the
@@ -31,6 +48,12 @@ model client, these are not.
   path, its query and the body sent under the server's `/v1`. `host` and
   `content-length` on that wire are hyper's client's own, not the
   caller's, so they are not asked of here.
+
+Two arms of `handle` carry no sample because no setup reaches them: the
+400 "cannot forward this request" is the request builder's own error,
+which nothing hyper admits as a request can make, and the 502 "the model
+server's token cannot be sent" needs a token that `config` would accept,
+while `config` accepts only what a header value can hold.
 
 A test fails when what it makes differs from the file here. When the
 change is meant, write them again:

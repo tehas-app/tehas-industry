@@ -31,6 +31,8 @@ site = { path = "../site" }
 [dev-dependencies]
 decision = { path = "../decision" }
 testing = { path = "../testing" }
+# A paused clock for routes.rs's `start_paused` test.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
