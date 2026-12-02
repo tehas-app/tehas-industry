@@ -1014,8 +1014,11 @@ again, and the message says `(those held when the gateway stopped)`, or
 lost: how many were lost is not known. The gateway makes `gaps.jsonl` and
 its lock file `gaps.jsonl.lock` (0600) when it starts, and does not start
 when it cannot (`records: cannot make ...`, exit 78), so a first gap only
-appends. The loop reads `gaps.jsonl` itself, and `live.json` names the
-gaps too.
+appends. Only the gateway makes the lock file: the loop and `usage
+reconcile` open it read only, so a reconcile run as root leaves none the
+gateway cannot open. With the lock file missing they fail, and the budgets
+hold, until the gateway starts again and makes it. The loop reads
+`gaps.jsonl` itself, and `live.json` names the gaps too.
 
 A full disk can lose a gap: a gateway whose records are failing may not be
 able to write the gap's line either, and keeps it in memory until it can.
@@ -1056,8 +1059,9 @@ written unless it exits 0. Its exit statuses:
   reconciled, or one closed with none lost, included).
 - 75: the gap is still open, as the gateway is still losing records. Free
   the disk and try again once it writes again.
-- 1: `gaps.jsonl` cannot be read or written, or its lock was held by
-  another for over 2 seconds.
+- 1: `gaps.jsonl` cannot be read or written, its lock file is missing
+  (start the gateway, which makes it), or its lock was held by another for
+  over 2 seconds.
 
 **The loop says `.../gaps.jsonl line <n>: ...: the budget is held until
 the gaps file reads`.** A line of the gaps file does not read, most often

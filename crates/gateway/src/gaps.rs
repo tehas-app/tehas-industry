@@ -220,19 +220,21 @@ fn lock_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// The lock beside the gaps file at `path`, made 0600 if missing, taken
-/// within `wait`, shared when `shared`. Held until it is dropped. With no
-/// `wait` it is tried once and nothing sleeps.
+/// The lock beside the gaps file at `path`, taken within `wait`, shared
+/// when `shared`. Held until it is dropped. With no `wait` it is tried once
+/// and nothing sleeps. It is opened read only and never made: only the
+/// gateway makes it, when it starts (`prepare_gaps`), so a reader run as
+/// another user, root among them, leaves none the gateway cannot open. A
+/// lock file missing is a failure.
 fn lock(path: &Path, shared: bool, wait: Duration) -> Result<File, String> {
     let at = lock_path(path);
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(&at)
-        .map_err(|e| format!("{}: {e}", at.display()))?;
+    let file = File::open(&at).map_err(|e| match e.kind() {
+        ErrorKind::NotFound => format!(
+            "{}: missing: the gateway makes it when it starts",
+            at.display()
+        ),
+        _ => format!("{}: {e}", at.display()),
+    })?;
     let deadline = Instant::now() + wait;
     loop {
         let tried = if shared {

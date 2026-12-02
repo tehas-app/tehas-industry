@@ -2542,6 +2542,8 @@ fn a_gap_from_the_same_second_as_one_reconciled_is_kept() {
         ),
     )
     .unwrap();
+    // The lock file, as the gateway makes it when it starts.
+    gateway::records::prepare_gaps(&path).unwrap();
     let gap =
         gateway::records::reconcile(&path, utc(from), 200, "bob", utc("2026-11-04T09:00:00Z"))
             .expect("the second gap waits");
@@ -2573,6 +2575,7 @@ fn two_reconciles_of_one_gap_at_once_count_one() {
             ),
         )
         .unwrap();
+        gateway::records::prepare_gaps(&path).unwrap();
         let start = std::sync::Arc::new(std::sync::Barrier::new(4));
         let runs: Vec<_> = (0..4u64)
             .map(|k| {

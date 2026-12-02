@@ -24,6 +24,8 @@ fn setup(d: &TestDir) -> (PathBuf, PathBuf) {
         ),
     )
     .unwrap();
+    // The lock file, as the gateway makes it when it starts.
+    gateway::records::prepare_gaps(&gateway.join("records.jsonl")).unwrap();
     (state, gateway.join("records.jsonl"))
 }
 
