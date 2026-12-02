@@ -149,7 +149,17 @@ async fn main() -> ExitCode {
         live.clone(),
         gateway::live::EVERY,
     ));
-    match Gateway::new(config, tx, live).serve(listener).await {
+    serve_exit(
+        Gateway::new(config, tx, live)
+            .serve(listener)
+            .await,
+    )
+}
+
+/// The exit a finished serving maps to: a serving that could not start or
+/// stopped names its step and exits failed.
+fn serve_exit(answer: Result<(), String>) -> ExitCode {
+    match answer {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => serve_stopped(&why),
     }
