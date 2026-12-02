@@ -24,7 +24,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::{Path as AxumPath, Request as AxumRequest, State};
 use axum::http::request::Parts;
-use axum::routing::any;
+use axum::routing::{any, get};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Body, Frame, Incoming};
@@ -299,10 +299,14 @@ pub struct App {
     /// The route tables the sites answer from (#2090), built once on the
     /// first ask. The chat and landing sites ask theirs for health and the
     /// files the pages load, a host site asks its own for the ticket page's
-    /// files, a factory site asks its own for its three answers.
+    /// files, a factory site asks its own for its three answers, the
+    /// landing site asks its own for the page and the factory's pages, and
+    /// the chat site asks its own for the whole chat family.
     site_router: OnceLock<Router<Arc<App>>>,
     host_router: OnceLock<Router<Arc<App>>>,
     factory_router: OnceLock<Router<Arc<App>>>,
+    landing_router: OnceLock<Router<Arc<App>>>,
+    chat_router: OnceLock<Router<Arc<App>>>,
     /// The sign-in, once `serve` sets it. Without it the pages answer as
     /// before, which only a test's server does: `serve` refuses to start
     /// without the App's client secret.
@@ -890,6 +894,13 @@ impl workshop_sync::watch::Hub for App {
 #[derive(Clone)]
 struct FactorySite(String);
 
+/// The peer address of the connection a chat ask came in on, put on the
+/// request by `ask_chat` for the table's one arm handler, which gives it
+/// to the queue arm's millwright rule. The door's own, set at the accept,
+/// never read from the wire (#2090, as `FactorySite`).
+#[derive(Clone, Copy)]
+struct Peer(SocketAddr);
+
 /// Whether `n` is a ticket number: digits, and at least one.
 fn digits(n: &str) -> bool {
     !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
@@ -926,6 +937,59 @@ fn factory_asked_of_table(path: &str) -> bool {
     }
 }
 
+/// Whether the landing table answers `method` and `path`: the page, the
+/// usage file, the stream, and the factory's page and its four tails. It
+/// is asked only in these shapes and with the method each one takes, as
+/// the raw path came: a doubled or trailing slash, an empty name, or a
+/// method the old match did not answer with, keeps the old path, and the
+/// table never decodes one (#2090, as `factory_asked_of_table`). It lives
+/// outside `handle` for the same reader as `asked_of_table`.
+fn landing_asked_of_table(method: &Method, path: &str) -> bool {
+    if *method != Method::GET {
+        return false;
+    }
+    match path {
+        "/" | "/usage.json" | "/live" => return true,
+        _ => {}
+    }
+    let Some(rest) = path.strip_prefix("/factory/") else {
+        return false;
+    };
+    match rest.split('/').collect::<Vec<&str>>().as_slice() {
+        [name] => !name.is_empty(),
+        [name, tail] => {
+            !name.is_empty()
+                && matches!(
+                    *tail,
+                    "milestones" | "milestones.json" | "releases" | "releases.json"
+                )
+        }
+        _ => false,
+    }
+}
+
+/// Whether the chat table answers `method` and `path`: every shape of the
+/// chat family, with the method the old match took for it, as the raw
+/// path came. An empty segment keeps the old answer, and percent and dot
+/// spellings are refused before the ask (#2090, as the two readers
+/// above). It decides only which road asks `App::chat_data`: the table's
+/// one arm handler, or the old path directly.
+fn chat_asked_of_table(method: &Method, path: &str) -> bool {
+    let parts = site::segments(path);
+    let get = *method == Method::GET;
+    match parts.as_slice() {
+        [""] => get,
+        ["api", "factories"] => get,
+        [f, "ticket", n] => get && !f.is_empty() && !n.is_empty(),
+        ["api", f, "ticket", n] => get && !f.is_empty() && !n.is_empty(),
+        ["api", f, "ticket", n, rest] => !f.is_empty() && !n.is_empty() && !rest.is_empty(),
+        ["api", f, "messages"] => *method == Method::POST && !f.is_empty(),
+        ["api", f, "messages", id] => get && !f.is_empty() && !id.is_empty(),
+        ["api", f, rest] => !f.is_empty() && !rest.is_empty(),
+        _ => false,
+    }
+}
+
 /// The chat and landing sites' table: health and the files the pages load
 /// (#2090, steps 1-2). Everything else stays on the dispatcher until its
 /// own step. The door asks it only for these paths; its arms check the
@@ -952,6 +1016,37 @@ fn factory_router() -> Router<Arc<App>> {
         .route("/host/obeya/ticket/{n}", any(h_obeya_link))
         .route("/host/ticket/{n}", any(h_host_link))
         .fallback(|| async { not_found() })
+}
+
+/// The landing site's table: the page, the usage file, the stream, and
+/// the factory's page with its four static tails (#2090, step 3). No
+/// shape overlaps another, which is why this site can use exact patterns
+/// where the chat cannot. The door asks it only in the shapes and with
+/// the method `landing_asked_of_table` admits, and the fallback answers
+/// nothing the old path would not have.
+fn landing_router() -> Router<Arc<App>> {
+    Router::new()
+        .route("/", get(h_landing))
+        .route("/usage.json", get(h_usage_json))
+        .route("/live", get(h_landing_live))
+        .route("/factory/{name}", get(h_factory_page))
+        .route("/factory/{name}/milestones", get(h_milestones_page))
+        .route("/factory/{name}/milestones.json", get(h_milestones_json))
+        .route("/factory/{name}/releases", get(h_releases_page))
+        .route("/factory/{name}/releases.json", get(h_releases_json))
+        .fallback(|| async { not_found() })
+}
+
+/// The chat's table: one fallback, no patterns. The chat family cannot be
+/// written as matchit patterns, because the old match answers first and
+/// matchit cannot keep that order: three segments `/{f}/ticket/{n}`
+/// overlap `/api/{f}/{rest}` when a factory is named `api`, and `POST
+/// /api/{f}/messages` is one `/api/{f}/{rest}` too. So the table
+/// resolves nothing and its one arm handler asks `App::chat_data`, the
+/// method that owns the family, its order and its answers, as
+/// `host_router` is fallback-only for its files (#2090).
+fn chat_router() -> Router<Arc<App>> {
+    Router::new().fallback(h_chat_data)
 }
 
 async fn h_health(req: AxumRequest) -> Response<Out> {
@@ -1021,6 +1116,95 @@ async fn h_host_link(
     }
 }
 
+/// The landing page, from the table (#2090). The domain rides the `Host`
+/// header the same way `handle` read it.
+async fn h_landing(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
+    app.landing(domain_of(host).as_deref(), app.login(&req))
+}
+
+/// The usage file of every factory, from the table (#2090).
+async fn h_usage_json(State(app): State<Arc<App>>) -> Response<Out> {
+    json_answer(StatusCode::OK, &app.usage_json())
+}
+
+/// The landing site's stream, from the table: it rides axum as a plain
+/// response, as every arm answers one (#2090).
+async fn h_landing_live(State(app): State<Arc<App>>) -> Response<Out> {
+    Arc::clone(&app).live_stream(None)
+}
+
+/// A factory's page. The handler reads the raw path again, not the
+/// table's decoded parameter: the consult admitted only a plain
+/// spelling, and the answers go on the raw segments, as `handle` had
+/// them (#2090, read 1 of #2146).
+async fn h_factory_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let parts = site::segments(req.uri().path());
+    match parts.as_slice() {
+        ["factory", name] => app.factory_page(name),
+        _ => not_found(),
+    }
+}
+
+/// A factory's milestones page, asked only while its setup is there, as
+/// the old arm answered it (#2090).
+async fn h_milestones_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let parts = site::segments(req.uri().path());
+    let ["factory", name, "milestones"] = parts.as_slice() else {
+        return not_found();
+    };
+    match app.milestone_setup(name) {
+        Some(_) => page(pages::milestones(name, app.factory_origin(name).as_deref())),
+        None => not_found(),
+    }
+}
+
+/// A factory's milestone rows as JSON (#2090).
+async fn h_milestones_json(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let parts = site::segments(req.uri().path());
+    let ["factory", name, "milestones.json"] = parts.as_slice() else {
+        return not_found();
+    };
+    app.milestones_json(name)
+}
+
+/// A factory's releases page, which stands outside the sign-in, as the
+/// gate says (#2090).
+async fn h_releases_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let parts = site::segments(req.uri().path());
+    let ["factory", name, "releases"] = parts.as_slice() else {
+        return not_found();
+    };
+    app.releases_page(name)
+}
+
+/// A factory's releases as JSON, exempt as its page is (#2090).
+async fn h_releases_json(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let parts = site::segments(req.uri().path());
+    let ["factory", name, "releases.json"] = parts.as_slice() else {
+        return not_found();
+    };
+    app.releases_json(name)
+}
+
+/// The chat's one arm handler: the whole family, from the one method that
+/// owns its shapes, order and answers (#2090).
+async fn h_chat_data(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let Some(&Peer(peer)) = req.extensions().get::<Peer>() else {
+        // Unreachable: the only road to this table is `ask_chat`, which
+        // puts the door's own accept address on what it sends.
+        return not_found();
+    };
+    let method = req.method().clone();
+    let path = req.uri().path().to_owned();
+    let query = req.uri().query().unwrap_or("").to_owned();
+    app.chat_data(&method, &path, &query, req, peer).await
+}
+
 impl App {
     /// What the App keeps between requests, and the channels its streams
     /// hear on: the passes write it and the routes read it.
@@ -1047,6 +1231,8 @@ impl App {
             site_router: OnceLock::new(),
             host_router: OnceLock::new(),
             factory_router: OnceLock::new(),
+            landing_router: OnceLock::new(),
+            chat_router: OnceLock::new(),
             auth: OnceLock::new(),
             wizard: OnceLock::new(),
             wizard_kept: wizard_api::Kept::default(),
@@ -2388,6 +2574,24 @@ impl App {
         self.ask(&self.host_router, host_router, parts, body).await
     }
 
+    /// The landing site's GETs the arms moved to the table, asked only in
+    /// their shapes and with their method (#2090).
+    async fn ask_landing(self: Arc<Self>, req: Request<Incoming>) -> Response<Out> {
+        let (parts, body) = req.into_parts();
+        self.ask(&self.landing_router, landing_router, parts, body)
+            .await
+    }
+
+    /// The chat shapes the table answers, through its one arm handler.
+    /// The door's accept address rides the request's extensions for the
+    /// queue arm's millwright rule, set here and never from the wire
+    /// (#2090, as `FactorySite`).
+    async fn ask_chat(self: Arc<Self>, req: Request<Incoming>, peer: SocketAddr) -> Response<Out> {
+        let (mut parts, body) = req.into_parts();
+        parts.extensions.insert(Peer(peer));
+        self.ask(&self.chat_router, chat_router, parts, body).await
+    }
+
     /// Health and the page files of the chat and landing sites, from the
     /// route table (#2090).
     async fn ask_site(self: Arc<Self>, req: Request<Incoming>) -> Response<Out> {
@@ -2490,6 +2694,16 @@ impl App {
             return Ok(answer);
         }
         if site == Site::Industry {
+            // The landing table's arms answer the page and the factory's
+            // pages, asked only in the shapes they have and with the
+            // method each one takes; every other spelling and method
+            // keeps the old path. The GET arms below take the one method
+            // and the shapes the table was just asked for, so they answer
+            // nothing until the contraction deletes them (#2090, as the
+            // health and asset GETs above).
+            if landing_asked_of_table(&method, &path) {
+                return Ok(self.ask_landing(req).await);
+            }
             let domain = domain_of(host);
             return Ok(match (&method, path.as_str()) {
                 (&Method::GET, "/") => self.landing(domain.as_deref(), self.login(&req)),
@@ -2526,20 +2740,55 @@ impl App {
                 _ => not_found(),
             });
         }
-        let parts = site::segments(&path);
-        Ok(match (&method, parts.as_slice()) {
+        // The chat's shapes have one owner: `chat_data` below, which
+        // holds the whole family, its first-match order and its answers.
+        // The table's one arm handler asks it for what the consult
+        // admits, and the old path asks it directly for the rest, so
+        // both roads answer as the old match did (#2090).
+        if chat_asked_of_table(&method, &path) {
+            return Ok(self.ask_chat(req, peer).await);
+        }
+        Ok(self.chat_data(&method, &path, &query, req, peer).await)
+    }
+
+    /// The chat site's whole family: every shape, its first-match order
+    /// and its answers, moved out of `handle` so they have one owner
+    /// (#2090). The shapes cannot be the table's patterns, because the
+    /// order is first-match and matchit cannot keep it: three segments
+    /// `/{f}/ticket/{n}` overlap `/api/{f}/{rest}` when a factory is
+    /// named `api`, and `POST /api/{f}/messages` is one `/api/{f}/{rest}`
+    /// too. So the table resolves nothing: its one fallback handler asks
+    /// this, as the old path does for what the consult refuses. `peer` is
+    /// the door's own accept address, put on the request by `ask_chat`
+    /// and never read from the wire; the queue arm needs it for the
+    /// millwright rule. The arms take both request types, the door's and
+    /// the table's, as the wizard's landed arms do.
+    async fn chat_data<B>(
+        self: Arc<Self>,
+        method: &Method,
+        path: &str,
+        query: &str,
+        req: Request<B>,
+        peer: SocketAddr,
+    ) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        let parts = site::segments(path);
+        match (method, parts.as_slice()) {
             (&Method::GET, [""]) => self.chat_page(self.login(&req)),
             (&Method::GET, ["api", "factories"]) => self.factories(),
-            (&Method::GET, [f, "ticket", n]) if framed(&query) => self.ticket_frame_page(f, n),
+            (&Method::GET, [f, "ticket", n]) if framed(query) => self.ticket_frame_page(f, n),
             (&Method::GET, [f, "ticket", n]) => self.ticket_page(f, n, self.login(&req)),
             (&Method::GET, ["api", f, "ticket", n]) => {
                 let (f, n) = ((*f).to_owned(), (*n).to_owned());
-                self.ticket_json(&f, &n, &req).await
+                self.ticket_json(&f, &n, req).await
             }
             (_, ["api", f, "ticket", n, rest]) => {
                 let (f, n, rest) = ((*f).to_owned(), (*n).to_owned(), *rest);
                 Arc::clone(&self)
-                    .ticket_route(&f, &n, rest, &method, req)
+                    .ticket_route(&f, &n, rest, method, req)
                     .await
             }
             (&Method::POST, ["api", f, "messages"]) => {
@@ -2549,12 +2798,12 @@ impl App {
             (&Method::GET, ["api", f, "messages", id]) => self.message_answer(f, id, &req),
             (_, ["api", f, rest]) => {
                 let Some(tab) = self.board.tabs.get(*f) else {
-                    return Ok(not_found());
+                    return not_found();
                 };
                 let f = (*f).to_owned();
-                match (&method, *rest) {
-                    (&Method::GET, "lines") => self.lines(&f, &query),
-                    (&Method::GET, "events") => Arc::clone(&self).events(&f, &query, &req),
+                match (method, *rest) {
+                    (&Method::GET, "lines") => self.lines(&f, query),
+                    (&Method::GET, "events") => Arc::clone(&self).events(&f, query, &req),
                     (&Method::GET, "queue") => match self.queue_json(&f) {
                         Ok(v) => json_answer(StatusCode::OK, &v),
                         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
@@ -2572,7 +2821,7 @@ impl App {
                 }
             }
             _ => not_found(),
-        })
+        }
     }
 
     /// A factory site of the factory `f`: only `/host/` is the workshop's
@@ -2672,7 +2921,7 @@ impl App {
                 let login = self.login(&req);
                 self.host_ticket_page(f, n, login)
             }
-            (&Method::GET, ["api", "ticket", n]) => self.ticket_json(f, n, &req).await,
+            (&Method::GET, ["api", "ticket", n]) => self.ticket_json(f, n, req).await,
             (_, ["api", "ticket", n, rest]) => {
                 let (n, rest) = ((*n).to_owned(), *rest);
                 self.ticket_route(f, &n, rest, method, req).await
@@ -2699,14 +2948,18 @@ impl App {
 
     /// A ticket's events and presses, `/api/<f>/ticket/<n>/<rest>` on the
     /// chat site and `/api/ticket/<n>/<rest>` on `f`'s host site.
-    async fn ticket_route(
+    async fn ticket_route<B>(
         self: Arc<Self>,
         f: &str,
         n: &str,
         rest: &str,
         method: &Method,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+        req: Request<B>,
+    ) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         match (method, rest) {
             (&Method::GET, "events") => self.ticket_events(f, n, &req),
             (&Method::POST, "say") => self.ticket_say(f, n, req).await,
@@ -2725,13 +2978,13 @@ impl App {
 
     /// The GitHub login of who signed in with `req`'s cookie, when the site
     /// has a sign-in.
-    fn login(&self, req: &Request<Incoming>) -> Option<String> {
+    fn login<B>(&self, req: &Request<B>) -> Option<String> {
         self.person(req).map(|p| p.login)
     }
 
     /// Who signed in with `req`'s cookie, when the site has a sign-in. A
     /// host site reads its own cookie; a factory site has none.
-    fn person(&self, req: &Request<Incoming>) -> Option<auth::Person> {
+    fn person<B>(&self, req: &Request<B>) -> Option<auth::Person> {
         let cookie = req.headers().get(header::COOKIE)?.to_str().ok();
         let auth = self.auth.get()?;
         let host = req
@@ -2750,7 +3003,7 @@ impl App {
     /// sent to, the chat site or a host site, itself. The session cookie
     /// is SameSite=Lax, so a form on a sibling site would carry it: only the
     /// Origin header tells the two apart.
-    fn check_origin(&self, req: &Request<Incoming>) -> Result<(), Box<Response<Out>>> {
+    fn check_origin<B>(&self, req: &Request<B>) -> Result<(), Box<Response<Out>>> {
         let from = req
             .headers()
             .get(header::ORIGIN)
@@ -3134,12 +3387,16 @@ impl App {
         }
     }
 
-    async fn ticket_json(&self, f: &str, n: &str, req: &Request<Incoming>) -> Response<Out> {
+    async fn ticket_json<B>(&self, f: &str, n: &str, req: Request<B>) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let (t, setup, n) = match self.ticket_of(f, n) {
             Ok(x) => x,
             Err(r) => return *r,
         };
-        let a = match self.asker(f, req) {
+        let a = match self.asker(f, &req) {
             Ok(a) => a,
             Err(r) => return *r,
         };
@@ -3164,7 +3421,7 @@ impl App {
     /// Who asks about a ticket of `f`. The frame form takes the frame's
     /// session header alone, and a cookie is nothing there; the page as
     /// people open it takes its cookie alone.
-    fn asker(&self, f: &str, req: &Request<Incoming>) -> Result<Asker, Box<Response<Out>>> {
+    fn asker<B>(&self, f: &str, req: &Request<B>) -> Result<Asker, Box<Response<Out>>> {
         let unknown = || refuse(StatusCode::UNAUTHORIZED, "sign in first");
         if !framed(req.uri().query().unwrap_or("")) {
             let person = self.person(req).ok_or_else(unknown)?;
@@ -3258,13 +3515,17 @@ impl App {
     /// names a change the assistant proposed in the person's own chat, and
     /// the title and text saved are that row's, never ones the page sends.
     /// The answer is the page's view, read afresh.
-    async fn ticket_walk(
+    async fn ticket_walk<B>(
         self: Arc<Self>,
         f: &str,
         n: &str,
         what: &str,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+        req: Request<B>,
+    ) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         if let Err(r) = self.ticket_of(f, n) {
             return *r;
         }
@@ -3401,12 +3662,11 @@ impl App {
 
     /// A message in the person's own chat about the ticket. It stays there
     /// until they press "Add to logbook" on it.
-    async fn ticket_say(
-        self: Arc<Self>,
-        f: &str,
-        n: &str,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+    async fn ticket_say<B>(self: Arc<Self>, f: &str, n: &str, req: Request<B>) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         if let Err(r) = self.ticket_of(f, n) {
             return *r;
         }
@@ -3698,7 +3958,11 @@ impl App {
     /// pressed, once the server has read the ticket afresh and found the
     /// press may be made. A ticket that is worked on, waits, or changed since
     /// the page was drawn is refused with the page's own words.
-    async fn ticket_act(&self, f: &str, n: &str, req: Request<Incoming>) -> Response<Out> {
+    async fn ticket_act<B>(&self, f: &str, n: &str, req: Request<B>) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         if let Err(r) = self.ticket_of(f, n) {
             return *r;
         }
@@ -4380,7 +4644,7 @@ impl App {
     /// that moves the progress line re-sends that part alone. The first view is the page's only read
     /// of it, so while none was sent a failed read is sent as `failed`, with
     /// the status and the error the JSON route would answer.
-    fn ticket_events(self: Arc<Self>, f: &str, n: &str, req: &Request<Incoming>) -> Response<Out> {
+    fn ticket_events<B>(self: Arc<Self>, f: &str, n: &str, req: &Request<B>) -> Response<Out> {
         let n = match self.ticket_of(f, n) {
             Ok((_, _, n)) => n,
             Err(r) => return *r,
@@ -4869,11 +5133,11 @@ impl App {
     }
 
     /// The window asking, from its `X-Viewer` header.
-    fn viewer(req: &Request<Incoming>) -> Result<String, Box<Response<Out>>> {
+    fn viewer<B>(req: &Request<B>) -> Result<String, Box<Response<Out>>> {
         viewer_of(req.headers().get("x-viewer")).map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
     }
 
-    fn mover(req: &Request<Incoming>, peer: SocketAddr) -> Result<Who, Box<Response<Out>>> {
+    fn mover<B>(req: &Request<B>, peer: SocketAddr) -> Result<Who, Box<Response<Out>>> {
         mover_of(req.headers().get("x-viewer"), peer.ip())
             .map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
     }
@@ -4911,11 +5175,7 @@ impl App {
     /// window's `X-Viewer` names a window, never a person. Gives the login,
     /// or none when this server has no sign-in at all: then the gate lets
     /// everything through, as it does every route, and only a test runs so.
-    fn operator(
-        &self,
-        f: &str,
-        req: &Request<Incoming>,
-    ) -> Result<Option<String>, Box<Response<Out>>> {
+    fn operator<B>(&self, f: &str, req: &Request<B>) -> Result<Option<String>, Box<Response<Out>>> {
         if self.auth.get().is_none() {
             return Ok(None);
         }
@@ -4928,7 +5188,11 @@ impl App {
         Ok(Some(person.login))
     }
 
-    async fn say(&self, f: &str, tab: &Tab, req: Request<Incoming>) -> Response<Out> {
+    async fn say<B>(&self, f: &str, tab: &Tab, req: Request<B>) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let login = match self.operator(f, &req) {
             Ok(l) => l,
             Err(r) => return *r,
@@ -4969,7 +5233,11 @@ impl App {
     /// The key comes first, so a caller without one learns nothing of the
     /// factories. No `X-Viewer`: presence and control do not apply, and
     /// whoever holds control keeps it.
-    async fn post_message(&self, f: &str, req: Request<Incoming>) -> Response<Out> {
+    async fn post_message<B>(&self, f: &str, req: Request<B>) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let Some(sender) = self.sender_of(&req) else {
             return error(StatusCode::UNAUTHORIZED, "a sender's key is needed");
         };
@@ -5031,7 +5299,7 @@ impl App {
     /// `2026-11-01-chat-messages.md`, "The answer"). Another sender's id, or
     /// any line that is not a sender's message, is 404, as an id that is not
     /// there: a sender learns nothing of what others sent.
-    fn message_answer(&self, f: &str, id: &str, req: &Request<Incoming>) -> Response<Out> {
+    fn message_answer<B>(&self, f: &str, id: &str, req: &Request<B>) -> Response<Out> {
         let Some(sender) = self.sender_of(req) else {
             return error(StatusCode::UNAUTHORIZED, "a sender's key is needed");
         };
@@ -5075,7 +5343,7 @@ impl App {
 
     /// The sender whose key `req` carries. Every key is compared, in
     /// constant time, so the time taken says nothing of which one is near.
-    fn sender_of(&self, req: &Request<Incoming>) -> Option<&Sender> {
+    fn sender_of<B>(&self, req: &Request<B>) -> Option<&Sender> {
         let key = site::bearer(req.headers())?;
         let mut found = None;
         for s in self.senders.get()? {
@@ -5106,7 +5374,11 @@ impl App {
     /// millwright's own `ask answer` is what settles the ask. The row returns
     /// with the next report that names the wait, so a press that was never
     /// acted on is not lost, only shown again.
-    async fn press_wait(&self, f: &str, tab: &Tab, req: Request<Incoming>) -> Response<Out> {
+    async fn press_wait<B>(&self, f: &str, tab: &Tab, req: Request<B>) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         if let Err(r) = self.operator(f, &req) {
             return *r;
         }
@@ -5136,13 +5408,17 @@ impl App {
         }
     }
 
-    async fn move_queue(
+    async fn move_queue<B>(
         &self,
         f: &str,
         tab: &Tab,
-        req: Request<Incoming>,
+        req: Request<B>,
         peer: SocketAddr,
-    ) -> Response<Out> {
+    ) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let who = match Self::mover(&req, peer) {
             Ok(w) => w,
             Err(r) => return *r,
@@ -5205,7 +5481,7 @@ impl App {
         }
     }
 
-    fn control(&self, f: &str, tab: &Tab, req: &Request<Incoming>) -> Response<Out> {
+    fn control<B>(&self, f: &str, tab: &Tab, req: &Request<B>) -> Response<Out> {
         if let Err(r) = self.operator(f, req) {
             return *r;
         }
@@ -5225,7 +5501,7 @@ impl App {
         json_answer(StatusCode::OK, &json!({"holder": name}))
     }
 
-    fn events(self: Arc<Self>, f: &str, query: &str, req: &Request<Incoming>) -> Response<Out> {
+    fn events<B>(self: Arc<Self>, f: &str, query: &str, req: &Request<B>) -> Response<Out> {
         let Some(viewer) = param(query, "viewer").filter(|v| is_viewer(v)) else {
             return error(
                 StatusCode::BAD_REQUEST,
@@ -5290,8 +5566,14 @@ impl App {
     }
 }
 
-/// The body, or the answer when it is too big or cannot be read.
-async fn read_body(req: Request<Incoming>) -> Result<Bytes, Box<Response<Out>>> {
+/// The body, or the answer when it is too big or cannot be read. The
+/// arms take both request types, the door's and the table's, so the body
+/// is generic as the wizard's landed arms have it (#2090).
+async fn read_body<B>(req: Request<B>) -> Result<Bytes, Box<Response<Out>>>
+where
+    B: Body<Data = Bytes>,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     read_body_up_to(req, BODY_MAX).await
 }
 
@@ -5299,7 +5581,11 @@ async fn read_body(req: Request<Incoming>) -> Result<Bytes, Box<Response<Out>>> 
 /// bytes and a third more, and room for the text.
 const SAY_BODY_MAX: usize = crate::attach::FILES_TOTAL / 3 * 4 + BODY_MAX;
 
-async fn read_body_up_to(req: Request<Incoming>, max: usize) -> Result<Bytes, Box<Response<Out>>> {
+async fn read_body_up_to<B>(req: Request<B>, max: usize) -> Result<Bytes, Box<Response<Out>>>
+where
+    B: Body<Data = Bytes>,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     let too_big = || refuse(StatusCode::PAYLOAD_TOO_LARGE, "the request is too big");
     let declared = req
         .headers()
