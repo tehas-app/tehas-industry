@@ -70,12 +70,17 @@ impl HostRunner for provision::create::OnProject {
 /// files. The path has one owner beside the poll's writer:
 /// [`service_containers::workshop::STATE`] and [`wire::view_list::FILE`].
 /// Settings that name no workshop say the empty list, truthfully: no poll
-/// runs then. An absent file is the empty list too; a file that does not
+/// runs then. No settings say it too, without a question: with no
+/// settings the host knows of no workshop to knock on. An absent file is
+/// the empty list too; a file that does not
 /// read, and a host that cannot reach the container, are the one
 /// `unreadable` entry rather than a failure: status is about the snapshot,
 /// and the view lists field says what it holds of its own.
 pub fn load_view_lists<R: Runner>(r: &R, s: Option<&Settings>) -> Vec<wire::view_list::Entry> {
-    if s.is_some_and(|s| s.workshop.is_none()) {
+    let Some(s) = s else {
+        return Vec::new();
+    };
+    if s.workshop.is_none() {
         return Vec::new();
     }
     let Ok(guest) = GuestPath::new(&format!(

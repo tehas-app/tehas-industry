@@ -162,14 +162,48 @@ fn settings_with_no_workshop_ask_nothing() {
     assert!(f.port.calls().is_empty(), "the workshop was asked");
 }
 
-/// No settings loaded: the container is still asked, so a host that lost
-/// its settings file still says what its workshop holds.
+/// No settings loaded: the empty list with nothing asked, as the reader
+/// promises: with no settings the host knows of no workshop, and status
+/// must not reach for a container it cannot name.
 #[test]
-fn no_settings_still_ask_the_container() {
+fn no_settings_ask_nothing() {
     let f = Fake::default();
     running(&f);
+    f.port.file(&workshop(), &lists(), b"[{}]");
     assert!(load_view_lists(&f, None).is_empty());
-    assert_eq!(f.port.calls(), [Call::Read(workshop(), lists())]);
+    assert!(f.port.calls().is_empty(), "the workshop was asked");
+}
+
+/// The host re-checks what the container wrote: kept text that hides
+/// says the one `unreadable` entry, as a body that is not the array
+/// does. The poll's own check should have refused such text; the
+/// container is not trusted at this edge, and what it holds is not
+/// printed.
+#[test]
+fn kept_text_that_hides_on_the_host_says_unreadable() {
+    let mut e = entry();
+    e.part = "o\u{1b}beya".to_owned(); // ESC
+    let f = Fake::default();
+    running(&f);
+    f.port
+        .file(&workshop(), &lists(), &serde_json::to_vec(&[e]).unwrap());
+    assert_eq!(
+        load_view_lists(&f, Some(&with_workshop())),
+        vec![wire::view_list::unreadable()],
+        "a part name with ESC printed as it is"
+    );
+    let f = Fake::default();
+    running(&f);
+    f.port.file(
+        &workshop(),
+        &lists(),
+        br#"[{"part":"obeya","views":[{"id":"room","title":"R\u2066oom","place":{"kind":"factory-tab","order":1},"source":{"kind":"surface","path":"/x"},"for":"signed-in"}],"at":null,"fault":null}]"#,
+    );
+    assert_eq!(
+        load_view_lists(&f, Some(&with_workshop())),
+        vec![wire::view_list::unreadable()],
+        "a title with a bidi isolate printed as it is"
+    );
 }
 
 /// The three names of one place cannot part: the unit the list poll runs
