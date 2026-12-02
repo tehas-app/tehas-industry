@@ -1039,14 +1039,18 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
         }
     }
     // The header line stands on the caller-key check itself: one match
-    // that reads the key with `site::bearer`, looks the caller up with
-    // `config.caller`, and refuses the forward with the check's own 401
+    // that reads the key with `site::bearer` and hangs the
+    // `config.caller` lookup off the read's own `and_then`, yields the
+    // caller only to an arm guarded by the caller's pool matching the
+    // request's, and refuses the forward with the check's own 401
     // answer. The check sits in `route_of`, the gate's read that the
     // table's layer and the handler ask alike (#2091): the reader
     // follows it there. Names mentioned in a function prove nothing:
-    // the pool's server-key call shares `bearer`, a lookup whose result
-    // goes nowhere guards nothing, and a refusal that is not the
-    // check's answer answers nothing.
+    // the pool's server-key call shares `bearer`, a lookup not tied to
+    // the read never asks about the read key, an unguarded accepting arm
+    // accepts another pool's key, a lookup whose result goes nowhere
+    // guards nothing, and a refusal that is not the check's answer
+    // answers nothing.
     let gate = code.function(PROXY, "route_of")?;
     if caller_check(gate.block) {
         all.insert("gateway-header authorization".to_owned());
@@ -1134,9 +1138,12 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
 }
 
 /// The caller check the header line stands on: one `match` whose
-/// scrutinee holds the `site::bearer` read of the key and a `caller`
-/// method call on a receiver ending in `config`, and whose arms return
-/// the check's refusal, a `refuse` of `StatusCode::UNAUTHORIZED` with the
+/// scrutinee is an `.and_then` on the `site::bearer` read of the key
+/// whose closure hands the read key to `.caller` on a receiver ending
+/// in `config`; at least one arm yielding the caller, and every such
+/// arm guarded against another pool's key, comparing the bound caller
+/// at `.pool` with the request pool at `.name`; and an arm returning the
+/// check's refusal, a `refuse` of `StatusCode::UNAUTHORIZED` with the
 /// pinned answer. The proxy's caller-key check has this shape: Obeya
 /// copies these files, so the shape and the answer words stay fixed.
 fn caller_check(block: &syn::Block) -> bool {
@@ -1144,8 +1151,11 @@ fn caller_check(block: &syn::Block) -> bool {
     impl<'a> Visit<'a> for V {
         fn visit_expr_match(&mut self, m: &'a syn::ExprMatch) {
             if !self.0
-                && calls_path(&m.expr, &["site", "bearer"])
-                && calls_config_caller(&m.expr)
+                && tied_caller_lookup(&m.expr)
+                && m.arms.iter().any(|a| !returns_refusal(&a.body))
+                && m.arms
+                    .iter()
+                    .all(|a| returns_refusal(&a.body) || guards_bound_pool(a))
                 && m.arms.iter().any(|a| returns_refusal(&a.body))
             {
                 self.0 = true;
@@ -1194,6 +1204,66 @@ fn calls_path(e: &Expr, words: &'static [&'static str]) -> bool {
     v.1
 }
 
+/// The key read tied to the lookup: the scrutinee is a call to
+/// `.and_then` on the `site::bearer` result whose closure hands the read
+/// key to `.caller` on the config. A lookup `.and`-ed on as an eager
+/// argument, one whose key is not the read's, or one whose closure drops
+/// the key it was handed never asks about the read key: that is another
+/// check, not the pool's.
+fn tied_caller_lookup(e: &Expr) -> bool {
+    struct V(bool);
+    impl<'a> Visit<'a> for V {
+        fn visit_expr_method_call(&mut self, c: &'a syn::ExprMethodCall) {
+            if !self.0
+                && c.method == "and_then"
+                && calls_path(&c.receiver, &["site", "bearer"])
+                && c.args
+                    .iter()
+                    .any(|a| matches!(a, Expr::Closure(cl) if closure_passes_the_key(cl)))
+            {
+                self.0 = true;
+            }
+            syn::visit::visit_expr_method_call(self, c);
+        }
+    }
+    let mut v = V(false);
+    v.visit_expr(e);
+    v.0
+}
+
+/// Whether the closure takes one parameter and its body calls `.caller`
+/// on a receiver ending in `config` passing that parameter as the key:
+/// the pool's own lookup of the read key, not a lookup of a constant or
+/// a call that only shares the name.
+fn closure_passes_the_key(cl: &syn::ExprClosure) -> bool {
+    let Some(syn::Pat::Ident(pid)) = cl.inputs.first() else {
+        return false;
+    };
+    let key = pid.ident.to_string();
+    struct V(String, bool);
+    impl<'a> Visit<'a> for V {
+        fn visit_expr_method_call(&mut self, c: &'a syn::ExprMethodCall) {
+            let on_config = match &*c.receiver {
+                Expr::Field(f) => matches!(&f.member, syn::Member::Named(n) if n == "config"),
+                other => path_ends_with(other, &["config"]),
+            };
+            if c.method == "caller"
+                && on_config
+                && c.args.iter().any(|a| {
+                    matches!(a, Expr::Path(p)
+                        if p.path.segments.len() == 1 && p.path.segments[0].ident == self.0)
+                })
+            {
+                self.1 = true;
+            }
+            syn::visit::visit_expr_method_call(self, c);
+        }
+    }
+    let mut v = V(key, false);
+    v.visit_expr(&cl.body);
+    v.1
+}
+
 /// [`calls_path`] of everything a block holds, closures included.
 fn calls_path_in(block: &syn::Block, words: &'static [&'static str]) -> bool {
     struct V(&'static [&'static str], bool);
@@ -1208,28 +1278,6 @@ fn calls_path_in(block: &syn::Block, words: &'static [&'static str]) -> bool {
     let mut v = V(words, false);
     syn::visit::visit_block(&mut v, block);
     v.1
-}
-
-/// Whether the subtree of `e` calls `.caller` on a receiver ending in
-/// `config`: the pool's own lookup of a caller from a key, not a call
-/// that only shares the name.
-fn calls_config_caller(e: &Expr) -> bool {
-    struct V(bool);
-    impl<'a> Visit<'a> for V {
-        fn visit_expr_method_call(&mut self, c: &'a syn::ExprMethodCall) {
-            let on_config = match &*c.receiver {
-                Expr::Field(f) => matches!(&f.member, syn::Member::Named(n) if n == "config"),
-                other => path_ends_with(other, &["config"]),
-            };
-            if c.method == "caller" && on_config {
-                self.0 = true;
-            }
-            syn::visit::visit_expr_method_call(self, c);
-        }
-    }
-    let mut v = V(false);
-    v.visit_expr(e);
-    v.0
 }
 
 /// Whether `body` returns the caller check's refusal: a `return` of a
@@ -1270,6 +1318,61 @@ fn returns_refusal(body: &Expr) -> bool {
     let mut v = V(false);
     v.visit_expr(body);
     v.0
+}
+
+/// Whether an accepting arm is guarded against another pool's key: a
+/// guard comparing the caller bound by the arm, `c` in `Some(c)`, at
+/// `.pool` with the request pool, `pool`, at `.name`. Every accepting
+/// arm must satisfy this; an arm list that only refuses has no
+/// accepting arm to guard, and the caller check asks for one separately.
+fn guards_bound_pool(a: &syn::Arm) -> bool {
+    let Some((_, guard)) = &a.guard else {
+        return false;
+    };
+    let Expr::Binary(b) = &**guard else {
+        return false;
+    };
+    if !matches!(b.op, syn::BinOp::Eq(_)) {
+        return false;
+    }
+    let Some(bound) = bound_name(&a.pat) else {
+        return false;
+    };
+    (field_on_named(&b.left, "pool", &bound) && field_on_named(&b.right, "name", "pool"))
+        || (field_on_named(&b.right, "pool", &bound) && field_on_named(&b.left, "name", "pool"))
+}
+
+/// The single name a pattern binds, the `c` of `Some(c)`: the guard may
+/// compare that caller, and nothing else.
+fn bound_name(pat: &syn::Pat) -> Option<String> {
+    struct V(Vec<String>);
+    impl<'a> Visit<'a> for V {
+        fn visit_pat_ident(&mut self, i: &'a syn::PatIdent) {
+            self.0.push(i.ident.to_string());
+        }
+    }
+    let mut v = V(Vec::new());
+    v.visit_pat(pat);
+    if v.0.len() == 1 {
+        v.0.into_iter().next()
+    } else {
+        None
+    }
+}
+
+/// Whether `e` is a field access `.field` on a plain single-name base
+/// equal to `base`, like `c.pool` with bound `c` or `pool.name`.
+fn field_on_named(e: &Expr, field: &str, base: &str) -> bool {
+    let Expr::Field(f) = e else {
+        return false;
+    };
+    if !matches!(&f.member, syn::Member::Named(n) if n == field) {
+        return false;
+    }
+    match &*f.base {
+        Expr::Path(p) => p.path.segments.len() == 1 && p.path.segments[0].ident == base,
+        _ => false,
+    }
 }
 
 fn status_number(name: &str) -> Option<u16> {
