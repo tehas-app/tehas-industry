@@ -2884,6 +2884,85 @@ async fn a_slot_freed_is_given_once_and_not_back_beside_an_unread_factory() {
     }
 }
 
+/// A fixed sequence of numbers, the same on every run.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    /// True `pct` times in a hundred.
+    fn chance(&mut self, pct: u64) -> bool {
+        self.next() % 100 < pct
+    }
+
+    /// A number below `n`.
+    fn below(&mut self, n: u32) -> u32 {
+        u32::try_from(self.next() % u64::from(n)).unwrap()
+    }
+}
+
+/// Fixed seeds drive turns of changing demand, failed sends and factories
+/// not read. Between turns cycles end, and start while a factory's limit
+/// has room. What the pool really takes never goes over its ceiling. The
+/// ceiling stays, the clock steps 30 s and a turn takes no time, which
+/// leaves out the cases of #2213.
+#[tokio::test]
+async fn the_pool_never_takes_more_than_its_ceiling() {
+    for seed in 1..=60u64 {
+        let mut dice = Dice(seed.wrapping_mul(2_654_435_761) | 1);
+        let ceiling = 1 + dice.below(3);
+        let names: Vec<String> = (0..2 + dice.below(2)).map(|i| format!("f{i}")).collect();
+        let named: Vec<(&str, Priority)> = names
+            .iter()
+            .map(|n| (n.as_str(), Priority::Normal))
+            .collect();
+        let s = settings(ceiling, &named);
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut pool = Pool::new(&refs);
+        let mut m = Memory::default();
+        for turn in 0..30 {
+            let t = T + 30 * turn;
+            let mut unread = Vec::new();
+            let mut fail = Vec::new();
+            for n in &refs {
+                let r = pool.real.get_mut(*n).unwrap();
+                if dice.chance(30) {
+                    r.waiting = dice.below(4);
+                }
+                if dice.chance(15) {
+                    unread.push(*n);
+                }
+                if dice.chance(15) {
+                    fail.push(*n);
+                }
+            }
+            pool.turn(&s, &mut m, t, &unread, &fail).await;
+            assert!(
+                pool.used(t) <= ceiling,
+                "seed {seed} at T + {}: {:?}",
+                t - T,
+                pool.real
+            );
+            for r in pool.real.values_mut() {
+                for _ in 0..r.running {
+                    if dice.chance(15) {
+                        r.running -= 1;
+                    }
+                }
+                while r.running < r.limit(t + 30) && r.waiting > 0 {
+                    r.running += 1;
+                    r.waiting -= 1;
+                }
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn no_container_is_no_answer() {
     let fake = Fake::default();
