@@ -1518,6 +1518,49 @@ fn cases() -> Vec<Case> {
             &[],
             None,
         ),
+        // An `/auth` path that is not an arm for its site, and an arm
+        // asked with the wrong method, fall through the arms to the
+        // gate's tail: the 401, the hand-off, the sign-in page or the
+        // plain 404 the old match gave (#2090, step 4 pins taken before
+        // the move).
+        case(
+            "landing take",
+            "GET",
+            INDUSTRY,
+            "/auth/take?code=bad",
+            &[],
+            None,
+        ),
+        case(
+            "landing take signed in",
+            "GET",
+            INDUSTRY,
+            "/auth/take?code=bad",
+            COOKIE,
+            None,
+        ),
+        case(
+            "chat frame",
+            "GET",
+            CHAT,
+            &format!(
+                "/auth/frame?origin={}&challenge={}",
+                form(WIZARD),
+                challenge(VERIFIER)
+            ),
+            COOKIE,
+            None,
+        ),
+        case("chat pass", "GET", CHAT, "/auth/pass?state=zz", &[], None),
+        case("chat take post", "POST", CHAT, "/auth/take", &[], None),
+        case(
+            "landing signin post",
+            "POST",
+            INDUSTRY,
+            "/auth/signin",
+            &[],
+            None,
+        ),
         // The wizard's service: the key first, then the session.
         case(
             "wizard no key",
@@ -1977,6 +2020,14 @@ fn cases() -> Vec<Case> {
             HOST_SITE,
             "/auth/signout",
             &[("cookie", "%HOST3"), ("origin", HOST_ORIGIN)],
+            None,
+        ),
+        case(
+            "host pass",
+            "GET",
+            HOST_SITE,
+            "/auth/pass?state=zz",
+            HOSTC,
             None,
         ),
         case("host not found", "GET", HOST_SITE, "/nonsense", HOSTC, None),
