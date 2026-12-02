@@ -53,6 +53,8 @@ command industry settings
 command industry settings check
 command industry status
 command industry upgrade
+command industry usage
+command industry usage reconcile
 command industry version
 command industry wizard
 command industry wizard create
@@ -716,6 +718,10 @@ flag industry status --state
 flag industry upgrade --force
 flag industry upgrade --project
 flag industry upgrade --version
+flag industry usage reconcile --from
+flag industry usage reconcile --repo
+flag industry usage reconcile --state
+flag industry usage reconcile --tokens
 flag industry wizard create --repo
 flag industry wizard create --secrets
 flag industry workshop create --repo
