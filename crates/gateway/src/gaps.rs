@@ -82,7 +82,7 @@ fn waits(gap: &Gap) -> bool {
 }
 
 impl Book {
-    fn apply(&mut self, event: Event) {
+    pub(crate) fn apply(&mut self, event: Event) {
         match event {
             Event::Opened { from, lost } => self.0.push((
                 Gap {
@@ -135,13 +135,6 @@ impl Book {
         self.0.iter_mut().find(|(g, done)| {
             g.from == from && done.is_none() && waits(g) && (!closed || g.to.is_some())
         })
-    }
-
-    /// Whether the gap that began at `from` is reconciled.
-    pub(crate) fn reconciled(&self, from: &str) -> bool {
-        self.0
-            .iter()
-            .any(|(g, done)| g.from == from && done.is_some())
     }
 
     /// The gaps waiting to be reconciled, oldest first.
