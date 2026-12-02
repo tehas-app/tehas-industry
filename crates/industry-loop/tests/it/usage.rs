@@ -922,19 +922,23 @@ fn the_gaps_file_holds_the_budgets_with_no_live_json() {
 
     let closed = "{\"event\":\"opened\",\"from\":\"2026-10-17T12:00:00Z\",\"lost\":0}\n\
                   {\"event\":\"closed\",\"from\":\"2026-10-17T12:00:00Z\",\"to\":\"2026-10-17T12:20:00Z\",\"lost\":7}\n";
-    let e = spent(closed).err().expect("a closed gap holds");
+    let Err(e) = spent(closed) else {
+        panic!("a closed gap holds")
+    };
     assert!(
         e.contains("records lost from 2026-10-17T12:00:00Z to 2026-10-17T12:20:00Z (7)"),
         "{e}"
     );
 
     let open = "{\"event\":\"opened\",\"from\":\"2026-10-17T12:00:00Z\",\"lost\":0}\n";
-    let e = spent(open).err().expect("an open gap holds");
+    let Err(e) = spent(open) else {
+        panic!("an open gap holds")
+    };
     assert!(e.contains("records lost from 2026-10-17T12:00:00Z"), "{e}");
 
-    let e = spent("not a line of gaps\n")
-        .err()
-        .expect("a gaps file that does not read holds");
+    let Err(e) = spent("not a line of gaps\n") else {
+        panic!("a gaps file that does not read holds")
+    };
     assert!(e.contains("gaps.jsonl"), "{e}");
 
     let written = "{\"event\":\"opened\",\"from\":\"2026-10-17T12:00:00Z\",\"lost\":0}\n\
