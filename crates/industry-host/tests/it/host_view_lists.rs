@@ -187,7 +187,10 @@ fn the_units_and_the_read_name_one_state() {
         .expect("the workshop unit is among them")
         .1
         .clone();
-    assert!(!unit.contains("@STATE@"), "the fill left a placeholder: {unit}");
+    assert!(
+        !unit.contains("@STATE@"),
+        "the fill left a placeholder: {unit}"
+    );
     let started = unit
         .lines()
         .find(|l| l.starts_with("ExecStart="))

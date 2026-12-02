@@ -326,7 +326,15 @@ mod tests {
         let mut extra = good();
         extra["id"] = "extra-field".into();
         extra["colour"] = Value::Bool(true);
-        v["views"] = json!([bad_kind, bad_for, names_core, unnamed, good(), second, extra]);
+        v["views"] = json!([
+            bad_kind,
+            bad_for,
+            names_core,
+            unnamed,
+            good(),
+            second,
+            extra
+        ]);
         let body = serde_json::to_vec(&v).unwrap();
         let read = read(&body).expect("the list reads");
         assert_eq!(read.list.views.len(), 2, "kept: {:?}", read.list.views);
