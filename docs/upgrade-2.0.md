@@ -61,9 +61,9 @@ in the settings repository before the upgrade.
    fails nothing. Then it prints `pass
    <instance>/<factory>` for each factory it loaded and `pass <instance>`,
    or `fail <instance>: <reason>`. It exits 1 on any failure. A factory
-   whose tehas tag is below v2.0.0-alpha.1, the lowest industry 2.0
+   whose tehas tag is below v2.0.0-rc.1, the lowest industry 2.0
    manages, fails its instance with `factory <f>'s tehas <tag> is below
-   the lowest industry 2.0 manages, v2.0.0-alpha.1`. Steps 6 and 7 clear
+   the lowest industry 2.0 manages, v2.0.0-rc.1`. Steps 6 and 7 clear
    it.
 
    To see what each factory will be given, add `--render <out>`, an
@@ -171,7 +171,7 @@ in the settings repository before the upgrade.
 
 7. **Move each factory to the tehas 2.0 tag its settings pin names,
    still under industry 1.0.x.** Industry 2.0 refuses a factory below
-   v2.0.0-alpha.1 — that tag is the floor, and the settings' pin may
+   v2.0.0-rc.1 — that tag is the floor, and the settings' pin may
    name a higher 2.0 tag: target what the pin names. The factories move
    first, while 1.0.x, which takes any tag from v1.0.0, still runs the
    host. For each factory:
