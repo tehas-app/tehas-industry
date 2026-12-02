@@ -36,6 +36,11 @@ pub(crate) const TIMEOUT: Duration = Duration::from_secs(2);
 /// The most of a list that is read.
 pub(crate) const BODY_MAX: usize = 64 * 1024;
 
+/// How long a kept list survives a run of transport failures, seconds past
+/// its last good read, as [`crate::fragment::MAX_AGE`] for fragments: past
+/// it a part that stayed unreachable loses its views too, and says so.
+pub(crate) const MAX_AGE: i64 = 120;
+
 /// A part's view list, as the part writes it and the workshop reads it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ViewList {
