@@ -919,9 +919,16 @@ impl<M: Model + 'static> App<M> {
     /// hand-written loop did, and accepts again (#2185). axum's serve
     /// does not return; the command names a serving that ever does and
     /// exits failed, so the unit restarts.
+    ///
+    /// The serving keeps its `Arc` to the table alive, so calls through
+    /// `handle` share one table while it serves (#2144).
     pub async fn serve(self: Arc<Self>, listener: tokio::net::TcpListener) -> std::io::Result<()> {
-        let table = Arc::unwrap_or_clone(self.table());
-        axum::serve(LoudListener { source: listener }, table.into_make_service()).await
+        let table = self.table();
+        axum::serve(
+            LoudListener { source: listener },
+            table.clone().into_make_service(),
+        )
+        .await
     }
 
     pub async fn handle<B>(self: Arc<Self>, req: Request<B>) -> Response<Out>
