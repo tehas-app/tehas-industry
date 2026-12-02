@@ -2345,11 +2345,7 @@ async fn a_cut_lands_only_on_a_limit_being_sent() {
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
     let calls = fake.take();
     assert_eq!(cycles_set(&calls, "c"), None, "{calls:?}");
-    let (a_holds, b, c_runs) = (2, cycles_set(&calls, "b").unwrap(), 1);
-    assert!(
-        a_holds + b + c_runs <= 3,
-        "a holds 2, b is sent {b}, c runs 1: {calls:?}"
-    );
+    assert_eq!(cycles_set(&calls, "b"), Some(0), "{calls:?}");
     assert!(
         calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
         "{calls:?}"
@@ -2574,10 +2570,12 @@ async fn a_failed_reduction_does_not_forget_the_limit_before_it() {
     fake.set("a", |m| m.status = failed(1, "no answer in time"));
     tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
     let calls = fake.take();
-    let (a_may_hold, b, c_runs) = (2, cycles_set(&calls, "b").unwrap(), 1);
-    assert!(
-        a_may_hold + b + c_runs <= 3,
-        "a may hold 2, b is sent {b}, c runs 1: {calls:?}"
+    assert_eq!(
+        sets(&calls),
+        [
+            format!("b: {}", limit(0, "the pool is full")),
+            format!("c: {}", limit(1, "nothing waiting")),
+        ],
     );
 }
 
