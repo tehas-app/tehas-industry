@@ -2582,10 +2582,14 @@ because an operator sees it.
 The other verbs (`reserved`, `pseudonym`, `mem`, `file-issue`,
 `approvals`, `release`, `stuck`, `stale`, `titles`, `overlap` and `held`
 when not run through `factory`, and `audit-agent`'s own reads of its
-settings) still read an `MW_` setting
-that is not UTF-8 as unset, with no panic: `file-issue` in an audit's
-agent then does not refuse a write when `MW_AUDIT` is such a value. A
-written departure to 2.1 (G10 A7, #2013).
+settings) are stopped by the same scan from 2.1: `dispatch` reads the
+whole environment with `process_vars` before a verb runs and keeps its
+pairs, so a variable of the millwright's that is not UTF-8 stops every
+verb with exit 78, naming it and never printing its value, where it read
+as unset and the verb ran; the getters read the scan's pairs, never the
+environment again. `file-issue` with such a `MW_AUDIT` stops with 78,
+where the audit read as unset and the write was filed; with `MW_AUDIT`
+set it refuses the write with 77 as before (G10 A7, #2013).
 
 ### What looks like a secret is refused or hidden at the exits
 
