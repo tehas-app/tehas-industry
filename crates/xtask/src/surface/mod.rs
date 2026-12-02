@@ -196,17 +196,6 @@ pub const ROUTES: [RouteSource; 8] = [
         prefix: "/",
         public: Some(&["* /api/<factory>/messages*"]),
     },
-    // The chat family's answers moved to the one method that owns them
-    // (#2090); the reader follows the answers to where they are, as it
-    // follows the gateway's `h_forward`. Only the senders' message routes
-    // are public, as they were when the match sat in `handle`.
-    RouteSource {
-        kind: "route",
-        file: "crates/workshop/src/web.rs",
-        func: "chat_data",
-        prefix: "/",
-        public: Some(&["* /api/<factory>/messages*"]),
-    },
 ];
 
 const MAIN: &str = "crates/industry/src/main.rs";
