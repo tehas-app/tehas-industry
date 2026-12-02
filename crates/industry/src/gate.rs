@@ -54,9 +54,9 @@ pub enum Gated {
     /// holds.
     Order(String),
     /// The factory's `tehas order set --issues <issues> --only --reason
-    /// <ORDER_REASON> --json`: the queue's ranking (#1001). The gate adds
-    /// `--only` and the reason itself, and no expiry, so a request names only
-    /// the issues.
+    /// <gate_client::ORDER_REASON> --json`: the queue's ranking (#1001). The
+    /// gate adds `--only` and the reason itself, and no expiry, so a request
+    /// names only the issues.
     OrderSet {
         name: String,
         issues: Vec<u64>,
@@ -95,10 +95,6 @@ pub enum Gated {
     },
 }
 
-/// The reason the gate gives every start order it sets, the same as the
-/// workshop's `github::ORDER_REASON`.
-pub const ORDER_REASON: &str = "industry queue";
-
 impl Gated {
     /// The factory the request names, None for one of the whole industry.
     pub fn factory(&self) -> Option<&str> {
@@ -134,7 +130,7 @@ impl Gated {
                     issues: issues.clone(),
                     only: true,
                     for_seconds: None,
-                    reason: Some(ORDER_REASON.to_owned()),
+                    reason: Some(gate_client::ORDER_REASON.to_owned()),
                 }))
             }
             _ => None,

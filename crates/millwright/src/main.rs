@@ -147,9 +147,10 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
            backlog (MW_BACKLOG, MW_COMPONENTS, MW_REPO, MW_FACTORY,
            MW_INDUSTRY). Its usage is the script's.
   exit: 0 done, 1 GitHub failed, 3 an open backlog issue has the title, 64 bad
-        usage, 65 the body looks like it holds a token, 77 new or comment
-        from an audit's agent (MW_AUDIT set), 78 a setting missing
-        or malformed, or the backlog is one of the components' repositories
+        usage, 65 the title, the body or the search words look like they
+        hold a token or key, 77 new or comment from an audit's agent
+        (MW_AUDIT set), 78 a setting missing or malformed, or the backlog
+        is one of the components' repositories
   release  the release tracked in one issue, as scripts/release documents
            it: show, take, drop, tick and shipped. take, drop and shipped
            log what they did through `PATH act`, the mw-mem script.
@@ -368,7 +369,14 @@ fn number(n: &str) -> Result<u64, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "factory") {
-        return match factory::run(&args[1..], &factory::Env::from_process()) {
+        let env = match factory::Env::from_process() {
+            Ok(env) => env,
+            Err(why) => {
+                eprintln!("{why}");
+                return ExitCode::from(78);
+            }
+        };
+        return match factory::run(&args[1..], &env) {
             factory::Next::Exit(code) => ExitCode::from(code),
             factory::Next::Verb { args, stdin } => dispatch(&args, stdin),
         };
@@ -388,7 +396,13 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
         }
         Some(("file-issue", rest)) => return file_issue_verb(rest),
         Some(("industry", rest)) => {
-            let env = std::env::vars().collect();
+            let env = match millwright::process_vars() {
+                Ok(env) => env.into_iter().collect(),
+                Err(why) => {
+                    eprintln!("{why}");
+                    return ExitCode::from(78);
+                }
+            };
             return ExitCode::from(sweep::run(rest, &env, &held_line));
         }
         Some(("audit-agent", rest)) => {
@@ -508,8 +522,7 @@ fn stuck_verb(f: &Factory) -> ExitCode {
         return code;
     }
     on_operator(&f.repo, "stuck", |site, said| async move {
-        let found = pulls::factorys(&site, &said, &f.login).await?;
-        Ok(pulls::stuck(&site, &said, &found, now()).await)
+        pulls::stuck_of(&site, &said, &f.login, now()).await
     })
 }
 
@@ -551,12 +564,13 @@ impl release::Memory for MwMem {
         let mut cmd = std::process::Command::new(&self.0);
         cmd.args(["act", &n.to_string(), kind, note]);
         let bound = std::time::Duration::from_secs(60);
-        let stderr = match millwright::bounded::run(
+        let stderr = match bounded::run(
             "mw-mem act",
             &mut cmd,
             None,
             bound,
-            millwright::bounded::Kill::Group,
+            bounded::Kill::Group,
+            bounded::Out::Capture,
         ) {
             Ok(ran) => ran.stderr,
             Err(f) => {
@@ -629,67 +643,41 @@ fn stale_verb(s: &Stale, stdin: Option<String>) -> ExitCode {
     })
 }
 
-/// The queue's order and view out of `industry-workshop queue`'s answer.
-fn queue_of(text: &str) -> Result<(queue::Order, queue::View), String> {
-    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    let order = serde_json::from_value(v["order"].clone()).map_err(|e| format!("order: {e}"))?;
-    // Null before the workshop's first read of GitHub: nothing is known yet,
-    // which is not the same as nothing waiting.
-    let view = serde_json::from_value(v["view"].clone()).map_err(|e| format!("view: {e}"))?;
-    Ok((order, view))
-}
-
 fn approvals_verb(a: &Approvals) -> ExitCode {
     let shown = a.record.display();
-    // A record that does not read stops the verb before it reads anything:
-    // asking without it would ask again for a body that changed (rule 2).
-    let asked = match std::fs::read_to_string(&a.record) {
-        Ok(text) => approvals::parse_record(&text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
-        Err(e) => Err(e.to_string()),
-    };
-    let asked = match asked {
-        Ok(r) => r,
-        Err(why) => {
-            eprintln!("industry-millwright: approvals: {shown}: {why}");
-            return ExitCode::from(78);
-        }
-    };
-    let mut input = String::new();
-    let read = std::io::stdin()
-        .read_to_string(&mut input)
-        .map_err(|e| e.to_string())
-        .and_then(|_| queue_of(&input));
-    let (order, view) = match read {
-        Ok(q) => q,
-        Err(why) => {
-            eprintln!("industry-millwright: approvals: the queue did not read: {why}");
-            return ExitCode::from(3);
-        }
-    };
-    let awaiting = queue::awaiting(&order, &view);
-    let (read, unread) = approvals::split(&awaiting);
-    let numbers = read.to_vec();
-    let waiting = if numbers.is_empty() {
-        Ok(Vec::new())
-    } else {
-        read_waiting(&a.repo, &numbers)
-    };
-    let waiting = match waiting {
-        Ok(w) => w,
-        Err(why) => return not_read(&a.repo, "approvals", &why),
-    };
-    let digest = approvals::digest(&waiting, unread, &asked);
-    // Written before anything is printed: a digest the record does not hold
-    // would be asked again as if new.
-    if let Err(why) = write_record(&a.record, &digest.record_text()) {
+    let record_failed = |why: &str| {
         eprintln!("industry-millwright: approvals: {shown}: {why}");
-        return ExitCode::from(78);
+        ExitCode::from(78)
+    };
+    // Read before the queue: a record that does not read stops the verb
+    // before anything else is read.
+    let record = match std::fs::read_to_string(&a.record) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return record_failed(&e.to_string()),
+    };
+    let mut queue = String::new();
+    let got = std::io::stdin()
+        .read_to_string(&mut queue)
+        .map_err(|e| approvals::Stop::Queue(e.to_string()))
+        .and_then(|_| approvals::verb(&record, &queue, |numbers| read_waiting(&a.repo, numbers)));
+    match got {
+        Ok(done) => {
+            if let Err(why) = write_record(&a.record, &done.record) {
+                return record_failed(&why);
+            }
+            for line in done.lines {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(approvals::Stop::Record(why)) => record_failed(&why),
+        Err(approvals::Stop::Queue(why)) => {
+            eprintln!("industry-millwright: approvals: the queue did not read: {why}");
+            ExitCode::from(3)
+        }
+        Err(approvals::Stop::NotRead(why)) => not_read(&a.repo, "approvals", &why),
     }
-    for line in digest.lines() {
-        println!("{line}");
-    }
-    ExitCode::SUCCESS
 }
 
 /// The waiting issues `numbers` of `repo`, read as the operator; what the
@@ -778,22 +766,16 @@ fn overlap_verb(o: &OneIssue) -> ExitCode {
         Ok(l) => l,
         Err(why) => return not_read(&o.repo, "overlap", &why),
     };
-    // Not 0: a caller that goes by the code alone must not take "nothing
-    // compared" for "no overlap" (rule 2).
-    if overlap::paths(&line.body).is_empty() {
+    let found = overlap::overlap(o.issue, &line);
+    let code = overlap::exit(&line, &found);
+    if code == 3 {
         eprintln!(
             "industry-millwright: #{} names no paths in backticks; nothing compared",
             o.issue
         );
-        return ExitCode::from(3);
     }
-    let found = overlap::overlap(o.issue, &line);
     for f in &found {
         println!("{}", f.line());
     }
-    if found.is_empty() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
-    }
+    ExitCode::from(code)
 }

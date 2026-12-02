@@ -4,12 +4,14 @@
 
 use settings::Settings;
 
+use super::HostRunner;
 use super::check;
 use super::creds;
 use super::front;
 use super::machine;
 use super::preflight;
 use super::prompt::Prompt;
+use super::release;
 use super::settings_phase::{self, Needs};
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
@@ -63,6 +65,10 @@ fn answers<P: Prompt>(l: &Layout, preseed: Option<Answers>, p: &mut P) -> Result
     answers::parse(&text).map_err(Stop::Settings)
 }
 
+fn strs(a: &[&str]) -> Vec<String> {
+    a.iter().map(|s| (*s).to_owned()).collect()
+}
+
 fn toml_string(s: &str) -> String {
     toml::Value::String(s.to_owned()).to_string()
 }
@@ -77,8 +83,9 @@ fn millwright_factories(s: &Settings) -> Option<Vec<String>> {
 /// settings, read by systemd only when one changed. After every pull, so a
 /// change to `[millwright] factories` reaches its unit's credential lines.
 /// Settings that do not load stop it before any unit is written: a unit
-/// written from them could drop millwright's lines it still needs. True
-/// when a unit changed.
+/// written from them could drop millwright's lines it still needs. So does
+/// a release whose program list cannot be read, the list the removal of a
+/// left-behind program is decided from. True when a unit changed.
 pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> Result<bool, Stop> {
     let a = answers::load(l)
         .map_err(Stop::Settings)?
@@ -86,22 +93,47 @@ pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> R
     let dir = settings_phase::settings_dir(l, &a);
     let s = settings_phase::load(&dir).map_err(Stop::Settings)?;
     let millwright = millwright_factories(&s);
+    let listed = release::host_programs().map_err(Stop::Failed)?;
     let changed = machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?;
     part_link(l, say);
     front(r, l, say);
+    take_away_left_behind(l, &listed, say);
     if changed {
+        let reload = provision::systemd_argv_no_unit("daemon-reload", &[]);
         run_steps(
             r,
             &[Step::new(
                 "systemd: read the units",
-                "systemctl",
-                vec!["daemon-reload".to_owned()],
+                reload[0],
+                strs(&reload[1..]),
             )],
             say,
         )
         .map_err(Stop::Failed)?;
     }
     Ok(changed)
+}
+
+/// Each program an earlier release put in place that `listed`, this
+/// release's host programs, leaves out ([`release::left_behind`]), taken
+/// away with the copy an upgrade kept of it as `.prev`. Every upgrade runs
+/// `--units-only` from the program it puts in place, so this is where the
+/// host stops holding them. Each one taken away is said; one that cannot be
+/// is said and stops nothing.
+pub fn take_away_left_behind(l: &Layout, listed: &[&str], say: &mut impl FnMut(&str)) {
+    for p in release::left_behind(listed) {
+        for name in [p.to_owned(), format!("{p}.prev")] {
+            let at = l.bin().join(&name);
+            match std::fs::remove_file(&at) {
+                Ok(()) => say(&format!(
+                    "{}: taken away, since this release does not carry {p}",
+                    at.display()
+                )),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => say(&format!("{}: {e}", at.display())),
+            }
+        }
+    }
 }
 
 /// The link for `tehas industry`. A link that cannot be made is said and
@@ -129,7 +161,7 @@ fn front<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) {
     }
 }
 
-pub fn run<R: Runner, P: Prompt>(
+pub fn run<R: HostRunner, P: Prompt>(
     r: &R,
     l: &Layout,
     preseed: Option<Answers>,
@@ -137,7 +169,10 @@ pub fn run<R: Runner, P: Prompt>(
     say: &mut impl FnMut(&str),
 ) -> Result<Outcome, Stop> {
     let facts = preflight::gather(r).map_err(Stop::Settings)?;
-    let report = preflight::check(&facts, None);
+    let report = preflight::check(&facts, None, None);
+    for w in &report.warnings {
+        say(w);
+    }
     if !report.problems.is_empty() {
         return Err(Stop::Settings(report.problems.join("\n")));
     }
@@ -150,7 +185,7 @@ pub fn run<R: Runner, P: Prompt>(
     changed |= machine::write_units(l, &dir, None).map_err(Stop::Failed)?;
     part_link(l, say);
     front(r, l, say);
-    run_steps(r, &machine::steps(l, &report, changed), say).map_err(Stop::Failed)?;
+    machine::run(r, &machine::steps(l, &report, changed), say).map_err(Stop::Failed)?;
 
     let needs = settings_phase::run(r, l, &a, &facts, p, say).map_err(Stop::Settings)?;
     if needs.deploy_key.is_some() {
@@ -162,12 +197,13 @@ pub fn run<R: Runner, P: Prompt>(
         && machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?
     {
         changed = true;
+        let reload = provision::systemd_argv_no_unit("daemon-reload", &[]);
         run_steps(
             r,
             &[Step::new(
                 "systemd: read the units",
-                "systemctl",
-                vec!["daemon-reload".to_owned()],
+                reload[0],
+                strs(&reload[1..]),
             )],
             say,
         )
@@ -194,32 +230,33 @@ pub fn run<R: Runner, P: Prompt>(
     let shared = creds::readers(&creds::layer(None));
     let mut start = Vec::new();
     for u in check::running(&s) {
+        let on = provision::systemd_argv("enable", &["--now"], u);
         start.push(
-            Step::new(
-                &format!("start {u}"),
-                "systemctl",
-                vec!["enable".to_owned(), "--now".to_owned(), u.to_owned()],
-            )
-            // Enabled is not enough: a unit that stopped is started again.
-            .unless_cmd(
-                "sh",
-                &[
-                    "-c",
-                    &format!("systemctl is-enabled --quiet {u} && systemctl is-active --quiet {u}"),
-                ],
-            ),
+            Step::new(&format!("start {u}"), on[0], strs(&on[1..]))
+                // Enabled is not enough: a unit that stopped is started again.
+                .unless_cmd(
+                    "sh",
+                    &[
+                        "-c",
+                        &format!(
+                            "systemctl is-enabled --quiet {u} && systemctl is-active --quiet {u}"
+                        ),
+                    ],
+                ),
         );
         if changed {
+            let again = provision::systemd_argv("try-restart", &[], u);
             start.push(Step::new(
                 &format!("restart {u} for its new unit"),
-                "systemctl",
-                vec!["try-restart".to_owned(), u.to_owned()],
+                again[0],
+                strs(&again[1..]),
             ));
         } else if (new_keys && shared.contains(&u)) || (loop_new && u == LOOP) {
+            let again = provision::systemd_argv("try-restart", &[], u);
             start.push(Step::new(
                 &format!("restart {u} for its new keys"),
-                "systemctl",
-                vec!["try-restart".to_owned(), u.to_owned()],
+                again[0],
+                strs(&again[1..]),
             ));
         }
     }
@@ -233,10 +270,7 @@ pub fn run<R: Runner, P: Prompt>(
     check::run(r, l, &s, say).map_err(|lines| Stop::Failed(lines.join("\n")))?;
 
     for name in s.factories.keys() {
-        let there = r
-            .ask("incus", &["info".to_owned(), name.clone()])
-            .is_ok_and(|o| o.ok());
-        if !there {
+        if check::found(r, name) == Ok(check::Found::Missing) {
             say(&format!("next: sudo industry factory create {name}"));
         }
     }

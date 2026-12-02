@@ -370,6 +370,12 @@ async fn gateway_models(servers: &[(SocketAddr, Option<&[&str]>)]) -> Gw {
 
 /// [`gateway`] with pool `main`'s servers as written in the file.
 async fn gateway_of(list: Vec<String>) -> Gw {
+    gateway_edited(list, |_| {}).await
+}
+
+/// [`gateway_of`] with the parsed settings changed by `edit` before the
+/// gateway starts: what a file cannot say, as a token the file would refuse.
+async fn gateway_edited(list: Vec<String>, edit: impl FnOnce(&mut Config)) -> Gw {
     let text = format!(
         r#"
 listen = "127.0.0.1:0"
@@ -405,6 +411,8 @@ key_env = "PERSON"
         _ => None,
     })
     .unwrap();
+    let mut config = config;
+    edit(&mut config);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
@@ -1068,6 +1076,54 @@ async fn a_server_without_a_token_gets_no_authorization() {
     assert!(up.seen()[0].headers.get("authorization").is_none());
 }
 
+/// A server token that cannot be a header value. The settings refuse one,
+/// so the gateway is given it here past them.
+const NOT_A_HEADER: &str = "the-pool-token\nx-injected: 1";
+
+fn bad_token(config: &mut Config) {
+    let main = config.pools.get_mut("main").unwrap();
+    main.servers[0].token = Some(gateway::config::Secret::new(NOT_A_HEADER));
+}
+
+/// A token that cannot go in the header stops the call: it is not sent on
+/// without its `Authorization`, to that server or the next (IND-G10 A9).
+#[tokio::test]
+async fn a_token_that_cannot_be_a_header_stops_the_call() {
+    let (up, next) = (upstream().await, upstream().await);
+    let urls = [up.addr, next.addr].map(|a| format!("{{ url = \"http://{a}/v1\" }}"));
+    let gw = gateway_edited(urls.to_vec(), bad_token).await;
+    let resp = chat(&gw, r#"{"model":"chat","messages":[]}"#).await;
+    assert_eq!(resp.status(), 502);
+    let said = text(resp).await;
+    assert!(said.contains("token"), "{said}");
+    assert!(!said.contains(NOT_A_HEADER), "{said}");
+    assert!(up.seen().is_empty(), "nothing went to the server");
+    assert!(next.seen().is_empty(), "nor to the next one");
+}
+
+/// The same for the models list: the server is not asked, and the others
+/// still answer.
+#[tokio::test]
+async fn models_does_not_ask_a_server_whose_token_cannot_be_a_header() {
+    let (a, b) = (upstream().await, upstream().await);
+    let list = vec![
+        format!("{{ url = \"http://{}/v1\", models = [\"coder\"] }}", a.addr),
+        format!("{{ url = \"http://{}/v1\", models = [\"chat\"] }}", b.addr),
+    ];
+    let gw = gateway_edited(list, bad_token).await;
+    let resp = send(&gw, "GET", "/main/v1/models", Some(KEY), "").await;
+    assert_eq!(resp.status(), 200);
+    let list: Value = serde_json::from_str(&text(resp).await).unwrap();
+    let ids: Vec<&str> = list["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["chat"]);
+    assert_eq!((a.seen().len(), b.seen().len()), (0, 1));
+}
+
 #[tokio::test]
 async fn no_key_a_wrong_key_or_another_pools_key_is_refused() {
     let up = upstream().await;
@@ -1532,6 +1588,8 @@ async fn records_are_written_as_lines() {
                 gateway::records::ROTATE_BYTES,
                 rx,
                 Default::default(),
+                chrono::Utc::now,
+                |p: &std::path::Path| p.exists(),
             )
             .await
         }
@@ -1562,7 +1620,13 @@ async fn records_are_written_as_lines() {
 
 fn a_record() -> Record {
     Record {
-        time: chrono::Utc::now(),
+        // A fixed moment, so every record is byte-identical: the measured
+        // line and the lines sent have the same length. The wall clock
+        // serialises with 0, 3, 6 or 9 fraction digits, and a short sample
+        // undercounts every line by up to six bytes.
+        time: chrono::DateTime::parse_from_rfc3339("2026-11-03T12:00:00.123456789Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc),
         caller: "a".into(),
         project: None,
         issue: None,
@@ -1589,7 +1653,17 @@ async fn a_full_records_file_is_rotated_and_no_line_is_split() {
     let (tx, rx) = mpsc::unbounded_channel();
     let writer = tokio::spawn({
         let path = path.clone();
-        async move { gateway::records::write(&path, 2 * line, rx, Default::default()).await }
+        async move {
+            gateway::records::write(
+                &path,
+                2 * line,
+                rx,
+                Default::default(),
+                stepping_clock(),
+                |p: &std::path::Path| p.exists(),
+            )
+            .await
+        }
     });
     for _ in 0..5 {
         tx.send(a_record()).unwrap();
@@ -1626,12 +1700,103 @@ fn a_rotated_name_that_is_taken_moves_on_and_still_sorts_by_age() {
     let at = chrono::DateTime::parse_from_rfc3339("2026-11-03T12:00:07Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
-    let first = gateway::records::rotated_name(&path, at);
+    let first = gateway::records::rotated_name(&path, at, &|p: &std::path::Path| p.exists());
     assert_eq!(first, dir.join("records-20261103T120007.000Z.jsonl"));
     std::fs::write(&first, "").unwrap();
-    let second = gateway::records::rotated_name(&path, at);
+    let second = gateway::records::rotated_name(&path, at, &|p: &std::path::Path| p.exists());
     assert_eq!(second, dir.join("records-20261103T120007.001Z.jsonl"));
     assert!(second > first);
+}
+
+/// The name is decided on the given probe alone: here it disagrees with what
+/// is on disk, both ways.
+#[test]
+fn a_rotated_name_goes_by_the_given_probe_not_the_disk() {
+    let dir = records_dir("rotated-probe");
+    let path = dir.join("records.jsonl");
+    let at = chrono::DateTime::parse_from_rfc3339("2026-11-03T12:00:07Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let first = dir.join("records-20261103T120007.000Z.jsonl");
+    let second = dir.join("records-20261103T120007.001Z.jsonl");
+    std::fs::write(&first, "").unwrap();
+    assert_eq!(gateway::records::rotated_name(&path, at, &|_| false), first);
+    std::fs::remove_file(&first).unwrap();
+    assert_eq!(
+        gateway::records::rotated_name(&path, at, &|p| p == first),
+        second
+    );
+}
+
+/// A clock that starts at 12:00:00 on 3 November 2026 and is one second on
+/// at each read, so a moment read anywhere else shows in what comes after.
+fn stepping_clock() -> impl Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync + 'static {
+    let start = chrono::DateTime::parse_from_rfc3339("2026-11-03T12:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let reads = std::sync::atomic::AtomicI64::new(0);
+    move || {
+        let n = reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        start + chrono::TimeDelta::seconds(n)
+    }
+}
+
+/// Here the writer reads the clock when it starts, after each of its two
+/// writes and at its one rotation, and asks the probe for each name of that
+/// rotation. It takes all of them from its caller.
+#[tokio::test]
+async fn the_writer_takes_its_clock_and_its_probe_from_the_caller() {
+    let dir = records_dir("injected");
+    let path = dir.join("records.jsonl");
+    let line = serde_json::to_vec(&a_record()).unwrap().len() as u64 + 1;
+    let watch = gateway::records::Watch::default();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (tx, rx) = mpsc::unbounded_channel();
+    tx.send(a_record()).unwrap();
+    tx.send(a_record()).unwrap();
+    drop(tx);
+    let exists = {
+        let asked = asked.clone();
+        // The first name is taken as far as the probe says. It is not on disk.
+        move |p: &std::path::Path| {
+            let mut asked = asked.lock().unwrap();
+            asked.push(p.to_owned());
+            asked.len() == 1
+        }
+    };
+    // Room for one line a file, so the second record rotates the first out.
+    gateway::records::write(&path, line, rx, watch.clone(), stepping_clock(), exists).await;
+
+    // Reads: the start is :00, the first write :01, the rotation :02 and the
+    // second write :03.
+    let taken = dir.join("records-20261103T120002.000Z.jsonl");
+    let rotated = dir.join("records-20261103T120002.001Z.jsonl");
+    assert_eq!(*asked.lock().unwrap(), [taken.clone(), rotated.clone()]);
+    assert!(rotated.exists() && !taken.exists());
+    assert_eq!(watch.get().written.as_deref(), Some("2026-11-03T12:00:03Z"));
+}
+
+/// A failure begins at the moment its caller's clock gives.
+#[tokio::test]
+async fn the_writer_takes_the_start_of_a_failure_from_the_caller() {
+    let dir = records_dir("injected-failure");
+    // A directory where the file should be: every open fails.
+    let path = dir.join("records.jsonl");
+    std::fs::create_dir(&path).unwrap();
+    let watch = gateway::records::Watch::default();
+    let (tx, rx) = mpsc::unbounded_channel::<Record>();
+    drop(tx);
+    gateway::records::write(
+        &path,
+        gateway::records::ROTATE_BYTES,
+        rx,
+        watch.clone(),
+        stepping_clock(),
+        |_: &std::path::Path| false,
+    )
+    .await;
+    // Reads: the start is :00 and the failure to open :01.
+    assert_eq!(watch.get().since.as_deref(), Some("2026-11-03T12:00:01Z"));
 }
 
 /// A records writer at `path` with room for `max` bytes a file, saying what
@@ -1673,6 +1838,8 @@ fn a_watched_writer(
                 move || {
                     let _ = handled.send(());
                 },
+                stepping_clock(),
+                |p: &std::path::Path| p.exists(),
             )
             .await
         }

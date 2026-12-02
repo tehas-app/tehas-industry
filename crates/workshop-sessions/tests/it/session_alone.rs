@@ -5,23 +5,33 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use redact::Known;
 use testing::TestDir;
 use tokio::sync::broadcast;
 use workshop_sessions::line::{Kind, Line};
 use workshop_sessions::pacer::{Input, Schedule};
-use workshop_sessions::scrub::Scrub;
 use workshop_sessions::session::{
-    RESUME_CUT, RESUME_LINE_MAX, RESUME_MAX, Reach, Session, Spec, pi_args, pi_env, resume,
+    Keep, KeptEnv, RESUME_CUT, RESUME_LINE_MAX, RESUME_MAX, Reach, Session, Spec, pi_args, pi_env,
+    resume,
 };
 
 use super::support::{FACTORY, Kept, Mode, REPLY, dir, fake_pi, line, long_shift};
 
 /// A session on `kept` with the fake pi.
 fn start_on(dir: &TestDir, kept: Arc<Kept>) -> (Session, broadcast::Receiver<(String, i64)>) {
+    start_on_program(dir, kept, fake_pi())
+}
+
+/// A session on `kept` with `program` in place of the fake pi.
+fn start_on_program(
+    dir: &TestDir,
+    kept: Arc<Kept>,
+    program: std::path::PathBuf,
+) -> (Session, broadcast::Receiver<(String, i64)>) {
     let state = dir.path().join("state");
     let spec = Spec {
         factory: FACTORY.to_string(),
-        program: fake_pi(),
+        program,
         args: pi_args(&state, "example-model"),
         env: vec![(
             "FAKE_PI_LOG".to_string(),
@@ -29,13 +39,20 @@ fn start_on(dir: &TestDir, kept: Arc<Kept>) -> (Session, broadcast::Receiver<(St
         )],
         state,
         skills: dir.path().join("skills"),
-        scrub: Scrub::default(),
+        scrub: Known::default(),
         passed: None,
         shell: None,
         pass_max_age: None,
     };
     let (notify, heard) = broadcast::channel(64);
-    let session = Session::start(spec, kept, Schedule::default(), long_shift(), notify);
+    let session = Session::start(
+        spec,
+        KeptEnv::read(|k| std::env::var(k).ok()),
+        kept,
+        Schedule::default(),
+        long_shift(),
+        notify,
+    );
     (session, heard)
 }
 
@@ -124,27 +141,135 @@ async fn a_session_on_a_keep_that_forgets_still_answers() {
     assert_eq!(kept_reply(&kept, &mut heard).await, REPLY);
 }
 
-#[test]
-fn pi_env_names_the_patrols_gh_only_when_there_is_a_patrol() {
-    let d = dir();
-    let mut reach = Reach {
-        mcp_url: "https://acme-web.example.com/mcp".into(),
-        mcp_key_file: d.path().join("acme-web.mcp-key"),
-        gh_config_dir: d.path().join("gh"),
-        patrol_gh: None,
-    };
-    let named = |reach: &Reach| {
-        pi_env(FACTORY, reach)
-            .into_iter()
-            .find(|(n, _)| n == "MW_PATROL_GH")
-            .map(|(_, v)| v)
-    };
-    assert_eq!(named(&reach), None);
-    reach.patrol_gh = Some(d.path().join("patrol-gh"));
-    assert_eq!(
-        named(&reach),
-        Some(d.path().join("patrol-gh").display().to_string())
+/// Seconds since the epoch, which is what ages a waiting row out.
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// Polls `cond` every 50ms, and says what it was waiting for if a minute
+/// passes.
+async fn wait_for(what: &str, cond: impl Fn() -> bool) {
+    for _ in 0..1200 {
+        if cond() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no {what} within a minute");
+}
+
+/// A sender's message, stored and handed to the session as the page's
+/// senders' messages come.
+fn ask(kept: &Kept, session: &Session, text: &str) {
+    let mut l = line(Kind::Sender, text);
+    l.from = Some("work-session".into());
+    let id = Keep::append(kept, FACTORY, &l).unwrap();
+    session.input(Input::Sender {
+        id,
+        name: "work-session".into(),
+        text: text.into(),
+    });
+}
+
+/// The issues still held in the deck, oldest held first.
+fn held_issues(kept: &Kept) -> Vec<u64> {
+    let mut issues: Vec<u64> = kept
+        .deck(FACTORY)
+        .kept(now())
+        .iter()
+        .map(|r| r.issue)
+        .collect();
+    issues.sort();
+    issues
+}
+
+/// A stored deck row that cannot be read is left as it is: the report
+/// naming waits is dropped rather than recorded over an empty base, and
+/// its rows come back with the next report once the deck reads again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waits_row_that_cannot_be_read_is_left_as_it_is() {
+    let dir = dir();
+    let kept = Arc::new(Kept::default());
+    // The administrator's open ask, held before anything goes wrong. The
+    // fixture report names other issues, so a lost row shows in the deck.
+    let mut held = workshop_sessions::ask::Waits::default();
+    held.record(vec![workshop_sessions::ask::WaitRow {
+        issue: 999,
+        question: "Name the branch.".to_owned(),
+        options: vec![],
+        link: "o/r/issues/999".to_owned(),
+        at: now(),
+    }]);
+    Keep::set_waits(&*kept, FACTORY, &held).unwrap();
+    // The priming write is the test's own, not the session's.
+    kept.clear_writes();
+    // The stored row no longer reads.
+    kept.poison_waits();
+    // A pi that answers every prompt with the report the waits fixtures hold.
+    let text = serde_json::to_string(include_str!("../fixtures/waits-report.md")).unwrap();
+    let records = [
+        r#"{"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}"#
+            .to_owned(),
+        format!(
+            r#"{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","delta":{text}}}}}"#
+        ),
+        r#"{"type":"agent_settled"}"#.to_owned(),
+    ]
+    .join("\n");
+    let program = dir.path().join("reporting-pi");
+    testing::write_exe(
+        &program,
+        &format!(
+            "#!/usr/bin/env bash\nwhile read -r _; do\ncat <<'RECORDS'\n{records}\nRECORDS\ndone\n"
+        ),
     );
+    let (session, _heard) = start_on_program(&dir, kept.clone(), program);
+
+    // The new agent's first turn reports waits, and the administrator's
+    // question is answered with a second report. Both read the deck and
+    // failed; their rows are lost, but the deck is not written over.
+    let reports = |n| {
+        let kept = kept.clone();
+        move || {
+            kept.lines
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, l)| l.text.contains("What waits:"))
+                .count()
+                >= n
+        }
+    };
+    wait_for("the first report", reports(1)).await;
+    ask(&kept, &session, "what waits");
+    wait_for("the second report", reports(2)).await;
+    let refused = kept.refused();
+    assert!(
+        refused.iter().all(|c| c == "waits") && !refused.is_empty(),
+        "{refused:?}"
+    );
+    assert!(
+        kept.written().is_empty(),
+        "deck written over: {:?}",
+        kept.written()
+    );
+    assert_eq!(
+        held_issues(&kept),
+        vec![999],
+        "the unread deck was overwritten"
+    );
+
+    // The deck reads again: the dropped rows return with the next report,
+    // beside the row the failed read left alone.
+    kept.heal_waits();
+    ask(&kept, &session, "what waits now");
+    wait_for("a deck written after the heal", || {
+        !kept.written().is_empty()
+    })
+    .await;
+    assert_eq!(held_issues(&kept), vec![999, 1207, 1260]);
 }
 
 #[test]
@@ -154,7 +279,6 @@ fn pi_env_has_the_reach_and_no_secret() {
         mcp_url: "https://acme-web.example.com/mcp".into(),
         mcp_key_file: d.path().join("acme-web.mcp-key"),
         gh_config_dir: d.path().join("gh"),
-        patrol_gh: None,
     };
     let env = pi_env(FACTORY, &reach);
     let get = |k: &str| {
@@ -189,7 +313,6 @@ fn the_factorys_login_is_the_apps() {
         mcp_url: "https://acme-web.example.com/mcp".into(),
         mcp_key_file: d.path().join("acme-web.mcp-key"),
         gh_config_dir: d.path().join("gh"),
-        patrol_gh: None,
     };
     let login = |env: Vec<(String, String)>| {
         env.into_iter()

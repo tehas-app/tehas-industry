@@ -1,1 +1,0 @@
-workshop = { listen = "0.0.0.0:8490", factories = ["acme-web"], model = "qwen3.8-flash-next", pool = "main" }

@@ -47,7 +47,7 @@ pub const STOPS: u32 = 100;
 /// not read, or that is of another repository, is an error, and the caller
 /// writes no title (rule 2).
 pub fn api_of(api: &str, repo: &str) -> Result<(), String> {
-    let api = factory_api::Api::parse(api).map_err(|e| format!("tehas api: {e}"))?;
+    let api = factory_api::Api::read("tehas api", api.as_bytes())?;
     if !api.repo.eq_ignore_ascii_case(repo) {
         return Err(format!("tehas api is of {}, not {repo}", api.repo));
     }
@@ -307,6 +307,20 @@ pub fn checks_of(got: &Got<tehas_ports::Checks>) -> Checks {
         Overall::Fail => Checks::Failing,
         Overall::Unknown => Checks::Unreadable,
     }
+}
+
+/// What `industry-millwright stuck` prints for the factory `login`: its
+/// open pull requests read ([`factorys`]), then the stuck ones
+/// ([`stuck`]). None stuck is no line, and the verb exits 0; a read that
+/// failed is the error, and the verb exits 2.
+pub async fn stuck_of(
+    site: &Arc<dyn Site>,
+    said: &Said,
+    login: &str,
+    now: i64,
+) -> Result<Vec<String>, String> {
+    let found = factorys(site, said, login).await?;
+    Ok(stuck(site, said, &found, now).await)
 }
 
 /// The factory's pull requests stopped by the rule, one line each, and one

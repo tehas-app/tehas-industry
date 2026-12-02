@@ -446,7 +446,7 @@ pub async fn run(
             PROMPT.replace("@MAX@", &check::APPLY_MAX.to_string()),
             serde_json::to_string_pretty(&given).expect("JSON")
         );
-        let answer = model.ask(&ask, None).await?.text;
+        let answer = model.ask_text(&ask).await?.text;
         let object = object(&answer).ok_or("the model's answer holds no JSON object")?;
         let facts: Vec<Facts> = for_model.iter().map(|(_, x)| x.clone()).collect();
         // An index that does not answer is not one that holds nothing: read

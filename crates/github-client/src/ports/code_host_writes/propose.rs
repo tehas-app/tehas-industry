@@ -55,9 +55,9 @@ use tehas_ports::{
 };
 
 use super::super::identity::{account_of, login, read};
-use super::super::issue_reads::{INCONSISTENT, MALFORMED, Page};
+use super::super::issue_reads::{INCONSISTENT, INVALID, MALFORMED, Page};
 use super::super::site::{Cred, Handle};
-use super::super::ticket_writes::{invalid, unsent};
+use super::super::ticket_writes::unsent;
 use super::{OpenBody, Opened, RefBody, RefMade, blob, change_body, commit_id, maybe, stopped};
 use crate::{Method, encoded};
 
@@ -300,7 +300,7 @@ impl Handle {
         match &p.takeover {
             Takeover::Never | Takeover::OwnWithoutChange | Takeover::SameShape { .. } => {}
             // A rule this copy does not know: refused before any request.
-            _ => return Err(first(invalid())),
+            _ => return Err(first(INVALID)),
         }
         self.may_write(super::Op::Propose).map_err(first)?;
         let body = change_body(&p.change).map_err(first)?;
@@ -310,7 +310,7 @@ impl Handle {
             || p.message.trim().is_empty()
             || p.files.is_empty()
         {
-            return Err(first(invalid()));
+            return Err(first(INVALID));
         }
         let mut bytes = Vec::new();
         for (path, sum) in &p.files {
@@ -405,8 +405,8 @@ impl Handle {
         };
         let data: ProposeData = self.graphql_read(PROPOSE, &ask)?;
         let repo = data.repository.ok_or(MALFORMED)?;
-        let base = repo.base.ok_or_else(invalid)?;
-        let base_tree = base.tree.ok_or_else(invalid)?.oid;
+        let base = repo.base.ok_or(INVALID)?;
+        let base_tree = base.tree.ok_or(INVALID)?.oid;
         let short = p.base.as_str().to_ascii_lowercase();
         if !base.oid.to_ascii_lowercase().starts_with(&short) {
             return Err(INCONSISTENT);
@@ -467,7 +467,7 @@ impl Handle {
                 }
             }
             Takeover::Never => exists,
-            _ => Err(invalid()),
+            _ => Err(INVALID),
         }
     }
 

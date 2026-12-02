@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use testing::TestDir;
 use xtask::{
-    Commit, FRONT_PIN, INDUSTRY_BRANCH, KEY, KIT, MANIFEST, Manifest, Mode, PIN, Pin,
+    Commit, FRONT_PIN, INDUSTRY_BRANCH, KEY, KIT, LEGAL, MANIFEST, Manifest, Mode, PIN, Pin,
     RELEASE_FILES, TEHAS_BRANCH, VENDOR, check_folder, check_kit, check_mode, check_tag,
     differences, from_release, from_source, front_file, front_pin, kit_pin_refused, on_branch,
     pin_refused, pull_kit, read_folder, root, sha256_hex, tag_commit, take_commit, untar,
@@ -161,6 +161,19 @@ fn the_step_takes_only_the_files_it_names() {
     assert!(from_source("console/ports/src/fake/world.rs"));
     assert!(!from_source("console/ports/"));
     assert!(!from_source("console/core/src/lib.rs"));
+    for take in LEGAL {
+        assert!(from_source(take), "{take}");
+    }
+    for leave in [
+        "LICENSE.md",
+        "LICENSE-MIT",
+        "NOTICE.txt",
+        "console/core/LICENSE",
+        "host/NOTICE",
+        "licence",
+    ] {
+        assert!(!from_source(leave), "{leave}");
+    }
 }
 
 #[test]
@@ -662,7 +675,10 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
     source.insert("api/status.busy.json".into(), b"{}".to_vec());
     source.insert("console/ports/Cargo.toml".into(), b"[package]".to_vec());
     source.insert("console/ports/src/lib.rs".into(), b"//! ports".to_vec());
+    source.insert("LICENSE".into(), b"Apache License".to_vec());
+    source.insert("NOTICE".into(), b"tehas".to_vec());
     source.insert("host/env.sh".into(), b"not taken".to_vec());
+    source.insert("LICENSE.md".into(), b"not taken".to_vec());
 
     let (m, files) = take_commit(&at, &source_of(&top, &source), &key).unwrap();
     assert_eq!(
@@ -673,7 +689,10 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
     );
     assert_eq!(m.commit, at);
     assert!(!files.contains_key("host/env.sh"));
-    assert_eq!(files.len(), source.len() - 1);
+    assert!(!files.contains_key("LICENSE.md"));
+    assert_eq!(files["LICENSE"], b"Apache License");
+    assert_eq!(files["NOTICE"], b"tehas");
+    assert_eq!(files.len(), source.len() - 2);
     assert!(differences(&m, &files).is_empty());
 
     let mut missing = source.clone();
@@ -698,6 +717,12 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
     no_ports.remove("console/ports/src/lib.rs");
     let err = take_commit(&at, &source_of(&top, &no_ports), &key).unwrap_err();
     assert!(err.ends_with("has no console/ports/src/lib.rs"), "{err}");
+    for legal in LEGAL {
+        let mut unlicensed = source.clone();
+        unlicensed.remove(legal);
+        let err = take_commit(&at, &source_of(&top, &unlicensed), &key).unwrap_err();
+        assert!(err.ends_with(&format!("has no {legal}")), "{err}");
+    }
     let mut other_key = source;
     other_key.insert(
         KEY.into(),

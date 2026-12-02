@@ -1,3 +1,0 @@
-[[app]] app "billing" dropped, with its schema_floor: industry deploys no apps, and 2.0 does not read [[app]]; if billing.env holds INDUSTRY_DEPLOY_TOKEN, unset it with industry secrets unset INDUSTRY_DEPLOY_TOKEN --factory billing
-[[app]] an app without a name dropped: industry deploys no apps, and 2.0 does not read [[app]]
-[[app]] app "Audit_App" dropped, with its schema_floor: industry deploys no apps, and 2.0 does not read [[app]]

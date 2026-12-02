@@ -1414,7 +1414,7 @@ fn an_edit_comment_github_keeps_otherwise_is_not_applied() {
 #[test]
 fn edit_comment_edits_only_the_bots_own_comment() {
     let theirs = [
-        Some(json!({ "login": "janit", "id": 7, "type": "User" }).to_string()),
+        Some(json!({ "login": "jules", "id": 7, "type": "User" }).to_string()),
         Some(json!({ "login": "other-app[bot]", "id": 9, "type": "Bot" }).to_string()),
         Some(json!({ "login": "industry-test[bot]", "id": 8, "type": "Bot" }).to_string()),
         Some(json!({ "login": "industry-test", "id": BOT_ID, "type": "User" }).to_string()),

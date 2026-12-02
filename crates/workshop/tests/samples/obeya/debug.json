@@ -6,18 +6,18 @@
     "events": [
       {
         "at": "2026-11-20T10:00:00Z",
-        "who": "janit",
+        "who": "jules",
         "kind": "label",
         "action": "added",
         "label": "tehas:ready"
       },
       {
         "at": "2026-11-20T10:01:00Z",
-        "who": "janit",
+        "who": "jules",
         "kind": "state",
         "from": "Not ready",
         "to": "Queued",
-        "says": "janit added tehas:ready",
+        "says": "jules added tehas:ready",
         "read_from": "person"
       },
       {
@@ -59,11 +59,11 @@
       },
       {
         "at": "2026-11-20T10:06:00Z",
-        "who": "janit",
+        "who": "jules",
         "kind": "press",
         "press_kind": null,
         "choice": null,
-        "words": "janit answered: Per address",
+        "words": "jules answered: Per address",
         "wrote": {
           "what": "comment",
           "url": "https://github.example/acme/acme-web/issues/431#issuecomment-103"
@@ -97,7 +97,7 @@
       },
       {
         "at": "2026-11-20T10:20:00Z",
-        "who": "janit",
+        "who": "jules",
         "kind": "comment",
         "id": 102,
         "url": "https://github.example/acme/acme-web/issues/431#issuecomment-102",

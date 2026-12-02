@@ -23,6 +23,9 @@ hyper-util.workspace = true
 net = { path = "../net" }
 # The owner of the names of industry's own markers (slice 5b).
 queue = { path = "../queue" }
+# The owner of what a secret looks like: GitHub's token prefixes the
+# recordings scrub (G10 slice S4).
+redact = { path = "../redact" }
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true

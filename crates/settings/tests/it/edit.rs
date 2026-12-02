@@ -312,9 +312,9 @@ fn pool_set_changes_and_adds_pools() {
     let s = loads(&r.repo());
     assert_eq!(
         (s.pools["main"].ceiling, s.pools["main"].max_wait),
-        (2, 3600)
+        (Some(2), 3600)
     );
-    assert_eq!(s.pools["slow"].ceiling, 1);
+    assert_eq!(s.pools["slow"].ceiling, Some(1));
     assert!(
         r.read("repo/industry.toml")
             .contains("# model servers allow four")

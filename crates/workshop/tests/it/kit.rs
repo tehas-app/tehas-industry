@@ -1,14 +1,14 @@
 //! The helpers the page scripts share live in `assets/kit.js` alone. The
-//! workshop's pages, the ticket wizard and the concierge all load it, so a
-//! second copy in any of their scripts would drift from it unnoticed.
+//! workshop's pages and the ticket wizard both load it, so a second copy in
+//! any of their scripts would drift from it unnoticed.
 
 use std::path::Path;
 
-/// Every page script of the three sites, by name, with its text.
+/// Every page script of the two sites, by name, with its text.
 fn scripts() -> Vec<(String, String)> {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut out = Vec::new();
-    for site in ["workshop", "wizard", "concierge"] {
+    for site in ["workshop", "wizard"] {
         let dir = crates.join(site).join("assets");
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();

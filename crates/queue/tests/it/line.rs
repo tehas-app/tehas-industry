@@ -1,15 +1,9 @@
 use std::collections::BTreeMap;
 
 use queue::line::{Counts, Holds, Pass, Queue, Record, Shift, Slots};
-use queue::{Epic, Item, State, Unnamed, View};
+use queue::{Epic, State, Unnamed, View};
 
-fn item(issue: u64, state: State) -> Item {
-    Item {
-        issue,
-        title: format!("issue {issue}"),
-        state,
-    }
-}
+use super::support::item;
 
 fn view() -> View {
     let loose = [

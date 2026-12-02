@@ -1,19 +1,25 @@
 //! The fake host for the host tests, `testing::fake_host` on provision's
 //! `Runner` with tehas's fake site over one `World` per repository as its
-//! code host (I4 slice 22b), and a prompt that answers from a script.
+//! code host (I4 slice 22b) and the machine port's fake world as its
+//! machines, and a prompt that answers from a script.
 
 #![allow(dead_code)]
 
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use industry_host::HostRunner;
 use industry_host::prompt::Prompt;
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::github::Reach;
+use provision::{
+    Bridge, BridgeProbe, FakeMachines, MachineHost, Machines, Reach as Reaches, Version,
+};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{Actor, Scope, Site};
 use testing::fake_host::{self, Reply};
@@ -103,9 +109,107 @@ impl Code {
     }
 }
 
-/// The fake host, with the code host its runner asks.
+/// Where industry's releases are downloaded from on the fake host.
+pub const DOWNLOADS: &str = "https://downloads.example/tehas-industry";
+
+/// The object storage industry's releases are downloaded from with no
+/// credential (#1824): each URL's body, and every URL asked, in order.
 #[derive(Default)]
-pub struct Host(fake_host::Host, pub Code);
+pub struct Shelf {
+    files: Mutex<HashMap<String, Vec<u8>>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Shelf {
+    /// `body` at `path` under [`DOWNLOADS`].
+    pub fn put(&self, path: &str, body: &[u8]) {
+        self.files
+            .lock()
+            .unwrap()
+            .insert(format!("{DOWNLOADS}/{path}"), body.to_vec());
+    }
+
+    /// Release `tag` carrying `files`, each a name and its body.
+    pub fn release(&self, tag: &str, files: &[(&str, &str)]) {
+        for (n, b) in files {
+            self.put(&format!("{tag}/{n}"), b.as_bytes());
+        }
+    }
+
+    /// Every URL asked, in order.
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+/// The fake host, with the code host its runner asks, the object storage
+/// it downloads industry's releases from, and its machines.
+pub struct Host(
+    fake_host::Host,
+    pub Code,
+    pub Shelf,
+    FakeMachines,
+    /// The starts of the lines a bounded run gives no answer to in its
+    /// bound, as the real runner says it.
+    RefCell<Vec<String>>,
+    /// Who and what `ask_as` was asked to run, in order: the user and the
+    /// command, its first word the program.
+    RefCell<Vec<(String, Vec<String>)>>,
+);
+
+/// The bridge of the example's `[gateway] listen`.
+const BRIDGE_AT: Bridge = Bridge::At(std::net::Ipv4Addr::new(192, 0, 2, 1), 24);
+
+/// The example's gateway, as a container on the bridge reaches it.
+pub fn gateway() -> Reaches {
+    Reaches::Gateway("192.0.2.1:8480".parse().unwrap())
+}
+
+/// A host that is ready for init: Incus 7.2 with its storage, the bridge
+/// at the example's address on the default profile, and a container on it
+/// reaches GitHub and the example's gateway. No machine is made.
+impl Default for Host {
+    fn default() -> Host {
+        let h = Host(
+            fake_host::Host::default(),
+            Code::default(),
+            Shelf::default(),
+            FakeMachines::new(),
+            RefCell::default(),
+            RefCell::default(),
+        );
+        h.incus(true, true)
+            .with_bridge(Some(BRIDGE_AT))
+            .reachable(&[Reaches::GitHub, gateway()]);
+        h
+    }
+}
+
+impl Host {
+    /// Incus 7.2, with its storage pool when `pool`, and the default
+    /// profile on the bridge when `profile`.
+    pub fn incus(&self, pool: bool, profile: bool) -> &FakeMachines {
+        self.3
+            .host(Some(Version { major: 7, minor: 2 }), pool, profile)
+    }
+
+    /// The machines and the host's side of the machine port.
+    pub fn port(&self) -> &FakeMachines {
+        &self.3
+    }
+
+    /// A bounded run of a line starting with `starts` runs out its bound:
+    /// it is recorded, and answers as the real runner does at the bound.
+    pub fn times_out(&self, starts: &str) {
+        self.4.borrow_mut().push(starts.to_owned());
+    }
+
+    /// Who and what the host was asked to run as a user, in order: each
+    /// ask's user and command, its first word the program.
+    pub fn asked_as(&self) -> Vec<(String, Vec<String>)> {
+        self.5.borrow().clone()
+    }
+}
 
 impl Deref for Host {
     type Target = fake_host::Host;
@@ -128,6 +232,14 @@ fn out(reply: Reply) -> io::Result<Output> {
 }
 
 impl Runner for Host {
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machines(&self) -> impl Machines + '_ {
+        &self.3
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         out(self.call(program, args))
     }
@@ -149,6 +261,27 @@ impl Runner for Host {
         out(self.call_env(program, args, env))
     }
 
+    /// Its bound is recorded with the line, as `ask_within`'s is; the run
+    /// answers as any other unless the test made it run out its bound.
+    fn run_env_within(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        let line = format!("{program} {}", args.join(" "));
+        self.bounds.borrow_mut().push((line.clone(), bound));
+        let reply = self.call_env(program, args, env);
+        if self.4.borrow().iter().any(|s| line.starts_with(s.as_str())) {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("{program}: no answer in {bound:?}"),
+            ));
+        }
+        out(reply)
+    }
+
     fn ask_env(
         &self,
         program: &str,
@@ -164,6 +297,33 @@ impl Runner for Host {
 
     fn code_host_site(&self, repo: &str, reach: Reach) -> Result<Arc<dyn Site>, String> {
         Ok(self.1.site(repo, &reach))
+    }
+
+    fn downloads_root(&self) -> String {
+        DOWNLOADS.to_owned()
+    }
+
+    fn fetch(&self, url: &str, limit: u64, _: Duration) -> Result<Option<Vec<u8>>, String> {
+        self.2.asked.lock().unwrap().push(url.to_owned());
+        match self.2.files.lock().unwrap().get(url) {
+            Some(b) if b.len() as u64 > limit => Err(format!("{url}: past {limit} bytes")),
+            got => Ok(got.cloned()),
+        }
+    }
+}
+
+impl HostRunner for Host {
+    fn host(&self) -> impl MachineHost + BridgeProbe + '_ {
+        &self.3
+    }
+
+    /// Records who and what the port was asked to run, and answers as the
+    /// real runner does: on the line the adapter's spelling makes, so a
+    /// test's answers still match by their words.
+    fn ask_as(&self, user: &str, cmd: &[String]) -> io::Result<Output> {
+        self.5.borrow_mut().push((user.to_owned(), cmd.to_vec()));
+        let line = provision::host_as_user(user, cmd);
+        out(self.call(line.program, &line.args))
     }
 }
 
@@ -200,5 +360,18 @@ impl Prompt for Script {
     fn wait(&mut self, message: &str) -> Result<(), String> {
         self.waits.push(message.to_owned());
         Ok(())
+    }
+}
+
+/// The host command a step runs.
+pub fn line(s: &provision::create::Step) -> &provision::create::HostLine {
+    s.line().expect("a step on the host")
+}
+
+/// The host command a step is skipped for, and its arguments.
+pub fn unless(s: &provision::create::Step) -> (&'static str, String) {
+    match &s.unless {
+        Some(provision::create::Probe::Host(l)) => (l.program, l.args.join(" ")),
+        other => panic!("{other:?}"),
     }
 }

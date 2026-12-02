@@ -12,6 +12,7 @@
 use serde::Deserialize;
 use tehas_ports::{Account, AccountId, Login, Outcome, Refusal, Standing, Unread};
 
+use super::super::issue_reads::MALFORMED;
 use super::super::site::{Cred, Handle};
 use super::{account_of, login};
 use crate::encoded;
@@ -70,7 +71,7 @@ pub(crate) fn standing_of(
     role_name: Option<&str>,
     permission: Option<&str>,
 ) -> Result<Standing, Outcome> {
-    let malformed = Outcome::Unread(Unread::Malformed);
+    let malformed = MALFORMED;
     let Some(role) = role_name else {
         return match permission {
             Some("admin") => Ok(Standing::Admin),
@@ -238,7 +239,7 @@ impl Handle {
         match s.kind.as_str() {
             PERSON => {}
             ORGANISATION | "Bot" => return Ok(Standing::None),
-            _ => return Err(Outcome::Unread(Unread::Malformed)),
+            _ => return Err(MALFORMED),
         }
         let path = format!(
             "/repos/{}/{}/collaborators/{}/permission",

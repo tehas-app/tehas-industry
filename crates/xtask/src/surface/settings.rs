@@ -1,7 +1,8 @@
 //! The sections and keys of `industry.toml` and `factory.toml`, read from
 //! the structs the settings crate parses them into: each field of a struct
 //! that derives `Deserialize` is a key, named as serde names it, and a field
-//! whose type is such a struct is a section.
+//! whose type is such a struct is a section. A field skipped by serde, or
+//! of the type `Gone` (a key 2.0 ignores), is none.
 
 use syn::{Fields, GenericArgument, PathArguments, Type};
 
@@ -16,8 +17,7 @@ pub const ARCHIVE_VIEW: &str = "crates/settings/src/view/archive.rs";
 
 /// The name a map's key stands for in a section's header, by the section it
 /// is under; `<name>` when it is not here.
-const PLACEHOLDERS: [(&str, &str); 2] =
-    [("concierge.factory", "<project>"), ("fleet", "<industry>")];
+const PLACEHOLDERS: [(&str, &str); 1] = [("fleet", "<industry>")];
 
 /// A map of plain values whose keys the settings crate lists in consts:
 /// `[models]` takes a model per role.
@@ -63,7 +63,7 @@ fn walk(
     };
     let here = header(path, array);
     for f in &fields.named {
-        if serde_flag(&f.attrs, "skip") {
+        if serde_flag(&f.attrs, "skip") || is_gone(&f.ty) {
             continue;
         }
         let key = serde_value(&f.attrs, "rename")
@@ -128,6 +128,15 @@ fn setting(file: &str, header: &str, key: &str) -> String {
     } else {
         format!("setting {file} {header} {key}")
     }
+}
+
+/// The type of a key that 1.0 accepted and 2.0 ignores, settings' `Gone`.
+/// Such a key is no setting of 2.x, so it stays off the surface, as 1.0's
+/// ignored keys did.
+const GONE: &str = "Gone";
+
+fn is_gone(ty: &Type) -> bool {
+    parts(ty).is_some_and(|(name, args)| name == GONE && args.is_empty())
 }
 
 /// The type arguments of the last segment of `ty`'s path, and its name.

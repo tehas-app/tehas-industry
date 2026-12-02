@@ -8,18 +8,47 @@ branch, so a merged change to the settings reaches the loop within five
 minutes and no branch someone works on does.
 
 ```
-gh release download -R tehas-app/tehas-industry -p install
-sudo sh install --app-id 5452597 --app-key-file ~/app.pem   # the industry's GitHub App
+sudo apt-get install -y curl minisign
+root=https://idfq4.upcloudobjects.com/tehas-releases/tehas-industry
+tag=$(curl -fsS "$root/latest")
+curl -fsSO "$root/$tag/install" -fsSO "$root/$tag/install.minisig"
+minisign -Vm install -P RWTyiIpr7n8pMvilZm9foZBFAh1WzqZhuKSmHvN55msS4+pNfml9KMw1 |
+  grep -qx "Trusted comment: industry $tag install" &&
+  sudo sh install --version "$tag"
 sudo industry init
 ```
 
-`install` reads the private release repository as the industry's GitHub App
-(`--app-id`, and the app's `.pem` file), the app industry acts as from then
-on. `--token-file ~/token` (a file only you can read; never the token itself)
-is for the first download of a host that has no app yet, and is the only
-use industry makes of a user's token: it keeps none.
+The installer runs only once its signature holds with industry's release
+key (`deploy/minisign.pub`) and its trusted comment names the tag it was
+downloaded as; `install` then checks the release's tarball the same way.
 
-or, from a laptop with `gh` signed in, `industry bootstrap root@<host>`, which
+Industry's releases download with no credential (tehas-industry#1824): the
+release workflow copies each one to object storage that reads publicly and
+lists nothing, and `install`, `industry upgrade` and `industry bootstrap`
+read them there. Who may download does not keep a release whole; its
+signature does, checked with the key each of them carries. So no
+industry's App is installed on tehas-industry, which would give it write
+access to industry's own source.
+
+The bucket keeps no versions and has no object lock, so the workflow's key,
+which may only put objects, can also replace a release's files. That does
+not reach a host: a replaced file fails its signature, and a signed file of
+another release or another file fails its trusted comment. What the key can
+do is point `latest` at an older signed release. `industry upgrade` refuses
+one that is not newer than the host's; a first install would take it, so
+`install --version` names the tag when that matters. The GitHub release of
+each tag holds the same files, signed, to put back. Versioning would keep
+old copies but stop no overwrite, and object lock is set only when a bucket
+is made, so neither is on.
+
+The release key and its password are two repository secrets
+(`INDUSTRY_MINISIGN_SECRET_KEY`, `INDUSTRY_MINISIGN_PASSWORD`), as are the
+bucket's keys. GitHub's plan for the organisation has no environment secrets
+for a private repository, so nothing narrows them to the release workflow:
+anyone who can push a branch to tehas-industry can reach the repository's
+secrets from a pull request's run.
+
+or, from a laptop, `industry bootstrap root@<host>`, which
 brings the programs over ssh and runs `init` there. `init` asks for the
 settings repository, makes a deploy key for it, sets up the industry's GitHub
 App (see "The industry's GitHub App") and waits for the pull request that adds
@@ -46,8 +75,8 @@ industry's models until its pool has a server, so fill them in first:
    only when it starts.
 4. `sudo industry factory create <project>`.
 
-The workshop, millwright and the concierge are refused by the settings while their
-pool has no servers.
+The workshop and millwright are refused by the settings while their pool
+has no servers.
 
 With the answer `names` (a suffix such as `tehas`), each factory has a name
 on the tailnet: `<project>.tehas` is its dashboard and any name under it its
@@ -78,16 +107,16 @@ The `403` case needs the container to resolve the name through the bridge's
 dnsmasq.
 
 With `[wizard]` the door has one exception. The wizard's container, at its
-fixed address on the bridge (the one below the concierge's, pinned and
-filtered by `industry wizard create`), may reach paths that start with
+fixed address on the bridge (the second of the bridge's top addresses,
+pinned and filtered by `industry wizard create`), may reach paths that start with
 `/wizard/`, matched with case, on this site and nothing else. The workshop
 answers those routes only with the wizard's key, and refuses with 400 any
 path that holds a `.` or `..` segment or an encoded `/`, `.` or `%`.
 `chat.<suffix>` and `industry.<suffix>` are one Caddy site with one door, so
 the exception holds on both names; the workshop serves the wizard's routes
 on the landing site's name only. Every other site, the landing page's other
-paths, the dashboards, the previews, each factory's `/mcp`, the concierge's
-and the gateway's, answers the wizard's address with 403. The check:
+paths, the dashboards, the previews, each factory's `/mcp` and the
+gateway's, answers the wizard's address with 403. The check:
 
 ```sh
 # from the wizard's container (install curl in it first if its image has none):
@@ -111,8 +140,7 @@ Each factory of `[workshop]` has the same door on `/host/*` of its own name,
 `<project>.<suffix>`: that path goes to the workshop, which serves the host
 bridge there and sends ticket links on to the host site, with no session
 (spec `2026-11-08-host-bridge.md`). The factory's own pages and `/mcp` on
-that name stay as they were. A factory only under `[concierge]` gets no
-`/host/*`. Each such factory also has a host site,
+that name stay as they were. Each such factory also has a host site,
 `<project>-host.<suffix>` (see "Ticket pages on a host site"), that
 goes to the workshop whole behind the same door.
 
@@ -132,7 +160,7 @@ write them.
 | `industry-gateway.service` | The model gateway, from the settings' `[gateway]` |
 | `industry-loop.service` | The loop: every factory's limit, every 30 seconds |
 | `industry-pull.timer` | `git pull --ff-only` in the settings checkout, every five minutes, then `industry init --units-only` |
-| `industry-disk.timer` | `industry disk guard --once`, every minute: reads the disk that holds the Incus pool and what each running cycle writes (`tehas disk --cycles --json` as the factory's user when its `tehas api` lists `cycle-writes`; industry makes no Docker call inside a factory), and writes the finding to `/var/lib/industry/state/disk/disk.json`. When the prune step is on, at most once an hour, it runs each factory's own cleaner, `tehasbot clean`, as the factory's user when its `tehas api` lists `clean`: the factory prunes its build cache and keeps its two newest sandbox images by its own rules. While its hold step is on, the disk cannot be read, or the finding is more than five minutes old (the guard may have stopped), the loop reads the finding and gives every factory a limit of 0: running cycles go on and no new one starts, until the guard reads the disk back under the hold's undo line and reports again. On a low disk the factory's own stop acts: tehas ends the cycle whose scratch is the largest at the cap `disk` (`TEHAS_CYCLE_STOP_FREE`, `TEHAS_SCRATCH_MAX`) and starts none under `TEHAS_CYCLE_MIN_FREE`. Each turn the guard reads what ended since the last one (`tehas history --json --after <cursor>`), and a factory that stopped a cycle at the cap `disk` runs its cleaner on that turn, whatever the prune step says; a run that fails is tried again an hour later. The guard freezes nothing (#828) |
+| `industry-disk.timer` | `industry disk guard --once`, every minute: reads the disk that holds the Incus pool and what each running cycle writes (`tehas disk --cycles --json` as the factory's user when its `tehas api` names a factory industry manages; industry makes no Docker call inside a factory), and writes the finding to `/var/lib/industry/state/disk/disk.json`. When the prune step is on, at most once an hour, it runs each factory's own cleaner, `tehasbot clean`, as the factory's user when industry manages it: the factory prunes its build cache and keeps its two newest sandbox images by its own rules. While its hold step is on, the disk cannot be read, or the finding is more than five minutes old (the guard may have stopped), the loop reads the finding and gives every factory a limit of 0: running cycles go on and no new one starts, until the guard reads the disk back under the hold's undo line and reports again. On a low disk the factory's own stop acts: tehas ends the cycle whose scratch is the largest at the cap `disk` (`TEHAS_CYCLE_STOP_FREE`, `TEHAS_SCRATCH_MAX`) and starts none under `TEHAS_CYCLE_MIN_FREE`. Each turn the guard reads what ended since the last one (`tehas history --json --after <cursor>`), and a factory that stopped a cycle at the cap `disk` runs its cleaner on that turn, whatever the prune step says; a run that fails is tried again an hour later. The guard freezes nothing (#828) |
 | `industry-millwright.timer` | One run of millwright, every hour, when the settings have `[millwright]` |
 | `industry-archive@<project>.timer` | `industry factory archive <project>`, once a day at a random time in the first four hours after midnight. A template: every host has it and `init` enables no instance. See "Archiving a factory's history" |
 | `industry-om.timer` | `industry om intake` every five minutes: files tehas-om's field reports for each factory with `[om]`. Every host has it and `init` does not enable it. See "Field reports from tehas-om" |
@@ -175,7 +203,7 @@ does not write it; a full `init` does, and puts it back if it is missing.
 
 | Path | What |
 | --- | --- |
-| `/usr/local/bin/industry`, `industry-gateway`, `industry-workshop`, `industry-mcp`, `industry-millwright`, `industry-concierge`, `industry-wizard`, `industry-patrol` | The programs, from the release; `.prev` beside each after an upgrade. `industry-patrol` is the night guard's, pushed into the workshop's container |
+| `/usr/local/bin/industry`, `industry-gateway`, `industry-workshop`, `industry-mcp`, `industry-millwright`, `industry-wizard` | The programs, from the release; `.prev` beside each after an upgrade |
 | `/usr/local/share/industry/skills` | The skills `industry workshop create` puts in the workshop's container, from the release and from the `[[skills]]` repositories; `skills.prev` beside it after an upgrade |
 | `/usr/local/share/industry/skills/REPOS` | Which `[[skills]]` repository put which skills there, at which commit; written by `industry upgrade` |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
@@ -218,8 +246,8 @@ checks it, and a name the layer does not set is an error that names the
 layer. Every name is checked first: when one fails, nothing is written and
 the command exits 1. Add `--factory PROJECT` for names in that factory's
 layer. It is meant for the names industry no longer uses (see "Names that are
-no longer used"), whose warnings name the command; with two or more of them,
-the last warning names them all in one call. Give them in one call rather
+no longer used"); the upgrade names the command when it leaves
+`INDUSTRY_GITHUB_APP_ID` in a layer. Give several names in one call rather
 than one call each: each call restarts the units, and several restarts in a
 row can hit systemd's start limit.
 It changes the layer only: a copy that `workshop create` put in the
@@ -240,9 +268,8 @@ a public domain are not local.
 `industry settings check` holds each URL a key goes to to this rule, and a
 settings change that breaks it is refused with 78 and a line that names the
 fix: `[gateway] url`, each model server that has a `token_env`, `[warehouse]
-url`, each `[concierge.factory.*] mcp_url` (or the one made from
-`TEHAS_DOMAIN`), and the MCP URL of each factory the workshop or the
-engineer reads (`MW_MCP_URL`, or `http://<TEHAS_DOMAIN>/mcp`). A factory
+url`, and the MCP URL of each factory the workshop reads
+(`MW_MCP_URL`, or `http://<TEHAS_DOMAIN>/mcp`). A factory
 whose `TEHAS_DOMAIN` is a public name sets `MW_MCP_URL` to its local name.
 Every program that holds a key checks again where it connects: plain http
 goes out only to a local address, after the name is looked up, so a local
@@ -346,15 +373,17 @@ not stop a cycle, so a running cycle stays active and `unpack` refuses with
 its name. Then it runs one pipe: `tehas state pack -`
 on the source over `ssh -o BatchMode=yes` into `tehas state unpack -` on the
 machine as the factory's user. The remote command first sources
-`~/tehas/env.sh`, as a non-interactive ssh must. The source must be stopped,
-and the machine's tehas must list `state-move` in `tehas api --json`. The
-checks of tag, schema and active units are `pack`'s and `unpack`'s. A `--from`
-that is not `user@host` exits 78 before anything runs.
+`~/tehas/env.sh`, as a non-interactive ssh must. The source must be
+stopped. The machine's tehas must be one industry manages, listing every
+feature industry needs in `tehas api --json` (`state-move` among them), and
+it must list `state-check` too. The checks of tag, schema and active units
+are `pack`'s and `unpack`'s. A `--from` that is not `user@host` exits 78
+before anything runs.
 
 Once the state has arrived, `adopt`:
 
-1. runs `store check` on both sides and prints one line: integrity, rows, and
-   that they are the source's. A store that differs stops it here, with the
+1. runs `tehas state check --json` on both sides and prints one line:
+   integrity, rows, and that they are the source's. A store that differs stops it here, with the
    state in place;
 2. runs `bootstrap.sh user`, which brings pi-rukas and the tools level with
    the clones that came over;
@@ -577,7 +606,7 @@ must reach the release repository while it is private, besides the product.
 ### The industry's GitHub App
 
 The industry has one GitHub App. Every factory, the millwright, the workshop
-(including its sign-in), the engineer, `industry upgrade`, the settings clone
+(including its sign-in), `industry upgrade`, the settings clone
 and the skills fetch act as it, so GitHub shows one `<slug>[bot]`. No user
 token is used. A factory may act as an app of its own instead (see "A
 factory's own app" below); everything else stays on industry's. The settings
@@ -600,7 +629,7 @@ client ID and secret:
 Nothing else is configured. Industry looks up the login (`GET /app`), the
 installation of each repository (`GET /repos/{owner}/{repo}/installation`) and
 the bot's user id for the git identity. Hosts that run LLM agents (the chat
-millwright, the engineer, the batch millwright) give them a token scoped to the
+millwright, the batch millwright) give them a token scoped to the
 factory's repositories with issues and pull requests write and contents read;
 a write to the settings repository uses a token scoped to that repository. The
 workshop's settings clone is pulled with a token of its own that only reads
@@ -665,9 +694,8 @@ client ID and secret, with the callback URLs given under the workshop below.
 Every tehas industry manages (v2.0.0-alpha.1 or later) takes the app's ID and key in
 `tehas setup` and finds the rest itself. `factory create` hands them over, and
 `create` and `upgrade` stop with 78 on an older tag. The batch millwright skips
-a factory on an older tag with one line naming it and its tag. `install` and `deploy/install` download as the app with
-`--app-id` and `--app-key-file`; `--token-file` serves only the first download
-of a host with no app yet.
+a factory on an older tag with one line naming it and its tag. `industry upgrade`, `industry bootstrap` and `deploy/install` download
+industry's release with no credential, so they take no App and no token.
 
 #### What the app spends
 
@@ -733,7 +761,7 @@ acts as industry's app, and an industry may run on one app alone.
 | | Industry's app (`[github]` in `industry.toml`) | A factory's own app (`[github]` in its `factory.toml`) |
 | --- | --- | --- |
 | Acts for | sign-in (workshop, chat, wizard), the millwright, `industry github check`, every other host task | the factory's cycles, pull requests, labels, comments and CI reads |
-| Installed on | every factory's repositories, the settings and the release repositories | the factory's repositories alone |
+| Installed on | every factory's repositories, the settings and tehas's release repository while it is private; never tehas-industry, whose releases need no credential | the factory's repositories alone |
 | Key | `INDUSTRY_GITHUB_APP_KEY` in `industry.env` | `INDUSTRY_FACTORY_APP_KEY` in `<factory>.env` |
 
 Sign-in stays on industry's app: adding a factory app never touches the
@@ -785,10 +813,9 @@ Industry acts as the one app of `[github]`, never as a user: `GH_TOKEN` in
 `industry.env` or a factory's layer is refused with 78, so a host stops
 before it touches a machine.
 
-One is still warned of, with `; remove it with industry secrets unset
-<name>`: `GH_CYCLE_TOKEN`, which an older industry put in a factory's layer
-and `factory create` leaves out of a factory's tokens (tehas v0.27.0 refuses
-it there). `INDUSTRY_GITHUB_APP_ID`, where 1.0's wizard kept the app's ID
+`GH_CYCLE_TOKEN`, which an older industry put in a factory's layer, is not
+read: `industry upgrade` unsets it, and `factory create` never pushes it to
+a factory (tehas v0.27.0 refuses it there). `INDUSTRY_GITHUB_APP_ID`, where 1.0's wizard kept the app's ID
 until `[github] app_id` was merged, is not read. The move into `[github]
 app_id` and the unset run only when 2.0 or later runs `industry upgrade`.
 The jump from 1.0.x is run by the 1.0.x program: merge `[github] app_id`
@@ -848,8 +875,8 @@ servers = [
 
 The gateway sends a call only to the servers that take its model, in order,
 and answers `GET models` with what each server takes. The settings refuse a
-model that a factory, millwright, the workshop, the wizard, the concierge or
-the engineer runs on when no server of its pool takes it. A change reaches a
+model that a factory, millwright, the workshop or the wizard
+runs on when no server of its pool takes it. A change reaches a
 factory with `sudo industry factory create <project>` and the gateway with
 `sudo systemctl restart industry-gateway`.
 
@@ -1298,8 +1325,9 @@ The name was a setting, `[workshop] host_label`, up to 0.37.x, which needs
 it whenever `url` is set (tehas-industry#1401). Industry 1.0 takes the key
 only as `"-host"`, with a note to take it out, so that one settings tree
 serves both releases during the upgrade. Any other value is refused with
-78. Industry 2.0 does not know the key: `industry upgrade` takes a
-`"-host"` out of the tree, and any other value is refused.
+78. Industry 2.0 ignores the key with a note, whatever its value, through
+2.x, and `industry upgrade` leaves it in the tree (docs/upgrade-2.0.md,
+"What 2.0 ignores").
 
 ### Milestones
 
@@ -1457,8 +1485,9 @@ with millwright's layer, makes the container `wizard`:
   under `/etc/industry-wizard`, read through its group;
 - `INDUSTRY_WIZARD_KEY` in `/etc/industry-wizard/key.env`, which only root
   reads, for the unit's environment;
-- `industry-wizard.service`, under the same sandbox as the concierge's, which
-  `wizard create` checks on the running process.
+- `industry-wizard.service`, under its sandbox (NoNewPrivs, and no
+  capability held or to be had), which `wizard create` checks on the
+  running process.
 
 The workshop reads which factories the wizard is on for when it starts.
 `wizard create` asks the running workshop (`GET /wizard/serves`, with the
@@ -1504,10 +1533,6 @@ and its memory search is empty by design. It matches ideas with the code, the
 docs and the issues. A read-only snapshot of the team's store comes later, as
 its own pull request.
 
-With `[concierge]`, the concierge's "Open the ticket wizard" card links to the
-wizard of the same factory, for each factory the wizard is on for. Run
-`concierge create` after turning the wizard on or off, so its links follow.
-
 ## Obeya
 
 With `[obeya]` and `[workshop] obeya = true` (or a factory's own
@@ -1530,15 +1555,15 @@ the owner's steps, done once and again for each new Obeya release:
 
    ```toml
    [obeya.release]
-   tag = "v0.1.0"               # the Obeya release to run: the one this
-                                # industry names, not any other
+   tag = "v1.0.0"               # the release of tehas-obeya to run
    key = "obeya-minisign.pub"   # the file of step 1, in this repository
    ```
 
    `key` is a path inside the settings repository, with no `..`. The
-   settings check refuses a tag that is not `vX.Y.Z` and a file that is not
-   there; `obeya create` refuses a file that holds no public key. The pair
-   is exact: industry runs the one Obeya release it names, and `obeya
+   settings check refuses a tag that is not `vX.Y.Z`, a tag older than
+   `v1.0.0-alpha.1` (the lowest Obeya industry 2.0 runs), and a file that
+   is not there; `obeya create` refuses a file that holds no public key. The
+   pair is exact: industry runs the one Obeya release it names, and `obeya
    create` stops with 78 on any other tag, naming the release to set
    (tehas-industry#2105; tehas-e2e's manifest records the sets).
 3. Run it:
@@ -1550,16 +1575,23 @@ the owner's steps, done once and again for each new Obeya release:
    ```
 
 The release is the tarball `tehas-obeya-<tag>-linux-<arch>.tar.gz` with its
-`.sha256` and `.minisig`, and the tarball holds the program `tehas-obeya`.
-Its signature's trusted comment is `tehas-obeya <tag> <file>`, so industry's
-own files, and Obeya's of another tag or architecture, are refused.
-`obeya create` downloads the three files once into
+`.sha256` and `.minisig`, and the tarball holds the program `tehas-obeya`
+alone. Its signature's trusted comment is `tehas-obeya <tag> <file>`, so
+industry's own files, and Obeya's of another tag or architecture, are
+refused. `obeya create` downloads the three files once into
 `/var/lib/industry/obeya/<tag>/` (mode 700), with a read-only token of
 industry's app when the repository is private, as for industry's own
-releases. It checks the signature on every run, downloads again when the kept
-tarball no longer holds it, and unpacks the program from the checked tarball
-each time. A release that is not signed as Obeya's stops the run before any
-container is touched.
+releases. On every run it checks the tarball twice, each check on its own:
+its SHA-256 is the one the `.sha256` names, which must be the one line
+`sha256sum` writes (`<64 lowercase hex>  <file>`), and the signature holds.
+It downloads again when the kept files no longer pass, and unpacks the
+program from the checked tarball each time. The tarball must hold exactly one
+entry, a regular file at the path `tehas-obeya`: another file, a directory, a
+link, a device or a fifo, or another path (`./tehas-obeya`,
+`../tehas-obeya`) is refused before anything is written, and leaves no
+program behind. A release that is missing its `.sha256`, has one that does
+not match, is not signed as Obeya's or holds more than its program stops the
+run before any container is touched.
 
 On a host with names, `[workshop] url` must be on `industry.<suffix>` and
 `[obeya] url` on `obeya.<suffix>`, the names Caddy gives them: `obeya
@@ -1617,123 +1649,3 @@ Obeya never holds the App's key or a tracker token. It acts as each person
 through the workshop's `/obeya/*` routes. `memory = "vipune"` is not built in
 Obeya yet, and no `vipune` is installed in its container.
 
-## Concierge
-
-A customer service bot for visitors nobody knows: it reads a factory through
-its MCP server with a dashboard key, explains why a ticket waits, and offers
-the ticket wizard's card (spec `docs/specs/2026-10-30-concierge.md`). It runs
-in one Incus system container, `concierge`, beside the factories, and shows on
-a factory's dashboard as a panel that a person sets there. Off until `industry.toml` has
-`[concierge]`; `example/industry.toml` shows every field. It serves only
-factories whose repository is public.
-
-A factory under `[concierge]` that is in `factories/` is managed: industry
-gives it its key. One that is not, a standalone factory, names its
-`mcp_url`, and a person gives it its key on that host. Industry sets no
-factory's panel, managed or not: the bridge menu carries the team's links,
-and the concierge's panel is set by hand (decision 7 of
-`docs/plans/2026-11-09-refactoring.md`). A panel set before stays and keeps
-working; industry never clears it.
-
-### The secrets
-
-In industry's secrets, all of them made by `sudo industry init` when they are
-missing:
-
-| Variable | For |
-| --- | --- |
-| `INDUSTRY_GATEWAY_KEY_CONCIERGE` | The concierge's calls to the gateway |
-| `INDUSTRY_CONCIERGE_MCP_KEY_<PROJECT>` | Each factory's dashboard key, `INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB` for `acme-web` |
-
-`concierge create` checks them and hands them to the container on standard
-input, as files of mode 640 the service cannot write. The concierge has no GitHub App of its own. The
-industry's app in `[github]` is the only one.
-
-For a factory that is not managed, the dashboard key must be the same on both
-sides. Make one, keep it in industry's secrets, and put the same value in that
-factory's `~/.config/tehas/env` as `TEHAS_MCP_DASHBOARD_KEYS`:
-
-```
-key="$(openssl rand -hex 32)"
-printf '%s' "$key" | sudo industry secrets set INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE
-```
-
-### In order
-
-1. The host runs a release with `industry-concierge` in `/usr/local/bin`
-   before `[concierge]` reaches it. The settings arrive by the settings pull,
-   and an older binary refuses an unknown table, so `industry upgrade` first.
-2. Each factory's tehas reports `mcp-dashboard-keys` in `tehas api --json`,
-   and `panels` for its panel. `concierge create` refuses a managed factory
-   without `mcp-dashboard-keys` before it touches anything.
-3. In a pull request to the settings: `[concierge]`, with `[gateway]` and a
-   pool with servers. Not `TEHAS_MCP` in a managed factory's `instance.env`,
-   and not `TEHAS_MCP_DASHBOARD_KEYS` in any: the check refuses both.
-4. Once the merge has reached the host:
-
-   ```
-   sudo industry init                        # the keys, then a gateway restart
-   sudo industry factory create acme-web     # each managed factory: its dashboard key
-   sudo industry concierge create
-   ```
-
-   The gateway reads its callers only when it starts. One restarted after the
-   settings landed and before `init` starts without the concierge and says
-   so in its log; `init` brings it in.
-5. Try it on the tailnet: `http://concierge.<suffix>/f/<project>`.
-6. Nothing to run on the factories: each factory's dashboard shows the
-   concierge in its menu, under `[concierge] label`, from the workshop's
-   bridge answer, and opens it in its dock.
-
-`concierge create` does, for each factory: the feature and public repository
-checks, the container at its fixed address on the bridge, the secrets and
-`config.json`, the program and the unit, and a restart and the service's
-answer on `/health`. It runs nothing on a factory's dashboard. A run that fails on the
-way leaves the old secrets in place, and the next run does it all again. Run
-it again after `industry upgrade`, which does not touch the concierge's
-container. For the wizard's card, see "The ticket wizard" above.
-
-### Watching it
-
-```
-sudo industry concierge status
-```
-
-prints each factory's counts for today and yesterday as JSON: conversations,
-messages, tokens, drafts, filed, refusals by word, and the gate's state. The
-gateway counts `concierge` as a caller of its own, so its spend shows on
-`industry status` too.
-
-### Stopping it
-
-There is no `concierge stop` or `remove` command.
-
-- For every visitor at once: `sudo incus stop concierge`. The panel then shows
-  a failed frame, until `tehas panel clear concierge` as each factory's user.
-- For one factory: take it out of `[concierge]` in a pull request, then once
-  the merge has reached the host, `sudo industry factory create <project>`
-  and `sudo industry concierge create`. The first writes the factory's env with
-  no dashboard key and restarts its running MCP server, so the old key stops
-  working at once. A factory in neither `[concierge]` nor `[workshop]` keeps
-  its MCP server stopped after that, unless its own env switches it on. Then
-  `tehas panel clear concierge` as the factory's user.
-- For a factory that is not managed: remove the key from its
-  `TEHAS_MCP_DASHBOARD_KEYS`, restart its MCP server, and clear the panel.
-
-### The owner's steps
-
-No pull request does these:
-
-1. Choose the first factory. It needs a public repository.
-2. Move that factory to a tehas release whose `tehas api --json` lists
-   `mcp-dashboard-keys`, and `panels` for its panel.
-3. Add `[concierge]` to the settings by a pull request, after the host runs
-   the release with `industry-concierge`.
-4. Run `industry init`, `factory create` if managed, then `concierge create`.
-5. Try it on the tailnet name.
-6. Give the public name its way in, in the machine repository: something
-   public that ends TLS at `url`'s name, forwards to the container's port, and
-   sets `address_header` itself on every request, overwriting what the client
-   sent. A Cloudflare tunnel or a proxy on a public machine both do.
-7. Nothing on the factories: their menus show the concierge. Watch
-   `concierge status`.

@@ -148,3 +148,19 @@ fn the_object_decides_with_the_exit() {
         RefreshAsk::Declined("closed".to_owned())
     );
 }
+
+/// The bytes the command printed read the same as the text: for a caller
+/// that holds only the bytes and never decodes them itself.
+#[test]
+fn bytes_answer_as_text_does() {
+    assert_eq!(
+        RefreshAsk::read(0, ASKED.as_bytes(), ""),
+        RefreshAsk::from_exit(0, ASKED, "")
+    );
+    let usage = "tehasbot refresh: is not refreshed: not a pull request";
+    assert_eq!(
+        RefreshAsk::read(3, DECLINED.as_bytes(), usage),
+        RefreshAsk::from_exit(3, DECLINED, usage)
+    );
+    assert_eq!(RefreshAsk::read(1, b"", ""), RefreshAsk::Retry);
+}

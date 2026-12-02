@@ -1,9 +1,129 @@
 //! The host's commands as the binary keeps them (`host::cli`): who is root,
 //! and the factory commands a host runs, which must be the one list of
-//! `ops`. The commands themselves have tests of their own.
+//! `ops`. The commands themselves have tests of their own, and the two
+//! gates in front of `industry upgrade` run here on a fake machine.
 
-use industry::host::cli::{factory_ops, is_root};
+use std::io;
+use std::path::Path;
+use std::process::{self, ExitCode};
+
+use industry::check_project;
+use industry::host::cli::{
+    factory_ops, host_secrets_refused_on, is_root, upgrade_gated, want_project,
+};
 use industry_host::ops::Op;
+use provision::backend::Output;
+use provision::create::Runner;
+use provision::layout::Layout;
+use provision::layout::answers::{self, Answers};
+use provision::{FakeMachines, Machines, Presence, Target};
+use testing::TestDir;
+use testing::fake_host::{self, Reply};
+
+/// The three `--project` flags parse, and a value that is not a name stops
+/// each command before it loads the settings or asks the host anything
+/// (usage, 64). A good value gets past the check: the run goes on to its
+/// next door, not to the usage.
+#[test]
+fn the_project_flag_parses_on_all_three_commands() {
+    let run = |args: &[&str]| {
+        let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+            .args(args)
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    for (args, what) in [
+        (
+            vec![
+                "factory",
+                "create",
+                "acme-web",
+                "--repo",
+                "/nonexistent",
+                "--secrets",
+                "/nonexistent",
+                "--project",
+                "Tehas",
+            ],
+            "factory create",
+        ),
+        (vec!["doctor", "--project", "lab/x"], "doctor"),
+        (vec!["upgrade", "--project", "-lab"], "upgrade"),
+    ] {
+        let (code, err) = run(&args);
+        assert_eq!(code, Some(64), "{what} with a name that is not one: {err}");
+        assert!(err.contains("not a name"), "{what}: {err}");
+    }
+    // A good name passes the check. Create fails later, on the missing
+    // settings (78); the host's two ask for root first, which is past the
+    // check, not the usage.
+    let (code, err) = run(&[
+        "factory",
+        "create",
+        "acme-web",
+        "--repo",
+        "/nonexistent",
+        "--secrets",
+        "/nonexistent",
+        "--project",
+        "tehas-lab",
+    ]);
+    assert_eq!(code, Some(78), "past the check, at the settings: {err}");
+    let (code, err) = run(&["doctor", "--project", "tehas-lab"]);
+    assert_eq!(code, Some(77), "past the check, at root: {err}");
+    assert!(err.contains("sudo"), "{err}");
+    let (code, err) = run(&["upgrade", "--project", "tehas-lab"]);
+    assert_eq!(code, Some(77), "past the check, at root: {err}");
+}
+
+/// The run's project: the `--project` flag over `[backend] project`, which
+/// doctor, upgrade and factory create all resolve through this one
+/// function, so the port and the warning agree on one value.
+#[test]
+fn the_project_flag_wins_over_the_setting() {
+    let named = |project: Option<&str>| {
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+        let mut s = settings::load(&example).unwrap();
+        let (user, image, source) = match &s.backend {
+            settings::Backend::Incus {
+                user,
+                image,
+                source,
+                ..
+            } => (user.clone(), image.clone(), source.clone()),
+        };
+        s.backend = settings::Backend::Incus {
+            user,
+            image,
+            source,
+            project: project.map(str::to_owned),
+        };
+        s
+    };
+    assert_eq!(
+        want_project(Some("flag"), Some(&named(Some("tehas-lab")))).as_deref(),
+        Some("flag"),
+        "the flag overrides the setting"
+    );
+    assert_eq!(
+        want_project(None, Some(&named(Some("tehas-lab")))).as_deref(),
+        Some("tehas-lab"),
+        "unset, the setting carries the run"
+    );
+    assert_eq!(want_project(None, Some(&named(None))).as_deref(), None);
+    assert_eq!(want_project(Some("flag"), None).as_deref(), Some("flag"));
+    // The flag value is checked as the setting is.
+    assert!(check_project(Some("tehas-lab")).is_ok());
+    assert!(check_project(None).is_ok());
+    for bad in ["", "Tehas", "tehas lab", "-lab", "lab-", "lab/x"] {
+        assert!(check_project(Some(bad)).is_err(), "{bad:?} is not a name");
+    }
+}
 
 #[test]
 fn not_root_is_seen_in_proc_status() {
@@ -30,4 +150,135 @@ fn the_host_runs_exactly_the_commands_the_command_parses() {
 fn archive_is_a_command_of_the_host() {
     assert_eq!(Op::parse("archive"), Some(Op::Archive));
     assert!(factory_ops().contains(&"archive"));
+}
+
+/// The real machine, faked: the concierge gate asks the machine port's
+/// fake world one question, and the host's commands are kept.
+#[derive(Default)]
+struct Fake(fake_host::Host, FakeMachines);
+
+impl Fake {
+    /// The 1.x concierge's container there, stopped, or gone.
+    fn concierge(&self, there: bool) {
+        let p = if there {
+            Presence::Stopped
+        } else {
+            Presence::Missing
+        };
+        self.1.machine(&Target::of("concierge").unwrap(), p);
+    }
+
+    fn ran(&self, starts: &str) -> bool {
+        self.0.ran(starts)
+    }
+}
+
+fn out(reply: Reply) -> Output {
+    let ok = reply.ok();
+    Output {
+        status: Some(reply.status),
+        stdout: reply.stdout,
+        stderr: if ok {
+            String::new()
+        } else {
+            "failed".to_owned()
+        },
+    }
+}
+
+impl Runner for Fake {
+    fn machines(&self) -> impl Machines + '_ {
+        &self.1
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        &self.1
+    }
+
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        Ok(out(self.0.call(program, args)))
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        Ok(out(self.0.call(program, args)))
+    }
+}
+
+impl industry_host::HostRunner for Fake {
+    fn host(&self) -> impl provision::MachineHost + provision::BridgeProbe + '_ {
+        provision::over_runner(self)
+    }
+}
+
+#[test]
+fn the_upgrade_refuses_beside_the_concierge_before_it_runs() {
+    let f = Fake::default();
+    f.concierge(true);
+    assert_eq!(upgrade_gated(&f, None, false), Some(ExitCode::from(78)));
+    // None of the run's own asking happened: the gate stopped it.
+    assert!(!f.ran("uname"), "upgrade::run was reached");
+}
+
+#[test]
+fn a_concierge_question_not_answered_refuses_both_gates() {
+    // A host whose machine tools do not answer is not a host without the
+    // container: both gates refuse, as they do beside it.
+    let f = Fake::default();
+    f.1.unreachable();
+    assert_eq!(upgrade_gated(&f, None, false), Some(ExitCode::from(78)));
+    assert!(!f.ran("uname"), "upgrade::run was reached");
+    let d = TestDir::new("industry-concierge-unanswered");
+    let l = Layout::under(&d);
+    answers::save(
+        &l,
+        &Answers {
+            settings_url: "git@github.com:acme/settings.git".into(),
+            settings_dir: None,
+            names: None,
+        },
+    )
+    .unwrap();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let s = settings::load(&example).unwrap();
+    let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l);
+    assert!(
+        refused.iter().any(|line| line
+            == "cannot tell whether the container concierge is on this host: \
+                cannot reach the machine host; nothing was changed"),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn the_root_settings_check_refuses_with_the_concierge_container() {
+    let d = TestDir::new("industry-concierge-check");
+    let l = Layout::under(&d);
+    answers::save(
+        &l,
+        &Answers {
+            settings_url: "git@github.com:acme/settings.git".into(),
+            settings_dir: None,
+            names: None,
+        },
+    )
+    .unwrap();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let s = settings::load(&example).unwrap();
+    let f = Fake::default();
+    f.concierge(true);
+    let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l);
+    assert!(
+        refused
+            .iter()
+            .any(|line| line.contains("stop and delete it first")),
+        "{refused:?}"
+    );
+    // The container gone: the same check no longer names it.
+    let f = Fake::default();
+    f.concierge(false);
+    let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l);
+    assert!(
+        !refused.iter().any(|line| line.contains("concierge")),
+        "{refused:?}"
+    );
 }

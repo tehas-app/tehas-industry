@@ -2,9 +2,9 @@
 //! `rewrite`, `rewritten_copy`, `Rewrite::move_app_id` and `unused_secrets`.
 //! tests/fixtures/unused-secrets holds a layer of secrets and the names unset
 //! from it. tests/fixtures/app-id holds 1.0.x cases of the app's ID: an
-//! industry.toml and the layers 1.0 read the ID from. The rewrite of each
-//! file, on the fixtures in tests/fixtures/rewrite, is tested in
-//! src/rewrite.rs.
+//! industry.toml and the layers 1.0 read the ID from. The rewrite of a
+//! factory's instance.env, on the fixtures in tests/fixtures/rewrite, is
+//! tested in src/rewrite.rs.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -13,7 +13,16 @@ fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-/// A loadable 1.0.x tree holding every key the rewrite takes out.
+/// The ignored keys `old_tree`'s industry.toml holds, as their notes begin.
+const OLD_KEYS: [&str; 4] = [
+    "industry.toml: [mcp] is ignored, ",
+    "industry.toml: [[app]] is ignored, ",
+    "industry.toml: [disk] pause_above is ignored, ",
+    "industry.toml: [disk] pause_undo is ignored, ",
+];
+
+/// A loadable 1.0.x tree holding keys 2.0 ignores, in industry.toml and in
+/// the factory's instance.env, and none the rewrite changes.
 fn old_tree() -> testing::TestDir {
     let dir = testing::TestDir::new("settings-rewrite");
     let write = |path: &str, text: &str| {
@@ -25,7 +34,10 @@ fn old_tree() -> testing::TestDir {
         "industry.toml",
         "[github]\napp_id = 1\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n\n\
          [pool.main]\nceiling = 1\n\n[size.small]\ncpus = 2\nmemory_gib = 4\nconcurrency = 1\n\n\
-         [disk]\npause_above = 92\npause_undo = 87\n",
+         [disk]\npause_above = 92\npause_undo = 87\n\n\
+         [mcp]\nlisten = \"127.0.0.1:8492\"\nkey_env = \"INDUSTRY_GATEWAY_KEY_MCP_CALLER\"\n\
+         factories = [\"acme-web\"]\n\n\
+         [[app]]\nname = \"billing\"\nrepo = \"acme/billing\"\nfactory = \"acme-web\"\nschema_floor = 3\n",
     );
     write(
         "factories/acme-web/factory.toml",
@@ -42,66 +54,34 @@ fn old_tree() -> testing::TestDir {
     dir
 }
 
-/// `old_tree` without its `[disk]` keys, which 2.0 refuses as unknown, so
-/// a test of another key sees the loader refuse that one.
-fn without_pause_keys(dir: &Path) {
-    let industry = dir.join("industry.toml");
-    let text = read(&industry).replace("\n[disk]\npause_above = 92\npause_undo = 87\n", "");
-    std::fs::write(industry, text).unwrap();
-}
-
-/// 1.0 loaded `[disk] pause_*` with a note. 2.0 refuses the keys as
-/// unknown, so the tree loads only once the rewrite has taken them out, and
-/// then nothing of them is said.
+/// 2.0 ignores every key 1.0 accepted and 2.0 removes, so a 1.0.x tree
+/// loads as it is, with a note for each, and the rewrite leaves it as it
+/// is: a 1.0.x program's upgrade runs no rewrite, so a key the rewrite took
+/// out would pass the check and be refused after the swap. A line of
+/// instance.env that tehas 2.0 loads with a warning stays too.
 #[test]
-fn a_rewritten_tree_loads_and_says_nothing_of_the_old_keys() {
+fn a_1_0_tree_loads_as_it_is_and_the_rewrite_leaves_it() {
     let dir = old_tree();
-    let refused = settings::load(&dir).unwrap_err().0.join("\n");
-    assert!(refused.contains("pause_above"), "{refused}");
-    let industry = dir.join("industry.toml");
-    std::fs::set_permissions(&industry, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let loaded = settings::load(&dir).unwrap();
+    assert_eq!(loaded.notes.len(), OLD_KEYS.len(), "{:#?}", loaded.notes);
+    for (note, key) in loaded.notes.iter().zip(OLD_KEYS) {
+        assert!(note.starts_with(key), "{note}");
+    }
+    let industry = read(&dir.join("industry.toml"));
+    let env = read(&dir.join("factories/acme-web/instance.env"));
 
     let rewrite = settings::rewrite(&dir).unwrap();
     assert_eq!(rewrite.factories(), ["acme-web".to_owned()]);
-    assert_eq!(
-        rewrite.files(),
-        ["industry.toml", "factories/acme-web/instance.env"]
-    );
-    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
-    assert_eq!(said.len(), 3, "{said:#?}");
-    assert!(said[0].starts_with("industry.toml: [disk] pause_above dropped"));
-    assert!(said[1].starts_with("industry.toml: [disk] pause_undo dropped"));
-    assert!(said[2].starts_with("factories/acme-web/instance.env: TEHAS_ENERGY dropped"));
-    rewrite.write().unwrap();
-    assert_eq!(
-        read(&dir.join("factories/acme-web/instance.env")),
-        "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice\"\n"
-    );
-
-    let after = settings::load(&dir).unwrap();
-    assert!(
-        after.notes.iter().all(|n| !n.contains("pause_")),
-        "{:#?}",
-        after.notes
-    );
-    let mode = std::fs::metadata(&industry).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o640, "the mode is kept");
-    assert!(settings::rewrite(&dir).unwrap().changes.is_empty());
-}
-
-#[test]
-fn a_tree_that_loads_as_it_is_is_left_as_it_is() {
-    let dir = old_tree();
-    let industry = read(&dir.join("industry.toml"))
-        .replace("\n[disk]\npause_above = 92\npause_undo = 87\n", "");
-    std::fs::write(dir.join("industry.toml"), &industry).unwrap();
-    let env = dir.join("factories/acme-web/instance.env");
-    std::fs::write(&env, read(&env).replace("TEHAS_ENERGY=on\n", "")).unwrap();
-    let rewrite = settings::rewrite(&dir).unwrap();
     assert!(rewrite.changes.is_empty(), "{:#?}", rewrite.changes);
     assert!(rewrite.files().is_empty());
     rewrite.write().unwrap();
     assert_eq!(read(&dir.join("industry.toml")), industry);
+    assert_eq!(read(&dir.join("factories/acme-web/instance.env")), env);
+
+    let scratch = testing::TestDir::new("settings-rewrite-copy");
+    let copy = scratch.join("copy");
+    assert!(settings::rewritten_copy(&dir, &copy).unwrap().is_empty());
+    assert_eq!(read(&copy.join("industry.toml")), industry);
 }
 
 #[test]
@@ -158,18 +138,21 @@ fn the_factories_are_the_loaders_factories() {
 #[test]
 fn a_rewritten_copy_leaves_the_tree_as_it_was() {
     let dir = old_tree();
-    let industry = read(&dir.join("industry.toml"));
+    let env = "factories/acme-web/instance.env";
+    let text = format!(
+        "{}TEHAS_FIXER_LOGIN=acme-millwright\n",
+        read(&dir.join(env))
+    );
+    std::fs::write(dir.join(env), &text).unwrap();
     std::fs::create_dir_all(dir.join(".git")).unwrap();
     std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
     let scratch = testing::TestDir::new("settings-rewrite-copy");
     let copy = scratch.join("copy");
     let changes = settings::rewritten_copy(&dir, &copy).unwrap();
-    assert_eq!(changes.len(), 3);
-    assert_eq!(read(&dir.join("industry.toml")), industry);
-    assert!(!read(&copy.join("industry.toml")).contains("pause_"));
-    let env = "factories/acme-web/instance.env";
-    assert!(read(&dir.join(env)).contains("TEHAS_ENERGY=on"));
-    assert!(!read(&copy.join(env)).contains("TEHAS_ENERGY"));
+    assert_eq!(changes.len(), 1);
+    assert_eq!(read(&dir.join(env)), text);
+    assert!(!read(&copy.join(env)).contains("TEHAS_FIXER_LOGIN"));
+    assert!(read(&copy.join(env)).contains("TEHAS_ENERGY=on"));
     assert!(!copy.join(".git").exists());
     assert!(settings::load(&copy).is_ok());
     assert!(settings::is_instance(&copy));
@@ -231,8 +214,9 @@ fn a_secret_under_an_old_workshop_name_is_unset() {
 }
 
 /// 1.0 refused a `TEHAS_FIXER_` setting only in a factory millwright decides
-/// for, so another factory's instance.env may hold one: the tree loads once
-/// rewritten, and the rewrite takes it out with the file's mode kept.
+/// for, so another factory's instance.env may hold one. tehas 2.0 refuses
+/// it, so the rewrite takes it out with the file's mode kept, and leaves the
+/// lines tehas 2.0 loads with a warning.
 #[test]
 fn an_old_millwright_name_in_a_factory_is_dropped() {
     let dir = old_tree();
@@ -242,19 +226,19 @@ fn an_old_millwright_name_in_a_factory_is_dropped() {
     std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
 
     let rewrite = settings::rewrite(&dir).unwrap();
-    assert_eq!(
-        rewrite.files(),
-        ["industry.toml", "factories/acme-web/instance.env"]
-    );
+    assert_eq!(rewrite.files(), ["factories/acme-web/instance.env"]);
     let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
     assert_eq!(
-        said.last().unwrap(),
-        "factories/acme-web/instance.env: TEHAS_FIXER_LOGIN dropped: millwright's name \
-         before the rename, which nothing reads"
+        said,
+        [
+            "factories/acme-web/instance.env: TEHAS_FIXER_LOGIN dropped: millwright's name \
+          before the rename, which nothing reads"
+        ]
     );
     rewrite.write().unwrap();
     let after = read(&env);
     assert!(!after.contains("TEHAS_FIXER_LOGIN"), "{after}");
+    assert!(after.contains("TEHAS_ENERGY=on\n"), "{after}");
     assert!(after.starts_with("TEHAS_REPO=acme/web\n"), "{after}");
     let mode = std::fs::metadata(&env).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "the mode is kept");
@@ -305,31 +289,25 @@ fn the_mcp_caller_key_is_unset() {
     );
 }
 
-/// 1.0 loaded `[mcp]`; 2.0 knows no such table, so the tree loads only
-/// once the rewrite has taken it out.
+/// The concierge's keys: its gateway key and its key to each factory's MCP
+/// server, which 1.0's init made in the shared layer.
 #[test]
-fn a_tree_with_the_mcp_table_loads_once_rewritten() {
-    let dir = old_tree();
-    without_pause_keys(&dir);
-    let industry = dir.join("industry.toml");
-    let text = format!(
-        "{}\n[mcp]\nlisten = \"127.0.0.1:8492\"\nkey_env = \"INDUSTRY_GATEWAY_KEY_MCP_CALLER\"\nfactories = [\"acme-web\"]\n",
-        read(&industry)
+fn the_concierges_keys_are_unset() {
+    let case =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/unused-secrets/concierge");
+    let layer = read(&case.join("layer.env"));
+    let unset = settings::unused_secrets(&layer);
+    let names: Vec<&str> = unset.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        read(&case.join("unset.txt")).lines().collect::<Vec<_>>()
     );
-    std::fs::write(&industry, text).unwrap();
-    let refused = settings::load(&dir).unwrap_err().0.join("\n");
-    assert!(refused.contains("mcp"), "{refused}");
-
-    let rewrite = settings::rewrite(&dir).unwrap();
-    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
-    assert!(
-        said.iter()
-            .any(|c| c.starts_with("industry.toml: [mcp] dropped: ")),
-        "{said:#?}"
-    );
-    rewrite.write().unwrap();
-    assert!(!read(&industry).contains("[mcp]"));
-    assert!(settings::load(&dir).is_ok());
+    for (name, why) in &unset {
+        assert_eq!(
+            why,
+            &format!("{name} unset: a key of the concierge, which 2.0 removes")
+        );
+    }
 }
 
 /// An app's deploy token: 1.0 told an operator to set it by hand in the
@@ -352,19 +330,18 @@ fn the_deploy_token_is_unset() {
 }
 
 /// 1.0 loaded `[[app]]`, each with its `schema_floor`, and a malformed one
-/// with a note; 2.0 knows no such key, so the tree loads only once the
-/// rewrite has taken every app out. Each app with a project name that is no
-/// factory's is a layer the upgrade reads for its deploy token.
+/// with a note; 2.0 ignores it, so the tree loads with one note however many
+/// apps it holds, and the rewrite leaves it. Each app with a project name
+/// that is no factory's is a layer the upgrade reads for its deploy token,
+/// on every upgrade while `[[app]]` stays.
 #[test]
-fn a_tree_with_apps_loads_once_rewritten() {
+fn a_tree_with_apps_loads_with_a_note_and_its_layers_are_read() {
     let dir = old_tree();
-    without_pause_keys(&dir);
     let industry = dir.join("industry.toml");
     // billing and audit each name a layer 1.0 could read; acme-web is a
     // factory's name and industry one of industry's own, which 1.0 refused
     // as an app's, and the last has no name at all.
     let apps = [
-        "name = \"billing\"\nrepo = \"acme/billing\"\nfactory = \"acme-web\"\nschema_floor = 3\n",
         "name = \"audit\"\nrepo = \"acme/audit\"\nfactory = \"acme-web\"\n",
         "name = \"acme-web\"\n",
         "name = \"industry\"\n",
@@ -374,51 +351,45 @@ fn a_tree_with_apps_loads_once_rewritten() {
     for app in apps {
         text.push_str(&format!("\n[[app]]\n{app}"));
     }
-    std::fs::write(&industry, text).unwrap();
-    let refused = settings::load(&dir).unwrap_err().0.join("\n");
-    assert!(refused.contains("app"), "{refused}");
+    std::fs::write(&industry, &text).unwrap();
+    let notes = settings::load(&dir).unwrap().notes;
+    assert_eq!(
+        notes.iter().filter(|n| n.contains("[[app]]")).count(),
+        1,
+        "{notes:#?}"
+    );
 
     let rewrite = settings::rewrite(&dir).unwrap();
     assert_eq!(rewrite.app_layers(), ["billing", "audit"]);
-    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
-    for app in ["app \"billing\"", "app \"audit\"", "an app without a name"] {
-        assert!(
-            said.iter()
-                .any(|c| c.starts_with(&format!("industry.toml: [[app]] {app} dropped"))),
-            "{app}: {said:#?}"
-        );
-    }
+    assert!(rewrite.changes.is_empty(), "{:#?}", rewrite.changes);
     rewrite.write().unwrap();
-    let after = read(&industry);
-    assert!(
-        !after.contains("[[app]]") && !after.contains("schema_floor"),
-        "{after}"
+    assert_eq!(read(&industry), text);
+    assert_eq!(
+        settings::rewrite(&dir).unwrap().app_layers(),
+        ["billing", "audit"]
     );
-    assert!(settings::load(&dir).is_ok());
-    let again = settings::rewrite(&dir).unwrap();
-    assert!(again.changes.is_empty() && again.app_layers().is_empty());
 }
 
-/// 1.0 loaded `app = []` as no apps; 2.0 refuses the key all the same, so
-/// the rewrite drops it and says so, even when nothing else changes.
+/// 1.0 loaded `app = []` as no apps; 2.0 ignores it with its note, and the
+/// rewrite leaves it.
 #[test]
-fn an_empty_list_of_apps_loads_once_rewritten() {
+fn an_empty_list_of_apps_loads_with_a_note() {
     let dir = old_tree();
     let industry = dir.join("industry.toml");
-    let text = read(&industry).replace("[disk]\npause_above = 92\npause_undo = 87\n", "");
-    std::fs::write(&industry, format!("app = []\n\n{text}")).unwrap();
-    assert!(settings::load(&dir).is_err());
-
+    let text = read(&industry);
+    let at = text.find("\n[[app]]").unwrap();
+    let text = format!("app = []\n\n{}", &text[..at]);
+    std::fs::write(&industry, &text).unwrap();
+    let notes = settings::load(&dir).unwrap().notes;
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("industry.toml: [[app]] is ignored, ")),
+        "{notes:#?}"
+    );
     let rewrite = settings::rewrite(&dir).unwrap();
     assert!(rewrite.app_layers().is_empty());
-    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
-    assert!(
-        said.iter()
-            .any(|c| c.starts_with("industry.toml: [[app]] dropped: an empty list of apps")),
-        "{said:#?}"
-    );
-    rewrite.write().unwrap();
-    assert!(settings::load(&dir).is_ok());
+    assert!(rewrite.changes.is_empty(), "{:#?}", rewrite.changes);
 }
 
 /// A name `industry upgrade` unsets holds no live key: the upgrade would
@@ -651,7 +622,11 @@ fn an_app_id_that_would_still_move_is_refused_to_a_release_that_runs_no_rewrite(
     // With a change in a later file, the move's own line is still the one said.
     let factory = dir.join("factories/acme-web/instance.env");
     let env = read(&factory);
-    std::fs::write(&factory, format!("{env}TEHAS_ENERGY=on\n")).unwrap();
+    std::fs::write(
+        &factory,
+        format!("{env}TEHAS_FIXER_LOGIN=acme-millwright\n"),
+    )
+    .unwrap();
     let later = settings::rewrite(&dir).unwrap();
     assert!(
         later.changes.iter().any(|c| c.file != "industry.toml"),

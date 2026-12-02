@@ -1,11 +1,14 @@
 //! Industry's releases: the key each file of a tag is signed with
-//! (`deploy/minisign.pub`), not tehas's, and the programs a release
-//! carries. This program's version is the binary's (`industry::version`),
-//! passed in where it is compared. The names of the releases and their
+//! (`deploy/minisign.pub`), not tehas's, the check of a downloaded tarball
+//! against its `.sha256`, and the programs a release carries. This
+//! program's version is the binary's (`industry::version`), passed in
+//! where it is compared. The names of the releases and their
 //! files, and the check of a signature with a given key, are the layout's
 //! ([`provision::layout::release`]), which Obeya's container asks too.
 
-use provision::layout::release::verify_industry;
+use std::path::Path;
+
+use provision::layout::release::{files, sum_matches, verify_industry};
 
 /// The key every release is signed with.
 pub const PUBLIC_KEY: &str = include_str!("../../../deploy/minisign.pub");
@@ -14,6 +17,18 @@ pub const PUBLIC_KEY: &str = include_str!("../../../deploy/minisign.pub");
 /// key ([`verify_industry`]).
 pub fn verify(data: &[u8], signature: &str, tag: &str, file: &str) -> Result<(), String> {
     verify_industry(PUBLIC_KEY, data, signature, tag, file)
+}
+
+/// The tarball of `tag` for `arch` downloaded into `dir` has the SHA-256
+/// its `.sha256` there names, written as `sha256sum` writes it
+/// ([`sum_matches`]). A second check beside the signature, made right after
+/// the download: a sum that is missing, does not read or does not match
+/// stops it before the signature is checked or anything is unpacked.
+pub(crate) fn sum_holds(dir: &Path, tag: &str, arch: &str) -> Result<(), String> {
+    let [tarball, sum, _] = files(tag, arch);
+    let data = std::fs::read(dir.join(&tarball)).map_err(|e| format!("{tarball}: {e}"))?;
+    let line = std::fs::read(dir.join(&sum)).map_err(|e| format!("{sum}: {e}"))?;
+    sum_matches(&line, &tarball, &data)
 }
 
 /// Where a program of a release goes.
@@ -53,4 +68,37 @@ pub fn host_programs() -> Result<Vec<&'static str>, String> {
         .filter(|(_, g)| *g == Goes::Host)
         .map(|(p, _)| p)
         .collect())
+}
+
+/// The programs an earlier release put on a host that a later one dropped:
+/// the 1.x concierge's, which runs nowhere once its container is gone, and
+/// `industry upgrade` goes ahead only then ([`crate::upgrade::container_left`]).
+const DROPPED: [&str; 1] = ["industry-concierge"];
+
+/// Of [`DROPPED`], each program `listed`, a release's host programs, does
+/// not name: what `init --units-only` takes away.
+pub fn left_behind(listed: &[&str]) -> Vec<&'static str> {
+    DROPPED
+        .into_iter()
+        .filter(|p| !listed.contains(p))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The download writes every file whole or not at all, so no test
+    // through it can make a file there fail to read: this one asks
+    // `sum_holds` itself.
+    #[test]
+    fn a_sum_or_tarball_that_does_not_read_is_refused() {
+        let [tarball, sum, _] = files("v0.2.0", "x86_64");
+        let dir = testing::TestDir::new("industry-sum-holds");
+        let e = sum_holds(&dir, "v0.2.0", "x86_64").unwrap_err();
+        assert!(e.starts_with(&format!("{tarball}: ")), "{e}");
+        std::fs::write(dir.join(&tarball), "a file").unwrap();
+        let e = sum_holds(&dir, "v0.2.0", "x86_64").unwrap_err();
+        assert!(e.starts_with(&format!("{sum}: ")), "{e}");
+    }
 }

@@ -269,10 +269,11 @@ data: <envelope>
   loop raises a few a turn, so this does not happen in practice; a page
   reads the witnesses again either way.
 - The sample is `crates/workshop/tests/samples/obeya/events.envelopes.sse`.
-  A test holds each envelope to tehas's spec's shape: the envelope's
-  fields, each payload's fields and no other, and the required fields but
-  those that wait for T11. tehas's `api/event-page.schema.json` is not
-  vendored yet; when it is, the test checks the sample against it.
+  A test checks each envelope's fields, required fields and fixed values
+  against tehas's vendored `api/event-page.schema.json`, and its payload's
+  against the vendored schema of its name. It reads no patterns from them:
+  it checks the envelope's key and `at`, and the payload's `started`,
+  `ended`, `at`, `until` and `set`, by hand.
 
 ### Obeya raises only what tehas's page schema takes
 

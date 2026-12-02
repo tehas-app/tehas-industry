@@ -41,16 +41,16 @@ async fn a_token_is_reused_before_it_expires_and_asked_again_after() {
     lasting(&f, "ghs_first", NOW + 3600);
     let t = token(&f);
     let got = t.get_at(NOW).await.unwrap();
-    assert_eq!(got.text(), "ghs_first");
+    assert_eq!(got.expose(), "ghs_first");
     assert_eq!(f.asked("/wizard/token"), 1);
     // Reused while more than RENEW_BEFORE is left.
     let later = NOW + 3600 - RENEW_BEFORE - 1;
-    assert_eq!(t.get_at(later).await.unwrap().text(), "ghs_first");
+    assert_eq!(t.get_at(later).await.unwrap().expose(), "ghs_first");
     assert_eq!(f.asked("/wizard/token"), 1);
     // Then asked again.
     lasting(&f, "ghs_second", NOW + 7200);
     let again = NOW + 3600 - RENEW_BEFORE;
-    assert_eq!(t.get_at(again).await.unwrap().text(), "ghs_second");
+    assert_eq!(t.get_at(again).await.unwrap().expose(), "ghs_second");
     assert_eq!(f.asked("/wizard/token"), 2);
     assert_eq!(RENEW_BEFORE, 300, "five minutes before");
 }
@@ -80,7 +80,7 @@ async fn with_no_session_nothing_is_asked() {
     // A later session is used, and is not the first.
     assert!(t.offer(SESSION));
     assert!(!t.offer("another-session"));
-    assert_eq!(t.get_at(NOW).await.unwrap().text(), "ghs_first");
+    assert_eq!(t.get_at(NOW).await.unwrap().expose(), "ghs_first");
     let seen = f.seen();
     let ask = seen.iter().find(|s| s.path == "/wizard/token").unwrap();
     assert_eq!(ask.headers["x-industry-session"], "another-session");
@@ -97,7 +97,7 @@ async fn a_session_the_workshop_refuses_is_not_asked_with_again() {
     // A new session is the first again.
     lasting(&f, "ghs_first", NOW + 3600);
     assert!(t.offer("new-session"));
-    assert_eq!(t.get_at(NOW).await.unwrap().text(), "ghs_first");
+    assert_eq!(t.get_at(NOW).await.unwrap().expose(), "ghs_first");
 }
 
 #[tokio::test]
@@ -143,4 +143,36 @@ async fn a_bad_answer_is_no_token() {
         f.set("/wizard/token", 200, &body);
         assert!(token(&f).get_at(NOW).await.is_none(), "{body}");
     }
+}
+
+/// A token ask that fails says why with neither the key, the session nor
+/// any token the answer held (rule 5).
+#[tokio::test]
+async fn a_failed_token_ask_names_no_key_session_or_token() {
+    for (status, body) in [
+        (401, json!({"error": "sign in first", "token": "ghs_leak"})),
+        (500, json!({"error": "ghs_leak"})),
+        (200, json!({"token": "ghs_leak two", "expires": NOW + 3600})),
+        (200, json!({"token": "ghs_leak"})),
+    ] {
+        let f = fake::start();
+        f.set("/wizard/token", status, &body);
+        let w = Workshop::new(&f.url, "http://industry.example.org", Secret::new(KEY)).unwrap();
+        let Err(e) = w.token("acme", SESSION).await else {
+            panic!("{status} {body}: a token");
+        };
+        for secret in [KEY, SESSION, "ghs_leak"] {
+            assert!(!e.contains(secret), "{status} {body}: {secret} in {e}");
+        }
+    }
+    let gone = Workshop::new(
+        "http://127.0.0.1:9",
+        "http://industry.example.org",
+        Secret::new(KEY),
+    )
+    .unwrap();
+    let Err(e) = gone.token("acme", SESSION).await else {
+        panic!("a token from nowhere");
+    };
+    assert!(!e.contains(KEY) && !e.contains(SESSION), "{e}");
 }

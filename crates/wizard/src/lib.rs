@@ -30,9 +30,12 @@ pub mod web;
 mod workshop;
 
 // What the wizard keeps, and the workshop as it asks it: the two things
-// the service is built from that are not the model's to reach.
+// the service is built from that are not the model's to reach. The answer
+// is read loose at the seam and typed beside it: `Standing`, `ReadToken`
+// and `Filed` name the shapes the wizard reads of it (IND-G4a,
+// tehas-obeya#329).
 pub use store::{Line, Offer, Stale, Store, TicketVersion, Walked, Who};
-pub use workshop::{Answer, Workshop};
+pub use workshop::{Answer, Filed, ReadToken, Standing, Workshop};
 
 /// The variables that hold the wizard's secrets, which no child process it
 /// runs (git, vipune) is given: the app's key under the workshop's old name
@@ -81,19 +84,9 @@ pub async fn spawn(
     }
 }
 
-/// A token. No `Debug` and no `Display`, so it does not reach a log by
-/// accident.
-pub struct Secret(String);
-
-impl Secret {
-    pub fn new(text: impl Into<String>) -> Secret {
-        Secret(text.into())
-    }
-
-    pub fn text(&self) -> &str {
-        &self.0
-    }
-}
+/// A token or a key: redact's, whose `Debug` is `Secret(..)` and which has
+/// no `Display`, so it does not reach a log by accident.
+pub use redact::Secret;
 
 /// `owner/name` as GitHub allows it, and nothing else. A repository named
 /// anywhere in this crate has passed this, so it cannot be a flag, a path
@@ -171,13 +164,13 @@ impl Token {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .map(|s| s.text().to_owned())?;
+            .map(|s| s.expose().to_owned())?;
         let (t, expires) = match workshop.token(factory, &session).await {
             Ok(got) => got,
             Err(e) => {
                 if e == workshop::SESSION_GONE {
                     let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
-                    if s.as_ref().is_some_and(|s| s.text() == session) {
+                    if s.as_ref().is_some_and(|s| s.expose() == session) {
                         *s = None;
                     }
                 }

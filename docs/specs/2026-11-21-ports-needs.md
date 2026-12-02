@@ -534,7 +534,7 @@ they start with `skills/`, `deploy/` or `.github/`.
 | Releases and files | C | github-client/src/releases.rs:40, :73, :94; industry/src/github.rs:146, :164, :188; host/upgrade.rs:205, :266; create.rs:2944, :2958; obeya.rs:475; fleet/src/releases.rs:110, :121; millwright/src/release.rs:698, :702; deploy/install:111, :118; .github/workflows/release.yml:164-183 |
 | Source archive | C | github-client/src/repo.rs:77; industry/src/github.rs:232; host/skill_repos.rs:128 |
 | Repository facts | C | github-client/src/anonymous.rs:255; concierge/src/reach.rs:209, :233; keeper.rs:74; industry/src/github.rs:71; concierge.rs:436, :457, :628; millwright/src/file_issue.rs:445 |
-| Git transport | C | wizard/src/checkout.rs:111, :136, :157, :186; industry/src/workshop.rs:634, :646, :662, :776; host/settings_phase.rs:122, :160; create.rs:2653; skills/millwright-audit/patrol.md:46-49 |
+| Git transport | C | wizard/src/checkout.rs:111, :136, :157, :186; industry/src/workshop.rs:634, :646, :662, :776; host/settings_phase.rs:122, :160; create.rs:2653; skills/millwright-audit/patrol.md:46-49 (removed in #1776) |
 | App JWT and login | I | github-client/src/lib.rs:426, :533; github-app/src/lib.rs:152, :200; industry/src/github.rs:86; reviews.rs:503; workshop/src/main.rs:748; engineer/src/main.rs:363, :599 |
 | Installation and mint | I | github-client/src/lib.rs:436, :447, :468, :552; industry/src/github.rs:36, :48, :62, :78; millwright.rs:79; workshop.rs:1753; workshop/src/watch.rs:586; github.rs:2732; wizard_api.rs:239; engineer/src/main.rs:129, :253, :588; deploy/install:64-82 |
 | Person sign-in | I | workshop/src/auth.rs:388, :584, :593, :893; web.rs:1727, :1735; github.rs:891, :929; wizard/src/workshop.rs:133, :144, :166 |
