@@ -72,16 +72,16 @@ fn settings_check_refuses_a_setting_the_pulled_rules_require_and_the_factory_lea
     let text = std::fs::read_to_string(&env).unwrap();
     let without: String = text
         .lines()
-        .filter(|l| !l.starts_with("TEHAS_CONTROL_ISSUE="))
+        .filter(|l| !l.starts_with("TEHAS_ALLOWED_LABELERS="))
         .map(|l| format!("{l}\n"))
         .collect();
-    assert_ne!(without, text, "the example sets the control issue");
+    assert_ne!(without, text, "the example sets the labelers");
     std::fs::write(&env, without).unwrap();
     let (code, said) = check(&repo);
     assert_eq!(code, Some(78), "{said}");
     // The release named is the pulled one, so a pull does not change this:
     // a tag, or the commit of tehas's branch the 2.0 branch vendors.
-    let at = "factories/acme-web/instance.env: TEHAS_CONTROL_ISSUE is not set; tehas ";
+    let at = "factories/acme-web/instance.env: TEHAS_ALLOWED_LABELERS is not set; tehas ";
     assert!(
         said.contains(&format!("{at}v")) || said.contains(&format!("{at}commit ")),
         "{said}"
