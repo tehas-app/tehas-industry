@@ -54,6 +54,16 @@ pub fn frame_path(origin: &str, challenge: &str) -> String {
     )
 }
 
+/// The made-up GitHub app's key, the one fixture both the made-up
+/// sign-in sites and the served programs' app-key secret read.
+pub fn app_key_pem() -> String {
+    std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../github-client/tests/fixtures/test-app-key.pem"),
+    )
+    .unwrap()
+}
+
 /// The made-up GitHub apps the sign-in arms answer against, as web.rs's
 /// own tests do: one site per origin in `origins`, with the token
 /// exchange pointed at a closed port so GitHub is never reached and a
@@ -66,11 +76,7 @@ pub fn made_up_sign_ins(
     github_client::ports::People,
     Vec<testing::TestDir>,
 ) {
-    let pem = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../github-client/tests/fixtures/test-app-key.pem"),
-    )
-    .unwrap();
+    let pem = app_key_pem();
     let people = github_client::ports::People::new();
     let closed = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
