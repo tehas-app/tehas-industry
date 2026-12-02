@@ -10,8 +10,8 @@
 //! - a router's registration, `.route("/host/ticket/{n}", any(h_host_link))`:
 //!   the path is its literal or the `const` of the same file naming it, and
 //!   the method is the `get` or `post` or `any` wrapper, through any chain of
-//!   `.fallback(handler)` on it; a matchit `{name}` is the placeholder a
-//!   binding gets. A `.route` it cannot read, and any `.nest` or
+//!   `.fallback(handler)` or `.head(handler)` on it; a matchit `{name}` is
+//!   the placeholder a binding gets. A `.route` it cannot read, and any `.nest` or
 //!   `.route_service`, stops the read with the file and line.
 //!
 //! A literal path that starts with `/` is whole; segments and other literals
@@ -185,13 +185,14 @@ impl<'a> Visit<'a> for Routes<'_> {
 }
 
 /// `GET` of `get(h)`, `POST` of `post(h)`, `ANY` of `any(h)`. A chain of
-/// `.fallback(handler)` on the wrapper answers the path's other methods,
-/// which the registration does not: it is peeled, and the method is the
+/// `.fallback(handler)` and `.head(handler)` on the wrapper answers the
+/// path's other methods and its HEAD with the fallback, which the
+/// registration does not: they are peeled, and the method is the
 /// wrapper's (#2090).
 fn wrapper_method(arg: &Expr) -> Option<String> {
     let mut arg = arg;
     while let Expr::MethodCall(m) = arg {
-        if m.method != "fallback" {
+        if m.method != "fallback" && m.method != "head" {
             return None;
         }
         arg = &m.receiver;
