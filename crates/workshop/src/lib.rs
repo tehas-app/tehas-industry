@@ -19,7 +19,13 @@ pub mod ticket_parts;
 pub mod usage;
 // The reader is this lane's next PR, the list poll beside the fragment one
 // (#2097); until it lands nothing outside the module's tests reads it.
-#[cfg_attr(not(test), expect(dead_code, reason = "read by the view-list reader in the next part of #2097"))]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "read by the view-list reader in the next part of #2097"
+    )
+)]
 pub(crate) mod view_list;
 pub mod web;
 pub mod wizard_api;
