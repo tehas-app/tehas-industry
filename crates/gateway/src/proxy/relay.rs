@@ -22,6 +22,7 @@ use crate::usage::{self, Events};
 
 use super::{
     CALLER_GONE, Gateway, HEAD, Out, USAGE_READ_MAX, bearer, copy_headers, refuse, unsendable,
+    upstream_headers,
 };
 
 /// One call to relay, read out of the request by the handler, the one
@@ -74,17 +75,7 @@ pub(crate) async fn run(gw: &Gateway, call: &Call<'_>) -> Response<Out> {
             gw.record(call.caller, call.prepared, call.issue, 400, Tokens::None);
             return refuse(StatusCode::BAD_REQUEST, "cannot forward this request");
         };
-        copy_headers(&call.headers, headers);
-        // The usage is read from the answer, so it must not be packed.
-        headers.remove(header::ACCEPT_ENCODING);
-        headers.remove(header::AUTHORIZATION);
-        // The record's, not the model's.
-        headers.remove(super::ISSUE_HEADER);
-        // The body may have been rewritten; hyper sets the length.
-        headers.remove(header::CONTENT_LENGTH);
-        if let Some(v) = bearer {
-            headers.insert(header::AUTHORIZATION, v);
-        }
+        upstream_headers(&call.headers, headers, bearer);
         let out = match out.body(Full::new(call.body.clone())) {
             Ok(r) => r,
             Err(_) => {

@@ -263,14 +263,7 @@ impl Gateway {
             let Some(h) = out.headers_mut() else {
                 continue;
             };
-            copy_headers(headers, h);
-            h.remove(header::ACCEPT_ENCODING);
-            h.remove(header::AUTHORIZATION);
-            h.remove(ISSUE_HEADER);
-            h.remove(header::CONTENT_LENGTH);
-            if let Some(v) = bearer {
-                h.insert(header::AUTHORIZATION, v);
-            }
+            upstream_headers(headers, h, bearer);
             let Ok(out) = out.body(Full::new(Bytes::new())) else {
                 continue;
             };
@@ -383,6 +376,24 @@ fn copy_headers(from: &HeaderMap, to: &mut HeaderMap) {
             continue;
         }
         to.append(name.clone(), value.clone());
+    }
+}
+
+/// The headers a model server is sent: the caller's copy, minus what the
+/// gateway answers for itself, plus the server's own bearer when it has
+/// one. Every call to a model server goes through here.
+pub(crate) fn upstream_headers(from: &HeaderMap, to: &mut HeaderMap, bearer: Option<HeaderValue>) {
+    copy_headers(from, to);
+    // The usage is read from the answer, so it must not be packed.
+    to.remove(header::ACCEPT_ENCODING);
+    // The caller's key never reaches a model server.
+    to.remove(header::AUTHORIZATION);
+    // The record's, not the model's.
+    to.remove(ISSUE_HEADER);
+    // The body may have been rewritten; hyper sets the length.
+    to.remove(header::CONTENT_LENGTH);
+    if let Some(v) = bearer {
+        to.insert(header::AUTHORIZATION, v);
     }
 }
 
