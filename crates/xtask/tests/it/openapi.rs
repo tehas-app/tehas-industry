@@ -1,7 +1,8 @@
 //! `api/openapi.yaml` and the router answer the same routes, both ways,
-//! and the document's schema references hold: the route set comes from
-//! the reader's ROUTES table alone, and the samples in `api/` pass the
-//! schemas the document names (#2092).
+//! and the document holds together: the route set comes from the reader's
+//! ROUTES table alone, every templated path declares its path parameters,
+//! every `$ref` names a schema document in `api/`, and the samples pass
+//! the schemas (#2092).
 
 use std::collections::BTreeSet;
 
@@ -27,11 +28,21 @@ fn reader_routes() -> BTreeSet<String> {
         .collect()
 }
 
-/// The document's operations, as `GET /health`: the path keys and the
-/// method keys written at their two and four spaces, with the document's
-/// `{name}` braces turned into the reader's angle brackets.
-fn doc_routes(text: &str) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+/// The document's operations under `paths:`: the ones the reader can list
+/// and the ones it cannot, as `PUT /health`. The `{name}` braces turn into
+/// the reader's angle brackets.
+struct DocScan {
+    listed: BTreeSet<String>,
+    other: BTreeSet<String>,
+}
+
+/// The methods a path item may carry. The reader lists routes for two of
+/// them, so anything else in the document is a route no test compares.
+const METHODS: [&str; 7] = ["get", "post", "put", "delete", "patch", "head", "options"];
+
+fn doc_scan(text: &str) -> DocScan {
+    let mut listed = BTreeSet::new();
+    let mut other = BTreeSet::new();
     let mut path: Option<String> = None;
     for line in text.lines() {
         if line == "components:" {
@@ -45,27 +56,43 @@ fn doc_routes(text: &str) -> BTreeSet<String> {
             path = Some(p.to_owned());
             continue;
         }
-        let method = match line.strip_prefix("    ") {
-            Some("get:") => "GET",
-            Some("post:") => "POST",
-            _ => continue,
-        };
-        if let Some(p) = &path {
-            out.insert(format!(
-                "{} {}",
-                method,
-                p.replace('{', "<").replace('}', ">")
-            ));
+        if let Some(key) = line.strip_prefix("    ").and_then(|m| m.strip_suffix(':'))
+            && METHODS.contains(&key)
+        {
+            if let Some(p) = &path {
+                let route = format!(
+                    "{} {}",
+                    key.to_uppercase(),
+                    p.replace('{', "<").replace('}', ">")
+                );
+                if key == "get" || key == "post" {
+                    listed.insert(route);
+                } else {
+                    other.insert(route);
+                }
+            }
         }
     }
-    out
+    DocScan { listed, other }
+}
+
+/// The `{name}` braces of a path key, in order.
+fn templates(path: &str) -> Vec<String> {
+    path.split(['{', '}']).skip(1).step_by(2).map(str::to_owned).collect()
 }
 
 #[test]
 fn the_document_lists_every_route_the_router_answers() {
     let want = reader_routes();
-    let got = doc_routes(&doc_text());
-    let missing: Vec<&String> = want.iter().filter(|r| !got.contains(*r)).collect();
+    assert!(!want.is_empty(), "the reader lists public routes");
+    let got = doc_scan(&doc_text());
+    assert!(!got.listed.is_empty(), "the document lists operations");
+    assert!(
+        got.other.is_empty(),
+        "the document names methods the reader cannot list: {:?}",
+        got.other
+    );
+    let missing: Vec<&String> = want.iter().filter(|r| !got.listed.contains(*r)).collect();
     assert!(
         missing.is_empty(),
         "the document leaves out the routes the router answers: {missing:?}"
@@ -75,17 +102,68 @@ fn the_document_lists_every_route_the_router_answers() {
 #[test]
 fn the_document_names_no_route_the_router_does_not_answer() {
     let want = reader_routes();
-    let got = doc_routes(&doc_text());
-    let extra: Vec<&String> = got.iter().filter(|r| !want.contains(*r)).collect();
+    let got = doc_scan(&doc_text());
+    let extra: Vec<&String> = got.listed.iter().filter(|r| !want.contains(*r)).collect();
     assert!(
         extra.is_empty(),
         "the document names routes the router does not answer: {extra:?}"
     );
 }
 
-/// Every `$ref` names a document in `api/`, and the samples pass the
-/// schemas named there: the document describes the answers the code
-/// keeps, not another contract.
+/// OpenAPI 3.1 requires a path parameter for every `{name}` in a path key.
+/// The line checks above cannot see that, so this one walks the path items.
+#[test]
+fn every_templated_path_declares_its_parameters() {
+    let text = doc_text();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut checked = 0;
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i] == "components:" {
+            break;
+        }
+        let is_path = lines[i]
+            .strip_prefix("  ")
+            .filter(|r| !r.starts_with(' '))
+            .and_then(|r| r.strip_suffix(':'))
+            .is_some_and(|p| p.starts_with('/'));
+        if !is_path {
+            i += 1;
+            continue;
+        }
+        let path = lines[i].trim().trim_end_matches(':');
+        let names = templates(path);
+        i += 1;
+        let mut item: Vec<&str> = Vec::new();
+        while i < lines.len() && lines[i].starts_with("    ") {
+            item.push(lines[i]);
+            i += 1;
+        }
+        if names.is_empty() {
+            continue;
+        }
+        checked += 1;
+        for n in &names {
+            assert!(
+                item.iter().any(|l| l.trim() == format!("- name: {n}")),
+                "{path} declares no path parameter {n}",
+            );
+        }
+        assert!(
+            item.iter().filter(|l| l.trim() == "in: path").count() >= names.len(),
+            "{path} declares {names:?} without an in: path for each",
+        );
+        assert!(
+            item.iter().filter(|l| l.trim() == "required: true").count() >= names.len(),
+            "{path} declares {names:?} without required: true for each",
+        );
+    }
+    assert!(checked > 0, "the document has templated paths to check");
+}
+
+/// Every `$ref` names a schema document in `api/` (a sample read as a
+/// schema accepts everything), and the samples pass the schemas: the
+/// document names the shapes the code keeps, not another contract.
 #[test]
 fn the_document_refs_hold_their_samples() {
     let root = root();
@@ -98,11 +176,12 @@ fn the_document_refs_hold_their_samples() {
                 .map(|r| r.trim_end_matches('"').to_owned())
         })
         .collect();
-    assert!(
-        !refs.is_empty(),
-        "the document refers to the schemas in api/"
-    );
+    assert!(!refs.is_empty(), "the document refers to the schemas in api/");
     for r in &refs {
+        assert!(
+            r.ends_with(".schema.json"),
+            "the document refers to api/{r}, which is not a schema document",
+        );
         assert!(
             root.join("api").join(r).is_file(),
             "the document names api/{r}, which is not there"
