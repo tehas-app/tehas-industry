@@ -29,6 +29,11 @@ model client, these are not.
   request may have run, so no next server is tried.
 - `gateway.head-timeout.json`: a server that never sends a head: when the
   head limit falls, the gateway's own 502, one record, no next server.
+- `gateway.400.cannot-forward.json`: the gateway's own 400, the request
+  builder refusing the call before it left: `proxy.rs` answers it where
+  the connection task used to panic. No `Config::parse` answer reaches
+  it, so the test sets a URL the parse refuses on a parsed config. No
+  call leaves.
 - `gateway.413.json`: a body past the bound: the gateway's own 413, with
   the whole body it refused. No call leaves; `proxy.rs` asserts the
   status, here the body is kept too.
@@ -49,11 +54,13 @@ model client, these are not.
   `content-length` on that wire are hyper's client's own, not the
   caller's, so they are not asked of here.
 
-Two arms of `handle` carry no sample because no setup reaches them: the
-400 "cannot forward this request" is the request builder's own error,
-which nothing hyper admits as a request can make, and the 502 "the model
-server's token cannot be sent" needs a token that `config` would accept,
-while `config` accepts only what a header value can hold.
+The 400 "cannot forward this request" of `handle` keeps its sample now,
+made by setting on a parsed config a server URL `Config::parse` refuses
+today, such as a path holding `<`: the arm is the backstop for a request
+the builder itself refuses, where the connection task used to panic
+(#2119). The 502 "the model server's token cannot be sent" carries no
+sample: no setup reaches it, as it needs a token that `config` would
+accept, while `config` accepts only what a header value can hold.
 
 A test fails when what it makes differs from the file here. When the
 change is meant, write them again:
