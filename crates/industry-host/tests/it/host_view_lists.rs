@@ -171,3 +171,47 @@ fn no_settings_still_ask_the_container() {
     assert!(load_view_lists(&f, None).is_empty());
     assert_eq!(f.port.calls(), [Call::Read(workshop(), lists())]);
 }
+
+/// The three names of one place cannot part: the unit the list poll runs
+/// in, the directory it writes, and the path the host reads. The
+/// workshop's unit, filled as `workshop_units` fills it, names the very
+/// directory this file's read is pinned to; the loop's unit names the
+/// host's state and the `loop` under it, filled by provision from the
+/// host's layout, not the workshop's directory.
+#[test]
+fn the_units_and_the_read_name_one_state() {
+    let units = service_containers::workshop::workshop_units("/etc/industry", "http://127.0.0.1:1");
+    let unit = units
+        .iter()
+        .find(|(name, _)| name == "industry-workshop.service")
+        .expect("the workshop unit is among them")
+        .1
+        .clone();
+    assert!(!unit.contains("@STATE@"), "the fill left a placeholder: {unit}");
+    let started = unit
+        .lines()
+        .find(|l| l.starts_with("ExecStart="))
+        .expect("the workshop unit runs something");
+    let state = started
+        .split_whitespace()
+        .skip_while(|a| *a != "--state")
+        .nth(1)
+        .expect("the workshop unit names its --state: {started}");
+    assert_eq!(
+        state,
+        service_containers::workshop::STATE,
+        "the poll's directory parted from the reader's: {started}"
+    );
+    // The loop keeps its state under the host's own, filled by provision
+    // from the host's layout: the same placeholder word, a different
+    // filler, so the loop's unit must not name the workshop's directory.
+    let loop_unit = include_str!("../../../../deploy/system/industry-loop.service");
+    assert!(
+        loop_unit.contains("--state @STATE@/loop"),
+        "the loop's --state parted: {loop_unit}"
+    );
+    assert!(
+        !loop_unit.contains(service_containers::workshop::STATE),
+        "the loop's unit reached into the workshop's state: {loop_unit}"
+    );
+}
