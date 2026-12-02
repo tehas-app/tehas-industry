@@ -149,11 +149,7 @@ async fn main() -> ExitCode {
         live.clone(),
         gateway::live::EVERY,
     ));
-    serve_exit(
-        Gateway::new(config, tx, live)
-            .serve(listener)
-            .await,
-    )
+    serve_exit(Gateway::new(config, tx, live).serve(listener).await)
 }
 
 /// The exit a finished serving maps to: a serving that could not start,
