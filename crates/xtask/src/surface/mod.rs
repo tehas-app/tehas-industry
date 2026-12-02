@@ -1045,8 +1045,14 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
     // never asks about the read key, an unguarded accepting arm accepts
     // another pool's key, a lookup whose result goes nowhere guards
     // nothing, and a refusal that is not the check's answer answers
-    // nothing.
-    if caller_check(arm.block) {
+    // nothing. The guard compares against `pool`, so the name must hold
+    // one meaning: where the handler binds `pool` at all it binds it
+    // once, its initializer the pools lookup; a shadowed or foreign
+    // `pool` leaves the comparison about a value the source cannot
+    // name. Where the handler never binds the name, only the types can
+    // say what the guard compares, and this reader says so instead of
+    // seeing more than a source read can see.
+    if caller_check(arm.block) && pool_bound_once(&arm.sig, arm.block) {
         all.insert("gateway-header authorization".to_owned());
     }
     #[derive(Default)]
@@ -1269,31 +1275,41 @@ fn calls_path_in(block: &syn::Block, words: &'static [&'static str]) -> bool {
     v.1
 }
 
-/// Whether `body` returns the caller check's refusal: a `return` of a
-/// `refuse` call carrying `StatusCode::UNAUTHORIZED` and the pinned answer.
+/// Whether `body` is the arm that returns the caller check's refusal: a
+/// `return` of a `refuse` call carrying `StatusCode::UNAUTHORIZED` and
+/// the pinned answer, standing at the arm body's top level - its
+/// statement sequence or its tail. A refusal a nested `if`, loop or
+/// `match` returns answers its own branch, not the arm: the arm that
+/// yields the caller on the path that skips it is an accepting arm and
+/// keeps the guard rule.
 fn returns_refusal(body: &Expr) -> bool {
-    struct V(bool);
-    impl<'a> Visit<'a> for V {
-        fn visit_expr_return(&mut self, r: &'a syn::ExprReturn) {
-            if let Some(Expr::Call(c)) = r.expr.as_deref()
-                && path_ends_with(&c.func, &["refuse"])
-                && c.args
-                    .iter()
-                    .any(|a| path_ends_with(a, &["StatusCode", "UNAUTHORIZED"]))
-                && c.args.iter().any(|a| {
-                    matches!(a, Expr::Lit(syn::ExprLit {
-                        lit: Lit::Str(s), ..
-                    }) if s.value() == CALLER_REFUSAL)
-                })
-            {
-                self.0 = true;
+    match body {
+        Expr::Return(r) => refusal_return(r),
+        Expr::Block(b) => b.block.stmts.iter().any(|s| match s {
+            syn::Stmt::Expr(e, _) | syn::Stmt::Semi(e, _) => {
+                matches!(e, Expr::Return(r) if refusal_return(r))
             }
-            syn::visit::visit_expr_return(self, r);
-        }
+            _ => false,
+        }),
+        _ => false,
     }
-    let mut v = V(false);
-    v.visit_expr(body);
-    v.0
+}
+
+/// Whether `r` is a `return` of a `refuse` call carrying
+/// `StatusCode::UNAUTHORIZED` and the pinned answer.
+fn refusal_return(r: &syn::ExprReturn) -> bool {
+    let Some(Expr::Call(c)) = r.expr.as_deref() else {
+        return false;
+    };
+    path_ends_with(&c.func, &["refuse"])
+        && c.args
+            .iter()
+            .any(|a| path_ends_with(a, &["StatusCode", "UNAUTHORIZED"]))
+        && c.args.iter().any(|a| {
+            matches!(a, Expr::Lit(syn::ExprLit {
+                lit: Lit::Str(s), ..
+            }) if s.value() == CALLER_REFUSAL)
+        })
 }
 
 /// Whether an accepting arm is guarded against another pool's key: a
@@ -1301,6 +1317,9 @@ fn returns_refusal(body: &Expr) -> bool {
 /// `.pool` with the request pool, `pool`, at `.name`. Every accepting
 /// arm must satisfy this; an arm list that only refuses has no
 /// accepting arm to guard, and the caller check asks for one separately.
+/// What `pool.name` really is stands outside this source read:
+/// [`pool_bound_once`] pins the name to the pools lookup where the
+/// handler binds it, and where it does not, only the types can tell.
 fn guards_bound_pool(a: &syn::Arm) -> bool {
     let Some((_, guard)) = &a.guard else {
         return false;
@@ -1316,6 +1335,70 @@ fn guards_bound_pool(a: &syn::Arm) -> bool {
     };
     (field_on_named(&b.left, "pool", &bound) && field_on_named(&b.right, "name", "pool"))
         || (field_on_named(&b.right, "pool", &bound) && field_on_named(&b.left, "name", "pool"))
+}
+
+/// The single meaning of the name the guards compare against. Where the
+/// handler binds `pool` at all - the signature or the body - it binds it
+/// exactly once, and that binding's initializer is the pools lookup, a
+/// `.get` on a receiver ending in `pools`. A second binding shadows the
+/// lookup's value and a foreign one replaces it, leaving the guard's
+/// request-pool side comparing fields of a value the source cannot name.
+/// Where the handler never binds the name, only the types can say what
+/// the guard compares, and [`caller_check`]'s comment says so rather
+/// than pretending a source read can see it.
+fn pool_bound_once(sig: &syn::Signature, block: &syn::Block) -> bool {
+    struct Counter(usize);
+    impl<'a> Visit<'a> for Counter {
+        fn visit_pat_ident(&mut self, i: &'a syn::PatIdent) {
+            if i.ident == "pool" {
+                self.0 += 1;
+            }
+            syn::visit::visit_pat_ident(self, i);
+        }
+    }
+    let mut c = Counter(0);
+    for arg in &sig.inputs {
+        arg.visit_with(&mut c);
+    }
+    block.visit_with(&mut c);
+    if c.0 == 0 {
+        return true;
+    }
+    if c.0 != 1 {
+        return false;
+    }
+    // The one binding must be a local whose initializer is the lookup.
+    #[derive(Default)]
+    struct Locals<'a>(Vec<&'a syn::Local>);
+    impl<'a> Visit<'a> for Locals<'a> {
+        fn visit_local(&mut self, l: &'a syn::Local) {
+            let mut b = Counter(0);
+            l.pat.visit_with(&mut b);
+            if b.0 > 0 {
+                self.0.push(l);
+            }
+            syn::visit::visit_local(self, l);
+        }
+    }
+    let mut locals = Locals::default();
+    block.visit_with(&mut locals);
+    let [one] = locals.0.as_slice() else {
+        return false;
+    };
+    one.init.as_ref().is_some_and(|i| pools_lookup(&i.expr))
+}
+
+/// Whether `e` is the pools lookup: a call to `.get` whose receiver
+/// ends in `pools`, like `gw.config.pools.get(pool_name)`.
+fn pools_lookup(e: &Expr) -> bool {
+    let Expr::MethodCall(m) = e else {
+        return false;
+    };
+    m.method == "get"
+        && match &*m.receiver {
+            Expr::Field(f) => matches!(&f.member, syn::Member::Named(n) if n == "pools"),
+            other => path_ends_with(other, &["pools"]),
+        }
 }
 
 /// The single name a pattern binds, the `c` of `Some(c)`: the guard may
