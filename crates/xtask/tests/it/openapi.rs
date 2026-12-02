@@ -417,7 +417,17 @@ fn says(text: &str, file: &str, n: u16) -> bool {
 /// The text of `func`'s body, braces matched: a reading heuristic for
 /// the file and name the table itself names.
 fn fn_text<'a>(text: &'a str, func: &str) -> Option<&'a str> {
-    let at = text.find(&format!("fn {func}("))?;
+    // The name, then the signature: `(` of plain args or `<` of generics.
+    let needle = format!("fn {func}");
+    let mut from = 0;
+    let at = loop {
+        let found = text[from..].find(&needle)? + from;
+        let next = text[found + needle.len()..].chars().next()?;
+        if next == '(' || next == '<' {
+            break found;
+        }
+        from = found + needle.len();
+    };
     let open = at + text[at..].find('{')?;
     let mut depth = 0usize;
     for (i, c) in text[open..].char_indices() {
@@ -508,6 +518,20 @@ fn every_operation_declares_the_key_of_its_door() {
     assert!(checked > 20, "the operations checked: {checked}");
 }
 
+/// The answers a door borrows from a helper it calls: the token the
+/// door's text names, the helper's file, and the function whose text
+/// says the fault where the file holds more than the helper.
+const SHARED: [(&str, &str, Option<&str>); 2] = [
+    // The secret check, whose statuses the wizard's API owns.
+    ("wizard_api::", "crates/workshop/src/wizard_api.rs", None),
+    // The body-size gate every JSON door reads its body through.
+    (
+        "read_body(",
+        "crates/workshop/src/web.rs",
+        Some("read_body_up_to"),
+    ),
+];
+
 /// Every fault a gated operation documents is said by the code that
 /// answers it: mapped through the table, the literal stands in the
 /// function's text or, where the answer is shared, in its file.
@@ -531,20 +555,24 @@ fn the_documented_faults_answer_in_the_code() {
                 {
                     return true;
                 }
-                // The Obeya door borrows some faults from the wizard's
-                // API helper: where a file says so, the helper's
-                // spelling answers for it too.
-                text.contains("wizard_api::") && {
+                // A door may borrow a fault's answer from a helper it
+                // calls: where its own text names the token, the
+                // helper's spelling answers for it too. The names are
+                // gathered before, so the text is read once.
+                let borrowed: Vec<(&str, Option<&str>)> = SHARED
+                    .iter()
+                    .filter(|(token, _, _)| text.contains(token))
+                    .map(|(_, helper, body_of)| (*helper, *body_of))
+                    .collect();
+                borrowed.into_iter().any(|(helper, body_of)| {
                     let w = texts
-                        .entry("crates/workshop/src/wizard_api.rs")
-                        .or_insert_with(|| {
-                            std::fs::read_to_string(
-                                root().join("crates/workshop/src/wizard_api.rs"),
-                            )
-                            .unwrap()
-                        });
-                    says(w, "crates/workshop/src/wizard_api.rs", *n)
-                }
+                        .entry(helper)
+                        .or_insert_with(|| std::fs::read_to_string(root().join(helper)).unwrap());
+                    match body_of {
+                        Some(f) => fn_text(w, f).is_some_and(|b| says(b, helper, *n)),
+                        None => says(w, helper, *n),
+                    }
+                })
             });
             assert!(
                 found,
