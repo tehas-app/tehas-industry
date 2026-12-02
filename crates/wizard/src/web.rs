@@ -931,28 +931,21 @@ impl<M: Model + 'static> App<M> {
         .await
     }
 
+    /// Answers one request through the route table: the entry the
+    /// tests call. The wire goes through [`App::serve`], which hands
+    /// its connections to the same table, so what the arms answer is
+    /// what the wire carries (#2091, #2191).
     pub async fn handle<B>(self: Arc<Self>, req: Request<B>) -> Response<Out>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        let method = req.method().clone();
-        let path = req.uri().path().to_owned();
-        let parts = site::segments(&path);
-        // A HEAD on the page side answers here, before the table: every
-        // arm takes GET and gives the rest the page 404, and axum's
-        // route future empties the body of any HEAD it answers at the
-        // top level (its RouteFuture poll), while the kept sample pins
-        // the body in-process. hyper never sent a HEAD body on the wire,
-        // so what the client sees does not change. A HEAD on the api
-        // side is an api answer, not a page answer, and goes to the
-        // table with the rest.
-        if method == Method::HEAD && !api_shape(&parts) {
-            return page_gone();
-        }
-        // Everything else answers from the route table (#2091): the page
+        // Everything answers from the route table (#2091): the page
         // arms, and every api path through one arm that hands the call
-        // to [`App::api`].
+        // to [`App::api`]. A HEAD on the page side rides with the rest:
+        // no arm takes it, the page 404 answers it, and the table's
+        // route future empties the HEAD body, as hyper never sent one
+        // on the wire (#2191).
         let mut svc = Arc::unwrap_or_clone(self.table());
         let (parts, body) = req.into_parts();
         let areq = AxumRequest::from_parts(parts, axum::body::Body::new(body));

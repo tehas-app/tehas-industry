@@ -408,8 +408,8 @@ async fn the_page_side_answers_as_it_does() {
         &w.ask("HEAD", "/f/acme", None).await,
     );
     // The health line answers GET with 200 and HEAD with the same 404
-    // every other method gets it: no arm takes HEAD, before the table
-    // and after it.
+    // every other method gets it: no arm takes HEAD, and the table's
+    // route future empties the HEAD body (#2191).
     check(
         "wizard.head.health.json",
         &w.ask_sessionless("HEAD", "/health").await,
