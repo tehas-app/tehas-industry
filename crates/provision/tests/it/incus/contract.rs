@@ -7,10 +7,10 @@
 use std::time::Duration;
 
 use provision::{
-    backend::Output, Boot, Bridge, Ended, Fault, GuestCommand, GuestPath, HostPath, How,
-    IncusMachines, Keep, Kind, Line, MachineHost, MachineName, MachineSpec, MachineState, Machines,
-    Nic, Presence, Refusal, Replay, RootUsage, Run, Sample, Size, Target, Transport, UserName,
-    Version, Who,
+    Boot, Bridge, Ended, Fault, GuestCommand, GuestPath, HostPath, How, IncusMachines, Keep, Kind,
+    Line, MachineHost, MachineName, MachineSpec, MachineState, Machines, Nic, Presence, Refusal,
+    Replay, RootUsage, Run, Sample, Size, Target, Transport, UserName, Version, Who,
+    backend::Output,
 };
 
 fn floor() -> IncusMachines<Replay> {
@@ -405,12 +405,7 @@ fn a_capped_answer_that_counted_no_error_still_faces_the_cap() {
     struct Countless;
 
     impl Transport for Countless {
-        fn call(
-            &self,
-            _line: &Line,
-            _stdin: Option<&[u8]>,
-            _how: How,
-        ) -> std::io::Result<Output> {
+        fn call(&self, _line: &Line, _stdin: Option<&[u8]>, _how: How) -> std::io::Result<Output> {
             Ok(Output {
                 status: None,
                 stdout: Vec::new(),
