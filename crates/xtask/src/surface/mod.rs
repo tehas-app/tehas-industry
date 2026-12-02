@@ -1333,23 +1333,6 @@ fn refusal_return(r: &syn::ExprReturn) -> bool {
     false
 }
 
-/// Whether `r` is a `return` of a `refuse` call carrying
-/// `StatusCode::UNAUTHORIZED` and the pinned answer.
-fn refusal_return(r: &syn::ExprReturn) -> bool {
-    let Some(Expr::Call(c)) = r.expr.as_deref() else {
-        return false;
-    };
-    path_ends_with(&c.func, &["refuse"])
-        && c.args
-            .iter()
-            .any(|a| path_ends_with(a, &["StatusCode", "UNAUTHORIZED"]))
-        && c.args.iter().any(|a| {
-            matches!(a, Expr::Lit(syn::ExprLit {
-                lit: Lit::Str(s), ..
-            }) if s.value() == CALLER_REFUSAL)
-        })
-}
-
 /// Whether an accepting arm is guarded against another pool's key: a
 /// guard comparing the caller bound by the arm, `c` in `Some(c)`, at
 /// `.pool` with the request pool, `pool`, at `.name`. Every accepting
