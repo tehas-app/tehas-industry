@@ -131,4 +131,4 @@ url = "http://192.0.2.1:8480"
 # [fleet]
 # [fleet.acme]
 # factories = ["acme-web"]
-# tag = "v2.0.0"
+# tag = "v2.0.0-alpha.1"
