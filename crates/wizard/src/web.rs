@@ -569,8 +569,17 @@ impl<M: Model + 'static> App<M> {
             };
             return Arc::clone(&self).api(&call).await;
         }
-        // Everything that is not the api answers from the route table
-        // (#2091).
+        // A HEAD on the page side answers here, before the table: every
+        // arm takes GET and gives the rest the page 404, and axum's
+        // route future empties the body of any HEAD it answers at the
+        // top level (its RouteFuture poll), while the kept sample pins
+        // the body in-process. hyper never sent a HEAD body on the wire,
+        // so what the client sees does not change.
+        if method == Method::HEAD {
+            return page_gone();
+        }
+        // Everything that is not the api and not a HEAD answers from the
+        // route table (#2091).
         let mut svc = self
             .static_router
             .get_or_init(|| static_router::<M>())
