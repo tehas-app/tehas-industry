@@ -66,6 +66,7 @@ const ALL: &[&str] = &[
     "gateway.limit.put.json",
     "gateway.model.not-taken.json",
     "gateway.models.down.json",
+    "gateway.models.forwarded.json",
     "gateway.models.fanout.json",
     "gateway.models.passthrough.json",
     "gateway.models.refused-url.json",
@@ -695,6 +696,98 @@ async fn what_the_forwarder_sends_is_kept_as_a_sample() {
             "accept-encoding-dropped": get("accept-encoding").is_null(),
             "x-tehas-issue-dropped": get("x-tehas-issue").is_null(),
             "body": body,
+        }),
+    );
+}
+
+/// The models road prepares its upstream headers of its own (#2180), so
+/// it is pinned the same way: the caller's key became the pool's token,
+/// the headers the gateway keeps for itself did not arrive, and the key's
+/// own bytes are nowhere the server saw, no header value and no body.
+#[tokio::test]
+async fn what_the_models_list_sends_upstream_is_kept_as_a_sample() {
+    // Two servers: the pool's token server, whose wire is kept as a
+    // sample, and a server with no token, which gets no key at all.
+    let up = upstream(MODELS_A).await;
+    let bare = upstream(MODELS_B).await;
+    let gw = gateway_at(&[
+        (
+            &format!("http://{}/v1", up.addr),
+            Some(&["chat", "coder", "vision"][..]),
+        ),
+        (
+            &format!("http://{}/v1", bare.addr),
+            Some(&["coder", "vision"][..]),
+        ),
+    ])
+    .await;
+    // The caller's key on the wire twice: putting the pool's token in is
+    // not enough, the strip must take every copy the caller sent, or a
+    // second one goes on with the bearer left to the first.
+    let answer = ask(
+        &gw,
+        "GET",
+        "/main/v1/models",
+        Some(KEY),
+        &[
+            ("x-trace", "keep-me"),
+            ("x-tehas-issue", "17"),
+            ("authorization", &format!("Bearer {KEY}")),
+        ],
+        "",
+    )
+    .await;
+    assert_eq!(answer["status"], 200, "{answer}");
+    let seen = up
+        .seen()
+        .into_iter()
+        .next()
+        .expect("the list call arrived");
+    let get = |k: &str| {
+        seen.headers
+            .get(k)
+            .and_then(|v| v.to_str().ok())
+            .map_or(Value::Null, |s| json!(s))
+    };
+    // The key's own bytes, in no value the server saw, body among them:
+    // the rule, not only its one header.
+    let mut wire: Vec<u8> = seen.body.to_vec();
+    for v in seen.headers.values() {
+        wire.extend_from_slice(v.as_bytes());
+    }
+    let key = KEY.as_bytes();
+    let key_shown = wire.windows(key.len()).any(|w| w == key);
+    assert!(!key_shown, "the caller's key reached the model server");
+    assert_eq!(get("authorization"), json!(format!("Bearer {TOKEN}")));
+    // The no-token server is where the strip is felt: nothing inserts a
+    // bearer there, so an unstripped key of the caller would go on whole.
+    let bare_seen = bare
+        .seen()
+        .into_iter()
+        .next()
+        .expect("the server with no token was asked too");
+    let mut bare_wire: Vec<u8> = bare_seen.body.to_vec();
+    for v in bare_seen.headers.values() {
+        bare_wire.extend_from_slice(v.as_bytes());
+    }
+    assert!(
+        !bare_wire.windows(key.len()).any(|w| w == key),
+        "the caller's key reached the server with no token"
+    );
+    assert!(
+        bare_seen.headers.get("authorization").is_none(),
+        "a server with no token was sent a key"
+    );
+    check(
+        "gateway.models.forwarded.json",
+        &json!({
+            "method": seen.method,
+            "path": seen.path,
+            "authorization": get("authorization"),
+            "x-trace": get("x-trace"),
+            "accept-encoding-dropped": get("accept-encoding").is_null(),
+            "x-tehas-issue-dropped": get("x-tehas-issue").is_null(),
+            "caller-key-dropped": !key_shown,
         }),
     );
 }
