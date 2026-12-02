@@ -716,8 +716,7 @@ fn the_documented_faults_answer_in_the_code() {
                 // helper's own answer stands for the door's.
                 answers(&text, file, func, *n)
                     || SHARED.iter().any(|(token, helper, called)| {
-                        text.contains(token)
-                            && answers(&file_of(helper), helper, called, *n)
+                        text.contains(token) && answers(&file_of(helper), helper, called, *n)
                     })
             });
             assert!(

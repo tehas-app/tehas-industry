@@ -416,10 +416,7 @@ async fn the_wizard_post_doors_answer_413_over_the_body_cap() {
             "/wizard/file",
             json!({"factory": FACTORY, "draft": "d", "title": "t"}),
         ),
-        (
-            "/wizard/withdraw",
-            json!({"factory": FACTORY, "number": 7}),
-        ),
+        ("/wizard/withdraw", json!({"factory": FACTORY, "number": 7})),
     ];
     for (path, base) in doors {
         let (status, v) = r
@@ -427,9 +424,7 @@ async fn the_wizard_post_doors_answer_413_over_the_body_cap() {
             .await;
         assert_eq!(status, 413, "{path}: {v}");
         assert_eq!(v["error"], "the request is too big", "{path}");
-        let (status, v) = r
-            .call("POST", path, Some(padded(base, BODY_MAX)))
-            .await;
+        let (status, v) = r.call("POST", path, Some(padded(base, BODY_MAX))).await;
         assert_ne!(status, 413, "{path}: the cap itself passes: {v}");
     }
 }

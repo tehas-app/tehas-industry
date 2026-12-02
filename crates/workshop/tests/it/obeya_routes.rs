@@ -5983,11 +5983,7 @@ async fn the_obeya_post_doors_answer_413_over_the_body_cap() {
         )
         .await;
     assert_eq!(status, 413, "POST /obeya/take: {v}");
-    assert_eq!(
-        v["error"],
-        "the request is too big",
-        "POST /obeya/take"
-    );
+    assert_eq!(v["error"], "the request is too big", "POST /obeya/take");
     let (status, v) = r
         .send(
             "POST",
