@@ -604,24 +604,30 @@ impl Metered {
             return data;
         }
         let mut out = Vec::with_capacity(data.len());
-        for event in events.push(&data) {
-            if events.too_big() {
-                // The flush of the unfinished event: bytes, not an event.
-                // The call that crosses the bound says so itself: a stream
-                // that ends here leaves no later call to set it.
-                self.too_big = true;
-                self.usage = None;
-                out.extend_from_slice(&event);
-                continue;
+        for piece in events.push_pieces(&data) {
+            match piece {
+                usage::Piece::Whole(event) => {
+                    let json = usage::event_json(&event);
+                    if let Some(u) = json.as_ref().and_then(usage::usage_of) {
+                        self.usage = Some(u);
+                    }
+                    if self.strip_usage && json.as_ref().is_some_and(usage::is_usage_only) {
+                        continue;
+                    }
+                    out.extend_from_slice(&event);
+                }
+                usage::Piece::Flushed(bytes) => {
+                    // The flush of the unfinished event: bytes, not an
+                    // event, out as they are. Only it escapes the reading
+                    // and the strip: a stream that ends at the bound
+                    // leaves no later call to say so. A usage read before
+                    // the bound is a part of an answer not all read: not
+                    // trusted.
+                    self.too_big = true;
+                    self.usage = None;
+                    out.extend_from_slice(&bytes);
+                }
             }
-            let json = usage::event_json(&event);
-            if let Some(u) = json.as_ref().and_then(usage::usage_of) {
-                self.usage = Some(u);
-            }
-            if self.strip_usage && json.as_ref().is_some_and(usage::is_usage_only) {
-                continue;
-            }
-            out.extend_from_slice(&event);
         }
         Bytes::from(out)
     }
