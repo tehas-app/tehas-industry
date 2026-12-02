@@ -141,7 +141,9 @@ impl<'a> Visit<'a> for Routes<'_> {
 /// `GET` of `get(h)`, `POST` of `post(h)`, `ANY` of `any(h)`.
 fn wrapper_method(arg: &Expr) -> Option<String> {
     let Expr::Call(call) = arg else { return None };
-    let Expr::Path(p) = &*call.func else { return None };
+    let Expr::Path(p) = &*call.func else {
+        return None;
+    };
     match p.path.get_ident()?.to_string().as_str() {
         "get" => Some("GET".to_owned()),
         "post" => Some("POST".to_owned()),
