@@ -1219,7 +1219,7 @@ fn cases() -> Vec<Case> {
             "chat take",
             "GET",
             CHAT,
-            &format!("/auth/take?code=%CHATCODE"),
+            "/auth/take?code=%CHATCODE",
             &[("cookie", "%CHATNONCE")],
             None,
         ),
