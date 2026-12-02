@@ -1,0 +1,39 @@
+# The industry's prototype
+
+`index.html` is the industry's prototype, as coding standard v3 rule R15
+asks: step 1 brings it up to the build. It shows today's industry pages as
+the build draws them (the landing page, sign-in, the chat, a ticket, a
+factory, its milestones, its releases and the ticket wizard) under Obeya's
+shell: its tokens, base, top bar, foot and addresses. The views' styles are
+the build's own files, inlined as they are.
+
+The room is Obeya's. Where a page leads into it, the prototype shows a stub
+that links to Obeya's prototype
+(<https://github.com/tehas-app/tehas-obeya/blob/main/prototype/index.html>).
+
+## Open it
+
+Open `index.html` in a browser, or serve this folder with any static
+server. Each view has an address after the `#`, such as
+`index.html#/factory/acme-web/milestones`. A sample world is chosen with
+`?sample=<name>`: `default`, `signed-out`, `empty-chat` or `unread`.
+
+## The oracle
+
+```
+cd prototype/oracle && npm ci && npm test
+```
+
+runs the scenarios in `oracle/scenarios.js` on the prototype, headless, in
+jsdom. Each is designed in the prototype only for now: the built run comes
+with the fixture mode (#2095).
+
+`oracle/kit/` is the oracle kit, vendored byte for byte from
+tehas-standard's `tools/oracle` at
+[a main commit](https://github.com/tehas-app/tehas-standard/tree/b7a2243a5cf1e71e0737d651f4a3a91aadbefd61/tools/oracle)
+(the kit has no tag yet), and `oracle/kit.sha256` is its hash list, taken
+with it. The repository is not on `.tehas/` yet, so the copy is made by
+hand; after the move (#2047), `dot_tehas.py sync` takes the kit and pins it. Each run checks the kit against that list first and refuses
+a kit file that differs. The workshop's tests run the same check
+(`crates/workshop/tests/it/prototype_kit.rs`), so a hand edit fails the gate
+too. Take a new kit and its list together; do not edit either here.
