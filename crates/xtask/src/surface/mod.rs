@@ -1426,6 +1426,13 @@ fn guards_bound_pool(a: &syn::Arm) -> bool {
 /// cannot name. Where the gate never binds the name, only the types can
 /// say what the guard compares, as [`guards_bound_pool`]'s doc says
 /// (#2221).
+///
+/// The writes this reads are a plain assignment to the name (a
+/// parenthesized place included) and the `mem::replace` and `mem::swap`
+/// calls on a mutable borrow of it. Passing `&mut pool` elsewhere is the
+/// named limit: seeing that needs dataflow this reader does not do. The
+/// pools lookup takes any single-name key; whether that key is the name
+/// the request gave stands outside this source read (#2228).
 fn pool_bound_once(sig: &syn::Signature, block: &syn::Block) -> bool {
     struct Counter(usize);
     impl<'a> Visit<'a> for Counter {
@@ -1463,6 +1470,22 @@ fn pool_bound_once(sig: &syn::Signature, block: &syn::Block) -> bool {
     let mut v = Assigned(0);
     block.visit_with(&mut v);
     if v.0 > 0 {
+        return false;
+    }
+    // A call that writes through a mutable borrow replaces the binding
+    // too (#2228).
+    struct Calls(usize);
+    impl<'a> Visit<'a> for Calls {
+        fn visit_expr_call(&mut self, c: &'a syn::ExprCall) {
+            if call_writes_pool(c) {
+                self.0 += 1;
+            }
+            syn::visit::visit_expr_call(self, c);
+        }
+    }
+    let mut calls = Calls(0);
+    block.visit_with(&mut calls);
+    if calls.0 > 0 {
         return false;
     }
     // The one binding must be a local whose initializer is the lookup.
@@ -1531,12 +1554,32 @@ fn bound_name(pat: &syn::Pat) -> Option<String> {
 }
 
 /// Whether `e` is the plain single-name place `name`, the left side of
-/// an assignment to that name rather than to one of its fields.
+/// an assignment to that name rather than to one of its fields. A place
+/// wrapped in parentheses is the same place (#2228).
 fn assigns_name(e: &Expr, name: &str) -> bool {
+    let mut e = e;
+    while let Expr::Paren(p) = e {
+        e = &p.expr;
+    }
     let Expr::Path(p) = e else {
         return false;
     };
     p.path.segments.len() == 1 && p.path.segments[0].ident == name
+}
+
+/// Whether the call writes to `pool` through a mutable borrow of the
+/// name: `mem::replace(&mut pool, x)` writes its first place, `mem::swap`
+/// either one. Any other callee taking `&mut pool` is the named limit of
+/// [`pool_bound_once`] (#2228).
+fn call_writes_pool(c: &syn::ExprCall) -> bool {
+    let borrow_pool = |a: &Expr| {
+        matches!(a, Expr::Reference(r)
+            if r.mut_token.is_some() && assigns_name(&r.expr, "pool"))
+    };
+    if path_ends_with(&c.func, &["mem", "replace"]) {
+        return c.args.first().is_some_and(borrow_pool);
+    }
+    path_ends_with(&c.func, &["mem", "swap"]) && c.args.iter().any(borrow_pool)
 }
 
 /// Whether `e` is a field access `.field` on a plain single-name base
