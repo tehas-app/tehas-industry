@@ -297,13 +297,16 @@ pub fn prepare_gaps(records: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Gaps, each with the tokens it was reconciled with, if it was.
+type Kept = Vec<(Gap, Option<u64>)>;
+
 /// The gaps beside `records` that hold or held a budget, oldest first, each
 /// with the tokens a person said it cost, or none while it waits to be
 /// reconciled. One closed with nothing lost is not among them. The loop
 /// reads them here, not only from `live.json`. None when there is no file:
 /// the gateway makes it when it starts, so the reader decides what that
 /// means (issue #2211).
-pub fn read_gaps(records: &Path) -> Result<Option<Vec<(Gap, Option<u64>)>>, String> {
+pub fn read_gaps(records: &Path) -> Result<Option<Kept>, String> {
     Ok(read_there(records)?.map(|book| {
         book.0
             .into_iter()
