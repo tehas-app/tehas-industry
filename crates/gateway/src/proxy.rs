@@ -10,8 +10,7 @@
 //! list of each server that answers, cut to the models it takes, so a
 //! factory that checks its models are offered sees every one of them.
 
-use std::convert::Infallible;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -19,14 +18,12 @@ use axum::extract::{Request as AxumRequest, State};
 use axum::routing::any;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::Incoming;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::client::legacy::Client;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::TokioExecutor;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use tower_service::Service;
 
 use crate::config::{Caller, Config, Server};
 use crate::limit;
@@ -73,9 +70,6 @@ pub struct Gateway {
     keyless: Client<net::Https, Full<Bytes>>,
     records: mpsc::UnboundedSender<Record>,
     live: InFlight,
-    /// The route table of #2091, built the first time an answer is asked
-    /// for and kept.
-    static_router: OnceLock<Router<Arc<Gateway>>>,
 }
 
 impl Gateway {
@@ -99,7 +93,6 @@ impl Gateway {
             keyless,
             records,
             live,
-            static_router: OnceLock::new(),
         })
     }
 
@@ -113,40 +106,44 @@ impl Gateway {
         }
     }
 
-    /// Answer connections on `listener` for ever.
+    /// Answer connections on `listener` for ever. The route table is the
+    /// server now (#2091): its own accept loop and HTTP/1 serving, and the
+    /// arms' answers are the whole replies. A connection the caller dropped
+    /// is not the gateway's error, and an accept error is not its death:
+    /// the next try answers again, as the hand-written loop did.
     pub async fn serve(self: Arc<Self>, listener: TcpListener) {
+        let socket = match listener.into_std() {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("accept: {e}");
+                return;
+            }
+        };
+        let table = static_router().with_state(Arc::clone(&self));
         loop {
-            let (stream, _) = match listener.accept().await {
-                Ok(c) => c,
+            // Serve takes its listener: every round is handed a fresh
+            // handle to this socket, in the nonblocking mode tokio wants.
+            let next = match socket.try_clone() {
+                Ok(l) => l,
                 Err(e) => {
                     eprintln!("accept: {e}");
                     continue;
                 }
             };
-            let gw = Arc::clone(&self);
-            tokio::spawn(async move {
-                let service = hyper::service::service_fn(move |req| Arc::clone(&gw).handle(req));
-                // A connection the caller dropped is not the gateway's error.
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(TokioIo::new(stream), service)
-                    .await;
-            });
-        }
-    }
-
-    async fn handle(self: Arc<Self>, req: Request<Incoming>) -> Result<Response<Out>, Infallible> {
-        // Everything answers from the route table (#2091). The table is
-        // always ready, and its answer is the whole reply.
-        let mut svc = self
-            .static_router
-            .get_or_init(static_router)
-            .clone()
-            .with_state(Arc::clone(&self));
-        let (parts, body) = req.into_parts();
-        let areq = AxumRequest::from_parts(parts, axum::body::Body::new(body));
-        match svc.call(areq).await {
-            Ok(r) => Ok(r),
-            Err(e) => match e {},
+            if let Err(e) = next.set_nonblocking(true) {
+                eprintln!("accept: {e}");
+                continue;
+            }
+            let next = match TcpListener::from_std(next) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("accept: {e}");
+                    continue;
+                }
+            };
+            if let Err(e) = axum::serve(next, table.clone().into_make_service()).await {
+                eprintln!("accept: {e}");
+            }
         }
     }
 }

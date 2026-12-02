@@ -805,7 +805,6 @@ dependencies = [
  "testing",
  "tokio",
  "toml",
- "tower-service",
 ]
 
 [[package]]
