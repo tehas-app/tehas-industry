@@ -2775,6 +2775,7 @@ dependencies = [
  "workshop-auth",
  "workshop-sessions",
  "workshop-sync",
+ "xtask",
  "zip",
 ]
 
