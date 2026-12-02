@@ -2457,7 +2457,7 @@ async fn a_limit_not_sent_again_counts_at_what_it_holds() {
         "{calls:?}"
     );
     assert!(
-        log.contains(&"b: limit held at 0: d's limit not yet lowered".to_owned()),
+        log.contains(&"b: limit held at 0: d's limit not yet expired".to_owned()),
         "{log:?}"
     );
 }

@@ -89,6 +89,10 @@ pub struct Memory {
     /// Each limit sent to a factory that may still last, taken or not: one
     /// whose send failed may have arrived. Only its expiry takes it out.
     may_last: BTreeMap<String, Vec<Sent>>,
+    /// The time of the loop's first turn. What it sent before a restart is
+    /// not known, so for as long as a limit may last after it, no increase
+    /// goes beside a factory it cannot read.
+    started: Option<Seconds>,
     /// The factories industry manages, from their answer to `tehas api
     /// --json`. Only an answer that lacks a needed feature takes one out: a
     /// turn that could not read a factory says nothing about what it can do,
@@ -766,8 +770,15 @@ pub async fn tick<B: Backend + Sync>(
         .collect();
     record_limits(&mut log, memory, now, &first, results, &BTreeSet::new());
     // A factory sent nothing in `rest` keeps the limit it has, so the cut
-    // cannot land on it.
+    // cannot land on it. A limit sent that may still last counts too: a
+    // reduction taken does not end what started under the one before it.
     let sending: BTreeSet<&str> = rest.iter().map(|(n, _)| n.as_str()).collect();
+    let may_last = |n: &str| {
+        memory
+            .may_last
+            .get(n)
+            .and_then(|l| l.iter().filter_map(|s| lasting(*s, now)).max())
+    };
     let places: BTreeMap<&str, Place> = settings
         .factories
         .keys()
@@ -782,27 +793,24 @@ pub async fn tick<B: Backend + Sync>(
             } else if statuses.contains_key(n) {
                 (Role::Kept, held.get(n).copied())
             } else {
-                // Not read: it may still hold the last limit sent to it.
-                let sent = memory
-                    .may_last
-                    .get(n)
-                    .and_then(|l| l.iter().filter_map(|s| lasting(*s, now)).max());
-                (Role::Unread, sent)
+                (Role::Unread, None)
             };
             let place = Place {
                 wanted: allowances.get(n).map_or(0, |a| a.cycles),
-                holds,
+                holds: holds.max(may_last(n)),
                 running: memory.saved.running.get(n).copied().unwrap_or(0),
                 role,
             };
             (n, place)
         })
         .collect();
+    let starting = now - *memory.started.get_or_insert(now) <= Seconds::from(LIMIT_FOR) + PERIOD;
     let cut = fit_limits(
         settings,
         memory.cpus,
         &allowances,
         &places,
+        starting,
         &mut rest,
         &mut log,
     );
@@ -877,12 +885,14 @@ fn record_limits(
 }
 
 /// Cut the limits in `rest` to what each pool's ceiling leaves beside the
-/// factories sent nothing, and say why. Returns the factories cut.
+/// factories sent nothing, and say why. Returns the factories cut. While
+/// the loop is `starting`, a pool with a factory not read gets no increase.
 fn fit_limits(
     settings: &Settings,
     cpus: u32,
     allowances: &BTreeMap<String, Allowance>,
     places: &BTreeMap<&str, Place>,
+    starting: bool,
     rest: &mut [(&String, factory_api::LimitSet)],
     log: &mut Vec<String>,
 ) -> BTreeSet<String> {
@@ -906,7 +916,8 @@ fn fit_limits(
             )
         });
         let in_order: Vec<Place> = order.iter().map(|(_, _, p)| *p).collect();
-        let fitted = fit(pool.decision(cpus).ceiling, &in_order);
+        let hold = starting && in_order.iter().any(|p| p.role == Role::Unread);
+        let fitted = fit(pool.decision(cpus).ceiling, &in_order, hold);
         for ((f, a, _), cycles) in order.iter().zip(fitted) {
             if cycles >= a.cycles {
                 continue;
@@ -919,7 +930,7 @@ fn fit_limits(
             log.push(format!(
                 "{}: limit held at {cycles}: {}",
                 f.name,
-                held_by(&order)
+                held_by(&order, hold)
             ));
             cut.insert(f.name.clone());
         }
@@ -928,23 +939,28 @@ fn fit_limits(
 }
 
 /// What a cut waits for: the factories sent nothing that keep more than
-/// the decision gave them, by why.
-fn held_by(order: &[(&settings::Factory, &Allowance, Place)]) -> String {
-    let names = |role: Role| -> Option<String> {
+/// the decision gave them, by why, and on a start `hold` every one not read.
+fn held_by(order: &[(&settings::Factory, &Allowance, Place)], hold: bool) -> String {
+    let names = |role: Role, all: bool| -> Option<String> {
         let names: Vec<String> = order
             .iter()
-            .filter(|(_, _, p)| p.role == role && p.keeps() > p.planned())
+            .filter(|(_, _, p)| p.role == role && (all || p.keeps() > p.planned()))
             .map(|(f, _, _)| format!("{}'s", f.name))
             .collect();
         (!names.is_empty()).then(|| names.join(" and "))
     };
+    let unread = if hold {
+        "status not read since the loop started"
+    } else {
+        "status not read"
+    };
     [
-        (Role::Unconfirmed, "reduction not confirmed"),
-        (Role::Unread, "status not read"),
-        (Role::Kept, "limit not yet lowered"),
+        (Role::Unconfirmed, false, "reduction not confirmed"),
+        (Role::Unread, hold, unread),
+        (Role::Kept, false, "limit not yet expired"),
     ]
     .into_iter()
-    .filter_map(|(role, why)| Some(format!("{} {why}", names(role)?)))
+    .filter_map(|(role, all, why)| Some(format!("{} {why}", names(role, all)?)))
     .collect::<Vec<_>>()
     .join(" and ")
 }
@@ -1021,8 +1037,8 @@ fn is_reduction(cycles: u32, holds: Option<u32>) -> bool {
 /// the limits being sent, the last in the order first, and none below what
 /// it holds or runs now. A factory sent nothing is never cut. Only that
 /// excess is cut; a pool over its ceiling by what runs is the decision's to
-/// hold.
-fn fit(ceiling: u32, places: &[Place]) -> Vec<u32> {
+/// hold. On a start `hold` every limit being sent is cut to its floor.
+fn fit(ceiling: u32, places: &[Place], hold: bool) -> Vec<u32> {
     let planned: u64 = places.iter().map(|p| u64::from(p.planned())).sum();
     let keeps: u64 = places.iter().map(|p| u64::from(p.keeps())).sum();
     let mut over = keeps.saturating_sub(planned.max(u64::from(ceiling)));
@@ -1032,9 +1048,13 @@ fn fit(ceiling: u32, places: &[Place]) -> Vec<u32> {
             continue;
         }
         let floor = p.holds.unwrap_or(0).max(p.running).min(p.wanted);
-        let cut = u32::try_from(over.min(u64::from(p.wanted - floor))).unwrap_or(0);
+        let cut = if hold {
+            p.wanted - floor
+        } else {
+            u32::try_from(over.min(u64::from(p.wanted - floor))).unwrap_or(0)
+        };
         *cycles -= cut;
-        over -= u64::from(cut);
+        over = over.saturating_sub(u64::from(cut));
     }
     out
 }
