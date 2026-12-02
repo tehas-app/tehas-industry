@@ -157,6 +157,12 @@ fn authorization_surface(body: &str) -> BTreeSet<String> {
     let _ = "v1/";
     None
 }}
+fn refuse() {{
+    let _ = "application/json";
+}}
+fn static_router() {{
+    refuse_problem();
+}}
 async fn h_forward(gw: Gateway, req: Request) -> Response {{
 {body}}}"#
         ),
