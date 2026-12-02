@@ -123,6 +123,61 @@ fn a_gap_only_the_loop_holds_is_written_with_its_reconcile() {
     assert_eq!(again.status.code(), Some(64), "{}", said(&again));
 }
 
+/// The loop's latch is not closed while `live.json` says the records fail,
+/// or is stale: the gateway may still write that gap itself, and the tokens
+/// would count twice. It exits 75 and writes nothing, and reconciles once
+/// the gateway writes its records again (#2211).
+#[test]
+fn a_latch_is_not_reconciled_while_the_records_fail_or_live_json_is_stale() {
+    let d = TestDir::new("industry-reconcile-latch-untrusted");
+    let (state, records) = setup(&d);
+    let latched = "2026-10-17T13:00:00Z";
+    std::fs::write(
+        state.join("loop.json"),
+        format!(r#"{{"pools":{{}},"running":{{}},"gaps":[{{"from":"{latched}","lost":0}}]}}"#),
+    )
+    .unwrap();
+    let gaps = records.with_file_name("gaps.jsonl");
+    let before = std::fs::read_to_string(&gaps).unwrap();
+    let live = |at: &str, records: &str| {
+        std::fs::write(
+            records_live(&state),
+            format!(r#"{{"at":"{at}","in_flight":[],"records":{records}}}"#),
+        )
+        .unwrap();
+    };
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+
+    live(
+        &now,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{latched}","held":3,"lost":0}}"#
+        ),
+    );
+    let out = reconcile(&state, latched, "300");
+    assert_eq!(out.status.code(), Some(75), "{}", said(&out));
+    assert!(
+        said(&out).contains("cannot write its records"),
+        "{}",
+        said(&out)
+    );
+    assert_eq!(std::fs::read_to_string(&gaps).unwrap(), before);
+
+    live("2026-10-17T13:30:00Z", r#"{"lost":0}"#);
+    let out = reconcile(&state, latched, "300");
+    assert_eq!(out.status.code(), Some(75), "{}", said(&out));
+    assert_eq!(std::fs::read_to_string(&gaps).unwrap(), before);
+
+    live(&now, r#"{"lost":0}"#);
+    let out = reconcile(&state, latched, "300");
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+}
+
+/// `live.json` beside the gateway's records under the loop's `state`.
+fn records_live(state: &Path) -> PathBuf {
+    state.join("../gateway/live.json")
+}
+
 #[test]
 fn a_time_that_begins_no_gap_exits_64() {
     let d = TestDir::new("industry-reconcile-unknown");
