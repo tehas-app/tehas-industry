@@ -225,13 +225,13 @@ fn stream_ids(messages: &[Value]) -> BTreeSet<String> {
 
 /// The stream checks: only what a schema cannot say, the graph of the
 /// stream. The stream holds one root at least, so an answer draws
-/// something; every updateComponents carries exactly one, as the copied
-/// protocol words it; a root's kind may stand on a Surface; every child
-/// a component the stream sends; no id twice in one message, while a
-/// later update may resend an id and change that component, which the
-/// same protocol allows; three replies at most, so an answer never
-/// traps the person. The shape of each message is the schema's,
-/// checked above.
+/// something; the copied protocol asks one of the lists of a stream for
+/// a root, not every message, so an update may come without one; a
+/// root's kind may stand on a Surface; every child a component the
+/// stream sends; no id twice in one message, while a later update may
+/// resend an id and change that component, which the same protocol
+/// allows; three replies at most, so an answer never traps the person.
+/// The shape of each message is the schema's, checked above.
 fn stream_errors(c: &Value, messages: &[Value]) -> Vec<String> {
     let mut errors = Vec::new();
     let ids = stream_ids(messages);
@@ -239,15 +239,10 @@ fn stream_errors(c: &Value, messages: &[Value]) -> Vec<String> {
     for message in messages {
         let mut replies = 0;
         let mut sent: BTreeSet<String> = BTreeSet::new();
-        let mut message_roots = 0;
-        let mut updates = false;
         for kind in ["createSurface", "updateComponents"] {
             let Some(list) = message[kind]["components"].as_array() else {
                 continue;
             };
-            if kind == "updateComponents" {
-                updates = true;
-            }
             for component in list {
                 let Some(object) = component.as_object() else {
                     errors.push("a component is not an object".to_owned());
@@ -267,7 +262,6 @@ fn stream_errors(c: &Value, messages: &[Value]) -> Vec<String> {
                     .unwrap_or_default();
                 if id == "root" {
                     roots += 1;
-                    message_roots += 1;
                     // allowedParents is the catalog's own word, said in
                     // a keyword no JSON Schema check reads.
                     if let Some(parents) = c["components"][name]["allowedParents"].as_array()
@@ -305,11 +299,6 @@ fn stream_errors(c: &Value, messages: &[Value]) -> Vec<String> {
         }
         if replies > 3 {
             errors.push(format!("a reply set holds {replies}, three at most"));
-        }
-        if updates && message_roots != 1 {
-            errors.push(format!(
-                "an update carries {message_roots} roots, one is needed"
-            ));
         }
     }
     if roots == 0 {
@@ -655,10 +644,7 @@ fn room_stream() -> Vec<Value> {
                 "components": [
                     {"id": "when-1", "component": "Card",
                      "text": {"@call": "formatRelativeTime",
-                              "args": {"value": "2026-12-02T07:51:00Z"}}},
-                    {"id": "root", "component": "Card",
-                     "text": {"@path": "/answer"},
-                     "children": ["hold-1", "pr-1", "r-1", "r-2", "r-3", "when-1"]}
+                              "args": {"value": "2026-12-02T07:51:00Z"}}}
                 ]
             }
         }),
@@ -740,18 +726,16 @@ fn the_other_card_shapes_validate() {
 fn an_update_may_resend_a_component_by_id() {
     // The copied protocol lets updateComponents be sent many times to
     // change the tree, so a later message may repeat an id. Only the
-    // same message may not name an id twice. hold-1 comes back with
-    // its note moved to another line, and root with it, as the protocol
-    // words it: one of the update's components must be the root.
+    // same message may not name an id twice. The update carries hold-1
+    // alone, note moved to another line: the copied protocol asks one of
+    // the lists of a stream for a root, not every message, and the
+    // createSurface above already sent one.
     let mut stream = room_stream();
     stream.push(json!({
         "version": "1.0",
         "updateComponents": {
             "surfaceId": "answer-7",
             "components": [
-                {"id": "root", "component": "Card",
-                 "text": {"@path": "/answer"},
-                 "children": ["hold-1", "pr-1", "r-1", "r-2", "r-3", "when-1"]},
                 {"id": "hold-1", "component": "Act", "label": "Hold",
                  "note": {"@path": "/morning"},
                  "action": {"event": {"name": "hold",
@@ -760,6 +744,24 @@ fn an_update_may_resend_a_component_by_id() {
         }
     }));
     assert_valid("the resend", &stream);
+}
+
+#[test]
+fn an_update_may_come_without_a_root() {
+    // A partial update that only adds one new part needs no root of its
+    // own: the protocol words the root as a demand on the lists of a
+    // stream, and the rooted createSurface stands.
+    let mut stream = room_stream();
+    stream.push(json!({
+        "version": "1.0",
+        "updateComponents": {
+            "surfaceId": "answer-7",
+            "components": [
+                {"id": "late-1", "component": "Card", "text": "A word late."}
+            ]
+        }
+    }));
+    assert_valid("the rootless update", &stream);
 }
 
 #[test]
