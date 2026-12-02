@@ -975,6 +975,12 @@ its ceiling:
   after the loop starts, no factory in a pool is given more while a
   factory of that pool cannot be read.
 
+When you lower a pool's ceiling and a factory's lower limit does not
+arrive (`limit not set` in the log), another factory whose limit was sent
+less than a minute ago keeps it, and the pool can run over the new ceiling
+for up to a minute (#2213). Limits sent after that are cut to what the
+factories run until the failed one is taken or expires.
+
 The loop counts limits on the host's clock, which its factories share. A
 step of the clock between turns moves both, so it changes nothing. A
 forward step of more than 30 seconds inside one turn can free a slot early,

@@ -1060,9 +1060,12 @@ fn is_reduction(cycles: u32, holds: Option<u32>) -> bool {
 /// reduction was not confirmed, one not read, one whose limit is fresh.
 /// What those keep above what the decision gave them is taken back from
 /// the limits being sent, the last in the order first, and none below what
-/// it holds or runs now. A factory sent nothing is never cut. Only that
-/// excess is cut; a pool over its ceiling by what runs is the decision's to
-/// hold. On a start `hold` every limit being sent is cut to its floor.
+/// it holds or runs now. What is still over then, as when the ceiling was
+/// lowered while a reduction failed, is cut from them below what they hold,
+/// to what they run, so their old limits are not renewed. A factory sent
+/// nothing is never cut. Only that excess is cut; a pool over its ceiling by
+/// what runs is the decision's to hold. On a start `hold` every limit being
+/// sent is cut to its floor.
 fn fit(ceiling: u32, places: &[Place], hold: bool) -> Vec<u32> {
     let planned: u64 = places.iter().map(|p| u64::from(p.planned())).sum();
     let keeps: u64 = places.iter().map(|p| u64::from(p.keeps())).sum();
@@ -1080,6 +1083,18 @@ fn fit(ceiling: u32, places: &[Place], hold: bool) -> Vec<u32> {
         };
         *cycles -= cut;
         over = over.saturating_sub(u64::from(cut));
+    }
+    for (p, cycles) in places.iter().zip(out.iter_mut()).rev() {
+        if over == 0 {
+            break;
+        }
+        if p.role != Role::Sent {
+            continue;
+        }
+        let floor = p.running.min(*cycles);
+        let cut = u32::try_from(over.min(u64::from(*cycles - floor))).unwrap_or(0);
+        *cycles -= cut;
+        over -= u64::from(cut);
     }
     out
 }

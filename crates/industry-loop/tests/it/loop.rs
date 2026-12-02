@@ -1613,11 +1613,16 @@ fn limit(cycles: u32, reason: &str) -> String {
 
 pub(super) const T: i64 = 1_800_000_000;
 
+/// Neither factory holds a limit yet. (Two that each hold 1 under a
+/// ceiling of 1 are already over it: see
+/// `an_increase_is_cut_below_what_it_holds_while_a_reduction_fails`.)
 #[tokio::test]
 async fn priority_gets_the_slot_and_both_get_a_limit() {
+    let mut none = machine();
+    none.shown = shown(&json!({"state": "none"}));
     let fake = Fake::default()
-        .with("high", machine())
-        .with("normal", machine());
+        .with("high", none.clone())
+        .with("normal", none);
     let s = settings(1, &[("high", Priority::High), ("normal", Priority::Normal)]);
     let mut m = Memory::default();
 
@@ -2286,9 +2291,10 @@ async fn a_reduction_is_sent_before_the_rest() {
 }
 
 /// b holds 1 and would get 2; a's reduction from 2 failed. The pool is 1
-/// over, and b is cut, but not below the 1 it holds.
+/// over even at the 1 b holds, so b is cut below it, to the 0 it runs, and
+/// its limit of 1 is not renewed.
 #[tokio::test]
-async fn an_increase_is_not_cut_below_what_it_holds() {
+async fn an_increase_is_cut_below_what_it_holds_while_a_reduction_fails() {
     let fake = Fake::default()
         .with("a", holding(2, 0))
         .with("b", holding(1, 2));
@@ -2298,11 +2304,11 @@ async fn an_increase_is_not_cut_below_what_it_holds() {
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
     let calls = fake.take();
     assert!(
-        calls.contains(&format!("b: {}", limit(1, "the pool is full"))),
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
         "{calls:?}"
     );
     assert!(
-        log.contains(&"b: limit held at 1: a's reduction not confirmed".to_owned()),
+        log.contains(&"b: limit held at 0: a's reduction not confirmed".to_owned()),
         "{log:?}"
     );
     assert!(!m.sent.contains_key("b"));
