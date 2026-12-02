@@ -3230,6 +3230,42 @@ async fn the_pool_never_takes_more_than_its_ceiling_when_cycles_start_in_the_tur
     assert!(over.is_none(), "{over:?}");
 }
 
+/// Ceiling 1. a's limit of 1 takes 70 s to set, so it lands at T + 70 and
+/// lasts until T + 160; a is not read after. The loop counts it from when
+/// its send returned, so b is not given the slot while it may last.
+#[tokio::test(start_paused = true)]
+async fn a_limit_counts_from_when_its_send_returned() {
+    let s = settings(1, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut pool = Pool::new(&["a", "b"]);
+    let mut m = started_at(&pool.fake, &s, T - 300).await;
+    pool.real.get_mut("a").unwrap().waiting = 1;
+    pool.fake.slow.lock().unwrap().insert("a".to_owned(), 70);
+    let calls = pool.turn(&s, &mut m, T, &[], &[]).await;
+    assert_eq!(cycles_set(&calls, "a"), Some(1), "{calls:?}");
+    assert_eq!(pool.real["a"].arrived, [(1, T + 70)]);
+    pool.fake.slow.lock().unwrap().clear();
+    pool.real.get_mut("b").unwrap().waiting = 1;
+    for at in [70, 100, 130, 160, 190] {
+        let calls = pool.turn(&s, &mut m, T + at, &["a"], &[]).await;
+        assert_eq!(cycles_set(&calls, "b"), Some(0), "at T + {at}: {calls:?}");
+        assert!(pool.used(T + at) <= 1, "at T + {at}: {:?}", pool.real);
+    }
+    let calls = pool.turn(&s, &mut m, T + 220, &["a"], &[]).await;
+    assert_eq!(cycles_set(&calls, "b"), Some(1), "{calls:?}");
+}
+
+/// Sends that take up to a minute, so a turn can run past its period and
+/// its limits land late.
+#[tokio::test(start_paused = true)]
+async fn the_pool_never_takes_more_than_its_ceiling_when_sends_are_slow() {
+    let draws = Draws {
+        slow: 30,
+        ..Draws::default()
+    };
+    let over = fuzz(160, draws).await;
+    assert!(over.is_none(), "{over:?}");
+}
+
 #[tokio::test]
 async fn no_container_is_no_answer() {
     let fake = Fake::default();
