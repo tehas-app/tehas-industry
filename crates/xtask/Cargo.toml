@@ -22,6 +22,7 @@ settings = { path = "../settings" }
 site = { path = "../site" }
 
 [dev-dependencies]
+jsonschema = "0.64.0"
 testing = { path = "../testing" }
 
 [lints]
