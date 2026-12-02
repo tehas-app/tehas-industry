@@ -25,6 +25,7 @@ mod obeya_routes;
 mod pages;
 mod ports_fake;
 mod ports_forward;
+mod prototype_kit;
 mod program;
 mod record;
 mod route_snapshots;
