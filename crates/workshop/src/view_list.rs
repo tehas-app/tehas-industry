@@ -4,9 +4,11 @@
 //! a new view needs no release of the shell.
 //!
 //! The schema and its sample are `api/view-list.schema.json` and
-//! `api/view-list.sample.json`; the test that holds them to these types is
-//! `tests/it/view_list.rs`. The document is public: plugin builders write
-//! against it, so within [`LIST`] a field or a value is only added.
+//! `api/view-list.sample.json`; the test module at the foot of this file
+//! holds them to these types. The document is public: plugin builders write
+//! against it, so within [`LIST`] a field or a value is only added. The
+//! module is `pub(crate)` until the shell (#2098) reads the lists from
+//! outside the workshop.
 //!
 //! Fail closed: a list of another version is refused, not guessed. A view
 //! of a place kind or a for value this reader does not know is refused too,
@@ -117,5 +119,92 @@ fn list_version<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
         Err(serde::de::Error::custom(format!(
             "view-list list {v}, where this reader knows {LIST}"
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Audience, LIST, PlaceKind, SourceKind, ViewList};
+    use serde_json::{Value, json};
+    use testing::schema::check;
+
+    const SCHEMA: &str = include_str!("../../../api/view-list.schema.json");
+    const SAMPLE: &str = include_str!("../../../api/view-list.sample.json");
+
+    #[test]
+    fn the_sample_is_valid() {
+        let v = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+        let schema = serde_json::from_str::<Value>(SCHEMA).expect("schema");
+        let errors = check(&schema, &v);
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
+        assert_eq!(v["list"], LIST);
+    }
+
+    /// The check is not one that passes everything: a field the schema does
+    /// not name, another version, a missing field, and a place kind or a
+    /// for value outside the closed sets each fail it.
+    #[test]
+    fn the_schema_refuses_what_is_not_the_list() {
+        let schema = serde_json::from_str::<Value>(SCHEMA).expect("schema");
+
+        let mut extra = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+        extra["views"][0]["new"] = Value::Bool(true);
+        assert!(!check(&schema, &extra).is_empty(), "extra passed");
+
+        let mut other = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+        other["list"] = 2.into();
+        assert!(!check(&schema, &other).is_empty(), "other passed");
+
+        let mut lacks = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+        lacks["views"][0].as_object_mut().unwrap().remove("for");
+        assert!(!check(&schema, &lacks).is_empty(), "lacks passed");
+
+        let mut kind = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+        kind["views"][0]["place"]["kind"] = "sidebar".into();
+        assert!(!check(&schema, &kind).is_empty(), "kind passed");
+
+        let mut audience = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+        audience["views"][0]["for"] = "everyone signed in".into();
+        assert!(!check(&schema, &audience).is_empty(), "audience passed");
+    }
+
+    /// Every field of the sample goes through the typed shape and comes out
+    /// as it went in.
+    #[test]
+    fn the_reader_round_trips_the_sample() {
+        let list: ViewList = serde_json::from_str(SAMPLE).expect("a list");
+        assert_eq!(list.part, "obeya");
+        assert_eq!(list.views[0].place.kind, PlaceKind::FactoryTab);
+        assert_eq!(list.views[0].source.kind, SourceKind::Surface);
+        assert_eq!(list.views[0].audience, Audience::RepositoryReaders);
+        assert_eq!(
+            serde_json::to_value(&list).unwrap(),
+            serde_json::from_str::<Value>(SAMPLE).expect("sample")
+        );
+    }
+
+    /// A reader takes only its version and its kinds, naming what it refused.
+    #[test]
+    fn a_reader_takes_only_what_it_knows() {
+        for other in [0, 2] {
+            let mut v = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+            v["list"] = other.into();
+            let e = serde_json::from_value::<ViewList>(v)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains(&format!("view-list list {other}")), "{e}");
+        }
+        let mut kind = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+        kind["views"][0]["place"] = json!({"kind": "sidebar", "order": 1});
+        assert!(
+            serde_json::from_value::<ViewList>(kind).is_err(),
+            "a place kind outside the set read"
+        );
+        let mut audience = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+        audience["views"][0]["for"] = "everyone signed in".into();
+        assert!(
+            serde_json::from_value::<ViewList>(audience).is_err(),
+            "a for value outside the set read"
+        );
     }
 }
