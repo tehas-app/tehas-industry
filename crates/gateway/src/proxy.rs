@@ -111,11 +111,13 @@ impl Gateway {
     /// arms' answers are the whole replies. A connection the caller dropped
     /// is not the gateway's error, and an accept error is not its death:
     /// the serving's own loop sleeps and accepts again inside itself, as
-    /// the hand-written loop did, so it does not return to be handed a
+    /// the hand-written loop did. `axum::serve` is handed no shutdown and
+    /// its run answers never: the serving does not return to be handed a
     /// fresh socket. What ends the serving is the socket never reaching
     /// that loop: each step that hands it over names itself in the error
-    /// and the command says it and exits failed, and a serving that ever
-    /// does return is said the same way (#2182).
+    /// and the command says it and exits failed. The command keeps the
+    /// never-happening return as a guard: a serving that ever does return
+    /// is said like a stopped one and exits failed too (#2182, #2191).
     pub async fn serve(self: Arc<Self>, listener: TcpListener) -> Result<(), String> {
         let socket = listener
             .into_std()
