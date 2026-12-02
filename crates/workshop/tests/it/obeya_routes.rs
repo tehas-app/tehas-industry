@@ -2809,6 +2809,429 @@ async fn where_write_access_cannot_be_told_a_comment_is_held_as_an_answer() {
     assert!(r.tracker.writes().is_empty());
 }
 
+/// The body of `POST .../ticket/<n>/comment` with a key: the person's
+/// words, an answer to the millwright's ask, and the key Obeya gives the
+/// press so a repeat is not posted twice.
+fn asked_with_key(text: &str, key: &str) -> Value {
+    json!({"text": text, "answers_ask": true, "key": key})
+}
+
+#[tokio::test]
+async fn a_comment_with_a_key_repeated_posts_once_and_answers_the_first_url() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let first = body["url"].as_str().unwrap().to_owned();
+    assert!(!first.is_empty(), "{body}");
+    let writes = r.tracker.writes();
+    assert_eq!(writes.len(), 1, "the key pressed once");
+    assert_eq!(writes[0].1.comment, "One word.");
+    assert_eq!(writes[0].2, "jules", "written as the person");
+    // The same person, ticket and key again: the first press answers, and
+    // GitHub is not pressed a second time.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["url"], first, "the first press's url");
+    let writes = r.tracker.writes();
+    assert_eq!(writes.len(), 1, "one press in all: {writes:?}");
+}
+
+#[tokio::test]
+async fn a_comment_with_a_key_repeated_during_an_unfinished_press_posts_nothing_more() {
+    let r = rig().await;
+    let session = r.session().await;
+    // The first press does not come back: GitHub did not say whether it
+    // took the note, so the press ended without a url.
+    *r.tracker.refuse.lock().unwrap() = Some(Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::Maybe,
+    });
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_ne!(status, 200, "the unfinished press: {body}");
+    assert_eq!(body["url"], Value::Null, "{body}");
+    let pressed = r.tracker.writes().len();
+    // GitHub answers again; the same person presses the same key again
+    // while the first press has no end: nothing more is posted.
+    *r.tracker.refuse.lock().unwrap() = None;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 409, "the repeat: {body}");
+    assert_eq!(body["error"], workshop::web::KEY_ON_WAY);
+    let writes = r.tracker.writes();
+    assert_eq!(
+        writes.len(),
+        pressed,
+        "the repeat posted no second comment: {writes:?}"
+    );
+}
+
+/// A press the handler's own checks refuse before GitHub is pressed must
+/// leave no key behind: the same person with their own sign-in may press
+/// the key at once, as no press of it ever went.
+#[tokio::test]
+async fn a_comment_key_refused_without_the_persons_own_sign_in_leaves_no_claim() {
+    let r = rig().await;
+    // jules's access is read once with their token and kept; a sign-in
+    // that holds no token of theirs then reaches the press.
+    let _ = r.obeya(&r.session().await, "GET", "ticket/431", None).await;
+    let id = r
+        .auth
+        .session_for(Person::new("jules".into(), String::new()), now())
+        .unwrap();
+    let notoken = r.session_of(&format!("industry_session={id}")).await;
+    let (status, body) = r
+        .obeya(
+            &notoken,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], workshop_sync::ticket_chat::NO_OWN_SIGN_IN);
+    // The refusal took no press and left no claim: the key presses now.
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "the key after the refused press: {status} {body}"
+    );
+    assert_ne!(body["url"], Value::Null, "{body}");
+    assert_eq!(r.tracker.writes().len(), 1, "one comment in all");
+}
+
+/// A `key` the handler will not take is a bad request before anything
+/// else: empty once trimmed, longer than the cap, or not a word at all.
+/// None of them reaches the claim or GitHub.
+#[tokio::test]
+async fn a_comment_key_said_wrong_is_a_bad_request() {
+    let r = rig().await;
+    let session = r.session().await;
+    for (key, says) in [
+        (json!(""), "the empty key"),
+        (json!("x".repeat(201)), "the key over the cap"),
+        (json!(7), "the key that is not a word"),
+    ] {
+        let (status, body) = r
+            .obeya(
+                &session,
+                "POST",
+                "ticket/431/comment",
+                Some(json!({"text": "One word.", "answers_ask": true, "key": key})),
+            )
+            .await;
+        assert_eq!(status, 400, "{says}: {body}");
+    }
+    assert!(r.tracker.writes().is_empty(), "nothing posted");
+}
+
+/// The ask's guard is asked of the issue before any claim: a keyed
+/// comment held by the ask leaves no key behind, so the press after it is
+/// held by the ask again, not by a claim that never pressed.
+#[tokio::test]
+async fn a_comment_with_a_key_held_by_the_ask_is_held_by_the_ask_again() {
+    let r = rig().await;
+    let session = r.session().await;
+    let asked = json!({"text": "Per account.", "key": "chat-9"});
+    let (status, body) = r
+        .obeya(&session, "POST", "ticket/431/comment", Some(asked.clone()))
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["error"],
+        "The millwright waits for an answer here. This comment will be taken as your answer."
+    );
+    let (status, body) = r
+        .obeya(&session, "POST", "ticket/431/comment", Some(asked))
+        .await;
+    assert_eq!(status, 409, "the press after the held one: {body}");
+    assert_eq!(
+        body["error"],
+        "The millwright waits for an answer here. This comment will be taken as your answer.",
+        "the ask holds it again: no claim was ever taken"
+    );
+    assert!(r.tracker.writes().is_empty(), "nothing posted");
+    // The held key is not spent: the same press that says it answers goes.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(json!({"text": "Per account.", "answers_ask": true, "key": "chat-9"})),
+        )
+        .await;
+    assert_eq!(status, 200, "the key after the ask: {body}");
+    assert_eq!(r.tracker.writes().len(), 1, "one comment in all");
+}
+
+/// A key that already posted answers its own address whatever the ticket
+/// and the sign-in have become since: the row is read first, before any
+/// guard or wall, so the lost 200 is answered at once and nothing is
+/// posted again.
+#[tokio::test]
+async fn a_comment_key_that_posted_answers_its_url_after_the_ticket_locks() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let first = body["url"].as_str().unwrap().to_owned();
+    // A cycle begins on the ticket: it is locked now.
+    r.tracker.world.clone().ticket(432, |t| {
+        t.mark(text::mark_of(label::READY))
+            .mark(text::mark_of(label::RUNNING))
+    });
+    // The press whose 200 was lost comes back: the comment is on GitHub,
+    // so the key answers its url and nothing is posted again.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "the retry of the posted key: {body}");
+    assert_eq!(body["url"], first, "the first press's url");
+    assert_eq!(r.tracker.writes().len(), 1, "one comment in all");
+}
+
+/// The same for the sign-in: a key that already posted answers its url to
+/// a session that holds no token of its own, as its comment is on GitHub
+/// already and the press is over.
+#[tokio::test]
+async fn a_comment_key_that_posted_answers_its_url_without_a_token() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let first = body["url"].as_str().unwrap().to_owned();
+    let id = r
+        .auth
+        .session_for(Person::new("jules".into(), String::new()), now())
+        .unwrap();
+    let notoken = r.session_of(&format!("industry_session={id}")).await;
+    let (status, body) = r
+        .obeya(
+            &notoken,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "the retry without a token: {body}");
+    assert_eq!(body["url"], first, "the first press's url");
+    assert_eq!(r.tracker.writes().len(), 1, "one comment in all");
+}
+
+#[tokio::test]
+async fn a_comment_key_from_another_person_is_a_different_entry() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let first = body["url"].as_str().unwrap().to_owned();
+    // Another person with the same key on the same ticket: their own
+    // press, not an answer from the first entry.
+    let id = r
+        .auth
+        .session_for(Person::new("teammate".into(), TOKEN.into()), now())
+        .unwrap();
+    let other = r.session_of(&format!("industry_session={id}")).await;
+    let (status, body) = r
+        .obeya(
+            &other,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_ne!(body["url"], first, "the other person pressed");
+    let theirs = body["url"].as_str().unwrap().to_owned();
+    let writes = r.tracker.writes();
+    assert_eq!(
+        writes.len(),
+        2,
+        "each person's key pressed once: {writes:?}"
+    );
+    assert_eq!(writes[1].1.comment, "One word.");
+    assert_eq!(writes[1].2, "teammate", "written as the person");
+    // Each person repeating their own key answers their own entry: the
+    // entries are kept apart by the login as well as the key.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["url"], first, "jules's own entry");
+    let (status, body) = r
+        .obeya(
+            &other,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["url"], theirs, "the teammate's own entry");
+    let writes = r.tracker.writes();
+    assert_eq!(
+        writes.len(),
+        2,
+        "each entry pressed once in all: {writes:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_comment_key_on_another_ticket_is_a_different_entry() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let first = body["url"].as_str().unwrap().to_owned();
+    // The same key on another ticket: its own press.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_ne!(body["url"], first, "the other ticket pressed");
+    let on_432 = body["url"].as_str().unwrap().to_owned();
+    let writes = r.tracker.writes();
+    assert_eq!(
+        writes.len(),
+        2,
+        "each ticket's key pressed once: {writes:?}"
+    );
+    assert_eq!(writes[1].0, 432);
+    // Repeating the key answers each ticket's own entry: the entries are
+    // kept apart by the ticket as well as the key.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["url"], first, "431's own entry");
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["url"], on_432, "432's own entry");
+    let writes = r.tracker.writes();
+    assert_eq!(
+        writes.len(),
+        2,
+        "each entry pressed once in all: {writes:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_comment_without_a_key_presses_as_today() {
+    let r = rig().await;
+    let session = r.session().await;
+    let asked = json!({"text": "One word.", "answers_ask": true});
+    let (status, body) = r
+        .obeya(&session, "POST", "ticket/431/comment", Some(asked.clone()))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = r
+        .obeya(&session, "POST", "ticket/431/comment", Some(asked))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let writes = r.tracker.writes();
+    assert_eq!(
+        writes.len(),
+        2,
+        "a keyless comment presses each time: {writes:?}"
+    );
+    assert!(
+        writes
+            .iter()
+            .all(|w| w.1.comment == "One word." && w.2 == "jules"),
+        "{writes:?}"
+    );
+}
+
 #[tokio::test]
 async fn every_route_wants_a_person_who_may_read_the_repository() {
     let r = rig().await;

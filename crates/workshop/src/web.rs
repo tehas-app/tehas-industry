@@ -71,6 +71,9 @@ mod ask;
 mod debug_output;
 mod fragments;
 mod obeya;
+// The 409 a held comment key answers, said by the tests through its owner
+// rather than a copy of the words.
+pub use obeya::KEY_ON_WAY;
 // The ticket pages' reads and presses through tehas's ports (I4 slice 17).
 pub(crate) mod ticket_port;
 use ticket_port::Pressed;
@@ -4384,6 +4387,42 @@ impl App {
         }
         let f = setup.factory.as_str();
         let login = person.login.as_str();
+        self.press_local_refusal(f, setup, n, person, action)?;
+        let issue = match self.read_issue(t, setup, n, Age::Now).await {
+            Ok(Some(i)) => i,
+            Ok(None) => return Err(Box::new(not_found())),
+            Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
+        };
+        check(&issue)?;
+        // A press of the same action GitHub took part of is finished first.
+        if let Some(cut) = self.cut_of(f, n, login, action)? {
+            return self
+                .finish_cut(t, setup, n, person, &cut, &issue, logs)
+                .await;
+        }
+        let step = self.state_refusal(f, n, setup, &issue, action, login)?;
+        if let queue::ticket::Action::Top = action
+            && let Err(r) = self.to_top(f, n).await
+        {
+            return Err(r);
+        }
+        self.write_press(t, setup, n, person, action, &step, None, logs)
+            .await
+    }
+
+    /// The walls a press meets that the ticket state says nothing of: the
+    /// labels-only wall of an unmanaged factory, the person's own sign-in,
+    /// and a press of the same action still waiting. The keyed comment
+    /// asks them before it claims its key, so a refusal there leaves no
+    /// claim behind.
+    fn press_local_refusal(
+        &self,
+        f: &str,
+        setup: &TicketSetup,
+        n: u64,
+        person: &auth::Person,
+        action: &queue::ticket::Action,
+    ) -> Result<(), Box<Response<Out>>> {
         if !setup.managed() && !matches!(action, queue::ticket::Action::Log { .. }) {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::LABELS_ONLY));
         }
@@ -4402,34 +4441,30 @@ impl App {
         {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::SENT));
         }
-        let issue = match self.read_issue(t, setup, n, Age::Now).await {
-            Ok(Some(i)) => i,
-            Ok(None) => return Err(Box::new(not_found())),
-            Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
-        };
-        check(&issue)?;
-        // A press of the same action GitHub took part of is finished first.
-        if let Some(cut) = self.cut_of(f, n, login, action)? {
-            return self
-                .finish_cut(t, setup, n, person, &cut, &issue, logs)
-                .await;
-        }
+        Ok(())
+    }
+
+    /// What the state of `issue` says of `action` as `login`: the waits,
+    /// the state itself, and what the rule makes of the press. A refusal
+    /// answers 409 with the why; the Ok answer is the step a press would
+    /// write. A press with a finishable cut never comes here: its end was
+    /// decided when it was first pressed, and the half-applied state it
+    /// left must not refuse its end.
+    fn state_refusal(
+        &self,
+        f: &str,
+        n: u64,
+        setup: &TicketSetup,
+        issue: &WorkItem,
+        action: &queue::ticket::Action,
+        login: &str,
+    ) -> Result<queue::ticket::Step, Box<Response<Out>>> {
         let (waits, unnamed, _) = self.waits_of(f, n);
-        let now_is = ticket_chat::item_state(&issue, setup.managed(), &waits, unnamed);
+        let now_is = ticket_chat::item_state(issue, setup.managed(), &waits, unnamed);
         if let Some(why) = ticket_chat::refused(&now_is, action, login, setup.takes_from(login)) {
             return Err(refuse(StatusCode::CONFLICT, &why));
         }
-        let step = match queue::ticket::act(&now_is, action, login) {
-            Ok(s) => s,
-            Err(why) => return Err(refuse(StatusCode::CONFLICT, &why)),
-        };
-        if let queue::ticket::Action::Top = action
-            && let Err(r) = self.to_top(f, n).await
-        {
-            return Err(r);
-        }
-        self.write_press(t, setup, n, person, action, &step, None, logs)
-            .await
+        queue::ticket::act(&now_is, action, login).map_err(|why| refuse(StatusCode::CONFLICT, &why))
     }
 
     /// An answer press on ticket `n` as `person`, decided by

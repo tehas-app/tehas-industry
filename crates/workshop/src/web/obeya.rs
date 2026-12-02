@@ -22,6 +22,7 @@ use workshop_sync::github::Speaker;
 use workshop_sync::milestones::{Kind, Offer, Offers, Press, Pressed, Refused, Sites, Stage};
 use workshop_sync::obeya as rules;
 use workshop_sync::obeya::says::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
+use workshop_sync::store::CommentKey;
 
 /// What a comment on a ticket with an open millwright ask is told first:
 /// posted, it would be taken as the answer.
@@ -35,6 +36,12 @@ pub const BOARD_STALE: &str =
 /// A filing pressed again while GitHub may still be making the first one.
 const FILING_UNDER_WAY: &str =
     "The last press may still be filing this ticket. Look for it before pressing File again.";
+/// A comment with this key was pressed and has no url yet, inside the
+/// pending window: its press may still be on its way, so the repeat posts
+/// nothing. Past the window the claim is taken over and a press may go.
+pub const KEY_ON_WAY: &str = "The comment with that key is already on its way.";
+/// How long an Obeya comment key may be, in bytes once trimmed.
+const COMMENT_KEY_MAX: usize = 200;
 /// A ticket the session console is asked of that is not open here.
 const NO_OPEN_TICKET: &str = "There is no such open ticket here.";
 /// A console the factory did not give.
@@ -1472,11 +1479,16 @@ impl App {
         self.obeya_ticket_saying(f, n, person, said).await
     }
 
-    /// `POST .../ticket/<n>/comment {"text", "answers_ask"}`: the person's
-    /// words, posted as theirs on the ticket. Where the millwright waits on
-    /// an answer, a comment would be taken as it, so it is posted only when
-    /// the request says it answers; otherwise the answer is 409 with the
-    /// ask, so Obeya can offer its choices.
+    /// `POST .../ticket/<n>/comment {"text", "answers_ask", "key"?}`: the
+    /// person's words, posted as theirs on the ticket. Where the millwright
+    /// waits on an answer, a comment would be taken as it, so it is posted
+    /// only when the request says it answers; otherwise the answer is 409
+    /// with the ask, so Obeya can offer its choices. With a `key`, Obeya's
+    /// own id for the press: a repeat of the same person, ticket and key
+    /// answers the first press's url and posts nothing more, a repeat of a
+    /// press with no end yet posts nothing while the claim is fresh and
+    /// answers 409, and a claim past the pending window presses again,
+    /// while a comment without a key presses every time, as before.
     async fn obeya_comment<B>(
         &self,
         f: &str,
@@ -1501,6 +1513,25 @@ impl App {
         if text.chars().count() > LOG_MAX {
             return error(StatusCode::BAD_REQUEST, "That is too long for one comment.");
         }
+        let key = match asked.get("key") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(k)) => {
+                let k = k.trim();
+                if k.is_empty() {
+                    return error(StatusCode::BAD_REQUEST, "The comment key is empty.");
+                }
+                if k.len() > COMMENT_KEY_MAX {
+                    return error(
+                        StatusCode::BAD_REQUEST,
+                        "That is too long for one comment key.",
+                    );
+                }
+                Some(k.to_owned())
+            }
+            Some(_) => {
+                return error(StatusCode::BAD_REQUEST, "The comment key is not a word.");
+            }
+        };
         let answers = asked["answers_ask"] == json!(true);
         let (t, setup, number) = match self.ticket_of(f, n) {
             Ok(x) => x,
@@ -1513,7 +1544,7 @@ impl App {
         // is now; one who commented since counts as not answering. The
         // person's own comment would count only if they may write; one who
         // may not posts an ordinary comment, which the millwright passes over.
-        let (writers, counts) = match self.read_issue(t, setup, number, Age::Now).await {
+        let (writers, counts, issue) = match self.read_issue(t, setup, number, Age::Now).await {
             Ok(Some(issue)) => {
                 let writers = self
                     .writers(
@@ -1525,11 +1556,70 @@ impl App {
                     Some(_) => self.would_answer(&setup.repo, &person.login).await,
                     None => false,
                 };
-                (writers, counts)
+                (writers, counts, issue)
             }
             Ok(None) => return not_found(),
             Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
         };
+        if let Some(key) = &key {
+            let login = person.login.as_str();
+            // The row is asked first, as a peek that writes nothing: a
+            // key that already posted answers its own address before any
+            // guard or wall, whatever the ticket state or the sign-in has
+            // since become, as the contract says. A row with no url yet
+            // answers nothing here.
+            match self.store.claim(f, number, login, key, now(), true) {
+                Ok(CommentKey::Posted(url)) => {
+                    return json_answer(StatusCode::OK, &json!({ "url": url }));
+                }
+                Ok(_) => {}
+                Err(e) => return *refuse(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            }
+            // The ask's guard, asked of the issue as read now and before
+            // any claim: a comment refused here leaves no key behind.
+            if counts
+                && !answers
+                && let Some(ask) = rules::item_open_ask(&issue, number, &setup.machine, &writers)
+            {
+                return json_answer(
+                    StatusCode::CONFLICT,
+                    &json!({ "error": ASK_WAITS, "ask": ask }),
+                );
+            }
+            // The press's own walls, asked before any claim like the
+            // ask's guard above: a press they refuse leaves no key behind.
+            if let Err(r) = self.press_local_refusal(f, setup, number, person, &action) {
+                return *r;
+            }
+            // The cut is read once: a press GitHub took part of finishes
+            // its own ending and the state is not asked of it, and the
+            // Pending answer below is decided by this same cut.
+            let cut = match self.cut_of(f, number, login, &action) {
+                Ok(c) => c,
+                Err(r) => return *r,
+            };
+            if cut.is_none()
+                && let Err(r) = self.state_refusal(f, number, setup, &issue, &action, login)
+            {
+                return *r;
+            }
+            match self.store.claim(f, number, login, key, now(), false) {
+                // The comment was posted: its own address answers, and
+                // GitHub is not pressed again.
+                Ok(CommentKey::Posted(url)) => {
+                    return json_answer(StatusCode::OK, &json!({ "url": url }));
+                }
+                // A press of this key ended without a url: only the press
+                // GitHub took part of may be finished, never a comment
+                // posted twice.
+                Ok(CommentKey::Pending) => match cut {
+                    Some(_) => {}
+                    None => return *refuse(StatusCode::CONFLICT, KEY_ON_WAY),
+                },
+                Ok(CommentKey::Claimed) => {}
+                Err(e) => return *refuse(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            }
+        }
         let guard = |issue: &WorkItem| match rules::item_open_ask(
             issue,
             number,
@@ -1546,7 +1636,16 @@ impl App {
             .press_on(t, setup, number, person, &action, None, guard)
             .await
         {
-            Ok(url) => json_answer(StatusCode::OK, &json!({ "url": url })),
+            Ok(url) => {
+                if let Some(key) = &key
+                    && let Err(e) = self
+                        .store
+                        .record(f, number, person.login.as_str(), key, &url)
+                {
+                    eprintln!("industry-workshop: {f}: #{number}: the comment key: {e}");
+                }
+                json_answer(StatusCode::OK, &json!({ "url": url }))
+            }
             Err(r) => *r,
         }
     }

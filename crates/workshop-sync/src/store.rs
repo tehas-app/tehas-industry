@@ -115,6 +115,15 @@ CREATE TABLE IF NOT EXISTS cut_presses (
     cut TEXT NOT NULL,
     PRIMARY KEY (factory, issue, login)
 );
+CREATE TABLE IF NOT EXISTS comment_keys (
+    factory TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    login TEXT NOT NULL,
+    key TEXT NOT NULL,
+    url TEXT,
+    at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (factory, issue, login, key)
+);
 CREATE TABLE IF NOT EXISTS holds (
     factory TEXT NOT NULL,
     issue INTEGER NOT NULL,
@@ -307,6 +316,19 @@ fn sqlerr(e: rusqlite::Error) -> String {
     format!("store: {e}")
 }
 
+/// What one Obeya comment's key was when the store was asked about it.
+/// See [`Store::claim`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommentKey {
+    /// The row was not there: this call claimed it, its press to make.
+    Claimed,
+    /// The row was there with no url, claimed within the pending window:
+    /// its press may still be on its way, or ended without one.
+    Pending,
+    /// The row was there with its url: the comment was posted.
+    Posted(String),
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Store, String> {
         let db = Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -330,6 +352,19 @@ impl Store {
                 "ALTER TABLE ticket_chat ADD COLUMN shaped INTEGER NOT NULL DEFAULT 0",
             )
             .map_err(sqlerr)?;
+        }
+        // A store made before a claim could age out gains its time column;
+        // rows without one read as aged, so their press may go again.
+        let keyed: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('comment_keys') WHERE name = 'at'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(sqlerr)?;
+        if keyed == 0 {
+            db.execute_batch("ALTER TABLE comment_keys ADD COLUMN at INTEGER NOT NULL DEFAULT 0")
+                .map_err(sqlerr)?;
         }
         Ok(Store {
             db: Mutex::new(db),
@@ -962,6 +997,129 @@ impl Store {
             .execute(
                 "DELETE FROM cut_presses WHERE factory = ?1 AND issue = ?2 AND login = ?3",
                 params![factory, issue_key(issue)?, login.to_ascii_lowercase()],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
+    /// Claims `key` as `login`'s Obeya comment key on `factory`'s `issue`
+    /// at `now`: [`CommentKey::Claimed`] when this call inserted the row or
+    /// took over one whose press ended without a url past
+    /// [`ticket_chat::PENDING_STALE`], [`CommentKey::Pending`] when a row
+    /// with no url is still inside that window, and [`CommentKey::Posted`]
+    /// with that url when it carried one. `ON CONFLICT DO NOTHING` keeps
+    /// two concurrent claims from both finding the row absent. `peek`
+    /// answers from the row as it stands and writes nothing, so the keyed
+    /// comment can ask it before any wall or guard: a key that already
+    /// posted answers its url whatever the ticket state or the sign-in has
+    /// since become, and a press the walls refuse leaves no row behind.
+    pub fn claim(
+        &self,
+        factory: &str,
+        issue: u64,
+        login: &str,
+        key: &str,
+        now: i64,
+        peek: bool,
+    ) -> Result<CommentKey, String> {
+        if peek {
+            let row = self
+                .db()
+                .query_row(
+                    "SELECT url FROM comment_keys
+                     WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND key = ?4",
+                    params![factory, issue_key(issue)?, login.to_ascii_lowercase(), key],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()
+                .map_err(sqlerr)?;
+            return Ok(match row {
+                Some(Some(url)) => CommentKey::Posted(url),
+                Some(None) => CommentKey::Pending,
+                None => CommentKey::Claimed,
+            });
+        }
+        let made = self
+            .db()
+            .execute(
+                "INSERT INTO comment_keys (factory, issue, login, key, url, at)
+                 VALUES (?1, ?2, ?3, ?4, NULL, ?5)
+                 ON CONFLICT (factory, issue, login, key) DO NOTHING",
+                params![
+                    factory,
+                    issue_key(issue)?,
+                    login.to_ascii_lowercase(),
+                    key,
+                    now
+                ],
+            )
+            .map_err(sqlerr)?;
+        if made == 1 {
+            return Ok(CommentKey::Claimed);
+        }
+        let row = self
+            .db()
+            .query_row(
+                "SELECT url, at FROM comment_keys
+                 WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND key = ?4",
+                params![factory, issue_key(issue)?, login.to_ascii_lowercase(), key],
+                |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()
+            .map_err(sqlerr)?;
+        let (url, at) = row.unwrap_or((None, 0));
+        if let Some(url) = url {
+            return Ok(CommentKey::Posted(url));
+        }
+        if now - at >= crate::ticket_chat::PENDING_STALE {
+            // A press of it ended without a url: the next call may make
+            // it. The one UPDATE takes the row only from the state just
+            // read, so two claims of one aged key leave one winner and
+            // the other sees a fresh Pending.
+            let taken = self
+                .db()
+                .execute(
+                    "UPDATE comment_keys SET at = ?5
+                     WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND key = ?4
+                       AND url IS NULL AND at = ?6",
+                    params![
+                        factory,
+                        issue_key(issue)?,
+                        login.to_ascii_lowercase(),
+                        key,
+                        now,
+                        at
+                    ],
+                )
+                .map_err(sqlerr)?;
+            if taken == 1 {
+                return Ok(CommentKey::Claimed);
+            }
+        }
+        Ok(CommentKey::Pending)
+    }
+
+    /// Records that `login`'s comment keyed `key` on `factory`'s `issue`
+    /// was posted at `url`.
+    pub fn record(
+        &self,
+        factory: &str,
+        issue: u64,
+        login: &str,
+        key: &str,
+        url: &str,
+    ) -> Result<(), String> {
+        self.db()
+            .execute(
+                "UPDATE comment_keys SET url = ?5
+                 WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND key = ?4",
+                params![
+                    factory,
+                    issue_key(issue)?,
+                    login.to_ascii_lowercase(),
+                    key,
+                    url
+                ],
             )
             .map(|_| ())
             .map_err(sqlerr)
