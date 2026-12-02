@@ -340,6 +340,7 @@ pub async fn tick<B: Backend + Sync>(
     memory: &mut Memory,
     now: Seconds,
 ) -> Vec<String> {
+    let began = tokio::time::Instant::now();
     let mut log = Vec::new();
     let names: Vec<&str> = settings.factories.keys().map(String::as_str).collect();
     memory.events.polled.clear();
@@ -757,9 +758,11 @@ pub async fn tick<B: Backend + Sync>(
     let (first, mut rest): (Vec<_>, Vec<_>) = due
         .into_iter()
         .partition(|(n, l)| is_reduction(l.cycles, held.get(n.as_str()).copied()));
-    let results = set_limits(backend, &first).await;
-    let (confirmed, unconfirmed): (Vec<_>, Vec<_>) =
-        first.iter().zip(&results).partition(|(_, r)| r.is_ok());
+    let results = set_limits(backend, &first, began).await;
+    let (confirmed, unconfirmed): (Vec<_>, Vec<_>) = first
+        .iter()
+        .zip(&results)
+        .partition(|(_, (r, _))| r.is_ok());
     let confirmed: BTreeMap<&str, u32> = confirmed
         .into_iter()
         .map(|((n, l), _)| (n.as_str(), l.cycles))
@@ -824,7 +827,7 @@ pub async fn tick<B: Backend + Sync>(
         &mut rest,
         &mut log,
     );
-    let results = set_limits(backend, &rest).await;
+    let results = set_limits(backend, &rest, began).await;
     record_limits(&mut log, memory, now, &rest, results, &cut);
     log.extend(land_refreshes(settings, memory));
     if memory.refresh_flight.is_none() {
@@ -833,20 +836,24 @@ pub async fn tick<B: Backend + Sync>(
     log
 }
 
-/// Send each limit, all at once.
+/// Send each limit, all at once. Each result comes with the whole seconds
+/// from `began`, the turn's start, to when its send returned.
 async fn set_limits<B: Backend + Sync>(
     backend: &B,
     limits: &[(&String, factory_api::LimitSet)],
-) -> Vec<Result<(), String>> {
+    began: tokio::time::Instant,
+) -> Vec<(Result<(), String>, Seconds)> {
     join_all(limits.iter().map(|(name, limit)| async move {
-        match Factory::new(backend, name.as_str()).limit_set(limit) {
+        let result = match Factory::new(backend, name.as_str()).limit_set(limit) {
             Some(asked) => match asked.run().await {
                 Ok(out) if out.ok() => Ok(()),
                 Ok(out) => Err(out.failure()),
                 Err(e) => Err(e.to_string()),
             },
             None => Err("tehas would refuse this limit".to_owned()),
-        }
+        };
+        let returned = Seconds::try_from(began.elapsed().as_secs()).unwrap_or(Seconds::MAX);
+        (result, returned)
     }))
     .await
 }
@@ -854,21 +861,25 @@ async fn set_limits<B: Backend + Sync>(
 /// Keep what was set. A limit not set, or `cut` below the allowance, is
 /// not kept as sent, so it is sent again next turn. Until then the factory
 /// keeps its last limit, which expires.
+///
+/// A limit lands before its send returns, so it may last from then: that
+/// is when it is counted from. It is due again from the turn's `now`, the
+/// earlier of the two.
 fn record_limits(
     log: &mut Vec<String>,
     memory: &mut Memory,
     now: Seconds,
     limits: &[(&String, factory_api::LimitSet)],
-    results: Vec<Result<(), String>>,
+    results: Vec<(Result<(), String>, Seconds)>,
     cut: &BTreeSet<String>,
 ) {
-    for ((name, limit), result) in limits.iter().zip(results) {
+    for ((name, limit), (result, returned)) in limits.iter().zip(results) {
         let may_last = memory.may_last.entry((*name).clone()).or_default();
         may_last.retain(|s| lasting(*s, now).is_some());
         may_last.push(Sent {
             cycles: limit.cycles,
             plan: limit.plan,
-            at: now,
+            at: now.saturating_add(returned),
         });
         match result {
             Ok(()) => {
