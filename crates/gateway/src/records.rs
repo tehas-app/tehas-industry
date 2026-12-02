@@ -135,6 +135,9 @@ pub struct Health {
     /// Records lost since the failure began, past [`HELD`]. A lost record's
     /// request was answered, so its tokens are spent and counted nowhere.
     pub lost: u64,
+    /// Every gap in the records not yet reconciled, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<crate::gaps::Gap>,
 }
 
 fn is_zero(n: &u64) -> bool {

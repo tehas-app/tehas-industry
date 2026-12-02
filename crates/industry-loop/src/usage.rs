@@ -665,7 +665,12 @@ struct FileRecords {
 /// records say is not all that was spent (issue #1257). No `live.json` at all
 /// is a gateway that has not written one, or one older than the file, and
 /// says nothing either way.
-pub fn records_trusted(text: Option<&str>, path: &Path, now: DateTime<Utc>) -> Result<(), String> {
+pub fn records_trusted(
+    text: Option<&str>,
+    path: &Path,
+    _from: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
     let Some(text) = text else {
         return Ok(());
     };

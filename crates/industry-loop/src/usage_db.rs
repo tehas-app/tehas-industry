@@ -835,7 +835,7 @@ pub fn spending(records: &Path, now: DateTime<Utc>) -> Result<Spending, String> 
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{}: {e}", live.display())),
     };
-    usage::records_trusted(text.as_deref(), &live, now)?;
+    usage::records_trusted(text.as_deref(), &live, now, now)?;
     let mut store = Store::open(&dir.join("usage.db"))?;
     let mut reading = store.catch_up(records, MAX_READ_BYTES, now)?;
     for _ in 1..CATCH_UP_CALLS {

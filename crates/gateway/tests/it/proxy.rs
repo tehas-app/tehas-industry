@@ -1904,6 +1904,7 @@ async fn a_records_file_that_cannot_be_written_is_said_once_and_kept_trying() {
         "{health:?}"
     );
     assert!(health.written.is_some(), "{health:?}");
+    assert!(health.gaps.is_empty(), "nothing was lost: {health:?}");
 }
 
 /// A failure that never clears, as a full disk, is said again while it lasts,
@@ -2008,6 +2009,108 @@ async fn a_failure_holds_so_many_records_and_counts_the_rest_lost() {
         (health.held, health.lost),
         (gateway::records::HELD as u64, 3),
         "{health:?}"
+    );
+    drop(tx);
+    writer.await.unwrap();
+}
+
+/// The events of `gaps.jsonl` beside `path`, by name.
+fn gap_events(path: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(path.with_file_name("gaps.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| {
+            serde_json::from_str::<Value>(l).unwrap()["event"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// Records lost while the file cannot be written leave a gap: opened with
+/// the first one lost, closed when writing works again, kept in
+/// `gaps.jsonl` and in the health until a person reconciles it. A new
+/// writer reads it back (#2170).
+#[tokio::test]
+async fn records_lost_leave_a_gap_kept_until_it_is_reconciled() {
+    let dir = records_dir("gap");
+    let path = dir.join("records.jsonl");
+    std::fs::create_dir(&path).unwrap();
+    let (tx, _said, mut caught_up, watch, writer) = a_watched_writer(
+        &path,
+        gateway::records::ROTATE_BYTES,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+    );
+    let n = gateway::records::HELD + 2;
+    for _ in 0..n {
+        tx.send(a_record()).unwrap();
+    }
+    caught_up_with(&mut caught_up, n).await;
+    let health = watch.get();
+    let since = health.since.clone().expect("a failure has a start");
+    assert_eq!(
+        health.gaps,
+        [gateway::gaps::Gap {
+            from: since.clone(),
+            to: None,
+            lost: 2
+        }],
+        "{health:?}"
+    );
+    assert_eq!(gap_events(&path), ["opened"]);
+
+    std::fs::remove_dir(&path).unwrap();
+    tx.send(a_record()).unwrap();
+    drop(tx);
+    writer.await.unwrap();
+    let health = watch.get();
+    assert!(
+        health.failing.is_none() && health.held == 0 && health.lost == 0,
+        "failing, held and lost clear as before: {health:?}"
+    );
+    let [gap] = &health.gaps[..] else {
+        panic!("one gap: {health:?}")
+    };
+    assert_eq!((gap.from.as_str(), gap.lost), (since.as_str(), 2));
+    assert!(
+        gap.to.as_deref().is_some_and(|to| to > since.as_str()),
+        "{gap:?}"
+    );
+    assert_eq!(gap_events(&path), ["opened", "closed"]);
+
+    // A new writer on the same file keeps the gap.
+    let (tx, _said, mut caught_up, watch, writer) = a_watched_writer(
+        &path,
+        gateway::records::ROTATE_BYTES,
+        Duration::from_secs(3600),
+        Duration::from_millis(10),
+    );
+    tx.send(a_record()).unwrap();
+    caught_up_with(&mut caught_up, 1).await;
+    assert_eq!(watch.get().gaps, [gap.clone()], "{:?}", watch.get());
+
+    // Reconciled, it is let go.
+    let from = chrono::DateTime::parse_from_rfc3339(&since)
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let at = chrono::DateTime::parse_from_rfc3339("2026-11-04T09:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let done = gateway::gaps::reconcile(&path, from, 5_000, "ann", at).unwrap();
+    assert_eq!(done, gap.clone());
+    for _ in 0..500 {
+        caught_up_with(&mut caught_up, 1).await;
+        if watch.get().gaps.is_empty() {
+            break;
+        }
+    }
+    assert!(watch.get().gaps.is_empty(), "{:?}", watch.get());
+    assert_eq!(gap_events(&path), ["opened", "closed", "reconciled"]);
+    assert_eq!(
+        gateway::gaps::reconciled(&path).unwrap(),
+        [(gap.clone(), 5_000)]
     );
     drop(tx);
     writer.await.unwrap();

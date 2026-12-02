@@ -801,17 +801,24 @@ fn live_json_says_whether_the_records_can_be_trusted() {
         )
     };
     let now = now();
-    assert_eq!(usage::records_trusted(None, path, now), Ok(()));
+    let month = Utc.with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap();
+    assert_eq!(usage::records_trusted(None, path, month, now), Ok(()));
     let older = at(now, "");
-    assert_eq!(usage::records_trusted(Some(&older), path, now), Ok(()));
+    assert_eq!(
+        usage::records_trusted(Some(&older), path, month, now),
+        Ok(())
+    );
     let fine = at(now, r#","records":{"lost":0}"#);
-    assert_eq!(usage::records_trusted(Some(&fine), path, now), Ok(()));
+    assert_eq!(
+        usage::records_trusted(Some(&fine), path, month, now),
+        Ok(())
+    );
 
     let failing = at(
         now,
         r#","records":{"failing":"cannot write x: No space left on device","since":"2026-10-17T12:00:00Z","lost":7}"#,
     );
-    let e = usage::records_trusted(Some(&failing), path, now).unwrap_err();
+    let e = usage::records_trusted(Some(&failing), path, month, now).unwrap_err();
     assert!(
         e.contains("since 2026-10-17T12:00:00Z") && e.contains("7 lost"),
         "{e}"
@@ -821,13 +828,79 @@ fn live_json_says_whether_the_records_can_be_trusted() {
         now - chrono::TimeDelta::seconds(31),
         r#","records":{"lost":0}"#,
     );
-    let e = usage::records_trusted(Some(&stale), path, now).unwrap_err();
+    let e = usage::records_trusted(Some(&stale), path, month, now).unwrap_err();
     assert!(e.contains("31 s old"), "{e}");
     let ahead = at(now + chrono::TimeDelta::seconds(31), "");
-    assert!(usage::records_trusted(Some(&ahead), path, now).is_err());
+    assert!(usage::records_trusted(Some(&ahead), path, month, now).is_err());
 
-    let e = usage::records_trusted(Some("{"), path, now).unwrap_err();
+    let e = usage::records_trusted(Some("{"), path, month, now).unwrap_err();
     assert!(e.starts_with("/state/gateway/live.json: "), "{e}");
+}
+
+/// A gap in the records, records the gateway lost and wrote again without,
+/// holds the budgets while it overlaps the period asked for, named, until a
+/// person reconciles it. One wholly before the period holds nothing (#2170).
+#[test]
+fn a_gap_in_the_records_holds_the_period_it_overlaps() {
+    let path = std::path::Path::new("/state/gateway/live.json");
+    let now = now();
+    let month = Utc.with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap();
+    let live = |gaps: &str| {
+        format!(
+            "{{\"at\":\"{}\",\"in_flight\":[],\"records\":{{\"lost\":0,\"gaps\":[{gaps}]}}}}",
+            now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        )
+    };
+    let within = live(r#"{"from":"2026-10-17T12:00:00Z","to":"2026-10-17T12:20:00Z","lost":7}"#);
+    assert_eq!(
+        usage::records_trusted(Some(&within), path, month, now),
+        Err(
+            "records lost from 2026-10-17T12:00:00Z to 2026-10-17T12:20:00Z (7): \
+             the budget is held until the gap is reconciled"
+                .to_owned()
+        )
+    );
+    let across = live(r#"{"from":"2026-09-30T23:00:00Z","to":"2026-10-01T01:00:00Z","lost":2}"#);
+    let e = usage::records_trusted(Some(&across), path, month, now).unwrap_err();
+    assert!(e.contains("from 2026-09-30T23:00:00Z"), "{e}");
+    let before = live(r#"{"from":"2026-09-20T10:00:00Z","to":"2026-09-20T11:00:00Z","lost":9}"#);
+    assert_eq!(
+        usage::records_trusted(Some(&before), path, month, now),
+        Ok(())
+    );
+}
+
+/// A reconciled gap counts the tokens a person named in the spend of the
+/// month it overlaps, on the day it began or the month's first, against
+/// every factory and pool: a lost record names no one. A gap of an earlier
+/// month counts nothing in this one (#2170).
+#[test]
+fn a_reconciled_gap_counts_its_tokens_in_the_spend() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    let alpha = counted("2026-10-17T13:06:00Z", "alpha", "main", "gpt", 3, 4, None);
+    std::fs::write(&records, format!("{alpha}\n")).unwrap();
+    std::fs::write(
+        d.join("gaps.jsonl"),
+        "{\"event\":\"opened\",\"from\":\"2026-09-20T10:00:00Z\",\"lost\":1}\n\
+         {\"event\":\"closed\",\"from\":\"2026-09-20T10:00:00Z\",\"to\":\"2026-09-20T11:00:00Z\",\"lost\":9}\n\
+         {\"event\":\"opened\",\"from\":\"2026-10-17T12:00:00Z\",\"lost\":1}\n\
+         {\"event\":\"closed\",\"from\":\"2026-10-17T12:00:00Z\",\"to\":\"2026-10-17T12:20:00Z\",\"lost\":7}\n",
+    )
+    .unwrap();
+    let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+    for (from, tokens) in [
+        ("2026-09-20T10:00:00Z", 900),
+        ("2026-10-17T12:00:00Z", 5_000),
+    ] {
+        gateway::gaps::reconcile(&records, at(from), tokens, "ann", now()).unwrap();
+    }
+    let spent = usage_db::spending(&records, now()).unwrap();
+    assert_eq!(spent.of("alpha", false, "2026-10"), 7 + 5_000);
+    assert_eq!(spent.of("alpha", false, "2026-10-17"), 7 + 5_000);
+    assert_eq!(spent.of("beta", false, "2026-10"), 5_000);
+    assert_eq!(spent.of("main", true, "2026-10"), 7 + 5_000);
+    assert_eq!(spent.of("alpha", false, "2026-10-16"), 0);
 }
 
 /// What `name` spent in `at`, by the day rows of a `usage.db` made from
