@@ -60,7 +60,10 @@ fn a_gap_is_reconciled_with_who_and_when() {
     let (state, records) = setup(&d);
     let out = reconcile(&state, FROM, "5000");
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
-    let [(gap, Some(tokens))] = &gateway::records::read_gaps(&records).unwrap()[..] else {
+    let [(gap, Some(tokens))] = &gateway::records::read_gaps(&records)
+        .unwrap()
+        .unwrap_or_default()[..]
+    else {
         panic!("one reconciled gap: {}", said(&out))
     };
     assert_eq!((gap.from.as_str(), gap.lost, *tokens), (FROM, 7, 5000));
@@ -96,7 +99,9 @@ fn a_gap_only_the_loop_holds_is_written_with_its_reconcile() {
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
     let out = reconcile(&state, lost_from, "40");
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
-    let gaps = gateway::records::read_gaps(&records).unwrap();
+    let gaps = gateway::records::read_gaps(&records)
+        .unwrap()
+        .unwrap_or_default();
     let of = |from: &str| {
         gaps.iter()
             .find(|(g, _)| g.from == from)

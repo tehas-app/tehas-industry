@@ -2207,7 +2207,7 @@ async fn records_lost_leave_a_gap_kept_until_it_is_reconciled() {
     assert_eq!(gap_events(&path), ["opened", "closed", "reconciled"]);
     assert_eq!(
         gateway::records::read_gaps(&path).unwrap(),
-        [(gap.clone(), Some(5_000))]
+        Some(vec![(gap.clone(), Some(5_000))])
     );
     drop(tx);
     writer.await.unwrap();
@@ -2573,6 +2573,7 @@ fn a_gap_from_the_same_second_as_one_reconciled_is_kept() {
     );
     let done: Vec<u64> = gateway::records::read_gaps(&path)
         .unwrap()
+        .unwrap_or_default()
         .into_iter()
         .map(|(g, tokens)| g.lost * 1000 + tokens.expect("both reconciled"))
         .collect();

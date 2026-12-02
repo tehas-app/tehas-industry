@@ -702,14 +702,21 @@ fn overlaps(gap: &Gap, start: DateTime<Utc>) -> bool {
 /// trusts the records again and either `gaps` holds a gap reaching into it,
 /// or the gateway that saw it still runs (it started no later) and has
 /// written every gap line. A person reconciles it otherwise ([`latch`]).
+///
+/// `gaps` is None when there is no gaps file. Beside a `live.json` that
+/// names its gateway's start that is a doubt: that gateway made the file
+/// when it started, so it was deleted since. Otherwise it is no gaps, as
+/// an older gateway made none.
 pub fn records_trusted(
     text: Option<&str>,
     path: &Path,
-    gaps: &[(Gap, Option<u64>)],
+    gaps: Option<&[(Gap, Option<u64>)]>,
     seen: &mut Vec<Gap>,
     from: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Result<(), String> {
+    let missing = gaps.is_none();
+    let gaps = gaps.unwrap_or_default();
     let parsed = text
         .map(|text| {
             serde_json::from_str::<LiveFile>(text).map_err(|e| format!("{}: {e}", path.display()))
@@ -736,8 +743,17 @@ pub fn records_trusted(
     // Kept before a live.json that does not trust the records is said, so
     // a gap seen then is not lost with it.
     keep_seen(seen, gaps, &waiting, from);
-    parsed?;
+    if let Err(e) = &parsed {
+        return Err(e.clone());
+    }
     live?;
+    if missing && file.is_some_and(|f| f.records.as_ref().is_some_and(|h| h.started.is_some())) {
+        return Err(format!(
+            "gaps.jsonl beside {} is missing, though the gateway made it when it started: \
+             the budget is held until it is back",
+            path.parent().unwrap_or(Path::new(".")).display()
+        ));
+    }
     if let Some(open) = seen.iter().find(|g| g.to.is_none()) {
         return Err(format!(
             "the gateway's records may miss requests from {from}, and gaps.jsonl holds no gap \

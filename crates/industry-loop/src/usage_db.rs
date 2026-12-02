@@ -855,7 +855,7 @@ pub fn spending(
     // does not read holds the budgets as a gap would, until it reads.
     let gaps = gateway::records::read_gaps(records)
         .map_err(|e| format!("{e}: the budget is held until the gaps file reads"))?;
-    usage::records_trusted(text.as_deref(), &live, &gaps, seen, start, now)?;
+    usage::records_trusted(text.as_deref(), &live, gaps.as_deref(), seen, start, now)?;
     let mut store = Store::open(&dir.join("usage.db"))?;
     let mut reading = store.catch_up(records, MAX_READ_BYTES, now)?;
     for _ in 1..CATCH_UP_CALLS {
@@ -884,6 +884,7 @@ pub fn spending(
     let mut spending = store.spent_since(&month)?;
     spending.add_reconciled(
         gaps.into_iter()
+            .flatten()
             .filter_map(|(g, tokens)| Some((g, tokens?)))
             .collect(),
         start,

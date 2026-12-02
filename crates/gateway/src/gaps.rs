@@ -177,14 +177,20 @@ fn parse(path: &Path, file: &mut File) -> Result<Book, String> {
 /// The gaps file beside `records`, read under its lock. None there is no
 /// gap. A lock not won within [`LOCK_WAIT`] is a failure.
 pub(crate) fn read(records: &Path) -> Result<Book, String> {
+    Ok(read_there(records)?.unwrap_or_default())
+}
+
+/// The gaps file beside `records`, read under its lock, or None when there
+/// is none.
+fn read_there(records: &Path) -> Result<Option<Book>, String> {
     let path = &path(records);
     let mut file = match File::open(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Book::default()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
     let _lock = lock(path, true)?;
-    parse(path, &mut file)
+    parse(path, &mut file).map(Some)
 }
 
 /// Append `events` to `file` in one write and sync it, so a gap outlives the
@@ -294,13 +300,16 @@ pub fn prepare_gaps(records: &Path) -> Result<(), String> {
 /// The gaps beside `records` that hold or held a budget, oldest first, each
 /// with the tokens a person said it cost, or none while it waits to be
 /// reconciled. One closed with nothing lost is not among them. The loop
-/// reads them here, not only from `live.json`.
-pub fn read_gaps(records: &Path) -> Result<Vec<(Gap, Option<u64>)>, String> {
-    Ok(read(records)?
-        .0
-        .into_iter()
-        .filter(|(g, done)| done.is_some() || waits(g))
-        .collect())
+/// reads them here, not only from `live.json`. None when there is no file:
+/// the gateway makes it when it starts, so the reader decides what that
+/// means (issue #2211).
+pub fn read_gaps(records: &Path) -> Result<Option<Vec<(Gap, Option<u64>)>>, String> {
+    Ok(read_there(records)?.map(|book| {
+        book.0
+            .into_iter()
+            .filter(|(g, done)| done.is_some() || waits(g))
+            .collect()
+    }))
 }
 
 /// Record that the gap beside `records` that began at `from` cost `tokens`,
