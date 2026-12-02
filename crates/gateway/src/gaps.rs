@@ -61,26 +61,28 @@ pub(crate) enum Event {
 }
 
 /// What the file says: every gap in order, with the tokens of those
-/// reconciled.
+/// reconciled. Two gaps may begin in the same second; each is kept, as a
+/// gap dropped would leave its lost records counted nowhere.
 #[derive(Debug, Default)]
 pub(crate) struct Book(Vec<(Gap, Option<u64>)>);
 
 impl Book {
     fn apply(&mut self, event: Event) {
         match event {
-            Event::Opened { from, lost } => {
-                if self.find(&from).is_none() {
-                    self.0.push((
-                        Gap {
-                            from,
-                            to: None,
-                            lost,
-                        },
-                        None,
-                    ));
-                }
-            }
-            Event::Closed { from, to, lost } => match self.find(&from) {
+            Event::Opened { from, lost } => self.0.push((
+                Gap {
+                    from,
+                    to: None,
+                    lost,
+                },
+                None,
+            )),
+            Event::Closed { from, to, lost } => match self
+                .0
+                .iter_mut()
+                .rev()
+                .find(|(g, _)| g.from == from && g.to.is_none())
+            {
                 Some((gap, _)) => {
                     gap.to = Some(to);
                     gap.lost = lost;
@@ -96,15 +98,20 @@ impl Book {
                 )),
             },
             Event::Reconciled { from, tokens, .. } => {
-                if let Some((_, done @ None)) = self.find(&from) {
+                if let Some((_, done)) = self.due(&from, true) {
                     *done = Some(tokens);
                 }
             }
         }
     }
 
-    fn find(&mut self, from: &str) -> Option<&mut (Gap, Option<u64>)> {
-        self.0.iter_mut().find(|(g, _)| g.from == from)
+    /// The oldest gap that began at `from` not yet reconciled, closed only
+    /// when `closed`. A reconcile and the line it appends name the same
+    /// one, so the file reads back as it was decided.
+    fn due(&mut self, from: &str, closed: bool) -> Option<&mut (Gap, Option<u64>)> {
+        self.0
+            .iter_mut()
+            .find(|(g, done)| g.from == from && done.is_none() && (!closed || g.to.is_some()))
     }
 
     /// Whether the gap that began at `from` is reconciled.
@@ -199,7 +206,8 @@ pub fn reconciled(records: &Path) -> Result<Vec<(Gap, u64)>, String> {
 
 /// Record that the gap beside `records` that began at `from` cost `tokens`,
 /// said by `by` at `at`. Only a closed gap not yet reconciled is: one still
-/// open is still losing records.
+/// open is still losing records. Of gaps that began in the same second, the
+/// oldest not yet reconciled is.
 pub fn reconcile(
     records: &Path,
     from: DateTime<Utc>,
@@ -210,33 +218,32 @@ pub fn reconcile(
     let path = path(records);
     let mut book = read(&path).map_err(Refusal::Failed)?;
     let from = stamp(from);
-    let open = book.unreconciled();
-    let Some((gap, _)) = book.find(&from).filter(|(_, done)| done.is_none()) else {
-        let begin: Vec<&str> = open.iter().map(|g| g.from.as_str()).collect();
-        return Err(Refusal::NoGap(if begin.is_empty() {
-            format!("no gap in the records begins at {from}: none is waiting")
-        } else {
-            format!(
-                "no gap in the records begins at {from}: those waiting begin at {}",
-                begin.join(", ")
-            )
-        }));
-    };
-    if gap.to.is_none() {
+    if let Some((gap, _)) = book.due(&from, true) {
+        let gap = gap.clone();
+        append(
+            &path,
+            &Event::Reconciled {
+                from,
+                tokens,
+                by: by.to_owned(),
+                at: stamp(at),
+            },
+        )
+        .map_err(|e| Refusal::Failed(format!("{}: {e}", path.display())))?;
+        return Ok(gap);
+    }
+    if book.due(&from, false).is_some() {
         return Err(Refusal::Open(format!(
             "the gap from {from} is still open: reconcile it once the gateway writes its records again"
         )));
     }
-    let gap = gap.clone();
-    append(
-        &path,
-        &Event::Reconciled {
-            from,
-            tokens,
-            by: by.to_owned(),
-            at: stamp(at),
-        },
-    )
-    .map_err(|e| Refusal::Failed(format!("{}: {e}", path.display())))?;
-    Ok(gap)
+    let waiting: Vec<String> = book.unreconciled().into_iter().map(|g| g.from).collect();
+    Err(Refusal::NoGap(if waiting.is_empty() {
+        format!("no gap in the records begins at {from}: none is waiting")
+    } else {
+        format!(
+            "no gap in the records begins at {from}: those waiting begin at {}",
+            waiting.join(", ")
+        )
+    }))
 }
