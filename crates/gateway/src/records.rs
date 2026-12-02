@@ -249,6 +249,8 @@ pub async fn write_saying(
         path,
         book: gaps::Book::default(),
         gaps_read: false,
+        unread: None,
+        unread_said: None,
         unsaved: Vec::new(),
         gaps_said: None,
         max,
@@ -308,6 +310,10 @@ struct Out<'a, S: FnMut(&str)> {
     path: &'a Path,
     /// The gaps as `gaps.jsonl` holds them, with the lines not yet written.
     book: gaps::Book,
+    /// Why `gaps.jsonl` did not read when last read, as said.
+    unread: Option<String>,
+    /// When that was last said.
+    unread_said: Option<Instant>,
     /// Whether `gaps.jsonl` has been read since the start. Until it is, it
     /// is read again each `retry`, and nothing is appended to it.
     gaps_read: bool,
@@ -528,15 +534,12 @@ impl<S: FnMut(&str)> Out<'_, S> {
         let book = match gaps::prepare_gaps(self.path).and_then(|()| gaps::read(self.path)) {
             Ok(book) => book,
             Err(e) => {
-                if due(self.gaps_said, self.again) {
-                    (self.say)(&format!("cannot read the gaps: {e}"));
-                    self.gaps_said = Some(Instant::now());
-                }
+                self.unread(e);
                 return;
             }
         };
         self.gaps_read = true;
-        self.gaps_said = None;
+        self.unread = None;
         let open: Vec<Gap> = book
             .unreconciled()
             .into_iter()
@@ -633,14 +636,30 @@ impl<S: FnMut(&str)> Out<'_, S> {
         if self.book.unreconciled().is_empty() {
             return;
         }
-        let Ok(mut book) = gaps::read(self.path) else {
-            return;
+        let mut book = match gaps::read(self.path) {
+            Ok(book) => book,
+            Err(e) => {
+                self.unread(e);
+                return;
+            }
         };
+        self.unread = None;
         for event in &self.unsaved {
             book.apply(event.clone());
         }
         self.book = book;
         self.show_gaps();
+    }
+
+    /// `gaps.jsonl` does not read, for `why`: said when the failure begins
+    /// or changes, and again each `again` while it lasts. The gaps known
+    /// are kept meanwhile.
+    fn unread(&mut self, why: String) {
+        if self.unread.as_ref() != Some(&why) || due(self.unread_said, self.again) {
+            (self.say)(&format!("cannot read the gaps: {why}"));
+            self.unread_said = Some(Instant::now());
+            self.unread = Some(why);
+        }
     }
 
     /// Say `what` when the failure begins, and again each `again` while it
