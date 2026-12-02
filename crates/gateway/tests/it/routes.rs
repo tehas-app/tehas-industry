@@ -59,6 +59,11 @@ const ALL: &[&str] = &[
     "gateway.head.no-key.json",
     "gateway.head.not-v1.json",
     "gateway.head.relayed.json",
+    "gateway.limit.empty-pool.json",
+    "gateway.limit.models.json",
+    "gateway.limit.no-key.json",
+    "gateway.limit.not-v1.json",
+    "gateway.limit.put.json",
     "gateway.model.not-taken.json",
     "gateway.models.down.json",
     "gateway.models.fanout.json",
@@ -714,6 +719,110 @@ async fn a_body_past_the_bound_is_refused_as_it_does() {
     assert!(
         up.seen().is_empty(),
         "a body the gateway refused reached the model server"
+    );
+}
+
+/// One body past the bound, shared: every oversized call here sends
+/// the same bytes, so the pad is built once.
+fn overlarge() -> &'static str {
+    static BODY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BODY.get_or_init(|| format!(r#"{{"model":"chat","pad":"{}"}}"#, "x".repeat(BODY_MAX)))
+}
+
+#[tokio::test]
+async fn an_oversized_body_with_no_key_is_answered_as_it_does() {
+    let up = upstream("").await;
+    let gw = gateway_at(&[(&format!("http://{}/v1", up.addr), None)]).await;
+    check(
+        "gateway.limit.no-key.json",
+        &ask(
+            &gw,
+            "POST",
+            "/main/v1/chat/completions",
+            None,
+            &[],
+            overlarge(),
+        )
+        .await,
+    );
+    assert!(
+        up.seen().is_empty(),
+        "an oversized call with no key reached the model server"
+    );
+}
+
+#[tokio::test]
+async fn an_oversized_body_off_the_v1_path_is_answered_as_it_does() {
+    let up = upstream("").await;
+    let gw = gateway_at(&[(&format!("http://{}/v1", up.addr), None)]).await;
+    check(
+        "gateway.limit.not-v1.json",
+        &ask(
+            &gw,
+            "POST",
+            "/main/chat/completions",
+            Some(KEY),
+            &[],
+            overlarge(),
+        )
+        .await,
+    );
+    assert!(
+        up.seen().is_empty(),
+        "an oversized off-path call reached the model server"
+    );
+}
+
+#[tokio::test]
+async fn an_oversized_body_of_another_verb_is_refused_as_it_does() {
+    let up = upstream("").await;
+    let gw = gateway_at(&[(&format!("http://{}/v1", up.addr), None)]).await;
+    check(
+        "gateway.limit.put.json",
+        &ask(
+            &gw,
+            "PUT",
+            "/main/v1/chat/completions",
+            Some(KEY),
+            &[],
+            overlarge(),
+        )
+        .await,
+    );
+    assert!(
+        up.seen().is_empty(),
+        "a refused body of another verb reached the model server"
+    );
+}
+
+#[tokio::test]
+async fn an_oversized_body_of_a_pool_with_no_server_is_refused_as_it_does() {
+    let gw = gateway_of(vec![]).await;
+    check(
+        "gateway.limit.empty-pool.json",
+        &ask(
+            &gw,
+            "POST",
+            "/empty/v1/chat/completions",
+            Some(EMPTY_KEY),
+            &[],
+            overlarge(),
+        )
+        .await,
+    );
+}
+
+#[tokio::test]
+async fn an_oversized_body_on_the_models_call_is_refused_as_it_does() {
+    let up = upstream("").await;
+    let gw = gateway_at(&[(&format!("http://{}/v1", up.addr), None)]).await;
+    check(
+        "gateway.limit.models.json",
+        &ask(&gw, "GET", "/main/v1/models", Some(KEY), &[], overlarge()).await,
+    );
+    assert!(
+        up.seen().is_empty(),
+        "an oversized models call reached the model server"
     );
 }
 

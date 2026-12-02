@@ -62,6 +62,13 @@ model client, these are not.
   refused as every verb is; a HEAD past them reaches the model server
   verbatim, and the models fan-out does not take it: the caller gets a
   relay call's answer, which hyper strips of its body.
+- `gateway.limit.*`: where the body limit sits today, kept before the
+  request path moves (#2091). The bound falls after the path and key
+  checks, which answer oversized calls with their own refusal and never
+  read the body: a call with no key keeps its 401, an off-path call its
+  404. Past them the bound takes any verb: a `PUT` is refused as a
+  `POST` is, the models call is refused before the fan-out or the
+  relay, and a pool with no server gets the 413 before its 503.
 
 The 400 "cannot forward this request" of `handle` keeps its sample now,
 made by setting on a parsed config a server URL `Config::parse` refuses
