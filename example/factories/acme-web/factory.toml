@@ -1,4 +1,4 @@
-tag = "v2.0.0-rc.1"
+tag = "v2.0.0"
 pool = "main"
 size = "small"
 # Or, in place of a size: the cycles it runs at once and the GiB each
