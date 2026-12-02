@@ -1671,9 +1671,11 @@ async fn a_full_records_file_is_rotated_and_no_line_is_split() {
     drop(tx);
     writer.await.unwrap();
 
+    // The gaps file and its lock lie beside the records files.
     let mut files: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("records"))
         .collect();
     files.sort();
     assert_eq!(files.len(), 3, "{files:?}");
