@@ -49,6 +49,8 @@ pdf-extract.workspace = true
 github-client = { path = "../github-client", features = ["fake"] }
 # The tests read the clock (chrono::Utc::now), which the library does not.
 chrono.workspace = true
+# The route snapshots decode a gzip answer to its plain bytes.
+flate2.workspace = true
 gate-client = { path = "../gate-client" }
 millwright = { path = "../millwright" }
 rusqlite.workspace = true

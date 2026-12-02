@@ -8,15 +8,19 @@
 //! pins the arm and not the gate. The gate itself has cases of its own.
 //!
 //! What is not pinned here: a stream, past its first frame; HTML, past
-//! its title and length; and the sign-in GitHub accepts, which needs
+//! its title and length; the sign-in that GitHub accepts, which needs
 //! GitHub, so `/auth/callback` is pinned refusing a bad code and not
-//! taking a good one. The sign-in, pass and hand-off arms answer against
-//! a made-up GitHub app, as web.rs does. The relay's two arms are pinned
-//! below; its 400 has no case because none can reach it through hyper,
-//! and `tests/fixtures/README.md` names it, as #2116 does for the
-//! gateway's forwarder.
+//! taking a good one; and the relay's 502s of a gateway that "did not
+//! answer in time" or has "no host". The sign-in, pass and hand-off arms
+//! answer against a made-up GitHub app, as web.rs does, and the 303s they
+//! give are pinned. The relay's pass-through cases are inline asserts
+//! below, through the Relay server the workshop's relay command runs;
+//! its 400 has no case because none can reach it through hyper, and
+//! `tests/fixtures/README.md` names it, as #2116 does for the gateway's
+//! forwarder.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +48,7 @@ use workshop_sync::store::Store;
 
 use crate::support::{
     FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, REPO, WIZARD, WIZARD_KEY, code_in, frame_path, item,
+    made_up_sign_ins,
 };
 
 const CHAT: &str = "chat.example.org";
@@ -145,10 +150,10 @@ struct Rig {
     /// The host site session for the sign-out case, handed off from the
     /// third person alone.
     host_cookie3: String,
-    /// A sign-in started at the rig: the state of the landing site's
-    /// `/auth/pass` link and the nonce cookie that answers it.
+    /// Two host-site hand-off states kept for the pass cases: the one the
+    /// signed-in person trades and the one asked with no session.
     pass_state: String,
-    pass_nonce: String,
+    pass_state_out: String,
     wizard_session: String,
     obeya_session: String,
     /// A second Obeya frame session, ended by the sign-out case.
@@ -230,43 +235,7 @@ impl Rig {
         // The sign-in arms answer against a made-up GitHub app, as web.rs
         // does: the token exchange points at a closed port, so GitHub is
         // never reached and a callback cannot finish here.
-        let pem = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../github-client/tests/fixtures/test-app-key.pem"),
-        )
-        .unwrap();
-        let people = github_client::ports::People::new();
-        let closed = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            format!("http://127.0.0.1:{}", l.local_addr().unwrap().port())
-        };
-        let mut sign_sites = BTreeMap::new();
-        let mut sign_dirs = Vec::new();
-        for origin in [LANDING_ORIGIN, CHAT_ORIGIN] {
-            let dir = TestDir::new("route-snapshots-signin");
-            let site = github_client::ports::Program::new(dir.path())
-                .person_site(
-                    "industry-workshop-test",
-                    REPO,
-                    github_client::app::App {
-                        id: 1,
-                        pem: pem.clone(),
-                    },
-                    Some(&closed),
-                    None,
-                    &people,
-                    Some(github_client::ports::SignInClient {
-                        web: "https://github.example.org".into(),
-                        exchange: closed.clone(),
-                        id: "client-id".into(),
-                        secret: tehas_ports::Secret::new("client-secret"),
-                        callback: workshop_auth::callback(origin),
-                    }),
-                )
-                .unwrap();
-            sign_sites.insert(origin.to_owned(), site);
-            sign_dirs.push(dir);
-        }
+        let (sign_sites, people, sign_dirs) = made_up_sign_ins(&[LANDING_ORIGIN, CHAT_ORIGIN]);
         app.sign_in_sites(sign_sites, people);
         let id = auth
             .session_for(Person::new(PERSON.into(), "gho_secret".into()), net::now())
@@ -332,22 +301,13 @@ impl Rig {
         let (chat_nonce, chat_code) = hand_off(addr, &cookie, CHAT, "/nonsense").await;
         let wiz_code = fresh_code(addr, &cookie, WIZARD).await;
         let obeya_code = fresh_code(addr, &cookie, OBEYA).await;
-        // A sign-in the landing site started, kept for the pass case:
-        // the state of the pass link and the nonce cookie that answers.
-        let (status, headers, _) =
-            raw(addr, "GET", INDUSTRY, "/auth/signin?back=%2F", &[], None).await;
-        assert_eq!(status, 303, "the made-up sign-in starts");
-        let location = headers
-            .get("location")
-            .and_then(|v| v.to_str().ok())
-            .expect("the sign-in names the pass")
-            .to_owned();
-        let pass_state = location
-            .rsplit_once("state=")
-            .expect("a state in the pass link")
-            .1
-            .to_owned();
-        let pass_nonce = format!("{NONCE}={}", set_cookie_value(&headers, NONCE));
+        // Two host-site hand-off states kept for the pass cases: the one
+        // the signed-in person trades for the take link, and the one asked
+        // with no session. A landing sign-in's own state would not do: it
+        // names the landing site, which takes no hand-off, and the pass
+        // arm refuses it.
+        let pass_state = hand_off_state(addr, HOST_SITE, "/ticket/42").await;
+        let pass_state_out = hand_off_state(addr, HOST_SITE, "/ticket/42").await;
         Rig {
             _dir: dir,
             _sign_dirs: sign_dirs,
@@ -357,7 +317,7 @@ impl Rig {
             out2_cookie,
             host_cookie3,
             pass_state,
-            pass_nonce,
+            pass_state_out,
             wizard_session,
             obeya_session,
             obeya_session2,
@@ -395,7 +355,6 @@ impl Rig {
                 "%COOKIE" => self.cookie.clone(),
                 "%OUT" => self.out_cookie.clone(),
                 "%OUT2" => self.out2_cookie.clone(),
-                "%PASS" => self.pass_nonce.clone(),
                 "%WIZARD" => self.wizard_session.clone(),
                 "%OBEYA" => self.obeya_session.clone(),
                 "%OBEYA2" => self.obeya_session2.clone(),
@@ -437,6 +396,7 @@ impl Rig {
             .replace("%WIZCODE", &self.wiz_code)
             .replace("%OBEYACODE", &self.obeya_code)
             .replace("%STATE", &self.pass_state)
+            .replace("%STATE2", &self.pass_state_out)
     }
 }
 
@@ -476,6 +436,23 @@ async fn hand_off(addr: SocketAddr, cookie: &str, site_host: &str, path: &str) -
         .expect("a code in the take link")
         .to_owned();
     (format!("{NONCE}={nonce}"), code)
+}
+
+/// One hand-off asked and not traded: the asking site (`site_host`) is
+/// asked cold and its pass link's state is kept for a case to trade. It
+/// stays pending until then, so the pass arm answers for real.
+async fn hand_off_state(addr: SocketAddr, site_host: &str, path: &str) -> String {
+    let (status, headers, _) = raw(addr, "GET", site_host, path, &[], None).await;
+    assert_eq!(status, 303, "the asking site hands off");
+    let location = headers
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .expect("the hand-off names the landing site");
+    location
+        .rsplit_once("state=")
+        .expect("a state in the pass link")
+        .1
+        .to_owned()
 }
 
 /// The asking site takes a hand-off the way its own arm does: with its
@@ -640,7 +617,7 @@ async fn read_answer(mut resp: Response<Incoming>) -> Got {
     ] {
         if let Some(v) = resp.headers().get(name).and_then(|v| v.to_str().ok()) {
             let v = if name == "location" {
-                defuse_state(v)
+                defuse_state(&defuse_code(v))
             } else if name == "content-security-policy" {
                 defuse_csp(v)
             } else {
@@ -663,8 +640,9 @@ async fn read_answer(mut resp: Response<Incoming>) -> Got {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_owned();
-    // Compressed bytes depend on the compressor build, so the gzip
-    // answer keeps its length and the content-encoding header, not bytes.
+    // Compressed bytes depend on the compressor build, so a gzip answer
+    // is decoded and kept as the plain text it serves, beside its
+    // content-encoding header: the same bytes the plain case pins.
     let gzipped = resp
         .headers()
         .get("content-encoding")
@@ -708,10 +686,17 @@ async fn read_answer(mut resp: Response<Incoming>) -> Got {
             .await
             .map(|c| c.unwrap().to_bytes())
             .unwrap_or_else(|_| Bytes::from("<timed out>"));
+        let bytes = if gzipped {
+            let mut plain = Vec::new();
+            match flate2::read::GzDecoder::new(&bytes[..]).read_to_end(&mut plain) {
+                Ok(_) => Bytes::from(plain),
+                Err(_) => Bytes::from("<not gzip>"),
+            }
+        } else {
+            bytes
+        };
         let text = String::from_utf8_lossy(&bytes).into_owned();
-        if gzipped {
-            format!("{} compressed bytes", bytes.len())
-        } else if ct.starts_with("application/json") {
+        if ct.starts_with("application/json") {
             match serde_json::from_str::<Value>(&text) {
                 Ok(mut v) => {
                     redact(&mut v);
@@ -821,6 +806,26 @@ fn defuse_state(v: &str) -> String {
                     "{}state=<state>{}",
                     &v[..at],
                     &v[at + "state=".len() + token.len()..]
+                )
+            } else {
+                v.to_owned()
+            }
+        }
+        None => v.to_owned(),
+    }
+}
+
+/// A hand-off's one-use code is a fresh id, so a pass's location keeps it
+/// as a marker.
+fn defuse_code(v: &str) -> String {
+    match v.find("code=") {
+        Some(at) => {
+            let token = v[at + "code=".len()..].split('&').next().unwrap_or("");
+            if !token.is_empty() && token.bytes().all(|b| b.is_ascii_digit()) {
+                format!(
+                    "{}code=<id>{}",
+                    &v[..at],
+                    &v[at + "code=".len() + token.len()..]
                 )
             } else {
                 v.to_owned()
@@ -1064,7 +1069,7 @@ fn cases() -> Vec<Case> {
             "chat message answer keyed",
             "GET",
             CHAT,
-            "/api/acme-web/messages/gone",
+            "/api/acme-web/messages/1",
             &[("authorization", "Bearer key-of-work-session")],
             None,
         ),
@@ -1358,7 +1363,15 @@ fn cases() -> Vec<Case> {
             "GET",
             INDUSTRY,
             "/auth/pass?state=%STATE",
-            &[("cookie", "%PASS")],
+            COOKIE,
+            None,
+        ),
+        case(
+            "landing pass signed out",
+            "GET",
+            INDUSTRY,
+            "/auth/pass?state=%STATE2",
+            &[],
             None,
         ),
         case(
@@ -1980,12 +1993,13 @@ async fn relay_refuses_when_the_gateway_is_gone() {
         .expect("the relay answers")
         .unwrap();
     let got = String::from_utf8_lossy(&got).into_owned();
-    let (head, body) = got.split_once("\r\n\r\n").expect("a head and a body");
-    let head: Vec<&str> = head.lines().collect();
-    assert_eq!(head[0], "HTTP/1.1 502 Bad Gateway");
-    assert!(
-        head.iter().skip(1).any(|l| *l == "content-length: 32"),
-        "the length of the saying: {head:?}"
+    assert_eq!(
+        pinned(&got),
+        (
+            "HTTP/1.1 502 Bad Gateway".to_owned(),
+            vec!["content-length: 32".to_owned()],
+            "the gateway could not be reached".to_owned(),
+        ),
+        "what the caller got with no gateway"
     );
-    assert_eq!(body, "the gateway could not be reached");
 }
