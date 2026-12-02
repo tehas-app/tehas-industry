@@ -330,6 +330,39 @@ fn a_read_past_the_byte_cap_is_refused_and_a_whole_one_kept() {
     no_misses(&m);
 }
 
+/// The byte cap holds the error stream too: a cat that answers a megabyte
+/// and a byte on standard error and nothing on standard out is refused as
+/// a run that does not read, with the end that ran past named.
+#[test]
+fn a_read_whose_error_goes_past_the_byte_cap_is_refused() {
+    let m = IncusMachines::new(Replay::new(&[Sample {
+        from: "written for the error cap".to_owned(),
+        argv: vec![
+            "incus".into(),
+            "exec".into(),
+            "own".into(),
+            "--".into(),
+            "cat".into(),
+            "/etc/noisy".into(),
+        ],
+        stdin_len: None,
+        status: Some(0),
+        stdout: String::new(),
+        stderr: "e".repeat(1024 * 1024 + 1),
+        ms: 0,
+        timeout: false,
+        spawn: None,
+    }]));
+    let e = m
+        .read(&factory("own"), &GuestPath::new("/etc/noisy").unwrap())
+        .expect_err("a megabyte and a byte of error is no file");
+    assert!(
+        matches!(e, Fault::Unread { .. }) && e.to_string().contains("standard error"),
+        "{e:?}"
+    );
+    no_misses(&m);
+}
+
 /// A size that does not hold names the key that is wrong.
 #[test]
 fn a_zero_memory_names_limits_memory() {
