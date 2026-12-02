@@ -2758,6 +2758,64 @@ fn a_read_or_a_reconcile_of_the_gaps_makes_no_lock_file() {
     gateway::records::reconcile(&path, utc(from), 10, "ann", utc("2026-11-04T09:00:00Z")).unwrap();
 }
 
+/// A gap a person writes into `gaps.jsonl` open while the gateway runs, as
+/// in a mend, is not the writer's: it is closed as stopped, as a start
+/// closes one, and waits to be reconciled. The writer's next record written
+/// does not close it with nothing lost (#2211).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gap_opened_in_the_file_while_the_gateway_runs_is_closed_as_stopped() {
+    use std::io::Write as _;
+    let dir = records_dir("gaps-mended-open");
+    let path = dir.join("records.jsonl");
+    let gaps = path.with_file_name("gaps.jsonl");
+    let (waiting, mended) = ("2026-11-03T09:00:00Z", "2026-11-03T10:00:00Z");
+    // A gap waiting keeps the writer reading the file each try.
+    std::fs::write(
+        &gaps,
+        format!(
+            "{{\"event\":\"opened\",\"from\":\"{waiting}\",\"lost\":1}}\n\
+             {{\"event\":\"closed\",\"from\":\"{waiting}\",\"to\":\"2026-11-03T09:20:00Z\",\"lost\":4}}\n"
+        ),
+    )
+    .unwrap();
+    gateway::records::prepare_gaps(&path).unwrap();
+    let (tx, _said, mut caught_up, watch, writer) = a_watched_writer(
+        &path,
+        gateway::records::ROTATE_BYTES,
+        Duration::from_secs(3600),
+        Duration::from_millis(50),
+    );
+    tx.send(a_record()).unwrap();
+    caught_up_with(&mut caught_up, 1).await;
+
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&gaps)
+        .unwrap()
+        .write_all(
+            format!("{{\"event\":\"opened\",\"from\":\"{mended}\",\"lost\":0}}\n").as_bytes(),
+        )
+        .unwrap();
+    until(|| watch.get().gaps.iter().any(|g| g.from == mended)).await;
+    tx.send(a_record()).unwrap();
+    until(|| {
+        watch
+            .get()
+            .gaps
+            .iter()
+            .any(|g| g.from == mended && g.to.is_some())
+    })
+    .await;
+    let health = watch.get();
+    let gap = health.gaps.iter().find(|g| g.from == mended);
+    assert!(
+        gap.is_some_and(|g| g.to.is_some() && g.stopped),
+        "closed as stopped, still waiting: {health:?}"
+    );
+    drop(tx);
+    writer.await.unwrap();
+}
+
 /// A reconcile that cannot take the gaps lock within the bound fails; it
 /// does not wait without end (#2170).
 #[test]
