@@ -913,7 +913,10 @@ fn factory_asked_of_table(path: &str) -> bool {
     if rest == "bridge.json" {
         return true;
     }
-    match rest.strip_prefix("obeya/ticket/").or_else(|| rest.strip_prefix("ticket/")) {
+    match rest
+        .strip_prefix("obeya/ticket/")
+        .or_else(|| rest.strip_prefix("ticket/"))
+    {
         Some(n) => digits(n),
         None => false,
     }
