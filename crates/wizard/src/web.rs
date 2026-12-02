@@ -404,6 +404,90 @@ async fn h_plain(req: AxumRequest) -> Response<Out> {
     plain(req.uri().path(), req.headers()).unwrap_or_else(page_gone)
 }
 
+/// One api request read as [`h_api`] reads it, kept whole so the
+/// per-draft arms and the catch-all read the same shape from one
+/// owner (#2091). The guards answer in `h_api`'s order: a path
+/// without a factory word is the page 404, and a factory the wizard
+/// does not serve answers before the body is read.
+struct ApiCall {
+    factory: String,
+    method: Method,
+    rest: Vec<String>,
+    query: String,
+    session: Option<String>,
+    body: Value,
+}
+
+impl ApiCall {
+    /// The call as [`App::api`] takes it, borrowed from this read.
+    fn call<'a>(&'a self, site: &'a Site) -> Call<'a> {
+        Call {
+            factory: &self.factory,
+            site,
+            method: &self.method,
+            rest: &self.rest,
+            query: &self.query,
+            session: self.session.as_deref(),
+            body: &self.body,
+        }
+    }
+
+    /// The draft the path names, when the id segment after `drafts`
+    /// is a number. The per-draft arms ask this first: a non-numeric
+    /// id is not a draft, and the call rides to [`App::api`] with the
+    /// rest, as it did before the arms, so the collection answers and
+    /// a made-up id keeps its 404.
+    fn draft_id(&self) -> Option<i64> {
+        self.rest.get(1).and_then(|s| s.parse::<i64>().ok())
+    }
+}
+
+/// Reads the request as [`h_api`] read it, and hands back the site the
+/// factory names along with the call. A failed guard answers, as there.
+async fn api_call<M>(
+    app: &Arc<App<M>>,
+    req: AxumRequest,
+) -> Result<(ApiCall, &Site), Box<Response<Out>>> {
+    let path = req.uri().path().to_owned();
+    let parts = site::segments(&path);
+    let Some(factory) = parts.get(1).copied() else {
+        return Err(Box::new(page_gone()));
+    };
+    let Some(site) = app.sites.get(factory) else {
+        return Err(Box::new(error(
+            StatusCode::NOT_FOUND,
+            "There is no wizard here.",
+        )));
+    };
+    let method = req.method().clone();
+    let query = req.uri().query().unwrap_or("").to_owned();
+    let session = req
+        .headers()
+        .get(workshop::SESSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let body = if method == Method::POST {
+        match read_body(req.into_body()).await {
+            Ok(v) => v,
+            Err(r) => return Err(r),
+        }
+    } else {
+        json!({})
+    };
+    let rest: Vec<String> = parts.iter().skip(2).map(|s| (*s).to_owned()).collect();
+    Ok((
+        ApiCall {
+            factory: factory.to_owned(),
+            method,
+            rest,
+            query,
+            session,
+            body,
+        },
+        site,
+    ))
+}
+
 /// One request on the api side: the site, the frame's session, the call.
 /// The table admits the api shape only; [`App::api`] stays the one owner
 /// of what a call is and answers, as `split` stayed the parse owner in
@@ -415,40 +499,200 @@ async fn h_api<M: Model + 'static>(
     State(app): State<Arc<App<M>>>,
     req: AxumRequest,
 ) -> Response<Out> {
-    let path = req.uri().path().to_owned();
-    let parts = site::segments(&path);
-    let Some(factory) = parts.get(1).copied() else {
+    api_answer(app, req).await
+}
+
+/// Whether the path has the api shape: the api word and a factory word
+/// after it. `handle` decides a `HEAD`'s side with it, and the fallback
+/// sends such paths to the api's answers (#2091).
+fn api_shape(parts: &[&str]) -> bool {
+    matches!(parts, ["api", _, ..])
+}
+
+/// The fallback of the table (#2091): a path with the api shape is a
+/// call no arm answers, and answers from `App::api` as the catch-all
+/// arm had it answer; every other path is the page's 404. Empty
+/// segments, a trailing slash included, reach here too and answer what
+/// they always did.
+async fn h_fallback<M: Model + 'static>(
+    State(app): State<Arc<App<M>>>,
+    req: AxumRequest,
+) -> Response<Out> {
+    if !api_shape(&site::segments(req.uri().path())) {
         return page_gone();
+    }
+    api_answer(app, req).await
+}
+
+/// Read the call and let `App::api` answer it, as the catch-all arm
+/// did: the api side's one route into the call dispatcher (#2091).
+async fn api_answer<M: Model + 'static>(app: Arc<App<M>>, req: AxumRequest) -> Response<Out> {
+    let (ac, site) = match api_call(&app, req).await {
+        Ok(v) => v,
+        Err(r) => return *r,
     };
-    let Some(site) = app.sites.get(factory) else {
-        return error(StatusCode::NOT_FOUND, "There is no wizard here.");
+    Arc::clone(&app).api(&ac.call(site)).await
+}
+
+/// The draft itself on the table (#2091): GET answers `show` with its
+/// stream, DELETE discards a draft that is not filed, and any other
+/// method has no answer, as it had none in `App::api`'s draft arm.
+/// The preamble and the row run first for every method, in that order,
+/// as they did there; the answers are the same functions' lines.
+async fn h_draft<M: Model + 'static>(
+    State(app): State<Arc<App<M>>>,
+    req: AxumRequest,
+) -> Response<Out> {
+    let (ac, site) = match api_call(&app, req).await {
+        Ok(v) => v,
+        Err(r) => return *r,
     };
-    let rest: Vec<String> = parts.iter().skip(2).map(|s| (*s).to_owned()).collect();
-    let method = req.method().clone();
-    let query = req.uri().query().unwrap_or("").to_owned();
-    let session = req
-        .headers()
-        .get(workshop::SESSION_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
-    let body = if method == Method::POST {
-        match read_body(req.into_body()).await {
-            Ok(v) => v,
-            Err(r) => return *r,
+    let Some(id) = ac.draft_id() else {
+        return Arc::clone(&app).api(&ac.call(site)).await;
+    };
+    let call = ac.call(site);
+    let (person, _) = match app.preamble(&call).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let row = match app.draft_row(id, &call, &person) {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    match ac.method {
+        Method::GET => Arc::clone(&app).show(&call, &row),
+        Method::DELETE => {
+            if row.filed_number.is_some() {
+                return error(StatusCode::CONFLICT, FILED);
+            }
+            app.with_unheld(&[row.id], |free| {
+                if free.is_empty() {
+                    return error(StatusCode::CONFLICT, BUSY);
+                }
+                match app.store.discard(row.id) {
+                    Ok(()) => answer(StatusCode::OK, &json!({"discarded": true})),
+                    Err(e) => broken(&e),
+                }
+            })
         }
-    } else {
-        json!({})
+        _ => error(StatusCode::NOT_FOUND, "There is no such call."),
+    }
+}
+
+/// POST says something of the draft, as the draft arm's `say` line
+/// gave it. The other methods answer after the preamble and the row,
+/// as they did there; the rules of the arms are [`h_draft`]'s.
+async fn h_say<M: Model + 'static>(
+    State(app): State<Arc<App<M>>>,
+    req: AxumRequest,
+) -> Response<Out> {
+    let (ac, site) = match api_call(&app, req).await {
+        Ok(v) => v,
+        Err(r) => return *r,
     };
-    let call = Call {
-        factory,
-        site,
-        method: &method,
-        rest: &rest,
-        query: &query,
-        session: session.as_deref(),
-        body: &body,
+    let Some(id) = ac.draft_id() else {
+        return Arc::clone(&app).api(&ac.call(site)).await;
     };
-    Arc::clone(&app).api(&call).await
+    let call = ac.call(site);
+    let (person, _) = match app.preamble(&call).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let row = match app.draft_row(id, &call, &person) {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    if ac.method != Method::POST {
+        return error(StatusCode::NOT_FOUND, "There is no such call.");
+    }
+    Arc::clone(&app).say(&call, &person, &row)
+}
+
+/// POST changes the draft's words, as the draft arm's `change` line
+/// gave it. The rules of the arms are [`h_draft`]'s.
+async fn h_change<M: Model + 'static>(
+    State(app): State<Arc<App<M>>>,
+    req: AxumRequest,
+) -> Response<Out> {
+    let (ac, site) = match api_call(&app, req).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let Some(id) = ac.draft_id() else {
+        return Arc::clone(&app).api(&ac.call(site)).await;
+    };
+    let call = ac.call(site);
+    let (person, _) = match app.preamble(&call).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let row = match app.draft_row(id, &call, &person) {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    if ac.method != Method::POST {
+        return error(StatusCode::NOT_FOUND, "There is no such call.");
+    }
+    app.change(&call, &row)
+}
+
+/// POST keeps the draft a while longer, as the draft arm's `keep`
+/// line gave it. The rules of the arms are [`h_draft`]'s.
+async fn h_keep<M: Model + 'static>(
+    State(app): State<Arc<App<M>>>,
+    req: AxumRequest,
+) -> Response<Out> {
+    let (ac, site) = match api_call(&app, req).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let Some(id) = ac.draft_id() else {
+        return Arc::clone(&app).api(&ac.call(site)).await;
+    };
+    let call = ac.call(site);
+    let (person, _) = match app.preamble(&call).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let row = match app.draft_row(id, &call, &person) {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    if ac.method != Method::POST {
+        return error(StatusCode::NOT_FOUND, "There is no such call.");
+    }
+    match app.store.keep(row.id, app.now()) {
+        Ok(()) => answer(StatusCode::OK, &json!({"kept": true})),
+        Err(e) => broken(&e),
+    }
+}
+
+/// POST files the draft, as the draft arm's `file` line gave it, on
+/// the workshop. The rules of the arms are [`h_draft`]'s.
+async fn h_file<M: Model + 'static>(
+    State(app): State<Arc<App<M>>>,
+    req: AxumRequest,
+) -> Response<Out> {
+    let (ac, site) = match api_call(&app, req).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let Some(id) = ac.draft_id() else {
+        return Arc::clone(&app).api(&ac.call(site)).await;
+    };
+    let call = ac.call(site);
+    let (person, session) = match app.preamble(&call).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let row = match app.draft_row(id, &call, &person) {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    if ac.method != Method::POST {
+        return error(StatusCode::NOT_FOUND, "There is no such call.");
+    }
+    Arc::clone(&app).file(&call, &session, &person, &row).await
 }
 
 fn static_router<M: Model + 'static>() -> Router<Arc<App<M>>> {
@@ -460,14 +704,29 @@ fn static_router<M: Model + 'static>() -> Router<Arc<App<M>>> {
         // [`crate::assets::PLAIN`] holds beyond the hashed ones.
         .route("/crates/{*rest}", any(h_plain))
         .route("/vendor/{*rest}", any(h_plain))
-        // The api side as one arm: the table says which paths are calls,
-        // `App::api` says what each one answers (#2091). The catch-all
-        // takes no empty rest, so the api word alone is named as well:
-        // the hand-written branch read it as an empty factory and gave
-        // the api's 404, not the page's.
+        // The api side (#2091): the table says which paths are calls,
+        // `App::api` says what each one answers. The collection words
+        // keep one arm, and the draft and its four verbs have arms of
+        // their own, answering from the same functions the draft arm of
+        // `App::api` called. A non-numeric id is not a draft and rides
+        // to `App::api` in the handler, which keeps the made-up-id 404
+        // where it was. The api word alone keeps its own arm, as the
+        // matcher's catch-all took no empty rest: the hand-written
+        // branch read it as an empty factory and gave the api's 404,
+        // not the page's. Every other api shape, a deeper spelling of a
+        // draft path included, answers through [`h_fallback`] as the
+        // catch-all arm had it answer: the matcher lets no catch-all
+        // sit beside named routes, so the fallback carries the rest.
+        // The arms take `any` and check the method themselves, as here.
         .route("/api/", any(h_api))
-        .route("/api/{*rest}", any(h_api))
-        .fallback(|| async { page_gone() })
+        .route("/api/{factory}/drafts", any(h_api))
+        .route("/api/{factory}/drafts/discard-all", any(h_api))
+        .route("/api/{factory}/drafts/{id}", any(h_draft))
+        .route("/api/{factory}/drafts/{id}/say", any(h_say))
+        .route("/api/{factory}/drafts/{id}/change", any(h_change))
+        .route("/api/{factory}/drafts/{id}/keep", any(h_keep))
+        .route("/api/{factory}/drafts/{id}/file", any(h_file))
+        .fallback(h_fallback)
 }
 
 impl<M: Model + 'static> App<M> {
@@ -602,8 +861,7 @@ impl<M: Model + 'static> App<M> {
         // so what the client sees does not change. A HEAD on the api
         // side is an api answer, not a page answer, and goes to the
         // table with the rest.
-        let api_shape = matches!(parts.as_slice(), ["api", _, ..]);
-        if method == Method::HEAD && !api_shape {
+        if method == Method::HEAD && !api_shape(&parts) {
             return page_gone();
         }
         // Everything else answers from the route table (#2091): the page
@@ -622,27 +880,31 @@ impl<M: Model + 'static> App<M> {
         }
     }
 
-    async fn api(self: Arc<Self>, c: &Call<'_>) -> Response<Out> {
-        if c.method == Method::POST && c.rest == ["session"] {
-            return self.session(c.body).await;
-        }
+    /// What every api call but `session` pays before its answer: the
+    /// frame's session must stand, the workshop must vouch for the
+    /// person to this factory, and the first call since the start lets a
+    /// checkout that could not be made without a token be made now, not
+    /// at the next round. `App::api` runs it for every call and the
+    /// per-draft arms run it themselves, so these lines have one owner
+    /// (#2091).
+    async fn preamble(
+        self: &Arc<Self>,
+        c: &Call<'_>,
+    ) -> Result<(Person, String), Box<Response<Out>>> {
         let Some(session) = c.session else {
-            return answer(
+            return Err(Box::new(answer(
                 StatusCode::UNAUTHORIZED,
                 &json!({"error": SIGN_IN, "sign_in": true}),
-            );
+            )));
         };
-        let person = match self.who(session, c.factory).await {
-            Ok(p) => p,
-            Err(r) => return *r,
-        };
+        let person = self.who(session, c.factory).await?;
         // The workshop mints the factory's read token only for a session it
         // takes. The first one since the start lets a checkout that could not
         // be made without a token be made now, not at the next round.
         if let Some(site) = self.sites.get(c.factory)
             && site.tools.token.offer(session)
         {
-            let app = Arc::clone(&self);
+            let app = Arc::clone(self);
             let factory = c.factory.to_owned();
             tokio::spawn(async move {
                 if let Some(site) = app.sites.get(&factory)
@@ -653,6 +915,33 @@ impl<M: Model + 'static> App<M> {
                 }
             });
         }
+        Ok((person, session.to_owned()))
+    }
+
+    /// The row of the draft the path names: another person's draft is no
+    /// draft, and a store that will not answer is broken. The lines of
+    /// `App::api`'s draft arm, shared with the per-draft arms (#2091).
+    fn draft_row(
+        &self,
+        id: i64,
+        c: &Call<'_>,
+        person: &Person,
+    ) -> Result<DraftRow, Box<Response<Out>>> {
+        match self.store.owned(id, c.factory, &person.login).transpose() {
+            None => Err(Box::new(no_draft())),
+            Some(Err(e)) => Err(Box::new(broken(&e))),
+            Some(Ok(r)) => Ok(r),
+        }
+    }
+
+    async fn api(self: Arc<Self>, c: &Call<'_>) -> Response<Out> {
+        if c.method == Method::POST && c.rest == ["session"] {
+            return self.session(c.body).await;
+        }
+        let (person, session) = match self.preamble(c).await {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
         let rest: Vec<&str> = c.rest.iter().map(String::as_str).collect();
         let m = c.method;
         match rest.as_slice() {
@@ -660,16 +949,12 @@ impl<M: Model + 'static> App<M> {
             ["drafts"] if m == Method::POST => self.start(c, &person),
             ["drafts", "discard-all"] if m == Method::POST => self.discard_all(c, &person),
             ["drafts", id, more @ ..] => {
-                let Some(row) = id
-                    .parse::<i64>()
-                    .ok()
-                    .and_then(|id| self.store.owned(id, c.factory, &person.login).transpose())
-                else {
+                let Some(id) = id.parse::<i64>().ok() else {
                     return no_draft();
                 };
-                let row = match row {
+                let row = match self.draft_row(id, c, &person) {
                     Ok(r) => r,
-                    Err(e) => return broken(&e),
+                    Err(r) => return *r,
                 };
                 match (m, more) {
                     (&Method::GET, []) => Arc::clone(&self).show(c, &row),
@@ -692,7 +977,7 @@ impl<M: Model + 'static> App<M> {
                         Err(e) => broken(&e),
                     },
                     (&Method::POST, ["file"]) => {
-                        Arc::clone(&self).file(c, session, &person, &row).await
+                        Arc::clone(&self).file(c, &session, &person, &row).await
                     }
                     _ => error(StatusCode::NOT_FOUND, "There is no such call."),
                 }

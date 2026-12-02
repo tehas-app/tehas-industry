@@ -469,6 +469,92 @@ async fn another_persons_draft_is_404() {
     assert_eq!(w.workshop.asked("/wizard/file"), 0);
 }
 
+/// A call without the frame's session header, as the frame sends it
+/// before signing in: the status, the headers and the body bytes as
+/// they come back.
+async fn ask_nosession(w: &World, method: &str, path: &str) -> (u16, HeaderMap, Bytes) {
+    let res = Arc::clone(&w.app)
+        .handle(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await;
+    let status = res.status().as_u16();
+    let headers = res.headers().clone();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, bytes)
+}
+
+/// The fallback carries what the catch-all arm carried, and with it
+/// the security line of the move (#2091): an api-shaped call no arm
+/// answers still meets the session check before anything else, with
+/// the refusal bytes the named arms give, and a path without the api
+/// shape is the page's 404 with its bytes. Pinned for GET and HEAD,
+/// the two methods the shape question decides the side of. A HEAD the
+/// table answers comes back with the body emptied and the content
+/// length standing, as hyper sent no HEAD body on the wire either; a
+/// page-side HEAD answers before the table with its bytes.
+#[tokio::test]
+async fn the_fallback_keeps_the_session_check_and_the_page_404() {
+    let w = world(Vec::new());
+    let signin = json!({"error": "Sign in to carry on. Your drafts are kept.", "sign_in": true});
+    let (s, gh, b) = ask_nosession(&w, "GET", "/api/acme/such-nothing").await;
+    assert_eq!(s, 401);
+    assert_eq!(serde_json::from_slice::<Value>(&b).unwrap(), signin);
+    let (hs, hh, hb) = ask_nosession(&w, "HEAD", "/api/acme/such-nothing").await;
+    assert_eq!(hs, 401);
+    assert!(hb.is_empty());
+    assert_eq!(
+        hh.get("content-length").unwrap(),
+        gh.get("content-length").unwrap()
+    );
+    assert_eq!(
+        hh.get("content-type").unwrap(),
+        gh.get("content-type").unwrap()
+    );
+    let page = json!({"error": "There is no such page."});
+    let (s, _, b) = ask_nosession(&w, "GET", "/no/such/page").await;
+    assert_eq!(s, 404);
+    assert_eq!(serde_json::from_slice::<Value>(&b).unwrap(), page);
+    let (hs, _, hb) = ask_nosession(&w, "HEAD", "/no/such/page").await;
+    assert_eq!(hs, 404);
+    assert_eq!(hb, b);
+}
+
+/// The per-draft arms take any method and check it themselves, as the
+/// draft arm of the api did: the method they have is the draft's or
+/// the verb's, and every other method answers "There is no such
+/// call." after the preamble and the row, never a 405 (#2091).
+#[tokio::test]
+async fn a_wrong_method_on_a_per_draft_path_answers_no_such_call() {
+    let w = world(Vec::new());
+    let (id, _) = w.start("bug").await;
+    let base = format!("/api/acme/drafts/{id}");
+    for (method, path, body) in [
+        ("POST", base.clone(), Some(json!({}))),
+        ("GET", format!("{base}/say"), None),
+        ("GET", format!("{base}/change"), None),
+        ("GET", format!("{base}/keep"), None),
+        ("GET", format!("{base}/file"), None),
+        ("DELETE", format!("{base}/keep"), None),
+    ] {
+        let (s, a) = w.ask(method, &path, body).await;
+        assert_eq!(s, 404, "{method} {path}");
+        assert_eq!(a["error"], "There is no such call.", "{method} {path}");
+    }
+    // The preamble and the row run before the method: a verb on a
+    // draft that is not there is still no draft, and so is a DELETE on
+    // the collection's own word, which is not a draft either.
+    for path in ["/api/acme/drafts/999/say", "/api/acme/drafts/discard-all"] {
+        let (s, a) = w.ask("DELETE", path, None).await;
+        assert_eq!(s, 404, "{path}");
+        assert_eq!(a["error"], "There is no such draft.", "{path}");
+    }
+}
+
 #[tokio::test]
 async fn change_supersedes_later_lines() {
     let w = world(vec![
