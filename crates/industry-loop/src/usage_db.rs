@@ -822,9 +822,10 @@ const CATCH_UP_CALLS: usize = 64;
 /// gateway's records are not all it answered (`usage::records_trusted`), a
 /// gap in them not yet reconciled among them. A line that did not read stays a doubt until
 /// `usage.db` is deleted, as it was while the whole file was read each turn.
-/// The tokens of the gaps a person reconciled count against every budget
-/// (`usage::Spending::add_reconciled`); a `gaps.jsonl` that does not read is
-/// a doubt too.
+/// The gaps are read from `gaps.jsonl` itself, as well as from `live.json`,
+/// and one that does not read is a doubt too. The tokens of the gaps a
+/// person reconciled count against every budget
+/// (`usage::Spending::add_reconciled`).
 pub fn spending(records: &Path, now: DateTime<Utc>) -> Result<Spending, String> {
     if identity(records)?.is_none() {
         return Err(format!("{}: no such file", records.display()));
@@ -844,7 +845,16 @@ pub fn spending(records: &Path, now: DateTime<Utc>) -> Result<Spending, String> 
         .map_err(|e| format!("{month}: {e}"))?
         .and_time(chrono::NaiveTime::MIN)
         .and_utc();
-    usage::records_trusted(text.as_deref(), &live, start, now)?;
+    // The gaps file is read here, not only through `live.json`: one that
+    // does not read holds the budgets as a gap would, until it reads.
+    let gaps = gateway::records::read_gaps(records)
+        .map_err(|e| format!("{e}: the budget is held until the gaps file reads"))?;
+    let waiting: Vec<gateway::records::Gap> = gaps
+        .iter()
+        .filter(|(_, tokens)| tokens.is_none())
+        .map(|(g, _)| g.clone())
+        .collect();
+    usage::records_trusted(text.as_deref(), &live, &waiting, start, now)?;
     let mut store = Store::open(&dir.join("usage.db"))?;
     let mut reading = store.catch_up(records, MAX_READ_BYTES, now)?;
     for _ in 1..CATCH_UP_CALLS {
@@ -871,7 +881,12 @@ pub fn spending(records: &Path, now: DateTime<Utc>) -> Result<Spending, String> 
         ));
     }
     let mut spending = store.spent_since(&month)?;
-    spending.add_reconciled(gateway::records::reconciled(records)?, start);
+    spending.add_reconciled(
+        gaps.into_iter()
+            .filter_map(|(g, tokens)| Some((g, tokens?)))
+            .collect(),
+        start,
+    );
     Ok(spending)
 }
 

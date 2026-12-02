@@ -2116,8 +2116,8 @@ async fn records_lost_leave_a_gap_kept_until_it_is_reconciled() {
     assert!(watch.get().gaps.is_empty(), "{:?}", watch.get());
     assert_eq!(gap_events(&path), ["opened", "closed", "reconciled"]);
     assert_eq!(
-        gateway::records::reconciled(&path).unwrap(),
-        [(gap.clone(), 5_000)]
+        gateway::records::read_gaps(&path).unwrap(),
+        [(gap.clone(), Some(5_000))]
     );
     drop(tx);
     writer.await.unwrap();
@@ -2379,7 +2379,7 @@ fn a_torn_last_line_of_the_gaps_file_does_not_read() {
          {\"event\":\"opened\",\"from\":\"2026-11-03T11:",
     )
     .unwrap();
-    let read = gateway::records::reconciled(&path);
+    let read = gateway::records::read_gaps(&path);
     assert!(
         read.as_ref().is_err_and(|e| e.contains("gaps.jsonl")),
         "{read:?}"
@@ -2461,10 +2461,10 @@ fn a_gap_from_the_same_second_as_one_reconciled_is_kept() {
         (gap.lost, gap.to.as_deref()),
         (3, Some("2026-11-03T10:40:00Z"))
     );
-    let done: Vec<u64> = gateway::records::reconciled(&path)
+    let done: Vec<u64> = gateway::records::read_gaps(&path)
         .unwrap()
         .into_iter()
-        .map(|(g, tokens)| g.lost * 1000 + tokens)
+        .map(|(g, tokens)| g.lost * 1000 + tokens.expect("both reconciled"))
         .collect();
     assert_eq!(done, [2100, 3200]);
 }

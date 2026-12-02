@@ -60,7 +60,7 @@ fn a_gap_is_reconciled_with_who_and_when() {
     let (state, records) = setup(&d);
     let out = reconcile(&state, FROM, "5000");
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
-    let [(gap, tokens)] = &gateway::records::reconciled(&records).unwrap()[..] else {
+    let [(gap, Some(tokens))] = &gateway::records::read_gaps(&records).unwrap()[..] else {
         panic!("one reconciled gap: {}", said(&out))
     };
     assert_eq!((gap.from.as_str(), gap.lost, *tokens), (FROM, 7, 5000));

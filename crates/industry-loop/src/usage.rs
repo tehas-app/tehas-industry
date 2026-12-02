@@ -700,50 +700,39 @@ fn overlaps(gap: &Gap, start: DateTime<Utc>) -> bool {
 /// is a gateway that has not written one, or one older than the file, and
 /// says nothing either way.
 ///
-/// A gap in the records, records lost and written again without, that
-/// reaches into the period from `from` holds it too, until a person
-/// reconciles the gap (`industry usage reconcile`, issue #2170). One wholly
-/// before `from` does not.
+/// A gap in the records waiting to be reconciled, from `gaps` as
+/// `gaps.jsonl` holds them or from `live.json`, that reaches into the
+/// period from `from` holds it too, until a person reconciles the gap
+/// (`industry usage reconcile`, issue #2170). One wholly before `from` does
+/// not.
 pub fn records_trusted(
     text: Option<&str>,
     path: &Path,
+    gaps: &[Gap],
     from: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Result<(), String> {
-    let Some(text) = text else {
-        return Ok(());
-    };
-    let file =
-        serde_json::from_str::<LiveFile>(text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let age = (now - file.at).num_seconds();
-    if age.abs() > LIVE_MAX_AGE_SECONDS {
-        return Err(format!(
-            "{} is {age} s old: the gateway has stopped, or cannot write beside its \
-             records, so its records may not hold every request",
-            path.display()
-        ));
+    let mut gaps = gaps.to_vec();
+    if let Some(text) = text {
+        for g in live_gaps(text, path, now)? {
+            if !gaps.iter().any(|h| h.from == g.from && h.to == g.to) {
+                gaps.push(g);
+            }
+        }
     }
-    let Some(records) = file.records else {
-        return Ok(());
-    };
-    if let Some(failing) = records.failing {
-        return Err(format!(
-            "the gateway cannot write its records since {}: {failing}; {} held and {} lost",
-            records.since.as_deref().unwrap_or("an unknown time"),
-            records.held,
-            records.lost
-        ));
-    }
-    let held: Vec<String> = records
-        .gaps
+    let held: Vec<String> = gaps
         .iter()
         .filter(|g| overlaps(g, from))
         .map(|g| {
+            let lost = if g.stopped {
+                format!("{} and those held when the gateway stopped", g.lost)
+            } else {
+                g.lost.to_string()
+            };
             format!(
-                "records lost from {} to {} ({})",
+                "records lost from {} to {} ({lost})",
                 g.from,
-                g.to.as_deref().unwrap_or("now"),
-                g.lost
+                g.to.as_deref().unwrap_or("now")
             )
         })
         .collect();
@@ -758,6 +747,33 @@ pub fn records_trusted(
             held.join("; ")
         )),
     }
+}
+
+/// The gaps `live.json`'s `text` names, once it says the records can be
+/// trusted otherwise.
+fn live_gaps(text: &str, path: &Path, now: DateTime<Utc>) -> Result<Vec<Gap>, String> {
+    let file =
+        serde_json::from_str::<LiveFile>(text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let age = (now - file.at).num_seconds();
+    if age.abs() > LIVE_MAX_AGE_SECONDS {
+        return Err(format!(
+            "{} is {age} s old: the gateway has stopped, or cannot write beside its \
+             records, so its records may not hold every request",
+            path.display()
+        ));
+    }
+    let Some(records) = file.records else {
+        return Ok(Vec::new());
+    };
+    if let Some(failing) = records.failing {
+        return Err(format!(
+            "the gateway cannot write its records since {}: {failing}; {} held and {} lost",
+            records.since.as_deref().unwrap_or("an unknown time"),
+            records.held,
+            records.lost
+        ));
+    }
+    Ok(records.gaps)
 }
 
 #[derive(Deserialize)]

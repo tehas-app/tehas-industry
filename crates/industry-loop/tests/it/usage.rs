@@ -802,15 +802,15 @@ fn live_json_says_whether_the_records_can_be_trusted() {
     };
     let now = now();
     let month = Utc.with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap();
-    assert_eq!(usage::records_trusted(None, path, month, now), Ok(()));
+    assert_eq!(usage::records_trusted(None, path, &[], month, now), Ok(()));
     let older = at(now, "");
     assert_eq!(
-        usage::records_trusted(Some(&older), path, month, now),
+        usage::records_trusted(Some(&older), path, &[], month, now),
         Ok(())
     );
     let fine = at(now, r#","records":{"lost":0}"#);
     assert_eq!(
-        usage::records_trusted(Some(&fine), path, month, now),
+        usage::records_trusted(Some(&fine), path, &[], month, now),
         Ok(())
     );
 
@@ -818,7 +818,7 @@ fn live_json_says_whether_the_records_can_be_trusted() {
         now,
         r#","records":{"failing":"cannot write x: No space left on device","since":"2026-10-17T12:00:00Z","lost":7}"#,
     );
-    let e = usage::records_trusted(Some(&failing), path, month, now).unwrap_err();
+    let e = usage::records_trusted(Some(&failing), path, &[], month, now).unwrap_err();
     assert!(
         e.contains("since 2026-10-17T12:00:00Z") && e.contains("7 lost"),
         "{e}"
@@ -828,12 +828,12 @@ fn live_json_says_whether_the_records_can_be_trusted() {
         now - chrono::TimeDelta::seconds(31),
         r#","records":{"lost":0}"#,
     );
-    let e = usage::records_trusted(Some(&stale), path, month, now).unwrap_err();
+    let e = usage::records_trusted(Some(&stale), path, &[], month, now).unwrap_err();
     assert!(e.contains("31 s old"), "{e}");
     let ahead = at(now + chrono::TimeDelta::seconds(31), "");
-    assert!(usage::records_trusted(Some(&ahead), path, month, now).is_err());
+    assert!(usage::records_trusted(Some(&ahead), path, &[], month, now).is_err());
 
-    let e = usage::records_trusted(Some("{"), path, month, now).unwrap_err();
+    let e = usage::records_trusted(Some("{"), path, &[], month, now).unwrap_err();
     assert!(e.starts_with("/state/gateway/live.json: "), "{e}");
 }
 
@@ -853,7 +853,7 @@ fn a_gap_in_the_records_holds_the_period_it_overlaps() {
     };
     let within = live(r#"{"from":"2026-10-17T12:00:00Z","to":"2026-10-17T12:20:00Z","lost":7}"#);
     assert_eq!(
-        usage::records_trusted(Some(&within), path, month, now),
+        usage::records_trusted(Some(&within), path, &[], month, now),
         Err(
             "records lost from 2026-10-17T12:00:00Z to 2026-10-17T12:20:00Z (7): \
              the budget is held until the gap is reconciled"
@@ -861,11 +861,11 @@ fn a_gap_in_the_records_holds_the_period_it_overlaps() {
         )
     );
     let across = live(r#"{"from":"2026-09-30T23:00:00Z","to":"2026-10-01T01:00:00Z","lost":2}"#);
-    let e = usage::records_trusted(Some(&across), path, month, now).unwrap_err();
+    let e = usage::records_trusted(Some(&across), path, &[], month, now).unwrap_err();
     assert!(e.contains("from 2026-09-30T23:00:00Z"), "{e}");
     let before = live(r#"{"from":"2026-09-20T10:00:00Z","to":"2026-09-20T11:00:00Z","lost":9}"#);
     assert_eq!(
-        usage::records_trusted(Some(&before), path, month, now),
+        usage::records_trusted(Some(&before), path, &[], month, now),
         Ok(())
     );
 }

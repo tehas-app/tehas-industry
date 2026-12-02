@@ -220,13 +220,15 @@ pub(crate) fn append(path: &Path, event: &Event) -> std::io::Result<()> {
     put(&mut open_locked(path, true)?, event)
 }
 
-/// The reconciled gaps beside `records`, each with the tokens a person said
-/// it cost.
-pub fn reconciled(records: &Path) -> Result<Vec<(Gap, u64)>, String> {
+/// The gaps beside `records` that hold or held a budget, oldest first, each
+/// with the tokens a person said it cost, or none while it waits to be
+/// reconciled. One closed with nothing lost is not among them. The loop
+/// reads them here, not only from `live.json`.
+pub fn read_gaps(records: &Path) -> Result<Vec<(Gap, Option<u64>)>, String> {
     Ok(read(&path(records))?
         .0
         .into_iter()
-        .filter_map(|(g, done)| Some((g, done?)))
+        .filter(|(g, done)| done.is_some() || waits(g))
         .collect())
 }
 
