@@ -550,9 +550,10 @@ mod tests {
     }
 
     /// rc.1 stopped creating the pause label; the act still parses and is
-    /// still named, as the factory's adapter names it.
+    /// still named from `queue::ticket::label::PAUSE`, as the factory's
+    /// adapter names it.
     fn retired_mark_name(mark: &Mark) -> Option<&'static str> {
-        (*mark == Mark::Act(Act::Pause)).then_some("tehas:pause")
+        (*mark == Mark::Act(Act::Pause)).then_some(queue::ticket::label::PAUSE)
     }
 
     #[test]

@@ -226,6 +226,11 @@ fn the_queues_labels_are_the_adapters_words() {
         (label::IMPROVEMENT, Mark::State(State::Proposal)),
     ];
     for (l, m) in &pairs {
+        if *m == Mark::Act(Act::Pause) {
+            // rc.1 stopped creating the pause label; the act still parses
+            // and is still named, so the adapter has no row for it.
+            continue;
+        }
         assert_eq!(label_of(m), *l, "{m:?}");
         assert_eq!(&mark_of(l), m, "{l}");
     }
