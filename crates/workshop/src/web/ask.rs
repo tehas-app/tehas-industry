@@ -69,7 +69,8 @@ pub(crate) async fn ask_obeya(
     let Some(door) = o.door() else {
         return Raw::NoDoor;
     };
-    let mut builder = Request::get(format!("http://{door}{path}")).header(header::HOST, o.authority());
+    let mut builder =
+        Request::get(format!("http://{door}{path}")).header(header::HOST, o.authority());
     if key {
         builder = builder.header(OBEYA_KEY_HEADER, o.key());
     }
@@ -220,7 +221,15 @@ mod tests {
             "test-key".to_owned(),
         );
         assert!(matches!(
-            ask_obeya(&asker(), &o, "/bridge/x.json", true, 4096, Duration::from_secs(1)).await,
+            ask_obeya(
+                &asker(),
+                &o,
+                "/bridge/x.json",
+                true,
+                4096,
+                Duration::from_secs(1)
+            )
+            .await,
             Raw::NoDoor
         ));
     }
@@ -326,12 +335,18 @@ mod tests {
         let said = |s: &str, k: &str| format!("{s}: {k}");
         let back = |s: &str| format!("{s} is read again");
         fault_said(&faults, "obeya", Some("timeout".to_owned()), said, back);
-        assert_eq!(lock(&faults).get("obeya").map(String::as_str), Some("timeout"));
+        assert_eq!(
+            lock(&faults).get("obeya").map(String::as_str),
+            Some("timeout")
+        );
         // The same kind again changes nothing; a new kind replaces it.
         fault_said(&faults, "obeya", Some("timeout".to_owned()), said, back);
         assert_eq!(lock(&faults).len(), 1);
         fault_said(&faults, "obeya", Some("refused".to_owned()), said, back);
-        assert_eq!(lock(&faults).get("obeya").map(String::as_str), Some("refused"));
+        assert_eq!(
+            lock(&faults).get("obeya").map(String::as_str),
+            Some("refused")
+        );
         // The ending empties it, and an ending with nothing to end does
         // not keep an entry.
         fault_said(&faults, "obeya", None, said, back);

@@ -10,8 +10,8 @@
 //! reach each other directly. The key stays on the host's bridge, whatever
 //! `[obeya] url`'s scheme.
 
-use super::*;
 use super::ask::{self, Asker};
+use super::*;
 
 impl App {
     /// Asks Obeya for each factory's fragment now, and every

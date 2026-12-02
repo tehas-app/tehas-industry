@@ -22,8 +22,8 @@
 //! the list's reader takes the base URL as a parameter, so nothing else
 //! of the shape changes.
 
-use super::*;
 use super::ask::{self, Asker};
+use super::*;
 use crate::view_list;
 
 /// The part industry's list poll asks today.
