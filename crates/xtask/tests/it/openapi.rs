@@ -416,7 +416,7 @@ fn says(text: &str, file: &str, n: u16) -> bool {
 
 /// The text of `func`'s body, braces matched: a reading heuristic for
 /// the file and name the table itself names.
-fn fn_text(text: &str, func: &str) -> Option<&str> {
+fn fn_text<'a>(text: &'a str, func: &str) -> Option<&'a str> {
     let at = text.find(&format!("fn {func}("))?;
     let open = at + text[at..].find('{')?;
     let mut depth = 0usize;
