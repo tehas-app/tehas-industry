@@ -1031,10 +1031,7 @@ fn landing_router() -> Router<Arc<App>> {
         .route("/live", get(h_landing_live))
         .route("/factory/{name}", get(h_factory_page))
         .route("/factory/{name}/milestones", get(h_milestones_page))
-        .route(
-            "/factory/{name}/milestones.json",
-            get(h_milestones_json),
-        )
+        .route("/factory/{name}/milestones.json", get(h_milestones_json))
         .route("/factory/{name}/releases", get(h_releases_page))
         .route("/factory/{name}/releases.json", get(h_releases_json))
         .fallback(|| async { not_found() })
@@ -2589,15 +2586,10 @@ impl App {
     /// The door's accept address rides the request's extensions for the
     /// queue arm's millwright rule, set here and never from the wire
     /// (#2090, as `FactorySite`).
-    async fn ask_chat(
-        self: Arc<Self>,
-        req: Request<Incoming>,
-        peer: SocketAddr,
-    ) -> Response<Out> {
+    async fn ask_chat(self: Arc<Self>, req: Request<Incoming>, peer: SocketAddr) -> Response<Out> {
         let (mut parts, body) = req.into_parts();
         parts.extensions.insert(Peer(peer));
-        self.ask(&self.chat_router, chat_router, parts, body)
-            .await
+        self.ask(&self.chat_router, chat_router, parts, body).await
     }
 
     /// Health and the page files of the chat and landing sites, from the
@@ -3670,12 +3662,7 @@ impl App {
 
     /// A message in the person's own chat about the ticket. It stays there
     /// until they press "Add to logbook" on it.
-    async fn ticket_say<B>(
-        self: Arc<Self>,
-        f: &str,
-        n: &str,
-        req: Request<B>,
-    ) -> Response<Out>
+    async fn ticket_say<B>(self: Arc<Self>, f: &str, n: &str, req: Request<B>) -> Response<Out>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -3971,12 +3958,7 @@ impl App {
     /// pressed, once the server has read the ticket afresh and found the
     /// press may be made. A ticket that is worked on, waits, or changed since
     /// the page was drawn is refused with the page's own words.
-    async fn ticket_act<B>(
-        &self,
-        f: &str,
-        n: &str,
-        req: Request<B>,
-    ) -> Response<Out>
+    async fn ticket_act<B>(&self, f: &str, n: &str, req: Request<B>) -> Response<Out>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -4662,12 +4644,7 @@ impl App {
     /// that moves the progress line re-sends that part alone. The first view is the page's only read
     /// of it, so while none was sent a failed read is sent as `failed`, with
     /// the status and the error the JSON route would answer.
-    fn ticket_events<B>(
-        self: Arc<Self>,
-        f: &str,
-        n: &str,
-        req: &Request<B>,
-    ) -> Response<Out> {
+    fn ticket_events<B>(self: Arc<Self>, f: &str, n: &str, req: &Request<B>) -> Response<Out> {
         let n = match self.ticket_of(f, n) {
             Ok((_, _, n)) => n,
             Err(r) => return *r,
@@ -5198,11 +5175,7 @@ impl App {
     /// window's `X-Viewer` names a window, never a person. Gives the login,
     /// or none when this server has no sign-in at all: then the gate lets
     /// everything through, as it does every route, and only a test runs so.
-    fn operator<B>(
-        &self,
-        f: &str,
-        req: &Request<B>,
-    ) -> Result<Option<String>, Box<Response<Out>>> {
+    fn operator<B>(&self, f: &str, req: &Request<B>) -> Result<Option<String>, Box<Response<Out>>> {
         if self.auth.get().is_none() {
             return Ok(None);
         }
@@ -5608,10 +5581,7 @@ where
 /// bytes and a third more, and room for the text.
 const SAY_BODY_MAX: usize = crate::attach::FILES_TOTAL / 3 * 4 + BODY_MAX;
 
-async fn read_body_up_to<B>(
-    req: Request<B>,
-    max: usize,
-) -> Result<Bytes, Box<Response<Out>>>
+async fn read_body_up_to<B>(req: Request<B>, max: usize) -> Result<Bytes, Box<Response<Out>>>
 where
     B: Body<Data = Bytes>,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
