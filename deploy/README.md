@@ -975,6 +975,12 @@ its ceiling:
   after the loop starts, no factory in a pool is given more while a
   factory of that pool cannot be read.
 
+The loop counts limits on the host's clock, which its factories share. A
+step of the clock between turns moves both, so it changes nothing. A
+forward step of more than 30 seconds inside one turn can free a slot early,
+and the pool can run over its ceiling until that limit expires, at most 90
+seconds (#2225).
+
 **Every call from a factory fails with 401.** The gateway passes a server's
 401 on without trying the next server, so one wrong server key fails every
 call of the pool. Set the key right with `industry secrets set`.
