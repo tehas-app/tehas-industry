@@ -531,7 +531,9 @@ impl<S: FnMut(&str)> Out<'_, S> {
     /// is not known. A file that does not read is said, and read again each
     /// `retry` until it does; the loop holds the budgets while it does not.
     fn start_gaps(&mut self) {
-        let book = match gaps::prepare_gaps(self.path).and_then(|()| gaps::read(self.path)) {
+        let book = match gaps::prepare_gaps(self.path)
+            .and_then(|()| gaps::read(self.path, Duration::ZERO))
+        {
             Ok(book) => book,
             Err(e) => {
                 self.unread(e);
@@ -636,7 +638,7 @@ impl<S: FnMut(&str)> Out<'_, S> {
         if self.book.unreconciled().is_empty() {
             return;
         }
-        let mut book = match gaps::read(self.path) {
+        let mut book = match gaps::read(self.path, Duration::ZERO) {
             Ok(book) => book,
             Err(e) => {
                 self.unread(e);

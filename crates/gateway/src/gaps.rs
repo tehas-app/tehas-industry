@@ -175,15 +175,17 @@ fn parse(path: &Path, file: &mut File) -> Result<Book, String> {
 }
 
 /// The gaps file beside `records`, read under its lock. None there is no
-/// gap. A lock not won within [`LOCK_WAIT`] is a failure.
-pub(crate) fn read(records: &Path) -> Result<Book, String> {
+/// gap. A lock not won within `wait` is a failure: [`LOCK_WAIT`] for a
+/// reader that may block, none for the gateway's writer, which runs on the
+/// async runtime and tries again at its next tend.
+pub(crate) fn read(records: &Path, wait: Duration) -> Result<Book, String> {
     let path = &path(records);
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Book::default()),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    let _lock = lock(path, true)?;
+    let _lock = lock(path, true, wait)?;
     parse(path, &mut file)
 }
 
@@ -219,8 +221,9 @@ fn lock_path(path: &Path) -> PathBuf {
 }
 
 /// The lock beside the gaps file at `path`, made 0600 if missing, taken
-/// within [`LOCK_WAIT`], shared when `shared`. Held until it is dropped.
-fn lock(path: &Path, shared: bool) -> Result<File, String> {
+/// within `wait`, shared when `shared`. Held until it is dropped. With no
+/// `wait` it is tried once and nothing sleeps.
+fn lock(path: &Path, shared: bool, wait: Duration) -> Result<File, String> {
     let at = lock_path(path);
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -230,7 +233,7 @@ fn lock(path: &Path, shared: bool) -> Result<File, String> {
         .mode(0o600)
         .open(&at)
         .map_err(|e| format!("{}: {e}", at.display()))?;
-    let deadline = Instant::now() + LOCK_WAIT;
+    let deadline = Instant::now() + wait;
     loop {
         let tried = if shared {
             file.try_lock_shared()
@@ -242,11 +245,14 @@ fn lock(path: &Path, shared: bool) -> Result<File, String> {
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(LOCK_TRY);
             }
+            Err(TryLockError::WouldBlock) if wait.is_zero() => {
+                return Err(format!("{}: held by another", at.display()));
+            }
             Err(TryLockError::WouldBlock) => {
                 return Err(format!(
                     "{}: held by another for over {} s",
                     at.display(),
-                    LOCK_WAIT.as_secs()
+                    wait.as_secs()
                 ));
             }
             Err(TryLockError::Error(e)) => return Err(format!("{}: {e}", at.display())),
@@ -256,10 +262,11 @@ fn lock(path: &Path, shared: bool) -> Result<File, String> {
 
 /// Append `event` to the gaps file beside `records`, under its lock. The
 /// file is made when the gateway starts (`prepare_gaps`): one gone since is
-/// a failure, not made again empty.
+/// a failure, not made again empty. Only the gateway's writer appends, so
+/// the lock is tried once: a line that misses it waits for the next tend.
 pub(crate) fn append(records: &Path, event: &Event) -> Result<(), String> {
     let path = &path(records);
-    let _lock = lock(path, false)?;
+    let _lock = lock(path, false, Duration::ZERO)?;
     std::fs::OpenOptions::new()
         .read(true)
         .append(true)
@@ -294,7 +301,7 @@ pub fn prepare_gaps(records: &Path) -> Result<(), String> {
 /// reconciled. One closed with nothing lost is not among them. The loop
 /// reads them here, not only from `live.json`.
 pub fn read_gaps(records: &Path) -> Result<Vec<(Gap, Option<u64>)>, String> {
-    Ok(read(records)?
+    Ok(read(records, LOCK_WAIT)?
         .0
         .into_iter()
         .filter(|(g, done)| done.is_some() || waits(g))
@@ -325,7 +332,7 @@ pub fn reconcile(
     // the gap reconciled.
     let (file, mut book, _lock) = match opened {
         Ok(mut file) => {
-            let held = lock(&path, false).map_err(Refusal::Failed)?;
+            let held = lock(&path, false, LOCK_WAIT).map_err(Refusal::Failed)?;
             let book = parse(&path, &mut file).map_err(Refusal::Failed)?;
             (Some(file), book, Some(held))
         }

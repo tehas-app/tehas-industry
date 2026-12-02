@@ -1039,11 +1039,11 @@ command appends a line with the tokens, who ran it and when. Who is a
 note, not a check: it is `INDUSTRY_BY`, then `SUDO_USER`, then `USER`,
 which under `sudo -u industry` is the administrator who ran it. The
 command holds the lock file from its read to its append, so of two run at
-once the second finds the gap reconciled and exits 64. Every reader and
-writer of `gaps.jsonl` tries the lock for at most 2 seconds: the command
-exits 1 when it cannot take it, the loop holds the budgets, and the
-gateway keeps the gap in memory and in `live.json` and writes its line
-later. The tokens count against
+once the second finds the gap reconciled and exits 64. The command and
+the loop try the lock of `gaps.jsonl` for at most 2 seconds: the command
+exits 1 when it cannot take it, and the loop holds the budgets. The
+gateway tries it once, never waits on it, keeps the gap in memory and in
+`live.json`, and tries its line again every 5 seconds. The tokens count against
 every factory's and pool's budget on the day the gap began, or on the
 month's first day for a gap that began before the month, since a lost
 record names no one. The hold lifts within a few seconds, on the loop's
