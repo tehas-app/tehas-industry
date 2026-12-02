@@ -2311,6 +2311,16 @@ fn unmanaged() -> Machine {
     }
 }
 
+/// The loop's first turn, at `at`. For 90 s and a period after it the loop
+/// sends no increase beside a factory it cannot read; a test of what comes
+/// after starts the loop that long before.
+async fn started_at(fake: &Fake, s: &Settings, at: i64) -> Memory {
+    let mut m = Memory::default();
+    tick(fake, s, None, &UsageDb, &mut m, at).await;
+    fake.take();
+    m
+}
+
 /// Ceiling 3. a's reduction from 2 failed, b goes from 0 to 2, and c runs
 /// 1 and was not read, so it is sent nothing. The cut lands on b, the one
 /// being sent a limit, so what runs and what is sent stay within 3.
@@ -2330,7 +2340,7 @@ async fn a_cut_lands_only_on_a_limit_being_sent() {
             ("c", Priority::Normal),
         ],
     );
-    let mut m = Memory::default();
+    let mut m = started_at(&fake, &s, T - 121).await;
     m.saved.running.insert("c".to_owned(), 1);
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
     let calls = fake.take();
@@ -2404,7 +2414,7 @@ async fn factories_sent_nothing_after_the_increase_are_passed_over() {
             ("u", Priority::Low),
         ],
     );
-    let mut m = Memory::default();
+    let mut m = started_at(&fake, &s, T - 121).await;
     m.saved.running.insert("d".to_owned(), 1);
     m.saved.running.insert("u".to_owned(), 1);
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
@@ -2463,7 +2473,7 @@ async fn beside_an_unread_limit(ago: i64, takes: bool) -> (Vec<String>, Vec<Stri
         fake.set("a", |m| m.limit = failed(1, "no answer in time"));
     }
     let s = settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]);
-    let mut m = Memory::default();
+    let mut m = started_at(&fake, &s, T - ago - 121).await;
     tick(&fake, &s, None, &UsageDb, &mut m, T - ago).await;
     assert_eq!(cycles_set(&fake.take(), "a"), Some(2));
 
@@ -2547,7 +2557,7 @@ async fn a_failed_reduction_does_not_forget_the_limit_before_it() {
             ("c", Priority::Normal),
         ],
     );
-    let mut m = Memory::default();
+    let mut m = started_at(&fake, &s, T - 121).await;
     tick(&fake, &s, None, &UsageDb, &mut m, T).await;
     assert_eq!(cycles_set(&fake.take(), "a"), Some(2));
 
@@ -2569,6 +2579,148 @@ async fn a_failed_reduction_does_not_forget_the_limit_before_it() {
         a_may_hold + b + c_runs <= 3,
         "a may hold 2, b is sent {b}, c runs 1: {calls:?}"
     );
+}
+
+/// A machine that runs `running` cycles, holds a limit of `cycles` and has
+/// `waiting` issues in line.
+fn busy(cycles: u32, waiting: u32, running: u32) -> Machine {
+    let mut m = holding(cycles, waiting);
+    let list: Vec<Value> = (0..running)
+        .map(|i| json!({"issue": i + 1, "since": "2026-10-17T11:20:00Z", "step": "review"}))
+        .collect();
+    m.status = status(|v| {
+        v["running"] = json!(list);
+        v["demand"]["waiting"] = json!(waiting);
+    });
+    m
+}
+
+/// The cycles of the last limit set on `name` across `turns`.
+fn last_set(turns: &[Vec<String>], name: &str) -> Option<u32> {
+    turns.iter().rev().find_map(|calls| cycles_set(calls, name))
+}
+
+/// Ceiling 2. a runs 1 and is sent 2 at `T`. At `T + 30` its reduction to
+/// 1 is taken, but the limit of 2 may still last, so b gets no slot. At
+/// `T + 60` a is not read and counts at that 2 as well.
+#[tokio::test]
+async fn a_reduction_taken_does_not_end_the_limit_before_it() {
+    let fake = Fake::default()
+        .with("a", busy(0, 1, 1))
+        .with("b", holding(0, 0));
+    let s = settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = started_at(&fake, &s, T - 121).await;
+    let mut turns = Vec::new();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    turns.push(fake.take());
+    assert_eq!(cycles_set(&turns[0], "a"), Some(2), "{turns:?}");
+
+    fake.set("a", |m| *m = busy(2, 0, 1));
+    fake.set("b", |m| *m = holding(0, 2));
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    turns.push(fake.take());
+    assert_eq!(cycles_set(&turns[1], "a"), Some(1), "{turns:?}");
+
+    fake.set("a", |m| m.status = failed(1, "no answer in time"));
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    turns.push(fake.take());
+    let (a_may_hold, b) = (2, last_set(&turns, "b").unwrap_or(0));
+    assert!(a_may_hold + b <= 2, "a may hold 2, b holds {b}: {turns:?}");
+}
+
+/// Ceiling 3, c runs 1. a is sent 2 at `T`, its reduction to 0 is taken at
+/// `T + 30`, and at `T + 60` it is not read. b wants 2 from `T + 30`.
+#[tokio::test]
+async fn a_reduction_taken_then_unread_keeps_the_pool_within_its_ceiling() {
+    let fake = Fake::default()
+        .with("a", holding(0, 2))
+        .with("b", holding(0, 0))
+        .with("c", running_one());
+    let s = settings(
+        3,
+        &[
+            ("a", Priority::Normal),
+            ("b", Priority::Normal),
+            ("c", Priority::Normal),
+        ],
+    );
+    let mut m = started_at(&fake, &s, T - 121).await;
+    let mut turns = Vec::new();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    turns.push(fake.take());
+    assert_eq!(cycles_set(&turns[0], "a"), Some(2), "{turns:?}");
+
+    fake.set("a", |m| *m = holding(2, 0));
+    fake.set("b", |m| *m = holding(0, 2));
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    turns.push(fake.take());
+    assert_eq!(cycles_set(&turns[1], "a"), Some(0), "{turns:?}");
+
+    fake.set("a", |m| m.status = failed(1, "no answer in time"));
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    turns.push(fake.take());
+    let (a_may_hold, b, c_runs) = (2, last_set(&turns, "b").unwrap_or(0), 1);
+    assert!(
+        a_may_hold + b + c_runs <= 3,
+        "a may hold 2, b holds {b}, c runs 1: {turns:?}"
+    );
+}
+
+/// Ceiling 2, a fresh loop. c holds 2 and is not read: the loop cannot know
+/// what it sent c before it started, so b is not raised.
+async fn beside_an_unread_factory_at_the_start(
+    fake: &Fake,
+    s: &Settings,
+    m: &mut Memory,
+    at: i64,
+) -> (Vec<String>, Vec<String>) {
+    let log = tick(fake, s, None, &UsageDb, m, at).await;
+    (fake.take(), log)
+}
+
+/// The fake and settings of that case.
+fn an_unread_factory_at_the_start() -> (Fake, Settings) {
+    let fake = Fake::default()
+        .with("b", holding(0, 2))
+        .with("c", holding(2, 0));
+    fake.set("c", |m| m.status = failed(1, "no answer in time"));
+    let s = settings(2, &[("b", Priority::Normal), ("c", Priority::Normal)]);
+    (fake, s)
+}
+
+#[tokio::test]
+async fn no_increase_goes_beside_an_unread_factory_as_the_loop_starts() {
+    let (fake, s) = an_unread_factory_at_the_start();
+    let mut m = Memory::default();
+    let (calls, log) = beside_an_unread_factory_at_the_start(&fake, &s, &mut m, T).await;
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: c's status not read since the loop started".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// The hold lasts 90 s and one period from the first turn; then the
+/// normal rules give b its slots.
+#[tokio::test]
+async fn the_start_hold_ends_after_90_seconds_and_a_period() {
+    let (fake, s) = an_unread_factory_at_the_start();
+    let mut m = Memory::default();
+    beside_an_unread_factory_at_the_start(&fake, &s, &mut m, T).await;
+    let (calls, _) = beside_an_unread_factory_at_the_start(&fake, &s, &mut m, T + 120).await;
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    let (calls, log) = beside_an_unread_factory_at_the_start(&fake, &s, &mut m, T + 121).await;
+    assert!(
+        calls.contains(&format!("b: {}", limit(2, "room given"))),
+        "{calls:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("held at")), "{log:?}");
 }
 
 #[tokio::test]
