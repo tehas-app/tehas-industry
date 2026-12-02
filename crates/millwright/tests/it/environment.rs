@@ -271,3 +271,239 @@ fn only_pairs_whose_name_and_value_are_unicode_are_kept() {
     // Only a name that starts with MW_ in capitals is the millwright's.
     assert!(millwright::unicode_vars([(os(b"mw_x"), os(b"\xff"))]).is_ok());
 }
+
+// IND-G10 A7 (#2013): the verbs that read their settings one at a time,
+// with `std::env::var(k).ok()`, read them through the one reader now, as
+// the verbs of the tests above do. A millwright setting that is not UTF-8
+// stops each of them with 78, naming it and never printing a value; a
+// variable that is not the millwright's changes nothing.
+
+/// A call of one of the remaining verbs, with the settings that take it
+/// past its own checks, and standard input closed so a verb that reads it
+/// ends on the empty input instead of waiting.
+fn each_remaining_verb(dir: &TestDir, run: impl Fn(&dyn Fn() -> Command, &str)) {
+    let home = dir.join("home");
+    let clone = dir.join("clone");
+    std::fs::create_dir_all(home.join(".config/millwright")).unwrap();
+    std::fs::create_dir_all(clone.join(".git")).unwrap();
+    let brief = dir.join("brief.md");
+    std::fs::write(&brief, "a brief\n").unwrap();
+    let home: &OsStr = home.as_os_str();
+
+    let memory = dir.join("memory.db");
+    let mem: [(&str, &OsStr); 5] = [
+        ("HOME", home),
+        ("MW_INDUSTRY", "i1".as_ref()),
+        ("MW_FACTORY", "f1".as_ref()),
+        ("MW_REPO", "o/r".as_ref()),
+        ("MW_MEMORY", memory.as_os_str()),
+    ];
+    run(&|| null(base(&["mem", "no-such-verb"], &mem)), "mem");
+
+    let reserved: [(&str, &OsStr); 4] = [
+        ("HOME", home),
+        ("MW_RESERVED", "".as_ref()),
+        ("MW_REPO", "o/r".as_ref()),
+        ("MW_FACTORY", "f1".as_ref()),
+    ];
+    run(&|| null(base(&["reserved", "list"], &reserved)), "reserved");
+
+    let pseudonym: [(&str, &OsStr); 1] = [("HOME", home)];
+    run(
+        &|| null(base(&["pseudonym", "list"], &pseudonym)),
+        "pseudonym",
+    );
+
+    let file_issue: [(&str, &OsStr); 6] = [
+        ("MW_REPO", "o/factory".as_ref()),
+        ("MW_FACTORY", "f1".as_ref()),
+        ("MW_INDUSTRY", "i1".as_ref()),
+        ("MW_BACKLOG", "o/backlog".as_ref()),
+        ("MW_COMPONENTS", "core=o/prod".as_ref()),
+        ("MW_AUDIT", "true".as_ref()),
+    ];
+    run(
+        &|| null(base(&["file-issue", "comment", "5", "b"], &file_issue)),
+        "file-issue",
+    );
+
+    let audit: [(&str, &OsStr); 2] = [("HOME", home), ("MW_AUDIT_AGENT", "true".as_ref())];
+    let audit_args = [
+        "audit-agent",
+        clone.to_str().unwrap(),
+        brief.to_str().unwrap(),
+    ];
+    run(&|| null(base(&audit_args, &audit)), "audit-agent");
+
+    let none: [(&str, &OsStr); 0] = [];
+    run(
+        &|| null(base(&["overlap", "--repo", "o/r", "5"], &none)),
+        "overlap",
+    );
+    run(
+        &|| null(base(&["held", "--repo", "o/r", "5"], &none)),
+        "held",
+    );
+    run(
+        &|| {
+            null(base(
+                &["stuck", "--repo", "o/r", "--login", "bot[bot]"],
+                &none,
+            ))
+        },
+        "stuck",
+    );
+    run(
+        &|| {
+            null(base(
+                &["titles", "--repo", "o/r", "--login", "bot", "--api-stdin"],
+                &none,
+            ))
+        },
+        "titles",
+    );
+    run(
+        &|| {
+            null(base(
+                &[
+                    "stale",
+                    "--repo",
+                    "o/r",
+                    "--login",
+                    "bot",
+                    "--hours",
+                    "12",
+                    "--industry-stdin",
+                    "i1",
+                ],
+                &none,
+            ))
+        },
+        "stale",
+    );
+    run(
+        &|| {
+            null(base(
+                &[
+                    "approvals",
+                    "--repo",
+                    "o/r",
+                    "--record",
+                    dir.join("record").to_str().unwrap(),
+                ],
+                &none,
+            ))
+        },
+        "approvals",
+    );
+    run(
+        &|| {
+            null(base(
+                &[
+                    "release",
+                    "--repo",
+                    "o/r",
+                    "--mw-mem",
+                    "/nonexistent/mw-mem",
+                    "no-such-verb",
+                ],
+                &none,
+            ))
+        },
+        "release",
+    );
+}
+
+/// The verb's own standard input: closed, so the empty input is the answer.
+fn null(mut cmd: Command) -> Command {
+    cmd.stdin(std::process::Stdio::null());
+    cmd
+}
+
+/// A key that is not UTF-8, read as unset, would go unnoticed: each verb
+/// that reads its settings one at a time stops instead.
+#[test]
+fn a_setting_whose_value_is_not_unicode_stops_the_remaining_verbs_naming_it() {
+    let dir = TestDir::new("mw-env-rest-value");
+    each_remaining_verb(&dir, |mk, verb| {
+        let out = mk()
+            .env(
+                "MW_SSH_KEY",
+                OsStr::from_bytes(b"/k/\xff\xfevalue-not-unicode-0123"),
+            )
+            .output()
+            .unwrap();
+        stopped_naming(verb, &out, "MW_SSH_KEY", MARKS[0]);
+        if verb == "mem" {
+            // The stop is before the verb: it never opened its memory.
+            assert!(
+                !dir.join("memory.db").exists(),
+                "mem opened its memory after the stop: {out:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_setting_whose_name_is_not_unicode_stops_the_remaining_verbs_naming_it() {
+    let dir = TestDir::new("mw-env-rest-name");
+    each_remaining_verb(&dir, |mk, verb| {
+        let out = mk()
+            .env(
+                OsStr::from_bytes(b"MW_REACH_\xff"),
+                "value-of-a-bad-name-89",
+            )
+            .output()
+            .unwrap();
+        stopped_naming(verb, &out, "MW_REACH_", b"value-of-a-bad-name-89");
+        if verb == "mem" {
+            // The stop is before the verb: it never opened its memory.
+            assert!(
+                !dir.join("memory.db").exists(),
+                "mem opened its memory after the stop: {out:?}"
+            );
+        }
+    });
+}
+
+/// A variable that is not the millwright's, broken either way, changes
+/// neither the exit nor the lines of any of these verbs.
+#[test]
+fn a_variable_that_is_not_the_millwrights_changes_nothing_for_the_remaining_verbs() {
+    let dir = TestDir::new("mw-env-rest-foreign");
+    each_remaining_verb(&dir, |mk, _verb| {
+        let without = mk().output().unwrap();
+        let with = not_unicode(&mut mk()).output().unwrap();
+        same_as_without_them(&with, &without);
+    });
+}
+
+/// The issue's example: `MW_AUDIT` that is not UTF-8 must not read as
+/// unset, where a write from an audit's agent would then not be refused.
+#[test]
+fn file_issue_refuses_an_audit_and_stops_on_an_audit_setting_that_is_not_unicode() {
+    let _dir = TestDir::new("mw-env-rest-audit-mark");
+    let file_issue: [(&str, &OsStr); 6] = [
+        ("MW_REPO", "o/factory".as_ref()),
+        ("MW_FACTORY", "f1".as_ref()),
+        ("MW_INDUSTRY", "i1".as_ref()),
+        ("MW_BACKLOG", "o/backlog".as_ref()),
+        ("MW_COMPONENTS", "core=o/prod".as_ref()),
+        ("MW_AUDIT", "true".as_ref()),
+    ];
+    let args = ["file-issue", "comment", "5", "b"];
+    let refused = null(base(&args, &file_issue)).output().unwrap();
+    // Refused as an audit's write: IN_AUDIT, not the network.
+    assert_eq!(refused.status.code(), Some(77), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("an audit's agent files nothing"),
+        "{refused:?}"
+    );
+    let mut cmd = null(base(&args, &[]));
+    cmd.env(
+        "MW_AUDIT",
+        OsStr::from_bytes(b"true\xfevalue-not-unicode-0123"),
+    );
+    let out = cmd.output().unwrap();
+    stopped_naming("file-issue", &out, "MW_AUDIT", MARKS[0]);
+}

@@ -21,6 +21,7 @@
 //! script as a shim. `industry` is the industry sweep of `scripts/industry`,
 //! and `pseudonym` is `scripts/pseudonym`.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::process::ExitCode;
 
@@ -387,31 +388,34 @@ fn main() -> ExitCode {
 /// One of the verbs, with `stdin` as the input of one that reads it, where
 /// given, and standard input otherwise.
 fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
+    // The whole environment through the one reader before a verb runs: a
+    // millwright setting that is not UTF-8 stops every verb here with 78,
+    // naming it and never printing its value, before a parse or a read
+    // (IND-G10 A7, #2013). The pairs it keeps are the verbs' settings map:
+    // a getter reads the map, never the environment again.
+    let env: HashMap<String, String> = match millwright::process_vars() {
+        Ok(vars) => vars.into_iter().collect(),
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::from(78);
+        }
+    };
     // Their own usage and exit codes, the scripts': their settings come from
     // the environment `mw-env.sh` left, not from flags.
     match args.split_first().map(|(v, r)| (v.as_str(), r)) {
-        Some(("mem", rest)) => return mem_verb(rest),
+        Some(("mem", rest)) => return mem_verb(rest, &env),
         Some(("reserved", rest)) => {
-            return ExitCode::from(reserved::run(rest, &|k| std::env::var(k).ok(), &held_line));
+            return ExitCode::from(reserved::run(rest, &|k| env.get(k).cloned(), &held_line));
         }
-        Some(("file-issue", rest)) => return file_issue_verb(rest),
+        Some(("file-issue", rest)) => return file_issue_verb(rest, &env),
         Some(("industry", rest)) => {
-            let env = match millwright::process_vars() {
-                Ok(env) => env.into_iter().collect(),
-                Err(why) => {
-                    eprintln!("{why}");
-                    return ExitCode::from(78);
-                }
-            };
             return ExitCode::from(sweep::run(rest, &env, &held_line));
         }
         Some(("audit-agent", rest)) => {
-            return ExitCode::from(millwright::audit_agent::run(rest, |k| {
-                std::env::var(k).ok()
-            }));
+            return ExitCode::from(millwright::audit_agent::run(rest, |k| env.get(k).cloned()));
         }
         Some(("pseudonym", rest)) => {
-            let places = pseudonym::Places::read(|k| std::env::var(k).ok());
+            let places = pseudonym::Places::read(|k| env.get(k).cloned());
             return ExitCode::from(pseudonym::run(rest, &places));
         }
         _ => {}
@@ -434,12 +438,12 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
 /// Settings first, so a missing or malformed one stops the verb before the
 /// memory is opened (rule 2); then the verb, whose arguments are all checked
 /// before it writes.
-fn mem_verb(args: &[String]) -> ExitCode {
+fn mem_verb(args: &[String], env: &HashMap<String, String>) -> ExitCode {
     let operator = millwright::Operator::default();
     let subjects = mem::subject::SiteSubjects::new(tehas_ports::Actor::Operator, move |repo| {
         operator.site(repo)
     });
-    let done = mem::Settings::read(|k| std::env::var(k).ok())
+    let done = mem::Settings::read(|k| env.get(k).cloned())
         .and_then(|s| mem::run(args, &s, &subjects, &mut std::io::stderr()));
     match done {
         Ok(out) => {
@@ -458,8 +462,8 @@ fn mem_verb(args: &[String]) -> ExitCode {
 
 /// The settings come first, so a missing one stops even a malformed call
 /// before anything is read (rule 2), as the script did.
-fn file_issue_verb(args: &[String]) -> ExitCode {
-    let settings = match file_issue::Settings::read(|k| std::env::var(k).ok()) {
+fn file_issue_verb(args: &[String], env: &HashMap<String, String>) -> ExitCode {
+    let settings = match file_issue::Settings::read(|k| env.get(k).cloned()) {
         Ok(s) => s,
         Err(why) => {
             eprintln!("millwright: {why}");
@@ -470,7 +474,7 @@ fn file_issue_verb(args: &[String]) -> ExitCode {
         eprintln!("{}", file_issue::USAGE);
         return ExitCode::from(file_issue::BAD_USAGE);
     };
-    if let Some(why) = file_issue::refused_in_audit(&verb, |k| std::env::var(k).ok()) {
+    if let Some(why) = file_issue::refused_in_audit(&verb, |k| env.get(k).cloned()) {
         eprintln!("{why}");
         return ExitCode::from(file_issue::IN_AUDIT);
     }
