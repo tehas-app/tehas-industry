@@ -22,7 +22,11 @@ settings = { path = "../settings" }
 site = { path = "../site" }
 
 [dev-dependencies]
-jsonschema = "0.64.0"
+# The validator the a2ui tests run the fixtures through. No default
+# features: `resolve-http` would bring reqwest, and the tests fetch
+# nothing, the registry is built from the files on disk and `.offline()`
+# refuses any retrieval.
+jsonschema = { version = "0.64.0", default-features = false }
 testing = { path = "../testing" }
 
 [lints]
