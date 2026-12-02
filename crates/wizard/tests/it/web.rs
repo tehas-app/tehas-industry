@@ -601,7 +601,10 @@ async fn the_served_socket_answers_from_the_table() {
         ("cache-control", "no-store"),
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),
-        ("content-security-policy", "default-src 'none'; frame-ancestors 'none'"),
+        (
+            "content-security-policy",
+            "default-src 'none'; frame-ancestors 'none'",
+        ),
     ] {
         assert_eq!(hd.get(name).unwrap().to_str().unwrap(), value, "{name}");
     }
