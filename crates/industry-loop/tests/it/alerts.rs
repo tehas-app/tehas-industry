@@ -143,7 +143,7 @@ fn a_limit_in_an_unknown_state_is_paused_and_says_so() {
 }
 
 #[test]
-fn paused_by_either_switch_says_its_own_way_out() {
+fn the_host_flag_is_the_only_pause_switch() {
     let local = status(|v| {
         v["paused"] = json!({"local": true, "label": false});
         v["hold"] =
@@ -157,22 +157,25 @@ fn paused_by_either_switch_says_its_own_way_out() {
         "Takes no new work: paused by the flag tehas pause wrote: weekend. To end it: tehas resume on the factory."
     );
 
+    // A label alone pauses nothing: the loop keeps the factory running and
+    // says nothing about a pause.
     let label = status(|v| v["paused"] = json!({"local": false, "label": true}));
     let mut r = Run::new(defaults());
     r.turn(&label, T0);
     let a = r.turn(&label, T0 + 2 * HOUR).to_vec();
-    assert_eq!(
-        a[0].text,
-        "Takes no new work: paused by the tehas:pause label. To end it: take tehas:pause off on GitHub."
+    assert!(
+        !a.iter().any(|l| l.text.contains("Takes no new work")),
+        "the label alone stopped the factory: {a:?}"
     );
 
+    // The flag with a label left on says the flag's way out only.
     let both = status(|v| v["paused"] = json!({"local": true, "label": true}));
     let mut r = Run::new(defaults());
     r.turn(&both, T0);
     let a = r.turn(&both, T0 + 2 * HOUR).to_vec();
     assert_eq!(
         a[0].text,
-        "Takes no new work: paused by tehas pause and by the tehas:pause label. To end it: tehas resume on the factory, and take tehas:pause off on GitHub."
+        "Takes no new work: paused by tehas pause on the factory. To end it: tehas resume on the factory."
     );
 }
 

@@ -1,7 +1,7 @@
 # The words of `features` in `tehas api --json`, in the order it prints them.
 # A word is only added, at the end, in the release that brings it; none is
 # taken out within 2.x. A feature still being built is in `flags` only, never
-# here. test/api_test.sh holds what the command prints to this list.
+# here. console/tests/api.rs holds what the command prints to this list.
 status
 limit
 drain
@@ -35,3 +35,4 @@ question
 cycle-ids
 questions
 events
+config-set

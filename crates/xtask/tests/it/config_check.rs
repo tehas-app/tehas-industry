@@ -465,7 +465,7 @@ fn a_factory_below_the_lowest_tehas_fails_its_instance_by_name() {
     let dir = checkout(&["example-org"]);
     let toml = dir.join("example-org/factories/web/factory.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
-    let old = text.replacen("tag = \"v2.0.0-alpha.1\"", "tag = \"v1.4.1\"", 1);
+    let old = text.replacen("tag = \"v2.0.0-rc.1\"", "tag = \"v1.4.1\"", 1);
     assert_ne!(old, text);
     std::fs::write(&toml, old).unwrap();
     let scratch = testing::TestDir::new("xtask-config-check-scratch");
@@ -478,7 +478,7 @@ fn a_factory_below_the_lowest_tehas_fails_its_instance_by_name() {
         .expect("a fail line");
     assert!(
         line.contains(
-            "factory web's tehas v1.4.1 is below the lowest industry 2.0 manages, v2.0.0-alpha.1"
+            "factory web's tehas v1.4.1 is below the lowest industry 2.0 manages, v2.0.0-rc.1"
         ),
         "{line}"
     );

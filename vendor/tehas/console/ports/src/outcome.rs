@@ -205,6 +205,24 @@ pub enum Unread {
 }
 
 impl Outcome {
+    /// Whether the site, not the request, is at fault: it gave no answer in
+    /// time, could not be reached, failed itself or spent the budget. A
+    /// refusal, a missing item, a lost write, a forbidden call, a signed-out
+    /// actor and an unread answer are the request's own, and so is
+    /// [`Passing::Broken`]: the site answered, readably, that the work ended
+    /// in error. The one owner of the question: a caller asks this and never
+    /// reads a status of its own.
+    pub fn sites_fault(&self) -> bool {
+        matches!(
+            self,
+            Outcome::Spent { .. }
+                | Outcome::Unavailable {
+                    why: Passing::Timeout | Passing::Unreachable | Passing::Server,
+                    ..
+                }
+        )
+    }
+
     /// One fixed line in our words for the report. Never the site's text,
     /// which may name a host or carry a token.
     pub fn line(&self) -> &'static str {
@@ -308,6 +326,57 @@ mod tests {
         for (i, l) in lines.iter().enumerate() {
             assert!(!l.is_empty());
             assert!(!lines[..i].contains(l), "{l} twice");
+        }
+    }
+
+    #[test]
+    fn the_answer_that_is_the_sites_fault_is_named_once() {
+        // The one answer to "whose fault was it": the site's when it gave no
+        // answer in time, could not be reached, failed itself or spent the
+        // budget; the request's own otherwise, `Broken` included - the site
+        // answered, readably, that the work ended in error. No status number
+        // decides it here; the callers ask this and never read one.
+        let site = [
+            Outcome::Spent {
+                pool: Pool::Writes,
+                until: At::new(0),
+            },
+            Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::No,
+            },
+            Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::Maybe,
+            },
+            Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::No,
+            },
+            Outcome::Unavailable {
+                why: Passing::Server,
+                sent: Sent::Maybe,
+            },
+        ];
+        let own = [
+            Outcome::NotFound,
+            Outcome::Conflict(Lost::Changed),
+            Outcome::Conflict(Lost::Gone),
+            Outcome::Refused(Refusal::Invalid),
+            Outcome::Forbidden,
+            Outcome::SignedOut,
+            Outcome::Unavailable {
+                why: Passing::Broken,
+                sent: Sent::No,
+            },
+            Outcome::Unread(Unread::Malformed),
+            Outcome::Unread(Unread::Unknown),
+        ];
+        for o in site {
+            assert!(o.sites_fault(), "{o:?} is the site's");
+        }
+        for o in own {
+            assert!(!o.sites_fault(), "{o:?} is the request's own");
         }
     }
 }

@@ -2285,25 +2285,43 @@ async fn upgrade_without_a_tag_refuses_a_factory_toml_below_lowest() {
 
 #[tokio::test]
 async fn upgrade_to_a_v2_prerelease_is_accepted() {
-    // v2.0.0-beta.1 comes after LOWEST, v2.0.0-alpha.1, in Tag's order: an
+    // v2.0.0-rc.2 comes after LOWEST, v2.0.0-rc.1, in Tag's order: an
     // upgrade to it is accepted, not refused.
-    let d = Dirs::release("v2.0.0-alpha.1");
-    let f = upgradable("v2.0.0-alpha.1", "v2.0.0-beta.1");
-    let (r, _) = run_tag(&f, &d, "v2.0.0-beta.1").await;
+    let d = Dirs::release("v2.0.0-rc.1");
+    let f = upgradable("v2.0.0-rc.1", "v2.0.0-rc.2");
+    let (r, _) = run_tag(&f, &d, "v2.0.0-rc.2").await;
     let (code, why) = outcome(r);
     assert_eq!(code, 0, "not refused with 78: {why}");
     assert_eq!(
         d.factory(),
-        factory_toml("v2.0.0-beta.1"),
+        factory_toml("v2.0.0-rc.2"),
         "the file is the key"
     );
     assert!(
         f.calls()
             .iter()
-            .any(|c| c.contains(&update_cmd("v2.0.0-beta.1"))),
+            .any(|c| c.contains(&update_cmd("v2.0.0-rc.2"))),
         "{:#?}",
         f.calls()
     );
+}
+
+#[tokio::test]
+async fn upgrade_to_a_beta_below_the_floor_is_refused_naming_both() {
+    // The floor is rc.1: a beta still pauses on the label and requires the
+    // control-issue setting, so industry leaves it alone.
+    let d = Dirs::release("v2.30.0");
+    let before = d.factory();
+    let f = upgradable("v2.30.0", "v2.0.0-beta.1");
+    let (r, _) = run_tag(&f, &d, "v2.0.0-beta.1").await;
+    let (code, why) = outcome(r);
+    assert_eq!(code, 78, "{why}");
+    assert!(
+        why.contains("v2.0.0-beta.1") && why.contains(factory_api::LOWEST),
+        "{why}"
+    );
+    assert_eq!(d.factory(), before, "factory.toml is not bumped");
+    untouched(&f);
 }
 
 #[tokio::test]
