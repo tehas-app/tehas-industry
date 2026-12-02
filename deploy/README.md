@@ -1001,11 +1001,14 @@ space there; the gateway tries the records it holds again every 5 seconds.
 The loop keeps the hold in its own state (`loop.json`), from when the
 failure began, or from the last time `live.json` was written. The hold lifts
 on the loop's next turn once the same gateway has written its records and
-every line of `gaps.jsonl`, or once `gaps.jsonl` holds a gap for that time.
-A gateway that is stopped holds the budgets the same way. When it was
-stopped long enough for the loop to see `live.json` old, the new gateway
-cannot tell what the old one lost, and the hold stays until a person
-reconciles it (next entry).
+every line of `gaps.jsonl`, or once `gaps.jsonl` holds a gap that began
+by the time the hold began. A gap that began later, as a new failure of a
+restarted gateway, lifts nothing. A gateway that is stopped holds the
+budgets the same way. When the loop saw `live.json` old, the hold begins
+at the last time `live.json` was written. A gap the next gateway closes
+for the old one begins later than that, so it never lifts such a hold:
+it stays until a person reconciles it (next entry), with the gateway
+running again.
 
 **The loop says `the gateway's records may miss requests from <time>, and
 gaps.jsonl holds no gap for it`.** The loop saw the gateway's records fail,

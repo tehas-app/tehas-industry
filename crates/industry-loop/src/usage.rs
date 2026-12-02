@@ -699,8 +699,8 @@ fn overlaps(gap: &Gap, start: DateTime<Utc>) -> bool {
 /// one in `seen` is the loop's latch: `live.json` said the records failed,
 /// or went stale, from then, and a gap the gateway kept in memory only may
 /// have gone with a restart. It holds until `live.json` is fresh and
-/// trusts the records again and either `gaps` holds a gap reaching into it,
-/// or the gateway that saw it still runs (it started no later) and has
+/// trusts the records again and either `gaps` holds a gap that covers its
+/// start, or the gateway that saw it still runs (it started no later) and has
 /// written every gap line. A person reconciles it otherwise ([`latch`]).
 ///
 /// `gaps` is None when there is no gaps file. Beside a `live.json` that
@@ -857,8 +857,12 @@ fn live_gaps(file: &LiveFile, path: &Path, now: DateTime<Utc>) -> Result<Vec<Gap
 /// `at` and that `since`: the gateway's own stamps, so its start compares
 /// on one clock. One set keeps its start. It lifts once the file is fresh
 /// and does not say they fail, and either a gap of `gaps`, waiting or
-/// reconciled, reaches into it, or the gateway's writer started no later
-/// than it and has no gap line left to write. A gap that closed with none
+/// reconciled, covers its start (began by then and did not end before), or
+/// the gateway's writer started no later than it and has no gap line left
+/// to write. A gap that began later is another failure, and says nothing
+/// of the records from the latch's start to it. A stale latch starts at
+/// the file's `at`, before any gap the next gateway closes for the old one,
+/// so it waits for a person. A gap that closed with none
 /// lost is not among `gaps`, and the gateway that wrote it vouches for it.
 fn latch(seen: &mut Vec<Gap>, file: &LiveFile, gaps: &[(Gap, Option<u64>)], now: DateTime<Utc>) {
     let health = file.records.as_ref();
@@ -889,7 +893,9 @@ fn latch(seen: &mut Vec<Gap>, file: &LiveFile, gaps: &[(Gap, Option<u64>)], now:
     let Some(from) = utc_of(&seen[i].from) else {
         return;
     };
-    let in_file = gaps.iter().any(|(g, _)| overlaps(g, from));
+    let in_file = gaps
+        .iter()
+        .any(|(g, _)| utc_of(&g.from).is_some_and(|f| f <= from) && overlaps(g, from));
     let same_run = health.is_some_and(|h| {
         h.unsaved == 0
             && h.started
