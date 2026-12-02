@@ -23,7 +23,8 @@ use workshop_sessions::session::{Keep, Sink};
 use workshop_sync::store::Store;
 
 use crate::support::{
-    Double, FACTORY, LANDING, REPO, WIZARD, WIZARD_KEY, code_in, frame_path, item, seconds_now,
+    Double, FACTORY, LANDING, REPO, WIZARD, WIZARD_KEY, code_in, frame_path, item,
+    made_up_sign_ins, seconds_now,
 };
 
 const CHAT: &str = "chat.example.org";
@@ -3324,40 +3325,12 @@ async fn with_no_factory_s_sign_in_site_the_sign_in_answers_503_for_its_origin()
 #[tokio::test]
 async fn a_sign_in_that_cannot_finish_says_why_in_our_words() {
     let (s, _, _) = signed_server().await;
-    let d = TestDir::new("sign-in-site");
-    // A port nothing listens on: the code's trade reaches no one.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let nowhere = format!("http://127.0.0.1:{closed}");
+    // The made-up sign-in site, its token exchange pointed at a closed
+    // port: the code's trade reaches no one and the callback cannot
+    // finish. The dirs must outlive the test.
     let origin = format!("http://{LANDING}");
-    let pem = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../github-client/tests/fixtures/test-app-key.pem"),
-    )
-    .unwrap();
-    let people = github_client::ports::People::new();
-    let site = github_client::ports::Program::new(d.path())
-        .person_site(
-            "industry-workshop-test",
-            "acme/acme-web",
-            github_client::app::App { id: 1, pem },
-            Some(&nowhere),
-            None,
-            &people,
-            Some(github_client::ports::SignInClient {
-                web: "https://github.com".into(),
-                exchange: nowhere.clone(),
-                id: "client-id".into(),
-                secret: tehas_ports::Secret::new("client-secret"),
-                callback: workshop_auth::callback(&origin),
-            }),
-        )
-        .unwrap();
-    s.app
-        .sign_in_sites(BTreeMap::from([(origin, site)]), people);
+    let (sites, people, _dirs) = made_up_sign_ins(&[&origin]);
+    s.app.sign_in_sites(sites, people);
     let (state, nonce) = sign_in_started(&s).await;
     let (status, _, body) = raw(
         &s,

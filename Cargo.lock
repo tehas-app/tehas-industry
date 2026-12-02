@@ -685,6 +685,7 @@ dependencies = [
 name = "gateway"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "bytes",
  "chrono",
  "decision",
@@ -702,6 +703,7 @@ dependencies = [
  "testing",
  "tokio",
  "toml",
+ "tower-service",
 ]
 
 [[package]]
@@ -2341,6 +2343,7 @@ dependencies = [
  "calamine",
  "chrono",
  "factory-api",
+ "flate2",
  "gate-client",
  "github-client",
  "http-body-util",

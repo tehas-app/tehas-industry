@@ -1,0 +1,2865 @@
+[
+ {
+  "name": "chat /",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Millwright chat len=2028>"
+ },
+ {
+  "name": "chat api factories",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "[{\"name\":\"acme-web\",\"waiting\":\"<time>\",\"repo\":\"acme/acme-web\",\"origin\":\"http://acme-web.example.org\"}]"
+ },
+ {
+  "name": "chat ticket page",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=#1 · acme-web len=2786>"
+ },
+ {
+  "name": "chat ticket page framed",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors http://acme-web.example.org http://wizard.tehas"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=#1 · acme-web len=2358>"
+ },
+ {
+  "name": "chat api ticket",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"factory\":\"acme-web\",\"issue\":1,\"title\":\"Add the snapshot\",\"url\":\"https://fake.test/fake/project/t/1\",\"you\":\"snap-person\",\"managed\":false,\"state\":{\"says\":\"Not assigned\",\"tone\":\"idle\"},\"lock\":null,\"waits\":null,\"question\":null,\"stop\":null,\"actions\":[],\"chat\":[],\"assistant\":{\"on\":false,\"thinking\":false},\"logbook\":[{\"id\":\"opened\",\"at\":\"<time>\",\"who\":\"factory\",\"kind\":\"opened\",\"text\":\"\",\"url\":\"https://fake.test/fake/project/t/1\",\"more\":0}],\"changes_unread\":false,\"pending\":null,\"progress\":{\"stages\":[{\"key\":\"idea\",\"name\":\"Idea\",\"mark\":\"now\",\"fact\":{\"text\":\"\"}},{\"key\":\"line\",\"name\":\"In line\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"plan\",\"name\":\"Blueprint\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"prod\",\"name\":\"Production\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"review\",\"name\":\"Review\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"ship\",\"name\":\"Shipped\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}}],\"detail\":{\"at\":\"<time>\",\"tone\":\"idea\",\"ask\":false,\"rows\":[[{\"kind\":\"what\",\"text\":\"Not assigned to be worked on yet\"}]],\"ticks\":null}},\"walk\":{\"may_withdraw\":false,\"may_change\":false}}"
+ },
+ {
+  "name": "chat api ticket events",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/event-stream"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ]
+  ],
+  "body": "<stream \"event: head\\ndata: \\\"<div class=\\\\\\\"tk-head\\\\\\\" data-part=\\\\\\\"head\\\\\\\" data-partial><h1>#1 Add the snapshot</h1><span class=\\\\\\\"tk-state\\\\\\\" data-tone=\\\\\\\"idle\\\\\\\">Not assigned</span></div>\\\"\\n\\n\">"
+ },
+ {
+  "name": "chat ticket say",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"press from the site itself\"}"
+ },
+ {
+  "name": "chat ticket act",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"press from the site itself\"}"
+ },
+ {
+  "name": "chat ticket withdraw",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"press from the site itself\"}"
+ },
+ {
+  "name": "chat ticket change",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"press from the site itself\"}"
+ },
+ {
+  "name": "chat post messages",
+  "status": 202,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"id\":1}"
+ },
+ {
+  "name": "chat post messages no key",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"a sender's key is needed\"}"
+ },
+ {
+  "name": "chat post messages other factory",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"this sender may not message this factory\"}"
+ },
+ {
+  "name": "chat message answer no key",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"a sender's key is needed\"}"
+ },
+ {
+  "name": "chat message answer keyed",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"state\":\"waiting\"}"
+ },
+ {
+  "name": "chat lines",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "[{\"seq\":1,\"line\":{\"kind\":\"sender\",\"text\":\"hello from the snapshot\",\"links\":[],\"at\":\"<time>\",\"from\":\"work-session\"},\"html\":\"<p>hello from the snapshot</p>\"}]"
+ },
+ {
+  "name": "chat events",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"viewer is missing or not a viewer id\"}"
+ },
+ {
+  "name": "chat queue",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"order\":{\"priority\":[],\"epics\":[1],\"loose\":[9,10]},\"view\":{\"epics\":{\"1\":{\"epic\":1,\"title\":\"Maps\",\"parts\":[{\"issue\":2,\"title\":\"Issue 2\",\"state\":\"CanStart\"},{\"issue\":3,\"title\":\"Issue 3\",\"state\":\"NeedsApproval\"}]}},\"loose\":{\"9\":{\"issue\":9,\"title\":\"Issue 9\",\"state\":\"CanStart\"},\"10\":{\"issue\":10,\"title\":\"Issue 10\",\"state\":\"CanStart\"}}},\"next\":[2],\"held\":{},\"paused\":null,\"generatedAt\":\"<time>\",\"age\":\"<time>\"}"
+ },
+ {
+  "name": "chat waits",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "[]"
+ },
+ {
+  "name": "chat say",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"Only the factory's allowed labellers may act in its chat. Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\"}"
+ },
+ {
+  "name": "chat press waits",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"Only the factory's allowed labellers may act in its chat. Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\"}"
+ },
+ {
+  "name": "chat move queue",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the body is not a queue move\"}"
+ },
+ {
+  "name": "chat control",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"Only the factory's allowed labellers may act in its chat. Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\"}"
+ },
+ {
+  "name": "chat not found",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "chat queue millwright",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the body is not a queue move\"}"
+ },
+ {
+  "name": "chat ticket page framed no cookie",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors http://acme-web.example.org http://wizard.tehas"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=#1 · acme-web len=2358>"
+ },
+ {
+  "name": "chat post messages too big",
+  "status": 413,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"a message is at most 8192 bytes\"}"
+ },
+ {
+  "name": "health on chat",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "ok"
+ },
+ {
+  "name": "health on industry",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "ok"
+ },
+ {
+  "name": "asset kit.js",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/javascript; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "// The small helpers every page script uses, defined once. The workshop's\n// pages and the ticket wizard each serve this file, and their scripts import\n// it.\n\nexport const Kit = (() => {\n  // An element built with text only: what GitHub, a model or a person wrote\n  // is never read as markup. `props` sets the class, the text, listeners\n  // (`on: { click: fn }`) and attributes; a null, undefined or false prop or\n  // kid is left out, and arrays of kids are flattened.\n  /**\n   * @template {keyof HTMLElementTagNameMap} K\n   * @param {K} tag\n   * @param {Record<string, any> | null} [props]\n   * @param {...(Node | string | null | undefined | false | (Node | string | null | undefined | false)[])} kids\n   * @returns {HTMLElementTagNameMap[K]}\n   */\n  function el(tag, props, ...kids) {\n    const e = document.createElement(tag);\n    for (const [k, v] of Object.entries(props || {})) {\n      if (v === null || v === undefined || v === false) continue;\n      if (k === \"class\") e.className = v;\n      else if (k === \"text\") e.textContent = v;\n      else if (k === \"on\") for (const [ev, fn] of Object.entries(v)) e.addEventListener(ev, fn);\n      else e.setAttribute(k, v === true ? \"\" : String(v));\n    }\n    for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) e.append(kid);\n    return e;\n  }\n\n  // What may stand next to a #N. Anything else makes it part of something\n  // bigger: a URL's fragment, another repository's issue, an entity.\n  const BEFORE = /[\\s(\\[{\"',;:]/u;\n  const AFTER = /[\\p{L}\\p{N}_/#-]/u;\n\n  // `text` as text nodes, with each #N of it the node `link(n, \"#N\")` makes.\n  /**\n   * @param {unknown} value\n   * @param {(n: string, label: string) => Node} link\n   * @returns {Node[]}\n   */\n  function linked(value, link) {\n    const text = String(value);\n    const out = [];\n    let from = 0;\n    for (const m of text.matchAll(/#([1-9]\\d{0,8})/g)) {\n      const end = m.index + m[0].length;\n      const before = text[m.index - 1];\n      if (before !== undefined && !BEFORE.test(before)) continue;\n      if (AFTER.test([...text.slice(end, end + 2)][0] || \"\")) continue;\n      out.push(document.createTextNode(text.slice(from, m.index)));\n      out.push(link(m[1], m[0]));\n      from = end;\n    }\n    out.push(document.createTextNode(text.slice(from)));\n    return out;\n  }\n\n  // How long ago `at` was, at `now`, both in Unix seconds, as people say it:\n  // just now, 5 min ago, 2 h ago, 3 d ago, 3 weeks ago, 4 months ago.\n  /**\n   * @param {number} at\n   * @param {number} now\n   * @returns {string}\n   */\n  function ago(at, now) {\n    const m = Math.floor(Math.max(0, now - at) / 60);\n    if (m < 1) return \"just now\";\n    if (m < 60) return m + \" min ago\";\n    if (m < 60 * 24) return Math.floor(m / 60) + \" h ago\";\n    const days = Math.floor(m / 60 / 24);\n    if (days < 14) return days + \" d ago\";\n    if (days < 60) return Math.floor(days / 7) + \" weeks ago\";\n    return Math.floor(days / 30) + \" months ago\";\n  }\n\n  return { el, linked, ago };\n})();\n"
+ },
+ {
+  "name": "asset css",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/css; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "public, max-age=31536000, immutable"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "vary",
+    "accept-encoding"
+   ]
+  ],
+  "body": "/* The chat page and the landing page, on the beesknees26 tokens of\n   theme.css. Every colour, typeface, edge and shadow is a token.\n\n   The base, the top bar, the logo mark, the panels and the foot are the\n   factory dashboard's, the rules of the pinned release's pages.css that\n   the server serves before this file (site::theme::SHARED), so the chat\n   looks of a piece with a factory's dashboard. What follows them here only\n   tightens their sizes for a page that holds two panels side by side. The\n   chat and the queue follow the agreed mockup,\n   docs/specs/2026-10-29-millwright-chat/mockup.html. */\n\n/* The base */\ninput:focus-visible { outline: var(--focus); outline-offset: 2px; }\ncode { font: 0.92em var(--font-code); background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-radius: calc(var(--radius) / 2); padding: 0 4px; }\n\n/* The top bar */\n.topbar { display: flex; align-items: center; gap: clamp(16px, 2.6vw, 40px); min-height: 56px; padding: 0 clamp(16px, 2.4vw, 32px); }\n.mark { font-weight: 600; font-size: max(var(--type-small), 16px); letter-spacing: -0.03em; white-space: nowrap; }\n.mark img { flex: none; }\n/* The wordmark is sized by its height; its width comes from the file. */\n.mark .wordmark { width: auto; height: 26px; }\n.mark small { padding-left: 11px; margin-left: 0; }\n.tabs { display: flex; gap: clamp(14px, 2vw, 28px); flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; align-self: stretch; }\n.tab { display: flex; align-items: center; gap: 7px; font: inherit; font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--bar-quiet); background: none; border: 0; border-bottom: 2px solid transparent; padding: 0 2px; white-space: nowrap; cursor: pointer; }\n.tab:hover { color: var(--bar-text); }\na.tab { text-decoration: none; }\n.landing section[id] { scroll-margin-top: 20px; }\n.tab[aria-selected=\"true\"] { color: var(--text-cool); border-bottom-color: var(--good); font-weight: 600; }\n.tab .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--bad); }\n.links { display: flex; align-items: center; gap: 18px; white-space: nowrap; font-size: max(var(--type-small), 13px); }\n.links a { color: var(--bar-quiet); text-decoration: none; }\n.links a:hover { color: var(--bar-text); text-decoration: underline; text-underline-offset: 3px; }\n.who { color: var(--bar-quiet); }\n.signout { margin: 0; }\n.signout button { font: inherit; color: var(--bar-quiet); background: none; border: var(--edge) solid var(--line); border-radius: var(--radius); padding: 3px 10px; cursor: pointer; }\n.signout button:hover { color: var(--bar-text); border-color: var(--bar-quiet); }\n\n/* The panels */\n.panel-head { gap: 8px 16px; padding: 14px 20px 13px; }\n.panel-head h2 { font-size: max(var(--type-small), 16px); font-weight: 600; }\n.presence { font-size: max(var(--type-small), 12px); color: var(--text-faint); }\n\n/* The pill, one colour per state */\n.pill { display: inline-flex; align-items: center; gap: 7px; flex: none; font-size: max(var(--type-small), 11px); font-weight: 500; line-height: 1.6; padding: 2px 9px; border-radius: calc(var(--radius) * 99); color: var(--text-quiet); background: var(--surface-quiet); white-space: nowrap; text-decoration: none; }\n.pill::before { content: \"\"; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }\n.pill[data-state=\"run\"] { color: var(--text-cool); background: var(--accent); }\n.pill[data-state=\"run\"]::before { background: var(--good); box-shadow: var(--ring); }\n.pill[data-state=\"go\"] { color: var(--text-cool); background: var(--surface-quiet); }\n.pill[data-state=\"wait\"] { color: var(--stage-review); background: var(--stage-review-soft); }\n.pill[data-state=\"ask\"] { color: var(--stage-stop); background: var(--stage-stop-soft); }\na.pill:hover { text-decoration: underline; text-underline-offset: 2px; }\n\n/* The two panels */\n.layout { display: grid; grid-template-columns: minmax(340px, 5fr) minmax(0, 7fr); gap: 20px; padding: 20px clamp(16px, 2.4vw, 32px); height: calc(100vh - 56px - var(--foot-slim)); height: calc(100dvh - 56px - var(--foot-slim)); }\n.layout > .panel, .layout > [data-tehas-island] > .panel { display: flex; flex-direction: column; min-height: 0; }\n.who-here { display: flex; align-items: center; gap: 12px; }\n.take { font: inherit; font-size: max(var(--type-small), 12px); font-weight: 500; color: var(--text-cool); background: var(--surface); border: var(--edge) solid var(--line); border-radius: calc(var(--radius) * 1.33); padding: 4px 10px; cursor: pointer; }\n.take:hover { border-color: var(--good); }\n\n/* The conversation */\n.stream { flex: 1; min-height: 0; overflow: auto; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }\n.msg { max-width: 85%; padding: 9px 13px; border-radius: calc(var(--radius) * 2); overflow-wrap: anywhere; }\n/* A short log sits at the bottom, next to the box, as a long one does. */\n.stream > :first-child { margin-top: auto; }\n.msg .body { white-space: pre-wrap; }\n/* A message's Markdown */\n.msg .body.md { white-space: normal; }\n.md :where(ul, ol, pre, blockquote, hr) { margin: 0; }\n.md > * + * { margin-top: 8px; }\n.md h3, .md h4 { font-size: 1em; font-weight: 600; letter-spacing: -0.01em; }\n.md h3 { font-size: 1.08em; }\n.md ul, .md ol { padding-left: 22px; }\n.md li + li, .md li > ul, .md li > ol { margin-top: 2px; }\n.md blockquote { padding-left: 11px; border-left: 3px solid var(--line); color: var(--text-quiet); }\n.md hr { border: 0; border-top: var(--edge) solid var(--rule); }\n.md pre { padding: 8px 10px; overflow-x: auto; background: var(--surface); border: var(--edge) solid var(--rule); border-radius: var(--radius); }\n.md pre code { background: none; border: 0; padding: 0; white-space: pre; }\n.md a { color: var(--text-cool); text-underline-offset: 2px; }\n.md .table { overflow-x: auto; }\n.md table { border-collapse: collapse; font-size: max(var(--type-small), 13px); }\n.md th, .md td { text-align: left; vertical-align: top; padding: 4px 9px; border: var(--edge) solid var(--rule); }\n.md th { font-weight: 600; background: var(--surface-head); }\n.mw { align-self: flex-start; background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-bottom-left-radius: calc(var(--radius) / 2); }\n.me { align-self: flex-end; background: var(--good); color: var(--text-on-good); border-bottom-right-radius: calc(var(--radius) / 2); }\n.who { font-size: max(var(--type-small), 11px); color: var(--text-faint); margin-bottom: 2px; }\n.sender { align-self: flex-start; background: var(--surface); border: var(--edge) dashed var(--line); border-bottom-left-radius: calc(var(--radius) / 2); }\n.ask { background: var(--stage-stop-soft); border-color: color-mix(in srgb, var(--stage-stop) 30%, transparent); }\n.ask .who { color: var(--stage-stop); font-weight: 500; }\n.btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }\n.btn { font-size: max(var(--type-small), 12px); font-weight: 500; padding: 4px 10px; border: var(--edge) solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--text); text-decoration: none; }\n.btn:hover { border-color: var(--good); color: var(--text-cool); }\nbutton.btn { font: inherit; cursor: pointer; }\nbutton.btn:disabled { opacity: 0.55; cursor: default; }\nbutton.btn:disabled:hover { border-color: var(--line); color: var(--text); }\n/* What waits on the administrator, read from the reports in this chat. It is\n   the one part of a report a person answers by pressing, so it is set apart\n   from the prose and held above the box the answer would otherwise be typed\n   into. */\n.waits-panel { flex: none; border-top: var(--edge) solid var(--rule); background: var(--surface-quiet); padding: 12px 20px 14px; }\n.waits-panel[hidden] { display: none; }\n.waits { display: flex; flex-direction: column; gap: 10px; }\n.wait { padding: 10px 12px; background: var(--surface); border: var(--edge) solid color-mix(in srgb, var(--stage-stop) 30%, transparent); border-radius: calc(var(--radius) * 1.6); }\n.wait-q { display: flex; align-items: baseline; gap: 8px; overflow-wrap: anywhere; }\n.wait-n { flex: none; font-weight: 600; color: var(--text-cool); text-decoration: none; }\n.wait-n:hover { text-decoration: underline; text-underline-offset: 3px; }\n.wait-typed { margin: 6px 0 0; font-size: max(var(--type-small), 12px); color: var(--text-faint); }\n.note { align-self: center; max-width: 92%; text-align: center; font-size: max(var(--type-small), 12px); color: var(--text-faint); padding: 2px 11px; border: var(--edge) dashed var(--line); border-radius: calc(var(--radius) * 99); overflow-wrap: anywhere; }\n.note.local { color: var(--stage-stop); border-color: color-mix(in srgb, var(--stage-stop) 35%, transparent); }\n/* A message's time, a link to it, and a button to copy that link. Shown on\n   hover where there is one, always on a touch screen. */\n.stamp { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: max(var(--type-small), 11px); color: var(--text-faint); }\n/* The bubble is a colour of its own, so Markdown takes its colours from it. */\n.me .md a, .me .md blockquote, .me .md hr { color: inherit; }\n.me .md blockquote, .me .md hr, .me .md th, .me .md td { border-color: currentColor; }\n.me .md pre, .me .md th, .me .md :not(pre) > code { color: inherit; background: color-mix(in srgb, var(--text-on-good) 14%, transparent); border-color: color-mix(in srgb, var(--text-on-good) 30%, transparent); }\n.me .stamp { flex-direction: row-reverse; justify-content: flex-start; color: inherit; opacity: 0.8; }\n.stamp .at { color: inherit; text-decoration: none; }\n.stamp .at:hover { text-decoration: underline; text-underline-offset: 2px; }\n.copy { font: inherit; color: inherit; background: none; border: var(--edge) solid transparent; border-radius: var(--radius); padding: 0 6px; cursor: pointer; }\n.copy:hover { border-color: currentColor; }\n.copy.done { border-color: currentColor; }\n@media (hover: hover) {\n  .msg .copy { opacity: 0; }\n  .msg:hover .copy, .msg:focus-within .copy, .copy.done { opacity: 1; }\n}\n/* The line a link points at. */\n.msg.is-target, .note.is-target { outline: 2px solid var(--good); outline-offset: 3px; }\n/* Millwright has a message and has not answered yet. */\n.thinking { display: flex; align-items: center; gap: 8px; padding: 0 20px 10px; font-size: max(var(--type-small), 12px); color: var(--text-quiet); }\n/* Its dots are .dots in theme-industry.css. */\n.compose { display: flex; gap: 8px; padding: 12px; border-top: var(--edge) solid var(--rule); }\n.compose textarea { height: var(--industry-box-height, auto); flex: 1; min-width: 0; max-height: 40vh; resize: none; font: inherit; padding: 9px 12px; color: var(--text); border: var(--edge) solid var(--line); border-radius: var(--radius); background: var(--field); }\n.compose textarea:focus-visible { outline: 0; border-color: var(--good); box-shadow: var(--ring); }\n.compose button { font: inherit; font-weight: 500; padding: 0 16px; border: 0; border-radius: var(--radius); background: var(--good); color: var(--text-on-good); cursor: pointer; }\n/* The field the clipboard's fallback copies from, out of sight. */\n.copy-field { position: fixed; opacity: 0; }\n.compose :disabled { opacity: 0.55; cursor: not-allowed; }\n\n/* The queue */\n/* A move is on its way to the server. */\n.panel[aria-busy=\"true\"] .queue { opacity: 0.6; cursor: progress; }\n.queue { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }\n.label { font-size: var(--type-small); font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-faint); margin: 0 0 7px; }\n/* Two cards a row at most, and one a row once half the strip is under\n   240px: three side by side left each title too narrow to read. The 5px\n   leaves room for the 8px gap without rounding a second column away. */\n.list.prio { border: 1.5px dashed color-mix(in srgb, var(--good) 40%, transparent); background: var(--accent-soft); border-radius: calc(var(--radius) * 1.5); padding: 8px; min-height: 54px; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, max(240px, calc(50% - 5px))), 1fr)); gap: 8px; align-items: start; }\n.list.prio:empty::before { content: \"Drop an item here to make it go next\"; color: var(--text-faint); font-size: max(var(--type-small), 12px); padding: 8px 6px; }\n.next { font-size: max(var(--type-small), 12px); color: var(--text-quiet); background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-radius: var(--radius); padding: 7px 11px; }\n.next b { color: var(--text-cool); }\n.next.is-paused { color: var(--stage-review); background: var(--stage-review-soft); }\n.next .warn { color: inherit; }\n.cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }\n.list { display: flex; flex-direction: column; gap: 6px; min-height: 60px; border-radius: calc(var(--radius) * 1.5); }\n.list.over { outline: 2px dashed color-mix(in srgb, var(--good) 45%, transparent); outline-offset: 3px; }\n.panel.chat.over { outline: 2px dashed color-mix(in srgb, var(--good) 45%, transparent); outline-offset: -3px; }\n.empty { font-size: max(var(--type-small), 12px); color: var(--text-faint); padding: 8px 2px; }\n.item { display: flex; gap: 8px; align-items: flex-start; background: var(--surface); border: var(--edge) solid var(--line); border-radius: calc(var(--radius) * 1.33); padding: 8px 10px; cursor: grab; min-width: 0; }\n.item:hover { border-color: color-mix(in srgb, var(--good) 40%, var(--line)); }\n.item:active { cursor: grabbing; }\n.item.dragging { opacity: 0.4; }\n.item[draggable=\"false\"] { cursor: default; }\n.item[draggable=\"false\"] .grip { opacity: 0.35; }\n.grip { color: var(--text-faint); font-family: var(--font-code); line-height: 1.5; user-select: none; }\n.num { font: max(var(--type-small), 12px)/1.75 var(--font-code); color: var(--text-cool); min-width: 38px; text-decoration: none; }\na.num:hover { text-decoration: underline; text-underline-offset: 3px; }\n.title { flex: 1; min-width: 0; overflow-wrap: anywhere; }\n.meta { display: block; font-size: max(var(--type-small), 12px); color: var(--text-faint); margin-top: 1px; }\n.item:has(> .parts) { flex-wrap: wrap; }\n.parts { flex-basis: 100%; display: flex; flex-direction: column; gap: 4px; margin: 2px 0 0 20px; min-width: 0; }\n.item.part { background: var(--surface-quiet); border-color: var(--rule); padding: 4px 8px; font-size: max(var(--type-small), 12px); }\n.item.part .num { min-width: 34px; font-size: max(var(--type-small), 11px); }\n.is-reader .item { cursor: default; }\n.item.fixed:hover { border-color: var(--line); }\n.item.part.fixed:hover { border-color: var(--rule); }\n.item.fixed .grip { visibility: hidden; }\n/* What runs now: shown, not handled, so nothing looks like it can be grabbed. */\n.now { display: flex; flex-direction: column; gap: 6px; }\n.work[draggable=\"true\"] { cursor: grab; }\n.work[draggable=\"true\"]:active { cursor: grabbing; }\n.work.dragging { opacity: 0.4; }\n.work { display: flex; gap: 8px; align-items: flex-start; background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-left: 3px solid var(--good); border-radius: calc(var(--radius) * 1.33); padding: 8px 10px; min-width: 0; }\n\n/* The landing page */\n/* The foot, which names the release. Under the landing page it lines up\n   with the panels; under the chat it is one short line, so the chat still\n   fits the screen with it. */\n:root { --foot-slim: 32px; }\n.foot { margin-top: 0; margin-inline: max(clamp(16px, 2.4vw, 32px), calc((100% - 1100px) / 2 + clamp(16px, 2.4vw, 32px))); padding-block: 18px 40px; }\n.foot.slim { margin-inline: clamp(16px, 2.4vw, 32px); padding-block: 0; height: var(--foot-slim); line-height: calc(var(--foot-slim) - var(--edge)); }\n\n.landing { max-width: 1100px; margin: 0 auto; padding: 28px clamp(16px, 2.4vw, 32px) 56px; display: grid; gap: 20px; }\n.landing .lede { color: var(--text-quiet); }\n.landing .pad { padding: 16px 20px; }\n.endpoints dl { margin: 0; }\n.endpoints dt { font-weight: 600; }\n.endpoints dd { margin: 2px 0 12px; color: var(--text-quiet); }\n.endpoints dd code { color: var(--text); overflow-wrap: anywhere; }\n.features ul { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; list-style: none; }\n.landing table { width: 100%; border-collapse: collapse; }\n.landing th { text-align: left; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); padding: 11px 20px; border-bottom: var(--edge) solid var(--rule); }\n.landing td { padding: 12px 20px; font-size: max(var(--type-small), 13px); border-bottom: var(--edge) solid var(--rule); vertical-align: top; }\n.landing tr:last-child td { border-bottom: 0; }\n.landing td a { color: var(--text-cool); text-decoration: none; margin-right: 12px; white-space: nowrap; }\n.landing td a:hover { text-decoration: underline; text-underline-offset: 3px; }\n.landing .problem { display: block; color: var(--stage-stop); margin-top: 3px; overflow-wrap: anywhere; }\n.landing .blockers { margin: 3px 0 0; padding-left: 1.2em; overflow-wrap: anywhere; }\n.landing .quiet { color: var(--text-faint); }\n/* Industry's alerts: a banner per factory, in the stop colour the problems\n   use, above the pools. */\n.landing .alerts { border-color: var(--stage-stop); background: var(--stage-stop-soft); }\n.landing .alerts .panel-head { background: transparent; }\n.landing .alerts ul { margin: 0; padding: 12px 20px 14px 38px; display: grid; gap: 6px; font-size: max(var(--type-small), 13px); overflow-wrap: anywhere; }\n.landing .alerts .alert-kind { color: var(--stage-stop); }\n.landing .alerts a { color: var(--text-cool); white-space: nowrap; }\n/* The line's record and the liveness, a row of two. */\n.landing .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }\n.landing .tag { font: 500 max(var(--type-small), 11px) var(--font-code); color: var(--text-quiet); }\n.landing .table-wrap { overflow-x: auto; }\n.factory-name { font-size: max(var(--type-small), 15px); font-weight: 600; color: var(--text-quiet); overflow-wrap: anywhere; }\n.noscript { padding: 24px; }\n\n/* The token panel. A model's colour is a class, since the page's policy\n   refuses inline styles. These are theme tokens and tints of them, without\n   the stage red, which reads as a fault. The theme is muted, so any pair\n   comes no further apart than delta E 5.3 under colour blindness: the gaps,\n   the legend and the table carry identity too. Change the set with the\n   dataviz validator in hand. */\n.usage .m1 { --mark: var(--stage-ship); }\n.usage .m2 { --mark: var(--stage-review); }\n.usage .m3 { --mark: var(--stage-build); }\n.usage .m4 { --mark: color-mix(in srgb, var(--stage-proto) 75%, var(--surface)); }\n.usage .m5 { --mark: color-mix(in srgb, var(--stage-review) 75%, var(--surface)); }\n.usage .m6 { --mark: color-mix(in srgb, var(--stage-build) 60%, var(--surface)); }\n.usage .m0 { --mark: var(--text-faint); }\n.usage rect[class^=\"m\"] { fill: var(--mark); }\n.swatch { flex: none; display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--mark); }\n\n.usage .panel-head > span { color: var(--text-quiet); }\n.usage-note { padding: 9px 20px; color: var(--text); background: var(--stage-review-soft); border-bottom: var(--edge) solid var(--rule); font-size: max(var(--type-small), 13px); overflow-wrap: anywhere; }\n\n.usage-nows { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 16px 32px; padding: 16px 20px; border-bottom: var(--edge) solid var(--rule); }\n.usage-pace { padding: 14px 20px 16px; border-bottom: var(--edge) solid var(--rule); }\n.usage-pace { display: grid; gap: 8px; }\n.usage-pace h3 { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }\n.usage-now h3 { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }\n.usage-figure { font-size: clamp(36px, 5vw, 48px); font-weight: 650; letter-spacing: -0.035em; line-height: 1.1; font-variant-numeric: tabular-nums; }\n.usage-none { font-size: max(var(--type-small), 16px); font-weight: 500; line-height: 35px; color: var(--text-quiet); }\n.usage-split { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 2px; font-size: max(var(--type-small), 13px); color: var(--text-quiet); }\n.usage-split li { display: flex; align-items: baseline; gap: 8px; min-width: 0; }\n.usage-split span:not(.n) { flex: 1; min-width: 0; overflow-wrap: anywhere; }\n.usage-split .rate { flex: none; min-width: 9ch; text-align: right; color: var(--text-cool); font-variant-numeric: tabular-nums; }\n.usage-split .n, .usage-table .n, .usage-models .n { font-variant-numeric: tabular-nums; }\n.usage-unknown { color: var(--text-quiet); font-size: max(var(--type-small), 13px); }\np.usage-unknown { margin-top: 6px; }\n/* The line of the last seconds: a box that stretches to the column, with a\n   stroke that keeps its width. */\n.usage-line { margin: 0; min-width: 0; display: flex; flex-direction: column; }\n.usage-line svg { display: block; width: 100%; height: 100%; min-height: 96px; flex: 1; overflow: visible; }\n/* The graph: the rate now and the 5-minute mean beside the line. */\n.usage-pair { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px 24px; margin-top: 6px; }\n.usage-figures { display: flex; flex-direction: column; gap: 12px; min-width: 8ch; }\n.usage-rate { display: flex; align-items: baseline; gap: 4px; font-variant-numeric: tabular-nums; }\n.usage-rate b { font-size: clamp(36px, 5vw, 48px); font-weight: 650; letter-spacing: -0.035em; line-height: 1.1; }\n.usage-rate small { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }\n.usage-avg .usage-rate b { font-size: clamp(24px, 3.2vw, 32px); font-weight: 600; color: var(--text-faint); }\n.usage-avg .usage-rate small { color: var(--text-faint); }\n.usage-sub { font-size: var(--type-small); color: var(--text-quiet); }\n.usage-avg .usage-sub { color: var(--text-faint); }\n.usage-noline { align-self: center; color: var(--text-quiet); font-size: max(var(--type-small), 13px); }\n/* The last hour: one slim line under the row. */\n.usage-hour { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; padding-top: 12px; border-top: var(--edge) solid var(--rule); }\n.usage-hour h3 { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }\n.usage-hour .usage-figure { font-size: clamp(22px, 3vw, 28px); }\n.usage-hour .usage-split { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 0; }\n.usage-hour p.usage-unknown { margin: 0; }\n.usage-line-area { fill: color-mix(in srgb, var(--text-cool) 14%, transparent); }\n.usage-line-stroke { fill: none; stroke: var(--text-cool); stroke-width: 1.5; stroke-linejoin: round; }\n.usage-line figcaption { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; font-size: var(--type-small); color: var(--text-faint); font-variant-numeric: tabular-nums; }\n\n.usage-graph { padding: 14px 20px 16px; display: grid; gap: 10px; min-width: 0; }\n.usage-switch { display: inline-flex; justify-self: start; gap: 0; margin: 0; padding: 2px; min-width: 0; border: var(--edge) solid var(--line); border-radius: calc(var(--radius) * 1.33); background: var(--surface-quiet); }\n.usage-switch legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }\n.usage-switch label { min-height: 32px; display: flex; align-items: center; padding: 0 12px; border-radius: var(--radius); font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); cursor: pointer; }\n.usage-switch label:hover { color: var(--text); }\n.usage-switch label:has(:checked) { color: var(--text-cool); background: var(--surface); box-shadow: var(--shadow-sign); font-weight: 600; }\n.usage-switch label:has(:focus-visible) { outline: var(--focus); outline-offset: 1px; }\n/* Out of sight but not out of the keyboard's way. */\n.usage-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }\n\n.usage-span { display: grid; gap: 8px; min-width: 0; }\n.usage-graph:has(input[value=\"days\"]:checked) [data-span=\"hours\"],\n.usage-graph:has(input[value=\"hours\"]:checked) [data-span=\"days\"] { display: none; }\n.usage-total { font-size: max(var(--type-small), 13px); color: var(--text-quiet); }\n.usage-total b { color: var(--text); }\n.usage-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0; padding: 0; font-size: max(var(--type-small), 12px); color: var(--text-quiet); }\n.usage-legend li { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }\n\n.usage-plot { display: flex; min-width: 0; }\n.usage-axis { flex: none; }\n.usage-axis text { fill: var(--text-quiet); font-size: 12px; text-anchor: end; font-variant-numeric: tabular-nums; }\n.usage-bars { flex: 1; min-width: 0; overflow: visible; }\n.usage-bars .tick { fill: var(--text-quiet); font-size: 12px; text-anchor: middle; }\n.usage-bars .grid { stroke: var(--rule); }\n.usage-bars .base { stroke: var(--line); }\n.usage-bars .hit { fill: transparent; }\n.usage-bars .bar { cursor: pointer; outline: 0; }\n.usage-bars .bar:hover .hit, .usage-bars .bar.is-on .hit { fill: var(--accent-soft); }\n.usage-bars .bar:focus-visible .hit { fill: var(--accent-soft); stroke: var(--good); stroke-width: 2; }\n.usage-detail { font-size: max(var(--type-small), 13px); color: var(--text-quiet); white-space: pre-line; overflow-wrap: anywhere; padding: 8px 10px; background: var(--surface-quiet); border-radius: var(--radius); }\n.usage-table summary { cursor: pointer; font-size: max(var(--type-small), 13px); color: var(--text-quiet); padding: 4px 0; width: fit-content; }\n.usage-table summary:hover { color: var(--text); }\n.usage-table summary:focus-visible { outline: var(--focus); outline-offset: 2px; }\n.landing .usage-table th, .landing .usage-table td, .landing .usage-models th, .landing .usage-models td { padding: 6px 10px; }\n.usage-table .n, .usage-models .n { text-align: right; }\n.usage-models { font-size: max(var(--type-small), 13px); }\n.usage-models .swatch { margin-right: 6px; }\n.usage-models td:first-child { overflow-wrap: anywhere; }\n\n/* Millwright's activity. Without the script every view shows under its\n   heading; with it, the switch picks one and the headings go. */\n.act-body { padding: 14px 20px 16px; display: grid; gap: 12px; min-width: 0; }\n.act-switch { flex-wrap: wrap; max-width: 100%; }\n.activity:not(.is-switched) .act-switch { display: none; }\n.activity.is-switched .act-tab h3 { display: none; }\n.act-tab { display: grid; gap: 6px; min-width: 0; }\n.act-tab[hidden] { display: none; }\n.act-tab h3 { margin: 6px 0 0; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); }\n.act-tab .lede { margin: 0; }\n.act-list { list-style: none; margin: 0; padding: 0; min-width: 0; }\n.act-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 8px 0; border-bottom: var(--edge) solid var(--rule); min-width: 0; }\n.act-list li:last-child { border-bottom: 0; }\n.act-list time { min-width: 6.5em; font-size: max(var(--type-small), 13px); font-variant-numeric: tabular-nums; color: var(--text-quiet); }\n.act-factory { font-size: max(var(--type-small), 13px); font-weight: 600; }\n/* A factory's own view needs no factory name on every row. */\n.act-tab:not([data-tab=\"\"]) .act-factory { display: none; }\n.act-ticket { font-size: max(var(--type-small), 13px); font-variant-numeric: tabular-nums; }\n.act-verb { font-size: max(var(--type-small), 12px); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-cool); }\n.act-why { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }\n\n/* The achievements panel. The cards are a grid of four, two where the page\n   narrows and one on a phone. The three medals keep their word beside them\n   always, so neither rests on colour, and every colour is checked against the\n   ground it actually paints on: the card's own --surface-quiet, #f7f8f5 in the\n   light theme and #141915 in the dark one. Gold, silver and bronze are 7.2:1,\n   10.1:1 and 7.7:1 light and 11.1:1, 13.7:1 and 8.1:1 dark; the line naming a\n   read that broke is 7.0:1 light and --stage-review 9.6:1 dark. All past 4.5:1,\n   the least of them gold in the light theme. */\n.ach-body { padding: 14px 20px 16px; display: grid; gap: 14px; min-width: 0; }\n.ach-switch { flex-wrap: wrap; max-width: 100%; }\n.achievements:not(.is-switched) .ach-switch { display: none; }\n.achievements.is-switched .ach-tab h3 { display: none; }\n.ach-tab { display: grid; gap: 12px; min-width: 0; }\n.ach-tab[hidden] { display: none; }\n.ach-tab h3 { margin: 2px 0 0; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); }\n.ach-head { font-size: max(var(--type-small), 13px); color: var(--text-quiet); }\n.ach-head b { color: var(--text); }\n.ach-group { margin: 0; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); }\n.ach-count { font-weight: 500; letter-spacing: 0; color: var(--text-quiet); }\n.ach-group-wrap { display: grid; gap: 8px; min-width: 0; }\n.ach-none, .ach-more { font-size: max(var(--type-small), 13px); color: var(--text-quiet); }\n.ach-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }\n.ach-card { display: flex; flex-direction: column; gap: 6px; background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-radius: calc(var(--radius) * 1.33); padding: 10px 12px; min-width: 0; }\n.ach-card.is-epic { border-color: color-mix(in srgb, var(--stage-ship) 40%, var(--rule)); }\n.ach-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }\n.ach-issue { font: max(var(--type-small), 12px)/1.6 var(--font-code); color: var(--text-cool); text-decoration: none; }\na.ach-issue:hover { text-decoration: underline; text-underline-offset: 2px; }\n.ach-name { font-size: max(var(--type-small), 13px); font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }\n.ach-epic, .ach-factory { font-size: max(var(--type-small), 11px); font-weight: 500; color: var(--text-quiet); background: var(--surface); border: var(--edge) solid var(--rule); border-radius: calc(var(--radius) * 99); padding: 1px 8px; white-space: nowrap; }\n.ach-epic { color: var(--stage-ship); }\n.ach-desc { font-size: max(var(--type-small), 12px); color: var(--text-quiet); overflow-wrap: anywhere; }\n.ach-num { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1px 8px; align-content: start; font-size: max(var(--type-small), 12px); }\n.ach-num dt { color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.04em; font-size: var(--type-small); padding-top: 2px; }\n.ach-num dd { margin: 0; color: var(--text-quiet); font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }\n.ach-num dd b { color: var(--text); }\n/* Its own colour, not --stage-review: that is 4.16:1 on --surface-quiet in the\n   light theme, under the 4.5:1 the card's text has to hold. */\n.ach-stale { display: block; color: #7a4a12; }\n/* The cards are from the last good poll: a fetch that answered the token panel\n   but not the achievements block leaves the grid on screen, and it must not\n   read as current. Set by landing.js, so no server render carries it and the\n   dead-rule test cannot see it drawn; the client's own seam. */\n.achievements.is-stale .ach-body { opacity: 0.55; }\n/* The medal: a shape of its own, with its word beside it always. */\n.ach-mark { display: inline-flex; align-items: center; gap: 5px; margin-left: 6px; font-size: max(var(--type-small), 11px); font-weight: 500; }\n.ach-mark i { flex: none; width: 10px; height: 12px; background: currentColor; clip-path: polygon(50% 100%, 0 34%, 18% 0, 82% 0, 100% 34%); }\n.ach-gold { color: #6b4e12; }\n.ach-silver { color: #3a3f38; }\n.ach-bronze { color: #7a3f22; }\n.ach-none-mark { color: var(--text-faint); }\n\n@media (max-width: 900px) {\n  .layout { grid-template-columns: minmax(0, 1fr); height: auto; padding: 14px 16px 24px; gap: 14px; }\n  .layout > .panel.chat, .layout > [data-tehas-island] > .panel.chat { height: min(78vh, 680px); height: min(78dvh, 680px); }\n  .cols { grid-template-columns: minmax(0, 1fr); }\n  .ach-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n  .landing .pair { grid-template-columns: minmax(0, 1fr); }\n}\n@media (max-width: 600px) {\n  .topbar { flex-wrap: wrap; gap: 0 14px; padding: 8px 16px 0; }\n  .mark { min-height: 40px; }\n  .links { margin-left: auto; gap: 14px; }\n  .tabs { order: 3; flex-basis: 100%; gap: 22px; }\n  .tab { padding: 10px 2px 9px; }\n  .layout > .panel.chat, .layout > [data-tehas-island] > .panel.chat { height: 72vh; height: 72dvh; }\n  .panel-head { padding: 12px 16px; }\n  .stream { padding: 14px 14px; }\n  .msg { max-width: 92%; }\n  .queue { padding: 14px; }\n  /* A row a block: six columns do not fit a phone. */\n  .landing table, .landing tbody, .landing tr, .landing td { display: block; }\n  .landing thead { display: none; }\n  .landing tr { padding: 10px 16px; border-bottom: var(--edge) solid var(--rule); }\n  .landing tr:last-child { border-bottom: 0; }\n  .landing td { display: flex; gap: 12px; padding: 3px 0; border: 0; }\n  .landing td::before { content: attr(data-label); flex: none; width: 76px; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); padding-top: 2px; }\n  .landing td > b { display: block; }\n  .landing td:first-child { flex-wrap: wrap; }\n  .landing .problem { flex-basis: 100%; }\n  /* One column: a model's name and number stay on one line. */\n  .usage-nows { grid-template-columns: minmax(0, 1fr); padding: 14px 16px; gap: 14px; }\n  .usage-pair { grid-template-columns: minmax(0, 1fr); }\n  .usage-figures { flex-direction: row; flex-wrap: wrap; gap: 8px 28px; }\n  .usage-note { padding: 9px 16px; }\n  .usage-graph, .usage-pace { padding: 12px 16px 14px; }\n  .act-body { padding: 12px 16px 14px; }\n  .ach-body { padding: 12px 16px 14px; }\n  .ach-grid { grid-template-columns: minmax(0, 1fr); }\n  .usage-axis { width: 38px; }\n  .landing .usage-table tr, .landing .usage-models tr { padding: 8px 0; }\n  .landing .usage-table td, .landing .usage-models td { padding: 2px 0; }\n  .usage-table .n, .usage-models .n { text-align: left; }\n}\n\n/* The sign-in page. Here and not in the page: the policy allows no inline style. */\n.signin-page { min-height: 100dvh; display: flex; flex-direction: column; }\n.signin { flex: 1; display: grid; place-items: center; padding: 32px 16px; }\n.signin-card { width: min(100%, 420px); background: var(--surface); border: var(--frame); border-radius: calc(var(--radius) * 2.33); box-shadow: var(--shadow-card); padding: 40px 32px 32px; text-align: center; }\n.signin-card > img { width: 120px; height: 120px; display: block; margin: 0 auto 20px; }\n.signin-card h1 { display: flex; align-items: center; justify-content: center; gap: 13px; margin-bottom: 14px; }\n.signin-card .wordmark { display: block; width: auto; height: 40px; }\n.signin-card h1 small { font-weight: 500; font-size: var(--type-small); letter-spacing: 0.13em; text-transform: uppercase; color: var(--text-quiet); border-left: var(--edge) solid var(--line); padding-left: 13px; }\n.signin-card p { color: var(--text-quiet); margin-bottom: 28px; }\n.signin-button { display: inline-flex; align-items: center; justify-content: center; gap: 10px; width: 100%; font: inherit; font-weight: 600; font-size: 15px; text-decoration: none; color: var(--text-cool); background: var(--accent); border: var(--edge) solid var(--good); border-radius: calc(var(--radius) * 2); padding: 12px 16px; }\n.signin-button:hover { background: var(--accent-soft); }\n\n/* The Milestones view: the current and the next milestone side by side,\n   one above the other on a phone. */\n.milestones .factory-name a { color: inherit; }\n.ms-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 20px; }\n.ms-note { padding: 9px 14px; border-radius: var(--radius); background: var(--stage-review-soft); color: var(--text); overflow-wrap: anywhere; }\n.ms-note.bad { background: var(--stage-stop-soft); }\n.milestones h3 { font-size: max(var(--type-small), 13px); font-weight: 600; margin: 14px 0 6px; }\n.ms-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }\n.ms-list li { overflow-wrap: anywhere; }\n.ms-list a { color: var(--text-cool); }\n.ms-list .btns { display: inline-flex; margin: 0 0 0 8px; vertical-align: middle; }\n.ms-progress { display: flex; align-items: center; gap: 10px; font-size: max(var(--type-small), 12px); color: var(--text-quiet); }\n.ms-progress progress { flex: 1; min-width: 0; accent-color: var(--good); }\n.ms-target { margin: 0 0 16px; color: var(--text-quiet); }\n.ms-later + .ms-later { margin-top: 18px; padding-top: 14px; border-top: var(--edge) solid var(--line); }\n.ms-pick { font: inherit; max-width: 14em; margin-right: 6px; }\n"
+ },
+ {
+  "name": "asset css gzip",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/css; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "public, max-age=31536000, immutable"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "vary",
+    "accept-encoding"
+   ],
+   [
+    "content-encoding",
+    "gzip"
+   ]
+  ],
+  "body": "/* The chat page and the landing page, on the beesknees26 tokens of\n   theme.css. Every colour, typeface, edge and shadow is a token.\n\n   The base, the top bar, the logo mark, the panels and the foot are the\n   factory dashboard's, the rules of the pinned release's pages.css that\n   the server serves before this file (site::theme::SHARED), so the chat\n   looks of a piece with a factory's dashboard. What follows them here only\n   tightens their sizes for a page that holds two panels side by side. The\n   chat and the queue follow the agreed mockup,\n   docs/specs/2026-10-29-millwright-chat/mockup.html. */\n\n/* The base */\ninput:focus-visible { outline: var(--focus); outline-offset: 2px; }\ncode { font: 0.92em var(--font-code); background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-radius: calc(var(--radius) / 2); padding: 0 4px; }\n\n/* The top bar */\n.topbar { display: flex; align-items: center; gap: clamp(16px, 2.6vw, 40px); min-height: 56px; padding: 0 clamp(16px, 2.4vw, 32px); }\n.mark { font-weight: 600; font-size: max(var(--type-small), 16px); letter-spacing: -0.03em; white-space: nowrap; }\n.mark img { flex: none; }\n/* The wordmark is sized by its height; its width comes from the file. */\n.mark .wordmark { width: auto; height: 26px; }\n.mark small { padding-left: 11px; margin-left: 0; }\n.tabs { display: flex; gap: clamp(14px, 2vw, 28px); flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; align-self: stretch; }\n.tab { display: flex; align-items: center; gap: 7px; font: inherit; font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--bar-quiet); background: none; border: 0; border-bottom: 2px solid transparent; padding: 0 2px; white-space: nowrap; cursor: pointer; }\n.tab:hover { color: var(--bar-text); }\na.tab { text-decoration: none; }\n.landing section[id] { scroll-margin-top: 20px; }\n.tab[aria-selected=\"true\"] { color: var(--text-cool); border-bottom-color: var(--good); font-weight: 600; }\n.tab .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--bad); }\n.links { display: flex; align-items: center; gap: 18px; white-space: nowrap; font-size: max(var(--type-small), 13px); }\n.links a { color: var(--bar-quiet); text-decoration: none; }\n.links a:hover { color: var(--bar-text); text-decoration: underline; text-underline-offset: 3px; }\n.who { color: var(--bar-quiet); }\n.signout { margin: 0; }\n.signout button { font: inherit; color: var(--bar-quiet); background: none; border: var(--edge) solid var(--line); border-radius: var(--radius); padding: 3px 10px; cursor: pointer; }\n.signout button:hover { color: var(--bar-text); border-color: var(--bar-quiet); }\n\n/* The panels */\n.panel-head { gap: 8px 16px; padding: 14px 20px 13px; }\n.panel-head h2 { font-size: max(var(--type-small), 16px); font-weight: 600; }\n.presence { font-size: max(var(--type-small), 12px); color: var(--text-faint); }\n\n/* The pill, one colour per state */\n.pill { display: inline-flex; align-items: center; gap: 7px; flex: none; font-size: max(var(--type-small), 11px); font-weight: 500; line-height: 1.6; padding: 2px 9px; border-radius: calc(var(--radius) * 99); color: var(--text-quiet); background: var(--surface-quiet); white-space: nowrap; text-decoration: none; }\n.pill::before { content: \"\"; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }\n.pill[data-state=\"run\"] { color: var(--text-cool); background: var(--accent); }\n.pill[data-state=\"run\"]::before { background: var(--good); box-shadow: var(--ring); }\n.pill[data-state=\"go\"] { color: var(--text-cool); background: var(--surface-quiet); }\n.pill[data-state=\"wait\"] { color: var(--stage-review); background: var(--stage-review-soft); }\n.pill[data-state=\"ask\"] { color: var(--stage-stop); background: var(--stage-stop-soft); }\na.pill:hover { text-decoration: underline; text-underline-offset: 2px; }\n\n/* The two panels */\n.layout { display: grid; grid-template-columns: minmax(340px, 5fr) minmax(0, 7fr); gap: 20px; padding: 20px clamp(16px, 2.4vw, 32px); height: calc(100vh - 56px - var(--foot-slim)); height: calc(100dvh - 56px - var(--foot-slim)); }\n.layout > .panel, .layout > [data-tehas-island] > .panel { display: flex; flex-direction: column; min-height: 0; }\n.who-here { display: flex; align-items: center; gap: 12px; }\n.take { font: inherit; font-size: max(var(--type-small), 12px); font-weight: 500; color: var(--text-cool); background: var(--surface); border: var(--edge) solid var(--line); border-radius: calc(var(--radius) * 1.33); padding: 4px 10px; cursor: pointer; }\n.take:hover { border-color: var(--good); }\n\n/* The conversation */\n.stream { flex: 1; min-height: 0; overflow: auto; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }\n.msg { max-width: 85%; padding: 9px 13px; border-radius: calc(var(--radius) * 2); overflow-wrap: anywhere; }\n/* A short log sits at the bottom, next to the box, as a long one does. */\n.stream > :first-child { margin-top: auto; }\n.msg .body { white-space: pre-wrap; }\n/* A message's Markdown */\n.msg .body.md { white-space: normal; }\n.md :where(ul, ol, pre, blockquote, hr) { margin: 0; }\n.md > * + * { margin-top: 8px; }\n.md h3, .md h4 { font-size: 1em; font-weight: 600; letter-spacing: -0.01em; }\n.md h3 { font-size: 1.08em; }\n.md ul, .md ol { padding-left: 22px; }\n.md li + li, .md li > ul, .md li > ol { margin-top: 2px; }\n.md blockquote { padding-left: 11px; border-left: 3px solid var(--line); color: var(--text-quiet); }\n.md hr { border: 0; border-top: var(--edge) solid var(--rule); }\n.md pre { padding: 8px 10px; overflow-x: auto; background: var(--surface); border: var(--edge) solid var(--rule); border-radius: var(--radius); }\n.md pre code { background: none; border: 0; padding: 0; white-space: pre; }\n.md a { color: var(--text-cool); text-underline-offset: 2px; }\n.md .table { overflow-x: auto; }\n.md table { border-collapse: collapse; font-size: max(var(--type-small), 13px); }\n.md th, .md td { text-align: left; vertical-align: top; padding: 4px 9px; border: var(--edge) solid var(--rule); }\n.md th { font-weight: 600; background: var(--surface-head); }\n.mw { align-self: flex-start; background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-bottom-left-radius: calc(var(--radius) / 2); }\n.me { align-self: flex-end; background: var(--good); color: var(--text-on-good); border-bottom-right-radius: calc(var(--radius) / 2); }\n.who { font-size: max(var(--type-small), 11px); color: var(--text-faint); margin-bottom: 2px; }\n.sender { align-self: flex-start; background: var(--surface); border: var(--edge) dashed var(--line); border-bottom-left-radius: calc(var(--radius) / 2); }\n.ask { background: var(--stage-stop-soft); border-color: color-mix(in srgb, var(--stage-stop) 30%, transparent); }\n.ask .who { color: var(--stage-stop); font-weight: 500; }\n.btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }\n.btn { font-size: max(var(--type-small), 12px); font-weight: 500; padding: 4px 10px; border: var(--edge) solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--text); text-decoration: none; }\n.btn:hover { border-color: var(--good); color: var(--text-cool); }\nbutton.btn { font: inherit; cursor: pointer; }\nbutton.btn:disabled { opacity: 0.55; cursor: default; }\nbutton.btn:disabled:hover { border-color: var(--line); color: var(--text); }\n/* What waits on the administrator, read from the reports in this chat. It is\n   the one part of a report a person answers by pressing, so it is set apart\n   from the prose and held above the box the answer would otherwise be typed\n   into. */\n.waits-panel { flex: none; border-top: var(--edge) solid var(--rule); background: var(--surface-quiet); padding: 12px 20px 14px; }\n.waits-panel[hidden] { display: none; }\n.waits { display: flex; flex-direction: column; gap: 10px; }\n.wait { padding: 10px 12px; background: var(--surface); border: var(--edge) solid color-mix(in srgb, var(--stage-stop) 30%, transparent); border-radius: calc(var(--radius) * 1.6); }\n.wait-q { display: flex; align-items: baseline; gap: 8px; overflow-wrap: anywhere; }\n.wait-n { flex: none; font-weight: 600; color: var(--text-cool); text-decoration: none; }\n.wait-n:hover { text-decoration: underline; text-underline-offset: 3px; }\n.wait-typed { margin: 6px 0 0; font-size: max(var(--type-small), 12px); color: var(--text-faint); }\n.note { align-self: center; max-width: 92%; text-align: center; font-size: max(var(--type-small), 12px); color: var(--text-faint); padding: 2px 11px; border: var(--edge) dashed var(--line); border-radius: calc(var(--radius) * 99); overflow-wrap: anywhere; }\n.note.local { color: var(--stage-stop); border-color: color-mix(in srgb, var(--stage-stop) 35%, transparent); }\n/* A message's time, a link to it, and a button to copy that link. Shown on\n   hover where there is one, always on a touch screen. */\n.stamp { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: max(var(--type-small), 11px); color: var(--text-faint); }\n/* The bubble is a colour of its own, so Markdown takes its colours from it. */\n.me .md a, .me .md blockquote, .me .md hr { color: inherit; }\n.me .md blockquote, .me .md hr, .me .md th, .me .md td { border-color: currentColor; }\n.me .md pre, .me .md th, .me .md :not(pre) > code { color: inherit; background: color-mix(in srgb, var(--text-on-good) 14%, transparent); border-color: color-mix(in srgb, var(--text-on-good) 30%, transparent); }\n.me .stamp { flex-direction: row-reverse; justify-content: flex-start; color: inherit; opacity: 0.8; }\n.stamp .at { color: inherit; text-decoration: none; }\n.stamp .at:hover { text-decoration: underline; text-underline-offset: 2px; }\n.copy { font: inherit; color: inherit; background: none; border: var(--edge) solid transparent; border-radius: var(--radius); padding: 0 6px; cursor: pointer; }\n.copy:hover { border-color: currentColor; }\n.copy.done { border-color: currentColor; }\n@media (hover: hover) {\n  .msg .copy { opacity: 0; }\n  .msg:hover .copy, .msg:focus-within .copy, .copy.done { opacity: 1; }\n}\n/* The line a link points at. */\n.msg.is-target, .note.is-target { outline: 2px solid var(--good); outline-offset: 3px; }\n/* Millwright has a message and has not answered yet. */\n.thinking { display: flex; align-items: center; gap: 8px; padding: 0 20px 10px; font-size: max(var(--type-small), 12px); color: var(--text-quiet); }\n/* Its dots are .dots in theme-industry.css. */\n.compose { display: flex; gap: 8px; padding: 12px; border-top: var(--edge) solid var(--rule); }\n.compose textarea { height: var(--industry-box-height, auto); flex: 1; min-width: 0; max-height: 40vh; resize: none; font: inherit; padding: 9px 12px; color: var(--text); border: var(--edge) solid var(--line); border-radius: var(--radius); background: var(--field); }\n.compose textarea:focus-visible { outline: 0; border-color: var(--good); box-shadow: var(--ring); }\n.compose button { font: inherit; font-weight: 500; padding: 0 16px; border: 0; border-radius: var(--radius); background: var(--good); color: var(--text-on-good); cursor: pointer; }\n/* The field the clipboard's fallback copies from, out of sight. */\n.copy-field { position: fixed; opacity: 0; }\n.compose :disabled { opacity: 0.55; cursor: not-allowed; }\n\n/* The queue */\n/* A move is on its way to the server. */\n.panel[aria-busy=\"true\"] .queue { opacity: 0.6; cursor: progress; }\n.queue { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }\n.label { font-size: var(--type-small); font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-faint); margin: 0 0 7px; }\n/* Two cards a row at most, and one a row once half the strip is under\n   240px: three side by side left each title too narrow to read. The 5px\n   leaves room for the 8px gap without rounding a second column away. */\n.list.prio { border: 1.5px dashed color-mix(in srgb, var(--good) 40%, transparent); background: var(--accent-soft); border-radius: calc(var(--radius) * 1.5); padding: 8px; min-height: 54px; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, max(240px, calc(50% - 5px))), 1fr)); gap: 8px; align-items: start; }\n.list.prio:empty::before { content: \"Drop an item here to make it go next\"; color: var(--text-faint); font-size: max(var(--type-small), 12px); padding: 8px 6px; }\n.next { font-size: max(var(--type-small), 12px); color: var(--text-quiet); background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-radius: var(--radius); padding: 7px 11px; }\n.next b { color: var(--text-cool); }\n.next.is-paused { color: var(--stage-review); background: var(--stage-review-soft); }\n.next .warn { color: inherit; }\n.cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }\n.list { display: flex; flex-direction: column; gap: 6px; min-height: 60px; border-radius: calc(var(--radius) * 1.5); }\n.list.over { outline: 2px dashed color-mix(in srgb, var(--good) 45%, transparent); outline-offset: 3px; }\n.panel.chat.over { outline: 2px dashed color-mix(in srgb, var(--good) 45%, transparent); outline-offset: -3px; }\n.empty { font-size: max(var(--type-small), 12px); color: var(--text-faint); padding: 8px 2px; }\n.item { display: flex; gap: 8px; align-items: flex-start; background: var(--surface); border: var(--edge) solid var(--line); border-radius: calc(var(--radius) * 1.33); padding: 8px 10px; cursor: grab; min-width: 0; }\n.item:hover { border-color: color-mix(in srgb, var(--good) 40%, var(--line)); }\n.item:active { cursor: grabbing; }\n.item.dragging { opacity: 0.4; }\n.item[draggable=\"false\"] { cursor: default; }\n.item[draggable=\"false\"] .grip { opacity: 0.35; }\n.grip { color: var(--text-faint); font-family: var(--font-code); line-height: 1.5; user-select: none; }\n.num { font: max(var(--type-small), 12px)/1.75 var(--font-code); color: var(--text-cool); min-width: 38px; text-decoration: none; }\na.num:hover { text-decoration: underline; text-underline-offset: 3px; }\n.title { flex: 1; min-width: 0; overflow-wrap: anywhere; }\n.meta { display: block; font-size: max(var(--type-small), 12px); color: var(--text-faint); margin-top: 1px; }\n.item:has(> .parts) { flex-wrap: wrap; }\n.parts { flex-basis: 100%; display: flex; flex-direction: column; gap: 4px; margin: 2px 0 0 20px; min-width: 0; }\n.item.part { background: var(--surface-quiet); border-color: var(--rule); padding: 4px 8px; font-size: max(var(--type-small), 12px); }\n.item.part .num { min-width: 34px; font-size: max(var(--type-small), 11px); }\n.is-reader .item { cursor: default; }\n.item.fixed:hover { border-color: var(--line); }\n.item.part.fixed:hover { border-color: var(--rule); }\n.item.fixed .grip { visibility: hidden; }\n/* What runs now: shown, not handled, so nothing looks like it can be grabbed. */\n.now { display: flex; flex-direction: column; gap: 6px; }\n.work[draggable=\"true\"] { cursor: grab; }\n.work[draggable=\"true\"]:active { cursor: grabbing; }\n.work.dragging { opacity: 0.4; }\n.work { display: flex; gap: 8px; align-items: flex-start; background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-left: 3px solid var(--good); border-radius: calc(var(--radius) * 1.33); padding: 8px 10px; min-width: 0; }\n\n/* The landing page */\n/* The foot, which names the release. Under the landing page it lines up\n   with the panels; under the chat it is one short line, so the chat still\n   fits the screen with it. */\n:root { --foot-slim: 32px; }\n.foot { margin-top: 0; margin-inline: max(clamp(16px, 2.4vw, 32px), calc((100% - 1100px) / 2 + clamp(16px, 2.4vw, 32px))); padding-block: 18px 40px; }\n.foot.slim { margin-inline: clamp(16px, 2.4vw, 32px); padding-block: 0; height: var(--foot-slim); line-height: calc(var(--foot-slim) - var(--edge)); }\n\n.landing { max-width: 1100px; margin: 0 auto; padding: 28px clamp(16px, 2.4vw, 32px) 56px; display: grid; gap: 20px; }\n.landing .lede { color: var(--text-quiet); }\n.landing .pad { padding: 16px 20px; }\n.endpoints dl { margin: 0; }\n.endpoints dt { font-weight: 600; }\n.endpoints dd { margin: 2px 0 12px; color: var(--text-quiet); }\n.endpoints dd code { color: var(--text); overflow-wrap: anywhere; }\n.features ul { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; list-style: none; }\n.landing table { width: 100%; border-collapse: collapse; }\n.landing th { text-align: left; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); padding: 11px 20px; border-bottom: var(--edge) solid var(--rule); }\n.landing td { padding: 12px 20px; font-size: max(var(--type-small), 13px); border-bottom: var(--edge) solid var(--rule); vertical-align: top; }\n.landing tr:last-child td { border-bottom: 0; }\n.landing td a { color: var(--text-cool); text-decoration: none; margin-right: 12px; white-space: nowrap; }\n.landing td a:hover { text-decoration: underline; text-underline-offset: 3px; }\n.landing .problem { display: block; color: var(--stage-stop); margin-top: 3px; overflow-wrap: anywhere; }\n.landing .blockers { margin: 3px 0 0; padding-left: 1.2em; overflow-wrap: anywhere; }\n.landing .quiet { color: var(--text-faint); }\n/* Industry's alerts: a banner per factory, in the stop colour the problems\n   use, above the pools. */\n.landing .alerts { border-color: var(--stage-stop); background: var(--stage-stop-soft); }\n.landing .alerts .panel-head { background: transparent; }\n.landing .alerts ul { margin: 0; padding: 12px 20px 14px 38px; display: grid; gap: 6px; font-size: max(var(--type-small), 13px); overflow-wrap: anywhere; }\n.landing .alerts .alert-kind { color: var(--stage-stop); }\n.landing .alerts a { color: var(--text-cool); white-space: nowrap; }\n/* The line's record and the liveness, a row of two. */\n.landing .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }\n.landing .tag { font: 500 max(var(--type-small), 11px) var(--font-code); color: var(--text-quiet); }\n.landing .table-wrap { overflow-x: auto; }\n.factory-name { font-size: max(var(--type-small), 15px); font-weight: 600; color: var(--text-quiet); overflow-wrap: anywhere; }\n.noscript { padding: 24px; }\n\n/* The token panel. A model's colour is a class, since the page's policy\n   refuses inline styles. These are theme tokens and tints of them, without\n   the stage red, which reads as a fault. The theme is muted, so any pair\n   comes no further apart than delta E 5.3 under colour blindness: the gaps,\n   the legend and the table carry identity too. Change the set with the\n   dataviz validator in hand. */\n.usage .m1 { --mark: var(--stage-ship); }\n.usage .m2 { --mark: var(--stage-review); }\n.usage .m3 { --mark: var(--stage-build); }\n.usage .m4 { --mark: color-mix(in srgb, var(--stage-proto) 75%, var(--surface)); }\n.usage .m5 { --mark: color-mix(in srgb, var(--stage-review) 75%, var(--surface)); }\n.usage .m6 { --mark: color-mix(in srgb, var(--stage-build) 60%, var(--surface)); }\n.usage .m0 { --mark: var(--text-faint); }\n.usage rect[class^=\"m\"] { fill: var(--mark); }\n.swatch { flex: none; display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--mark); }\n\n.usage .panel-head > span { color: var(--text-quiet); }\n.usage-note { padding: 9px 20px; color: var(--text); background: var(--stage-review-soft); border-bottom: var(--edge) solid var(--rule); font-size: max(var(--type-small), 13px); overflow-wrap: anywhere; }\n\n.usage-nows { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 16px 32px; padding: 16px 20px; border-bottom: var(--edge) solid var(--rule); }\n.usage-pace { padding: 14px 20px 16px; border-bottom: var(--edge) solid var(--rule); }\n.usage-pace { display: grid; gap: 8px; }\n.usage-pace h3 { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }\n.usage-now h3 { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }\n.usage-figure { font-size: clamp(36px, 5vw, 48px); font-weight: 650; letter-spacing: -0.035em; line-height: 1.1; font-variant-numeric: tabular-nums; }\n.usage-none { font-size: max(var(--type-small), 16px); font-weight: 500; line-height: 35px; color: var(--text-quiet); }\n.usage-split { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 2px; font-size: max(var(--type-small), 13px); color: var(--text-quiet); }\n.usage-split li { display: flex; align-items: baseline; gap: 8px; min-width: 0; }\n.usage-split span:not(.n) { flex: 1; min-width: 0; overflow-wrap: anywhere; }\n.usage-split .rate { flex: none; min-width: 9ch; text-align: right; color: var(--text-cool); font-variant-numeric: tabular-nums; }\n.usage-split .n, .usage-table .n, .usage-models .n { font-variant-numeric: tabular-nums; }\n.usage-unknown { color: var(--text-quiet); font-size: max(var(--type-small), 13px); }\np.usage-unknown { margin-top: 6px; }\n/* The line of the last seconds: a box that stretches to the column, with a\n   stroke that keeps its width. */\n.usage-line { margin: 0; min-width: 0; display: flex; flex-direction: column; }\n.usage-line svg { display: block; width: 100%; height: 100%; min-height: 96px; flex: 1; overflow: visible; }\n/* The graph: the rate now and the 5-minute mean beside the line. */\n.usage-pair { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px 24px; margin-top: 6px; }\n.usage-figures { display: flex; flex-direction: column; gap: 12px; min-width: 8ch; }\n.usage-rate { display: flex; align-items: baseline; gap: 4px; font-variant-numeric: tabular-nums; }\n.usage-rate b { font-size: clamp(36px, 5vw, 48px); font-weight: 650; letter-spacing: -0.035em; line-height: 1.1; }\n.usage-rate small { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }\n.usage-avg .usage-rate b { font-size: clamp(24px, 3.2vw, 32px); font-weight: 600; color: var(--text-faint); }\n.usage-avg .usage-rate small { color: var(--text-faint); }\n.usage-sub { font-size: var(--type-small); color: var(--text-quiet); }\n.usage-avg .usage-sub { color: var(--text-faint); }\n.usage-noline { align-self: center; color: var(--text-quiet); font-size: max(var(--type-small), 13px); }\n/* The last hour: one slim line under the row. */\n.usage-hour { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; padding-top: 12px; border-top: var(--edge) solid var(--rule); }\n.usage-hour h3 { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }\n.usage-hour .usage-figure { font-size: clamp(22px, 3vw, 28px); }\n.usage-hour .usage-split { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 0; }\n.usage-hour p.usage-unknown { margin: 0; }\n.usage-line-area { fill: color-mix(in srgb, var(--text-cool) 14%, transparent); }\n.usage-line-stroke { fill: none; stroke: var(--text-cool); stroke-width: 1.5; stroke-linejoin: round; }\n.usage-line figcaption { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; font-size: var(--type-small); color: var(--text-faint); font-variant-numeric: tabular-nums; }\n\n.usage-graph { padding: 14px 20px 16px; display: grid; gap: 10px; min-width: 0; }\n.usage-switch { display: inline-flex; justify-self: start; gap: 0; margin: 0; padding: 2px; min-width: 0; border: var(--edge) solid var(--line); border-radius: calc(var(--radius) * 1.33); background: var(--surface-quiet); }\n.usage-switch legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }\n.usage-switch label { min-height: 32px; display: flex; align-items: center; padding: 0 12px; border-radius: var(--radius); font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); cursor: pointer; }\n.usage-switch label:hover { color: var(--text); }\n.usage-switch label:has(:checked) { color: var(--text-cool); background: var(--surface); box-shadow: var(--shadow-sign); font-weight: 600; }\n.usage-switch label:has(:focus-visible) { outline: var(--focus); outline-offset: 1px; }\n/* Out of sight but not out of the keyboard's way. */\n.usage-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }\n\n.usage-span { display: grid; gap: 8px; min-width: 0; }\n.usage-graph:has(input[value=\"days\"]:checked) [data-span=\"hours\"],\n.usage-graph:has(input[value=\"hours\"]:checked) [data-span=\"days\"] { display: none; }\n.usage-total { font-size: max(var(--type-small), 13px); color: var(--text-quiet); }\n.usage-total b { color: var(--text); }\n.usage-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0; padding: 0; font-size: max(var(--type-small), 12px); color: var(--text-quiet); }\n.usage-legend li { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }\n\n.usage-plot { display: flex; min-width: 0; }\n.usage-axis { flex: none; }\n.usage-axis text { fill: var(--text-quiet); font-size: 12px; text-anchor: end; font-variant-numeric: tabular-nums; }\n.usage-bars { flex: 1; min-width: 0; overflow: visible; }\n.usage-bars .tick { fill: var(--text-quiet); font-size: 12px; text-anchor: middle; }\n.usage-bars .grid { stroke: var(--rule); }\n.usage-bars .base { stroke: var(--line); }\n.usage-bars .hit { fill: transparent; }\n.usage-bars .bar { cursor: pointer; outline: 0; }\n.usage-bars .bar:hover .hit, .usage-bars .bar.is-on .hit { fill: var(--accent-soft); }\n.usage-bars .bar:focus-visible .hit { fill: var(--accent-soft); stroke: var(--good); stroke-width: 2; }\n.usage-detail { font-size: max(var(--type-small), 13px); color: var(--text-quiet); white-space: pre-line; overflow-wrap: anywhere; padding: 8px 10px; background: var(--surface-quiet); border-radius: var(--radius); }\n.usage-table summary { cursor: pointer; font-size: max(var(--type-small), 13px); color: var(--text-quiet); padding: 4px 0; width: fit-content; }\n.usage-table summary:hover { color: var(--text); }\n.usage-table summary:focus-visible { outline: var(--focus); outline-offset: 2px; }\n.landing .usage-table th, .landing .usage-table td, .landing .usage-models th, .landing .usage-models td { padding: 6px 10px; }\n.usage-table .n, .usage-models .n { text-align: right; }\n.usage-models { font-size: max(var(--type-small), 13px); }\n.usage-models .swatch { margin-right: 6px; }\n.usage-models td:first-child { overflow-wrap: anywhere; }\n\n/* Millwright's activity. Without the script every view shows under its\n   heading; with it, the switch picks one and the headings go. */\n.act-body { padding: 14px 20px 16px; display: grid; gap: 12px; min-width: 0; }\n.act-switch { flex-wrap: wrap; max-width: 100%; }\n.activity:not(.is-switched) .act-switch { display: none; }\n.activity.is-switched .act-tab h3 { display: none; }\n.act-tab { display: grid; gap: 6px; min-width: 0; }\n.act-tab[hidden] { display: none; }\n.act-tab h3 { margin: 6px 0 0; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); }\n.act-tab .lede { margin: 0; }\n.act-list { list-style: none; margin: 0; padding: 0; min-width: 0; }\n.act-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 8px 0; border-bottom: var(--edge) solid var(--rule); min-width: 0; }\n.act-list li:last-child { border-bottom: 0; }\n.act-list time { min-width: 6.5em; font-size: max(var(--type-small), 13px); font-variant-numeric: tabular-nums; color: var(--text-quiet); }\n.act-factory { font-size: max(var(--type-small), 13px); font-weight: 600; }\n/* A factory's own view needs no factory name on every row. */\n.act-tab:not([data-tab=\"\"]) .act-factory { display: none; }\n.act-ticket { font-size: max(var(--type-small), 13px); font-variant-numeric: tabular-nums; }\n.act-verb { font-size: max(var(--type-small), 12px); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-cool); }\n.act-why { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }\n\n/* The achievements panel. The cards are a grid of four, two where the page\n   narrows and one on a phone. The three medals keep their word beside them\n   always, so neither rests on colour, and every colour is checked against the\n   ground it actually paints on: the card's own --surface-quiet, #f7f8f5 in the\n   light theme and #141915 in the dark one. Gold, silver and bronze are 7.2:1,\n   10.1:1 and 7.7:1 light and 11.1:1, 13.7:1 and 8.1:1 dark; the line naming a\n   read that broke is 7.0:1 light and --stage-review 9.6:1 dark. All past 4.5:1,\n   the least of them gold in the light theme. */\n.ach-body { padding: 14px 20px 16px; display: grid; gap: 14px; min-width: 0; }\n.ach-switch { flex-wrap: wrap; max-width: 100%; }\n.achievements:not(.is-switched) .ach-switch { display: none; }\n.achievements.is-switched .ach-tab h3 { display: none; }\n.ach-tab { display: grid; gap: 12px; min-width: 0; }\n.ach-tab[hidden] { display: none; }\n.ach-tab h3 { margin: 2px 0 0; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); }\n.ach-head { font-size: max(var(--type-small), 13px); color: var(--text-quiet); }\n.ach-head b { color: var(--text); }\n.ach-group { margin: 0; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); }\n.ach-count { font-weight: 500; letter-spacing: 0; color: var(--text-quiet); }\n.ach-group-wrap { display: grid; gap: 8px; min-width: 0; }\n.ach-none, .ach-more { font-size: max(var(--type-small), 13px); color: var(--text-quiet); }\n.ach-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }\n.ach-card { display: flex; flex-direction: column; gap: 6px; background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-radius: calc(var(--radius) * 1.33); padding: 10px 12px; min-width: 0; }\n.ach-card.is-epic { border-color: color-mix(in srgb, var(--stage-ship) 40%, var(--rule)); }\n.ach-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }\n.ach-issue { font: max(var(--type-small), 12px)/1.6 var(--font-code); color: var(--text-cool); text-decoration: none; }\na.ach-issue:hover { text-decoration: underline; text-underline-offset: 2px; }\n.ach-name { font-size: max(var(--type-small), 13px); font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }\n.ach-epic, .ach-factory { font-size: max(var(--type-small), 11px); font-weight: 500; color: var(--text-quiet); background: var(--surface); border: var(--edge) solid var(--rule); border-radius: calc(var(--radius) * 99); padding: 1px 8px; white-space: nowrap; }\n.ach-epic { color: var(--stage-ship); }\n.ach-desc { font-size: max(var(--type-small), 12px); color: var(--text-quiet); overflow-wrap: anywhere; }\n.ach-num { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1px 8px; align-content: start; font-size: max(var(--type-small), 12px); }\n.ach-num dt { color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.04em; font-size: var(--type-small); padding-top: 2px; }\n.ach-num dd { margin: 0; color: var(--text-quiet); font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }\n.ach-num dd b { color: var(--text); }\n/* Its own colour, not --stage-review: that is 4.16:1 on --surface-quiet in the\n   light theme, under the 4.5:1 the card's text has to hold. */\n.ach-stale { display: block; color: #7a4a12; }\n/* The cards are from the last good poll: a fetch that answered the token panel\n   but not the achievements block leaves the grid on screen, and it must not\n   read as current. Set by landing.js, so no server render carries it and the\n   dead-rule test cannot see it drawn; the client's own seam. */\n.achievements.is-stale .ach-body { opacity: 0.55; }\n/* The medal: a shape of its own, with its word beside it always. */\n.ach-mark { display: inline-flex; align-items: center; gap: 5px; margin-left: 6px; font-size: max(var(--type-small), 11px); font-weight: 500; }\n.ach-mark i { flex: none; width: 10px; height: 12px; background: currentColor; clip-path: polygon(50% 100%, 0 34%, 18% 0, 82% 0, 100% 34%); }\n.ach-gold { color: #6b4e12; }\n.ach-silver { color: #3a3f38; }\n.ach-bronze { color: #7a3f22; }\n.ach-none-mark { color: var(--text-faint); }\n\n@media (max-width: 900px) {\n  .layout { grid-template-columns: minmax(0, 1fr); height: auto; padding: 14px 16px 24px; gap: 14px; }\n  .layout > .panel.chat, .layout > [data-tehas-island] > .panel.chat { height: min(78vh, 680px); height: min(78dvh, 680px); }\n  .cols { grid-template-columns: minmax(0, 1fr); }\n  .ach-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n  .landing .pair { grid-template-columns: minmax(0, 1fr); }\n}\n@media (max-width: 600px) {\n  .topbar { flex-wrap: wrap; gap: 0 14px; padding: 8px 16px 0; }\n  .mark { min-height: 40px; }\n  .links { margin-left: auto; gap: 14px; }\n  .tabs { order: 3; flex-basis: 100%; gap: 22px; }\n  .tab { padding: 10px 2px 9px; }\n  .layout > .panel.chat, .layout > [data-tehas-island] > .panel.chat { height: 72vh; height: 72dvh; }\n  .panel-head { padding: 12px 16px; }\n  .stream { padding: 14px 14px; }\n  .msg { max-width: 92%; }\n  .queue { padding: 14px; }\n  /* A row a block: six columns do not fit a phone. */\n  .landing table, .landing tbody, .landing tr, .landing td { display: block; }\n  .landing thead { display: none; }\n  .landing tr { padding: 10px 16px; border-bottom: var(--edge) solid var(--rule); }\n  .landing tr:last-child { border-bottom: 0; }\n  .landing td { display: flex; gap: 12px; padding: 3px 0; border: 0; }\n  .landing td::before { content: attr(data-label); flex: none; width: 76px; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); padding-top: 2px; }\n  .landing td > b { display: block; }\n  .landing td:first-child { flex-wrap: wrap; }\n  .landing .problem { flex-basis: 100%; }\n  /* One column: a model's name and number stay on one line. */\n  .usage-nows { grid-template-columns: minmax(0, 1fr); padding: 14px 16px; gap: 14px; }\n  .usage-pair { grid-template-columns: minmax(0, 1fr); }\n  .usage-figures { flex-direction: row; flex-wrap: wrap; gap: 8px 28px; }\n  .usage-note { padding: 9px 16px; }\n  .usage-graph, .usage-pace { padding: 12px 16px 14px; }\n  .act-body { padding: 12px 16px 14px; }\n  .ach-body { padding: 12px 16px 14px; }\n  .ach-grid { grid-template-columns: minmax(0, 1fr); }\n  .usage-axis { width: 38px; }\n  .landing .usage-table tr, .landing .usage-models tr { padding: 8px 0; }\n  .landing .usage-table td, .landing .usage-models td { padding: 2px 0; }\n  .usage-table .n, .usage-models .n { text-align: left; }\n}\n\n/* The sign-in page. Here and not in the page: the policy allows no inline style. */\n.signin-page { min-height: 100dvh; display: flex; flex-direction: column; }\n.signin { flex: 1; display: grid; place-items: center; padding: 32px 16px; }\n.signin-card { width: min(100%, 420px); background: var(--surface); border: var(--frame); border-radius: calc(var(--radius) * 2.33); box-shadow: var(--shadow-card); padding: 40px 32px 32px; text-align: center; }\n.signin-card > img { width: 120px; height: 120px; display: block; margin: 0 auto 20px; }\n.signin-card h1 { display: flex; align-items: center; justify-content: center; gap: 13px; margin-bottom: 14px; }\n.signin-card .wordmark { display: block; width: auto; height: 40px; }\n.signin-card h1 small { font-weight: 500; font-size: var(--type-small); letter-spacing: 0.13em; text-transform: uppercase; color: var(--text-quiet); border-left: var(--edge) solid var(--line); padding-left: 13px; }\n.signin-card p { color: var(--text-quiet); margin-bottom: 28px; }\n.signin-button { display: inline-flex; align-items: center; justify-content: center; gap: 10px; width: 100%; font: inherit; font-weight: 600; font-size: 15px; text-decoration: none; color: var(--text-cool); background: var(--accent); border: var(--edge) solid var(--good); border-radius: calc(var(--radius) * 2); padding: 12px 16px; }\n.signin-button:hover { background: var(--accent-soft); }\n\n/* The Milestones view: the current and the next milestone side by side,\n   one above the other on a phone. */\n.milestones .factory-name a { color: inherit; }\n.ms-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 20px; }\n.ms-note { padding: 9px 14px; border-radius: var(--radius); background: var(--stage-review-soft); color: var(--text); overflow-wrap: anywhere; }\n.ms-note.bad { background: var(--stage-stop-soft); }\n.milestones h3 { font-size: max(var(--type-small), 13px); font-weight: 600; margin: 14px 0 6px; }\n.ms-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }\n.ms-list li { overflow-wrap: anywhere; }\n.ms-list a { color: var(--text-cool); }\n.ms-list .btns { display: inline-flex; margin: 0 0 0 8px; vertical-align: middle; }\n.ms-progress { display: flex; align-items: center; gap: 10px; font-size: max(var(--type-small), 12px); color: var(--text-quiet); }\n.ms-progress progress { flex: 1; min-width: 0; accent-color: var(--good); }\n.ms-target { margin: 0 0 16px; color: var(--text-quiet); }\n.ms-later + .ms-later { margin-top: 18px; padding-top: 14px; border-top: var(--edge) solid var(--line); }\n.ms-pick { font: inherit; max-width: 14em; margin-right: 6px; }\n"
+ },
+ {
+  "name": "asset not modified",
+  "status": 304,
+  "headers": [
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "landing",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=example.org len=13962>"
+ },
+ {
+  "name": "usage.json",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"at\":\"<time>\",\"live_at\":\"<time>\",\"behind_bytes\":0,\"unreadable\":0,\"age_seconds\":\"<time>\",\"panel\":\"<div class=\\\"panel-head\\\"><h2>Token use</h2><span>Through the gateway. Times are UTC. Read <time> days ago.</span></div>\\n<p class=\\\"usage-note\\\">The last numbers, read <time> days ago.</p>\\n<div class=\\\"usage-nows\\\"><div class=\\\"usage-now\\\" id=\\\"usage-flight\\\"><h3>Requests in flight</h3><p class=\\\"usage-figure\\\">6</p><ul class=\\\"usage-split\\\"><li><i class=\\\"swatch m1\\\"></i><span>m</span><span class=\\\"n\\\">4</span></li><li><i class=\\\"swatch m2\\\"></i><span>large</span><span class=\\\"n\\\">2</span></li></ul></div><div class=\\\"usage-now usage-graph-now\\\" id=\\\"usage-second\\\"><h3>Output tokens per second, last 5 minutes</h3><div class=\\\"usage-pair\\\"><div class=\\\"usage-figures\\\"><div class=\\\"usage-now-rate\\\"><p class=\\\"usage-rate\\\"><b>–</b><small>t/s</small></p><p class=\\\"usage-sub\\\">now, 6 requests in flight</p></div><div class=\\\"usage-avg\\\"><p class=\\\"usage-rate\\\"><b>1</b><small>t/s</small></p><p class=\\\"usage-sub\\\">5-minute average</p></div></div><p class=\\\"usage-noline\\\">No line: no seconds have come from the gateway.</p></div></div><div class=\\\"usage-hour\\\"><h3>Tokens, last 60 minutes</h3><p class=\\\"usage-figure\\\">8,000</p><ul class=\\\"usage-split\\\"><li><i class=\\\"swatch m1\\\"></i><span>m</span><span class=\\\"n\\\">7,500</span></li><li><i class=\\\"swatch m2\\\"></i><span>large</span><span class=\\\"n\\\">500</span></li></ul><p class=\\\"usage-unknown\\\">61% of input from the cache</p><p class=\\\"usage-unknown\\\">2 requests with unknown usage</p></div></div>\\n<div class=\\\"usage-graph\\\">\\n<fieldset class=\\\"usage-switch\\\"><legend>Span shown</legend><label><input type=\\\"radio\\\" name=\\\"usage-span\\\" value=\\\"hours\\\" checked>24 hours</label><label><input type=\\\"radio\\\" name=\\\"usage-span\\\" value=\\\"days\\\">30 days</label></fieldset>\\n<div class=\\\"usage-span\\\" data-span=\\\"hours\\\"><p class=\\\"usage-total\\\"><b>2,220</b> tokens, 16 requests, in these 24 hours. <b>44%</b> of input came from the cache. <span class=\\\"usage-unknown\\\">4 requests with unknown usage.</span></p><ul class=\\\"usage-legend\\\"><li><i class=\\\"swatch m1\\\"></i>m</li><li><i class=\\\"swatch m2\\\"></i>large</li></ul><div class=\\\"usage-plot\\\"><svg class=\\\"usage-axis\\\" width=\\\"46\\\" height=\\\"196\\\" aria-hidden=\\\"true\\\"><text x=\\\"38\\\" y=\\\"174.0\\\">0</text><text x=\\\"38\\\" y=\\\"93.0\\\">2,500</text><text x=\\\"38\\\" y=\\\"12.0\\\">5,000</text></svg><svg class=\\\"usage-bars\\\" width=\\\"100%\\\" height=\\\"196\\\" role=\\\"group\\\" aria-label=\\\"Tokens per hour, by model\\\"><line class=\\\"base\\\" x1=\\\"0\\\" x2=\\\"100%\\\" y1=\\\"170.0\\\" y2=\\\"170.0\\\"/><line class=\\\"grid\\\" x1=\\\"0\\\" x2=\\\"100%\\\" y1=\\\"89.0\\\" y2=\\\"89.0\\\"/><line class=\\\"grid\\\" x1=\\\"0\\\" x2=\\\"100%\\\" y1=\\\"8.0\\\" y2=\\\"8.0\\\"/><text class=\\\"tick\\\" x=\\\"22.917%\\\" y=\\\"190\\\">18:00</text><text class=\\\"tick\\\" x=\\\"47.917%\\\" y=\\\"190\\\">00:00</text><text class=\\\"tick\\\" x=\\\"72.917%\\\" y=\\\"190\\\">06:00</text><text class=\\\"tick\\\" x=\\\"97.917%\\\" y=\\\"190\\\">12:00</text><g class=\\\"bar\\\" data-bar=\\\"2026-11-01T11\\\" role=\\\"img\\\"><title>2026-11-01 11:00 UTC\\nm: 1,500 tokens, 1,200 input (800 cached, 67%), 300 output, 9 requests\\nlarge: 600 tokens, 500 input, 100 output, 4 requests, 2 unknown</title><rect class=\\\"hit\\\" x=\\\"91.667%\\\" width=\\\"4.167%\\\" y=\\\"0.0\\\" height=\\\"170.0\\\"/><rect class=\\\"m1\\\" x=\\\"92.500%\\\" width=\\\"2.500%\\\" y=\\\"121.4\\\" height=\\\"48.6\\\"/><rect class=\\\"m2\\\" x=\\\"92.500%\\\" width=\\\"2.500%\\\" y=\\\"102.0\\\" height=\\\"17.4\\\" rx=\\\"3\\\"/><rect class=\\\"m2\\\" x=\\\"92.500%\\\" width=\\\"2.500%\\\" y=\\\"105.0\\\" height=\\\"14.4\\\"/></g><g class=\\\"bar\\\" data-bar=\\\"2026-11-01T12\\\" role=\\\"img\\\"><title>2026-11-01 12:00 UTC\\nm: 120 tokens, 100 input, 20 output, 1 request</title><rect class=\\\"hit\\\" x=\\\"95.833%\\\" width=\\\"4.167%\\\" y=\\\"0.0\\\" height=\\\"170.0\\\"/><rect class=\\\"m1\\\" x=\\\"96.667%\\\" width=\\\"2.500%\\\" y=\\\"166.1\\\" height=\\\"3.9\\\" rx=\\\"3\\\"/><rect class=\\\"m1\\\" x=\\\"96.667%\\\" width=\\\"2.500%\\\" y=\\\"169.1\\\" height=\\\"0.9\\\"/></g></svg></div><p class=\\\"usage-detail\\\" aria-live=\\\"polite\\\" hidden></p><div class=\\\"usage-models table-wrap\\\"><table><thead><tr><th>Model</th><th class=\\\"n\\\">Requests</th><th class=\\\"n\\\">Input a request</th><th class=\\\"n\\\">Output a request</th><th class=\\\"n\\\">Cache hits</th><th class=\\\"n\\\">Tokens/s a request</th></tr></thead><tbody>\\n<tr><td data-label=\\\"Model\\\"><i class=\\\"swatch m1\\\"></i>m</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">10</td><td class=\\\"n\\\" data-label=\\\"Input\\\">130</td><td class=\\\"n\\\" data-label=\\\"Output\\\">32</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">62%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td></tr>\\n<tr><td data-label=\\\"Model\\\"><i class=\\\"swatch m2\\\"></i>large</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">4</td><td class=\\\"n\\\" data-label=\\\"Input\\\">250</td><td class=\\\"n\\\" data-label=\\\"Output\\\">50</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">0%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td></tr>\\n</tbody></table></div><details class=\\\"usage-table\\\"><summary>Every bar by model</summary><div class=\\\"table-wrap\\\"><table><thead><tr><th>Hour</th><th>Model</th><th class=\\\"n\\\">Input</th><th class=\\\"n\\\">Output</th><th class=\\\"n\\\">Cached</th><th class=\\\"n\\\">Hits</th><th class=\\\"n\\\">Tokens/s</th><th class=\\\"n\\\">Requests</th><th class=\\\"n\\\">Unknown</th></tr></thead><tbody>\\n<tr><td data-label=\\\"Hour\\\">2026-11-01 12:00 UTC</td><td data-label=\\\"Model\\\">m</td><td class=\\\"n\\\" data-label=\\\"Input\\\">100</td><td class=\\\"n\\\" data-label=\\\"Output\\\">20</td><td class=\\\"n\\\" data-label=\\\"Cached\\\">0</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">0%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">1</td><td class=\\\"n\\\" data-label=\\\"Unknown\\\">0</td></tr>\\n<tr><td data-label=\\\"Hour\\\">2026-11-01 11:00 UTC</td><td data-label=\\\"Model\\\">large</td><td class=\\\"n\\\" data-label=\\\"Input\\\">500</td><td class=\\\"n\\\" data-label=\\\"Output\\\">100</td><td class=\\\"n\\\" data-label=\\\"Cached\\\">0</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">0%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">4</td><td class=\\\"n\\\" data-label=\\\"Unknown\\\">2</td></tr>\\n<tr><td data-label=\\\"Hour\\\">2026-11-01 11:00 UTC</td><td data-label=\\\"Model\\\">m</td><td class=\\\"n\\\" data-label=\\\"Input\\\">1,200</td><td class=\\\"n\\\" data-label=\\\"Output\\\">300</td><td class=\\\"n\\\" data-label=\\\"Cached\\\">800</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">67%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">9</td><td class=\\\"n\\\" data-label=\\\"Unknown\\\">0</td></tr>\\n</tbody></table></div></details></div>\\n<div class=\\\"usage-span\\\" data-span=\\\"days\\\"><p class=\\\"usage-total\\\"><b>103,620</b> tokens, 50 requests, in these 30 days. <b>45%</b> of input came from the cache. <span class=\\\"usage-unknown\\\">5 requests with unknown usage.</span></p><ul class=\\\"usage-legend\\\"><li><i class=\\\"swatch m2\\\"></i>large</li><li><i class=\\\"swatch m1\\\"></i>m</li></ul><div class=\\\"usage-plot\\\"><svg class=\\\"usage-axis\\\" width=\\\"46\\\" height=\\\"196\\\" aria-hidden=\\\"true\\\"><text x=\\\"38\\\" y=\\\"174.0\\\">0</text><text x=\\\"38\\\" y=\\\"93.0\\\">100K</text><text x=\\\"38\\\" y=\\\"12.0\\\">200K</text></svg><svg class=\\\"usage-bars\\\" width=\\\"100%\\\" height=\\\"196\\\" role=\\\"group\\\" aria-label=\\\"Tokens per day, by model\\\"><line class=\\\"base\\\" x1=\\\"0\\\" x2=\\\"100%\\\" y1=\\\"170.0\\\" y2=\\\"170.0\\\"/><line class=\\\"grid\\\" x1=\\\"0\\\" x2=\\\"100%\\\" y1=\\\"89.0\\\" y2=\\\"89.0\\\"/><line class=\\\"grid\\\" x1=\\\"0\\\" x2=\\\"100%\\\" y1=\\\"8.0\\\" y2=\\\"8.0\\\"/><text class=\\\"tick\\\" x=\\\"5.000%\\\" y=\\\"190\\\">4 Oct</text><text class=\\\"tick\\\" x=\\\"28.333%\\\" y=\\\"190\\\">11 Oct</text><text class=\\\"tick\\\" x=\\\"51.667%\\\" y=\\\"190\\\">18 Oct</text><text class=\\\"tick\\\" x=\\\"75.000%\\\" y=\\\"190\\\">25 Oct</text><text class=\\\"tick\\\" x=\\\"98.333%\\\" y=\\\"190\\\">1 Nov</text><g class=\\\"bar\\\" data-bar=\\\"2026-10-31\\\" role=\\\"img\\\"><title>2026-10-31 UTC\\nlarge: 102,000 tokens, 90,000 input (40,000 cached, 44%), 12,000 output, 40 requests, 5 unknown</title><rect class=\\\"hit\\\" x=\\\"93.333%\\\" width=\\\"3.333%\\\" y=\\\"0.0\\\" height=\\\"170.0\\\"/><rect class=\\\"m2\\\" x=\\\"94.000%\\\" width=\\\"2.000%\\\" y=\\\"87.4\\\" height=\\\"82.6\\\" rx=\\\"3\\\"/><rect class=\\\"m2\\\" x=\\\"94.000%\\\" width=\\\"2.000%\\\" y=\\\"90.4\\\" height=\\\"79.6\\\"/></g><g class=\\\"bar\\\" data-bar=\\\"2026-11-01\\\" role=\\\"img\\\"><title>2026-11-01 UTC\\nm: 1,620 tokens, 1,300 input (800 cached, 62%), 320 output, 10 requests</title><rect class=\\\"hit\\\" x=\\\"96.667%\\\" width=\\\"3.333%\\\" y=\\\"0.0\\\" height=\\\"170.0\\\"/><rect class=\\\"m1\\\" x=\\\"97.333%\\\" width=\\\"2.000%\\\" y=\\\"168.7\\\" height=\\\"1.3\\\"/></g></svg></div><p class=\\\"usage-detail\\\" aria-live=\\\"polite\\\" hidden></p><div class=\\\"usage-models table-wrap\\\"><table><thead><tr><th>Model</th><th class=\\\"n\\\">Requests</th><th class=\\\"n\\\">Input a request</th><th class=\\\"n\\\">Output a request</th><th class=\\\"n\\\">Cache hits</th><th class=\\\"n\\\">Tokens/s a request</th></tr></thead><tbody>\\n<tr><td data-label=\\\"Model\\\"><i class=\\\"swatch m2\\\"></i>large</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">40</td><td class=\\\"n\\\" data-label=\\\"Input\\\">2,571</td><td class=\\\"n\\\" data-label=\\\"Output\\\">342</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">44%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td></tr>\\n<tr><td data-label=\\\"Model\\\"><i class=\\\"swatch m1\\\"></i>m</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">10</td><td class=\\\"n\\\" data-label=\\\"Input\\\">130</td><td class=\\\"n\\\" data-label=\\\"Output\\\">32</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">62%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td></tr>\\n</tbody></table></div><details class=\\\"usage-table\\\"><summary>Every bar by model</summary><div class=\\\"table-wrap\\\"><table><thead><tr><th>Day</th><th>Model</th><th class=\\\"n\\\">Input</th><th class=\\\"n\\\">Output</th><th class=\\\"n\\\">Cached</th><th class=\\\"n\\\">Hits</th><th class=\\\"n\\\">Tokens/s</th><th class=\\\"n\\\">Requests</th><th class=\\\"n\\\">Unknown</th></tr></thead><tbody>\\n<tr><td data-label=\\\"Day\\\">2026-11-01 UTC</td><td data-label=\\\"Model\\\">m</td><td class=\\\"n\\\" data-label=\\\"Input\\\">1,300</td><td class=\\\"n\\\" data-label=\\\"Output\\\">320</td><td class=\\\"n\\\" data-label=\\\"Cached\\\">800</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">62%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">10</td><td class=\\\"n\\\" data-label=\\\"Unknown\\\">0</td></tr>\\n<tr><td data-label=\\\"Day\\\">2026-10-31 UTC</td><td data-label=\\\"Model\\\">large</td><td class=\\\"n\\\" data-label=\\\"Input\\\">90,000</td><td class=\\\"n\\\" data-label=\\\"Output\\\">12,000</td><td class=\\\"n\\\" data-label=\\\"Cached\\\">40,000</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">44%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">40</td><td class=\\\"n\\\" data-label=\\\"Unknown\\\">5</td></tr>\\n</tbody></table></div></details></div>\\n</div>\\n\"}"
+ },
+ {
+  "name": "live stream",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/event-stream"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ]
+  ],
+  "body": "<stream \"event: second\\ndata: {\\\"flight\\\":\\\"<h3>Requests in flight</h3><p class=\\\\\\\"usage-figure\\\\\\\">6</p><ul class=\\\\\\\"usage-split\\\\\\\"><li><i class=\\\\\\\"swatch m1\\\\\\\"></i><span>m</span><span class=\\\\\\\"n\\\\\\\">4</span></li><li><i class=\\\\\\\"swatch m2\\\\\\\"></i><span>large</span><span class=\\\\\\\"n\\\\\\\">2</span></li></ul>\\\",\\\"html\\\":\\\"<h3>Output tokens per second, last 5 minutes</h3><div class=\\\\\\\"usage-pair\\\\\\\"><div class=\\\\\\\"usage-figures\\\\\\\"><div class=\\\\\\\"usage-now-rate\\\\\\\"><p class=\\\\\\\"usage-rate\\\\\\\"><b>–</b><small>t/s</small></p><p class=\\\\\\\"usage-sub\\\\\\\">now, 6 requests in flight</p></div><div class=\\\\\\\"usage-avg\\\\\\\"><p class=\\\\\\\"usage-rate\\\\\\\"><b>1</b><small>t/s</small></p><p class=\\\\\\\"usage-sub\\\\\\\">5-minute average</p></div></div><p class=\\\\\\\"usage-noline\\\\\\\">No line: no seconds have come from the gateway.</p></div>\\\"}\\n\\n\">"
+ },
+ {
+  "name": "factory page",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=acme-web tokens len=8533>"
+ },
+ {
+  "name": "factory page gate",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=978>"
+ },
+ {
+  "name": "factory usage.json gate",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "factory milestones page",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=acme-web milestones len=1767>"
+ },
+ {
+  "name": "factory milestones.json",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"view\":{\"repo\":\"acme/acme-web\",\"latest\":\"0.9.1\",\"own_releases\":false,\"hand\":false,\"current\":{\"number\":1,\"title\":\"0.9 Ripeä Ilves\",\"version\":\"0.9\",\"open_issues\":0,\"closed_issues\":1,\"epics\":[]},\"next\":{\"number\":2,\"title\":\"0.10 Rohkea Karhu\",\"version\":\"0.10\",\"open_issues\":0,\"closed_issues\":1,\"epics\":[]},\"later\":[],\"backlog\":null,\"target\":null,\"epics\":[],\"patch_holds\":[],\"pending\":null,\"buttons\":{\"patch\":\"0.9.2\",\"minor\":\"0.10.0\"}}}"
+ },
+ {
+  "name": "factory releases page",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors http://acme-web.example.org"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=acme-web releases len=1868>"
+ },
+ {
+  "name": "factory releases.json",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"view\":{\"repo\":\"acme/acme-web\",\"latest\":\"0.9.1\",\"own_releases\":false,\"hand\":false,\"current\":{\"number\":1,\"title\":\"0.9 Ripeä Ilves\",\"version\":\"0.9\",\"open_issues\":0,\"closed_issues\":1,\"epics\":[]},\"next\":{\"number\":2,\"title\":\"0.10 Rohkea Karhu\",\"version\":\"0.10\",\"open_issues\":0,\"closed_issues\":1,\"epics\":[]},\"later\":[],\"backlog\":null,\"target\":null,\"epics\":[],\"patch_holds\":[],\"pending\":null,\"buttons\":{\"patch\":null,\"minor\":null}}}"
+ },
+ {
+  "name": "factory usage.json",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"panel\":\"<div class=\\\"panel-head\\\"><h2>Token use</h2><span>Through the gateway. Times are UTC. Read <time> days ago.</span></div>\\n<p class=\\\"usage-note\\\">The last numbers, read <time> days ago.</p>\\n<div class=\\\"usage-nows\\\"><div class=\\\"usage-now\\\" id=\\\"usage-flight\\\"><h3>Requests in flight</h3><p class=\\\"usage-figure\\\">3</p><ul class=\\\"usage-split\\\"><li><i class=\\\"swatch m1\\\"></i><span>m</span><span class=\\\"n\\\">3</span></li></ul></div><div class=\\\"usage-now usage-graph-now\\\" id=\\\"usage-second\\\"><h3>Output tokens per second, last 5 minutes</h3><div class=\\\"usage-pair\\\"><div class=\\\"usage-figures\\\"><div class=\\\"usage-now-rate\\\"><p class=\\\"usage-rate\\\"><b>–</b><small>t/s</small></p><p class=\\\"usage-sub\\\">now, 3 requests in flight</p></div><div class=\\\"usage-avg\\\"><p class=\\\"usage-rate\\\"><b>1</b><small>t/s</small></p><p class=\\\"usage-sub\\\">5-minute average</p></div></div><p class=\\\"usage-noline\\\">No line: no seconds have come from the gateway.</p></div></div><div class=\\\"usage-hour\\\"><h3>Tokens, last 60 minutes</h3><p class=\\\"usage-figure\\\">7,500</p><ul class=\\\"usage-split\\\"><li><i class=\\\"swatch m1\\\"></i><span>m</span><span class=\\\"n\\\">7,500</span></li></ul><p class=\\\"usage-unknown\\\">65% of input from the cache</p></div></div>\\n<div class=\\\"usage-graph\\\">\\n<fieldset class=\\\"usage-switch\\\"><legend>Span shown</legend><label><input type=\\\"radio\\\" name=\\\"usage-span\\\" value=\\\"hours\\\" checked>24 hours</label><label><input type=\\\"radio\\\" name=\\\"usage-span\\\" value=\\\"days\\\">30 days</label></fieldset>\\n<div class=\\\"usage-span\\\" data-span=\\\"hours\\\"><p class=\\\"usage-total\\\"><b>1,620</b> tokens, 10 requests, in these 24 hours. <b>62%</b> of input came from the cache.</p><ul class=\\\"usage-legend\\\"><li><i class=\\\"swatch m1\\\"></i>m</li></ul><div class=\\\"usage-plot\\\"><svg class=\\\"usage-axis\\\" width=\\\"46\\\" height=\\\"196\\\" aria-hidden=\\\"true\\\"><text x=\\\"38\\\" y=\\\"174.0\\\">0</text><text x=\\\"38\\\" y=\\\"93.0\\\">1,000</text><text x=\\\"38\\\" y=\\\"12.0\\\">2,000</text></svg><svg class=\\\"usage-bars\\\" width=\\\"100%\\\" height=\\\"196\\\" role=\\\"group\\\" aria-label=\\\"Tokens per hour, by model\\\"><line class=\\\"base\\\" x1=\\\"0\\\" x2=\\\"100%\\\" y1=\\\"170.0\\\" y2=\\\"170.0\\\"/><line class=\\\"grid\\\" x1=\\\"0\\\" x2=\\\"100%\\\" y1=\\\"89.0\\\" y2=\\\"89.0\\\"/><line class=\\\"grid\\\" x1=\\\"0\\\" x2=\\\"100%\\\" y1=\\\"8.0\\\" y2=\\\"8.0\\\"/><text class=\\\"tick\\\" x=\\\"22.917%\\\" y=\\\"190\\\">18:00</text><text class=\\\"tick\\\" x=\\\"47.917%\\\" y=\\\"190\\\">00:00</text><text class=\\\"tick\\\" x=\\\"72.917%\\\" y=\\\"190\\\">06:00</text><text class=\\\"tick\\\" x=\\\"97.917%\\\" y=\\\"190\\\">12:00</text><g class=\\\"bar\\\" data-bar=\\\"2026-11-01T11\\\" role=\\\"img\\\"><title>2026-11-01 11:00 UTC\\nm: 1,500 tokens, 1,200 input (800 cached, 67%), 300 output, 9 requests</title><rect class=\\\"hit\\\" x=\\\"91.667%\\\" width=\\\"4.167%\\\" y=\\\"0.0\\\" height=\\\"170.0\\\"/><rect class=\\\"m1\\\" x=\\\"92.500%\\\" width=\\\"2.500%\\\" y=\\\"48.5\\\" height=\\\"121.5\\\" rx=\\\"3\\\"/><rect class=\\\"m1\\\" x=\\\"92.500%\\\" width=\\\"2.500%\\\" y=\\\"51.5\\\" height=\\\"118.5\\\"/></g><g class=\\\"bar\\\" data-bar=\\\"2026-11-01T12\\\" role=\\\"img\\\"><title>2026-11-01 12:00 UTC\\nm: 120 tokens, 100 input, 20 output, 1 request</title><rect class=\\\"hit\\\" x=\\\"95.833%\\\" width=\\\"4.167%\\\" y=\\\"0.0\\\" height=\\\"170.0\\\"/><rect class=\\\"m1\\\" x=\\\"96.667%\\\" width=\\\"2.500%\\\" y=\\\"160.3\\\" height=\\\"9.7\\\" rx=\\\"3\\\"/><rect class=\\\"m1\\\" x=\\\"96.667%\\\" width=\\\"2.500%\\\" y=\\\"163.3\\\" height=\\\"6.7\\\"/></g></svg></div><p class=\\\"usage-detail\\\" aria-live=\\\"polite\\\" hidden></p><div class=\\\"usage-models table-wrap\\\"><table><thead><tr><th>Model</th><th class=\\\"n\\\">Requests</th><th class=\\\"n\\\">Input a request</th><th class=\\\"n\\\">Output a request</th><th class=\\\"n\\\">Cache hits</th><th class=\\\"n\\\">Tokens/s a request</th></tr></thead><tbody>\\n<tr><td data-label=\\\"Model\\\"><i class=\\\"swatch m1\\\"></i>m</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">10</td><td class=\\\"n\\\" data-label=\\\"Input\\\">130</td><td class=\\\"n\\\" data-label=\\\"Output\\\">32</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">62%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td></tr>\\n</tbody></table></div><details class=\\\"usage-table\\\"><summary>Every bar by model</summary><div class=\\\"table-wrap\\\"><table><thead><tr><th>Hour</th><th>Model</th><th class=\\\"n\\\">Input</th><th class=\\\"n\\\">Output</th><th class=\\\"n\\\">Cached</th><th class=\\\"n\\\">Hits</th><th class=\\\"n\\\">Tokens/s</th><th class=\\\"n\\\">Requests</th></tr></thead><tbody>\\n<tr><td data-label=\\\"Hour\\\">2026-11-01 12:00 UTC</td><td data-label=\\\"Model\\\">m</td><td class=\\\"n\\\" data-label=\\\"Input\\\">100</td><td class=\\\"n\\\" data-label=\\\"Output\\\">20</td><td class=\\\"n\\\" data-label=\\\"Cached\\\">0</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">0%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">1</td></tr>\\n<tr><td data-label=\\\"Hour\\\">2026-11-01 11:00 UTC</td><td data-label=\\\"Model\\\">m</td><td class=\\\"n\\\" data-label=\\\"Input\\\">1,200</td><td class=\\\"n\\\" data-label=\\\"Output\\\">300</td><td class=\\\"n\\\" data-label=\\\"Cached\\\">800</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">67%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">9</td></tr>\\n</tbody></table></div></details></div>\\n<div class=\\\"usage-span\\\" data-span=\\\"days\\\"><p class=\\\"usage-total\\\"><b>1,620</b> tokens, 10 requests, in these 30 days. <b>62%</b> of input came from the cache.</p><ul class=\\\"usage-legend\\\"><li><i class=\\\"swatch m1\\\"></i>m</li></ul><div class=\\\"usage-plot\\\"><svg class=\\\"usage-axis\\\" width=\\\"46\\\" height=\\\"196\\\" aria-hidden=\\\"true\\\"><text x=\\\"38\\\" y=\\\"174.0\\\">0</text><text x=\\\"38\\\" y=\\\"93.0\\\">1,000</text><text x=\\\"38\\\" y=\\\"12.0\\\">2,000</text></svg><svg class=\\\"usage-bars\\\" width=\\\"100%\\\" height=\\\"196\\\" role=\\\"group\\\" aria-label=\\\"Tokens per day, by model\\\"><line class=\\\"base\\\" x1=\\\"0\\\" x2=\\\"100%\\\" y1=\\\"170.0\\\" y2=\\\"170.0\\\"/><line class=\\\"grid\\\" x1=\\\"0\\\" x2=\\\"100%\\\" y1=\\\"89.0\\\" y2=\\\"89.0\\\"/><line class=\\\"grid\\\" x1=\\\"0\\\" x2=\\\"100%\\\" y1=\\\"8.0\\\" y2=\\\"8.0\\\"/><text class=\\\"tick\\\" x=\\\"5.000%\\\" y=\\\"190\\\">4 Oct</text><text class=\\\"tick\\\" x=\\\"28.333%\\\" y=\\\"190\\\">11 Oct</text><text class=\\\"tick\\\" x=\\\"51.667%\\\" y=\\\"190\\\">18 Oct</text><text class=\\\"tick\\\" x=\\\"75.000%\\\" y=\\\"190\\\">25 Oct</text><text class=\\\"tick\\\" x=\\\"98.333%\\\" y=\\\"190\\\">1 Nov</text><g class=\\\"bar\\\" data-bar=\\\"2026-11-01\\\" role=\\\"img\\\"><title>2026-11-01 UTC\\nm: 1,620 tokens, 1,300 input (800 cached, 62%), 320 output, 10 requests</title><rect class=\\\"hit\\\" x=\\\"96.667%\\\" width=\\\"3.333%\\\" y=\\\"0.0\\\" height=\\\"170.0\\\"/><rect class=\\\"m1\\\" x=\\\"97.333%\\\" width=\\\"2.000%\\\" y=\\\"38.8\\\" height=\\\"131.2\\\" rx=\\\"3\\\"/><rect class=\\\"m1\\\" x=\\\"97.333%\\\" width=\\\"2.000%\\\" y=\\\"41.8\\\" height=\\\"128.2\\\"/></g></svg></div><p class=\\\"usage-detail\\\" aria-live=\\\"polite\\\" hidden></p><div class=\\\"usage-models table-wrap\\\"><table><thead><tr><th>Model</th><th class=\\\"n\\\">Requests</th><th class=\\\"n\\\">Input a request</th><th class=\\\"n\\\">Output a request</th><th class=\\\"n\\\">Cache hits</th><th class=\\\"n\\\">Tokens/s a request</th></tr></thead><tbody>\\n<tr><td data-label=\\\"Model\\\"><i class=\\\"swatch m1\\\"></i>m</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">10</td><td class=\\\"n\\\" data-label=\\\"Input\\\">130</td><td class=\\\"n\\\" data-label=\\\"Output\\\">32</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">62%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td></tr>\\n</tbody></table></div><details class=\\\"usage-table\\\"><summary>Every bar by model</summary><div class=\\\"table-wrap\\\"><table><thead><tr><th>Day</th><th>Model</th><th class=\\\"n\\\">Input</th><th class=\\\"n\\\">Output</th><th class=\\\"n\\\">Cached</th><th class=\\\"n\\\">Hits</th><th class=\\\"n\\\">Tokens/s</th><th class=\\\"n\\\">Requests</th></tr></thead><tbody>\\n<tr><td data-label=\\\"Day\\\">2026-11-01 UTC</td><td data-label=\\\"Model\\\">m</td><td class=\\\"n\\\" data-label=\\\"Input\\\">1,300</td><td class=\\\"n\\\" data-label=\\\"Output\\\">320</td><td class=\\\"n\\\" data-label=\\\"Cached\\\">800</td><td class=\\\"n\\\" data-label=\\\"Hits\\\">62%</td><td class=\\\"n\\\" data-label=\\\"Tokens/s\\\">-</td><td class=\\\"n\\\" data-label=\\\"Requests\\\">10</td></tr>\\n</tbody></table></div></details></div>\\n</div>\\n\",\"achievements\":\"<p class=\\\"lede pad\\\">The achievements have not been read yet. Each factory's closed issues and history are read every 10 minutes.</p>\\n\"}"
+ },
+ {
+  "name": "factory live",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/event-stream"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ]
+  ],
+  "body": "<stream \"event: second\\ndata: {\\\"flight\\\":\\\"<h3>Requests in flight</h3><p class=\\\\\\\"usage-figure\\\\\\\">3</p><ul class=\\\\\\\"usage-split\\\\\\\"><li><i class=\\\\\\\"swatch m1\\\\\\\"></i><span>m</span><span class=\\\\\\\"n\\\\\\\">3</span></li></ul>\\\",\\\"html\\\":\\\"<h3>Output tokens per second, last 5 minutes</h3><div class=\\\\\\\"usage-pair\\\\\\\"><div class=\\\\\\\"usage-figures\\\\\\\"><div class=\\\\\\\"usage-now-rate\\\\\\\"><p class=\\\\\\\"usage-rate\\\\\\\"><b>–</b><small>t/s</small></p><p class=\\\\\\\"usage-sub\\\\\\\">now, 3 requests in flight</p></div><div class=\\\\\\\"usage-avg\\\\\\\"><p class=\\\\\\\"usage-rate\\\\\\\"><b>1</b><small>t/s</small></p><p class=\\\\\\\"usage-sub\\\\\\\">5-minute average</p></div></div><p class=\\\\\\\"usage-noline\\\\\\\">No line: no seconds have come from the gateway.</p></div>\\\"}\\n\\n\">"
+ },
+ {
+  "name": "factory live unknown",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "press milestone",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"press from the site itself\"}"
+ },
+ {
+  "name": "factory unknown",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "landing not found",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "auth frame",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-store"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'sha256-<set>'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ]
+  ],
+  "body": "<html title=Signing in · tehas industry len=359>"
+ },
+ {
+  "name": "chat signin",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "https://github.example.org/login/oauth/authorize?client_id=client-id&redirect_uri=http%3A%2F%2Fchat.example.org%2Fauth%2Fcallback&state=<state>&allow_signup=false"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "landing signin",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "https://github.example.org/login/oauth/authorize?client_id=client-id&redirect_uri=http%3A%2F%2Findustry.example.org%2Fauth%2Fcallback&state=<state>&allow_signup=false"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "chat signout",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://chat.example.org/"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_session=<value>; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "landing signout",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://industry.example.org/"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_session=<value>; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "chat take bad code",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the hand-off is not one this browser asked for, or it took too long\"}"
+ },
+ {
+  "name": "chat take",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://chat.example.org/nonsense"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_session=<value>; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=0"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "landing pass",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://acme-web-host.example.org/auth/take?code=<id>"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "landing pass signed out",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=1046>"
+ },
+ {
+  "name": "landing pass bad state",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the hand-off is not one a site of ours started, or it took too long\"}"
+ },
+ {
+  "name": "landing callback bad",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the sign-in is not one this browser started, or it took too long\"}"
+ },
+ {
+  "name": "auth frame bad origin",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the origin is not the wizard's or Obeya's\"}"
+ },
+ {
+  "name": "auth frame bad challenge",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the challenge is not one\"}"
+ },
+ {
+  "name": "auth frame no session",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=1073>"
+ },
+ {
+  "name": "wizard no key",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the wizard's key is missing or wrong\"}"
+ },
+ {
+  "name": "wizard serves",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"factories\":[\"acme-web\"]}"
+ },
+ {
+  "name": "wizard skills",
+  "status": 503,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the factory's skills could not be read: the factory is not read here\"}"
+ },
+ {
+  "name": "wizard skills bad chat",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"chat is wizard or assistant\"}"
+ },
+ {
+  "name": "wizard skills not served",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the wizard is not on for that factory\"}"
+ },
+ {
+  "name": "wizard take bad body",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the code is not one the workshop gave for this verifier, or it took too long\"}"
+ },
+ {
+  "name": "wizard take",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"session\":\"<id>\"}"
+ },
+ {
+  "name": "wizard token",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"token\":\"minted-1\",\"expires_at\":\"1970-01-12T14:46:40Z\",\"expires\":1003600}"
+ },
+ {
+  "name": "wizard who",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"login\":\"snap-person\",\"can_read\":true,\"can_file\":true,\"visibility\":\"private\"}"
+ },
+ {
+  "name": "wizard no session",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "wizard file",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the body needs a factory, a draft, a title and a body\"}"
+ },
+ {
+  "name": "wizard withdraw",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the body needs the issue's number\"}"
+ },
+ {
+  "name": "wizard change",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the body needs a title and a body\"}"
+ },
+ {
+  "name": "wizard unknown",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "obeya no key",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"Obeya's key is missing or wrong\"}"
+ },
+ {
+  "name": "obeya serves",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"factories\":[\"acme-web\"]}"
+ },
+ {
+  "name": "obeya take bad body",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the code is not one the workshop gave for this verifier, or it took too long\"}"
+ },
+ {
+  "name": "obeya take",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"session\":\"<id>\"}"
+ },
+ {
+  "name": "obeya who",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"login\":\"snap-person\",\"can_read\":true,\"can_file\":true,\"visibility\":\"private\",\"allowed\":false}"
+ },
+ {
+  "name": "obeya no session",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "obeya f GET tickets",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"factory\":\"acme-web\",\"managed\":false,\"generatedAt\":\"<time>\",\"age\":\"<time>\",\"tickets\":[]}"
+ },
+ {
+  "name": "obeya f GET queue",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"order\":{\"priority\":[],\"epics\":[1],\"loose\":[9,10]},\"view\":{\"epics\":{\"1\":{\"epic\":1,\"title\":\"Maps\",\"parts\":[{\"issue\":2,\"title\":\"Issue 2\",\"state\":\"CanStart\"},{\"issue\":3,\"title\":\"Issue 3\",\"state\":\"NeedsApproval\"}]}},\"loose\":{\"9\":{\"issue\":9,\"title\":\"Issue 9\",\"state\":\"CanStart\"},\"10\":{\"issue\":10,\"title\":\"Issue 10\",\"state\":\"CanStart\"}}},\"next\":[2],\"held\":{},\"paused\":null,\"generatedAt\":\"<time>\",\"age\":\"<time>\"}"
+ },
+ {
+  "name": "obeya f POST queue",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the body is not a queue move\"}"
+ },
+ {
+  "name": "obeya f GET releases",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"The next release and the backlog are not both made yet.\"}"
+ },
+ {
+  "name": "obeya f GET skills",
+  "status": 503,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the factory's skills could not be read: the factory is not read here\"}"
+ },
+ {
+  "name": "obeya f POST releases/prepare",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"The press names no kind of release.\"}"
+ },
+ {
+  "name": "obeya f POST releases/release",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"The press names no kind of release.\"}"
+ },
+ {
+  "name": "obeya f POST releases/plan",
+  "status": 409,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"The next release and the backlog are not both made yet.\"}"
+ },
+ {
+  "name": "obeya f POST releases/apply",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"The press names no plan.\"}"
+ },
+ {
+  "name": "obeya f POST releases/move",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"The press needs a ticket and a release to move it to.\"}"
+ },
+ {
+  "name": "obeya f GET ticket/1",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"factory\":\"acme-web\",\"issue\":1,\"title\":\"Add the snapshot\",\"url\":\"https://fake.test/fake/project/t/1\",\"you\":\"snap-person\",\"managed\":false,\"state\":{\"says\":\"Not assigned\",\"tone\":\"idle\",\"kind\":\"not_ready\"},\"lock\":null,\"waits\":null,\"question\":null,\"stop\":null,\"actions\":[],\"chat\":[],\"assistant\":{\"on\":false,\"thinking\":false},\"logbook\":[{\"id\":\"opened\",\"at\":\"<time>\",\"who\":\"factory\",\"kind\":\"opened\",\"text\":\"\",\"url\":\"https://fake.test/fake/project/t/1\",\"more\":0}],\"changes_unread\":false,\"pending\":null,\"progress\":{\"stages\":[{\"key\":\"idea\",\"name\":\"Idea\",\"mark\":\"now\",\"fact\":{\"text\":\"\"}},{\"key\":\"line\",\"name\":\"In line\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"plan\",\"name\":\"Blueprint\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"prod\",\"name\":\"Production\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"review\",\"name\":\"Review\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"ship\",\"name\":\"Shipped\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}}],\"detail\":{\"at\":\"<time>\",\"tone\":\"idea\",\"ask\":false,\"rows\":[[{\"kind\":\"what\",\"text\":\"Not assigned to be worked on yet\"}]],\"ticks\":null}},\"walk\":{\"may_withdraw\":false,\"may_change\":false},\"text\":\"\",\"millwright\":{\"ask\":null,\"acts\":[]},\"preview\":null}"
+ },
+ {
+  "name": "obeya f GET ticket/1/entry/e1",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"There is no such entry.\"}"
+ },
+ {
+  "name": "obeya f GET ticket/1/debug",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"api\":1,\"issue\":1,\"events\":[{\"at\":\"<time>\",\"who\":null,\"kind\":\"state_now\",\"state\":\"not_ready\"}],\"capped\":false,\"unread\":[\"factory_sessions\",\"factory_status\"]}"
+ },
+ {
+  "name": "obeya f GET report",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"can\":false,\"repo\":\"tehas-app/tehas-obeya\",\"private\":true}"
+ },
+ {
+  "name": "obeya f POST report",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"The title must be one line of 1 to 200 characters.\"}"
+ },
+ {
+  "name": "obeya f GET ticket/1/session",
+  "status": 503,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"The console could not be read.\"}"
+ },
+ {
+  "name": "obeya f POST ticket/1/act",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the body is not a press\"}"
+ },
+ {
+  "name": "obeya f POST ticket/1/comment",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"The press holds no comment.\"}"
+ },
+ {
+  "name": "obeya f POST ticket/1/withdraw",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"only the person who filed it, or someone who may close issues, can withdraw it\"}"
+ },
+ {
+  "name": "obeya f POST ticket/1/change",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the body needs a title and a body\"}"
+ },
+ {
+  "name": "obeya f POST ticket/1/text",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"The press holds nothing to add.\"}"
+ },
+ {
+  "name": "obeya f GET activity",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"The ticket is not a number.\"}"
+ },
+ {
+  "name": "obeya f POST file",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"The draft is not a draft id.\"}"
+ },
+ {
+  "name": "obeya f GET events",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/event-stream"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ]
+  ],
+  "body": "<stream \"event: queue\\ndata: {\\\"order\\\":{\\\"priority\\\":[],\\\"epics\\\":[1],\\\"loose\\\":[9,10]},\\\"view\\\":{\\\"epics\\\":{\\\"1\\\":{\\\"epic\\\":1,\\\"title\\\":\\\"Maps\\\",\\\"parts\\\":[{\\\"issue\\\":2,\\\"title\\\":\\\"Issue 2\\\",\\\"state\\\":\\\"CanStart\\\"},{\\\"issue\\\":3,\\\"title\\\":\\\"Issue 3\\\",\\\"state\\\":\\\"NeedsApproval\\\"}]}},\\\"loose\\\":{\\\"9\\\":{\\\"issue\\\":9,\\\"title\\\":\\\"Issue 9\\\",\\\"state\\\":\\\"CanStart\\\"},\\\"10\\\":{\\\"issue\\\":10,\\\"title\\\":\\\"Issue 10\\\",\\\"state\\\":\\\"CanStart\\\"}}},\\\"next\\\":[2],\\\"held\\\":{},\\\"paused\\\":null,\\\"generatedAt\\\":\\\"<time>\\\",\\\"age\\\":\\\"<time>\\\"}\\n\\n\">"
+ },
+ {
+  "name": "obeya f unknown",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"There is nothing here by that name.\"}"
+ },
+ {
+  "name": "obeya f not served",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"Obeya is not on for that factory\"}"
+ },
+ {
+  "name": "obeya signout",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"signed_out\":true}"
+ },
+ {
+  "name": "factory site bridge.json",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-store"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"bridge\":1,\"host\":\"industry\",\"time\":\"<time>\",\"ticketLink\":\"/host/ticket/{n}\",\"menu\":[{\"id\":\"ticket\",\"label\":\"New ticket\",\"url\":\"http://wizard.tehas/f/acme-web\"},{\"id\":\"releases\",\"label\":\"Releases\",\"url\":\"http://industry.example.org/factory/acme-web/releases\"}]}"
+ },
+ {
+  "name": "factory site obeya ticket",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://obeya.tehas/f/acme-web/t/42"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "factory site ticket",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://acme-web-host.example.org/ticket/42"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "factory site root",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory site other",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory site ticket letters",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "host gate ask",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/; HttpOnly; SameSite=Lax; Max-Age=600"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "host ticket",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=#42 · acme-web len=2782>"
+ },
+ {
+  "name": "host ticket css",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/css; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "public, max-age=31536000, immutable"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "vary",
+    "accept-encoding"
+   ]
+  ],
+  "body": "/* The ticket page, on the beesknees26 tokens of theme.css, after the\n   agreed mockups in docs/specs/2026-11-05-ticket-state/ (ticket-page.html,\n   ticket-page-locked.html, ticket-page-waits.html). chat.css gives the base,\n   the top bar and the foot; every class here is tk- so nothing of the chat\n   page applies by accident. */\n\na.mark { color: inherit; text-decoration: none; }\n.tk-links { margin-left: auto; }\n\n.tk { max-width: 1280px; margin: 0 auto; padding: 20px clamp(16px, 2.4vw, 32px) 24px; }\n.tk-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 16px; }\n.tk-head h1 { font-size: clamp(18px, 2.2vw, 24px); font-weight: 600; letter-spacing: -0.03em; flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }\n.tk-head h1 a { color: var(--text-quiet); font-weight: 500; text-decoration: none; }\n.tk-head h1 a:hover { text-decoration: underline; text-underline-offset: 3px; }\n.tk-github { font-size: 13px; color: var(--text-quiet); white-space: nowrap; text-underline-offset: 3px; }\n.tk-github:hover { color: var(--text); }\n.tk-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; border-radius: 999px; padding: 3px 10px; border: var(--edge) solid currentColor; max-width: 100%; overflow-wrap: anywhere; }\n.tk-state[data-tone=\"run\"] { background: var(--stage-build-soft); color: var(--stage-build); }\n.tk-state[data-tone=\"ask\"] { background: var(--stage-stop-soft); color: var(--stage-stop); }\n.tk-state[data-tone=\"wait\"] { background: var(--stage-review-soft); color: var(--stage-review); }\n.tk-state[data-tone=\"go\"] { background: var(--stage-line-soft); color: var(--stage-line); }\n.tk-state[data-tone=\"idle\"] { background: var(--surface-quiet); color: var(--text-quiet); }\n.tk-error { padding: 12px 16px; border: var(--edge) solid var(--bad); border-radius: var(--radius); background: var(--stage-stop-soft); color: var(--text); margin-bottom: 16px; }\n\n.tk-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); gap: 20px; align-items: start; }\n.tk-switch { display: none; }\n.tk-pane { display: flex; flex-direction: column; height: min(78vh, 760px); background: var(--surface); border: var(--frame); border-radius: calc(var(--radius) * 2.33); box-shadow: var(--shadow-card); overflow: hidden; min-width: 0; }\n.tk-ph { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; padding: 14px 18px 12px; border-bottom: var(--edge) solid var(--rule); }\n.tk-ph h2 { font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }\n.tk-ph span { font-size: 12px; color: var(--text-quiet); }\n\n/* The progress line at the top: the stages, and the box under the current\n   one, after docs/specs/2026-11-05-ticket-state/ticket-progress.html. */\n.tk-progress { position: relative; background: var(--surface); border: var(--frame); border-radius: calc(var(--radius) * 2.33); box-shadow: var(--shadow-card); padding: 16px 18px; margin-bottom: 16px; }\n/* A place held for what is not known yet: the line before the factory was\n   read, and the panes before the first view. */\n.tk-progress.tk-pending { min-height: 58px; box-sizing: border-box; }\n.tk-pending { background: var(--surface-quiet); }\n.tk-c-idea, .tk-c-plan { --c: var(--stage-proto); --c-soft: var(--stage-proto-soft); }\n.tk-c-line { --c: var(--stage-line); --c-soft: var(--stage-line-soft); }\n.tk-c-prod { --c: var(--stage-build); --c-soft: var(--stage-build-soft); }\n.tk-c-review { --c: var(--stage-review); --c-soft: var(--stage-review-soft); }\n.tk-c-ship { --c: var(--stage-ship); --c-soft: var(--stage-ship-soft); }\n.tk-c-stop { --c: var(--stage-stop); --c-soft: var(--stage-stop-soft); }\n.tk-c-idle { --c: var(--text-faint); --c-soft: var(--surface-quiet); }\n.tk-top { display: flex; align-items: flex-start; gap: 10px; }\n.tk-top .tk-st { flex: 1; min-width: 0; }\n.tk-hide { flex: none; font: inherit; font-size: 11px; font-weight: 500; white-space: nowrap; border: var(--frame); border-radius: 999px; padding: 3px 10px; background: var(--surface); color: var(--text-quiet); cursor: pointer; }\n.tk-hide:hover { color: var(--text-cool); border-color: var(--good); }\n.tk-detail[hidden] { display: none; }\n.tk-st { display: flex; align-items: flex-start; list-style: none; margin: 0; padding: 0; position: relative; }\n.tk-sn { flex: 1; display: flex; flex-direction: column; align-items: center; position: relative; min-width: 0; text-align: center; }\n.tk-sn::before { content: \"\"; position: absolute; top: 11px; left: -50%; right: 50%; height: 2px; background: var(--line); }\n.tk-sn:first-child::before { display: none; }\n.tk-sn.tk-m-done::before, .tk-sn.tk-m-now::before, .tk-sn.tk-m-wait::before { background: var(--c); }\n.tk-dot { width: 22px; height: 22px; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--line); background: var(--surface); z-index: 1; display: grid; place-items: center; font-size: 11px; font-weight: 700; color: var(--surface); }\n.tk-sn.tk-m-done .tk-dot { background: var(--c); border-color: var(--c); }\n.tk-sn.tk-m-now .tk-dot { border-color: var(--c); background: var(--c-soft); box-shadow: 0 0 0 4px var(--c-soft); }\n.tk-sn.tk-m-now .tk-dot::after { content: \"\"; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }\n.tk-sn.tk-m-stop .tk-dot { background: var(--stage-stop); border-color: var(--stage-stop); box-shadow: 0 0 0 4px var(--stage-stop-soft); }\n.tk-sn.tk-m-stop b { color: var(--stage-stop); }\n.tk-sn.tk-m-wait .tk-dot { border-color: var(--stage-review); background: var(--stage-review-soft); box-shadow: 0 0 0 4px var(--stage-review-soft); }\n.tk-sn.tk-m-wait .tk-dot::after { content: \"⏸\"; font-size: 10px; color: var(--stage-review); }\n.tk-sn.tk-m-wait b { color: var(--stage-review); }\n.tk-sn.tk-m-end .tk-dot { background: var(--line); border-color: var(--text-faint); }\n.tk-sn b { font-size: 12px; font-weight: 600; margin-top: 6px; white-space: nowrap; }\n.tk-sn small { font-size: 11px; color: var(--text-quiet); white-space: nowrap; }\n.tk-sn.tk-m-todo b, .tk-sn.tk-m-end b, .tk-sn.tk-m-end small { color: var(--text-faint); font-weight: 500; }\n\n.tk-detail { position: relative; left: var(--x, 0px); display: grid; gap: 8px; align-content: center; box-sizing: border-box; width: max-content; min-width: calc(2 / 6 * 100%); max-width: 100%; height: 96px; margin-top: 16px; padding: 12px 14px; border-radius: 10px; background: var(--c-soft); border: 1.5px solid color-mix(in srgb, var(--c) 45%, transparent); }\n.tk-detail::before { content: \"\"; position: absolute; top: -8px; left: calc(var(--px, 50%) - 7px); width: 12px; height: 12px; background: var(--c-soft); border-left: 1.5px solid color-mix(in srgb, var(--c) 45%, transparent); border-top: 1.5px solid color-mix(in srgb, var(--c) 45%, transparent); transform: rotate(45deg); }\n.tk-detail.tk-free { left: 0; }\n.tk-detail.tk-free::before { display: none; }\n.tk-dl, .tk-ask { display: flex; flex-wrap: nowrap; white-space: nowrap; gap: 6px 16px; align-items: baseline; font-size: 13px; }\n.tk-what { font-weight: 600; font-size: 14px; }\n.tk-c-stop .tk-what { color: var(--stage-stop); }\n.tk-q { color: var(--text-quiet); }\n.tk-q b { color: var(--text); font-weight: 600; }\n.tk-dl a, .tk-ask a { color: var(--text-cool); font-weight: 600; }\n.tk-ask { gap: 6px 14px; }\n.tk-ask > b { color: var(--stage-review); font-weight: 600; }\n.tk-ask .tk-q { color: var(--text); }\n.tk-rounds { display: inline-flex; gap: 4px; vertical-align: middle; margin-left: 6px; }\n.tk-rounds i { width: 22px; height: 8px; border-radius: 4px; background: var(--line); }\n.tk-rounds i.d { background: var(--c); opacity: .55; }\n.tk-rounds i.n { background: var(--c); }\n.tk-rounds i.x { background: var(--stage-stop); }\n.tk-ticks { display: flex; gap: 3px; }\n.tk-ticks i { flex: 1; height: 6px; border-radius: 3px; background: var(--line); }\n.tk-ticks i.d { background: var(--c); opacity: .55; }\n.tk-ticks i.n { background: var(--c); }\n.tk-usl { font-size: 10px; color: var(--text-faint); }\n\n@media (max-width: 700px) {\n  .tk-progress { padding: 14px 12px; }\n  .tk-top { flex-direction: column; align-items: stretch; gap: 8px; }\n  .tk-hide { order: -1; align-self: flex-end; }\n  .tk-sn small { display: none; }\n  .tk-sn b { font-size: 11px; }\n  .tk-detail { width: auto; left: 0; height: 144px; }\n  .tk-dl, .tk-ask { flex-wrap: wrap; white-space: normal; }\n}\n@media (max-width: 480px) {\n  .tk-sn b { font-size: 10px; white-space: normal; overflow-wrap: anywhere; }\n}\n\n/* The lines above the chat: worked on, or waits. */\n.tk-banner { padding: 10px 18px; border-bottom: var(--edge) solid var(--rule); color: var(--text); font-size: 13px; overflow-wrap: anywhere; }\n.tk-banner b { font-weight: 600; }\n.tk-banner.lock { background: var(--stage-build-soft); }\n.tk-banner.lock b { color: var(--stage-build); }\n.tk-banner.waits { background: var(--stage-line-soft); }\n.tk-banner.waits b { color: var(--stage-line); }\n.tk-banner a { color: var(--text-cool); font-weight: 600; }\n\n/* The chat: the one place to act. */\n.tk-thread { flex: 1; overflow-y: auto; padding: 16px clamp(10px, 2vw, 20px); display: flex; flex-direction: column; gap: 8px; background: var(--surface-quiet); }\n.tk-thread > :first-child { margin-top: auto; }\n.tk-empty { align-self: center; font-size: 13px; color: var(--text-quiet); text-align: center; max-width: 420px; }\n.tk-ev { align-self: center; max-width: 100%; text-align: center; font-size: 12px; color: var(--text-quiet); background: var(--surface); border: var(--frame); border-radius: 999px; padding: 2px 12px; overflow-wrap: anywhere; }\n.tk-msg { max-width: min(80%, 560px); background: var(--surface); color: var(--text); border: var(--frame); border-radius: calc(var(--radius) * 2); padding: 8px 12px 6px; box-shadow: var(--shadow-sign); overflow-wrap: anywhere; }\n.tk-msg.me { align-self: flex-end; background: var(--accent); border-color: color-mix(in srgb, var(--good) 30%, var(--line)); border-top-right-radius: 3px; }\n.tk-msg.them { align-self: flex-start; border-top-left-radius: 3px; }\n.tk-propose { align-self: flex-start; max-width: min(80%, 560px); display: grid; gap: 4px; }\n.tk-thinking { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-quiet); padding: 2px 4px; }\n.tk-who { font-size: 12px; font-weight: 600; color: var(--text-cool); margin-bottom: 2px; }\n.tk-msg p { font-size: 14px; line-height: 1.45; white-space: pre-wrap; }\n.tk-meta { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-quiet); margin-top: 4px; }\n.tk-log { font: inherit; font-size: 11px; font-weight: 600; color: var(--text-cool); background: var(--surface); border: var(--edge) solid var(--good); border-radius: 999px; padding: 1px 8px; cursor: pointer; }\n.tk-log:disabled { opacity: 0.45; cursor: default; }\n.tk-nolog { font-size: 11px; color: var(--text-cool); }\n.tk-filed { color: var(--text-cool); font-weight: 600; }\n.tk-filed a { color: inherit; }\n\n/* The question that waits, as buttons. */\n.tk-question { align-self: flex-start; max-width: min(80%, 560px); background: var(--surface); border: var(--frame); border-radius: calc(var(--radius) * 2); border-top-left-radius: 3px; padding: 8px 12px; }\n.tk-question p { font-size: 14px; }\n.tk-choices { display: grid; gap: 6px; margin-top: 10px; }\n.tk-choice { font: inherit; font-size: 13px; font-weight: 600; text-align: center; padding: 8px 10px; border-radius: var(--radius); border: var(--edge) solid var(--good); background: var(--surface); color: var(--text-cool); cursor: pointer; overflow-wrap: anywhere; }\n.tk-choice:hover:not(:disabled) { background: var(--accent-soft); }\n.tk-choice:disabled { opacity: 0.5; cursor: default; }\n.tk-note { font-size: 11px; color: var(--text-quiet); text-align: center; margin-top: 4px; }\n\n.tk-compose { border-top: var(--edge) solid var(--rule); background: var(--surface); padding: 10px 12px; display: grid; gap: 8px; }\n.tk-quick { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }\n.tk-quick button { font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; border: var(--frame); background: var(--surface); color: var(--text); border-radius: 999px; padding: 4px 11px; cursor: pointer; }\n.tk-quick button:hover:not(:disabled) { border-color: var(--good); color: var(--text-cool); }\n.tk-quick button:disabled { opacity: 0.45; cursor: default; }\n.tk-reason { display: flex; gap: 8px; flex-wrap: wrap; }\n.tk-reason input { flex: 1 1 200px; min-width: 0; font: inherit; font-size: 13px; border: var(--frame); border-radius: var(--radius); padding: 6px 10px; background: var(--surface-quiet); color: var(--text); }\n.tk-reason button, .tk-row button { font: inherit; font-weight: 600; font-size: 13px; border: var(--edge) solid var(--good); border-radius: calc(var(--radius) * 2); padding: 8px 14px; background: var(--accent); color: var(--text-cool); cursor: pointer; white-space: nowrap; }\n.tk-reason button.quiet { background: var(--surface); border-color: var(--line); color: var(--text-quiet); }\n.tk-walk .tk-note { flex: 1 1 100%; text-align: left; margin: 0; }\n.tk-edit { display: grid; gap: 6px; }\n.tk-edit .tk-edit-body { font-size: 13px; color: var(--text); }\n.tk-changing { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--text-quiet); }\n.tk-changing span { flex: 1 1 200px; min-width: 0; }\n.tk-changing button { font: inherit; font-size: 12px; border: var(--frame); border-radius: 999px; padding: 3px 10px; background: var(--surface); color: var(--text-quiet); cursor: pointer; }\n.tk-row { display: flex; gap: 8px; align-items: flex-end; }\n.tk-row textarea { flex: 1; min-width: 0; font: inherit; font-size: 14px; resize: none; min-height: 40px; border: var(--frame); border-radius: calc(var(--radius) * 2); padding: 9px 12px; background: var(--surface-quiet); color: var(--text); }\n/* The box grows with its text up to ten lines, then scrolls. field-sizing\n   is the browser's own: where it is missing the box stays one line and\n   scrolls, which is how it was. */\n.tk-row textarea { field-sizing: content; line-height: 1.45; max-height: calc(10lh + 20px); overflow-y: auto; }\n.tk-row textarea:read-only { color: var(--text-quiet); cursor: progress; }\n.tk-row textarea::placeholder { color: var(--text-quiet); }\n.tk-hint { font-size: 11px; color: var(--text-quiet); }\n.tk-said { font-size: 12px; color: var(--text-warm); }\n\n/* \"Add to logbook\": the comment to read and edit before it posts. */\n.tk-dlg { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); box-sizing: border-box; padding: 0; border: var(--frame); border-radius: calc(var(--radius) * 2); background: var(--surface); color: var(--text); }\n.tk-dlg::backdrop { background: rgb(0 0 0 / 0.45); }\n.tk-dlg-form { display: grid; gap: 10px; padding: 16px; }\n.tk-dlg-form h2 { margin: 0; font-size: 16px; }\n.tk-dlg-text { font: inherit; font-size: 14px; line-height: 1.45; min-height: 220px; max-height: 60vh; resize: vertical; border: var(--frame); border-radius: var(--radius); padding: 9px 12px; background: var(--surface-quiet); color: var(--text); }\n.tk-dlg-row { display: flex; justify-content: flex-end; gap: 8px; }\n.tk-dlg-row button { font: inherit; font-weight: 600; font-size: 13px; border: var(--edge) solid var(--good); border-radius: calc(var(--radius) * 2); padding: 8px 14px; background: var(--accent); color: var(--text-cool); cursor: pointer; }\n.tk-dlg-row button.quiet { background: var(--surface); border-color: var(--line); color: var(--text-quiet); }\n.tk-dlg-row button:disabled { opacity: 0.5; cursor: default; }\n\n/* The logbook: a plain read-only list, no bubbles, no buttons. */\n.tk-book { flex: 1; overflow-y: auto; margin: 0; padding: 0; list-style: none; }\n.tk-book li { padding: 12px 18px; border-bottom: var(--edge) solid var(--rule); }\n.tk-line1 { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--text-quiet); margin-bottom: 3px; }\n.tk-line1 b { color: var(--text); font-weight: 600; }\n.tk-line1 a { color: inherit; }\n.tk-book p { font-size: 13px; line-height: 1.45; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }\n.tk-md { font-size: 13px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }\n.tk-md pre { overflow-x: auto; }\n.tk-kind { font-size: 11px; font-weight: 600; color: var(--text-cool); }\n.tk-more { margin-top: 4px; font-size: 12px; color: var(--text-quiet); }\n.tk-more a { color: inherit; }\n.tk-ro { padding: 10px 18px; border-top: var(--edge) solid var(--rule); font-size: 12px; color: var(--text-quiet); background: var(--surface-quiet); }\n\n@media (max-width: 900px) {\n  .tk-grid { grid-template-columns: minmax(0, 1fr); }\n  .tk-switch { display: flex; gap: 4px; background: var(--surface); border: var(--frame); border-radius: 999px; padding: 3px; margin-bottom: 12px; }\n  .tk-switch button { flex: 1; font: inherit; font-size: 13px; font-weight: 600; border: 0; border-radius: 999px; padding: 7px; background: none; color: var(--text-quiet); cursor: pointer; }\n  .tk-switch button[aria-selected=\"true\"] { background: var(--accent); color: var(--text-cool); }\n  .tk-grid[data-show=\"chat\"] .tk-logbook, .tk-grid[data-show=\"logbook\"] .tk-chat { display: none; }\n  .tk-pane { height: calc(100dvh - 230px); min-height: 360px; }\n  .tk-msg, .tk-question, .tk-propose { max-width: 88%; }\n  .topbar .mark small, .tk-links .who { display: none; }\n}\n/* The chat holds every form it may show and the page shows the one opened:\n   a hidden one stays hidden whatever its own display. */\n.tk .tk-chat [hidden] { display: none; }\n\n/* Attaching files: the button before the box, the chosen files above it\n   as chips, and a sent file in the chat as one line. */\n.tk-row .tk-attach { background: var(--surface); border-color: var(--line); color: var(--text-quiet); font-weight: 500; padding: 8px 12px; }\n.tk-files { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }\n.tk-files li { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; font-size: 12px; border: var(--frame); border-radius: 999px; padding: 2px 4px 2px 10px; background: var(--surface-quiet); }\n.tk-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }\n.tk-chip-size { color: var(--text-quiet); white-space: nowrap; }\n.tk-files button { font: inherit; line-height: 1; border: 0; border-radius: 999px; width: 22px; height: 22px; background: transparent; color: var(--text-quiet); cursor: pointer; }\n.tk-files button:hover { background: var(--surface); color: var(--text); }\n.tk-file .tk-chip { margin: 0; overflow-wrap: anywhere; }\n.tk-file .tk-chip span { color: var(--text-quiet); font-size: 12px; }\n"
+ },
+ {
+  "name": "host api ticket",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"factory\":\"acme-web\",\"issue\":42,\"title\":\"The host's ticket\",\"url\":\"https://fake.test/fake/project/t/42\",\"you\":\"snap-person\",\"managed\":false,\"state\":{\"says\":\"Not assigned\",\"tone\":\"idle\"},\"lock\":null,\"waits\":null,\"question\":null,\"stop\":null,\"actions\":[],\"chat\":[],\"assistant\":{\"on\":false,\"thinking\":false},\"logbook\":[{\"id\":\"opened\",\"at\":\"<time>\",\"who\":\"factory\",\"kind\":\"opened\",\"text\":\"\",\"url\":\"https://fake.test/fake/project/t/42\",\"more\":0}],\"changes_unread\":false,\"pending\":null,\"progress\":{\"stages\":[{\"key\":\"idea\",\"name\":\"Idea\",\"mark\":\"now\",\"fact\":{\"text\":\"\"}},{\"key\":\"line\",\"name\":\"In line\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"plan\",\"name\":\"Blueprint\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"prod\",\"name\":\"Production\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"review\",\"name\":\"Review\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"ship\",\"name\":\"Shipped\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}}],\"detail\":{\"at\":\"<time>\",\"tone\":\"idea\",\"ask\":false,\"rows\":[[{\"kind\":\"what\",\"text\":\"Not assigned to be worked on yet\"}]],\"ticks\":null}},\"walk\":{\"may_withdraw\":false,\"may_change\":false}}"
+ },
+ {
+  "name": "host api ticket events",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/event-stream"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ]
+  ],
+  "body": "<stream \"event: head\\ndata: \\\"<div class=\\\\\\\"tk-head\\\\\\\" data-part=\\\\\\\"head\\\\\\\" data-partial><h1>#42 The host&#39;s ticket</h1><span class=\\\\\\\"tk-state\\\\\\\" data-tone=\\\\\\\"idle\\\\\\\">Not assigned</span></div>\\\"\\n\\n\">"
+ },
+ {
+  "name": "host ticket say",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the message has no text\"}"
+ },
+ {
+  "name": "host ticket act",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the body is not a press\"}"
+ },
+ {
+  "name": "host ticket withdraw",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"only the person who filed it, or someone who may close issues, can withdraw it\"}"
+ },
+ {
+  "name": "host ticket change",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the press names no proposed change\"}"
+ },
+ {
+  "name": "host auth take bad",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the hand-off is not one this browser asked for, or it took too long\"}"
+ },
+ {
+  "name": "host take",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://acme-web-host.example.org/ticket/42"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_session=<value>; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "host signout foreign origin",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign out from the site itself\"}"
+ },
+ {
+  "name": "host signout",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://acme-web.example.org/"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_session=<value>; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "host not found",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "HEAD on chat",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "HEAD on health",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "PUT on health",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "usage trailing slash",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "trailing slash on api",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "dot dot",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the path is not a plain one\"}"
+ },
+ {
+  "name": "dot",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the path is not a plain one\"}"
+ },
+ {
+  "name": "percent slash",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the path is not a plain one\"}"
+ },
+ {
+  "name": "percent dot",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the path is not a plain one\"}"
+ },
+ {
+  "name": "percent percent",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the path is not a plain one\"}"
+ },
+ {
+  "name": "unknown host",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ }
+]

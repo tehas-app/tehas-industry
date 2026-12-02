@@ -370,30 +370,12 @@ fn number(n: &str) -> Result<u64, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| a == "factory") {
-        let env = match factory::Env::from_process() {
-            Ok(env) => env,
-            Err(why) => {
-                eprintln!("{why}");
-                return ExitCode::from(78);
-            }
-        };
-        return match factory::run(&args[1..], &env) {
-            factory::Next::Exit(code) => ExitCode::from(code),
-            factory::Next::Verb { args, stdin } => dispatch(&args, stdin),
-        };
-    }
-    dispatch(&args, None)
-}
-
-/// One of the verbs, with `stdin` as the input of one that reads it, where
-/// given, and standard input otherwise.
-fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
-    // The whole environment through the one reader before a verb runs: a
+    // The whole environment through the one reader before any verb runs: a
     // millwright setting that is not UTF-8 stops every verb here with 78,
     // naming it and never printing its value, before a parse or a read
-    // (IND-G10 A7, #2013). The pairs it keeps are the verbs' settings map:
-    // a getter reads the map, never the environment again.
+    // (IND-G10 A7, #2013). The pairs it keeps are the verbs' settings map,
+    // the factory's among them: a getter reads the map, never the
+    // environment again, so the scan runs once per process (#2131).
     let env: HashMap<String, String> = match millwright::process_vars() {
         Ok(vars) => vars.into_iter().collect(),
         Err(why) => {
@@ -401,6 +383,18 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
             return ExitCode::from(78);
         }
     };
+    if args.first().is_some_and(|a| a == "factory") {
+        return match factory::run(&args[1..], &factory::Env::of(env.clone())) {
+            factory::Next::Exit(code) => ExitCode::from(code),
+            factory::Next::Verb { args, stdin } => dispatch(&args, stdin, env),
+        };
+    }
+    dispatch(&args, None, env)
+}
+
+/// One of the verbs, with `stdin` as the input of one that reads it, where
+/// given, and standard input otherwise, over the settings map `main` read.
+fn dispatch(args: &[String], stdin: Option<String>, env: HashMap<String, String>) -> ExitCode {
     // The one getter of the scan's pairs: every read of a setting, the
     // operator's API root among them, goes through it.
     let get = |k: &str| env.get(k).cloned();
