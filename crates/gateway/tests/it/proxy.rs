@@ -2720,6 +2720,41 @@ async fn a_held_gaps_lock_does_not_slow_the_writer() {
     writer.await.unwrap();
 }
 
+/// Only the gateway makes the gaps lock file, when it starts. A reader or a
+/// reconcile, as root perhaps, never does: a lock file it made could be
+/// one the gateway cannot open. With none, they fail and write nothing
+/// (#2211).
+#[test]
+fn a_read_or_a_reconcile_of_the_gaps_makes_no_lock_file() {
+    let dir = records_dir("gaps-no-lock-made");
+    let path = dir.join("records.jsonl");
+    let gaps = path.with_file_name("gaps.jsonl");
+    let lock = path.with_file_name("gaps.jsonl.lock");
+    let from = "2026-11-03T10:00:00Z";
+    let lines = format!(
+        "{{\"event\":\"opened\",\"from\":\"{from}\",\"lost\":1}}\n\
+         {{\"event\":\"closed\",\"from\":\"{from}\",\"to\":\"2026-11-03T10:20:00Z\",\"lost\":4}}\n"
+    );
+    std::fs::write(&gaps, &lines).unwrap();
+
+    let read = gateway::records::read_gaps(&path);
+    assert!(!lock.exists(), "a read made the lock file: {read:?}");
+    assert!(read.is_err_and(|e| e.contains("gaps.jsonl.lock")));
+    let done =
+        gateway::records::reconcile(&path, utc(from), 10, "ann", utc("2026-11-04T09:00:00Z"));
+    assert!(!lock.exists(), "a reconcile made the lock file: {done:?}");
+    assert!(
+        matches!(&done, Err(gateway::records::Refusal::Failed(e)) if e.contains("gaps.jsonl.lock")),
+        "{done:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&gaps).unwrap(), lines);
+
+    // With the lock file the gateway made, both work.
+    gateway::records::prepare_gaps(&path).unwrap();
+    assert_eq!(gateway::records::read_gaps(&path).unwrap().len(), 1);
+    gateway::records::reconcile(&path, utc(from), 10, "ann", utc("2026-11-04T09:00:00Z")).unwrap();
+}
+
 /// A reconcile that cannot take the gaps lock within the bound fails; it
 /// does not wait without end (#2170).
 #[test]
