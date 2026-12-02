@@ -1399,3 +1399,47 @@ fn the_documented_faults_answer_in_the_code() {
     }
     assert!(checked > 40, "the faults checked: {checked}");
 }
+
+/// The other way: a fault the code nowhere says answers nothing at a
+/// real door. These doors document none of the pinned statuses, and the
+/// answer is no for each, so the check above turns red the day anyone
+/// documents one of them. The pins read the document too: if a door
+/// starts documenting a pinned status, that assertion fails first and
+/// says to take the door out (#2232).
+#[test]
+fn an_invented_fault_answers_nothing_at_a_real_door() {
+    let ops = doc_ops(&doc_text());
+    let owners = route_owners();
+    let mut texts: BTreeMap<String, String> = BTreeMap::new();
+    let mut file_of = |file: &str| {
+        texts
+            .entry(file.to_owned())
+            .or_insert_with(|| {
+                let raw = std::fs::read_to_string(root().join(file)).unwrap();
+                code_only(&raw)
+            })
+            .clone()
+    };
+    for route in [
+        "GET /host/bridge.json",
+        "GET /host/ticket/<n>",
+        "GET /host/obeya/ticket/<n>",
+    ] {
+        let own = owners
+            .get(route)
+            .unwrap_or_else(|| panic!("{route} has owners in the table"));
+        let op = ops
+            .get(route)
+            .unwrap_or_else(|| panic!("{route} is an operation in the document"));
+        for n in [409u16, 422, 503] {
+            assert!(
+                !op.statuses.contains(&n),
+                "{route} documents {n}: this pin reads a real fault, take the door out",
+            );
+            assert!(
+                !answer_of(route, n, own, &NAMED, &SHARED, &mut file_of),
+                "{route} answers {n}, which none of its code says",
+            );
+        }
+    }
+}
