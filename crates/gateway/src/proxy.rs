@@ -110,48 +110,35 @@ impl Gateway {
     /// server now (#2091): its own accept loop and HTTP/1 serving, and the
     /// arms' answers are the whole replies. A connection the caller dropped
     /// is not the gateway's error, and an accept error is not its death:
-    /// the next try answers again, as the hand-written loop did.
-    pub async fn serve(self: Arc<Self>, listener: TcpListener) {
-        let socket = match listener.into_std() {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("accept: {e}");
-                return;
-            }
-        };
+    /// the serving's own loop sleeps and accepts again inside itself, as
+    /// the hand-written loop did, so it does not return to be handed a
+    /// fresh socket. What ends the serving is the socket never reaching
+    /// that loop: each step that hands it over names itself in the error
+    /// and the command says it and exits failed, and a serving that ever
+    /// does return is said the same way (#2182).
+    pub async fn serve(self: Arc<Self>, listener: TcpListener) -> Result<(), String> {
+        let socket = listener
+            .into_std()
+            .map_err(|e| format!("socket hand-off: {e}"))?;
+        socket
+            .set_nonblocking(true)
+            .map_err(|e| format!("nonblocking mode: {e}"))?;
         let table = static_router().with_state(Arc::clone(&self));
-        loop {
-            // Serve takes its listener: every round is handed a fresh
-            // handle to this socket, in the nonblocking mode tokio wants.
-            let next = match socket.try_clone() {
-                Ok(l) => l,
-                Err(e) => {
-                    eprintln!("accept: {e}");
-                    continue;
-                }
-            };
-            if let Err(e) = next.set_nonblocking(true) {
-                eprintln!("accept: {e}");
-                continue;
-            }
-            let next = match TcpListener::from_std(next) {
-                Ok(l) => l,
-                Err(e) => {
-                    eprintln!("accept: {e}");
-                    continue;
-                }
-            };
-            if let Err(e) = axum::serve(next, table.clone().into_make_service()).await {
-                eprintln!("accept: {e}");
-            }
-        }
+        let next = TcpListener::from_std(socket).map_err(|e| format!("socket take-back: {e}"))?;
+        axum::serve(next, table.into_make_service())
+            .await
+            .map_err(|e| format!("serving stopped: {e}"))
     }
 }
 
 /// The route table (#2091). A shape, not a parse: the handler keeps
 /// [`split`] as the one owner of what a pool path is and of the refusal
 /// words. A method no arm has answers the same refusal, never a 405:
-/// the arms take any method, as `handle` always did.
+/// the arms take any method, as `handle` always did. The serving takes
+/// the connection's upgrade road, but no arm answers an upgrade ask, and
+/// hyper hands a connection to an upgrade only when an answer is a `101`,
+/// which no arm sends: the ask gets the refusal its request gets anyway
+/// (#2182, pinned in `tests/it/proxy.rs`).
 fn static_router() -> Router<Arc<Gateway>> {
     Router::new()
         .route("/{pool}/v1/{*rest}", any(h_forward))
