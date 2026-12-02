@@ -786,10 +786,14 @@ mod tests {
                 )
                 .await
                 .expect("the server writes its answer head");
-            let (mut conn, _connection) =
+            let (mut conn, connection) =
                 hyper::client::conn::http1::handshake(TokioIo::new(client_io))
                     .await
                     .expect("the handshake");
+            // The connection task drives the reads that answer the request.
+            tokio::spawn(async move {
+                let _ = connection.await;
+            });
             let req = Request::builder()
                 .method(Method::POST)
                 .uri("/v1/chat/completions")
