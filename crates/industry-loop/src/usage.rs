@@ -875,7 +875,11 @@ fn latch(seen: &mut Vec<Gap>, file: &LiveFile, gaps: &[(Gap, Option<u64>)], now:
     };
     let in_file = gaps.iter().any(|(g, _)| overlaps(g, from));
     let same_run = health.is_some_and(|h| {
-        h.unsaved == 0 && h.started.as_deref().and_then(utc_of).is_some_and(|s| s <= from)
+        h.unsaved == 0
+            && h.started
+                .as_deref()
+                .and_then(utc_of)
+                .is_some_and(|s| s <= from)
     });
     if in_file || same_run {
         seen.remove(i);

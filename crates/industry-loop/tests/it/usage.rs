@@ -802,7 +802,10 @@ fn live_json_says_whether_the_records_can_be_trusted() {
     };
     let now = now();
     let month = Utc.with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap();
-    assert_eq!(usage::records_trusted(None, path, &[], &mut Vec::new(), month, now), Ok(()));
+    assert_eq!(
+        usage::records_trusted(None, path, &[], &mut Vec::new(), month, now),
+        Ok(())
+    );
     let older = at(now, "");
     assert_eq!(
         usage::records_trusted(Some(&older), path, &[], &mut Vec::new(), month, now),
@@ -818,7 +821,8 @@ fn live_json_says_whether_the_records_can_be_trusted() {
         now,
         r#","records":{"failing":"cannot write x: No space left on device","since":"2026-10-17T12:00:00Z","lost":7}"#,
     );
-    let e = usage::records_trusted(Some(&failing), path, &[], &mut Vec::new(), month, now).unwrap_err();
+    let e =
+        usage::records_trusted(Some(&failing), path, &[], &mut Vec::new(), month, now).unwrap_err();
     assert!(
         e.contains("since 2026-10-17T12:00:00Z") && e.contains("7 lost"),
         "{e}"
@@ -828,7 +832,8 @@ fn live_json_says_whether_the_records_can_be_trusted() {
         now - chrono::TimeDelta::seconds(31),
         r#","records":{"lost":0}"#,
     );
-    let e = usage::records_trusted(Some(&stale), path, &[], &mut Vec::new(), month, now).unwrap_err();
+    let e =
+        usage::records_trusted(Some(&stale), path, &[], &mut Vec::new(), month, now).unwrap_err();
     assert!(e.contains("31 s old"), "{e}");
     let ahead = at(now + chrono::TimeDelta::seconds(31), "");
     assert!(usage::records_trusted(Some(&ahead), path, &[], &mut Vec::new(), month, now).is_err());
@@ -861,7 +866,8 @@ fn a_gap_in_the_records_holds_the_period_it_overlaps() {
         )
     );
     let across = live(r#"{"from":"2026-09-30T23:00:00Z","to":"2026-10-01T01:00:00Z","lost":2}"#);
-    let e = usage::records_trusted(Some(&across), path, &[], &mut Vec::new(), month, now).unwrap_err();
+    let e =
+        usage::records_trusted(Some(&across), path, &[], &mut Vec::new(), month, now).unwrap_err();
     assert!(e.contains("from 2026-09-30T23:00:00Z"), "{e}");
     let before = live(r#"{"from":"2026-09-20T10:00:00Z","to":"2026-09-20T11:00:00Z","lost":9}"#);
     assert_eq!(
@@ -893,7 +899,7 @@ fn a_reconciled_gap_counts_its_tokens_in_the_spend() {
         ("2026-09-20T10:00:00Z", 900),
         ("2026-10-17T12:00:00Z", 5_000),
     ] {
-        gateway::records::reconcile(&records, at(from), tokens, "ann", now()).unwrap();
+        gateway::records::reconcile(&records, at(from), tokens, "ann", now(), &[]).unwrap();
     }
     let spent = usage_db::spending(&records, now(), &mut Vec::new()).unwrap();
     assert_eq!(spent.of("alpha", false, "2026-10"), 7 + 5_000);

@@ -105,7 +105,10 @@ fn a_gap_only_the_loop_holds_is_written_with_its_reconcile() {
     };
     let (gap, tokens) = of(latched);
     assert_eq!(tokens, Some(300), "{gap:?}");
-    assert!(gap.stopped && gap.to.as_deref().is_some_and(|to| to > latched), "{gap:?}");
+    assert!(
+        gap.stopped && gap.to.as_deref().is_some_and(|to| to > latched),
+        "{gap:?}"
+    );
     let (gap, tokens) = of(lost_from);
     assert_eq!(tokens, Some(40), "{gap:?}");
     assert_eq!((gap.to.as_deref(), gap.lost), (Some(lost_to), 4), "{gap:?}");

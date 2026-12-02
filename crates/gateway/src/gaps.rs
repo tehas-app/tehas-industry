@@ -187,9 +187,9 @@ pub(crate) fn read(records: &Path) -> Result<Book, String> {
     parse(path, &mut file)
 }
 
-/// Append `event` to `file` in one write and sync it, so a gap outlives the
+/// Append `events` to `file` in one write and sync it, so a gap outlives the
 /// gateway. A last line cut off is ended first, so this one reads.
-fn put(file: &mut File, event: &Event) -> std::io::Result<()> {
+fn put(file: &mut File, events: &[Event]) -> std::io::Result<()> {
     let mut line = Vec::new();
     let len = file.metadata()?.len();
     if len > 0 {
@@ -199,8 +199,10 @@ fn put(file: &mut File, event: &Event) -> std::io::Result<()> {
             line.push(b'\n');
         }
     }
-    serde_json::to_writer(&mut line, event).map_err(std::io::Error::other)?;
-    line.push(b'\n');
+    for event in events {
+        serde_json::to_writer(&mut line, event).map_err(std::io::Error::other)?;
+        line.push(b'\n');
+    }
     file.write_all(&line)?;
     file.sync_data()
 }
@@ -264,7 +266,7 @@ pub(crate) fn append(records: &Path, event: &Event) -> Result<(), String> {
         .read(true)
         .append(true)
         .open(path)
-        .and_then(|mut file| put(&mut file, event))
+        .and_then(|mut file| put(&mut file, std::slice::from_ref(event)))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -308,12 +310,19 @@ pub fn read_gaps(records: &Path) -> Result<Vec<(Gap, Option<u64>)>, String> {
 /// oldest not yet reconciled is. The file's lock is held from the read to
 /// the append, so two at once reconcile it once, and a lock not won within
 /// [`LOCK_WAIT`] is a failure.
+///
+/// `held` is the loop's own copy of the gaps it holds the budgets for. One
+/// of them that begins at `from`, where the file has no gap that does, is a
+/// gap the file lost or never got: it is written, closed and stopped, with
+/// its reconcile, in one write. An open one, the loop's latch, ends at
+/// `at` (issue #2211).
 pub fn reconcile(
     records: &Path,
     from: DateTime<Utc>,
     tokens: u64,
     by: &str,
     at: DateTime<Utc>,
+    held: &[Gap],
 ) -> Result<Gap, Refusal> {
     let path = path(records);
     let failed = |e: std::io::Error| Refusal::Failed(format!("{}: {e}", path.display()));
@@ -323,7 +332,7 @@ pub fn reconcile(
         .open(&path);
     // Locked from the read to the append: of two at once, the second finds
     // the gap reconciled.
-    let (file, mut book, _lock) = match opened {
+    let (mut file, mut book, _lock) = match opened {
         Ok(mut file) => {
             let held = lock(&path, false).map_err(Refusal::Failed)?;
             let book = parse(&path, &mut file).map_err(Refusal::Failed)?;
@@ -333,18 +342,38 @@ pub fn reconcile(
         Err(e) => return Err(failed(e)),
     };
     let from = stamp(from);
-    if let (Some((gap, _)), Some(mut file)) = (book.due(&from, true), file) {
+    let reconciled = |from: &str| Event::Reconciled {
+        from: from.to_owned(),
+        tokens,
+        by: by.to_owned(),
+        at: stamp(at),
+    };
+    if let (Some((gap, _)), Some(file)) = (book.due(&from, true), file.as_mut()) {
         let gap = gap.clone();
-        put(
-            &mut file,
-            &Event::Reconciled {
-                from,
-                tokens,
-                by: by.to_owned(),
-                at: stamp(at),
-            },
-        )
-        .map_err(failed)?;
+        put(file, &[reconciled(&from)]).map_err(failed)?;
+        return Ok(gap);
+    }
+    let known = held.iter().find(|g| g.from == from);
+    if let Some(known) = known.filter(|_| !book.0.iter().any(|(g, _)| g.from == from)) {
+        let Some(file) = file.as_mut() else {
+            return Err(Refusal::Failed(format!(
+                "{} is missing: the gateway makes it when it starts; start it, then reconcile again",
+                path.display()
+            )));
+        };
+        let gap = Gap {
+            from: from.clone(),
+            to: Some(known.to.clone().unwrap_or_else(|| stamp(at))),
+            lost: known.lost,
+            stopped: known.stopped || known.lost == 0 || known.to.is_none(),
+        };
+        let closed = Event::Closed {
+            from: from.clone(),
+            to: gap.to.clone().unwrap_or_default(),
+            lost: gap.lost,
+            stopped: gap.stopped,
+        };
+        put(file, &[closed, reconciled(&from)]).map_err(failed)?;
         return Ok(gap);
     }
     if book.due(&from, false).is_some() {

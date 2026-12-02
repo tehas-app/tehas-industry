@@ -2195,7 +2195,7 @@ async fn records_lost_leave_a_gap_kept_until_it_is_reconciled() {
     let at = chrono::DateTime::parse_from_rfc3339("2026-11-04T09:00:00Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
-    let done = gateway::records::reconcile(&path, from, 5_000, "ann", at).unwrap();
+    let done = gateway::records::reconcile(&path, from, 5_000, "ann", at, &[]).unwrap();
     assert_eq!(done, gap.clone());
     for _ in 0..500 {
         caught_up_with(&mut caught_up, 1).await;
@@ -2285,6 +2285,7 @@ async fn a_stop_with_records_held_leaves_a_gap_to_reconcile() {
             10,
             "ann",
             utc("2026-11-04T09:00:00Z"),
+            &[],
         );
         assert!(done.is_ok(), "{n} held: {done:?}");
     }
@@ -2356,8 +2357,14 @@ async fn held_records_written_in_full_leave_nothing_that_holds() {
         "every record written"
     );
     assert!(restarted(&path).await.is_empty());
-    let again =
-        gateway::records::reconcile(&path, utc(&since), 10, "ann", utc("2026-11-04T09:00:00Z"));
+    let again = gateway::records::reconcile(
+        &path,
+        utc(&since),
+        10,
+        "ann",
+        utc("2026-11-04T09:00:00Z"),
+        &[],
+    );
     assert!(
         matches!(again, Err(gateway::records::Refusal::NoGap(_))),
         "{again:?}"
@@ -2399,7 +2406,15 @@ async fn a_reconciled_gap_leaves_the_health_under_steady_traffic() {
     };
     steady(retry).await;
     assert_eq!(watch.get().gaps.len(), 1, "{:?}", watch.get());
-    gateway::records::reconcile(&path, utc(from), 10, "ann", utc("2026-11-04T09:00:00Z")).unwrap();
+    gateway::records::reconcile(
+        &path,
+        utc(from),
+        10,
+        "ann",
+        utc("2026-11-04T09:00:00Z"),
+        &[],
+    )
+    .unwrap();
     steady(retry * 4).await;
     assert!(watch.get().gaps.is_empty(), "{:?}", watch.get());
     drop(tx);
@@ -2477,6 +2492,7 @@ fn a_torn_last_line_of_the_gaps_file_does_not_read() {
         10,
         "ann",
         utc("2026-11-04T09:00:00Z"),
+        &[],
     );
     assert!(
         matches!(done, Err(gateway::records::Refusal::Failed(_))),
@@ -2542,9 +2558,15 @@ fn a_gap_from_the_same_second_as_one_reconciled_is_kept() {
         ),
     )
     .unwrap();
-    let gap =
-        gateway::records::reconcile(&path, utc(from), 200, "bob", utc("2026-11-04T09:00:00Z"))
-            .expect("the second gap waits");
+    let gap = gateway::records::reconcile(
+        &path,
+        utc(from),
+        200,
+        "bob",
+        utc("2026-11-04T09:00:00Z"),
+        &[],
+    )
+    .expect("the second gap waits");
     assert_eq!(
         (gap.lost, gap.to.as_deref()),
         (3, Some("2026-11-03T10:40:00Z"))
@@ -2585,6 +2607,7 @@ fn two_reconciles_of_one_gap_at_once_count_one() {
                         100 + k,
                         "ann",
                         utc("2026-11-04T09:00:00Z"),
+                        &[],
                     )
                 })
             })
@@ -2720,8 +2743,14 @@ fn a_reconcile_that_cannot_take_the_gaps_lock_fails() {
     .unwrap();
     let _held = hold_gaps_lock(&path);
     let start = std::time::Instant::now();
-    let done =
-        gateway::records::reconcile(&path, utc(from), 10, "ann", utc("2026-11-04T09:00:00Z"));
+    let done = gateway::records::reconcile(
+        &path,
+        utc(from),
+        10,
+        "ann",
+        utc("2026-11-04T09:00:00Z"),
+        &[],
+    );
     assert!(
         matches!(&done, Err(gateway::records::Refusal::Failed(e)) if e.contains("lock")),
         "{done:?}"

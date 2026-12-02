@@ -1052,7 +1052,12 @@ sudo -u industry industry usage reconcile --from <time> --tokens <n> \
   --repo /var/lib/industry/settings --state /var/lib/industry/state/loop
 ```
 
-`--from` is the gap's first time, as the message names it. Two gaps may
+`--from` is the gap's first time, as the message names it. Where
+`gaps.jsonl` has no gap that begins then but the loop holds one in its own
+state (`loop.json`), as a gap the gateway could not write or one the file
+lost, the command writes that gap, closed and stopped, with its reconcile.
+The gateway makes `gaps.jsonl` when it starts: with the file missing the
+command exits 1, and you start the gateway first. Two gaps may
 begin in the same second, as across a restart: `--from` then names the
 oldest still waiting, and running it again reconciles the next. The
 command appends a line with the tokens, who ran it and when. Who is a
@@ -1073,11 +1078,12 @@ written unless it exits 0. Its exit statuses:
 - 78: the settings are malformed, or name no records file the loop reads.
 - 64: `--from` is not a time, `--tokens` is not a count of 0 or more, or
   `--from` begins no closed gap waiting to be reconciled (one already
-  reconciled, or one closed with none lost, included).
+  reconciled, or one closed with none lost, included) and none the loop
+  holds.
 - 75: the gap is still open, as the gateway is still losing records. Free
   the disk and try again once it writes again.
-- 1: `gaps.jsonl` cannot be read or written, or its lock was held by
-  another for over 2 seconds.
+- 1: `gaps.jsonl` cannot be read or written, is missing where the loop
+  holds the gap, or its lock was held by another for over 2 seconds.
 
 **The loop says `.../gaps.jsonl line <n>: ...: the budget is held until
 the gaps file reads`.** A line of the gaps file does not read, most often
