@@ -461,7 +461,11 @@ fn static_router<M: Model + 'static>() -> Router<Arc<App<M>>> {
         .route("/crates/{*rest}", any(h_plain))
         .route("/vendor/{*rest}", any(h_plain))
         // The api side as one arm: the table says which paths are calls,
-        // `App::api` says what each one answers (#2091).
+        // `App::api` says what each one answers (#2091). The catch-all
+        // takes no empty rest, so the api word alone is named as well:
+        // the hand-written branch read it as an empty factory and gave
+        // the api's 404, not the page's.
+        .route("/api/", any(h_api))
         .route("/api/{*rest}", any(h_api))
         .fallback(|| async { page_gone() })
 }
