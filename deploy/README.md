@@ -1555,7 +1555,8 @@ the owner's steps, done once and again for each new Obeya release:
 
    ```toml
    [obeya.release]
-   tag = "v1.0.0"               # the release of tehas-obeya to run
+   tag = "v1.0.0-rc.1"           # the release of tehas-obeya to run: the one
+                                 # this industry names, industry::COMPATIBLE_OBEYA
    key = "obeya-minisign.pub"   # the file of step 1, in this repository
    ```
 
@@ -1564,8 +1565,11 @@ the owner's steps, done once and again for each new Obeya release:
    `v1.0.0-alpha.1` (the lowest Obeya industry 2.0 runs), and a file that
    is not there; `obeya create` refuses a file that holds no public key. The
    pair is exact: industry runs the one Obeya release it names, and `obeya
-   create` stops with 78 on any other tag, naming the release to set
-   (tehas-industry#2105; tehas-e2e's manifest records the sets).
+   create` stops with 78 on any other tag, naming the release to set. The
+   two move together at each Obeya release: `industry::COMPATIBLE_OBEYA`
+   names it, the one owner of that fact, and the settings repository pins
+   the same tag in the same change (tehas-industry#2105; tehas-e2e's
+   manifest records the sets).
 3. Run it:
 
    ```
