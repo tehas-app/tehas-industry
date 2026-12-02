@@ -22,13 +22,9 @@
 //! the list's reader takes the base URL as a parameter, so nothing else
 //! of the shape changes.
 
-use hyper_util::client::legacy::Client;
-use hyper_util::rt::TokioExecutor;
-
+use super::ask::{self, Asker};
 use super::*;
 use crate::view_list;
-
-type Asker = Client<net::Https, Full<Bytes>>;
 
 /// The part industry's list poll asks today.
 const PART: &str = "obeya";
@@ -216,19 +212,13 @@ impl Kept {
 
     /// Logs a failed ask by its kind only, and only when the kind changes.
     fn fault(&self, part: &str, fault: Option<String>) {
-        let mut faults = lock(&self.faults);
-        match fault {
-            Some(kind) if faults.get(part) != Some(&kind) => {
-                eprintln!("industry-workshop: {part}'s view list: {kind}");
-                faults.insert(part.to_owned(), kind);
-            }
-            Some(_) => {}
-            None => {
-                if faults.remove(part).is_some() {
-                    eprintln!("industry-workshop: {part}'s view list is read again");
-                }
-            }
-        }
+        ask::fault_said(
+            &self.faults,
+            part,
+            fault,
+            |part, kind| format!("industry-workshop: {part}'s view list: {kind}"),
+            |part| format!("industry-workshop: {part}'s view list is read again"),
+        );
     }
 
     /// Logs the views this read left out, when they are not the set left
@@ -326,7 +316,7 @@ impl App {
         if self.obeya.get().is_none() {
             return;
         }
-        let client: Asker = Client::builder(TokioExecutor::new()).build(net::https());
+        let client = asker();
         loop {
             self.view_lists_round(&client).await;
             tokio::time::sleep(view_list::POLL).await;
@@ -348,43 +338,21 @@ impl App {
 
 async fn ask_view_list(client: &Asker, o: &workshop_sync::obeya::ObeyaAccess) -> Ask {
     let failed = |kind: &str| Ask::Failed(kind.to_owned());
-    // Told no door, nothing is asked, as the fragment poll guards.
-    let Some(door) = o.door() else {
-        return failed("no door");
-    };
-    let Ok(req) = Request::get(format!("http://{door}/view-list"))
-        .header(header::HOST, o.authority())
-        .body(Full::new(Bytes::new()))
-    else {
-        return failed("cannot ask");
-    };
+    // The list is a public document: the key does not go with the ask.
+    let raw = ask::ask_obeya(
+        client,
+        o,
+        "/view-list",
+        false,
+        view_list::BODY_MAX,
+        view_list::TIMEOUT,
+    )
+    .await;
     // Each way the ask itself fails carries its Ask already, with a word
     // of its own, so no two ways that treat the kept list differently
     // can say the same kind and go unsaid.
-    let answer = async {
-        let Ok(resp) = client.request(req).await else {
-            return Err(failed("refused"));
-        };
-        let status = resp.status();
-        match Limited::new(resp.into_body(), view_list::BODY_MAX)
-            .collect()
-            .await
-        {
-            Ok(body) => Ok((status, body.to_bytes())),
-            // A body over the cap is the part serving what no reader can
-            // hold: a refusal of the whole body, like a malformed one, so
-            // its views go. A body that breaks mid-read is the ask
-            // failing, and the last good list stays.
-            Err(e) if e.is::<http_body_util::LengthLimitError>() => {
-                Err(Ask::Refused("too large".to_owned()))
-            }
-            Err(_) => Err(failed("broken body")),
-        }
-    };
-    match tokio::time::timeout(view_list::TIMEOUT, answer).await {
-        Err(_) => failed("timeout"),
-        Ok(Err(ask)) => ask,
-        Ok(Ok((StatusCode::OK, body))) => match view_list::read(&body) {
+    match raw {
+        ask::Raw::Ok(body) => match view_list::read(&body) {
             Ok(read) => Ask::Read(read),
             // The fault names the kind only, never the body, as the
             // fragment poll logs its kind only: a body that changes each
@@ -393,8 +361,18 @@ async fn ask_view_list(client: &Asker, o: &workshop_sync::obeya::ObeyaAccess) ->
             Err(view_list::Refused::Malformed(_)) => Ask::Refused("malformed".to_owned()),
             Err(view_list::Refused::Text) => Ask::Refused("unreadable".to_owned()),
         },
-        Ok(Ok((StatusCode::NOT_FOUND, _))) => Ask::NotServed,
-        Ok(Ok((status, _))) => Ask::Failed(format!("status {}", status.as_u16())),
+        ask::Raw::NotFound => Ask::NotServed,
+        // A body over the cap is the part serving what no reader can
+        // hold: a refusal of the whole body, like a malformed one, so
+        // its views go. A body that breaks mid-read is the ask
+        // failing, and the last good list stays.
+        ask::Raw::TooLarge => Ask::Refused("too large".to_owned()),
+        ask::Raw::BrokenBody => failed("broken body"),
+        ask::Raw::CannotAsk => failed("cannot ask"),
+        ask::Raw::Timeout => failed("timeout"),
+        ask::Raw::Refused => failed("refused"),
+        ask::Raw::NoDoor => failed("no door"),
+        ask::Raw::Status(status) => failed(&format!("status {status}")),
     }
 }
 

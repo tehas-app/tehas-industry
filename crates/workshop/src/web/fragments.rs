@@ -10,12 +10,8 @@
 //! reach each other directly. The key stays on the host's bridge, whatever
 //! `[obeya] url`'s scheme.
 
-use hyper_util::client::legacy::Client;
-use hyper_util::rt::TokioExecutor;
-
+use super::ask::{self, Asker};
 use super::*;
-
-type Asker = Client<net::Https, Full<Bytes>>;
 
 impl App {
     /// Asks Obeya for each factory's fragment now, and every
@@ -25,7 +21,7 @@ impl App {
         if self.obeya.get().is_none() {
             return;
         }
-        let client: Asker = Client::builder(TokioExecutor::new()).build(net::https());
+        let client = asker();
         loop {
             self.fragments_round(&client).await;
             tokio::time::sleep(fragment::POLL).await;
@@ -35,8 +31,7 @@ impl App {
     /// One round of [`App::keep_fragments`], for a test that will not wait
     /// for the poll.
     pub async fn read_fragments(&self) {
-        let client: Asker = Client::builder(TokioExecutor::new()).build(net::https());
-        self.fragments_round(&client).await;
+        self.fragments_round(&asker()).await;
     }
 
     async fn fragments_round(&self, client: &Asker) {
@@ -65,19 +60,13 @@ impl App {
     /// body, and only when the kind changes, so a poll that stays broken
     /// says so once and not every round.
     fn fragment_fault(&self, f: &str, fault: Option<String>) {
-        let mut faults = lock(&self.fragment_faults);
-        match fault {
-            Some(kind) if faults.get(f) != Some(&kind) => {
-                eprintln!("industry-workshop: {f}: Obeya's bridge fragment: {kind}");
-                faults.insert(f.to_owned(), kind);
-            }
-            Some(_) => {}
-            None => {
-                if faults.remove(f).is_some() {
-                    eprintln!("industry-workshop: {f}: Obeya's bridge fragment is read again");
-                }
-            }
-        }
+        ask::fault_said(
+            &self.fragment_faults,
+            f,
+            fault,
+            |f, kind| format!("industry-workshop: {f}: Obeya's bridge fragment: {kind}"),
+            |f| format!("industry-workshop: {f}: Obeya's bridge fragment is read again"),
+        );
     }
 }
 
@@ -91,36 +80,28 @@ enum Ask {
 
 async fn ask_fragment(client: &Asker, o: &workshop_sync::obeya::ObeyaAccess, f: &str) -> Ask {
     let failed = |kind: &str| Ask::Failed(kind.to_owned());
-    // Told no door, nothing is asked: no key goes where it was not meant to.
-    let Some(door) = o.door() else {
-        return failed("no door");
-    };
-    let Ok(req) = Request::get(format!("http://{door}/bridge/{f}.json"))
-        .header(header::HOST, o.authority())
-        .header("x-industry-obeya", o.key())
-        .body(Full::new(Bytes::new()))
-    else {
-        return failed("malformed");
-    };
-    let answer = async {
-        let Ok(resp) = client.request(req).await else {
-            return Err("refused");
-        };
-        let status = resp.status();
-        let body = Limited::new(resp.into_body(), fragment::BODY_MAX)
-            .collect()
-            .await
-            .map_err(|_| "malformed")?
-            .to_bytes();
-        Ok((status, body))
-    };
-    match tokio::time::timeout(fragment::TIMEOUT, answer).await {
-        Err(_) => failed("timeout"),
-        Ok(Err(kind)) => failed(kind),
-        Ok(Ok((StatusCode::OK, body))) => {
+    let raw = ask::ask_obeya(
+        client,
+        o,
+        &format!("/bridge/{f}.json"),
+        true,
+        fragment::BODY_MAX,
+        fragment::TIMEOUT,
+    )
+    .await;
+    match raw {
+        ask::Raw::Ok(body) => {
             fragment::read(&body, f, now()).map_or_else(|| failed("malformed"), Ask::Read)
         }
-        Ok(Ok((StatusCode::NOT_FOUND, _))) => Ask::NotServed,
-        Ok(Ok((status, _))) => Ask::Failed(format!("status {}", status.as_u16())),
+        // Obeya answers 404 for it, which the round reads as not served.
+        ask::Raw::NotFound => Ask::NotServed,
+        // A body over the cap or broken mid-read reads as malformed here,
+        // and a request that could not be made: the last good fragment
+        // ages out under any of them.
+        ask::Raw::TooLarge | ask::Raw::BrokenBody | ask::Raw::CannotAsk => failed("malformed"),
+        ask::Raw::Timeout => failed("timeout"),
+        ask::Raw::Refused => failed("refused"),
+        ask::Raw::NoDoor => failed("no door"),
+        ask::Raw::Status(status) => Ask::Failed(format!("status {status}")),
     }
 }
