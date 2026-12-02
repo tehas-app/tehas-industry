@@ -111,6 +111,32 @@ pub fn limit_to_send(allowance: &Allowance, last: Option<Sent>, now: Seconds) ->
     })
 }
 
+/// One factory of a pool as its limits are fitted under the ceiling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// The cycles its allowance gives it.
+    pub wanted: u32,
+    /// The cycles of the limit it holds now, while that lasts.
+    pub holds: Option<u32>,
+    /// A reduction sent to it this turn was not confirmed.
+    pub unconfirmed: bool,
+}
+
+/// The cycles of `limit` while it lasts at `now`.
+pub fn holds(_limit: &factory_api::Limit, _now: Seconds) -> Option<u32> {
+    None
+}
+
+/// Whether a limit of `cycles` gives fewer than the factory holds now.
+pub fn is_reduction(_cycles: u32, _holds: Option<u32>) -> bool {
+    false
+}
+
+/// The cycles each factory of a pool may be sent, in the order given.
+pub fn fit(_ceiling: u32, places: &[Place]) -> Vec<u32> {
+    places.iter().map(|p| p.wanted).collect()
+}
+
 /// The hold reason the factory shows, from the industry's side.
 pub fn reason(why: Why) -> &'static str {
     match why {

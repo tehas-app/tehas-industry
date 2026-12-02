@@ -2048,6 +2048,117 @@ async fn a_limit_that_was_not_set_is_tried_again_next_turn() {
     assert_eq!(m.sent["a"].at, T + 30);
 }
 
+/// Pool ceiling 1. a holds a limit of 1 until `until` and has nothing
+/// waiting, so it is reduced to 0, and setting it fails. b holds a limit of
+/// 0 and has an issue waiting, so it would get the slot.
+fn a_reduction_that_fails(until: &str) -> Fake {
+    let fake = Fake::default().with("a", machine()).with("b", machine());
+    fake.set("a", |m| {
+        m.status = status(|v| v["demand"]["waiting"] = json!(0));
+        m.shown = shown(&json!({"state": "ok", "cycles": 1, "plan": true, "until": until}));
+        m.limit = failed(1, "tehas: limit: cannot write");
+    });
+    fake.set("b", |m| {
+        m.shown = shown(&json!({"state": "ok", "cycles": 0, "plan": true, "until": "2030-01-01T00:00:00Z"}));
+    });
+    fake
+}
+
+/// The limits set on `name` above 0 cycles.
+fn raised(calls: &[String], name: &str) -> Vec<String> {
+    let set = format!("{name}: limit set --cycles ");
+    calls
+        .iter()
+        .filter(|c| c.strip_prefix(&set).is_some_and(|r| !r.starts_with("0 ")))
+        .cloned()
+        .collect()
+}
+
+/// The issue's case: a's reduction failed and its limit of 1 lasts, so the
+/// one slot is not given to b as well.
+#[tokio::test]
+async fn an_unconfirmed_reduction_holds_the_increase_it_would_pay_for() {
+    let fake = a_reduction_that_fails("2030-01-01T00:00:00Z");
+    let s = settings(1, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert!(raised(&calls, "b").is_empty(), "{calls:?}");
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"a: limit not set: exit 1: tehas: limit: cannot write".to_owned()),
+        "{log:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: a's reduction not confirmed".to_owned()),
+        "{log:?}"
+    );
+    assert!(!m.sent.contains_key("b"), "b's limit is given next turn");
+}
+
+#[tokio::test]
+async fn a_reduction_confirmed_next_turn_gives_the_increase() {
+    let fake = a_reduction_that_fails("2030-01-01T00:00:00Z");
+    let s = settings(1, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(raised(&fake.take(), "b").is_empty());
+
+    fake.set("a", |m| {
+        m.limit = ok(&json!({}));
+        m.shown = shown(&json!({"state": "ok", "cycles": 0, "plan": true, "until": "2030-01-01T00:00:00Z"}));
+    });
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    let calls = fake.take();
+    assert!(
+        calls.contains(&format!("b: {}", limit(1, "room given"))),
+        "{calls:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("held at")), "{log:?}");
+    assert_eq!(m.sent["b"].cycles, 1);
+}
+
+#[tokio::test]
+async fn a_reduction_that_keeps_failing_frees_its_cycles_when_its_limit_expires() {
+    // T + 60.
+    let fake = a_reduction_that_fails("2027-01-15T08:01:00Z");
+    let s = settings(1, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(raised(&fake.take(), "b").is_empty());
+
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    let calls = fake.take();
+    assert!(
+        log.contains(&"a: limit not set: exit 1: tehas: limit: cannot write".to_owned()),
+        "{log:?}"
+    );
+    assert!(
+        calls.contains(&format!("b: {}", limit(1, "room given"))),
+        "{calls:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("held at")), "{log:?}");
+}
+
+/// Free capacity is given in the same turn as before, whatever failed.
+#[tokio::test]
+async fn an_increase_that_fits_beside_a_failed_reduction_is_sent_at_once() {
+    let fake = a_reduction_that_fails("2030-01-01T00:00:00Z");
+    let s = settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert!(
+        calls.contains(&format!("b: {}", limit(1, "room given"))),
+        "{calls:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("held at")), "{log:?}");
+    assert_eq!(m.sent["b"].cycles, 1);
+}
+
 #[tokio::test]
 async fn no_container_is_no_answer() {
     let fake = Fake::default();
