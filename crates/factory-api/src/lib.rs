@@ -324,8 +324,11 @@ impl Status {
         read_answer(shown, stdout, Status::parse)
     }
 
+    /// The host's pause flag is the only pause switch: tehas 2.0 does not
+    /// pause on the tehas:pause label, so the label field is parsed and
+    /// never consulted.
     pub fn is_paused(&self) -> bool {
-        self.paused.local || self.paused.label
+        self.paused.local
     }
 
     /// When the newest running cycle started.

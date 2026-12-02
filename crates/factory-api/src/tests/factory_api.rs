@@ -192,14 +192,14 @@ fn status_parses_the_spec_example() {
 }
 
 #[test]
-fn either_pause_pauses() {
+fn the_host_flag_pauses_and_the_label_does_not() {
     assert!(
         status_with(|v| v["paused"]["local"] = json!(true))
             .unwrap()
             .is_paused()
     );
     assert!(
-        status_with(|v| v["paused"]["label"] = json!(true))
+        !status_with(|v| v["paused"]["label"] = json!(true))
             .unwrap()
             .is_paused()
     );
@@ -216,10 +216,10 @@ fn pause_label_left_out_is_false() {
 }
 
 #[test]
-fn pause_label_keeps_its_value() {
+fn pause_label_keeps_its_value_and_pauses_nothing() {
     let s = status_with(|v| v["paused"]["label"] = json!(true)).unwrap();
     assert!(s.paused.label);
-    assert!(s.is_paused());
+    assert!(!s.is_paused());
 }
 
 #[test]
