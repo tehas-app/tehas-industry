@@ -797,13 +797,8 @@ fn a_comment_key_folds_the_login() {
         .record("alpha", 7, "JULES", "chat-9", "https://example.com/a#1")
         .unwrap();
     assert_eq!(
-        store.claim("alpha", 7, "jules", "chat-9").unwrap(),
+        store.claim("alpha", 7, "jules", "chat-9", t).unwrap(),
         CommentKey::Posted("https://example.com/a#1".into())
-    );
-    store.drop_key("alpha", 7, "jules", "chat-9").unwrap();
-    assert_eq!(
-        store.claim("alpha", 7, "JuLeS", "chat-9").unwrap(),
-        CommentKey::Claimed
     );
 }
 

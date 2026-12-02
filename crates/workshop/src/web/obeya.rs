@@ -36,8 +36,9 @@ pub const BOARD_STALE: &str =
 /// A filing pressed again while GitHub may still be making the first one.
 const FILING_UNDER_WAY: &str =
     "The last press may still be filing this ticket. Look for it before pressing File again.";
-/// A comment with this key was pressed and has no url yet: its press may
-/// still be on its way, so the repeat posts nothing.
+/// A comment with this key was pressed and has no url yet, inside the
+/// pending window: its press may still be on its way, so the repeat posts
+/// nothing. Past the window the claim is taken over and a press may go.
 const KEY_ON_WAY: &str = "The comment with that key is already on its way.";
 /// How long an Obeya comment key may be, in bytes once trimmed.
 const COMMENT_KEY_MAX: usize = 200;
@@ -1484,8 +1485,10 @@ impl App {
     /// only when the request says it answers; otherwise the answer is 409
     /// with the ask, so Obeya can offer its choices. With a `key`, Obeya's
     /// own id for the press: a repeat of the same person, ticket and key
-    /// answers the first press's url and posts nothing more, while a
-    /// comment without a key presses every time, as before.
+    /// answers the first press's url and posts nothing more, a repeat of a
+    /// press with no end yet posts nothing while the claim is fresh and
+    /// answers 409, and a claim past the pending window presses again,
+    /// while a comment without a key presses every time, as before.
     async fn obeya_comment<B>(
         &self,
         f: &str,
@@ -1571,7 +1574,7 @@ impl App {
                     &json!({ "error": ASK_WAITS, "ask": ask }),
                 );
             }
-            match self.store.claim(f, number, login, key) {
+            match self.store.claim(f, number, login, key, now()) {
                 // The comment was posted: its own address answers, and
                 // GitHub is not pressed again.
                 Ok(CommentKey::Posted(url)) => {
