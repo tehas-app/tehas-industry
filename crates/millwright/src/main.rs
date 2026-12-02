@@ -386,12 +386,20 @@ fn main() -> ExitCode {
 /// One of the verbs, with `stdin` as the input of one that reads it, where
 /// given, and standard input otherwise.
 fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
+    // The whole environment through the one reader before a verb runs: a
+    // millwright setting that is not UTF-8 stops every verb here with 78,
+    // naming it and never printing its value, before a parse or a read
+    // (IND-G10 A7, #2013).
+    if let Err(why) = millwright::process_vars() {
+        eprintln!("{why}");
+        return ExitCode::from(78);
+    }
     // Their own usage and exit codes, the scripts': their settings come from
     // the environment `mw-env.sh` left, not from flags.
     match args.split_first().map(|(v, r)| (v.as_str(), r)) {
         Some(("mem", rest)) => return mem_verb(rest),
         Some(("reserved", rest)) => {
-            return ExitCode::from(reserved::run(rest, &|k| std::env::var(k).ok(), &held_line));
+            return ExitCode::from(reserved::run(rest, &|k| millwright::setting(k), &held_line));
         }
         Some(("file-issue", rest)) => return file_issue_verb(rest),
         Some(("industry", rest)) => {
@@ -406,11 +414,11 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
         }
         Some(("audit-agent", rest)) => {
             return ExitCode::from(millwright::audit_agent::run(rest, |k| {
-                std::env::var(k).ok()
+                millwright::setting(k)
             }));
         }
         Some(("pseudonym", rest)) => {
-            let places = pseudonym::Places::read(|k| std::env::var(k).ok());
+            let places = pseudonym::Places::read(|k| millwright::setting(k));
             return ExitCode::from(pseudonym::run(rest, &places));
         }
         _ => {}
@@ -438,7 +446,7 @@ fn mem_verb(args: &[String]) -> ExitCode {
     let subjects = mem::subject::SiteSubjects::new(tehas_ports::Actor::Operator, move |repo| {
         operator.site(repo)
     });
-    let done = mem::Settings::read(|k| std::env::var(k).ok())
+    let done = mem::Settings::read(|k| millwright::setting(k))
         .and_then(|s| mem::run(args, &s, &subjects, &mut std::io::stderr()));
     match done {
         Ok(out) => {
@@ -458,7 +466,7 @@ fn mem_verb(args: &[String]) -> ExitCode {
 /// The settings come first, so a missing one stops even a malformed call
 /// before anything is read (rule 2), as the script did.
 fn file_issue_verb(args: &[String]) -> ExitCode {
-    let settings = match file_issue::Settings::read(|k| std::env::var(k).ok()) {
+    let settings = match file_issue::Settings::read(|k| millwright::setting(k)) {
         Ok(s) => s,
         Err(why) => {
             eprintln!("millwright: {why}");
@@ -469,7 +477,7 @@ fn file_issue_verb(args: &[String]) -> ExitCode {
         eprintln!("{}", file_issue::USAGE);
         return ExitCode::from(file_issue::BAD_USAGE);
     };
-    if let Some(why) = file_issue::refused_in_audit(&verb, |k| std::env::var(k).ok()) {
+    if let Some(why) = file_issue::refused_in_audit(&verb, |k| millwright::setting(k)) {
         eprintln!("{why}");
         return ExitCode::from(file_issue::IN_AUDIT);
     }

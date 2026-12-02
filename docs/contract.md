@@ -1934,6 +1934,21 @@ or later.
 Removed names, in `retired.names`: `NO_SUCH_VERB`, `NO_VERB`,
 `AnswerRefused::NoVerb` and `DiskUnread`.
 
+### The millwright's helper stops on a setting that is not UTF-8
+
+`industry-millwright` read its environment with calls that panicked on a
+variable whose name or value is not UTF-8, or read such a variable as
+unset, and the panic printed that name or value on standard error, where
+a pass's transcript keeps it. From 2.1 every verb reads its `MW_`
+settings through one helper, and such a setting stops the verb with exit
+78, naming it and never printing its value. `industry-millwright` is
+internal (see "What is internal"); this is here because an operator sees
+it.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A variable whose name starts with `MW_` and whose name or value is not UTF-8 stops every verb with exit 78 and `industry-millwright: the variable "<name>" is not UTF-8: the millwright's settings must be, so nothing starts until it is set again or unset`, which never prints the value. Read as unset, a key such as `MW_SSH_KEY` would have let ssh run without it, and `file-issue` in an audit's agent would not refuse a write when `MW_AUDIT` is such a value. Any other such variable is left out, unsaid, as if unset. `audit-agent` still covers a path such a variable names, UTF-8 or not, and passes only UTF-8 variables to the agent | exit status, log line | Operators and the millwright's agent. A pass with only UTF-8 variables runs as before |
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

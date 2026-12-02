@@ -45,7 +45,7 @@ pub struct Operator {
 
 impl Default for Operator {
     fn default() -> Self {
-        Operator::new(GhLogin::new(), std::env::var(API_SETTING).ok())
+        Operator::new(GhLogin::new(), crate::setting(API_SETTING))
     }
 }
 

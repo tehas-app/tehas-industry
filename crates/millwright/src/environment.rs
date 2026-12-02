@@ -69,3 +69,11 @@ pub fn unicode_vars(
 pub fn process_vars() -> Result<Vec<(String, String)>, NotUnicode> {
     unicode_vars(std::env::vars_os())
 }
+
+/// One setting by name: the value when set and Unicode, `None` when unset.
+/// A value that is not Unicode is `None` here, unsaid: the verb does not
+/// run on one at all, since [`process_vars`] at its edge stopped it. A
+/// verb's getter reads through this, never through `std::env::var` (#2013).
+pub fn setting(name: &str) -> Option<String> {
+    std::env::var_os(name).and_then(|v| v.into_string().ok())
+}
