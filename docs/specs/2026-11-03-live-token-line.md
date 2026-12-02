@@ -69,6 +69,21 @@ token budgets hold while `records` says `failing`, and while `live.json` is
 more than 30 seconds from its clock: a gateway that cannot write beside its
 records, as on a full disk, cannot write this file either.
 
+Records lost past that bound leave a gap (issue #2170). The first record
+lost opens it, from the failure's `since`; the first write that works again
+closes it. Each is a line of `gaps.jsonl` beside the records, appended and
+synced, and read back when the gateway starts, so a gap outlives a restart.
+`records` carries every gap not yet reconciled as `"gaps":[{"from":...,
+"to":...,"lost":n}]`, with no `to` while it is open; `failing`, `held` and
+`lost` keep their meaning and clear when writing works again. A gap that
+reaches into the period a budget is read for holds it, the day budgets of
+the month too, until a person reconciles it with `industry usage reconcile
+--from <time> --tokens <n>`: that appends a line naming the gap, the
+tokens, who ran it and when, and the gateway lets the gap go from
+`live.json` within seconds. The reconciled tokens count against every
+budget, on the day the gap began or the month's first day. A gap that ended
+before the period holds nothing.
+
 ### Gate: `live --json`
 
 A new exact request. It prints one JSON line a second, flushed, until its

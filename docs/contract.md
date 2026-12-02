@@ -538,7 +538,7 @@ whatever uses it.
   others): tehas owns them, in `host/labels.tsv`.
 - The markers industry only reads: `<!-- tehas:park ...` and
   `<!-- pi-rukas:handoff ...`. They are tehas's and pi-rukas's.
-- State and store shapes, the gateway's records file, the archive's layout
+- State and store shapes, the gateway's records file and its gaps file, the archive's layout
   under `[archive] dir`, `remanufacture-<project>.json`.
 - `remanufacture count --json`. Its one reader is the
   millwright-remanufacture skill, which ships in the same release, so it has

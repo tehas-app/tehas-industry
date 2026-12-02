@@ -983,6 +983,30 @@ space there; the gateway tries the records it holds again every 5 seconds,
 and the hold lifts on the loop's next turn after they are written. A
 gateway that is stopped holds the budgets the same way until it starts.
 
+**The loop says `records lost from <time> to <time> (<n>): the budget is
+held until the gap is reconciled`.** The gateway could not write its records
+for so long that it held 1024 of them and lost the rest. The requests were
+answered, so their tokens were spent and no record counts them. The gateway
+keeps each such gap in `gaps.jsonl` beside its records, past a restart, and
+`live.json` names those not yet reconciled. A gap that reaches into this
+month holds every factory's and pool's budget, the day budgets too, until a
+person says what it cost. Estimate the tokens from the gap's length and the
+mesh's usual rate (Token use shows the hours around it), then run, as the
+gateway's user:
+
+```
+sudo -u industry industry usage reconcile --from <time> --tokens <n> \
+  --repo /var/lib/industry/settings --state /var/lib/industry/state/loop
+```
+
+`--from` is the gap's first time, as the message names it. The command
+appends a line with the tokens, who ran it and when. The tokens count
+against every factory's and pool's budget on the day the gap began, since a
+lost record names no one. The hold lifts within a few seconds, on the
+loop's next turn. A `--from` that begins no closed gap waiting to be
+reconciled exits 78, and so does a gap still open: free the disk first. A
+gap that ended before this month holds nothing.
+
 **The gateway's records files.** Past 64 MiB the gateway renames
 `records.jsonl` to `records-<UTC stamp>.jsonl` beside it and starts a new one.
 A file that cannot be renamed keeps taking records up to 128 MiB, and past

@@ -302,7 +302,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   positive integer exits 64
   usage reconcile a person's account of a gap in the gateway's records:
                   records it lost when it could not write them, from the
-                  time its failure began (--from, as the hold names it,
+                  time its failure began (--from, as the loop names it,
                   RFC 3339) to when it wrote again. A gap that reaches into
                   this month holds every budget, the day budgets too, until
                   it is reconciled. Appends to gaps.jsonl beside the
