@@ -2052,7 +2052,7 @@ async fn records_lost_leave_a_gap_kept_until_it_is_reconciled() {
     let since = health.since.clone().expect("a failure has a start");
     assert_eq!(
         health.gaps,
-        [gateway::gaps::Gap {
+        [gateway::records::Gap {
             from: since.clone(),
             to: None,
             lost: 2
@@ -2104,7 +2104,7 @@ async fn records_lost_leave_a_gap_kept_until_it_is_reconciled() {
     let at = chrono::DateTime::parse_from_rfc3339("2026-11-04T09:00:00Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
-    let done = gateway::gaps::reconcile(&path, from, 5_000, "ann", at).unwrap();
+    let done = gateway::records::reconcile(&path, from, 5_000, "ann", at).unwrap();
     assert_eq!(done, gap.clone());
     for _ in 0..500 {
         caught_up_with(&mut caught_up, 1).await;
@@ -2115,7 +2115,7 @@ async fn records_lost_leave_a_gap_kept_until_it_is_reconciled() {
     assert!(watch.get().gaps.is_empty(), "{:?}", watch.get());
     assert_eq!(gap_events(&path), ["opened", "closed", "reconciled"]);
     assert_eq!(
-        gateway::gaps::reconciled(&path).unwrap(),
+        gateway::records::reconciled(&path).unwrap(),
         [(gap.clone(), 5_000)]
     );
     drop(tx);

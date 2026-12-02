@@ -453,7 +453,7 @@ async fn a_gap_in_the_records_holds_the_budgets_until_it_is_reconciled() {
     .unwrap();
     let at = chrono::DateTime::from_timestamp(T, 0).unwrap();
     let start = chrono::DateTime::from_timestamp(T - 7200, 0).unwrap();
-    gateway::gaps::reconcile(&records, start, BUDGET_TOKENS - 2, "ann", at).unwrap();
+    gateway::records::reconcile(&records, start, BUDGET_TOKENS - 2, "ann", at).unwrap();
     live("");
     let log = tick(&fake, &s, None, &UsageDb, &mut Memory::default(), T).await;
     assert!(!held(&log), "1 + 998 is under 1000: {log:?}");

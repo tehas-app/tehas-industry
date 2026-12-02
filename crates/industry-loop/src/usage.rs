@@ -12,8 +12,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
-use gateway::gaps::Gap;
-use gateway::records::{Key, Record, Span, Tokens, Total, span_at};
+use gateway::records::{Gap, Key, Record, Span, Tokens, Total, span_at};
 use serde::{Deserialize, Serialize};
 pub use wire::usage::{
     Answer, Flight, Flow, Group, IssueTokens, LIVE_SECONDS, LiveLine, NO_PERSON, Seconds,
@@ -328,7 +327,7 @@ impl Spending {
     /// The tokens a person reconciled `gaps` with, each gap that overlaps
     /// the period from `start` on the day it began, or on `start`'s day
     /// when it began before.
-    pub fn add_reconciled(&mut self, gaps: Vec<(Gap, u64)>, start: DateTime<Utc>) {
+    pub(crate) fn add_reconciled(&mut self, gaps: Vec<(Gap, u64)>, start: DateTime<Utc>) {
         for (gap, tokens) in gaps {
             if !overlaps(&gap, start) {
                 continue;

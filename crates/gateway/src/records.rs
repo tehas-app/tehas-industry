@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
-use crate::gaps::{self, Event, Gap};
+use crate::gaps::{self, Event};
+/// The gaps in the records (`gaps.jsonl`), for `Health` and for the readers
+/// and the person who reconciles them.
+pub use crate::gaps::{Gap, Refusal, reconcile, reconciled};
 use crate::usage::Usage;
 
 /// One line of the records file. The fields with `serde(default)` are

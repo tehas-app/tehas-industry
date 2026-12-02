@@ -871,7 +871,7 @@ pub fn spending(records: &Path, now: DateTime<Utc>) -> Result<Spending, String> 
         ));
     }
     let mut spending = store.spent_since(&month)?;
-    spending.add_reconciled(gateway::gaps::reconciled(records)?, start);
+    spending.add_reconciled(gateway::records::reconciled(records)?, start);
     Ok(spending)
 }
 

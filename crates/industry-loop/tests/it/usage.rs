@@ -893,7 +893,7 @@ fn a_reconciled_gap_counts_its_tokens_in_the_spend() {
         ("2026-09-20T10:00:00Z", 900),
         ("2026-10-17T12:00:00Z", 5_000),
     ] {
-        gateway::gaps::reconcile(&records, at(from), tokens, "ann", now()).unwrap();
+        gateway::records::reconcile(&records, at(from), tokens, "ann", now()).unwrap();
     }
     let spent = usage_db::spending(&records, now()).unwrap();
     assert_eq!(spent.of("alpha", false, "2026-10"), 7 + 5_000);

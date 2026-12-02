@@ -1063,7 +1063,7 @@ fn usage_reconcile(from: DateTime<Utc>, tokens: u64, repo: &Path, state: &Path) 
         }
     };
     let by = asked_by();
-    match gateway::gaps::reconcile(&records, from, tokens, &by, Utc::now()) {
+    match gateway::records::reconcile(&records, from, tokens, &by, Utc::now()) {
         Ok(gap) => {
             println!(
                 "the gap from {} to {} ({} records lost) is reconciled: {tokens} tokens, by {by}",
@@ -1073,11 +1073,11 @@ fn usage_reconcile(from: DateTime<Utc>, tokens: u64, repo: &Path, state: &Path) 
             );
             ExitCode::SUCCESS
         }
-        Err(gateway::gaps::Refusal::NoGap(why)) => {
+        Err(gateway::records::Refusal::NoGap(why)) => {
             log(&format!("usage reconcile: {why}"));
             ExitCode::from(EX_CONFIG)
         }
-        Err(gateway::gaps::Refusal::Failed(why)) => {
+        Err(gateway::records::Refusal::Failed(why)) => {
             log(&format!("usage reconcile: {why}"));
             ExitCode::from(EX_FAILED)
         }

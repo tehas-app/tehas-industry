@@ -6,7 +6,7 @@
 //! certificate.
 
 pub mod config;
-pub mod gaps;
+mod gaps;
 pub mod live;
 pub mod proxy;
 pub mod records;
