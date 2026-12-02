@@ -18,9 +18,9 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use askama::Template;
+use axum::Router;
 use axum::extract::{Request as AxumRequest, State};
 use axum::routing::any;
-use axum::Router;
 use bytes::Bytes;
 use factory_api::{ChatHost, PluginSkills};
 use http_body_util::{BodyExt, Limited};
