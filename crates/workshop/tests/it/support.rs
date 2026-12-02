@@ -1,6 +1,7 @@
 //! The fixtures and stubs the workshop's test files share.
 
 use queue::{Item, State};
+use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
@@ -132,4 +133,17 @@ pub fn seconds() -> i64 {
 
 pub fn seconds_now() -> i64 {
     net::now()
+}
+
+/// The fields of `base` with a `pad` string whose size makes the
+/// serialized body exactly `want` bytes. The size gates refuse only past
+/// their cap, so a boundary test needs the exact count: the cap passes
+/// and the cap and one is refused, where an estimate past the cap would
+/// also pass a gate that had slipped.
+pub fn padded(mut base: Value, want: usize) -> Value {
+    base["pad"] = json!("");
+    let room = want - base.to_string().len();
+    base["pad"] = json!("x".repeat(room));
+    assert_eq!(base.to_string().len(), want, "the pad math");
+    base
 }
