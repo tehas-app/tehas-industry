@@ -2335,8 +2335,11 @@ async fn a_cut_lands_only_on_a_limit_being_sent() {
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
     let calls = fake.take();
     assert_eq!(cycles_set(&calls, "c"), None, "{calls:?}");
-    let b = cycles_set(&calls, "b").unwrap();
-    assert!(2 + b + 1 <= 3, "a holds 2, b is sent {b}, c runs 1: {calls:?}");
+    let (a_holds, b, c_runs) = (2, cycles_set(&calls, "b").unwrap(), 1);
+    assert!(
+        a_holds + b + c_runs <= 3,
+        "a holds 2, b is sent {b}, c runs 1: {calls:?}"
+    );
     assert!(
         calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
         "{calls:?}"
