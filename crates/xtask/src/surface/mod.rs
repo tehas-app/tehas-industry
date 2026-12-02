@@ -1255,7 +1255,10 @@ fn returns_refusal(body: &Expr) -> bool {
 /// `.name`, the check that keeps another pool's key out. An arm list
 /// that only refuses has no accepting arm to guard.
 fn yields_guarded_caller(a: &syn::Arm) -> bool {
-    let Some((_, Expr::Binary(b))) = &a.guard else {
+    let Some((_, guard)) = &a.guard else {
+        return false;
+    };
+    let Expr::Binary(b) = &**guard else {
         return false;
     };
     !returns_refusal(&a.body)
