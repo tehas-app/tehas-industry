@@ -24,6 +24,7 @@ mod obeya_routes;
 mod pages;
 mod ports_fake;
 mod record;
+mod route_snapshots;
 mod samples;
 mod serve;
 mod shell_command;

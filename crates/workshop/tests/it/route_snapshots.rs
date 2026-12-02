@@ -1,0 +1,1035 @@
+//! Route snapshots of the workshop server (tehas-industry#2089): what every
+//! route answers today, kept so the move to another HTTP framework cannot
+//! change a route in silence. One case per dispatch arm, plus the shared
+//! facets: HEAD, the trailing slash, the other methods, the percent-decoded
+//! path and a host that names no site. A case pins the status, the headers
+//! that carry meaning, and the body.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::header::HeaderMap;
+use hyper::{Request, Response};
+use hyper_util::rt::TokioIo;
+use queue::{Epic, Item, State, View};
+use serde_json::{Value, json};
+use testing::TestDir;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::broadcast;
+use workshop::web::{App, ConciergeItem, Sender, person_key};
+use workshop_auth::{Auth, Person, Sites, WizardAccess, challenge, form};
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::Sink;
+use workshop_sync::board::Known;
+use workshop_sync::obeya::ObeyaAccess;
+use workshop_sync::store::Store;
+
+const CHAT: &str = "chat.example.org";
+const INDUSTRY: &str = "industry.example.org";
+const FACTORY: &str = "acme-web";
+const FACTORY_SITE: &str = "acme-web.example.org";
+const HOST_SITE: &str = "acme-web-host.example.org";
+const REPO: &str = "acme/acme-web";
+const WIZARD: &str = "http://wizard.tehas";
+const WIZARD_KEY: &str = "wizard-key-not-real";
+const OBEYA: &str = "http://obeya.tehas";
+const OBEYA_KEY: &str = "obeya-key-not-real";
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const KEY: &str = "key-of-work-session";
+
+struct Quiet;
+
+impl Sink for Quiet {
+    fn input(&self, _i: Input) {}
+}
+
+fn item(issue: u64, state: State) -> Item {
+    Item {
+        issue,
+        title: format!("Issue {issue}"),
+        state,
+    }
+}
+
+/// Epic #1 with parts #2 and #3; loose #9 and #10.
+fn view() -> View {
+    let mut epics = BTreeMap::new();
+    epics.insert(
+        1,
+        Epic {
+            epic: 1,
+            title: "Maps".into(),
+            parts: vec![item(2, State::CanStart), item(3, State::NeedsApproval)],
+        },
+    );
+    let mut loose = BTreeMap::new();
+    loose.insert(9, item(9, State::CanStart));
+    loose.insert(10, item(10, State::CanStart));
+    View {
+        epics,
+        loose,
+        ..View::default()
+    }
+}
+
+fn fixture(name: &str) -> Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn managed() -> workshop_sync::milestones::Setup {
+    workshop_sync::milestones::Setup {
+        factory: FACTORY.to_owned(),
+        repo: REPO.to_owned(),
+        release: Some(settings::Release {
+            files: vec!["Cargo.toml".to_owned()],
+            pattern: "version = \"{version}\"".to_owned(),
+            roll: settings::Roll::Off,
+        }),
+        mode: settings::Milestones::Industry,
+        control: None,
+    }
+}
+
+fn milestone_view() -> workshop_sync::milestones::View {
+    let m = |number, title: &str| workshop_sync::milestones::Milestone {
+        number,
+        title: title.to_owned(),
+        open: true,
+        open_issues: 0,
+        closed_issues: 1,
+        due: None,
+    };
+    workshop_sync::milestones::view(
+        &managed(),
+        &[m(1, "0.9 Ripeä Ilves"), m(2, "0.10 Rohkea Karhu")],
+        &["v0.9.1".to_owned()],
+        &[],
+        Vec::new(),
+        None,
+    )
+}
+
+struct Rig {
+    _dir: TestDir,
+    addr: SocketAddr,
+    #[allow(dead_code)]
+    app: Arc<App>,
+    /// The landing site's cookie of janit.
+    cookie: String,
+    wizard_session: String,
+    obeya_session: String,
+}
+
+impl Rig {
+    async fn build() -> Rig {
+        let dir = TestDir::new("route-snapshots");
+        let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
+        let (notify, _) = broadcast::channel(64);
+        let sink: Arc<dyn Sink> = Arc::new(Quiet);
+        let app = App::new(store.clone(), notify, vec![(FACTORY.to_owned(), sink)]);
+        app.synced(FACTORY, view(), vec![2]).await.unwrap();
+        app.senders_with(vec![Sender {
+            name: "work-session".into(),
+            key: KEY.into(),
+            factories: BTreeSet::from([FACTORY.to_owned()]),
+        }]);
+        let auth = Arc::new(
+            Auth::new(Sites {
+                origin: format!("http://{INDUSTRY}"),
+            })
+            .with_factories([FACTORY.to_owned()])
+            .with_host_sites(true),
+        );
+        app.sign_in_with(Arc::clone(&auth));
+        app.wizard_with(
+            WizardAccess::new(WIZARD.into(), WIZARD_KEY.into())
+                .with_factories([FACTORY.to_owned()]),
+        );
+        app.obeya_with(
+            ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into())
+                .with_factories([FACTORY.to_owned()]),
+        );
+        app.concierge_with(ConciergeItem {
+            label: "Concierge".into(),
+            url: "http://concierge.tehas".into(),
+            factories: BTreeSet::from([FACTORY.to_owned()]),
+        });
+        app.set_known(Known {
+            factories: BTreeSet::from([FACTORY.to_owned(), "acme-api".to_owned()]),
+            repos: BTreeMap::from([(FACTORY.to_owned(), REPO.to_owned())]),
+            endpoints: Vec::new(),
+        });
+        app.keep_milestones(vec![managed()], Default::default());
+        app.milestones_read(FACTORY, Ok(milestone_view()));
+        let status: wire::status::View = serde_json::from_value(fixture("status.json")).unwrap();
+        app.set_status(status);
+        app.set_usage(serde_json::from_value(fixture("usage.json")).unwrap(), 1_762_000_000)
+            .unwrap();
+        let world = tehas_ports::fake::World::new()
+            .private()
+            .person(person_key("janit").as_str(), "janit");
+        world.clone().ticket(1, |t| t.title("Add the snapshot"));
+        app.keep_tickets(
+            vec![workshop_sync::ticket_chat::Setup {
+                factory: FACTORY.into(),
+                repo: REPO.into(),
+                tickets: settings::Tickets::Labels,
+                markers: Default::default(),
+                machine: Default::default(),
+            }],
+            BTreeMap::from([(
+                FACTORY.to_owned(),
+                Arc::new(tehas_ports::fake::FakeSite::new(&world)) as Arc<dyn tehas_ports::Site>,
+            )]),
+            None,
+        );
+        let id = auth
+            .session_for(Person::new("janit".into(), "gho_secret".into()), net::now())
+            .unwrap();
+        let cookie = format!("industry_session={id}");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(app.clone().serve(listener));
+        let wizard_session = frame_session(
+            addr,
+            &cookie,
+            WIZARD,
+            "/wizard/take",
+            "x-industry-wizard",
+            WIZARD_KEY,
+        )
+        .await
+        .expect("the wizard's frame session");
+        let obeya_session = frame_session(
+            addr,
+            &cookie,
+            OBEYA,
+            "/obeya/take",
+            "x-industry-obeya",
+            OBEYA_KEY,
+        )
+        .await
+        .expect("Obeya's frame session");
+        Rig {
+            _dir: dir,
+            addr,
+            app,
+            cookie,
+            wizard_session,
+            obeya_session,
+        }
+    }
+
+    /// One request with the table's headers. `%COOKIE`, `%WIZARD` and
+    /// `%OBEYA` stand for the rig's own sign-in and frame sessions.
+    async fn send(&self, c: &Case) -> Response<Incoming> {
+        let stream = TcpStream::connect(self.addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let mut req = Request::builder()
+            .method(c.method)
+            .uri(&c.path)
+            .header("host", c.host);
+        for (k, v) in c.with {
+            let v = match *v {
+                "%COOKIE" => self.cookie.clone(),
+                "%WIZARD" => self.wizard_session.clone(),
+                "%OBEYA" => self.obeya_session.clone(),
+                other => other.to_owned(),
+            };
+            req = req.header(*k, v);
+        }
+        let body = c.body.clone().map(|b| b.to_string()).unwrap_or_default();
+        if !body.is_empty() && !c.with.iter().any(|(k, _)| *k == "content-type") {
+            req = req.header("content-type", "application/json");
+        }
+        tx.send_request(req.body(Full::new(Bytes::from(body))).unwrap())
+            .await
+            .unwrap()
+    }
+}
+
+/// `origin`'s frame session: the code from `/auth/frame`, then its take.
+/// `header` names the program: `x-industry-wizard` or `x-industry-obeya`.
+async fn frame_session(
+    addr: SocketAddr,
+    cookie: &str,
+    origin: &str,
+    take: &str,
+    header: &str,
+    key: &str,
+) -> Option<String> {
+    let path = format!(
+        "/auth/frame?origin={}&challenge={}",
+        form(origin),
+        challenge(VERIFIER)
+    );
+    let (status, _, page) = raw(addr, "GET", INDUSTRY, &path, &[("cookie", cookie)], None).await;
+    if status != 200 {
+        return None;
+    }
+    let page = String::from_utf8_lossy(&page).into_owned();
+    let at = page.find("{code:\"")? + "{code:\"".len();
+    let code = page[at..at + 64].to_owned();
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        INDUSTRY,
+        take,
+        &[(header, key)],
+        Some(json!({"code": code, "verifier": VERIFIER})),
+    )
+    .await;
+    if status != 200 {
+        return None;
+    }
+    let v: Value = serde_json::from_slice(&body).ok()?;
+    v["session"].as_str().map(str::to_owned)
+}
+
+/// One request apart from the table: the status, the headers and the body.
+async fn raw(
+    addr: SocketAddr,
+    method: &str,
+    host: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> (u16, HeaderMap, Bytes) {
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let mut req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", host);
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let body = body.map(|b| b.to_string()).unwrap_or_default();
+    if !body.is_empty() && !headers.iter().any(|(k, _)| *k == "content-type") {
+        req = req.header("content-type", "application/json");
+    }
+    let resp = tx
+        .send_request(req.body(Full::new(Bytes::from(body))).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let headers = resp.headers().clone();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, body)
+}
+
+/// A request as the table writes it.
+#[derive(Clone)]
+struct Case {
+    /// The arm this covers, read with the case.
+    name: &'static str,
+    method: &'static str,
+    host: &'static str,
+    path: String,
+    with: &'static [(&'static str, &'static str)],
+    body: Option<Value>,
+}
+
+fn case(
+    name: &'static str,
+    method: &'static str,
+    host: &'static str,
+    path: &str,
+    with: &'static [(&'static str, &'static str)],
+    body: Option<Value>,
+) -> Case {
+    Case {
+        name,
+        method,
+        host,
+        path: path.to_owned(),
+        with,
+        body,
+    }
+}
+
+/// The answer as the snapshot keeps it: the status, the headers that carry
+/// meaning, and the body. For JSON the value with the clock keys replaced;
+/// for HTML the title and the length; for a stream the first frame; for
+/// anything else the text as it is.
+#[derive(Debug, PartialEq)]
+struct Got {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl std::fmt::Display for Got {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let headers = self
+            .headers
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        write!(f, "status {} | {headers} | body {}", self.status, self.body)
+    }
+}
+
+async fn read_answer(mut resp: Response<Incoming>) -> Got {
+    let status = resp.status().as_u16();
+    let mut headers = Vec::new();
+    for name in [
+        "content-type",
+        "cache-control",
+        "location",
+        "x-content-type-options",
+        "content-security-policy",
+        "vary",
+        "content-encoding",
+    ] {
+        if let Some(v) = resp.headers().get(name).and_then(|v| v.to_str().ok()) {
+            headers.push((name.to_owned(), v.to_owned()));
+        }
+    }
+    if resp.headers().contains_key("set-cookie") {
+        headers.push((
+            "set-cookie".to_owned(),
+            format!("x{}", resp.headers().get_all("set-cookie").iter().count()),
+        ));
+    }
+    if resp.headers().contains_key("etag") {
+        headers.push(("etag".to_owned(), "<set>".to_owned()));
+    }
+    let ct = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let body = if ct.starts_with("text/event-stream") {
+        match tokio::time::timeout(Duration::from_secs(2), resp.frame()).await {
+            Ok(Some(Ok(frame))) => {
+                let data = frame
+                    .into_data()
+                    .map(|d| String::from_utf8_lossy(&d).into_owned())
+                    .unwrap_or_default();
+                format!("<stream {data:?}>")
+            }
+            Ok(_) => "<stream end>".to_owned(),
+            Err(_) => "<stream none>".to_owned(),
+        }
+    } else {
+        let bytes = tokio::time::timeout(Duration::from_secs(5), resp.into_body().collect())
+            .await
+            .map(|c| c.unwrap().to_bytes())
+            .unwrap_or_else(|_| Bytes::from("<timed out>"));
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        if ct.starts_with("application/json") {
+            match serde_json::from_str::<Value>(&text) {
+                Ok(mut v) => {
+                    redact(&mut v);
+                    v.to_string()
+                }
+                Err(_) => format!("<not json: {text}>"),
+            }
+        } else if ct.starts_with("text/html") {
+            let title = text
+                .split_once("<title>")
+                .and_then(|(_, r)| r.split_once("</title>"))
+                .map(|(t, _)| t.to_owned())
+                .unwrap_or_else(|| "<no title>".to_owned());
+            format!("<html title={title} len={}>", text.len())
+        } else {
+            text
+        }
+    };
+    Got {
+        status,
+        headers,
+        body,
+    }
+}
+
+/// Keys whose value is the clock, kept out of the snapshot.
+fn redact(v: &mut Value) {
+    const KEYS: &[&str] = &[
+        "at",
+        "live_at",
+        "age_seconds",
+        "waiting",
+        "pressed_at",
+        "read_at",
+        "ts",
+        "since",
+    ];
+    match v {
+        Value::Object(m) => {
+            for k in KEYS {
+                if m.contains_key(*k) {
+                    m.insert((*k).to_owned(), Value::String("<time>".into()));
+                }
+            }
+            for child in m.values_mut() {
+                redact(child);
+            }
+        }
+        Value::Array(a) => {
+            for child in a.iter_mut() {
+                redact(child);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Prints the answer of every case, to fill the table by hand. Run with
+/// `SNAP_DUMP=1 cargo test -p workshop route_snapshots -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore]
+async fn dump_the_route_table() {
+    if std::env::var("SNAP_DUMP").is_err() {
+        return;
+    }
+    let r = Rig::build().await;
+    for c in cases() {
+        let got = match tokio::time::timeout(Duration::from_secs(10), r.send(&c)).await {
+            Ok(resp) => read_answer(resp).await,
+            Err(_) => Got {
+                status: 0,
+                headers: vec![],
+                body: "<timed out>".to_owned(),
+            },
+        };
+        println!("{} {} {} {}\t{got}", c.name, c.method, c.host, c.path);
+    }
+}
+
+/// One case per dispatch arm, plus the shared facets.
+fn cases() -> Vec<Case> {
+    const COOKIE: &[(&str, &str)] = &[("cookie", "%COOKIE")];
+    const WZ: &[(&str, &str)] = &[("x-industry-wizard", WIZARD_KEY)];
+    const WZS: &[(&str, &str)] = &[
+        ("x-industry-wizard", WIZARD_KEY),
+        ("x-industry-session", "%WIZARD"),
+    ];
+    const OB: &[(&str, &str)] = &[("x-industry-obeya", OBEYA_KEY)];
+    const OBS: &[(&str, &str)] = &[
+        ("x-industry-obeya", OBEYA_KEY),
+        ("x-industry-session", "%OBEYA"),
+    ];
+    let empty = || Some(json!({}));
+    let mut v = vec![
+        // The chat site.
+        case("chat /", "GET", CHAT, "/", COOKIE, None),
+        case(
+            "chat api factories",
+            "GET",
+            CHAT,
+            "/api/factories",
+            COOKIE,
+            None,
+        ),
+        case(
+            "chat ticket page",
+            "GET",
+            CHAT,
+            "/acme-web/ticket/1",
+            COOKIE,
+            None,
+        ),
+        case(
+            "chat ticket page framed",
+            "GET",
+            CHAT,
+            "/acme-web/ticket/1?frame=1",
+            COOKIE,
+            None,
+        ),
+        case(
+            "chat api ticket",
+            "GET",
+            CHAT,
+            "/api/acme-web/ticket/1",
+            COOKIE,
+            None,
+        ),
+        case(
+            "chat api ticket events",
+            "GET",
+            CHAT,
+            "/api/acme-web/ticket/1/events",
+            COOKIE,
+            None,
+        ),
+        case(
+            "chat ticket say",
+            "POST",
+            CHAT,
+            "/api/acme-web/ticket/1/say",
+            COOKIE,
+            empty(),
+        ),
+        case(
+            "chat ticket act",
+            "POST",
+            CHAT,
+            "/api/acme-web/ticket/1/act",
+            COOKIE,
+            empty(),
+        ),
+        case(
+            "chat ticket withdraw",
+            "POST",
+            CHAT,
+            "/api/acme-web/ticket/1/withdraw",
+            COOKIE,
+            empty(),
+        ),
+        case(
+            "chat ticket change",
+            "POST",
+            CHAT,
+            "/api/acme-web/ticket/1/change",
+            COOKIE,
+            empty(),
+        ),
+        case(
+            "chat post messages",
+            "POST",
+            CHAT,
+            "/api/acme-web/messages",
+            &[("authorization", "Bearer key-of-work-session")],
+            Some(json!({"text": "hello from the snapshot"})),
+        ),
+        case(
+            "chat post messages no key",
+            "POST",
+            CHAT,
+            "/api/acme-web/messages",
+            &[],
+            Some(json!({"text": "hello"})),
+        ),
+        case(
+            "chat post messages other factory",
+            "POST",
+            CHAT,
+            "/api/acme-api/messages",
+            &[("authorization", "Bearer key-of-work-session")],
+            Some(json!({"text": "hello"})),
+        ),
+        case(
+            "chat message answer",
+            "GET",
+            CHAT,
+            "/api/acme-web/messages/gone",
+            &[],
+            None,
+        ),
+        case("chat lines", "GET", CHAT, "/api/acme-web/lines", COOKIE, None),
+        case(
+            "chat events",
+            "GET",
+            CHAT,
+            "/api/acme-web/events",
+            COOKIE,
+            None,
+        ),
+        case("chat queue", "GET", CHAT, "/api/acme-web/queue", COOKIE, None),
+        case("chat waits", "GET", CHAT, "/api/acme-web/waits", COOKIE, None),
+        case(
+            "chat say",
+            "POST",
+            CHAT,
+            "/api/acme-web/say",
+            COOKIE,
+            empty(),
+        ),
+        case(
+            "chat press waits",
+            "POST",
+            CHAT,
+            "/api/acme-web/waits",
+            COOKIE,
+            empty(),
+        ),
+        case(
+            "chat move queue",
+            "POST",
+            CHAT,
+            "/api/acme-web/queue",
+            COOKIE,
+            empty(),
+        ),
+        case(
+            "chat control",
+            "POST",
+            CHAT,
+            "/api/acme-web/control",
+            COOKIE,
+            empty(),
+        ),
+        case("chat not found", "GET", CHAT, "/nonsense", &[], None),
+        // Both sites answer the health check.
+        case("health on chat", "GET", CHAT, "/health", &[], None),
+        case("health on industry", "GET", INDUSTRY, "/health", &[], None),
+        // The landing site.
+        case("asset kit.js", "GET", INDUSTRY, "/kit.js", &[], None),
+        case("landing", "GET", INDUSTRY, "/", COOKIE, None),
+        case("usage.json", "GET", INDUSTRY, "/usage.json", COOKIE, None),
+        case("live stream", "GET", INDUSTRY, "/live", COOKIE, None),
+        case("factory page", "GET", INDUSTRY, "/factory/acme-web", &[], None),
+        case(
+            "factory milestones page",
+            "GET",
+            INDUSTRY,
+            "/factory/acme-web/milestones",
+            &[],
+            None,
+        ),
+        case(
+            "factory milestones.json",
+            "GET",
+            INDUSTRY,
+            "/factory/acme-web/milestones.json",
+            &[],
+            None,
+        ),
+        case(
+            "factory releases page",
+            "GET",
+            INDUSTRY,
+            "/factory/acme-web/releases",
+            &[],
+            None,
+        ),
+        case(
+            "factory releases.json",
+            "GET",
+            INDUSTRY,
+            "/factory/acme-web/releases.json",
+            &[],
+            None,
+        ),
+        case(
+            "factory usage.json",
+            "GET",
+            INDUSTRY,
+            "/factory/acme-web/usage.json",
+            &[],
+            None,
+        ),
+        case(
+            "factory live",
+            "GET",
+            INDUSTRY,
+            "/factory/acme-web/live",
+            &[],
+            None,
+        ),
+        case(
+            "factory live unknown",
+            "GET",
+            INDUSTRY,
+            "/factory/acme-api/live",
+            &[],
+            None,
+        ),
+        case(
+            "press milestone",
+            "POST",
+            INDUSTRY,
+            "/factory/acme-web/milestones",
+            COOKIE,
+            Some(json!({"kind": "patch"})),
+        ),
+        case("factory unknown", "GET", INDUSTRY, "/factory/other", &[], None),
+        case("landing not found", "GET", INDUSTRY, "/nonsense", &[], None),
+        case(
+            "auth frame",
+            "GET",
+            INDUSTRY,
+            &format!(
+                "/auth/frame?origin={}&challenge={}",
+                form(WIZARD),
+                challenge(VERIFIER)
+            ),
+            COOKIE,
+            None,
+        ),
+        // The wizard's service: the key first, then the session.
+        case("wizard no key", "GET", INDUSTRY, "/wizard/serves", &[], None),
+        case("wizard serves", "GET", INDUSTRY, "/wizard/serves", WZ, None),
+        case(
+            "wizard skills",
+            "GET",
+            INDUSTRY,
+            "/wizard/skills?factory=acme-web&chat=wizard",
+            WZ,
+            None,
+        ),
+        case(
+            "wizard skills bad chat",
+            "GET",
+            INDUSTRY,
+            "/wizard/skills?factory=acme-web&chat=nonsense",
+            WZ,
+            None,
+        ),
+        case(
+            "wizard skills not served",
+            "GET",
+            INDUSTRY,
+            "/wizard/skills?factory=acme-api&chat=wizard",
+            WZ,
+            None,
+        ),
+        case(
+            "wizard take bad body",
+            "POST",
+            INDUSTRY,
+            "/wizard/take",
+            WZ,
+            Some(json!({"code": "short", "verifier": VERIFIER})),
+        ),
+        case(
+            "wizard token",
+            "POST",
+            INDUSTRY,
+            "/wizard/token",
+            WZS,
+            Some(json!({"factory": "acme-web"})),
+        ),
+        case("wizard who", "GET", INDUSTRY, "/wizard/who?factory=acme-web", WZS, None),
+        case("wizard no session", "GET", INDUSTRY, "/wizard/who", WZ, None),
+        case(
+            "wizard file",
+            "POST",
+            INDUSTRY,
+            "/wizard/file",
+            WZS,
+            Some(json!({"factory": "acme-web", "title": "Snap", "text": "A case"})),
+        ),
+        case(
+            "wizard withdraw",
+            "POST",
+            INDUSTRY,
+            "/wizard/withdraw",
+            WZS,
+            Some(json!({"factory": "acme-web", "issue": 1})),
+        ),
+        case(
+            "wizard change",
+            "POST",
+            INDUSTRY,
+            "/wizard/change",
+            WZS,
+            Some(json!({"factory": "acme-web", "issue": 1})),
+        ),
+        case(
+            "wizard unknown",
+            "GET",
+            INDUSTRY,
+            "/wizard/nonsense",
+            WZS,
+            None,
+        ),
+        // Obeya's service: the key first, then the session.
+        case("obeya no key", "GET", INDUSTRY, "/obeya/serves", &[], None),
+        case("obeya serves", "GET", INDUSTRY, "/obeya/serves", OB, None),
+        case(
+            "obeya take bad body",
+            "POST",
+            INDUSTRY,
+            "/obeya/take",
+            OB,
+            Some(json!({"code": "short", "verifier": VERIFIER})),
+        ),
+        case("obeya who", "GET", INDUSTRY, "/obeya/who?factory=acme-web", OBS, None),
+        case("obeya no session", "GET", INDUSTRY, "/obeya/who", OB, None),
+        case(
+            "obeya signout",
+            "POST",
+            INDUSTRY,
+            "/obeya/signout",
+            OBS,
+            None,
+        ),
+    ];
+    for (m, rest, body) in [
+        ("GET", "tickets", None),
+        ("GET", "queue", None),
+        ("POST", "queue", Some("{}")),
+        ("GET", "releases", None),
+        ("GET", "skills", None),
+        ("POST", "releases/prepare", Some("{}")),
+        ("POST", "releases/release", Some("{}")),
+        ("POST", "releases/plan", None),
+        ("POST", "releases/apply", Some("{}")),
+        ("POST", "releases/move", Some("{}")),
+        ("GET", "ticket/1", None),
+        ("GET", "ticket/1/entry/e1", None),
+        ("GET", "ticket/1/debug", None),
+        ("GET", "report", None),
+        ("POST", "report", Some("{}")),
+        ("GET", "ticket/1/session", None),
+        ("POST", "ticket/1/act", Some("{}")),
+        ("POST", "ticket/1/comment", Some("{}")),
+        ("POST", "ticket/1/withdraw", Some("{}")),
+        ("POST", "ticket/1/change", Some("{}")),
+        ("POST", "ticket/1/text", Some("{}")),
+        ("GET", "activity", None),
+        ("POST", "file", Some("{}")),
+        ("GET", "events", None),
+    ] {
+        v.push(case(
+            "obeya f",
+            m,
+            INDUSTRY,
+            &format!("/obeya/f/{FACTORY}/{rest}"),
+            OBS,
+            body.map(|b| serde_json::from_str(b).unwrap()),
+        ));
+    }
+    v.extend([
+        case(
+            "obeya f unknown",
+            "GET",
+            INDUSTRY,
+            "/obeya/f/acme-web/nonsense",
+            OBS,
+            None,
+        ),
+        case(
+            "obeya f not served",
+            "GET",
+            INDUSTRY,
+            "/obeya/f/acme-api/tickets",
+            OBS,
+            None,
+        ),
+        // A factory's own site: only /host/ is the workshop's, and none of
+        // it reads a session.
+        case(
+            "factory site bridge.json",
+            "GET",
+            FACTORY_SITE,
+            "/host/bridge.json",
+            &[],
+            None,
+        ),
+        case(
+            "factory site obeya ticket",
+            "GET",
+            FACTORY_SITE,
+            "/host/obeya/ticket/42",
+            &[],
+            None,
+        ),
+        case(
+            "factory site ticket",
+            "GET",
+            FACTORY_SITE,
+            "/host/ticket/42",
+            &[],
+            None,
+        ),
+        case("factory site root", "GET", FACTORY_SITE, "/", &[], None),
+        case(
+            "factory site other",
+            "GET",
+            FACTORY_SITE,
+            "/host/other",
+            &[],
+            None,
+        ),
+        case(
+            "factory site ticket letters",
+            "GET",
+            FACTORY_SITE,
+            "/host/ticket/abc",
+            &[],
+            None,
+        ),
+        // A factory's host site.
+        case("host ticket", "GET", HOST_SITE, "/ticket/42", &[], None),
+        case(
+            "host api ticket",
+            "GET",
+            HOST_SITE,
+            "/api/ticket/42",
+            &[],
+            None,
+        ),
+        case(
+            "host api ticket events",
+            "GET",
+            HOST_SITE,
+            "/api/ticket/42/events",
+            &[],
+            None,
+        ),
+        case(
+            "host auth take bad",
+            "GET",
+            HOST_SITE,
+            "/auth/take?code=bad",
+            &[],
+            None,
+        ),
+        case(
+            "host signout foreign origin",
+            "POST",
+            HOST_SITE,
+            "/auth/signout",
+            &[("origin", "http://elsewhere.example")],
+            None,
+        ),
+        case("host not found", "GET", HOST_SITE, "/nonsense", &[], None),
+        // The shared facets: HEAD falls to no arm, a trailing slash is a
+        // route of its own, the percent-decoded path is refused whole, and a
+        // host that names no site gets the plain 404.
+        case("HEAD on chat", "HEAD", CHAT, "/", &[], None),
+        case("HEAD on health", "HEAD", INDUSTRY, "/health", &[], None),
+        case("PUT on health", "PUT", INDUSTRY, "/health", &[], None),
+        case(
+            "usage trailing slash",
+            "GET",
+            INDUSTRY,
+            "/usage.json/",
+            &[],
+            None,
+        ),
+        case(
+            "trailing slash on api",
+            "GET",
+            CHAT,
+            "/api/factories/",
+            COOKIE,
+            None,
+        ),
+        case("dot dot", "GET", INDUSTRY, "/a/../b", &[], None),
+        case("dot", "GET", INDUSTRY, "/a/./b", &[], None),
+        case("percent slash", "GET", INDUSTRY, "/a%2fb", &[], None),
+        case("percent dot", "GET", INDUSTRY, "/a%2eb", &[], None),
+        case("percent percent", "GET", INDUSTRY, "/a%25b", &[], None),
+        case(
+            "unknown host",
+            "GET",
+            "elsewhere.example.org",
+            "/",
+            &[],
+            None,
+        ),
+    ]);
+    v
+}
