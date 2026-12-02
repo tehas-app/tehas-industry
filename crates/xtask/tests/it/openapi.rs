@@ -403,28 +403,35 @@ fn status_name(n: u16) -> Option<&'static str> {
 /// How a file says a fault: the wizard's family answers with a number,
 /// the rest of the doors with the tower's name. The wizard's numbers are
 /// matched with the whitespace gone, so an arm written across lines
-/// still says its number, and the digits must end: `status:4220` says
-/// no 422. The text arrives with comments and strings already gone: see
-/// `code_only`.
+/// still says its number, and the digits must end and the name must
+/// begin: `status:4220` and `http_status:422` say no 422. The text
+/// arrives with comments and strings already gone: see `code_only`.
 fn says(text: &str, file: &str, n: u16) -> bool {
     if file.ends_with("wizard_api.rs") {
         let flat: String = text.chars().filter(|c| !c.is_whitespace()).collect();
         if flat.contains(&format!("fail({n},")) {
             return true;
         }
-        // The digits must end: status:4220 says no 422 (#2231).
+        // The digits must end and the name must begin: status:4220 says
+        // no 422, and http_status:422 says no 422 either (#2231).
         let pat = format!("status:{n}");
         let mut from = 0usize;
         while let Some(found) = flat[from..].find(&pat) {
-            let after = from + found + pat.len();
-            if !flat[after..]
+            let at = from + found;
+            let after = at + pat.len();
+            let begun = at == 0
+                || !flat[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            let ended = !flat[after..]
                 .chars()
                 .next()
-                .is_some_and(|c| c.is_ascii_digit())
-            {
+                .is_some_and(|c| c.is_ascii_digit());
+            if begun && ended {
                 return true;
             }
-            from += found + 1;
+            from = at + 1;
         }
         false
     } else {
