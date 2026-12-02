@@ -1,0 +1,548 @@
+//! What the gateway answers on its own, and what it sends on, per route
+//! arm, kept in `tests/samples-routes/` as `{status, headers, body}`: the
+//! status, the headers that carry meaning, and the body as the caller sees
+//! it. Part of #2089, the route snapshots before the move to axum.
+//!
+//! `UPDATE_GATEWAY_ROUTE_SAMPLES=1 cargo test -p gateway --test it --
+//! routes::` writes them again; without it a sample that differs fails its
+//! test. The shapes a live relay makes while it streams are asserted in
+//! `proxy.rs`; here every arm answers once, so a snapshot is one call's
+//! shape, not a race.
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use bytes::Bytes;
+use gateway::config::Config;
+use gateway::live::InFlight;
+use gateway::proxy::Gateway;
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::header::HeaderMap;
+use hyper::{Request, Response};
+use hyper_util::client::legacy::Client;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+
+const KEY: &str = "factory-a-key-0123456789abcdef0123";
+const OTHER_POOL_KEY: &str = "factory-b-key-0123456789abcdef0123";
+const EMPTY_KEY: &str = "factory-e-key-0123456789abcdef0123";
+const TOKEN: &str = "the-pool-token";
+
+const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples-routes");
+
+/// Every sample. The directory holds these and its README alone.
+const ALL: &[&str] = &[
+    "gateway.403.relayed.json",
+    "gateway.502.relayed.json",
+    "gateway.all-closed.json",
+    "gateway.empty.pool.json",
+    "gateway.forwarded.json",
+    "gateway.model.not-taken.json",
+    "gateway.models.down.json",
+    "gateway.models.fanout.json",
+    "gateway.refuse.no-key.json",
+    "gateway.refuse.no-pool.json",
+    "gateway.refuse.not-v1.json",
+    "gateway.refuse.other-key.json",
+    "gateway.refuse.v1-alone.json",
+];
+
+fn check(name: &str, v: &Value) {
+    assert!(ALL.contains(&name), "{name}: add it to ALL");
+    let mut text = serde_json::to_string_pretty(v).unwrap();
+    text.push('\n');
+    let p = std::path::PathBuf::from(DIR).join(name);
+    if std::env::var("UPDATE_GATEWAY_ROUTE_SAMPLES").is_ok_and(|v| v == "1") {
+        std::fs::create_dir_all(DIR).unwrap();
+        std::fs::write(&p, text).unwrap();
+        return;
+    }
+    let kept = std::fs::read_to_string(&p).unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}. Run the test with UPDATE_GATEWAY_ROUTE_SAMPLES=1 to write it.",
+            p.display()
+        )
+    });
+    assert!(
+        kept == text,
+        "{} drifted from what the gateway answers. If the change is meant, run the test \
+         with UPDATE_GATEWAY_ROUTE_SAMPLES=1 and read the diff.\n--- kept\n{kept}\n--- now\n{text}",
+        p.display()
+    );
+}
+
+#[test]
+fn the_directory_holds_every_sample_and_no_other() {
+    let mut there: Vec<String> = std::fs::read_dir(DIR)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n != "README.md")
+        .collect();
+    there.sort();
+    let mut want: Vec<String> = ALL.iter().map(|n| n.to_string()).collect();
+    want.sort();
+    assert_eq!(
+        there, want,
+        "write the missing ones with UPDATE_GATEWAY_ROUTE_SAMPLES=1"
+    );
+}
+
+// --- A fake model server ------------------------------------------------------
+//
+// The one in `proxy.rs` streams, stalls and pads for the usage reader; here
+// every answer is whole, so its own copy is small.
+
+#[derive(Clone, Debug)]
+struct Seen {
+    method: String,
+    path: String,
+    headers: HeaderMap,
+    body: Bytes,
+}
+
+struct Upstream {
+    addr: SocketAddr,
+    seen: Arc<Mutex<Vec<Seen>>>,
+    /// What `GET */models` answers.
+    list: String,
+}
+
+impl Upstream {
+    fn seen(&self) -> Vec<Seen> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":1,"model":"chat","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#;
+const DENIED: &str = r#"{"error":{"message":"that key may not ask here","type":"insufficient"}}"#;
+const MODELS_A: &str = r#"{"object":"list","data":[{"id":"chat","object":"model","owned_by":"a"},{"id":"coder","object":"model","owned_by":"a"},{"id":"vision","object":"model","owned_by":"a"}]}"#;
+const MODELS_B: &str = r#"{"object":"list","data":[{"id":"coder","object":"model","owned_by":"b"},{"id":"vision","object":"model","owned_by":"b"},{"id":"only-b","object":"model","owned_by":"b"}]}"#;
+
+async fn answer(
+    up: Arc<Upstream>,
+    req: Request<Incoming>,
+) -> Result<Response<BoxBody<Bytes, Infallible>>, Infallible> {
+    let (parts, body) = req.into_parts();
+    let body = body.collect().await.unwrap().to_bytes();
+    up.seen.lock().unwrap().push(Seen {
+        method: parts.method.to_string(),
+        path: parts.uri.to_string(),
+        headers: parts.headers.clone(),
+        body: body.clone(),
+    });
+    let full = |status: u16, ctype: &str, text: &str, extra: &[(&str, &str)]| {
+        let mut b = Response::builder()
+            .status(status)
+            .header("content-type", ctype);
+        for (k, v) in extra {
+            b = b.header(*k, *v);
+        }
+        Ok(b.body(Full::new(Bytes::from(text.to_owned())).boxed())
+            .unwrap())
+    };
+    if parts.uri.path().ends_with("/models") {
+        return full(200, "application/json", &up.list, &[]);
+    }
+    let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    match req["model"].as_str().unwrap_or_default() {
+        "deny" => full(403, "application/json", DENIED, &[("x-upstream", "mesh")]),
+        "down502" => full(
+            502,
+            "text/plain",
+            "the proxy in front of the model server fell over",
+            &[("x-upstream", "front")],
+        ),
+        _ => full(200, "application/json", ANSWER, &[("x-upstream", "mesh")]),
+    }
+}
+
+async fn upstream(list: &str) -> Arc<Upstream> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = Arc::new(Upstream {
+        addr: listener.local_addr().unwrap(),
+        seen: Arc::default(),
+        list: list.to_owned(),
+    });
+    let u = Arc::clone(&up);
+    tokio::spawn(async move {
+        loop {
+            let (s, _) = listener.accept().await.unwrap();
+            let u = Arc::clone(&u);
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |r| answer(Arc::clone(&u), r));
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(s), svc)
+                    .await;
+            });
+        }
+    });
+    up
+}
+
+/// An address nothing listens on. As in `proxy.rs`: the socket is kept, so
+/// no test running beside this one can take the port and answer.
+async fn closed() -> SocketAddr {
+    let s = tokio::net::TcpSocket::new_v4().unwrap();
+    s.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = s.local_addr().unwrap();
+    std::mem::forget(s);
+    addr
+}
+
+// --- The gateway --------------------------------------------------------------
+
+struct Gw {
+    addr: SocketAddr,
+    /// Held so the gateway's records have somewhere to go.
+    _records: mpsc::UnboundedReceiver<gateway::records::Record>,
+}
+
+/// `main` on `servers` as written (the first with a token), `empty` with no
+/// server at all, and `other` on a server nothing listens on.
+async fn gateway_of(list: Vec<String>) -> Gw {
+    let text = format!(
+        r#"
+listen = "127.0.0.1:0"
+records = "/dev/null"
+[[pool]]
+name = "main"
+servers = [{}]
+[[pool]]
+name = "empty"
+servers = []
+[[pool]]
+name = "other"
+servers = [{{ url = "http://{}/v1" }}]
+[[caller]]
+name = "factory-a"
+pool = "main"
+key_env = "KEY"
+[[caller]]
+name = "factory-b"
+pool = "other"
+key_env = "OTHER"
+[[caller]]
+name = "factory-e"
+pool = "empty"
+key_env = "EMPTY"
+"#,
+        list.join(", "),
+        closed().await
+    );
+    let config = Config::parse(&text, |v| match v {
+        "KEY" => Some(KEY.into()),
+        "OTHER" => Some(OTHER_POOL_KEY.into()),
+        "EMPTY" => Some(EMPTY_KEY.into()),
+        "TOKEN" => Some(TOKEN.into()),
+        _ => None,
+    })
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::spawn(Gateway::new(config, tx, InFlight::default()).serve(listener));
+    Gw { addr, _records: rx }
+}
+
+/// [`gateway_of`] with each server's URL as given and the models it names,
+/// `None` for every model.
+async fn gateway_at(servers: &[(&str, Option<&[&str]>)]) -> Gw {
+    let list = servers
+        .iter()
+        .enumerate()
+        .map(|(i, (u, models))| {
+            let token = if i == 0 {
+                ", token_env = \"TOKEN\""
+            } else {
+                ""
+            };
+            match models {
+                Some(m) => format!("{{ url = \"{u}\"{token}, models = {m:?} }}"),
+                None => format!("{{ url = \"{u}\"{token} }}"),
+            }
+        })
+        .collect();
+    gateway_of(list).await
+}
+
+async fn send(
+    gw: &Gw,
+    method: &str,
+    path: &str,
+    key: Option<&str>,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Response<Incoming> {
+    let client: Client<HttpConnector, Full<Bytes>> =
+        Client::builder(TokioExecutor::new()).build_http();
+    let mut req = Request::builder()
+        .method(method)
+        .uri(format!("http://{}{path}", gw.addr))
+        .header("content-type", "application/json")
+        .header("accept-encoding", "gzip");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    if let Some(k) = key {
+        req = req.header("authorization", format!("Bearer {k}"));
+    }
+    client
+        .request(req.body(Full::new(Bytes::from(body.to_owned()))).unwrap())
+        .await
+        .unwrap()
+}
+
+fn headers_of(h: &HeaderMap) -> Value {
+    let get = |k: &str| {
+        h.get(k)
+            .and_then(|v| v.to_str().ok())
+            .map_or(Value::Null, |s| json!(s))
+    };
+    json!({
+        "content-type": get("content-type"),
+        "x-upstream": get("x-upstream"),
+        "retry-after": get("retry-after"),
+    })
+}
+
+/// The answer as a snapshot: status, the headers that carry meaning, and
+/// the body as JSON where it is JSON, or by its size and start where it is
+/// plain text a server sent that way.
+async fn snap(res: Response<Incoming>) -> Value {
+    let status = res.status().as_u16();
+    let headers = headers_of(res.headers());
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let body = match serde_json::from_slice::<Value>(&bytes) {
+        Ok(v) => v,
+        Err(_) => {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            json!({"chars": text.chars().count(), "starts": text.chars().take(80).collect::<String>()})
+        }
+    };
+    json!({"status": status, "headers": headers, "body": body})
+}
+
+const CHAT: &str = r#"{"model":"chat","messages":[]}"#;
+
+/// A call, answered as one snapshot.
+async fn ask(
+    gw: &Gw,
+    method: &str,
+    path: &str,
+    key: Option<&str>,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Value {
+    snap(send(gw, method, path, key, headers, body).await).await
+}
+
+#[tokio::test]
+async fn the_refusals_answer_as_they_do() {
+    let gw = gateway_of(vec![]).await;
+    // A path the gateway itself stops, before any key is read.
+    check(
+        "gateway.refuse.not-v1.json",
+        &ask(&gw, "GET", "/main/chat/completions", None, &[], "").await,
+    );
+    check(
+        "gateway.refuse.v1-alone.json",
+        &ask(&gw, "GET", "/main/v1", None, &[], "").await,
+    );
+    check(
+        "gateway.refuse.no-pool.json",
+        &ask(&gw, "GET", "/ghost/v1/chat/completions", None, &[], "").await,
+    );
+    check(
+        "gateway.refuse.no-key.json",
+        &ask(&gw, "POST", "/main/v1/chat/completions", None, &[], CHAT).await,
+    );
+    check(
+        "gateway.refuse.other-key.json",
+        &ask(
+            &gw,
+            "POST",
+            "/main/v1/chat/completions",
+            Some(OTHER_POOL_KEY),
+            &[],
+            CHAT,
+        )
+        .await,
+    );
+}
+
+#[tokio::test]
+async fn a_pool_with_no_server_answers_as_it_does() {
+    let gw = gateway_of(vec![]).await;
+    check(
+        "gateway.empty.pool.json",
+        &ask(
+            &gw,
+            "POST",
+            "/empty/v1/chat/completions",
+            Some(EMPTY_KEY),
+            &[],
+            CHAT,
+        )
+        .await,
+    );
+}
+
+#[tokio::test]
+async fn servers_that_cannot_be_reached_or_answer_brokenly_answer_as_they_do() {
+    let all_closed = gateway_at(&[(&format!("http://{}/v1", closed().await), None)]).await;
+    check(
+        "gateway.all-closed.json",
+        &ask(
+            &all_closed,
+            "POST",
+            "/main/v1/chat/completions",
+            Some(KEY),
+            &[],
+            CHAT,
+        )
+        .await,
+    );
+
+    // The last server's 502 and 403 are the caller's answer as they came:
+    // the gateway reached a model server and got an answer.
+    let up = upstream("").await;
+    let gw = gateway_at(&[(&format!("http://{}/v1", up.addr), None)]).await;
+    check(
+        "gateway.502.relayed.json",
+        &ask(
+            &gw,
+            "POST",
+            "/main/v1/chat/completions",
+            Some(KEY),
+            &[],
+            r#"{"model":"down502","messages":[]}"#,
+        )
+        .await,
+    );
+    check(
+        "gateway.403.relayed.json",
+        &ask(
+            &gw,
+            "POST",
+            "/main/v1/chat/completions",
+            Some(KEY),
+            &[],
+            r#"{"model":"deny","messages":[]}"#,
+        )
+        .await,
+    );
+}
+
+#[tokio::test]
+async fn a_model_no_server_takes_answers_as_it_does() {
+    let up = upstream("").await;
+    let gw = gateway_at(&[(&format!("http://{}/v1", up.addr), Some(&["coder"][..]))]).await;
+    check(
+        "gateway.model.not-taken.json",
+        &ask(
+            &gw,
+            "POST",
+            "/main/v1/chat/completions",
+            Some(KEY),
+            &[],
+            CHAT,
+        )
+        .await,
+    );
+    assert!(
+        up.seen().is_empty(),
+        "a call went to a server that does not take the model"
+    );
+}
+
+#[tokio::test]
+async fn the_models_side_answers_as_it_does() {
+    // Each server lists three models and takes two: a list the gateway
+    // reads off the servers, cut to what they take, the first entry winning
+    // for a model two servers list.
+    let a = upstream(MODELS_A).await;
+    let b = upstream(MODELS_B).await;
+    let gw = gateway_at(&[
+        (
+            &format!("http://{}/v1", a.addr),
+            Some(&["chat", "coder"][..]),
+        ),
+        (
+            &format!("http://{}/v1", b.addr),
+            Some(&["coder", "vision"][..]),
+        ),
+    ])
+    .await;
+    check(
+        "gateway.models.fanout.json",
+        &ask(&gw, "GET", "/main/v1/models", Some(KEY), &[], "").await,
+    );
+    assert_eq!(a.seen()[0].path, "/v1/models");
+    assert_eq!(
+        a.seen()[0].headers["authorization"],
+        format!("Bearer {TOKEN}")
+    );
+    assert!(
+        b.seen()[0].headers.get("authorization").is_none(),
+        "a server with no token was sent a key"
+    );
+
+    // None of the pool's servers answers: the gateway has no list to make.
+    let down = gateway_at(&[(
+        &format!("http://{}/v1", closed().await),
+        Some(&["coder"][..]),
+    )])
+    .await;
+    check(
+        "gateway.models.down.json",
+        &ask(&down, "GET", "/main/v1/models", Some(KEY), &[], "").await,
+    );
+}
+
+#[tokio::test]
+async fn what_the_forwarder_sends_is_kept_as_a_sample() {
+    let up = upstream("").await;
+    let gw = gateway_at(&[(&format!("http://{}/v1", up.addr), None)]).await;
+    let resp = send(
+        &gw,
+        "POST",
+        "/main/v1/chat/completions?tag=one",
+        Some(KEY),
+        &[("x-trace", "keep-me"), ("x-tehas-issue", "17")],
+        CHAT,
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    let _ = resp.into_body().collect().await.unwrap();
+    let seen = up.seen().into_iter().next().expect("the call arrived");
+    let get = |k: &str| {
+        seen.headers
+            .get(k)
+            .and_then(|v| v.to_str().ok())
+            .map_or(Value::Null, |s| json!(s))
+    };
+    // The caller's key became the pool's token, its trace header went on,
+    // and the headers the gateway keeps for itself did not: the two `*_dropped`
+    // members say so. `host` and `content-length` on the wire are hyper's
+    // client's own, not the caller's, so they are not asked of here.
+    let body: Value = serde_json::from_slice(&seen.body).expect("the fake got JSON");
+    check(
+        "gateway.forwarded.json",
+        &json!({
+            "method": seen.method,
+            "path": seen.path,
+            "authorization": get("authorization"),
+            "content-type": get("content-type"),
+            "x-trace": get("x-trace"),
+            "accept-encoding-dropped": get("accept-encoding").is_null(),
+            "x-tehas-issue-dropped": get("x-tehas-issue").is_null(),
+            "body": body,
+        }),
+    );
+}

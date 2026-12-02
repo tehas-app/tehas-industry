@@ -1,0 +1,14 @@
+{
+  "status": 403,
+  "headers": {
+    "content-type": "application/json",
+    "x-upstream": "mesh",
+    "retry-after": null
+  },
+  "body": {
+    "error": {
+      "message": "that key may not ask here",
+      "type": "insufficient"
+    }
+  }
+}

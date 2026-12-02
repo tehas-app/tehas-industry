@@ -1,0 +1,13 @@
+{
+  "method": "POST",
+  "path": "/v1/chat/completions?tag=one",
+  "authorization": "Bearer the-pool-token",
+  "content-type": "application/json",
+  "x-trace": "keep-me",
+  "accept-encoding-dropped": true,
+  "x-tehas-issue-dropped": true,
+  "body": {
+    "model": "chat",
+    "messages": []
+  }
+}
