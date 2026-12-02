@@ -20,11 +20,11 @@ use tokio::sync::broadcast;
 use workshop::web::App;
 use workshop_auth::WizardAccess;
 use workshop_auth::{Auth, Sites};
+use workshop_sessions::session::Sink;
 use workshop_sync::obeya::ObeyaAccess;
 use workshop_sync::store::Store;
-use workshop_sessions::session::Sink;
 
-use crate::support::{Quiet, FACTORY, LANDING, OBEYA, OBEYA_KEY, WIZARD, WIZARD_KEY};
+use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, WIZARD, WIZARD_KEY};
 
 /// Every `<placeholder>` segment filled with `1`. The table spells them
 /// from the bindings' names, which the test does not and must not know.
@@ -73,12 +73,10 @@ async fn rig() -> Rig {
         origin: format!("http://{LANDING}"),
     })));
     app.wizard_with(
-        WizardAccess::new(WIZARD.into(), WIZARD_KEY.into())
-            .with_factories([FACTORY.to_string()]),
+        WizardAccess::new(WIZARD.into(), WIZARD_KEY.into()).with_factories([FACTORY.to_string()]),
     );
     app.obeya_with(
-        ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into())
-            .with_factories([FACTORY.to_string()]),
+        ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -120,7 +118,10 @@ async fn every_gated_route_refuses_a_missing_key() {
     let r = rig().await;
     for (method, path) in &routes {
         let status = r.ask(method, path, &[]).await;
-        assert_eq!(status, 401, "{method} {path} without a key answered {status}");
+        assert_eq!(
+            status, 401,
+            "{method} {path} without a key answered {status}"
+        );
     }
 }
 
@@ -138,7 +139,10 @@ async fn every_gated_route_refuses_a_wrong_key() {
         };
         for (name, key) in [foreign, (foreign.0, "")] {
             let status = r.ask(method, path, &[(name, key)]).await;
-            assert_eq!(status, 401, "{method} {path} with key {key:?} answered {status}");
+            assert_eq!(
+                status, 401,
+                "{method} {path} with key {key:?} answered {status}"
+            );
         }
     }
 }
@@ -150,7 +154,11 @@ async fn a_key_its_own_answers_where_no_session_is_asked() {
     // key and not because the rig answers 401 to everything.
     let r = rig().await;
     let status = r
-        .ask("GET", "/wizard/serves", &[("x-industry-wizard", WIZARD_KEY)])
+        .ask(
+            "GET",
+            "/wizard/serves",
+            &[("x-industry-wizard", WIZARD_KEY)],
+        )
         .await;
     assert_eq!(status, 200, "the wizard's serves with its key");
     let status = r
