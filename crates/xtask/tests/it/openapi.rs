@@ -38,7 +38,10 @@ struct DocScan {
 
 /// The methods a path item may carry. The reader lists routes for two of
 /// them, so anything else in the document is a route no test compares.
-const METHODS: [&str; 7] = ["get", "post", "put", "delete", "patch", "head", "options"];
+/// `trace` is named so an item cannot hide a method outside the list.
+const METHODS: [&str; 8] = [
+    "get", "post", "put", "delete", "patch", "head", "options", "trace",
+];
 
 fn doc_scan(text: &str) -> DocScan {
     let mut listed = BTreeSet::new();
@@ -50,7 +53,7 @@ fn doc_scan(text: &str) -> DocScan {
         }
         if let Some(rest) = line.strip_prefix("  ")
             && !rest.starts_with(' ')
-            && let Some(p) = rest.strip_suffix(':')
+            && let Some(p) = path_of(rest)
             && p.starts_with('/')
         {
             path = Some(p.to_owned());
@@ -73,6 +76,17 @@ fn doc_scan(text: &str) -> DocScan {
         }
     }
     DocScan { listed, other }
+}
+
+/// The path of a path key's rest, with the quotes a YAML style may add.
+fn path_of(rest: &str) -> Option<&str> {
+    let p = rest.strip_suffix(':')?;
+    for q in ['"', '\''] {
+        if let Some(inner) = p.strip_prefix(q) {
+            return inner.strip_suffix(q);
+        }
+    }
+    Some(p)
 }
 
 /// The `{name}` braces of a path key, in order.
@@ -128,7 +142,7 @@ fn every_templated_path_declares_its_parameters() {
         let is_path = lines[i]
             .strip_prefix("  ")
             .filter(|r| !r.starts_with(' '))
-            .and_then(|r| r.strip_suffix(':'))
+            .and_then(path_of)
             .is_some_and(|p| p.starts_with('/'));
         if !is_path {
             i += 1;
@@ -152,6 +166,18 @@ fn every_templated_path_declares_its_parameters() {
                 "{path} declares no path parameter {n}",
             );
         }
+        // The other way: a declared path parameter the key does not carry
+        // answers nothing and would pass the checks above unseen.
+        for (idx, l) in item.iter().enumerate() {
+            if let Some(n) = l.trim().strip_prefix("- name: ")
+                && item.get(idx + 1).is_some_and(|x| x.trim() == "in: path")
+            {
+                assert!(
+                    names.iter().any(|t| t == n),
+                    "{path} declares a path parameter {n} its key does not carry",
+                );
+            }
+        }
         assert!(
             item.iter().filter(|l| l.trim() == "in: path").count() >= names.len(),
             "{path} declares {names:?} without an in: path for each",
@@ -174,9 +200,13 @@ fn the_document_refs_hold_their_samples() {
     let refs: Vec<String> = text
         .lines()
         .filter_map(|l| {
-            l.trim()
-                .strip_prefix("$ref: \"")
-                .map(|r| r.trim_end_matches('"').to_owned())
+            let v = l.trim().strip_prefix("$ref:")?.trim();
+            for q in ['"', '\''] {
+                if let Some(inner) = v.strip_prefix(q) {
+                    return Some(inner.strip_suffix(q).unwrap_or(v).to_owned());
+                }
+            }
+            Some(v.to_owned())
         })
         .collect();
     assert!(
