@@ -209,16 +209,21 @@ fn the_authorization_entry_goes_without_a_caller_lookup() {
 fn the_authorization_entry_needs_the_caller_check() {
     let entry = "gateway-header authorization";
     let all = authorization_surface(
-        r#"    let caller = match site::bearer(req.headers())
-        .and_then(|k| gw.config.caller(k))
-    {
-        Some(c) if c.pool == pool.name => c.clone(),
-        _ => {
-            return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
-        }
-    };
-    gw.record(&caller, "models");
-    refuse(StatusCode::OK, "ok")
+        r#"    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
 "#,
     );
     assert!(
@@ -233,22 +238,27 @@ fn the_authorization_entry_needs_the_caller_check() {
 fn the_authorization_entry_goes_without_the_site_bearer_read() {
     let entry = "gateway-header authorization";
     let all = authorization_surface(
-        r#"    let caller = match token(req.headers())
-        .and_then(|k| gw.config.caller(k))
-    {
-        Some(c) => c.clone(),
-        _ => {
-            return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
-        }
-    };
-    for server in &servers {
-        let Ok(key) = bearer(server) else {
-            return refuse(StatusCode::BAD_GATEWAY, "no token");
-        };
-        let _ = key;
+        r#"    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match token(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            for server in &servers {
+                let Ok(key) = bearer(server) else {
+                    return refuse(StatusCode::BAD_GATEWAY, "no token");
+                };
+                let _ = key;
+            }
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
     }
-    gw.record(&caller, "models");
-    refuse(StatusCode::OK, "ok")
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
 "#,
     );
     assert!(
@@ -263,16 +273,21 @@ fn the_authorization_entry_goes_without_the_site_bearer_read() {
 fn the_authorization_entry_goes_with_the_lookup_off_the_config() {
     let entry = "gateway-header authorization";
     let all = authorization_surface(
-        r#"    let caller = match site::bearer(req.headers())
-        .and_then(|k| db.caller(k))
-    {
-        Some(c) => c.clone(),
-        _ => {
-            return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
-        }
-    };
-    gw.record(&caller, "models");
-    refuse(StatusCode::OK, "ok")
+        r#"    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| db.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
 "#,
     );
     assert!(
@@ -287,7 +302,12 @@ fn the_authorization_entry_goes_with_the_lookup_off_the_config() {
 fn the_authorization_entry_goes_with_the_result_dropped() {
     let entry = "gateway-header authorization";
     let all = authorization_surface(
-        r#"    let _ = site::bearer(req.headers()).and_then(|k| gw.config.caller(k));
+        r#"    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let _ = site::bearer(req.headers()).and_then(|k| gw.config.caller(k));
+        return refuse(StatusCode::OK, "ok");
+    }
     refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
 "#,
     );
@@ -303,16 +323,21 @@ fn the_authorization_entry_goes_with_the_result_dropped() {
 fn the_authorization_entry_goes_without_the_check_s_answer() {
     let entry = "gateway-header authorization";
     let all = authorization_surface(
-        r#"    let caller = match site::bearer(req.headers())
-        .and_then(|k| gw.config.caller(k))
-    {
-        Some(c) if c.pool == pool.name => c.clone(),
-        _ => {
-            return refuse(StatusCode::FORBIDDEN, "key not for this pool");
-        }
-    };
-    gw.record(&caller, "models");
-    refuse(StatusCode::OK, "ok")
+        r#"    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::FORBIDDEN, "key not for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
 "#,
     );
     assert!(
@@ -327,16 +352,21 @@ fn the_authorization_entry_goes_without_the_check_s_answer() {
 fn the_authorization_entry_goes_without_a_bearer_read() {
     let entry = "gateway-header authorization";
     let all = authorization_surface(
-        r#"    let caller = match query_key(req.headers())
-        .and_then(|k| gw.config.caller(k))
-    {
-        Some(c) => c.clone(),
-        _ => {
-            return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
-        }
-    };
-    gw.record(&caller, "models");
-    refuse(StatusCode::OK, "ok")
+        r#"    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match query_key(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c)  => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
 "#,
     );
     assert!(
