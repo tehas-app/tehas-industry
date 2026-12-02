@@ -156,7 +156,11 @@ fn static_router() -> Router<Arc<Gateway>> {
     Router::new()
         .route("/{pool}/v1/{*rest}", any(h_forward))
         .fallback(|| async {
-            refuse_problem(StatusCode::NOT_FOUND, "not-a-pool-path", "not a pool's /v1 path")
+            refuse_problem(
+                StatusCode::NOT_FOUND,
+                "not-a-pool-path",
+                "not a pool's /v1 path",
+            )
         })
 }
 

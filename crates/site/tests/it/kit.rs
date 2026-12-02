@@ -2,9 +2,7 @@ use http_body_util::BodyExt;
 use hyper::StatusCode;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use serde_json::Value;
-use site::{
-    bearer, bearer_value, error, escape, not_found, problem, problem_with, segments,
-};
+use site::{bearer, bearer_value, error, escape, not_found, problem, problem_with, segments};
 
 #[test]
 fn bearer_takes_a_trimmed_key_and_refuses_an_empty_one() {
@@ -52,7 +50,11 @@ fn not_found_is_plain_text() {
 
 #[tokio::test]
 async fn problem_is_the_one_error_shape() {
-    let r = problem(StatusCode::NOT_FOUND, "not-a-pool-path", "not a pool's /v1 path");
+    let r = problem(
+        StatusCode::NOT_FOUND,
+        "not-a-pool-path",
+        "not a pool's /v1 path",
+    );
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         r.headers()[header::CONTENT_TYPE],
