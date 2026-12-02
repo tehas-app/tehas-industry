@@ -101,7 +101,7 @@ pub fn made_up_sign_ins(
                 }),
             )
             .unwrap();
-        sites.insert(origin.to_owned(), site);
+        sites.insert((*origin).to_owned(), site);
         dirs.push(dir);
     }
     (sites, people, dirs)
