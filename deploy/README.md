@@ -1530,13 +1530,17 @@ the owner's steps, done once and again for each new Obeya release:
 
    ```toml
    [obeya.release]
-   tag = "v0.1.0"               # the release of tehas-obeya to run
+   tag = "v0.1.0"               # the Obeya release to run: the one this
+                                # industry names, not any other
    key = "obeya-minisign.pub"   # the file of step 1, in this repository
    ```
 
    `key` is a path inside the settings repository, with no `..`. The
    settings check refuses a tag that is not `vX.Y.Z` and a file that is not
-   there; `obeya create` refuses a file that holds no public key.
+   there; `obeya create` refuses a file that holds no public key. The pair
+   is exact: industry runs the one Obeya release it names, and `obeya
+   create` stops with 78 on any other tag, naming the release to set
+   (tehas-industry#2105; tehas-e2e's manifest records the sets).
 3. Run it:
 
    ```

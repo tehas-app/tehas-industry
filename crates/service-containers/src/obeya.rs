@@ -764,6 +764,9 @@ fn ask_served<R: Runner>(
 /// millwright's over it). No factory is touched: the Obeya item reaches each
 /// dashboard through the host bridge, which the workshop answers.
 /// `industry_version` goes into its `config.json` ([`config_json`]).
+/// `obeya_pin` is the one tehas-obeya release this industry runs
+/// (`industry::COMPATIBLE_OBEYA`): a `[obeya.release]` tag other than it
+/// stops the command as a setting (tehas-industry#2105).
 pub fn create<R: Runner>(
     r: &R,
     l: &Layout,
@@ -771,6 +774,7 @@ pub fn create<R: Runner>(
     repo: &Path,
     secrets: &Path,
     industry_version: &str,
+    obeya_pin: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     // `s` itself only for Caddy's names, which every container writes.
@@ -788,6 +792,14 @@ pub fn create<R: Runner>(
                 }
             }
             let (rel, release_key) = release_key(o, repo)?;
+            if rel.tag != obeya_pin {
+                return Err(Stop::Settings(format!(
+                    "industry.toml: [obeya.release] tag {} is not the Obeya release this \
+                     industry runs, {obeya_pin}: set the tag to {obeya_pin} \
+                     (deploy/README.md, \"Obeya\")",
+                    rel.tag
+                )));
+            }
             let tokens =
                 create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
             let (secret_files, key) = service_secrets(&tokens)?;

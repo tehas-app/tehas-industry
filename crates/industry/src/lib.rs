@@ -23,6 +23,13 @@ pub fn tag() -> String {
     format!("v{}", version())
 }
 
+/// The one tehas-obeya release this program runs: the pin of the pair.
+/// Private APIs may break within 2.x (tehas-standard v3, contracts,
+/// "Public and private"), so the pair is exact: `obeya create` and its
+/// bring-up-to-date stop on a `[obeya.release]` tag other than this
+/// (tehas-industry#2105). tehas-e2e's manifest records the sets.
+pub const COMPATIBLE_OBEYA: &str = "v1.0.0-rc.1";
+
 /// The workshop's container on Incus, as the loop's liveness check and line
 /// read it: the container and its state directory are the host's names
 /// (`service_containers::workshop`), which the loop does not depend on.

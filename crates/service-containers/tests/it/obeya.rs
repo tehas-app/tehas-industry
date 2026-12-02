@@ -382,7 +382,8 @@ fn fresh_signed(f: &Fake, signature: &str) {
     serves(f, &["acme-api", "acme-web"]);
 }
 
-fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
+/// create with the obeya pin the caller names, for the pair's exactness.
+fn run_pin(f: &Fake, w: &World, obeya_pin: &str) -> Result<Vec<String>, Stop> {
     let mut said = Vec::new();
     obeya::create(
         f,
@@ -391,11 +392,16 @@ fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
         &w.repo,
         &w.secrets,
         INDUSTRY_VERSION,
+        obeya_pin,
         &mut |l: &str| {
             said.push(l.to_owned());
         },
     )
     .map(|()| said)
+}
+
+fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
+    run_pin(f, w, TAG)
 }
 
 /// What the running workshop serves Obeya for.
@@ -687,12 +693,42 @@ fn a_bad_setting_stops_create_before_any_machine() {
         &w.repo,
         &w.secrets,
         INDUSTRY_VERSION,
+        TAG,
         &mut |_| {},
     ) {
         Err(Stop::Settings(e)) => assert!(e.contains("obeya-minisign.pub"), "{e}"),
         other => panic!("not refused as a setting: {other:?}"),
     }
     assert!(f.every_line().is_empty(), "{:#?}", f.every_line());
+}
+
+/// The pair is exact (tehas-industry#2105): industry names the one obeya
+/// release it runs, so a `[obeya.release]` tag other than that release is
+/// refused as a setting, naming both versions, before any machine or
+/// download. The match is every other test here: they run with the tag the
+/// pin names; a missing tag has its own refusal above.
+#[test]
+fn a_tag_that_is_not_the_pinned_release_is_refused_before_any_machine() {
+    let w = world();
+    let toml = w.repo.join("industry.toml");
+    std::fs::write(
+        &toml,
+        std::fs::read_to_string(&toml)
+            .unwrap()
+            .replace("tag = \"v0.1.0\"", "tag = \"v9.9.9\""),
+    )
+    .unwrap();
+    let f = Fake::default();
+    fresh(&f);
+    let e = match run_pin(&f, &w, TAG) {
+        Err(Stop::Settings(e)) => e,
+        other => panic!("not refused as a setting: {other:?}"),
+    };
+    assert!(f.every_line().is_empty(), "{:#?}", f.every_line());
+    assert!(
+        e.contains("v9.9.9") && e.contains(TAG) && e.contains("[obeya.release]"),
+        "{e}"
+    );
 }
 
 // --- The container -------------------------------------------------------------
@@ -845,6 +881,7 @@ fn the_config_has_the_specs_names_and_no_more() {
         &w.repo,
         &w.secrets,
         "9.8.7",
+        TAG,
         &mut |_: &str| {},
     )
     .unwrap_or_else(|e| panic!("{e:?}"));
