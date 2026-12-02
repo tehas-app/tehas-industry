@@ -119,7 +119,11 @@ fn the_list_holds_every_kind() {
 /// puts the line back.
 #[test]
 fn the_pass_through_needs_a_relayed_sample() {
-    let code = xtask::surface::code::Code::load(&root(), &[xtask::surface::PROXY]).unwrap();
+    let code = xtask::surface::code::Code::load(
+        &root(),
+        &[xtask::surface::PROXY, xtask::surface::PROXY_RELAY],
+    )
+    .unwrap();
     let dir = testing::TestDir::new("xtask-surface-passthrough");
     let samples = dir.join(xtask::surface::GATEWAY_SAMPLES);
     std::fs::create_dir_all(&samples).unwrap();
@@ -157,7 +161,18 @@ async fn h_forward(gw: Gateway, req: Request) -> Response {{
         ),
     )
     .unwrap();
-    let code = xtask::surface::code::Code::load(&dir, &[xtask::surface::PROXY]).unwrap();
+    let relay = dir.join(xtask::surface::PROXY_RELAY);
+    std::fs::create_dir_all(relay.parent().unwrap()).unwrap();
+    std::fs::write(
+        relay,
+        "// the relay fixture: no status the gateway does not answer\n",
+    )
+    .unwrap();
+    let code = xtask::surface::code::Code::load(
+        &dir,
+        &[xtask::surface::PROXY, xtask::surface::PROXY_RELAY],
+    )
+    .unwrap();
     let mut all = BTreeSet::new();
     xtask::surface::gateway(&code, &dir, &mut all).unwrap();
     assert!(
