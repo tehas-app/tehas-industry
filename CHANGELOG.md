@@ -10,6 +10,7 @@ Changes since v2.0.0-rc.1.
 - The gateway config refuses a model server URL a request cannot be made with (a path holding `<`, `>` or a backtick), with exit 78 and a why; `handle` answers the 400 `cannot forward this request` and records it, where the connection task used to panic, and a `GET models` call goes on past a server with such a URL, as past one that does not answer (#2119, #2126).
 - `industry-workshop` with Obeya set now asks it for its view list (`GET /view-list` under `[obeya] url`) every 30 seconds: a part that is down or slow keeps the views of its last good list until 120 seconds past that read, a list that fails to read whole or comes bigger than the cap leaves that part's views out, and a failed ask is said once per kind. Nothing draws from the kept lists yet (#2097).
 - `industry-millwright` now reads the process environment once per run: the `factory` verb's settings map is the same scan every other verb reads, where the factory verb scanned once for itself and again for the verb it hands over to. The audit agent still reads the environment raw for its child, as a forbidden path can hide in a variable that is not UTF-8, which the one scan leaves out (#2131).
+- The external routes have a document: `api/openapi.yaml` (OpenAPI 3.1) lists every route the public route table answers, with the `api/` schema documents named in it, and a test fails when the document and the router list different routes either way, each way named, or when a sample in `api/` does not pass the schema the document names (#2092).
 
 ## v2.0.0-rc.1 (2026-11-30)
 
