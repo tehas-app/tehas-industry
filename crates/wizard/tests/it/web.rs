@@ -558,7 +558,7 @@ async fn the_served_socket_answers_from_the_table() {
     };
     let (s, _, b) = get("/health".into(), "GET").await;
     assert_eq!(s, 200);
-    assert!(b.is_empty());
+    assert_eq!(b.as_ref(), b"ok");
     let (s, gh, b) = get("/no/such/page".into(), "GET").await;
     assert_eq!(s, 404);
     assert_eq!(b.as_ref(), br#"{"error":"There is no such page."}"#);
