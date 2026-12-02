@@ -2473,6 +2473,24 @@ fn an_instance_env_short_of_what_tehas_requires_stops_before_anything() {
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
 }
 
+/// The signed rc.1 does not require the retired control-issue setting, and
+/// industry renders no line for it: a new factory without one creates and
+/// is pushed without one.
+#[test]
+fn a_new_factory_without_the_retired_control_issue_setting_is_pushed_without_it() {
+    let d = Dirs::new();
+    std::fs::write(
+        d.repo.join("factories/acme-web/instance.env"),
+        "TEHAS_REPO=acme/web\nTEHAS_ALLOWED_LABELERS=\"alice\"\n",
+    )
+    .unwrap();
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &d.release()).unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(!env.contains("TEHAS_CONTROL_ISSUE"), "{env}");
+    assert!(env.contains("TEHAS_REPO=acme/web"), "{env}");
+}
+
 #[test]
 fn through_the_gateway_setup_is_pointed_at_the_pools_endpoint() {
     let d = Dirs::new();
@@ -2804,24 +2822,25 @@ fn a_user_token_stops_the_create_before_any_command() {
 
 /// Industry manages tehas 2.x only: `create` refuses a release older than
 /// `factory_api::LOWEST` before it touches anything. The v2.0.0
-/// prereleases order by stage, then by number, so the first alpha,
-/// v2.0.0-alpha.1, takes every one from it on. A branch
+/// prereleases order by stage, then by number, so the floor,
+/// v2.0.0-rc.1, takes rc.1 and the later ones. A branch
 /// of a checkout is no release; it is the owner's to place.
 #[test]
 fn a_tehas_older_than_lowest_is_refused_before_anything_is_touched() {
     use provision::lifecycle::check_supported;
-    assert_eq!(factory_api::LOWEST, "v2.0.0-alpha.1");
-    for ok in [
-        "v2.0.0-alpha.1",
-        "v2.0.0-alpha.2",
-        "v2.0.0-beta.1",
-        "v2.0.0",
-        "v2.1.0",
-        "main",
-    ] {
+    assert_eq!(factory_api::LOWEST, "v2.0.0-rc.1");
+    for ok in ["v2.0.0-rc.1", "v2.0.0-rc.2", "v2.0.0", "v2.1.0", "main"] {
         assert!(check_supported(ok).is_ok(), "{ok}");
     }
-    for old in ["v0.37.0", "v0.8.0", "v1.0.0", "v1.2.0-beta.2", "v1.99.0"] {
+    for old in [
+        "v0.37.0",
+        "v0.8.0",
+        "v1.0.0",
+        "v1.2.0-beta.2",
+        "v1.99.0",
+        "v2.0.0-alpha.1",
+        "v2.0.0-beta.1",
+    ] {
         let e = check_supported(old).unwrap_err();
         assert!(e.contains(old) && e.contains(factory_api::LOWEST), "{e}");
     }
@@ -3146,7 +3165,7 @@ fn a_refused_setup_puts_the_previous_files_back_byte_for_byte() {
         "the files tehas accepted last, and nothing kept beside them"
     );
     assert!(
-        fake.pushed()[&format!("acme-web{LIVE_ENV}")].contains("TEHAS_CONTROL_ISSUE"),
+        fake.pushed()[&format!("acme-web{LIVE_ENV}")].contains("TEHAS_REPO"),
         "the new one was pushed before setup refused it"
     );
     let calls = fake.calls();
@@ -3183,7 +3202,7 @@ fn a_push_that_times_out_puts_the_previous_files_back() {
     );
     assert!(e.contains("previous files are back"), "{e}");
     assert!(
-        fake.pushed()[&format!("acme-web{LIVE_ENV}")].contains("TEHAS_CONTROL_ISSUE"),
+        fake.pushed()[&format!("acme-web{LIVE_ENV}")].contains("TEHAS_REPO"),
         "the push was made before its answer was lost"
     );
     assert_eq!(fake.files_under(CONFIG), before);

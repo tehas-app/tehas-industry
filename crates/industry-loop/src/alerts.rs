@@ -115,8 +115,8 @@ fn stopped(status: &Status, name: &str) -> Option<(String, String)> {
             .map(|h| h.text.clone())
     };
     if status.paused.local {
-        let reason = said("pause")
-            .unwrap_or_else(|| "paused by tehas pause on the factory".to_owned());
+        let reason =
+            said("pause").unwrap_or_else(|| "paused by tehas pause on the factory".to_owned());
         return Some((reason, "tehas resume on the factory".to_owned()));
     }
     if !crate::control::limit_known(&status.limit) {

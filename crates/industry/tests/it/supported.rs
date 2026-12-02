@@ -1,4 +1,4 @@
-//! The lowest tehas release industry supports, v2.0.0-alpha.1: industry 2.x
+//! The lowest tehas release industry supports, v2.0.0-rc.1: industry 2.x
 //! manages tehas 2.x only. `industry settings check` refuses a factory whose tag is
 //! older, and names the version; `factory create` and `factory upgrade`
 //! refuse it with 78 before they touch a machine.
@@ -248,8 +248,8 @@ fn factory_create_and_upgrade_refuse_a_tag_below_the_lowest_release_with_78() {
     let (code, said) = run(&["create", "acme-web"]);
     assert_eq!(code, Some(78), "{said}");
     assert!(
-        said.contains("tehas v0.37.0 is older than v2.0.0-alpha.1")
-            && said.contains("set the factory's tag to v2.0.0-alpha.1 or later"),
+        said.contains("tehas v0.37.0 is older than v2.0.0-rc.1")
+            && said.contains("set the factory's tag to v2.0.0-rc.1 or later"),
         "{said}"
     );
 
@@ -257,7 +257,7 @@ fn factory_create_and_upgrade_refuse_a_tag_below_the_lowest_release_with_78() {
     let (code, said) = run(&["upgrade", "acme-web", "--tag", "v1.99.0"]);
     assert_eq!(code, Some(78), "{said}");
     assert!(
-        said.contains("tehas v1.99.0 is older than v2.0.0-alpha.1"),
+        said.contains("tehas v1.99.0 is older than v2.0.0-rc.1"),
         "{said}"
     );
     assert_eq!(
