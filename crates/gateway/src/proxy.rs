@@ -759,4 +759,114 @@ mod tests {
         assert!(bearer(&server(Some("a\nb"))).is_err());
         assert!(bearer(&server(Some("a\u{7f}b"))).is_err());
     }
+
+    /// The bytes of a chunk that carries only usage.
+    fn usage_event(id: &str) -> Vec<u8> {
+        format!(
+            "data: {{\"id\":\"{id}\",\"choices\":[],\"usage\":\
+             {{\"prompt_tokens\":7,\"completion_tokens\":3}}}}\n\n"
+        )
+        .into_bytes()
+    }
+
+    /// `Incoming` for a body that is never polled: hyper's client takes a
+    /// bare answer head over a pipe, and the test feeds `pass` directly.
+    fn open_incoming() -> Incoming {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        rt.block_on(async move {
+            use tokio::io::AsyncWriteExt;
+            let mut server = server_io;
+            server
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                      transfer-encoding: chunked\r\n\r\n",
+                )
+                .await
+                .expect("the server writes its answer head");
+            let mut conn = hyper::client::conn::http1::handshake(TokioIo::new(client_io))
+                .await
+                .expect("the handshake");
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/v1/chat/completions")
+                .body(Full::empty())
+                .expect("a request");
+            conn.send_request(req)
+                .await
+                .expect("the answer head")
+                .into_body()
+        })
+    }
+
+    /// A stream body that records on drop, as the proxy makes it.
+    fn metered(strip_usage: bool) -> (Metered, mpsc::UnboundedReceiver<Record>) {
+        let (records, received) = mpsc::unbounded_channel();
+        let m = Metered {
+            inner: open_incoming(),
+            events: Some(Events::default()),
+            strip_usage,
+            answer: Vec::new(),
+            too_big: false,
+            broke: false,
+            usage: None,
+            finished: false,
+            record: Some(Record {
+                time: chrono::Utc::now(),
+                caller: "tester".into(),
+                project: None,
+                issue: None,
+                pool: "pool".into(),
+                model: None,
+                status: 200,
+                stream: true,
+                tokens: Tokens::None,
+                ended: None,
+            }),
+            records,
+            open: InFlight::default().open("tester", None, "pool", None),
+        };
+        (m, received)
+    }
+
+    /// The usage chunk the gateway asked for must not reach the caller even
+    /// when its whole event shares the read call whose bytes cross
+    /// `EVENT_READ_MAX` (issue #2206): the flush is the unfinished bytes,
+    /// and only the flush escapes the strip.
+    #[test]
+    fn the_usage_chunk_strips_when_the_call_crosses_the_event_bound() {
+        let (mut m, received) = metered(true);
+        let mut v = usage_event("cross");
+        let flush = vec![b'x'; usage::EVENT_READ_MAX + 1];
+        v.extend_from_slice(&flush);
+        let out = m.pass(Bytes::from(v));
+        assert_eq!(
+            &out[..],
+            &flush[..],
+            "the whole events of a crossing call strip and read as usual, \
+             and only the flush of the unfinished event passes as it is"
+        );
+        drop(m);
+        let rec = received.try_recv().expect("the record on drop");
+        assert_eq!(rec.tokens, Tokens::unknown(Unread::TooBig));
+    }
+
+    /// The bytes of a call after the one that crossed the bound pass
+    /// through untouched, and the answer stays unmetered even when such a
+    /// call holds a usage event.
+    #[test]
+    fn the_call_after_the_bound_passes_through_unmetered() {
+        let (mut m, received) = metered(true);
+        let raw = vec![b'y'; usage::EVENT_READ_MAX + 1];
+        let out = m.pass(Bytes::from(raw.clone()));
+        assert_eq!(&out[..], &raw[..]);
+        let later = usage_event("later");
+        let out = m.pass(Bytes::from(later.clone()));
+        assert_eq!(&out[..], &later[..], "the call after the bound");
+        drop(m);
+        let rec = received.try_recv().expect("the record on drop");
+        assert_eq!(rec.tokens, Tokens::unknown(Unread::TooBig));
+    }
 }
