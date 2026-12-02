@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::convert::Infallible;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -104,8 +104,10 @@ pub struct App<M> {
     /// presses on one draft file once.
     filing: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
     /// The route table, page arms and the api arm, state applied and
-    /// ready to call, built on first use (#2091).
-    static_router: OnceLock<Router<()>>,
+    /// ready to call, built on first use (#2091). Held weakly: the
+    /// table's arms hold the App through their state, so a strong
+    /// cache is a cycle and an App that never ends (#2144).
+    static_router: Mutex<Weak<Router<()>>>,
 }
 
 /// `r` with the wizard's headers: never kept, never sniffed, no referrer,
@@ -811,7 +813,7 @@ impl<M: Model + 'static> App<M> {
             clock: Box::new(now),
             running: Mutex::new(HashSet::new()),
             filing: Mutex::new(HashMap::new()),
-            static_router: OnceLock::new(),
+            static_router: Mutex::new(Weak::new()),
         }
     }
 
@@ -892,6 +894,21 @@ impl<M: Model + 'static> App<M> {
         }
     }
 
+    /// The route table, built on first use and kept weakly: its arms
+    /// hold the App through their state, so a strong cache would be a
+    /// cycle and an App that never ends (#2144). A call whose table
+    /// has ended builds another; while a holder lives, calls share one
+    /// table.
+    fn table(self: &Arc<Self>) -> Arc<Router<()>> {
+        let mut slot = self.static_router.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(table) = slot.upgrade() {
+            return table;
+        }
+        let table = Arc::new(static_router::<M>().with_state::<()>(Arc::clone(self)));
+        *slot = Arc::downgrade(&table);
+        table
+    }
+
     /// Answers connections on `listener` for ever. The route table is
     /// the server now (#2091): as in the gateway (#2181), its own
     /// accept loop and HTTP/1 serving answer with the arms' replies,
@@ -902,12 +919,16 @@ impl<M: Model + 'static> App<M> {
     /// hand-written loop did, and accepts again (#2185). axum's serve
     /// does not return; the command names a serving that ever does and
     /// exits failed, so the unit restarts.
+    ///
+    /// The serving keeps its `Arc` to the table alive, so calls through
+    /// `handle` share one table while it serves (#2144).
     pub async fn serve(self: Arc<Self>, listener: tokio::net::TcpListener) -> std::io::Result<()> {
-        let table = self
-            .static_router
-            .get_or_init(|| static_router::<M>().with_state::<()>(Arc::clone(&self)))
-            .clone();
-        axum::serve(LoudListener { source: listener }, table.into_make_service()).await
+        let table = self.table();
+        axum::serve(
+            LoudListener { source: listener },
+            Router::clone(&table).into_make_service(),
+        )
+        .await
     }
 
     pub async fn handle<B>(self: Arc<Self>, req: Request<B>) -> Response<Out>
@@ -932,10 +953,7 @@ impl<M: Model + 'static> App<M> {
         // Everything else answers from the route table (#2091): the page
         // arms, and every api path through one arm that hands the call
         // to [`App::api`].
-        let mut svc = self
-            .static_router
-            .get_or_init(|| static_router::<M>().with_state::<()>(Arc::clone(&self)))
-            .clone();
+        let mut svc = Arc::unwrap_or_clone(self.table());
         let (parts, body) = req.into_parts();
         let areq = AxumRequest::from_parts(parts, axum::body::Body::new(body));
         // The table is always ready, and its answer is the whole reply.
@@ -1706,5 +1724,43 @@ mod loud_accept {
         // One second for the standing error, nothing for the one that
         // ends a connection.
         assert_eq!(tokio::time::Instant::now() - start, Duration::from_secs(1));
+    }
+}
+
+#[cfg(test)]
+mod table_cache {
+    use super::*;
+
+    /// A model that answers nothing: the table test never asks.
+    struct Silent;
+
+    impl Model for Silent {
+        async fn ask(
+            &self,
+            _messages: &[model_client::Message],
+            _tools: &[model_client::Tool],
+        ) -> Result<model_client::Answer, model_client::Failure> {
+            unreachable!("the table test asks nothing of the model")
+        }
+    }
+
+    /// Two calls while a holder lives share one table: the weak slot
+    /// keeps the table it built, not a fresh one per call (#2144).
+    /// The test comes with the change: table() is new, so no red
+    /// preceded it.
+    #[test]
+    fn two_calls_while_a_holder_lives_share_one_table() {
+        let dir = testing::TestDir::new("wizard-table");
+        let store = Store::open(&dir.path().join("wizard.db")).unwrap();
+        let workshop = Workshop::new(
+            "http://workshop.invalid",
+            "http://industry.example.org",
+            crate::Secret::new("k"),
+        )
+        .unwrap();
+        let app = Arc::new(App::new(Silent, store, workshop, WizardLimits::default()));
+        let a = app.table();
+        let b = app.table();
+        assert!(Arc::ptr_eq(&a, &b), "the second call built another table");
     }
 }
