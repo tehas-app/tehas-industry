@@ -1707,6 +1707,40 @@ fn cases() -> Vec<Case> {
             &[],
             None,
         ),
+        // The percent and double-slash spellings the axum move must keep
+        // answering as the dispatcher does (#2090, read 1 of #2146).
+        case(
+            "factory site ticket percent digits",
+            "GET",
+            FACTORY_SITE,
+            "/host/ticket/%34%32",
+            &[],
+            None,
+        ),
+        case(
+            "factory site obeya ticket percent digits",
+            "GET",
+            FACTORY_SITE,
+            "/host/obeya/ticket/%34%32",
+            &[],
+            None,
+        ),
+        case(
+            "factory site ticket bad percent",
+            "GET",
+            FACTORY_SITE,
+            "/host/ticket/%ff",
+            &[],
+            None,
+        ),
+        case(
+            "factory site ticket double slash",
+            "GET",
+            FACTORY_SITE,
+            "/host//ticket/42",
+            &[],
+            None,
+        ),
         // A factory's host site: its page files before the gate, the rest
         // signed in through the hand-off, and the hand-off's own arms.
         case("host gate ask", "GET", HOST_SITE, "/ticket/42", &[], None),

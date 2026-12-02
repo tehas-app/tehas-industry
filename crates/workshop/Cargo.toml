@@ -13,6 +13,9 @@ path = "src/main.rs"
 
 [dependencies]
 askama.workspace = true
+# The route table answers the site arms (web.rs, #2090); the dependency
+# entry is the workspace's (#2091).
+axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
@@ -39,6 +42,8 @@ settings = { path = "../settings" }
 sha2.workspace = true
 tehas-ports.workspace = true
 tokio.workspace = true
+# The route table is called as a tower service (web.rs).
+tower-service.workspace = true
 site = { path = "../site" }
 zip.workspace = true
 quick-xml.workspace = true

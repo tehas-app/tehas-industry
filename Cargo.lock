@@ -2731,6 +2731,7 @@ name = "workshop"
 version = "0.1.0"
 dependencies = [
  "askama",
+ "axum",
  "base64",
  "bytes",
  "calamine",
@@ -2760,6 +2761,7 @@ dependencies = [
  "tehas-ports",
  "testing",
  "tokio",
+ "tower-service",
  "wire",
  "workshop-auth",
  "workshop-sessions",
