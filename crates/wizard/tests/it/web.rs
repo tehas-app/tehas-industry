@@ -500,10 +500,12 @@ async fn ask_nosession(w: &World, method: &str, path: &str) -> (u16, HeaderMap, 
 #[tokio::test]
 async fn the_fallback_keeps_the_session_check_and_the_page_404() {
     let w = world(Vec::new());
-    let signin = json!({"error": "Sign in to carry on. Your drafts are kept.", "sign_in": true});
     let (s, gh, b) = ask_nosession(&w, "GET", "/api/acme/such-nothing").await;
     assert_eq!(s, 401);
-    assert_eq!(serde_json::from_slice::<Value>(&b).unwrap(), signin);
+    assert_eq!(
+        b.as_ref(),
+        br#"{"error":"Sign in to carry on. Your drafts are kept.","sign_in":true}"#
+    );
     let (hs, hh, hb) = ask_nosession(&w, "HEAD", "/api/acme/such-nothing").await;
     assert_eq!(hs, 401);
     assert!(hb.is_empty());
@@ -515,10 +517,9 @@ async fn the_fallback_keeps_the_session_check_and_the_page_404() {
         hh.get("content-type").unwrap(),
         gh.get("content-type").unwrap()
     );
-    let page = json!({"error": "There is no such page."});
     let (s, _, b) = ask_nosession(&w, "GET", "/no/such/page").await;
     assert_eq!(s, 404);
-    assert_eq!(serde_json::from_slice::<Value>(&b).unwrap(), page);
+    assert_eq!(b.as_ref(), br#"{"error":"There is no such page."}"#);
     let (hs, _, hb) = ask_nosession(&w, "HEAD", "/no/such/page").await;
     assert_eq!(hs, 404);
     assert_eq!(hb, b);
