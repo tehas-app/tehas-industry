@@ -20,7 +20,8 @@
 //! needs missing or of another type is left out too. `core` among them: the
 //! shell's own views are compiled in, so a part's list that names `core`
 //! is answered with that view left out and said. A field this shape does
-//! not name is ignored, the tolerant reader.
+//! not name is not the shape either: that view is left out and said, the
+//! rest kept, as the closed schema holds the document.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -322,13 +323,24 @@ mod tests {
         unnamed["source"]["kind"] = "stream".into();
         let mut second = good();
         second["id"] = "second".into();
-        v["views"] = json!([bad_kind, bad_for, names_core, unnamed, good(), second]);
+        let mut extra = good();
+        extra["id"] = "extra-field".into();
+        extra["colour"] = Value::Bool(true);
+        v["views"] = json!([bad_kind, bad_for, names_core, unnamed, good(), second, extra]);
         let body = serde_json::to_vec(&v).unwrap();
         let read = read(&body).expect("the list reads");
         assert_eq!(read.list.views.len(), 2, "kept: {:?}", read.list.views);
         assert_eq!(read.list.views[0].id, "room");
         assert_eq!(read.list.views[1].id, "second");
-        assert_eq!(read.left_out.len(), 4, "said: {:?}", read.left_out);
+        assert_eq!(read.left_out.len(), 5, "said: {:?}", read.left_out);
+        // The tolerant reader is closed: a field the shape does not name
+        // is not the shape, as the closed schema holds the document.
+        assert!(
+            read.left_out[4].starts_with("extra-field")
+                && read.left_out[4].contains("unknown field"),
+            "{}",
+            read.left_out[4]
+        );
         assert!(
             read.left_out[0].starts_with("bad-kind"),
             "{}",

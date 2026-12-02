@@ -18,8 +18,11 @@ use serde::{Deserialize, Serialize};
 /// poll that writes it and the status command that reads it.
 pub const FILE: &str = "view-lists.json";
 
-/// One view a part offers.
+/// One view a part offers. An unknown field is not the shape: the
+/// workshop's reader leaves such a view out and says it, the rest kept,
+/// as the closed schema holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct View {
     /// Names the view within its part's list.
     pub id: String,
@@ -96,8 +99,11 @@ pub enum Audience {
 /// One part as the workshop's list poll keeps it, in [`FILE`] and in the
 /// status view's `view_lists`. Every field is written, null where it is
 /// not known, so a reader can tell a field not known from a part entry
-/// written before the field was.
+/// written before the field was. The shape is closed here too: a body
+/// with a field it does not name is not the file, and reads as the one
+/// [`unreadable`] entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Entry {
     /// The part's name as people name it. The sentinel that says the
     /// whole file did not read names its writer instead.
