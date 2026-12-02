@@ -23,7 +23,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, ConciergeItem, Sender, person_key};
 use workshop_auth::{Auth, Person, Sites, WizardAccess, challenge, form};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use workshop_sessions::pacer::Input;
+use workshop_sessions::relay::Relay;
 use workshop_sessions::session::Sink;
 use workshop_sync::board::Known;
 use workshop_sync::obeya::ObeyaAccess;
@@ -1222,4 +1224,202 @@ fn cases() -> Vec<Case> {
         ),
     ]);
     v
+}
+
+/// The workshop binary's second HTTP surface: `industry-workshop relay`,
+/// the key-holder in front of the model gateway (main.rs). Its two arms
+/// are a pass-through, so the snapshot pins what the gateway is shown and
+/// what the caller is given back.
+const GATEWAY_KEY: &str = "gateway-key-not-real";
+
+async fn relay_in_front_of(gateway: &str) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    tokio::spawn(Relay::new(gateway, GATEWAY_KEY).unwrap().serve(listener));
+    at
+}
+
+/// Reads one request: its head and a body of `content-length` bytes.
+async fn read_one(s: &mut TcpStream) -> String {
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let text = String::from_utf8_lossy(&got).to_string();
+        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+            let want = head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().unwrap())
+                })
+                .unwrap_or(0);
+            if body.len() >= want {
+                return text;
+            }
+        }
+        let n = s.read(&mut buf).await.unwrap();
+        if n == 0 {
+            return text;
+        }
+        got.extend_from_slice(&buf[..n]);
+    }
+}
+
+/// One round trip through a relay: `request` from the caller, `answer`
+/// from a one-shot gateway. Returns the head lines the gateway saw, the
+/// body it saw, and the bytes the caller got back.
+async fn relay_roundtrip(request: &str, answer: &str) -> (Vec<String>, String, String) {
+    let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_at = gateway.local_addr().unwrap();
+    let relay = relay_in_front_of(&format!("http://{gw_at}")).await;
+    // The gateway holds its connection open until the caller has read the
+    // answer, as a real one would.
+    let answer = answer.to_owned();
+    let (hold_tx, hold_rx) = tokio::sync::oneshot::channel::<()>();
+    let seen = tokio::spawn(async move {
+        let (mut s, _) = gateway.accept().await.unwrap();
+        let seen = read_one(&mut s).await;
+        s.write_all(answer.as_bytes()).await.unwrap();
+        let _ = hold_rx.await;
+        seen
+    });
+    let mut caller = TcpStream::connect(relay).await.unwrap();
+    caller.write_all(request.as_bytes()).await.unwrap();
+    let mut got = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), caller.read_to_end(&mut got))
+        .await
+        .expect("the relay answers")
+        .unwrap();
+    let _ = hold_tx.send(());
+    let seen = tokio::time::timeout(Duration::from_secs(5), seen)
+        .await
+        .expect("the gateway sees the request")
+        .unwrap();
+    let (head, body) = seen.split_once("\r\n\r\n").unwrap_or((seen.as_str(), ""));
+    let head = head
+        .lines()
+        .map(|l| {
+            if l.to_ascii_lowercase().starts_with("host:") {
+                // The relay sets the gateway's own host; its ephemeral
+                // port is not part of the pin.
+                "host: 127.0.0.1:<port>".to_owned()
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect();
+    (head, body.to_owned(), String::from_utf8_lossy(&got).into_owned())
+}
+
+/// An answer as the caller keeps it: the status line, the header lines
+/// without the framing the relay's own server adds (`date`, `connection`),
+/// and the body.
+fn pinned(got: &str) -> (String, Vec<String>, String) {
+    let (head, body) = got.split_once("\r\n\r\n").expect("a head and a body");
+    let mut lines = head.lines();
+    let status = lines.next().expect("a status line").to_owned();
+    let headers = lines
+        .filter(|l| {
+            let l = l.to_ascii_lowercase();
+            !l.starts_with("date:") && !l.starts_with("connection:")
+        })
+        .map(str::to_owned)
+        .collect();
+    (status, headers, body.to_owned())
+}
+
+/// GET and POST pass through: the caller's key is replaced by the
+/// gateway's, hop headers are taken out on the way in, and the answer
+/// comes back as the gateway gave it.
+#[tokio::test]
+async fn relay_passes_get_and_post_to_the_gateway() {
+    let (seen, body, got) = relay_roundtrip(
+        "GET /v1/models?q=1 HTTP/1.1\r\nhost: relay\r\nauthorization: Bearer pi-holds-none\r\nconnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 28\r\n\r\n{\"models\":[\"small\",\"large\"]}",
+    )
+    .await;
+    assert_eq!(
+        seen,
+        vec![
+            "GET /v1/models?q=1 HTTP/1.1".to_owned(),
+            "host: 127.0.0.1:<port>".to_owned(),
+            format!("authorization: Bearer {GATEWAY_KEY}"),
+        ],
+        "what the gateway saw of the GET"
+    );
+    assert_eq!(body, "", "the GET has no body");
+    assert_eq!(
+        pinned(&got),
+        (
+            "HTTP/1.1 200 OK".to_owned(),
+            vec![
+                "content-type: application/json".to_owned(),
+                "content-length: 28".to_owned(),
+            ],
+            "{\"models\":[\"small\",\"large\"]}".to_owned(),
+        ),
+        "what the caller got of the GET"
+    );
+
+    let (seen, body, got) = relay_roundtrip(
+        "POST /main/v1/chat/completions HTTP/1.1\r\nhost: relay\r\ncontent-type: application/json\r\ncontent-length: 9\r\nconnection: close\r\n\r\n{\"ask\":1}",
+        "HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\n{\"ok\":true}",
+    )
+    .await;
+    assert_eq!(
+        seen,
+        vec![
+            "POST /main/v1/chat/completions HTTP/1.1".to_owned(),
+            "host: 127.0.0.1:<port>".to_owned(),
+            "content-type: application/json".to_owned(),
+            "content-length: 9".to_owned(),
+            format!("authorization: Bearer {GATEWAY_KEY}"),
+        ],
+        "what the gateway saw of the POST"
+    );
+    assert_eq!(body, "{\"ask\":1}", "the POST body goes through");
+    assert_eq!(
+        pinned(&got),
+        (
+            "HTTP/1.1 201 Created".to_owned(),
+            vec![
+                "content-type: application/json".to_owned(),
+                "content-length: 11".to_owned(),
+            ],
+            "{\"ok\":true}".to_owned(),
+        ),
+        "what the caller got of the POST"
+    );
+}
+
+/// A gateway that is not there: the relay says so, in plain.
+#[tokio::test]
+async fn relay_refuses_when_the_gateway_is_gone() {
+    let closed = {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap()
+    };
+    let relay = relay_in_front_of(&format!("http://{closed}")).await;
+    let mut caller = TcpStream::connect(relay).await.unwrap();
+    caller
+        .write_all(b"GET /v1/models HTTP/1.1\r\nhost: relay\r\nconnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut got = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), caller.read_to_end(&mut got))
+        .await
+        .expect("the relay answers")
+        .unwrap();
+    let got = String::from_utf8_lossy(&got).into_owned();
+    let (head, body) = got.split_once("\r\n\r\n").expect("a head and a body");
+    let head: Vec<&str> = head.lines().collect();
+    assert_eq!(head[0], "HTTP/1.1 502 Bad Gateway");
+    assert!(
+        head.iter()
+            .skip(1)
+            .any(|l| *l == "content-length: 32"),
+        "the length of the saying: {head:?}"
+    );
+    assert_eq!(body, "the gateway could not be reached");
 }
