@@ -10,8 +10,8 @@
 //! to `live.json` beside the records file.
 //!
 //! Exit: 64 a bad argument, 78 a missing or malformed setting, 1 the
-//! address cannot be listened on or the serving stopped without answering,
-//! with the step named.
+//! address cannot be listened on, the serving stopped, or the serving
+//! ever returned, without answering, with the step named.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -156,11 +156,15 @@ async fn main() -> ExitCode {
     )
 }
 
-/// The exit a finished serving maps to: a serving that could not start or
-/// stopped names its step and exits failed.
+/// The exit a finished serving maps to: a serving that could not start,
+/// stopped, or ever returned names its step and exits failed.
 fn serve_exit(answer: Result<(), String>) -> ExitCode {
     match answer {
-        Ok(()) => ExitCode::SUCCESS,
+        // The never-happens guard (#2191): `axum::serve` is handed no
+        // shutdown and its run answers never, so a serving that ever
+        // returns has stopped answering without an error to name. It is
+        // said like a stopped one and fails closed.
+        Ok(()) => serve_stopped("serving returned"),
         Err(why) => serve_stopped(&why),
     }
 }
@@ -171,9 +175,10 @@ fn stop_line(why: &str) -> String {
     format!("gateway: {why}")
 }
 
-/// A serving that could not start, or stopped, exits failed: it answered
-/// nothing, so a success would say otherwise, and the unit's
-/// `Restart=on-failure` takes the restart from there (#2182).
+/// A serving that could not start, stopped, or ever returned exits
+/// failed: it answered nothing, so a success would say otherwise, and
+/// the unit's `Restart=on-failure` takes the restart from there (#2182,
+/// the returned case #2191).
 fn serve_stopped(why: &str) -> ExitCode {
     eprintln!("{}", stop_line(why));
     ExitCode::FAILURE
