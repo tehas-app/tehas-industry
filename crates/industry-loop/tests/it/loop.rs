@@ -587,6 +587,130 @@ fn an_old_loop_json_reads_with_no_gaps() {
     assert!(!text.contains("gaps"), "{text}");
 }
 
+/// A mesh with one budgeted factory reading the records in `d`, an empty
+/// gaps file beside them as the gateway makes it, and a writer of
+/// `live.json` at `at` with `records` as its records object.
+fn latch_mesh(
+    d: &std::path::Path,
+) -> (Fake, Settings, impl Fn(i64, &str) + use<>) {
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "spent", 1)).unwrap();
+    std::fs::write(d.join("gaps.jsonl"), "").unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::High)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let live = d.join("live.json");
+    let write = move |at: i64, records: &str| {
+        std::fs::write(
+            &live,
+            format!(
+                "{{\"at\":\"{}\",\"in_flight\":[],\"records\":{records}}}",
+                today(at)
+            ),
+        )
+        .unwrap();
+    };
+    (fake, s, write)
+}
+
+/// A failure the loop saw whose gap the gateway never wrote, as on a full
+/// disk, holds the budgets after the gateway restarts: the loop latched it
+/// in its own state, and the new gateway cannot vouch for the old one
+/// (#2211).
+#[tokio::test]
+async fn a_failure_never_written_as_a_gap_holds_after_the_gateway_restarts() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let since = today(T - 600);
+    live(
+        T,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{since}","held":3,"lost":0,"started":"{}"}}"#,
+            today(T - 3600)
+        ),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    live(T + 30, &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 20)));
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains(&format!("may miss requests from {since}"))),
+        "{log:?}"
+    );
+}
+
+/// A `live.json` gone stale latches the same way: a full disk stops that
+/// file first (#2211).
+#[tokio::test]
+async fn a_stale_live_file_holds_after_the_gateway_restarts() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    live(T - 600, &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T - 3600)));
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    live(T + 30, &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 20)));
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+}
+
+/// The gateway that saw the failure still runs, but has not written every
+/// gap line: a stop now would lose one, so the hold stays (#2211).
+#[tokio::test]
+async fn a_failure_with_lines_unsaved_still_holds() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let started = today(T - 3600);
+    live(
+        T,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{}","held":3,"lost":0,"started":"{started}"}}"#,
+            today(T - 600)
+        ),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+
+    live(T + 30, &format!(r#"{{"lost":0,"started":"{started}","unsaved":1}}"#));
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+}
+
+/// A gateway older than the latch names no start: the loop lets go only
+/// once `gaps.jsonl` holds a gap for that time (#2211).
+#[tokio::test]
+async fn an_older_gateway_lifts_only_on_a_gap_in_the_file() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let records = d.join("records.jsonl");
+    let since = today(T - 600);
+    live(
+        T,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{since}","held":3,"lost":0}}"#
+        ),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+
+    live(T + 30, r#"{"lost":0}"#);
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+
+    std::fs::write(d.join("gaps.jsonl"), gap_lines(&since, &today(T + 10), 2)).unwrap();
+    let at = chrono::DateTime::from_timestamp(T + 40, 0).unwrap();
+    let from = chrono::DateTime::from_timestamp(T - 600, 0).unwrap();
+    gateway::records::reconcile(&records, from, 10, "ann", at).unwrap();
+    live(T + 60, r#"{"lost":0}"#);
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(!budget_held(&m, "spent"), "{log:?}");
+}
+
 /// The token budgets (spec, "Limits, later"): a factory at its budget is
 /// limited to what runs, and one whose totals cannot be read is held the
 /// same way, because industry starts nothing it cannot pay for.
