@@ -2089,7 +2089,7 @@
     "no-cache"
    ]
   ],
-  "body": "<stream \"event: queue\\ndata: {\\\"order\\\":{\\\"priority\\\":[],\\\"epics\\\":[1],\\\"loose\\\":[9,10]},\\\"view\\\":{\\\"epics\\\":{\\\"1\\\":{\\\"epic\\\":1,\\\"title\\\":\\\"Maps\\\",\\\"parts\\\":[{\\\"issue\\\":2,\\\"title\\\":\\\"Issue 2\\\",\\\"state\\\":\\\"CanStart\\\"},{\\\"issue\\\":3,\\\"title\\\":\\\"Issue 3\\\",\\\"state\\\":\\\"NeedsApproval\\\"}]}},\\\"loose\\\":{\\\"9\\\":{\\\"issue\\\":9,\\\"title\\\":\\\"Issue 9\\\",\\\"state\\\":\\\"CanStart\\\"},\\\"10\\\":{\\\"issue\\\":10,\\\"title\\\":\\\"Issue 10\\\",\\\"state\\\":\\\"CanStart\\\"}}},\\\"next\\\":[2],\\\"held\\\":{},\\\"paused\\\":null,\\\"generatedAt\\\":\\\"2026-12-02T07:26:06Z\\\",\\\"age\\\":0}\\n\\n\">"
+  "body": "<stream \"event: queue\\ndata: {\\\"order\\\":{\\\"priority\\\":[],\\\"epics\\\":[1],\\\"loose\\\":[9,10]},\\\"view\\\":{\\\"epics\\\":{\\\"1\\\":{\\\"epic\\\":1,\\\"title\\\":\\\"Maps\\\",\\\"parts\\\":[{\\\"issue\\\":2,\\\"title\\\":\\\"Issue 2\\\",\\\"state\\\":\\\"CanStart\\\"},{\\\"issue\\\":3,\\\"title\\\":\\\"Issue 3\\\",\\\"state\\\":\\\"NeedsApproval\\\"}]}},\\\"loose\\\":{\\\"9\\\":{\\\"issue\\\":9,\\\"title\\\":\\\"Issue 9\\\",\\\"state\\\":\\\"CanStart\\\"},\\\"10\\\":{\\\"issue\\\":10,\\\"title\\\":\\\"Issue 10\\\",\\\"state\\\":\\\"CanStart\\\"}}},\\\"next\\\":[2],\\\"held\\\":{},\\\"paused\\\":null,\\\"generatedAt\\\":\\\"<time>\\\",\\\"age\\\":\\\"<time>\\\"}\\n\\n\">"
  },
  {
   "name": "obeya f unknown",

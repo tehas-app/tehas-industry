@@ -578,14 +578,26 @@ async fn read_answer(mut resp: Response<Incoming>) -> Got {
                     .into_data()
                     .map(|d| String::from_utf8_lossy(&d).into_owned())
                     .unwrap_or_default();
-                // A frame may hold JSON with a clock key in it, so it goes
-                // through the same redaction as a JSON body.
-                let data = match serde_json::from_str::<Value>(&data) {
-                    Ok(mut v) => {
-                        redact(&mut v);
-                        v.to_string()
+                // A frame may hold JSON with a clock key in it, so the
+                // data part goes through the same redaction as a body.
+                let data = match data.split_once("data: ") {
+                    Some((head, rest)) => {
+                        let rest = rest.trim_end_matches("\n\n");
+                        match serde_json::from_str::<Value>(rest) {
+                            Ok(mut v) => {
+                                redact(&mut v);
+                                format!("{head}data: {v}\n\n")
+                            }
+                            Err(_) => data,
+                        }
                     }
-                    Err(_) => data,
+                    None => match serde_json::from_str::<Value>(&data) {
+                        Ok(mut v) => {
+                            redact(&mut v);
+                            v.to_string()
+                        }
+                        Err(_) => data,
+                    },
                 };
                 format!("<stream {data:?}>")
             }
