@@ -1,0 +1,12 @@
+{
+  "status": 401,
+  "headers": {
+    "content-type": "application/json",
+    "x-upstream": null,
+    "retry-after": null
+  },
+  "body": {
+    "chars": 0,
+    "starts": ""
+  }
+}

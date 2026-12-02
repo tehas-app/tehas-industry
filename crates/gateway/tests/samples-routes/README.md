@@ -57,6 +57,11 @@ model client, these are not.
   path, its query and the body sent under the server's `/v1`. `host` and
   `content-length` on that wire are hyper's client's own, not the
   caller's, so they are not asked of here.
+- `gateway.head.*`: what HEAD answers today, kept before the request
+  path moves (#2091). A HEAD the table or the key check refuses is
+  refused as every verb is; a HEAD past them reaches the model server
+  verbatim, and the models fan-out does not take it: the caller gets a
+  relay call's answer, which hyper strips of its body.
 
 The 400 "cannot forward this request" of `handle` keeps its sample now,
 made by setting on a parsed config a server URL `Config::parse` refuses
