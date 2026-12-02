@@ -100,8 +100,7 @@ pub enum Audience {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     /// The part's name as people name it. The sentinel that says the
-    /// whole file did not read names its writer instead,
-    /// [`UNREADABLE_PART`].
+    /// whole file did not read names its writer instead.
     pub part: String,
     /// The part's views as its last good read gave them. A list that is
     /// refused, and a file that does not read, say no views with their
@@ -123,8 +122,9 @@ pub struct Entry {
 }
 
 /// The part the sentinel names: the file is the workshop's own record,
-/// so an entry saying it did not read says whose it is.
-pub const UNREADABLE_PART: &str = "workshop";
+/// so an entry saying it did not read says whose it is. Readers compare
+/// an entry against [`unreadable`], which carries the name.
+pub(crate) const UNREADABLE_PART: &str = "workshop";
 
 /// The entry that says the whole file did not read: no views, no good
 /// read, and the fault by its kind. Made here, the one owner of the

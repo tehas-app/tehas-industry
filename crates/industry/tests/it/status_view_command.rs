@@ -174,7 +174,7 @@ fn the_view_lists_file_is_said_as_it_reads() {
     valid(&printed);
     assert_eq!(
         printed["view_lists"],
-        serde_json::json!([{"part": wire::view_list::UNREADABLE_PART, "views": [], "at": null, "fault": "unreadable"}]),
+        serde_json::json!([{"part": wire::view_list::unreadable().part, "views": [], "at": null, "fault": "unreadable"}]),
         "the unreadable file did not say itself"
     );
 }
