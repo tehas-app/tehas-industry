@@ -10,32 +10,28 @@
 //! list of each server that answers, cut to the models it takes, so a
 //! factory that checks its models are offered sees every one of them.
 
-use std::convert::Infallible;
-use std::pin::Pin;
-use std::sync::{Arc, OnceLock};
-use std::task::{Context, Poll};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Request as AxumRequest, State};
 use axum::routing::any;
 use bytes::Bytes;
-use http_body::{Body, Frame};
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::Incoming;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::client::legacy::Client;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::TokioExecutor;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use tower_service::Service;
 
 use crate::config::{Caller, Config, Server};
 use crate::limit;
-use crate::live::{InFlight, Open};
-use crate::records::{Record, Tokens, Unread};
-use crate::usage::{self, Events, Usage};
+use crate::live::InFlight;
+use crate::records::{Record, Tokens};
+use crate::usage;
+
+mod relay;
 
 /// The largest request body forwarded.
 pub const BODY_MAX: usize = 64 << 20;
@@ -74,9 +70,6 @@ pub struct Gateway {
     keyless: Client<net::Https, Full<Bytes>>,
     records: mpsc::UnboundedSender<Record>,
     live: InFlight,
-    /// The route table of #2091, built the first time an answer is asked
-    /// for and kept.
-    static_router: OnceLock<Router<Arc<Gateway>>>,
 }
 
 impl Gateway {
@@ -100,7 +93,6 @@ impl Gateway {
             keyless,
             records,
             live,
-            static_router: OnceLock::new(),
         })
     }
 
@@ -114,40 +106,44 @@ impl Gateway {
         }
     }
 
-    /// Answer connections on `listener` for ever.
+    /// Answer connections on `listener` for ever. The route table is the
+    /// server now (#2091): its own accept loop and HTTP/1 serving, and the
+    /// arms' answers are the whole replies. A connection the caller dropped
+    /// is not the gateway's error, and an accept error is not its death:
+    /// the next try answers again, as the hand-written loop did.
     pub async fn serve(self: Arc<Self>, listener: TcpListener) {
+        let socket = match listener.into_std() {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("accept: {e}");
+                return;
+            }
+        };
+        let table = static_router().with_state(Arc::clone(&self));
         loop {
-            let (stream, _) = match listener.accept().await {
-                Ok(c) => c,
+            // Serve takes its listener: every round is handed a fresh
+            // handle to this socket, in the nonblocking mode tokio wants.
+            let next = match socket.try_clone() {
+                Ok(l) => l,
                 Err(e) => {
                     eprintln!("accept: {e}");
                     continue;
                 }
             };
-            let gw = Arc::clone(&self);
-            tokio::spawn(async move {
-                let service = hyper::service::service_fn(move |req| Arc::clone(&gw).handle(req));
-                // A connection the caller dropped is not the gateway's error.
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(TokioIo::new(stream), service)
-                    .await;
-            });
-        }
-    }
-
-    async fn handle(self: Arc<Self>, req: Request<Incoming>) -> Result<Response<Out>, Infallible> {
-        // Everything answers from the route table (#2091). The table is
-        // always ready, and its answer is the whole reply.
-        let mut svc = self
-            .static_router
-            .get_or_init(static_router)
-            .clone()
-            .with_state(Arc::clone(&self));
-        let (parts, body) = req.into_parts();
-        let areq = AxumRequest::from_parts(parts, axum::body::Body::new(body));
-        match svc.call(areq).await {
-            Ok(r) => Ok(r),
-            Err(e) => match e {},
+            if let Err(e) = next.set_nonblocking(true) {
+                eprintln!("accept: {e}");
+                continue;
+            }
+            let next = match TcpListener::from_std(next) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("accept: {e}");
+                    continue;
+                }
+            };
+            if let Err(e) = axum::serve(next, table.clone().into_make_service()).await {
+                eprintln!("accept: {e}");
+            }
         }
     }
 }
@@ -164,8 +160,9 @@ fn static_router() -> Router<Arc<Gateway>> {
 
 /// One request on a pool's `/v1` path: the pool, the caller's key, then
 /// the model servers. The body limit is the `limit` layer's own; the
-/// records and the relay loop stay as they were, and the follow-up
-/// piece takes the relay to the table's own call shape.
+/// relay is the `relay` module's own: the handler reads the request
+/// into one `relay::Call`, the table's own call shape, and asks it
+/// (#2091).
 async fn h_forward(State(gw): State<Arc<Gateway>>, req: AxumRequest) -> Response<Out> {
     // The table admits the shape; `split` says whether it is one, so the
     // one case the matcher lets through that `split` does not, an empty
@@ -230,151 +227,25 @@ async fn h_forward(State(gw): State<Arc<Gateway>>, req: AxumRequest) -> Response
         return resp;
     }
     let body = prepared.body.clone().map(Bytes::from).unwrap_or(body);
-    // From here, once the model is known. A body that never arrives is
-    // not recorded either: it reached no model.
-    let open = gw.live.open(
-        &caller.name,
-        caller.project.as_deref(),
-        &caller.pool,
-        prepared.model.as_deref(),
-    );
-
     let query = parts
         .uri
         .query()
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
-    let mut answer = None;
-    let last = servers.len() - 1;
-    for (i, server) in servers.iter().enumerate() {
-        // Nothing has reached a model yet, and nothing goes on without
-        // the server's key.
-        let Ok(bearer) = bearer(server) else {
-            unsendable(&caller.pool, server);
-            gw.record(&caller, &prepared, issue, 502, Tokens::None);
-            return refuse(
-                StatusCode::BAD_GATEWAY,
-                "the model server's token cannot be sent",
-            );
-        };
-        let uri = format!("{}/{rest}{query}", server.url);
-        let mut out = Request::builder().method(parts.method.clone()).uri(&uri);
-        // A URL the builder refuses, which `Config::parse` admits
-        // none of: the 400 the body arm below gives, not a panic.
-        let Some(headers) = out.headers_mut() else {
-            gw.record(&caller, &prepared, issue, 400, Tokens::None);
-            return refuse(StatusCode::BAD_REQUEST, "cannot forward this request");
-        };
-        copy_headers(&parts.headers, headers);
-        // The usage is read from the answer, so it must not be packed.
-        headers.remove(header::ACCEPT_ENCODING);
-        headers.remove(header::AUTHORIZATION);
-        // The record's, not the model's.
-        headers.remove(ISSUE_HEADER);
-        // The body may have been rewritten; hyper sets the length.
-        headers.remove(header::CONTENT_LENGTH);
-        if let Some(v) = bearer {
-            headers.insert(header::AUTHORIZATION, v);
-        }
-        let out = match out.body(Full::new(body.clone())) {
-            Ok(r) => r,
-            Err(_) => {
-                gw.record(&caller, &prepared, issue, 400, Tokens::None);
-                return refuse(StatusCode::BAD_REQUEST, "cannot forward this request");
-            }
-        };
-        let waiting = Waiting {
-            gateway: &gw,
-            caller: &caller,
-            prepared: &prepared,
-            issue,
-        };
-        let result = match tokio::time::timeout(HEAD, gw.client_of(server).request(out)).await {
-            Ok(result) => {
-                waiting.answered();
-                result
-            }
-            // No head within `HEAD`: a 502, and the request's one record.
-            // No next server is tried: the request may have been served,
-            // so trying again would run it twice, as for `Err(_)` below.
-            // Only the head is bounded; once it has come the body streams
-            // as long as it likes.
-            Err(_) => {
-                waiting.answered();
-                gw.record(&caller, &prepared, issue, 502, Tokens::None);
-                return refuse(
-                    StatusCode::BAD_GATEWAY,
-                    "the model server did not answer in time",
-                );
-            }
-        };
-        match result {
-            // A proxy in front of a server that is down: the request
-            // never reached a model, so the next server may serve it.
-            // Busy answers (429, 503) and a timeout (504), which may
-            // have run, are passed through as they are.
-            Ok(resp) if resp.status() == StatusCode::BAD_GATEWAY && i < last => continue,
-            Ok(resp) => {
-                answer = Some(resp);
-                break;
-            }
-            // Not reached within `CONNECT`: the request never left, so the
-            // next server may serve it.
-            Err(e) if e.is_connect() => continue,
-            // It may have been served. Trying again would run it twice.
-            Err(_) => {
-                gw.record(&caller, &prepared, issue, 502, Tokens::None);
-                return refuse(
-                    StatusCode::BAD_GATEWAY,
-                    "the model server's answer broke off",
-                );
-            }
-        }
-    }
-    let Some(resp) = answer else {
-        gw.record(&caller, &prepared, issue, 502, Tokens::None);
-        return refuse(
-            StatusCode::BAD_GATEWAY,
-            "no model server of the pool could be reached",
-        );
+    // The one place that reads a request into the call shape the relay
+    // runs on: the table's own call shape (#2091).
+    let call = relay::Call {
+        servers: &servers,
+        caller: &caller,
+        prepared: &prepared,
+        issue,
+        method: parts.method,
+        rest,
+        query,
+        headers: parts.headers,
+        body,
     };
-
-    let (rparts, rbody) = resp.into_parts();
-    let mut builder = Response::builder().status(rparts.status);
-    copy_headers(
-        &rparts.headers,
-        builder.headers_mut().expect("a new response"),
-    );
-    let events = rparts
-        .headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|t| t.starts_with("text/event-stream"));
-    let body: Out = Out::new(Metered {
-        inner: rbody,
-        events: events.then(Events::default),
-        strip_usage: prepared.strip_usage,
-        answer: Vec::new(),
-        too_big: false,
-        broke: false,
-        usage: None,
-        finished: false,
-        record: Some(Record {
-            time: chrono::Utc::now(),
-            caller: caller.name.clone(),
-            project: caller.project.clone(),
-            issue,
-            pool: caller.pool.clone(),
-            model: prepared.model.clone(),
-            status: rparts.status.as_u16(),
-            stream: prepared.stream,
-            tokens: Tokens::None,
-            ended: None,
-        }),
-        records: gw.records.clone(),
-        open,
-    });
-    builder.body(body).expect("parts from a response")
+    relay::run(&gw, &call).await
 }
 
 impl Gateway {
@@ -489,36 +360,6 @@ impl Gateway {
     }
 }
 
-/// A wait for a server's answer. hyper drops the wait when the caller hangs up,
-/// and nothing after it runs, so the record is sent from here. The request may
-/// have reached a model, so its usage is unknown, not absent.
-struct Waiting<'a> {
-    gateway: &'a Gateway,
-    caller: &'a Caller,
-    prepared: &'a usage::Prepared,
-    issue: Option<u64>,
-}
-
-impl Waiting<'_> {
-    /// The wait ended with the caller still there, and its record is sent
-    /// elsewhere. It holds only references, so nothing is leaked.
-    fn answered(self) {
-        std::mem::forget(self);
-    }
-}
-
-impl Drop for Waiting<'_> {
-    fn drop(&mut self) {
-        self.gateway.record(
-            self.caller,
-            self.prepared,
-            self.issue,
-            CALLER_GONE,
-            Tokens::unknown(Unread::Gone),
-        );
-    }
-}
-
 /// `/<pool>/v1/<rest>` into the pool and the rest.
 fn split(path: &str) -> Option<(&str, &str)> {
     let path = path.strip_prefix('/')?;
@@ -588,166 +429,6 @@ fn refuse(status: StatusCode, message: &str) -> Response<Out> {
         .header(header::CONTENT_TYPE, "application/json")
         .body(axum::body::Body::new(Full::new(Bytes::from(body))))
         .expect("a valid response")
-}
-
-/// The answer's body on its way to the caller, read on the side for its
-/// usage. Bytes pass unchanged and as they come, except the usage chunk the
-/// gateway itself asked for. The record is sent when the body ends or is
-/// dropped.
-struct Metered {
-    inner: Incoming,
-    /// Some for a stream of events.
-    events: Option<Events>,
-    strip_usage: bool,
-    /// A JSON answer, kept up to `USAGE_READ_MAX`.
-    answer: Vec<u8>,
-    /// The JSON answer passed `USAGE_READ_MAX`: `answer` is not all of it,
-    /// so it is never read for usage.
-    too_big: bool,
-    /// The server's body ended with an error.
-    broke: bool,
-    usage: Option<Usage>,
-    finished: bool,
-    record: Option<Record>,
-    records: mpsc::UnboundedSender<Record>,
-    /// Let go with the body, when the record is sent.
-    open: Open,
-}
-
-impl Metered {
-    fn pass(&mut self, data: Bytes) -> Bytes {
-        let Some(events) = &mut self.events else {
-            if self.too_big {
-                return data;
-            }
-            if self.answer.len() + data.len() <= USAGE_READ_MAX {
-                self.answer.extend_from_slice(&data);
-            } else {
-                self.too_big = true;
-                self.answer = Vec::new();
-            }
-            return data;
-        };
-        let mut out = Vec::with_capacity(data.len());
-        for event in events.push(&data) {
-            let json = usage::event_json(&event);
-            if let Some(u) = json.as_ref().and_then(usage::usage_of) {
-                self.usage = Some(u);
-            }
-            if self.strip_usage && json.as_ref().is_some_and(usage::is_usage_only) {
-                continue;
-            }
-            out.extend_from_slice(&event);
-        }
-        Bytes::from(out)
-    }
-
-    fn end(&mut self) -> Bytes {
-        self.finished = true;
-        match &mut self.events {
-            Some(events) => Bytes::from(events.rest()),
-            None => Bytes::new(),
-        }
-    }
-
-    /// The usage of a JSON answer. Read when the body is dropped, because
-    /// hyper stops asking for more once it has an answer's full length.
-    fn read_answer(&mut self) {
-        if self.events.is_none()
-            && self.usage.is_none()
-            && !self.too_big
-            && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&self.answer)
-        {
-            self.usage = usage::usage_of(&v);
-        }
-    }
-
-    /// Why no usage was read, for an answer that should have had it.
-    fn unread(&self) -> Unread {
-        if self.too_big {
-            Unread::TooBig
-        } else if self.broke {
-            Unread::Broken
-        } else if self.finished || self.inner.is_end_stream() {
-            // hyper stops asking once it has a JSON answer's full length, so
-            // a whole answer may never have been polled to its end.
-            Unread::NoUsage
-        } else {
-            Unread::Gone
-        }
-    }
-}
-
-impl Body for Metered {
-    type Data = Bytes;
-    type Error = hyper::Error;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
-        loop {
-            match Pin::new(&mut self.inner).poll_frame(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Some(Ok(frame))) => match frame.into_data() {
-                    Ok(data) => {
-                        let out = self.pass(data);
-                        // An event not yet whole, or the stripped chunk.
-                        if out.is_empty() {
-                            continue;
-                        }
-                        return Poll::Ready(Some(Ok(Frame::data(out))));
-                    }
-                    Err(frame) => return Poll::Ready(Some(Ok(frame))),
-                },
-                Poll::Ready(Some(Err(e))) => {
-                    self.broke = true;
-                    return Poll::Ready(Some(Err(e)));
-                }
-                Poll::Ready(None) => {
-                    if self.finished {
-                        return Poll::Ready(None);
-                    }
-                    let rest = self.end();
-                    if rest.is_empty() {
-                        return Poll::Ready(None);
-                    }
-                    return Poll::Ready(Some(Ok(Frame::data(rest))));
-                }
-            }
-        }
-    }
-}
-
-impl Drop for Metered {
-    fn drop(&mut self) {
-        self.read_answer();
-        let Some(mut record) = self.record.take() else {
-            return;
-        };
-        let ended = chrono::Utc::now();
-        record.ended = Some(ended);
-        // Output only: the input is mostly the same context sent again and
-        // read from the cache, which would bury what the model made.
-        if let Some(u) = self.usage {
-            self.open.spent(record.time, ended, u.output);
-        }
-        let ok = (200..300).contains(&record.status);
-        record.tokens = match self.usage {
-            Some(u) => Tokens::Counted(u),
-            None if ok => Tokens::unknown(self.unread()),
-            None => Tokens::None,
-        };
-        eprintln!(
-            "{} {} {} {} {:?}",
-            record.caller,
-            record.pool,
-            record.model.as_deref().unwrap_or("-"),
-            record.status,
-            record.tokens
-        );
-        let _ = self.records.send(record);
-    }
 }
 
 #[cfg(test)]

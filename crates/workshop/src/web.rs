@@ -1995,6 +1995,15 @@ impl App {
         let _ = self.obeya.set(obeya);
     }
 
+    /// The list poll's file goes under `dir`, the workshop's own state:
+    /// the poll's entries reach the status view through it, read on the
+    /// host read-only through the machine port as the file
+    /// `service_containers::workshop::STATE` and `wire::view_list::FILE`
+    /// name together. The container is given nothing new for it.
+    pub fn view_lists_dir(&self, dir: std::path::PathBuf) {
+        self.view_lists.set_dir(dir);
+    }
+
     /// The site a person signs in through on `origin`, and the people it
     /// holds.
     fn sign_in_site(

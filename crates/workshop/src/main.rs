@@ -1022,6 +1022,7 @@ async fn serve(s: Serve) -> ExitCode {
     }
     if let Some(o) = r.obeya {
         app.obeya_with(o);
+        app.view_lists_dir(s.state.clone());
         tokio::spawn(Arc::clone(&app).keep_fragments());
         tokio::spawn(Arc::clone(&app).keep_view_lists());
     }

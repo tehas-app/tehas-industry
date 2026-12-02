@@ -261,6 +261,15 @@ impl Step {
 pub trait Runner {
     /// Run quietly and return what it printed.
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output>;
+    /// `ask`, reading its standard output no further than one byte past
+    /// `cap`: a command that keeps answering past it is ended there, and
+    /// the answer is the byte past the cap it kept. A runner that reads
+    /// everything keeps `ask`; the reader of the answer checks the cap
+    /// either way.
+    fn ask_capped(&self, program: &str, args: &[String], cap: usize) -> io::Result<Output> {
+        let _ = cap;
+        self.ask(program, args)
+    }
     /// Run with its output on the terminal, for the long steps. The real
     /// runner ends a command that outlives the bound on a run, the way its
     /// [`Runner::run_env`] does.
@@ -578,6 +587,12 @@ impl Runner for System {
         let mut command = Command::new(program);
         command.args(args);
         asked(program, command, None, bound)
+    }
+
+    fn ask_capped(&self, program: &str, args: &[String], cap: usize) -> io::Result<Output> {
+        let mut command = Command::new(program);
+        command.args(args);
+        asked_capped(program, command, None, ASK_BOUND, cap)
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
@@ -1227,12 +1242,39 @@ fn asked(
         bounded::Kill::Group,
         bounded::Out::Capture,
     )
-    .map(|r| Output {
+    .map(to_output)
+    .map_err(|f| io::Error::new(f.kind, f.why))
+}
+
+/// `asked`, reading the answer no further than one byte past `cap`: a
+/// command that keeps printing is stopped there and what it kept, that
+/// one byte past the cap, is the answer the reader refuses.
+fn asked_capped(
+    program: &str,
+    mut command: Command,
+    stdin: Option<&[u8]>,
+    bound: Duration,
+    cap: usize,
+) -> io::Result<Output> {
+    bounded::run(
+        program,
+        &mut command,
+        stdin,
+        bound,
+        bounded::Kill::Group,
+        bounded::Out::CaptureUpTo(cap),
+    )
+    .map(to_output)
+    .map_err(|f| io::Error::new(f.kind, f.why))
+}
+
+/// What a kept run becomes for a caller: its exit code and the answer.
+fn to_output(r: bounded::Ran) -> Output {
+    Output {
         status: r.status.code(),
         stdout: r.stdout,
         stderr: first_line(&r.stderr),
-    })
-    .map_err(|f| io::Error::new(f.kind, f.why))
+    }
 }
 
 /// How `timeout` exits when it ended the question, by TERM or by KILL.

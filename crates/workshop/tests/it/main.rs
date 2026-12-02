@@ -26,6 +26,7 @@ mod pages;
 mod ports_fake;
 mod ports_forward;
 mod program;
+mod prototype_kit;
 mod record;
 mod route_snapshots;
 mod samples;
