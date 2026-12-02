@@ -1296,9 +1296,11 @@ fn calls_path_in(block: &syn::Block, words: &'static [&'static str]) -> bool {
 }
 
 /// Whether the block wires the named layer over the route: a
-/// `route_layer` method call whose subtree holds the path `words`, as
+/// `route_layer` method call whose arguments hold the path `words`, as
 /// the table builder hands `h_gate` and `limit::layer` to it (#2208).
-/// A layer named only in a handler is not on the route.
+/// A layer named only in a handler is not on the route, and neither is
+/// one met on the call's receiver chain: what an earlier link of the
+/// chain did to another router says nothing about this layer (#2219).
 fn layer_wired(block: &syn::Block, words: &'static [&'static str]) -> bool {
     struct OnPath(&'static [&'static str], bool);
     impl<'a> Visit<'a> for OnPath {
@@ -1315,7 +1317,9 @@ fn layer_wired(block: &syn::Block, words: &'static [&'static str]) -> bool {
         fn visit_expr_method_call(&mut self, c: &'a syn::ExprMethodCall) {
             if c.method == "route_layer" {
                 let mut p = OnPath(self.0, false);
-                syn::visit::visit_expr_method_call(&mut p, c);
+                for a in &c.args {
+                    p.visit_expr(a);
+                }
                 if p.1 {
                     self.1 = true;
                 }
