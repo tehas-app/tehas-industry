@@ -853,6 +853,36 @@ async fn a_latch_a_person_reconciles_lets_the_budgets_go() {
     );
 }
 
+/// A gateway that names its start made `gaps.jsonl` then: the file gone
+/// since is a doubt, and the budgets hold until it is back. Beside an older
+/// gateway's `live.json`, no file still reads as no gaps (#2211).
+#[tokio::test]
+async fn a_missing_gaps_file_after_the_gateway_started_holds() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    std::fs::remove_file(d.join("gaps.jsonl")).unwrap();
+    live(T, r#"{"lost":0}"#);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(!budget_held(&m, "spent"), "an older gateway: {log:?}");
+
+    live(
+        T + 30,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T - 3600)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains("gaps.jsonl") && l.contains("missing")),
+        "{log:?}"
+    );
+
+    std::fs::write(d.join("gaps.jsonl"), "").unwrap();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(!budget_held(&m, "spent"), "{log:?}");
+}
+
 /// The token budgets (spec, "Limits, later"): a factory at its budget is
 /// limited to what runs, and one whose totals cannot be read is held the
 /// same way, because industry starts nothing it cannot pay for.
