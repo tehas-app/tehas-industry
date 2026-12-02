@@ -240,8 +240,12 @@ fn route_of(gw: Gateway, path: &str, headers: &HeaderMap) -> Response {{
 // nowhere guards nothing; a refusal that is not the check's own answer
 // answers nothing; any unguarded accepting arm accepts another pool's
 // key, and a guard on other names than the bound caller and the request
-// pool guards nothing. Each absent case below keeps the names and drops
-// one tie of the check.
+// pool guards nothing; a refusal that only a nested `if` returns answers
+// the branch, not the arm, and where the gate binds `pool` it binds it
+// once, its initializer the pools lookup, for a shadowed or foreign
+// `pool` leaves the guard comparing fields of a value the source cannot
+// name. Each absent case below keeps the names and drops one tie of the
+// check.
 
 /// The pool's server-key call alone: `bearer` is called and no caller
 /// is looked up, so the header is not on the surface.
@@ -649,6 +653,146 @@ fn the_authorization_entry_goes_when_the_name_side_is_not_the_request_pool() {
     assert!(
         !all.contains(entry),
         "{entry} when the name side is not the request pool: {all:?}"
+    );
+}
+
+/// An accepting arm that returns the check's refusal only inside an `if`
+/// still accepts another pool's key on every path that skips the `if`:
+/// the arm is not the check's refusal arm, so it needs the guard too. A
+/// reader that searches the whole arm body for the refusal lets it stand
+/// unguarded.
+#[test]
+fn the_authorization_entry_goes_when_the_refusal_is_hidden_in_an_if() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                Some(c) => {
+                    if req.has_marker() {
+                        return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                    }
+                    c.clone()
+                }
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when an unguarded accepting arm hides the refusal in an if: {all:?}"
+    );
+}
+
+/// The guard compares the caller's pool with `pool.name`, so whatever
+/// `route_of` binds to `pool` decides what the guard means. A `pool`
+/// bound by a plain `let` from another value makes the comparison
+/// unknowable: the guarded arm may accept another pool's key. The
+/// cheaper pin the reader can make is the binding itself: one binding of
+/// `pool` in the gate, its initializer the pools lookup.
+#[test]
+fn the_authorization_entry_goes_when_the_pool_is_a_plain_let() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let pool = gw.label();
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when the pool is a plain let from another value: {all:?}"
+    );
+}
+
+/// A second binding shadows the lookup's `pool`: past it the guard
+/// compares against a different value, so the caller check above no
+/// longer stands on the guard. A shadowed `pool` is as unknowable as one
+/// bound from another value.
+#[test]
+fn the_authorization_entry_goes_when_the_pool_is_bound_twice() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(pool) = gw.config.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    let pool = gw.fallback();
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when the pool is bound twice: {all:?}"
+    );
+}
+
+/// The proxy's own gate shape: the guard's `pool` is the one binding
+/// the pools lookup gives, the refusal is the arm's own top-level
+/// answer, and the check stands.
+#[test]
+fn the_authorization_entry_stands_with_the_pool_bound_once_by_the_pools_lookup() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(pool) = gw.config.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        all.contains(entry),
+        "{entry} missing with the pool bound once by the pools lookup: {all:?}"
     );
 }
 
