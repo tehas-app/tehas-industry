@@ -902,6 +902,18 @@ The 1.x lines that ran beside industry 1.0, tehas-factory 1.4.x and
 tehas-obeya 0.6.x, get security fixes only for 30 days after the finals
 of the 2.0 trio. Then their support ends (OD 28).
 
+### The pause is the host flag alone
+
+Industry 2.0 manages tehas from the signed v2.0.0-rc.1 (#2149). The
+prereleases below it paused on the `tehas:pause` label of a control
+issue and required the `TEHAS_CONTROL_ISSUE` setting; from rc.1 the
+label stops nothing and the setting is accepted and ignored, and
+industry writes neither. The alert, `Status::is_paused` and the manual
+name the host flag alone, and a new factory's `instance.env` no longer
+holds the setting. A line an older factory left in does nothing, and
+`tehas update` carries any live pause to the flag once, so an existing
+factory has nothing to do.
+
 ### The Protolab is gone
 
 tehas 2.0 removes the Protolab (tehas step T14, tehas#2826, the owner's
