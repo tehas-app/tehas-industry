@@ -150,18 +150,23 @@ impl Kept {
     /// What the poll keeps, written to [`wire::view_list::FILE`] under
     /// the state directory with [`settings::write_atomic`], the one way
     /// this workspace replaces a file, so the status command reads either
-    /// the previous whole file or the new one, never a half. A write that
-    /// fails is said once, like a failed ask; the old file stays while it
-    /// lasts. No directory, no write: a workshop not told its state
-    /// keeps no file.
-    fn write(&self, now: i64) {
+    /// the previous whole file or the new one, never a half. The sync
+    /// write is an effect at the edge: it runs on a blocking task, as
+    /// [`super::App`]'s other file writes do, so a slow disk never holds
+    /// the poll's loop. A write that fails is said once, like a failed
+    /// ask; the old file stays while it lasts. No directory, no write: a
+    /// workshop not told its state keeps no file.
+    async fn write(&self, now: i64) {
         let Some(dir) = self.dir.get() else {
             return;
         };
         let body = serde_json::to_vec(&self.entries(now)).expect("the entries are JSON");
         let path = dir.join(wire::view_list::FILE);
-        let done = settings::write_atomic(&path, &body, 0o666)
-            .map_err(|e| format!("{}: {e}", path.display()));
+        let said = path.clone();
+        let done = tokio::task::spawn_blocking(move || settings::write_atomic(&path, &body, 0o666))
+            .await
+            .map_err(|_| format!("{}: the write task died", said.display()))
+            .and_then(|w| w.map_err(|e| format!("{}: {e}", said.display())));
         self.wrote(done.err());
     }
 
@@ -353,7 +358,7 @@ impl App {
         // the file says what the keeper said at one instant.
         let at = now();
         self.view_lists.apply(PART, ask, at);
-        self.view_lists.write(at);
+        self.view_lists.write(at).await;
     }
 }
 
@@ -804,7 +809,7 @@ mod tests {
         let kept = Kept::default();
         kept.set_dir(d.to_path_buf());
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
-        kept.write(NOW);
+        kept.write(NOW).await;
         let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
         let entries = wire::view_list::from_bytes(&body);
         let good = view_list::read(SAMPLE.as_bytes()).expect("the sample reads");
@@ -836,7 +841,7 @@ mod tests {
             delay: std::time::Duration::ZERO,
         };
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
-        kept.write(NOW);
+        kept.write(NOW).await;
         let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
         let entries = wire::view_list::from_bytes(&body);
         assert_eq!(entries.len(), 1, "{entries:?}");
@@ -869,7 +874,7 @@ mod tests {
             delay: std::time::Duration::ZERO,
         };
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
-        kept.write(NOW);
+        kept.write(NOW).await;
         let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
         let entries = wire::view_list::from_bytes(&body);
         assert_eq!(entries.len(), 1, "{entries:?}");
@@ -897,7 +902,7 @@ mod tests {
             delay: std::time::Duration::ZERO,
         };
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
-        kept.write(NOW);
+        kept.write(NOW).await;
         let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
         let entries = wire::view_list::from_bytes(&body);
         assert_eq!(entries.len(), 1, "{entries:?}");
@@ -923,7 +928,7 @@ mod tests {
         };
         let later = NOW + view_list::MAX_AGE + 1;
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, later);
-        kept.write(later);
+        kept.write(later).await;
         let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
         // The aged part is still known and says its fault, but with no
         // views and no good read to check: the age emptied the entry.
@@ -941,7 +946,7 @@ mod tests {
         let (door, _says) = fake_obeya().await;
         let kept = Kept::default();
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
-        kept.write(NOW); // no directory: nothing is written, nothing is said
+        kept.write(NOW).await; // no directory: nothing is written, nothing is said
     }
 
     /// The keeper alone ages a list out between the polls: a `get` past
