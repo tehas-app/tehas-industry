@@ -724,10 +724,10 @@ pub fn records_trusted(
         .iter()
         .filter(|g| overlaps(g, from))
         .map(|g| {
-            let lost = if g.stopped {
-                format!("{} and those held when the gateway stopped", g.lost)
-            } else {
-                g.lost.to_string()
+            let lost = match (g.stopped, g.lost) {
+                (true, 0) => "those held when the gateway stopped".to_owned(),
+                (true, n) => format!("{n} and those held when the gateway stopped"),
+                (false, n) => n.to_string(),
             };
             format!(
                 "records lost from {} to {} ({lost})",
