@@ -48,6 +48,7 @@ use std::time::Duration;
 
 use factory_api::factory::{Asked, Factory};
 use factory_api::{History, HistoryLines, Status};
+use github_client::ports::GhLogin;
 use tehas_ports::Site;
 
 use crate::site::{self, Operator, Said};
@@ -707,7 +708,7 @@ impl<'a> Tehas<'a> {
             mcp,
             factory: env.get("MW_FACTORY"),
             repo: env.get("MW_REPO"),
-            operator: Operator::default(),
+            operator: Operator::new(GhLogin::new(), env.set(site::API_SETTING).map(String::from)),
             rt: OnceCell::new(),
             loud: Ssh::new(env, false),
             quiet: Ssh::new(env, true),
