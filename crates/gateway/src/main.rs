@@ -181,7 +181,7 @@ fn serve_stopped(why: &str) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{ExitCode, serve_stopped, stop_line};
+    use super::{ExitCode, serve_exit, serve_stopped, stop_line};
 
     /// A gateway whose serving stopped without answering says the failed
     /// step and exits failed (#2182). The dead socket behind the failed
@@ -195,5 +195,13 @@ mod tests {
             "gateway: socket hand-off: bad fd"
         );
         assert_eq!(serve_stopped("socket hand-off: bad fd"), ExitCode::FAILURE);
+    }
+
+    /// A serving that ever returns has stopped answering without an
+    /// error to name: `axum::serve` is handed no shutdown and its run
+    /// answers never, so a return is never a success story (#2191).
+    #[test]
+    fn a_serving_that_returns_exits_failed() {
+        assert_eq!(serve_exit(Ok(())), ExitCode::FAILURE);
     }
 }
