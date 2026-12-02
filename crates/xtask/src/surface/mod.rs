@@ -1052,7 +1052,7 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
     // name. Where the handler never binds the name, only the types can
     // say what the guard compares, and this reader says so instead of
     // seeing more than a source read can see.
-    if caller_check(arm.block) && pool_bound_once(&arm.sig, arm.block) {
+    if caller_check(arm.block) && pool_bound_once(arm.sig, arm.block) {
         all.insert("gateway-header authorization".to_owned());
     }
     #[derive(Default)]
