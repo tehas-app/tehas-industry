@@ -738,11 +738,7 @@ async fn what_the_models_list_sends_upstream_is_kept_as_a_sample() {
     )
     .await;
     assert_eq!(answer["status"], 200, "{answer}");
-    let seen = up
-        .seen()
-        .into_iter()
-        .next()
-        .expect("the list call arrived");
+    let seen = up.seen().into_iter().next().expect("the list call arrived");
     let get = |k: &str| {
         seen.headers
             .get(k)
