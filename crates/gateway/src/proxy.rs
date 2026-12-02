@@ -147,7 +147,13 @@ fn static_router(gw: Arc<Gateway>) -> Router {
         // pool and key are refused before the bound reads a body (#2091).
         .route_layer(middleware::from_fn(limit::layer))
         .route_layer(middleware::from_fn_with_state(Arc::clone(&gw), h_gate))
-        .fallback(|| async { refuse(StatusCode::NOT_FOUND, "not a pool's /v1 path") })
+        .fallback(|| async {
+            refuse_problem(
+                StatusCode::NOT_FOUND,
+                "not-a-pool-path",
+                "not a pool's /v1 path",
+            )
+        })
         .with_state(gw)
 }
 
@@ -483,7 +489,8 @@ fn unsendable(pool: &str, server: &Server) {
     );
 }
 
-/// The gateway's own answers, in the shape model servers use. The
+/// The gateway's own answers under a pool's `/v1` path, in the shape
+/// model servers use: model clients and SDKs read it (#2093). The
 /// `limit` layer says the 413 through it, as every refusal here does.
 pub(crate) fn refuse(status: StatusCode, message: &str) -> Response<Out> {
     let body = serde_json::json!({"error": {"message": message, "type": "gateway"}}).to_string();
@@ -492,6 +499,13 @@ pub(crate) fn refuse(status: StatusCode, message: &str) -> Response<Out> {
         .header(header::CONTENT_TYPE, "application/json")
         .body(axum::body::Body::new(Full::new(Bytes::from(body))))
         .expect("a valid response")
+}
+
+/// The one answer that is not part of a pool's model API: the path no
+/// route takes is a call to a program, so it answers the one error
+/// shape (#2093).
+fn refuse_problem(status: StatusCode, kind: &str, title: &str) -> Response<Out> {
+    site::problem(status, kind, title).map(axum::body::Body::new)
 }
 
 #[cfg(test)]
