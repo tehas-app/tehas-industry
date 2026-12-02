@@ -1078,6 +1078,21 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
             all.insert(format!("gateway-status {n}"));
         }
     }
+    // The two answer shapes of #2093 are pinned where they are built:
+    // the answers under a pool's `/v1` keep the shape model clients and
+    // SDKs read, and the one answer outside it, the route table's
+    // fallback, is the problem shape.
+    let refuse = code.function(PROXY, "refuse")?;
+    if literals(refuse.block)
+        .into_iter()
+        .any(|l| l == "application/json")
+    {
+        all.insert("gateway-content-type application/json".to_owned());
+    }
+    let table = code.function(PROXY, "static_router")?;
+    if calls_path_in(table.block, &["refuse_problem"]) {
+        all.insert("gateway-content-type application/problem+json".to_owned());
+    }
     // The pass-through rule: a model server's status and body reach the
     // caller unchanged, the exceptions docs/contract.md names aside. The
     // relayed samples are its source: `samples.rs` asserts each one's
@@ -1165,6 +1180,22 @@ fn calls_path(e: &Expr, words: &'static [&'static str]) -> bool {
     }
     let mut v = V(words, false);
     v.visit_expr(e);
+    v.1
+}
+
+/// [`calls_path`] of everything a block holds, closures included.
+fn calls_path_in(block: &syn::Block, words: &'static [&'static str]) -> bool {
+    struct V(&'static [&'static str], bool);
+    impl<'a> Visit<'a> for V {
+        fn visit_expr_call(&mut self, c: &'a syn::ExprCall) {
+            if path_ends_with(&c.func, self.0) {
+                self.1 = true;
+            }
+            syn::visit::visit_expr_call(self, c);
+        }
+    }
+    let mut v = V(words, false);
+    syn::visit::visit_block(&mut v, block);
     v.1
 }
 

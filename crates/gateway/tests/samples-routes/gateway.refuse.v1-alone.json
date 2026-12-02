@@ -1,14 +1,14 @@
 {
   "status": 404,
   "headers": {
-    "content-type": "application/json",
+    "content-type": "application/problem+json",
     "x-upstream": null,
     "retry-after": null
   },
   "body": {
-    "error": {
-      "message": "not a pool's /v1 path",
-      "type": "gateway"
-    }
+    "type": "urn:tehas:industry:not-a-pool-path",
+    "title": "not a pool's /v1 path",
+    "status": 404,
+    "error": "not a pool's /v1 path"
   }
 }

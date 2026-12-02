@@ -2347,7 +2347,10 @@ async fn relay_refuses_when_the_gateway_is_gone() {
         pinned(&got),
         (
             "HTTP/1.1 502 Bad Gateway".to_owned(),
-            vec!["content-length: 32".to_owned()],
+            vec![
+                "content-type: text/plain; charset=utf-8".to_owned(),
+                "content-length: 32".to_owned(),
+            ],
             "the gateway could not be reached".to_owned(),
         ),
         "what the caller got with no gateway"
