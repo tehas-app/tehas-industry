@@ -39,12 +39,13 @@ use argv::{Line, PROGRAM};
 use factory::Output;
 use transport::{How, OverRunner, Transport};
 
-/// The most bytes a guest `cat` may answer. The files read this way are
-/// written by the factory's own parts and capped at their writers: the
-/// view-list file at 64 KiB, the milestone files at a few hundred bytes.
-/// The read takes the answer one byte past this at most and stops the
-/// command there: an answer past the cap is refused as one that does not
-/// read, rather than taken into the host's memory.
+/// The most bytes a guest `cat` may answer on either output stream. The
+/// files read this way are written by the factory's own parts and capped
+/// at their writers: the view-list file at 64 KiB, the milestone files at
+/// a few hundred bytes. The read takes one byte past this at most from
+/// either end and stops the command there: an end past the cap is named
+/// and refused as one that does not read, rather than taken into the
+/// host's memory.
 const READ_MAX: usize = 1024 * 1024;
 
 /// How a caller of today words a failure of one operation: in front of an
@@ -261,8 +262,9 @@ impl<T: Transport> IncusMachines<T> {
     }
 
     /// A question asked in a machine as root, read no further than one
-    /// byte past `cap`: past the cap the answer is refused as one that
-    /// does not read, and the command is already stopped.
+    /// byte past `cap` on either end: an end past the cap is named and
+    /// refused as one that does not read, and the command is already
+    /// stopped.
     fn root_ask_capped(&self, op: Op, what: &What, line: &Line, cap: usize) -> Got<Output> {
         let out = self
             .t
@@ -274,6 +276,15 @@ impl<T: Transport> IncusMachines<T> {
                 &format!(
                     "the guest answered {} bytes, more than the {cap} a file may be",
                     out.stdout.len()
+                ),
+            ));
+        }
+        if out.stderr.len() > cap {
+            return Err(what.unread(
+                op,
+                &format!(
+                    "the guest wrote {} bytes to standard error, more than the {cap} a stream may be",
+                    out.stderr.len()
                 ),
             ));
         }
