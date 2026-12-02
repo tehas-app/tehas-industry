@@ -235,25 +235,24 @@ fn being_behind_marks_the_numbers_incomplete() {
 }
 
 #[test]
-fn lines_that_did_not_read_show_count_and_first_error_escaped() {
+fn lines_that_did_not_read_show_the_count_and_not_the_error_text() {
     let mut v = fixture();
     v["unreadable"] = json!(3);
     v["first_error"] = json!("line 7: <img src=x onerror=alert(1)>");
     let html = draw(&v, 3, false);
     assert!(html.contains("3 lines did not read"), "{html}");
-    assert!(
-        html.contains("line 7: &lt;img src=x onerror=alert(1)&gt;"),
-        "{html}"
-    );
+    // The text can come from any line of the records, so the panel keeps it
+    // out of the page (#1133); the count stays.
+    assert!(!html.contains("onerror"), "{html}");
     assert!(!html.contains("<img"), "{html}");
 }
 
 #[test]
-fn a_first_error_with_no_count_still_shows() {
+fn a_first_error_with_no_count_shows_no_note() {
     let mut v = fixture();
     v["first_error"] = json!("the records file is shorter than the offset");
     let html = draw(&v, 3, false);
-    assert!(html.contains("shorter than the offset"), "{html}");
+    assert!(!html.contains("shorter than the offset"), "{html}");
 }
 
 #[test]

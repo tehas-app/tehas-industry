@@ -1084,21 +1084,17 @@ fn notes(u: &Usage, age: i64, failed: bool) -> String {
             plural(u.behind_bytes, "byte")
         );
     }
-    if u.unreadable > 0 || u.first_error.is_some() {
-        let count = if u.unreadable > 0 {
-            format!(
-                "{} did not read and {} not counted. ",
-                plural(u.unreadable, "line"),
-                if u.unreadable == 1 { "is" } else { "are" }
-            )
-        } else {
-            String::new()
-        };
-        let first = u
-            .first_error
-            .as_deref()
-            .map_or_else(String::new, |e| format!("<code>{}</code>", escape(e)));
-        let _ = writeln!(out, "<p class=\"usage-note\">{count}{first}</p>");
+    // The panel is drawn for the landing page too, where nobody is signed
+    // in, and the text in `first_error` can come from any line of the
+    // records: the count shows, the text does not (#1133). The gate's
+    // journal keeps the text.
+    if u.unreadable > 0 {
+        let _ = writeln!(
+            out,
+            "<p class=\"usage-note\">{} did not read and {} not counted.</p>",
+            plural(u.unreadable, "line"),
+            if u.unreadable == 1 { "is" } else { "are" }
+        );
     }
     out
 }
