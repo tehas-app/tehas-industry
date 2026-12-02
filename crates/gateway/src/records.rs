@@ -138,6 +138,8 @@ pub struct Health {
     pub held: u64,
     /// Records lost since the failure began, past [`HELD`]. A lost record's
     /// request was answered, so its tokens are spent and counted nowhere.
+    /// Default for a reader of a file that leaves it out.
+    #[serde(default)]
     pub lost: u64,
     /// Every gap in the records not yet reconciled, oldest first: records
     /// lost, kept past the failure and a restart until a person says what

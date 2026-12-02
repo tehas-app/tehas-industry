@@ -132,7 +132,7 @@ or the wrong one.
 | Obeya's bridge fragment poll | workshop fragment.rs, web/fragments.rs | tehas-obeya writes it |
 | Service config.json (wizard, Obeya) | the readers: wizard/src/config.rs, tehas-obeya | written untyped by service-containers wizard.rs:328, obeya.rs:318 (industry's before I7 step 13) |
 | Event names, the envelope and the dispatcher | tehas_ports::events, re-exported by wire::events (since I4's events pull request; docs/specs/2026-11-23-industry-events.md); wire keeps the witness and a dispatcher that raises with `source` | `event-names` 0: each name is a string in tehas-ports alone |
-| Gateway live.json | gateway/src/live.rs | `live-json` 8: industry-loop/src/usage.rs 5 (a private Deserialize copy), usage_db.rs 2, industry/src/main.rs 1 |
+| Gateway live.json | gateway/src/live.rs | `live-json` 7: industry-loop/src/usage.rs 4 (a private Deserialize copy; the records' health is the gateway's `records::Health` since #2211), usage_db.rs 2, industry/src/main.rs 1 |
 | Gateway records file and rotation name | gateway/src/records.rs | industry-loop usage_db.rs:612-633 and usage.rs:86-98 re-derive the name |
 | Workshop liveness beat | workshop-sessions/src/session.rs:474 (the check's `allowed`; workshop/src/session.rs before I7 step 7) | `beat-type` 1: industry-loop/src/liveness.rs:57 (a second struct) |
 | Workshop line record path | workshop/src/record.rs | industry-loop/src/line.rs:15 (the path now takes the state directory from the `Probe`) |
@@ -621,7 +621,7 @@ bullet under "Departures" that had no issue and no 2.1 target (ruling 1),
 | systemctl and git arguments spelled beside their owners | R1 | `systemctl-argv` 16, `git-argv` 12 of 15 | #1978 | 2.1 |
 | Consumers' tests in GitHub's and tehas's terms | R7 | `tests-github-paths` 27, `fake-github-shapes` 24, `hand-copied-tehas-fixtures` 24, `tests-tehas-argv` 32 | #1979 | 2.1 |
 | Names spelled beside their owner's constants | R1 | `industry-headers` 8 of 12, `instance-env-keys` 7 of 23 (`repo-names`' 1 of 4 closed at slice C11) | #1980 | 2.1 |
-| Readers with their own copy of an owner's shape | R1 | `beat-type` 1, `live-json` 8, `pi-wire` 8 | #1981 | 2.1 |
+| Readers with their own copy of an owner's shape | R1 | `beat-type` 1, `live-json` 7, `pi-wire` 8 | #1981 | 2.1 |
 | Release tags parsed beside `queue::milestone::Tag` | R1 | `tag-order` 8 | #1982 | 2.1 |
 | The factory's install layout spelled beside the machine adapter | R1 | `tehas-install-layout` 18 (millwright's 3 with #1907) | #1983 | 2.1 |
 | kit.js's props typed as `object` | R4 | `pages-untyped` 1 | #1984 | 2.1 |
@@ -698,7 +698,7 @@ that number in place of a measure.
 | `tag-order` | R1 | 11 |  | 8 |
 | `pull-structs` | R1 | 8 |  | 0 |
 | `beat-type` | R1 | 2 |  | 1 |
-| `live-json` | R1 | 8 |  | 8 |
+| `live-json` | R1 | 8 |  | 7 |
 | `foreign-sql` | R1 | 14 | 15 | 12 |
 | `pi-wire` | R1 | 23 |  | 8 |
 | `chat-wire` | R2 | 52 |  | 14 |
@@ -851,7 +851,7 @@ the departure is named.
 - Release tags parsed or checked beside queue::milestone (`tag-order` 8): industry-host/src/upgrade.rs:138, millwright/src/release.rs:185,199,206, provision/src/lifecycle.rs:481,520, remanufacture/src/lib.rs:147, xtask/src/lib.rs:106. A written departure past 2.0 to 2.1 (D2, #1982): each takes `Tag`'s order.
 - Repository names (`repo-names` 3, by line in Floors: three floors; workshop/src/report.rs:8 reads layout's `OBEYA_REPO` since slice C11). Release asset names twice: provision/src/create.rs against xtask/src/lib.rs, industry-host/src/front.rs against xtask/src/lib.rs. A written departure past 2.0 to 2.1 (D2, #2029): one list the packer and the installers read.
 - Two liveness beats (`beat-type` 1, the owner workshop-sessions/src/session.rs:461 allowed): industry-loop/src/liveness.rs:57. A written departure past 2.0 to 2.1 (D2, #1981): the loop reads the sessions' `Beat` or a wire type.
-- live.json read through a private copy (`live-json` 8): industry-loop/src/usage.rs and usage_db.rs, industry/src/main.rs. A written departure past 2.0 to 2.1 (D2, #1981): read gateway::live's types.
+- live.json read through a private copy (`live-json` 7): industry-loop/src/usage.rs and usage_db.rs, industry/src/main.rs. A written departure past 2.0 to 2.1 (D2, #1981): read gateway::live's types.
 - Foreign SQL (`foreign-sql` 12; 17 before mcp/src/scores.rs went in 2.0, 13 before #1813 took the inbox's unread count): mcp/src/main.rs:872-1133, workshop-sync/src/activity.rs:76, millwright/src/mem/stats.rs:138. A written departure for 2.0 to 2.1, the owner's decision of 2026-11-29 (D2), #1952.
 - pi's records read in session.rs (`pi-wire` 8): workshop-sessions/src/session.rs. A written departure past 2.0 to 2.1 (D2, #1981): read them in rpc.rs, pi's wire module.
 - x-industry headers as literals (`industry-headers` 12, by line in Floors: four floors, eight open). The eight are a written departure past 2.0 to 2.1 (D2, #1980).

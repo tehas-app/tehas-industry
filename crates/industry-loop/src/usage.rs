@@ -12,7 +12,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
-use gateway::records::{Gap, Key, Record, Span, Tokens, Total, span_at};
+use gateway::records::{Gap, Health, Key, Record, Span, Tokens, Total, span_at};
 use serde::{Deserialize, Serialize};
 pub use wire::usage::{
     Answer, Flight, Flow, Group, IssueTokens, LIVE_SECONDS, LiveLine, NO_PERSON, Seconds,
@@ -662,24 +662,10 @@ struct LiveFile {
     /// after an upgrade, has none.
     #[serde(default)]
     seconds: Option<FileSeconds>,
-    /// How the gateway's records writer is doing. Default, as `seconds`.
+    /// How the gateway's records writer is doing, in the gateway's own
+    /// type. Default, as `seconds`.
     #[serde(default)]
-    records: Option<FileRecords>,
-}
-
-#[derive(Deserialize)]
-struct FileRecords {
-    #[serde(default)]
-    failing: Option<String>,
-    #[serde(default)]
-    since: Option<String>,
-    #[serde(default)]
-    held: u64,
-    #[serde(default)]
-    lost: u64,
-    /// The gaps not yet reconciled. Default, as `seconds`.
-    #[serde(default)]
-    gaps: Vec<Gap>,
+    records: Option<Health>,
 }
 
 /// Whether `gap` reaches into the period from `start`. One whose end does
