@@ -131,7 +131,7 @@ impl Events {
 
     /// Whether an unfinished event passed `EVENT_READ_MAX`: nothing after
     /// it is read for usage.
-    pub fn too_big(&self) -> bool {
+    pub(crate) fn too_big(&self) -> bool {
         self.too_big
     }
 
