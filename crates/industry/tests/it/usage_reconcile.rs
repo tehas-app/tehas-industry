@@ -149,3 +149,22 @@ fn a_gaps_file_that_cannot_be_read_exits_1() {
     assert_eq!(out.status.code(), Some(1), "{}", said(&out));
     assert!(said(&out).contains("gaps.jsonl"), "{}", said(&out));
 }
+
+#[test]
+fn a_gaps_file_locked_past_the_bound_exits_1() {
+    let d = TestDir::new("industry-reconcile-locked");
+    let (state, records) = setup(&d);
+    let gaps = records.with_file_name("gaps.jsonl");
+    let before = std::fs::read_to_string(&gaps).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(records.with_file_name("gaps.jsonl.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let out = reconcile(&state, FROM, "5000");
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(said(&out).contains("lock"), "{}", said(&out));
+    assert_eq!(std::fs::read_to_string(&gaps).unwrap(), before);
+}

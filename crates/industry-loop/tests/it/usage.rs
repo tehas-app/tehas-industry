@@ -1080,3 +1080,61 @@ fn a_persons_tokens_count_against_neither_the_factory_nor_the_pool() {
     assert_eq!(spent_in(&text, "main", "2026-10-17", true), 7);
     assert_eq!(spent_in(&text, "alice", "2026-10-17", false), 0);
 }
+
+/// A gap a stop left open names what is true of it: those held when the
+/// gateway stopped, and the records counted lost only when there were any
+/// (#2170).
+#[test]
+fn a_gap_a_stop_left_open_names_only_what_is_known() {
+    let path = std::path::Path::new("/state/gateway/live.json");
+    let month = Utc.with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap();
+    let gap = |lost: u64| gateway::records::Gap {
+        from: "2026-10-17T12:00:00Z".to_owned(),
+        to: Some("2026-10-17T12:20:00Z".to_owned()),
+        lost,
+        stopped: true,
+    };
+    assert_eq!(
+        usage::records_trusted(None, path, &[gap(0)], month, now()),
+        Err(
+            "records lost from 2026-10-17T12:00:00Z to 2026-10-17T12:20:00Z \
+             (those held when the gateway stopped): \
+             the budget is held until the gap is reconciled"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        usage::records_trusted(None, path, &[gap(3)], month, now()),
+        Err(
+            "records lost from 2026-10-17T12:00:00Z to 2026-10-17T12:20:00Z \
+             (3 and those held when the gateway stopped): \
+             the budget is held until the gap is reconciled"
+                .to_owned()
+        )
+    );
+}
+
+/// A gaps file whose lock another holds past the bound holds the budgets,
+/// as one that does not read: the loop never waits on it without end
+/// (#2170).
+#[test]
+fn a_gaps_file_locked_past_the_bound_holds_the_budgets() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    let alpha = counted("2026-10-17T13:06:00Z", "alpha", "main", "gpt", 3, 4, None);
+    std::fs::write(&records, format!("{alpha}\n")).unwrap();
+    std::fs::write(d.join("gaps.jsonl"), "").unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(d.join("gaps.jsonl.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let start = std::time::Instant::now();
+    let Err(e) = usage_db::spending(&records, now()) else {
+        panic!("a locked gaps file holds")
+    };
+    assert!(e.contains("lock"), "{e}");
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+}

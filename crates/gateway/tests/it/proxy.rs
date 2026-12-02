@@ -2517,6 +2517,120 @@ fn two_reconciles_of_one_gap_at_once_count_one() {
     }
 }
 
+/// The lock of the gaps file, held by another process as a reconcile would
+/// hold it, for as long as the result lives.
+fn hold_gaps_lock(records: &std::path::Path) -> std::fs::File {
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(records.with_file_name("gaps.jsonl.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    lock
+}
+
+/// A gaps lock held past the bound does not stop the writer: the records
+/// are handled within the bound, the gap opens in the health, and its line
+/// waits to be written. Nothing waits without end (#2170).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_gaps_lock_opens_the_gap_within_the_bound() {
+    let dir = records_dir("gaps-lock-writer");
+    let path = dir.join("records.jsonl");
+    std::fs::create_dir(&path).unwrap();
+    let _held = hold_gaps_lock(&path);
+    let (tx, _said, mut caught_up, watch, writer) = a_watched_writer(
+        &path,
+        gateway::records::ROTATE_BYTES,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+    );
+    for _ in 0..3 {
+        tx.send(a_record()).unwrap();
+    }
+    caught_up_with(&mut caught_up, 3).await;
+    let health = watch.get();
+    let [gap] = &health.gaps[..] else {
+        panic!("one open gap: {health:?}")
+    };
+    assert_eq!(gap.to, None, "{gap:?}");
+    assert!(gap_events(&path).is_empty(), "written past the lock");
+    drop(tx);
+    writer.await.unwrap();
+}
+
+/// A reconcile that cannot take the gaps lock within the bound fails; it
+/// does not wait without end (#2170).
+#[test]
+fn a_reconcile_that_cannot_take_the_gaps_lock_fails() {
+    let dir = records_dir("gaps-lock-reconcile");
+    let path = dir.join("records.jsonl");
+    let from = "2026-11-03T10:00:00Z";
+    std::fs::write(
+        path.with_file_name("gaps.jsonl"),
+        format!(
+            "{{\"event\":\"opened\",\"from\":\"{from}\",\"lost\":1}}\n\
+             {{\"event\":\"closed\",\"from\":\"{from}\",\"to\":\"2026-11-03T10:20:00Z\",\"lost\":4}}\n"
+        ),
+    )
+    .unwrap();
+    let _held = hold_gaps_lock(&path);
+    let start = std::time::Instant::now();
+    let done =
+        gateway::records::reconcile(&path, utc(from), 10, "ann", utc("2026-11-04T09:00:00Z"));
+    assert!(
+        matches!(&done, Err(gateway::records::Refusal::Failed(e)) if e.contains("lock")),
+        "{done:?}"
+    );
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+/// A gaps file that stops reading while the gateway runs is said, once
+/// while the failure stays the same, as a records failure is (#2170).
+#[tokio::test]
+async fn a_gaps_file_that_stops_reading_is_said() {
+    let dir = records_dir("gaps-unread-later");
+    let path = dir.join("records.jsonl");
+    let gaps = path.with_file_name("gaps.jsonl");
+    let from = "2026-11-03T10:00:00Z";
+    std::fs::write(
+        &gaps,
+        format!(
+            "{{\"event\":\"opened\",\"from\":\"{from}\",\"lost\":1}}\n\
+             {{\"event\":\"closed\",\"from\":\"{from}\",\"to\":\"2026-11-03T10:20:00Z\",\"lost\":4}}\n"
+        ),
+    )
+    .unwrap();
+    let (tx, said, mut caught_up, watch, writer) = a_watched_writer(
+        &path,
+        gateway::records::ROTATE_BYTES,
+        Duration::from_secs(3600),
+        Duration::from_millis(10),
+    );
+    tx.send(a_record()).unwrap();
+    caught_up_with(&mut caught_up, 1).await;
+    assert_eq!(watch.get().gaps.len(), 1, "{:?}", watch.get());
+    std::fs::write(&gaps, "not a line of gaps\n").unwrap();
+    // Many tries again, each reading the file.
+    caught_up_with(&mut caught_up, 20).await;
+    let told: Vec<String> = said
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|w| w.contains("cannot read the gaps"))
+        .cloned()
+        .collect();
+    assert_eq!(told.len(), 1, "{:?}", said.lock().unwrap());
+    assert_eq!(
+        watch.get().gaps.len(),
+        1,
+        "the gap is kept: {:?}",
+        watch.get()
+    );
+    drop(tx);
+    writer.await.unwrap();
+}
+
 /// A file that cannot be rotated takes records up to twice its size, then
 /// loses them, counted, rather than fill the disk.
 #[tokio::test]
