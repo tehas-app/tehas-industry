@@ -26,7 +26,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::control::refresh::{self as refreshes, Answer as RefreshAnswer, Ask};
-use crate::control::{Answer, Sent, limit_known, limit_to_send, observe};
+use crate::control::{
+    Answer, Place, Sent, fit, holds, is_reduction, limit_known, limit_to_send, observe, reason,
+};
 use decision::{Allowance, Seconds, State, Why};
 use factory_api::{Limit, RefreshAsk, Status};
 use futures_util::FutureExt as _;
@@ -738,31 +740,86 @@ pub async fn tick<B: Backend + Sync>(
         })
         .filter_map(|(n, a)| Some((n, limit_to_send(a, memory.sent.get(n).copied(), now)?)))
         .collect();
-    let results = join_all(due.iter().map(|(name, limit)| async move {
+    // A factory reduced keeps its last limit until the reduction is
+    // confirmed, so reductions go first and the rest fit what they left.
+    let held: BTreeMap<&str, u32> = statuses
+        .iter()
+        .filter_map(|(n, s)| Some((*n, holds(&s.limit, now)?)))
+        .collect();
+    let (first, mut rest): (Vec<_>, Vec<_>) = due
+        .into_iter()
+        .partition(|(n, l)| is_reduction(l.cycles, held.get(n.as_str()).copied()));
+    let results = set_limits(backend, &first).await;
+    let unconfirmed: BTreeSet<&str> = first
+        .iter()
+        .zip(&results)
+        .filter(|(_, r)| r.is_err())
+        .map(|((n, _), _)| n.as_str())
+        .collect();
+    record_limits(&mut log, memory, now, &first, results, &BTreeSet::new());
+    let cut = fit_limits(
+        settings,
+        memory.cpus,
+        &allowances,
+        &held,
+        &unconfirmed,
+        &mut rest,
+        &mut log,
+    );
+    let results = set_limits(backend, &rest).await;
+    record_limits(&mut log, memory, now, &rest, results, &cut);
+    log.extend(land_refreshes(settings, memory));
+    if memory.refresh_flight.is_none() {
+        decide_refreshes(settings, memory, now, &mut log);
+    }
+    log
+}
+
+/// Send each limit, all at once.
+async fn set_limits<B: Backend + Sync>(
+    backend: &B,
+    limits: &[(&String, factory_api::LimitSet)],
+) -> Vec<Result<(), String>> {
+    join_all(limits.iter().map(|(name, limit)| async move {
         match Factory::new(backend, name.as_str()).limit_set(limit) {
-            Some(asked) => asked.run().await.map_err(|e| e.to_string()),
+            Some(asked) => match asked.run().await {
+                Ok(out) if out.ok() => Ok(()),
+                Ok(out) => Err(out.failure()),
+                Err(e) => Err(e.to_string()),
+            },
             None => Err("tehas would refuse this limit".to_owned()),
         }
     }))
-    .await;
-    for ((name, limit), result) in due.iter().zip(results) {
+    .await
+}
+
+/// Keep what was set. A limit not set, or `cut` below the allowance, is
+/// not kept as sent, so it is sent again next turn. Until then the factory
+/// keeps its last limit, which expires.
+fn record_limits(
+    log: &mut Vec<String>,
+    memory: &mut Memory,
+    now: Seconds,
+    limits: &[(&String, factory_api::LimitSet)],
+    results: Vec<Result<(), String>>,
+    cut: &BTreeSet<String>,
+) {
+    for ((name, limit), result) in limits.iter().zip(results) {
         match result {
-            Ok(out) if out.ok() => {
-                memory.sent.insert(
-                    (*name).clone(),
-                    Sent {
-                        cycles: limit.cycles,
-                        plan: limit.plan,
-                        at: now,
-                    },
-                );
+            Ok(()) => {
+                if cut.contains(*name) {
+                    memory.sent.remove(*name);
+                } else {
+                    memory.sent.insert(
+                        (*name).clone(),
+                        Sent {
+                            cycles: limit.cycles,
+                            plan: limit.plan,
+                            at: now,
+                        },
+                    );
+                }
                 memory.events.polled.entry((*name).clone()).or_default().set = Some(limit.clone());
-            }
-            // Not recorded as sent, so it is tried again next turn. Until
-            // then the factory keeps its last limit, which expires.
-            Ok(out) => {
-                memory.sent.remove(*name);
-                log.push(format!("{name}: limit not set: {}", out.failure()));
             }
             Err(e) => {
                 memory.sent.remove(*name);
@@ -770,11 +827,70 @@ pub async fn tick<B: Backend + Sync>(
             }
         }
     }
-    log.extend(land_refreshes(settings, memory));
-    if memory.refresh_flight.is_none() {
-        decide_refreshes(settings, memory, now, &mut log);
+}
+
+/// Cut the limits in `rest` to what each pool's ceiling leaves while a
+/// reduction is `unconfirmed`, and say why. Returns the factories cut.
+fn fit_limits(
+    settings: &Settings,
+    cpus: u32,
+    allowances: &BTreeMap<String, Allowance>,
+    held: &BTreeMap<&str, u32>,
+    unconfirmed: &BTreeSet<&str>,
+    rest: &mut [(&String, factory_api::LimitSet)],
+    log: &mut Vec<String>,
+) -> BTreeSet<String> {
+    let mut cut = BTreeSet::new();
+    if unconfirmed.is_empty() {
+        return cut;
     }
-    log
+    for (pool_name, pool) in &settings.pools {
+        // The decision's order: the waiting limit, then priority.
+        let mut order: Vec<(&settings::Factory, &Allowance)> = settings
+            .factories
+            .values()
+            .filter(|f| &f.pool == pool_name)
+            .filter_map(|f| Some((f, allowances.get(&f.name)?)))
+            .collect();
+        order.sort_by_key(|(f, a)| {
+            (
+                std::cmp::Reverse(a.why == Why::WaitingLimit),
+                std::cmp::Reverse(f.priority),
+                f.name.as_str(),
+            )
+        });
+        let places: Vec<Place> = order
+            .iter()
+            .map(|(f, a)| Place {
+                wanted: a.cycles,
+                holds: held.get(f.name.as_str()).copied(),
+                unconfirmed: unconfirmed.contains(f.name.as_str()),
+            })
+            .collect();
+        let waits: Vec<String> = order
+            .iter()
+            .filter(|(f, _)| unconfirmed.contains(f.name.as_str()))
+            .map(|(f, _)| format!("{}'s", f.name))
+            .collect();
+        let fitted = fit(pool.decision(cpus).ceiling, &places);
+        for ((f, a), cycles) in order.iter().zip(fitted) {
+            if cycles >= a.cycles {
+                continue;
+            }
+            let Some((_, limit)) = rest.iter_mut().find(|(n, _)| **n == f.name) else {
+                continue;
+            };
+            limit.cycles = cycles;
+            limit.reason = Some(reason(Why::PoolFull).to_owned());
+            log.push(format!(
+                "{}: limit held at {cycles}: {} reduction not confirmed",
+                f.name,
+                waits.join(" and ")
+            ));
+            cut.insert(f.name.clone());
+        }
+    }
+    cut
 }
 
 /// Raise the events this turn's reads hold, through `events`, and say what

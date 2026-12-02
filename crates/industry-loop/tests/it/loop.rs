@@ -2059,7 +2059,9 @@ fn a_reduction_that_fails(until: &str) -> Fake {
         m.limit = failed(1, "tehas: limit: cannot write");
     });
     fake.set("b", |m| {
-        m.shown = shown(&json!({"state": "ok", "cycles": 0, "plan": true, "until": "2030-01-01T00:00:00Z"}));
+        m.shown = shown(
+            &json!({"state": "ok", "cycles": 0, "plan": true, "until": "2030-01-01T00:00:00Z"}),
+        );
     });
     fake
 }
@@ -2109,7 +2111,9 @@ async fn a_reduction_confirmed_next_turn_gives_the_increase() {
 
     fake.set("a", |m| {
         m.limit = ok(&json!({}));
-        m.shown = shown(&json!({"state": "ok", "cycles": 0, "plan": true, "until": "2030-01-01T00:00:00Z"}));
+        m.shown = shown(
+            &json!({"state": "ok", "cycles": 0, "plan": true, "until": "2030-01-01T00:00:00Z"}),
+        );
     });
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
     let calls = fake.take();

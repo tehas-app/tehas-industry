@@ -244,7 +244,8 @@ fn limit(v: Value) -> factory_api::Limit {
 #[test]
 fn a_limit_holds_its_cycles_until_it_expires() {
     let at = unix("2027-01-15T08:01:00Z");
-    let l = limit(json!({"state": "ok", "cycles": 2, "plan": true, "until": "2027-01-15T08:01:00Z"}));
+    let l =
+        limit(json!({"state": "ok", "cycles": 2, "plan": true, "until": "2027-01-15T08:01:00Z"}));
     assert_eq!(holds(&l, at - 1), Some(2));
     assert_eq!(holds(&l, at), None, "expired at its until");
     let expired = limit(json!({"state": "expired", "cycles": 2, "until": "2027-01-15T08:01:00Z"}));

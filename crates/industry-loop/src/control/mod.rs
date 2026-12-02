@@ -122,19 +122,44 @@ pub struct Place {
     pub unconfirmed: bool,
 }
 
-/// The cycles of `limit` while it lasts at `now`.
-pub fn holds(_limit: &factory_api::Limit, _now: Seconds) -> Option<u32> {
-    None
+/// The cycles of `limit` while it lasts at `now`. One held until cleared is
+/// left alone, and is not industry's to count.
+pub fn holds(limit: &factory_api::Limit, now: Seconds) -> Option<u32> {
+    let lasts = limit.state == factory_api::LimitState::Ok
+        && limit.until.is_some_and(|u| u.timestamp() > now);
+    lasts.then_some(limit.cycles).flatten()
 }
 
 /// Whether a limit of `cycles` gives fewer than the factory holds now.
-pub fn is_reduction(_cycles: u32, _holds: Option<u32>) -> bool {
-    false
+pub fn is_reduction(cycles: u32, holds: Option<u32>) -> bool {
+    holds.is_some_and(|h| cycles < h)
 }
 
-/// The cycles each factory of a pool may be sent, in the order given.
-pub fn fit(_ceiling: u32, places: &[Place]) -> Vec<u32> {
-    places.iter().map(|p| p.wanted).collect()
+/// The cycles each factory of a pool may be sent, in the decision's order.
+///
+/// The decision counts free slots from what runs. A factory whose reduction
+/// was not confirmed keeps its limit until it expires, so its cycles are
+/// still its own: the increases give back that excess, the last in the
+/// order first, and none below what it holds now. Only that excess is cut;
+/// a pool over its ceiling by what runs is the decision's to hold.
+pub fn fit(ceiling: u32, places: &[Place]) -> Vec<u32> {
+    let wanted: u64 = places.iter().map(|p| u64::from(p.wanted)).sum();
+    let held: u64 = places
+        .iter()
+        .map(|p| match p.holds {
+            Some(h) if p.unconfirmed => u64::from(h.max(p.wanted)),
+            _ => u64::from(p.wanted),
+        })
+        .sum();
+    let mut over = held.saturating_sub(wanted.max(u64::from(ceiling)));
+    let mut out: Vec<u32> = places.iter().map(|p| p.wanted).collect();
+    for (p, cycles) in places.iter().zip(out.iter_mut()).rev() {
+        let floor = p.holds.unwrap_or(0).min(p.wanted);
+        let cut = u32::try_from(over.min(u64::from(p.wanted - floor))).unwrap_or(0);
+        *cycles -= cut;
+        over -= u64::from(cut);
+    }
+    out
 }
 
 /// The hold reason the factory shows, from the industry's side.
