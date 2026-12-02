@@ -1429,10 +1429,15 @@ fn guards_bound_pool(a: &syn::Arm) -> bool {
 ///
 /// The writes this reads are a plain assignment to the name (a
 /// parenthesized place included) and the `mem::replace` and `mem::swap`
-/// calls on a mutable borrow of it. Passing `&mut pool` elsewhere is the
-/// named limit: seeing that needs dataflow this reader does not do. The
+/// calls on a mutable borrow of it. The writes this does not see are the
+/// named limit, each able to leave the guard on a stale binding: passing
+/// `&mut pool` to another function, which needs dataflow to follow;
+/// `std::mem::take(&mut pool)`, and a `replace` or `swap` called bare
+/// after an import, the matcher asking for the `mem::` segment; a write
+/// through an implicit mutable receiver, `pool.clone_from(&x)`; a write
+/// through a cast like `&mut pool as &mut _`, or inside a macro. The
 /// pools lookup takes any single-name key; whether that key is the name
-/// the request gave stands outside this source read (#2228).
+/// the request gave stands outside this source read (#2228, #2236).
 fn pool_bound_once(sig: &syn::Signature, block: &syn::Block) -> bool {
     struct Counter(usize);
     impl<'a> Visit<'a> for Counter {
