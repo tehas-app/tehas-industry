@@ -197,7 +197,10 @@ async fn serve(s: Serve) -> ExitCode {
         }
     };
     tokio::spawn(keep_up(Arc::clone(&app)));
-    app.serve(listener).await;
+    if let Err(e) = app.serve(listener).await {
+        eprintln!("industry-wizard: serving: {e}");
+        return ExitCode::from(1);
+    }
     ExitCode::SUCCESS
 }
 

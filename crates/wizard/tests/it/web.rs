@@ -524,6 +524,53 @@ async fn the_fallback_keeps_the_session_check_and_the_page_404() {
     assert_eq!(hb, b);
 }
 
+/// The serve path over a real connection (#2091): the table is the
+/// server, so what answers on the wire is what the arms answer. The
+/// health call, the page 404 with its bytes, and a HEAD that comes back
+/// with the body emptied and the content length standing, as hyper sent
+/// no HEAD body on the wire either.
+#[tokio::test]
+async fn the_served_socket_answers_from_the_table() {
+    let w = world(Vec::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(Arc::clone(&w.app).serve(listener));
+    let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+        .build_http();
+    let get = |path: String, method: &'static str| {
+        let client = client.clone();
+        async move {
+            let res = client
+                .request(
+                    Request::builder()
+                        .method(method)
+                        .uri(format!("http://{addr}{path}"))
+                        .body(Full::new(Bytes::new()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = res.status().as_u16();
+            let headers = res.headers().clone();
+            let bytes = res.into_body().collect().await.unwrap().to_bytes();
+            (status, headers, bytes)
+        }
+    };
+    let (s, _, b) = get("/health".into(), "GET").await;
+    assert_eq!(s, 200);
+    assert!(b.is_empty());
+    let (s, gh, b) = get("/no/such/page".into(), "GET").await;
+    assert_eq!(s, 404);
+    assert_eq!(b.as_ref(), br#"{"error":"There is no such page."}"#);
+    let (s, hh, hb) = get("/no/such/page".into(), "HEAD").await;
+    assert_eq!(s, 404);
+    assert!(hb.is_empty());
+    assert_eq!(
+        hh.get("content-length").unwrap(),
+        gh.get("content-length").unwrap()
+    );
+}
+
 /// The per-draft arms take any method and check it themselves, as the
 /// draft arm of the api did: the method they have is the draft's or
 /// the verb's, and every other method answers "There is no such

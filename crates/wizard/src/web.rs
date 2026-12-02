@@ -821,28 +821,24 @@ impl<M: Model + 'static> App<M> {
         }
     }
 
-    /// Answers connections on `listener` for ever.
-    pub async fn serve(self: Arc<Self>, listener: tokio::net::TcpListener) {
-        loop {
-            let (stream, _) = match listener.accept().await {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("industry-wizard: accept: {e}");
-                    continue;
-                }
-            };
-            let app = Arc::clone(&self);
-            tokio::spawn(async move {
-                let service = hyper::service::service_fn(move |req| {
-                    let app = Arc::clone(&app);
-                    async move { Ok::<_, Infallible>(app.handle(req).await) }
-                });
-                // A page that went away is not the server's error.
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
-                    .await;
-            });
-        }
+    /// Answers connections on `listener` for ever. The route table is the
+    /// server now (#2091): as in the gateway (#2181), its own accept loop
+    /// and HTTP/1 serving answer with the arms' replies, the workspace
+    /// builds axum without the http2 feature so this is HTTP/1 only, and
+    /// no arm reads the peer. A connection the caller dropped is not the
+    /// wizard's error, and an accept error inside the table's loop is
+    /// answered there; the serving stops only when the socket itself
+    /// fails, and the command says that line and exits failed, so the
+    /// unit restarts (#2185).
+    pub async fn serve(
+        self: Arc<Self>,
+        listener: tokio::net::TcpListener,
+    ) -> std::io::Result<()> {
+        let table = self
+            .static_router
+            .get_or_init(|| static_router::<M>().with_state::<()>(Arc::clone(&self)))
+            .clone();
+        axum::serve(listener, table.into_make_service()).await
     }
 
     pub async fn handle<B>(self: Arc<Self>, req: Request<B>) -> Response<Out>
