@@ -1008,7 +1008,11 @@ impl Store {
     /// [`ticket_chat::PENDING_STALE`], [`CommentKey::Pending`] when a row
     /// with no url is still inside that window, and [`CommentKey::Posted`]
     /// with that url when it carried one. `ON CONFLICT DO NOTHING` keeps
-    /// two concurrent claims from both finding the row absent.
+    /// two concurrent claims from both finding the row absent. `peek`
+    /// answers from the row as it stands and writes nothing, so the keyed
+    /// comment can ask it before any wall or guard: a key that already
+    /// posted answers its url whatever the ticket state or the sign-in has
+    /// since become, and a press the walls refuse leaves no row behind.
     pub fn claim(
         &self,
         factory: &str,
@@ -1016,7 +1020,25 @@ impl Store {
         login: &str,
         key: &str,
         now: i64,
+        peek: bool,
     ) -> Result<CommentKey, String> {
+        if peek {
+            let row = self
+                .db()
+                .query_row(
+                    "SELECT url FROM comment_keys
+                     WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND key = ?4",
+                    params![factory, issue_key(issue)?, login.to_ascii_lowercase(), key],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()
+                .map_err(sqlerr)?;
+            return Ok(match row {
+                Some(Some(url)) => CommentKey::Posted(url),
+                Some(None) => CommentKey::Pending,
+                None => CommentKey::Claimed,
+            });
+        }
         let made = self
             .db()
             .execute(

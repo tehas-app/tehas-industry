@@ -1563,6 +1563,18 @@ impl App {
         };
         if let Some(key) = &key {
             let login = person.login.as_str();
+            // The row is asked first, as a peek that writes nothing: a
+            // key that already posted answers its own address before any
+            // guard or wall, whatever the ticket state or the sign-in has
+            // since become, as the contract says. A row with no url yet
+            // answers nothing here.
+            match self.store.claim(f, number, login, key, now(), true) {
+                Ok(CommentKey::Posted(url)) => {
+                    return json_answer(StatusCode::OK, &json!({ "url": url }));
+                }
+                Ok(_) => {}
+                Err(e) => return *refuse(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            }
             // The ask's guard, asked of the issue as read now and before
             // any claim: a comment refused here leaves no key behind.
             if counts
@@ -1591,7 +1603,7 @@ impl App {
             {
                 return *r;
             }
-            match self.store.claim(f, number, login, key, now()) {
+            match self.store.claim(f, number, login, key, now(), false) {
                 // The comment was posted: its own address answers, and
                 // GitHub is not pressed again.
                 Ok(CommentKey::Posted(url)) => {

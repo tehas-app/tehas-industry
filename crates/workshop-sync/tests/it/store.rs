@@ -695,17 +695,17 @@ fn a_comment_key_is_claimed_once_and_recorded() {
     let store = open(&d.join("chat.db"));
     let t = 1_000_000;
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t).unwrap(),
+        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
         CommentKey::Claimed
     );
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t).unwrap(),
+        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
         CommentKey::Pending
     );
     let url = "https://example.com/acme/acme-web/issues/7#issuecomment-1";
     store.record("alpha", 7, "ann", "chat-9", url).unwrap();
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t).unwrap(),
+        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
         CommentKey::Posted(url.into())
     );
 }
@@ -718,18 +718,18 @@ fn a_comment_key_pending_ages_out_past_the_pending_window() {
     let store = open(&d.join("chat.db"));
     let t = 1_000_000;
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t).unwrap(),
+        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
         CommentKey::Claimed
     );
     assert_eq!(
         store
-            .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE - 1)
+            .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE - 1, false)
             .unwrap(),
         CommentKey::Pending
     );
     assert_eq!(
         store
-            .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE)
+            .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE, false)
             .unwrap(),
         CommentKey::Claimed
     );
@@ -739,7 +739,7 @@ fn a_comment_key_pending_ages_out_past_the_pending_window() {
         .unwrap();
     assert_eq!(
         store
-            .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE + 1)
+            .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE + 1, false)
             .unwrap(),
         CommentKey::Posted("https://example.com/a#2".into())
     );
@@ -754,12 +754,14 @@ fn a_comment_key_is_scoped_by_person_ticket_and_factory() {
     let store = open(&d.join("chat.db"));
     let t = 1_000_000;
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t).unwrap(),
+        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
         CommentKey::Claimed
     );
     for (factory, issue, login) in [("beta", 7, "ann"), ("alpha", 8, "ann"), ("alpha", 7, "bob")] {
         assert_eq!(
-            store.claim(factory, issue, login, "chat-9", t).unwrap(),
+            store
+                .claim(factory, issue, login, "chat-9", t, false)
+                .unwrap(),
             CommentKey::Claimed,
             "{factory} #{issue} {login}"
         );
@@ -769,11 +771,11 @@ fn a_comment_key_is_scoped_by_person_ticket_and_factory() {
         .record("alpha", 7, "ann", "chat-9", "https://example.com/a#1")
         .unwrap();
     assert_eq!(
-        store.claim("beta", 7, "ann", "chat-9", t).unwrap(),
+        store.claim("beta", 7, "ann", "chat-9", t, false).unwrap(),
         CommentKey::Pending
     );
     assert_eq!(
-        store.claim("alpha", 7, "bob", "chat-9", t).unwrap(),
+        store.claim("alpha", 7, "bob", "chat-9", t, false).unwrap(),
         CommentKey::Pending
     );
 }
@@ -817,6 +819,7 @@ fn two_racing_reclaims_of_one_aged_key_carry_one_press() {
                                     "ann",
                                     &format!("chat-{round}"),
                                     t + PENDING_STALE,
+                                    false,
                                 )
                                 .unwrap(),
                         );
@@ -828,7 +831,7 @@ fn two_racing_reclaims_of_one_aged_key_carry_one_press() {
         for round in 0..ROUNDS {
             assert_eq!(
                 store
-                    .claim("alpha", 7, "ann", &format!("chat-{round}"), t)
+                    .claim("alpha", 7, "ann", &format!("chat-{round}"), t, false)
                     .unwrap(),
                 CommentKey::Claimed,
                 "the fresh claim of round {round}"
@@ -862,18 +865,24 @@ fn a_comment_key_folds_the_login() {
     let store = open(&d.join("chat.db"));
     let t = 1_000_000;
     assert_eq!(
-        store.claim("alpha", 7, "JuleS", "chat-9", t).unwrap(),
+        store
+            .claim("alpha", 7, "JuleS", "chat-9", t, false)
+            .unwrap(),
         CommentKey::Claimed
     );
     assert_eq!(
-        store.claim("alpha", 7, "jules", "chat-9", t).unwrap(),
+        store
+            .claim("alpha", 7, "jules", "chat-9", t, false)
+            .unwrap(),
         CommentKey::Pending
     );
     store
         .record("alpha", 7, "JULES", "chat-9", "https://example.com/a#1")
         .unwrap();
     assert_eq!(
-        store.claim("alpha", 7, "jules", "chat-9", t).unwrap(),
+        store
+            .claim("alpha", 7, "jules", "chat-9", t, false)
+            .unwrap(),
         CommentKey::Posted("https://example.com/a#1".into())
     );
 }
@@ -896,14 +905,14 @@ fn an_older_store_opens_and_gains_the_comment_keys_table() {
     let store = Store::open(&d.join("chat.db")).unwrap();
     let t = 1_000_000;
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t).unwrap(),
+        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
         CommentKey::Claimed
     );
     store
         .record("alpha", 7, "ann", "chat-9", "https://example.com/a#1")
         .unwrap();
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t).unwrap(),
+        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
         CommentKey::Posted("https://example.com/a#1".into())
     );
     let db = rusqlite::Connection::open(d.join("chat.db")).unwrap();
@@ -929,7 +938,9 @@ fn a_store_from_before_the_claim_time_gains_the_column() {
     drop(old);
     let store = Store::open(&d.join("chat.db")).unwrap();
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", 1_000_000).unwrap(),
+        store
+            .claim("alpha", 7, "ann", "chat-9", 1_000_000, false)
+            .unwrap(),
         CommentKey::Claimed,
         "the old row reads as aged and the press may go"
     );
