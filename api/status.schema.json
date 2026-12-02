@@ -4,7 +4,7 @@
   "title": "industry status --json",
   "description": "What industry status --json prints, and the gate's status --json passes on, version 2: the loop's last turn as a view of its own. The loop's status.json under --state is internal and is not this. Within version 2 a field or a value is only added. A reader ignores a field it does not know and treats a value it does not know as unknown. Every object is closed, so a field industry adds is added here too. crates/industry-loop/tests/it/status_view.rs checks status.sample.json and status.records.json beside this file against it, and crates/industry/tests/it/status_view_command.rs that the command prints the sample. The times are seconds since the epoch, the spans seconds.",
   "type": "object",
-  "required": ["api", "at", "pools", "liveness", "alerts", "features", "lines", "disk", "skill_repos", "events"],
+  "required": ["api", "at", "pools", "liveness", "alerts", "features", "lines", "disk", "skill_repos", "view_lists", "events"],
   "additionalProperties": false,
   "properties": {
     "api": {"const": 2},
@@ -16,6 +16,7 @@
     "lines": {"type": "array", "description": "Each factory of [workshop] with the line's record its last pass left.", "items": {"$ref": "#/$defs/line"}},
     "disk": {"description": "Whether the disk guard holds every factory; null from a loop without --state.", "type": ["object", "null"], "$ref": "#/$defs/disk"},
     "skill_repos": {"type": "array", "description": "The skills from other repositories the host has in place, as industry upgrade recorded them.", "items": {"$ref": "#/$defs/skill_repo"}},
+    "view_lists": {"type": "array", "description": "The parts' view lists as the workshop's list poll keeps them (docs/specs/2026-12-01-ui-layer.md, section 7.2): what the poll wrote to view-lists.json under --state, read when the command prints the view. Empty when no poll has written one; a file that did not read says so with the one unreadable entry.", "items": {"$ref": "#/$defs/view_list_part"}},
     "events": {"type": "array", "description": "The newest events the loop raised, oldest first, at most 64, each with its factory as source: what the workshop's /obeya stream relays (docs/specs/2026-11-23-industry-events.md). Empty from a loop that has raised none since it started.", "items": {"$ref": "#/$defs/event"}},
     "usage": {"$ref": "#/$defs/usage", "description": "The gateway's token totals, only with --records."}
   },
@@ -297,6 +298,47 @@
         "commit": {"type": "string"},
         "ref": {"type": "string"},
         "skills": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "view_list_part": {
+      "type": "object",
+      "required": ["part", "views", "at", "fault"],
+      "additionalProperties": false,
+      "properties": {
+        "part": {"type": "string", "description": "The part's name as people name it; the workshop when the entry says the poll's whole file did not read."},
+        "views": {"type": "array", "description": "The part's views as its last good read gave them. Empty when the list was refused or the file did not read: never views the poll knew were gone.", "items": {"$ref": "#/$defs/view"}},
+        "at": {"type": ["integer", "null"], "description": "The second of the part's last good read; null while it answered no list that read. How long an entry stays good is the reader's own check, as the view's at is the loop turn's reader's."},
+        "fault": {"type": ["string", "null"], "description": "The kind of the part's last failed ask, while it lasts, and never a body: timeout, refused, status <n>, broken body, cannot ask, no door, not served, version <n>, malformed, too large, aged out, or unreadable for the whole file. Null while the asks answer."}
+      }
+    },
+    "view": {
+      "type": "object",
+      "required": ["id", "title", "place", "source", "for"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "description": "Names the view within its part's list."},
+        "title": {"type": "string", "description": "The label the shell shows for the view."},
+        "place": {"$ref": "#/$defs/place"},
+        "source": {"$ref": "#/$defs/source"},
+        "for": {"enum": ["signed-in", "repository-readers", "admins"], "description": "Who may see the view: signed-in is everyone signed in, repository-readers those who may read the factory's repository, admins the instance's admins. The source checks again (the spec, section 4 rule 5)."}
+      }
+    },
+    "place": {
+      "type": "object",
+      "required": ["kind", "order"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["menu", "factory-tab", "ticket", "landing"], "description": "Where the view sits: menu is the shell's menu, factory-tab a tab of a factory, ticket a ticket, landing the landing page."},
+        "order": {"type": "integer", "minimum": 0, "description": "Its place among the views of that kind, smaller first."}
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": ["kind", "path"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["core", "surface", "plugin"], "description": "Where the view's content comes from: surface is an A2UI v1.0 stream from the part's API, drawn by the shell's renderer and catalog; plugin is a plugin's framed view on its own origin (plugin standard v3, section 9); core is industry's own code, and a part's list does not name it: a list that names it gets that view left out and said."},
+        "path": {"type": "string", "description": "For a surface, where on the part's API the stream is, for a plugin where its files are. An address is written as the part serves it, with {factory} where the factory's name goes."}
       }
     },
     "usage": {

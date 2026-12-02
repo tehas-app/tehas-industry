@@ -9,7 +9,7 @@ use std::time::Duration;
 use provision::{
     Boot, Bridge, Ended, Fault, GuestCommand, GuestPath, HostPath, IncusMachines, Keep, Kind,
     MachineHost, MachineName, MachineSpec, MachineState, Machines, Nic, Presence, Refusal, Replay,
-    RootUsage, Run, Size, Target, UserName, Version, Who,
+    RootUsage, Run, Sample, Size, Target, UserName, Version, Who,
 };
 
 fn floor() -> IncusMachines<Replay> {
@@ -284,6 +284,49 @@ fn a_failed_read_in_the_guest_is_the_guest_s() {
         .read(&factory("own"), &GuestPath::new("/etc/x").unwrap())
         .unwrap_err();
     assert!(matches!(e, Fault::Refused(Refusal::Invalid, _)), "{e:?}");
+    no_misses(&m);
+}
+
+/// The byte cap on a guest read: the files read this way are written by
+/// the factory's own parts at 64 KiB or less, so a cat that answers a
+/// megabyte and a byte is refused as an answer that does not read, and
+/// what fits comes back whole.
+#[test]
+fn a_read_past_the_byte_cap_is_refused_and_a_whole_one_kept() {
+    let sample = |path: &str, stdout: String| Sample {
+        from: "written for the read cap".to_owned(),
+        argv: vec![
+            "incus".into(),
+            "exec".into(),
+            "own".into(),
+            "--".into(),
+            "cat".into(),
+            path.into(),
+        ],
+        stdin_len: None,
+        status: Some(0),
+        stdout,
+        stderr: String::new(),
+        ms: 0,
+        timeout: false,
+        spawn: None,
+    };
+    let whole = "y".repeat(64 * 1024);
+    let m = IncusMachines::new(Replay::new(&[
+        sample("/etc/over", "x".repeat(1024 * 1024 + 1)),
+        sample("/etc/whole", whole.clone()),
+    ]));
+    let e = m
+        .read(&factory("own"), &GuestPath::new("/etc/over").unwrap())
+        .expect_err("a megabyte and a byte was kept");
+    assert!(
+        matches!(e, Fault::Unread { .. }) && e.to_string().contains("more than"),
+        "{e:?}"
+    );
+    let got = m
+        .read(&factory("own"), &GuestPath::new("/etc/whole").unwrap())
+        .expect("a file of 64 KiB is a file");
+    assert_eq!(got, Some(whole.into_bytes()));
     no_misses(&m);
 }
 

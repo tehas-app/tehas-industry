@@ -261,6 +261,8 @@ pub fn versions_line(v: &factory_api::Versions) -> String {
 /// The view for a person, read at `now`: the same view `--json` prints.
 /// With `usage`, the token totals are added below the pools in a block of
 /// their own, laid out by `usage::render`; the view does not depend on them.
+/// The parts' view lists, which the caller reads at the command edge, say
+/// one line per entry at the foot.
 pub fn render(s: &View, now: Seconds, usage: Option<&usage::Totals>) -> String {
     let mut out = Vec::new();
     let age = now - s.at;
@@ -420,6 +422,24 @@ pub fn render(s: &View, now: Seconds, usage: Option<&usage::Totals>) -> String {
     }
     if !s.features.is_empty() {
         out.push(format!("features: {}", s.features.join(", ")));
+    }
+    if !s.view_lists.is_empty() {
+        out.push("view lists:".to_owned());
+        for e in &s.view_lists {
+            let held = match e.views.len() {
+                0 => "no views".to_owned(),
+                1 => "1 view".to_owned(),
+                n => format!("{n} views"),
+            };
+            let mut line = format!("  {}: {held}", e.part);
+            if let Some(at) = e.at {
+                line.push_str(&format!(", last read {}", wire::stamp(at)));
+            }
+            if let Some(fault) = &e.fault {
+                line.push_str(&format!(", {fault}"));
+            }
+            out.push(line);
+        }
     }
     if let Some(totals) = usage {
         out.push(String::new());

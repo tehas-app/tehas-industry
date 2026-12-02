@@ -1099,6 +1099,7 @@ dependencies = [
  "tehas-ports",
  "testing",
  "toml",
+ "wire",
 ]
 
 [[package]]
@@ -2698,6 +2699,7 @@ dependencies = [
  "serde_json",
  "tehas-ports",
  "toml",
+ "unicode-general-category",
 ]
 
 [[package]]
