@@ -995,7 +995,11 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
         }
     }
     let arm = code.function(PROXY, "h_forward")?;
-    if calls(arm.block, "bearer") {
+    // The pool's server-key call shares the name `bearer`, so the name
+    // alone proves nothing: the entry is the caller-key check, and that
+    // is the lookup of the caller from the key. Without it the handler
+    // answers with no caller and the header line would be a lie.
+    if calls(arm.block, "bearer") && calls(arm.block, "caller") {
         all.insert("gateway-header authorization".to_owned());
     }
     #[derive(Default)]
